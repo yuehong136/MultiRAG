@@ -77,7 +77,7 @@ func (s *AgentService) loadAgent(ctx context.Context, actorID, canvasID string) 
 	if _, code, err := s.requireCanvasAccess(ctx, actorID, canvasID); err != nil {
 		return nil, code, err
 	}
-	row, err := s.versionDAO.LoadAccessibleCanvas(ctx, actorID, canvasID)
+	row, err := s.versionDAO.LoadAccessibleCanvas(ctx, dao.DB, actorID, canvasID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeOperatingError, fmt.Errorf("Agent not found or no permission.")
 	}
@@ -190,7 +190,7 @@ func (s *AgentService) PublishAgent(ctx context.Context, actorID, canvasID strin
 		if err != nil {
 			return err
 		}
-		version, err = s.saveOrReplaceVersion(tx, actorID, row.ID, dsl.NormalizeForCanvas(stored), row.Title, row.Description, true)
+		version, err = s.saveOrReplaceVersion(ctx, tx, actorID, row.ID, dsl.NormalizeForCanvas(stored), row.Title, row.Description, true)
 		if err != nil {
 			return err
 		}

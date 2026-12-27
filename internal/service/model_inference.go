@@ -48,7 +48,7 @@ func (m *ModelProviderService) userInferenceModel(ctx context.Context, provider,
 			return nil, nil, common.CodeBadRequest, fmt.Errorf("invalid model identifier")
 		}
 	}
-	tenants, err := m.userTenantDAO.GetByUserIDAndRoleWithContext(ctx, user, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, user, "owner")
 	if err != nil {
 		return nil, nil, common.CodeServerError, err
 	}

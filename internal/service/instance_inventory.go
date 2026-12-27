@@ -303,7 +303,7 @@ func (m *ModelProviderService) SaveInstance(ctx context.Context, userID, provide
 	// Do not hold SQL locks across a network probe. Recheck the credential and
 	// instance under the owner lock before accepting the receipt.
 	if len(change.Models) > 0 && (change.Verify == nil || *change.Verify) {
-		owners, err := m.userTenantDAO.GetByUserIDAndRoleWithContext(ctx, userID, "owner")
+		owners, err := m.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, userID, "owner")
 		if err != nil || len(owners) != 1 {
 			return nil, common.CodeForbidden, errInvalidModelChange
 		}

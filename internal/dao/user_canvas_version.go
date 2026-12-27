@@ -27,20 +27,20 @@ type AgentVersionSummary struct {
 	entity.BaseModel
 }
 
-func (d *UserCanvasVersionDAO) ListByCanvasID(ctx context.Context, canvasID string) ([]*AgentVersionSummary, error) {
+func (d *UserCanvasVersionDAO) ListByCanvasID(ctx context.Context, db *gorm.DB, canvasID string) ([]*AgentVersionSummary, error) {
 	rows := []*AgentVersionSummary{}
-	err := DB.WithContext(ctx).Model(&entity.UserCanvasVersion{}).
+	err := db.WithContext(ctx).Model(&entity.UserCanvasVersion{}).
 		Select("id,user_canvas_id,title,description,release,create_time,update_time,create_date,update_date").
 		Where("user_canvas_id = ?", canvasID).Order("update_time DESC").Order("id DESC").Find(&rows).Error
 	return rows, err
 }
 
-func (d *UserCanvasVersionDAO) GetByCanvasID(ctx context.Context, canvasID, versionID string) (*entity.UserCanvasVersion, error) {
+func (d *UserCanvasVersionDAO) GetByCanvasID(ctx context.Context, db *gorm.DB, canvasID, versionID string) (*entity.UserCanvasVersion, error) {
 	var row struct {
 		entity.UserCanvasVersion
 		DSL json.RawMessage `gorm:"column:dsl"`
 	}
-	if err := DB.WithContext(ctx).Model(&entity.UserCanvasVersion{}).Where("id = ? AND user_canvas_id = ?", versionID, canvasID).First(&row).Error; err != nil {
+	if err := db.WithContext(ctx).Model(&entity.UserCanvasVersion{}).Where("id = ? AND user_canvas_id = ?", versionID, canvasID).First(&row).Error; err != nil {
 		return nil, err
 	}
 	if len(row.DSL) > 0 {
@@ -54,9 +54,9 @@ func (d *UserCanvasVersionDAO) GetByCanvasID(ctx context.Context, canvasID, vers
 }
 
 // AccessibleCanvas excludes disabled owners/tenants and invited or revoked memberships.
-func (d *UserCanvasVersionDAO) AccessibleCanvas(ctx context.Context, userID, canvasID string) (*entity.UserCanvas, error) {
+func (d *UserCanvasVersionDAO) AccessibleCanvas(ctx context.Context, db *gorm.DB, userID, canvasID string) (*entity.UserCanvas, error) {
 	var row entity.UserCanvas
-	err := accessibleCanvasQuery(ctx, userID, canvasID).
+	err := accessibleCanvasQuery(ctx, db, userID, canvasID).
 		Select("t_ai_user_canvases.id,t_ai_user_canvases.user_id,t_ai_user_canvases.permission").First(&row).Error
 	return &row, err
 }
@@ -67,28 +67,28 @@ type AgentCanvas struct {
 	DSL json.RawMessage `gorm:"column:dsl" json:"dsl"`
 }
 
-func accessibleCanvasQuery(ctx context.Context, userID, canvasID string) *gorm.DB {
-	return visibleCanvasQuery(ctx, userID).Where("t_ai_user_canvases.id = ?", canvasID)
+func accessibleCanvasQuery(ctx context.Context, db *gorm.DB, userID, canvasID string) *gorm.DB {
+	return visibleCanvasQuery(ctx, db, userID).Where("t_ai_user_canvases.id = ?", canvasID)
 }
 
-func visibleCanvasQuery(ctx context.Context, userID string) *gorm.DB {
-	return DB.WithContext(ctx).Model(&entity.UserCanvas{}).
+func visibleCanvasQuery(ctx context.Context, db *gorm.DB, userID string) *gorm.DB {
+	return db.WithContext(ctx).Model(&entity.UserCanvas{}).
 		Joins("JOIN t_ai_users AS owner ON owner.id = t_ai_user_canvases.user_id AND owner.status = ? AND owner.is_active = ?", "1", true).
 		Joins("JOIN t_ai_tenants AS tenant ON tenant.id = t_ai_user_canvases.user_id AND tenant.status = ?", "1").
 		Where("EXISTS (SELECT 1 FROM t_ai_users AS actor WHERE actor.id = ? AND actor.status = ? AND actor.is_active = ?)", userID, "1", true).
 		Where("t_ai_user_canvases.user_id = ? OR (t_ai_user_canvases.permission = ? AND EXISTS (SELECT 1 FROM t_ai_user_tenants AS membership WHERE membership.user_id = ? AND membership.tenant_id = t_ai_user_canvases.user_id AND membership.status = ? AND membership.role IN ?))", userID, "team", userID, "1", []string{"normal", "admin"})
 }
 
-func (d *UserCanvasVersionDAO) LoadAccessibleCanvas(ctx context.Context, userID, canvasID string) (*AgentCanvas, error) {
+func (d *UserCanvasVersionDAO) LoadAccessibleCanvas(ctx context.Context, db *gorm.DB, userID, canvasID string) (*AgentCanvas, error) {
 	var row AgentCanvas
-	err := accessibleCanvasQuery(ctx, userID, canvasID).Select("t_ai_user_canvases.*").First(&row).Error
+	err := accessibleCanvasQuery(ctx, db, userID, canvasID).Select("t_ai_user_canvases.*").First(&row).Error
 	return &row, err
 }
 
 // CountTenantDocuments follows the knowledgebase owner rather than the uploader.
-func (d *UserCanvasVersionDAO) CountTenantDocuments(ctx context.Context, tenantID string) (int64, error) {
+func (d *UserCanvasVersionDAO) CountTenantDocuments(ctx context.Context, db *gorm.DB, tenantID string) (int64, error) {
 	var count int64
-	err := DB.WithContext(ctx).Model(&entity.Document{}).
+	err := db.WithContext(ctx).Model(&entity.Document{}).
 		Joins("JOIN t_ai_knowledgebases AS kb ON kb.id = t_ai_documents.kb_id").Where("kb.tenant_id = ?", tenantID).Count(&count).Error
 	return count, err
 }
@@ -105,7 +105,8 @@ type SaveOrReplaceLatestVersionOptions struct {
 
 // SaveOrReplaceLatestTx runs under the parent lock held by mutateAgent. A
 // version error rolls back the canvas patch as well. Released rows are immutable.
-func (d *UserCanvasVersionDAO) SaveOrReplaceLatestTx(tx *gorm.DB, opts SaveOrReplaceLatestVersionOptions) (*entity.UserCanvasVersion, error) {
+func (d *UserCanvasVersionDAO) SaveOrReplaceLatestTx(ctx context.Context, tx *gorm.DB, opts SaveOrReplaceLatestVersionOptions) (*entity.UserCanvasVersion, error) {
+	tx = tx.WithContext(ctx)
 	var latest struct {
 		entity.UserCanvasVersion
 		DSL json.RawMessage `gorm:"column:dsl"`
@@ -166,14 +167,15 @@ func (d *UserCanvasVersionDAO) SaveOrReplaceLatestTx(tx *gorm.DB, opts SaveOrRep
 	if opts.KeepUnpublished <= 0 {
 		opts.KeepUnpublished = 20
 	}
-	if err := d.deleteAllUnpublishedExcessTx(tx, opts.UserCanvasID, opts.KeepUnpublished); err != nil {
+	if err := d.deleteAllUnpublishedExcessTx(ctx, tx, opts.UserCanvasID, opts.KeepUnpublished); err != nil {
 		return nil, err
 	}
 	return saved, nil
 }
 
 // deleteAllUnpublishedExcessTx keeps releases outside the draft budget.
-func (d *UserCanvasVersionDAO) deleteAllUnpublishedExcessTx(tx *gorm.DB, canvasID string, keep int) error {
+func (d *UserCanvasVersionDAO) deleteAllUnpublishedExcessTx(ctx context.Context, tx *gorm.DB, canvasID string, keep int) error {
+	tx = tx.WithContext(ctx)
 	var ids []string
 	if err := tx.Model(&entity.UserCanvasVersion{}).Where("user_canvas_id = ? AND release = ?", canvasID, false).
 		Order("create_time IS NULL, create_time DESC, id DESC").Pluck("id", &ids).Error; err != nil {

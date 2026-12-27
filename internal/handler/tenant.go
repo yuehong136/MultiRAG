@@ -190,7 +190,7 @@ func (h *TenantHandler) TenantList(c *gin.Context) {
 		return
 	}
 
-	tenantList, err := h.tenantService.GetTenantList(user.ID)
+	tenantList, err := h.tenantService.GetTenantList(c.Request.Context(), user.ID)
 	if err != nil {
 		common.ResponseWithCodeData(c, common.CodeExceptionError, false, err.Error())
 		return

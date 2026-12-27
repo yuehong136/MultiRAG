@@ -34,7 +34,7 @@ func (h *SystemHandler) ListAPIKeys(c *gin.Context) {
 
 	// Get user's tenant with owner role
 	userTenantDAO := dao.NewUserTenantDAO()
-	tenants, err := userTenantDAO.GetByUserIDAndRole(user.ID, "owner")
+	tenants, err := userTenantDAO.GetByUserIDAndRole(c.Request.Context(), dao.DB, user.ID, "owner")
 	if err != nil || len(tenants) == 0 {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Tenant not found")
 		return
@@ -60,7 +60,7 @@ func (h *SystemHandler) CreateKey(c *gin.Context) {
 
 	// Get user's tenant with owner role
 	userTenantDAO := dao.NewUserTenantDAO()
-	tenants, err := userTenantDAO.GetByUserIDAndRole(user.ID, "owner")
+	tenants, err := userTenantDAO.GetByUserIDAndRole(c.Request.Context(), dao.DB, user.ID, "owner")
 	if err != nil || len(tenants) == 0 {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Tenant not found")
 		return
@@ -95,7 +95,7 @@ func (h *SystemHandler) DeleteKey(c *gin.Context) {
 
 	// Get user's tenant with owner role
 	userTenantDAO := dao.NewUserTenantDAO()
-	tenants, err := userTenantDAO.GetByUserIDAndRole(user.ID, "owner")
+	tenants, err := userTenantDAO.GetByUserIDAndRole(c.Request.Context(), dao.DB, user.ID, "owner")
 	if err != nil || len(tenants) == 0 {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Tenant not found")
 		return

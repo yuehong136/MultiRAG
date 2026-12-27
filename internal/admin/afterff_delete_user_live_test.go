@@ -193,7 +193,7 @@ func afterFFDeleteUserFixture(t *testing.T) *afterFFDeleteFixture {
 		t.Helper()
 		key := "owned-delete-fixture-" + f.prefix + "-" + label
 		cfg.UserDefaultLLM.DefaultModels = server.DefaultModelsConfig{ChatModel: server.ModelConfig{Factory: "Groq", Name: "llama-3.3-70b-versatile", APIKey: key + "-chat", BaseURL: "https://owned.invalid/v1"}, EmbeddingModel: server.ModelConfig{Factory: "SiliconFlow", Name: "Qwen/Qwen3-Embedding-0.6B", APIKey: key + "-embedding", BaseURL: "https://owned.invalid/v1"}, ASRModel: server.ModelConfig{Factory: "Groq", Name: "whisper-large-v3", APIKey: key + "-asr", BaseURL: "https://owned.invalid/v1"}}
-		result, err := f.service.CreateUser(email, encryptedRegistrationPassword(t), "user")
+		result, err := f.service.CreateUser(t.Context(), email, encryptedRegistrationPassword(t), "user")
 		if err != nil || result == nil {
 			t.Fatal("actual admin registration failed", err)
 		}
@@ -359,7 +359,7 @@ func TestAfterFFAdminDeleteUserModernCredentialsSQL(t *testing.T) {
 	if f.snapshot() != before {
 		t.Fatal("active deletion denial changed SQL")
 	}
-	if err := f.service.UpdateUserActivateStatus(f.targetEmail, false); err != nil {
+	if err := f.service.UpdateUserActivateStatus(t.Context(), f.targetEmail, false); err != nil {
 		t.Fatal(err)
 	}
 	if code, err := service.NewModelProviderService().AddModelProvider(t.Context(), "OpenAI", f.target); code != common.CodeSuccess || err != nil {
@@ -381,7 +381,7 @@ func TestAfterFFAdminDeleteUserModelFailureRollsBackSQL(t *testing.T) {
 	for _, table := range []string{"tenant_model", "tenant_model_instance", "t_ai_user_tenants"} {
 		t.Run(table, func(t *testing.T) {
 			f := afterFFDeleteUserFixture(t)
-			if err := f.service.UpdateUserActivateStatus(f.targetEmail, false); err != nil {
+			if err := f.service.UpdateUserActivateStatus(t.Context(), f.targetEmail, false); err != nil {
 				t.Fatal(err)
 			}
 			before := f.snapshot()
@@ -428,7 +428,7 @@ func TestAfterFFAdminDeleteUserModelFailureRollsBackSQL(t *testing.T) {
 
 func TestAfterFFAdminDeleteUserFencesLateProviderSQL(t *testing.T) {
 	f := afterFFDeleteUserFixture(t)
-	if err := f.service.UpdateUserActivateStatus(f.targetEmail, false); err != nil {
+	if err := f.service.UpdateUserActivateStatus(t.Context(), f.targetEmail, false); err != nil {
 		t.Fatal(err)
 	}
 	paused, release := make(chan struct{}), make(chan struct{})

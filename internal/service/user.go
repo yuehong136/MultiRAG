@@ -110,7 +110,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 		return nil, common.CodeOperatingError, fmt.Errorf("Invalid email address: %s!", req.Email)
 	}
 
-	existUser, lookupErr := s.userDAO.GetByEmailWithContext(ctx, req.Email)
+	existUser, lookupErr := s.userDAO.GetByEmail(ctx, dao.DB, req.Email)
 	if lookupErr != nil && !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to check existing user.")
 	}
@@ -210,7 +210,7 @@ func (s *UserService) Login(ctx context.Context, req *LoginRequest) (*entity.Use
 		return nil, common.CodeForbidden, fmt.Errorf("password login is disabled")
 	}
 	// Get user by email (using username field as email)
-	user, err := s.userDAO.GetByEmailWithContext(ctx, req.Username)
+	user, err := s.userDAO.GetByEmail(ctx, dao.DB, req.Username)
 	if err != nil {
 		return nil, common.CodeAuthenticationError, fmt.Errorf("invalid email or password")
 	}
@@ -264,7 +264,7 @@ func (s *UserService) LoginByEmail(ctx context.Context, req *EmailLoginRequest) 
 	if server.GetConfig().Authentication.DisablePasswordLogin {
 		return nil, common.CodeForbidden, fmt.Errorf("password login is disabled")
 	}
-	user, err := s.userDAO.GetByEmailWithContext(ctx, req.Email)
+	user, err := s.userDAO.GetByEmail(ctx, dao.DB, req.Email)
 	if err != nil {
 		return nil, common.CodeAuthenticationError, fmt.Errorf("email: %s is not registered!", req.Email)
 	}
@@ -290,7 +290,7 @@ func (s *UserService) LoginByEmail(ctx context.Context, req *EmailLoginRequest) 
 
 // GetUserByID get user by ID
 func (s *UserService) GetUserByID(ctx context.Context, id uint) (*UserResponse, common.ErrorCode, error) {
-	user, err := s.userDAO.GetByID(ctx, id)
+	user, err := s.userDAO.GetByID(ctx, dao.DB, id)
 	if err != nil {
 		return nil, common.CodeNotFound, err
 	}
@@ -320,7 +320,7 @@ func (s *UserService) GetUserByToken(ctx context.Context, authorization string) 
 	var user *entity.User
 	var err error
 	if claims, jwtErr := utility.ParseUserJWT(authorization, secret); jwtErr == nil {
-		user, err = s.userDAO.GetByUserIDWithContext(ctx, claims.Subject)
+		user, err = s.userDAO.GetByUserID(ctx, dao.DB, claims.Subject)
 		if err == nil && (user == nil || !utility.MatchesUserSession(claims.ID, user.AccessToken)) {
 			return nil, common.CodeUnauthorized, fmt.Errorf("invalid user session")
 		}
@@ -330,7 +330,7 @@ func (s *UserService) GetUserByToken(ctx context.Context, authorization string) 
 		if decodeErr != nil || len(accessToken) < 32 {
 			return nil, common.CodeUnauthorized, fmt.Errorf("invalid authorization token")
 		}
-		user, err = s.userDAO.GetByAccessTokenWithContext(ctx, accessToken)
+		user, err = s.userDAO.GetByAccessToken(ctx, dao.DB, accessToken)
 	}
 	if err != nil || !validAuthenticatedUser(user) {
 		return nil, common.CodeUnauthorized, fmt.Errorf("invalid authorization user")
@@ -340,16 +340,16 @@ func (s *UserService) GetUserByToken(ctx context.Context, authorization string) 
 }
 
 // UpdateUserAccessToken updates user's access token
-func (s *UserService) UpdateUserAccessToken(user *entity.User, token string) error {
-	return s.userDAO.UpdateAccessToken(user, token)
+func (s *UserService) UpdateUserAccessToken(ctx context.Context, user *entity.User, token string) error {
+	return s.userDAO.UpdateAccessToken(ctx, dao.DB, user, token)
 }
 
 // Logout invalidates user's access token
-func (s *UserService) Logout(user *entity.User) (common.ErrorCode, error) {
+func (s *UserService) Logout(ctx context.Context, user *entity.User) (common.ErrorCode, error) {
 	// Invalidate token by setting it to an invalid value
 	// Similar to Python implementation: "INVALID_" + secrets.token_hex(16)
 	invalidToken := "INVALID_" + utility.GenerateToken()
-	err := s.UpdateUserAccessToken(user, invalidToken)
+	err := s.UpdateUserAccessToken(ctx, user, invalidToken)
 	if err != nil {
 		return common.CodeServerError, err
 	}
@@ -660,8 +660,8 @@ type UserTenantRelation struct {
 // Returns:
 //   - []*UserTenantRelation: list of user-tenant relationships
 //   - error: error if the operation fails, nil otherwise
-func (s *UserTenantService) GetUserTenantRelationByUserID(userID string) ([]*UserTenantRelation, error) {
-	relations, err := s.userTenantDAO.GetByUserID(userID)
+func (s *UserTenantService) GetUserTenantRelationByUserID(ctx context.Context, userID string) ([]*UserTenantRelation, error) {
+	relations, err := s.userTenantDAO.GetByUserID(ctx, dao.DB, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -712,7 +712,7 @@ func (s *UserService) GetUserByAPIToken(ctx context.Context, authorization strin
 	}
 
 	// Get user by tenant_id from API token (tenant_id equals the owner user's id)
-	user, err := s.userDAO.GetByTenantIDWithContext(ctx, userToken.TenantID)
+	user, err := s.userDAO.GetByTenantID(ctx, dao.DB, userToken.TenantID)
 	if err != nil {
 		return nil, common.CodeUnauthorized, fmt.Errorf("user not found for this access token")
 	}
@@ -756,7 +756,7 @@ func (s *UserService) GetUserByBetaAPIToken(ctx context.Context, authorization, 
 		if source != "search_detail" || boundID == "" || token.Beta != nil {
 			return nil, common.CodeUnauthorized, invalid
 		}
-		memberships, err := dao.NewUserTenantDAO().GetActiveByUserIDWithContext(ctx, token.TenantID)
+		memberships, err := dao.NewUserTenantDAO().GetActiveByUserID(ctx, dao.DB, token.TenantID)
 		if err != nil {
 			return nil, common.CodeServerError, err
 		}
@@ -779,7 +779,7 @@ func (s *UserService) GetUserByBetaAPIToken(ctx context.Context, authorization, 
 		}
 		return nil, common.CodeServerError, err
 	}
-	user, err := s.userDAO.GetByTenantIDWithContext(ctx, token.TenantID)
+	user, err := s.userDAO.GetByTenantID(ctx, dao.DB, token.TenantID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeServerError, err
 	}
@@ -794,7 +794,7 @@ func validAuthenticatedUser(user *entity.User) bool {
 }
 
 func (s *UserService) LoginAdmin(ctx context.Context, req *EmailLoginRequest) (*entity.User, common.ErrorCode, error) {
-	user, err := s.userDAO.GetByEmailWithContext(ctx, req.Email)
+	user, err := s.userDAO.GetByEmail(ctx, dao.DB, req.Email)
 	if err != nil || user.IsSuperuser == nil || !*user.IsSuperuser {
 		return nil, common.CodeForbidden, fmt.Errorf("only superuser can login admin system")
 	}

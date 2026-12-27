@@ -175,7 +175,7 @@ func (s *BotService) loadCanvas(ctx context.Context, tenantID, agentID string, r
 	if agentID == "" || tenantID == "" {
 		return nil, denied
 	}
-	row, err := s.canvasDAO.LoadAccessibleCanvas(ctx, tenantID, agentID)
+	row, err := s.canvasDAO.LoadAccessibleCanvas(ctx, dao.DB, tenantID, agentID)
 	if err != nil || row == nil || row.UserID != tenantID {
 		return nil, denied
 	}
@@ -270,7 +270,7 @@ func (s *UserService) GetUserByBotToken(ctx context.Context, authorization, dial
 			return nil, common.CodeUnauthorized, denied
 		}
 	}
-	user, err := s.userDAO.GetByTenantIDWithContext(ctx, row.TenantID)
+	user, err := s.userDAO.GetByTenantID(ctx, dao.DB, row.TenantID)
 	if err != nil || !activeUser(user) || user.AccessToken == nil || *user.AccessToken == "" {
 		return nil, common.CodeUnauthorized, denied
 	}

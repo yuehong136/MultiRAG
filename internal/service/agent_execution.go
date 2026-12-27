@@ -639,7 +639,7 @@ func (s *TaskService) cancelAgentTurn(ctx context.Context, actorID, sessionID, r
 	if record.ActorID != actorID || record.SessionID != sessionID {
 		return ErrTaskForbidden
 	}
-	row, err := dao.NewUserCanvasVersionDAO().AccessibleCanvas(ctx, actorID, record.CanvasID)
+	row, err := dao.NewUserCanvasVersionDAO().AccessibleCanvas(ctx, dao.DB, actorID, record.CanvasID)
 	if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && row.UserID != record.TenantID {
 		return ErrTaskForbidden
 	}

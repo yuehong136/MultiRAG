@@ -53,7 +53,7 @@ func (s *StatsService) GetStats(ctx context.Context, userID string, from, to tim
 		if *canvasID == "" {
 			return nil, common.CodeArgumentError, errors.New("canvas_id is required")
 		}
-		owners, err := s.userTenantDAO.GetTenantIDsByUserID(userID)
+		owners, err := s.userTenantDAO.GetTenantIDsByUserID(ctx, dao.DB, userID)
 		if err != nil {
 			return nil, common.CodeServerError, errors.New("Unable to read agents.")
 		}

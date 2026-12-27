@@ -211,7 +211,7 @@ func TestAfterFFAdminRegistrationSQL(t *testing.T) {
 	}
 	triggerCreated = true
 	before := snapshot()
-	if result, err := NewService().CreateUser(failedEmail, encryptedRegistrationPassword(t), "user"); err == nil || !strings.Contains(err.Error(), "owned-root-failure") || result != nil {
+	if result, err := NewService().CreateUser(t.Context(), failedEmail, encryptedRegistrationPassword(t), "user"); err == nil || !strings.Contains(err.Error(), "owned-root-failure") || result != nil {
 		t.Fatal("expected injected root-folder registration failure", err)
 	}
 	if snapshot() != before {
@@ -226,7 +226,7 @@ func TestAfterFFAdminRegistrationSQL(t *testing.T) {
 	}
 	triggerCreated = false
 
-	result, err := NewService().CreateUser(successEmail, encryptedRegistrationPassword(t), "user")
+	result, err := NewService().CreateUser(t.Context(), successEmail, encryptedRegistrationPassword(t), "user")
 	if err != nil || result == nil {
 		t.Fatal("admin registration with catalog-backed ASR failed", err)
 	}

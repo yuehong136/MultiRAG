@@ -101,7 +101,7 @@ func (m *ModelProviderService) AddModelProvider(ctx context.Context, providerNam
 	}
 	providerName = catalog.Name
 
-	tenants, err := m.userTenantDAO.GetByUserIDAndRoleWithContext(ctx, userID, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, userID, "owner")
 	if err != nil {
 		return common.CodeServerError, err
 	}
@@ -362,7 +362,7 @@ func (m *ModelProviderService) CreateProviderInstance(ctx context.Context, provi
 func (m *ModelProviderService) ListProviderInstances(ctx context.Context, providerName, userID string) ([]map[string]interface{}, common.ErrorCode, error) {
 
 	// Get tenant ID from user
-	tenants, err := m.userTenantDAO.GetByUserIDAndRoleWithContext(ctx, userID, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, userID, "owner")
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -418,7 +418,7 @@ func instanceProjection(provider *entity.TenantModelProvider, instance *entity.T
 func (m *ModelProviderService) ShowProviderInstance(ctx context.Context, providerName, instanceName, userID string) (map[string]interface{}, common.ErrorCode, error) {
 
 	// Get tenant ID from user
-	tenants, err := m.userTenantDAO.GetByUserIDAndRoleWithContext(ctx, userID, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, userID, "owner")
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -452,7 +452,7 @@ func (m *ModelProviderService) ShowInstanceBalance(ctx context.Context, provider
 	}
 
 	// Get tenant ID from user
-	tenants, err := m.userTenantDAO.GetByUserIDAndRoleWithContext(ctx, userID, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, userID, "owner")
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -1107,7 +1107,7 @@ func (m *ModelProviderService) DropInstanceModels(ctx context.Context, providerN
 
 func (m *ModelProviderService) ListInstanceModels(ctx context.Context, providerName, instanceName, userID string) ([]map[string]interface{}, error) {
 	// Get tenant ID from user
-	tenants, err := m.userTenantDAO.GetByUserIDAndRoleWithContext(ctx, userID, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, userID, "owner")
 	if err != nil {
 		return nil, err
 	}

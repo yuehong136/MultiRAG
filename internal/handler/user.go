@@ -238,7 +238,7 @@ func (h *UserHandler) Logout(c *gin.Context) {
 
 	audit.userID = user.ID
 	// Logout user
-	code, err = h.userService.Logout(user)
+	code, err = h.userService.Logout(c.Request.Context(), user)
 	if err != nil {
 		audit.respondFailure(c, code, err)
 		return

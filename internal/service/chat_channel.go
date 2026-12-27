@@ -151,7 +151,7 @@ func (s *ChatChannelService) accessible(ctx context.Context, userID, channelID s
 	if channel.Managed {
 		return nil, false, nil
 	}
-	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(userID)
+	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(ctx, dao.DB, userID)
 	if err != nil {
 		return nil, false, err
 	}

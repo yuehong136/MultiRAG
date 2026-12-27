@@ -458,7 +458,7 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 	}
 	checkPipelineCounts(`[{"count":1,"tag":"a"},{"count":1,"tag":"ingestion"}]`)
 	for category, want := range map[string]int{"": 4, "agent_canvas": 2, "dataflow_canvas": 2} {
-		result, err := dao.NewUserCanvasDAO().GetList("foreign", 0, 0, "id", true, "", "", category, "")
+		result, err := dao.NewUserCanvasDAO().GetList(t.Context(), dao.DB, "foreign", 0, 0, "id", true, "", "", category, "")
 		if err != nil || len(result) != want {
 			t.Fatal(category, result, err)
 		}

@@ -234,7 +234,7 @@ func (s *DocumentFileService) GetDocumentArtifact(ctx context.Context, userID, f
 		if err != nil {
 			return nil, err
 		}
-		_, err = dao.NewUserCanvasVersionDAO().AccessibleCanvas(ctx, userID, conversation.DialogID)
+		_, err = dao.NewUserCanvasVersionDAO().AccessibleCanvas(ctx, s.db, userID, conversation.DialogID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrDocumentFileUnavailable
 		}

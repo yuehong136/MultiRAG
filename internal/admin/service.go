@@ -103,11 +103,11 @@ func NewService() *Service {
 }
 
 // Logout user logout
-func (s *Service) Logout(user interface{}) error {
+func (s *Service) Logout(ctx context.Context, user interface{}) error {
 	// Invalidate token by setting it to INVALID_ prefix
 	if u, ok := user.(*entity.User); ok {
 		invalidToken := "INVALID_" + generateRandomHex(16)
-		return s.userDAO.UpdateAccessToken(u, invalidToken)
+		return s.userDAO.UpdateAccessToken(ctx, dao.DB, u, invalidToken)
 	}
 	return nil
 }
@@ -135,8 +135,8 @@ func (s *Service) ListTasks(ctx context.Context) ([]map[string]interface{}, erro
 }
 
 // GetUserByToken get user by access token
-func (s *Service) GetUserByToken(token string) (*entity.User, error) {
-	user, err := s.userDAO.GetByAccessToken(token)
+func (s *Service) GetUserByToken(ctx context.Context, token string) (*entity.User, error) {
+	user, err := s.userDAO.GetByAccessToken(ctx, dao.DB, token)
 	if err != nil {
 		return nil, ErrInvalidToken
 	}
@@ -161,7 +161,7 @@ func generateRandomHex(n int) string {
 
 // ListUsers list all users
 func (s *Service) ListUsers(ctx context.Context, filter dao.UserListFilter) ([]map[string]interface{}, error) {
-	users, err := s.userDAO.List(ctx, filter)
+	users, err := s.userDAO.List(ctx, dao.DB, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -188,13 +188,13 @@ func (s *Service) ListUsers(ctx context.Context, filter dao.UserListFilter) ([]m
 // Returns:
 //   - map[string]interface{}: user information without password
 //   - error: error message
-func (s *Service) CreateUser(username, password, role string) (map[string]interface{}, error) {
+func (s *Service) CreateUser(ctx context.Context, username, password, role string) (map[string]interface{}, error) {
 	emailRegex := regexp.MustCompile(`^[\w\._-]+@([\w_-]+\.)+[\w-]{2,}$`)
 	if !emailRegex.MatchString(username) {
 		return nil, fmt.Errorf("Invalid email address: %s!", username)
 	}
 
-	existUser, _ := s.userDAO.GetByEmail(username)
+	existUser, _ := s.userDAO.GetByEmail(ctx, dao.DB, username)
 	if existUser != nil {
 		return nil, fmt.Errorf("User '%s' already exists", username)
 	}
@@ -230,7 +230,7 @@ func (s *Service) CreateUser(username, password, role string) (map[string]interf
 	}
 
 	// Start transaction for creating user and related data
-	tx := dao.DB.Begin()
+	tx := dao.DB.WithContext(ctx).Begin()
 	if tx.Error != nil {
 		return nil, fmt.Errorf("failed to begin transaction: %w", tx.Error)
 	}
@@ -391,7 +391,7 @@ func (s *Service) DeleteUser(ctx context.Context, username string) (*DeleteUserR
 		Username:       username,
 		DeletedDetails: []string{fmt.Sprintf("Drop user: %s", username)},
 	}
-	userList, err := s.userDAO.ListByEmail(username)
+	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
 	if err != nil || len(userList) == 0 {
 		return nil, fmt.Errorf("User '%s' not found", username)
 	}
@@ -708,8 +708,8 @@ func deleteOwnedTenantModelRows(tx *gorm.DB, tenantIDs []string) error {
 //
 // Returns:
 //   - error: error message
-func (s *Service) ChangePassword(username, newPassword string) error {
-	userList, err := s.userDAO.ListByEmail(username)
+func (s *Service) ChangePassword(ctx context.Context, username, newPassword string) error {
+	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
 	if err != nil || len(userList) == 0 {
 		return fmt.Errorf("User '%s' not found", username)
 	}
@@ -737,7 +737,7 @@ func (s *Service) ChangePassword(username, newPassword string) error {
 		return fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	result := dao.DB.Model(&entity.User{}).Where("id = ? AND account_kind <> ?", user.ID, "external").Updates(map[string]any{"password": hashedPassword, "access_token": "INVALID_" + utility.GenerateToken()})
+	result := dao.DB.WithContext(ctx).Model(&entity.User{}).Where("id = ? AND account_kind <> ?", user.ID, "external").Updates(map[string]any{"password": hashedPassword, "access_token": "INVALID_" + utility.GenerateToken()})
 	if result.Error != nil || result.RowsAffected != 1 {
 		return fmt.Errorf("unable to update password")
 	}
@@ -752,8 +752,8 @@ func (s *Service) ChangePassword(username, newPassword string) error {
 //
 // Returns:
 //   - error: error message
-func (s *Service) UpdateUserActivateStatus(username string, isActive bool) error {
-	userList, err := s.userDAO.ListByEmail(username)
+func (s *Service) UpdateUserActivateStatus(ctx context.Context, username string, isActive bool) error {
+	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
 	if err != nil || len(userList) == 0 {
 		return fmt.Errorf("User '%s' not found", username)
 	}
@@ -770,7 +770,7 @@ func (s *Service) UpdateUserActivateStatus(username string, isActive bool) error
 
 	user.IsActive = isActive
 
-	if err := s.userDAO.Update(user); err != nil {
+	if err := s.userDAO.Update(ctx, dao.DB, user); err != nil {
 		return fmt.Errorf("failed to update user: %w", err)
 	}
 
@@ -783,8 +783,8 @@ func (s *Service) UpdateUserActivateStatus(username string, isActive bool) error
 //
 // Returns:
 //   - error: error message
-func (s *Service) GrantAdmin(username string) error {
-	userList, err := s.userDAO.ListByEmail(username)
+func (s *Service) GrantAdmin(ctx context.Context, username string) error {
+	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
 	if err != nil || len(userList) == 0 {
 		return fmt.Errorf("User '%s' not found", username)
 	}
@@ -802,7 +802,7 @@ func (s *Service) GrantAdmin(username string) error {
 	isSuperuser := true
 	user.IsSuperuser = &isSuperuser
 
-	if err := s.userDAO.Update(user); err != nil {
+	if err := s.userDAO.Update(ctx, dao.DB, user); err != nil {
 		return fmt.Errorf("failed to update user: %w", err)
 	}
 
@@ -815,8 +815,8 @@ func (s *Service) GrantAdmin(username string) error {
 //
 // Returns:
 //   - error: error message
-func (s *Service) RevokeAdmin(username string) error {
-	userList, err := s.userDAO.ListByEmail(username)
+func (s *Service) RevokeAdmin(ctx context.Context, username string) error {
+	userList, err := s.userDAO.ListByEmail(ctx, dao.DB, username)
 	if err != nil || len(userList) == 0 {
 		return fmt.Errorf("User '%s' not found", username)
 	}
@@ -834,7 +834,7 @@ func (s *Service) RevokeAdmin(username string) error {
 	isSuperuser := false
 	user.IsSuperuser = &isSuperuser
 
-	if err := s.userDAO.Update(user); err != nil {
+	if err := s.userDAO.Update(ctx, dao.DB, user); err != nil {
 		return fmt.Errorf("failed to update user: %w", err)
 	}
 
@@ -846,13 +846,13 @@ func (s *Service) RevokeAdmin(username string) error {
 // ListUserAPITokens get user API tokens
 func (s *Service) ListUserAPITokens(ctx context.Context, username string) ([]map[string]interface{}, error) {
 	// 1. Get user details
-	user, err := s.userDAO.GetByEmailWithContext(ctx, username)
+	user, err := s.userDAO.GetByEmail(ctx, dao.DB, username)
 	if err != nil {
 		return nil, fmt.Errorf("user not found: %w", err)
 	}
 
 	// 2. Get user's tenants
-	userTenants, err := s.userTenantDAO.GetByUserIDAndRoleWithContext(ctx, user.ID, "owner")
+	userTenants, err := s.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, user.ID, "owner")
 	if err != nil || len(userTenants) != 1 {
 		return nil, fmt.Errorf("tenant not found")
 	}
@@ -887,13 +887,13 @@ func (s *Service) ListUserAPITokens(ctx context.Context, username string) ([]map
 // GenerateUserAPIToken generate API token for user
 func (s *Service) GenerateUserAPIToken(ctx context.Context, username string) (map[string]interface{}, error) {
 	// 1. Get user details
-	user, err := s.userDAO.GetByEmailWithContext(ctx, username)
+	user, err := s.userDAO.GetByEmail(ctx, dao.DB, username)
 	if err != nil {
 		return nil, fmt.Errorf("user not found: %w", err)
 	}
 
 	// 2. Get user's tenants
-	userTenants, err := s.userTenantDAO.GetByUserIDAndRoleWithContext(ctx, user.ID, "owner")
+	userTenants, err := s.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, user.ID, "owner")
 	if err != nil || len(userTenants) != 1 {
 		return nil, fmt.Errorf("tenant not found")
 	}
@@ -929,13 +929,13 @@ func (s *Service) GenerateUserAPIToken(ctx context.Context, username string) (ma
 // DeleteUserAPIToken delete user API token
 func (s *Service) DeleteUserAPIToken(ctx context.Context, username, key string) error {
 	// 1. Get user details
-	user, err := s.userDAO.GetByEmailWithContext(ctx, username)
+	user, err := s.userDAO.GetByEmail(ctx, dao.DB, username)
 	if err != nil {
 		return fmt.Errorf("user not found: %w", err)
 	}
 
 	// 2. Get user's tenants
-	userTenants, err := s.userTenantDAO.GetByUserIDAndRoleWithContext(ctx, user.ID, "owner")
+	userTenants, err := s.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, user.ID, "owner")
 	if err != nil || len(userTenants) != 1 {
 		return fmt.Errorf("tenant not found")
 	}

@@ -50,7 +50,7 @@ func (m *ModelProviderService) userTaskReader(ctx context.Context, provider, ins
 	if m.providerManager == nil {
 		return nil, nil, common.CodeServerError, fmt.Errorf("model providers are not initialized")
 	}
-	tenants, err := m.userTenantDAO.GetByUserIDAndRoleWithContext(ctx, user, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, user, "owner")
 	if err != nil {
 		return nil, nil, common.CodeServerError, err
 	}

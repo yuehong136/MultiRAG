@@ -82,7 +82,7 @@ func TestPipelineExecutor_DefaultLoadDSL_UsesUserCanvas(t *testing.T) {
 	defer cleanup()
 
 	dslMap := entity.JSONMap{"dsl": map[string]any{"graph": map[string]any{"nodes": []any{}, "edges": []any{}}}}
-	if err := dao.NewUserCanvasDAO().Create(&entity.UserCanvas{ID: "canvas-1", UserID: "tenant-1", Permission: "me", CanvasCategory: "dataflow_canvas", DSL: dslMap}); err != nil {
+	if err := dao.NewUserCanvasDAO().Create(t.Context(), dao.DB, &entity.UserCanvas{ID: "canvas-1", UserID: "tenant-1", Permission: "me", CanvasCategory: "dataflow_canvas", DSL: dslMap}); err != nil {
 		t.Fatalf("create user canvas: %v", err)
 	}
 
@@ -862,7 +862,7 @@ func TestPipelineCanvasOwnershipAndSnapshot(t *testing.T) {
 		{ID: "wrong", UserID: task.Tenant.ID, CanvasCategory: "agent_canvas", DSL: entity.JSONMap{}},
 		{ID: "foreign", UserID: "other", CanvasCategory: "dataflow_canvas", DSL: entity.JSONMap{}},
 	} {
-		if err := dao.NewUserCanvasDAO().Create(&c); err != nil {
+		if err := dao.NewUserCanvasDAO().Create(t.Context(), dao.DB, &c); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := svc.loadDSLFunc(t.Context(), c.ID); err == nil {
@@ -920,7 +920,7 @@ func TestPipelineQueuedRunRejectsChangedParametersAndDefinition(t *testing.T) {
 	task := makeTaskCtx()
 	task.Doc.ParserConfig = entity.JSONMap{"Parser": map[string]any{"pdf": map[string]any{"remove_toc": false}}}
 	dsl := entity.JSONMap{"components": map[string]any{"saved": true}}
-	if err := dao.NewUserCanvasDAO().Create(&entity.UserCanvas{ID: "owned", UserID: task.Tenant.ID, CanvasCategory: "dataflow_canvas", DSL: dsl}); err != nil {
+	if err := dao.NewUserCanvasDAO().Create(t.Context(), dao.DB, &entity.UserCanvas{ID: "owned", UserID: task.Tenant.ID, CanvasCategory: "dataflow_canvas", DSL: dsl}); err != nil {
 		t.Fatal(err)
 	}
 	svc := mustNewPipelineExecutor(t, task, "owned", 0, 0)
