@@ -19,6 +19,50 @@ from tests.support.document_parse_retirement import parse_api as parse_api
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
 
 
+def test_pipeline_counts_distinct_indexed_chunks(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.flow.pipeline import Pipeline
+    from core.svr import task_executor as worker
+
+    env = ingest_api
+    doc_id = env["b"]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(Document).where(Document.id == doc_id).values(pipeline_id=env["canvas"]))
+        db.commit()
+    assert post(env, [doc_id])["code"] == 0
+    task_id = tasks(env, doc_id)[0]["id"]
+
+    async def pipeline_output(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"chunks": [{"text": text, "q_768_vec": [1.0] * 768} for text in ["x", "y", "x", "z", "y"]], "embedding_token_consumption": 17}
+
+    class Encoder:
+        max_length = 128
+
+        def encode(self, texts: list[str]) -> tuple[list[list[float]], int]:
+            assert texts == ["ok"]
+            return [[1.0] * 768], 0
+
+    monkeypatch.setattr(worker, "get_model_config_by_type_and_name", lambda *args: {})
+    monkeypatch.setattr(worker, "LLMBundle", lambda *args, **kwargs: Encoder())
+    monkeypatch.setattr(Pipeline, "run", pipeline_output)
+    monkeypatch.setattr(worker.settings, "DOC_BULK_SIZE", 2)
+    settings.docStoreConn.create_idx(env["collection"], env["kb"], 768)
+    with Session(env["engine"]) as db:
+        task = TaskService.get_task(db, task_id)
+        assert task is not None
+        task.update(task_type="dataflow", dataflow_id=env["canvas"], file=None)
+        asyncio.run(worker.do_handle_task(db, task))
+    rows = index_snapshot(env)
+    assert sorted(row["content_with_weight"] for row in rows) == ["x", "y", "z"]
+    ids = {row["pk"] for row in rows}
+    assert len(ids) == 3 and all(ids)
+    with Session(env["engine"]) as db:
+        doc, kb, task_row = db.get(Document, doc_id), db.get(Knowledgebase, env["kb"]), db.get(Task, task_id)
+        assert doc is not None and kb is not None and task_row is not None
+        assert (doc.chunk_num, doc.token_num, kb.chunk_num, kb.token_num) == (3, 17, 3, 17)
+        assert task_row.progress == 1 and set(task_row.chunk_ids.split()) == ids
+    evidence(env, "distinct-pipeline-chunks", {"chunks": sorted(ids), "tokens": 17})
+
+
 @pytest.mark.parametrize("path", ["classic", "classic_blank", "dataflow"])
 def test_embedding_batches_preserve_stored_vectors_and_token_ledgers(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, path: str) -> None:
     import numpy as np
