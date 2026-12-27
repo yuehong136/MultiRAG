@@ -1580,9 +1580,9 @@ func (m *ModelProviderService) getModelConfigFromProviderInstance(ctx context.Co
 		if extraErr != nil {
 			return nil, "", nil, extraErr
 		}
-		endpoint := extra.BaseURL
-		if endpoint == "" {
-			endpoint = providerInfo.URL[extra.Region]
+		endpoint, endpointErr := extra.endpoint(providerInfo)
+		if endpointErr != nil {
+			return nil, "", nil, endpointErr
 		}
 		*identity, err = resolvedEmbeddingIdentity(driver, providerInfo.Name, name, endpoint, extra.Region, config)
 		if err != nil {
@@ -1635,10 +1635,20 @@ func (m *ModelProviderService) bindLegacyModelConfig(ctx context.Context, name s
 		return nil, "", nil, fmt.Errorf("model API key is missing")
 	}
 	urls := providerInfo.URL
-	if legacy.APIBase != nil && *legacy.APIBase != "" {
-		extra, err := decodeProviderInstanceExtra(`{"region":"default","base_url":` + strconv.Quote(*legacy.APIBase) + `}`)
+	if providerInfo.Name == modelModule.AIMLAPIProvider || (legacy.APIBase != nil && *legacy.APIBase != "") {
+		var base string
+		if legacy.APIBase != nil {
+			base = *legacy.APIBase
+		}
+		extra, err := decodeProviderInstanceExtra(`{"region":"default","base_url":` + strconv.Quote(base) + `}`)
 		if err != nil {
 			return nil, "", nil, err
+		}
+		if providerInfo.Name == modelModule.AIMLAPIProvider {
+			extra.BaseURL, err = extra.endpoint(providerInfo)
+			if err != nil {
+				return nil, "", nil, err
+			}
 		}
 		urls = map[string]string{"default": extra.BaseURL}
 	}

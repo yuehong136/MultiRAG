@@ -81,6 +81,22 @@ func validHunyuanEndpoint(provider *models.Provider, extra *providerInstanceExtr
 	return true
 }
 
+// An explicit instance URL, including the official one, takes precedence over
+// operator defaults. Embedding cache identities use the same resolved URL.
+func (extra providerInstanceExtra) endpoint(provider *models.Provider) (string, error) {
+	if provider.Name == models.AIMLAPIProvider {
+		base := models.AIMLAPIEndpoint(extra.BaseURL)
+		if !validDiscoveryURL(base, true) {
+			return "", fmt.Errorf("invalid AIMLAPI endpoint")
+		}
+		return base, nil
+	}
+	if extra.BaseURL != "" {
+		return extra.BaseURL, nil
+	}
+	return provider.URL[extra.Region], nil
+}
+
 func instanceModelDriver(provider *models.Provider, instance *entity.TenantModelInstance, factories ...models.DriverFactory) (models.ModelDriver, *models.APIConfig, error) {
 	if provider == nil || instance == nil {
 		return nil, nil, fmt.Errorf("provider not found")
@@ -95,9 +111,9 @@ func instanceModelDriver(provider *models.Provider, instance *entity.TenantModel
 	if provider.Name == "Tencent Hunyuan" && !validHunyuanEndpoint(provider, extra) {
 		return nil, nil, fmt.Errorf("Hunyuan endpoint conflicts with region")
 	}
-	baseURL := extra.BaseURL
-	if baseURL == "" {
-		baseURL = provider.URL[extra.Region]
+	baseURL, err := extra.endpoint(provider)
+	if err != nil {
+		return nil, nil, err
 	}
 	if strings.TrimSpace(baseURL) == "" && !strings.EqualFold(provider.Name, "Bedrock") {
 		return nil, nil, fmt.Errorf("model base URL is missing")
