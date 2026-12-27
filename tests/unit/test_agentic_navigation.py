@@ -1,5 +1,6 @@
 """Published topology narrows evidence; it never grants access to new documents."""
 
+import asyncio
 import json
 from functools import partial
 from types import SimpleNamespace
@@ -12,9 +13,9 @@ from core.advanced_rag import RAGTools
 from core.advanced_rag.harness.agent import ResearchToolSession, research_agent_loop
 from core.advanced_rag.harness.config import get_mode
 from core.advanced_rag.harness.tools.exploration import wiki_query
-from core.advanced_rag.harness.tools.navigation import catalog_navigate, dataset_navigate
+from core.advanced_rag.harness.tools.navigation import dataset_navigation_by_tree, ontology_navigate
 from core.advanced_rag.harness.types import ClaimTarget, Row
-from core.advanced_rag.knowlege_compile.dataset_nav import search_dataset_nav
+from core.advanced_rag.knowlege_compile.dataset_nav import navigation_groups, search_dataset_nav
 from core.utils.compilation_index import CompilationIndex
 
 
@@ -50,7 +51,7 @@ class Turn:
         return {"chunks": chunks, "doc_aggs": [{"doc_id": "book"}] if chunks else [], "total": len(chunks)}
 
 
-@pytest.mark.parametrize(("kind", "name"), [("tree", "catalog_navigate"), ("raptor_graph", "catalog_navigate"), ("mind_map", "mindmap_navigate")])
+@pytest.mark.parametrize(("kind", "name"), [("tree", "ontology_navigate"), ("raptor_graph", "ontology_navigate"), ("mind_map", "mindmap_navigate")])
 async def test_outline_matches_entity_ids_and_aliases_and_never_publishes_a_generated_answer(kind: str, name: str) -> None:
     payload = {
         "entities": [
@@ -144,7 +145,7 @@ async def test_cache_cannot_broaden_a_source_request_or_accept_unrequested_chunk
 
 async def test_keyword_miss_excludes_all_sources_and_never_replaces_them_with_a_summary() -> None:
     turn = Turn([published("graph", "tree", knowledge_graph_kwd="graph", content_with_weight='{"entities":[{"name":"River","source_chunk_ids":["origin"]}]}')])
-    assert await catalog_navigate(turn.tools, "River", "piers") == {"chunks": [], "doc_aggs": [], "total": 0}
+    assert await ontology_navigate(turn.tools, "River", "piers") == {"chunks": [], "doc_aggs": [], "total": 0}
     assert len(turn.calls) == 1
 
 
@@ -152,7 +153,7 @@ async def test_empty_graph_references_win_over_a_broader_document_summary() -> N
     graph = published("graph", "tree", knowledge_graph_kwd="graph", content_with_weight='{"entities":[{"name":"River","source_chunk_ids":[]}]}')
     summary = published("summary", "dataset_nav", knowledge_graph_kwd="entity", content_with_weight='{"description":"River"}')
     turn = Turn([graph, summary])
-    assert not (await catalog_navigate(turn.tools, "River"))["chunks"]
+    assert not (await ontology_navigate(turn.tools, "River"))["chunks"]
     assert not turn.calls
 
 
@@ -184,7 +185,7 @@ async def test_dense_document_summary_does_not_hide_an_unembedded_raptor_outline
     summary = published("summary", "dataset_nav", knowledge_graph_kwd="entity", content_with_weight='{"description":"River"}', q_2_vec=[1.0, 0.0])
     graph = published("graph", "raptor_graph", content_with_weight='{"entities":[{"name":"河流","source_chunk_ids":["origin"]}]}')
     turn = Turn([summary, graph], embedding=SimpleNamespace(encode_queries=lambda _: ([1.0, 0.0], 0)))
-    assert (await catalog_navigate(turn.tools, "这条河流的名字是什么？"))["chunks"][0]["chunk_id"] == "origin"
+    assert (await ontology_navigate(turn.tools, "这条河流的名字是什么？"))["chunks"][0]["chunk_id"] == "origin"
     assert len(turn.calls) == 1 and turn.calls[0]["chunk_ids"] == ["origin"]
 
 
@@ -239,13 +240,13 @@ def test_claim_tools_require_a_published_map_and_eligible_mode(kind: str, datase
     turn = Turn([published("id", kind)] if kind else [])
     for depth in (2, 3, 4):
         turn.tools.mode = get_mode(depth)
-        assert "dataset_navigate" not in ResearchToolSession(turn.tools).names
-        assert "dataset_navigate" not in ResearchToolSession(turn.tools, ClaimTarget("", " ")).names
+        assert "dataset_navigation_by_tree" not in ResearchToolSession(turn.tools).names
+        assert "dataset_navigation_by_tree" not in ResearchToolSession(turn.tools, ClaimTarget("", " ")).names
         session = ResearchToolSession(turn.tools, ClaimTarget("Where", "River"))
-        assert ("dataset_navigate" in session.names) == (depth >= 3 and dataset)
-        assert ("catalog_navigate" in session.names) == (depth >= 3 and catalog)
+        assert ("dataset_navigation_by_tree" in session.names) == (depth >= 3 and dataset)
+        assert ("ontology_navigate" in session.names) == (depth >= 3 and catalog)
         if depth >= 3 and dataset and catalog:
-            assert session.names.index("dataset_navigate") < session.names.index("catalog_navigate")
+            assert session.names.index("dataset_navigation_by_tree") < session.names.index("ontology_navigate")
 
 
 async def test_map_narrows_then_reads_visible_evidence_and_never_emits_cluster_text() -> None:
@@ -268,11 +269,11 @@ async def test_map_narrows_then_reads_visible_evidence_and_never_emits_cluster_t
     tools.callback = record
     claim = ClaimTarget("Which?", "River")
     session = ResearchToolSession(tools, claim)
-    assert "Invalid" in await session.tool_call_async("dataset_navigate", {"topic": "River", "doc_scope": ["elsewhere"]})
-    assert "Invalid" in await session.tool_call_async("dataset_navigate", {"topic": " "})
+    assert "Invalid" in await session.tool_call_async("dataset_navigation_by_tree", {"topic": "River", "doc_scope": ["elsewhere"]})
+    assert "Invalid" in await session.tool_call_async("dataset_navigation_by_tree", {"topic": " "})
     assert not calls
     turn.answers = [
-        {"tool": "dataset_navigate", "arguments": {"topic": "River", "keywords": "Visible"}},
+        {"tool": "dataset_navigation_by_tree", "arguments": {"topic": "River", "keywords": "Visible"}},
         {"is_sufficient": True, "answer": "hint only", "relevant_entities": ["e0"]},
         {"tool": "generate_report"},
     ]
@@ -296,14 +297,14 @@ async def test_map_route_does_not_retry_empty_scoped_reads_or_override_explicit_
     docs = [str(i) for i in range(11)]
     cluster = published("group", "dataset_nav", doc_id="kb", type_kwd="nav_cluster", doc_ids_kwd=docs, content_with_weight='{"description":"River"}')
     tools = RAGTools(None, {}, partial(retrieve, kb_ids=["kb"], kb_names=["library"], tenant_id=["owner"]), reader_id="member", compilation={"kb": [cluster, nav_leaf("10", "River bridge")]})
-    assert not (await dataset_navigate(tools, "River bridge"))["chunks"]
+    assert not (await dataset_navigation_by_tree(tools, "River bridge"))["chunks"]
     assert len(calls) == 1 and calls[0]["doc_ids"] == ["10", *docs[:7]]
-    assert not (await dataset_navigate(tools, "River", doc_scope=[]))["chunks"] and len(calls) == 1
-    await dataset_navigate(tools, "River", doc_scope=["9"])
+    assert not (await dataset_navigation_by_tree(tools, "River", doc_scope=[]))["chunks"] and len(calls) == 1
+    await dataset_navigation_by_tree(tools, "River", doc_scope=["9"])
     assert calls[-1]["doc_ids"] == ["9"]
-    await dataset_navigate(tools, "unmatched")
+    await dataset_navigation_by_tree(tools, "unmatched")
     assert "doc_ids" not in calls[-1]
-    await dataset_navigate(Turn([], docs=[]).tools, "River")
+    await dataset_navigation_by_tree(Turn([], docs=[]).tools, "River")
     assert len(calls) == 3
 
 
@@ -320,6 +321,162 @@ async def test_map_miss_never_reuses_a_cache_or_asks_for_an_outline() -> None:
         return {"chunks": chunks, "doc_aggs": [], "total": len(chunks)}
 
     tools = RAGTools(turn, {}, partial(retrieve, kb_ids=["kb"], kb_names=["library"], tenant_id=["owner"], filter_exp="allowed"), reader_id="member", compilation=turn.tools.compilation)
-    assert len((await dataset_navigate(tools, "River"))["chunks"]) == 2
-    assert not (await dataset_navigate(tools, "River"))["chunks"]
+    assert len((await dataset_navigation_by_tree(tools, "River"))["chunks"]) == 2
+    assert not (await dataset_navigation_by_tree(tools, "River"))["chunks"]
     assert not turn.prompts and len(calls) == 2
+
+
+def cluster(key: str, parent: str, docs: list[str]) -> Row:
+    return published(key, "dataset_nav", doc_id="kb", type_kwd="nav_cluster", doc_ids_kwd=docs, name=key, parent_kwd=parent, content_with_weight='{"description":"River PRIVATE summary"}')
+
+
+def test_published_navigation_page_checks_cycles_parent_membership_and_limits() -> None:
+    index = CompilationIndex("owner", "kb", "lib")
+    rows = [
+        cluster("first", "root", ["a", "b"]),
+        cluster("inner", "first", ["a"]),
+        {**cluster("loop", "inner", ["a"]), "name": "first"},
+        nav_leaf("a", parent_kwd="inner"),
+        nav_leaf("b", parent_kwd="inner"),
+        nav_leaf("hidden", parent_kwd="first"),
+        cluster("orphan", "absent", ["c"]),
+        nav_leaf("c", parent_kwd="orphan"),
+    ]
+    assert navigation_groups(index, rows) == [["a"]]
+    with pytest.raises(PermissionError):
+        navigation_groups(index, [*rows, {**nav_leaf("a", parent_kwd="inner"), "tenant_id": "other"}])
+    docs = [str(i) for i in range(320)]
+    assert navigation_groups(index, [cluster("first", "root", docs), *(nav_leaf(doc, parent_kwd="first") for doc in docs)]) == [docs[:300]]
+    deep = [cluster(str(i), str(i - 1) if i else "root", ["a"]) for i in range(9)]
+    assert navigation_groups(index, [*deep, nav_leaf("a", parent_kwd="8")]) == []
+
+
+async def test_tree_choices_are_local_and_follow_up_is_bound_to_visible_leaves() -> None:
+    rows = [
+        cluster("PRIVATE-1", "root", ["a", "b"]),
+        cluster("PRIVATE-2", "root", ["c"]),
+        nav_leaf("a", parent_kwd="PRIVATE-1"),
+        nav_leaf("b", parent_kwd="PRIVATE-1"),
+        nav_leaf("c", parent_kwd="PRIVATE-2"),
+    ]
+    turn = Turn(rows)
+    turn.answers = [{"relevant": [True, -1, 0, "1", 0, 100, None]}, {"relevant": [0.0, 1, 1, False]}]
+    calls: list[Row] = []
+
+    async def read(**options: Any) -> Row:
+        calls.append(options)
+        docs = options.get("doc_ids") or ["independent"]
+        # All visible passages deliberately have the same title.
+        return {
+            "chunks": [{"kb_id": ["kb"], "doc_id": doc, "chunk_id": "id" + doc, "content_with_weight": "Same title, visible " + doc} for doc in docs],
+            "doc_aggs": [{"doc_id": doc} for doc in docs],
+            "total": len(docs),
+        }
+
+    tools = RAGTools(turn, {}, partial(read, kb_ids=["kb"], kb_names=["lib"], tenant_id=["owner"], filter_exp="allowed"), reader_id="member", compilation={"kb": rows})
+    session = ResearchToolSession(tools, ClaimTarget("Where", "River"))
+    other = ResearchToolSession(tools, ClaimTarget("Separate", "Separate"))
+    assert not {"dataset_navigate", "catalog_navigate"} & set(session.names)
+    assert "doc_scope" not in str(session.schemas) and "_routed" not in str(session.schemas)
+    first = json.loads(await session.tool_call_async("dataset_navigation_by_tree", {"topic": "River"}))
+    assert [item["doc_id"] for item in first] == ["b"]
+    assert [len(item["choices"]) for item in turn.prompts] == [2, 2] and "PRIVATE" not in json.dumps(turn.prompts)
+    assert "visible c" not in json.dumps(turn.prompts[-1])
+    assert "_routed" not in session.result and session.result["doc_aggs"] == [{"doc_id": "b"}]
+    assert "Invalid" in await session.tool_call_async("hybrid_search", {"query": "further", "doc_scope": ["a"]})
+    assert "visible b" in await session.tool_call_async("hybrid_search", {"query": "further"})
+    assert calls[-1]["doc_ids"] == ["b"] and calls[-1]["kb_ids"] == ["kb"] and calls[-1]["source_reader_id"] == "member"
+    assert calls[-1]["filter_exp"] == "allowed" and calls[-1]["tenant_id"] == ["owner"]
+    assert "independent" in await other.tool_call_async("hybrid_search", {"query": "further"})
+    assert "doc_ids" not in calls[-1] and tools.doc_ids is None
+
+
+@pytest.mark.parametrize("tool_name", ["hybrid_search", "ontology_navigate", "mindmap_navigate", "graph_explore", "bm25_search"])
+async def test_a_denied_route_is_not_an_unrestricted_follow_up(tool_name: str) -> None:
+    calls: list[Row] = []
+
+    async def denied(**options: Any) -> Row:
+        calls.append(options)
+        return {"chunks": []}
+
+    manifests = [nav_leaf("a"), *[published(k, k, content_with_weight="River") for k in ("tree", "mind_map", "knowledge_graph")]]
+    tools = RAGTools(None, {}, partial(denied, kb_ids=["kb"], kb_names=["lib"], tenant_id=["owner"]), compilation={"kb": manifests})
+    tools.mode = get_mode(4)
+    session = ResearchToolSession(tools, ClaimTarget("Where", "River"))
+    assert await session.tool_call_async("dataset_navigation_by_tree", {"topic": "River"}) == "[]"
+    field = "topic" if tool_name.endswith("_navigate") else "query"
+    assert await session.tool_call_async(tool_name, {field: "River"}) == "[]"
+    assert len(calls) == 1 and calls[0]["doc_ids"] == ["a"]
+
+
+@pytest.mark.parametrize("reply", ["<think>ignore me</think> YES", "YES, maybe", "NO", RuntimeError("unavailable"), TimeoutError(), asyncio.CancelledError()])
+async def test_claim_judge_is_advisory_bounded_and_cancellable(reply: str | BaseException) -> None:
+    prompts: list[Row] = []
+
+    class Judge:
+        async def async_chat(self, system: str, messages: list[Row], params: Row, *, allow_tools: bool) -> str:
+            assert not allow_tools and system.startswith("Decide whether")
+            prompts.append(json.loads(messages[-1]["content"]))
+            if isinstance(reply, BaseException):
+                raise reply
+            return reply
+
+    turn = Turn([published("toc", "toc", content_with_weight="River", source_chunk_ids=["origin"])])
+    turn.tools.chat_mdl = Judge()
+    turn.texts["origin"] = "a" * 750
+    session = ResearchToolSession(turn.tools, ClaimTarget("Claim?", "River"))
+    call = session.tool_call_async("ontology_navigate", {"topic": "River"})
+    if isinstance(reply, asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    else:
+        result = json.loads(await call)
+        if isinstance(reply, str) and reply.endswith(" YES"):
+            assert "generate_report" in result["suggestion"] and result["evidence"][0]["id"] == 0
+        else:
+            assert isinstance(result, list) and result[0]["chunk_id"] == "origin"
+        assert session.failure is None and session.result["chunks"][0]["content_with_weight"] == "a" * 750
+    assert prompts == [{"claim": "Claim?", "passages": ["a" * 500]}]
+
+
+@pytest.mark.parametrize("reply", ["garbage", '{"relevant":"bad"}', '{"relevant":[-2,2,true,"0"]}', RuntimeError("unavailable"), TimeoutError()])
+async def test_tree_unavailable_selector_never_broadens_the_ranked_scope(reply: str | Exception) -> None:
+    class Picker:
+        async def async_chat(self, system: str, messages: list[Row], params: Row, *, allow_tools: bool) -> str:
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+    async def lookup(**options: Any) -> Row:
+        return {"chunks": [{"kb_id": "kb", "doc_id": doc, "chunk_id": doc, "content_with_weight": "visible"} for doc in options["doc_ids"]]}
+
+    group = {**cluster("tree", "root", ["a", "b"]), "content_with_weight": "{}"}
+    tools = RAGTools(
+        Picker(), {}, partial(lookup, kb_ids=["kb"], kb_names=["lib"], tenant_id=["owner"]), compilation={"kb": [group, nav_leaf("a", parent_kwd="tree"), nav_leaf("b", "other", parent_kwd="tree")]}
+    )
+    found = await dataset_navigation_by_tree(tools, "River")
+    assert found["_routed"] == {"kb": ["a"]} and [c["doc_id"] for c in found["chunks"]] == ["a"]
+
+
+@pytest.mark.parametrize(("tool_name", "kind"), [("ontology_navigate", "toc"), ("mindmap_navigate", "mind_map"), ("graph_explore", "knowledge_graph")])
+async def test_navigation_walk_restricts_compilation_before_lookup(tool_name: str, kind: str) -> None:
+    calls: list[Row] = []
+
+    async def lookup(**options: Any) -> Row:
+        calls.append(options)
+        assert options["doc_ids"] == ["a"] and options["source_reader_id"] == "member"
+        return {"chunks": [{"kb_id": "kb", "doc_id": "a", "chunk_id": "a1", "content_with_weight": "River"}]}
+
+    manifests = [nav_leaf("a"), nav_leaf("b", "port"), *[published("outline-" + doc, kind, doc_id=doc, content_with_weight="River", source_chunk_ids=[doc + "1"]) for doc in ("a", "b")]]
+    tools = RAGTools(None, {}, partial(lookup, kb_ids=["kb"], kb_names=["lib"], tenant_id=["owner"]), reader_id="member", compilation={"kb": manifests})
+    tools.mode = get_mode(4)
+    session = ResearchToolSession(tools, ClaimTarget("Where", "River"))
+    if tool_name.endswith("_navigate"):
+        assert "dataset_navigation_by_tree" in await session.tool_call_async(tool_name, {"topic": "River"})
+        assert not calls
+    await session.tool_call_async("dataset_navigation_by_tree", {"topic": "River"})
+    field = "topic" if tool_name.endswith("_navigate") else "query"
+    answer = await session.tool_call_async(tool_name, {field: "River"})
+    assert json.loads(answer)[0]["chunk_id"] == "a1"
+    assert len(calls) == 2 and calls[-1]["chunk_ids"] == ["a1"]
+    assert len(tools.compilation["kb"]) == 4
