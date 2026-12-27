@@ -145,6 +145,12 @@ async def run_structure_compile_over_batches(
         while flushes:
             await wait_until_ready(flushes[0])
             flushes.popleft().result()
+        # An edge in the last flush can still connect the first entity. Propagate
+        # failures so the worker never publishes a partially cleaned workspace.
+        for item in inputs:
+            check()
+            if structure._struct_infer_type(item.template["config"]) == "timeline":
+                await structure.cleanup_timeline_isolated_entities(tenant, kb, doc_id, compilation_template_id=item.key)
         check()
     finally:
         tasks = outstanding()

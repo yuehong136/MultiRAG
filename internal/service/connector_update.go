@@ -68,7 +68,7 @@ func (s *ConnectorService) UpdateConnector(ctx context.Context, id, userID strin
 		if active == 0 {
 			return errConnectorDenied
 		}
-		if req.Config != nil && (row.Source == "box" || row.Source == "bigquery") {
+		if req.Config != nil && (row.Source == "box" || row.Source == "bigquery" || row.Source == "gmail" || row.Source == "google_drive") {
 			// Public connector reads omit credentials. Restore them only under the row lock.
 			req.Config = maps.Clone(req.Config)
 			if _, supplied := req.Config["credentials"]; !supplied {

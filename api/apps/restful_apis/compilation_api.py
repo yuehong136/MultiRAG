@@ -15,6 +15,7 @@ from api.apps.restful_apis.file_commit_api import CommitRoute, success
 from api.db.db_models import CompilationRow as Row
 from api.db.db_models import Document, Knowledgebase, Task, get_async_db
 from api.db.services.compilation_service import can_write_dataset, dataset, document_mark, page_payload, page_version
+from api.db.services.compilation_template_group_service import saved_template_names
 from api.db.services.compiled_skill_service import delete_skills
 from api.db.services.file_commit_service import CommitError
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
@@ -344,14 +345,19 @@ async def structure(db: DB, kb: Read, document_id: str) -> Data:
     if document_id != GRAPH_RAPTOR_FAKE_DOC_ID:
         await _document(db, kb, document_id)
         match = or_(match, and_(Row.domain == "structure", Row.payload["knowledge_graph_kwd"].astext == "graph"))
-    rows = await db.scalars(select(Row.payload).where(*_scope(kb), Row.doc_id == document_id, match).order_by(Row.domain == "raptor", Row.payload["template_order"].as_integer(), Row.id))
+    query = select(Row.payload).where(*_scope(kb), Row.doc_id == document_id, match).order_by(Row.domain == "raptor", Row.payload["template_order"].as_integer(), Row.id)
+    structures = await _read(kb, list(await db.scalars(query)))
+    template_ids = {row["compilation_template_ids"][0] for row in structures if row["compile_kwd"] != "raptor_graph"}
+    names = await saved_template_names(db, kb.tenant_id, template_ids)
     templates = []
-    for row in await _read(kb, list(rows)):
+    for row in structures:
         graph = json.loads(row["content_with_weight"])
         if row["compile_kwd"] == "raptor_graph":
-            templates.append({"template_id": "raptor", "template_name": "RAPTOR Summary", "kind": "raptor", **graph})
+            templates.append({**graph, "template_id": "raptor", "template_name": "RAPTOR Summary", "kind": "raptor"})
         else:
-            templates.append({"template_id": row["compilation_template_ids"][0], "template_name": row["template_name"], "kind": row["compilation_template_kind_kwd"], **graph})
+            key = row["compilation_template_ids"][0]
+            label = names.get(key) or row.get("template_name") or key
+            templates.append({**graph, "template_id": key, "template_name": label, "kind": row["compilation_template_kind_kwd"]})
     return success({"templates": templates})
 
 

@@ -93,6 +93,7 @@ async def test_structure_links_source_chunks(monkeypatch: pytest.MonkeyPatch) ->
     assert chat.async_chat.await_count == 2 and "Mars" in chat.async_chat.await_args.args[0]
     graphs = [r for r in store.rows.values() if r["knowledge_graph_kwd"] == "graph"]
     assert len(graphs) == 1
+    assert {row["compile_kwd"] for row in store.rows.values()} == {"knowledge_graph"}
     assert graphs[0]["compilation_template_kind_kwd"] == "knowledge_graph"
     assert graphs[0]["template_name"] == "Template"
     entity = json.loads(graphs[0]["content_with_weight"])["entities"][0]
@@ -207,7 +208,7 @@ async def test_session_synthesis_is_template_scoped_and_cancellable(monkeypatch:
     with store.activate():
         await worker.compile_structure(store, doc, task, {t["id"]: chat for t in doc["templates"]}, Embedding())
         assert current_store() is store
-        assert {r["compile_kwd"] for r in store.rows.values()} == {"timeline", "artifact_page", "essence"}
+        assert {r["compile_kwd"] for r in store.rows.values()} == {"knowledge_graph", "artifact_page", "essence"}
         (article,) = [r for r in store.rows.values() if r["compile_kwd"] == "artifact_page"]
         assert article["slug_kwd"].startswith("topic/mars-") and article["compilation_template_ids"] == ["session_graph"]
         (summary,) = [r for r in store.rows.values() if r["compile_kwd"] == "essence"]
@@ -269,6 +270,12 @@ async def test_runner_bounds_extraction_flushes_and_cancellation(monkeypatch: py
         merges.append([row["id"] for row in rows])
         return {"graphs": 1, "inserted": len(rows), "updated": 0, "duplicates_dropped": 0}
 
+    async def cleanup(*args: Any, **kwargs: Any) -> int:
+        assert merges == [list("01234"), list("5678")]
+        return 0
+
+    finish = AsyncMock(side_effect=cleanup)
+    monkeypatch.setattr(structure, "cleanup_timeline_isolated_entities", finish)
     correct = AsyncMock(side_effect=lambda rows, *_: rows)
     monkeypatch.setattr(runner, "DOC_STRUCTURE_MERGE_MAX_DOCS", 5)
     monkeypatch.setattr(structure, "compile_structure_from_text", extract)
@@ -279,6 +286,7 @@ async def test_runner_bounds_extraction_flushes_and_cancellation(monkeypatch: py
     with pytest.raises(TaskCanceledException):
         await runner.run_structure_compile_over_batches([runner.StructureInput(template, chunks, None, "en")], None, "t", "kb", "doc", lambda: True)
     assert batches == [4, 4, 1]
+    finish.assert_awaited_once_with("t", "kb", "doc", compilation_template_id=template["id"])
 
 
 async def test_runner_limits_completed_backlog_and_serializes_templates(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -403,5 +411,6 @@ async def test_chain_timeout_retains_prepared_rows_and_drains_the_validator(monk
     monkeypatch.setattr(structure, "validate_and_correct_chain", stalled)
     monkeypatch.setattr(structure, "merge_compiled_structures", merge)
     item = runner.StructureInput(source("timeline")["templates"][0], rows, None, "en")
-    await runner.run_structure_compile_over_batches([item], None, "t", "kb", "doc", lambda: False)
+    with CompilationStore("t", "kb", [], []).activate():
+        await runner.run_structure_compile_over_batches([item], None, "t", "kb", "doc", lambda: False)
     assert drained.is_set() and merge.await_count == 1 and merge.await_args.args[0] == rows
