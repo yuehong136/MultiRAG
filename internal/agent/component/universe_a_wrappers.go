@@ -51,9 +51,7 @@ type retrievalParams struct {
 // "default everything". This matches Python's
 // component.retrieval.RetrievalParam.__init__ tolerance.
 func parseRetrievalParams(params map[string]any) retrievalParams {
-	out := retrievalParams{
-		EmptyResponse: "Sorry, no relevant content was found in the knowledge base.",
-	}
+	var out retrievalParams
 	if params == nil {
 		return out
 	}
@@ -96,6 +94,11 @@ type retrievalComponent struct {
 }
 
 func newRetrievalComponent(params map[string]any) (Component, error) {
+	if value, present := params["empty_response"]; present {
+		if _, ok := value.(string); !ok {
+			return nil, fmt.Errorf("canvas: Retrieval: empty_response must be a string")
+		}
+	}
 	return &retrievalComponent{
 		inner:  agenttool.NewRetrievalTool(),
 		params: parseRetrievalParams(params),

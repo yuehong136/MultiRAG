@@ -70,7 +70,9 @@ class RetrievalParam(ToolParamBase):
         self.toc_enhance = False
         self.meta_data_filter = {}
 
-    def check(self):
+    def check(self) -> None:
+        if not isinstance(self.empty_response, str):
+            raise ValueError("[Retrieval] empty_response must be a string")
         self.check_decimal_float(self.similarity_threshold, "[Retrieval] Similarity threshold")
         self.check_decimal_float(self.keywords_similarity_weight, "[Retrieval] Keyword similarity weight")
         self.check_positive_number(self.top_n, "[Retrieval] Top N")

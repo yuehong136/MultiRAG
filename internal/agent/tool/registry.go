@@ -745,6 +745,13 @@ func buildRetrievalTool(params map[string]any) (einotool.BaseTool, error) {
 			defaults.KeywordsSimilarityWeight = &value
 		}
 	}
+	if value, present := params["empty_response"]; present {
+		response, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("retrieval: empty_response must be a string")
+		}
+		defaults.EmptyResponse = response
+	}
 	return NewRetrievalToolWithDefaults(defaults), nil
 }
 
