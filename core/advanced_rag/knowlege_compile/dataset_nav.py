@@ -148,6 +148,24 @@ def _make_nav_cluster_row(kb_id: str, name: str, description: str, parent_kwd: s
     }
 
 
+def normalize_navigation_row(row: Row) -> Row:
+    """Unwrap historical keyword arrays without changing a publication snapshot."""
+    kind = row.get("type_kwd")
+    if isinstance(kind, list | tuple | set):
+        if len(kind) > 1:
+            raise ValueError("Ambiguous navigation type")
+        kind = next(iter(kind), None)
+    if not kind and row.get("content_with_weight"):
+        payload = json.loads(row["content_with_weight"])
+        kind = payload.get("type") if isinstance(payload, dict) else None
+    if not kind:
+        # The original markdown-only document rows have no type.
+        return row
+    if kind not in ("nav_doc", "nav_cluster"):
+        raise ValueError("Invalid navigation type")
+    return row if kind == row.get("type_kwd") else {**row, "type_kwd": kind}
+
+
 def _description(row: Row) -> str:
     return json.loads(row["content_with_weight"])["description"]
 
@@ -189,7 +207,7 @@ def search_dataset_nav(index: CompilationIndex, manifests: list[Row], query: str
             score = sum(term in text for term in terms) / max(len(terms), 1)
         if score <= 0 or not math.isfinite(score):
             continue
-        kind = row.get("type_kwd") or ("nav_cluster" if row.get("doc_ids_kwd") else "nav_doc")
+        kind = normalize_navigation_row(row).get("type_kwd") or ("nav_cluster" if row.get("doc_ids_kwd") else "nav_doc")
         doc_id = row.get("doc_id")
         if kind == "nav_cluster" and doc_id == index.kb_id:
             refs = row.get("doc_ids_kwd")
@@ -221,6 +239,8 @@ async def _find_best_cluster(tenant_id: str, kb_id: str, doc_embedding: list[flo
         if not matches:
             break
         child = matches[0]
+        if any(child.get(key) != value for key, value in condition.items()):
+            raise ValueError("Navigation search escaped its parent")
         sim = similarity(doc_embedding, child[_vec_field(vec_dim)])
         if best and sim < _RECURSE_THRESHOLD:
             break
@@ -305,7 +325,11 @@ async def upsert_dataset_nav_doc(tenant_id: str, kb_id: str, doc_id: str, summar
     cluster = store.rows[_nav_cluster_id(kb_id, name)]
     leaf = _make_nav_doc_row(kb_id, doc_id, summary, name, cluster["depth_int"] + 1, vector)
     store.insert([leaf], kb_id, kb_id)
+    visited: set[str] = set()
     while name != "root":
+        if name in visited:
+            raise ValueError("Cycle in dataset navigation")
+        visited.add(name)
         cluster = store.rows[_nav_cluster_id(kb_id, name)]
         old = _description(cluster)
         merged = await _llm_merge(chat_mdl, old, summary)
@@ -323,10 +347,15 @@ async def remove_dataset_nav_doc(tenant_id: str, kb_id: str, doc_id: str, embd_m
     leaf = store.get(_nav_doc_id(doc_id), kb_id, [kb_id])
     if not leaf:
         return
-    store.delete({"id": leaf["id"], "compile_kwd": _COMPILE_KWD}, kb_id, kb_id)
     name = leaf["parent_kwd"]
+    ancestors: dict[str, Row] = {}
     while name != "root":
-        cluster = store.rows[_nav_cluster_id(kb_id, name)]
+        if name in ancestors:
+            raise ValueError("Cycle in dataset navigation")
+        ancestors[name] = store.rows[_nav_cluster_id(kb_id, name)]
+        name = ancestors[name]["parent_kwd"]
+    store.delete({"id": leaf["id"], "compile_kwd": _COMPILE_KWD}, kb_id, kb_id)
+    for name, cluster in ancestors.items():
         children = [r for r in store.rows.values() if r.get("parent_kwd") == name and r["compile_kwd"] == _COMPILE_KWD]
         if not children:
             store.delete({"id": cluster["id"]}, kb_id, kb_id)
@@ -334,7 +363,6 @@ async def remove_dataset_nav_doc(tenant_id: str, kb_id: str, doc_id: str, embd_m
             desc = await _llm_create_summary(chat_mdl, [_description(r) for r in children])
             members = [d for d in cluster["doc_ids_kwd"] if d != doc_id]
             store.insert([_make_nav_cluster_row(kb_id, name, desc, cluster["parent_kwd"], cluster["depth_int"], members, await _embed(embd_mdl, desc))], kb_id, kb_id)
-        name = cluster["parent_kwd"]
 
 
 async def _maybe_split_cluster(tenant_id: str, kb_id: str, cluster_name: str, embd_mdl: Any, chat_mdl: Any, dim: int) -> None:

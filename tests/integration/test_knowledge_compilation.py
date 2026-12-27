@@ -510,7 +510,8 @@ def test_group_selection_preserves_order_and_tenant_boundary(raptor_storage: dic
             resolve_templates(db, uuid4().hex, {field: a})
 
 
-async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conflict(raptor_storage: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("use_default", [True, False])
+async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conflict(raptor_storage: dict[str, Any], monkeypatch: pytest.MonkeyPatch, use_default: bool) -> None:
     from types import SimpleNamespace
 
     import xxhash
@@ -542,9 +543,11 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
         if kind == "embedding":
             assert ref == "dataset-vector"
             return Embedding()
-        assert ref == model_id
+        assert not use_default and ref == model_id
         return chat
 
+    default_bundle = AsyncMock(return_value=chat)
+    monkeypatch.setattr(worker, "build_default_bundle_async", default_bundle)
     monkeypatch.setattr(worker, "build_named_bundle_async", bundle)
     with Session(env["engine"]) as db:
         db.add(Knowledgebase(id=kb, name=name, tenant_id=tenant, created_by=tenant, embd_id="dataset-vector"))
@@ -558,7 +561,7 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
             return list(session.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
 
     async def compile_doc(doc: str, text: str) -> None:
-        params = {"llm_id": model_id, "compilation_template_group_ids": [group], "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
+        params = {**({} if use_default else {"llm_id": model_id}), "compilation_template_group_ids": [group], "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
         node = {"obj": {"component_name": "Compiler", "params": params}, "upstream": [], "downstream": []}
         canvas = flow.Pipeline({"components": {"Compiler:tree": node}}, tenant_id=tenant, doc_id=doc, language="en")
         component = canvas.get_component_obj("Compiler:tree")
@@ -580,6 +583,11 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
 
     await compile_doc(docs[0], "apple")
     assert algorithm.call_args.kwargs["clustering_method"] == "ahc"
+    if use_default:
+        default_bundle.assert_awaited_once()
+        assert default_bundle.await_args.args == (tenant, "chat")
+    else:
+        default_bundle.assert_not_awaited()
     first = manifests()
     assert len(first) == 3
     assert all("content_with_weight" not in m and "q_2_vec" not in m for m in first)
@@ -813,14 +821,19 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
     name = "published_graph"
     kinds = ["timeline", "knowledge_graph", "page_index", "timeline"]
     titles = ["Events", "Topics", "Contents", "Unconnected"]
-    chat = SimpleNamespace(max_length=8192)
+    chat_models = []
+
+    async def new_chat(*args: Any, **kwargs: Any) -> Any:
+        model = SimpleNamespace(max_length=8192)
+        chat_models.append(model)
+        return model
 
     async def bundle(tenant: str, kind: str, ref: str, **kwargs: Any) -> Any:
         assert tenant == owner
         if kind == "embedding":
             return Embedding()
         assert ref == model
-        return chat
+        return await new_chat()
 
     async def extract(text: str, config: dict[str, Any], *_: Any) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
         if config.get("kind") == "page_index":
@@ -839,7 +852,9 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
     monkeypatch.setitem(vars(settings), "docStoreConn", env["store"])
     monkeypatch.setitem(vars(settings), "retriever", search.Dealer(env["store"]))
     monkeypatch.setattr(worker, "build_named_bundle_async", bundle)
-    monkeypatch.setattr(worker, "build_default_bundle_async", AsyncMock(return_value=chat))
+    monkeypatch.setattr(worker, "build_default_bundle_async", new_chat)
+    update_nav = AsyncMock(wraps=worker.dataset_nav.upsert_dataset_nav_doc)
+    monkeypatch.setattr(worker.dataset_nav, "upsert_dataset_nav_doc", update_nav)
     monkeypatch.setattr(runner, "DOC_STRUCTURE_MERGE_MAX_DOCS", 1)
     monkeypatch.setattr(structure, "_struct_extract_hypergraph", extract)
     monkeypatch.setattr(structure, "gen_json", AsyncMock(return_value={"duplicated": False}))
@@ -916,7 +931,11 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
                     db.commit()
 
             await publish()
+            update_nav.assert_awaited_once()
+            assert update_nav.await_args.args[-1] is chat_models[2]
             manifests, physical = snapshot()
+            (leaf,) = [item for item in index.read(manifests) if item.get("type_kwd") == "nav_doc"]
+            assert leaf["compilation_template_ids"] == [keys[2]]
             assert physical == {chunk, *(part for item in manifests for part in item["parts"])}
             assert {r["compile_kwd"] for r in manifests} == {"hypergraph", "timeline", "page_index", "dataset_nav"}
             nav = (await client.get(f"/api/v1/datasets/{kb}/navigation")).json()["data"]

@@ -65,3 +65,18 @@ def test_republication_with_reused_ids_invalidates_confirmations() -> None:
     a, b = {"id": "a", "parts": ["one"]}, {"id": "b", "parts": ["two"]}
     assert revision_of([a, b]) == revision_of([b, a])
     assert revision_of([a, b]) != revision_of([a, {**b, "parts": ["new"]}])
+
+
+def test_navigation_type_is_normalized_for_pruning_without_mutating_published_rows() -> None:
+    rows = _rows()
+    for row, wrap in zip(rows, (tuple, list, set, list, tuple), strict=True):
+        row["type_kwd"] = wrap([row["type_kwd"]])
+    rows[3]["type_kwd"] = []
+    unchanged = deepcopy(rows)
+    changed, (top,) = _prune(rows, rows[1]["id"])
+    assert rows == unchanged
+    assert changed == {row["id"] for row in rows[:4]}
+    assert top["type_kwd"] == "nav_cluster" and top["doc_ids_kwd"] == ["c"]
+    rows[0]["type_kwd"] = ["nav_cluster", "nav_doc"]
+    with pytest.raises(CommitError, match="Inconsistent"):
+        _prune(rows, rows[1]["id"])

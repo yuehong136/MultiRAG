@@ -17,7 +17,7 @@ from api.db.db_models import Document, Knowledgebase, Task, get_async_db
 from api.db.services import wiki_sources
 from api.db.services.compilation_service import can_write_dataset, dataset, document_mark, page_payload, page_version
 from api.db.services.compilation_template_group_service import saved_template_names
-from api.db.services.compiled_navigation_service import delete_navigation, navigation_rows, revision_of
+from api.db.services.compiled_navigation_service import delete_navigation, navigation_item, navigation_rows, revision_of
 from api.db.services.compiled_skill_service import delete_skills
 from api.db.services.dataset_structure_service import structure_kind, visible_graphs
 from api.db.services.file_commit_service import CommitError
@@ -80,7 +80,8 @@ async def navigation(db: DB, kb: Read, user: User, response: Response) -> Data:
     names = dict((await db.execute(select(Document.id, Document.name).where(Document.kb_id == kb.id, Document.status == "1"))).tuples().all())
     clusters = []
     documents: dict[str, Data] = {}
-    for row in contents:
+    for value in contents:
+        row = navigation_item(value)
         doc_id = row["doc_id"]
         item = {"id": row["id"], "parent_kwd": row.get("parent_kwd", "root"), "depth_int": row.get("depth_int", 0)}
         if row.get("type_kwd") == "nav_cluster":

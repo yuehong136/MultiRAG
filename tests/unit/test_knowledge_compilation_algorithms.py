@@ -412,3 +412,21 @@ async def test_navigation_search_uses_the_current_embedding_dimension(monkeypatc
             with pytest.raises(ValueError, match="Invalid navigation embedding"):
                 await dataset_nav.upsert_dataset_nav_doc("tenant", "kb", "other", "Bad", SimpleNamespace(encode=lambda *_: ([[float("nan")]], 0)), object())
             assert store.rows == original
+
+
+async def test_navigation_ranks_only_immediate_children_and_rejects_parent_cycles() -> None:
+    vector = [1.0, 0.0]
+    root = dataset_nav._make_nav_cluster_row("kb", "branch", "chosen", "root", 0, ["doc"], [0.8, 0.6])
+    child = dataset_nav._make_nav_cluster_row("kb", "second", "chosen child", "branch", 1, ["doc"], [0.9, 0.1])
+    leaf = dataset_nav._make_nav_doc_row("kb", "doc", "text", "second", 2, vector)
+    sibling = dataset_nav._make_nav_cluster_row("kb", "sibling", "other", "root", 0, [], [0.0, 1.0])
+    # A global top-1 would incorrectly pick this perfect match below a different parent.
+    other = dataset_nav._make_nav_cluster_row("kb", "hidden", "other child", "sibling", 1, [], vector)
+    store = CompilationStore("tenant", "kb", [], [other, sibling, leaf, child, root])
+    with store.activate():
+        assert (await dataset_nav._find_best_cluster("tenant", "kb", vector, 2))[:2] == ("second", "branch")
+        root["parent_kwd"] = "second"
+        original = dict(store.rows)
+        with pytest.raises(ValueError, match="Cycle"):
+            await dataset_nav.remove_dataset_nav_doc("tenant", "kb", "doc", object(), object())
+        assert store.rows == original
