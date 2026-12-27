@@ -136,7 +136,7 @@ func TestUpdateDatasetHTTPAndSQL(t *testing.T) {
 	}
 	other := strings.ReplaceAll(uuid.NewString(), "-", "")
 	link := strings.ReplaceAll(uuid.NewString(), "-", "")
-	f.add(t, &entity.Knowledgebase{ID: other, TenantID: f.owner, CreatedBy: f.owner, Name: "Taken", Status: &active}, &entity.Connector{ID: link, TenantID: f.owner, Name: "feed", Config: entity.JSONMap{"sync_deleted_files": true}})
+	f.add(t, &entity.Knowledgebase{ID: other, TenantID: f.owner, CreatedBy: f.owner, Name: "Taken", Status: &active}, &entity.Connector{ID: link, TenantID: f.owner, Name: "feed", PruneFreq: 60, Config: entity.JSONMap{"sync_deleted_files": true}})
 	f.request(t, "PUT", f.kb, "{}", "", 401, false)
 	f.request(t, "PUT", f.kb, `{"name":"taken"}`, f.owner, 200, false)
 	f.request(t, "PUT", f.kb, `{"name":"bad","connectors":[{"id":"other"}]}`, f.owner, 200, false)
@@ -160,6 +160,10 @@ func TestUpdateDatasetHTTPAndSQL(t *testing.T) {
 	err := f.reader.QueryRow("select k.name,k.parser_config,l.auto_parse,(select count(*) from t_ai_sync_logs where kb_id=k.id) from t_ai_knowledgebases k join t_ai_connector2kb l on k.id=l.kb_id where k.id=$1", f.kb).Scan(&name, &raw, &auto, &scheduled)
 	if err != nil || json.Unmarshal(raw, &cfg) != nil || cfg["chunk_token_num"] != float64(91) || cfg["enable_children"] != true || cfg["delimiter"] != "abc" || auto != "0" || name != "Renamed" || scheduled != 2 {
 		t.Fatal(name, cfg, auto, scheduled, err)
+	}
+	var kinds int
+	if err = f.reader.QueryRow("select count(distinct task_type) from t_ai_sync_logs where kb_id=$1 and connector_id=$2 and task_type in ('sync','prune')", f.kb, link).Scan(&kinds); err != nil || kinds != 2 {
+		t.Fatal(kinds, err)
 	}
 	f.request(t, "PUT", f.kb, `{"connectors":[]}`, f.owner, 200, true)
 	if err = f.reader.QueryRow("select count(*) from t_ai_sync_logs where kb_id=$1 and status='2'", f.kb).Scan(&scheduled); err != nil || scheduled != 2 {

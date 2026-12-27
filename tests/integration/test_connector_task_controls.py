@@ -38,7 +38,7 @@ def scheduled(connector_control_engine: sa.Engine) -> Iterator[dict[str, Any]]:
     owner = uuid4().hex
     with Session(connector_control_engine) as db:
         for kb_id in kb_ids:
-            db.add(Knowledgebase(id=kb_id, tenant_id=owner, created_by=owner, name="task control", embd_id="controlled"))
+            db.add(Knowledgebase(id=kb_id, tenant_id=owner, created_by=owner, name=f"task control {kb_id}", embd_id="controlled"))
             db.add(Connector2Kb(id=uuid4().hex, connector_id=connector_id, kb_id=kb_id))
         db.add(Connector2Kb(id=uuid4().hex, connector_id=other_connector, kb_id=kb_ids[0], auto_parse="0"))
         for identifier in (connector_id, other_connector):
