@@ -53,3 +53,31 @@ def test_huawei_regions_resolve_once_without_credential_or_endpoint_crossover() 
         provider_transport("HuaweiCloud", "fixture", "", "not-a-region")
     assert provider_transport("HuaweiCloud", "fixture", "", "")[1] == urls["cn-southwest-2"]
     assert provider_transport("SILICONFLOW", "fixture", "", "intl")[1] == "https://api.siliconflow.com/v1"
+
+
+@pytest.mark.parametrize(
+    ("factory", "name", "mode", "effort", "expected"),
+    [
+        ("HuaweiCloud", "qwen3-32b", None, "", {}),
+        ("HuaweiCloud", "qwen3-32b", "enabled", "", {"thinking": {"type": "enabled"}}),
+        ("HuaweiCloud", "deepseek-v4-flash", "enabled", "max", {"thinking": {"type": "enabled"}, "reasoning_effort": "max"}),
+        ("HuaweiCloud", "deepseek-v4-pro", "enabled", "low", {"thinking": {"type": "disabled"}}),
+        ("Qiniu", "qwen3-32b", None, "", {}),
+        ("Qiniu", "qwen3-32b", "enabled", "", {"enable_thinking": True}),
+        ("Qiniu", "qwen3-32b", "enabled", "none", {"enable_thinking": False}),
+        ("Qiniu", "qwen3-max", "enabled", "", {}),
+        ("Qiniu", "deepseek/deepseek-v4-flash", "enabled", "medium", {"thinking": {"type": "enabled"}, "reasoning_effort": "medium"}),
+        ("Qiniu", "deepseek/deepseek-v4-flash", "enabled", "max", {"thinking": {"type": "enabled"}, "reasoning_effort": "high"}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_regional_thinking_only_uses_declared_transport(factory: str, name: str, mode: str | None, effort: str, expected: dict[str, object]) -> None:
+    driver = ChatModel[factory]("fixture", name)
+    conf = {"temperature": 0, "thinking": mode, "reasoning_effort": effort}
+    try:
+        result = driver._clean_conf(conf)
+        assert result == {"temperature": 0, **({"extra_body": expected} if expected else {})}
+        assert conf == {"temperature": 0, "thinking": mode, "reasoning_effort": effort}
+    finally:
+        driver.client.close()
+        await driver.async_client.close()

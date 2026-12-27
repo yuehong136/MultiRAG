@@ -293,17 +293,26 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
         bundle.bind_tools(tools=[first, second])
     try:
         history = [{"role": "user", "content": "hello"}]
+        mode = "enabled" if stream else "disabled"
+        conf = {"thinking": mode} if factory in {"HuaweiCloud", "Qiniu"} else {}
         if stream:
-            parts = [part async for part in bundle.async_chat_streamly("", history, {})]
+            parts = [part async for part in bundle.async_chat_streamly("", history, conf)]
             answer = "".join(parts)
         else:
-            answer = await bundle.async_chat("", history, {})
+            answer = await bundle.async_chat("", history, conf)
         assert "answer" in answer and "**ERROR**" not in answer
         assert session.started == ["first", "second"] and session.finished == ["second", "first"]
         assert history == [{"role": "user", "content": "hello"}]
         assert len(loopback_llm.requests) == 2
         assert [msg["role"] for msg in loopback_llm.requests[1]["messages"]] == ["user", "assistant", "tool", "tool"]
         assert all(item["type"] == "function" for item in loopback_llm.requests[0]["tools"])
+        if factory in {"HuaweiCloud", "Qiniu"}:
+            for body in loopback_llm.requests:
+                if model_name == "DeepSeek-V3":
+                    assert "thinking" not in body and "reasoning_effort" not in body
+                else:
+                    assert body["thinking"] == {"type": mode}
+                    assert body.get("reasoning_effort") == ("high" if stream else None)
         if factory in {"HuaweiCloud", "Jina", "Qiniu", "SILICONFLOW", "Tongyi-Qianwen"}:
             version = "v2" if factory == "HuaweiCloud" and model_name != "DeepSeek-V3" else "v1"
             assert loopback_llm.paths == [f"/{version}/chat/completions"] * 2
