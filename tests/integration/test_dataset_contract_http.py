@@ -154,18 +154,26 @@ def test_dataset_pipeline_parameters_round_trip_and_reset(contracts: dict[str, A
             db.execute(sa.update(Tenant).where(Tenant.id == env["users"][0]).values(llm_id="tenant-default"))
             db.commit()
 
-        first = create(env, parse_type=2, pipeline_id=keys[0], parser_config={parser: {"pdf": {"remove_toc": True}}, extractor: {"auto_questions": 3, "llm_id": "from-template"}})
+        source = uuid4().hex
+        first = create(
+            env,
+            parse_type=2,
+            pipeline_id=keys[0],
+            parser_config={parser: {"pdf": {"remove_toc": True}}, extractor: {"auto_questions": 3, "auto_tags": 2, "tag_file_id": source, "llm_id": "from-template"}},
+        )
         path = "/datasets/" + first["id"]
         cfg = stored(env, first["id"])["parser_config"]
         assert first["parser_config"] == cfg
         assert "File" not in cfg and "outputs" not in cfg[parser] and "chunk_token_num" not in cfg
         assert cfg[parser]["pdf"] == {**general["components"][parser]["obj"]["params"]["pdf"], "remove_toc": True}
         assert cfg[extractor]["llm_id"] == "tenant-default" and cfg[extractor]["auto_questions"] == 3
-        patch = {parser: {"pdf": {"output_format": "markdown"}}, extractor: {"auto_questions": 0}}
+        assert cfg[extractor]["auto_tags"] == 2 and cfg[extractor]["tag_file_id"] == source
+        patch = {parser: {"pdf": {"output_format": "markdown"}}, extractor: {"auto_questions": 0, "auto_tags": 0}}
         changed = api(env, "PUT", path, {"parser_config": patch})["data"]
         cfg = stored(env, first["id"])["parser_config"]
         assert changed["parser_config"] == cfg
         assert cfg[extractor]["auto_questions"] == 0 and cfg[parser]["pdf"]["remove_toc"] is True and cfg[parser]["pdf"]["output_format"] == "markdown"
+        assert cfg[extractor]["auto_tags"] == 0 and cfg[extractor]["tag_file_id"] == source
         api(env, "PUT", path, {"ext": {"pipeline_id": keys[0]}, "description": "keep"})
         assert stored(env, first["id"])["parser_config"] == cfg
         with Session(env["engine"]) as db:
