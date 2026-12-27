@@ -29,6 +29,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"multirag/internal/agent/runtime"
 	agenttool "multirag/internal/agent/tool"
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -1424,6 +1425,37 @@ func TestAgentExecutionIntegrationRetrievalMessage(t *testing.T) {
 	f.exec(t, `INSERT INTO t_ai_knowledgebases(id, tenant_id, created_by, status, permission, name) VALUES ('kb-1', ?, ?, '1','team','shared')`, f.owner, f.owner)
 	f.exec(t, `INSERT INTO t_ai_documents(id, kb_id) VALUES ('doc-1','kb-1')`)
 	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference) VALUES (?, ?, ?, 'agent','[]','[]')`, sessionID, row.ID, f.team)
+
+	t.Run("tool respects uncommitted dataset and document changes", func(t *testing.T) {
+		tx := f.db.WithContext(t.Context()).Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
+		}
+		defer tx.Rollback()
+		state := runtime.NewCanvasState("run", "task")
+		state.SetSys("user_id", f.team)
+		state.SetSys("tenant_id", f.team)
+		ctx := runtime.WithComponentDB(runtime.WithState(t.Context(), state), tx)
+		if err := tx.Exec(`UPDATE t_ai_knowledgebases SET permission='me' WHERE id='kb-1'`).Error; err != nil {
+			t.Fatal(err)
+		}
+		const args = `{"dataset_ids":["kb-1"],"query":"budget plan"}`
+		if _, err := agenttool.NewRetrievalTool().InvokableRun(ctx, args); err == nil || len(index.requests) != 0 {
+			t.Fatal("uncommitted access change bypassed by retrieval tool")
+		}
+		if err := tx.Exec(`UPDATE t_ai_knowledgebases SET permission='team' WHERE id='kb-1'`).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Exec(`UPDATE t_ai_documents SET kb_id='outside' WHERE id='doc-1'`).Error; err != nil {
+			t.Fatal(err)
+		}
+		isolated := &agentRetrievalEngine{}
+		adapter := agenttool.NewNLPRetrievalAdapterFromDeps(isolated)
+		rows, err := adapter.Search(ctx, tx, agenttool.RetrievalRequest{Query: "budget plan", DatasetIDs: []string{"kb-1"}})
+		if err != nil || len(isolated.requests) != 1 || len(rows) != 0 {
+			t.Fatalf("retrieval did not apply document scope on the caller's connection: rows=%d, err=%v", len(rows), err)
+		}
+	})
 
 	runID := f.reserveRun(t, svc)
 	events := f.run(t, svc, f.team, row.ID, &AgentRunRequest{Query: "budget plan", sessionID: sessionID})
