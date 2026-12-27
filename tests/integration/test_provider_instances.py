@@ -2354,7 +2354,22 @@ def test_empty_catalog_registration_is_not_verification(http: tuple[Any, ...], m
     monkeypatch.setattr(provider_verification, "verify_model", reject)
     endpoint = f"/api/v1/providers/{name}"
     payload = {"base_url": "https://provider.invalid/v1", "api_key": "fixture-credential"}
-    assert client.post(endpoint + "/connection", json=payload).status_code == 400
+    reads: list[str] = []
+
+    class EmptyCatalog(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            reads.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"data":[]}')
+
+    with registered_provider(EmptyCatalog, "empty-probe-catalog") as target:
+        assert client.post(endpoint + "/connection", json={**payload, "base_url": target + "/v1"}).status_code == 400
+        assert reads == ["/v1/models"]
     for provider in (name, "OpenAI"):
         assert client.post(f"/api/v1/providers/{provider}/instances", json={**payload, "instance_name": "invalid", "model_ids": []}).status_code == 400
     created = client.post(endpoint + "/instances", json={**payload, "instance_name": "empty"})
@@ -3432,3 +3447,59 @@ def test_mistral_ocr_uses_one_authenticated_check_per_operation(http: tuple[Any,
         assert calls == [("/private/v1/models", True)] * 4
         with Session(engine) as db:
             assert db.get(TenantModel, reference).extra["verify"] == "fail"
+
+
+def test_remote_probe_uses_one_supported_model_and_leaves_no_inventory(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _, engine, _ = http
+    provider = "OpenAI-API-Compatible"
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": provider, "llm": []}])
+    use_owned_provider_probe(monkeypatch, ResourceJournal("remote-fallback"))
+    endpoint = "/api/v1/providers/" + provider
+    entries = [{"id": ""}, {"id": "unknown", "model_types": ["unsupported"]}, {"id": " bge-small "}, {"id": "paid-chat"}]
+    calls: list[tuple[str, str, bool]] = []
+    denied = False
+
+    class Remote(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def reply(self, body: dict[str, Any], code: int = 200) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def do_GET(self) -> None:
+            calls.append((self.path, "", self.headers.get("Authorization") == "Bearer fixture-remote"))
+            self.reply({"data": entries})
+
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((self.path, body.get("model", ""), self.headers.get("Authorization") == "Bearer fixture-remote"))
+            if denied or self.path != "/edge/v1/embeddings":
+                self.reply({"error": "fixture-remote provider response"}, 403)
+                return
+            self.reply({"object": "list", "data": [{"embedding": [0.5, 0.6], "index": 0, "object": "embedding"}], "model": "bge-small", "usage": {"prompt_tokens": 1, "total_tokens": 1}})
+
+    with registered_provider(Remote, "probe-fallback") as target:
+        payload = {"base_url": target + "/edge/v1", "api_key": "fixture-remote"}
+        assert client.post(endpoint + "/connection", json={**payload, "model_ids": []}).status_code == 400
+        assert calls == []
+        response = client.post(endpoint + "/connection", json=payload)
+        assert response.status_code == 200
+        assert response.json()["data"]["model_name"] == "bge-small"
+        expected = [("/edge/v1/models", "", True), ("/edge/v1/embeddings", "bge-small", True)]
+        assert calls == expected
+        assert client.post(endpoint + "/connection?connection_only=true", json=payload).status_code == 400
+        assert calls == expected + expected[:1]
+        calls.clear()
+        denied = True
+        failure = client.post(endpoint + "/connection", json=payload)
+        assert failure.status_code == 400 and "fixture-remote" not in failure.text and "provider response" not in failure.text
+        assert calls == expected
+        calls.clear()
+        entries.clear()
+        assert client.post(endpoint + "/connection", json=payload).status_code == 400
+        assert calls == expected[:1]
+        with Session(engine) as db:
+            assert db.scalar(select(TenantModelInstance)) is None and db.scalar(select(TenantModel)) is None
