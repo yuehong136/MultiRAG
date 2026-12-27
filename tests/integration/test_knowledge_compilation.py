@@ -115,6 +115,8 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             current[0] = uuid4().hex
             assert (await client.get(f"{groups}/{group_id}")).json()["code"] != 0
             assert (await client.get(url)).status_code == 404
+            drift_url = base + "/artifacts/alteration"
+            assert (await client.get(drift_url)).status_code == 404
             current[0] = tenant
             with Session(env["engine"]) as db:
                 config = {"compilation_template_group_id": [group_id]}
@@ -127,6 +129,9 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                 db.add(Document(id=document, kb_id=dataset, name="source.txt", type="txt", parser_id="naive", parser_config=config, created_by=tenant, run="3"))
                 db.commit()
                 kb = db.get(Knowledgebase, dataset)
+                drift = await client.get(drift_url)
+                assert drift.headers["cache-control"] == "private, no-store"
+                assert drift.json()["data"] == {"involved_doc_ids": [], "eligible_doc_ids": [document], "newly_uploaded_doc_ids": [document], "removed_doc_ids": [], "newly_uploaded": 1, "removed": 0}
                 assert not tasks.queue_compilation(db, kb, tenant, "artifact")[0]
                 assert db.get(Knowledgebase, dataset).artifact_task_id is None
                 assert db.scalar(select(Task.id)) is None
@@ -150,7 +155,14 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                     "source_doc_ids": [document],
                 }
                 tasks.publish(db, task, "artifact", [row], sources)
-
+            assert (await client.get(drift_url)).json()["data"] == {
+                "involved_doc_ids": [document],
+                "eligible_doc_ids": [document],
+                "newly_uploaded_doc_ids": [],
+                "removed_doc_ids": [],
+                "newly_uploaded": 0,
+                "removed": 0,
+            }
             with Session(env["engine"]) as db:
                 prior = db.scalar(select(CompilationRow.payload))
                 assert "content_with_weight" not in prior and "q_2_vec" not in prior
@@ -171,6 +183,13 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                 assert [r["pk"] for r in stored()] == prior["parts"]
                 db.get(Task, task["id"]).progress = 1.0
                 db.commit()
+            with Session(env["engine"]) as db:
+                db.get(Document, document).status = "0"
+                db.commit()
+                assert (await client.get(drift_url)).json()["data"]["removed_doc_ids"] == [document]
+                db.get(Document, document).status = "1"
+                db.commit()
+
             assert (await client.delete(f"{groups}/{group_id}")).json()["code"] != 0
             assert (await client.get(url)).json()["data"]["content_md_rendered"] == "Mars"
             filtered = (await client.get(base + "/artifacts", params={"topic": " Solar System ", "page_type": "concept"})).json()["data"]
@@ -241,7 +260,7 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
     import asyncio
     from types import SimpleNamespace
 
-    from api.db.db_models import CompilationTemplateGroup
+    from api.db.db_models import CompilationTemplateGroup, UserCanvas
     from core.advanced_rag.knowlege_compile import wiki
     from core.svr import knowledge_compilation as worker
     from core.utils.compilation_index import CompilationIndex
@@ -283,6 +302,7 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
             assert ok
             message = queue.call_args.kwargs["message"]
             assert tasks.admit_compilation(db, message)
+            assert message["doc_ids"] == [doc]
             await worker.run_compilation(db, {**message, "tenant_id": tenant, "kb_id": kb, "language": "en"}, "artifact")
             db.get(Task, message["id"]).progress = 1
             db.commit()
@@ -311,7 +331,11 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
     # the reduction alone, even if the first worker finishes much earlier.
     doc2, chunk2 = uuid4().hex, uuid4().hex
     with Session(env["engine"]) as db:
-        db.add(Document(id=doc2, kb_id=kb, name="color.txt", type="txt", parser_id="naive", parser_config=config, created_by=tenant, run="3"))
+        flow_id = uuid4().hex
+        params = {"compilation_template_group_ids": group_id}
+        dsl = {"components": {"Compiler:wiki": {"obj": {"component_name": "Compiler", "params": params}}}}
+        db.add(UserCanvas(id=flow_id, user_id=tenant, title="Pipeline sources", dsl=dsl, canvas_category="dataflow_canvas"))
+        db.add(Document(id=doc2, kb_id=kb, name="color.txt", type="txt", parser_id="naive", parser_config={}, pipeline_id=flow_id, created_by=tenant, run="3"))
         db.commit()
     assert not env["store"].insert([{**source, "id": chunk2, "doc_id": doc2, "content_with_weight": "Mars is red."}], env["collection"], kb)
     mapping = asyncio.Barrier(2)
@@ -335,6 +359,7 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
             assert ok
             message = queue.call_args.kwargs["message"]
             assert tasks.admit_compilation(db, message)
+            assert sorted(message["doc_ids"]) == sorted([doc, doc2])
             await worker.run_compilation(db, {**message, "tenant_id": tenant, "kb_id": kb, "language": "en"}, "artifact")
             db.get(Task, message["id"]).progress = 1
             db.commit()
@@ -938,3 +963,65 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
             assert snapshot() == (manifests, physical)
     finally:
         await engine.dispose()
+
+
+def test_wiki_sources_are_scoped_batched_and_rechecked_at_publish(raptor_storage: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from sqlalchemy import event
+
+    from api.db.db_models import CompilationTemplateGroup, UserCanvas
+    from api.db.services.wiki_sources import bindings
+    from common.exceptions import TaskCanceledException
+
+    tenant, kb_id, group, other, pipeline, foreign = (uuid4().hex for _ in range(6))
+    queue = Mock(return_value=True)
+    monkeypatch.setattr(tasks.REDIS_CONN, "queue_product", queue)
+    monkeypatch.setattr(tasks, "has_canceled", lambda _: False)
+    template = {"id": uuid4().hex, "kind": "artifacts", "name": "Waves", "config": {}}
+    dsl = {"components": {"Compiler:main": {"obj": {"component_name": "Compiler", "params": {"compilation_template_group_ids": [group, group]}}}}}
+    with Session(raptor_storage["engine"]) as db:
+        kb = Knowledgebase(id=kb_id, tenant_id=tenant, created_by=tenant, name="Tides", pipeline_id=pipeline, embd_id="controlled")
+        db.add_all(
+            [
+                kb,
+                UserTenant(id=uuid4().hex, user_id=tenant, tenant_id=tenant, role="owner", invited_by=tenant),
+                CompilationTemplateGroup(id=group, tenant_id=tenant, scope="dataset", templates=[template], name="Wiki"),
+                UserCanvas(id=pipeline, user_id=tenant, title="flow", canvas_category="dataflow_canvas", dsl=dsl),
+                UserCanvas(id=foreign, user_id=other, title="flow", canvas_category="dataflow_canvas", dsl=dsl),
+            ]
+        )
+        docs = []
+        for flow, config, run, status in [
+            (None, {}, "3", "1"),
+            (pipeline, {"compilation_template_group_id": group}, "3", "1"),
+            (pipeline, {"Compiler:main": {"compilation_template_group_ids": []}}, "3", "1"),
+            ("", {}, "3", "1"),
+            (pipeline, {}, "3", "0"),
+            (pipeline, {}, "1", "1"),
+            (foreign, {}, "3", "1"),
+            ("", {"compilation_template_group_id": "missing"}, "3", "1"),
+        ]:
+            docs.append(Document(id=uuid4().hex, kb_id=kb_id, name="wave.txt", type="txt", parser_id="naive", parser_config=config, pipeline_id=flow, created_by=tenant, run=run, status=status))
+        db.add_all(docs)
+        db.flush()
+        calls = []
+
+        def capture(*args: Any) -> None:
+            calls.append(args[2])
+
+        connection = db.connection()
+        event.listen(connection, "before_cursor_execute", capture)
+        try:
+            selected = bindings(db, kb, docs, user=tenant)
+            assert list(selected) == [docs[0].id, docs[1].id]
+            assert len(calls) == 2
+        finally:
+            event.remove(connection, "before_cursor_execute", capture)
+        assert list(bindings(db, kb, docs, user=other)) == [docs[1].id]
+        db.commit()
+        ok, receipt = tasks.queue_compilation(db, kb, tenant, "artifact")
+        assert ok and set(queue.call_args.kwargs["message"]["doc_ids"]) == set(selected)
+        db.get(UserCanvas, pipeline).dsl = {"components": {}}
+        db.commit()
+        with pytest.raises(TaskCanceledException):
+            tasks.publish(db, {"id": receipt["task_id"], "kb_id": kb_id, "tenant_id": tenant}, "artifact", [{"id": "not-published"}], [{"id": doc_id, "templates": [template]} for doc_id in selected])
+        assert not db.scalar(select(CompilationRow.id).where(CompilationRow.kb_id == kb_id))

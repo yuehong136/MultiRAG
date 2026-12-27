@@ -11,8 +11,9 @@ import xxhash
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from api.db.db_models import CompilationRow, Document, Knowledgebase
+from api.db.db_models import CompilationRow, Document, Knowledgebase, Task
 from api.db.joint_services.tenant_model_service import build_default_bundle_async, build_named_bundle_async
+from api.db.services import wiki_sources
 from api.db.services.compilation_task_service import NavigationConflict, last_shard, publish
 from api.db.services.compilation_template_group_service import resolve_templates
 from api.db.services.task_service import has_canceled
@@ -357,11 +358,16 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
     if kb is None or (domain != "structure" and getattr(kb, f"{domain}_task_id") != task["id"]):
         raise TaskCanceledException("Dataset binding no longer valid")
     ids = [task["doc_id"]] if domain == "structure" else task["doc_ids"]
-    docs = db.scalars(select(Document).where(Document.kb_id == kb_id, Document.id.in_(ids), Document.status == "1").order_by(Document.id))
-    sources = [
-        {"id": d.id, "name": d.name, "update_time": d.update_time, "templates": resolve_templates(db, tenant, d.parser_config) if domain != "skill" else [], "llm_id": d.parser_config.get("llm_id")}
-        for d in docs
-    ]
+    docs = list(db.scalars(select(Document).where(Document.kb_id == kb_id, Document.id.in_(ids), Document.status == "1").order_by(Document.id)))
+    selected = wiki_sources.bindings(db, kb, docs) if domain == "artifact" else {}
+    if domain == "artifact":
+        current = db.get(Task, task["id"])
+        if current is None or set(selected) != set(ids) or (current.digest and current.digest != wiki_sources.digest(selected)):
+            raise TaskCanceledException("Wiki inputs no longer current")
+    sources = []
+    for doc in docs:
+        templates = [selected[doc.id].template] if domain == "artifact" else resolve_templates(db, tenant, doc.parser_config) if domain == "structure" else []
+        sources.append({"id": doc.id, "name": doc.name, "update_time": doc.update_time, "templates": templates, "llm_id": doc.parser_config.get("llm_id")})
     if len(sources) != len(ids) or not ids:
         raise ValueError("Invalid or unavailable document selection")
     name, description, embedding_id = kb.name, kb.description or "", kb.tenant_embd_id or kb.embd_id
