@@ -30,6 +30,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"multirag/internal/admin"
+	"multirag/internal/cli"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -238,6 +239,79 @@ func TestBatchGoAPI(t *testing.T) {
 		}
 		if snapshot("tenant_model_instance") != before {
 			t.Fatal("identity rejection mutated rows")
+		}
+	})
+	t.Run("AuthOperationAudit", func(t *testing.T) {
+		const login, logout = "/api/v1/auth/login", "/api/v1/auth/logout"
+		const id, email, password = "g-audit", "audit@owned.invalid", "test-only-password"
+		hash, err := common.HashPassword(password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		user := entity.User{ID: id, Email: email, Nickname: id, Status: &active, IsActive: true, IsAuthenticated: true, Password: &hash}
+		if err := dao.DB.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { execSQL("DELETE FROM t_ai_users WHERE id='g-audit'") })
+		encrypted, err := cli.EncryptPassword(password, []byte(cli.DefaultPublicKeyPEM))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf(`{"username":%q,"password":%q}`, email, encrypted)
+		logs := observeAuthOperations(t)
+		check("POST", login, "", `{"username":"unknown@owned.invalid","password":"secret"}`, common.CodeAuthenticationError)
+		checkAuthOperation(t, logs, login, "", "denied", 200, common.CodeAuthenticationError, "@owned.invalid", "secret")
+		execSQL("ALTER TABLE t_ai_users ADD CONSTRAINT reject_audit_login CHECK (id <> 'g-audit' OR access_token IS NULL)")
+		if result := check("POST", login, "", body, common.CodeServerError); result["message"] != common.CodeServerError.Message() {
+			t.Fatal("login disclosed the persistence error")
+		}
+		checkAuthOperation(t, logs, login, "", "error", 200, common.CodeServerError, email, password, encrypted, "reject_audit_login")
+		execSQL("ALTER TABLE t_ai_users DROP CONSTRAINT reject_audit_login")
+		var rotated bool
+		if err := read.QueryRow("SELECT access_token IS NOT NULL FROM t_ai_users WHERE id=$1", id).Scan(&rotated); err != nil || rotated {
+			t.Fatal("failed login rotated session", err)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), "POST", api.URL+login, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		response, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		raw, err := io.ReadAll(response.Body)
+		var result map[string]any
+		token := response.Header.Get("Authorization")
+		if err != nil || response.StatusCode != 200 || json.Unmarshal(raw, &result) != nil || result["code"] != float64(0) || token == "" {
+			t.Fatal("login failed or duplicate response")
+		}
+		checkAuthOperation(t, logs, login, id, "success", 200, common.CodeSuccess, email, password, encrypted, token)
+		tokens[id] = token
+		defer delete(tokens, id)
+		execSQL("ALTER TABLE t_ai_users ADD CONSTRAINT reject_audit_logout CHECK (id <> 'g-audit' OR access_token NOT LIKE 'INVALID_%')")
+		if result := check("POST", logout, id, "", common.CodeServerError); result["message"] != common.CodeServerError.Message() {
+			t.Fatal("logout disclosed the persistence error")
+		}
+		checkAuthOperation(t, logs, logout, id, "error", 200, common.CodeServerError, email, password, encrypted, token, "reject_audit_logout")
+		execSQL("ALTER TABLE t_ai_users DROP CONSTRAINT reject_audit_logout")
+		check("POST", logout, id, "", common.CodeSuccess)
+		checkAuthOperation(t, logs, logout, id, "success", 200, common.CodeSuccess, email, password, encrypted, token)
+		var revoked string
+		if err := read.QueryRow("SELECT access_token FROM t_ai_users WHERE id=$1", id).Scan(&revoked); err != nil || !strings.HasPrefix(revoked, "INVALID_") {
+			t.Fatal("logout did not revoke session", err)
+		}
+		for _, identity := range []string{id, "", "g-admin"} {
+			status, value, _ := request("POST", logout, identity, "")
+			expected := common.CodeUnauthorized
+			if identity == "g-admin" {
+				expected = common.CodeForbidden
+			}
+			if status != int(expected) || value["code"] != float64(expected) {
+				t.Fatal("invalid logout status")
+			}
+			checkAuthOperation(t, logs, logout, "", "denied", status, expected, email, password, encrypted, token)
 		}
 	})
 	t.Run("JWT", func(t *testing.T) {
