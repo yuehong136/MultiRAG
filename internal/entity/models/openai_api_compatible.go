@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -111,6 +112,10 @@ func (m *OpenAIAPICompatibleModel) ListModels(ctx context.Context, api *APIConfi
 		return nil, err
 	}
 	defer resp.Body.Close()
+	return readCompatibleInventory(requestContext(local), resp.Body)
+}
+
+func readCompatibleInventory(ctx context.Context, body io.Reader) ([]ListModelResponse, error) {
 	var result struct {
 		Models []struct {
 			ID         string `json:"id"`
@@ -125,7 +130,7 @@ func (m *OpenAIAPICompatibleModel) ListModels(ctx context.Context, api *APIConfi
 		Next     json.RawMessage `json:"next"`
 		NextPage json.RawMessage `json:"next_page"`
 	}
-	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil || modelResponseHasError(result.Error) || result.Models == nil || len(result.Models) > 2000 {
+	if err := decodeBoundedModelJSON(body, &result); err != nil || modelResponseHasError(result.Error) || result.Models == nil || len(result.Models) > 2000 {
 		return nil, errors.New("invalid compatible model inventory")
 	}
 	if len(result.More) > 0 && string(result.More) != "false" || len(result.Total) > 0 && string(result.Total) != strconv.Itoa(len(result.Models)) {
@@ -163,7 +168,7 @@ func (m *OpenAIAPICompatibleModel) ListModels(ctx context.Context, api *APIConfi
 		}
 		rows = append(rows, ListModelResponse{Name: name, ModelTypes: types, MaxTokens: &limit})
 	}
-	return rows, requestContext(local).Err()
+	return rows, ctx.Err()
 }
 
 func (m *OpenAIAPICompatibleModel) CheckConnection(ctx context.Context, api *APIConfig) error {

@@ -53,6 +53,10 @@ func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCh
 			return nil, fmt.Errorf("%w: missing or conflicting tool binding", ErrUnsupportedCapability)
 		}
 		switch m.inner.ModelDriver.(type) {
+		case *GreenPTModel:
+			if info := m.inner.APIConfig.ModelInfo; info == nil || info.Tools == nil {
+				return nil, fmt.Errorf("%w: GreenPT requires a tool declaration", ErrUnsupportedCapability)
+			}
 		case *AIMLAPIModel:
 			if info := m.inner.APIConfig.ModelInfo; info == nil || info.Tools == nil {
 				return nil, fmt.Errorf("%w: AIMLAPI requires a tool declaration", ErrUnsupportedCapability)
