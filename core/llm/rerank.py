@@ -635,12 +635,10 @@ class VoyageRerank(Base):
 class QWenRerank(Base):
     _FACTORY_NAME = "Tongyi-Qianwen"
 
-    def __init__(self, key: str, model_name: str | None = "gte-rerank", base_url: str | None = None, **kwargs: Any) -> None:
-        import dashscope
-
+    def __init__(self, key: str, model_name: str | None = "gte-rerank-v2", base_url: str | None = None, **kwargs: Any) -> None:
         self.api_key = key
         self._dashscope_http_api_url = native_http_api_url(base_url)
-        self.model_name = dashscope.TextReRank.Models.gte_rerank if model_name is None else model_name
+        self.model_name = model_name or "gte-rerank-v2"
         self.request_timeout = 30.0
 
     def _compute_rank(self, query: str, texts: list[str]) -> tuple[np.ndarray, int]:
