@@ -170,7 +170,7 @@ func (m *MinimaxModel) ChatStreamlyWithSender(modelName string, messages []Messa
 	}
 	defer resp.Body.Close()
 	if modelConfig != nil && modelConfig.Tools != nil {
-		return readLegacyChatWithTools(resp.Body, apiConfig, true, sender, modelConfig, modelUsage)
+		return readIndexedToolStream(resp.Body, apiConfig, true, sender, modelConfig, modelUsage)
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)

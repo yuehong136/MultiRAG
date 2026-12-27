@@ -291,10 +291,10 @@ func TestAdminUsersAndVersion(t *testing.T) {
 	if err != nil || resp.(*cli.CommonDataResponse).Data["version_type"] != "open source" || resp.(*cli.CommonDataResponse).Data["version"] != common.GetMultiRAGVersion() {
 		t.Fatal(resp, err)
 	}
-	for _, query := range []string{"page=-1", "page_size=0", "page=1&page=1", "page=9223372036854775807&page_size=10", "quota=101", "quota=-1", "days=bad", "top=", "order=email%20desc", "sort=unknown", "status=other"} {
+	for _, query := range []string{"page=-1", "page_size=0", "page=1&page=1", "page=9223372036854775807&page_size=10", "quota=101", "quota=-1", "quota=", "quota=0&quota=0", "days=bad", "top=", "order=email%20desc", "sort=unknown", "status=other"} {
 		f.request(t, "GET", "/users?"+query, "", token, 400)
 	}
-	for _, query := range []string{"role=staff", "plan=pro", "top=10", "quota=100", "days=1", "order=documents"} {
+	for _, query := range []string{"role=staff", "plan=pro", "top=10", "quota=0", "quota=100", "days=1", "order=documents"} {
 		f.request(t, "GET", "/users?"+query, "", token, 501)
 	}
 	for query, want := range map[string]string{
@@ -325,6 +325,10 @@ func TestAdminUsersAndVersion(t *testing.T) {
 	resp, err = f.command(t, "LIST USERS INACTIVE;")
 	if err != nil || len(resp.(*cli.CommonResponse).Data) != 1 || resp.(*cli.CommonResponse).Data[0]["email"] != "member@example.invalid" {
 		t.Fatal(resp, err)
+	}
+	var inactive bool
+	if err := f.reader.QueryRow("SELECT NOT is_active FROM t_ai_users WHERE id=$1", "member").Scan(&inactive); err != nil || !inactive {
+		t.Fatal("user filters changed membership", err)
 	}
 }
 

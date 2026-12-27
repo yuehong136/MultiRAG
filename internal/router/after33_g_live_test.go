@@ -448,19 +448,43 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 		if reader.QueryRow("SELECT config::text,refresh_freq FROM t_ai_connectors WHERE id='owned'").Scan(&config, &refresh) != nil || !strings.Contains(config, "secret-connector") || refresh != 0 {
 			t.Fatal("connector patch erased config or zero")
 		}
-		var wg sync.WaitGroup
-		for range 2 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				p, _ := request("PATCH", path, "owner", `{"status":"SCHEDULE"}`)
-				assertCode(p, true)
-			}()
+		schedule := func() {
+			t.Helper()
+			var responses [2]map[string]any
+			var wg sync.WaitGroup
+			for i := range responses {
+				wg.Go(func() { responses[i], _ = request("PATCH", path, "owner", `{"status":"SCHEDULE"}`) })
+			}
+			wg.Wait()
+			for _, response := range responses {
+				if response["code"] != float64(0) {
+					t.Fatalf("concurrent schedule failed: %v", response["code"])
+				}
+			}
 		}
-		wg.Wait()
-		var count int
-		if reader.QueryRow("SELECT count(*) FROM t_ai_sync_logs WHERE connector_id='owned' AND status='5'").Scan(&count) != nil || count != 2 {
-			t.Fatal("concurrent schedule duplicated")
+		schedule()
+		var count, syncCount, pruneCount int
+		readScheduled := func() {
+			t.Helper()
+			if err := reader.QueryRow("SELECT count(*),count(*) FILTER (WHERE task_type='sync'),count(*) FILTER (WHERE task_type='prune') FROM t_ai_sync_logs WHERE connector_id='owned' AND status='5'").Scan(&count, &syncCount, &pruneCount); err != nil {
+				t.Fatal(err)
+			}
+		}
+		readScheduled()
+		if count != 1 || syncCount != 1 || pruneCount != 0 {
+			t.Fatal("zero pruning interval must schedule only one sync", count, syncCount, pruneCount)
+		}
+		// Start a new pair with pruning enabled and no prior pending row.
+		p, _ = request("PATCH", path, "owner", `{"prune_freq":5,"status":"CANCEL"}`)
+		assertCode(p, true)
+		readScheduled()
+		if count != 0 {
+			t.Fatal("cancel left work pending", count)
+		}
+		schedule()
+		readScheduled()
+		if count != 2 || syncCount != 1 || pruneCount != 1 {
+			t.Fatal("concurrent schedule duplicated or missed a task", count, syncCount, pruneCount)
 		}
 		var checkpoint time.Time
 		var total int

@@ -55,3 +55,39 @@ async def test_zero_window_omits_saved_history_and_uses_current_query(monkeypatc
         assert component.output("category_name") == "Other"
     finally:
         canvas._thread_pool.shutdown(wait=True)
+
+
+@pytest.mark.parametrize(
+    ("window", "prior"),
+    [
+        (None, ["again", "earlier answer"]),
+        (0, []),
+        (1, ["earlier answer"]),
+        (12, ["again", "earlier answer"]),
+    ],
+)
+def test_agent_uses_prior_history_and_current_prompt_once(monkeypatch: pytest.MonkeyPatch, window: int | None, prior: list[str]) -> None:
+    from agent.component.agent_with_tools import Agent
+
+    params: dict[str, Any] = {"llm_id": "fixture", "sys_prompt": "system", "prompts": [{"role": "user", "content": "new {sys.query}"}]}
+    if window is not None:
+        params["message_history_window_size"] = window
+    dsl = {
+        "history": [["user", "again"], ["assistant", {"content": "earlier answer"}], ["user", "again"]],
+        "retrieval": [],
+        "components": {"Agent:test": {"obj": {"component_name": "Agent", "params": params}, "downstream": [], "upstream": []}},
+        "globals": {"sys.query": "again"},
+    }
+    monkeypatch.setattr(Agent, "_load_chat_model", lambda self: (None, None))
+    canvas = Canvas(json.dumps(dsl), tenant_id="unit-owner")
+    try:
+        agent = canvas.get_component_obj("Agent:test")
+        assert isinstance(agent, Agent) and agent._param.message_history_window_size == (13 if window is None else window)
+        system, messages, _ = agent._prepare_prompt_variables()
+        assert system == "system"
+        assert [m["content"] for m in messages] == [*prior, "new again"]
+        assert canvas.history == dsl["history"]
+        canvas.history = [["user", "unanswered"], ["user", "again"]]
+        assert agent._prepare_prompt_variables()[1] == [{"role": "user", "content": "new again"}]
+    finally:
+        canvas._thread_pool.shutdown(wait=True)

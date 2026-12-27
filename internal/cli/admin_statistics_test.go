@@ -533,3 +533,39 @@ func TestAdminOperationLogs(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminListUsersSendsFiltersOnlyInQuery(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		want    url.Values
+	}{
+		{"LIST USERS;", url.Values{}},
+		{"LIST USERS INACTIVE;", url.Values{"status": {"inactive"}}},
+		{"LIST USERS STORAGE TOP 3;", url.Values{"order": {"storage"}, "top": {"3"}}},
+		{"LIST USERS ACTIVE STORAGE TOP 3 PLAN 'team & gold' DAYS 7 QUOTA 0;", url.Values{"status": {"active"}, "order": {"storage"}, "top": {"3"}, "plan": {"team & gold"}, "days": {"7"}, "quota": {"0"}}},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			client := NewMultiRAGClient("admin")
+			client.HTTPClient = skillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil || len(body) != 0 || r.Method != "GET" || r.URL.Path != "/api/v1/admin/users" || r.Header.Get("Authorization") != "admin-session" {
+					t.Error("expected authorized GET without body")
+				}
+				q := r.URL.Query()
+				for _, k := range []string{"status", "order"} {
+					if q.Has(k) {
+						q.Set(k, strings.ToLower(q.Get(k)))
+					}
+				}
+				if q.Encode() != tc.want.Encode() {
+					t.Errorf("query %q, want %q", q.Encode(), tc.want.Encode())
+				}
+				fmt.Fprint(w, `{"code":0,"data":[]}`)
+			})
+			client.HTTPClient.LoginToken = "admin-session"
+			if _, err := registryCommand(t, newTestCLIWithClient(t, client), tc.command); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

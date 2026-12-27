@@ -163,16 +163,7 @@ func (m *DeepSeekModel) ChatWithMessages(modelName string, messages []Message, a
 }
 
 func (m *DeepSeekModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	// Plain sampling options can be shared across requests. A tool binding
-	// or an explicit usage receiver opts into per-request result collection.
-	var results *ChatConfig
-	if chatModelConfig != nil && (chatModelConfig.Tools != nil || chatModelConfig.ToolCallsResult != nil || chatModelConfig.collectUsage || chatModelConfig.UsageResult != nil) {
-		results = chatModelConfig
-		results.UsageResult = nil
-		if results.ToolCallsResult != nil {
-			*results.ToolCallsResult = nil
-		}
-	}
+	results := resetToolStream(chatModelConfig, modelUsage)
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil || apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
@@ -293,7 +284,7 @@ func (m *DeepSeekModel) ChatStreamlyWithSender(modelName string, messages []Mess
 		return fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
 
-	return readLegacyChatWithTools(resp.Body, apiConfig, false, sender, results, modelUsage)
+	return readIndexedToolStream(resp.Body, apiConfig, false, sender, results, modelUsage)
 }
 
 func (m *DeepSeekModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {

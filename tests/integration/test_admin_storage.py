@@ -123,6 +123,12 @@ def test_admin_probes_and_scoped_listing(sandbox_admin_runtime: tuple[Any, dict[
                     assert capsys.readouterr().out.strip() == "SUCCESS"
                 shell.execute_command(shell.parse_command("LIST BUCKET 'first' OBJECTS;"))
                 assert capsys.readouterr().out.strip() == '["dir/first"]'
+                shell.execute_command(shell.parse_command("LIST USERS;"))
+                listing = capsys.readouterr().out
+                assert "admin@sandbox.invalid" in listing and "user@sandbox.invalid" in listing
+                assert "access_token" not in listing and "password" not in listing
+                for unsupported in ("LIST USERS QUOTA 0;", "LIST USERS STORAGE TOP 3;"):
+                    assert shell.parse_command(unsupported)["type"] == "error"
                 for command in ("SHOW USERS PLAN SUMMARY;", "SHOW USERS PLAN QUOTA 0;", "SHOW USERS PLAN QUOTA 100;"):
                     with pytest.raises(RuntimeError, match="not supported"):
                         shell.execute_command(shell.parse_command(command))
@@ -291,8 +297,25 @@ def test_admin_user_list_and_version(sandbox_admin_runtime: tuple[Any, dict[str,
             assert row["is_current"] == (want == "admin@sandbox.invalid")
             assert "password" not in row and "access_token" not in row
     for code, queries in [
-        (400, ["page=-1", "page_size=0", "page=1&page=1", "page=9223372036854775807&page_size=10", "quota=101", "quota=-1", "days=bad", "top=", "order=email%20desc", "sort=unknown", "status=other"]),
-        (501, ["role=staff", "plan=pro", "top=10", "quota=100", "days=1", "order=documents"]),
+        (
+            400,
+            [
+                "page=-1",
+                "page_size=0",
+                "page=1&page=1",
+                "page=9223372036854775807&page_size=10",
+                "quota=101",
+                "quota=-1",
+                "quota=",
+                "quota=0&quota=0",
+                "days=bad",
+                "top=",
+                "order=email%20desc",
+                "sort=unknown",
+                "status=other",
+            ],
+        ),
+        (501, ["role=staff", "plan=pro", "top=10", "quota=0", "quota=100", "days=1", "order=documents"]),
     ]:
         for query in queries:
             response = http.get(path + "?" + query, headers=auth)

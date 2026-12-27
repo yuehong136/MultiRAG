@@ -293,14 +293,6 @@ func (dao *ConnectorDAO) ListLogsByConnectorID(ctx context.Context, connectorID,
 	return logs, total, nil
 }
 
-// ListAccessible returns owned and actively joined tenants under the detail policy.
-func (dao *ConnectorDAO) ListAccessible(userID string) ([]*ConnectorListItem, error) {
-	result := make([]*ConnectorListItem, 0)
-	membership := DB.Model(&entity.UserTenant{}).Select("1").Where("user_id = ? AND tenant_id = t_ai_connectors.tenant_id AND status = ? AND role IN ?", userID, "1", []string{"owner", "admin", "normal"})
-	err := DB.Model(&entity.Connector{}).Select("id", "name", "source", "status").Where("tenant_id = ? OR EXISTS (?)", userID, membership).Order("id").Scan(&result).Error
-	return result, err
-}
-
 var ErrInvalidDatasetConnector = errors.New("invalid dataset connector")
 
 // DatasetConnectorLink is the connector relation payload accepted by dataset update.

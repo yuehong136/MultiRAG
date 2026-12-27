@@ -69,6 +69,21 @@ func ValidateAskRequest(req *AskRequest) error {
 	return nil
 }
 
+// summarySettings shares saved generation option validation with related
+// questions, but uses the lower summary temperature and no reasoning.
+func summarySettings(config entity.JSONMap) (map[string]any, error) {
+	settings, err := relatedQuestionsConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	delete(settings, "thinking")
+	if _, configured := config["llm_setting"]; !configured || len(settings) == 0 {
+		settings["temperature"] = 0.1
+	}
+	settings["thinking"] = false
+	return settings, nil
+}
+
 // Stream authorizes every SQL resource before retrieval and binds the selected
 // owner's chat/embedding models without falling back after lookup errors.
 func (s *AskService) Stream(ctx context.Context, actor string, req *AskRequest, sender func(AnswerFrame) error) error {
@@ -128,13 +143,10 @@ func (s *AskService) Stream(ctx context.Context, actor string, req *AskRequest, 
 		return err
 	}
 	options.chatID = selector
-	settings, err := relatedQuestionsConfig(entity.JSONMap(config))
+	settings, err := summarySettings(config)
 	if err != nil {
 		return err
 	}
-	// Summary generation never needs provider reasoning; inline think tags are
-	// still parsed because providers may ignore this explicit configuration.
-	settings["thinking"] = false
 	result, err := s.chunks.RetrievalTest(ctx, retrieval, actor)
 	if err != nil {
 		return err

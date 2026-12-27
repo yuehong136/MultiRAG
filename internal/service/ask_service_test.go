@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 
 	"multirag/internal/common"
@@ -119,5 +120,34 @@ func TestAskSummaryPrompt(t *testing.T) {
 		if strings.Contains(rendered, "JUST SAY") || strings.Contains(rendered, "{{ knowledge }}") {
 			t.Fatal("fixed refusal or missing knowledge substitution")
 		}
+	}
+}
+
+func TestSummarySettingsPreserveRelatedQuestions(t *testing.T) {
+	for _, tc := range []struct {
+		config   entity.JSONMap
+		expected float64
+	}{
+		{nil, 0.1},
+		{entity.JSONMap{"llm_setting": map[string]any{}}, 0.1},
+		{entity.JSONMap{"llm_setting": map[string]any{"thinking": true}}, 0.1},
+		{entity.JSONMap{"llm_setting": map[string]any{"thinking": true, "temperature": 0.0}}, 0},
+	} {
+		got, err := summarySettings(tc.config)
+		if err != nil || got["temperature"] != tc.expected || got["thinking"] != false {
+			t.Fatal(got, err)
+		}
+	}
+	input := map[string]any{"thinking": true, "max_tokens": 256, "top_p": 0.4}
+	settings, err := summarySettings(entity.JSONMap{"llm_setting": input})
+	if err != nil || settings["max_tokens"] != 256 || settings["top_p"] != 0.4 || settings["thinking"] != false || input["thinking"] != true || len(settings) != 3 {
+		t.Fatal(settings, input, err)
+	}
+	if _, err := summarySettings(entity.JSONMap{"llm_setting": "invalid"}); !errors.Is(err, ErrSearchbotArgument) {
+		t.Fatal(err)
+	}
+	related, err := relatedQuestionsConfig(nil)
+	if err != nil || related["temperature"] != 0.9 || len(related) != 1 {
+		t.Fatal(related, err)
 	}
 }

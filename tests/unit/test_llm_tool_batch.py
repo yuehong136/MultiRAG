@@ -13,7 +13,7 @@ from core.llm import chat
 from tests.support.openai_http import finish_test_logging, intercept_chat
 from tests.support.run_progress import Memory
 
-TOOLS = [{"type": "function", "function": {"name": name, "parameters": {"type": "object", "properties": {}}}} for name in ("send", "other")]
+TOOLS = [{"type": "function", "function": {"name": name, "parameters": {"type": "object", "properties": {}}}} for name in ("send", "other", "search_knowledge")]
 GOOD = '{"to":"good"}'
 
 
@@ -266,3 +266,27 @@ async def test_call_id_is_unique_within_one_generation_only(monkeypatch: pytest.
     exchange.turns.append(ask)
     assert "**ERROR**" in await exchange.run()
     assert len(exchange.session.started) == 1
+
+
+@pytest.mark.parametrize("fragmented", [False, True])
+async def test_streamed_tools_follow_index_not_arrival(monkeypatch: pytest.MonkeyPatch, model: Any, fragmented: bool) -> None:
+    first = call(1, '{"query":', name="search_" if fragmented else "search_knowledge", call_id="call-" if fragmented else "call-1")
+    finish = call(1, '"book"}', name="knowledge" if fragmented else "search_knowledge", call_id="1" if fragmented else "call-1")
+    deltas = [[first], [call(0, '{"to":')], [finish, {"index": 0, "function": {"arguments": '"good"}'}}]]
+    exchange = Exchange(monkeypatch, model, True, lambda request: sse(request, deltas))
+    assert "finished" in await exchange.run()
+    assert exchange.session.started == [("send", {"to": "good"}), ("search_knowledge", {"query": "book"})]
+    assert len(exchange.requests) == 2
+    messages = exchange.requests[1]
+    assert [(item["id"], item["function"]["name"]) for item in messages[1]["tool_calls"]] == [("id-0", "send"), ("call-1", "search_knowledge")]
+    assert [msg["tool_call_id"] for msg in messages if msg["role"] == "tool"] == ["id-0", "call-1"]
+
+
+async def test_missing_first_tool_slot_starts_nothing(monkeypatch: pytest.MonkeyPatch, model: Any) -> None:
+    await Exchange(monkeypatch, model, True, lambda request: sse(request, [[call(1)]])).refused()
+
+
+@pytest.mark.parametrize("prefix", ["s", "search_", "search_knowledg"])
+async def test_incomplete_tool_name_holds_every_sibling(monkeypatch: pytest.MonkeyPatch, model: Any, prefix: str) -> None:
+    deltas = [[call(1, name=prefix)], [call(0)]]
+    await Exchange(monkeypatch, model, True, lambda request: sse(request, deltas)).refused()

@@ -320,3 +320,54 @@ func TestRenderGoogleReferencesStopsBeforeOverBudgetBlock(t *testing.T) {
 		t.Fatalf("unlimited rendering dropped blocks: %q", got)
 	}
 }
+
+func TestGoogleSearchFailureAndOptionalResults(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+		status           int
+	}{
+		{"bad-key", `{"error":"Invalid API key."}`, "Invalid API key.", 401},
+		{"quota", `{"error":"Your account has run out of searches."}`, "Your account has run out of searches.", 429},
+		{"no-match", `{"error":"Google hasn't returned any results for this query."}`, "Google hasn't returned any results for this query.", 200},
+		{"safe-prefix", `{"error":"Invalid API key. https://provider.invalid/search?api_key=private-key"}`, "Invalid API key.", 200},
+		{"unsafe", `{"error":"https://provider.invalid/search?api_key=private-key"}`, "search request rejected", 200},
+		{"missing", `{}`, "SerpApi returned no organic_results.", 200},
+		{"null", `{"organic_results":null}`, "SerpApi returned no organic_results.", 200},
+		{"empty", `{"organic_results":[]}`, "", 200},
+		{"optional", `{"organic_results":[{"about_this_result":{"source":{"description":"description only"}}},{"snippet":"snippet only","about_this_result":null},{"about_this_result":{"source":null}},{}]}`, "", 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := toolTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			search := NewGoogleToolWith(NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)}))
+			out, err := search.InvokableRun(t.Context(), `{"api_key":"private-key","q":"stars"}`)
+			var envelope map[string]any
+			if json.Unmarshal([]byte(out), &envelope) != nil || strings.Contains(out, "private-key") || strings.Contains(out, "provider.invalid") {
+				t.Fatal("invalid or sensitive output")
+			}
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) || envelope["_ERROR"] != err.Error() {
+					t.Fatalf("expected sanitized %q, got %v", tc.want, err)
+				}
+				return
+			}
+			if err != nil || envelope["_ERROR"] != nil {
+				t.Fatal(err)
+			}
+			results, ok := envelope["results"].([]any)
+			if !ok {
+				t.Fatal("expected a list of results")
+			}
+			chunks, _ := search.BuildReferences(t.Context(), envelope)
+			if tc.name == "empty" {
+				if len(results) != 0 || len(chunks) != 0 {
+					t.Fatal(envelope)
+				}
+			} else if len(results) != 4 || len(chunks) != 2 || chunks[0]["content"] != "description only" || chunks[1]["content"] != "snippet only" || chunks[0]["url"] != "" {
+				t.Fatal(envelope, chunks)
+			}
+		})
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -268,6 +269,222 @@ data: [DONE]
 			call := (*config.ToolCallsResult)[0]
 			if call["id"] != "call-1" || call["function"].(map[string]any)["name"] != "search_knowledge" {
 				t.Fatalf("invalid tool identity: %v", call)
+			}
+		})
+	}
+}
+
+type indexedToolProbe struct {
+	first, second atomic.Int32
+}
+
+func (p *indexedToolProbe) ToolCall(name string, args map[string]any) (string, error) {
+	if name == "search_knowledge" {
+		switch args["query"] {
+		case "first":
+			p.first.Add(1)
+			return "one", nil
+		case "second":
+			p.second.Add(1)
+			return "two", nil
+		}
+	}
+	return "", fmt.Errorf("unexpected tool dispatch")
+}
+
+func TestIndexedToolContinuation(t *testing.T) {
+	const tools = `[{"type":"function","function":{"name":"search_knowledge","parameters":{"type":"object"}}}]`
+	for _, tc := range []struct {
+		name      string
+		newDriver func(map[string]string, URLSuffix) ModelDriver
+	}{
+		{"baidu", func(base map[string]string, suffix URLSuffix) ModelDriver { return NewBaiduModel(base, suffix) }},
+		{"deepseek", func(base map[string]string, suffix URLSuffix) ModelDriver { return NewDeepSeekModel(base, suffix) }},
+		{"minimax", func(base map[string]string, suffix URLSuffix) ModelDriver { return NewMinimaxModel(base, suffix) }},
+		{"moonshot", func(base map[string]string, suffix URLSuffix) ModelDriver { return NewMoonshotModel(base, suffix) }},
+		{"openai", func(base map[string]string, suffix URLSuffix) ModelDriver { return NewOpenAIModel(base, suffix) }},
+		{"ragcon", func(base map[string]string, suffix URLSuffix) ModelDriver { return NewRAGconModel(base, suffix) }},
+		{"xiaomi", func(base map[string]string, suffix URLSuffix) ModelDriver { return NewXiaomiModel(base, suffix) }},
+	} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream-%t", tc.name, stream), func(t *testing.T) {
+				var rounds atomic.Int32
+				session := new(indexedToolProbe)
+				peer := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var body struct {
+						Messages []map[string]any
+						Tools    []any
+						Stream   bool
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Tools) != 1 || body.Stream != stream || len(body.Messages) == 0 {
+						t.Error("invalid tool request", err)
+						http.Error(w, "invalid request", 400)
+						return
+					}
+					user := body.Messages[0]
+					if _, present := user["tool_call_id"]; present || user["role"] != "user" || user["content"] != "question" {
+						t.Error("changed user message")
+					}
+					if _, present := user["tool_calls"]; present {
+						t.Error("empty tools must be omitted")
+					}
+					if stream {
+						w.Header().Set("Content-Type", "text/event-stream")
+					}
+					if rounds.Add(1) == 1 {
+						if len(body.Messages) != 1 {
+							t.Error("expected only user message")
+						}
+						if !stream {
+							fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call-0","type":"function","function":{"name":"search_knowledge","arguments":"{\"query\":\"first\"}"}},{"id":"call-1","type":"function","function":{"name":"search_knowledge","arguments":"{\"query\":\"second\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`)
+							return
+						}
+						for _, line := range []string{
+							`{"choices":[{"delta":{"reasoning_content":"why","content":"checking","tool_calls":[{"index":1,"id":"call-","function":{"name":"search_","arguments":"{\"query\":"}}]}}]}`,
+							`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-0","type":"function","function":{"name":"search_knowledge","arguments":"{\"query\":"}}]}}]}`,
+							`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"1","type":"function","function":{"name":"knowledge","arguments":"\"second\"}"}},{"index":0,"id":"call-0","type":"function","function":{"name":"search_knowledge","arguments":"\"first\"}"}}]},"finish_reason":"tool_calls"}]}`,
+							`{"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`,
+							`{"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`,
+							"[DONE]",
+						} {
+							fmt.Fprintf(w, "data: %s\n\n", line)
+						}
+						return
+					}
+					if len(body.Messages) != 4 || body.Messages[1]["role"] != "assistant" {
+						t.Error("missing assistant or ordered tool messages")
+						return
+					}
+					calls, _ := body.Messages[1]["tool_calls"].([]any)
+					if len(calls) != 2 {
+						t.Error("missing tool calls")
+						return
+					}
+					for i, want := range []string{"one", "two"} {
+						call, _ := calls[i].(map[string]any)
+						fn, _ := call["function"].(map[string]any)
+						result := body.Messages[2+i]
+						id := fmt.Sprintf("call-%d", i)
+						if call["id"] != id || call["type"] != "function" || fn["name"] != "search_knowledge" || result["role"] != "tool" || result["tool_call_id"] != id || result["content"] != want {
+							t.Errorf("wrong tool/result pairing at %d", i)
+						}
+					}
+					if stream {
+						fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":7,"total_tokens":12}}
+
+data: [DONE]
+
+`)
+						return
+					}
+					fmt.Fprint(w, `{"choices":[{"message":{"content":"done"}}],"usage":{"prompt_tokens":5,"completion_tokens":7,"total_tokens":12}}`)
+				}))
+				driver := tc.newDriver(map[string]string{"default": peer.URL}, URLSuffix{Chat: "chat/completions"})
+				ctx := tokenizer.WithRunUsage(t.Context())
+				m := NewChatModel(driver, stringPtr("fixture"), &APIConfig{APIKey: stringPtr("fixture"), Context: ctx})
+				m.BindTools(session, tools)
+				msgs := []Message{{Role: "user", Content: "question"}}
+				var usage common.ModelUsage
+				if stream {
+					var text strings.Builder
+					err := m.ChatStreamlyWithSender(msgs, nil, &usage, func(content, reason *string) error {
+						if content != nil && *content != "[DONE]" {
+							text.WriteString(*content)
+						}
+						return nil
+					})
+					if err != nil || text.String() != "<think>why</think>checkingdone" {
+						t.Fatal(text.String(), err)
+					}
+				} else {
+					reply, err := m.ChatWithMessages(msgs, nil, &usage)
+					if err != nil || reply.Answer == nil || *reply.Answer != "done" {
+						t.Fatal("unexpected reply", err)
+					}
+				}
+				if rounds.Load() != 2 || session.first.Load() != 1 || session.second.Load() != 1 || len(msgs) != 1 || msgs[0].Content != "question" || msgs[0].ToolCalls != nil {
+					t.Fatal("unexpected replay or history mutation")
+				}
+				if p, c, n, rounds := tokenizer.GetRunUsage(ctx).Snapshot(); p != 7 || c != 10 || n != 17 || rounds != 2 || !usage.Reported || usage.TotalTokens != 17 {
+					t.Fatal(p, c, n, rounds, usage)
+				}
+			})
+		}
+	}
+}
+
+func TestIndexedToolRejectsIncompleteBatch(t *testing.T) {
+	const slot = `{"index":0,"id":"call-0","type":"function","function":{"name":"search_knowledge","arguments":"{}"}}`
+	for _, tc := range []struct {
+		name, first, second string
+		choice              int
+	}{
+		{"missing-index", strings.Replace(slot, `"index":0,`, "", 1), "", 0},
+		{"null-index", strings.Replace(slot, `"index":0`, `"index":null`, 1), "", 0},
+		{"gap", strings.Replace(slot, `"index":0`, `"index":1`, 1), "", 0},
+		{"prefix", strings.Replace(slot, "search_knowledge", "search_", 1), "", 0},
+		{"single-letter", strings.Replace(slot, "search_knowledge", "s", 1), "", 0},
+		{"invalid-type", strings.Replace(slot, `"type":"function"`, `"type":"custom"`, 1), "", 0},
+		{"duplicate-id", slot, strings.Replace(slot, `"index":0`, `"index":1`, 1), 0},
+		{"changed-id", slot, `{"index":0,"id":"call-1"}`, 0},
+		{"changed-function", slot, `{"index":0,"function":{"name":"other"}}`, 0},
+		{"mixed-choices", slot, `{"index":0,"id":"call-0"}`, 1},
+		{"unfinished-json", strings.Replace(slot, "{}", "{", 1), "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var frames strings.Builder
+			fmt.Fprintf(&frames, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[%s]}}]}\n\n", tc.first)
+			if tc.second != "" {
+				fmt.Fprintf(&frames, "data: {\"choices\":[{\"index\":%d,\"delta\":{\"tool_calls\":[%s]}}]}\n\n", tc.choice, tc.second)
+			}
+			frames.WriteString("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+			cfg := &ChatConfig{Tools: []map[string]any{{"type": "function", "function": map[string]any{"name": "search_knowledge"}}}}
+			err := readIndexedToolStream(strings.NewReader(frames.String()), nil, true, func(*string, *string) error {
+				t.Fatal("published a partial result")
+				return nil
+			}, cfg, nil)
+			if err == nil || cfg.ToolCallsResult != nil {
+				t.Fatal("invalid batch accepted")
+			}
+		})
+	}
+}
+
+func TestSharedSamplingKeepsStreamResultsRequestLocal(t *testing.T) {
+	peer := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}
+
+data: [DONE]
+
+`)
+	}))
+	base := map[string]string{"default": peer.URL}
+	suffix := URLSuffix{Chat: "chat/completions"}
+	cfg := &ChatConfig{Thinking: boolPtr(false)}
+	for _, driver := range []ModelDriver{NewOpenAIModel(base, suffix), NewGiteeModel(base, suffix), NewVolcEngine(base, suffix), NewZhipuAIModel(base, suffix), NewDeepSeekModel(base, suffix)} {
+		t.Run(driver.Name(), func(t *testing.T) {
+			var wg sync.WaitGroup
+			for range 4 {
+				wg.Go(func() {
+					var usage common.ModelUsage
+					done := 0
+					err := driver.ChatStreamlyWithSender("fixture", []Message{{Role: "user", Content: "question"}}, &APIConfig{APIKey: stringPtr("fixture"), Context: t.Context()}, cfg, &usage, func(content, _ *string) error {
+						if content != nil && *content == "[DONE]" {
+							done++
+						}
+						return nil
+					})
+					if err != nil || done != 1 || !usage.Reported || usage.InputTokens != 3 || usage.OutputTokens != 4 || usage.TotalTokens != 7 {
+						t.Error("missing per-request counts", done, usage, err)
+					}
+				})
+			}
+			wg.Wait()
+			if cfg.UsageResult != nil || cfg.ToolCallsResult != nil || *cfg.Thinking {
+				t.Fatal("reusable sampling settings changed")
 			}
 		})
 	}

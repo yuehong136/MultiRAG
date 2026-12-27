@@ -37,7 +37,12 @@ func agentFromDSL(params map[string]any, depth int) (*AgentComponent, error) {
 			return nil, &ParamError{Field: "top_p", Reason: "must be between 0 and 1"}
 		}
 	}
-	p := mergeAgentParam(AgentParam{}, params, false)
+	if _, present := params["message_history_window_size"]; present {
+		if value, ok := intFrom(params, "message_history_window_size"); !ok || value < 0 {
+			return nil, &ParamError{Field: "message_history_window_size", Reason: "must be a non-negative integer"}
+		}
+	}
+	p := mergeAgentParam(AgentParam{MessageHistoryWindowSize: defaultAgentMessageHistoryWindowSize}, params, false)
 	if depth > 0 && (p.ModelID == "" || p.Driver != "" || p.APIKey != "" || p.BaseURL != "") {
 		return nil, errors.New("child Agent requires a tenant model reference")
 	}

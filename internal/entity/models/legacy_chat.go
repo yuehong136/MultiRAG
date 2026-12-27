@@ -64,6 +64,7 @@ func thinkingChatBody(name string, messages []Message, config *ChatConfig, strea
 // in fragments opt in without weakening the single-ID check on other drivers.
 type legacyChatDecoder struct {
 	fragmentedIDs bool
+	boundTools    map[string]bool
 	strictUsage   bool
 	requestID     string
 	beforeDone    func(hasCalls bool) error
@@ -87,14 +88,18 @@ func (d *legacyChatDecoder) usage(raw, id json.RawMessage) (*TokenUsage, error) 
 	return usage.counts()
 }
 
-func resetToolStream(config *ChatConfig, usage *common.ModelUsage) {
+// Plain sampling options may be reused by concurrent callers. Only a tool
+// binding or an explicit result receiver opts into request-local writeback.
+func resetToolStream(config *ChatConfig, usage *common.ModelUsage) *ChatConfig {
 	(*TokenUsage)(nil).report(usage)
-	if config != nil {
-		config.UsageResult = nil
-		if config.ToolCallsResult != nil {
-			*config.ToolCallsResult = nil
-		}
+	if config == nil || (config.Tools == nil && config.ToolCallsResult == nil && !config.collectUsage && config.UsageResult == nil) {
+		return nil
 	}
+	config.UsageResult = nil
+	if config.ToolCallsResult != nil {
+		*config.ToolCallsResult = nil
+	}
+	return config
 }
 
 // The legacy provider payload builders keep their own thinking options, while
@@ -189,6 +194,60 @@ func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool,
 	return new(legacyChatDecoder).stream(reader, api, requireDone, sender, config, modelUsage)
 }
 
+// readIndexedToolStream accepts identity fragments only while their function
+// names are still incomplete. Other providers keep their own ID contracts.
+func readIndexedToolStream(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error, config *ChatConfig, usage *common.ModelUsage) error {
+	var decoder legacyChatDecoder
+	if config != nil && config.Tools != nil {
+		decoder.boundTools = boundToolNames(config.Tools)
+	}
+	return decoder.stream(reader, api, requireDone, sender, config, usage)
+}
+
+// IDs have no standard delimiter. Once a name identifies a bound tool,
+// another ID for the same index is a conflict, not a continuation.
+func (d *legacyChatDecoder) continuesName(current, part string) bool {
+	if d.boundTools[current] {
+		return false
+	}
+	prefix := current + part
+	for name := range d.boundTools {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *legacyChatDecoder) appendToolDelta(current *openAIToolDelta, part openAIToolDelta) error {
+	if part.Type != "" && part.Type != "function" {
+		return fmt.Errorf("unsupported streamed tool call type")
+	}
+	name := part.Function.Name
+	if d.boundTools != nil {
+		if current.Function.Name == name && d.boundTools[name] {
+			name = ""
+		}
+		if current.ID == part.ID {
+			part.ID = ""
+		}
+		changingID := part.ID != "" && current.ID != ""
+		changingName := name != "" && current.Function.Name != ""
+		if (changingID || changingName) && !d.continuesName(current.Function.Name, name) {
+			return fmt.Errorf("conflicting streamed tool identity")
+		}
+	} else if !d.fragmentedIDs && current.ID != "" && part.ID != "" {
+		if current.ID != part.ID {
+			return fmt.Errorf("conflicting streamed tool call ID")
+		}
+		part.ID = ""
+	}
+	current.ID += part.ID
+	current.Function.Name += name
+	current.Function.Arguments += part.Function.Arguments
+	return nil
+}
+
 func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error, config *ChatConfig, modelUsage *common.ModelUsage) error {
 	var counts *TokenUsage
 	counts.report(modelUsage)
@@ -201,6 +260,7 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	receivedAnswer, finished := false, false
+	var toolChoice int
 	var calls map[int]*openAIToolDelta
 	if config != nil && config.Tools != nil {
 		calls = make(map[int]*openAIToolDelta)
@@ -220,6 +280,9 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 				call := calls[i]
 				if call == nil {
 					return fmt.Errorf("missing streamed tool call index")
+				}
+				if d.boundTools != nil && !d.boundTools[call.Function.Name] {
+					return fmt.Errorf("incomplete or unbound streamed tool name")
 				}
 				result = append(result, map[string]any{"id": call.ID, "type": "function", "function": map[string]any{"name": call.Function.Name, "arguments": call.Function.Arguments}})
 			}
@@ -338,27 +401,22 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 		if choice.Delta != nil {
 			delta := choice.Delta
 			for _, fragment := range delta.ToolCalls {
-				if calls == nil || finished || fragment.Index < 0 || fragment.Index >= 128 {
+				if calls == nil || finished || fragment.Index == nil || *fragment.Index < 0 || *fragment.Index >= 128 {
 					return fmt.Errorf("unexpected tool call fragment")
 				}
-				current := calls[fragment.Index]
+				if len(calls) > 0 && toolChoice != choice.Index {
+					return fmt.Errorf("conflicting streamed tool choice")
+				}
+				toolChoice = choice.Index
+				index := *fragment.Index
+				current := calls[index]
 				if current == nil {
 					current = &openAIToolDelta{}
-					calls[fragment.Index] = current
+					calls[index] = current
 				}
-				if d.fragmentedIDs {
-					if fragment.Type != "" && fragment.Type != "function" {
-						return fmt.Errorf("unsupported streamed tool call type")
-					}
-					current.ID += fragment.ID
-				} else if fragment.ID != "" {
-					if current.ID != "" && current.ID != fragment.ID {
-						return fmt.Errorf("conflicting streamed tool call ID")
-					}
-					current.ID = fragment.ID
+				if err := d.appendToolDelta(current, fragment); err != nil {
+					return err
 				}
-				current.Function.Name += fragment.Function.Name
-				current.Function.Arguments += fragment.Function.Arguments
 			}
 			if delta.Reasoning != nil && *delta.Reasoning != "" {
 				if err := sender(nil, delta.Reasoning); err != nil {

@@ -746,3 +746,64 @@ func TestAgentExplicitlyEmptyUserPromptUsesCurrentFormAnswer(t *testing.T) {
 		}
 	}
 }
+
+type historyAgentModel struct {
+	fakeToolCallingChatModel
+	requests chan []*schema.Message
+}
+
+func (m *historyAgentModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+func (m *historyAgentModel) Generate(_ context.Context, messages []*schema.Message, _ ...model.Option) (*schema.Message, error) {
+	m.requests <- messages
+	return &schema.Message{Role: schema.Assistant, Content: "ok"}, nil
+}
+
+func (m *historyAgentModel) Stream(_ context.Context, messages []*schema.Message, _ ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	m.requests <- messages
+	return schema.StreamReaderFromArray([]*schema.Message{{Role: schema.Assistant, Content: "ok"}}), nil
+}
+
+func TestAgentReActHistoryAtModel(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, withTools := range []bool{false, true} {
+			t.Run(fmt.Sprintf("stream=%t/tools=%t", stream, withTools), func(t *testing.T) {
+				state := runtime.NewCanvasState("run", "canvas")
+				state.AppendHistory("user", "first")
+				state.AppendHistory("assistant", "answer")
+				state.AppendCurrentUser("question")
+				probe := &historyAgentModel{requests: make(chan []*schema.Message, 2)}
+				ctx := WithAgentChatResolver(runtime.WithState(t.Context(), state), func(_ context.Context, id string) (model.ToolCallingChatModel, error) {
+					if id != "fixture" {
+						return nil, errors.New("wrong model")
+					}
+					return probe, nil
+				})
+				if stream {
+					ctx = runtime.WithMessageEmitter(ctx, func(content, reasoning string) error { return nil })
+				}
+				params := map[string]any{"model_id": "fixture", "user_prompt": "current", "system_prompt": "rules"}
+				if withTools {
+					params["tools"] = []string{"google"}
+				}
+				node, err := New("Agent", params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := node.Invoke(ctx, map[string]any{})
+				if err != nil || out["content"] != "ok" {
+					t.Fatal(out, err)
+				}
+				if len(probe.requests) != 1 {
+					t.Fatalf("model called %d times", len(probe.requests))
+				}
+				msgs := <-probe.requests
+				if len(msgs) != 4 || msgs[0].Role != schema.System || msgs[0].Content != "rules" || msgs[1].Role != schema.User || msgs[1].Content != "first" || msgs[2].Role != schema.Assistant || msgs[2].Content != "answer" || msgs[3].Role != schema.User || msgs[3].Content != "current" {
+					t.Fatal(msgs)
+				}
+			})
+		}
+	}
+}

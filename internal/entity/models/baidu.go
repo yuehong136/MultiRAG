@@ -111,5 +111,5 @@ func (b *BaiduModel) ChatStreamlyWithSender(name string, messages []Message, api
 		return err
 	}
 	defer response.Body.Close()
-	return readLegacyChatWithTools(response.Body, local, true, sender, config, modelUsage)
+	return readIndexedToolStream(response.Body, local, true, sender, config, modelUsage)
 }
