@@ -174,7 +174,7 @@ class DoclingParser(RAGFlowPdfParser):
             poss.append(([int(p) - 1 for p in pn.split("-")], left, right, top, bottom))
         return poss
 
-    def crop(self, text: str, ZM: int = 1, need_position: bool = False) -> Image.Image | tuple[Image.Image | None, list[tuple[int, int, int, int, int]] | None] | None:
+    def crop(self, text: str, ZM: int = 1, need_position: bool = False) -> Image.Image | tuple[Image.Image | None, list[tuple[int, float, float, float, float]] | None] | None:
         imgs = []
         poss = self.extract_positions(text)
         if not poss:
