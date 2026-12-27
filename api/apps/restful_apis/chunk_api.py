@@ -234,11 +234,12 @@ async def list_chunks(
     exists = await asyncio.to_thread(settings.docStoreConn.index_exist, index_name, dataset_id)
     if not exists:
         return get_result(data=result)
+    keywords = (keywords or "").strip()
     query: dict[str, Any] = {
         "doc_ids": [document_id],
         "page": page,
         "size": page_size,
-        "question": keywords or "",
+        "question": keywords,
         "sort": True,
     }
     if isinstance(chunk_ids, list):
