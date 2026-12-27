@@ -20,8 +20,21 @@ def _patch_list(monkeypatch, kbs, capture):
     monkeypatch.setattr(svc.KnowledgebaseService, "get_kb_by_name", lambda d, name, tid: True)
     monkeypatch.setattr(svc.TenantService, "get_joined_tenants_by_user_id", lambda d, tid: [types.SimpleNamespace(tenant_id=tid)])
 
-    def fake_get_list(d, joined_tenant_ids, user_id, page, page_size, orderby, desc, _id, name, keywords=None, parser_id=None):
-        capture.update(joined_tenant_ids=joined_tenant_ids, keywords=keywords, parser_id=parser_id)
+    def fake_get_list(
+        d: Session,
+        joined_tenant_ids: list[str],
+        user_id: str,
+        page: int,
+        page_size: int,
+        orderby: str,
+        desc: bool,
+        _id: str | None,
+        name: str | None,
+        keywords: str | None = None,
+        parser_id: str | None = None,
+        owner_ids: list[str] | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        capture.update(joined_tenant_ids=joined_tenant_ids, owner_ids=owner_ids, user_id=user_id, keywords=keywords, parser_id=parser_id)
         return kbs, len(kbs)
 
     monkeypatch.setattr(svc.KnowledgebaseService, "get_list", fake_get_list)
@@ -54,15 +67,16 @@ def test_list_forwards_keywords_and_parser_id(monkeypatch, db):
     assert cap["parser_id"] == "qa"
 
 
-def test_list_owner_ids_override_scope(monkeypatch, db):
+def test_list_owner_ids_narrow_the_authenticated_scope(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
     cap = {}
     _patch_list(monkeypatch, [], cap)
     monkeypatch.setattr(svc.UserService, "get_by_ids", lambda d, ids: [])
 
     ok, _ = svc.list_datasets(db, "t1", {"owner_ids": ["tA", "tB"]})
     assert ok is True
-    # owner_ids 指定时作为 get_list 的 joined_tenant_ids
-    assert cap["joined_tenant_ids"] == ["tA", "tB"]
+    assert cap["user_id"] == "t1"
+    assert cap["joined_tenant_ids"] == ["t1"]
+    assert cap["owner_ids"] == ["tA", "tB"]
 
 
 def test_list_permission_error_on_unknown_id(monkeypatch, db):

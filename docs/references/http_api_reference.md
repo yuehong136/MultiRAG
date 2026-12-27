@@ -45,6 +45,10 @@ REST 列表的 `page_size` 最大为 100。超限、负数、空值、非整数�
 分页读取完整目录时逐页请求；数据集列表在顶层 `total_datasets` 返回总数。
 MCP 数据集发现与管理 CLI 的用户数据集列表使用每页 100 条并读取全部页。
 
+`GET /api/v1/datasets?type=filter` 按拥有者汇总当前用户可见的全部知识库。返回的 `data.filter.owner` 数组中，每一项包含租户 ID `id`、昵称 `label` 和知识库数量 `count`。同名拥有者按 ID 区分。结果按数量降序、ID 升序排列，`data.total` 是各项数量之和。没有可见知识库时返回空数组和 0。搜索词和当前页不影响汇总。
+
+普通列表可重复传入 `owner_ids`，例如 `GET /api/v1/datasets?owner_ids=a&owner_ids=b&page=1&page_size=20`。服务端先在可见范围内筛选，再计算 `total_datasets` 和分页。
+
 ### 响应格式
 
 多数业务端点使用 JSON 信封。二进制响应和端点专用错误格式以各小节为准。常见成功响应结构：
