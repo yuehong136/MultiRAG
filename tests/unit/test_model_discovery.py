@@ -443,7 +443,7 @@ async def test_implicit_verification_skips_unusable_rows_without_relaxing_discov
         await remote_probe_model("no-adapter", "fixture", base)
 
 
-async def test_implicit_verification_propagates_cancellation_and_sanitizes_inventory_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_implicit_verification_propagates_cancellation_and_sanitizes_inventory_errors(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     from api.db.services.provider_verification import remote_probe_model
 
     cancel = False
@@ -451,12 +451,18 @@ async def test_implicit_verification_propagates_cancellation_and_sanitizes_inven
     async def fail(request: httpx.Request) -> httpx.Response:
         if cancel:
             raise asyncio.CancelledError
-        raise RuntimeError("sensitive marker")
+        raise RuntimeError("sensitive marker https://example.invalid?key=private-token")
 
     session = transport(monkeypatch, fail)
     with pytest.raises(ValueError, match=r"^Provider inventory unavailable for verification$"):
         await remote_probe_model("OpenAI-API-Compatible", "fixture", "https://example.invalid")
+    warnings = [record for record in caplog.records if record.levelname == "WARNING"]
+    assert len(warnings) == 1 and warnings[0].getMessage() == "Provider inventory lookup failed (unavailable)"
+    assert warnings[0].exc_info is None
+    assert all(secret not in caplog.text for secret in ("sensitive marker", "example.invalid", "private-token", "fixture"))
+    caplog.clear()
     cancel = True
     with pytest.raises(asyncio.CancelledError):
         await remote_probe_model("OpenAI-API-Compatible", "fixture", "https://example.invalid")
+    assert not any(record.levelname == "WARNING" for record in caplog.records)
     assert len(session) == 2 and all(client.is_closed for client in session)

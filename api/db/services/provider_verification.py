@@ -221,7 +221,10 @@ async def remote_probe_model(provider: str, key: str, base_url: str) -> ModelReg
                     if kind not in _REGISTRIES or kind == "image_generation" or provider not in getattr(registry, _REGISTRIES[kind]):
                         continue
                     return ModelRegistration.model_validate({"model_name": name, "model_types": [kind], "max_tokens": model.max_tokens})
-        except Exception:
+        except Exception as exc:
+            # Adapter errors may include credentials, raw response bodies or query strings.
+            reason = "timeout" if isinstance(exc, TimeoutError) else "unavailable"
+            logging.warning("Provider inventory lookup failed (%s)", reason)
             raise ValueError("Provider inventory unavailable for verification") from None
     raise ValueError("No supported model available for verification")
 
