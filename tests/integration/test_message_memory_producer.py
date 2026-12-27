@@ -14,7 +14,7 @@ import uvicorn  # noqa: F401 -- initialize before the legacy Message asyncio bri
 from sqlalchemy.orm import Session
 
 from agent.component import message as message_module
-from api.db.db_models import Memory, Task
+from api.db.db_models import API4Conversation, APIToken, Memory, Task
 from api.db.joint_services import memory_write_runtime
 from api.db.memory_revision_models import ManagedMemoryState, MemorySourceState
 from api.db.memory_writer_models import MemoryWriterAdmission
@@ -22,10 +22,11 @@ from common.constants import MemoryType
 from core.utils.redis_conn import REDIS_CONN
 from memory.revisions.storage import ManagedMessageStore
 from tests.support.agent_update_release import release_api as release_api
+from tests.support.agent_update_release import sse_events, update
 from tests.support.memory_structured_sources_http import provenance
 from tests.support.memory_writes_http import WriteEmbedding, api_request, result
 from tests.support.memory_writes_http import writes_api as writes_api
-from tests.support.message_memory_producer import iteration_memory_canvas, memory_run_context, message_memory_canvas
+from tests.support.message_memory_producer import iteration_memory_canvas, memory_run_context, message_memory_canvas, message_memory_dsl
 
 
 def semantic_bank(env: dict[str, Any]) -> None:
@@ -46,6 +47,7 @@ def run_canvas(
     denied_actor: bool = False,
     selected: list[str] | None = None,
     iteration: bool = False,
+    memory_read_only: bool = False,
     query: str = "Question",
     expect_error: bool = False,
 ) -> list[dict[str, Any]]:
@@ -62,6 +64,9 @@ def run_canvas(
     else:
         canvas = message_memory_canvas(selected or [env["memory_id"]], context=context, task_id=task_id, mode=mode, structured_memory=structured, content=content, turn=turn)
     monkeypatch.setattr(message_module, "async_db_connection", memory_write_runtime.async_db_connection)
+
+    if memory_read_only:
+        canvas.memory_read_only = True
 
     async def consume() -> list[dict[str, Any]]:
         return [event async for event in canvas.run(query=query)]
@@ -158,6 +163,9 @@ def test_same_slot_replay_and_changed_body_do_not_duplicate_but_new_turn_writes(
 @pytest.mark.parametrize("mode", ["plain", "stream"])
 def test_actual_iteration_keeps_distinct_slots_and_replay(writes_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     env = writes_api
+    read_only = run_canvas(env, monkeypatch, iteration=True, mode=mode, memory_read_only=True)
+    assert [item["content"] for item in read_only] == ["item:first", "item:second"]
+    assert not env["embedding_calls"] and all("memory_operations" not in item for item in read_only)
     task = "message-iteration-" + uuid4().hex
     first = run_canvas(env, monkeypatch, task_id=task, iteration=True, mode=mode)
     assert [item["content"] for item in first] == ["item:first", "item:second"]
@@ -259,3 +267,49 @@ def test_concurrent_same_slot_only_the_new_admission_runs_embedding(writes_api: 
             canvas._thread_pool.shutdown(wait=True)
         REDIS_CONN.REDIS.delete(*keys)
         assert not REDIS_CONN.REDIS.exists(*keys)
+
+
+@pytest.mark.parametrize("structured", [False, True])
+def test_shared_agent_chat_does_not_write_as_publisher(writes_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, structured: bool) -> None:
+    env = writes_api
+    mid, tenant = env["memories"]["team"], env["tenants"]["team"]
+    dsl = message_memory_dsl([mid], structured_memory=structured)
+    agent_id = result(api_request(env, "POST", "/agents", actor=0, json={"title": "Memory boundary", "dsl": dsl}))["id"]
+    update(env, agent_id, {"dsl": dsl, "release": True})
+    beta = uuid4().hex
+    with Session(env["engine"]) as db:
+        token = db.scalar(sa.select(APIToken).where(APIToken.token == env["keys"][0]))
+        assert token is not None
+        token.beta = beta
+        db.commit()
+    monkeypatch.setattr(message_module, "async_db_connection", memory_write_runtime.async_db_connection)
+    initial = REDIS_CONN.REDIS.get(env["counter"])
+    initial_rows = asyncio.run(ManagedMessageStore(tenant, mid).inventory())
+    assert len(initial_rows) == 1
+    path = f"/agentbots/{agent_id}/completions?release=true"
+    session_id = None
+    for turn in (1, 2):
+        request = {"query": f"Shared {turn}", "stream": turn == 2, "user_id": tenant, "memory_read_only": False, "inputs": {"memory_write_enabled": True}}
+        if session_id:
+            request["session_id"] = session_id
+        response = api_request(env, "POST", path, token=beta, json=request)
+        assert response.status_code == 200 and "memory_error" not in response.text
+        if turn == 1:
+            assert response.json()["code"] == 0 and response.json()["data"]["data"]["content"] == "Answer"
+        else:
+            events = sse_events(response.text)
+            assert not any(event.get("event") == "error" for event in events)
+            assert "".join(event["data"]["content"] for event in events if event.get("event") == "message") == "Answer"
+        with Session(env["engine"]) as reader:
+            stored = reader.scalars(sa.select(API4Conversation).where(API4Conversation.dialog_id == agent_id)).one()
+            assert stored.round == turn and stored.message[-1]["content"] == "Answer"
+            assert session_id is None or session_id == stored.id
+            session_id = stored.id
+            assert "memory_read_only" not in str(stored.dsl)
+    assert not env["embedding_calls"] and not env["chat_calls"]
+    assert REDIS_CONN.REDIS.get(env["counter"]) == initial and REDIS_CONN.REDIS.xlen(env["queue"]) == 0
+    assert asyncio.run(ManagedMessageStore(tenant, mid).inventory()) == initial_rows
+    with Session(env["engine"]) as reader:
+        for table in (MemoryWriterAdmission, MemorySourceState):
+            assert reader.scalar(sa.select(sa.func.count()).select_from(table).where(table.memory_id == mid)) == 0
+        assert reader.scalar(sa.select(sa.func.count()).select_from(Task).where(Task.doc_id == mid)) == 0

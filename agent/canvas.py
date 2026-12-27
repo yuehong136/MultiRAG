@@ -417,6 +417,8 @@ class Canvas(Graph):
             run_context=run_context,
         )
         self._id = canvas_id
+        # Request-local capability. Never restore it from variables or a saved DSL.
+        self.memory_read_only = False
         self._event_recorder = event_recorder
         self._progress = progress
 

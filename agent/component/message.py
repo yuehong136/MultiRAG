@@ -675,6 +675,8 @@ class Message(ComponentBase):
         """Save conversation to memory if memory_ids are configured."""
         if not hasattr(self._param, "memory_ids") or not self._param.memory_ids:
             return True, "No memory selected."
+        if getattr(self._canvas, "memory_read_only", False):
+            return False, "Shared agents cannot write memory."
 
         get_run_context = getattr(self._canvas, "get_run_context", None)
         run_context = get_run_context() if get_run_context is not None else None
