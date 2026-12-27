@@ -74,13 +74,29 @@ def _desktop(page: Page, env: Data, view: WebAcceptance, errors: list[str], monk
             return read(index, manifests)
 
         fault.setattr(CompilationIndex, "read", unavailable)
-        page.reload(wait_until="networkidle")
+        # Fault a single explicit refresh. Development-mode remounts on reload
+        # can send a second request before React Query cancels the first.
+        with page.expect_response(lambda r: urlsplit(r.url).path.endswith("/artifacts/structure")) as failed:
+            page.locator('[data-scroll-root="dataset-structures"]').get_by_role("button", name="Refresh", exact=True).click()
+        assert failed.value.status == 503
         retry = page.get_by_role("button", name="Retry", exact=True)
         expect(retry).to_be_visible()
         assert errors == [f"HTTP 503: /api/v1/datasets/{env['dataset']}/artifacts/structure"], errors
         errors.clear()
         expect(page.get_by_role("button", name="Delete results", exact=True)).to_have_count(0)
     retry.click()
+    expect(page.get_by_role("combobox", name="Template name")).to_contain_text("Stars")
+    search = page.get_by_role("search", name="Search graph")
+    search.get_by_role("searchbox").fill("  tar  ")
+    with page.expect_response(lambda r: "keywords=tar" in r.url) as filtered:
+        search.get_by_role("searchbox").press("Enter")
+    (focused,) = filtered.value.json()["data"]["templates"]
+    assert focused["template_name"] == "Stars" and {e["name"] for e in focused["entities"]} == {"East", "West", "Stars"}
+    expect(page.get_by_role("heading", name="Stars", exact=True)).to_be_visible()
+    _select(page, "Find a node", "Stars")
+    expect(links).to_have_count(2)
+    view._screenshot(page, "focused", "light", (1400, 960), status="Partial query focuses one template and preserves both source links")
+    search.get_by_role("button", name="Back to overview").click()
     expect(page.get_by_role("combobox", name="Template name")).to_contain_text("Stars")
     prior = parts(env)
     pending = _run(env, page, "structure_graph", "Generate")
@@ -98,7 +114,14 @@ def _mobile(page: Page, env: Data, view: WebAcceptance) -> None:
     _select(page, "结构类型", "时间线")
     expect(page.get_by_text("Year", exact=True).first).to_be_visible()
     assert parse_qs(urlsplit(page.url).query)["kind"] == ["timeline"]
+    search = page.get_by_role("search", name="搜索图谱")
+    search.get_by_role("searchbox").fill("Stars")
+    search.get_by_role("button", name="搜索图谱").click()
+    expect(page.get_by_text("未找到相关节点", exact=False)).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    view._screenshot(page, "empty", "dark", (390, 844), status="Timeline excludes the graph template's matching entity")
+    search.get_by_role("button", name="返回概览").click()
+    expect(page.get_by_text("Year", exact=True).first).to_be_visible()
     view._screenshot(page, "timeline", "dark", (390, 844), status="Narrow timeline and per-type controls")
     remove = page.get_by_role("button", name="删除成果", exact=True)
     remove.click()
