@@ -203,6 +203,20 @@ class AgentRunUsage:
 agent_run_usage: ContextVar[AgentRunUsage | None] = ContextVar("agent_run_usage", default=None)
 
 
+def truncate_for_embedding(text: str, max_tokens: int | None) -> str:
+    """Reserve model overhead only if the supplied context is large enough."""
+    limit = max_tokens if max_tokens is not None and max_tokens > 0 else 8192
+    budget = limit - 10 if limit > 10 else limit
+    tokens = encoder.encode(text)
+    if len(tokens) <= budget:
+        return text
+    # A token boundary can split a UTF-8 character. Keep only a valid prefix.
+    prefix = encoder.decode_bytes(tokens[:budget]).decode("utf-8", errors="ignore")
+    if not prefix:
+        raise ValueError("Embedding limit cannot fit the first character")
+    return prefix
+
+
 def truncate(string: str, max_len: int) -> str:
     """Returns truncated text if the length of text exceed max_len."""
     return encoder.decode(encoder.encode(string)[:max_len])
