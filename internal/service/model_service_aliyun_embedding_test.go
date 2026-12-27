@@ -44,7 +44,7 @@ func TestAliyunEmbeddingConfiguredInstancesHTTP(t *testing.T) {
 				fmt.Fprint(w, `{"data":[{"index":1,"embedding":[3,4]},{"index":0,"embedding":[1,2]}]}`)
 			}))
 			defer server.Close()
-			extra, err := encodeProviderInstanceExtra("singapore", server.URL+"/"+name+"/")
+			extra, err := EncodeProviderInstanceExtra("singapore", server.URL+"/"+name+"/")
 			if err != nil {
 				t.Fatal(err)
 			}

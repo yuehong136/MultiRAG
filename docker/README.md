@@ -123,11 +123,52 @@
 | `tei-gpu` | tei-gpu | TEI 服务（GPU 版本） |
 | `sandbox` | sandbox-executor-manager | 沙箱执行器 |
 | `kibana` | kibana | Elasticsearch 可视化工具 |
+| `clickhouse` | clickhouse | 可选分析库，管理端可查询服务器版本 |
+| `jaeger` | jaeger | 可选 OTLP 收集器及查询界面 |
 | `channel` | multirag-channel-supervisor | 外部消息渠道（飞书等）的 supervisor，见下方专节 |
+
+Infinity 使用 `linux/amd64` 镜像，主机或其模拟器需要支持 x86-64-v3。
+已在 ARM64 Mac 上通过 OrbStack 的 amd64 模拟运行。原版 `v0.7.2-arm64` 镜像
+提供 glibc 2.35，程序需要 2.38，无法直接启动。SDK、服务镜像和
+`infinity_conf.toml` 需要使用相同的版本。已有数据应先用独立备份验证升级和恢复，
+本次仅验证新实例。参见 [Infinity 兼容范围](../docs/references/infinity-stable.md)。
 
 已有 Milvus 数据卷在启动新镜像前，先按 [Milvus 升级与恢复](../docs/references/milvus-upgrade.md)
 完成停写边界、独立备份与恢复演练。3.0.6 使用非 root 用户，`milvus-volume-init` 按官方配置
 准备专属数据卷后才启动服务；升级后的卷不能靠换回旧镜像恢复。
+
+### 可选的 ClickHouse 和 Jaeger
+
+两个 profile 默认都关闭。启动容器、启用管理端探测、开启追踪分别由独立开关控制。
+在 `docker/` 下使用原项目的 Compose 参数。启用 ClickHouse 前，先通过当前 shell
+或受保护的本地环境文件提供非空 `CLICKHOUSE_PASSWORD`，不要将密码写进仓库。
+如果同时需要两个服务，可以用下面的命令启动。
+
+```bash
+docker compose --profile clickhouse --profile jaeger up -d --no-deps clickhouse jaeger
+```
+
+ClickHouse 使用 `CLICKHOUSE_USER` 和 `CLICKHOUSE_DATABASE`，两者默认都是
+`multirag`。首次启动在独立卷 `clickhouse_data` 中建库。将 `CLICKHOUSE_ENABLED=true`
+和相同的凭据传给 CPU 或 GPU 主服务，再用原来的参数重建该服务。
+Go 管理端走原生 TCP 9000，Python 管理端走 HTTP 8123。两个容器端口分别映射到本机
+`127.0.0.1` 的 9900 和 18123，可用 `EXPOSE_CLICKHOUSE_TCP_PORT` 和
+`EXPOSE_CLICKHOUSE_HTTP_PORT` 改宿主机端口。容器间连接仍用内部端口。
+接入已有实例时，`CLICKHOUSE_HOST` 只填主机名或 IP，按实际服务设置
+`CLICKHOUSE_TCP_PORT`、`CLICKHOUSE_HTTP_PORT` 和 `CLICKHOUSE_SECURE`。
+
+Go API 与管理端通过 `OTEL_ENABLED=true` 开启 OTLP/HTTP，默认连接
+`jaeger:4318`。Go 记录路由模板、方法和状态码，采样率由配置中的
+`otel.sample_ratio` 控制。Python 使用 `OBSERVABILITY_ENABLED=true`
+和 `OBSERVABILITY_OTLP_ENDPOINT`，默认走 `http://jaeger:4317` 的 gRPC。
+自动埋点按各插件支持的依赖版本启用，版本不兼容时查看进程日志。
+两端退出时会排空自己的追踪队列。打开 [Jaeger 查询界面](http://127.0.0.1:16686)
+可按服务名查找已导出的请求。
+
+登录管理端 CLI 后使用 `LIST SERVICES;` 查看本次返回的服务 ID，再用
+`SHOW SERVICE 0;` 查询对应详情（将 0 换成实际 ID）。启用的分析库通过查询
+服务器版本确认连通性，追踪端点用空 OTLP 请求检查。关闭相应开关并重建主服务后，
+列表会隐藏这些探测。停掉可选容器时保留数据卷。
 
 ### 快速启动示例
 
@@ -1094,7 +1135,11 @@ docker exec tei-gpu nvidia-smi
 首次构建或更新依赖时需要执行完整流程。
 
 主镜像使用 `Dockerfile.dockerignore` 收敛构建上下文；日志、运行数据、测试结果和
-本地编译产物不会传入构建器，`.git`、`bin`、`mirror` 仍是所需输入。
+本地编译产物不会传入构建器。`bin`、`mirror` 仍是所需输入。
+构建脚本从当前检出读取版本号。手动构建时，普通检出可用只读挂载的 `.git` 生成版本号。
+在 linked worktree 中运行下方主镜像命令时，加上
+`--build-arg MULTIRAG_VERSION="$(git describe --tags --match='v*' --first-parent --always)"`。
+生产镜像从构建阶段复制 `/multirag/VERSION`，不包含 Git 仓库。
 Redis 在独立阶段编译，Python 扩展的编译器和头文件只安装在 builder 阶段。
 运行阶段保留对应共享库、Redis 程序，以及 worker 启动使用的 pkg-config/jemalloc。
 `scripts/build_docker_image.sh` 在完整镜像构建后检查这些运行依赖和编译器隔离。

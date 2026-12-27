@@ -25,9 +25,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.apps.services import dataset_api_service, dataset_embedding_service, dataset_search_service, ingestion_task_service
 from api.db.db_models import Knowledgebase, get_async_db
 from api.utils.api_utils import async_current_tenant_id, get_error_data_result, get_result, model_error_response
+from api.utils.builtin_pipelines import builtin_parser_error, is_builtin_parser
 from api.utils.dataset_search import SearchDatasetRequest, SearchDatasetsRequest
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
-from api.utils.validation_utils import CreateDatasetReq, validate_partial_parser_config
+from api.utils.validation_utils import CreateDatasetReq, ParserConfig, validate_partial_parser_config
 from common.constants import RetCode
 from common.exceptions import ModelException
 from common.metadata_config import MetadataConfig
@@ -42,10 +43,28 @@ logger = logging.getLogger(__name__)
 def validate_dataset_extension_identity(value: dict[str, Any]) -> dict[str, Any]:
     if value.keys() & {"id", "tenant_id", "created_by", "status"}:
         raise ValueError("Dataset identity and ownership fields cannot be supplied through ext")
+    if "parser_id" in value and "chunk_method" in value:
+        raise ValueError("Supply only one parser field in ext")
+    for key in ("parser_id", "chunk_method"):
+        if key in value and not is_builtin_parser(value[key]):
+            raise ValueError(builtin_parser_error())
     return value
 
 
+class DatasetParserConfig(ParserConfig):
+    # The component IDs are specific to the selected tenant-owned canvas.
+    model_config = ConfigDict(extra="allow", strict=True)
+
+
 class CreateDatasetRequest(CreateDatasetReq):
+    parser_config: DatasetParserConfig | None = None
+
+    @model_validator(mode="after")
+    def validate_component_parameters(self) -> CreateDatasetRequest:
+        if self.parser_config and self.parser_config.model_extra and not (self.pipeline_id or self.ext.get("pipeline_id")):
+            raise ValueError("Component parameters require a dataset pipeline")
+        return self
+
     @field_validator("ext")
     @classmethod
     def validate_extension_identity(cls, value: dict[str, Any]) -> dict[str, Any]:
@@ -64,6 +83,7 @@ class UpdateDatasetRequest(BaseModel):
     pagerank: int | None = Field(default=None, ge=0, le=100)
     language: str | None = None
     connectors: list[dict] | None = None
+    pipeline_id: str | None = None
     parser_config: dict[str, Any] | None = None
     auto_metadata_config: MetadataConfig | None = None
     # ext：承接前端塞进来的旧 web 扩展参数
@@ -74,9 +94,6 @@ class UpdateDatasetRequest(BaseModel):
     def validate_dataset_field(cls, value: str | None, info: ValidationInfo) -> str | None:
         field = info.field_name
         assert field is not None
-        # These parsers are also used by the existing Web dataset editor.
-        if field == "chunk_method" and value in {"knowledge_graph", "audio"}:
-            return value
         validated = CreateDatasetReq.model_validate({"name": "validation", field: value})
         return getattr(validated, field)
 
@@ -200,7 +217,12 @@ async def create_dataset(
     tenant_id: str = Depends(async_current_tenant_id),
 ):
     try:
-        success, result = await db.run_sync(lambda s: dataset_api_service.create_dataset(s, tenant_id, request.model_dump()))  # TODO(async-phase4)
+        fields = request.model_dump()
+        if request.parser_config is not None:
+            # Defaults apply inside an explicitly requested group (for example
+            # RAPTOR's file scope), never to unrelated groups or canvas nodes.
+            fields["parser_config"] = request.parser_config.model_dump(include=request.parser_config.model_fields_set)
+        success, result = await db.run_sync(lambda s: dataset_api_service.create_dataset(s, tenant_id, fields))  # TODO(async-phase4)
         return _respond(success, result)
     except OperationalError as e:
         logger.exception(e)

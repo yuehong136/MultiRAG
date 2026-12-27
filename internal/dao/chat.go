@@ -53,15 +53,27 @@ func (dao *ChatDAO) ListByTenantID(tenantID string, status string) ([]*entity.Ch
 	return chats, nil
 }
 
+func visibleChats(userID string) *gorm.DB {
+	return DB.Model(&entity.Chat{}).
+		Joins("JOIN t_ai_tenants ON t_ai_tenants.id = t_ai_dialogs.tenant_id AND t_ai_tenants.status = ?", "1").
+		Where("t_ai_dialogs.status = ?", string(entity.StatusValid)).
+		Where("EXISTS (SELECT 1 FROM t_ai_user_tenants ut WHERE ut.tenant_id=t_ai_dialogs.tenant_id AND ut.user_id=? AND ut.status='1' AND ut.role IN ?)", userID, []string{"owner", "admin", "normal"})
+}
+
+func (dao *ChatDAO) GetVisibleByID(userID, chatID string) (*entity.Chat, error) {
+	var chat entity.Chat
+	if err := visibleChats(userID).Where("t_ai_dialogs.id = ?", chatID).Take(&chat).Error; err != nil {
+		return nil, err
+	}
+	return &chat, nil
+}
+
 // ListByTenantIDs list chats by tenant IDs with pagination and filtering
 func (dao *ChatDAO) ListByTenantIDs(tenantIDs []string, userID string, page, pageSize int, orderby string, desc bool, keywords string) ([]*entity.Chat, int64, error) {
 	var chats []*entity.Chat
 	var total int64
 
-	query := DB.Model(&entity.Chat{}).
-		Joins("JOIN t_ai_tenants ON t_ai_tenants.id = t_ai_dialogs.tenant_id AND t_ai_tenants.status = ?", "1").
-		Where("t_ai_dialogs.status = ?", string(entity.StatusValid)).
-		Where("EXISTS (SELECT 1 FROM t_ai_user_tenants ut WHERE ut.tenant_id=t_ai_dialogs.tenant_id AND ut.user_id=? AND ut.status='1' AND ut.role IN ?)", userID, []string{"owner", "admin", "normal"})
+	query := visibleChats(userID)
 	if tenantIDs != nil {
 		query = query.Where("t_ai_dialogs.tenant_id IN ?", tenantIDs)
 	}
@@ -158,22 +170,54 @@ func (dao *ChatDAO) GetByIDAndStatus(id string, status string) (*entity.Chat, er
 	return &chat, nil
 }
 
-// GetExistingNames gets existing dialog names for a tenant
-func (dao *ChatDAO) GetExistingNames(tenantID string, status string) ([]string, error) {
-	var names []string
-	err := DB.Model(&entity.Chat{}).
-		Where("tenant_id = ? AND status = ?", tenantID, status).
-		Pluck("name", &names).Error
-	return names, err
+// Lock the same tenant for both creates and renames, even when the target name
+// does not exist yet. The caller holds this lock through the write.
+func reserveChatName(tx *gorm.DB, tenantID, name, excludeID string) error {
+	lock := clause.Locking{Strength: "UPDATE"}
+	var tenant entity.Tenant
+	if err := tx.Clauses(lock).Select("id").Where("id = ? AND status = ?", tenantID, string(entity.StatusValid)).Take(&tenant).Error; err != nil {
+		return err
+	}
+	query := tx.Clauses(lock).Select("id").Where("tenant_id = ? AND status = ? AND LOWER(name) = LOWER(?)", tenantID, string(entity.StatusValid), name)
+	if excludeID != "" {
+		query = query.Where("id <> ?", excludeID)
+	}
+	match := query.Limit(1).Find(&entity.Chat{})
+	if match.Error != nil {
+		return match.Error
+	}
+	if match.RowsAffected != 0 {
+		return gorm.ErrDuplicatedKey
+	}
+	return nil
 }
 
-// Create creates a new chat/dialog
 func (dao *ChatDAO) Create(chat *entity.Chat) error {
-	return DB.Create(chat).Error
+	if chat.Name == nil {
+		return gorm.ErrInvalidData
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := reserveChatName(tx, chat.TenantID, *chat.Name, ""); err != nil {
+			return err
+		}
+		return tx.Select("*").Create(chat).Error
+	})
 }
 
 // UpdateByID updates a chat by ID
 func (dao *ChatDAO) UpdateByID(id, tenantID string, updates map[string]interface{}) error {
+	if name, ok := updates["name"].(string); ok {
+		return DB.Transaction(func(tx *gorm.DB) error {
+			if err := reserveChatName(tx, tenantID, name, id); err != nil {
+				return err
+			}
+			return updateOwnedChat(tx, id, tenantID, updates)
+		})
+	}
+	return updateOwnedChat(DB, id, tenantID, updates)
+}
+
+func updateOwnedChat(tx *gorm.DB, id, tenantID string, updates map[string]any) error {
 	if updates == nil {
 		updates = make(map[string]interface{})
 	}
@@ -182,13 +226,13 @@ func (dao *ChatDAO) UpdateByID(id, tenantID string, updates map[string]interface
 	updates["update_time"] = now.UnixMilli()
 	updates["update_date"] = now.Truncate(time.Second)
 
-	result := DB.Session(&gorm.Session{SkipHooks: true}).Model(&entity.Chat{}).Where("id = ? AND tenant_id = ? AND status = ?", id, tenantID, string(entity.StatusValid)).Updates(updates)
+	result := tx.Session(&gorm.Session{SkipHooks: true}).Model(&entity.Chat{}).Where("id = ? AND tenant_id = ? AND status = ?", id, tenantID, string(entity.StatusValid)).Updates(updates)
 	if result.Error != nil {
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
 		var count int64
-		if err := DB.Model(&entity.Chat{}).Where("id = ? AND tenant_id = ? AND status = ?", id, tenantID, string(entity.StatusValid)).Count(&count).Error; err != nil {
+		if err := tx.Model(&entity.Chat{}).Where("id = ? AND tenant_id = ? AND status = ?", id, tenantID, string(entity.StatusValid)).Count(&count).Error; err != nil {
 			return err
 		}
 		if count == 0 {
@@ -217,46 +261,4 @@ func (dao *ChatDAO) GetAllDialogIDsByTenantID(tenantID string) ([]string, error)
 		Where("tenant_id = ?", tenantID).
 		Pluck("id", &dialogIDs).Error
 	return dialogIDs, err
-}
-
-// QueryByTenantIDAndID checks if a chat exists with given tenant_id and id
-// Reference: Python DialogService.query(tenant_id=tenant.tenant_id, id=chat_id, status=StatusEnum.VALID.value)
-// Used for permission verification in get_chat API
-func (dao *ChatDAO) QueryByTenantIDAndID(tenantID string, chatID string, status string) ([]*entity.Chat, error) {
-	var chats []*entity.Chat
-	err := DB.Where("tenant_id = ? AND id = ? AND status = ?", tenantID, chatID, status).Find(&chats).Error
-	return chats, err
-}
-
-func (dao *ChatDAO) ExistsByNameTenantStatus(name, tenantID, status string) (bool, error) {
-	var count int64
-	err := DB.Model(&entity.Chat{}).
-		Where("name = ? AND tenant_id = ? AND status = ?", name, tenantID, status).
-		Count(&count).Error
-	return count > 0, err
-}
-
-// CreateREST preserves explicitly set zero thresholds despite GORM column defaults.
-func (dao *ChatDAO) CreateREST(chat *entity.Chat) error {
-	similarity, weight := chat.SimilarityThreshold, chat.VectorSimilarityWeight
-	return DB.Transaction(func(tx *gorm.DB) error {
-		var tenant entity.Tenant
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND status=?", chat.TenantID, string(entity.StatusValid)).Take(&tenant).Error; err != nil {
-			return err
-		}
-		var count int64
-		if err := tx.Model(&entity.Chat{}).Where("name=? AND tenant_id=? AND status=?", chat.Name, chat.TenantID, string(entity.StatusValid)).Count(&count).Error; err != nil {
-			return err
-		}
-		if count > 0 {
-			return gorm.ErrDuplicatedKey
-		}
-		if err := tx.Create(chat).Error; err != nil {
-			return err
-		}
-		if similarity != chat.SimilarityThreshold || weight != chat.VectorSimilarityWeight {
-			return tx.Model(chat).UpdateColumns(map[string]any{"similarity_threshold": similarity, "vector_similarity_weight": weight}).Error
-		}
-		return nil
-	})
 }

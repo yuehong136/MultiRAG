@@ -1042,29 +1042,3 @@ async def gen_metadata(chat_mdl: Any, schema: dict[str, Any], content: str) -> s
     _, msg = message_fit_in(form_message(system_prompt, user_prompt), chat_mdl.max_length)
     ans = await chat_mdl.async_chat(msg[0]["content"], msg[1:])
     return re.sub(r"^.*</think>", "", ans, flags=re.DOTALL)
-
-
-SUFFICIENCY_CHECK = load_prompt("sufficiency_check")
-
-
-async def sufficiency_check(chat_mdl, question: str, ret_content: str):
-    try:
-        return await gen_json(PROMPT_JINJA_ENV.from_string(SUFFICIENCY_CHECK).render(question=question, retrieved_docs=ret_content), "Output:\n", chat_mdl)
-    except Exception as e:
-        logging.exception(e)
-    return {}
-
-
-MULTI_QUERIES_GEN = load_prompt("multi_queries_gen")
-
-
-async def multi_queries_gen(chat_mdl, question: str, query: str, missing_infos: list[str], ret_content: str):
-    try:
-        return await gen_json(
-            PROMPT_JINJA_ENV.from_string(MULTI_QUERIES_GEN).render(original_question=question, original_query=query, missing_info="\n - ".join(missing_infos), retrieved_docs=ret_content),
-            "Output:\n",
-            chat_mdl,
-        )
-    except Exception as e:
-        logging.exception(e)
-    return {}

@@ -239,22 +239,15 @@ class DefaultEmbedding(Base):
 class BuiltinEmbed(Base):
     _FACTORY_NAME = "Builtin"
     MAX_TOKENS = {"Qwen/Qwen3-Embedding-0.6B": 30000, "BAAI/bge-m3": 8000, "BAAI/bge-small-en-v1.5": 500}
-    _model = None
-    _model_name = ""
-    _max_tokens = 500
-    _model_lock = threading.Lock()
 
-    def __init__(self, key, model_name, **kwargs):
-        logging.info(f"Initialize BuiltinEmbed according to settings.EMBEDDING_CFG: {settings.EMBEDDING_CFG}")
+    def __init__(self, key: str | None, model_name: str, **kwargs: Any) -> None:
         embedding_cfg = settings.EMBEDDING_CFG
-        if not BuiltinEmbed._model and "tei-" in os.getenv("COMPOSE_PROFILES", ""):
-            with BuiltinEmbed._model_lock:
-                BuiltinEmbed._model_name = settings.EMBEDDING_MDL
-                BuiltinEmbed._max_tokens = BuiltinEmbed.MAX_TOKENS.get(settings.EMBEDDING_MDL, 500)
-                BuiltinEmbed._model = HuggingFaceEmbed(embedding_cfg["api_key"], settings.EMBEDDING_MDL, base_url=embedding_cfg["base_url"])
-        self._model = BuiltinEmbed._model
-        self._model_name = BuiltinEmbed._model_name
-        self._max_tokens = BuiltinEmbed._max_tokens
+        endpoint = settings.builtin_embedding_endpoint(embedding_cfg.get("base_url"))
+        self._model_name = settings.builtin_embedding_name(model_name)
+        if not self._model_name or not endpoint:
+            raise ValueError("Builtin embedding model is not configured")
+        self._max_tokens = self.MAX_TOKENS.get(self._model_name, 500)
+        self._model = HuggingFaceEmbed(embedding_cfg["api_key"], self._model_name, base_url=endpoint)
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray | None, int]:
         batch_size = 16
@@ -509,10 +502,19 @@ class OllamaEmbed(Base):
 
     _special_tokens = ["<|endoftext|>"]
 
-    def __init__(self, key, model_name, **kwargs):
-        self.client = Client(host=kwargs["base_url"]) if not key or key == "x" else Client(host=kwargs["base_url"], headers={"Authorization": f"Bearer {key}"})
+    def __init__(self, key: str | None, model_name: str, **kwargs: Any) -> None:
+        # Ollama resolves /api/embed against its native host, including any reverse proxy mount.
+        host = kwargs["base_url"]
+        self.base_url = host.rstrip("/") if host else host
+        self.client = Client(host=self.base_url) if not key or key == "x" else Client(host=self.base_url, headers={"Authorization": f"Bearer {key}"})
         self.model_name = model_name
         self.keep_alive = kwargs.get("ollama_keep_alive", int(os.environ.get("OLLAMA_KEEP_ALIVE", -1)))
+
+    def close(self) -> None:
+        # The pinned Ollama SDK owns an httpx client without exposing close().
+        transport = getattr(getattr(self, "client", None), "_client", None)
+        if transport is not None:
+            transport.close()
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
         return self._batched_encode(texts, self._call)

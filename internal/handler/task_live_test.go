@@ -47,7 +47,7 @@ func TestTaskLiveServer(t *testing.T) {
 	if configPath == "" {
 		t.Skip("live harness is driven by the Python scratch integration fixture")
 	}
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(configPath)
@@ -101,7 +101,7 @@ func TestTaskLiveServer(t *testing.T) {
 	engine := gin.New()
 	engine.Use(gin.Recovery())
 	taskHandler := handler.NewTaskHandler(service.NewTaskService(db, r))
-	appRouter := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, taskHandler, nil, nil, nil)
+	appRouter := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, taskHandler, nil, nil, nil)
 	appRouter.Setup(engine)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

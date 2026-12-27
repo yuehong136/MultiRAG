@@ -28,7 +28,7 @@ func (m *ModelProviderService) ParseFile(provider, instance, name, user string, 
 	if !ok {
 		return nil, common.CodeNotImplemented, fmt.Errorf("%w: file parse", models.ErrUnsupportedCapability)
 	}
-	result, err := parser.ParseFile(&name, content, documentURL, resolved)
+	result, err := parser.ParseFile(&name, content, documentURL, resolved, nil)
 	if err == nil {
 		err = mediaContext(resolved).Err()
 	}
@@ -56,15 +56,15 @@ func (m *ModelProviderService) userTaskReader(provider, instance, user string, a
 	if len(tenants) == 0 {
 		return nil, nil, common.CodeNotFound, fmt.Errorf("user has no tenants")
 	}
-	p, err := m.modelProviderDAO.GetByTenantIDAndProviderName(tenants[0].TenantID, provider)
+	p, err := m.modelProviderDAO.GetByTenantSelector(tenants[0].TenantID, provider)
 	if err != nil {
 		return nil, nil, common.CodeNotFound, fmt.Errorf("provider instance not found")
 	}
-	i, err := m.modelInstanceDAO.GetByProviderIDAndInstanceName(p.ID, instance)
+	i, err := m.modelInstanceDAO.GetByProviderSelector(p.ID, instance)
 	if err != nil {
 		return nil, nil, common.CodeNotFound, fmt.Errorf("provider instance not found")
 	}
-	driver, resolved, err := instanceModelDriver(m.providerManager.FindProvider(provider), i, m.driverFactory)
+	driver, resolved, err := instanceModelDriver(m.providerManager.FindProvider(p.ProviderName), i, m.driverFactory)
 	if err != nil {
 		return nil, nil, common.CodeDataError, err
 	}

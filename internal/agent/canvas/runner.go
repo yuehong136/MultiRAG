@@ -12,6 +12,7 @@ import (
 	"github.com/cloudwego/eino/compose"
 
 	"go.uber.org/zap"
+	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 )
 
@@ -33,6 +34,49 @@ type RunResult struct {
 	Data         map[string]any
 	InterruptIDs []string
 	Messages     []map[string]any
+}
+
+// parallelMembers covers explicit groups and the older edge-only DSLs.
+// Nested loop output inside a parallel worker belongs to that worker.
+func (c *Canvas) parallelMembers() map[string]bool {
+	private := make(map[string]bool)
+	for id, n := range c.Components {
+		if !strings.EqualFold(n.Obj.ComponentName, "Parallel") {
+			continue
+		}
+		members := collectGroupedMembers(c, id)
+		if len(members) == 0 {
+			members = collectDescendants(c, id)
+		}
+		for child := range members {
+			private[child] = true
+		}
+	}
+	if len(private) > 0 {
+		for id := range c.NodeParents {
+			for parent, depth := c.NodeParents[id], 0; parent != "" && depth < len(c.NodeParents); parent, depth = c.NodeParents[parent], depth+1 {
+				if private[parent] {
+					private[id] = true
+					break
+				}
+			}
+		}
+	}
+	return private
+}
+
+// TerminalMessageIDs returns the public output order used by both the live
+// stream and the committed conversation. Nested messages stay in their scope.
+func (c *Canvas) TerminalMessageIDs() []string {
+	terminals := []string{}
+	private := c.parallelMembers()
+	for id, node := range c.Components {
+		if !private[id] && c.NodeParents[id] == "" && len(node.Downstream) == 0 && strings.EqualFold(node.Obj.ComponentName, "Message") {
+			terminals = append(terminals, id)
+		}
+	}
+	sort.Strings(terminals)
+	return terminals
 }
 
 // Run invokes the compiled workflow with its persisted checkpoint key.
@@ -89,14 +133,7 @@ func Run(ctx context.Context, compiled *CompiledCanvas, graph *Canvas, state *Ca
 		}
 	default:
 		result.Status = "succeeded"
-		terminals := []string{}
-		for id, node := range graph.Components {
-			if graph.NodeParents[id] == "" && len(node.Downstream) == 0 && strings.EqualFold(node.Obj.ComponentName, "Message") {
-				terminals = append(terminals, id)
-			}
-		}
-		sort.Strings(terminals)
-		for _, id := range terminals {
+		for _, id := range graph.TerminalMessageIDs() {
 			if value, err := state.GetVar(id + "@content"); err == nil {
 				if content, ok := value.(string); ok {
 					message := map[string]any{"content": content, "component_id": id}
@@ -115,6 +152,42 @@ func Run(ctx context.Context, compiled *CompiledCanvas, graph *Canvas, state *Ca
 }
 
 type runMetaKey struct{}
+type messageEmittersKey struct{}
+type canvasEmittersKey struct{}
+
+// RepeatedMessageIDs selects explicit Message nodes that can complete before
+// an interruption or before the outer workflow's last node. Parallel helpers
+// remain private. Older ungrouped DSLs encode Loop membership with edges.
+func (c *Canvas) RepeatedMessageIDs() map[string]bool {
+	ids := make(map[string]bool)
+	for id, node := range c.Components {
+		if strings.EqualFold(node.Obj.ComponentName, "Message") && len(node.Downstream) > 0 && c.NodeParents[id] == "" {
+			ids[id] = true
+		}
+		if strings.EqualFold(node.Obj.ComponentName, "Loop") {
+			for child := range collectLoopMembers(c, id) {
+				if strings.EqualFold(c.Components[child].Obj.ComponentName, "Message") {
+					ids[child] = true
+				}
+			}
+		}
+	}
+	for id := range c.parallelMembers() {
+		delete(ids, id)
+	}
+	return ids
+}
+
+// WithCanvasMessageEmitters scopes nonterminal messages by node identity.
+func WithCanvasMessageEmitters(ctx context.Context, emitters map[string]runtime.CanvasMessageEmitter) context.Context {
+	return context.WithValue(ctx, canvasEmittersKey{}, emitters)
+}
+
+// WithMessageEmitters scopes each live answer to its producer. In particular,
+// parallel branches must not share a last-writer-wins emission flag.
+func WithMessageEmitters(ctx context.Context, emitters map[string]runtime.MessageEmitter) context.Context {
+	return context.WithValue(ctx, messageEmittersKey{}, emitters)
+}
 
 // WithRunMeta installs the request's event sink for nodes at every nesting level.
 func WithRunMeta(ctx context.Context, emit func(string, map[string]any)) context.Context {
@@ -127,11 +200,11 @@ func nodeInputs(input map[string]any) map[string]any {
 	out := map[string]any{}
 	for key, value := range input {
 		k := strings.ToLower(key)
-		if strings.HasPrefix(k, "_") || strings.HasPrefix(k, "env.") {
+		if strings.HasPrefix(k, "_") || strings.HasPrefix(k, "env.") || strings.HasSuffix(k, "@download") || strings.HasSuffix(k, "@download_info") {
 			continue
 		}
 		switch k {
-		case "state", "user_id", "tenant_id", "webhook_payload", "files", "headers", "content", "audio", "system_prompt", "reasoning_content":
+		case "state", "user_id", "tenant_id", "webhook_payload", "files", "headers", "content", "audio", "download", "download_info", "system_prompt", "reasoning_content":
 			continue
 		}
 		if strings.Contains(k, "token") || strings.Contains(k, "secret") || strings.Contains(k, "password") || strings.Contains(k, "key") || strings.Contains(k, "auth") || strings.Contains(k, "cookie") {
@@ -147,6 +220,14 @@ func nodeInputs(input map[string]any) map[string]any {
 
 func withNodeEvents(id, name string, body nodeBodyFn) nodeBodyFn {
 	return func(ctx context.Context, input map[string]any) (map[string]any, error) {
+		messages, _ := ctx.Value(canvasEmittersKey{}).(map[string]runtime.CanvasMessageEmitter)
+		if sink := messages[id]; sink != nil {
+			ctx = runtime.WithCanvasMessageEmitter(ctx, sink)
+		}
+		emitters, _ := ctx.Value(messageEmittersKey{}).(map[string]runtime.MessageEmitter)
+		if sink := emitters[id]; sink != nil {
+			ctx = runtime.WithMessageEmitter(ctx, sink)
+		}
 		emit, _ := ctx.Value(runMetaKey{}).(func(string, map[string]any))
 		if emit == nil {
 			return body(ctx, input)

@@ -508,7 +508,7 @@ func TestIngestionTerminalRollbackDoesNotAcknowledge(t *testing.T) {
 	prev := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = prev })
-	task := &entity.IngestionTask{ID: "already-stopped", Status: common.IngestionTaskStopped}
+	task := &entity.IngestionTask{ID: "not-yet-running", Status: common.IngestionTaskCreated}
 	if err := db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +527,7 @@ func TestIngestionTerminalRollbackDoesNotAcknowledge(t *testing.T) {
 	if err := db.First(&reloaded, "id=?", task.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if logs != 0 || handle.acked != 0 || handle.nacked != 1 || reloaded.Status != common.IngestionTaskStopped {
+	if logs != 0 || handle.acked != 0 || handle.nacked != 1 || reloaded.Status != common.IngestionTaskCreated {
 		t.Fatalf("unexpected rollback state %d %v %v", logs, handle, reloaded.Status)
 	}
 }
@@ -642,7 +642,7 @@ func (c *testIndex) IncrementChunkNum(docID, kbID string, n, tokens int, duratio
 
 type fixtureEmbedder struct{ models.ModelDriver }
 
-func (fixtureEmbedder) Embed(_ *string, texts []string, _ *models.APIConfig, _ *models.EmbeddingConfig) ([]models.EmbeddingData, error) {
+func (fixtureEmbedder) Embed(_ *string, texts []string, _ *models.APIConfig, _ *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	rows := make([]models.EmbeddingData, len(texts))
 	for i := range rows {
 		rows[i] = models.EmbeddingData{Index: i, Embedding: []float64{1, .5}, TokenCount: 7}

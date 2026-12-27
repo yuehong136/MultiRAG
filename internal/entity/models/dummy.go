@@ -18,6 +18,8 @@ package models
 
 import (
 	"fmt"
+
+	"multirag/internal/common"
 )
 
 // DummyModel implements ModelDriver for providers without a Go driver.
@@ -39,12 +41,12 @@ func (z *DummyModel) Name() string {
 }
 
 // ChatWithMessages sends multiple role-tagged messages and returns a response.
-func (z *DummyModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig) (*ChatResponse, error) {
+func (z *DummyModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	return nil, fmt.Errorf("not implemented")
 }
 
 // Embed returns indexed embeddings for a list of texts
-func (z *DummyModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig) ([]EmbeddingData, error) {
+func (z *DummyModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return nil, fmt.Errorf("not implemented")
 }
 
@@ -60,10 +62,10 @@ func (z *DummyModel) CheckConnection(apiConfig *APIConfig) error {
 	return fmt.Errorf("connection check is not implemented for %s", z.Name())
 }
 
-func (m *DummyModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig) (*RerankResponse, error) {
+func (m *DummyModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("%s: rerank is not supported", m.Name())
 }
 
-func (z *DummyModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, sender func(*string, *string) error) error {
+func (z *DummyModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	return fmt.Errorf("%s: history streaming is unsupported", z.Name())
 }

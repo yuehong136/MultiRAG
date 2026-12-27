@@ -7,7 +7,7 @@ import hashlib
 import json
 from typing import Any, cast
 
-from sqlalchemy import Table, and_, delete, or_, select
+from sqlalchemy import Select, Table, and_, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -23,13 +23,22 @@ def document_mark(doc: Document) -> str:
     return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 
-async def dataset(db: AsyncSession, kb_id: str, user_id: str, *, write: bool = False) -> Knowledgebase | None:
+def _visible_dataset(kb_id: str, user_id: str, *, write: bool) -> Select[Knowledgebase]:
     stmt = select(Knowledgebase).where(Knowledgebase.id == kb_id, KnowledgebaseService._visibility_and_status_filter(user_id))
     if write:
         stmt = stmt.where(
             select(UserTenant.id).where(UserTenant.user_id == user_id, UserTenant.tenant_id == Knowledgebase.tenant_id, UserTenant.status == "1", UserTenant.role.in_(("owner", "admin"))).exists()
-        ).with_for_update()
-    return await db.scalar(stmt)
+        )
+    return stmt
+
+
+async def dataset(db: AsyncSession, kb_id: str, user_id: str, *, write: bool = False) -> Knowledgebase | None:
+    stmt = _visible_dataset(kb_id, user_id, write=write)
+    return await db.scalar(stmt.with_for_update() if write else stmt)
+
+
+async def can_write_dataset(db: AsyncSession, kb_id: str, user_id: str) -> bool:
+    return bool(await db.scalar(select(_visible_dataset(kb_id, user_id, write=True).exists())))
 
 
 def page_payload(row: Row, *, detail: bool = True) -> Row:

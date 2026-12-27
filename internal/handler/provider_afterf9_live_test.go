@@ -53,7 +53,7 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 		projectRoot = "."
 	}
 	t.Chdir(projectRoot)
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {
@@ -119,7 +119,7 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 	app := gin.New()
 	app.Use(gin.Recovery())
 	svc := service.NewModelProviderService()
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil, nil, nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil, nil, nil)
 	routes.Setup(app)
 	api := afterf9Server(t, "application", app)
 
@@ -457,7 +457,7 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 					// The public diagnostic chat route exposes thinking/stream, not numeric
 					// generation fields. Exercise numeric zeros through its real SQL-bound facade.
 					zero := 0.0
-					_, code, err := svc.ChatToModelWithMessages(p.name, instance, p.chat, "afterf9-i-owner", []models.Message{{Role: "user", Content: "zero-options"}}, &models.APIConfig{Context: t.Context()}, &models.ChatConfig{Temperature: &zero, TopP: &zero})
+					_, code, err := svc.ChatToModelWithMessages(p.name, instance, p.chat, "afterf9-i-owner", []models.Message{{Role: "user", Content: "zero-options"}}, &models.APIConfig{Context: t.Context()}, &models.ChatConfig{Temperature: &zero, TopP: &zero}, nil)
 					if err != nil || code != common.CodeSuccess {
 						t.Fatal("SQL-bound zero generation failed", err)
 					}

@@ -78,7 +78,7 @@ func (s *BotService) ChatbotInfo(ctx context.Context, tenantID, dialogID string)
 	// persisted JSON config and the schema is not guaranteed.
 	prologue = stringFromMap(pc, "prologue")
 	tk := stringFromMap(pc, "tavily_api_key")
-	return botDerefStr(dialog.Name), botDerefStr(dialog.Icon), prologue,
+	return DerefBotString(dialog.Name), DerefBotString(dialog.Icon), prologue,
 		dialog.LLMID, strings.TrimSpace(tk) != "", common.CodeSuccess, nil
 }
 
@@ -105,12 +105,12 @@ func (s *BotService) AgentbotInputs(ctx context.Context, tenantID, agentID strin
 		// empty prologue / mode / inputs, matching the Python
 		// behaviour when Canvas.get_component_input_form returns an
 		// empty dict.
-		return botDerefStr(cv.Title), botDerefStr(cv.Avatar), "", "", nil, common.CodeSuccess, nil
+		return DerefBotString(cv.Title), DerefBotString(cv.Avatar), "", "", nil, common.CodeSuccess, nil
 	}
 	inputs, _ = dsl.ExtractComponentInputForm(dslMap, beginID)
 	prologue, _ = dsl.ExtractPrologue(dslMap)
 	mode, _ = dsl.ExtractMode(dslMap)
-	return botDerefStr(cv.Title), botDerefStr(cv.Avatar), prologue, mode, inputs, common.CodeSuccess, nil
+	return DerefBotString(cv.Title), DerefBotString(cv.Avatar), prologue, mode, inputs, common.CodeSuccess, nil
 }
 
 // AgentbotCompletion checks visibility before dispatching a resumable canvas run.
@@ -125,7 +125,7 @@ func (s *BotService) AgentbotCompletion(ctx context.Context, tenantID, agentID s
 		req.Question = req.Query
 	}
 	// A caller cannot supply an arbitrary session ID to start a new run.
-	events, code, err := s.agentService.RunAgentChat(ctx, tenantID, agentID, AgentChatRunRequest{SessionID: req.SessionID, Query: req.Question, Inputs: req.UserInput, Files: req.Files, Release: &req.Release, RequireExistingSession: req.SessionID != ""})
+	events, code, err := s.agentService.RunAgentChat(ctx, tenantID, agentID, AgentChatRunRequest{Buffered: !req.Stream, AudioOutput: req.AudioOutput, shared: req.Shared, SessionID: req.SessionID, Query: req.Question, Inputs: req.UserInput, Files: req.Files, Release: &req.Release, RequireExistingSession: req.SessionID != ""})
 	if err != nil {
 		return nil, code, errors.New("Agent request failed.")
 	}
@@ -138,9 +138,11 @@ func (s *BotService) AgentbotCompletion(ctx context.Context, tenantID, agentID s
 // accepts; the URL-bound agent_id is the authoritative canvas id
 // (matches python bot_api.py:159).
 type AgentbotCompletionRequest struct {
-	SessionID string `json:"session_id"`
-	UserID    string `json:"user_id"`
-	Stream    bool   `json:"stream"`
+	AudioOutput AgentAudioOutput `json:"audio_output"`
+	Shared      bool             `json:"-"`
+	SessionID   string           `json:"session_id"`
+	UserID      string           `json:"user_id"`
+	Stream      bool             `json:"stream"`
 	// UserInput is the dict-shaped root input the canvas run expects
 	// (mirrors the python "question"/"files"/"inputs" trio collapsed
 	// into one map).
@@ -154,16 +156,17 @@ type AgentbotCompletionRequest struct {
 }
 
 // ChatbotCompletionRequest is the request body for
-// /api/v1/chatbots/<dialog_id>/completions. Mirrors the python
-// `async_iframe_completion` body shape (session_id, question,
-// tts (unused) and a freeform dict).
+// /api/v1/chatbots/<dialog_id>/completions. The handler normalizes legacy
+// boolean switches and numeric research depths before calling the service.
 type ChatbotCompletionRequest struct {
 	SessionID string         `json:"session_id"`
 	Question  string         `json:"question"`
 	Stream    bool           `json:"stream"`
 	Inputs    map[string]any `json:"inputs"`
 	Quote     bool           `json:"quote"`
-	Internet  *bool          `json:"internet"`
+	Internet  *bool          `json:"-"`
+	Reasoning any            `json:"-"`
+	DocIDs    *string        `json:"doc_ids"`
 }
 
 // Public beta links never inherit a team member’s access to another tenant’s canvas.
@@ -203,7 +206,7 @@ func canvasDSLMap(cv *entity.UserCanvas) map[string]any {
 	return map[string]any(cv.DSL)
 }
 
-func botDerefStr(s *string) string {
+func DerefBotString(s *string) string {
 	if s == nil {
 		return ""
 	}
@@ -241,7 +244,7 @@ func (s *UserService) GetUserByBotToken(authorization, dialogID, agentID string)
 		return nil, common.CodeUnauthorized, denied
 	}
 	row := tokens[0]
-	bound, source := botDerefStr(row.DialogID), botDerefStr(row.Source)
+	bound, source := DerefBotString(row.DialogID), DerefBotString(row.Source)
 	if row.Beta == nil || *row.Beta != parts[1] || row.TenantID == "" || bound != "" && bound != dialogID && bound != agentID {
 		return nil, common.CodeUnauthorized, denied
 	}
@@ -281,7 +284,7 @@ func WithSharedReader(ctx context.Context, tenantID string) context.Context {
 	return context.WithValue(ctx, sharedReaderKey{}, tenantID)
 }
 
-func sharedReaderTenant(ctx context.Context) string {
+func SharedReaderTenant(ctx context.Context) string {
 	tenantID, _ := ctx.Value(sharedReaderKey{}).(string)
 	return tenantID
 }

@@ -16,8 +16,9 @@ import (
 )
 
 var (
-	ErrSearchbotArgument     = errors.New("invalid related questions request")
-	ErrSearchbotAccessDenied = errors.New("search app is not accessible")
+	ErrSearchbotArgument       = errors.New("invalid related questions request")
+	ErrSearchbotAccessDenied   = errors.New("search app is not accessible")
+	errSearchbotBindingMissing = errors.New("selected chat model is unavailable")
 )
 
 // SearchbotService generates suggestions using the authorized search tenant's model.
@@ -114,10 +115,17 @@ func (s *SearchbotService) chatModel(ctx context.Context, tenantID string, selec
 		return nil, errors.New("model providers are unavailable")
 	}
 	if models.IsRegisteredModelID(reference) {
-		return s.provider.GetChatModelByIDWithContext(ctx, tenantID, reference)
+		model, err := s.provider.GetChatModelByIDWithContext(ctx, tenantID, reference)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errSearchbotBindingMissing
+		}
+		return model, err
 	}
 	if id, err := strconv.ParseInt(reference, 10, 64); err == nil {
 		row, err := s.loadLegacy(ctx, tenantID, id)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errSearchbotBindingMissing
+		}
 		if err != nil {
 			return nil, errors.New("selected chat model is unavailable")
 		}
@@ -210,7 +218,7 @@ func searchbotSelector(value any) (string, error) {
 	if reference != strings.TrimSpace(reference) || len(reference) > 512 {
 		return "", ErrSearchbotArgument
 	}
-	if id, ok := registeredSelector(reference); ok {
+	if id, ok := RegisteredSelector(reference); ok {
 		if _, text := value.(string); !text {
 			return "", ErrSearchbotArgument
 		}

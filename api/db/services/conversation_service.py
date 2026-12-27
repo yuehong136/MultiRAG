@@ -1,8 +1,9 @@
 import json
 import logging
+import re
 import time
-from collections.abc import AsyncIterator, Iterator
-from contextlib import aclosing
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator
+from contextlib import aclosing, closing
 from copy import deepcopy
 from typing import Any
 from uuid import uuid4
@@ -322,143 +323,192 @@ def validate_iframe_access(db: Session, dialog_id: str, tenant_id: str, session_
     raise PermissionError("Authentication error: no access to this chatbot!")
 
 
+def _iframe_session(dialog: Dialog, tenant_id: str) -> dict[str, Any]:
+    """The first request only opens a conversation, even if it carried a question."""
+    prologue = (dialog.prompt_config or {}).get("prologue")
+    return {
+        "id": get_uuid(),
+        "dialog_id": dialog.id,
+        "user_id": tenant_id,
+        "source": "dialog",
+        "message": [{"role": "assistant", "content": prologue if isinstance(prologue, str) else "", "created_at": time.time()}],
+    }
+
+
+def _iframe_handshake(session: dict[str, Any]) -> Iterator[str]:
+    # The iframe client also decodes the first SSE frame inside non-streaming data.
+    data = {"answer": session["message"][0]["content"], "reference": {}, "audio_binary": None, "id": None, "session_id": session["id"]}
+    for frame in (data, True):
+        yield "data:" + json.dumps({"code": 0, "message": "", "data": frame}, ensure_ascii=False) + "\n\n"
+
+
+def _iframe_visible_text(text: str) -> str:
+    """Keep provider thoughts and internal research progress out of shared answers."""
+    depth = 0
+    offset = 0
+    visible: list[str] = []
+    for token in re.finditer(r"<(/?)(?:think|retrieving)>", text, re.IGNORECASE):
+        if depth == 0:
+            visible.append(text[offset : token.start()])
+        depth = max(0, depth - 1) if token[1] else depth + 1
+        offset = token.end()
+    if depth == 0:
+        visible.append(text[offset:])
+    return "".join(visible)
+
+
+def _iframe_event(data: dict[str, Any] | bool, *, code: int = 0) -> str:
+    payload = {"code": code, "message": "Completion failed." if code else "", "data": data}
+    return "data:" + json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n\n"
+
+
+class _IframeTurn:
+    """Project one public turn without mutating an ORM row while the model runs."""
+
+    def __init__(self, session: API4Conversation, question: str | None, files: Any, *, quote: bool = False) -> None:
+        if not question or not question.strip():
+            raise ValueError("Question required.")
+        self.session_id = session.id
+        self.quote = quote
+        self.message_id = get_uuid()
+        self.question: dict[str, Any] = {"role": "user", "content": question, "id": self.message_id, "created_at": time.time()}
+        if isinstance(files, list) and files:
+            self.question["files"] = deepcopy(files)
+        self.messages: list[dict[str, Any]] = []
+        for row in session.message or []:
+            if not isinstance(row, dict) or not isinstance(row.get("content"), str):
+                continue
+            role = row.get("role")
+            content = row["content"]
+            if role == "assistant" and self.messages:
+                content = re.sub(r"\[ID:[^\]\r\n]+\]|##\d+\$\$", "", _iframe_visible_text(content))
+            elif role != "user":
+                continue
+            if content.strip():
+                self.messages.append({"role": role, "content": content})
+        self.messages.append(deepcopy(self.question))
+        self._thinking = False
+        self._deltas: list[str] = []
+        self._terminal: dict[str, Any] | None = None
+        self._snapshot = ""
+
+    def receive(self, item: dict[str, Any], *, cumulative: bool = False) -> str | None:
+        """Accept deltas from async_chat and cumulative snapshots from the sync driver."""
+        text = item.get("answer", "")
+        if self._terminal is not None or not isinstance(text, str) or text.lstrip().startswith("**ERROR**"):
+            raise RuntimeError("Invalid chatbot response")
+        # Legacy synchronous streaming snapshots have neither prompt nor final.
+        if cumulative and "final" not in item and "prompt" not in item:
+            visible = _iframe_visible_text(text)
+            if not visible.startswith(self._snapshot):
+                raise RuntimeError("Invalid chatbot snapshot")
+            text = visible[len(self._snapshot) :]
+            self._snapshot = visible
+        elif item.get("final", True):
+            self._terminal = item
+            return None
+        data: dict[str, Any] = {"id": self.message_id, "session_id": self.session_id, "answer": "", "reference": {}, "audio_binary": None, "final": False}
+        if item.get("start_to_think") or text == "<retrieving>":
+            self._thinking = True
+            data["start_to_think"] = True
+        elif item.get("end_to_think") or text == "</retrieving>":
+            self._thinking = False
+            data["end_to_think"] = True
+        elif self._thinking:
+            return None
+        else:
+            text = _iframe_visible_text(text)
+            data["answer"] = text
+            data["audio_binary"] = item.get("audio_binary")
+            if not text and not data["audio_binary"]:
+                return None
+            self._deltas.append(text)
+        return _iframe_event(data)
+
+    def commit(self, db: Session, tenant_id: str, dialog_id: str) -> dict[str, Any]:
+        item = self._terminal
+        if item is None or self._thinking:
+            raise RuntimeError("Incomplete chatbot response")
+        streamed = "".join(self._deltas)
+        final = _iframe_visible_text(item["answer"])
+        # SQL can return a complete table with inline markers before ordinary citation filtering.
+        if not self.quote and item.get("reference"):
+            final = re.sub(r"\[ID:[^\]\r\n]+\]|##\d+\$\$", "", final)
+        text = streamed or final
+        if not text.strip() or final.lstrip().startswith("**ERROR**") or text.lstrip().startswith("**ERROR**"):
+            raise RuntimeError("No chatbot answer")
+        source = item.get("reference") if self.quote else None
+        public = {key: source[key] for key in ("chunks", "doc_aggs", "total") if isinstance(source, dict) and key in source}
+        reference = structure_answer(None, {"reference": public}, self.message_id, self.session_id)["reference"]
+        reference.setdefault("doc_aggs", [])
+        answer = {"role": "assistant", "content": text, "id": self.message_id, "created_at": time.time()}
+        data = {"id": self.message_id, "session_id": self.session_id, "answer": "" if streamed else text, "reference": reference, "audio_binary": item.get("audio_binary"), "final": True}
+        # Validate the wire projection before committing a reply that cannot be sent.
+        json.dumps(data, ensure_ascii=False, allow_nan=False)
+        API4ConversationService.append_bot_turn(db, tenant_id, dialog_id, self.session_id, self.question, answer, reference)
+        return data
+
+
+def _start_iframe_turn(dialog: Dialog, session: API4Conversation, question: str | None, options: dict[str, Any]) -> _IframeTurn:
+    quote = bool(options.get("quote") and (dialog.prompt_config or {}).get("quote", True) and dialog.do_refer != "0")
+    options["quote"] = quote
+    return _IframeTurn(session, question, options.get("files"), quote=quote)
+
+
 def iframe_completion(db: Session, dialog_id: str, question: str | None, session_id: str | None = None, stream: bool | None = True, *, tenant_id: str, **kwargs: Any) -> Iterator[Any]:
-    dia, existing_conv = validate_iframe_access(db, dialog_id, tenant_id, session_id)
-    if not session_id:
-        session_id = get_uuid()
-        initial_conv: dict[str, Any] = {
-            "id": session_id,
-            "dialog_id": dialog_id,
-            "user_id": tenant_id,
-            "message": [{"role": "assistant", "content": dia.prompt_config["prologue"], "created_at": time.time()}],
-        }
-        API4ConversationService.save(db, **initial_conv)
-        yield (
-            "data:"
-            + json.dumps(
-                {"code": 0, "message": "", "data": {"answer": initial_conv["message"][0]["content"], "reference": {}, "audio_binary": None, "id": None, "session_id": session_id}}, ensure_ascii=False
-            )
-            + "\n\n"
-        )
-        yield "data:" + json.dumps({"code": 0, "message": "", "data": True}, ensure_ascii=False) + "\n\n"
+    dialog, session = validate_iframe_access(db, dialog_id, tenant_id, session_id)
+    if session is None:
+        initial = _iframe_session(dialog, tenant_id)
+        API4ConversationService.save(db, **initial)
+        yield from _iframe_handshake(initial)
         return
-    assert existing_conv is not None
-    # Keep runtime JSON mutations outside the request's identity map. Model
-    # resolution can autoflush reads before the final answer is ready to commit.
-    conv = API4Conversation(**deepcopy(existing_conv.to_dict()))
-    conv.message = conv.message or []
-    messages = conv.message
-    question_message = {"role": "user", "content": question, "id": str(uuid4())}
-
-    # Propagate runtime attachments so downstream chat flow can resolve file content.
-    if isinstance(kwargs.get("files"), list) and kwargs["files"]:
-        question_message["files"] = kwargs["files"]
-
-    messages.append(question_message)
-
-    msg = []
-    for m in messages:
-        if m["role"] == "system":
-            continue
-        if m["role"] == "assistant" and not msg:
-            continue
-        msg.append(m)
-    if not msg[-1].get("id"):
-        msg[-1]["id"] = get_uuid()
-    message_id = msg[-1]["id"]
-
-    conv.reference = deepcopy(conv.reference or [])
-    conv.reference.append({"chunks": [], "doc_aggs": []})
-
-    kwargs["session_id"] = session_id
-    kwargs["trace_user_id"] = tenant_id
+    turn = _start_iframe_turn(dialog, session, question, kwargs)
+    kwargs.update(session_id=session_id, trace_user_id=tenant_id)
+    try:
+        with closing(chat(dialog, turn.messages, db, bool(stream), **kwargs)) as answers:
+            for answer in answers:
+                event = turn.receive(answer, cumulative=bool(stream))
+                if event and stream:
+                    yield event
+        data = turn.commit(db, tenant_id, dialog_id)
+    except Exception:
+        if not stream:
+            raise
+        yield _iframe_event({"answer": "Completion failed.", "reference": {}}, code=500)
+        return
     if stream:
-        try:
-            for ans in chat(dia, msg, db, True, **kwargs):
-                ans = structure_answer(conv, ans, message_id, session_id)
-                yield "data:" + json.dumps({"code": 0, "message": "", "data": ans}, ensure_ascii=False) + "\n\n"
-            API4ConversationService.append_message(db, conv.id, conv.to_dict())
-        except Exception as e:
-            yield "data:" + json.dumps({"code": 500, "message": str(e), "data": {"answer": "**ERROR**: " + str(e), "reference": []}}, ensure_ascii=False) + "\n\n"
-        yield "data:" + json.dumps({"code": 0, "message": "", "data": True}, ensure_ascii=False) + "\n\n"
-
+        yield _iframe_event(data)
+        yield _iframe_event(True)
     else:
-        answer = None
-        for ans in chat(dia, msg, db, False, **kwargs):
-            answer = structure_answer(conv, ans, message_id, session_id)
-            API4ConversationService.append_message(db, conv.id, conv.to_dict())
-            break
-        yield answer
+        yield data
 
 
 async def async_iframe_completion(
     db: AsyncSession, dialog_id: str, question: str | None, session_id: str | None = None, stream: bool | None = True, *, tenant_id: str, **kwargs: Any
-) -> AsyncIterator[Any]:
-    """异步版本的 iframe_completion(AsyncSession;遗留同步 service 经 run_sync 桥接)"""
-    dia, existing_conv = await db.run_sync(lambda s: validate_iframe_access(s, dialog_id, tenant_id, session_id))  # TODO(async-phase4)
-    if not session_id:
-        session_id = get_uuid()
-        initial_conv: dict[str, Any] = {
-            "id": session_id,
-            "dialog_id": dialog_id,
-            "user_id": tenant_id,
-            "message": [{"role": "assistant", "content": dia.prompt_config["prologue"], "created_at": time.time()}],
-        }
-        await db.run_sync(lambda s: API4ConversationService.save(s, **initial_conv))  # TODO(async-phase4)
-        yield (
-            "data:"
-            + json.dumps(
-                {"code": 0, "message": "", "data": {"answer": initial_conv["message"][0]["content"], "reference": {}, "audio_binary": None, "id": None, "session_id": session_id}}, ensure_ascii=False
-            )
-            + "\n\n"
-        )
-        yield "data:" + json.dumps({"code": 0, "message": "", "data": True}, ensure_ascii=False) + "\n\n"
+) -> AsyncGenerator[Any, None]:
+    dialog, session = await db.run_sync(lambda s: validate_iframe_access(s, dialog_id, tenant_id, session_id))  # TODO(async-phase4)
+    if session is None:
+        initial = _iframe_session(dialog, tenant_id)
+        await db.run_sync(lambda s: API4ConversationService.save(s, **initial))  # TODO(async-phase4)
+        for frame in _iframe_handshake(initial):
+            yield frame
         return
-    assert existing_conv is not None
-    # Keep runtime JSON mutations outside the request's identity map. Model
-    # resolution can autoflush reads before the final answer is ready to commit.
-    conv = API4Conversation(**deepcopy(existing_conv.to_dict()))
-    conv.message = conv.message or []
-    messages = conv.message
-    question_message = {"role": "user", "content": question, "id": str(uuid4())}
-
-    # Propagate runtime attachments so downstream chat flow can resolve file content.
-    if isinstance(kwargs.get("files"), list) and kwargs["files"]:
-        question_message["files"] = kwargs["files"]
-
-    messages.append(question_message)
-
-    msg = []
-    for m in messages:
-        if m["role"] == "system":
-            continue
-        if m["role"] == "assistant" and not msg:
-            continue
-        msg.append(m)
-    if not msg[-1].get("id"):
-        msg[-1]["id"] = get_uuid()
-    message_id = msg[-1]["id"]
-
-    conv.reference = deepcopy(conv.reference or [])
-    conv.reference.append({"chunks": [], "doc_aggs": []})
-
-    kwargs["session_id"] = session_id
-    kwargs["trace_user_id"] = tenant_id
+    turn = _start_iframe_turn(dialog, session, question, kwargs)
+    kwargs.update(session_id=session_id, trace_user_id=tenant_id)
+    try:
+        async with aclosing(async_chat(dialog, turn.messages, db, bool(stream), **kwargs)) as answers:
+            async for answer in answers:
+                event = turn.receive(answer)
+                if event and stream:
+                    yield event
+        data = await db.run_sync(turn.commit, tenant_id, dialog_id)  # TODO(async-phase4)
+    except Exception:
+        if not stream:
+            raise
+        yield _iframe_event({"answer": "Completion failed.", "reference": {}}, code=500)
+        return
     if stream:
-        try:
-            async with aclosing(async_chat(dia, msg, db, True, **kwargs)) as answers:
-                async for ans in answers:
-                    ans = structure_answer(conv, ans, message_id, session_id)
-                    yield "data:" + json.dumps({"code": 0, "message": "", "data": ans}, ensure_ascii=False) + "\n\n"
-            await db.run_sync(lambda s: API4ConversationService.append_message(s, conv.id, conv.to_dict()))  # TODO(async-phase4)
-        except Exception as e:
-            yield "data:" + json.dumps({"code": 500, "message": str(e), "data": {"answer": "**ERROR**: " + str(e), "reference": []}}, ensure_ascii=False) + "\n\n"
-        yield "data:" + json.dumps({"code": 0, "message": "", "data": True}, ensure_ascii=False) + "\n\n"
-
+        yield _iframe_event(data)
+        yield _iframe_event(True)
     else:
-        answer = None
-        async for ans in async_chat(dia, msg, db, False, **kwargs):
-            answer = structure_answer(conv, ans, message_id, session_id)
-            await db.run_sync(lambda s: API4ConversationService.append_message(s, conv.id, conv.to_dict()))  # TODO(async-phase4)
-            break
-        yield answer
+        yield data

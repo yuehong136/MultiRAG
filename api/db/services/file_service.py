@@ -7,6 +7,7 @@ import socket
 import time
 from collections.abc import Awaitable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
@@ -24,12 +25,12 @@ from api.db.services import duplicate_name
 from api.db.services.common_service import CommonService
 from api.db.services.document_service import DocumentDeletePrecondition, DocumentService
 from api.db.services.file2document_service import File2DocumentService
-from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.skills.file_guard import SKILL_SOURCES, file_folder_lock, ordinary_folders
+from api.utils.document_parser_mode import media_parser
 from api.utils.file_utils import filename_type, read_potential_broken_pdf, sanitize_path, thumbnail_img
 from api.utils.validation_utils import validate_upload_parser_config
 from common import settings
-from common.constants import MAXIMUM_PAGE_NUMBER, FileSource, ParserType, TaskStatus
+from common.constants import MAXIMUM_PAGE_NUMBER, FileSource, ParserType
 from common.misc_utils import get_uuid
 from common.safe_crawl import SafeCrawlNetwork
 from common.ssrf_guard import assert_url_is_safe, pin_dns
@@ -397,8 +398,11 @@ class FileService(CommonService):
         parser_config_override: dict[str, Any] | None = None,
     ) -> tuple[list[str], list[tuple[dict, bytes]]]:
         overrides = validate_upload_parser_config(parser_config_override) if parser_config_override is not None else {}
-        parser_config = {**(kb.parser_config or {}), **overrides}
+        # Linking each file refreshes the dataset for permission checks. Keep
+        # the parser choice and its node settings from the same request snapshot.
+        parser_id, pipeline_id, parser_config = kb.parser_id, kb.pipeline_id, deepcopy(kb.parser_config or {})
         if overrides:
+            parser_config.update(overrides)
             parser_config["table_column_overrides"] = dict(overrides)
         # 初始化根文件夹和知识库文件夹
         if user_id == kb.tenant_id:
@@ -458,7 +462,7 @@ class FileService(CommonService):
                     raise LookupError("Dataset is unavailable.")
                 filename = duplicate_name(lambda *args, **kwargs: DocumentService.query(db, *args, **kwargs), name=filename, kb_id=kb.id)
 
-                filetype = filename_type(filename)
+                filetype = filename_type(filename, ingestion_pipeline=bool(pipeline_id))
                 if filetype == FileType.OTHER.value:
                     raise RuntimeError("This type of file has not been supported yet!")
 
@@ -492,9 +496,9 @@ class FileService(CommonService):
                 doc = {
                     "id": file_id,
                     "kb_id": kb.id,
-                    "parser_id": cls.get_parser(filetype, filename, kb.parser_id),
-                    "pipeline_id": kb.pipeline_id,
-                    "parser_config": dict(parser_config),
+                    "parser_id": parser_id,
+                    "pipeline_id": pipeline_id,
+                    "parser_config": deepcopy(parser_config),
                     "created_by": user_id,
                     "type": filetype,
                     "name": filename,
@@ -586,20 +590,8 @@ class FileService(CommonService):
         file_type = filename_type(filename)
         if img_base64 and file_type == FileType.VISUAL.value:
             return GptV4.image2base64(blob)
-        cks = FACTORY.get(FileService.get_parser(file_type, filename, ""), naive).chunk(filename, blob, **kwargs)
+        cks = FACTORY.get(media_parser(file_type, filename) or "", naive).chunk(filename, blob, **kwargs)
         return f"\n -----------------\nFile: {filename}\nContent as following: \n" + "\n".join([ck["content_with_weight"] for ck in cks])
-
-    @staticmethod
-    def get_parser(doc_type: str, filename: str, default: str) -> str:
-        if doc_type == FileType.VISUAL:
-            return ParserType.PICTURE.value
-        if doc_type == FileType.AURAL:
-            return ParserType.AUDIO.value
-        if re.search(r"\.(ppt|pptx|pages)$", filename, re.IGNORECASE):
-            return ParserType.PRESENTATION.value
-        if re.search(r"\.(msg|eml)$", filename, re.IGNORECASE):
-            return ParserType.EMAIL.value
-        return default
 
     @staticmethod
     def get_blob(user_id, location):
@@ -620,7 +612,6 @@ class FileService(CommonService):
         elif any(doc_id not in delete_preconditions for doc_id in doc_ids):
             raise ValueError("Conditional deletion requires a precondition for every document")
         errors = ""
-        kb_table_num_map = {}
         for doc_id in doc_ids:
             try:
                 doc = DocumentService.get_by_id(db, doc_id)
@@ -632,24 +623,11 @@ class FileService(CommonService):
                 if not tenant_id:
                     raise Exception("Tenant not found!")
 
-                # 在删除文档前保存需要的属性，避免访问已删除对象
-                doc_parser = doc.parser_id
-                kb_id = doc.kb_id
-
                 if delete_preconditions is None:
                     if not DocumentService.remove_document(db, doc, tenant_id):
                         raise Exception("Database error (Document removal)!")
                 elif not DocumentService.remove_document(db, doc, tenant_id, precondition=delete_preconditions[doc_id]):
-                    # A changed snapshot must not trigger parser/table cleanup.
                     continue
-
-                if doc_parser == ParserType.TABLE:
-                    if kb_id not in kb_table_num_map:
-                        counts = DocumentService.count_by_kb_id(db, kb_id=kb_id, keywords="", run_status=[TaskStatus.DONE], types=[])
-                        kb_table_num_map[kb_id] = counts
-                    kb_table_num_map[kb_id] -= 1
-                    if kb_table_num_map[kb_id] <= 0:
-                        KnowledgebaseService.delete_field_map(db, kb_id)
             except Exception as e:
                 errors += str(e)
 

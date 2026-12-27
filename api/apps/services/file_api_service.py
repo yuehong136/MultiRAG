@@ -19,13 +19,15 @@ import asyncio
 import logging
 import os
 import pathlib
+from contextlib import ExitStack
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.common.check_team_permission import check_file_team_permission, check_kb_team_permission
 from api.db import FileType
-from api.db.db_models import File, db_connection
+from api.db.db_models import Document, File, File2Document, Knowledgebase, db_connection
 from api.db.services import duplicate_name
 from api.db.services.document_service import DocumentService
 from api.db.services.file2document_service import File2DocumentService
@@ -35,7 +37,9 @@ from api.skills.file_guard import is_python_core, is_skill_managed
 from api.utils.file_utils import filename_type
 from common import settings
 from common.constants import FileSource
+from common.doc_store.document_history import document_history, restore_document_history
 from common.misc_utils import get_uuid
+from core.nlp import rag_tokenizer, search
 
 logger = logging.getLogger(__name__)
 
@@ -316,6 +320,71 @@ async def delete_files_async(uid: str, file_ids: list[str], *, allow_skill_asset
     return await asyncio.to_thread(_run)
 
 
+def _rename_file(db: Session, source: File, destination: File | None, name: str) -> None:
+    """Lock and rename all owned links before moving the source object."""
+    tenant = source.tenant_id
+    current = db.scalar(select(File).where(File.id == source.id, File.tenant_id == tenant).with_for_update().execution_options(populate_existing=True))
+    if current is None:
+        raise RuntimeError("Source file unavailable.")
+    refs = db.scalars(select(File2Document.document_id).where(File2Document.file_id == current.id).order_by(File2Document.id).with_for_update())
+    ids = {ref for ref in refs if ref}
+    links = (
+        db.execute(
+            select(Document, Knowledgebase)
+            .join(Knowledgebase, Knowledgebase.id == Document.kb_id)
+            .where(Document.id.in_(ids), Knowledgebase.tenant_id == tenant)
+            .order_by(Knowledgebase.id, Document.id)
+            .with_for_update()
+        ).all()
+        if ids
+        else []
+    )
+    if len(links) != len(ids):
+        raise RuntimeError("Linked document unavailable.")
+
+    transfer = None
+    if destination and current.parent_id != destination.id:
+        if not current.location:
+            raise RuntimeError("File location unavailable.")
+        location = name
+        while settings.STORAGE_IMPL.obj_exist(destination.id, location):
+            location += "_"
+        transfer = (current.parent_id, current.location, destination.id, location)
+        current.parent_id, current.location = destination.id, location
+    current.name = name
+    for doc, _ in links:
+        doc.name = name
+    # CommonService.update_by_id commits each call, so flush the complete set
+    # before touching either external store and commit only after both succeed.
+    db.flush()
+    with ExitStack() as undo:
+        if links:
+            title = rag_tokenizer.tokenize(name)
+            values = {"docnm_kwd": name, "title_tks": title, "title_sm_tks": rag_tokenizer.fine_grained_tokenize(title)}
+            store = settings.docStoreConn
+            for doc, kb in links:
+                index = search.index_name_one(tenant, kb.name)
+                history = document_history(store, index, kb.id, doc.id)
+                if not history:
+                    if doc.chunk_num:
+                        raise RuntimeError("Linked document index unavailable.")
+                    continue
+                undo.callback(restore_document_history, store, index, kb.id, doc.id, history)
+                restore_document_history(store, index, kb.id, doc.id, [{**row, **values} for row in history])
+        if transfer:
+            origin, key, target, new_key = transfer
+            if settings.STORAGE_IMPL.move(origin, key, target, new_key) is False:
+                raise RuntimeError("Move file failed at storage layer")
+
+            def restore_source() -> None:
+                if settings.STORAGE_IMPL.move(target, new_key, origin, key) is False:
+                    raise RuntimeError("Failed to restore source object.")
+
+            undo.callback(restore_source)
+        db.commit()
+        undo.pop_all()
+
+
 def move_files(db: Session, uid: str, src_file_ids: list[str], dest_file_id: str | None = None, new_name: str | None = None) -> tuple[bool, Any]:
     """移动并/或重命名文件，遵循 Linux mv 语义：
     - 仅 new_name：原地重命名（不动存储）
@@ -358,6 +427,8 @@ def move_files(db: Session, uid: str, src_file_ids: list[str], dest_file_id: str
             return False, "Cannot move files across tenants."
 
     if new_name:
+        if len(src_file_ids) != 1:
+            return False, "new_name can only be used with a single file"
         file = files_dict[src_file_ids[0]]
         if file.type != FileType.FOLDER.value and pathlib.Path(new_name.lower()).suffix != pathlib.Path(file.name.lower()).suffix:
             return False, "The extension of file can't be changed"
@@ -386,6 +457,15 @@ def move_files(db: Session, uid: str, src_file_ids: list[str], dest_file_id: str
                 siblings = FileService.query(db, name=file.name, parent_id=dest_folder.id, tenant_id=file.tenant_id)
                 if any(sibling.id != file.id for sibling in siblings):
                     return False, "Duplicated file name in the same folder."
+
+    if new_name and (not dest_folder or files[0].type != FileType.FOLDER.value):
+        try:
+            _rename_file(db, files[0], dest_folder, new_name)
+        except Exception:
+            db.rollback()
+            logger.exception("Failed to rename file and linked documents")
+            return False, "Database error (Document rename)!"
+        return True, True
 
     def _move_entry_recursive(source_file_entry: File, dest_folder_entry: File, override_name: str | None = None) -> None:
         effective_name = override_name or source_file_entry.name
@@ -438,30 +518,13 @@ def move_files(db: Session, uid: str, src_file_ids: list[str], dest_file_id: str
             updates["parent_id"] = dest_folder_entry.id
             updates["location"] = new_location
 
-        if override_name:
-            updates["name"] = override_name
-
         if updates:
             FileService.update_by_id(db, source_file_entry.id, updates)
 
-        if override_name:
-            informs = File2DocumentService.get_by_file_id(db, source_file_entry.id)
-            if informs:
-                if not DocumentService.update_by_id(db, informs[0].document_id, {"name": override_name}):
-                    raise RuntimeError("Database error (Document rename)!")
-
-    if dest_folder:
-        for file in files:
-            _move_entry_recursive(file, dest_folder, override_name=new_name)
-    else:
-        # 纯重命名：无需动存储
-        file = files[0]
-        if not FileService.update_by_id(db, file.id, {"name": new_name}):
-            return False, "Database error (File rename)!"
-        informs = File2DocumentService.get_by_file_id(db, file.id)
-        if informs:
-            if not DocumentService.update_by_id(db, informs[0].document_id, {"name": new_name}):
-                return False, "Database error (Document rename)!"
+    if not dest_folder:
+        return False, "new_name is required for rename"
+    for file in files:
+        _move_entry_recursive(file, dest_folder, override_name=new_name)
 
     return True, True
 

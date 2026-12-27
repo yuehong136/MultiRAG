@@ -18,6 +18,7 @@ package component
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"sort"
 	"strings"
@@ -516,5 +517,32 @@ func TestListOperations_InputsDocMatchesAllowlist(t *testing.T) {
 		if !strings.Contains(doc["operations"], op) {
 			t.Errorf("Inputs()[operations] doc must mention %q: %q", op, doc["operations"])
 		}
+	}
+}
+
+func TestListOperationsDebugForm(t *testing.T) {
+	c, err := NewListOperationsComponent(map[string]any{"query": "env.saved", "operations": "head", "n": 2, "operations_version": 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := c.(*ListOperationsComponent).GetInputForm()
+	if !reflect.DeepEqual(form["query"], map[string]any{"name": "Query", "type": "line"}) {
+		t.Fatal(form)
+	}
+	state := canvas.NewCanvasState("run", "task")
+	state.Env["saved"] = []any{"saved"}
+	ctx := canvas.WithState(t.Context(), state)
+	for _, raw := range []any{"[false,0,2]", []any{false, 0, 2}} {
+		out, err := c.Invoke(ctx, map[string]any{"query": raw})
+		if err != nil || out["first"] != false || fmt.Sprint(out["last"]) != "0" || len(out["result"].([]any)) != 2 {
+			t.Fatalf("debug %+v %v", out, err)
+		}
+	}
+	if _, err := c.Invoke(ctx, map[string]any{"query": "{}"}); err == nil {
+		t.Fatal("non-list accepted")
+	}
+	out, err := c.Invoke(ctx, map[string]any{"__cpn_id__": "begin", "query": "ignored"})
+	if err != nil || out["first"] != "saved" {
+		t.Fatalf("saved query changed: %v %v", out, err)
 	}
 }

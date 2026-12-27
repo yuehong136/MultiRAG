@@ -189,7 +189,7 @@ def test_beta_http_auth_and_foreign_owner_denial_have_no_session_writes(release_
     assert not env["task_ids"] and read_state(env, agent_id) == before
 
 
-def test_beta_tool_logs_require_ownership_and_hide_private_fields(release_api: dict[str, Any], resource_ledger: list[dict[str, Any]]) -> None:
+def test_beta_tool_logs_require_ownership_and_hide_private_fields(release_api: dict[str, Any], resource_ledger: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
     env = release_api
     agent_id, headers = _agent(env, resource_ledger)
     message_id, task_id, foreign_beta = uuid4().hex, uuid4().hex, uuid4().hex
@@ -211,6 +211,19 @@ def test_beta_tool_logs_require_ownership_and_hide_private_fields(release_api: d
         assert "private" not in response.text
         builder = client.get(url.replace("/agentbots/", "/agents/"), timeout=15)
         assert builder.json()["data"][0]["trace"][0]["result"] == "private output"
+        reads: list[str] = []
+        redis = REDIS_CONN.REDIS
+        original_get = redis.get
+
+        def record_read(key: str) -> Any:
+            if key in {index_key, log_key}:
+                reads.append(key)
+            return original_get(key)
+
+        monkeypatch.setattr(redis, "get", record_read)
+        assert client.get(url, headers=headers, timeout=15).status_code == 200
+        assert reads == [index_key, log_key]
+        reads.clear()
         for credential in ("invalid", env["jwts"][0], env["keys"][0]):
             assert client.get(url, headers={"Authorization": f"Bearer {credential}"}, timeout=15).status_code == 401
         foreign = {"Authorization": f"Bearer {foreign_beta}"}
@@ -225,6 +238,7 @@ def test_beta_tool_logs_require_ownership_and_hide_private_fields(release_api: d
             db.execute(sa.update(APIToken).where(APIToken.token == env["keys"][0]).values(source="agent", dialog_id=uuid4().hex))
             db.commit()
         assert client.get(url, headers=headers, timeout=15).status_code == 401
+        assert not reads
     finally:
         REDIS_CONN.delete(log_key)
         REDIS_CONN.delete(index_key)

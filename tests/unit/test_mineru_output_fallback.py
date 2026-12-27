@@ -150,7 +150,10 @@ def test_logs_actual_selected_file(tmp_path: Path, caplog: pytest.LogCaptureFixt
         ("report", "wrapper/report/vlm/renamed_content_list.json", "vlm-http-client", "wrapper/report/vlm/renamed_content_list.json"),
     ],
 )
-def test_api_zip_to_real_output_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stem: str, relative: str, backend: str, extracted: str) -> None:
+@pytest.mark.parametrize(("pages", "expected"), [({}, (0, 99999)), ({"page_from": 7}, (7, 99999)), ({"page_from": 7, "page_to": 8}, (7, 7)), ({"page_to": 13}, (0, 12))])
+def test_api_zip_to_real_output_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stem: str, relative: str, backend: str, extracted: str, pages: dict[str, int], expected: tuple[int, int]
+) -> None:
     source = tmp_path / "zip-source"
     write_output(source, relative)
     archive = BytesIO()
@@ -167,6 +170,7 @@ def test_api_zip_to_real_output_directory(tmp_path: Path, monkeypatch: pytest.Mo
     def post(**kwargs: Any) -> MagicMock:
         assert kwargs["files"]["files"][0] == f"{stem}.pdf"
         assert kwargs["data"]["backend"] == backend
+        assert (kwargs["data"]["start_page_id"], kwargs["data"]["end_page_id"]) == expected
         return response
 
     monkeypatch.setattr("deepdoc.parser.mineru_parser.requests.post", post)
@@ -175,7 +179,7 @@ def test_api_zip_to_real_output_directory(tmp_path: Path, monkeypatch: pytest.Mo
     pdf.write_bytes(b"%PDF-1.4")
     destination = tmp_path / "extracted"
     destination.mkdir()
-    output_dir = parser._run_mineru_api(pdf, destination, MinerUParseOptions(backend=MinerUBackend(backend)))
+    output_dir = parser._run_mineru(pdf, destination, MinerUParseOptions(backend=MinerUBackend(backend)), **pages)
     assert (output_dir / extracted).is_file()
     data = parser._read_output(output_dir, stem, backend=backend)
     assert data[0]["text"] == "selected"

@@ -59,8 +59,8 @@ func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history [
 
 // Each tool round makes one provider request. Keep the per-response usage
 // local to the invocation since parallel nodes can share the same model.
-func recordUsageFromResponse(ctx context.Context, usage *ChatUsage, estimate int) int {
-	if usage != nil && usage.TotalTokens > 0 {
+func recordUsageFromResponse(ctx context.Context, usage *TokenUsage, estimate int) int {
+	if usage != nil {
 		tokenizer.RecordRunTokenUsage(ctx, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens)
 		return usage.TotalTokens
 	}
@@ -70,8 +70,8 @@ func recordUsageFromResponse(ctx context.Context, usage *ChatUsage, estimate int
 	return estimate
 }
 
-func recordToolUsage(ctx context.Context, usage *ChatUsage, text string) int {
-	if usage != nil && usage.TotalTokens > 0 {
+func recordToolUsage(ctx context.Context, usage *TokenUsage, text string) int {
+	if usage != nil {
 		return recordUsageFromResponse(ctx, usage, 0)
 	}
 	return recordUsageFromResponse(ctx, nil, tokenizer.NumTokensFromString(text))
@@ -94,7 +94,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 		var resp *ChatResponse
 		err := retryToolModel(ctx, cm.ToolConfig.MaxRetries, nil, func() error {
 			var callErr error
-			resp, callErr = cm.ModelDriver.ChatWithMessages(*cm.ModelName, history, cm.APIConfig, &cfg)
+			resp, callErr = cm.ModelDriver.ChatWithMessages(*cm.ModelName, history, cm.APIConfig, &cfg, nil)
 			return callErr
 		})
 		if err != nil {
@@ -104,6 +104,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 			return "", totalTokens, fmt.Errorf("round %d: nil response", round)
 		}
 
+		resp.Usage.addRound(cfg.toolUsage)
 		if len(resp.ToolCalls) == 0 {
 			answer := ""
 			if resp.Answer != nil {
@@ -134,7 +135,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 	var resp *ChatResponse
 	err := retryToolModel(ctx, cm.ToolConfig.MaxRetries, nil, func() error {
 		var callErr error
-		resp, callErr = cm.ModelDriver.ChatWithMessages(*cm.ModelName, history, cm.APIConfig, &cfg)
+		resp, callErr = cm.ModelDriver.ChatWithMessages(*cm.ModelName, history, cm.APIConfig, &cfg, nil)
 		return callErr
 	})
 	if err != nil {
@@ -143,6 +144,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 	if resp == nil || resp.Answer == nil {
 		return "", totalTokens, fmt.Errorf("final call: no answer")
 	}
+	resp.Usage.addRound(cfg.toolUsage)
 	totalTokens += recordToolUsage(ctx, resp.Usage, *resp.Answer)
 	return *resp.Answer, totalTokens, nil
 }
@@ -198,7 +200,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		err := retryToolModel(ctx, cm.ToolConfig.MaxRetries, &outputStarted, func() error {
 			tcs = nil
 			cfg.UsageResult = nil
-			return cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, func(delta *string, reason *string) error {
+			return cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, nil, func(delta *string, reason *string) error {
 				if reason != nil && *reason != "" || delta != nil && *delta != "" && *delta != "[DONE]" {
 					outputStarted = true
 				}
@@ -237,6 +239,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		if err != nil {
 			return totalTokens, fmt.Errorf("round %d: %w", round, err)
 		}
+		cfg.UsageResult.addRound(cfg.toolUsage)
 		totalTokens += recordToolUsage(ctx, cfg.UsageResult, thought.String()+answer.String())
 		// Close any unclosed think block after stream completes
 		if pendingThinkClose {
@@ -274,9 +277,10 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 	cfg.Tools = nil
 	cfg.ToolChoice = nil
 	cfg.ToolCallsResult = nil
+	cfg.collectUsage = true
 	cfg.UsageResult = nil
 	var fallback strings.Builder
-	err := cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, func(delta, reason *string) error {
+	err := cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, nil, func(delta, reason *string) error {
 		if reason != nil {
 			fallback.WriteString(*reason)
 		}
@@ -286,9 +290,33 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		return sender(delta, reason)
 	})
 	if err == nil {
+		cfg.UsageResult.addRound(cfg.toolUsage)
 		totalTokens += recordToolUsage(ctx, cfg.UsageResult, fallback.String())
 	}
 	return totalTokens, err
+}
+
+// boundToolNames accepts decoded JSON tool definitions and Eino's typed slice.
+func boundToolNames(tools any) map[string]bool {
+	names := map[string]bool{}
+	add := func(definition map[string]any) {
+		fn, _ := definition["function"].(map[string]any)
+		if name, _ := fn["name"].(string); name != "" {
+			names[name] = true
+		}
+	}
+	switch definitions := tools.(type) {
+	case []map[string]any:
+		for _, definition := range definitions {
+			add(definition)
+		}
+	case []any:
+		for _, entry := range definitions {
+			definition, _ := entry.(map[string]any)
+			add(definition)
+		}
+	}
+	return names
 }
 
 // invokeTools validates the complete batch before any invocation and keeps
@@ -297,16 +325,7 @@ func invokeTools(ctx context.Context, history []Message, calls []map[string]inte
 	if session == nil {
 		return nil, fmt.Errorf("tool session is required")
 	}
-	definitions, _ := tools.([]interface{})
-	allowed := map[string]bool{}
-	for _, definition := range definitions {
-		d, _ := definition.(map[string]interface{})
-		f, _ := d["function"].(map[string]interface{})
-		n, _ := f["name"].(string)
-		if n != "" {
-			allowed[n] = true
-		}
-	}
+	allowed := boundToolNames(tools)
 	type invocation struct {
 		id, name string
 		args     map[string]interface{}

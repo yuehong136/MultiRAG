@@ -54,7 +54,7 @@ func TestAfter0fbNewModelsHTTPCLIAndSQL(t *testing.T) {
 		projectRoot = "."
 	}
 	t.Chdir(projectRoot)
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {
@@ -159,7 +159,7 @@ func TestAfter0fbNewModelsHTTPCLIAndSQL(t *testing.T) {
 	app := gin.New()
 	app.Use(gin.Recovery())
 	svc := service.NewModelProviderService()
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil, nil, nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil, nil, nil)
 	routes.Setup(app)
 	api := bind("application", app)
 	apiURL, _ := url.Parse(api.URL)

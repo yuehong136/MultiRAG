@@ -3,6 +3,8 @@ package models
 import (
 	"fmt"
 	"time"
+
+	"multirag/internal/common"
 )
 
 type N1NModel struct{ *openAIChatDriver }
@@ -30,11 +32,11 @@ func n1nChatBody(name string, messages []Message, config *ChatConfig, stream boo
 	return body, err
 }
 
-func (n *N1NModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (n *N1NModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(n.httpClient, n.BaseURL, n.URLSuffix.Embedding, name, texts, api, config)
 }
 
-func (n *N1NModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (n *N1NModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return rerankHTTP(n.httpClient, n.BaseURL, n.URLSuffix.Rerank, name, query, texts, api, config, map[string]any{"return_documents": nil})
 }
 

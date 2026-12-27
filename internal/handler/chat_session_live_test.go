@@ -33,7 +33,7 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 		t.Skip("requires an owned chat-session scratch database config")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(configPath); err != nil {
@@ -70,13 +70,19 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 			t.Errorf("credential/URL mismatch %s", r.URL.Path)
 		}
 		var body struct {
-			Messages []map[string]interface{}
-			Stream   bool
-			Thinking map[string]string
-			Model    string
+			Messages    []map[string]interface{}
+			Stream      bool
+			Thinking    map[string]string
+			Reasoning   json.RawMessage
+			Quote       json.RawMessage
+			AudioOutput json.RawMessage `json:"audio_output"`
+			Model       string
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
+		}
+		if body.Reasoning != nil || body.Quote != nil || body.AudioOutput != nil {
+			t.Error("chat session options leaked into model parameters")
 		}
 		if len(body.Messages) != 4 || body.Messages[0]["role"] != "system" || body.Messages[0]["content"] != "rules" || body.Messages[1]["content"] != "old" || body.Messages[2]["role"] != "assistant" || body.Messages[2]["content"] != "previous" || body.Model != "kimi-k2.5" {
 			t.Errorf("roles/history/model lost %#v", body)
@@ -196,10 +202,23 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 	if denial.Code == 0 || calls.Load() != count {
 		t.Fatal("unauthorized completion reached provider")
 	}
+	for _, flags := range []map[string]any{
+		{"reasoning": -1}, {"reasoning": 1.5}, {"reasoning": 5}, {"reasoning": "1"}, {"audio_output": "typo"}, {"filter_condition": "unsupported"},
+	} {
+		_, body := send("", "q", flags, true)
+		var invalid struct{ Code int }
+		if err := json.Unmarshal([]byte(body), &invalid); err != nil || invalid.Code != int(common.CodeArgumentError) || calls.Load() != count {
+			t.Fatal("invalid request reached provider or was not rejected", body)
+		}
+	}
+	var sessions int
+	if err := readback.QueryRow(`SELECT count(*) FROM t_ai_conversations`).Scan(&sessions); err != nil || sessions != 5 {
+		t.Fatal("invalid options created a session", sessions, err)
+	}
 	for _, test := range []struct {
 		id, msg string
 		flags   map[string]interface{}
-	}{{"default", "default", map[string]any{"stream": false}}, {"off", "off", map[string]interface{}{"stream": false, "thinking": false}}} {
+	}{{"default", "default", map[string]any{"stream": false}}, {"off", "off", map[string]interface{}{"stream": false, "thinking": false, "reasoning": 0}}} {
 		status, body := send(test.id, test.msg, test.flags, true)
 		var payload struct {
 			Code int
@@ -209,7 +228,7 @@ func TestChatSessionLiveHTTPAndSQL(t *testing.T) {
 			t.Fatalf("JSON completion %d %s", status, body)
 		}
 	}
-	status, body := send("stream", "stream", nil, true)
+	status, body := send("stream", "stream", map[string]any{"quote": false, "audio_output": "none", "filter_condition": "", "reasoning": 4}, true)
 	if status != http.StatusOK || !strings.Contains(body, `"reasoning_content":"reason"`) || !strings.Contains(body, `"answer":"part two"`) || !strings.Contains(body, `"data":true`) {
 		t.Fatalf("SSE %d %s", status, body)
 	}

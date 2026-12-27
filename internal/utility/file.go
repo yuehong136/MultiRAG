@@ -109,6 +109,12 @@ func GetFileType(filename string) FileType {
 }
 
 func FilenameType(filename string) string {
+	return DocumentFilenameType(filename, false)
+}
+
+// DocumentFilenameType accepts TSV only for the ingestion pipeline reader.
+// Unbound parsers and non-document uploads retain their extension checks.
+func DocumentFilenameType(filename string, pipeline bool) string {
 	normalized, ok := normalizeFilename(filename)
 	if !ok {
 		return string(FileTypeOTHER)
@@ -118,6 +124,9 @@ func FilenameType(filename string) string {
 		return string(FileTypePDF)
 	}
 
+	if pipeline && strings.HasSuffix(normalized, ".tsv") {
+		return string(FileTypeDOC)
+	}
 	docExtensions := []string{
 		"msg", "eml", "doc", "docx", "ppt", "pptx", "yml", "xml", "htm", "json", "jsonl", "ldjson",
 		"csv", "txt", "ini", "xls", "xlsx", "wps", "rtf", "hlp", "pages", "numbers", "key",

@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"multirag/internal/entity/models"
+
+	"multirag/internal/common"
 )
 
 type retrievalEmbeddingDriver struct {
@@ -18,7 +20,7 @@ type retrievalEmbeddingDriver struct {
 	vectors [][]float64
 }
 
-func (d *retrievalEmbeddingDriver) Embed(_ *string, _ []string, _ *models.APIConfig, _ *models.EmbeddingConfig) ([]models.EmbeddingData, error) {
+func (d *retrievalEmbeddingDriver) Embed(_ *string, _ []string, _ *models.APIConfig, _ *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	data := make([]models.EmbeddingData, len(d.vectors))
 	for i, v := range d.vectors {
 		data[i] = models.EmbeddingData{Index: i, Embedding: v}

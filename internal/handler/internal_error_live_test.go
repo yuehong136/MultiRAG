@@ -3,6 +3,9 @@
 package handler_test
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+	filesvc "multirag/internal/service/file"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -143,7 +146,7 @@ func TestHandlerInternalErrorsSQLHTTP(t *testing.T) {
 	}
 	graph := &failingHandlerGraph{}
 	app := gin.New()
-	appRouter := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, handler.NewDatasetsHandler(service.NewDatasetService(), graph), nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewFileHandler(service.NewFileService(), service.NewUserService()), nil, nil, nil, nil, nil, nil)
+	appRouter := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, handler.NewDatasetsHandler(datasetsvc.NewDatasetService(), graph), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewFileHandler(filesvc.NewFileService(), service.NewUserService()), nil, nil, nil, nil, nil, nil)
 	appRouter.Setup(app)
 	httpServer := testsupport.NewHTTP(t, app)
 	request := func(method, path, actor string, status int, code common.ErrorCode, message string, payload ...string) {

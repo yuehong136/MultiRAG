@@ -13,6 +13,7 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
+import logging
 import random
 import re
 import sys
@@ -33,6 +34,7 @@ from core.nlp import not_bullet, not_title
 from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 from deepdoc.parser.utils import extract_pdf_outlines
 
+_logger = logging.getLogger(__name__)
 BODY_LEVEL = sys.maxsize - 1
 
 
@@ -63,7 +65,7 @@ class BaseTitleChunker(ABC):
         self.param = process._param
         self.from_upstream = from_upstream
 
-    async def invoke(self):
+    async def invoke(self) -> None:
         self.process.set_output("output_format", "chunks")
         self.process.callback(random.randint(1, 5) / 100.0, self.start_message)
         line_records = self.extract_line_records()
@@ -71,6 +73,18 @@ class BaseTitleChunker(ABC):
         chunks = self.build_chunks(line_records, resolved)
         await self.set_chunks(chunks)
         self.process.callback(1, "Done.")
+        if _logger.isEnabledFor(logging.DEBUG):
+            levels = resolved["levels"]
+            headings = Counter(level for level in levels if level < BODY_LEVEL)
+            _logger.debug(
+                "chunker stage variant=%s records=%d body_level=%d heading_levels=%s chunks=%d plain_text=%s",
+                self.param.method,
+                len(line_records),
+                len(levels) - sum(headings.values()),
+                dict(headings),
+                len(chunks),
+                self.from_upstream.output_format in ("markdown", "text", "html"),
+            )
 
     def extract_line_records(self) -> list[dict[str, Any]]:
         output_format = self.from_upstream.output_format
@@ -217,7 +231,8 @@ class BaseTitleChunker(ABC):
     def resolve_title_levels(self, line_records):
         return self.resolve_outline_levels(line_records) or self.resolve_frequency_levels(line_records)
 
-    def build_chunks_from_record_groups(self, record_groups):
+    def build_chunks_from_record_groups(self, record_groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+        _logger.debug("chunker stage variant=%s groups=%d", self.param.method, len(record_groups))
         if self.from_upstream.output_format in ["markdown", "text", "html"]:
             return [{"text": "".join(record["text"] + "\n" for record in records)} for records in record_groups if records]
 

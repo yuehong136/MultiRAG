@@ -39,7 +39,7 @@ func TestGoogleScholar_InvokePassesCanvasParams(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeGoogleScholarInvoker{}
-	c := newGoogleScholarComponentWithInvoker(fake, nil)
+	c := fixtureToolComponent("GoogleScholar", fake, nil)
 
 	_, err := c.Invoke(context.Background(), map[string]any{
 		"query":     "  retrieval augmented generation  ",
@@ -80,7 +80,7 @@ func TestGoogleScholar_InvokeMergesNodeParams(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeGoogleScholarInvoker{}
-	c := newGoogleScholarComponentWithInvoker(fake, map[string]any{
+	c := fixtureToolComponent("GoogleScholar", fake, map[string]any{
 		"top_n":   float64(20),
 		"sort_by": "date",
 		"patents": false,
@@ -108,7 +108,7 @@ func TestGoogleScholar_InvokeInputsOverrideNodeParams(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeGoogleScholarInvoker{}
-	c := newGoogleScholarComponentWithInvoker(fake, map[string]any{
+	c := fixtureToolComponent("GoogleScholar", fake, map[string]any{
 		"top_n":   float64(20),
 		"sort_by": "relevance",
 	})

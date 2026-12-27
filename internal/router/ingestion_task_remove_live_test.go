@@ -1,13 +1,14 @@
 package router
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"reflect"
 	"testing"
 
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
-	"multirag/internal/service"
 )
 
 func TestRemoveIngestionTasksScratch(t *testing.T) {
@@ -41,7 +42,7 @@ func TestRemoveIngestionTasksScratch(t *testing.T) {
 		}
 		return result
 	}
-	f.router.documentHandler = handler.NewDocumentHandler(service.NewDocumentService())
+	f.router.documentHandler = handler.NewDocumentHandler(docsvc.NewDocumentService())
 	call := f.serve(t)
 	const path = "datasets/ingestion/tasks"
 	before := snapshot()

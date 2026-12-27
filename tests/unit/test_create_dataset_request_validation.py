@@ -54,7 +54,7 @@ def test_create_dataset_service_drops_parse_type_before_save(monkeypatch: pytest
     monkeypatch.setattr(Session, "scalar", lambda *args: SimpleNamespace(dsl=definition()))
     saved = {}
 
-    monkeypatch.setattr(dataset_service.KnowledgebaseService, "get_or_none", lambda db, **kwargs: None)
+    monkeypatch.setattr(dataset_service.KnowledgebaseService, "name_exists", lambda db, **kwargs: None)
     monkeypatch.setattr(dataset_service, "get_parser_config", lambda parser_id, parser_config: {})
     monkeypatch.setattr(dataset_service, "ensure_tenant_model_id_for_params", lambda db, tenant_id, payload: payload)
     monkeypatch.setattr(dataset_service, "remap_dictionary_keys", lambda payload: payload)

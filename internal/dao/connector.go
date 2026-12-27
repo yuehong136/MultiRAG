@@ -210,7 +210,7 @@ func (dao *ConnectorDAO) RebuildConnector(ctx context.Context, db *gorm.DB, conn
 		if err := createRebuildSyncLog(tx, connector.ID, kbID, connectorTaskTypeSync, true); err != nil {
 			return err
 		}
-		if syncDeletedFiles, _ := connector.Config["sync_deleted_files"].(bool); syncDeletedFiles {
+		if connectorPruneEnabled(connector) {
 			if err := createRebuildSyncLog(tx, connector.ID, kbID, connectorTaskTypePrune, false); err != nil {
 				return err
 			}
@@ -231,6 +231,7 @@ func createRebuildSyncLog(tx *gorm.DB, connectorID, kbID, taskType string, reind
 	}
 	now := time.Now().UTC()
 	return tx.Create(&entity.SyncLogs{
+		BaseModel:        immediateConnectorClock(),
 		ID:               utility.GenerateToken(),
 		ConnectorID:      connectorID,
 		KbID:             kbID,
@@ -273,6 +274,8 @@ func (dao *ConnectorDAO) ListLogsByConnectorID(ctx context.Context, connectorID,
 			"t_ai_sync_logs.error_msg",
 			"t_ai_sync_logs.error_count",
 			"t_ai_sync_logs.time_started",
+			"t_ai_sync_logs.poll_range_start",
+			"t_ai_sync_logs.poll_range_end",
 			"connector.refresh_freq AS refresh_freq",
 			"connector.prune_freq AS prune_freq",
 			"t_ai_knowledgebases.name AS kb_name",
@@ -288,14 +291,6 @@ func (dao *ConnectorDAO) ListLogsByConnectorID(ctx context.Context, connectorID,
 	}
 
 	return logs, total, nil
-}
-
-// ListAccessible returns owned and actively joined tenants under the detail policy.
-func (dao *ConnectorDAO) ListAccessible(userID string) ([]*ConnectorListItem, error) {
-	result := make([]*ConnectorListItem, 0)
-	membership := DB.Model(&entity.UserTenant{}).Select("1").Where("user_id = ? AND tenant_id = t_ai_connectors.tenant_id AND status = ? AND role IN ?", userID, "1", []string{"owner", "admin", "normal"})
-	err := DB.Model(&entity.Connector{}).Select("id", "name", "source", "status").Where("tenant_id = ? OR EXISTS (?)", userID, membership).Order("id").Scan(&result).Error
-	return result, err
 }
 
 var ErrInvalidDatasetConnector = errors.New("invalid dataset connector")
@@ -354,11 +349,17 @@ func (dao *ConnectorDAO) LinkDatasetConnectors(tx *gorm.DB, kbID, tenantID strin
 			return nil, err
 		}
 
+		// The poller gates dispatch by the connector status as well as the log.
+		if err := tx.Model(&entity.Connector{}).
+			Where("id = ? AND tenant_id = ? AND status NOT IN ?", connector.ID, tenantID, []entity.TaskStatus{entity.TaskStatusRunning, entity.TaskStatusFail, entity.TaskStatusSchedule}).
+			Update("status", string(entity.TaskStatusSchedule)).Error; err != nil {
+			return nil, err
+		}
 		if err := createRebuildSyncLog(tx, connector.ID, kbID, connectorTaskTypeSync, true); err != nil {
 			return nil, err
 		}
 
-		if fullConnector.Config["sync_deleted_files"] == true {
+		if connectorPruneEnabled(&fullConnector) {
 			if err := createRebuildSyncLog(tx, connector.ID, kbID, connectorTaskTypePrune, false); err != nil {
 				return nil, err
 			}

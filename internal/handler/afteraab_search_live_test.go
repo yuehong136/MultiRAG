@@ -1,6 +1,8 @@
 package handler_test
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -106,7 +108,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	// The source endpoint payload stays private. Register the derived server
@@ -501,7 +503,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	priorAdmin := local.GetAdminStatus()
 	local.SetAdminStatus(0, "owned afteraab search acceptance")
 	t.Cleanup(func() { local.SetAdminStatus(priorAdmin.Status, priorAdmin.Reason) })
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, handler.NewDatasetsHandler(service.NewDatasetService(), counter), nil, nil, chunks, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, handler.NewDatasetsHandler(datasetsvc.NewDatasetService(), counter), nil, nil, nil, chunks, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if searchbot {
 		routes.SetSearchbotHandler(handler.NewSearchbotHandler(service.NewSearchbotService(service.NewModelProviderService()), service.NewChunkService(counter)))
 	}

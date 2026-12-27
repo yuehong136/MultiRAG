@@ -104,6 +104,13 @@ class GPTSeq2txt(Base):
         return False
 
 
+class FunASRSeq2txt(GPTSeq2txt):
+    _FACTORY_NAME = "FunASR"
+
+    def __init__(self, key: str | None, model_name: str = "sensevoice", base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key or "funasr", model_name, base_url or "http://localhost:8000/v1", **kwargs)
+
+
 class NewAPISeq2txt(GPTSeq2txt):
     _FACTORY_NAME = "New API"
 
@@ -139,6 +146,11 @@ class QWenSeq2txt(Base):
         self.model_name = model_name
 
     def transcription(self, audio_path: str) -> tuple[str, int]:
+        if self.model_name.startswith("fun-asr-flash"):
+            from core.llm.fun_asr_flash import transcribe
+
+            return transcribe(self.api_key, self._dashscope_http_api_url, self.model_name, audio_path)
+
         import dashscope
 
         if audio_path.startswith("http"):
@@ -159,6 +171,12 @@ class QWenSeq2txt(Base):
         return text, num_tokens_from_string(text)
 
     def stream_transcription(self, audio_path: str) -> Any:
+        if self.model_name.startswith("fun-asr-flash"):
+            from core.llm.fun_asr_flash import stream_transcription
+
+            yield from stream_transcription(self.api_key, self._dashscope_http_api_url, self.model_name, audio_path)
+            return
+
         import dashscope
 
         if audio_path.startswith("http"):
@@ -238,18 +256,24 @@ class XinferenceSeq2txt(Base):
 class TencentCloudSeq2txt(Base):
     _FACTORY_NAME = "Tencent Cloud"
 
-    def __init__(self, key, model_name="16k_zh", base_url="https://asr.tencentcloudapi.com"):
+    def __init__(self, key: str, model_name: str = "16k_zh", base_url: str | None = "https://asr.tencentcloudapi.com") -> None:
         from tencentcloud.asr.v20190614 import asr_client
         from tencentcloud.common import credential
 
-        key = json.loads(key)
-        sid = key.get("tencent_cloud_sid", "")
-        sk = key.get("tencent_cloud_sk", "")
+        credentials = json.loads(key)
+        if not isinstance(credentials, dict):
+            raise ValueError("Tencent Cloud requires a credential object")
+        # The Web form supplies TencentCloud_*, earlier server registrations use tencent_cloud_*.
+        prefix = "TencentCloud" if "TencentCloud_sid" in credentials or "TencentCloud_sk" in credentials else "tencent_cloud"
+        sid = credentials.get(f"{prefix}_sid")
+        sk = credentials.get(f"{prefix}_sk")
+        if not isinstance(sid, str) or not sid.strip() or not isinstance(sk, str) or not sk.strip():
+            raise ValueError("Tencent Cloud requires a secret ID and key")
         cred = credential.Credential(sid, sk)
         self.client = asr_client.AsrClient(cred, "")
         self.model_name = model_name
 
-    def transcription(self, audio, max_retries=60, retry_interval=5):
+    def transcription(self, audio: str | os.PathLike[str] | bytes | io.BytesIO, max_retries: int = 60, retry_interval: float = 5.0) -> tuple[str, int]:
         import time
 
         from tencentcloud.asr.v20190614 import models
@@ -257,9 +281,11 @@ class TencentCloudSeq2txt(Base):
             TencentCloudSDKException,
         )
 
+        if isinstance(audio, str | os.PathLike):
+            with open(audio, "rb") as recording:
+                audio = recording.read()
         b64 = self.audio2base64(audio)
         try:
-            # dispatch disk
             req = models.CreateRecTaskRequest()
             params = {
                 "EngineModelType": self.model_name,

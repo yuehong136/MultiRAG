@@ -19,16 +19,21 @@ package tool
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
-	"strings"
-
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
+	"io"
+	"math/big"
+	"multirag/internal/tokenizer"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf8"
 )
 
 const arxivToolName = "arxiv"
@@ -289,4 +294,113 @@ func arxivJSON(env arxivEnvelope) string {
 
 func arxivErrJSON(err error) string {
 	return arxivJSON(arxivEnvelope{Error: err.Error()})
+}
+
+var arxivNewlinePattern = regexp.MustCompile(`\n+`)
+
+var arxivDataImagePattern = regexp.MustCompile(`!?\[[a-z]+\]\(data:image/png;base64,[ 0-9A-Za-z/_=+\-]+\)`)
+
+const arxivPromptMaxTokens = 200000
+
+func (a *ArxivTool) ComponentSpec() ComponentSpec {
+	return ComponentSpec{
+		Inputs: map[string]string{"query": "Search query."},
+		Outputs: map[string]string{
+			"formalized_content": "Rendered arXiv references for downstream prompts.",
+			"json":               "arXiv paper list.",
+		},
+		InputForm: map[string]any{
+			"query": map[string]any{"name": "Query", "type": "line"},
+		},
+	}
+}
+
+func (a *ArxivTool) BuildReferences(_ context.Context, envelope map[string]any) ([]map[string]any, []map[string]any) {
+	return buildArxivReferences(envelope)
+}
+
+func (a *ArxivTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
+	results := envelopeSlice(envelope, "results")
+	chunks, _ := buildArxivReferences(envelope)
+	return map[string]any{
+		"formalized_content": renderArxivReferences(chunks, arxivPromptMaxTokens),
+		"json":               results,
+	}
+}
+
+func buildArxivReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
+	results := envelopeSlice(envelope, "results")
+	chunks := make([]map[string]any, 0, len(results))
+	docAggs := make([]map[string]any, 0, len(results))
+	for _, result := range results {
+		paper, ok := result.(map[string]any)
+		if !ok {
+			continue
+		}
+		content := arxivDataImagePattern.ReplaceAllString(arxivText(paper["summary"]), "")
+		content = truncateArxivRunes(content, 10000)
+		if content == "" {
+			continue
+		}
+		documentID := strconv.FormatInt(arxivHashInt(content, 100000000), 10)
+		displayID := strconv.FormatInt(arxivHashInt(documentID, 500), 10)
+		title := arxivText(paper["title"])
+		resultURL := arxivText(paper["pdf_url"])
+		chunks = append(chunks, map[string]any{
+			"id":            displayID,
+			"chunk_id":      documentID,
+			"content":       content,
+			"doc_id":        documentID,
+			"document_id":   documentID,
+			"docnm_kwd":     title,
+			"document_name": title,
+			"similarity":    1,
+			"score":         1,
+			"url":           resultURL,
+		})
+		docAggs = append(docAggs, map[string]any{"doc_name": title, "doc_id": documentID, "count": 1, "url": resultURL})
+	}
+	return chunks, docAggs
+}
+
+func renderArxivReferences(chunks []map[string]any, maxTokens int) string {
+	usedTokens := 0
+	blocks := make([]string, 0, len(chunks))
+	for _, chunk := range chunks {
+		content := arxivText(chunk["content"])
+		usedTokens += tokenizer.NumTokensFromString(content)
+		blocks = append(blocks, strings.Join([]string{
+			"\nID: " + arxivText(chunk["id"]),
+			"├── Title: " + arxivNewlinePattern.ReplaceAllString(arxivText(chunk["document_name"]), " "),
+			"├── URL: " + arxivNewlinePattern.ReplaceAllString(arxivText(chunk["url"]), " "),
+			"└── Content:\n" + content,
+		}, "\n"))
+		if maxTokens > 0 && float64(maxTokens)*0.97 < float64(usedTokens) {
+			break
+		}
+	}
+	return strings.Join(blocks, "\n")
+}
+
+func arxivText(value any) string {
+	if value == nil {
+		return ""
+	}
+	if text, ok := value.(string); ok {
+		return text
+	}
+	return fmt.Sprint(value)
+}
+
+func arxivHashInt(value string, modulus int64) int64 {
+	digest := sha1.Sum([]byte(value))
+	number := new(big.Int).SetBytes(digest[:])
+	return new(big.Int).Mod(number, big.NewInt(modulus)).Int64()
+}
+
+func truncateArxivRunes(value string, limit int) string {
+	if utf8.RuneCountInString(value) <= limit {
+		return value
+	}
+	return string([]rune(value)[:limit])
 }

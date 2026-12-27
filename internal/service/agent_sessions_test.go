@@ -152,10 +152,10 @@ func TestAgentSessionAppendPreservesHistoryAndReferences(t *testing.T) {
 		t.Fatal(question, err)
 	}
 	messages := []map[string]any{{"start_to_think": true}, {"content": "plan", "end_to_think": true}, {"content": "answer"}}
-	if err = appendAgentTurn(&session, question, "mid", messages, map[string]any{"chunks": []any{map[string]any{"id": "chunk"}}}); err != nil {
+	if err = appendAgentTurn(&session, question, "mid", messages, map[string]any{"chunks": []any{map[string]any{"id": "chunk"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err = appendAgentTurn(&session, "next", "m2", []map[string]any{{"content": "ok"}}, nil); err != nil {
+	if err = appendAgentTurn(&session, "next", "m2", []map[string]any{{"content": "ok"}}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	result, err := normalizeAgentSession(&dao.AgentSession{API4Conversation: session}, false)
@@ -171,7 +171,36 @@ func TestAgentSessionAppendPreservesHistoryAndReferences(t *testing.T) {
 		t.Fatal(refs, err)
 	}
 	session.Reference = json.RawMessage(`"malformed"`)
-	if err = appendAgentTurn(&session, "next", "m3", messages, nil); err == nil {
+	if err = appendAgentTurn(&session, "next", "m3", messages, nil, nil); err == nil {
 		t.Fatal("overwrote malformed session")
+	}
+}
+
+func TestAgentWorkflowOutputsAndSessionDownloads(t *testing.T) {
+	attachment := map[string]any{"doc_id": "doc", "filename": "report.txt", "mime_type": "text/plain", "url": "/api/v1/agents/attachments/doc/download", "content": "private bytes"}
+	messages := []map[string]any{
+		{"content": "", "downloads": []map[string]any{attachment}},
+		{"content": "Ready", "downloads": []any{attachment}},
+	}
+	content, downloads := agentTurnContent(messages)
+	outputs, ok := workflowOutputs(content, downloads).(map[string]any)
+	if !ok || outputs["content"] != "Ready" || len(outputs["downloads"].([]map[string]any)) != 1 || downloads[0]["doc_id"] != "doc" || downloads[0]["content"] != nil {
+		t.Fatalf("outputs=%v", outputs)
+	}
+	if workflowOutputs(content, nil) != "Ready" {
+		t.Fatal("plain workflow output changed")
+	}
+	var session entity.API4Conversation
+	if err := appendAgentTurn(&session, "question", "answer", messages, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	result, err := normalizeAgentSession(&dao.AgentSession{API4Conversation: session}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := result["messages"].([]map[string]any)
+	files, _ := history[1]["downloads"].([]any)
+	if len(history) != 2 || history[0]["downloads"] != nil || history[1]["content"] != "Ready" || len(files) != 1 || files[0].(map[string]any)["doc_id"] != "doc" || files[0].(map[string]any)["content"] != nil {
+		t.Fatalf("session=%v", history)
 	}
 }

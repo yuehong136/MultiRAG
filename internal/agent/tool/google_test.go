@@ -19,8 +19,8 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"multirag/internal/tokenizer"
 	"net/http"
-
 	"net/url"
 	"strings"
 	"testing"
@@ -248,5 +248,126 @@ func TestGoogleExplicitFirstPageAndRejectedSearch(t *testing.T) {
 	out, err := search.InvokableRun(context.Background(), `{"q":"next","start":0}`)
 	if err == nil || strings.Contains(err.Error()+out, "stored") {
 		t.Fatalf("expected sanitized failure, got %q %v", out, err)
+	}
+}
+
+func TestGoogle_ComponentReferencesAndOutputs(t *testing.T) {
+	t.Parallel()
+
+	google := NewGoogleTool()
+	spec := google.ComponentSpec()
+	if query, ok := spec.InputForm["q"].(map[string]any); !ok || query["name"] != "Query" || query["type"] != "line" {
+		t.Fatalf("query input form = %#v", spec.InputForm["q"])
+	}
+	envelope := map[string]any{"results": []any{
+		map[string]any{
+			"title":   "RAGFlow",
+			"link":    "https://ragflow.io",
+			"snippet": "Go-first snippet",
+			"about_this_result": map[string]any{"source": map[string]any{
+				"description": "fallback description",
+			}},
+			"custom": "preserved",
+		},
+		map[string]any{
+			"title": "Fallback",
+			"link":  "https://example.com",
+			"about_this_result": map[string]any{"source": map[string]any{
+				"description": "about content",
+			}},
+		},
+	}}
+	chunks, docAggs := google.BuildReferences(context.Background(), envelope)
+	if len(chunks) != 2 || len(docAggs) != 2 {
+		t.Fatalf("references = %#v / %#v", chunks, docAggs)
+	}
+	if chunks[0]["content"] != "Go-first snippet" || chunks[1]["content"] != "about content" || chunks[0]["similarity"] != 1 {
+		t.Fatalf("reference content = %#v", chunks)
+	}
+	outputs := google.BuildComponentOutputs(envelope)
+	results, ok := outputs["json"].([]any)
+	if !ok || len(results) != 2 || results[0].(map[string]any)["custom"] != "preserved" {
+		t.Fatalf("json output = %#v", outputs["json"])
+	}
+	rendered, _ := outputs["formalized_content"].(string)
+	for _, want := range []string{"Title: RAGFlow", "Go-first snippet", "about content"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("formalized_content missing %q: %q", want, rendered)
+		}
+	}
+	if _, exists := envelope["chunks"]; exists {
+		t.Fatalf("output conversion mutated envelope: %#v", envelope)
+	}
+}
+
+func TestRenderGoogleReferencesStopsBeforeOverBudgetBlock(t *testing.T) {
+	t.Parallel()
+
+	chunks := []map[string]any{
+		{"id": "1", "document_name": "First", "url": "https://first.example", "content": "first reference content"},
+		{"id": "2", "document_name": "Second", "url": "https://second.example", "content": "second reference content"},
+	}
+	firstBlock := renderGoogleReferences(chunks[:1], 0)
+	firstTokens := tokenizer.NumTokensFromString(firstBlock)
+	maxTokens := (firstTokens*100 + 96) / 97
+	if got := renderGoogleReferences(chunks, maxTokens); got != firstBlock {
+		t.Fatalf("rendered = %q, want only first block %q", got, firstBlock)
+	}
+	if got := renderGoogleReferences(chunks, 1); got != "" {
+		t.Fatalf("over-budget first block was appended: %q", got)
+	}
+	if got := renderGoogleReferences(chunks, 0); !strings.Contains(got, "Title: First") || !strings.Contains(got, "Title: Second") {
+		t.Fatalf("unlimited rendering dropped blocks: %q", got)
+	}
+}
+
+func TestGoogleSearchFailureAndOptionalResults(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+		status           int
+	}{
+		{"bad-key", `{"error":"Invalid API key."}`, "Invalid API key.", 401},
+		{"quota", `{"error":"Your account has run out of searches."}`, "Your account has run out of searches.", 429},
+		{"no-match", `{"error":"Google hasn't returned any results for this query."}`, "Google hasn't returned any results for this query.", 200},
+		{"safe-prefix", `{"error":"Invalid API key. https://provider.invalid/search?api_key=private-key"}`, "Invalid API key.", 200},
+		{"unsafe", `{"error":"https://provider.invalid/search?api_key=private-key"}`, "search request rejected", 200},
+		{"missing", `{}`, "SerpApi returned no organic_results.", 200},
+		{"null", `{"organic_results":null}`, "SerpApi returned no organic_results.", 200},
+		{"empty", `{"organic_results":[]}`, "", 200},
+		{"optional", `{"organic_results":[{"about_this_result":{"source":{"description":"description only"}}},{"snippet":"snippet only","about_this_result":null},{"about_this_result":{"source":null}},{}]}`, "", 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := toolTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			search := NewGoogleToolWith(NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)}))
+			out, err := search.InvokableRun(t.Context(), `{"api_key":"private-key","q":"stars"}`)
+			var envelope map[string]any
+			if json.Unmarshal([]byte(out), &envelope) != nil || strings.Contains(out, "private-key") || strings.Contains(out, "provider.invalid") {
+				t.Fatal("invalid or sensitive output")
+			}
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) || envelope["_ERROR"] != err.Error() {
+					t.Fatalf("expected sanitized %q, got %v", tc.want, err)
+				}
+				return
+			}
+			if err != nil || envelope["_ERROR"] != nil {
+				t.Fatal(err)
+			}
+			results, ok := envelope["results"].([]any)
+			if !ok {
+				t.Fatal("expected a list of results")
+			}
+			chunks, _ := search.BuildReferences(t.Context(), envelope)
+			if tc.name == "empty" {
+				if len(results) != 0 || len(chunks) != 0 {
+					t.Fatal(envelope)
+				}
+			} else if len(results) != 4 || len(chunks) != 2 || chunks[0]["content"] != "description only" || chunks[1]["content"] != "snippet only" || chunks[0]["url"] != "" {
+				t.Fatal(envelope, chunks)
+			}
+		})
 	}
 }

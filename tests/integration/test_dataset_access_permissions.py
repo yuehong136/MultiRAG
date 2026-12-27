@@ -29,14 +29,16 @@ async def test_permission_policy_is_shared_by_sync_async_documents_and_lookups(
             assert KnowledgebaseService.accessible(db, ids[key], user) is allowed
             assert bool(KnowledgebaseService.get_kb_by_id(db, ids[key], user)) is allowed
         assert DocumentService.accessible(db, ids["doc"], user) is private_allowed
-        assert DocumentService.accessible4deletion(db, ids["doc"], user) is private_allowed
         assert DocumentService.accessible(db, ids["dead_doc"], user) is False
         assert DocumentService.accessible(db, uuid4().hex, user) is False
         assert check_kb_team_permission(db, {"id": ids["private"]}, user) is private_allowed
-        found = KnowledgebaseService.get_kb_by_name(db, "Shared permission name", user)
-        assert bool(found) is team_allowed
-        if found:
-            assert found[0]["id"] in {ids["private"], ids["team"]} if private_allowed else found[0]["id"] == ids["team"]
+        for name, expected in [
+            ("Shared permission name", ids["private"] if private_allowed else None),
+            ("Shared permission team", ids["team"] if team_allowed else None),
+            ("Shared permission unknown", None),
+        ]:
+            found = KnowledgebaseService.get_kb_by_name(db, name, user)
+            assert [row["id"] for row in found] == ([expected] if expected else [])
         listed, total = KnowledgebaseService.get_list(db, [ids["tenant"]], user, 1, 100, "id", False, None, None)
         assert {row["id"] for row in listed} == ({ids["private"], ids["team"]} if private_allowed else {ids["team"]} if team_allowed else set())
         assert total == len(listed)

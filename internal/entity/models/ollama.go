@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"multirag/internal/common"
 )
 
 // OllamaModel uses the native chat protocol, including NDJSON streaming.
@@ -153,7 +155,7 @@ type ollamaResponse struct {
 	Error json.RawMessage `json:"error"`
 }
 
-func (o *OllamaModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig) (*ChatResponse, error) {
+func (o *OllamaModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	body, err := ollamaBody(name, messages, config, false)
 	if err != nil {
 		return nil, err
@@ -185,7 +187,7 @@ func (o *OllamaModel) ChatWithMessages(name string, messages []Message, api *API
 	return result, nil
 }
 
-func (o *OllamaModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, sender func(*string, *string) error) (streamErr error) {
+func (o *OllamaModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
 	api, cancelCall := modelStreamConfig(api)
 	defer cancelCall()
 	if sender == nil {
@@ -318,7 +320,7 @@ func (o *OllamaModel) CheckConnection(api *APIConfig) error { _, err := o.ListMo
 
 // Embed uses the native batch endpoint. Explicit OpenAI-compatible endpoints
 // remain usable by existing configured instances.
-func (o *OllamaModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (o *OllamaModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	if strings.Trim(o.URLSuffix.Embedding, "/") != "api/embed" {
 		return embedHTTPWithConfig(o.httpClient, o.BaseURL, o.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{optionalAPIKey: true, fallbackRegion: true})
 	}

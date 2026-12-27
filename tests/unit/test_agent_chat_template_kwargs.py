@@ -121,6 +121,8 @@ async def test_real_facade_encodes_template_options_at_sdk_boundary(monkeypatch:
     param = llm.LLMParam()
     if mode is not None:
         param.update({"thinking": mode})
+    # Both request paths must preserve zero when enabled, including imported string values.
+    param.update({"temperature": "0" if stream else 0, "temperatureEnabled": tools})
     calls: list[dict[str, Any]] = []
 
     class Response:
@@ -161,6 +163,10 @@ async def test_real_facade_encodes_template_options_at_sdk_boundary(monkeypatch:
     else:
         assert await facade.async_chat("system", [{"role": "user", "content": "query"}], param.gen_conf(), chat_template_kwargs=value) == "answer"
     assert len(calls) == 1
+    if tools:
+        assert calls[0]["temperature"] == 0
+    else:
+        assert "temperature" not in calls[0]
     expected = dict(value)
     if mode:
         if backend == "base":
@@ -292,3 +298,28 @@ async def test_agent_single_step_resolves_dynamic_prompt_form(workflow: tuple[li
     node.set_debug_inputs({"sys.query": {"value": "question"}})
     await node.invoke_async(**{"sys.query": "question"})
     assert model.prompts[-1][1][-1]["content"] == "Ask question"
+
+
+@pytest.mark.parametrize("prompts", ["", [{"role": "user", "content": "   "}]])
+async def test_agent_after_form_uses_system_text_instead_of_the_initial_question(workflow: tuple[list[Canvas], Model], prompts: Any) -> None:
+    canvases, model = workflow
+    configured = {"llm_id": "model", "sys_prompt": "User answer: {UserFillUp:age@years}", "prompts": prompts, "max_retries": 0}
+    nodes = {
+        "begin": {"obj": {"component_name": "Begin", "params": {"prologue": ""}}, "upstream": [], "downstream": ["UserFillUp:age"]},
+        "UserFillUp:age": {"obj": {"component_name": "UserFillUp", "params": {"inputs": {"years": {"type": "line"}}}}, "upstream": ["begin"], "downstream": ["Agent:test"]},
+        "Agent:test": {"obj": {"component_name": "Agent", "params": configured}, "upstream": ["UserFillUp:age"], "downstream": []},
+    }
+    first = load(canvases, "normal", json.dumps({"components": nodes, "path": [], "history": [], "retrieval": []}))
+    events = [event async for event in first.run(query="1")]
+    assert events[-1]["event"] == "user_inputs" and not model.prompts
+    restored = load(canvases, "normal", str(first))
+    events = [event async for event in restored.run(query="stale", inputs={"years": {"value": "21"}})]
+    assert events[-1]["event"] == "workflow_finished" and not restored.error
+    system, history = model.prompts[-1]
+    assert "User answer: 21" in system
+    assert history[-1]["content"] == "User answer: 21"
+    node = restored.get_component_obj("Agent:test")
+    await node._invoke_async(user_prompt="one-off", reasoning="why", context="facts")
+    assert "QUERY:\none-off" in model.prompts[-1][1][-1]["content"]
+    await node._invoke_async()
+    assert model.prompts[-1][1][-1]["content"] == "User answer: 21"

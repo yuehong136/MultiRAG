@@ -13,6 +13,8 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // LMStudioModel implements standard OpenAI-compatible LM Studio chat and discovery.
@@ -129,11 +131,11 @@ func (l *LMStudioModel) chat(name string, messages []Message, apiConfig *APIConf
 	}
 	return &ChatResponse{Answer: answer, ReasoningContent: reasoning}, nil
 }
-func (l *LMStudioModel) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig) (*ChatResponse, error) {
+func (l *LMStudioModel) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	return l.chat(name, messages, apiConfig, config)
 }
 
-func (l *LMStudioModel) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, sender func(*string, *string) error) error {
+func (l *LMStudioModel) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil {
@@ -239,23 +241,18 @@ func (l *LMStudioModel) ListModels(config *APIConfig) ([]ListModelResponse, erro
 		return nil, err
 	}
 	defer resp.Body.Close()
-	var result struct {
-		Data *[]struct {
-			ID string `json:"id"`
-		} `json:"data"`
-		Error json.RawMessage `json:"error"`
-	}
+	var result ModelList
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, err
 	}
-	if len(result.Error) != 0 && string(result.Error) != "null" {
+	if modelResponseHasError(result.Error) {
 		return nil, fmt.Errorf("lmstudio: model list error")
 	}
-	if result.Data == nil {
+	if result.Models == nil {
 		return nil, fmt.Errorf("lmstudio: missing model list")
 	}
-	names := make([]string, 0, len(*result.Data))
-	for _, item := range *result.Data {
+	names := make([]string, 0, len(result.Models))
+	for _, item := range result.Models {
 		if strings.TrimSpace(item.ID) == "" {
 			return nil, fmt.Errorf("lmstudio: invalid model ID")
 		}
@@ -267,10 +264,10 @@ func (l *LMStudioModel) ListModels(config *APIConfig) ([]ListModelResponse, erro
 	return ParseListModel(config, l.Name(), names, nil)
 }
 
-func (l *LMStudioModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (l *LMStudioModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(l.httpClient, l.BaseURL, l.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{optionalAPIKey: true, fallbackRegion: true})
 }
-func (l *LMStudioModel) Rerank(name *string, query string, texts []string, api *APIConfig, rerankConfig *RerankConfig) (*RerankResponse, error) {
+func (l *LMStudioModel) Rerank(name *string, query string, texts []string, api *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("lmstudio: rerank is not implemented")
 }
 func (l *LMStudioModel) Balance(api *APIConfig) (map[string]interface{}, error) {

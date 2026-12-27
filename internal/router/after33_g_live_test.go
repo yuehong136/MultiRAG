@@ -1,6 +1,9 @@
 package router
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+	docsvc "multirag/internal/service/document"
+
 	modelModule "multirag/internal/entity/models"
 
 	"bytes"
@@ -145,7 +148,7 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 			t.Fatal("seed link")
 		}
 	}
-	cursor := "cursor-42"
+	cursor := time.Date(2026, 11, 10, 15, 0, 1, 123456000, time.FixedZone("UTC+8", 8*60*60))
 	if err := db.Create(&entity.SyncLogs{ID: "done", ConnectorID: "owned", KbID: kbID, TaskType: "sync", Status: "3", PollRangeEnd: &cursor, TotalDocsIndexed: 42, ErrorMsg: ""}).Error; err != nil {
 		t.Fatal("seed cursor")
 	}
@@ -211,7 +214,7 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 		}
 		return []utility.Tool{{Name: "search"}}, nil
 	})
-	(&Router{mcpHandler: handler.NewMCPHandler(mcpService), authHandler: handler.NewAuthHandler(), userHandler: handler.NewUserHandler(service.NewUserService()), systemHandler: handler.NewSystemHandler(service.NewSystemService()), documentHandler: handler.NewDocumentHandler(service.NewDocumentService(nil)), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetService()), connectorHandler: handler.NewConnectorHandler(service.NewConnectorService(nil), service.NewUserService()), providerHandler: handler.NewProviderHandler(service.NewUserService(), modelService)}).Setup(app)
+	(&Router{mcpHandler: handler.NewMCPHandler(mcpService), authHandler: handler.NewAuthHandler(), userHandler: handler.NewUserHandler(service.NewUserService()), systemHandler: handler.NewSystemHandler(service.NewSystemService()), documentHandler: handler.NewDocumentHandler(docsvc.NewDocumentService(nil)), datasetsHandler: handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), connectorHandler: handler.NewConnectorHandler(service.NewConnectorService(nil), service.NewUserService()), providerHandler: handler.NewProviderHandler(service.NewUserService(), modelService)}).Setup(app)
 	api := start("127.0.0.1:18931", app)
 	tokens := map[string]string{}
 	for _, id := range []string{"owner", "member", "foreign", "revoked"} {
@@ -445,24 +448,56 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 		if reader.QueryRow("SELECT config::text,refresh_freq FROM t_ai_connectors WHERE id='owned'").Scan(&config, &refresh) != nil || !strings.Contains(config, "secret-connector") || refresh != 0 {
 			t.Fatal("connector patch erased config or zero")
 		}
-		var wg sync.WaitGroup
-		for range 2 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				p, _ := request("PATCH", path, "owner", `{"status":"SCHEDULE"}`)
-				assertCode(p, true)
-			}()
+		schedule := func() {
+			t.Helper()
+			var responses [2]map[string]any
+			var wg sync.WaitGroup
+			for i := range responses {
+				wg.Go(func() { responses[i], _ = request("PATCH", path, "owner", `{"status":"SCHEDULE"}`) })
+			}
+			wg.Wait()
+			for _, response := range responses {
+				if response["code"] != float64(0) {
+					t.Fatalf("concurrent schedule failed: %v", response["code"])
+				}
+			}
 		}
-		wg.Wait()
-		var count int
-		if reader.QueryRow("SELECT count(*) FROM t_ai_sync_logs WHERE connector_id='owned' AND status='5'").Scan(&count) != nil || count != 2 {
-			t.Fatal("concurrent schedule duplicated")
+		schedule()
+		var count, syncCount, pruneCount int
+		readScheduled := func() {
+			t.Helper()
+			if err := reader.QueryRow("SELECT count(*),count(*) FILTER (WHERE task_type='sync'),count(*) FILTER (WHERE task_type='prune') FROM t_ai_sync_logs WHERE connector_id='owned' AND status='5'").Scan(&count, &syncCount, &pruneCount); err != nil {
+				t.Fatal(err)
+			}
 		}
-		var cursor string
+		readScheduled()
+		if count != 1 || syncCount != 1 || pruneCount != 0 {
+			t.Fatal("zero pruning interval must schedule only one sync", count, syncCount, pruneCount)
+		}
+		// Start a new pair with pruning enabled and no prior pending row.
+		p, _ = request("PATCH", path, "owner", `{"prune_freq":5,"status":"CANCEL"}`)
+		assertCode(p, true)
+		readScheduled()
+		if count != 0 {
+			t.Fatal("cancel left work pending", count)
+		}
+		schedule()
+		readScheduled()
+		if count != 2 || syncCount != 1 || pruneCount != 1 {
+			t.Fatal("concurrent schedule duplicated or missed a task", count, syncCount, pruneCount)
+		}
+		var checkpoint time.Time
 		var total int
-		if reader.QueryRow("SELECT poll_range_start,total_docs_indexed FROM t_ai_sync_logs WHERE connector_id='owned' AND task_type='sync' AND status='5'").Scan(&cursor, &total) != nil || cursor != "cursor-42" || total != 42 {
+		if reader.QueryRow("SELECT poll_range_start,total_docs_indexed FROM t_ai_sync_logs WHERE connector_id='owned' AND task_type='sync' AND status='5'").Scan(&checkpoint, &total) != nil || !checkpoint.Equal(cursor.UTC()) || total != 42 {
 			t.Fatal("resume cursor lost")
+		}
+		if err := reader.QueryRow("SELECT count(*) FROM t_ai_sync_logs WHERE connector_id='owned' AND status='5' AND poll_range_end IS NULL AND (task_type='sync' OR poll_range_start IS NULL)").Scan(&count); err != nil || count != 2 {
+			t.Fatal("unexpected checkpoint for new task")
+		}
+		reply, raw := request("GET", path+"/logs", "owner", "")
+		assertCode(reply, true)
+		if want := cursor.UTC().Format(time.RFC3339Nano); !strings.Contains(raw, `"poll_range_start":"`+want+`"`) || !strings.Contains(raw, `"poll_range_end":"`+want+`"`) {
+			t.Fatal("connector logs did not return UTC checkpoints")
 		}
 		before = snapshot()
 		p, _ = request("PATCH", "/api/v1/connectors/broken", "owner", `{"refresh_freq":17,"reschedule":true}`)

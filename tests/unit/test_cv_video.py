@@ -1,9 +1,12 @@
+import base64
 import os
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import cv2
+import numpy as np
 import pytest
 
 import core.llm.cv as cv_module
@@ -295,3 +298,38 @@ async def test_base_video_chat_returns_error_for_empty_choices(monkeypatch: pyte
     assert answer == "**ERROR**: LLM returned empty response"
     assert tokens == 0
     assert len(completions.calls) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("frame_count", "positions"), [(1, [0, 0, 0]), (10, [1, 5, 9])])
+@pytest.mark.parametrize("provider", ["OpenAI-API-Compatible", "SILICONFLOW", "ZHIPU-AI"])
+async def test_registered_vision_driver_decodes_real_video_in_time_order(tmp_path: Path, frame_count: int, positions: list[int], provider: str) -> None:
+    from core.llm import CvModel
+
+    clip = tmp_path / "sample.avi"
+    writer = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
+    try:
+        assert writer.isOpened()
+        for index in range(frame_count):
+            writer.write(np.full((48, 64, 3), 20 + index * 20, dtype=np.uint8))
+    finally:
+        writer.release()
+    summary = "<|begin_of_box|>video summary<|end_of_box|>" if provider == "ZHIPU-AI" else "video summary"
+    model, completions = _base_model(_response(summary), CvModel[provider])
+    answer, tokens = await model.async_chat(
+        "system",
+        [{"role": "user", "content": [{"type": "input_text", "text": "Which direction?"}]}],
+        {},
+        video_bytes=clip.read_bytes(),
+        filename=clip.name,
+    )
+    assert (answer, tokens) == ("video summary", 11)
+    content = completions.calls[0]["messages"][0]["content"]
+    assert content[0]["text"].endswith("Which direction?")
+    assert len(content) == 4
+    for part, index in zip(content[1:], positions, strict=True):
+        prefix, encoded = part["image_url"]["url"].split(",", 1)
+        assert prefix == "data:image/jpeg;base64"
+        frame = cv2.imdecode(np.frombuffer(base64.b64decode(encoded), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        assert frame.shape == (48, 64)
+        assert frame.mean() == pytest.approx(20 + index * 20, abs=3)

@@ -13,11 +13,11 @@ func TestCodeExecLogOmitsScriptAndResult(t *testing.T) {
 	t.Chdir(t.TempDir())
 	level := common.GetLevel()
 	t.Cleanup(func() {
-		if err := common.Init(level, common.FileOutput{}); err != nil {
+		if err := common.Init(level, common.FileOutput{}, ""); err != nil {
 			t.Fatal(err)
 		}
 	})
-	if err := common.Init("debug", common.FileOutput{Path: "tool.log"}); err != nil {
+	if err := common.Init("debug", common.FileOutput{Path: "tool.log"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	defer SetSandboxClient(GetSandboxClient())

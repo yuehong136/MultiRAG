@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -34,7 +35,7 @@ import (
 
 type chatLLM interface {
 	relatedQuestionsService
-	Chat(context.Context, string, any, []models.Message, map[string]interface{}) (string, error)
+	StreamMindMap(context.Context, string, any, []models.Message, func(string) error) error
 }
 
 type mindMapRunConfig struct {
@@ -108,17 +109,29 @@ func runMindMap(c *gin.Context, searchSvc *service.SearchService, chunks chunkRe
 		common.SuccessWithData(c, mindMapNode{ID: "root", Children: []mindMapNode{}}, "success")
 		return
 	}
-	answer, err := llm.Chat(ctx, owner, cfg["chat_id"], []models.Message{{Role: "user", Content: mindMapPrompt(strings.Join(sections, "\n"))}, {Role: "user", Content: "Output:"}}, map[string]interface{}{"thinking": false})
-	if err != nil || strings.TrimSpace(answer) == "" {
+	streamCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	messages := []models.Message{
+		{Role: "system", Content: mindMapPrompt(strings.Join(sections, "\n"))},
+		{Role: "user", Content: "Output:"},
+	}
+	var answer strings.Builder
+	err = llm.StreamMindMap(streamCtx, owner, cfg["chat_id"], messages, func(delta string) error {
+		if err := streamCtx.Err(); err != nil {
+			return err
+		}
+		answer.WriteString(delta)
+		return nil
+	})
+	if err != nil {
 		fail(err)
 		return
 	}
-	tree := parseMindMapMarkdown(answer)
-	if tree.ID == "root" && len(tree.Children) == 0 {
-		fail(service.ErrNoVisibleAnswer)
+	if err := streamCtx.Err(); err != nil {
+		fail(err)
 		return
 	}
-	common.SuccessWithData(c, tree, "success")
+	common.SuccessWithData(c, parseMindMapMarkdown(answer.String()), "success")
 }
 
 func mindMapRetrievalRequest(question string, kbIDs common.StringSlice, searchID string, searchConfig map[string]interface{}) *service.RetrievalTestRequest {
@@ -272,20 +285,14 @@ var mindMapHeadingRe = regexp.MustCompile(`^(#{1,6})\s+(.+)$`)
 var mindMapListRe = regexp.MustCompile(`^(\s*)(?:[-*+]|\d+\.)\s+(.+)$`)
 
 func parseMindMapMarkdown(text string) mindMapNode {
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	lines := strings.Split(strings.ReplaceAll(service.ExtractVisibleAnswer(text), "\r\n", "\n"), "\n")
 	root := mindMapNode{ID: "root", Children: []mindMapNode{}}
 	stack := []*mindMapNode{&root}
-	inFence := false
 	listBaseLevel := 1
 	lastWasList := false
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
-			inFence = !inFence
-			lastWasList = false
-			continue
-		}
-		if inFence || trimmed == "" {
+		if trimmed == "" || strings.HasPrefix(trimmed, "```") {
 			lastWasList = false
 			continue
 		}

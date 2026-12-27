@@ -133,7 +133,13 @@ def test_pipeline_worker_preserves_registered_binding_and_recalls_mixed_vectors(
     generated = [0.0, 1.0] + [0.0] * 766
 
     async def output(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        return {"chunks": [{"text": "already encoded", "q_768_vec": existing}, {"text": "encode this", "metadata": {"category": "mixed"}}], "embedding_token_consumption": 4}
+        return {
+            "chunks": [
+                {"text": "already encoded", "q_768_vec": existing, "keywords": "one，two;three | one", "questions": " Q1, Q2?\r\n\nQ3?  ", "summary": "source summary"},
+                {"text": "encode this", "metadata": {"category": "mixed"}},
+            ],
+            "embedding_token_consumption": 4,
+        }
 
     class Encoder:
         max_length = 512
@@ -154,6 +160,9 @@ def test_pipeline_worker_preserves_registered_binding_and_recalls_mixed_vectors(
     assert calls == [["ok"], ["encode this"]]
     rows = sorted(index_snapshot(env), key=lambda row: row["chunk_order_int"])
     assert [row["content_with_weight"] for row in rows] == ["already encoded", "encode this"]
+    assert rows[0]["important_kwd"] == ["one", "two", "three"]
+    assert rows[0]["question_kwd"] == ["Q1, Q2?", "Q3?"]
+    assert not {"keywords", "questions", "summary"}.intersection(rows[0])
     config = CONFIGS["milvus"]
     reader = MilvusClient(uri=config["hosts"], user=config.get("username", ""), password=config.get("password", ""), db_name=config.get("db_name") or "default")
     try:
@@ -217,15 +226,17 @@ def test_saved_pipeline_compiles_the_indexed_source(ingest_api: dict[str, Any], 
     group, tid, model = (uuid4().hex for _ in range(3))
     template = {"id": tid, "kind": "knowledge_graph", "name": "Planets", "config": {"kind": "knowledge_graph", "llm_id": model}}
     dsl = _compiler_flow()
-    embedding_id = "model:" + uuid4().hex
-    dsl["components"]["Tokenizer:fixture"]["obj"]["params"]["setups"] = {"embedding_model": embedding_id}
+    stale_id = "model:" + uuid4().hex
+    dsl["components"]["Tokenizer:fixture"]["obj"]["params"]["setups"] = {"embedding_model": stale_id}
     dsl["components"]["Compiler:fixture"]["obj"]["params"]["compilation_template_group_ids"] = [group]
     with Session(env["engine"]) as db:
         db.add(CompilationTemplateGroup(id=group, tenant_id=tenant, name=group, scope="file", templates=[template]))
         db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
         db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(pipeline_id=env["canvas"]))
         db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=None))
-        name = db.get(Knowledgebase, kb).name
+        dataset = db.get(Knowledgebase, kb)
+        name, embedding_id = dataset.name, dataset.embd_id
+        assert embedding_id and embedding_id != stale_id and dataset.tenant_embd_id is None
         db.commit()
 
     class Encoder:
@@ -470,3 +481,48 @@ def test_builtin_pipeline_to_milvus(ingest_api: dict[str, Any], monkeypatch: pyt
     (row,) = index_snapshot(env)
     assert expected in row["content_with_weight"]
     np.testing.assert_allclose(row["q_768_vec"], [1.0] * 768)
+
+
+@pytest.mark.parametrize("fault", ["blank", "non_string", "negative_usage", "provider_usage", "partial_batch"])
+def test_invalid_pipeline_output_has_no_index_or_counter_side_effects(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    import numpy as np
+
+    from core.flow.pipeline import Pipeline
+    from core.svr import task_executor as worker
+
+    env = ingest_api
+    doc_id = env["b"]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(Document).where(Document.id == doc_id).values(pipeline_id=env["canvas"]))
+        db.commit()
+    assert post(env, [doc_id])["code"] == 0
+    task_id = tasks(env, doc_id)[0]["id"]
+    calls: list[list[str]] = []
+
+    class Encoder:
+        max_length = 128
+
+        def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
+            calls.append(texts)
+            return np.ones((1 if fault == "partial_batch" else len(texts), 768)), -1 if fault == "provider_usage" else 2
+
+    async def output(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        bad_text = {"blank": "   ", "non_string": ["text"]}.get(fault, "second")
+        return {"chunks": [{"text": "first"}, {"text": bad_text}], "embedding_token_consumption": -1 if fault == "negative_usage" else 0}
+
+    monkeypatch.setattr(Pipeline, "run", output)
+    monkeypatch.setattr(worker.settings, "EMBEDDING_BATCH_SIZE", 2)
+    settings.docStoreConn.create_idx(env["collection"], env["kb"], 768)
+    with Session(env["engine"]) as db:
+        task = TaskService.get_task(db, task_id)
+        assert task is not None
+        task.update(task_type="dataflow", dataflow_id=env["canvas"], file=None)
+        asyncio.run(worker.run_dataflow(db, task, encoder=Encoder(), expected_dim=768))
+    assert calls == ([["first", "second"]] if fault in {"provider_usage", "partial_batch"} else [])
+    assert index_snapshot(env) == []
+    with Session(env["engine"]) as db:
+        doc, kb, failed = db.get(Document, doc_id), db.get(Knowledgebase, env["kb"]), db.get(Task, task_id)
+        assert doc and kb and failed
+        assert failed.progress == -1
+        assert (doc.chunk_num, doc.token_num, kb.chunk_num, kb.token_num) == (0, 0, 0, 0)
+    evidence(env, "invalid-pipeline-output", {"fault": fault, "calls": calls, "task": task_id, "stored": 0})

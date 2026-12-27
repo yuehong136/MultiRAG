@@ -52,9 +52,8 @@ type ExtractorFromUpstream struct {
 	Chunks []map[string]any `json:"chunks,omitempty"`
 }
 
-// Validate enforces no required fields today; the Python component
-// happily runs on an empty input set (it produces a single output
-// chunk from the LLM call).
+// Validate enforces no required fields today; only a custom prompt can
+// generate a chunk from an empty input set.
 func (ExtractorFromUpstream) Validate() error { return nil }
 
 // ExtractorParam is the static configuration for the Extractor
@@ -65,10 +64,7 @@ func (ExtractorFromUpstream) Validate() error { return nil }
 // the Extractor-specific field plus a pointer to the LLM config so
 // the wiring is explicit.
 type ExtractorParam struct {
-	// FieldName is the chunk key the LLM extraction result is written
-	// to (Python: `self._param.field_name`). Required — `check()`
-	// raises when empty. Mapped to "Result Destination" in the
-	// frontend.
+	// FieldName controls custom extraction independently of the two automatic tasks.
 	FieldName string `json:"field_name"`
 
 	// LLMID identifies the LLM model used for extraction. This is the
@@ -80,25 +76,20 @@ type ExtractorParam struct {
 	SystemPrompt string `json:"system_prompt,omitempty"`
 
 	// Prompt is the user-side template passed to the LLM.
-	Prompt string `json:"prompt,omitempty"`
+	Prompt        string `json:"prompt,omitempty"`
+	AutoKeywords  int    `json:"auto_keywords,omitempty"`
+	AutoQuestions int    `json:"auto_questions,omitempty"`
 }
 
-// Defaults returns the Python default ExtractorParam: FieldName is
-// the empty string and is meant to be supplied at runtime.
-func (ExtractorParam) Defaults() ExtractorParam {
-	return ExtractorParam{
-		FieldName:    "",
-		LLMID:        "",
-		SystemPrompt: "",
-		Prompt:       "",
-	}
-}
+// With no destination and both counts at zero, chunks pass through unchanged.
+func (ExtractorParam) Defaults() ExtractorParam { return ExtractorParam{} }
 
-// Validate enforces the Python `check()` invariant: FieldName must
-// be non-empty.
 func (p *ExtractorParam) Validate() error {
-	if p.FieldName == "" {
-		return errRequiredField{Field: "field_name"}
+	if p.AutoKeywords < 0 {
+		return errInvalidValue{Field: "auto_keywords", Value: "negative count"}
+	}
+	if p.AutoQuestions < 0 {
+		return errInvalidValue{Field: "auto_questions", Value: "negative count"}
 	}
 	return nil
 }
@@ -116,8 +107,7 @@ type ExtractorOutputs struct {
 	// Chunks is the enriched chunk list. When the Extractor ran over
 	// a non-empty input list, each chunk gains a new key named after
 	// FieldName (e.g., field_name="summary" -> chunk["summary"]). When
-	// the Extractor ran over an empty input, Chunks contains a single
-	// entry with one key (FieldName) holding the LLM result.
+	// the input is empty, only a custom prompt produces an output row.
 	Chunks []map[string]any `json:"chunks,omitempty"`
 
 	// Error is set when the component short-circuits with an error

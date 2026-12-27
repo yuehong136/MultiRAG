@@ -18,9 +18,11 @@ package chunker
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"multirag/internal/agent/runtime"
+	"multirag/internal/parser/parser"
 )
 
 func TestQAChunker_Registered(t *testing.T) {
@@ -165,5 +167,157 @@ func TestQAChunker_Empty(t *testing.T) {
 	chunks, _ := out["chunks"].([]map[string]any)
 	if len(chunks) != 0 {
 		t.Fatalf("expected 0 chunks, got %d", len(chunks))
+	}
+}
+
+func TestQAChunker_CaseInsensitivePrefix(t *testing.T) {
+	comp, err := NewQAChunker(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := map[string]any{
+		"name":          "test.txt",
+		"output_format": "text",
+		"text":          "QUESTION: Hello\tANSWER: World",
+	}
+	out, err := comp.Invoke(context.Background(), inputs)
+	if err != nil {
+		t.Fatalf("Invoke failed: %v", err)
+	}
+	chunks, _ := out["chunks"].([]map[string]any)
+	if len(chunks) != 1 {
+		t.Fatalf("expected 1 chunk, got %d", len(chunks))
+	}
+	cww, _ := chunks[0]["content_with_weight"].(string)
+	if cww != "Question: Hello\tAnswer: World" {
+		t.Fatalf("case-insensitive prefix not stripped: %q", cww)
+	}
+}
+
+func TestQAChunker_PrefixRequiresColonOrTab(t *testing.T) {
+	comp, err := NewQAChunker(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := map[string]any{
+		"name":          "test.txt",
+		"output_format": "text",
+		"text":          "A language model is useful\tQ How does it work",
+	}
+	out, err := comp.Invoke(context.Background(), inputs)
+	if err != nil {
+		t.Fatalf("Invoke failed: %v", err)
+	}
+	chunks, _ := out["chunks"].([]map[string]any)
+	if len(chunks) != 1 {
+		t.Fatalf("expected 1 chunk, got %d", len(chunks))
+	}
+	cww, _ := chunks[0]["content_with_weight"].(string)
+	if cww != "Question: A language model is useful\tAnswer: Q How does it work" {
+		t.Fatalf("space-only separator should not strip prefix: %q", cww)
+	}
+}
+
+func TestQAChunker_HeadingNoTrailingSpace(t *testing.T) {
+	comp, err := NewQAChunker(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := map[string]any{
+		"name":          "test.md",
+		"output_format": "markdown",
+		"markdown":      "#Hello\nWorld\n",
+	}
+	out, err := comp.Invoke(context.Background(), inputs)
+	if err != nil {
+		t.Fatalf("Invoke failed: %v", err)
+	}
+	chunks, _ := out["chunks"].([]map[string]any)
+	if len(chunks) != 1 {
+		t.Fatalf("expected 1 chunk, got %d", len(chunks))
+	}
+}
+
+func TestQAChunker_ChineseLang(t *testing.T) {
+	comp, err := NewQAChunker(map[string]any{"lang": "Chinese"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := map[string]any{
+		"name":          "test.txt",
+		"output_format": "text",
+		"text":          "什么是Go？\tGo是一种编程语言。",
+	}
+	out, err := comp.Invoke(context.Background(), inputs)
+	if err != nil {
+		t.Fatalf("Invoke failed: %v", err)
+	}
+	chunks, _ := out["chunks"].([]map[string]any)
+	if len(chunks) != 1 {
+		t.Fatalf("expected 1 chunk, got %d", len(chunks))
+	}
+	cww, _ := chunks[0]["content_with_weight"].(string)
+	if want := "问题：什么是Go？\t回答：Go是一种编程语言。"; cww != want {
+		t.Fatalf("unexpected content: %q, want %q", cww, want)
+	}
+}
+
+func TestQAChunker_MarkdownRendersHTML(t *testing.T) {
+	comp, err := NewQAChunker(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := map[string]any{
+		"name":          "test.md",
+		"output_format": "markdown",
+		"markdown":      "# Title\nThis is **bold** text.\n",
+	}
+	out, err := comp.Invoke(context.Background(), inputs)
+	if err != nil {
+		t.Fatalf("Invoke failed: %v", err)
+	}
+	chunks, _ := out["chunks"].([]map[string]any)
+	if len(chunks) != 1 {
+		t.Fatalf("expected 1 chunk, got %d", len(chunks))
+	}
+	cww, _ := chunks[0]["content_with_weight"].(string)
+	if !strings.Contains(cww, "<strong>bold</strong>") &&
+		!strings.Contains(cww, "<b>bold</b>") {
+		t.Fatalf("markdown not rendered to HTML: %q", cww)
+	}
+}
+
+func TestQAChunkerQuotedRecords(t *testing.T) {
+	const source = "first,one\n\"second,\nquestion\",\"two\t\"\"words\"\"\ncontinued\"\nthird,three"
+	parsed := parser.NewCSVParser().ParseWithResult("questions.csv", []byte(source))
+	if parsed.Err != nil {
+		t.Fatal(parsed.Err)
+	}
+	for _, sample := range []struct {
+		format, content, answer string
+	}{
+		{parsed.OutputFormat, parsed.HTML, "two\t\"words\"\ncontinued"},
+		{"text", source, "two\t\"words\"\ncontinued"},
+		{"text", "first,one\n\"second,\nquestion\",two\ncontinuation\nthird,three", "two\ncontinuation"},
+		{"text", "first\tone\n\"second,\nquestion\"\t\"two,\ncontinued\"\nthird\tthree", "two,\ncontinued"},
+	} {
+		node, err := NewQAChunker(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := node.Invoke(t.Context(), map[string]any{"name": "questions.csv", "output_format": sample.format, sample.format: sample.content})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chunks, _ := result["chunks"].([]map[string]any)
+		want := []string{"Question: first\tAnswer: one", "Question: second,\nquestion\tAnswer: " + sample.answer, "Question: third\tAnswer: three"}
+		if len(chunks) != len(want) {
+			t.Fatalf("%s: unexpected rows %v", sample.format, chunks)
+		}
+		for i, row := range chunks {
+			if row["content_with_weight"] != want[i] {
+				t.Errorf("%s row %d: got %q want %q", sample.format, i, row["content_with_weight"], want[i])
+			}
+		}
 	}
 }

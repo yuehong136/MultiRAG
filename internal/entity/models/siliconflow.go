@@ -23,6 +23,8 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // SiliconFlowModel implements ModelDriver for SiliconFlow.
@@ -45,7 +47,8 @@ func (m *SiliconFlowModel) Name() string {
 	return "SILICONFLOW"
 }
 
-func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig) (*ChatResponse, error) {
+func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	apiConfig, cancelCall := modelCallConfig(apiConfig)
 	defer cancelCall()
 	if strings.TrimSpace(modelName) == "" {
@@ -144,7 +147,7 @@ func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message
 
 // ChatWithMessages sends multiple messages with roles and returns response
 
-func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, sender func(*string, *string) error) error {
+func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil || apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
@@ -222,11 +225,11 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []M
 		return fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
 
-	return readLegacyChatStream(resp.Body, apiConfig, false, sender)
+	return readLegacyChatStream(resp.Body, apiConfig, false, chatModelConfig, modelUsage, sender)
 }
 
 // Embed returns indexed embeddings for a list of texts
-func (m *SiliconFlowModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig) ([]EmbeddingData, error) {
+func (m *SiliconFlowModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig)
 }
 
@@ -275,6 +278,6 @@ func (m *SiliconFlowModel) CheckConnection(apiConfig *APIConfig) error {
 	return nil
 }
 
-func (m *SiliconFlowModel) Rerank(name *string, query string, texts []string, config *APIConfig, rerankConfig *RerankConfig) (*RerankResponse, error) {
+func (m *SiliconFlowModel) Rerank(name *string, query string, texts []string, config *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return rerankHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Rerank, name, query, texts, config, rerankConfig, map[string]any{"max_chunks_per_doc": 1024, "overlap_tokens": 80})
 }

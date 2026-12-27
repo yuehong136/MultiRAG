@@ -971,6 +971,8 @@ func (p *Parser) parseAPIDisable() (*Command, error) {
 	return p.finishProviderCommand(cmd)
 }
 
+// CHAT WITH 'model@instance@provider' MESSAGE 'hello world'
+// CHAT WITH '101' MESSAGE 'describe this' IMAGE 'image.png'
 func (p *Parser) parseAPIChat() (*Command, error) {
 	p.nextToken()
 	if p.curToken.Type == TokenIdentifier && strings.EqualFold(p.curToken.Value, "completions") {

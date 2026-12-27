@@ -166,3 +166,30 @@ async def test_mindmap_preserves_loaded_dataset_tenant_name_id_bindings(async_db
     assert fetch.call_args.kwargs["tenant_id"] == ["other", "owner", "owner"]
     assert fetch.call_args.kwargs["kb_names"] == ["name-c", "name-b", "name-a"]
     assert fetch.call_args.kwargs["kb_ids"] == ["c", "b", "a"]
+
+
+@pytest.mark.parametrize("selector", [None, 0, False, " ", "unregistered"])
+async def test_mindmap_invalid_selector_cannot_select_default(async_db: AsyncSession, mindmap_service_stubs: type[_FakeBundle], monkeypatch: pytest.MonkeyPatch, selector: object) -> None:
+    from unittest.mock import Mock
+
+    defaults = Mock(side_effect=AssertionError("Unexpected default"))
+    monkeypatch.setattr(dialog_service, "get_tenant_default_model_by_type", defaults)
+    with pytest.raises(ValueError, match="Invalid search model reference"):
+        await gen_mindmap(async_db, "q", ["kb1"], "tenant-unit", {"chat_id": selector})
+    defaults.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [LookupError("unavailable or foreign registration"), RuntimeError("provider unavailable"), PermissionError("denied")])
+async def test_mindmap_existing_model_failure_never_selects_default(async_db: AsyncSession, mindmap_service_stubs: type[_FakeBundle], monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    selector = "a" * 32
+    monkeypatch.setattr(async_db, "scalar", AsyncMock(return_value=selector))
+    lookup = Mock(side_effect=error)
+    defaults = Mock(side_effect=AssertionError("Unexpected default"))
+    monkeypatch.setattr(dialog_service, "get_model_config_by_type_and_name", lookup)
+    monkeypatch.setattr(dialog_service, "get_tenant_default_model_by_type", defaults)
+    with pytest.raises(type(error)):
+        await gen_mindmap(async_db, "q", ["kb1"], "tenant-unit", {"chat_id": selector})
+    assert lookup.call_count == 1 and lookup.call_args.args[1:] == ("tenant-unit", "chat", selector)
+    defaults.assert_not_called()

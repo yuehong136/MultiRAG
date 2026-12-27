@@ -211,3 +211,32 @@ def test_docx_workflow_preserves_heading_table_and_consecutive_images(monkeypatc
     triples = Docx()("sample.docx", data)
     assert [text for text, _, _ in triples] == ["Report & figures", "Body", "", "", "", "After"]
     assert triples[4][2] == html
+
+
+@pytest.mark.parametrize("first", [None, 1, 3])
+def test_pdf_toc_fallback_stops_at_first_bookmark(monkeypatch: pytest.MonkeyPatch, first: int | None) -> None:
+    import core.flow.parser.parser as module
+
+    class PDF:
+        outlines = [("Body", 0, first)] if first else []
+
+        def parse_into_bboxes(self, _blob: bytes, callback: Any) -> list[dict[str, Any]]:
+            words = [("Cover page", 1), ("Table of Contents", 2), ("[A] Entry 3", 2), ("Next topic 4", 2), ("[A] Entry body", 3), ("More text", 3)]
+            return [{"text": text, "layout_type": "text", "page_number": page, "position_tag": f"@@{page}\t10\t30\t20\t40##"} for text, page in words]
+
+    monkeypatch.setattr(module, "RAGFlowPdfParser", PDF)
+    parser = make_parser("pdf", False)
+    parser._param.setups["pdf"].update(remove_toc=True, preprocess=[])
+    parser._pdf("book.pdf", b"pdf")
+    result = str(parser.output("json"))
+    assert "Cover page" in result and "[A] Entry body" in result
+    assert ("Table of Contents" in result) is (first == 1)
+    assert ("Next topic 4" in result) is (first in {1, 3})
+
+
+def test_pdf_toc_empty_tail_and_literal_headings() -> None:
+    from core.flow.parser.utils import remove_toc
+
+    assert remove_toc(["封面", "目录", "", "  "]) == (["封面"], [0])
+    rows = ["目录", "第一讲 1", "第二讲 2", "第一讲 正文", "内容"]
+    assert remove_toc(rows) == (rows[3:], [3, 4])

@@ -173,6 +173,7 @@ func TestDifyMetadataNoMatchStopsBeforeModelsAndRetrieval(t *testing.T) {
 
 func TestDifyTypedMetadataAndTrustedGraphIdentity(t *testing.T) {
 	d, router := newDifyTestHandler(t, &entity.User{ID: "user"})
+	d.documents[0].MetaFields = &entity.JSONMap{"count": -1, "legacy": "obsolete"}
 	d.metadata = common.MetaData{"count": {"42": {"doc"}}, "enabled": {"true": {"doc"}}, "tags": {"a": {"doc"}}}
 	d.chunks = append(d.chunks,
 		map[string]interface{}{"doc_id": "", "kb_id": "kb", "content_with_weight": "untrusted synthetic"},
@@ -197,6 +198,9 @@ func TestDifyTypedMetadataAndTrustedGraphIdentity(t *testing.T) {
 		t.Fatal(payload.Records[0])
 	}
 	metadata := payload.Records[1].Metadata
+	if _, ok := metadata["legacy"]; ok {
+		t.Fatal("legacy document field leaked", metadata)
+	}
 	if metadata["doc_id"] != "doc" || metadata["document_id"] != "doc" || metadata["enabled"] != true || metadata["count"] != float64(42) || !reflect.DeepEqual(metadata["tags"], []interface{}{"a", "b"}) {
 		t.Fatal(metadata)
 	}

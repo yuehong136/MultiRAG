@@ -17,12 +17,12 @@ import (
 
 var ErrTaskForbidden = errors.New("no authorization to cancel this task")
 
-const taskRuntimePrefix = "task-runtime:v1:"
-const taskRuntimeTTL = 24 * time.Hour
-const taskCancelMarker = "[cancel_requested]"
+const TaskRuntimePrefix = "task-runtime:v1:"
+const TaskRuntimeTTL = 24 * time.Hour
+const TaskCancelMarker = "[cancel_requested]"
 
 // These scripts implement core/utils/task_runtime.py's version 1 protocol.
-const cancelRuntimeScript = `
+const CancelRuntimeScript = `
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 local binding = cjson.decode(ARGV[1])
 if binding.state ~= 'active' then return 0 end
@@ -31,7 +31,7 @@ binding.cancel_token = ARGV[2]
 redis.call('SET', KEYS[1], cjson.encode(binding), 'EX', ARGV[3])
 redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[3])
 return 1`
-const restoreRuntimeScript = `
+const RestoreRuntimeScript = `
 local raw = redis.call('GET', KEYS[1])
 if not raw then return 0 end
 local binding = cjson.decode(raw)
@@ -40,12 +40,12 @@ if redis.call('GET', KEYS[2]) ~= ARGV[2] then return 0 end
 redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[3])
 redis.call('DEL', KEYS[2])
 return 1`
-const deleteCancelScript = `
+const DeleteCancelScript = `
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 redis.call('DEL', KEYS[1])
 return 1`
 
-type taskBinding struct {
+type TaskBinding struct {
 	Version     int    `json:"version"`
 	PrincipalID string `json:"principal_id"`
 	TenantID    string `json:"tenant_id"`
@@ -63,15 +63,15 @@ func NewTaskService(db *gorm.DB, redisClient *redis.Client) *TaskService {
 	return &TaskService{db: db, redis: redisClient}
 }
 
-func (s *TaskService) readBinding(ctx context.Context, taskID string) (string, *taskBinding, error) {
-	raw, err := s.redis.Get(ctx, taskRuntimePrefix+taskID).Result()
+func (s *TaskService) ReadBinding(ctx context.Context, taskID string) (string, *TaskBinding, error) {
+	raw, err := s.redis.Get(ctx, TaskRuntimePrefix+taskID).Result()
 	if errors.Is(err, redis.Nil) {
 		return "", nil, nil
 	}
 	if err != nil {
 		return "", nil, err
 	}
-	var binding taskBinding
+	var binding TaskBinding
 	if err := json.Unmarshal([]byte(raw), &binding); err != nil {
 		return "", nil, err
 	}
@@ -94,7 +94,7 @@ func requireTaskMembership(tx *gorm.DB, tenantID, userID string) error {
 	return nil
 }
 
-func authorizeTaskBinding(tx *gorm.DB, binding *taskBinding, userID string) error {
+func authorizeTaskBinding(tx *gorm.DB, binding *TaskBinding, userID string) error {
 	var canvas struct {
 		UserID     string
 		Permission string
@@ -149,7 +149,7 @@ func (s *TaskService) Cancel(ctx context.Context, taskID, userID string) error {
 		if taskErr != nil && !errors.Is(taskErr, gorm.ErrRecordNotFound) {
 			return taskErr
 		}
-		raw, binding, err := s.readBinding(ctx, taskID)
+		raw, binding, err := s.ReadBinding(ctx, taskID)
 		if err != nil {
 			return err
 		}
@@ -200,13 +200,13 @@ func (s *TaskService) Cancel(ctx context.Context, taskID, userID string) error {
 		}
 		if binding != nil {
 			previousBinding = raw
-			written, err := s.redis.Eval(ctx, cancelRuntimeScript, []string{taskRuntimePrefix + taskID, taskID + "-cancel"}, raw, token, int(taskRuntimeTTL.Seconds())).Int()
+			written, err := s.redis.Eval(ctx, CancelRuntimeScript, []string{TaskRuntimePrefix + taskID, taskID + "-cancel"}, raw, token, int(TaskRuntimeTTL.Seconds())).Int()
 			if err != nil {
 				return err
 			}
 			flagWritten = written == 1
 			if !flagWritten {
-				_, current, err := s.readBinding(ctx, taskID)
+				_, current, err := s.ReadBinding(ctx, taskID)
 				if err != nil {
 					return err
 				}
@@ -221,13 +221,13 @@ func (s *TaskService) Cancel(ctx context.Context, taskID, userID string) error {
 				return nil
 			}
 		} else {
-			if err := s.redis.Set(ctx, taskID+"-cancel", token, taskRuntimeTTL).Err(); err != nil {
+			if err := s.redis.Set(ctx, taskID+"-cancel", token, TaskRuntimeTTL).Err(); err != nil {
 				return err
 			}
 			flagWritten = true
 		}
 		if hasTask {
-			message := "\n" + time.Now().Format("15:04:05") + " " + taskCancelMarker + " Task stopped by user."
+			message := "\n" + time.Now().Format("15:04:05") + " " + TaskCancelMarker + " Task stopped by user."
 			if err := tx.Model(&entity.Task{}).Where("id = ? AND progress >= 0 AND progress < 1", taskID).Updates(map[string]interface{}{
 				"progress": -1, "progress_msg": gorm.Expr("COALESCE(progress_msg, '') || ?", message),
 			}).Error; err != nil {
@@ -250,9 +250,9 @@ func (s *TaskService) Cancel(ctx context.Context, taskID, userID string) error {
 		var restored int
 		var cleanupErr error
 		if previousBinding != "" {
-			restored, cleanupErr = s.redis.Eval(cleanupCtx, restoreRuntimeScript, []string{taskRuntimePrefix + taskID, taskID + "-cancel"}, previousBinding, token, int(taskRuntimeTTL.Seconds())).Int()
+			restored, cleanupErr = s.redis.Eval(cleanupCtx, RestoreRuntimeScript, []string{TaskRuntimePrefix + taskID, taskID + "-cancel"}, previousBinding, token, int(TaskRuntimeTTL.Seconds())).Int()
 		} else {
-			restored, cleanupErr = s.redis.Eval(cleanupCtx, deleteCancelScript, []string{taskID + "-cancel"}, token).Int()
+			restored, cleanupErr = s.redis.Eval(cleanupCtx, DeleteCancelScript, []string{taskID + "-cancel"}, token).Int()
 		}
 		if cleanupErr != nil || restored != 1 {
 			return fmt.Errorf("cancellation failed; Redis compensation could not be confirmed: %w", err)

@@ -700,3 +700,26 @@ def test_reordering_is_reproducible_without_dropping_cases(tmp_path: Path) -> No
         selected.append(json.loads((tmp_path / "reports/execution-main.json").read_text())["selected"])
     assert selected[0] == selected[1] and selected[0] != selected[2]
     assert set(selected[0]) == set(selected[2])
+
+
+def test_slow_case_summary_combines_phases_across_worker_reports(pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from tests.support.reporting import pytest_terminal_summary
+
+    def report(name: str, phase: str, seconds: float) -> pytest.TestReport:
+        return pytest.TestReport(name, (name, 1, name), {}, "passed", None, phase, duration=seconds)
+
+    terminal = Mock(spec=pytest.TerminalReporter)
+    terminal.stats = {
+        "": [report("combined", "setup", 0.5), report("combined", "teardown", 0.25)],
+        "passed": [report("combined", "call", 0.25), report("fast", "call", 0.999), report("medium", "call", 5), report("slow", "call", 10)],
+        "warnings": [object()],
+    }
+    monkeypatch.setattr(pytestconfig.option, "test_report_dir", None)
+    pytest_terminal_summary(terminal, pytestconfig)
+    terminal.write_sep.assert_not_called()
+    terminal.write_line.assert_not_called()
+    monkeypatch.setattr(pytestconfig.option, "test_report_dir", "report")
+    pytest_terminal_summary(terminal, pytestconfig)
+    assert [call.args[0] for call in terminal.write_line.call_args_list] == ["**** [10.000s] slow", "***  [5.000s] medium", "**   [1.000s] combined"]

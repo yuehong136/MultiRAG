@@ -353,14 +353,14 @@ func connectorGoogleClient(raw json.RawMessage, redirect string) (connectorOAuth
 		}
 		raw = []byte(text)
 	}
-	data, err := strictJSONObject(raw)
+	data, err := StrictJSONObject(raw)
 	if err != nil {
 		return connectorOAuthClient{}, err
 	}
 	if refresh, ok := data["refresh_token"]; ok && string(refresh) != `""` && string(refresh) != "null" {
 		return connectorOAuthClient{}, errConnectorOAuthProtocol
 	}
-	web, err := strictJSONObject(data["web"])
+	web, err := StrictJSONObject(data["web"])
 	if err != nil {
 		return connectorOAuthClient{}, err
 	}
@@ -657,7 +657,7 @@ func (s *ConnectorOAuthService) exchangeToken(ctx context.Context, endpoint stri
 	if err != nil || len(raw) > connectorOAuthLimit {
 		return nil, errConnectorOAuthProtocol
 	}
-	data, err := strictJSONObject(raw)
+	data, err := StrictJSONObject(raw)
 	if err != nil {
 		return nil, errConnectorOAuthProtocol
 	}

@@ -30,6 +30,12 @@ from api.utils.file_utils import (
 class TestFilenameType:
     """Edge cases and robustness for filename_type."""
 
+    def test_tsv_requires_an_ingestion_pipeline(self) -> None:
+        assert filename_type("rows.TSV") == FileType.OTHER.value
+        assert filename_type("dir/rows.TSV", ingestion_pipeline=True) == FileType.DOC.value
+        assert filename_type("rows.tsv.bin", ingestion_pipeline=True) == FileType.OTHER.value
+        assert filename_type(None, ingestion_pipeline=True) == FileType.OTHER.value
+
     @pytest.mark.parametrize(
         "filename,expected",
         [

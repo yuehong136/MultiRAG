@@ -169,6 +169,7 @@ type ModelTools struct {
 // Model represents a single LLM model
 type Model struct {
 	Name              string         `json:"name"`
+	Rank              *int           `json:"rank,omitempty"`
 	Alias             []string       `json:"alias,omitempty"`
 	MaxTokens         int            `json:"max_tokens"`
 	MaxDimension      *int           `json:"max_dimension,omitempty"`
@@ -444,6 +445,14 @@ func (pm *ProviderManager) GetProviderByName(providerName string) (map[string]in
 }
 
 // 3. List models under a specific provider
+// CatalogRank preserves an explicit zero, including for custom catalogs.
+func (model *Model) CatalogRank() int {
+	if model == nil || model.Rank == nil {
+		return 500
+	}
+	return *model.Rank
+}
+
 func (pm *ProviderManager) ListModels(providerName string) ([]map[string]interface{}, error) {
 	provider := pm.FindProvider(providerName)
 	if provider == nil {
@@ -454,6 +463,7 @@ func (pm *ProviderManager) ListModels(providerName string) ([]map[string]interfa
 	for _, model := range provider.Models {
 		modelData := map[string]interface{}{
 			"name":        model.Name,
+			"rank":        model.CatalogRank(),
 			"max_tokens":  model.MaxTokens,
 			"model_types": model.ModelTypes,
 			"features":    getFeatureNames(model),
@@ -481,7 +491,7 @@ func (pm *ProviderManager) GetModelByName(providerName, modelName string) (*Mode
 	if provider == nil {
 		return nil, fmt.Errorf("provider '%s' not found", providerName)
 	}
-	model := pm.findModel(provider, modelName)
+	model := pm.FindModel(provider, modelName)
 	if model == nil {
 		return nil, fmt.Errorf("model '%s' not found", modelName)
 	}
@@ -493,7 +503,7 @@ func (pm *ProviderManager) GetModelUrl(providerName, modelName, modelType string
 	if provider == nil {
 		return nil, nil, fmt.Errorf("provider '%s' not found", providerName)
 	}
-	model := pm.findModel(provider, modelName)
+	model := pm.FindModel(provider, modelName)
 	if model == nil {
 		return nil, nil, fmt.Errorf("model '%s' not found", modelName)
 	}
@@ -537,7 +547,7 @@ func (pm *ProviderManager) SearchModelInfo(providerName, modelName string, filte
 		return resp
 	}
 
-	model := pm.findModel(provider, modelName)
+	model := pm.FindModel(provider, modelName)
 	if model == nil {
 		resp.Code = 404
 		resp.Message = fmt.Sprintf("Model '%s' not found in provider '%s'", modelName, providerName)
@@ -768,8 +778,11 @@ func (pm *ProviderManager) FindProvider(name string) *Provider {
 	return nil
 }
 
-// Helper: Find model by name
-func (pm *ProviderManager) findModel(provider *Provider, modelName string) *Model {
+// FindModel scopes a catalog lookup to a resolved provider.
+func (pm *ProviderManager) FindModel(provider *Provider, modelName string) *Model {
+	if provider == nil {
+		return nil
+	}
 	for i := range provider.Models {
 		if strings.EqualFold(provider.Models[i].Name, modelName) {
 			return provider.Models[i]

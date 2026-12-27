@@ -538,3 +538,26 @@ def test_failed_task_without_cancel_marker_can_recover(cancel_api: dict[str, Any
         TaskService.update_progress(db, task_id, {"progress": 1, "progress_msg": "retry succeeded"})
         db.commit()
     assert persistent_state(env, task_id)[0] == 1
+
+
+@pytest.mark.parametrize("run", [None, TaskStatus.CANCEL.value, TaskStatus.DONE.value])
+@pytest.mark.parametrize("event", ["failure", "abandoned", "progress"])
+def test_document_progress_preserves_terminal_state_and_accepts_null_run(cancel_api: dict[str, Any], run: str | None, event: str) -> None:
+    env, task_id = cancel_api, cancel_api["document_task_id"]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(Task).where(Task.id == task_id).values(task_type="dataflow", retry_count=3 if event == "abandoned" else 0, progress=0))
+        db.execute(sa.update(Document).where(Document.id == env["doc_id"]).values(run=run, progress=0.2, progress_msg="previous"))
+        db.commit()
+        if event == "abandoned":
+            assert TaskService.get_task(db, task_id) is None
+        else:
+            TaskService.update_progress(db, task_id, {"progress": 0.5 if event == "progress" else -1, "progress_msg": "late update"})
+            db.commit()
+    task_progress, _, state, progress, message = persistent_state(env, task_id)
+    assert task_progress == (0.5 if event == "progress" else -1)
+    if run is not None:
+        assert (state, progress, message) == (run, 0.2, "previous")
+    elif event == "progress":
+        assert state is None and progress == 0.5 and "late update" in message
+    else:
+        assert state == TaskStatus.FAIL.value and progress == -1 and ("abandoned" if event == "abandoned" else "late update") in message

@@ -1,12 +1,17 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/cloudwego/eino/schema"
 )
 
 func aliyunTestModel(baseURL string) *AliyunModel {
@@ -38,11 +43,11 @@ func TestAliyunChatAndMessages(t *testing.T) {
 	model := aliyunTestModel(server.URL)
 	key, name, prompt := "test-key", "qwen-flash", "hello"
 	thinking, stream := true, true
-	response, err := model.ChatWithMessages(name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, &ChatConfig{Thinking: &thinking, Stream: &stream})
+	response, err := model.ChatWithMessages(name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, &ChatConfig{Thinking: &thinking, Stream: &stream}, nil)
 	if err != nil || response.Answer == nil || *response.Answer != "answer" || response.ReasoningContent == nil || *response.ReasoningContent != "reason" {
 		t.Fatalf("Chat() = %#v, %v", response, err)
 	}
-	answer, err := model.ChatWithMessages(name, []Message{{Role: "system", Content: "guide"}, {Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, nil)
+	answer, err := model.ChatWithMessages(name, []Message{{Role: "system", Content: "guide"}, {Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, nil, nil)
 	if err != nil || answer == nil || answer.Answer == nil || *answer.Answer != "answer" {
 		t.Fatalf("ChatWithMessages() = %v, %v", answer, err)
 	}
@@ -77,7 +82,7 @@ func TestAliyunStreamSendsDeltasAndDone(t *testing.T) {
 	model := aliyunTestModel(server.URL)
 	key, name, prompt, region := "test-key", "qwen-flash", "hello", "singapore"
 	var content, reasoning, done string
-	err := model.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key, Region: &region}, nil, func(answer, thought *string) error {
+	err := model.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key, Region: &region}, nil, nil, func(answer, thought *string) error {
 		if answer != nil {
 			if *answer == "[DONE]" {
 				done = *answer
@@ -98,10 +103,10 @@ func TestAliyunStreamSendsDeltasAndDone(t *testing.T) {
 func TestAliyunRejectsErrorsWithoutFalseDone(t *testing.T) {
 	key, name, prompt, region := "test-key", "qwen-flash", "hello", "unknown"
 	model := aliyunTestModel("https://example.invalid")
-	if _, err := model.ChatWithMessages(name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key, Region: &region}, nil); err == nil || !strings.Contains(err.Error(), "region") {
+	if _, err := model.ChatWithMessages(name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key, Region: &region}, nil, nil); err == nil || !strings.Contains(err.Error(), "region") {
 		t.Fatalf("unknown region error = %v", err)
 	}
-	if _, err := model.ChatWithMessages(name, []Message{{Role: "user", Content: prompt}}, nil, nil); err == nil || !strings.Contains(err.Error(), "API key") {
+	if _, err := model.ChatWithMessages(name, []Message{{Role: "user", Content: prompt}}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "API key") {
 		t.Fatalf("missing API key error = %v", err)
 	}
 
@@ -123,7 +128,7 @@ func TestAliyunRejectsErrorsWithoutFalseDone(t *testing.T) {
 			defer server.Close()
 			model := aliyunTestModel(server.URL)
 			var received []string
-			err := model.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, nil, func(answer, thought *string) error {
+			err := model.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, nil, nil, func(answer, thought *string) error {
 				if answer != nil {
 					received = append(received, *answer)
 				}
@@ -159,7 +164,7 @@ func TestAliyunChatRejectsErrorResponses(t *testing.T) {
 			defer server.Close()
 			model := aliyunTestModel(server.URL)
 			key, name, prompt := "test-key", "qwen-flash", "hello"
-			if response, err := model.ChatWithMessages(name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, nil); err == nil || response != nil {
+			if response, err := model.ChatWithMessages(name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, nil, nil); err == nil || response != nil {
 				t.Fatalf("Chat() = %#v, %v", response, err)
 			}
 		})
@@ -211,6 +216,97 @@ func TestAliyunListModelsRejectsBusinessError(t *testing.T) {
 			}
 			if err := model.CheckConnection(config); err == nil || err.Error() != test.want {
 				t.Fatalf("CheckConnection() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestAliyunEinoHistoryAndCapabilities(t *testing.T) {
+	checkBoundToolsAndHistory(t, "qwen-plus", &Model{Tools: &ModelTools{Support: true}}, func(url string) ModelDriver { return aliyunTestModel(url) })
+	key, name := "test", "qwen-flash"
+	for _, info := range []*Model{{}, {Tools: &ModelTools{Support: false}}} {
+		base := NewEinoChatModel(NewChatModel(aliyunTestModel("http://fixture.invalid"), &name, &APIConfig{APIKey: &key, ModelInfo: info}), nil)
+		if _, err := base.WithTools([]*schema.ToolInfo{{Name: "search"}}); !errors.Is(err, ErrUnsupportedCapability) {
+			t.Fatal("unsupported tools bound", err)
+		}
+	}
+}
+
+func TestAliyunToolChoice(t *testing.T) {
+	tool := Message{Role: "tool", Content: "result", ToolCallID: "call"}
+	for _, tc := range []struct {
+		name, option, want string
+		history            []Message
+	}{
+		{"qwen-flash", "", "auto", nil},
+		{"qwen-flash", "auto", "none", []Message{tool}},
+		{"qwen-flash-2025-07-28", "auto", "none", []Message{tool}},
+		{"qwen-flash", "required", "required", []Message{tool}},
+		{"qwen-flash", "none", "none", nil},
+		{"qwen-plus", "auto", "auto", []Message{tool}},
+		{"qwen-flash", "auto", "auto", []Message{tool, {Role: "user", Content: "next"}}},
+		{"qwen-flash", "", "auto", []Message{{Role: "tool"}}},
+	} {
+		if got := aliyunToolChoice(tc.name, tc.history, &tc.option); got != tc.want {
+			t.Errorf("%s %s choice=%s, want %s", tc.name, tc.option, got, tc.want)
+		}
+	}
+}
+
+func TestAliyunStreamingToolResults(t *testing.T) {
+	const first = `data: {"choices":[{"delta":{"content":null,"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"get","arguments":"{\"q\":"}}]}}]}` + "\n\n"
+	const last = `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]},"finish_reason":"tool_calls"}]}` + "\n\n"
+	const done = "data: [DONE]\n\n"
+	for _, tc := range []struct {
+		name, wire           string
+		cancel, failSend, ok bool
+	}{
+		{name: "tool finish", wire: first + last, ok: true},
+		{name: "done", wire: first + last + done, ok: true},
+		{name: "truncated", wire: first},
+		{name: "invalid arguments", wire: first + done},
+		{name: "missing call", wire: `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n" + done},
+		{name: "length", wire: first + strings.Replace(last, "tool_calls\"}]}", "length\"}]}", 1) + done},
+		{name: "cancel", wire: first + last + done, cancel: true},
+		{name: "sender", wire: first + last + done, failSend: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Tools      []any
+					ToolChoice string `json:"tool_choice"`
+					Stream     bool
+				}
+				if json.NewDecoder(r.Body).Decode(&req) != nil || !req.Stream || len(req.Tools) != 1 || req.ToolChoice != "auto" {
+					t.Error("missing tools or stream settings")
+				}
+				io.WriteString(w, tc.wire)
+			}))
+			key := "fixture"
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			stale := []map[string]any{{"id": "stale"}}
+			config := &ChatConfig{Tools: []any{map[string]string{"type": "function"}}, ToolCallsResult: &stale}
+			var seen []string
+			err := aliyunTestModel(srv.URL).ChatStreamlyWithSender("qwen-flash", []Message{{Role: "user", Content: "test"}}, &APIConfig{Context: ctx, APIKey: &key}, config, nil, func(content, reason *string) error {
+				if tc.failSend {
+					return io.ErrClosedPipe
+				}
+				if reason != nil || content == nil {
+					t.Fatal("unexpected reasoning")
+				}
+				seen = append(seen, *content)
+				return nil
+			})
+			if tc.ok {
+				if err != nil || len(stale) != 1 || stale[0]["id"] != "c1" || stale[0]["function"].(map[string]any)["arguments"] != `{"q":1}` || len(seen) != 1 || seen[0] != "[DONE]" {
+					t.Fatalf("calls=%v seen=%v err=%v", stale, seen, err)
+				}
+			} else if err == nil || len(stale) != 0 || len(seen) != 0 || tc.failSend && !errors.Is(err, io.ErrClosedPipe) || tc.cancel && !errors.Is(err, context.Canceled) {
+				t.Fatalf("failed stream published results %v %v %v", stale, seen, err)
 			}
 		})
 	}

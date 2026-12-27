@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import math
 import re
 from collections.abc import Callable, Mapping
@@ -336,6 +337,7 @@ class FunctionToolSession:
         fn = self.tools_map[name]
         inspect.signature(fn).bind(**arguments)
         _validate_timeout(request_timeout)
+        logging.info("[Function tool] Running a registered function.")
         if asyncio.iscoroutinefunction(fn):
             coro = fn(**arguments)
         else:

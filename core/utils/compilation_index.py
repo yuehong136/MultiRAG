@@ -60,7 +60,6 @@ class CompilationIndex:
         self.store = settings.docStoreConn
         self.native = self.store.db_type() == "milvus"
         self._fields: dict[str, Row] = {}
-        self.loaded: dict[str, Row] = {}
 
     def _schema(self) -> dict[str, Row]:
         if not self._fields:
@@ -90,7 +89,7 @@ class CompilationIndex:
             raise ValueError("Invalid compilation keys")
         return f"kb_id == {json.dumps(self.kb_id)} && compile_tenant == {json.dumps(self.tenant_id)} && compile_kwd is not null && pk in {json.dumps(keys)}"
 
-    def write(self, rows: list[Row]) -> list[Row]:
+    def write(self, rows: list[Row], *, rank_only: bool = False) -> list[Row]:
         if not rows or not self.native:
             return rows
         fields = self._schema()
@@ -109,6 +108,10 @@ class CompilationIndex:
                 if vec not in fields or fields[vec]["type"] != DataType.FLOAT_VECTOR:
                     raise ValueError("Compilation vector must match the dataset embedding field")
                 embedding[vec] = _vector(doc.pop(vec), int(fields[vec]["params"]["dim"]))
+            if rank_only:
+                # Private KNN snapshots never serve document reads. Keep
+                # one vector head, even for a multi-part wiki or graph.
+                doc = {k: doc[k] for k in ("id", "kb_id", "doc_id", "compile_kwd") if k in doc}
             # Split by Unicode code points at a worst-case four UTF-8 bytes
             # each, preserving large graphs and Markdown without truncation.
             encoded = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
@@ -170,12 +173,18 @@ class CompilationIndex:
             if vec := m.get("vector_field"):
                 row[vec] = [float(n) for n in parts[0][vec]]
             rows.append(row)
-            self.loaded[row["id"]] = m
         return rows
 
     def remove(self, manifests: list[Row]) -> None:
         for keys in batched((k for m in manifests for k in m.get("parts", [])), 256):
             self.store.get_client().delete(self.collection, filter=self._filter(list(keys)), consistency_level="Strong")
+
+    def remove_verified(self, manifests: list[Row]) -> None:
+        self.remove(manifests)
+        for keys in batched((k for m in manifests for k in m.get("parts", [])), 256):
+            result = self.store.get_client().query(self.collection, filter=self._filter(list(keys)), output_fields=["count(*)"], consistency_level="Strong")
+            if result[0]["count(*)"]:
+                raise RuntimeError("Incomplete Milvus compilation cleanup")
 
     def rank(self, manifests: list[Row], vector: list[float | int], limit: int, threshold: float = -1.0) -> list[Row]:
         """Search only heads from the active snapshot, before top-k selection."""

@@ -18,6 +18,7 @@ package server
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"net/mail"
 	"net/url"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"multirag/internal/common"
+	"multirag/internal/engine/clickhouse"
 
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
@@ -45,6 +47,8 @@ type AuthenticationConfig struct {
 
 // Config application configuration
 type Config struct {
+	ClickHouse       ClickHouseConfig       `mapstructure:"clickhouse"`
+	OTel             OTelConfig             `mapstructure:"otel"`
 	SMTP             common.SMTPConfig      `mapstructure:"smtp"`
 	Authentication   AuthenticationConfig   `mapstructure:"authentication"`
 	Server           ServerConfig           `mapstructure:"server"`
@@ -52,7 +56,7 @@ type Config struct {
 	Redis            RedisConfig            `mapstructure:"redis"`
 	Nats             NatsConfig             `mapstructure:"nats"`
 	FileSyncer       FileSyncerConfig       `mapstructure:"file_syncer"`
-	TaskExecutor     TaskExecutorConfig     `mapstructure:"task_executor"`
+	Ingestor         IngestorConfig         `mapstructure:"ingestor"`
 	Log              LogConfig              `mapstructure:"log"`
 	DocEngine        DocEngineConfig        `mapstructure:"doc_engine"`
 	StorageEngine    StorageConfig          `mapstructure:"storage_engine"`
@@ -62,6 +66,23 @@ type Config struct {
 	UserDefaultLLM   UserDefaultLLMConfig   `mapstructure:"user_default_llm"`
 	DefaultSuperUser DefaultSuperUser       `mapstructure:"default_super_user"`
 	Language         string                 `mapstructure:"language"`
+}
+
+func validServiceHost(host string) bool {
+	return common.ValidServiceHost(host)
+}
+
+// ClickHouseConfig is shared with the optional native client.
+type ClickHouseConfig = clickhouse.Config
+
+// OTelConfig controls OTLP/HTTP tracing for the Go API and admin servers.
+type OTelConfig struct {
+	Enabled     bool    `mapstructure:"enabled"`
+	Host        string  `mapstructure:"host"`
+	Port        int     `mapstructure:"port"`
+	SampleRatio float64 `mapstructure:"sample_ratio"`
+	Secure      bool    `mapstructure:"secure"`
+	Stdout      bool    `mapstructure:"stdout"`
 }
 
 // AdminConfig admin server configuration
@@ -269,8 +290,8 @@ type FileSyncerConfig struct {
 	SyncInterval       int `mapstructure:"sync_interval"`
 }
 
-type TaskExecutorConfig struct {
-	MessageQueueType string `mapstructure:"message_queue_type"`
+type IngestorConfig struct {
+	MQType string `mapstructure:"mq_type"`
 }
 
 var (
@@ -293,6 +314,7 @@ func Init(configPath string) error {
 		return err
 	}
 
+	allConfigs = nil
 	id := 0
 	for k, v := range globalViper.AllSettings() {
 		configDict, ok := v.(map[string]interface{})
@@ -399,9 +421,8 @@ func Init(configPath string) error {
 			configDict["name"] = "redis"
 			configDict["host"] = host
 			configDict["port"] = port
-			configDict["service_type"] = "message_queue"
+			configDict["service_type"] = "cache"
 			configDict["extra"] = map[string]interface{}{
-				"mq_type":  "redis",
 				"database": db,
 				"password": password,
 			}
@@ -446,6 +467,21 @@ func Init(configPath string) error {
 			delete(configDict, "max_connections")
 			delete(configDict, "user")
 			delete(configDict, "password")
+		case "otel":
+			cfg := globalConfig.OTel
+			if !cfg.Enabled {
+				continue
+			}
+			configDict = map[string]any{"id": id, "name": "jaeger", "service_type": "tracing", "host": cfg.Host, "port": cfg.Port}
+		case "clickhouse":
+			cfg := globalConfig.ClickHouse
+			if !cfg.Enabled {
+				continue
+			}
+			if !cfg.ValidEndpoint() {
+				cfg.Host, cfg.Port = "-", 0
+			}
+			configDict = map[string]any{"id": id, "name": "clickhouse", "service_type": "olap", "host": cfg.Host, "port": cfg.Port}
 		case "nats":
 			configDict["id"] = id
 			configDict["name"] = "nats"
@@ -453,15 +489,14 @@ func Init(configPath string) error {
 			configDict["port"] = globalConfig.Nats.Port
 			configDict["service_type"] = "message_queue"
 			configDict["extra"] = map[string]any{"mq_type": "nats"}
-		case "task_executor":
-			mqType := getString(configDict, "message_queue_type")
-			configDict["id"] = id
-			configDict["name"] = "task_executor"
-			configDict["service_type"] = "task_executor"
-			configDict["extra"] = map[string]interface{}{
-				"message_queue_type": mqType,
+		case "ingestor":
+			if globalConfig.Ingestor.MQType == "" {
+				continue
 			}
-			delete(configDict, "message_queue_type")
+			configDict = map[string]any{
+				"id": id, "name": "ingestor", "service_type": "ingestor",
+				"extra": map[string]any{"mq_type": globalConfig.Ingestor.MQType},
+			}
 		case "admin":
 			// Skip admin section
 			continue
@@ -616,6 +651,20 @@ func FromEnvironments() error {
 func FromConfigFile(configPath string) error {
 	v := viper.New()
 	v.SetDefault("authentication.enable_register", true)
+	v.SetDefault("clickhouse.enabled", false)
+	v.SetDefault("clickhouse.host", "localhost")
+	v.SetDefault("clickhouse.port", 9900)
+	v.SetDefault("clickhouse.database", "multirag")
+	v.SetDefault("clickhouse.user", "multirag")
+	v.SetDefault("clickhouse.password", "")
+	v.SetDefault("clickhouse.secure", false)
+	v.SetDefault("ingestor.mq_type", "")
+	v.SetDefault("otel.enabled", false)
+	v.SetDefault("otel.host", "localhost")
+	v.SetDefault("otel.port", 4318)
+	v.SetDefault("otel.sample_ratio", 1.0)
+	v.SetDefault("otel.secure", false)
+	v.SetDefault("otel.stdout", false)
 	v.SetDefault("file_syncer.max_concurrent_syncs", 4)
 	v.SetDefault("file_syncer.sync_interval", 3)
 
@@ -656,6 +705,15 @@ func FromConfigFile(configPath string) error {
 		return fmt.Errorf("unmarshal config error: %w", err)
 	}
 
+	if cfg.Ingestor.MQType != "" && cfg.Ingestor.MQType != "nats" {
+		return fmt.Errorf("unsupported ingestor.mq_type, expected nats")
+	}
+	if cfg.OTel.Port < 1 || cfg.OTel.Port > 65535 || !validServiceHost(cfg.OTel.Host) {
+		return fmt.Errorf("invalid otel host or port")
+	}
+	if ratio := cfg.OTel.SampleRatio; math.IsNaN(ratio) || ratio < 0 || ratio > 1 {
+		return fmt.Errorf("otel.sample_ratio must be between 0 and 1")
+	}
 	globalConfig = &cfg
 
 	// Set default values for admin configuration if not configured

@@ -1,55 +1,25 @@
 package task
 
 import (
+	"math"
 	"testing"
 )
 
-// =============================================================================
-// GetEmbeddingTokenConsumption
-// =============================================================================
-
-func TestGetEmbeddingTokenConsumption_Int(t *testing.T) {
-	input := map[string]any{EmbeddingTokenConsumptionKey: 42}
-	result := GetEmbeddingTokenConsumption(input)
-	if result != 42 {
-		t.Errorf("got %d, want 42", result)
+func TestGetEmbeddingTokenConsumption(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		count int
+		valid bool
+	}{
+		{nil, 0, false}, {0, 0, true}, {123, 123, true}, {float64(123), 123, true},
+		{"123", 0, false}, {-1, 0, false}, {-1.0, 0, false}, {2.5, 0, false}, {true, 0, false}, {math.Inf(1), 0, false}, {math.NaN(), 0, false}, {math.MaxFloat64, 0, false},
+	} {
+		count, err := GetEmbeddingTokenConsumption(map[string]any{EmbeddingTokenConsumptionKey: tc.value})
+		if count != tc.count || (err == nil) != tc.valid {
+			t.Errorf("value %v returned %d, %v", tc.value, count, err)
+		}
 	}
-}
-
-func TestGetEmbeddingTokenConsumption_Float64(t *testing.T) {
-	input := map[string]any{EmbeddingTokenConsumptionKey: float64(42)}
-	result := GetEmbeddingTokenConsumption(input)
-	if result != 42 {
-		t.Errorf("got %d, want 42", result)
-	}
-}
-
-func TestGetEmbeddingTokenConsumption_MissingKey(t *testing.T) {
-	result := GetEmbeddingTokenConsumption(map[string]any{})
-	if result != 0 {
-		t.Errorf("got %d, want 0", result)
-	}
-}
-
-func TestGetEmbeddingTokenConsumption_NilMap(t *testing.T) {
-	result := GetEmbeddingTokenConsumption(nil)
-	if result != 0 {
-		t.Errorf("got %d, want 0", result)
-	}
-}
-
-func TestGetEmbeddingTokenConsumption_WrongType(t *testing.T) {
-	input := map[string]any{EmbeddingTokenConsumptionKey: "not a number"}
-	result := GetEmbeddingTokenConsumption(input)
-	if result != 0 {
-		t.Errorf("got %d, want 0", result)
-	}
-}
-
-func TestGetEmbeddingTokenConsumption_Zero(t *testing.T) {
-	input := map[string]any{EmbeddingTokenConsumptionKey: 0}
-	result := GetEmbeddingTokenConsumption(input)
-	if result != 0 {
-		t.Errorf("got %d, want 0", result)
+	if count, err := GetEmbeddingTokenConsumption(nil); count != 0 || err != nil {
+		t.Fatalf("missing key got %d, %v", count, err)
 	}
 }

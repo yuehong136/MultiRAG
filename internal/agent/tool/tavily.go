@@ -18,13 +18,18 @@ package tool
 
 import (
 	"context"
+	"crypto/sha1"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"strings"
-
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
+	"math/big"
+	"multirag/internal/tokenizer"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf8"
 )
 
 const tavilyToolName = "tavily"
@@ -123,15 +128,17 @@ type tavilyExtractEnvelope struct {
 // to https://api.tavily.com/search using the shared HTTPHelper and returns
 // the upstream `results` array as JSON.
 type TavilyTool struct {
-	helper *HTTPHelper
-	envKey func() string
+	defaults tavilyParams
+	helper   *HTTPHelper
+	envKey   func() string
 }
 
 // TavilyExtractTool is the Tavily Extract tool. It POSTs URLs to
 // https://api.tavily.com/extract and returns the upstream results array.
 type TavilyExtractTool struct {
-	helper *HTTPHelper
-	envKey func() string
+	defaults tavilyExtractParams
+	helper   *HTTPHelper
+	envKey   func() string
 }
 
 // NewTavilyTool uses the shared HTTP policy.
@@ -257,7 +264,7 @@ const tavilyEndpoint = "https://api.tavily.com/search"
 const tavilyExtractEndpoint = "https://api.tavily.com/extract"
 
 func (t *TavilyTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool.Option) (string, error) {
-	var p tavilyParams
+	p := t.defaults
 	if err := json.Unmarshal([]byte(argsJSON), &p); err != nil {
 		return tavilyErrJSON(fmt.Errorf("tavily: invalid arguments")),
 			fmt.Errorf("tavily: invalid arguments")
@@ -273,7 +280,10 @@ func (t *TavilyTool) InvokableRun(ctx context.Context, argsJSON string, _ ...too
 		p.SearchDepth = "basic"
 	}
 
-	apiKey := strings.TrimSpace(p.APIKey)
+	apiKey := strings.TrimSpace(t.defaults.APIKey)
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(p.APIKey)
+	}
 	if apiKey == "" {
 		apiKey = t.envKey()
 	}
@@ -324,7 +334,7 @@ func (t *TavilyTool) InvokableRun(ctx context.Context, argsJSON string, _ ...too
 }
 
 func (t *TavilyExtractTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool.Option) (string, error) {
-	var p tavilyExtractParams
+	p := t.defaults
 	if err := json.Unmarshal([]byte(argsJSON), &p); err != nil {
 		return tavilyExtractErrJSON(fmt.Errorf("tavily_extract: invalid arguments")),
 			fmt.Errorf("tavily_extract: invalid arguments")
@@ -341,7 +351,10 @@ func (t *TavilyExtractTool) InvokableRun(ctx context.Context, argsJSON string, _
 		p.Format = "markdown"
 	}
 
-	apiKey := strings.TrimSpace(p.APIKey)
+	apiKey := strings.TrimSpace(t.defaults.APIKey)
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(p.APIKey)
+	}
 	if apiKey == "" {
 		apiKey = t.envKey()
 	}
@@ -448,4 +461,174 @@ func defaultString(v, fallback string) string {
 		return fallback
 	}
 	return v
+}
+
+var tavilyNewlinePattern = regexp.MustCompile(`\n+`)
+
+var tavilyDataImagePattern = regexp.MustCompile(`!?\[[a-z]+\]\(data:image/png;base64,[ 0-9A-Za-z/_=+\-]+\)`)
+
+const tavilyPromptMaxTokens = 200000
+
+func (t *TavilyTool) ComponentSpec() ComponentSpec {
+	return ComponentSpec{
+		Inputs: map[string]string{
+			"query":           "Search query.",
+			"topic":           `Search topic: "general" or "news".`,
+			"include_domains": "Domains that search results must include.",
+			"exclude_domains": "Domains that search results must exclude.",
+		},
+		Outputs: map[string]string{
+			"formalized_content": "Rendered Tavily references for downstream prompts.",
+			"json":               "Raw Tavily result list.",
+		},
+		InputForm: map[string]any{
+			"query":           map[string]any{"name": "Query", "type": "line"},
+			"topic":           map[string]any{"name": "Topic", "type": "line"},
+			"include_domains": map[string]any{"name": "Include domains", "type": "line"},
+			"exclude_domains": map[string]any{"name": "Exclude domains", "type": "line"},
+		},
+	}
+}
+
+func (t *TavilyTool) BuildReferences(_ context.Context, envelope map[string]any) ([]map[string]any, []map[string]any) {
+	return buildTavilyReferences(envelope)
+}
+
+func (t *TavilyTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
+	results := envelopeSlice(envelope, "results")
+	chunks, _ := buildTavilyReferences(envelope)
+	return map[string]any{
+		"formalized_content": renderTavilyReferences(chunks, tavilyPromptMaxTokens),
+		"json":               results,
+	}
+}
+
+func buildTavilyReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
+	results := envelopeSlice(envelope, "results")
+	chunks := make([]map[string]any, 0, len(results))
+	docAggs := make([]map[string]any, 0, len(results))
+	for _, result := range results {
+		item, ok := result.(map[string]any)
+		if !ok {
+			continue
+		}
+		content := tavilyText(item["raw_content"])
+		if content == "" {
+			content = tavilyText(item["content"])
+		}
+		content = tavilyDataImagePattern.ReplaceAllString(content, "")
+		content = truncateTavilyRunes(content, 10000)
+		if content == "" {
+			continue
+		}
+		documentID := strconv.FormatInt(tavilyHashInt(content, 100000000), 10)
+		displayID := strconv.FormatInt(tavilyHashInt(documentID, 500), 10)
+		title := tavilyText(item["title"])
+		resultURL := tavilyText(item["url"])
+		score := item["score"]
+		chunks = append(chunks, map[string]any{
+			"id":            displayID,
+			"chunk_id":      documentID,
+			"content":       content,
+			"doc_id":        documentID,
+			"document_id":   documentID,
+			"docnm_kwd":     title,
+			"document_name": title,
+			"similarity":    score,
+			"score":         score,
+			"url":           resultURL,
+		})
+		docAggs = append(docAggs, map[string]any{
+			"doc_name": title,
+			"doc_id":   documentID,
+			"count":    1,
+			"url":      resultURL,
+		})
+	}
+	return chunks, docAggs
+}
+
+func renderTavilyReferences(chunks []map[string]any, maxTokens int) string {
+	usedTokens := 0
+	blocks := make([]string, 0, len(chunks))
+	for _, chunk := range chunks {
+		content := tavilyText(chunk["content"])
+		if content == "" {
+			continue
+		}
+		usedTokens += tokenizer.NumTokensFromString(content)
+		blocks = append(blocks, strings.Join([]string{
+			"\nID: " + tavilyText(chunk["id"]),
+			"├── Title: " + tavilyPromptField(chunk["document_name"]),
+			"├── URL: " + tavilyPromptField(chunk["url"]),
+			"└── Content:\n" + content,
+		}, "\n"))
+		if maxTokens > 0 && float64(maxTokens)*0.97 < float64(usedTokens) {
+			break
+		}
+	}
+	return strings.Join(blocks, "\n")
+}
+
+func tavilyText(value any) string {
+	if value == nil {
+		return ""
+	}
+	if text, ok := value.(string); ok {
+		return text
+	}
+	return fmt.Sprint(value)
+}
+
+func tavilyPromptField(value any) string {
+	return tavilyNewlinePattern.ReplaceAllString(tavilyText(value), " ")
+}
+
+func tavilyHashInt(value string, modulus int64) int64 {
+	digest := sha1.Sum([]byte(value))
+	number := new(big.Int).SetBytes(digest[:])
+	return new(big.Int).Mod(number, big.NewInt(modulus)).Int64()
+}
+
+func truncateTavilyRunes(value string, limit int) string {
+	if utf8.RuneCountInString(value) <= limit {
+		return value
+	}
+	return string([]rune(value)[:limit])
+}
+
+func (t *TavilyExtractTool) ComponentSpec() ComponentSpec {
+	return ComponentSpec{
+		Inputs: map[string]string{
+			"urls":          "The URLs to extract content from.",
+			"extract_depth": `Extraction depth: "basic" or "advanced".`,
+			"format":        `Output format: "markdown" or "text".`,
+		},
+		Outputs: map[string]string{
+			"json": "Raw Tavily Extract results.",
+		},
+		InputForm: map[string]any{
+			"urls":          map[string]any{"name": "URLs", "type": "line"},
+			"extract_depth": map[string]any{"name": "Extract depth", "type": "line"},
+			"format":        map[string]any{"name": "Format", "type": "line"},
+		},
+	}
+}
+
+func (t *TavilyExtractTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
+	return map[string]any{"json": envelopeSlice(envelope, "results")}
+}
+
+// WithAPIKey returns an isolated direct invocation without modifying the saved node.
+func (t *TavilyTool) WithAPIKey(key string) *TavilyTool {
+	copy := *t
+	copy.defaults.APIKey = key
+	return &copy
+}
+
+// WithAPIKey returns an isolated direct invocation without modifying the saved node.
+func (t *TavilyExtractTool) WithAPIKey(key string) *TavilyExtractTool {
+	copy := *t
+	copy.defaults.APIKey = key
+	return &copy
 }

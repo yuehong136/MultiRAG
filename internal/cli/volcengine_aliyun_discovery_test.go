@@ -75,7 +75,15 @@ func TestVolcEngineAliyunSupportedModelsCLIHTTP(t *testing.T) {
 				t.Fatal(err)
 			}
 			result, ok := response.(*CommonResponse)
-			want := []map[string]any{{"name": "model-b", "dimensions": nil, "max_dimension": nil, "max_tokens": nil, "model_types": nil, "thinking": nil}, {"name": "model-a", "dimensions": nil, "max_tokens": float64(0), "max_dimension": float64(0), "model_types": []any{}, "thinking": map[string]any{"default_value": false, "clear_thinking": false}}}
+			want := []map[string]any{
+				{"name": "model-b", "dimensions": nil, "max_dimension": nil, "max_tokens": nil, "model_types": nil, "thinking": nil},
+				{"name": "model-a", "dimensions": nil, "max_tokens": float64(0), "max_dimension": float64(0), "model_types": []any{}, "thinking": map[string]any{"default_value": false, "clear_thinking": false}},
+			}
+			if provider == "VolcEngine" {
+				// Ark defaults to chat when neither the live model nor the catalog supplies a type.
+				want[0]["model_types"] = []any{"chat"}
+				want[1]["model_types"] = []any{"chat"}
+			}
 			if !ok || !reflect.DeepEqual(result.Data, want) {
 				t.Fatalf("response = %#v", response)
 			}

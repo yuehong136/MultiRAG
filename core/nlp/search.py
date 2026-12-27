@@ -201,7 +201,7 @@ class Dealer:
         async with async_db_connection() as db:
             return await DocumentService.get_existing_ids_async(db, doc_ids)
 
-    async def _prune_deleted_chunks(self, sres: SearchResult, kb_ids: list[str] | None = None) -> SearchResult:
+    async def _prune_deleted_chunks(self, sres: SearchResult, kb_ids: list[str] | None = None, *, source_scope: tuple[str, str, str] | None = None) -> SearchResult:
         # Fallback for residual index chunks after their document SQL row is
         # removed. Physical cleanup still belongs to the document delete path;
         # retrieval only filters candidates with no verifiable parent. Dataset
@@ -211,8 +211,17 @@ class Dealer:
         fields = sres.field or {}
         doc_ids = [_chunk_scalar(chunk.get("doc_id")) for chunk_id in sres.ids if (chunk := fields.get(chunk_id)) and not _is_dataset_raptor_chunk(chunk) and _chunk_scalar(chunk.get("doc_id"))]
         summary_kb_ids = [_chunk_scalar(chunk.get("kb_id")) for chunk_id in sres.ids if (chunk := fields.get(chunk_id)) and _is_dataset_raptor_chunk(chunk)]
-        existing = await self._existing_doc_ids(doc_ids)
-        existing_kbs = await self._existing_kb_ids(summary_kb_ids)
+        if source_scope is not None:
+            from api.db.services.document_service import DocumentService
+
+            # Only verify this search window, before any passage can reach
+            # a reranker. A map lookup must never return dataset summaries.
+            async with async_db_connection() as db:
+                existing = await DocumentService.get_live_source_ids_async(db, *source_scope, doc_ids)
+            existing_kbs: set[str] = set()
+        else:
+            existing = await self._existing_doc_ids(doc_ids)
+            existing_kbs = await self._existing_kb_ids(summary_kb_ids)
         if kb_ids is not None:
             existing_kbs.intersection_update(kb_ids)
         ids = [
@@ -306,6 +315,10 @@ class Dealer:
             TAG_FLD,
         ]
         src: list[str] = list(req.get("fields", default_fields))
+        if req.get("source_read"):
+            src.extend(("removed_kwd", "toc_kwd"))
+            if self.dataStore.db_type() in ("milvus", "elasticsearch", "opensearch"):
+                src.append("compile_kwd")
         if self.dataStore.db_type() == "infinity":
             if "row_id()" not in src:
                 src.append("row_id()")
@@ -861,6 +874,9 @@ class Dealer:
         rank_feature: dict | None = None,
         search_mode: dict[str, Any] | None = None,
         kb_ids: list[str] | None = None,
+        chunk_ids: list[str] | None = None,
+        source_reader_id: str | None = None,
+        dataset_map_fallback: bool = False,
     ) -> dict[str, Any]:
         """
         Args:
@@ -875,7 +891,7 @@ class Dealer:
         ranks = {"total": 0, "chunks": [], "doc_aggs": {}}
         # Some storage adapters omit empty predicates. Preserve the explicit
         # empty selection before any query/embedding can broaden it.
-        if doc_ids == []:
+        if doc_ids == [] or chunk_ids == []:
             ranks["doc_aggs"] = []
             return ranks
         if not question:
@@ -903,6 +919,41 @@ class Dealer:
             "search_mode": search_mode,
         }
 
+        fallback_scope = None
+        if dataset_map_fallback:
+            from sqlalchemy import select
+
+            from api.db.db_models import Knowledgebase
+            from api.db.services.knowledgebase_service import KnowledgebaseService
+
+            tenants = [tenant_id] if isinstance(tenant_id, str) else tenant_id
+            if not source_reader_id or not kb_ids or len(kb_ids) != 1 or len(tenants) != 1 or doc_ids is not None or chunk_ids is not None:
+                raise ValueError("Dataset map fallback requires a reader and a single dataset binding")
+            fallback_scope = source_reader_id, tenants[0], kb_ids[0]
+            stmt = select(Knowledgebase.id).where(Knowledgebase.id == kb_ids[0], Knowledgebase.tenant_id == tenants[0], KnowledgebaseService._visibility_and_status_filter(source_reader_id))
+            async with async_db_connection() as db:
+                if await db.scalar(stmt) is None:
+                    ranks["doc_aggs"] = []
+                    return ranks
+            req["source_read"] = True
+        elif source_reader_id is not None or chunk_ids is not None:
+            from api.db.services.document_service import DocumentService
+
+            tenants = [tenant_id] if isinstance(tenant_id, str) else tenant_id
+            if not source_reader_id or not kb_ids or len(kb_ids) != 1 or len(tenants) != 1 or not doc_ids:
+                raise ValueError("Compiled sources require a reader and a single dataset binding")
+            async with async_db_connection() as db:
+                live = await DocumentService.get_live_source_ids_async(db, source_reader_id, tenants[0], kb_ids[0], doc_ids)
+            doc_ids = [doc for doc in doc_ids if doc in live]
+            if not doc_ids:
+                ranks["doc_aggs"] = []
+                return ranks
+            req["doc_ids"] = doc_ids
+            req["source_read"] = True
+            if chunk_ids is not None:
+                # An adjacent entity may have no lexical overlap with the question.
+                # Read exact IDs through the normal availability and metadata filters.
+                req.update(id=chunk_ids, question="", size=len(chunk_ids), page=1)
         idxnms = index_name(tenant_id, kb_names)
         if kb_ids is not None:
             if not kb_ids:
@@ -920,12 +971,32 @@ class Dealer:
 
         sres = await self.search(req, idxnms, search_kb_ids, embd_mdl, highlight=highlight, rank_feature=rank_feature)
         # Prune before either local scoring or an external reranker sees text.
-        sres = await self._prune_deleted_chunks(sres, kb_ids)
+        if fallback_scope is not None:
+            sres = await self._prune_deleted_chunks(sres, kb_ids, source_scope=fallback_scope)
+        else:
+            sres = await self._prune_deleted_chunks(sres, kb_ids)
         if not sres.ids:
             ranks["doc_aggs"] = []
             return ranks
 
-        if rerank_mdl and sres.total > 0:
+        if source_reader_id is not None:
+            for cid in sres.ids:
+                row = sres.field[cid]
+                if (
+                    (chunk_ids is not None and cid not in chunk_ids)
+                    or _chunk_scalar(row.get("kb_id")) not in (kb_ids or ())
+                    or (not dataset_map_fallback and _chunk_scalar(row.get("doc_id")) not in (doc_ids or ()))
+                    or row.get("available_int") not in (1, "1")
+                    or row.get("removed_kwd") not in (None, "", "N")
+                    or any(row.get(key) for key in ("knowledge_graph_kwd", "raptor_kwd", "compile_kwd", "toc_kwd"))
+                ):
+                    raise PermissionError("Invalid compiled source binding")
+        if chunk_ids is not None and not rerank_mdl:
+            # Preserve the publication's evidence order without inventing a
+            # lexical or vector score for an exact read.
+            sres.ids.sort(key=chunk_ids.index)
+            sim, tsim, vsim = [0.0] * len(sres.ids), None, None
+        elif rerank_mdl and sres.total > 0:
             sim, tsim, vsim = await thread_pool_exec(self.rerank_by_model, rerank_mdl, sres, question, 1 - vector_similarity_weight, vector_similarity_weight, rank_feature=rank_feature)
         else:
             # 使用实际的数据库类型判断
@@ -980,7 +1051,7 @@ class Dealer:
         sorted_idx = np.argsort(sim_np * -1, kind="stable")
 
         # When vector_similarity_weight is 0, similarity_threshold is not meaningful for term-only scores.
-        post_threshold = 0.0 if weight_dense <= 0 else similarity_threshold
+        post_threshold = 0.0 if weight_dense <= 0 or (chunk_ids is not None and not rerank_mdl) else similarity_threshold
 
         valid_idx = [int(i) for i in sorted_idx if sim_np[i] >= post_threshold]
         filtered_count = len(valid_idx)
@@ -990,7 +1061,7 @@ class Dealer:
             ranks["doc_aggs"] = []
             return ranks
 
-        begin = global_offset % RERANK_LIMIT
+        begin = global_offset if chunk_ids is not None else global_offset % RERANK_LIMIT
         end = begin + page_size
         page_idx = valid_idx[begin:end]
 

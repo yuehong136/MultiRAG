@@ -1,6 +1,8 @@
 package handler
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -14,7 +16,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"multirag/internal/common"
 	"multirag/internal/entity"
-	"multirag/internal/service"
 )
 
 type documentFileCall struct {
@@ -23,20 +24,20 @@ type documentFileCall struct {
 	session                                      *string
 }
 type fakeDocumentFileReader struct {
-	file  *service.DocumentFile
+	file  *docsvc.DocumentFile
 	err   error
 	calls []documentFileCall
 }
 
-func (f *fakeDocumentFileReader) GetDocumentPreview(_ context.Context, user, doc string, download bool) (*service.DocumentFile, error) {
+func (f *fakeDocumentFileReader) GetDocumentPreview(_ context.Context, user, doc string, download bool) (*docsvc.DocumentFile, error) {
 	f.calls = append(f.calls, documentFileCall{kind: "preview", user: user, document: doc, download: download})
 	return f.file, f.err
 }
-func (f *fakeDocumentFileReader) DownloadDocument(_ context.Context, tenant, dataset, doc string) (*service.DocumentFile, error) {
+func (f *fakeDocumentFileReader) DownloadDocument(_ context.Context, tenant, dataset, doc string) (*docsvc.DocumentFile, error) {
 	f.calls = append(f.calls, documentFileCall{kind: "sdk", user: tenant, dataset: dataset, document: doc})
 	return f.file, f.err
 }
-func (f *fakeDocumentFileReader) GetDocumentArtifact(_ context.Context, user, filename, run string, session *string) (*service.DocumentFile, error) {
+func (f *fakeDocumentFileReader) GetDocumentArtifact(_ context.Context, user, filename, run string, session *string) (*docsvc.DocumentFile, error) {
 	f.calls = append(f.calls, documentFileCall{kind: "artifact", user: user, filename: filename, run: run, session: session})
 	return f.file, f.err
 }
@@ -87,7 +88,7 @@ func TestDocumentFilesForwardUserAndDownloadPolicy(t *testing.T) {
 		if download {
 			path = "/documents/doc-1/download"
 		}
-		f := &fakeDocumentFileReader{file: &service.DocumentFile{Data: []byte("content"), FileName: "report.pdf", ContentType: "application/pdf"}}
+		f := &fakeDocumentFileReader{file: &docsvc.DocumentFile{Data: []byte("content"), FileName: "report.pdf", ContentType: "application/pdf"}}
 		response := documentFilesGET(documentFilesRouter(f, &entity.User{ID: "member"}, ""), path)
 		if response.Code != http.StatusOK || response.Body.String() != "content" || len(f.calls) != 1 || f.calls[0].user != "member" || f.calls[0].document != "doc-1" || f.calls[0].download != download {
 			t.Fatalf("status=%d body=%s calls=%+v", response.Code, response.Body.String(), f.calls)
@@ -108,8 +109,8 @@ func TestDocumentFilesErrorsAreOpaque(t *testing.T) {
 		status int
 		code   common.ErrorCode
 	}{
-		{service.ErrDocumentFileUnavailable, http.StatusNotFound, common.CodeDataError},
-		{service.ErrDocumentDownloadDenied, http.StatusForbidden, common.CodeForbidden},
+		{docsvc.ErrDocumentFileUnavailable, http.StatusNotFound, common.CodeDataError},
+		{docsvc.ErrDocumentDownloadDenied, http.StatusForbidden, common.CodeForbidden},
 		{errors.New("storage secret backend path"), http.StatusInternalServerError, common.CodeExceptionError},
 	} {
 		f := &fakeDocumentFileReader{err: tc.err}
@@ -134,7 +135,7 @@ func TestDocumentFilesErrorsAreOpaque(t *testing.T) {
 }
 func TestDocumentFilesPreserveEmptyAndJSONSource(t *testing.T) {
 	for _, data := range [][]byte{{}, []byte(`{"code":109,"message":"source data","data":null}`)} {
-		f := &fakeDocumentFileReader{file: &service.DocumentFile{Data: data, FileName: "source.json", ContentType: "application/json"}}
+		f := &fakeDocumentFileReader{file: &docsvc.DocumentFile{Data: data, FileName: "source.json", ContentType: "application/json"}}
 		response := documentFilesGET(documentFilesRouter(f, &entity.User{ID: "member"}, ""), "/documents/doc/download")
 		if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), data) || response.Header().Get("Content-Type") != "application/json" {
 			t.Fatalf("source changed: %d %s", response.Code, response.Body.String())
@@ -153,7 +154,7 @@ func TestDocumentFilesSafeDisposition(t *testing.T) {
 		{"source.txt", "application/xhtml+xml", true},
 		{"source.txt", "Text/HTML; charset=utf-8", true},
 	} {
-		f := &fakeDocumentFileReader{file: &service.DocumentFile{Data: []byte("data"), FileName: tc.name, ContentType: tc.mime}}
+		f := &fakeDocumentFileReader{file: &docsvc.DocumentFile{Data: []byte("data"), FileName: tc.name, ContentType: tc.mime}}
 		response := documentFilesGET(documentFilesRouter(f, &entity.User{ID: "member"}, ""), "/documents/doc/preview")
 		value := response.Header().Get("Content-Disposition")
 		if response.Code != http.StatusOK || !strings.Contains(value, "filename*=UTF-8''") || strings.ContainsAny(value, "\r\n\"") || response.Header().Get("X-Evil") != "" {
@@ -179,7 +180,7 @@ func TestDocumentArtifactPreservesJSONAndQuotedFilename(t *testing.T) {
 	const filename = "0123456789abcdef0123456789abcdef.json"
 	const runID = "fedcba9876543210fedcba9876543210"
 	data := []byte(`{"code":109,"message":"artifact source","data":null}`)
-	f := &fakeDocumentFileReader{file: &service.DocumentFile{Data: data, FileName: filename, ContentType: "application/json"}}
+	f := &fakeDocumentFileReader{file: &docsvc.DocumentFile{Data: data, FileName: filename, ContentType: "application/json"}}
 	response := documentFilesGET(documentFilesRouter(f, &entity.User{ID: "owner"}, ""), "/documents/artifact/"+filename+"?run_id="+runID)
 	if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), data) || response.Header().Get("Content-Type") != "application/json" {
 		t.Fatalf("artifact source changed: status=%d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
@@ -209,7 +210,7 @@ func TestDocumentArtifactRejectsMalformedAndDuplicateScope(t *testing.T) {
 }
 func TestDocumentArtifactForwardsExactScope(t *testing.T) {
 	for _, query := range []string{"run_id=run-1", "run_id=run-1&session_id=", "run_id=run-1&session_id=session-1"} {
-		f := &fakeDocumentFileReader{file: &service.DocumentFile{Data: []byte("artifact"), FileName: "file.json", ContentType: "application/json"}}
+		f := &fakeDocumentFileReader{file: &docsvc.DocumentFile{Data: []byte("artifact"), FileName: "file.json", ContentType: "application/json"}}
 		response := documentFilesGET(documentFilesRouter(f, &entity.User{ID: "owner"}, ""), "/documents/artifact/file.json?"+query)
 		if response.Code != http.StatusOK || len(f.calls) != 1 {
 			t.Fatalf("status=%d calls=%+v", response.Code, f.calls)
@@ -235,7 +236,7 @@ func TestDocumentArtifactForwardsExactScope(t *testing.T) {
 }
 func TestDocumentSDKRequiresAndForwardsTokenTenant(t *testing.T) {
 	for _, tenant := range []string{"", "token-tenant"} {
-		f := &fakeDocumentFileReader{file: &service.DocumentFile{Data: []byte("sdk"), FileName: "doc.pdf", ContentType: "application/pdf"}}
+		f := &fakeDocumentFileReader{file: &docsvc.DocumentFile{Data: []byte("sdk"), FileName: "doc.pdf", ContentType: "application/pdf"}}
 		response := documentFilesGET(documentFilesRouter(f, &entity.User{ID: "different-user"}, tenant), "/datasets/dataset-1/documents/doc-1")
 		assertDocumentFilePrivate(t, response)
 		if tenant == "" {

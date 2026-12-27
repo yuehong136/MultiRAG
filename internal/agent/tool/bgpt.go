@@ -18,14 +18,19 @@ package tool
 
 import (
 	"context"
+	"crypto/sha1"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"strings"
-	"time"
-
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
+	"math/big"
+	"multirag/internal/tokenizer"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
 )
 
 const bgptToolName = "bgpt_search"
@@ -229,4 +234,149 @@ func (b *BGPTTool) WithAPIKey(key string) *BGPTTool {
 	copy := *b
 	copy.defaults.APIKey = key
 	return &copy
+}
+
+var bgptNewlinePattern = regexp.MustCompile(`\n+`)
+
+var bgptDataImagePattern = regexp.MustCompile(`!?\[[a-z]+\]\(data:image/png;base64,[ 0-9A-Za-z/_=+\-]+\)`)
+
+const bgptPromptMaxTokens = 200000
+
+func (b *BGPTTool) ComponentSpec() ComponentSpec {
+	return ComponentSpec{
+		Inputs: map[string]string{
+			"query":     "Scientific search query.",
+			"days_back": "Optional recency filter in days.",
+			"top_n":     "Maximum number of results.",
+		},
+		Outputs: map[string]string{
+			"formalized_content": "Rendered scientific paper references for downstream prompts.",
+			"json":               "Raw BGPT result list.",
+		},
+		InputForm: map[string]any{
+			"query": map[string]any{"name": "Query", "type": "line"},
+		},
+	}
+}
+
+func (b *BGPTTool) BuildReferences(_ context.Context, envelope map[string]any) ([]map[string]any, []map[string]any) {
+	return buildBGPTReferences(envelope)
+}
+
+func (b *BGPTTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
+	results := envelopeSlice(envelope, "results")
+	chunks, _ := buildBGPTReferences(envelope)
+	return map[string]any{
+		"formalized_content": renderBGPTReferences(chunks, bgptPromptMaxTokens),
+		"json":               results,
+	}
+}
+
+func buildBGPTReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
+	results := envelopeSlice(envelope, "results")
+	chunks := make([]map[string]any, 0, len(results))
+	docAggs := make([]map[string]any, 0, len(results))
+	for _, result := range results {
+		paper, ok := result.(map[string]any)
+		if !ok {
+			continue
+		}
+		content := bgptDataImagePattern.ReplaceAllString(formatBGPTPaper(paper), "")
+		content = truncateBGPTRunes(content, 10000)
+		if content == "" {
+			continue
+		}
+		documentID := strconv.FormatInt(bgptHashInt(content, 100000000), 10)
+		displayID := strconv.FormatInt(bgptHashInt(documentID, 500), 10)
+		title := bgptFirstField(paper, "title")
+		if title == "-" {
+			title = "Untitled"
+		}
+		resultURL := bgptFirstField(paper, "url", "doi")
+		if resultURL == "-" {
+			resultURL = ""
+		}
+		chunks = append(chunks, map[string]any{
+			"id":            displayID,
+			"chunk_id":      documentID,
+			"content":       content,
+			"doc_id":        documentID,
+			"document_id":   documentID,
+			"docnm_kwd":     title,
+			"document_name": title,
+			"similarity":    1,
+			"score":         1,
+			"url":           resultURL,
+		})
+		docAggs = append(docAggs, map[string]any{"doc_name": title, "doc_id": documentID, "count": 1, "url": resultURL})
+	}
+	return chunks, docAggs
+}
+
+func formatBGPTPaper(paper map[string]any) string {
+	lines := []string{
+		"Title: " + bgptFirstField(paper, "title"),
+		"Authors: " + bgptFirstField(paper, "authors"),
+		"Journal: " + bgptFirstField(paper, "journal"),
+		"Year: " + bgptFirstField(paper, "year"),
+		"DOI: " + bgptFirstField(paper, "doi"),
+		"Abstract: " + bgptFirstField(paper, "abstract"),
+		"Methods: " + bgptFirstField(paper, "methods_and_experimental_techniques", "methods"),
+		"Sample size / population: " + bgptFirstField(paper, "sample_size_and_population_characteristics", "sample_size_and_population", "sample_size"),
+		"Results: " + bgptFirstField(paper, "results_and_conclusions", "results"),
+		"Limitations: " + bgptFirstField(paper, "paper_limitations_and_biases", "limitations"),
+		"Conflicts of interest: " + bgptFirstField(paper, "conflict_of_interest_statements", "conflict_of_interest"),
+		"Data availability: " + bgptFirstField(paper, "data_availability_statements", "data_availability"),
+		"Blind spots: " + bgptFirstField(paper, "study_blindspots", "blind_spots"),
+		"How to falsify: " + bgptFirstField(paper, "how_to_falsify", "falsify"),
+	}
+	return strings.Join(lines, "\n")
+}
+
+func bgptFirstField(paper map[string]any, keys ...string) string {
+	for _, key := range keys {
+		value, ok := paper[key]
+		if !ok || value == nil {
+			continue
+		}
+		text := strings.TrimSpace(fmt.Sprint(value))
+		if text != "" {
+			return text
+		}
+	}
+	return "-"
+}
+
+func renderBGPTReferences(chunks []map[string]any, maxTokens int) string {
+	usedTokens := 0
+	blocks := make([]string, 0, len(chunks))
+	for _, chunk := range chunks {
+		content := fmt.Sprint(chunk["content"])
+		block := strings.Join([]string{
+			"\nID: " + fmt.Sprint(chunk["id"]),
+			"├── Title: " + bgptNewlinePattern.ReplaceAllString(fmt.Sprint(chunk["document_name"]), " "),
+			"├── URL: " + bgptNewlinePattern.ReplaceAllString(fmt.Sprint(chunk["url"]), " "),
+			"└── Content:\n" + content,
+		}, "\n")
+		blockTokens := tokenizer.NumTokensFromString(block)
+		if maxTokens > 0 && float64(usedTokens+blockTokens) > float64(maxTokens)*0.97 {
+			break
+		}
+		usedTokens += blockTokens
+		blocks = append(blocks, block)
+	}
+	return strings.Join(blocks, "\n")
+}
+
+func bgptHashInt(value string, modulus int64) int64 {
+	digest := sha1.Sum([]byte(value))
+	number := new(big.Int).SetBytes(digest[:])
+	return new(big.Int).Mod(number, big.NewInt(modulus)).Int64()
+}
+
+func truncateBGPTRunes(value string, limit int) string {
+	if utf8.RuneCountInString(value) <= limit {
+		return value
+	}
+	return string([]rune(value)[:limit])
 }

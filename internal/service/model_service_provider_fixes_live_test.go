@@ -52,7 +52,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 		projectRoot = "."
 	}
 	t.Chdir(projectRoot)
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {
@@ -78,7 +78,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal("independent database connection failed")
 	}
 	t.Cleanup(func() { readback.Close() })
-	tables := []string{"tenant_model", "tenant_model_instance", "tenant_model_provider", "t_ai_user_tenants", "t_ai_users"}
+	tables := []string{"tenant_model", "tenant_model_instance", "tenant_model_provider", "t_ai_user_tenants", "t_ai_tenants", "t_ai_users"}
 	for _, table := range tables {
 		var count int
 		if err := readback.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
@@ -95,7 +95,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 				t.Error("independent SQL cleanup readback", table, count, err)
 			}
 		}
-		t.Log("independent SQL readback: five owned tables empty")
+		t.Log("independent SQL readback: six owned tables empty")
 	})
 	if err := server.InitVariables(nil); err != nil {
 		t.Fatal(err)
@@ -149,6 +149,9 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 		if err := dao.DB.Create(&entity.User{ID: id, Email: email, Nickname: id, Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
+		if err := dao.DB.Create(&entity.Tenant{ID: id + "-tenant", Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
 		if err := dao.DB.Create(&entity.UserTenant{ID: id, UserID: id, TenantID: id + "-tenant", Role: "owner", InvitedBy: id, Status: &active}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -162,7 +165,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 	app := gin.New()
 	app.Use(gin.Recovery())
 	svc := service.NewModelProviderService()
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil, nil, nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil, nil, nil)
 	routes.Setup(app)
 	api := bind("application", app)
 	apiURL, _ := url.Parse(api.URL)

@@ -324,6 +324,7 @@ def test_actual_web_search_defaults_and_azure_static_crud(
 
         async def async_chat_streamly_delta(self, _system: str, _messages: list[dict[str, Any]], _config: dict[str, Any]) -> AsyncIterator[str]:
             assert self.db is None, "The run_sync facade escaped detached_bundle"
+            assert _config["thinking"] == "disabled" and _config["temperature"] == 0.1
             generation_calls.append(search_id)
             yield "<think>controlled</think>"
             yield "Visible controlled answer"

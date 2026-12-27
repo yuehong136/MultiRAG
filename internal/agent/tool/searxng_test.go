@@ -20,10 +20,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
+	"multirag/internal/tokenizer"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -248,4 +251,102 @@ func newLocalSearXNGTool(t *testing.T, defaults searxngParams) *SearXNGTool {
 		return parsed.Hostname(), ip, nil
 	}
 	return searchTool
+}
+
+func TestSearXNGComponentContractReferencesAndOutputs(t *testing.T) {
+	t.Parallel()
+
+	tool := NewSearXNGTool()
+	spec := tool.ComponentSpec()
+	for _, input := range []string{"query", "searxng_url"} {
+		if _, ok := spec.Inputs[input]; !ok {
+			t.Fatalf("component inputs missing %s: %#v", input, spec.Inputs)
+		}
+	}
+	for _, output := range []string{"formalized_content", "json"} {
+		if _, ok := spec.Outputs[output]; !ok {
+			t.Fatalf("component outputs missing %s: %#v", output, spec.Outputs)
+		}
+	}
+	serverURL := spec.InputForm["searxng_url"].(map[string]any)
+	if serverURL["placeholder"] != "http://localhost:4000" {
+		t.Fatalf("searxng_url input form = %#v", serverURL)
+	}
+
+	content := "RAGFlow content ![img](data:image/png;base64,AAAA) remains"
+	envelope := map[string]any{"results": []any{
+		map[string]any{"title": "RAGFlow\nDocs", "url": "https://ragflow.io", "content": content, "engine": "bing", "score": 0.9},
+		map[string]any{"title": "Empty", "url": "https://example.com", "content": ""},
+	}}
+	chunks, docAggs := tool.BuildReferences(context.Background(), envelope)
+	if len(chunks) != 1 || len(docAggs) != 1 {
+		t.Fatalf("references = %#v / %#v", chunks, docAggs)
+	}
+	cleaned := "RAGFlow content  remains"
+	documentID := hashSearXNGString(cleaned, 100000000)
+	referenceID := hashSearXNGString(strconv.Itoa(documentID), 500)
+	if documentID != 93760153 || referenceID != 491 {
+		t.Fatalf("hash parity = %d/%d, want Python 93760153/491", documentID, referenceID)
+	}
+	if chunks[0]["document_id"] != strconv.Itoa(documentID) || chunks[0]["id"] != strconv.Itoa(referenceID) || chunks[0]["content"] != cleaned {
+		t.Fatalf("reference chunk = %#v", chunks[0])
+	}
+
+	outputs := tool.BuildComponentOutputs(envelope)
+	results, ok := outputs["json"].([]any)
+	if !ok || len(results) != 2 || results[0].(map[string]any)["engine"] != "bing" {
+		t.Fatalf("json output lost raw fields: %#v", outputs["json"])
+	}
+	formalized := outputs["formalized_content"].(string)
+	for _, want := range []string{
+		"ID: " + strconv.Itoa(referenceID),
+		"Title: RAGFlow Docs",
+		"URL: https://ragflow.io",
+		"Content:\n" + cleaned,
+	} {
+		if !strings.Contains(formalized, want) {
+			t.Fatalf("formalized_content missing %q: %s", want, formalized)
+		}
+	}
+	if _, exists := envelope["chunks"]; exists {
+		t.Fatalf("component conversion mutated envelope: %#v", envelope)
+	}
+}
+
+func TestRenderSearXNGReferencesStopsBeforeOverBudgetBlock(t *testing.T) {
+	t.Parallel()
+
+	chunks := []map[string]any{
+		{"id": "1", "document_name": "First", "url": "https://first.example", "content": "first reference content"},
+		{"id": "2", "document_name": "Second", "url": "https://second.example", "content": "second reference content"},
+	}
+	firstBlock := renderSearXNGReferences(chunks[:1], 0)
+	firstTokens := tokenizer.NumTokensFromString(firstBlock)
+	maxTokens := (firstTokens*100 + 96) / 97
+	if got := renderSearXNGReferences(chunks, maxTokens); got != firstBlock {
+		t.Fatalf("rendered = %q, want only first block %q", got, firstBlock)
+	}
+	if got := renderSearXNGReferences(chunks, 1); got != "" {
+		t.Fatalf("over-budget first block was appended: %q", got)
+	}
+	if got := renderSearXNGReferences(chunks, 0); !strings.Contains(got, "Title: First") || !strings.Contains(got, "Title: Second") {
+		t.Fatalf("unlimited rendering dropped blocks: %q", got)
+	}
+}
+
+func TestSearXNGPromptCountsLabelsAndRejectsCrossingBlock(t *testing.T) {
+	t.Parallel()
+	chunks := []map[string]any{
+		{"id": "1", "content": "small content"},
+		{"id": "2", "content": strings.Repeat("cross the token budget ", 50)},
+		{"id": "3", "content": "must not render"},
+	}
+	first := renderSearXNGReferences(chunks[:1], 0)
+	maxTokens := int(math.Ceil(float64(tokenizer.NumTokensFromString(first)) / 0.97))
+	if got := renderSearXNGReferences(chunks, maxTokens); got != first || !strings.Contains(first, "ID: 1") {
+		t.Fatalf("crossing or later block rendered: %q", got)
+	}
+	if got := renderSearXNGReferences(chunks, maxTokens-1); got != "" {
+		t.Fatalf("oversized header/content should not be partially rendered: %q", got)
+	}
 }

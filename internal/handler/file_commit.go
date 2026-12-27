@@ -1,6 +1,8 @@
 package handler
 
 import (
+	filesvc "multirag/internal/service/file"
+
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,12 +14,11 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/service"
 )
 
-type FileCommitHandler struct{ service *service.FileCommitService }
+type FileCommitHandler struct{ service *filesvc.FileCommitService }
 
-func NewFileCommitHandler(s *service.FileCommitService) *FileCommitHandler {
+func NewFileCommitHandler(s *filesvc.FileCommitService) *FileCommitHandler {
 	return &FileCommitHandler{service: s}
 }
 
@@ -33,7 +34,7 @@ func RegisterFileCommitRoutes(group *gin.RouterGroup, h *FileCommitHandler) {
 	group.GET("/files/:id/versions", func(c *gin.Context) { h.serve(c, "files", c.Param("id"), "versions") })
 }
 func commitHTTPError(c *gin.Context, err error) {
-	var failure *service.FileCommitError
+	var failure *filesvc.FileCommitError
 	if errors.As(err, &failure) {
 		common.ResponseWithHttpCodeData(c, failure.Status, common.ErrorCode(failure.Status), nil, failure.Message)
 		return
@@ -89,6 +90,35 @@ func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
 		if db == nil {
 			db = dao.DB
 		}
+		page, size, desc := 1, 15, true
+		if action == "history" {
+			if raw, ok := c.GetQuery("page"); ok {
+				page, err = strconv.Atoi(raw)
+			}
+			if err == nil {
+				if raw, ok := c.GetQuery("page_size"); ok {
+					size, err = strconv.Atoi(raw)
+				}
+			}
+			if raw, ok := c.GetQuery("desc"); err == nil && ok {
+				desc, err = strconv.ParseBool(raw)
+			}
+			if err != nil || page < 1 || page > 10000000 || size < 1 || size > 100 {
+				common.ResponseWithHttpCodeData(c, 422, 422, nil, "Invalid pagination")
+				return
+			}
+		}
+		if prefix == "datasets" && (action == "history" || action == "detail") {
+			revision, lookupErr := svc.CompilationCommit(ctx, user.ID, id, c.Param("commit_id"), c.Query("slug"), page, size, desc)
+			if lookupErr != nil {
+				commitHTTPError(c, lookupErr)
+				return
+			}
+			if revision != nil {
+				common.SuccessWithData(c, revision, "success")
+				return
+			}
+		}
 		var folder *entity.File
 		folder, err = svc.Resolve(ctx, db, prefix, id, user.ID, false, false)
 		if err != nil {
@@ -98,23 +128,6 @@ func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
 		d := dao.FileCommitDAO{DB: db, TenantID: folder.TenantID, FolderID: folder.ID}
 		switch action {
 		case "history":
-			page, size := 1, 15
-			if raw, ok := c.GetQuery("page"); ok {
-				page, err = strconv.Atoi(raw)
-			}
-			if err == nil {
-				if raw, ok := c.GetQuery("page_size"); ok {
-					size, err = strconv.Atoi(raw)
-				}
-			}
-			desc := true
-			if raw, ok := c.GetQuery("desc"); ok {
-				desc, err = strconv.ParseBool(raw)
-			}
-			if err != nil || page < 1 || page > 10000000 || size < 1 || size > 100 {
-				common.ResponseWithHttpCodeData(c, 422, 422, nil, "Invalid pagination")
-				return
-			}
 			var commits []entity.FileCommit
 			var total int64
 			commits, total, err = d.List(ctx, page, size, desc)
@@ -131,7 +144,7 @@ func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
 				after, err = svc.Get(ctx, folder, c.Query("to"))
 			}
 			if err == nil {
-				data = service.DiffSnapshotStates(before.TreeState, after.TreeState)
+				data = filesvc.DiffSnapshotStates(before.TreeState, after.TreeState)
 			}
 		default:
 			var commit *entity.FileCommit
@@ -139,7 +152,7 @@ func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
 			if err == nil {
 				switch action {
 				case "tree":
-					data, err = service.SnapshotTree(commit.TreeState, folder.ID)
+					data, err = filesvc.SnapshotTree(commit.TreeState, folder.ID)
 				case "content":
 					var b []byte
 					b, err = svc.Content(ctx, commit, c.Param("file_id"))

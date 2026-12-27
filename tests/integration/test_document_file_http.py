@@ -14,7 +14,7 @@ import requests
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from api.db.db_models import APIToken, Document, File, File2Document, Knowledgebase, Tenant, UserCanvas, UserTenant
+from api.db.db_models import API4Conversation, APIToken, Document, File, File2Document, Knowledgebase, Tenant, UserCanvas, UserTenant
 from tests.support.runtime_upload import read_object
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
 from tests.support.web_consumer import tsx_runner
@@ -391,16 +391,21 @@ def test_retired_document_and_chunk_put_remain_unregistered(document_files: dict
 def test_agentbot_attachment_rejects_unavailable_objects_and_preserves_json(document_files: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     env = document_files
     owner, shared_owner = env["owners"]
-    first, foreign, missing, token, key = (uuid4().hex for _ in range(5))
+    first, foreign, missing, token, key, session_id = (uuid4().hex for _ in range(6))
     headers = {"Authorization": f"Bearer {token}"}
     payload = b'{"code":102,"message":"user data","data":null}'
 
     def fetch(agent_id: str, attachment_id: str) -> requests.Response:
-        return requests.get(f"{env['base']}/api/v1/agentbots/{agent_id}/attachments/{attachment_id}?ext=json", headers=headers, timeout=15)
+        return requests.get(f"{env['base']}/api/v1/agentbots/{agent_id}/attachments/{attachment_id}?ext=json", params={"session_id": session_id}, headers=headers, timeout=15)
 
     try:
         with Session(env["engine"]) as db:
             db.add_all([UserCanvas(id=first, user_id=shared_owner), UserCanvas(id=foreign, user_id=owner)])
+            db.add(
+                API4Conversation(
+                    id=session_id, dialog_id=first, user_id=shared_owner, source="agent", message=[{"role": "assistant", "downloads": [{"doc_id": item, "shared": True} for item in (key, missing)]}]
+                )
+            )
             db.execute(sa.update(APIToken).where(APIToken.token == env["api_key"]).values(beta=token))
             db.commit()
         storage = env["storage_adapter"]
@@ -424,10 +429,12 @@ def test_agentbot_attachment_rejects_unavailable_objects_and_preserves_json(docu
         assert response.status_code == 500 and "private storage details" not in response.text
     finally:
         with Session(env["engine"]) as db:
+            db.execute(sa.delete(API4Conversation).where(API4Conversation.id == session_id))
             db.execute(sa.delete(UserCanvas).where(UserCanvas.id.in_([first, foreign])))
             db.execute(sa.update(APIToken).where(APIToken.token == env["api_key"]).values(beta=None))
             db.commit()
         with env["engine"].connect() as db:
+            assert db.scalar(sa.select(API4Conversation.id).where(API4Conversation.id == session_id)) is None
             assert db.scalar(sa.select(sa.func.count()).select_from(UserCanvas).where(UserCanvas.id.in_([first, foreign]))) == 0
             assert db.scalar(sa.select(APIToken.beta).where(APIToken.token == env["api_key"])) is None
 
@@ -505,3 +512,17 @@ def test_agent_attachment_preview_is_scoped_to_the_authenticated_namespace(docum
         assert response.status_code == 200 and response.headers["Content-Disposition"].startswith("attachment")
         assert response.headers["X-Content-Type-Options"] == "nosniff" and "X-Test" not in response.headers
     assert snapshot(env) == before
+
+
+def test_document_legacy_metadata_survives_download(document_files: dict[str, Any]) -> None:
+    env = document_files
+    doc_id = env["docs"]["own"]
+    historical = {"flag": False, "nested": {"number": 0}, "tags": ["合同", "schema"]}
+    with env["engine"].begin() as db:
+        assert db.scalar(sa.select(Document.meta_fields).where(Document.id == doc_id)) == {}
+        db.execute(sa.update(Document).where(Document.id == doc_id).values(meta_fields=historical))
+    response = request_file(env, f"/api/v1/documents/{doc_id}/download")
+    assert response.status_code == 200 and response.content == b"own\x00 bytes"
+    with Session(env["engine"]) as reader:
+        assert reader.get(Document, doc_id).meta_fields == historical
+        assert reader.get(Document, env["docs"]["empty"]).meta_fields == {}

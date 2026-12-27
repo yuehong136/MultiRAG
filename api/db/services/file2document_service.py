@@ -252,7 +252,6 @@ class File2DocumentService(CommonService):
     ) -> Document | None:
         """Commit a new document, KB count and source mapping as one transaction."""
         from api.db.services import duplicate_name
-        from api.db.services.file_service import FileService
 
         copied_key: str | None = None
         try:
@@ -283,7 +282,7 @@ class File2DocumentService(CommonService):
                 # No source-dependent name/parser/content address is consumed
                 # until the locked File matches the caller's snapshot.
                 filename = duplicate_name(existing_name, name=file.name, kb_id=kb.id)
-                doc.parser_id = FileService.get_parser(file.type, filename, kb.parser_id)
+                doc.parser_id = kb.parser_id
                 doc.pipeline_id = kb.pipeline_id
                 doc.parser_config = copy.deepcopy(kb.parser_config)
                 doc.type, doc.name, doc.location, doc.size = file.type, filename, file.location, file.size

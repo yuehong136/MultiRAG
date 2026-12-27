@@ -76,10 +76,10 @@ Skills Space 应在自己的持久 operation 中维护授权后的资源清单�
 
 ## Dataset 文档删除的整批预检
 
-`DELETE /api/v1/datasets/{dataset_id}/documents` 保留独立合同：
-`ids` 与 `delete_all=true` 必须提供其一，非空 `ids` 与 `delete_all=true` 互斥。
-`delete_all` 只接受 JSON 布尔值；字符串 `"true"`、`"false"` 和数字 `0`、`1`
-返回 HTTP 422，在访问或删除服务执行前拒绝，避免类型强制转换触发全量删除。
+`DELETE /api/v1/datasets/{dataset_id}/documents` 要求提供非空 `ids` 或 `delete_all=true`。
+选择全删时必须省略 `ids`。即使传 `[]` 或 `null` 也会收到 `code=102`。
+`delete_all` 只接受 JSON 布尔值。未知字段（如 `doc_ids`）、字符串 `"true"`、`"false"`
+和数字 `0`、`1` 会在服务调用前返回 HTTP 422。
 先检查 dataset 可访问性，再将整批 ID 与该 dataset 的文档集合比较；包含任一不存在、
 同 owner 的其他 dataset 或其他 owner 的文档 ID，整批 `code=102`，不进入删除链。
 此预检拒绝没有文件/对象/关联文档/索引/任务/元数据/计数的删除副作用。
@@ -90,11 +90,9 @@ Skills Space 应在自己的持久 operation 中维护授权后的资源清单�
 不依靠 UUID 格式判定权限。重复 ID 只删除、计数一次；这个合同不改变其他请求的 UUID 校验。
 该预检合同不等于后续合法请求中的跨存储删除原子性保证。
 
-Web 文档页通过 `useDeleteDocument(datasetId)` 调用该 REST 入口。现有回退
-`POST /v1/document/rm` 接收 `doc_id: string[]`，也接受非 UUID 并去重；它没有 dataset
-参数，逐项校验文档存在、dataset 有效、用户属于 dataset 的 `tenant_id` 且角色为
-owner/admin/normal，全部通过才删除。不能用 `created_by` 代替所属 tenant。
-任一项无权限或不存在时整批 `retcode=109`；成功仍为 `code=0,data=true`。
+Web 文档页通过 `useDeleteDocument(datasetId)` 调用该 REST 入口。前端先按 ID 去重，
+仅当返回的 `deleted` 与唯一 ID 数量相等时提示成功。缺少知识库 ID 或选择为空时不发请求。
+`POST /v1/document/rm` 已移除。路由报错或响应缺失计数时，Web 提示失败且不重发删除。
 
 旧 `DELETE /v1/dataset/{dataset_id}/documents/{document_id}` 先校验 dataset 权限，
 再验证文档的 `kb_id` 与路径 dataset 一致，之后才初始化文件目录或进入删除服务。

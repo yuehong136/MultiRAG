@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"multirag/internal/agent/canvas"
+	"multirag/internal/agent/runtime"
 )
 
 // TestMessage_ResolveTemplate asserts the canonical {{sys.x}} substitution
@@ -50,7 +51,7 @@ func TestMessage_ResolveTemplate(t *testing.T) {
 }
 
 // TestMessage_Stream confirms the Stream() contract: the returned channel
-// receives the resolved content and a completion frame, then closes.
+// receives the resolved content once and closes without a workflow marker.
 func TestMessage_Stream(t *testing.T) {
 	c, _ := NewMessageComponent(nil)
 	state := canvas.NewCanvasState("run-2", "task-2")
@@ -68,17 +69,14 @@ func TestMessage_Stream(t *testing.T) {
 	if !ok {
 		t.Fatal("expected at least one chunk on the channel, got none (channel closed early)")
 	}
-	if done := <-ch; done["done"] != true {
-		t.Fatalf("completion frame = %v", done)
-	}
 	if _, open := <-ch; open {
 		t.Error("Stream channel should close after completion")
 	}
 	if got, _ := ev["content"].(string); got != "hi alice" {
 		t.Errorf("chunk[content]: got %q, want %q", got, "hi alice")
 	}
-	if n, _ := ev["streamed_chunks"].(int); n != 1 {
-		t.Errorf("chunk[streamed_chunks]: got %v, want 1", ev["streamed_chunks"])
+	if _, present := ev["streamed_chunks"]; present || ev["done"] != nil || ev["thinking"] != "" {
+		t.Fatalf("unexpected message frame: %v", ev)
 	}
 }
 
@@ -102,3 +100,121 @@ func TestMessage_NoTemplate(t *testing.T) {
 // readability at the test call sites (also defined in begin_test.go).
 // Same package → same symbol; defining it twice is a compile error,
 // so the canonical declaration lives in begin_test.go.
+
+func TestMessage_FormalizedContentFallback(t *testing.T) {
+	c, _ := NewMessageComponent(nil)
+	state := canvas.NewCanvasState("run-5", "task-5")
+	ctx := withStateForTest(context.Background(), state)
+
+	out, err := c.Invoke(ctx, map[string]any{
+		"formalized_content": "retrieved answer",
+		"_created_time":      "2026-07-15T00:00:00Z",
+		"_elapsed_time":      0.01,
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got, _ := out["content"].(string); got != "retrieved answer" {
+		t.Errorf("content: got %q, want %q", got, "retrieved answer")
+	}
+}
+func TestMessage_SingleStringFallback(t *testing.T) {
+	c, _ := NewMessageComponent(nil)
+	state := canvas.NewCanvasState("run-6", "task-6")
+	ctx := withStateForTest(context.Background(), state)
+
+	out, err := c.Invoke(ctx, map[string]any{
+		"value":         "single upstream text",
+		"_elapsed_time": 0.01,
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got, _ := out["content"].(string); got != "single upstream text" {
+		t.Errorf("content: got %q, want %q", got, "single upstream text")
+	}
+}
+
+func TestMessage_FallbackTreatsExcerptsAsLiteralData(t *testing.T) {
+	c, _ := NewMessageComponent(nil)
+	state := canvas.NewCanvasState("run", "task")
+	state.SetSys("query", "private")
+	ctx := withStateForTest(t.Context(), state)
+	literal := "excerpt {sys.query} {{sys.query}}"
+	for _, tc := range []struct {
+		input map[string]any
+		want  string
+	}{
+		{map[string]any{"formalized_content": literal, "other": "also present"}, literal},
+		{map[string]any{"content": literal, "__cpn_id__": "model"}, literal},
+		{map[string]any{"text": literal, "__cpn_id__": "model"}, literal},
+		{map[string]any{"report": literal, "_created_time": "now", "voice": "ignore"}, literal},
+		{map[string]any{"a": "one", "b": "two"}, ""},
+		{map[string]any{"api_key": "ignore", "__cpn_id__": "node"}, ""},
+	} {
+		out, err := c.Invoke(ctx, tc.input)
+		if err != nil || out["content"] != tc.want {
+			t.Fatalf("fallback=%v; error=%v", out, err)
+		}
+	}
+	configured, _ := NewMessageComponent(map[string]any{"content": "saved"})
+	out, err := configured.Invoke(ctx, map[string]any{"formalized_content": literal, "__cpn_id__": "search"})
+	if err != nil || out["content"] != "saved" {
+		t.Fatal(out, err)
+	}
+}
+
+func TestMessageRendersStructuredHistoryAndEmptyDownloads(t *testing.T) {
+	state := canvas.NewCanvasState("message", "task")
+	state.SetSys("history", []string{"user: <甲>", "assistant: {{sys.secret}}"})
+	state.SetSys("secret", "must not appear")
+	state.SetVar("previous", "structured", map[string]any{"ready": false, "id": 0})
+	node, err := NewMessageComponent(map[string]any{"text": "{{sys.history}} | {{previous@structured}} | {{sys.absent}}!"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := node.Invoke(withStateForTest(t.Context(), state), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["content"] != "[\"user: <甲>\",\"assistant: {{sys.secret}}\"] | {\"id\":0,\"ready\":false} | !" {
+		t.Fatal(out)
+	}
+	if items, ok := out["downloads"].([]map[string]any); !ok || items == nil || len(items) != 0 {
+		t.Fatalf("downloads: %#v", out["downloads"])
+	}
+}
+
+func TestMessagePrefersScopedCanvasOutput(t *testing.T) {
+	c, _ := NewMessageComponent(nil)
+	ctx := withStateForTest(t.Context(), canvas.NewCanvasState("run", "task"))
+	var model, rendered []string
+	ctx = runtime.WithMessageEmitter(ctx, func(text, thinking string) error {
+		if thinking != "" {
+			t.Fatal("unexpected thinking")
+		}
+		model = append(model, text)
+		return nil
+	})
+	input := map[string]any{"content": "tick"}
+	if _, err := c.Invoke(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	scoped := runtime.WithCanvasMessageEmitter(ctx, func(message map[string]any) error {
+		rendered = append(rendered, message["content"].(string))
+		delete(message, "content")
+		return nil
+	})
+	for range 3 {
+		out, err := c.Invoke(scoped, input)
+		if err != nil || out["content"] != "tick" {
+			t.Fatal(out, err)
+		}
+	}
+	if len(rendered) != 3 || len(model) != 1 || model[0] != "tick" {
+		t.Fatal(rendered, model)
+	}
+	if _, err := c.Invoke(runtime.WithCanvasMessageEmitter(ctx, func(map[string]any) error { return context.Canceled }), input); err != context.Canceled {
+		t.Fatal(err)
+	}
+}

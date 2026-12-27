@@ -11,6 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+import requests
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
@@ -112,6 +113,9 @@ def test_dataset_pipeline_checks_owner_kind_and_definition(contracts: dict[str, 
             for i, key in enumerate(keys):
                 db.add(UserCanvas(id=key, user_id=env["users"][int(i == 1)], title=key, canvas_category="agent_canvas" if i == 2 else "dataflow_canvas", dsl={} if i == 3 else definition()))
             db.commit()
+        for key in keys:
+            public = request_api(env, "GET", "/pipelines/" + key)
+            assert public.status_code == 200 and public.json() == {"code": 102, "message": "pipeline not found"}
         data = create(env, parse_type=2, pipeline_id=keys[0])
         path = "/datasets/" + data["id"]
         for key in keys[1:]:
@@ -129,6 +133,164 @@ def test_dataset_pipeline_checks_owner_kind_and_definition(contracts: dict[str, 
             conn.execute(sa.delete(UserCanvas).where(UserCanvas.id.in_(keys)))
         with env["engine"].connect() as conn:
             assert conn.scalar(sa.select(UserCanvas.id).where(UserCanvas.id.in_(keys))) is None
+
+
+def test_dataset_pipeline_parameters_round_trip_and_reset(contracts: dict[str, Any]) -> None:
+    env = contracts
+    keys = [uuid4().hex for _ in range(3)]
+    env["contract_record"]["canvases"] = keys
+    env["save_record"]()
+    base = Path(__file__).parents[2] / "agent/templates"
+    general = json.loads((base / "ingestion_pipeline_general.json").read_text())["dsl"]
+    second = json.loads((base / "ingestion_pipeline_qa.json").read_text())["dsl"]
+    parser = next(key for key in general["components"] if key.startswith("Parser:"))
+    extractor = next(key for key in general["components"] if key.startswith("Extractor:"))
+    huge = copy.deepcopy(general)
+    huge["components"][parser]["obj"]["params"]["pdf"]["prompt"] = "a" * 65536
+    try:
+        with Session(env["engine"]) as db:
+            for key, dsl in zip(keys, [general, {"dsl": second}, huge], strict=True):
+                db.add(UserCanvas(id=key, user_id=env["users"][0], title=key, canvas_category="dataflow_canvas", dsl=dsl))
+            db.execute(sa.update(Tenant).where(Tenant.id == env["users"][0]).values(llm_id="tenant-default"))
+            db.commit()
+
+        first = create(env, parse_type=2, pipeline_id=keys[0], parser_config={parser: {"pdf": {"remove_toc": True}}, extractor: {"auto_questions": 3, "llm_id": "from-template"}})
+        path = "/datasets/" + first["id"]
+        cfg = stored(env, first["id"])["parser_config"]
+        assert first["parser_config"] == cfg
+        assert "File" not in cfg and "outputs" not in cfg[parser] and "chunk_token_num" not in cfg
+        assert cfg[parser]["pdf"] == {**general["components"][parser]["obj"]["params"]["pdf"], "remove_toc": True}
+        assert cfg[extractor]["llm_id"] == "tenant-default" and cfg[extractor]["auto_questions"] == 3
+        patch = {parser: {"pdf": {"output_format": "markdown"}}, extractor: {"auto_questions": 0}}
+        changed = api(env, "PUT", path, {"parser_config": patch})["data"]
+        cfg = stored(env, first["id"])["parser_config"]
+        assert changed["parser_config"] == cfg
+        assert cfg[extractor]["auto_questions"] == 0 and cfg[parser]["pdf"]["remove_toc"] is True and cfg[parser]["pdf"]["output_format"] == "markdown"
+        api(env, "PUT", path, {"ext": {"pipeline_id": keys[0]}, "description": "keep"})
+        assert stored(env, first["id"])["parser_config"] == cfg
+        with Session(env["engine"]) as db:
+            assert db.get(UserCanvas, keys[0]).dsl == general
+
+        for payload in [
+            {"pipeline_id": keys[2]},
+            {"parser_config": {parser: {"pdf": {"prompt": "a" * 65000}}}},
+            {"parser_config": {parser: {"pdf": {"output_format": "invalid"}}}},
+            {"parser_config": {extractor: {"auto_questions": -1}}},
+            {"parser_config": {parser: {"outputs": {}}}},
+            {"parser_config": {"File": {"name": "changed"}}},
+            {"parser_config": {"Parser:missing": {"pdf": {}}}},
+        ]:
+            before = sql_state(env)
+            denied = request_api(env, "PUT", path, credential=env["keys"][0], payload={**payload, "description": "denied"})
+            assert denied.status_code == 200 and denied.json()["code"] != 0, denied.text[:256]
+            assert sql_state(env) == before
+        denied = request_api(env, "POST", "/datasets", credential=env["keys"][0], payload={"name": "oversize", "parse_type": 2, "pipeline_id": keys[2]})
+        assert denied.status_code == 200 and denied.json()["code"] != 0
+        assert sql_state(env) == before
+
+        other = next(key for key in second["components"] if key.startswith("Parser:"))
+        api(env, "PUT", path, {"pipeline_id": keys[1], "parser_config": {other: {"pdf": {"remove_toc": False}}}})
+        row = stored(env, first["id"])
+        assert row["pipeline_id"] == keys[1] and extractor not in row["parser_config"]
+        assert row["parser_config"][other]["pdf"]["remove_toc"] is False
+        api(env, "PUT", path, {"pipeline_id": ""})
+        row = stored(env, first["id"])
+        assert not row["pipeline_id"] and row["parser_config"]["chunk_token_num"] == 512
+        assert not set(row["parser_config"]) & set(second["components"])
+    finally:
+        with env["engine"].begin() as conn:
+            conn.execute(sa.delete(UserCanvas).where(UserCanvas.id.in_(keys)))
+            conn.execute(sa.update(Tenant).where(Tenant.id == env["users"][0]).values(llm_id=""))
+            assert not conn.scalar(sa.select(sa.func.count()).select_from(UserCanvas).where(UserCanvas.id.in_(keys)))
+
+
+@pytest.fixture
+def existing_pipeline(contracts: dict[str, Any]) -> Iterator[tuple[dict[str, Any], str, str]]:
+    from tests.support.document_parser_update import definition
+
+    env, key = contracts, uuid4().hex
+    env["contract_record"]["canvases"] = [key]
+    env["save_record"]()
+    dsl = definition()
+    dsl["components"]["Parser"]["obj"]["params"]["setups"]["pdf"] = {"parse_method": "plain_text", "output_format": "markdown", "remove_toc": False}
+    try:
+        with Session(env["engine"]) as db:
+            db.add(UserCanvas(id=key, user_id=env["users"][0], title=key, canvas_category="dataflow_canvas", dsl={"dsl": dsl}))
+            db.commit()
+        dataset = create(env, permission="team", parse_type=2, pipeline_id=key)
+        yield env, dataset["id"], key
+        with Session(env["engine"]) as reader:
+            assert reader.get_one(UserCanvas, key).dsl == {"dsl": dsl}
+    finally:
+        with env["engine"].begin() as db:
+            db.execute(sa.delete(UserCanvas).where(UserCanvas.id == key))
+        with env["engine"].connect() as reader:
+            assert reader.scalar(sa.select(UserCanvas.id).where(UserCanvas.id == key)) is None
+
+
+def test_existing_pipeline_edits_preserve_effective_families(existing_pipeline: tuple[dict[str, Any], str, str]) -> None:
+    env, dataset, key = existing_pipeline
+    path = "/datasets/" + dataset
+    doc = {"doc": {"output_format": "json"}}
+    pdf = {"parse_method": "plain_text", "output_format": "markdown"}
+    shared = {"llm_id": "preserve", "future": ["kept"]}
+    for old, expected in [
+        ({}, {"pdf": pdf}),
+        ({"Parser": doc}, {**doc, "pdf": pdf}),
+        ({"Parser": {"pdf": {}}}, {"pdf": {}}),
+        ({"Parser": {"pdf": {"output_format": "json"}}}, {"pdf": {"output_format": "json"}}),
+        ({"Parser": {"setups": {**doc, "pdf": {"parse_method": "plain_text"}}}}, {**doc, "pdf": {"parse_method": "plain_text"}}),
+        ({"Parser": {"setups": {**doc, "pdf": pdf}, "pdf": {"output_format": "json"}}}, {**doc, "pdf": {"output_format": "json"}}),
+    ]:
+        with env["engine"].begin() as db:
+            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(parser_config={**shared, **old}))
+        result = api(env, "PUT", path, {"ext": {"pipeline_id": key}, "parser_config": {"Parser": {"pdf": {"remove_toc": True}}}})
+        expected["pdf"] = {**expected["pdf"], "remove_toc": True}
+        row = stored(env, dataset)
+        assert row["pipeline_id"] == key
+        assert row["parser_config"] == result["data"]["parser_config"] == api(env, "GET", path)["data"]["parser_config"] == {**shared, "Parser": expected}
+    before = sql_state(env)
+    for params in [{"pdf": {"output_format": "text"}}, {"setups": []}, {"setups": {"outputs": {"text": "runtime"}}}]:
+        denied = request_api(env, "PUT", path, credential=env["keys"][0], payload={"parser_config": {"Parser": params}})
+        assert denied.status_code == 200 and denied.json()["code"] != 0
+        assert sql_state(env) == before
+
+
+def test_pipeline_edit_merges_after_concurrent_dataset_commit(existing_pipeline: tuple[dict[str, Any], str, str]) -> None:
+    from time import monotonic, sleep
+
+    env, dataset, _ = existing_pipeline
+    path = "/datasets/" + dataset
+    # Keep the first edit uncommitted until the real HTTP writer waits on it.
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(env["engine"]) as writer:
+        config = stored(env, dataset)["parser_config"]
+        config["TokenChunker"]["chunk_token_size"] = 384
+        writer.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(parser_config=config))
+        pending = pool.submit(api, env, "PUT", path, {"parser_config": {"Parser": {"pdf": {"remove_toc": True}}}})
+        deadline = monotonic() + 10
+        while not writer.scalar(sa.text("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))")):
+            assert not pending.done() and monotonic() < deadline
+            writer.execute(sa.text("SELECT pg_stat_clear_snapshot()"))
+            sleep(0.02)
+        writer.commit()
+        saved = pending.result(timeout=15)["data"]
+    config["Parser"]["pdf"]["remove_toc"] = True
+    assert saved["parser_config"] == stored(env, dataset)["parser_config"] == api(env, "GET", path)["data"]["parser_config"] == config
+
+
+def test_pipeline_team_read_and_owner_update_are_distinct(existing_pipeline: tuple[dict[str, Any], str, str]) -> None:
+    env, dataset, _ = existing_pipeline
+    path = "/datasets/" + dataset
+    patch = {"parser_config": {"TokenChunker": {"chunk_token_size": 128}}}
+    before = sql_state(env)
+    assert request_api(env, "GET", path, credential=env["jwt"][2]).json()["code"] == 0
+    for actor in (1, 2):
+        denied = request_api(env, "PUT", path, credential=env["jwt"][actor], payload=patch)
+        assert denied.status_code == 200 and denied.json()["code"] == 102
+        assert sql_state(env) == before
+    response = request_api(env, "PUT", path, credential=env["jwt"][0], payload=patch)
+    assert response.status_code == 200 and response.json()["code"] == 0
+    assert stored(env, dataset)["parser_config"]["TokenChunker"] == patch["parser_config"]["TokenChunker"]
 
 
 def test_dataset_compilation_defaults_are_scoped_and_replaceable(contracts: dict[str, Any]) -> None:
@@ -178,11 +340,111 @@ def test_create_avatar_defaults_and_duplicate_http_sql(contracts: dict[str, Any]
         assert row["avatar"] == data["avatar"] == avatar
         assert row["description"] == data["description"] == ""
         assert row["parser_id"] == data["chunk_method"] == "naive"
-        assert data["parser_config"]["raptor"]["use_raptor"] is True  # Current local default.
+        assert data["parser_config"] == row["parser_config"]
+        assert not {"raptor", "graphrag"} & data["parser_config"].keys()
         before = sql_state(env)
         denied = request_api(env, "POST", "/datasets", credential=env["keys"][0], payload={"name": data["name"]})
         assert denied.status_code == 200 and denied.json() == {"code": 102, "message": f"Dataset name '{data['name']}' already exists"}
         assert sql_state(env) == before
+
+
+def test_dataset_names_are_unique_within_active_tenant(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from sqlalchemy.orm import sessionmaker
+
+    from api import apps
+    from api.db.db_models import get_db
+
+    env = contracts
+    name = "Sales-" + uuid4().hex
+    first = create(env, name=name)
+    target = create(env)
+    sessions = sessionmaker(env["engine"], expire_on_commit=False)
+
+    def scratch_db() -> Iterator[Session]:
+        with sessions() as db:
+            yield db
+
+    monkeypatch.setattr(apps, "SessionLocal", sessions)
+    monkeypatch.setitem(apps.app.dependency_overrides, get_db, scratch_db)
+    conflict = name.swapcase()
+    expected = {"code": 102, "message": f"Dataset name '{conflict}' already exists"}
+    before = sql_state(env)
+    for method, suffix in [("POST", "/"), ("PUT", "/" + target["id"])]:
+        canonical = request_api(env, method, "/datasets" + suffix.rstrip("/"), credential=env["keys"][0], payload={"name": " " + conflict + " "})
+        assert canonical.status_code == 200 and canonical.json() == expected
+        legacy = requests.request(method, env["base"] + "/v1/dataset" + suffix, headers={"Authorization": "Bearer " + env["jwt"][0]}, json={"name": conflict}, timeout=30)
+        assert legacy.status_code == 200 and legacy.json() == expected
+        assert sql_state(env) == before
+
+    # A case-only rename belongs to the same row, even with another tenant's homonym.
+    foreign = request_api(env, "POST", "/datasets", credential=env["keys"][1], payload={"name": conflict})
+    assert foreign.status_code == 200 and foreign.json()["code"] == 0
+    assert stored(env, foreign.json()["data"]["id"])["tenant_id"] == env["users"][1]
+    api(env, "PUT", "/datasets/" + first["id"], {"name": conflict})
+    assert stored(env, first["id"])["name"] == conflict
+    with env["engine"].begin() as db:
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == first["id"]).values(status="0"))
+    replacement = create(env, name=name)
+    assert replacement["id"] != first["id"]
+    assert stored(env, first["id"])["status"] == "0"
+
+
+def test_dataset_concurrent_name_conflicts_leave_no_side_effects(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    env = contracts
+    winner, other = create(env), create(env)
+    folder = uuid4().hex
+    env["contract_record"]["files"].append(folder)
+    env["save_record"]()
+    owner = env["users"][0]
+    with Session(env["engine"]) as db:
+        db.add(File(id=folder, parent_id=owner, tenant_id=owner, created_by=owner, name=other["name"], type="folder", source_type=FileSource.KNOWLEDGEBASE))
+        db.commit()
+    # Model the same stale read taken by two requests. Both writes hit the real index.
+    monkeypatch.setattr(knowledgebase_service.KnowledgebaseService, "name_exists", lambda *_args, **_kw: False)
+    monkeypatch.setenv("DOC_ENGINE", "elasticsearch")
+    store = Mock()
+    monkeypatch.setattr(settings, "docStoreConn", store)
+    before = sql_state(env)
+    name = winner["name"].upper()
+    for method, path, payload in [("POST", "/datasets", {"name": name}), ("PUT", "/datasets/" + other["id"], {"name": name, "pagerank": 40})]:
+        response = request_api(env, method, path, credential=env["keys"][0], payload=payload)
+        assert response.status_code == 200 and response.json() == {"code": 102, "message": f"Dataset name '{name}' already exists"}
+        assert sql_state(env) == before
+    store.update.assert_not_called()
+    with env["engine"].connect() as reader:
+        assert reader.scalar(sa.select(File.name).where(File.id == folder)) == other["name"]
+    renamed = other["name"].upper()
+    api(env, "PUT", "/datasets/" + other["id"], {"name": renamed})
+    with env["engine"].connect() as reader:
+        assert reader.scalar(sa.select(File.name).where(File.id == folder)) == renamed
+
+
+def test_public_builtin_catalog_legacy_reads_and_scope(contracts: dict[str, Any]) -> None:
+    env = contracts
+    data = create(env)
+    path = "/datasets/" + data["id"]
+    with env["engine"].begin() as db:
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == data["id"]).values(parser_id="knowledge_graph"))
+    before = sql_state(env)
+    response = request_api(env, "GET", "/pipelines", params={"type": "builtin"})
+    assert response.status_code == 200
+    catalog = response.json()["data"]
+    assert catalog["total"] == len(catalog["canvas"]) == 14
+    assert any(item["id"] == "general" and item["enabled"] is True for item in catalog["canvas"])
+    assert all(item["id"] not in {"naive", "knowledge_graph"} and "dsl" not in item and "parser_id" not in item for item in catalog["canvas"])
+    detail = request_api(env, "GET", "/pipelines/general").json()["data"]
+    assert set(detail) == {"dsl"} and detail["dsl"]["components"]["File"]
+    assert request_api(env, "GET", "/pipelines/" + data["id"]).json() == {"code": 102, "message": "pipeline not found"}
+    assert request_api(env, "GET", "/pipelines", params={"type": "user"}).status_code == 400
+    denied = request_api(env, "PUT", path, payload={"chunk_method": "general"})
+    assert denied.status_code == 401
+    assert sql_state(env) == before
+    assert api(env, "PUT", path, {"description": "retained"})["data"]["chunk_method"] == "knowledge_graph"
+    assert stored(env, data["id"])["parser_id"] == "knowledge_graph"
+    assert api(env, "PUT", path, {"chunk_method": "general"})["data"]["chunk_method"] == "general"
+    assert stored(env, data["id"])["parser_config"]["chunk_token_num"] == 512
 
 
 def test_create_parser_methods_and_valid_matrices_http_sql(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -190,7 +452,7 @@ def test_create_parser_methods_and_valid_matrices_http_sql(contracts: dict[str, 
     monkeypatch.setenv("DOC_ENGINE", "elasticsearch")  # No store I/O in creation; enables the tag parser contract.
     monkeypatch.setattr(settings, "DOC_ENGINE_INFINITY", False)
     update_target = create(env)
-    for method in ["naive", "book", "email", "laws", "manual", "one", "paper", "picture", "presentation", "qa", "table", "tag", "resume"]:
+    for method in ["naive", "general", "audio", "book", "email", "laws", "manual", "one", "paper", "picture", "presentation", "qa", "table", "tag", "resume"]:
         data = create(env, chunk_method=method)
         assert stored(env, data["id"])["parser_id"] == data["chunk_method"] == method
         updated = api(env, "PUT", "/datasets/" + update_target["id"], {"chunk_method": method})["data"]
@@ -233,6 +495,9 @@ def test_invalid_create_and_update_have_zero_sql_effect(contracts: dict[str, Any
         {"permission": "ME"},
         {"permission": None},
         {"chunk_method": "unknown"},
+        {"chunk_method": "knowledge_graph"},
+        {"ext": {"parser_id": "knowledge_graph"}},
+        {"ext": {"chunk_method": "unknown"}},
         {"pagerank": -1},
         {"pagerank": None},
         {"pagerank": True},
@@ -266,6 +531,14 @@ def test_update_partial_parser_avatar_omission_and_methods_http_sql(contracts: d
     data = create(env, avatar="data:image/png;base64,abc", description="retain", parser_config={"raptor": {"max_token": 512}, "built_in_metadata": [{"key": "title"}]})
     path = "/datasets/" + data["id"]
     before = stored(env, data["id"])
+    for noop in [{"parser_config": {}}, {"parser_config": None}, {"ext": {"parser_config": {}}}, {"parser_config": {}, "ext": {"parser_config": {"chunk_token_num": 777}}}]:
+        original = stored(env, data["id"])
+        response = api(env, "PUT", path, noop)["data"]
+        assert response["parser_config"] == original["parser_config"]
+        assert stored(env, data["id"]) == original
+    empty = request_api(env, "PUT", path, credential=env["keys"][0], payload={})
+    assert empty.status_code == 200 and empty.json()["code"] == 102
+    assert stored(env, data["id"]) == original
     for patch in [{"description": "updated"}, {"avatar": ""}, {"avatar": None}, {"parser_config": {}}, {"parser_config": None}]:
         result = api(env, "PUT", path, patch)["data"]
         row = stored(env, data["id"])
@@ -288,7 +561,7 @@ def test_update_partial_parser_avatar_omission_and_methods_http_sql(contracts: d
         for key, value in patch.items():
             assert actual[key] == ({**original.get(key, {}), **value} if isinstance(value, dict) else value)
     api(env, "PUT", path, {"chunk_method": "qa", "parser_config": None})
-    assert stored(env, data["id"])["parser_config"] == {"table_context_size": 0, "image_context_size": 0, "raptor": {"use_raptor": False}, "graphrag": {"use_graphrag": False}}
+    assert stored(env, data["id"])["parser_config"] == {"table_context_size": 0, "image_context_size": 0}
     api(env, "PUT", path, {"language": "English", "connectors": [], "permission": "team"})
     assert stored(env, data["id"])["language"] == "English"
     assert stored(env, data["id"])["permission"] == "team"
@@ -377,7 +650,7 @@ def test_status_aliases_both_paths_match_independent_sql(contracts: dict[str, An
     env["save_record"]()
     with Session(env["engine"]) as db:
         for index, identifier in enumerate(docs):
-            db.add(Document(id=identifier, kb_id=dataset, created_by=owner, name=f"status_{index}.txt", parser_id="naive", type="txt", suffix="txt", run=str(index)))
+            db.add(Document(id=identifier, kb_id=dataset, created_by=owner, name=f"status_{index}.txt", parser_id="naive" if index % 2 else "book", type="txt", suffix="txt", run=str(index)))
         db.commit()
     attach_files(env, docs)
     before = sql_state(env)
@@ -386,10 +659,10 @@ def test_status_aliases_both_paths_match_independent_sql(contracts: dict[str, An
         for value, statuses in [(" done ", ["3"]), (" 0 ", ["0"]), ("", [str(i) for i in range(5)]), ("  ", [str(i) for i in range(5)])]:
             params = [(alias, value), ("keywords", "status_")]
             with env["engine"].connect() as db:
-                expected = set(db.scalars(sa.select(Document.id).where(Document.id.in_(docs), Document.run.in_(statuses))))
+                expected = dict(db.execute(sa.select(Document.id, Document.parser_id).where(Document.id.in_(docs), Document.run.in_(statuses))).tuples().all())
             listed = api(env, "GET", path, params=params)["data"]
             aggregated = api(env, "GET", path, params=params + [("type", "filter")])["data"]
-            assert {row["id"] for row in listed["docs"]} == expected
+            assert {row["id"]: row["chunk_method"] for row in listed["docs"]} == expected
             assert listed["total"] == aggregated["total"] == len(expected)
             assert set(aggregated["filter"]["run_status"]) == set(statuses)
         for mode in [[], [("type", "filter")]]:
@@ -476,9 +749,12 @@ def test_delete_contract_real_sql_objects_and_indexes(contracts: dict[str, Any],
     owner, foreign = env["users"][:2]
     targets = env["datasets"][:3]
     name = "delete_contract_" + uuid4().hex
-    collections = [search.index_name_one(user, name) for user in [owner, foreign]]
+    # Only cross-tenant homonyms are valid. Verify both owner collections
+    # are removed and the same name in the foreign tenant survives.
+    entries = [(owner, name), (owner, name + "_second"), (foreign, name)]
+    collections = [search.index_name_one(user, dataset_name) for user, dataset_name in entries]
     record = env["contract_record"]
-    record.update(collections=collections, buckets=targets, objects=["contract.txt"], folders=[uuid4().hex for _ in range(2)])
+    record.update(collections=collections, buckets=targets, objects=["contract.txt"], folders=[uuid4().hex for _ in targets])
     record["files"].extend(record["folders"])
     env["save_record"]()  # Before any RPC or SQL write.
     cfg = CONFIGS["milvus"]
@@ -498,9 +774,9 @@ def test_delete_contract_real_sql_objects_and_indexes(contracts: dict[str, Any],
         owned_buckets.extend(targets)
         owned_collections.extend(collections)
         with Session(env["engine"]) as db:
-            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id.in_(targets)).values(name=name))
-            for identifier, tenant in zip(record["folders"], [owner, foreign], strict=True):
-                db.add(File(id=identifier, parent_id=tenant, tenant_id=tenant, created_by=tenant, name=name, type="folder", source_type=FileSource.KNOWLEDGEBASE))
+            for dataset, identifier, (tenant, dataset_name) in zip(targets, record["folders"], entries, strict=True):
+                db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(name=dataset_name))
+                db.add(File(id=identifier, parent_id=tenant, tenant_id=tenant, created_by=tenant, name=dataset_name, type="folder", source_type=FileSource.KNOWLEDGEBASE))
             db.commit()
         attach_files(env, env["documents"][:3])
         for bucket in targets:
@@ -516,7 +792,7 @@ def test_delete_contract_real_sql_objects_and_indexes(contracts: dict[str, Any],
             indexes.add_index("vector", index_type="AUTOINDEX", metric_type="COSINE")
             reader.create_collection(collection, schema=schema, index_params=indexes, consistency_level="Strong")
         for i, dataset in enumerate(targets):
-            reader.insert(collections[0 if i < 2 else 1], [{"pk": dataset, "kb_id": dataset, "doc_id": env["documents"][i], "vector": [0.25, 0.75]}])
+            reader.insert(collections[i], [{"pk": dataset, "kb_id": dataset, "doc_id": env["documents"][i], "vector": [0.25, 0.75]}])
         for collection in collections:
             reader.flush(collection)
         before = sql_state(env)
@@ -539,11 +815,11 @@ def test_delete_contract_real_sql_objects_and_indexes(contracts: dict[str, Any],
         collection_readback = [reader.has_collection(collection) for collection in collections]
         foreign_object_size = object_reader.stat_object(targets[2], "contract.txt").size
         assert bucket_readback == [False, False, True]
-        assert collection_readback == [False, True]
+        assert collection_readback == [False, False, True]
         assert foreign_object_size == len(b"owned bytes")
         with env["engine"].connect() as db:
-            assert db.scalar(sa.select(sa.func.count()).select_from(File).where(File.id == record["folders"][1])) == 1
-            assert db.scalar(sa.select(sa.func.count()).select_from(File).where(File.id == record["folders"][0])) == 0
+            assert db.scalar(sa.select(sa.func.count()).select_from(File).where(File.id == record["folders"][2])) == 1
+            assert db.scalar(sa.select(sa.func.count()).select_from(File).where(File.id.in_(record["folders"][:2]))) == 0
         repeated = request_api(env, "DELETE", "/datasets", credential=env["keys"][0], payload={"ids": targets[:2]})
         assert repeated.status_code == 200 and repeated.json()["code"] == 102
         assert sql_state(env) == after

@@ -118,7 +118,11 @@ func TestAgent_ToolCallSummaryAndQuestionRewrite(t *testing.T) {
 	}
 	out, err := node.Invoke(ctx, nil)
 	history := state.HistorySnapshot()
-	if err != nil || out["content"] != "answer" || len(history) != 3 || history[2]["content"] != "Looked up an entry." {
+	memory := state.MemorySnapshot()
+	if len(memory) != 1 || memory[0]["user"] != "Standalone question" || memory[0]["assistant"] != "answer" || memory[0]["summary"] != "Looked up an entry." {
+		t.Fatalf("memory=%v", memory)
+	}
+	if err != nil || out["content"] != "answer" || len(history) != 2 || history[1]["content"] != "Old answer" {
 		t.Fatalf("out=%v history=%v err=%v", out, history, err)
 	}
 }
@@ -147,4 +151,23 @@ func TestAgent_GetInputForm_UsesPromptReferences(t *testing.T) {
 		t.Fatal(fields)
 	}
 	node.Reset()
+}
+
+func TestAgentSummaryFailureLeavesMemoryAndHistoryUntouched(t *testing.T) {
+	state := runtime.NewCanvasState("run", "task")
+	state.AppendCurrentUser("ask")
+	ctx := WithChatInvoker(runtime.WithState(t.Context(), state), invocationFunc(func(_ context.Context, _ ChatInvokeRequest) (*ChatInvokeResponse, error) {
+		return nil, errors.New("summary failed")
+	}))
+	withAgentRunner(t, func(_ context.Context, _ AgentParam) (*schema.Message, error) {
+		return schema.AssistantMessage("answer", []schema.ToolCall{{ID: "call", Function: schema.FunctionCall{Name: "lookup", Arguments: "{}"}}}), nil
+	})
+	node, err := New("Agent", map[string]any{"model_id": "selected", "user_prompt": "ask"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := node.Invoke(ctx, nil)
+	if err != nil || out["content"] != "answer" || len(state.MemorySnapshot()) != 0 || len(state.PriorHistorySnapshot()) != 0 || len(state.HistorySnapshot()) != 1 {
+		t.Fatal(out, err)
+	}
 }

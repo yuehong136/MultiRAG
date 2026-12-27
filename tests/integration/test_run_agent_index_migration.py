@@ -45,7 +45,9 @@ def _definition(engine: sa.Engine) -> str | None:
 
 def test_migration_and_bootstrap_make_the_same_index(ledger: sa.Engine, bootstrapped_engine: sa.Engine) -> None:
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_heads() == [_REVISION] and script.get_revision(_REVISION).down_revision == _PARENT
+    assert len(script.get_heads()) == 1
+    assert _REVISION in {revision.revision for revision in script.walk_revisions()}
+    assert script.get_revision(_REVISION).down_revision == _PARENT
     with ledger.begin() as db:
         command.upgrade(_cfg(db), _REVISION)
     expected = _definition(bootstrapped_engine)

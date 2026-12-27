@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.db.db_models import Document, Knowledgebase, Tenant, UserTenant
+from api.db.db_models import API4Conversation, Document, Knowledgebase, Tenant, User, UserCanvas, UserTenant
 from api.db.services.file2document_service import File2DocumentService
 from api.db.services.user_service import UserTenantService
 from api.identity.document_reader import DocumentReader, SharedDocumentReader
@@ -87,3 +87,30 @@ async def read_owner_attachment(owner_id: str, attachment_id: str) -> bytes:
     if re.fullmatch(r"[0-9a-f]{32}", attachment_id) is None:
         raise DocumentFileUnavailable()
     return await asyncio.to_thread(_read_object, owner_id, attachment_id)
+
+
+async def read_shared_attachment(db: AsyncSession, tenant_id: str, agent_id: str, session_id: str, attachment_id: str) -> bytes:
+    """Read one committed shared download. A tenant's other objects remain private."""
+    owner = await db.scalar(
+        select(UserCanvas.user_id)
+        .join(User, User.id == UserCanvas.user_id)
+        .join(Tenant, Tenant.id == UserCanvas.user_id)
+        .where(UserCanvas.id == agent_id, User.status == "1", User.is_active.is_(True), Tenant.status == "1")
+    )
+    if not owner:
+        raise DocumentFileUnavailable()
+    if owner != tenant_id:
+        raise DocumentDownloadDenied()
+    if not session_id or re.fullmatch(r"[0-9a-f]{32}", attachment_id) is None:
+        raise DocumentFileUnavailable()
+    recorded = await db.scalar(
+        select(API4Conversation.id).where(
+            API4Conversation.id == session_id,
+            API4Conversation.dialog_id == agent_id,
+            API4Conversation.source == "agent",
+            API4Conversation.message.contains([{"role": "assistant", "downloads": [{"doc_id": attachment_id, "shared": True}]}]),
+        )
+    )
+    if not recorded:
+        raise DocumentFileUnavailable()
+    return await read_owner_attachment(owner, attachment_id)

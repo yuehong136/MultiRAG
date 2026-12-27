@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"multirag/internal/common"
 )
 
 // MoonshotModel implements Moonshot text chat, reasoning streams and discovery.
@@ -35,7 +37,8 @@ func (m *MoonshotModel) Name() string {
 	return "moonshot"
 }
 
-func (m *MoonshotModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig) (*ChatResponse, error) {
+func (m *MoonshotModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	return m.chat(modelName, messages, apiConfig, modelConfig)
 }
 
@@ -51,6 +54,7 @@ func moonshotChatBody(modelName string, messages []Message, config *ChatConfig, 
 
 	// The entry point determines the response protocol, regardless of config.Stream.
 	body := map[string]interface{}{"model": modelName, "messages": apiMessages, "stream": stream, "temperature": 0.6}
+	addBoundChatTools(body, config, stream)
 	if config == nil {
 		return body, nil
 	}
@@ -127,6 +131,9 @@ func (m *MoonshotModel) chat(modelName string, messages []Message, apiConfig *AP
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if config != nil && config.Tools != nil {
+		return decodeBoundToolResponse(resp.Body, local)
+	}
 	var result aliyunChatResponse
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("moonshot: decode response: %w", err)
@@ -149,7 +156,7 @@ func (m *MoonshotModel) chat(modelName string, messages []Message, apiConfig *AP
 	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent}, nil
 }
 
-func (m *MoonshotModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, sender func(*string, *string) error) (streamErr error) {
+func (m *MoonshotModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil {
@@ -184,6 +191,9 @@ func (m *MoonshotModel) ChatStreamlyWithSender(modelName string, messages []Mess
 	}
 	defer resp.Body.Close()
 	resp.Body = &activeModelStream{ReadCloser: resp.Body, active: func() { timer.Reset(idle) }}
+	if modelConfig != nil && modelConfig.Tools != nil {
+		return readIndexedToolStream(resp.Body, &local, true, sender, modelConfig, modelUsage)
+	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	receivedAnswer := false
@@ -245,7 +255,7 @@ func (m *MoonshotModel) ChatStreamlyWithSender(modelName string, messages []Mess
 	return io.ErrUnexpectedEOF
 }
 
-func (m *MoonshotModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig) ([]EmbeddingData, error) {
+func (m *MoonshotModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	suffix := m.URLSuffix.Embedding
 	if suffix == "" {
 		suffix = "embeddings"
@@ -328,6 +338,6 @@ func (m *MoonshotModel) CheckConnection(apiConfig *APIConfig) error {
 	return err
 }
 
-func (m *MoonshotModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig) (*RerankResponse, error) {
+func (m *MoonshotModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("%s: rerank is not supported", m.Name())
 }

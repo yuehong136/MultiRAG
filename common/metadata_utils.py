@@ -90,9 +90,10 @@ def _metadata_matcher(filters: list[dict[str, Any]], logic: str) -> Callable[[di
         ids: list[str] = []
         membership_list = operator in ("in", "not in") and isinstance(value, (list, tuple))
         entries = v2docs.typed_items() if membership_list and isinstance(v2docs, MetadataValueIndex) else v2docs.items()
-        if membership_list:
-            value = membership_values[id(value)]
+        operand = membership_values[id(value)] if membership_list else value
         for input, docids in entries:
+            # Normalizing a comparison must not change the next row's operand.
+            value = operand
             if membership_list:
                 input = [_membership_key(item) for item in input] if isinstance(input, list) else _membership_key(input)
             elif operator in ["=", "≠", ">", "<", "≥", "≤"]:
@@ -115,13 +116,16 @@ def _metadata_matcher(filters: list[dict[str, Any]], logic: str) -> Callable[[di
                         # Data is not in date format: skip this record (no match)
                         continue
                 else:
-                    # Query value is not in date format: use original logic
+                    if isinstance(input, list) and input:
+                        input = input[0]
+                    # Parse both literals together. If either side is plain
+                    # text (e.g. "none"), keep both original spellings.
                     try:
-                        if isinstance(input, list):
-                            input = input[0]
-                        input = ast.literal_eval(input)
-                        value = ast.literal_eval(value)
-                    except Exception:
+                        input, value = (
+                            ast.literal_eval(input) if isinstance(input, str) else input,
+                            ast.literal_eval(value) if isinstance(value, str) else value,
+                        )
+                    except (ValueError, SyntaxError, TypeError, RecursionError):
                         pass
 
                     # Convert strings to lowercase

@@ -1,8 +1,8 @@
 import asyncio
 import enum
-import os
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -69,6 +69,32 @@ def resolve_model_type(db: Session, tenant_id: str, model_ref: str) -> list[str]
     return capabilities
 
 
+def resolve_agent_chat_instance(db: Session, tenant_id: str, instance_id: str) -> str:
+    """A saved Agent may name an instance with exactly one active chat model."""
+    if not tenant_id or not parse_model_id(instance_id):
+        raise LookupError("Invalid Agent model reference")
+    # A disabled or inaccessible model ID must not become an instance alias.
+    registered = select(TenantModel.id).where(TenantModel.id == instance_id).correlate(None).exists()
+    query = (
+        model_records()
+        .with_only_columns(TenantModel.id)
+        .where(
+            ~registered,
+            TenantModelProvider.tenant_id == tenant_id,
+            TenantModelProvider.status == "active",
+            TenantModelInstance.id == instance_id,
+            TenantModelInstance.status == "active",
+            TenantModel.status == "active",
+            TenantModel.model_type.bitwise_and(MODEL_TYPE_BITS["chat"]) != 0,
+        )
+        .limit(2)
+    )
+    candidates = db.scalars(query).all()
+    if len(candidates) != 1:
+        raise LookupError("Agent instance requires one active chat model")
+    return candidates[0]
+
+
 def get_model_config_by_id(
     db: Session,
     tenant_model_id: str,
@@ -93,15 +119,20 @@ def get_model_config_by_type_and_name(
     expected = model_type.value if hasattr(model_type, "value") else model_type
     if parse_model_id(model_name):
         return get_model_config_by_id(db, model_name, tenant_id=tenant_id, model_type=expected)
-    name, factory = TenantLLMService.split_model_name_and_factory(model_name)
-    if expected == LLMType.EMBEDDING.value and "tei-" in os.getenv("COMPOSE_PROFILES", "") and name == os.getenv("TEI_MODEL", "") and factory in {"Builtin", None}:
+    if expected == LLMType.EMBEDDING.value and (name := settings.builtin_embedding_name(model_name)):
+        owner = db.get(Tenant, tenant_id)
+        if owner is None or owner.status != "1" or owner.tenant_embd_id is not None or settings.builtin_embedding_name(owner.embd_id) != name:
+            raise LookupError("Builtin embedding model is unavailable for this tenant")
         embedding = settings.EMBEDDING_CFG
+        endpoint = settings.builtin_embedding_endpoint(embedding.get("base_url"))
+        if not endpoint:
+            raise LookupError("Builtin embedding endpoint is unavailable")
         return {
             "id": None,
             "llm_factory": "Builtin",
             "api_key": embedding["api_key"],
             "llm_name": name,
-            "api_base": embedding["base_url"],
+            "api_base": endpoint,
             "mdl_type": expected,
             "max_tokens": embedding.get("max_tokens", 8192),
         }

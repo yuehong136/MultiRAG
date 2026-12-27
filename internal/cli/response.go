@@ -19,9 +19,12 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+
+	"multirag/internal/entity/models"
 )
 
 // ResponseIf is the unified result of a command execution. Command functions
@@ -118,10 +121,11 @@ func (r *SimpleResponse) PrintOut() {
 }
 
 type NonStreamResponse struct {
-	Code             int    `json:"code"`
-	ReasoningContent string `json:"reasoning_content"`
-	Answer           string `json:"answer"`
-	Message          string `json:"message"`
+	Code             int                `json:"code"`
+	ReasoningContent string             `json:"reasoning_content"`
+	Answer           string             `json:"answer"`
+	Message          string             `json:"message"`
+	Usage            *models.TokenUsage `json:"usage,omitempty"`
 	Duration         float64
 	outputFormat     OutputFormat
 }
@@ -136,6 +140,10 @@ func (r *NonStreamResponse) PrintOut() {
 			fmt.Printf("Thinking: %s\n", r.ReasoningContent)
 		}
 		fmt.Printf("Answer: %s\n", r.Answer)
+		if r.Usage != nil {
+			fmt.Printf("Input tokens: %d\n", r.Usage.PromptTokens)
+			fmt.Printf("Output tokens: %d\n", r.Usage.CompletionTokens)
+		}
 	} else {
 		fmt.Println("ERROR")
 		fmt.Printf("%d, %s\n", r.Code, r.Message)
@@ -782,7 +790,7 @@ func HandleCommonDataResponse(resp *Response, command string) (ResponseIf, error
 	}
 	strict := false
 	switch command {
-	case "admin_show_user_summary_command", "admin_show_users_summary_command", "admin_show_users_plan_summary", "admin_show_users_plan_quota",
+	case "admin_stats_summary", "admin_show_user_summary_command", "admin_show_users_summary_command", "admin_show_users_plan_summary", "admin_show_users_plan_quota",
 		"admin_show_data_summary", "admin_show_data_orphan", "admin_show_data_storage", "admin_show_data_index",
 		"admin_show_tasks_summary", "admin_show_quota_summary":
 		strict = true
@@ -838,8 +846,15 @@ func HandleCommonResponse(resp *Response, command string) (ResponseIf, error) {
 		}
 		return result, nil
 	}
-	strict := command == "admin_list_users_condition_command" || command == "admin_list_user_ingestion_tasks"
-	if err := checkResponse(command, resp, strict || !strings.HasPrefix(command, "admin_")); err != nil {
+	listUsers := command == "admin_list_users_command" || command == "admin_list_users_condition_command"
+	strict := listUsers || command == "admin_list_user_ingestion_tasks" || command == "admin_stats_user" || command == "admin_stats_users" || command == "admin_list_user_operation_logs"
+	if err := checkResponse(command, resp, strict); err != nil {
+		// A duplicate JSON envelope used to be emitted by the users endpoint.
+		// Keep the parse location useful without printing the user directory.
+		var syntax *json.SyntaxError
+		if listUsers && errors.As(err, &syntax) {
+			return nil, fmt.Errorf("%w at byte %d of %d", err, syntax.Offset, len(resp.Body))
+		}
 		return nil, err
 	}
 	var result CommonResponse

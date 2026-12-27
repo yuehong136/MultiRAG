@@ -89,7 +89,7 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 	attachFixedEmbedderFactory(t, pipe)
 	out, err := pipe.Run(context.Background(), map[string]any{
 		"doc_id": docID,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -179,7 +179,7 @@ func TestPipelineRun_TemplateOne_RealComponents(t *testing.T) {
 	attachFixedEmbedderFactory(t, pipe)
 	out, err := pipe.Run(context.Background(), map[string]any{
 		"doc_id": docID,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -266,7 +266,7 @@ func TestPipelineRun_TemplateManual_RealComponents(t *testing.T) {
 	attachFixedEmbedderFactory(t, pipe)
 	out, err := pipe.Run(context.Background(), map[string]any{
 		"doc_id": docID,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestPipelineRun_TemplateLaws_RealComponents(t *testing.T) {
 	attachFixedEmbedderFactory(t, pipe)
 	out, err := pipe.Run(context.Background(), map[string]any{
 		"doc_id": docID,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -443,7 +443,7 @@ func TestPipelineRun_TemplatePaper_RealComponents(t *testing.T) {
 	attachFixedEmbedderFactory(t, pipe)
 	out, err := pipe.Run(context.Background(), map[string]any{
 		"doc_id": docID,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -522,7 +522,7 @@ func TestPipelineRun_TemplateBook_RealComponents(t *testing.T) {
 	attachFixedEmbedderFactory(t, pipe)
 	out, err := pipe.Run(context.Background(), map[string]any{
 		"doc_id": docID,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -672,7 +672,7 @@ func exerciseResumeTemplate(t *testing.T, apiKey, baseURL, model string) {
 	out, err := pipe.Run(context.Background(), map[string]any{
 		"doc_id": docID,
 		"llm_id": model + "@openai",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -704,7 +704,7 @@ func exerciseResumeTemplate(t *testing.T, apiKey, baseURL, model string) {
 
 type templateMediaDriver struct{ models.ModelDriver }
 
-func (templateMediaDriver) TranscribeAudio(_ *string, body []byte, _ *models.APIConfig, _ *models.ASRConfig) (*models.ASRResponse, error) {
+func (templateMediaDriver) TranscribeAudio(_ *string, body []byte, _ *models.APIConfig, _ *models.ASRConfig, _ *common.ModelUsage) (*models.ASRResponse, error) {
 	if string(body) != "mock recording" {
 		return nil, fmt.Errorf("unexpected audio")
 	}
@@ -712,7 +712,7 @@ func (templateMediaDriver) TranscribeAudio(_ *string, body []byte, _ *models.API
 	return &models.ASRResponse{Text: &text}, nil
 }
 
-func (templateMediaDriver) ChatWithMessages(_ string, messages []models.Message, _ *models.APIConfig, cfg *models.ChatConfig) (*models.ChatResponse, error) {
+func (templateMediaDriver) ChatWithMessages(_ string, messages []models.Message, _ *models.APIConfig, cfg *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
 	if len(messages) != 1 || cfg.Vision == nil || !*cfg.Vision {
 		return nil, fmt.Errorf("missing vision message")
 	}
@@ -767,7 +767,9 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read template: %v", err)
 			}
-			if templateUsesComponent(t, templateBytes, "Extractor") {
+			// Only the resume template uses a custom prompt. The other files
+			// must run their own graph, including the disabled Extractor.
+			if filepath.Base(file) == "ingestion_pipeline_resume.json" {
 				runResumeTemplateEndpoint(t)
 				return
 			}
@@ -806,7 +808,7 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 			attachFixedEmbedderFactory(t, pipe)
 			out, err := pipe.Run(ctx, map[string]any{
 				"doc_id": docID,
-			})
+			}, nil)
 			if err != nil {
 				t.Fatalf("Run: %v", err)
 			}
@@ -817,6 +819,17 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 			chunks, ok := payload["chunks"].([]map[string]any)
 			if !ok || len(chunks) == 0 {
 				t.Fatalf("chunks = %T/%v, want non-empty []map[string]any", payload["chunks"], payload["chunks"])
+			}
+			if templateUsesComponent(t, templateBytes, "Extractor") {
+				state := stateFromRunOutput(t, out)
+				entry, ok := state["Extractor:AutoExtractDefault"]
+				if !ok || entry["output_format"] != "chunks" {
+					t.Fatalf("automatic extraction did not reach the tokenizer: %v", entry)
+				}
+				forwarded, ok := entry["chunks"].([]map[string]any)
+				if !ok || len(forwarded) != len(chunks) {
+					t.Fatalf("extractor discarded rows: %T, want %d", entry["chunks"], len(chunks))
+				}
 			}
 			var joined strings.Builder
 			for _, chunk := range chunks {

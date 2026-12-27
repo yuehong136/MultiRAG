@@ -116,3 +116,48 @@ def test_parameter_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KEENABLE_API_URL", "http://example.org")
     with pytest.raises(ValueError, match="HTTPS"):
         keenable._base_url()
+
+
+def test_blank_query_and_whitespace_snippet(canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    call = Mock(return_value=response())
+    monkeypatch.setattr(keenable.requests, "request", call)
+    tool = canvas.get_component_obj("KeenableSearch:web")
+    assert tool.invoke(query="  ") == ""
+    assert not tool.error() and tool.output("json") == [] and not canvas._has_reference()
+    call.assert_not_called()
+    assert keenable._result_content({"snippet": " \n ", "description": " A\nB  "}) == "A B"
+    tool._param.site = "{sys.query}"
+    canvas.globals["sys.query"] = " saved.example "
+    assert "fallback" in tool.invoke(query="  find report  ", site="override.example")
+    assert call.call_args.kwargs["json"] == {"query": "find report", "site": "saved.example", "mode": "pro"}
+
+
+async def test_search_references_survive_message_end_and_json_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.utils.agent_completion import AgentCompletionAccumulator, normalize_agent_event
+
+    monkeypatch.setattr(Canvas, "is_canceled", lambda self: False)
+    monkeypatch.setenv("KEENABLE_API_URL", "http://127.0.0.1:8399/")
+    call = Mock(return_value=response())
+    monkeypatch.setattr(keenable.requests, "request", call)
+    components = {
+        "begin": {"obj": {"component_name": "Begin", "params": {}}, "upstream": [], "downstream": ["KeenableSearch:web"]},
+        "KeenableSearch:web": {"obj": {"component_name": "KeenableSearch", "params": {"top_n": 2}}, "upstream": ["begin"], "downstream": ["Message:answer"]},
+        "Message:answer": {"obj": {"component_name": "Message", "params": {"content": ["{KeenableSearch:web@formalized_content}"]}}, "upstream": ["KeenableSearch:web"], "downstream": []},
+    }
+    runtime = Canvas(json.dumps({"components": components, "history": [], "path": [], "retrieval": []}), tenant_id="owner")
+    try:
+        events = [normalize_agent_event(event) async for event in runtime.run(query="  find  ")]
+        end = next(event["data"] for event in events if event["event"] == "message_end")
+        ref = end["reference"]
+        assert ref["total"] == len(ref["chunks"]) == len(ref["doc_aggs"]) == 2
+        assert {item["url"] for item in ref["chunks"].values()} == {"https://example.org/a", "https://example.org/b"}
+        aggregate = AgentCompletionAccumulator()
+        for event in events:
+            aggregate.add(event)
+        assert aggregate.finish(require_terminal=True)["data"]["reference"] == ref
+        assert json.loads(str(runtime))["retrieval"][-1] == ref
+        second = [event async for event in runtime.run(query="   ")]
+        assert "reference" not in next(event["data"] for event in second if event["event"] == "message_end")
+        assert call.call_count == 1
+    finally:
+        runtime._thread_pool.shutdown(wait=True)

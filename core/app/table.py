@@ -19,7 +19,7 @@ import io
 import json
 import logging
 import re
-from collections import Counter
+from collections.abc import Iterable
 from io import BytesIO
 from typing import Any
 
@@ -39,6 +39,24 @@ from core.utils.table_metadata import TABLE_METADATA, TABLE_ROW_KEY, table_colum
 from deepdoc.parser import ExcelParser
 from deepdoc.parser.figure_parser import vision_figure_parser_figure_xlsx_wrapper
 from deepdoc.parser.utils import get_text
+
+
+def _deduplicate_column_names(columns: Iterable[object]) -> list[str]:
+    """Reserve every original name before assigning suffixes in sheet order."""
+    names = [str(column) for column in columns]
+    reserved = set(names)
+    next_suffix: dict[str, int] = {}
+    for index, name in enumerate(names):
+        if name not in next_suffix:
+            next_suffix[name] = 2
+            continue
+        suffix = next_suffix[name]
+        while f"{name}_{suffix}" in reserved:
+            suffix += 1
+        names[index] = f"{name}_{suffix}"
+        reserved.add(names[index])
+        next_suffix[name] = suffix + 1
+    return names
 
 
 class Excel(ExcelParser):
@@ -101,7 +119,7 @@ class Excel(ExcelParser):
                 done += 1
             if len(data) == 0:
                 continue
-            df = pd.DataFrame(data, columns=headers)
+            df = pd.DataFrame(data, columns=_deduplicate_column_names(headers))
             for img in pending_cell_images:
                 excel_row = img["row_from"] - 1
                 excel_col = img["col_from"] - 1
@@ -387,7 +405,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
 
         callback(0.3, (f"Extract records: {from_page}~{min(len(lines), to_page)}" + (f"{len(fails)} failure, line: %s..." % (",".join(fails[:3])) if fails else "")))
 
-        dfs = [pd.DataFrame(np.array(rows), columns=headers)]
+        dfs = [pd.DataFrame(np.array(rows), columns=_deduplicate_column_names(headers))]
     elif re.search(r"\.csv$", filename, re.IGNORECASE):
         callback(0.1, "Start to parse.")
         txt = get_text(filename, binary)
@@ -410,7 +428,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
 
         callback(0.3, (f"Extract records: {from_page}~{from_page + len(rows)}" + (f"{len(fails)} failure, line: {','.join(fails[:3])}..." if fails else "")))
 
-        dfs = [pd.DataFrame(rows, columns=headers)]
+        dfs = [pd.DataFrame(rows, columns=_deduplicate_column_names(headers))]
     else:
         raise NotImplementedError("file type not supported yet(excel, text, csv supported)")
 
@@ -424,10 +442,6 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
         for name in ["id", "_id", "index", "idx"]:
             if name in df.columns:
                 del df[name]
-        df.columns = [str(name) for name in df.columns]
-        if len(df.columns) != len(set(df.columns)):
-            duplicates = [name for name, count in Counter(df.columns).items() if count > 1]
-            raise ValueError(f"Duplicate column names detected: {duplicates}")
         for name in df.columns:
             if name not in values:
                 columns.append(name)
@@ -484,7 +498,10 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
     if tbls:
         document = {"docnm_kwd": filename, "title_tks": rag_tokenizer.for_language(lang).tokenize(re.sub(r"\.[a-zA-Z]+$", "", filename))}
         res.extend(tokenize_table(tbls, document, is_english, language=lang))
-    if kwargs.get("kb_id"):
+    if (discovery := kwargs.get("table_discovery")) is not None:
+        # Workers publish this snapshot only when the current task commits.
+        discovery.update(field_map=field_map, table_column_names=columns)
+    elif kwargs.get("kb_id"):
         with db_connection() as db:
             KnowledgebaseService.update_table_parser_fields(db, kwargs["kb_id"], field_map, columns)
     callback(0.35, "")

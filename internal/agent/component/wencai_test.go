@@ -83,7 +83,7 @@ func TestWencai_InvokeReturnsEmptyReportWithoutError(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeWencaiInvoker{}
-	c := newWencaiComponentWithInvoker(fake)
+	c := fixtureToolComponent("WenCai", fake, nil)
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"query":      "商业航天",
 		"top_n":      20,
@@ -110,7 +110,7 @@ func TestWencai_InvokeEmptyQuerySkipsTool(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeWencaiInvoker{}
-	c := newWencaiComponentWithInvoker(fake)
+	c := fixtureToolComponent("WenCai", fake, nil)
 	out, err := c.Invoke(context.Background(), map[string]any{"query": ""})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -130,7 +130,7 @@ func TestWencai_InvokePreservesErrorEnvelope(t *testing.T) {
 		out: `{"report":"","_ERROR":"upstream failed"}`,
 		err: errors.New("upstream failed"),
 	}
-	c := newWencaiComponentWithInvoker(fake)
+	c := fixtureToolComponent("WenCai", fake, nil)
 	out, err := c.Invoke(context.Background(), map[string]any{"query": "商业航天"})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -149,7 +149,7 @@ func TestWencai_InvokePreservesErrorEnvelopeWithoutGoError(t *testing.T) {
 	fake := &fakeWencaiInvoker{
 		out: `{"report":"","_ERROR":"business error"}`,
 	}
-	c := newWencaiComponentWithInvoker(fake)
+	c := fixtureToolComponent("WenCai", fake, nil)
 	out, err := c.Invoke(context.Background(), map[string]any{"query": "商业航天"})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)

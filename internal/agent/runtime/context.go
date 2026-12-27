@@ -71,3 +71,34 @@ func GetStateFromContext[S any](ctx context.Context) (S, *sync.Mutex, error) {
 	// self-locking methods over holding the mutex themselves.
 	return s, nil, nil
 }
+
+// MessageEmitter receives ordered assistant deltas for one model invocation.
+// It is deliberately attached only to a public output, never to a model
+// registry, a shared provider or a persisted checkpoint.
+type MessageEmitter func(content, reasoning string) error
+
+type messageEmitterKey struct{}
+
+func WithMessageEmitter(ctx context.Context, emit MessageEmitter) context.Context {
+	return context.WithValue(ctx, messageEmitterKey{}, emit)
+}
+
+func MessageEmitterFromContext(ctx context.Context) MessageEmitter {
+	emit, _ := ctx.Value(messageEmitterKey{}).(MessageEmitter)
+	return emit
+}
+
+// CanvasMessageEmitter consumes a rendered Message, including its authorized
+// download metadata. It is scoped to one invocation and distinct from the
+// token-level sink attached to a model.
+type CanvasMessageEmitter func(map[string]any) error
+type canvasMessageEmitterKey struct{}
+
+func WithCanvasMessageEmitter(ctx context.Context, emit CanvasMessageEmitter) context.Context {
+	return context.WithValue(ctx, canvasMessageEmitterKey{}, emit)
+}
+
+func CanvasMessageEmitterFromContext(ctx context.Context) CanvasMessageEmitter {
+	emit, _ := ctx.Value(canvasMessageEmitterKey{}).(CanvasMessageEmitter)
+	return emit
+}

@@ -34,13 +34,14 @@ def _failure_message(error: BaseException) -> str:
     """Classify SDK failures without echoing exception text, URLs or payloads."""
     import httpx
     import openai
+    import requests
 
     from common.realtime_speech import SpeechRefused
 
     prefix = "Provider connection verification failed"
-    if isinstance(error, (TimeoutError, httpx.TimeoutException, openai.APITimeoutError)):
+    if isinstance(error, (TimeoutError, httpx.TimeoutException, openai.APITimeoutError, requests.Timeout)):
         return "Provider connection verification timed out"
-    if isinstance(error, (httpx.NetworkError, openai.APIConnectionError)):
+    if isinstance(error, (httpx.NetworkError, openai.APIConnectionError, requests.ConnectionError)):
         return f"{prefix}: could not connect to the provider"
     status: int | None = None
     code: Any = None
@@ -134,7 +135,7 @@ def _own_chat_transport(model: Any, seconds: float) -> None:
 
     if model.prefix == "azure/":
         client: Any = AsyncAzureOpenAI(api_key=model.api_key, azure_endpoint=model.base_url, api_version=model.api_version, timeout=seconds, max_retries=0)
-    elif model.prefix in {"openai/", "together_ai/", "nvidia_nim/", "deepinfra/"}:
+    elif model.prefix in {"openai/", "together_ai/", "nvidia_nim/", "deepinfra/", "moonshot/"}:
         client = AsyncOpenAI(api_key=model.api_key or "empty", base_url=model.base_url or None, timeout=seconds, max_retries=0)
     else:
         from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
@@ -155,8 +156,100 @@ def _own_chat_transport(model: Any, seconds: float) -> None:
     model._completion = completion
 
 
+def _probe_budget() -> float:
+    try:
+        seconds = float(os.environ.get("LLM_PROBE_TIMEOUT_SECONDS", "25"))
+    except ValueError:
+        raise ValueError("Invalid probe timeout") from None
+    if not math.isfinite(seconds) or not 0 < seconds <= 120:
+        raise ValueError("Invalid probe timeout")
+    return seconds
+
+
+class _UnavailableAdapter(ValueError):
+    """Keep the single-model error generic while identifying missing adapters in batches."""
+
+    def __init__(self) -> None:
+        super().__init__("Provider connection verification failed")
+
+
+class ModelVerificationFailed(ValueError):
+    """Public, credential-free outcomes when every selected model failed."""
+
+    def __init__(self, results: list[dict[str, Any]]) -> None:
+        self.results = results
+        timed_out = all(row.get("reason") == "timeout" for row in results)
+        super().__init__("Provider connection verification timed out" if timed_out else "Provider connection verification failed")
+
+
+def _probe_reason(error: Exception) -> str:
+    # Only a fixed category crosses the batch boundary, never SDK text.
+    message = str(error) if isinstance(error, ValueError) else _failure_message(error)
+    if message == "Provider connection verification timed out":
+        return "timeout"
+    if "empty or invalid model response" in message:
+        return "empty"
+    if "could not connect" in message:
+        return "network"
+    if isinstance(error, _UnavailableAdapter) or "unavailable" in message:
+        return "unavailable"
+    if "provider rejected" in message or "provider denied" in message:
+        return "rejected"
+    return "failed"
+
+
+async def verify_models(provider: str, key: str, base_url: str, declarations: list[ModelRegistration]) -> dict[str, Any]:
+    """Validate explicit selections with at most four active probes and one shared deadline."""
+    if not declarations:
+        raise ValueError("No model selected for verification")
+    if len(declarations) == 1:
+        expected = declarations[0]
+        result = await verify_model(provider, key, base_url, expected)
+        if result.get("verified") is not True or result.get("model_name") != expected.model_name or result.get("model_type") not in expected.model_types:
+            raise ValueError("Model verification failed")
+        return result
+    seconds = _probe_budget()
+    pending = iter(enumerate(declarations))
+    results: list[dict[str, Any]] = [{"model_name": model.model_name, "model_type": model.model_types[0], "verified": False, "reason": "timeout", "attempted": False} for model in declarations]
+
+    async def worker() -> None:
+        for index, model in pending:
+            row = results[index]
+            row["attempted"] = True
+            try:
+                result = await verify_model(provider, key, base_url, model)
+                if result.get("verified") is not True or result.get("model_name") != model.model_name or result.get("model_type") not in model.model_types:
+                    raise ValueError("Invalid probe result")
+            except Exception as error:
+                row["reason"] = _probe_reason(error)
+            else:
+                results[index] = {"verified": True, "model_name": model.model_name, "model_type": result["model_type"]}
+
+    tasks = [asyncio.create_task(worker()) for _ in range(min(4, len(declarations)))]
+    try:
+        async with asyncio.timeout(seconds):
+            await asyncio.gather(*tasks)
+    except TimeoutError:
+        # Retain completed outcomes. Pending rows remain timed out, never successful.
+        pass
+    finally:
+        for task in tasks:
+            task.cancel()
+        await finish_owned_work(asyncio.gather(*tasks, return_exceptions=True))
+    selected = next((row for row in results if row["verified"]), None)
+    if selected is None:
+        raise ModelVerificationFailed(results)
+    return {**selected, "results": results}
+
+
 async def verify_model(provider: str, key: str, base_url: str, declaration: ModelRegistration) -> dict[str, Any]:
+    seconds = _probe_budget()
     capability = declaration.model_types[0]
+    if len(declaration.model_types) > 1 and capability not in {"image_generation", "video_generation"}:
+        # A multimodal record can start with a capability this provider does not
+        # implement. Pick its first supported adapter without extra paid calls.
+        registry = importlib.import_module("core.llm")
+        capability = next((kind for kind in declaration.model_types if kind in _REGISTRIES and kind != "image_generation" and provider in getattr(registry, _REGISTRIES[kind])), capability)
     if provider == "Kling" and capability == "image_generation":
         import httpx
 
@@ -167,7 +260,7 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
             raise ValueError("Unsupported Kling image model")
         kling.check_connection(key, base_url)
         try:
-            async with asyncio.timeout(25), httpx.AsyncClient(trust_env=False) as client:
+            async with asyncio.timeout(seconds), httpx.AsyncClient(trust_env=False, timeout=seconds) as client:
                 kling.check_probe(await call(client, kling.probe_url(), {"Authorization": f"Bearer {key}"}))
         except Exception as exc:
             raise ValueError(_failure_message(exc)) from None
@@ -178,7 +271,7 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
         from common.video_providers import get_client
 
         try:
-            async with asyncio.timeout(25):
+            async with asyncio.timeout(seconds):
                 video_client = get_client(VideoTarget(provider, declaration.model_name, key, base_url))
                 try:
                     await video_client.verify()
@@ -192,14 +285,11 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
     model: Any = None
     failure_message: str | None = None
     try:
-        seconds = float(os.environ.get("LLM_PROBE_TIMEOUT_SECONDS", "25"))
-        if not math.isfinite(seconds) or not 0 < seconds <= 120:
-            raise ValueError("Invalid probe timeout")
         async with asyncio.timeout(seconds):
             registry = getattr(importlib.import_module("core.llm"), _REGISTRIES[capability])
             cls = registry.get(provider)
             if cls is None:
-                raise ValueError("Unsupported provider capability")
+                raise _UnavailableAdapter()
             # Keep a partially initialized adapter reachable for owned cleanup.
             model = cls.__new__(cls)
             options = {"key": key, "model_name": declaration.model_name, "base_url": base_url, "provider": provider, "max_retries": 0}
@@ -235,12 +325,19 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
                     client.max_retries = 0
             if capability == "chat":
                 _own_chat_transport(model, seconds)
-                answer, _usage = await model.async_chat("", [{"role": "user", "content": "Reply OK"}], {"max_tokens": 16})
+                generation: dict[str, Any] = {"max_tokens": 16}
+                if provider == "Moonshot" and declaration.model_name in {"kimi-k3", "kimi-k2.7-code"}:
+                    # LiteLLM drops the ordinary temperature parameter on Kimi
+                    # reasoning models. Only these probes require it on the wire.
+                    generation["extra_body"] = {"temperature": 1}
+                answer, _usage = await model.async_chat("", [{"role": "user", "content": "Reply OK"}], generation)
                 valid = _valid_text(answer)
             elif capability == "image2text":
                 from core.utils.base64_image import test_image
 
-                answer, _usage = await model.async_chat("", [{"role": "user", "content": "Describe this image briefly"}], {}, images=[test_image])
+                # Vision providers implement describe(), including adapters without
+                # an OpenAI-compatible asynchronous chat client.
+                answer, _usage = await _blocking(lambda: model.describe(test_image))
                 valid = _valid_text(answer)
             elif capability == "embedding":
                 vectors, _usage = await _blocking(lambda: model.encode(["Connection test"]))
@@ -266,13 +363,18 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
             elif capability == "speech2text":
                 from websockets.exceptions import InvalidHandshake
 
-                from core.llm.sequence2txt import RecordingsNotServed
+                from core.llm.sequence2txt import RecordingsNotServed, TencentCloudSeq2txt
 
                 def transcribe() -> bool:
                     data = io.BytesIO()
                     with wave.open(data, "wb") as audio:
                         audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
                         audio.writeframes(b"\0\0" * 16000)
+                    if isinstance(model, TencentCloudSeq2txt):
+                        # The native API accepts raw audio. Bound polling to the probe budget
+                        # so an unfinished task cannot hold the cancellation drain for minutes.
+                        answer, _usage = model.transcription(data.getvalue(), max_retries=max(1, int(seconds)), retry_interval=1.0)
+                        return isinstance(answer, str) and "**ERROR**" not in answer
                     path = os.path.join(tempfile.gettempdir(), f"multirag-provider-probe-{uuid4().hex}.wav")
                     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                     try:
@@ -308,6 +410,9 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
                 failure_message = failure_message or "Provider connection verification failed: empty or invalid model response"
                 raise ValueError("Invalid provider response")
         return {"verified": True, "model_name": declaration.model_name, "model_type": capability}
+    except _UnavailableAdapter:
+        logging.warning("Unsupported provider capability")
+        raise
     except TimeoutError:
         logging.warning("Provider connection verification timed out")
         raise ValueError("Provider connection verification timed out") from None
@@ -323,7 +428,10 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
             try:
                 await finish_owned_work(_close(model))
             except asyncio.CancelledError:
-                if not body_failed:
+                current = asyncio.current_task()
+                # Caller cancellation wins even while reporting a business error.
+                # A self-cancelling closer must not mask the original failure.
+                if not body_failed or (current and current.cancelling()):
                     raise
             except Exception:
                 # Cleanup failure must not turn a failed probe into a success.

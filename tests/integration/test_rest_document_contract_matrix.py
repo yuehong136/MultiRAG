@@ -312,6 +312,54 @@ def test_metadata_batch_selection_filter_update_delete_and_readback(rest_documen
     env["journal"].event("assertions", metadata_batch_real_sql=True, explicit_empty_never_broadened=True, no_forbidden_side_effects=True)
 
 
+def test_metadata_delete_last_field_preserves_private_table_state_until_document_removal(rest_documents: dict[str, Any]) -> None:
+    from api.db.db_models import DocumentMetadata
+    from common.constants import ParserType
+
+    env = rest_documents
+    dataset, other_dataset = env["datasets"]
+    path = f"/datasets/{dataset}/documents"
+    table_id, plain_id = (doc["id"] for doc in upload(env, ["table.csv", "plain.txt"]))
+    private = {"parser_only": {"ranges": [0, 7], "active": False}}
+    fields = {"author": "alice"}
+    with env["engine"].begin() as db:
+        db.execute(sa.update(Document).where(Document.id == table_id).values(parser_id=ParserType.TABLE.value))
+        for identifier, state in [(table_id, private), (plain_id, {})]:
+            db.execute(sa.insert(DocumentMetadata).values(id=identifier, kb_id=dataset, tenant_id=env["owners"][0], meta_fields=fields, table_metadata_state=state))
+
+    def rows() -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
+        with env["engine"].connect() as db:
+            query = sa.select(DocumentMetadata.id, DocumentMetadata.meta_fields, DocumentMetadata.table_metadata_state)
+            return {row.id: (row.meta_fields, row.table_metadata_state) for row in db.execute(query)}
+
+    endpoint = f"{path}/metadatas"
+    payload = {"selector": {"document_ids": [table_id, plain_id]}, "deletes": [{"key": "author"}]}
+    before = {table_id: (fields, private), plain_id: (fields, {})}
+    assert rows() == before
+    for target in [endpoint, f"/datasets/{other_dataset}/documents/metadatas"]:
+        denied = call(env, "PATCH", target, credential=env["keys"][1], json=payload)
+        assert denied.status_code == 200 and denied.json()["code"] == 102
+        assert rows() == before
+    empty = call(env, "PATCH", endpoint, json={**payload, "selector": {"document_ids": []}})
+    assert empty.status_code == 200 and empty.json() == {"code": 0, "data": {"updated": 0, "matched_docs": 0}}
+    assert rows() == before
+
+    cleared = call(env, "PATCH", endpoint, json=payload)
+    assert cleared.status_code == 200 and cleared.json() == {"code": 0, "data": {"updated": 2, "matched_docs": 2}}
+    assert rows() == {table_id: ({}, private)}
+    listed = call(env, "GET", path, params={"return_empty_metadata": True})
+    assert listed.status_code == 200 and listed.json()["code"] == 0
+    assert {doc["id"]: doc["meta_fields"] for doc in listed.json()["data"]["docs"]} == {table_id: {}, plain_id: {}}
+    assert "table_metadata_state" not in listed.text and "parser_only" not in listed.text
+    summary = call(env, "GET", f"/datasets/{dataset}/metadata/summary")
+    assert summary.status_code == 200 and summary.json() == {"code": 0, "data": {"summary": {}}}
+
+    removed = call(env, "DELETE", path, json={"ids": [table_id]})
+    assert removed.status_code == 200 and removed.json() == {"code": 0, "data": {"deleted": 1}}
+    assert set(documents(env)) == {plain_id} and rows() == {}
+    env["journal"].event("assertions", private_state_preserved=True, empty_plain_row_removed=True, private_state_hidden=True, document_removal_cleared_state=True)
+
+
 def test_bulk_upload_and_delete_over_one_hundred_documents(rest_documents: dict[str, Any]) -> None:
     env = rest_documents
     docs = upload(env, [f"bulk_{index}.txt" for index in range(120)], timeout=120)
@@ -532,6 +580,127 @@ def test_partial_upload_committed_inventory_and_failed_only_retry(rest_documents
     )
 
 
+def test_pipeline_tsv_upload_keeps_roles_and_source_bytes(rest_documents: dict[str, Any]) -> None:
+    import json
+    from pathlib import Path
+    from uuid import uuid4
+
+    from sqlalchemy.orm import Session
+
+    from api.db.db_models import Knowledgebase, UserCanvas
+
+    env = rest_documents
+    dataset = env["datasets"][0]
+    path = f"/datasets/{dataset}/documents"
+    flow = uuid4().hex
+    dsl = json.loads((Path(__file__).parents[2] / "agent/templates/ingestion_pipeline_table.json").read_text())["dsl"]
+    roles = {"table_column_mode": "manual", "table_column_roles": {"title": "indexing", "title_3": "metadata", "title_2": "metadata"}}
+    source = b"title\ttitle\ttitle_2\nshared\t001\tred\nshared\t002\tblue\n"
+
+    def send() -> Any:
+        return call(env, "POST", path, files=[("file", ("rows.TSV", source))], data={"parser_config": json.dumps(roles)})
+
+    rejected = send()
+    assert rejected.status_code == 200 and rejected.json()["code"] != 0
+    assert not documents(env)
+    with Session(env["engine"]) as writer:
+        writer.add(UserCanvas(id=flow, user_id=env["owners"][0], canvas_category="dataflow_canvas", dsl=dsl))
+        writer.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(pipeline_id=flow, parser_id="naive", parser_config={}))
+        writer.commit()
+    accepted = send()
+    assert accepted.status_code == 200 and accepted.json()["code"] == 0, accepted.text
+    [item] = accepted.json()["data"]
+    state = snapshot(env)
+    [stored] = [row for row in state["sql"][Document.__tablename__] if row["id"] == item["id"]]
+    assert stored["pipeline_id"] == item["pipeline_id"] == flow
+    assert stored["name"] == "rows.TSV" and stored["type"] == "doc"
+    assert stored["parser_config"] == item["parser_config"] == {**roles, "table_column_overrides": roles}
+    assert state["objects"][f"{dataset}/{stored['location']}"] == source
+
+
+def test_media_upload_inherits_dataset_selection_without_replacing_its_settings(rest_documents: dict[str, Any]) -> None:
+    from api.db.db_models import Knowledgebase
+
+    env = rest_documents
+    dataset = env["datasets"][0]
+    settings_snapshot = {"chunk_token_num": 384, "delimiter": "!"}
+    with env["engine"].begin() as writer:
+        writer.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(pipeline_id=None, parser_id="book", parser_config=settings_snapshot))
+    names = ["photo.png", "audio.mp3", "slides.PPTX", "mail.eml"]
+    rows = upload(env, names)
+    assert sorted(row["name"] for row in rows) == sorted(names)
+    persisted = documents(env)
+    for item in rows:
+        doc = persisted[item["id"]]
+        assert (doc["kb_id"], doc["parser_id"], doc["pipeline_id"], doc["parser_config"]) == (dataset, "book", None, settings_snapshot)
+        assert item["chunk_method"] == "book" and item["parser_config"] == settings_snapshot
+
+
+def test_upload_keeps_one_parser_snapshot_across_dataset_pipeline_switch(rest_documents: dict[str, Any]) -> None:
+    import json
+    from uuid import uuid4
+
+    from sqlalchemy.orm import Session
+
+    from api.db.db_models import File2Document, Knowledgebase, UserCanvas
+    from tests.support.pipeline_dataflow import pipeline_dsl
+
+    env = rest_documents
+    dataset = env["datasets"][0]
+    original, replacement = uuid4().hex, uuid4().hex
+    first_config = {"Parser:initial": {"text&code": {"suffix": ["txt"], "output_format": "json"}}}
+    next_config = {"Parser:initial": {"text&code": {"suffix": ["txt"], "output_format": "markdown"}}}
+    overrides = {"table_column_mode": "manual", "table_column_roles": {"title": "both"}}
+    expected = {**first_config, **overrides, "table_column_overrides": overrides}
+    with Session(env["engine"]) as writer:
+        for flow in (original, replacement):
+            writer.add(UserCanvas(id=flow, user_id=env["owners"][0], canvas_category="dataflow_canvas", dsl=pipeline_dsl()))
+        writer.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(pipeline_id=original, parser_id="naive", parser_config=first_config))
+        writer.commit()
+
+    # Interleave an independent commit before the first file takes the dataset
+    # lock. The attachment refreshes the same ORM instance for authorization.
+    def switch_pipeline(session: Session, context: Any, instances: Any) -> None:
+        if not any(isinstance(row, Document) and row.kb_id == dataset and row.name == "first.txt" for row in session.new):
+            return
+        with env["engine"].begin() as other:
+            other.execute(sa.text("SET LOCAL lock_timeout = '3s'"))
+            changed = other.execute(
+                sa.update(Knowledgebase).where(Knowledgebase.id == dataset, Knowledgebase.pipeline_id == original).values(pipeline_id=replacement, parser_id="book", parser_config=next_config)
+            )
+            assert changed.rowcount == 1
+
+    sa.event.listen(Session, "before_flush", switch_pipeline)
+    try:
+        result = call(
+            env,
+            "POST",
+            f"/datasets/{dataset}/documents",
+            files=[("file", (name, name.encode())) for name in ("first.txt", "second.txt")],
+            data={"parser_config": json.dumps(overrides)},
+        )
+    finally:
+        sa.event.remove(Session, "before_flush", switch_pipeline)
+    assert result.status_code == 200 and result.json()["code"] == 0, result.text
+    uploaded = result.json()["data"]
+    assert [row["name"] for row in uploaded] == ["first.txt", "second.txt"]
+    state = snapshot(env)
+    saved_kb = next(row for row in state["sql"][Knowledgebase.__tablename__] if row["id"] == dataset)
+    assert (saved_kb["pipeline_id"], saved_kb["parser_id"], saved_kb["parser_config"], saved_kb["doc_num"]) == (replacement, "book", next_config, 2)
+    rows = {row["id"]: row for row in state["sql"][Document.__tablename__]}
+    assert set(rows) == {item["id"] for item in uploaded}
+    assert len(state["sql"][File2Document.__tablename__]) == 2
+    for item in uploaded:
+        doc = rows[item["id"]]
+        assert (doc["pipeline_id"], doc["parser_id"], doc["parser_config"]) == (original, "naive", expected)
+        assert (item["pipeline_id"], item["chunk_method"], item["parser_config"]) == (original, "naive", expected)
+        assert state["objects"][f"{dataset}/{doc['location']}"] == doc["name"].encode()
+
+    subsequent = upload(env, ["third.txt"])[0]
+    fresh = documents(env)[subsequent["id"]]
+    assert (fresh["pipeline_id"], fresh["parser_id"], fresh["parser_config"]) == (replacement, "book", next_config)
+
+
 def test_upload_link_failure_rolls_back_only_failed_document(rest_documents: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     from api.db.db_models import File, File2Document, Knowledgebase
     from api.db.services.file2document_service import File2DocumentService
@@ -559,8 +728,7 @@ def test_upload_link_failure_rolls_back_only_failed_document(rest_documents: dic
     assert state["objects"] == {f"{dataset}/first.txt": b"abc", f"{dataset}/last.txt": b"abc"}
 
 
-@pytest.mark.external_consumer
-def test_web_partial_upload_retries_only_unconfirmed_files(rest_documents: dict[str, Any]) -> None:
+def _document_web_consumer(env: dict[str, Any], filename: str, **selection: str) -> dict[str, Any]:
     import json
     import os
     import subprocess
@@ -568,22 +736,41 @@ def test_web_partial_upload_retries_only_unconfirmed_files(rest_documents: dict[
 
     from tests.support.web_consumer import pinned_web_checkout, tsx_runner
 
-    env = rest_documents
     checkout, sha = pinned_web_checkout()
-    script = Path(__file__).resolve().parents[1] / "support/document_upload_web_consumer.mts"
+    script = Path(__file__).resolve().parents[1] / "support" / filename
     env["journal"].event("borrow-web-consumer", checkout=str(checkout), script=str(script), sha=sha)
     token = env["jwt"][0]
     result = subprocess.run(
         [str(tsx_runner(checkout)), "--tsconfig", str(checkout / "tsconfig.app.json"), str(script)],
         cwd=checkout,
         env=os.environ,
-        input=json.dumps({"base": env["base"], "token": token, "dataset": env["datasets"][0]}),
+        input=json.dumps({"base": env["base"], "token": token, "dataset": env["datasets"][0], **selection}),
         capture_output=True,
         text=True,
         timeout=60,
     )
     assert result.returncode == 0, result.stderr.replace(token, "[redacted]")[-1500:]
-    receipt = json.loads(result.stdout.splitlines()[-1])
+    return json.loads(result.stdout.splitlines()[-1])
+
+
+@pytest.mark.external_consumer
+def test_web_delete_rejects_mixed_selection_and_counts_unique_documents(rest_documents: dict[str, Any]) -> None:
+    env = rest_documents
+    target, keep = upload(env, ["target.txt", "keep.txt"])
+    receipt = _document_web_consumer(env, "document_delete_web_consumer.mts", target=target["id"], keep=keep["id"])
+    assert receipt["codes"] == [102, 0, 102]
+    rows = documents(env)
+    assert set(rows) == {keep["id"]}
+    stored = rows[keep["id"]]
+    assert read_object(env["storage"], env["bucket"], f"{stored['kb_id']}/{stored['location']}") == b"contents: keep.txt"
+    assert len(snapshot(env)["objects"]) == 1
+    env["journal"].event("web-delete-readback", codes=receipt["codes"], kept=keep["id"], deleted=target["id"])
+
+
+@pytest.mark.external_consumer
+def test_web_partial_upload_retries_only_unconfirmed_files(rest_documents: dict[str, Any]) -> None:
+    env = rest_documents
+    receipt = _document_web_consumer(env, "document_upload_web_consumer.mts")
     rows = documents(env)
     assert set(rows) == {receipt["id"]}
     stored = rows[receipt["id"]]

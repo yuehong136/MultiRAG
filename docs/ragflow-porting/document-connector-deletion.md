@@ -19,23 +19,18 @@ dataset 归属，才进入 `FileService.delete_docs`。这部分保持原实现�
 不照搬上游的重复 ID 参数拒绝。新验收使用非 UUID connector ID（含 `/`），重复发送
 合法 ID 后验证 `deleted=1`，避免重复计数和第二次删除的 not-found 假失败。
 
-本次修复两个已注册的兼容入口：
+早期 Web 的 `POST /v1/document/rm` 已随删除入口合并而移除。此路径没有 dataset
+参数，无法将删除限制在用户正在操作的知识库。现在跨库混选会在统一入口整批拒绝。
 
-- `POST /v1/document/rm`：按 dataset 的 `tenant_id` 而非 `created_by` 查询有效
-  owner/admin/normal 成员，并要求 dataset 有效；全批预检后只删除唯一 ID。
-  此入口无 dataset 参数，允许删除多个有权限 dataset 的文档。
-- `DELETE /v1/dataset/{dataset_id}/documents/{document_id}`：先校验 dataset 权限、
-  文档存在及 `kb_id`，再调用统一文件删除服务。原先在预检前初始化目录、把根目录
-  dict 当作 ORM 对象访问，以及用对象存储地址判断 dataset 的路径均移除。
-
-旧 Web 删除函数的说明同步删除了与实现不符的字符串输入、跨存储原子性等承诺。
-稳定接口合同见 [文件删除合同](../references/file-deletion.md)。
+本地单文档入口 `DELETE /v1/dataset/{dataset_id}/documents/{document_id}` 先校验
+dataset 权限、文档存在及 `kb_id`，再调用统一文件删除服务。
+当前接口合同见 [文件删除合同](../references/file-deletion.md)。
 
 ## 实际消费者
 
 - Web：`use-document-actions.ts` → `useDeleteDocument(datasetId)` →
-  `knowledgeAPI.document.delete` → `deleteDatasetDocuments`，REST JSON 传递原始 ID；
-  路由缺失时回退 `deleteDocumentsLegacy`，不在客户端做 UUID 校验。
+  `knowledgeAPI.document.delete` → `deleteDatasetDocuments`，REST JSON 传递去重后的原始 ID。
+  Web 核对删除数量，失败时不另发请求。
 - 指定提交的 Python SDK：`DataSet.delete_documents` → `Base.rm` →
   `RAGFlow.delete` → `DELETE /api/v1/datasets/{id}/documents`；业务码非 0 抛异常。
 - 目标树 `api/apps/sdk/doc.py` 不再重复注册删除文档路由，API key 与 Web JWT
@@ -46,7 +41,7 @@ dataset 归属，才进入 `FileService.delete_docs`。这部分保持原实现�
   它们的 `_id` 只检查非空并 URL 编码，问题是路由版本不匹配，不是 UUID 限制。
   本任务不修改这些独立工作树或新增一套 SDK API。
 
-## 本机证据
+## 原移植时的本机证据（2026-10-05）
 
 隔离测试使用临时 PostgreSQL 数据库、专用 MinIO 桶、
 Milvus 集合与 Redis 队列；不会操作业务数据。覆盖合法/不存在 ID 两种顺序、标点
@@ -83,5 +78,5 @@ Milvus 集合与 Redis 队列；不会操作业务数据。覆盖合法/不存�
 
 非 UUID ID 为隔离环境构造，未连接外部 connector。未验证生产部署、浏览器 UI、
 其他数据库/云对象后端，也不提供跨存储原子性或并发
-归属变更的保证。含 `/` 的 connector ID 通过 canonical/旧 Web JSON 删除；旧单文档
+归属变更的保证。含 `/` 的 connector ID 当时通过两个 JSON 入口删除；旧单文档
 路径只验证不含 `/` 的非 UUID ID。

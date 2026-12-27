@@ -14,11 +14,9 @@
 #  limitations under the License.
 #
 import asyncio
-import json
 import os
 import re
 from abc import ABC
-from functools import partial
 from typing import Any
 
 from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
@@ -264,39 +262,9 @@ class Retrieval(ToolBase, ABC):
                 # Keep the variable expression reusable across Iteration rounds,
                 # even when the caller passes the configured filter directly.
                 resolved = dict(flt)
-                pat = re.compile(self.variable_ref_patt)
-                s = flt.get("value", "")
-                if not isinstance(s, str):
-                    return resolved
-                out_parts = []
-                last = 0
-
-                for m in pat.finditer(s):
-                    out_parts.append(s[last : m.start()])
-                    key = m.group(1)
-                    v = self._canvas.get_variable_value(key)
-                    if v is None:
-                        rep = ""
-                    elif isinstance(v, partial):
-                        buf = []
-                        for chunk in v():
-                            buf.append(chunk)
-                        rep = "".join(buf)
-                    elif isinstance(v, str):
-                        rep = v
-                    else:
-                        rep = json.dumps(v, ensure_ascii=False)
-
-                    # The shared pattern also consumes spaces outside braces.
-                    # Preserve those literal separators around the replacement.
-                    matched = m.group(0)
-                    leading = matched[: len(matched) - len(matched.lstrip(" "))]
-                    trailing = matched[len(matched.rstrip(" ")) :]
-                    out_parts.append(leading + rep + trailing)
-                    last = m.end()
-
-                out_parts.append(s[last:])
-                resolved["value"] = "".join(out_parts)
+                value = flt.get("value", "")
+                if isinstance(value, str):
+                    resolved["value"] = self._canvas.get_value_with_variable(value)
                 return resolved
 
             chat_mdl = None

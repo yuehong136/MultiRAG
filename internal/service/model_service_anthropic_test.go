@@ -41,7 +41,7 @@ func TestAnthropicCatalogBoundChatHTTP(t *testing.T) {
 				fmt.Fprintf(w, `{"content":[{"type":"thinking","thinking":"reason"},{"type":"text","text":%q}]}`, instance)
 			}))
 			defer fixture.Close()
-			extra, err := encodeProviderInstanceExtra("office", fixture.URL+"/instance/")
+			extra, err := EncodeProviderInstanceExtra("office", fixture.URL+"/instance/")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -52,11 +52,11 @@ func TestAnthropicCatalogBoundChatHTTP(t *testing.T) {
 			name := "claude-sonnet-4-5-20250929"
 			bound := models.NewChatModel(driver, &name, api)
 			messages := []models.Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "q"}}
-			answer, err := bound.ChatWithMessages(messages, nil)
+			answer, err := bound.ChatWithMessages(messages, nil, nil)
 			if err != nil || answer == nil || *answer.Answer != instance || *answer.ReasoningContent != "reason" {
 				t.Fatal(answer, err)
 			}
-			if err := bound.ChatStreamlyWithSender(messages, nil, func(*string, *string) error { return nil }); err == nil || calls.Load() != 1 {
+			if err := bound.ChatStreamlyWithSender(messages, nil, nil, func(*string, *string) error { return nil }); err == nil || calls.Load() != 1 {
 				t.Fatal("unsupported stream made request", err, calls.Load())
 			}
 			if provider.URL["default"] != original {

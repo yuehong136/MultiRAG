@@ -31,9 +31,10 @@ from referencing.exceptions import Unresolvable
 
 from agent.component.base import ComponentBase, ComponentParamBase
 from api.db.db_models import db_connection
-from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name, get_tenant_default_model_by_type, resolve_model_type
+from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name, get_tenant_default_model_by_type, resolve_agent_chat_instance, resolve_model_type
 from api.db.services.dialog_service import _stream_with_think_delta
 from api.db.services.llm_service import LLMBundle
+from api.db.services.provider_model_resolution import extractor_model_id
 from common.asyncio_utils import finish_owned_work
 from common.connection_utils import timeout
 from common.constants import LLMType
@@ -85,7 +86,7 @@ class LLMParam(ComponentParamBase):
 
         if int(self.max_tokens) > 0 and get_attr("maxTokensEnabled"):
             conf["max_tokens"] = int(self.max_tokens)
-        if float(self.temperature) > 0 and get_attr("temperatureEnabled"):
+        if get_attr("temperatureEnabled") and float(self.temperature) >= 0:
             conf["temperature"] = float(self.temperature)
         if float(self.top_p) > 0 and get_attr("topPEnabled"):
             conf["top_p"] = float(self.top_p)
@@ -127,7 +128,8 @@ class LLM(ComponentBase):
         self.chat_mdl = None
         self.imgs: list[str] = []
         self._model_selection: tuple[str, str, str, dict[str, Any]] | None = None
-        if self.component_name == "Extractor" and not self._param.llm_id:
+        if self.component_name == "Extractor":
+            # Disabled extractors and pre-enriched rows require no model or database.
             return
         try:
             self.chat_mdl, self._model_selection = self._load_chat_model()
@@ -149,12 +151,20 @@ class LLM(ComponentBase):
                 model_type = LLMType.CHAT.value
                 config = get_tenant_default_model_by_type(db, tenant_id, model_type)
             else:
-                model_types = resolve_model_type(db, tenant_id, reference)
+                if self.component_name == "Extractor":
+                    reference = extractor_model_id(db, tenant_id, reference)
+                try:
+                    model_types = resolve_model_type(db, tenant_id, reference)
+                except LookupError:
+                    if self.component_name not in {"Agent", "Categorize"}:
+                        raise
+                    reference = resolve_agent_chat_instance(db, tenant_id, reference)
+                    model_types = resolve_model_type(db, tenant_id, reference)
                 if self.imgs and LLMType.IMAGE2TEXT.value in model_types:
                     model_type = LLMType.IMAGE2TEXT.value
                 elif LLMType.CHAT.value in model_types:
                     model_type = LLMType.CHAT.value
-                elif LLMType.IMAGE2TEXT.value in model_types:
+                elif self.component_name != "Categorize" and LLMType.IMAGE2TEXT.value in model_types:
                     model_type = LLMType.IMAGE2TEXT.value
                 else:
                     raise LookupError("A chat or vision model is required")

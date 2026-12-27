@@ -47,10 +47,10 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		Host, User, Password, Database string
 		Port                           int
 	}
-	if json.Unmarshal(raw, &cfg) != nil || cfg.Host != "127.0.0.1" || cfg.Port != 5432 || cfg.Database != "multirag_go_models_afteraab_m_20261029" {
+	if json.Unmarshal(raw, &cfg) != nil || cfg.Host != "127.0.0.1" || cfg.Port < 1 || cfg.Port > 65535 || cfg.Database != "multirag_go_models_afteraab_m_20261029" {
 		t.Fatal("exact owned M TCP database required")
 	}
-	endpoint := url.URL{Scheme: "postgres", User: url.UserPassword(cfg.User, cfg.Password), Host: "127.0.0.1:5432", Path: cfg.Database, RawQuery: "sslmode=disable"}
+	endpoint := url.URL{Scheme: "postgres", User: url.UserPassword(cfg.User, cfg.Password), Host: net.JoinHostPort(cfg.Host, fmt.Sprint(cfg.Port)), Path: cfg.Database, RawQuery: "sslmode=disable"}
 	tables := []string{"t_ai_tenants", "t_ai_tenant_llms", "tenant_model_provider", "tenant_model_instance", "tenant_model"}
 	journal.Event("reserve-schema-before-AutoMigrate", map[string]any{"host": cfg.Host, "port": cfg.Port, "database": cfg.Database, "schema": "public", "tables": tables})
 	db, err := gorm.Open(postgres.Open(endpoint.String()), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
@@ -163,7 +163,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	for _, item := range []struct{ tenant, suffix string }{{owner, "owner"}, {other, "other"}} {
 		providerID, instanceID := "m-provider-"+item.suffix, "m-instance-"+item.suffix
 		create(&entity.TenantModelProvider{ID: providerID, TenantID: item.tenant, ProviderName: providerName})
-		extra, err := encodeProviderInstanceExtra("default", server.URL)
+		extra, err := EncodeProviderInstanceExtra("default", server.URL)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -269,6 +269,36 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 			t.Fatal("owned M fixture mutation failed", column)
 		}
 	}
+	// The TEI default can be configured before any local enrollment exists.
+	// Keep a different active declaration, including one for another tenant.
+	const configuredName = "org/embed @rev"
+	t.Setenv("TEI_MODEL", configuredName)
+	deny("explicit unbound TEI with different default", bind(owner, configuredName+"@Builtin"))
+	update(&entity.Tenant{}, owner, "embd_id", configuredName+"@Builtin")
+	beforeRows := snapshot()
+	for _, selector := range []string{"", configuredName, configuredName + "@Builtin", configuredName + "@default@Builtin"} {
+		bound, err := service.GetEmbeddingModelWithContext(t.Context(), owner, selector)
+		if err != nil || bound.APIConfig.RegisteredModelID != "" {
+			t.Fatalf("unregistered TEI default did not bind %q: %v", selector, err)
+		}
+		bound.EmbeddingConfig = &models.EmbeddingConfig{Dimension: 0}
+		data, err := bound.Embed([]string{"owned input"})
+		if err != nil || len(data) != 1 || !reflect.DeepEqual(data[0].Embedding, []float64{0, 1}) {
+			t.Fatal("unregistered TEI embedding changed", err)
+		}
+	}
+	if !reflect.DeepEqual(beforeRows, snapshot()) {
+		t.Fatal("TEI lookup must not create a registration")
+	}
+	deny("unregistered default does not cross tenants", bind(other, configuredName+"@Builtin"))
+	deny("unregistered TEI wrong instance", bind(owner, configuredName+"@foreign@Builtin"))
+	update(&entity.Tenant{}, owner, "tenant_embd_id", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	deny("missing registered default blocks fallback", bind(owner, ""))
+	deny("stale textual default cannot bypass ID", bind(owner, configuredName+"@Builtin"))
+	update(&entity.Tenant{}, owner, "tenant_embd_id", nil)
+	update(&entity.Tenant{}, owner, "embd_id", builtinComposite)
+	t.Setenv("TEI_MODEL", builtinName)
+	journal.Event("unregistered-builtin-independent-readback", map[string]any{"model": configuredName, "accepted_aliases": 4, "registration_created": false})
 	// The same provider/name also exists in the modern tables. Numeric IDs
 	// remain direct legacy identities; converting to a name would select the
 	// modern endpoint and credentials and silently change the embedding space.
@@ -466,18 +496,18 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		defer update(&entity.TenantModel{}, id, "id", "m-model-owner")
 		kbs := []*entity.Knowledgebase{{TenantID: owner, TenantEmbdID: &id, EmbdID: "stale@name"}, {TenantID: other, EmbdID: modernComposite}}
 		for _, retrieval := range []bool{false, true} {
-			if got, err := validateDatasetEmbeddingModels(t.Context(), kbs, service, retrieval); err != nil || got != "model:"+id {
+			if got, err := ValidateDatasetEmbeddingModels(t.Context(), kbs, service, retrieval); err != nil || got != "model:"+id {
 				t.Fatal("matching registered and composite selections", got, err)
 			}
 		}
 		kbs[0].TenantID = other
-		if _, err := validateDatasetEmbeddingModels(t.Context(), kbs, service, true); err == nil {
+		if _, err := ValidateDatasetEmbeddingModels(t.Context(), kbs, service, true); err == nil {
 			t.Fatal("foreign registered ID reused")
 		}
 		kbs[0].TenantID = owner
 		update(&entity.TenantModel{}, id, "status", "disabled")
 		defer update(&entity.TenantModel{}, id, "status", "active")
-		if _, err := validateDatasetEmbeddingModels(t.Context(), kbs, service, true); err == nil {
+		if _, err := ValidateDatasetEmbeddingModels(t.Context(), kbs, service, true); err == nil {
 			t.Fatal("disabled registered ID resolved via stale name")
 		}
 	})
@@ -497,20 +527,20 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		t.Fatal("shared Builtin embedding identity differed by tenant")
 	}
 	for _, tt := range []struct{ region, endpoint string }{{"default", server.URL + "/other"}, {"other-region", server.URL}} {
-		extra, err := encodeProviderInstanceExtra(tt.region, tt.endpoint)
+		extra, err := EncodeProviderInstanceExtra(tt.region, tt.endpoint)
 		if err != nil {
 			t.Fatal(err)
 		}
 		update(&entity.TenantModelInstance{}, "m-instance-other", "extra", extra)
 		selected := []*entity.Knowledgebase{{TenantID: owner, EmbdID: modernComposite}, {TenantID: other, EmbdID: modernComposite}}
-		if _, err := validateDatasetEmbeddingModels(t.Context(), selected, service, true); !errors.Is(err, errMixedEmbeddingModels) {
+		if _, err := ValidateDatasetEmbeddingModels(t.Context(), selected, service, true); !errors.Is(err, ErrMixedEmbeddingModels) {
 			t.Fatal("mismatched dataset endpoints", err)
 		}
 		if identity(other, modernComposite) == ownerIdentity {
 			t.Fatal("different endpoint/region shared embedding identity")
 		}
 	}
-	extra, _ := encodeProviderInstanceExtra("default", server.URL)
+	extra, _ := EncodeProviderInstanceExtra("default", server.URL)
 	update(&entity.TenantModelInstance{}, "m-instance-other", "extra", extra)
 	if identity(other, "different-model@default@"+providerName) == ownerIdentity {
 		t.Fatal("different model shared embedding identity")

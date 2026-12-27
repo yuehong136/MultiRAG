@@ -68,3 +68,72 @@ async def test_scholar_per_call_overrides_do_not_mutate_defaults(monkeypatch: py
     sdk.assert_called_with("stars", year_low=2020, year_high=2024, sort_by="date", patents=False)
     assert len(search.output("json")) == 2 and "article" in search.output("formalized_content")
     assert next(iter(canvas.retrieval[-1]["chunks"].values()))["url"] == "https://example.org"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"error": "Invalid API key."}, "Invalid API key."),
+        ({"error": "Your account has run out of searches."}, "Your account has run out of searches."),
+        ({"error": "Google hasn't returned any results for this query."}, "Google hasn't returned any results for this query."),
+        ({"error": "Invalid API key. https://provider.invalid/search?api_key=private-key"}, "Invalid API key."),
+        ({"error": "https://provider.invalid/search?api_key=private-key"}, "Google search failed"),
+        ({}, "SerpApi returned no organic_results."),
+        ({"organic_results": None}, "SerpApi returned no organic_results."),
+    ],
+)
+async def test_google_safe_failure_reaches_agent_and_canvas(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, body: dict[str, Any], expected: str) -> None:
+    from functools import partial
+
+    from agent.tools.base import LLMToolPluginCallSession
+
+    _, search = node(monkeypatch, "Google", api_key="private-key", max_retries=0)
+    sdk = MagicMock()
+    monkeypatch.setattr(google, "GoogleSearch", sdk)
+    sdk.return_value.get_dict.return_value = body
+    events: list[tuple[str, dict[str, Any]]] = []
+    session = LLMToolPluginCallSession({"google": search}, partial(MagicMock()), emit=lambda kind, data: events.append((kind, data)))
+    result = await session.tool_call_async("google", {"q": "stars"})
+    assert expected in result
+    assert events[-1][0] == "tool_result" and events[-1][1]["error"] == expected
+    assert events[-1][1]["error_code"] == "google_search_failed"
+    assert await search.invoke_async(q="again") == expected == search.output("_ERROR")
+    assert search.output("json") == [] and search.output("formalized_content") == ""
+    recorded = caplog.text + result + json.dumps(events)
+    assert "private-key" not in recorded and "provider.invalid" not in recorded
+
+
+async def test_google_optional_result_fields_and_empty_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    canvas, search = node(monkeypatch, "Google", api_key="private-key", max_retries=1, delay_after_error=0)
+    sdk = MagicMock()
+    monkeypatch.setattr(google, "GoogleSearch", sdk)
+    rows = [
+        {"about_this_result": {"source": {"description": "description only"}}},
+        {"snippet": "snippet only", "about_this_result": None},
+        {"about_this_result": {"source": None}},
+        {},
+    ]
+    sdk.return_value.get_dict.side_effect = [{"error": "Invalid API key."}, {"organic_results": rows}, {"organic_results": []}]
+    await search.invoke_async(q="stars")
+    assert sdk.call_count == 2 and search.output("json") == rows
+    chunks = list(canvas.retrieval[-1]["chunks"].values())
+    assert [(item["content"], item["document_name"], item["url"]) for item in chunks] == [("description only", "", ""), ("snippet only", "", "")]
+    assert "description only" in search.output("formalized_content") and "snippet only" in search.output("formalized_content")
+    await search.invoke_async(q="none")
+    assert search.output("json") == [] and search.output("formalized_content") == "" and not search.output("_ERROR")
+
+
+async def test_google_transport_and_cancellation(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    _, search = node(monkeypatch, "Google", api_key="private-key", max_retries=0)
+    sdk = MagicMock()
+    monkeypatch.setattr(google, "GoogleSearch", sdk)
+    sdk.return_value.get_dict.side_effect = RuntimeError("https://provider.invalid/search?api_key=private-key")
+    assert await search.invoke_async(q="stars") == "Google search failed"
+    assert "private-key" not in caplog.text and "provider.invalid" not in caplog.text
+    sdk.return_value.get_dict.side_effect = None
+    sdk.return_value.get_dict.return_value = {"organic_results": []}
+    await search.invoke_async(q="retry")
+    assert not search.output("_ERROR")
+    monkeypatch.setattr(search, "check_if_canceled", lambda _stage: True)
+    assert await search.invoke_async(q="canceled") is None
+    assert sdk.call_count == 2

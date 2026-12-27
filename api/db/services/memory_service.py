@@ -38,13 +38,14 @@ class MemoryService(CommonService):
 
     @classmethod
     def accessible_tenant_ids(cls, db: Session, user_id: str) -> set[str]:
-        """Personal tenant plus current, joined team memberships (never invites)."""
-        stmt = select(UserTenant.tenant_id).where(
+        """Only active tenants owned by the user or joined through a live membership."""
+        joined = select(UserTenant.tenant_id).where(
             UserTenant.user_id == user_id,
             UserTenant.status == StatusEnum.VALID.value,
             UserTenant.role.in_(["owner", "admin", "normal"]),
         )
-        return {user_id, *db.scalars(stmt).all()}
+        stmt = select(Tenant.id).where(Tenant.status == StatusEnum.VALID.value, (Tenant.id == user_id) | Tenant.id.in_(joined))
+        return set(db.scalars(stmt))
 
     @classmethod
     def get_by_ids_for_tenant(
@@ -211,8 +212,8 @@ class MemoryService(CommonService):
 
         count = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
 
-        # 排序和分页
-        stmt = stmt.order_by(desc(cls.model.update_time), desc(cls.model.id))
+        # Keep edits from moving records between pages. Older imports may have no creation time.
+        stmt = stmt.order_by(cls.model.create_time.is_(None), desc(cls.model.create_time), desc(cls.model.id))
         stmt = stmt.offset((page - 1) * page_size).limit(page_size)
 
         # 执行查询

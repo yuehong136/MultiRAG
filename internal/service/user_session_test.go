@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -89,5 +91,62 @@ func TestUserSessionRotationAndPasswordChange(t *testing.T) {
 	tok, _ := read()
 	if utility.MatchesUserSession(second, &tok) || utility.MatchesUserSession("", &tok) {
 		t.Fatal("login restored an old JWT")
+	}
+}
+
+func TestLogoutOnlyRevokesMatchingSession(t *testing.T) {
+	f := scratch.New(t)
+	previous := dao.DB
+	dao.DB = f.DB
+	t.Cleanup(func() { dao.DB = previous })
+	if err := f.DB.AutoMigrate(&entity.User{}); err != nil {
+		t.Fatal(err)
+	}
+	current := utility.NewSessionToken()
+	other := current
+	rows := []entity.User{
+		{ID: "first", Email: "first@example.invalid", Nickname: "first", AccessToken: &current},
+		{ID: "second", Email: "second@example.invalid", Nickname: "second", AccessToken: &other},
+		{ID: "legacy", Email: "legacy@example.invalid", Nickname: "legacy"},
+	}
+	if err := f.DB.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	var affected int64
+	if err := f.DB.Callback().Update().After("gorm:update").Register("test:logout_rows", func(tx *gorm.DB) { affected = tx.RowsAffected }); err != nil {
+		t.Fatal(err)
+	}
+	logout := func(user *entity.User, want int64) {
+		t.Helper()
+		affected = -1
+		if code, err := NewUserService().Logout(user); err != nil || code != common.CodeSuccess {
+			t.Fatal("logout failed", err)
+		}
+		t.Logf("logout %s affected %d row(s)", user.ID, affected)
+		if affected != want {
+			t.Fatalf("logout affected %d row(s), want %d", affected, want)
+		}
+	}
+	read := func(id string) string {
+		t.Helper()
+		var marker string
+		if err := f.Read.QueryRowContext(t.Context(), "SELECT access_token FROM t_ai_users WHERE id=$1", id).Scan(&marker); err != nil {
+			t.Fatal(err)
+		}
+		return marker
+	}
+	stale := utility.NewSessionToken()
+	logout(&entity.User{ID: "first", AccessToken: &stale}, 0)
+	if read("first") != other {
+		t.Fatal("stale logout revoked a new login")
+	}
+	logout(&rows[0], 1)
+	if !strings.HasPrefix(read("first"), "INVALID_") || read("second") != other {
+		t.Fatal("current logout affected the wrong account")
+	}
+	logout(&entity.User{ID: "first", AccessToken: &other}, 0)
+	logout(&rows[2], 1)
+	if !strings.HasPrefix(read("legacy"), "INVALID_") {
+		t.Fatal("legacy session still active")
 	}
 }

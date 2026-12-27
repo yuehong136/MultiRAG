@@ -16,12 +16,8 @@
 
 // Package component — Message component (T3, plan §2.11.3 row 4).
 //
-// Message is the canvas terminal output node. It resolves a Jinja2-style
-// {{...}} template against the current *CanvasState and (optionally) emits
-// the result as a single SSE chunk. Memory persistence and chunked
-// streaming are deferred (plan §2.11.6 P0 scope): the P0 implementation
-// resolves the template once, returns it as outputs["content"], and
-// exposes Stream() that yields one chunk + closes.
+// Message renders a terminal answer. Model deltas and the final SSE marker
+// are handled by the workflow and transport, respectively.
 package component
 
 import (
@@ -30,7 +26,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -39,10 +34,17 @@ import (
 
 	"go.uber.org/zap"
 	"multirag/internal/common"
-	"multirag/internal/utility"
 )
 
 const componentNameMessage = "Message"
+
+type skipMessageAudioKey struct{}
+
+// WithoutMessageAudio disables speech for this run, including node overrides.
+// Text rendering, attachments and memory saves still run normally.
+func WithoutMessageAudio(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipMessageAudioKey{}, true)
+}
 
 // MessageComponent is the canvas terminal output node. It owns the
 // resolved text template as a per-instance field — the factory sets
@@ -51,7 +53,6 @@ const componentNameMessage = "Message"
 type MessageComponent struct {
 	name        string
 	text        string
-	stream      bool
 	format      OutputFormat
 	audioConfig audio.SynthesizeRequest
 	memorySave  bool
@@ -74,9 +75,8 @@ func NewMessageComponent(params map[string]any) (Component, error) {
 	save, _ := params["memory_save"].(bool)
 	memoryIDs, _ := sliceFrom(params, "memory_ids")
 	tpl := extractMessageText(params)
-	stream, _ := params["stream"].(bool)
 	return &MessageComponent{
-		name: componentNameMessage, text: tpl, stream: stream, format: OutputFormat(format),
+		name: componentNameMessage, text: tpl, format: OutputFormat(format),
 		audioConfig: extractAudioConfig(params, audio.SynthesizeRequest{}),
 		memorySave:  save, memoryIDs: memoryIDs,
 	}, nil
@@ -109,6 +109,29 @@ func extractMessageText(params map[string]any) string {
 	return ""
 }
 
+// MessageStreamPrefix returns the literal prefix before a model's first
+// display reference. Transformations, unrelated variables and HTML need the
+// rendered value. Never forward an intermediate model prompt or hidden output.
+func MessageStreamPrefix(params map[string]any, source string) (string, bool) {
+	text := extractMessageText(params)
+	if params["output_format"] == string(OutputFormatHTML) || runtime.ContainsJinjaSyntax(text) {
+		return "", false
+	}
+	if text == "" {
+		return "", true
+	}
+	refs := runtime.VarRefPattern.FindAllStringSubmatchIndex(text, -1)
+	if len(refs) == 0 {
+		return "", false
+	}
+	for _, loc := range refs {
+		if text[loc[2]:loc[3]] != source+"@content" {
+			return "", false
+		}
+	}
+	return text[:refs[0][0]], true
+}
+
 func extractAudioConfig(params map[string]any, saved audio.SynthesizeRequest) audio.SynthesizeRequest {
 	switch value := params["auto_play"].(type) {
 	case bool:
@@ -135,10 +158,7 @@ func (m *MessageComponent) Name() string { return m.name }
 
 // Invoke resolves inputs["text"] (or the per-instance text seeded
 // from params at build time) as a template against the current
-// *CanvasState, returns the resolved string at outputs["content"], and
-// (if inputs["stream"] == true) records the number of chunks in
-// outputs["streamed_chunks"]. A failed memory save is reported alongside
-// the message.
+// *CanvasState. A failed memory save is reported alongside the message.
 //
 // inputs["text"] takes precedence over the per-instance text so the
 // same node can be reused with different templates at run time when
@@ -152,69 +172,77 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 		return nil, fmt.Errorf("Message: nil canvas state")
 	}
 
-	text, _ := inputs["text"].(string)
-	if text == "" {
-		text = m.text
+	// The scheduler forwards the whole predecessor result, including its
+	// content. Only direct calls supply an explicit override of a saved
+	// template. A blank Message can still consume forwarded content.
+	text := m.text
+	_, forwarded := inputs["__cpn_id__"]
+	if !forwarded {
+		if override := extractMessageText(inputs); override != "" {
+			text = override
+		}
 	}
-	// Resolve download references separately so descriptor maps and bytes
-	// never become the visible message text.
 	var downloads []DownloadInfo
-	text = runtime.VarRefPattern.ReplaceAllStringFunc(text, func(match string) string {
-		ref := runtime.VarRefPattern.FindStringSubmatch(match)[1]
-		if !strings.HasSuffix(ref, "@download") {
-			return match
-		}
-		value, _ := state.GetVar(ref)
-		items := ExtractDownloads(value)
-		if len(items) == 0 {
-			return match
-		}
-		downloads = append(downloads, items...)
-		return ""
-	})
 	var resolved string
-	if runtime.ContainsJinjaSyntax(text) {
-		resolved, err = runtime.ResolveTemplateJinja(text, state)
-		if err != nil {
-			return nil, fmt.Errorf("Message: template resolve: %w", err)
+	if text == "" {
+		// A retrieved excerpt is data, not a second template. In particular,
+		// do not resolve braces or file references embedded in source text.
+		if forwarded {
+			resolved = extractMessageText(inputs)
+		}
+		if resolved == "" {
+			resolved = fallbackMessageText(inputs)
 		}
 	} else {
-		resolved = runtime.ResolveTemplateForDisplay(text, state)
+		// Resolve download references separately so descriptor maps and bytes
+		// never become the visible message text.
+		text = runtime.VarRefPattern.ReplaceAllStringFunc(text, func(match string) string {
+			ref := runtime.VarRefPattern.FindStringSubmatch(match)[1]
+			if !strings.HasSuffix(ref, "@download") && !strings.HasSuffix(ref, "@download_info") {
+				return match
+			}
+			value, _ := state.GetVar(ref)
+			items := ExtractDownloads(value)
+			if len(items) == 0 {
+				return match
+			}
+			downloads = append(downloads, items...)
+			return ""
+		})
+		if runtime.ContainsJinjaSyntax(text) {
+			resolved, err = runtime.ResolveTemplateJinja(text, state)
+			if err != nil {
+				return nil, fmt.Errorf("Message: template resolve: %w", err)
+			}
+		} else {
+			resolved = runtime.ResolveTemplateForDisplay(text, state)
+		}
+
 	}
 
 	format := m.outputFormat(inputs)
+	if descriptors := ExtractDownloads(resolved); len(descriptors) > 0 {
+		downloads = append(downloads, descriptors...)
+		if downloadInfoString(resolved) {
+			resolved = ""
+		}
+	}
 	for _, key := range slices.Sorted(maps.Keys(inputs)) {
-		if key != "state" {
+		if key != "state" && key != "text" {
 			downloads = append(downloads, ExtractDownloads(inputs[key])...)
 		}
 	}
-	valid := validDownloads(downloads)
-	downloads = valid[:0]
-	seen := make(map[[2]string]bool)
-	for _, item := range valid {
-		key := [2]string{item.DocID, item.URL}
-		if !seen[key] {
-			downloads = append(downloads, item)
-			seen[key] = true
-		}
+	rendered := ""
+	if resolved != "" {
+		rendered = renderMessage(RenderRequest{Format: format, Text: resolved})
 	}
-	rendered := renderMessage(RenderRequest{Format: format, Text: resolved, Downloads: downloads})
-	out := map[string]any{"content": rendered}
-	if len(downloads) > 0 {
-		// Keep only descriptor metadata in the checkpoint and SSE payload.
-		metadata := make([]map[string]any, 0, len(downloads))
-		for _, download := range downloads {
-			item := map[string]any{"doc_id": download.DocID, "filename": download.Filename, "mime_type": download.MimeType, "url": download.URL}
-			ext := utility.GetFileExtension(download.Filename)
-			if download.URL == utility.AgentAttachmentDownloadPath(download.DocID, ext, download.MimeType, download.Filename) {
-				item["preview_url"] = utility.AgentAttachmentPreviewPath(download.DocID, ext, download.MimeType)
-			}
-			metadata = append(metadata, item)
-		}
-		out["downloads"] = metadata
+	metadata := DownloadMetadata(downloads)
+	if metadata == nil {
+		metadata = []map[string]any{}
 	}
+	out := map[string]any{"content": rendered, "downloads": metadata}
 	request := extractAudioConfig(inputs, m.audioConfig)
-	if request.Engine != audio.EngineEmpty && strings.TrimSpace(resolved) != "" {
+	if request.Engine != audio.EngineEmpty && ctx.Value(skipMessageAudioKey{}) != true && strings.TrimSpace(resolved) != "" {
 		request.Text = resolved
 		response, err := audio.GetSynthesizer().Synthesize(ctx, request)
 		if err != nil || response == nil || len(response.Audio) == 0 {
@@ -247,12 +275,14 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 			}
 		}
 	}
-	streamOn := m.stream
-	if override, present := inputs["stream"].(bool); present {
-		streamOn = override
-	}
-	if streamOn {
-		out["streamed_chunks"] = len(messageChunks(out, format))
+	if emit := runtime.CanvasMessageEmitterFromContext(ctx); emit != nil {
+		if err := emit(maps.Clone(out)); err != nil {
+			return nil, err
+		}
+	} else if emit := runtime.MessageEmitterFromContext(ctx); emit != nil && rendered != "" {
+		if err := emit(rendered, ""); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -264,28 +294,10 @@ func (m *MessageComponent) outputFormat(inputs map[string]any) OutputFormat {
 	return m.format
 }
 
-var sentenceBoundary = regexp.MustCompile(`[.!?]\s+`)
-
-func messageChunks(result map[string]any, format OutputFormat) []string {
-	text := result["content"].(string)
-	if format == OutputFormatHTML || format == OutputFormatMarkdown || result["downloads"] != nil {
-		return []string{text}
-	}
-	var chunks []string
-	start := 0
-	for _, boundary := range sentenceBoundary.FindAllStringIndex(text, -1) {
-		chunks = append(chunks, text[start:boundary[1]])
-		start = boundary[1]
-	}
-	if start < len(text) || len(chunks) == 0 {
-		chunks = append(chunks, text[start:])
-	}
-	return chunks
-}
-
-// Stream emits complete sentences for plain text and a final completion frame.
+// Stream resolves the template once. A component cannot signal the end of
+// the entire workflow, which may have other messages or a later error.
 func (m *MessageComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
-	ch := make(chan map[string]any, 16)
+	ch := make(chan map[string]any, 1)
 	go func() {
 		defer close(ch)
 		if ctx.Err() != nil {
@@ -299,55 +311,76 @@ func (m *MessageComponent) Stream(ctx context.Context, inputs map[string]any) (<
 			ch <- map[string]any{"error": err.Error()}
 			return
 		}
-		for i, chunk := range messageChunks(result, m.outputFormat(inputs)) {
-			frame := map[string]any{"content": chunk, "thinking": ""}
-			if i == 0 {
-				maps.Copy(frame, result)
-				frame["content"] = chunk
-			}
-			select {
-			case ch <- frame:
-			case <-ctx.Done():
-				return
-			}
-		}
-		select {
-		case ch <- map[string]any{"done": true}:
-		case <-ctx.Done():
-		}
+		result["thinking"] = ""
+		ch <- result
 	}()
 	return ch, nil
 }
 
 // Inputs returns the public parameter surface. Field types match the
-// Python DSL contract (text template, stream toggle, memory_save toggle).
+// saved template and memory options.
 func (m *MessageComponent) Inputs() map[string]string {
 	return map[string]string{
+		"content":     "Runtime text or a list of message alternatives.",
 		"text":        "Template string with {{...}} references; resolved against the canvas state.",
-		"stream":      "When true, report the number of frames of rendered content.",
 		"memory_save": "Persist the message when the run has an authorized memory writer.",
 		"memory_ids":  "Memory store IDs selected for persistence.",
 	}
 }
 
-// Outputs returns the resolved template plus the streamed-chunk counter.
+// Outputs returns rendered content and optional side effects.
 func (m *MessageComponent) Outputs() map[string]string {
 	return map[string]string{
-		"content":         "Resolved template string (the message text).",
-		"streamed_chunks": "Number of SSE chunks emitted (present when stream=true).",
-		"downloads":       "Attachment descriptors with validated URLs.",
-		"memory_error":    "Reported when memory persistence fails.",
+		"content":      "Resolved template string (the message text).",
+		"audio":        "Synthesized audio when autoplay is enabled.",
+		"audio_error":  "Reported when speech synthesis fails.",
+		"downloads":    "Attachment descriptors with validated URLs.",
+		"memory_error": "Reported when memory persistence fails.",
 	}
-}
-
-// mapCopy shallow-copies src into a fresh map. Used to keep Message's
-// passthrough outputs un-aliased from the caller's inputs map.
-func mapCopy(src map[string]any) map[string]any {
-	out := make(map[string]any, len(src))
-	maps.Copy(out, src)
-	return out
 }
 
 func init() {
 	Register(componentNameMessage, NewMessageComponent)
+}
+
+func fallbackMessageText(inputs map[string]any) string {
+	if inputs == nil {
+		return ""
+	}
+	if text, _ := inputs["formalized_content"].(string); strings.TrimSpace(text) != "" {
+		return text
+	}
+
+	var only string
+	count := 0
+	for key, value := range inputs {
+		if isMessageInfraInput(key) {
+			continue
+		}
+		text, ok := value.(string)
+		if !ok || strings.TrimSpace(text) == "" {
+			continue
+		}
+		only = text
+		count++
+		if count > 1 {
+			return ""
+		}
+	}
+	if count == 1 {
+		return only
+	}
+	return ""
+}
+func isMessageInfraInput(key string) bool {
+	if strings.HasPrefix(key, "_") || strings.HasPrefix(key, "sys.") {
+		return true
+	}
+	switch key {
+	case "state", "memory_ids", "memory_error", "downloads", "api_key", "password", "token", "user_id", "tenant_id",
+		"output_format", "voice", "lang", "auto_play", "memory_save", "stream", "thinking", "reasoning_content", "model":
+		return true
+	default:
+		return false
+	}
 }

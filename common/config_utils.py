@@ -174,8 +174,13 @@ def _apply_env_overlay(merged: dict[str, Any]) -> None:
                 child = {}
                 node[part] = child
             node = child
-        # Signing keys are opaque strings, even when they look like YAML numbers.
-        value = (env_value or None) if path == ["multirag", "secret_key"] else _coerce_env_value(env_value)
+        # Keep credential strings opaque even when they resemble YAML scalars.
+        if path == ["multirag", "secret_key"]:
+            value = env_value or None
+        elif path == ["clickhouse", "password"]:
+            value = env_value
+        else:
+            value = _coerce_env_value(env_value)
         # The engine falls back to the default database without a name, so an unset shell variable would select the live one.
         if path == ["postgresql", "dbname"] and not str(value or "").strip():
             raise ValueError("MULTIRAG_POSTGRESQL__DBNAME must name a database")

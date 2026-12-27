@@ -30,12 +30,12 @@ import (
 func TestEmail_BuildMessage(t *testing.T) {
 	t.Parallel()
 
-	msg := buildEmailMessage(
-		"alice@example.com",
-		[]string{"bob@example.com", "carol@example.com"},
-		"Hello, world",
-		"Body of the message.",
-	)
+	msg := buildEmailMessage(EmailRequest{
+		FromAddr: "alice@example.com",
+		ToAddrs:  []string{"bob@example.com", "carol@example.com"},
+		Subject:  "Hello, world",
+		Body:     "Body of the message.",
+	})
 
 	s := string(msg)
 	for _, want := range []string{
@@ -225,5 +225,15 @@ func TestEmail_Info(t *testing.T) {
 	}
 	if !strings.Contains(info.Desc, "SMTP") {
 		t.Errorf("Desc = %q, want to mention SMTP", info.Desc)
+	}
+}
+
+func TestEmailConfiguredSenderAndDefaults(t *testing.T) {
+	configured, err := BuildByName("email", map[string]any{"email": "sender@example.test", "password": "configured"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sender := configured.(*EmailTool).sender; sender == nil || sender.SMTPPort != 465 || sender.Username != sender.FromAddr {
+		t.Fatal("invalid saved sender defaults")
 	}
 }

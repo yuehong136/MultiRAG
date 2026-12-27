@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,10 +13,11 @@ import (
 )
 
 // EinoChatModel binds Eino to an authorized model; each call copies request state.
-// Tools are explicitly unavailable until the provider wire layer supports them.
+// Only providers with a tool-capable request and response path may bind tools.
 type EinoChatModel struct {
 	inner  *ChatModel
 	config ChatConfig
+	tools  []map[string]any
 }
 
 var _ model.ToolCallingChatModel = (*EinoChatModel)(nil)
@@ -44,11 +46,106 @@ func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCh
 	if m == nil {
 		return nil, fmt.Errorf("nil chat model")
 	}
-	if len(tools) > 0 {
-		return nil, fmt.Errorf("%w: tool calling", ErrUnsupportedCapability)
-	}
 	cp := *m
+	cp.tools = nil
+	if len(tools) > 0 {
+		if m.inner == nil || m.inner.APIConfig == nil || m.inner.ToolConfig != nil {
+			return nil, fmt.Errorf("%w: missing or conflicting tool binding", ErrUnsupportedCapability)
+		}
+		switch m.inner.ModelDriver.(type) {
+		case *AliyunModel:
+			// A catalog entry must explicitly opt into tool calling.
+			if info := m.inner.APIConfig.ModelInfo; info != nil && info.Tools == nil {
+				return nil, fmt.Errorf("%w: model does not declare tool calling", ErrUnsupportedCapability)
+			}
+		case *DeepSeekModel, *OpenAIModel, *MoonshotModel, *BaiduModel, *MinimaxModel, *XiaomiModel, *GiteeModel, *VolcEngine, *ZhipuAIModel:
+		default:
+			return nil, fmt.Errorf("%w: tool calling", ErrUnsupportedCapability)
+		}
+		if info := m.inner.APIConfig.ModelInfo; info != nil && info.Tools != nil && !info.Tools.Support {
+			return nil, fmt.Errorf("%w: model tool calling disabled", ErrUnsupportedCapability)
+		}
+		var err error
+		cp.tools, err = openAIToolsFromEino(tools)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &cp, nil
+}
+
+func openAIToolsFromEino(infos []*schema.ToolInfo) ([]map[string]any, error) {
+	tools := make([]map[string]any, 0, len(infos))
+	seen := make(map[string]bool)
+	for _, info := range infos {
+		if info == nil || strings.TrimSpace(info.Name) == "" || seen[info.Name] {
+			return nil, fmt.Errorf("invalid or duplicate Eino tool")
+		}
+		seen[info.Name] = true
+		fn := map[string]any{
+			"name":        info.Name,
+			"description": info.Desc,
+		}
+		if info.ParamsOneOf != nil {
+			params, err := info.ParamsOneOf.ToJSONSchema()
+			if err != nil {
+				return nil, fmt.Errorf("models: convert tool %q schema: %w", info.Name, err)
+			}
+			fn["parameters"] = params
+		} else {
+			fn["parameters"] = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		tools = append(tools, map[string]any{
+			"type":     "function",
+			"function": fn,
+		})
+	}
+	return tools, nil
+}
+
+func toolCallsToInternal(calls []schema.ToolCall) []map[string]interface{} {
+	out := make([]map[string]interface{}, 0, len(calls))
+	for _, call := range calls {
+		fn := map[string]interface{}{
+			"name":      call.Function.Name,
+			"arguments": call.Function.Arguments,
+		}
+		out = append(out, map[string]interface{}{
+			"id":       call.ID,
+			"type":     call.Type,
+			"function": fn,
+		})
+	}
+	return out
+}
+
+func toolCallsFromInternal(calls []map[string]any) ([]schema.ToolCall, error) {
+	out := make([]schema.ToolCall, 0, len(calls))
+	seen := make(map[string]bool)
+	for _, call := range calls {
+		id, _ := call["id"].(string)
+		kind, _ := call["type"].(string)
+		fn, _ := call["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		args, ok := fn["arguments"].(string)
+		if !ok && fn["arguments"] != nil {
+			encoded, err := json.Marshal(fn["arguments"])
+			if err != nil {
+				return nil, fmt.Errorf("invalid tool arguments")
+			}
+			args = string(encoded)
+		}
+		if fn["arguments"] == nil {
+			args = "{}"
+		}
+		var decoded map[string]json.RawMessage
+		if strings.TrimSpace(id) == "" || seen[id] || kind != "" && kind != "function" || strings.TrimSpace(name) == "" || json.Unmarshal([]byte(args), &decoded) != nil || decoded == nil {
+			return nil, fmt.Errorf("invalid model tool call")
+		}
+		seen[id] = true
+		out = append(out, schema.ToolCall{ID: id, Type: "function", Function: schema.FunctionCall{Name: name, Arguments: args}})
+	}
+	return out, nil
 }
 
 // WithThinking selects the provider's reasoning mode for this invocation.
@@ -117,20 +214,39 @@ func (m *EinoChatModel) request(ctx context.Context, msgs []*schema.Message, opt
 		v := slices.Clone(options.Stop)
 		cm.ModelConfig.Stop = &v
 	}
+	if len(m.tools) > 0 {
+		cm.ModelConfig.Tools = m.tools
+		choice := "auto"
+		cm.ModelConfig.ToolChoice = &choice
+		cm.ModelConfig.ToolCallsResult = new([]map[string]any)
+	}
 	messages := make([]Message, 0, len(msgs))
 	for _, msg := range msgs {
 		if msg == nil {
 			return nil, nil, fmt.Errorf("nil chat message")
 		}
-		if len(msg.ToolCalls) > 0 || msg.ToolCallID != "" || len(msg.MultiContent) > 0 || len(msg.AssistantGenMultiContent) > 0 {
+		if len(msg.ToolCalls) > 0 && (len(m.tools) == 0 || msg.Role != schema.Assistant) || msg.ToolCallID != "" && (len(m.tools) == 0 || msg.Role != schema.Tool) || len(msg.MultiContent) > 0 || len(msg.AssistantGenMultiContent) > 0 {
 			return nil, nil, fmt.Errorf("%w: non-text Eino message", ErrUnsupportedCapability)
 		}
 		switch msg.Role {
 		case schema.System, schema.User, schema.Assistant:
+		case schema.Tool:
+			if len(m.tools) == 0 || msg.ToolCallID == "" {
+				return nil, nil, fmt.Errorf("%w: tool message requires bound tools and call ID", ErrUnsupportedCapability)
+			}
 		default:
 			return nil, nil, fmt.Errorf("%w: chat role %s", ErrUnsupportedCapability, msg.Role)
 		}
-		entry := Message{Role: string(msg.Role), Content: msg.Content}
+		entry := Message{Role: string(msg.Role), Content: msg.Content, ToolCallID: msg.ToolCallID}
+		if len(msg.ToolCalls) > 0 {
+			entry.ToolCalls = toolCallsToInternal(msg.ToolCalls)
+			if _, err := toolCallsFromInternal(entry.ToolCalls); err != nil {
+				return nil, nil, err
+			}
+			if msg.Content == "" {
+				entry.Content = nil
+			}
+		}
 		if len(msg.UserInputMultiContent) > 0 {
 			parts, err := inlineUserParts(msg)
 			if err != nil {
@@ -154,11 +270,36 @@ func (m *EinoChatModel) Generate(ctx context.Context, msgs []*schema.Message, op
 	if err != nil {
 		return nil, err
 	}
-	response, err := cm.ChatWithMessages(messages, nil)
+	var response *ChatResponse
+	if len(m.tools) > 0 {
+		// The ReAct runner owns invocation. The bound text-only helper must
+		// neither dispatch the same call twice nor reject a tool-only reply.
+		response, err = cm.ModelDriver.ChatWithMessages(*cm.ModelName, messages, cm.APIConfig, &cm.ModelConfig, nil)
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err == nil && (response == nil || len(response.ToolCalls) == 0) {
+			err = ValidateChatResponse(response)
+		}
+		if err == nil {
+			recordUsageFromResponse(ctx, response.Usage, 0)
+		}
+	} else {
+		response, err = cm.ChatWithMessages(messages, nil, nil)
+	}
 	if err != nil {
 		return nil, err
 	}
-	out := &schema.Message{Role: schema.Assistant, Content: *response.Answer}
+	out := &schema.Message{Role: schema.Assistant}
+	if response.Answer != nil {
+		out.Content = *response.Answer
+	}
+	if len(response.ToolCalls) > 0 {
+		out.ToolCalls, err = toolCallsFromInternal(response.ToolCalls)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if u := response.Usage; u != nil {
 		out.ResponseMeta = &schema.ResponseMeta{Usage: &schema.TokenUsage{PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, TotalTokens: u.TotalTokens}}
 	}
@@ -194,6 +335,10 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 			select {
 			case e, ok := <-events:
 				if !ok {
+					// Cancellation and the provider closing events can race.
+					if err := callCtx.Err(); err != nil {
+						sw.Send(nil, err)
+					}
 					return
 				}
 				if sw.Send(e.message, e.err) {
@@ -211,8 +356,8 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 	}()
 	go func() {
 		defer close(events)
-		err := cm.ChatStreamlyWithSender(messages, nil, func(content, reasoning *string) error {
-			if content != nil && *content == "[DONE]" {
+		sender := func(content, reasoning *string) error {
+			if content == nil && reasoning == nil || content != nil && *content == "[DONE]" {
 				return nil
 			}
 			message := &schema.Message{Role: schema.Assistant}
@@ -228,7 +373,32 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 			case <-callCtx.Done():
 				return callCtx.Err()
 			}
-		})
+		}
+		var err error
+		if len(m.tools) > 0 {
+			cfg := &cm.ModelConfig
+			err = cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, messages, cm.APIConfig, cfg, nil, sender)
+			if err == nil {
+				err = callCtx.Err()
+			}
+			if err == nil {
+				recordUsageFromResponse(callCtx, cfg.UsageResult, 0)
+				if cfg.ToolCallsResult != nil && len(*cfg.ToolCallsResult) > 0 {
+					calls, decodeErr := toolCallsFromInternal(*cfg.ToolCallsResult)
+					if decodeErr != nil {
+						err = decodeErr
+					} else {
+						select {
+						case events <- event{message: &schema.Message{Role: schema.Assistant, ToolCalls: calls}}:
+						case <-callCtx.Done():
+							return
+						}
+					}
+				}
+			}
+		} else {
+			err = cm.ChatStreamlyWithSender(messages, nil, nil, sender)
+		}
 		if err != nil {
 			select {
 			case events <- event{err: err}:

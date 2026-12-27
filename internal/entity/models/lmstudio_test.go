@@ -61,7 +61,7 @@ func TestLMStudioChatAndReasoningHTTP(t *testing.T) {
 			}
 			key := "fixture-key"
 			for _, name := range []string{"qwen3-8b", "glm-4"} {
-				response, err := driver.ChatWithMessages(name, history, &APIConfig{APIKey: &key}, config)
+				response, err := driver.ChatWithMessages(name, history, &APIConfig{APIKey: &key}, config, nil)
 				if err != nil || response == nil || *response.Answer != "answer" || *response.ReasoningContent != "reason" {
 					t.Fatal(response, err)
 				}
@@ -83,7 +83,7 @@ func TestLMStudioInlineReasoningAndNilConfig(t *testing.T) {
 	}))
 	defer server.Close()
 	driver := NewLMStudioModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat/completions"})
-	response, err := driver.ChatWithMessages("qwen3-8b", []Message{{Role: "user", Content: "q"}}, nil, nil)
+	response, err := driver.ChatWithMessages("qwen3-8b", []Message{{Role: "user", Content: "q"}}, nil, nil, nil)
 	if err != nil || *response.Answer != "answer" || *response.ReasoningContent != "reason" {
 		t.Fatal(response, err)
 	}
@@ -114,7 +114,7 @@ func TestLMStudioStreamEndHTTP(t *testing.T) {
 			driver := NewLMStudioModel(map[string]string{"default": server.URL + "/v1"}, URLSuffix{Chat: "chat/completions"})
 			off, name, q := false, "glm-4", "question"
 			var frames []string
-			err := driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: q}}, nil, &ChatConfig{Stream: &off, Thinking: &off}, func(c, r *string) error {
+			err := driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: q}}, nil, &ChatConfig{Stream: &off, Thinking: &off}, nil, func(c, r *string) error {
 				if r != nil {
 					frames = append(frames, *r)
 				}
@@ -151,9 +151,9 @@ func TestLMStudioFailureHTTP(t *testing.T) {
 			var err error
 			done := false
 			if test.stream {
-				err = driver.ChatStreamlyWithSender("qwen3", history, nil, nil, func(c, r *string) error { done = done || (c != nil && *c == "[DONE]"); return nil })
+				err = driver.ChatStreamlyWithSender("qwen3", history, nil, nil, nil, func(c, r *string) error { done = done || (c != nil && *c == "[DONE]"); return nil })
 			} else {
-				_, err = driver.ChatWithMessages("qwen3", history, nil, nil)
+				_, err = driver.ChatWithMessages("qwen3", history, nil, nil, nil)
 			}
 			if err == nil || done || strings.Contains(err.Error(), "private-body") {
 				t.Fatal("failure accepted or private body exposed", err)
@@ -222,7 +222,7 @@ func TestLMStudioCancelAndSenderFailure(t *testing.T) {
 			done := false
 			var err error
 			if mode == "cancel streaming" || mode == "sender failure" {
-				err = driver.ChatStreamlyWithSender("m", history, api, nil, func(c, r *string) error {
+				err = driver.ChatStreamlyWithSender("m", history, api, nil, nil, func(c, r *string) error {
 					if c != nil && *c == "[DONE]" {
 						done = true
 					}
@@ -235,7 +235,7 @@ func TestLMStudioCancelAndSenderFailure(t *testing.T) {
 			} else {
 				go func() { <-started; cancel() }()
 				if mode == "cancel normal" {
-					_, err = driver.ChatWithMessages("m", history, api, nil)
+					_, err = driver.ChatWithMessages("m", history, api, nil, nil)
 				} else {
 					_, err = discoveredModelNames(driver.ListModels(api))
 				}
@@ -262,7 +262,7 @@ func TestLMStudioCancelAndSenderFailure(t *testing.T) {
 		driver := NewLMStudioModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat/completions"})
 		ctx, cancel := context.WithCancel(context.Background())
 		done := false
-		err := driver.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, &APIConfig{Context: ctx}, nil, func(c, r *string) error {
+		err := driver.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, &APIConfig{Context: ctx}, nil, nil, func(c, r *string) error {
 			if c != nil && *c == "[DONE]" {
 				done = true
 			}
@@ -300,14 +300,14 @@ func TestLMStudioInputIsolationAndUnsupported(t *testing.T) {
 	}{
 		{"", []Message{{Role: "user", Content: q}}}, {name, nil}, {name, []Message{{Role: "invalid", Content: q}}}, {name, []Message{{Role: "user", Content: ""}}}, {name, []Message{{Role: "user", Content: 42}}},
 	} {
-		if _, err := driver.ChatWithMessages(test.name, test.history, nil, nil); err == nil {
+		if _, err := driver.ChatWithMessages(test.name, test.history, nil, nil, nil); err == nil {
 			t.Fatal("bad input accepted")
 		}
 	}
-	if err := driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: q}}, nil, nil, nil); err == nil {
+	if err := driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: q}}, nil, nil, nil, nil); err == nil {
 		t.Fatal("nil sender accepted")
 	}
-	if err := driver.ChatStreamlyWithSender("", []Message{{Role: "user", Content: q}}, nil, nil, func(*string, *string) error { return nil }); err == nil {
+	if err := driver.ChatStreamlyWithSender("", []Message{{Role: "user", Content: q}}, nil, nil, nil, func(*string, *string) error { return nil }); err == nil {
 		t.Fatal("nil model accepted")
 	}
 	region := "missing"
@@ -351,7 +351,7 @@ func TestLMStudioPerCallTimeouts(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 	})
 	history := []Message{{Role: "user", Content: "q"}}
-	if _, err := driver.ChatWithMessages("m", history, nil, nil); err != nil {
+	if _, err := driver.ChatWithMessages("m", history, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := discoveredModelNames(driver.ListModels(nil)); err != nil {
@@ -363,7 +363,7 @@ func TestLMStudioPerCallTimeouts(t *testing.T) {
 		}
 	}
 	stream = true
-	if err := driver.ChatStreamlyWithSender("m", history, nil, nil, func(*string, *string) error { return nil }); err != nil {
+	if err := driver.ChatStreamlyWithSender("m", history, nil, nil, nil, func(*string, *string) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -380,7 +380,7 @@ func TestLMStudioSenderErrorsAndScannerLimit(t *testing.T) {
 			defer server.Close()
 			driver := NewLMStudioModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat/completions"})
 			var frames []string
-			err := driver.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, nil, nil, func(c, r *string) error {
+			err := driver.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(c, r *string) error {
 				if mode == "reasoning" && r != nil {
 					return sentinel
 				}

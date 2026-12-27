@@ -1,12 +1,30 @@
 package service
 
 import (
+	"errors"
 	"reflect"
 	"strings"
+
+	"gorm.io/gorm"
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 )
+
+func accessibleMemoryForUpdate(db *gorm.DB, userID, memoryID string) (*entity.Memory, error) {
+	scope, err := accessibleMemoryScope(db, userID)
+	if err != nil {
+		return nil, err
+	}
+	var row entity.Memory
+	if err := scope.Where("m.id = ?", memoryID).Take(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrMemoryAccessDenied
+		}
+		return nil, err
+	}
+	return &row, nil
+}
 
 // memoryUpdateDiff compares validated fields before mutation restrictions and
 // prompt regeneration. Nil pointers remain distinct from explicit zero/empty values.

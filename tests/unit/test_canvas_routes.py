@@ -196,10 +196,8 @@ async def test_categorize_routes_use_only_the_selected_live_nodes(calls: list[st
             seen.append(messages[-1]["content"])
             return "Selected"
 
-    async def build(*args: Any) -> Model:
-        return Model()
-
-    monkeypatch.setattr("agent.component.categorize.build_named_bundle_async", build)
+    model = Model()
+    monkeypatch.setattr("agent.component.categorize.Categorize._load_chat_model", lambda self: (model, None))
     events: list[dict[str, Any]] = []
     await turn(dsl, events, query="run")
     assert len(seen) == 1 and "run" in seen[0]

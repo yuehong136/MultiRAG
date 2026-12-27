@@ -14,20 +14,32 @@ import (
 	"time"
 )
 
+// Explicit instances must never inherit a server credential for another host.
+func soMarkEndpoint(parser *PDFParser) (string, string) {
+	baseURL := strings.TrimSpace(parser.SoMarkBaseURL)
+	apiKey := strings.TrimSpace(parser.SoMarkAPIKey)
+	if baseURL != "" {
+		return baseURL, apiKey
+	}
+	baseURL = strings.TrimSpace(common.GetEnv(common.EnvSOMarkBaseURL))
+	// Only a per-instance key opts into the public service. A deployment
+	// key without an operator-provided endpoint must never upload a file.
+	if apiKey != "" {
+		return "https://somark.cn/api/v1", apiKey
+	}
+	if baseURL != "" {
+		apiKey = strings.TrimSpace(common.GetEnv(common.EnvSOMarkAPIKey))
+	}
+	return baseURL, apiKey
+}
+
 func parsePDFWithSoMark(ctx context.Context, filename string, data []byte, parser *PDFParser) ParseResult {
 	if len(data) == 0 {
 		return emptyPDFResult(filename)
 	}
-	baseURL := strings.TrimSpace(parser.SoMarkBaseURL)
+	baseURL, apiKey := soMarkEndpoint(parser)
 	if baseURL == "" {
-		baseURL = strings.TrimSpace(common.GetEnv(common.EnvSOMarkBaseURL))
-	}
-	if baseURL == "" {
-		return ParseResult{Err: fmt.Errorf("parser: SoMark requires somark_base_url or SOMARK_BASE_URL")}
-	}
-	apiKey := parser.SoMarkAPIKey
-	if strings.TrimSpace(apiKey) == "" && strings.TrimSpace(parser.SoMarkBaseURL) == "" {
-		apiKey = strings.TrimSpace(common.GetEnv(common.EnvSOMarkAPIKey))
+		return ParseResult{Err: fmt.Errorf("parser: SoMark requires somark_base_url or an API key")}
 	}
 	taskID, err := soMarkSubmit(ctx, strings.TrimRight(baseURL, "/"), filename, data, parser, apiKey)
 	if err != nil {

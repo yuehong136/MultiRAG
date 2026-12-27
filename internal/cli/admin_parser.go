@@ -19,7 +19,90 @@ package cli
 import (
 	"fmt"
 	"strings"
+
+	"multirag/internal/common"
 )
+
+// STATS USER 'name' [FROM 'date'] [TO 'date'] [HOUR | DAY | MONTH]
+// STATS USERS [TOP n] [FROM 'date'] [TO 'date']
+// STATS SUMMARY [FROM 'date'] [TO 'date']
+func (p *Parser) parseAdminStatsCommands() (*Command, error) {
+	p.nextToken()
+	switch p.curToken.Type {
+	case TokenUser:
+		return p.parseAdminStatsUser()
+	case TokenUsers:
+		return p.parseAdminStatsUsers()
+	case TokenSummary:
+		return p.parseAdminStatsSummary()
+	default:
+		return nil, fmt.Errorf("expected USER, USERS or SUMMARY after STATS")
+	}
+}
+
+func (p *Parser) parseAdminStatsUser() (*Command, error) {
+	p.nextToken()
+	name, err := p.parseQuotedString()
+	if err != nil || strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("expected a quoted user name")
+	}
+	p.nextToken()
+	cmd := NewCommand("admin_stats_user")
+	cmd.Params["user_name"] = name
+	if err = p.parseAdminStatsRange(cmd); err != nil {
+		return nil, err
+	}
+	cmd.Params["granularity"] = "HOUR"
+	switch p.curToken.Type {
+	case TokenHour, TokenDay, TokenMonth:
+		cmd.Params["granularity"] = strings.ToUpper(p.curToken.Value)
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+func (p *Parser) parseAdminStatsUsers() (*Command, error) {
+	p.nextToken()
+	cmd := NewCommand("admin_stats_users")
+	cmd.Params["top"] = 10
+	if p.curToken.Type == TokenTop {
+		p.nextToken()
+		top, err := p.parseNumber()
+		if err != nil || top <= 0 {
+			return nil, fmt.Errorf("expected a positive TOP count")
+		}
+		cmd.Params["top"] = top
+		p.nextToken()
+	}
+	return cmd, p.parseAdminStatsRange(cmd)
+}
+
+func (p *Parser) parseAdminStatsSummary() (*Command, error) {
+	p.nextToken()
+	cmd := NewCommand("admin_stats_summary")
+	return cmd, p.parseAdminStatsRange(cmd)
+}
+
+func (p *Parser) parseAdminStatsRange(cmd *Command) error {
+	for _, field := range []struct {
+		token int
+		name  string
+	}{{TokenFrom, "from"}, {TokenTo, "to"}} {
+		if p.curToken.Type == field.token {
+			p.nextToken()
+			value, err := p.parseQuotedString()
+			if err != nil || value == "" {
+				return fmt.Errorf("expected a quoted statistics date")
+			}
+			cmd.Params[field.name] = value
+			p.nextToken()
+		}
+	}
+	from, _ := cmd.Params["from"].(string)
+	to, _ := cmd.Params["to"].(string)
+	_, _, err := common.TokenStatsRange(from, to)
+	return err
+}
 
 func (p *Parser) parseAdminLoginUser() (*Command, error) {
 	cmd := NewCommand("admin_login_user")
@@ -1200,6 +1283,23 @@ func (p *Parser) parseAdminListUserCommand() (*Command, error) {
 	var cmd *Command
 
 	switch p.curToken.Type {
+	case TokenLogs:
+		if strings.TrimSpace(userName) == "" {
+			return nil, fmt.Errorf("user name is required")
+		}
+		p.nextToken()
+		days := 7
+		if p.curToken.Type == TokenNumber {
+			days, err = p.parseNumber()
+			if err != nil || days < 1 || len(p.curToken.Value) > 19 {
+				return nil, fmt.Errorf("positive days required")
+			}
+			p.nextToken()
+		}
+		cmd = NewCommand("admin_list_user_operation_logs")
+		cmd.Params["user_name"] = userName
+		cmd.Params["days"] = days
+		return cmd, nil
 	case TokenIngestion:
 		return p.parseAdminListUserIngestionTasks(userName)
 	case TokenDatasets:
@@ -1231,7 +1331,7 @@ func (p *Parser) parseAdminListUserCommand() (*Command, error) {
 	case TokenDefault:
 		return p.parseAdminListUserDefaultModels(userName)
 	default:
-		return nil, fmt.Errorf("expected INGESTION or DATASETS or AGENTS or CHATS or SEARCHES or MODELS or FILES or KEYS after USER")
+		return nil, fmt.Errorf("expected INGESTION or DATASETS or AGENTS or CHATS or SEARCHES or MODELS or FILES or KEYS or LOGS after USER")
 	}
 
 	// Semicolon is optional

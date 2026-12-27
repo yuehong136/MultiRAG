@@ -17,6 +17,8 @@
 package handler
 
 import (
+	filesvc "multirag/internal/service/file"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,13 +37,13 @@ import (
 type AgentHandler struct {
 	loader       canvasLoader
 	agentService *service.AgentService
-	fileService  *service.FileService
+	fileService  *filesvc.FileService
 	loadPrompt   func(string) (string, error)
 }
 
 // NewAgentHandler create agent handler
 func NewAgentHandler(agentService *service.AgentService) *AgentHandler {
-	return &AgentHandler{loader: agentService, agentService: agentService, fileService: service.NewFileService()}
+	return &AgentHandler{loader: agentService, agentService: agentService, fileService: filesvc.NewFileService()}
 }
 
 // DownloadAgentFile accepts only runtime upload IDs owned by the authenticated caller.
@@ -271,8 +273,14 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 		return
 	}
 	// Authorize before parsing a body that may spill to temporary files.
-	if _, code, err := h.agentService.AuthorizeUpload(c.Request.Context(), user.ID, c.Param("agent_id")); err != nil {
+	canvas, code, err := h.agentService.AuthorizeUpload(c.Request.Context(), user.ID, c.Param("agent_id"))
+	if err != nil {
 		common.ResponseWithCodeData(c, code, nil, err.Error())
+		return
+	}
+	// A public share never inherits the issuing user's team memberships.
+	if c.GetBool("bot_beta") && (canvas == nil || canvas.UserID != user.ID) {
+		common.ResponseWithCodeData(c, common.CodeOperatingError, nil, "Make sure you have permission to access the agent.")
 		return
 	}
 	rawURL, valid := agentUploadURL(c.Request.URL)
@@ -280,7 +288,7 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid upload parameters.")
 		return
 	}
-	err := c.Request.ParseMultipartForm(32 << 20)
+	err = c.Request.ParseMultipartForm(32 << 20)
 	if c.Request.MultipartForm != nil {
 		defer c.Request.MultipartForm.RemoveAll()
 	}

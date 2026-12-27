@@ -32,6 +32,8 @@ async def test_official_inventory_and_readonly_service(monkeypatch: pytest.Monke
         {"id": "mixed-task", "task_type": ["Generate", "TextEmbedding", "ImageEmbedding"], "modalities": {"output_modalities": ["text"]}},
         {"id": "unrelated", "task_type": ["Generate"], "modalities": {"output_modalities": ["text"]}},
         {"id": "disabled-task", "task_type": ["TextEmbedding"], "status": "Shutdown"},
+        {"id": "official-embedding", "modalities": {"output_modalities": ["embedding"]}},
+        {"id": "mixed-embedding", "modalities": {"output_modalities": ["embedding", "embeddings", "embedding"]}},
         {"id": "embedding-output", "modalities": {"output_modalities": ["embeddings"]}},
         {"id": "voice", "modalities": {"output_modalities": ["audio"]}},
         {"id": "shutdown", "status": "Shutdown"},
@@ -63,7 +65,7 @@ async def test_official_inventory_and_readonly_service(monkeypatch: pytest.Monke
     by_name = {item.model_name: item for item in items}
     images = {"doubao-seedream-5-5-261028", "image-without-modalities"}
     videos = {"doubao-seedance-2-5-260628", "doubao-seedance-2-5-flash-261115"}
-    assert set(by_name) == {"vision", "embedding", "embedding-task", "embedding-output", "text-task", "mixed-task", "unrelated", *images, *videos}
+    assert set(by_name) == {"vision", "embedding", "embedding-task", "embedding-output", "official-embedding", "mixed-embedding", "text-task", "mixed-task", "unrelated", *images, *videos}
     assert all((by_name[name].model_types, by_name[name].max_tokens, by_name[name].features) == (["video_generation"], 0, []) for name in videos)
     assert all((by_name[name].model_types, by_name[name].max_tokens, by_name[name].features) == (["image_generation"], 0, []) for name in images)
     assert by_name["vision"].model_types == ["chat", "image2text"]

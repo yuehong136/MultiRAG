@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"multirag/internal/agent/audio"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	redisengine "multirag/internal/engine/redis"
@@ -41,6 +43,13 @@ import (
 	"multirag/internal/tokenizer"
 	"multirag/internal/utility"
 )
+
+type agentAudioProbe struct{ calls atomic.Int32 }
+
+func (a *agentAudioProbe) Synthesize(_ context.Context, _ audio.SynthesizeRequest) (*audio.SynthesizeResponse, error) {
+	a.calls.Add(1)
+	return &audio.SynthesizeResponse{Audio: []byte("sample"), MediaType: "audio/mpeg"}, nil
+}
 
 // The hook reserves every exact key before the actual public service writes it.
 // It never deletes shared Redis keys and does not replace business commands.
@@ -248,7 +257,9 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		}
 		c.Next()
 	})
-	router.RegisterAgentExecutionRoutes(engine.Group("/api/v1"), handler.NewAgentHandler(service.NewAgentService()))
+	svc := service.NewAgentService()
+	router.RegisterAgentExecutionRoutes(engine.Group("/api/v1"), handler.NewAgentHandler(svc))
+	engine.POST("/api/v1/agentbots/:agent_id/completions", handler.NewBotHandler(service.NewBotService(svc, nil)).AgentbotCompletion)
 	web := testsupport.NewHTTP(t, engine)
 	request := func(method, path, body string) (int, []byte) {
 		t.Helper()
@@ -295,6 +306,9 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		t.Fatal("metadata update changed the stored workflow", err)
 	}
 	_, raw = request("POST", "/agents/"+id+"/run?user_input=wire", "")
+	if !bytes.HasSuffix(raw, []byte("data:[DONE]\n\n")) || bytes.Count(raw, []byte("[DONE]")) != 1 {
+		t.Fatalf("invalid run terminator: %s", raw)
+	}
 	var runID string
 	messages, finished := 0, false
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -384,6 +398,54 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 			}
 		}
 	})
+	t.Run("audio output policy for the workbench", func(t *testing.T) {
+		probe := &agentAudioProbe{}
+		previous := audio.GetSynthesizer()
+		audio.SetSynthesizer(probe)
+		t.Cleanup(func() { audio.SetSynthesizer(previous) })
+		j.Event("reserve-audio-canvas-in-owned-table", map[string]any{"database": name, "table": "t_ai_user_canvases", "owner_id": owner})
+		audioDSL := strings.Replace(dsl, `"text":"Echo`, `"auto_play":true,"text":"Echo`, 1)
+		_, raw := request("POST", "/agents", `{"title":"audio","dsl":`+audioDSL+`}`)
+		var canvas struct {
+			Code common.ErrorCode
+			Data struct{ ID string }
+		}
+		if json.Unmarshal(raw, &canvas) != nil || canvas.Code != common.CodeSuccess || canvas.Data.ID == "" {
+			t.Fatalf("audio canvas: %s", raw)
+		}
+		post := func(fields string) []byte {
+			t.Helper()
+			_, reply := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"query":"check","files":[],"inputs":{},"release":false,%s}`, canvas.Data.ID, fields))
+			return reply
+		}
+		for _, bad := range []string{`null`, `""`, `"unknown"`, `false`, `42`, `{}`} {
+			raw := post(`"stream":true,"audio_output":` + bad)
+			var reply struct{ Code common.ErrorCode }
+			if json.Unmarshal(raw, &reply) != nil || reply.Code != common.CodeArgumentError || probe.calls.Load() != 0 {
+				t.Fatalf("invalid mode %s: %s", bad, raw)
+			}
+		}
+		for _, test := range []struct {
+			fields    string
+			wantAudio bool
+		}{
+			{`"stream":true`, true},
+			{`"stream":true,"audio_output":"none"`, false},
+			{`"stream":true,"audio_output":"configured"`, true},
+			{`"stream":false,"audio_output":"configured"`, false},
+		} {
+			before := probe.calls.Load()
+			raw := post(test.fields)
+			added := probe.calls.Load() - before
+			expected := int32(0)
+			if test.wantAudio {
+				expected = 1
+			}
+			if added != expected || bytes.Contains(raw, []byte("audio/mpeg")) != test.wantAudio || !bytes.Contains(raw, []byte("Echo check")) {
+				t.Fatalf("request %s calls=%d response=%s", test.fields, added, raw)
+			}
+		}
+	})
 	t.Run("OpenAI completion, native form and terminal state", func(t *testing.T) {
 		body := func(payload map[string]any) (int, []byte) {
 			t.Helper()
@@ -461,10 +523,29 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		if json.Unmarshal(waitBody, &native) != nil || native.Code != 0 || native.Data.Event != "user_inputs" || native.Data.Data["tips"] != "Approve native" || native.Data.Data["inputs"] == nil || native.Data.SessionID == "" {
 			t.Fatalf("agent JSON form %s", waitBody)
 		}
+		assertSession := func(sid string, turns, messages, refs int) {
+			t.Helper()
+			var ok bool
+			err := read.QueryRowContext(t.Context(), `SELECT jsonb_array_length(message)=$4 AND jsonb_array_length(reference)=$5
+ AND jsonb_array_length(dsl->'history')=$4 AND jsonb_array_length(dsl#>'{globals,sys.history}')=$4
+ AND dsl#>>'{history,0,0}'='user' AND dsl#>>'{history,0,1}'='native'
+ AND (dsl#>>'{globals,sys.conversation_turns}')::int=$6 AND round=$6 AND dsl#>>'{globals,sys.user_id}'=$3
+ AND ($5=0 OR dsl#>>'{history,2,1,content}'='Accepted approved')
+ FROM t_ai_api4conversations WHERE id=$1 AND dialog_id=$2 AND user_id=$3 AND source='agent'`, sid, id, owner, messages, refs, turns).Scan(&ok)
+			if err != nil || !ok {
+				t.Fatalf("session readback after %d turns: %v", turns, err)
+			}
+		}
+		sid := native.Data.SessionID
+		assertSession(sid, 1, 1, 0)
 		_, answerBody := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"session_id":%q,"inputs":{"approval":{"type":"object","value":"\"approved\""}}}`, id, native.Data.SessionID))
 		if json.Unmarshal(answerBody, &native) != nil || native.Code != 0 || native.Data.Event != "message_end" || native.Data.Data["content"] != "Accepted approved" {
 			t.Fatalf("agent JSON answer %s", answerBody)
 		}
+		if native.Data.SessionID != sid {
+			t.Fatal("session changed on resume")
+		}
+		assertSession(sid, 2, 3, 1)
 		status, raw = body(map[string]any{"stream": true, "question": "initial"})
 		var session string
 		for _, line := range strings.Split(string(raw), "\n") {
@@ -525,6 +606,180 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 
 	// An editor-shaped Iteration with two independent forms exercises the actual
 	// HTTP transport, persisted checkpoints, and one-at-a-time resumes.
+	t.Run("loop messages and terminal output", func(t *testing.T) {
+		const draft = `{"graph":{"nodes":[{"id":"tick","parentId":"loop"}]},"components":{
+ "begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["loop"]},
+ "loop":{"obj":{"component_name":"Loop","params":{"maximum_loop_count":3}},"upstream":["begin"],"downstream":["final"]},
+ "tick":{"obj":{"component_name":"Message","params":{"text":"tick"}},"upstream":[],"downstream":[]},
+ "final":{"obj":{"component_name":"Message","params":{"text":"done"}},"upstream":["loop"],"downstream":[]}}}`
+		_, raw := request("PUT", "/agents/"+id, `{"dsl":`+draft+`}`)
+		if !bytes.Contains(raw, []byte(`"code":0`)) {
+			t.Fatal("loop draft update failed")
+		}
+		for _, stream := range []bool{false, true} {
+			_, body := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"query":"check","stream":%t,"release":false}`, id, stream))
+			var sid string
+			if stream {
+				var text string
+				var ends, ticks int
+				var loopFinished, final bool
+				for _, line := range strings.Split(string(body), "\n") {
+					payload, ok := strings.CutPrefix(line, "data: ")
+					if !ok {
+						continue
+					}
+					var ev service.AgentRunEvent
+					if err := json.Unmarshal([]byte(payload), &ev); err != nil || ev.SessionID == "" {
+						t.Fatal("invalid SSE", err)
+					}
+					if sid != "" && sid != ev.SessionID {
+						t.Fatal("mixed session IDs")
+					}
+					sid = ev.SessionID
+					switch ev.Event {
+					case "message":
+						text += service.AgentMessageText(ev.Data)
+						if ev.Data["component_id"] == "tick" {
+							if loopFinished {
+								t.Fatal("iteration was buffered until macro completion")
+							}
+							ticks++
+						}
+					case "node_finished":
+						if ev.Data["component_id"] == "loop" {
+							loopFinished = true
+						}
+					case "workflow_finished":
+						final = true
+					case "message_end":
+						ends++
+					case "cancelled", "error":
+						t.Fatal(ev.Event)
+					}
+				}
+				if !final || !loopFinished || ticks != 3 || ends != 4 || text != "tickticktickdone" || !bytes.HasSuffix(body, []byte("data:[DONE]\n\n")) {
+					t.Fatalf("unexpected loop: %s", body)
+				}
+				j.Event("go-loop-wire", map[string]any{"frames": string(body)})
+			} else {
+				var response struct {
+					Code int
+					Data service.AgentRunEvent
+				}
+				if json.Unmarshal(body, &response) != nil || response.Code != 0 || response.Data.Event != "message_end" || response.Data.Data["content"] != "tickticktickdone" {
+					t.Fatalf("buffered loop: %s", body)
+				}
+				sid = response.Data.SessionID
+			}
+			var ok bool
+			err := read.QueryRowContext(t.Context(), `SELECT jsonb_array_length(message)=2 AND message#>>'{1,content}'='tickticktickdone'
+   AND jsonb_array_length(dsl->'history')=2 AND dsl#>>'{history,1,1,content}'='done'
+   AND dsl#>>'{globals,sys.conversation_turns}'='1' FROM t_ai_api4conversations WHERE id=$1 AND dialog_id=$2 AND user_id=$3 AND source='agent'`, sid, id, owner).Scan(&ok)
+			if err != nil || !ok {
+				t.Fatal("unexpected loop history", err)
+			}
+		}
+	})
+	t.Run("answer before a form", func(t *testing.T) {
+		const draft = `{"components":{"begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["before"]},"before":{"obj":{"component_name":"Message","params":{"text":"Before input"}},"upstream":["begin"],"downstream":["wait"]},"wait":{"obj":{"component_name":"UserFillUp","params":{"inputs":{"approval":{"type":"text"}},"tips":"Enter reply"}},"downstream":["done"],"upstream":["before"]},"done":{"obj":{"component_name":"Message","params":{"text":"Accepted {{wait@approval}}"}},"downstream":[],"upstream":["wait"]}}}`
+		_, raw := request("PUT", "/agents/"+id, `{"dsl":`+draft+`}`)
+		if !bytes.Contains(raw, []byte(`"code":0`)) {
+			t.Fatal("draft update failed")
+		}
+		// The shared and authoring forms send an empty query with structured inputs.
+		botPath := "/agentbots/" + id + "/completions"
+		status, pause := request("POST", botPath, `{"stream":true,"audio_output":"none","query":"check","session_id":null,"files":[],"inputs":{},"release":false}`)
+		if status != 200 || !bytes.Contains(pause, []byte(`"event":"user_inputs"`)) || !bytes.Contains(pause, []byte(`"event":"message_end"`)) || !bytes.Contains(pause, []byte("Before input")) || bytes.Contains(pause, []byte(`"input_spec"`)) {
+			t.Fatalf("bot pause: %s", pause)
+		}
+		var bot service.AgentRunEvent
+		first := strings.SplitN(string(pause), "\n", 2)[0]
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(first, "data: ")), &bot); err != nil || bot.SessionID == "" {
+			t.Fatal("invalid bot response", err)
+		}
+		_, continued := request("POST", botPath, fmt.Sprintf(`{"stream":true,"audio_output":"none","query":"","session_id":%q,"files":[],"inputs":{"approval":{"type":"text","value":"approved","order":0}}}`, bot.SessionID))
+		if !bytes.Contains(continued, []byte("Accepted approved")) || bytes.Contains(continued, []byte("Before input")) {
+			t.Fatalf("bot resume: %s", continued)
+		}
+		j.Event("go-bot-early-wire", map[string]any{"turn": 1, "frames": string(pause)})
+		j.Event("go-bot-early-wire", map[string]any{"turn": 2, "frames": string(continued)})
+		var sqlOK bool
+		if err := read.QueryRowContext(t.Context(), `SELECT round=2 AND jsonb_array_length(message)=4
+ AND message#>>'{1,runtime_pause,tips}'='Enter reply' AND message#>>'{3,content}'='Accepted approved'
+ AND message#>'{3,runtime_pause}' IS NULL
+ FROM t_ai_api4conversations WHERE id=$1 AND dialog_id=$2 AND user_id=$3 AND source='agent'`, bot.SessionID, id, owner).Scan(&sqlOK); err != nil || !sqlOK {
+			t.Fatal("agentbot round or session", err)
+		}
+		firstSession := bot.SessionID
+		for _, stream := range []bool{false, true} {
+			_, wait := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"stream":%t,"audio_output":"none","query":"check","session_id":null,"files":[],"inputs":{},"release":false}`, id, stream))
+			var sid string
+			if stream {
+				decode := func(raw []byte) []service.AgentRunEvent {
+					t.Helper()
+					var events []service.AgentRunEvent
+					if !bytes.HasSuffix(raw, []byte("data:[DONE]\n\n")) {
+						t.Fatal("missing completion marker")
+					}
+					for _, line := range strings.Split(string(raw), "\n") {
+						if payload, ok := strings.CutPrefix(line, "data: "); ok {
+							var event service.AgentRunEvent
+							if json.Unmarshal([]byte(payload), &event) != nil || event.SessionID == "" {
+								t.Fatal("invalid frame")
+							}
+							if sid != "" && sid != event.SessionID {
+								t.Fatal("unexpected session change")
+							}
+							sid = event.SessionID
+							events = append(events, event)
+						}
+					}
+					return events
+				}
+				events := decode(wait)
+				if len(events) < 3 || events[len(events)-1].Event != "waiting_for_user" || events[len(events)-2].Event != "message_end" || bytes.Count(wait, []byte(`"event":"message"`)) != 1 {
+					t.Fatalf("partial stream: %s", wait)
+				}
+				j.Event("go-early-answer-wire", map[string]any{"turn": 1, "frames": string(wait)})
+				_, reply := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"stream":true,"audio_output":"none","query":"","session_id":%q,"files":[],"inputs":{"approval":{"type":"text","value":"approved","order":0}}}`, id, sid))
+				events = decode(reply)
+				if events[len(events)-1].Event != "workflow_finished" || bytes.Contains(reply, []byte("Before input")) || bytes.Count(reply, []byte(`"event":"message"`)) != 1 || !bytes.Contains(reply, []byte("Accepted approved")) {
+					t.Fatalf("replayed answer: %s", reply)
+				}
+				j.Event("go-early-answer-wire", map[string]any{"turn": 2, "frames": string(reply)})
+			} else {
+				var response struct {
+					Code int
+					Data service.AgentRunEvent
+				}
+				if json.Unmarshal(wait, &response) != nil || response.Code != 0 || response.Data.Event != "user_inputs" || response.Data.Data["content"] != "Before input" || response.Data.Data["tips"] != "Enter reply" || response.Data.Data["inputs"] == nil {
+					t.Fatalf("missing form: %s", wait)
+				}
+				sid = response.Data.SessionID
+				_, reply := request("POST", "/agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"session_id":%q,"query":"approved","release":false}`, id, sid))
+				if json.Unmarshal(reply, &response) != nil || response.Code != 0 || response.Data.Event != "message_end" || response.Data.Data["content"] != "Accepted approved" {
+					t.Fatalf("resume: %s", reply)
+				}
+			}
+			if sid == "" || sid == firstSession {
+				t.Fatal("missing or reused session")
+			}
+			firstSession = sid
+			var ok bool
+			err := read.QueryRowContext(t.Context(), `SELECT jsonb_array_length(message)=4 AND message#>>'{1,content}'='Before input'
+  AND message#>>'{1,runtime_pause,tips}'='Enter reply' AND message#>>'{1,runtime_pause,answer_completed}'='true'
+  AND message#>>'{1,runtime_pause,inputs,approval,type}'='text' AND message#>>'{3,content}'='Accepted approved'
+  AND message#>'{3,runtime_pause}' IS NULL AND dsl#>>'{globals,sys.conversation_turns}'='2' AND round=2
+  FROM t_ai_api4conversations WHERE id=$1 AND dialog_id=$2 AND user_id=$3 AND source='agent'`, sid, id, owner).Scan(&ok)
+			if err != nil || !ok {
+				t.Fatal("incomplete session", stream, err)
+			}
+		}
+		_, raw = request("PUT", "/agents/"+id, `{"dsl":`+dsl+`}`)
+		if !bytes.Contains(raw, []byte(`"code":0`)) {
+			t.Fatal("failed to restore draft")
+		}
+	})
 	t.Run("parallel forms round trip", func(t *testing.T) {
 		const draft = `{"globals":{"env.items":["first","second"]},"variables":{"items":{"value":["first","second"],"type":"array"}},"history":[{"role":"user","content":"old"}],"graph":{"nodes":[{"id":"wait","parentId":"p"}]},"components":{"p":{"obj":{"component_name":"Iteration","params":{"items_ref":"env.items","max_concurrency":2,"outputs":{"answers":{"ref":"wait@user_input"}}}},"upstream":[],"downstream":["done"]},"wait":{"obj":{"component_name":"UserFillUp","params":{}},"upstream":[],"downstream":[]},"done":{"obj":{"component_name":"Message","params":{"text":"{{p@answers.0}} and {{p@answers.1}}"}},"upstream":["p"],"downstream":[]}}}`
 		path := "/agents/" + id
@@ -663,7 +918,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 			t.Helper()
 			data, _ := json.Marshal(map[string]any{"agent_id": id, "session_id": sessionID, "stream": true, "messages": []map[string]string{{"role": "user", "content": text}}})
 			_, frames := request("POST", "/agents/chat/completions", string(data))
-			if !strings.HasSuffix(string(frames), "data: [DONE]\n\n") {
+			if !strings.HasSuffix(string(frames), "data:[DONE]\n\n") || bytes.Count(frames, []byte("[DONE]")) != 1 {
 				t.Fatalf("chat did not close SSE: %s", frames)
 			}
 			var events []service.AgentRunEvent
@@ -708,8 +963,8 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 			}
 		}
 		var messages, refs int
-		var userText, storedAnswer, messageID string
-		if err := read.QueryRowContext(t.Context(), `SELECT jsonb_array_length(message),jsonb_array_length(reference),message->1->>'content',message->2->>'content',message->2->>'id' FROM t_ai_api4conversations WHERE id=$1`, sessionID).Scan(&messages, &refs, &userText, &storedAnswer, &messageID); err != nil || messages != 3 || refs != 1 || userText != queryFor(secondChat) || storedAnswer != "form0 and form1" || messageID != result[0].MessageID {
+		var initialText, firstText, userText, storedAnswer, messageID string
+		if err := read.QueryRowContext(t.Context(), `SELECT jsonb_array_length(message),jsonb_array_length(reference),message->1->>'content',message->2->>'content',message->3->>'content',message->4->>'content',message->4->>'id' FROM t_ai_api4conversations WHERE id=$1 AND message->0->>'content'='hello'`, sessionID).Scan(&messages, &refs, &initialText, &firstText, &userText, &storedAnswer, &messageID); err != nil || messages != 5 || refs != 1 || initialText != "start" || firstText != queryFor(firstChat) || userText != queryFor(secondChat) || storedAnswer != "form0 and form1" || messageID != result[0].MessageID {
 			t.Fatalf("committed turn mismatch %d %d %q %q %q %v", messages, refs, userText, storedAnswer, messageID, err)
 		}
 		j.Event("agent-session-readback", map[string]any{"messages": messages, "references": refs, "session_id": sessionID})

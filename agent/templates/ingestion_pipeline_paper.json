@@ -49,20 +49,18 @@
                                 "value": ""
                             }
                         },
-                        "setups": {
-                            "pdf": {
-                                "enable_multi_column": true,
-                                "flatten_media_to_text": false,
-                                "output_format": "json",
-                                "parse_method": "DeepDOC",
-                                "preprocess": [
-                                    "main_content"
-                                ],
-                                "suffix": [
-                                    "pdf"
-                                ],
-                                "vlm": {}
-                            }
+                        "pdf": {
+                            "enable_multi_column": true,
+                            "flatten_media_to_text": false,
+                            "output_format": "json",
+                            "parse_method": "DeepDOC",
+                            "preprocess": [
+                                "main_content"
+                            ],
+                            "suffix": [
+                                "pdf"
+                            ],
+                            "vlm": {}
                         }
                     }
                 },
@@ -72,7 +70,7 @@
             },
             "TitleChunker:SparklySchoolsTravel": {
                 "downstream": [
-                    "Tokenizer:GreatCarsWash"
+                    "Extractor:AutoExtractDefault"
                 ],
                 "obj": {
                     "component_name": "TitleChunker",
@@ -136,8 +134,31 @@
                     }
                 },
                 "upstream": [
-                    "TitleChunker:SparklySchoolsTravel"
+                    "Extractor:AutoExtractDefault"
                 ]
+            },
+            "Extractor:AutoExtractDefault": {
+                "upstream": [
+                    "TitleChunker:SparklySchoolsTravel"
+                ],
+                "downstream": [
+                    "Tokenizer:GreatCarsWash"
+                ],
+                "obj": {
+                    "component_name": "Extractor",
+                    "params": {
+                        "field_name": "",
+                        "outputs": {
+                            "chunks": {
+                                "type": "Array<Object>",
+                                "value": []
+                            }
+                        },
+                        "auto_keywords": 0,
+                        "auto_questions": 0,
+                        "llm_id": ""
+                    }
+                }
             }
         },
         "globals": {
@@ -163,13 +184,17 @@
                     "targetHandle": "end"
                 },
                 {
-                    "data": {
-                        "isHovered": false
-                    },
-                    "id": "xy-edge__TitleChunker:SparklySchoolsTravelstart-Tokenizer:GreatCarsWashend",
+                    "id": "xy-edge__TitleChunker:SparklySchoolsTravelstart-Extractor:AutoExtractDefaultend",
                     "source": "TitleChunker:SparklySchoolsTravel",
+                    "target": "Extractor:AutoExtractDefault",
                     "sourceHandle": "start",
+                    "targetHandle": "end"
+                },
+                {
+                    "id": "xy-edge__Extractor:AutoExtractDefaultstart-Tokenizer:GreatCarsWashend",
+                    "source": "Extractor:AutoExtractDefault",
                     "target": "Tokenizer:GreatCarsWash",
+                    "sourceHandle": "start",
                     "targetHandle": "end"
                 }
             ],
@@ -367,6 +392,30 @@
                     "type": "chunkerNode"
                 },
                 {
+                    "id": "Extractor:AutoExtractDefault",
+                    "type": "contextNode",
+                    "position": {
+                        "x": 916.9952409420641,
+                        "y": 195.39629819663406
+                    },
+                    "data": {
+                        "label": "Extractor",
+                        "name": "Extractor_0",
+                        "form": {
+                            "field_name": "",
+                            "outputs": {
+                                "chunks": {
+                                    "type": "Array<Object>",
+                                    "value": []
+                                }
+                            },
+                            "auto_keywords": 0,
+                            "auto_questions": 0,
+                            "llm_id": ""
+                        }
+                    }
+                },
+                {
                     "data": {
                         "form": {
                             "fields": "text",
@@ -386,7 +435,7 @@
                         "width": 200
                     },
                     "position": {
-                        "x": 916.9952409420641,
+                        "x": 1216.9952409420641,
                         "y": 195.39629819663406
                     },
                     "selected": false,

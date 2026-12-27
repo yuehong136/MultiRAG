@@ -17,6 +17,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -82,10 +83,14 @@ func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 }
 
 type ChatCompletionsRequest struct {
-	Knowledge         *string        `json:"knowledge,omitempty"`
-	Thinking          *bool          `json:"thinking,omitempty"`
-	Internet          any            `json:"internet,omitempty"`
-	MetadataCondition map[string]any `json:"metadata_condition,omitempty"`
+	Reasoning         json.RawMessage `json:"reasoning,omitempty"`
+	Quote             *bool           `json:"quote,omitempty"`
+	AudioOutput       *string         `json:"audio_output,omitempty"`
+	FilterCondition   string          `json:"filter_condition,omitempty"`
+	Knowledge         *string         `json:"knowledge,omitempty"`
+	Thinking          *bool           `json:"thinking,omitempty"`
+	Internet          any             `json:"internet,omitempty"`
+	MetadataCondition map[string]any  `json:"metadata_condition,omitempty"`
 
 	ChatID                 string                   `json:"chat_id,omitempty"`
 	SessionID              string                   `json:"session_id,omitempty"`
@@ -94,6 +99,7 @@ type ChatCompletionsRequest struct {
 	Question               string                   `json:"question,omitempty"`
 	Files                  []interface{}            `json:"files,omitempty"`
 	LLMID                  string                   `json:"llm_id,omitempty"`
+	StoreHistoryMessages   *bool                    `json:"store_history_messages,omitempty"`
 	PassAllHistoryMessages *bool                    `json:"pass_all_history_messages,omitempty"`
 	PassAllHistory         *bool                    `json:"pass_all_history,omitempty"`
 	Legacy                 bool                     `json:"legacy,omitempty"`
@@ -103,6 +109,37 @@ type ChatCompletionsRequest struct {
 	FrequencyPenalty       *float64                 `json:"frequency_penalty,omitempty"`
 	PresencePenalty        *float64                 `json:"presence_penalty,omitempty"`
 	MaxTokens              *int                     `json:"max_tokens,omitempty"`
+}
+
+// retrievalConfig validates per-turn options before any session can be created.
+func (r *ChatCompletionsRequest) retrievalConfig() (map[string]any, error) {
+	config := map[string]any{}
+	// The Web client sends an empty placeholder. Real filters use metadata_condition.
+	if r.FilterCondition != "" {
+		return nil, errors.New("use metadata_condition for filters")
+	}
+	if r.Quote != nil {
+		config["quote"] = *r.Quote
+	}
+	if r.AudioOutput != nil {
+		if *r.AudioOutput != "none" && *r.AudioOutput != "configured" {
+			return nil, errors.New("invalid audio_output")
+		}
+		config["audio_output"] = *r.AudioOutput
+	}
+	switch string(r.Reasoning) {
+	case "", "null", "false":
+		// Legacy false leaves the chat's own switch in control.
+	case "true":
+		config["reasoning"] = true
+	default:
+		var depth int
+		if err := json.Unmarshal(r.Reasoning, &depth); err != nil || depth < 0 || depth > 4 {
+			return nil, errors.New("reasoning must be a boolean or an integer from 0 to 4")
+		}
+		config["reasoning"] = depth
+	}
+	return config, nil
 }
 
 // ChatCompletions handles POST /api/v1/chat/completions.
@@ -117,14 +154,18 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 		return
 	}
 	var req ChatCompletionsRequest
-	if err := bindObjectJSONNullable(c, &req, map[string]bool{"session_id": true, "conversation_id": true, "chat_id": true, "llm_id": true, "temperature": true, "top_p": true, "max_tokens": true, "frequency_penalty": true, "presence_penalty": true}); err != nil || req.SessionID != "" && req.ConversationID != "" && req.SessionID != req.ConversationID {
+	if err := bindObjectJSONNullable(c, &req, map[string]bool{"reasoning": true, "internet": true, "session_id": true, "conversation_id": true, "chat_id": true, "llm_id": true, "temperature": true, "top_p": true, "max_tokens": true, "frequency_penalty": true, "presence_penalty": true}); err != nil || req.SessionID != "" && req.ConversationID != "" && req.SessionID != req.ConversationID {
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid completion request")
 		return
 	}
 	if req.SessionID == "" {
 		req.SessionID = req.ConversationID
 	}
-	config := map[string]any{}
+	config, err := req.retrievalConfig()
+	if err != nil {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
+		return
+	}
 	if req.Knowledge != nil {
 		config["knowledge"] = *req.Knowledge
 	}
@@ -158,6 +199,11 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 	if req.PassAllHistoryMessages != nil {
 		passAll = *req.PassAllHistoryMessages
 	}
+	storeHistory := req.StoreHistoryMessages == nil || *req.StoreHistoryMessages
+	if !storeHistory && (!passAll || req.SessionID != "") {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Temporary chats require full history and no session ID.")
+		return
+	}
 	var sender func(string) error
 	config["stream"] = req.Stream == nil || *req.Stream
 	if req.Stream == nil || *req.Stream {
@@ -176,7 +222,7 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 			return c.Request.Context().Err()
 		}
 	}
-	result, err := h.chatSessionService.ChatCompletions(c.Request.Context(), user.ID, req.ChatID, req.SessionID, req.Messages, req.Question, req.Files, req.LLMID, config, passAll, req.Legacy, sender)
+	result, err := h.chatSessionService.ChatCompletions(c.Request.Context(), user.ID, req.ChatID, req.SessionID, req.Messages, req.Question, req.Files, req.LLMID, config, passAll, storeHistory, req.Legacy, sender)
 	if err != nil {
 		if c.Request.Context().Err() != nil {
 			return

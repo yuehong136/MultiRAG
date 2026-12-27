@@ -230,3 +230,20 @@ func TestBoundedUTF8Text(t *testing.T) {
 		t.Fatal("text changed during splitting")
 	}
 }
+
+func TestGetParserReadsContent(t *testing.T) {
+	reader, err := GetParser(utility.GetFileType("report.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := reader.ParseWithResult("report.txt", []byte("parsed text"))
+	if result.Err != nil || len(result.JSON) != 1 || result.JSON[0]["text"] != "parsed text" {
+		t.Fatal(result.Err, result.JSON)
+	}
+	if reader.ParseWithResult("report.txt", []byte{0xff}).Err == nil {
+		t.Fatal("malformed text succeeded")
+	}
+	if _, err := GetParser(utility.GetFileType("unknown.xyz")); err == nil {
+		t.Fatal("unregistered file format succeeded")
+	}
+}

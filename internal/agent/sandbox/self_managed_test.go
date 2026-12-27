@@ -437,3 +437,43 @@ func TestSelfManaged_ServerResultOverridesStdoutMarker(t *testing.T) {
 		t.Fatalf("manager result changed: %v", v)
 	}
 }
+
+func TestSelfManagedLoopbackRequiresExplicitEndpoint(t *testing.T) {
+	t.Setenv("SANDBOX_EXECUTOR_MANAGER_URL", "")
+	t.Setenv("SANDBOX_EXECUTOR_MANAGER_API_TOKEN", "")
+	if got := newSelfManagedProviderFromEnv().endpoint; got != "http://sandbox-executor-manager:9385" {
+		t.Fatal(got)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz":
+			w.WriteHeader(http.StatusOK)
+		case "/run":
+			var payload struct{ Arguments map[string]any }
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.Arguments["value"] != false {
+				t.Error(err, payload)
+			}
+			handleRun(t, w, r, "recorded", "")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("SANDBOX_EXECUTOR_MANAGER_URL", server.URL+"/")
+	provider := newSelfManagedProviderFromEnv()
+	if provider.endpoint != server.URL {
+		t.Fatal(provider.endpoint)
+	}
+	if err := provider.Initialize(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	instance, err := provider.CreateInstance(t.Context(), "python")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer provider.DestroyInstance(t.Context(), instance)
+	result, err := provider.ExecuteCode(t.Context(), instance, "record only", "python", 10, map[string]any{"value": false})
+	if err != nil || result.Stdout != "recorded" {
+		t.Fatal(result, err)
+	}
+}

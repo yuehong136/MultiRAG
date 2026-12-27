@@ -17,6 +17,7 @@
 package dao
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -48,111 +49,39 @@ func setupTaskTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-func TestDeleteIngestionTasksByDocIDs_Success(t *testing.T) {
-	db := setupTaskTestDB(t)
-
-	dao := NewTaskDAO()
-
-	// Insert ingestion tasks for three different documents
-	task1 := &entity.IngestionTask{ID: "itask-1", DocumentID: "doc-1", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"}
-	task2 := &entity.IngestionTask{ID: "itask-2", DocumentID: "doc-b", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"}
-	task3 := &entity.IngestionTask{ID: "itask-3", DocumentID: "doc-2", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"}
-	for _, tk := range []*entity.IngestionTask{task1, task2, task3} {
-		if err := db.Create(tk).Error; err != nil {
-			t.Fatalf("failed to create ingestion task: %v", err)
-		}
-	}
-
-	// Delete tasks for doc-1 and doc-b
-	rowsAffected, err := dao.DeleteIngestionTasksByDocIDs(db, []string{"doc-1", "doc-b"})
-	if err != nil {
-		t.Fatalf("DeleteIngestionTasksByDocIDs failed: %v", err)
-	}
-	if rowsAffected != 2 {
-		t.Fatalf("expected 2 rows affected, got %d", rowsAffected)
-	}
-
-	// Verify doc-1 tasks are gone, doc-2 remains
-	var remaining []*entity.IngestionTask
-	if err := db.Find(&remaining).Error; err != nil {
-		t.Fatalf("failed to find remaining tasks: %v", err)
-	}
-	if len(remaining) != 1 {
-		t.Fatalf("expected 1 task remaining, got %d", len(remaining))
-	}
-	if remaining[0].ID != "itask-3" {
-		t.Fatalf("expected itask-3 to remain, got %s", remaining[0].ID)
-	}
-}
-
-func TestDeleteIngestionTasksByDocIDs_EmptyIDs(t *testing.T) {
-	db := setupTaskTestDB(t)
-
-	dao := NewTaskDAO()
-
-	rowsAffected, err := dao.DeleteIngestionTasksByDocIDs(db, []string{})
-	if err != nil {
-		t.Fatalf("DeleteIngestionTasksByDocIDs failed: %v", err)
-	}
-	if rowsAffected != 0 {
-		t.Fatalf("expected 0 rows affected, got %d", rowsAffected)
-	}
-}
-
-func TestDeleteIngestionTasksByDocIDs_Nonexistent(t *testing.T) {
-	db := setupTaskTestDB(t)
-
-	dao := NewTaskDAO()
-
-	// Insert one task to make sure table isn't empty
-	task := &entity.IngestionTask{ID: "itask-1", DocumentID: "doc-1", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"}
-	if err := db.Create(task).Error; err != nil {
-		t.Fatalf("failed to create ingestion task: %v", err)
-	}
-
-	rowsAffected, err := dao.DeleteIngestionTasksByDocIDs(db, []string{"nonexistent"})
-	if err != nil {
-		t.Fatalf("DeleteIngestionTasksByDocIDs failed: %v", err)
-	}
-	if rowsAffected != 0 {
-		t.Fatalf("expected 0 rows affected, got %d", rowsAffected)
-	}
-}
-
-func TestDeleteIngestionTasksByDocIDs_MultipleIDs(t *testing.T) {
-	db := setupTaskTestDB(t)
-
-	dao := NewTaskDAO()
-
-	// Insert tasks for multiple documents
-	tasks := []*entity.IngestionTask{
-		{ID: "itask-1", DocumentID: "doc-1", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"},
-		{ID: "itask-2", DocumentID: "doc-2", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"},
-		{ID: "itask-3", DocumentID: "doc-3", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"},
-		{ID: "itask-4", DocumentID: "doc-4", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"},
-		{ID: "itask-5", DocumentID: "keep", UserID: "user-1", DatasetID: "ds-1", Status: "CREATED"},
-	}
-	for _, tk := range tasks {
-		if err := db.Create(tk).Error; err != nil {
-			t.Fatalf("failed to create ingestion task: %v", err)
-		}
-	}
-
-	// Delete multiple document IDs
-	rowsAffected, err := dao.DeleteIngestionTasksByDocIDs(db, []string{"doc-1", "doc-2", "doc-3", "doc-4"})
-	if err != nil {
-		t.Fatalf("DeleteIngestionTasksByDocIDs failed: %v", err)
-	}
-	if rowsAffected != 4 {
-		t.Fatalf("expected 4 rows affected, got %d", rowsAffected)
-	}
-
-	// Verify only "keep" remains
-	var remaining []*entity.IngestionTask
-	if err := db.Find(&remaining).Error; err != nil {
-		t.Fatalf("failed to find remaining tasks: %v", err)
-	}
-	if len(remaining) != 1 || remaining[0].ID != "itask-5" {
-		t.Fatalf("expected only itask-5 to remain, got %d tasks", len(remaining))
+func TestIngestionTaskDAORetireSelected(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ids    []string
+		retire bool
+		want   []string
+	}{
+		{"selected", []string{"doc-1", "doc-2"}, true, []string{"doc-3"}},
+		{"empty", nil, true, []string{"doc-1", "doc-2", "doc-3"}},
+		{"absent", []string{"absent"}, true, []string{"doc-1", "doc-2", "doc-3"}},
+		{"multiple", []string{"doc-1", "doc-2", "doc-3"}, true, []string{}},
+		{"lock only", []string{"doc-1", "doc-2"}, false, []string{"doc-1", "doc-2", "doc-3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTaskTestDB(t)
+			raw, err := db.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { raw.Close() })
+			for _, id := range []string{"doc-1", "doc-2", "doc-3"} {
+				task := &entity.IngestionTask{ID: id, DocumentID: id, UserID: "user", DatasetID: "kb", Status: "CREATED"}
+				if err := db.Create(task).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Transaction(func(tx *gorm.DB) error { return LockDocumentIngestions(tx, "kb", tc.ids, tc.retire) }); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			if err := db.Model(&entity.IngestionTask{}).Order("document_id").Pluck("document_id", &got).Error; err != nil || !slices.Equal(got, tc.want) {
+				t.Fatalf("remaining %v, want %v, error %v", got, tc.want, err)
+			}
+		})
 	}
 }

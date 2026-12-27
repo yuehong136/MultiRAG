@@ -17,7 +17,6 @@
 package dao
 
 import (
-	"errors"
 	"strings"
 
 	"gorm.io/gorm"
@@ -170,15 +169,9 @@ func (dao *SearchDAO) DeleteByID(tenantID, id string) error {
 // Returns true if the search exists, is valid, and was created by the user;
 // a missing row means "not authorized" (false, nil), only real DB failures return an error
 func (dao *SearchDAO) Accessible4Deletion(searchID string, userID string) (bool, error) {
-	var search entity.Search
-	err := DB.Where("id = ? AND created_by = ? AND status = ?", searchID, userID, "1").First(&search).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, nil
+	var count int64
+	err := DB.Model(&entity.Search{}).Where("id = ? AND tenant_id = ? AND created_by = ? AND status = ?", searchID, userID, userID, "1").Count(&count).Error
+	return count > 0, err
 }
 
 // GetByTenantIDAndID gets search by tenant ID and search ID

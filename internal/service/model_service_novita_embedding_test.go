@@ -51,7 +51,7 @@ func TestNovitaCatalogBoundEmbeddingHTTP(t *testing.T) {
 				fmt.Fprint(w, `{"data":[{"index":1,"embedding":[1,0]},{"index":0,"embedding":[0,1]}]}`)
 			}))
 			defer fixture.Close()
-			extra, err := encodeProviderInstanceExtra("office", fixture.URL+"/instance/")
+			extra, err := EncodeProviderInstanceExtra("office", fixture.URL+"/instance/")
 			if err != nil {
 				t.Fatal(err)
 			}

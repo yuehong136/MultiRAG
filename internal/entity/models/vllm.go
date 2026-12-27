@@ -12,6 +12,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // VLLMModel implements standard OpenAI-compatible vLLM chat and discovery.
@@ -93,7 +95,7 @@ func (v *VLLMModel) chat(name string, messages []Message, apiConfig *APIConfig, 
 		return nil, err
 	}
 	defer resp.Body.Close()
-	var result aliyunChatResponse
+	var result chatReplyWithUsage
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("vllm: decode response: %w", err)
 	}
@@ -104,13 +106,22 @@ func (v *VLLMModel) chat(name string, messages []Message, apiConfig *APIConfig, 
 		return nil, fmt.Errorf("vllm: no text answer")
 	}
 	message := result.Choices[0].Message
-	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent}, nil
+	usage, err := result.Usage.counts()
+	if err != nil {
+		return nil, fmt.Errorf("vllm: %w", err)
+	}
+	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent, Usage: usage}, nil
 }
-func (v *VLLMModel) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig) (*ChatResponse, error) {
+func (v *VLLMModel) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	return v.chat(name, messages, apiConfig, config)
 }
 
-func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, sender func(*string, *string) error) error {
+func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	(*TokenUsage)(nil).report(modelUsage)
+	if config != nil {
+		config.UsageResult = nil
+	}
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil {
@@ -127,6 +138,7 @@ func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiC
 	defer resp.Body.Close()
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	var usage *TokenUsage
 	receivedAnswer := false
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -144,7 +156,7 @@ func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiC
 			if !receivedAnswer {
 				return fmt.Errorf("vllm: stream returned no text answer")
 			}
-			return sender(&data, nil)
+			return finishUsageStream(config, usage, modelUsage, sender)
 		}
 		var event struct {
 			Choices []struct {
@@ -153,6 +165,7 @@ func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiC
 					Reasoning *string `json:"reasoning_content"`
 				} `json:"delta"`
 			} `json:"choices"`
+			Usage *replyUsage     `json:"usage"`
 			Error json.RawMessage `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
@@ -160,6 +173,15 @@ func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiC
 		}
 		if len(event.Error) != 0 && string(event.Error) != "null" {
 			return fmt.Errorf("vllm: provider stream error")
+		}
+		if event.Usage != nil {
+			snapshot, err := event.Usage.counts()
+			if err != nil {
+				return fmt.Errorf("vllm: %w", err)
+			}
+			if snapshot != nil {
+				usage = snapshot
+			}
 		}
 		if len(event.Choices) == 0 {
 			continue
@@ -190,23 +212,18 @@ func (v *VLLMModel) ListModels(config *APIConfig) ([]ListModelResponse, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	var result struct {
-		Data *[]struct {
-			ID string `json:"id"`
-		} `json:"data"`
-		Error json.RawMessage `json:"error"`
+	var result ModelList
+	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
+		return nil, fmt.Errorf("invalid model list")
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-	if len(result.Error) != 0 && string(result.Error) != "null" {
+	if modelResponseHasError(result.Error) {
 		return nil, fmt.Errorf("vllm: model list error")
 	}
-	if result.Data == nil {
+	if result.Models == nil {
 		return nil, fmt.Errorf("vllm: missing model list")
 	}
-	names := make([]string, 0, len(*result.Data))
-	for _, item := range *result.Data {
+	names := make([]string, 0, len(result.Models))
+	for _, item := range result.Models {
 		if strings.TrimSpace(item.ID) == "" {
 			return nil, fmt.Errorf("vllm: invalid model ID")
 		}
@@ -226,6 +243,6 @@ func (v *VLLMModel) CheckConnection(config *APIConfig) error {
 }
 
 // Embed uses the same OpenAI-compatible namespace as vLLM chat and discovery.
-func (v *VLLMModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (v *VLLMModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(v.httpClient, v.BaseURL, v.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{optionalAPIKey: true, fallbackRegion: true})
 }

@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from api.utils.api_utils import get_parser_config
 from api.utils.validation_utils import GraphragConfig
 from common.exceptions import TaskCanceledException
+from common.graphrag_config import GraphRAGExecutionConfig
 from core.graphrag.general import index
 
 
@@ -43,7 +44,9 @@ def test_batch_budget_defaults_bounds_and_roundtrip(budget: int) -> None:
     config = GraphragConfig(batch_chunk_token_size=budget)
     assert GraphragConfig.model_validate(config.model_dump()).batch_chunk_token_size == budget
     assert GraphragConfig().batch_chunk_token_size == 4096
-    assert get_parser_config("naive", {})["graphrag"]["batch_chunk_token_size"] == 4096
+    stored = get_parser_config("naive", {})
+    assert "graphrag" not in stored
+    assert GraphRAGExecutionConfig.model_validate(stored.get("graphrag", {})).batch_chunk_token_size == 4096
     assert get_parser_config("naive", {"graphrag": {"batch_chunk_token_size": budget}})["graphrag"]["batch_chunk_token_size"] == budget
 
 

@@ -1,6 +1,10 @@
 package models
 
-import "strings"
+import (
+	"strings"
+
+	"multirag/internal/common"
+)
 
 // OpenAIModel supports chat, discovery and validated embeddings with optional dimensions.
 type OpenAIModel struct{ *openAIChatDriver }
@@ -17,14 +21,8 @@ func NewOpenAIModel(baseURL map[string]string, suffix URLSuffix) *OpenAIModel {
 		if stream {
 			body["stream_options"] = map[string]any{"include_usage": true}
 		}
+		addBoundChatTools(body, cfg, stream)
 		if cfg != nil {
-			if cfg.Tools != nil {
-				body["tools"] = cfg.Tools
-				body["tool_choice"] = "auto"
-				if cfg.ToolChoice != nil {
-					body["tool_choice"] = *cfg.ToolChoice
-				}
-			}
 			if cfg.FrequencyPenalty != nil {
 				body["frequency_penalty"] = *cfg.FrequencyPenalty
 			}
@@ -32,8 +30,8 @@ func NewOpenAIModel(baseURL map[string]string, suffix URLSuffix) *OpenAIModel {
 				body["presence_penalty"] = *cfg.PresencePenalty
 			}
 		}
-		if strings.Contains(strings.ToLower(name), "qwen3") && (cfg == nil || cfg.Thinking == nil) {
-			body["enable_thinking"] = false
+		if strings.Contains(strings.ToLower(name), "qwen3") {
+			body["enable_thinking"] = cfg != nil && cfg.Thinking != nil && *cfg.Thinking
 		}
 		return body, nil
 	})
@@ -41,7 +39,7 @@ func NewOpenAIModel(baseURL map[string]string, suffix URLSuffix) *OpenAIModel {
 	return &OpenAIModel{d}
 }
 
-func (o *OpenAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (o *OpenAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	return embedHTTPWithConfig(o.httpClient, o.BaseURL, o.URLSuffix.Embedding, name, texts, local, config)

@@ -91,7 +91,7 @@ func TestEmailCancelsGreeting(t *testing.T) {
 	for _, r := range port {
 		number = number*10 + int(r-'0')
 	}
-	args, _ := json.Marshal(emailParams{SMTPHost: host, SMTPPort: number, FromAddr: "a@b", ToAddrs: []string{"c@d"}, Subject: "subject", Body: "body"})
+	args, _ := json.Marshal(EmailRequest{SMTPHost: host, SMTPPort: number, FromAddr: "a@b", ToAddrs: []string{"c@d"}, Subject: "subject", Body: "body"})
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	start := time.Now()
@@ -106,7 +106,7 @@ func TestEmailCancelsGreeting(t *testing.T) {
 	}
 }
 func TestEmailRejectsHeaderInjection(t *testing.T) {
-	for _, params := range []emailParams{
+	for _, params := range []EmailRequest{
 		{SMTPHost: "smtp.example", SMTPPort: 587, FromAddr: "a@b", ToAddrs: []string{"c@d"}, Subject: "s\r\nBcc: attacker@example.com"},
 		{SMTPHost: "smtp.example", SMTPPort: 587, FromAddr: "a@b\r\nX: injected", ToAddrs: []string{"c@d"}, Subject: "s"},
 	} {

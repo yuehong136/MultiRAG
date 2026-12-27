@@ -106,7 +106,7 @@ setup_pdf_static() {
             esac
             ;;
         darwin_amd64|darwin_arm64)
-            flags="$flags -lc++ -framework CoreFoundation -framework Security -framework SystemConfiguration -liconv -lresolv"
+            flags="$flags -lc++ -framework CoreGraphics -framework CoreFoundation -framework Security -framework SystemConfiguration -liconv -lresolv"
             ;;
         *) echo "Unknown native PDF target $platform" >&2; return 1 ;;
     esac

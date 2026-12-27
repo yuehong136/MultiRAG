@@ -13,9 +13,11 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
+import asyncio
 import os
 import re
 from abc import ABC
+from collections.abc import Iterator
 from typing import Any
 
 from jinja2.sandbox import SandboxedEnvironment
@@ -48,13 +50,28 @@ class StringTransformParam(ComponentParamBase):
 class StringTransform(Message, ABC):
     component_name = "StringTransform"
 
+    def iter_variable_references(self) -> Iterator[str]:
+        if self._param.method == "split":
+            if self._param.split_ref:
+                yield self._param.split_ref
+        else:
+            for _, ref in self._iter_input_references(self._param.script):
+                yield ref
+
     def get_input_elements(self) -> dict[str, Any]:
+        if self._param.method == "split":
+            return {}
         return self.get_input_elements_from_text(self._param.script)
 
     def get_input_form(self) -> dict[str, dict]:
         if self._param.method == "split":
             return {"line": {"name": "String", "type": "line"}}
-        return {k: {"name": o["name"], "type": "line"} for k, o in self.get_input_elements_from_text(self._param.script).items()}
+        return self._reference_input_form((match.group(1) or match.group(2), ref) for match, ref in self._iter_input_references(self._param.script))
+
+    async def _invoke_async(self, **kwargs: Any) -> None:
+        # Both scheduled runs and single-step debugging prefer this hook.
+        # Message's async renderer would bypass split/merge completely.
+        await asyncio.to_thread(self._invoke, **kwargs)
 
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)))
     def _invoke(self, **kwargs: Any) -> None:
@@ -88,16 +105,16 @@ class StringTransform(Message, ABC):
             return
 
         script = self._param.script
-        script, kwargs = self.get_kwargs(script, kwargs, self._param.delimiters[0])
+        script, bindings, context = self.get_kwargs(script, kwargs, self._param.delimiters[0])
 
         if self._is_jinjia2(script):
             template = _jinja2_sandbox.from_string(script)
             try:
-                script = template.render(kwargs)
+                script = template.render(context)
             except Exception:
                 pass
 
-        for k, v in kwargs.items():
+        for k, v in bindings.items():
             script = script.replace(k, self._stringify_message_value(v, fallback_to_str=True))
 
         self.set_output("result", script)

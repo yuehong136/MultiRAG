@@ -49,7 +49,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 		t.Skip("requires owned afterff G SQL config and listener")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {
@@ -206,7 +206,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 	t.Cleanup(func() { local.SetAdminStatus(beforeAdmin.Status, beforeAdmin.Reason) })
 	app := gin.New()
 	svc := service.NewModelProviderService()
-	router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, handler.NewConnectorHandler(service.NewConnectorService(), service.NewUserService()), nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil, nil, nil).Setup(app)
+	router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, handler.NewConnectorHandler(service.NewConnectorService(), service.NewUserService()), nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil, nil, nil).Setup(app)
 	foundNew := false
 	for _, route := range app.Routes() {
 		for _, retired := range []string{"/v1/llm/my_llms", "/v1/llm/factories", "/v1/llm/list", "/v1/llm/set_api_key"} {

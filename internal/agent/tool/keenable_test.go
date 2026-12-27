@@ -390,3 +390,60 @@ func TestKeenable_Info(t *testing.T) {
 		t.Fatalf("Info ParamsOneOf unexpectedly exposes api_key: %s", string(paramsJSON))
 	}
 }
+
+func TestKeenable_GetInputForm(t *testing.T) {
+	form := NewKeenableTool().ComponentSpec().InputForm
+	if len(form) != 2 {
+		t.Fatalf("unexpected runtime inputs: %v", form)
+	}
+	for _, key := range []string{"query", "site"} {
+		field, ok := form[key].(map[string]any)
+		if !ok || field["type"] != "line" || field["name"] == "" {
+			t.Fatal(form)
+		}
+	}
+}
+
+func TestKeenable_ComponentContractReferencesAndOutputs(t *testing.T) {
+	t.Parallel()
+
+	tool := NewKeenableTool()
+	spec := tool.ComponentSpec()
+	for _, input := range []string{"query", "site"} {
+		if _, ok := spec.Inputs[input]; !ok {
+			t.Fatalf("component inputs missing %s: %#v", input, spec.Inputs)
+		}
+	}
+	for _, output := range []string{"formalized_content", "json"} {
+		if _, ok := spec.Outputs[output]; !ok {
+			t.Fatalf("component outputs missing %s: %#v", output, spec.Outputs)
+		}
+	}
+
+	envelope := map[string]any{"results": []any{map[string]any{
+		"title":       "Keenable result",
+		"url":         "https://example.com/item",
+		"description": "Fresh search result",
+	}}}
+	chunks, docAggs := tool.BuildReferences(context.Background(), envelope)
+	if len(chunks) != 1 || len(docAggs) != 1 {
+		t.Fatalf("references = %#v / %#v", chunks, docAggs)
+	}
+	if chunks[0]["document_name"] != "Keenable result" || chunks[0]["url"] != "https://example.com/item" {
+		t.Fatalf("reference metadata = %#v", chunks[0])
+	}
+	outputs := tool.BuildComponentOutputs(envelope)
+	formalized, _ := outputs["formalized_content"].(string)
+	for _, want := range []string{"Keenable result", "https://example.com/item", "Fresh search result"} {
+		if !strings.Contains(formalized, want) {
+			t.Fatalf("formalized_content missing %q: %s", want, formalized)
+		}
+	}
+	results, ok := outputs["json"].([]any)
+	if !ok || len(results) != 1 {
+		t.Fatalf("json output = %#v", outputs["json"])
+	}
+	if _, exists := envelope["chunks"]; exists {
+		t.Fatalf("component conversion mutated envelope: %#v", envelope)
+	}
+}

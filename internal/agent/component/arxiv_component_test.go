@@ -109,13 +109,13 @@ func TestArXiv_InvokeSendsOnlyQueryAndFormatsPythonFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("url.Parse(server.URL): %v", err)
 	}
-	component := &arxivComponent{inner: agenttool.NewArxivToolWithParams(agenttool.NewHTTPHelper().WithClient(&http.Client{
+	component := fixtureToolComponent("ArXiv", agenttool.NewArxivToolWithParams(agenttool.NewHTTPHelper().WithClient(&http.Client{
 		Transport: arxivRoundTripper(func(request *http.Request) (*http.Response, error) {
 			request.URL.Scheme = serverURL.Scheme
 			request.URL.Host = serverURL.Host
 			return http.DefaultTransport.RoundTrip(request)
 		}),
-	}), 7, "relevance")}
+	}), 7, "relevance"), nil)
 
 	state := runtime.NewCanvasState("article", "turn")
 	out, err := component.Invoke(runtime.WithState(t.Context(), state), map[string]any{"query": "  retrieval augmented generation  "})
@@ -140,7 +140,7 @@ func TestArXiv_InvokeSendsOnlyQueryAndFormatsPythonFields(t *testing.T) {
 func TestArXiv_InvokeEmptyQueryReturnsEmptyPayload(t *testing.T) {
 	t.Parallel()
 
-	c, err := newArxivComponent(nil)
+	c, err := New("ArXiv", nil)
 	if err != nil {
 		t.Fatalf("newArxivComponent: %v", err)
 	}

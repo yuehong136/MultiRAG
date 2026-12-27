@@ -268,27 +268,46 @@ class ConnectorService(CommonService):
         both resources and their binding before any log/document deletion or
         scheduling, including when called without an HTTP route's guard.
         """
+        connector = cls._lock_rebuild_target(db, connector_id, kb_id, tenant_id)
+        scope = (SyncLogs.connector_id == connector_id, SyncLogs.kb_id == kb_id)
+        docs = DocumentService.query(db, source_type=f"{connector.source}/{connector.id}", kb_id=kb_id)
+        if docs:
+            # Document deletion commits separately. Stop old workers first, then
+            # recheck access and the binding before publishing replacement work.
+            db.execute(update(SyncLogs).where(*scope, SyncLogs.status.in_([TaskStatus.SCHEDULE, TaskStatus.RUNNING])).values(status=TaskStatus.CANCEL))
+            db.commit()
+            err = FileService.delete_docs(db, [d.id for d in docs], tenant_id)
+            if err:
+                return err
+            connector = cls._lock_rebuild_target(db, connector_id, kb_id, tenant_id)
+
+        db.execute(delete(SyncLogs).where(*scope))
+        running = db.scalar(select(SyncLogs.id).where(SyncLogs.connector_id == connector_id, SyncLogs.status == TaskStatus.RUNNING).limit(1))
+        connector.status = TaskStatus.RUNNING if running else TaskStatus.SCHEDULE
+        db.flush()
+        cls.schedule_initial_tasks(db, connector, kb_id)
+        db.commit()
+        return ""
+
+    @classmethod
+    def _lock_rebuild_target(cls, db: Session, connector_id: str, kb_id: str, tenant_id: str) -> Connector:
         from api.db.services.knowledgebase_service import KnowledgebaseService
 
         if not cls.accessible(db, connector_id, tenant_id) or not KnowledgebaseService.accessible(db, kb_id, tenant_id):
             logger.warning("connector rebuild denied: resource access connector_id=%s kb_id=%s user_id=%s", connector_id, kb_id, tenant_id)
             raise ConnectorAuthorizationError("No authorization.")
-        if not Connector2KbService.query(db, connector_id=connector_id, kb_id=kb_id):
+        connector = cls.lock(db, connector_id)
+        if connector is None or not db.scalar(select(Connector2Kb.id).where(Connector2Kb.connector_id == connector_id, Connector2Kb.kb_id == kb_id).with_for_update()):
             logger.warning("connector rebuild denied: missing binding connector_id=%s kb_id=%s user_id=%s", connector_id, kb_id, tenant_id)
             raise ConnectorAuthorizationError("No authorization.")
+        return connector
 
-        conn = cls.get_by_id(db, connector_id)
-        if not conn:
-            return "连接器不存在"
-        SyncLogsService.filter_delete(db, [SyncLogs.connector_id == connector_id, SyncLogs.kb_id == kb_id])
-        docs = DocumentService.query(db, source_type=f"{conn.source}/{conn.id}", kb_id=kb_id)
-        err = FileService.delete_docs(db, [d.id for d in docs], tenant_id)
-        if err:
-            return err
-        SyncLogsService.schedule(db, connector_id, kb_id, reindex=True, run_immediately=True)
-        if cls.prune_enabled(conn):
-            SyncLogsService.schedule(db, connector_id, kb_id, task_type=ConnectorTaskType.PRUNE, run_immediately=True)
-        return err
+    @classmethod
+    def schedule_initial_tasks(cls, db: Session, connector: Connector, kb_id: str) -> None:
+        """Publish sync and optional prune together with their new or rebuilt binding."""
+        SyncLogsService.schedule(db, connector.id, kb_id, reindex=True, run_immediately=True, commit=False)
+        if cls.prune_enabled(connector):
+            SyncLogsService.schedule(db, connector.id, kb_id, task_type=ConnectorTaskType.PRUNE, run_immediately=True, commit=False)
 
     @classmethod
     def prune_candidates(cls, db: Session, kb_id: str, source_type: str) -> dict[str, tuple[int | None, datetime | None, str | None]]:
@@ -816,15 +835,17 @@ class Connector2KbService(CommonService):
             connector_id: 连接器ID
             auto_parse: 是否自动解析（"0" / "1"）
         """
-        if cls.query(db, kb_id=kb_id, connector_id=connector_id):
-            cls.filter_update(db, [cls.model.connector_id == connector_id, cls.model.kb_id == kb_id], {"auto_parse": auto_parse})
-            return
-
-        cls.insert(db, **{"id": get_uuid(), "connector_id": connector_id, "kb_id": kb_id, "auto_parse": auto_parse})
-        SyncLogsService.schedule(db, connector_id, kb_id, reindex=True, run_immediately=True)
-        connector = ConnectorService.get_by_id(db, connector_id)
-        if connector and ConnectorService.prune_enabled(connector):
-            SyncLogsService.schedule(db, connector_id, kb_id, task_type=ConnectorTaskType.PRUNE, run_immediately=True)
+        connector = ConnectorService.lock(db, connector_id)
+        if connector is None:
+            raise RuntimeError("Connector is unavailable")
+        scope = (cls.model.connector_id == connector_id, cls.model.kb_id == kb_id)
+        if db.scalar(select(cls.model.id).where(*scope).with_for_update()):
+            db.execute(update(cls.model).where(*scope).values(auto_parse=auto_parse))
+        else:
+            db.add(cls.model(id=get_uuid(), connector_id=connector_id, kb_id=kb_id, auto_parse=auto_parse))
+            db.flush()
+            ConnectorService.schedule_initial_tasks(db, connector, kb_id)
+        db.commit()
 
     @classmethod
     def unlink_connector(cls, db: Session, kb_id: str, connector_id: str) -> None:

@@ -21,11 +21,15 @@ globalThis.fetch = async (url, options) => {
   return response
 }
 try {
-  assert.equal(await knowledgeDocumentAPI.createChunk({ kb_id: input.kb, doc_id: input.doc, content_with_weight: 'actual-web-image', image_base64: input.image }), true)
-  assert.equal(await knowledgeDocumentAPI.createChunk({ kb_id: input.kb, doc_id: input.doc, content_with_weight: 'actual-web-text' }), true)
+  const imageId = await knowledgeDocumentAPI.createChunk({ kb_id: input.kb, doc_id: input.doc, content_with_weight: 'actual-web-image', image_base64: input.image })
+  const textId = await knowledgeDocumentAPI.createChunk({ kb_id: input.kb, doc_id: input.doc, content_with_weight: 'actual-web-text' })
+  assert.equal(typeof imageId, 'string')
+  assert.equal(typeof textId, 'string')
+  assert.ok(imageId.trim() && textId.trim())
+  assert.notEqual(imageId, textId)
   await assert.rejects(() => knowledgeDocumentAPI.createChunk({ kb_id: input.kb, doc_id: input.doc, content_with_weight: 'actual-web-rejected', image_base64: '%%%' }))
   assert.deepEqual(receipts.map((receipt) => receipt.code), [0, 0, 102])
-  console.log(JSON.stringify({ passed: true, receipts }))
+  console.log(JSON.stringify({ passed: true, receipts, imageId, textId }))
 } finally {
   globalThis.fetch = nativeFetch
 }

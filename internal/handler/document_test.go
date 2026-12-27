@@ -1,6 +1,8 @@
 package handler_test
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"bytes"
 	"context"
 	"database/sql"
@@ -119,10 +121,10 @@ func newDatasetAPIFixture(t *testing.T) *datasetAPIFixture {
 	t.Cleanup(func() { local.SetAdminStatus(oldAdmin.Status, oldAdmin.Reason) })
 	return f
 }
-func (f *datasetAPIFixture) serve(t *testing.T, documents *service.DocumentService) {
+func (f *datasetAPIFixture) serve(t *testing.T, documents *docsvc.DocumentService) {
 	t.Helper()
 	app := gin.New()
-	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(documents), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
+	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(documents), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
 	f.api = httptest.NewServer(app)
 	t.Cleanup(f.api.Close)
 }
@@ -150,6 +152,9 @@ func (f *datasetAPIFixture) request(t *testing.T, method, path, key, body string
 
 func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	f := newDatasetAPIFixture(t)
+	if err := f.db.AutoMigrate(&entity.UserCanvas{}); err != nil {
+		t.Fatal(err)
+	}
 	t.Chdir("../..")
 	index, err := elasticsearch.NewEngine(&server.ElasticsearchConfig{Hosts: os.Getenv("MULTIRAG_GO_PATCH_TEST_ES")})
 	if err != nil {
@@ -164,10 +169,10 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(tokenizer.Close)
-	svc := service.NewDocumentService(index)
+	svc := docsvc.NewDocumentService(index)
 	runtime := redis.NewClient(&redis.Options{Addr: os.Getenv("MULTIRAG_GO_PATCH_TEST_REDIS")})
 	t.Cleanup(func() { runtime.Close() })
-	svc.SetDocumentDeleteService(service.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
+	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
 	f.serve(t, svc)
 	kb, doc, file, sibling := patchTestID(), patchTestID(), patchTestID(), patchTestID()
 	foreignKB := patchTestID()
@@ -175,6 +180,8 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	f.journal.Event("reserve-document-stores", map[string]any{"chunk_index": base, "metadata_index": service.BuildMetadataIndexName(f.owner), "bucket": kb, "dataset": kb, "document": doc, "file": file})
 	name, otherName, status, run := "old.pdf", "used.pdf", "1", "3"
 	for _, row := range []any{
+		&entity.UserCanvas{ID: "pipeline-one", UserID: f.owner, CanvasCategory: "dataflow_canvas"},
+		&entity.UserCanvas{ID: "pipeline-foreign", UserID: f.other, CanvasCategory: "dataflow_canvas"},
 		&entity.Knowledgebase{ID: kb, TenantID: f.owner, Name: "patch", CreatedBy: f.owner, Status: &status, TokenNum: 20, ChunkNum: 8},
 		&entity.Knowledgebase{ID: foreignKB, TenantID: f.other, Name: "other", CreatedBy: f.other, Status: &status},
 		&entity.Document{ID: doc, KbID: kb, ParserID: "naive", Type: "doc", CreatedBy: f.owner, Name: &name, Location: &name, Suffix: "pdf", Status: &status, Run: &run, TokenNum: 10, ChunkNum: 2, Progress: 1, ProcessDuration: 3, ParserConfig: entity.JSONMap{"raptor": map[string]any{"enabled": true}, "keep": "v"}},
@@ -226,7 +233,18 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	})
 	path := "/api/v1/datasets/" + kb + "/documents/" + doc
 	patch := func(body string, code common.ErrorCode) map[string]any {
-		return f.request(t, "PATCH", path, f.ownerKey, body, 200, code)
+		t.Helper()
+		response := f.request(t, "PATCH", path, f.ownerKey, body, 200, code)
+		if code == 0 {
+			data, ok := response["data"].(map[string]any)
+			if !ok || response["message"] != "success" {
+				t.Fatal("missing document PATCH success envelope")
+			}
+			if _, ok := data["pipeline_id"]; !ok {
+				t.Fatal("missing pipeline_id in document PATCH response")
+			}
+		}
+		return response
 	}
 	snapshot := func() string {
 		var value string
@@ -240,13 +258,31 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	f.request(t, "PATCH", path, "", "{}", 401, 401)
 	f.request(t, "PATCH", path, f.otherKey, `{"name":"wrong.pdf"}`, 200, common.CodeDataError)
 	f.request(t, "PATCH", "/api/v1/datasets/"+foreignKB+"/documents/"+doc, f.otherKey, "{}", 200, common.CodeDataError)
+	if got := patch(`{"progress":1.05}`, common.CodeDataError)["message"]; got != "Field: <progress> - Message: <Input should be less than or equal to 1> - Value: <1.05>" {
+		t.Fatalf("unexpected progress boundary error: %v", got)
+	}
 	for _, body := range []string{`{"name":"used.pdf"}`, `{"name":"bad.txt"}`, `{"enabled":null}`, `{"chunk_count":0}`, `{"token_count":11}`, `{"progress":0}`, `{"chunk_method":""}`, `{"meta_fields":{"bad":{"nested":true}}}`, "null", "[]"} {
+		patch(body, common.CodeDataError)
+	}
+	for _, body := range []string{
+		`{"pipeline_id":"pipeline-one","parser_id":"paper","chunk_method":"manual"}`,
+		`{"pipeline_id":"pipeline-foreign","parser_id":"paper"}`,
+		`{"parser_id":"qa","chunk_method":"book"}`,
+		`{"pipeline_id":"pipeline-foreign"}`,
+		`{"pipeline_id":"missing"}`,
+	} {
 		patch(body, common.CodeDataError)
 	}
 	if before != snapshot() {
 		t.Fatal("denied PATCH changed SQL")
 	}
 	f.journal.Event("denied-requests-readback", map[string]any{"same_document_file_dataset_rows": true})
+	const parserSettings = `{"parser_config":{"keep":"v"}}`
+	inherited := patch(parserSettings, 0)
+	if inherited["data"].(map[string]any)["pipeline_id"] != nil {
+		t.Fatal("expected explicit null for inherited pipeline")
+	}
+	f.journal.Event("document-parser-choice", map[string]any{"selection": "inherited", "request": parserSettings, "response": inherited})
 	patch(`{"name":"renamed.pdf","enabled":0,"parser_config":{"nested":{"value":9007199254740993}},"meta_fields":{"old":"first"}}`, 0)
 	var fileName, docName, nested string
 	if f.read.QueryRow("SELECT d.name,f.name,d.parser_config#>>'{nested,value}' FROM t_ai_documents d,t_ai_files f WHERE d.id=$1 AND f.id=$2", doc, file).Scan(&docName, &fileName, &nested) != nil || fileName != "renamed.pdf" || docName != fileName || nested != "9007199254740993" {
@@ -318,7 +354,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	f.journal.Event("rename-status-metadata-readback", map[string]any{"linked_names_matched": true, "chunk_titles_and_disabled_status": true, "enabled_again": true, "replaced_then_cleared": true, "failed_write_rolled_back": true})
 	blockIndex(true)
 	before = snapshot()
-	patch(`{"pipeline_id":"pipeline-one","parser_id":"paper","chunk_method":"manual"}`, common.CodeServerError)
+	patch(`{"pipeline_id":"pipeline-one"}`, common.CodeServerError)
 	blockIndex(false)
 	bytes, readErr := objects.Get(kb, "page-image")
 	fallback, fallbackErr := objects.Get(kb, "chunk-two")
@@ -336,22 +372,25 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal("object fault fixture unavailable")
 	}
-	svc.SetDocumentDeleteService(service.NewDocumentDeleteService(f.db, runtime, index, rejected, server.EngineElasticsearch))
-	patch(`{"pipeline_id":"pipeline-one","parser_id":"paper","chunk_method":"manual"}`, common.CodeServerError)
+	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, rejected, server.EngineElasticsearch))
+	patch(`{"pipeline_id":"pipeline-one"}`, common.CodeServerError)
 	receipt := fmt.Sprintf("document-reparse-images:%q:%q:%q", f.owner, kb, doc)
 	remainingKeys, err := runtime.SCard(ctx, receipt).Result()
 	if err != nil || remainingKeys != 2 || before != snapshot() || len(chunks(doc)) != 0 || !objects.ObjExist(kb, "page-image") || !objects.ObjExist(kb, "chunk-two") {
 		t.Fatal("object rejection lost retry addresses or changed SQL")
 	}
 	f.journal.Event("object-rejection-readback", map[string]any{"remaining_chunks": 0, "remaining_owned_images": 2, "pending_addresses": remainingKeys, "sql_preserved": true})
-	svc = service.NewDocumentService(index)
-	svc.SetDocumentDeleteService(service.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
+	svc = docsvc.NewDocumentService(index)
+	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
 	f.serve(t, svc)
-	patch(`{"pipeline_id":"pipeline-one","parser_id":"paper","chunk_method":"manual"}`, 0)
+	reply = patch(`{"pipeline_id":"pipeline-one","parser_id":"paper"}`, 0)["data"].(map[string]any)
+	if reply["pipeline_id"] != "pipeline-one" || reply["parser_id"] != "" || reply["chunk_method"] != nil {
+		t.Fatal("custom pipeline missing from document PATCH response")
+	}
 	var method, pipeline, state string
 	var tokens, count, kbTokens, kbCount int
-	if err := f.read.QueryRow("SELECT d.parser_id,d.pipeline_id,d.run,d.token_num,d.chunk_num,k.token_num,k.chunk_num FROM t_ai_documents d JOIN t_ai_knowledgebases k ON d.kb_id=k.id WHERE d.id=$1", doc).Scan(&method, &pipeline, &state, &tokens, &count, &kbTokens, &kbCount); err != nil || method != "naive" || pipeline != "pipeline-one" || state != "0" || tokens != 0 || count != 0 || kbTokens != 10 || kbCount != 6 {
-		t.Fatal("reparse SQL counter/precedence readback failed", err)
+	if err := f.read.QueryRow("SELECT d.parser_id,d.pipeline_id,d.run,d.token_num,d.chunk_num,k.token_num,k.chunk_num FROM t_ai_documents d JOIN t_ai_knowledgebases k ON d.kb_id=k.id WHERE d.id=$1", doc).Scan(&method, &pipeline, &state, &tokens, &count, &kbTokens, &kbCount); err != nil || method != "" || pipeline != "pipeline-one" || state != "0" || tokens != 0 || count != 0 || kbTokens != 10 || kbCount != 6 {
+		t.Fatal("reparse SQL counter/pipeline readback failed", err)
 	}
 	if len(chunks(doc)) != 0 || len(chunks(sibling)) != 1 || objects.ObjExist(kb, "page-image") || objects.ObjExist(kb, "chunk-two") || !objects.ObjExist(kb, name) {
 		t.Fatal("index/object cleanup scope mismatch")
@@ -359,13 +398,27 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	if remaining, err := runtime.Exists(ctx, receipt).Result(); err != nil || remaining != 0 {
 		t.Fatal("acknowledged cleanup left a receipt")
 	}
-	reply = patch(`{"parser_id":"qa","chunk_method":"book"}`, 0)["data"].(map[string]any)
-	if reply["chunk_method"] != "qa" {
-		t.Fatal("parser ID did not take precedence over chunk method")
+	// Editing presentation and metadata must not implicitly select a parser.
+	metadataOnly := patch(`{"meta_fields":{"stage":"review"}}`, 0)["data"].(map[string]any)
+	if metadataOnly["pipeline_id"] != "pipeline-one" ||
+		f.read.QueryRow("SELECT pipeline_id FROM t_ai_documents WHERE id=$1", doc).Scan(&pipeline) != nil || pipeline != "pipeline-one" {
+		t.Fatal("metadata update lost the selected pipeline")
 	}
-	reply = patch(`{"chunk_method":"manual"}`, 0)["data"].(map[string]any)
-	if reply["chunk_method"] != "manual" || len(reply["parser_config"].(map[string]any)) == 0 {
-		t.Fatal("chunk method defaults lost")
+	f.journal.Event("document-parser-preserved", map[string]any{"pipeline_id": pipeline, "metadata_only": true})
+	const chooseBuiltin = `{"parser_id":"qa"}`
+	builtin := patch(chooseBuiltin, 0)
+	f.journal.Event("document-parser-choice", map[string]any{"selection": "builtin", "request": chooseBuiltin, "response": builtin})
+	reply = builtin["data"].(map[string]any)
+	if reply["parser_id"] != "qa" || reply["pipeline_id"] != "" {
+		t.Fatal("builtin selection did not override the custom pipeline")
+	}
+	reply = patch(`{"parser_id":"book"}`, 0)["data"].(map[string]any)
+	if reply["parser_id"] != "book" || reply["pipeline_id"] != "" {
+		t.Fatal("parser_id selection did not preserve the builtin override")
+	}
+	reply = patch(`{"parser_id":"manual"}`, 0)["data"].(map[string]any)
+	if reply["parser_id"] != "manual" || len(reply["parser_config"].(map[string]any)) == 0 {
+		t.Fatal("builtin parser defaults lost")
 	}
 	if err := f.read.QueryRow("SELECT token_num,chunk_num FROM t_ai_knowledgebases WHERE id=$1", kb).Scan(&kbTokens, &kbCount); err != nil || kbTokens != 10 || kbCount != 6 {
 		t.Fatal("retry double-subtracted counters")
@@ -410,17 +463,17 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 }
 
 type documentRoutes struct {
-	*service.DocumentService
+	*docsvc.DocumentService
 	actor string
 	docs  []string
 }
 
-func (r *documentRoutes) BatchUpdateDocumentMetadatas(_ context.Context, actor, dataset string, selector *service.DocumentMetadataSelector, updates []service.DocumentMetadataUpdate, deletes []service.DocumentMetadataDelete) (*service.BatchUpdateDocumentMetadatasResponse, common.ErrorCode, error) {
+func (r *documentRoutes) BatchUpdateDocumentMetadatas(_ context.Context, actor, dataset string, selector *docsvc.DocumentMetadataSelector, updates []docsvc.DocumentMetadataUpdate, deletes []docsvc.DocumentMetadataDelete) (*docsvc.BatchUpdateDocumentMetadatasResponse, common.ErrorCode, error) {
 	if dataset != "dataset" || len(updates) != 1 || updates[0].ValueType != "number" || len(deletes) != 1 {
 		return nil, common.CodeDataError, fmt.Errorf("invalid route")
 	}
 	r.actor, r.docs = actor, selector.DocumentIDs
-	return &service.BatchUpdateDocumentMetadatasResponse{Updated: 1, MatchedDocs: 2}, 0, nil
+	return &docsvc.BatchUpdateDocumentMetadatasResponse{Updated: 1, MatchedDocs: 2}, 0, nil
 }
 func (r *documentRoutes) UploadDocumentInfos(_ context.Context, actor string, files []*multipart.FileHeader) ([]service.AgentUploadDescriptor, common.ErrorCode, error) {
 	r.actor = actor
@@ -524,7 +577,7 @@ func TestDocumentMetadataBatchAndUploadHTTP(t *testing.T) {
 	}
 }
 
-func (r *documentRoutes) ListDocumentsByDatasetIDWithOptions(_ context.Context, actor string, opts dao.DocumentListOptions, page, size int) (*service.DatasetDocuments, common.ErrorCode, error) {
+func (r *documentRoutes) ListDocumentsByDatasetIDWithOptions(_ context.Context, actor string, opts dao.DocumentListOptions, page, size int) (*docsvc.DatasetDocuments, common.ErrorCode, error) {
 	r.actor = actor
 	return nil, common.CodeForbidden, service.ErrDatasetAccessDenied
 }
@@ -542,7 +595,7 @@ func TestDatasetDocumentListDenied(t *testing.T) {
 	}
 }
 
-func (r *documentRoutes) Ingest(_ context.Context, actor string, req *service.IngestDocumentRequest) (common.ErrorCode, error) {
+func (r *documentRoutes) Ingest(_ context.Context, actor string, req *docsvc.IngestDocumentRequest) (common.ErrorCode, error) {
 	r.actor, r.docs = actor, req.DocIDs
 	if !req.ApplyKB || !req.Delete || fmt.Sprint(req.Run) != "1" {
 		return common.CodeDataError, fmt.Errorf("ingest rejected")
@@ -613,7 +666,7 @@ func TestListIngestionTasksHTTP(t *testing.T) {
 			c.Set("user", &entity.User{ID: "actor"})
 		}
 	})
-	app.GET("/datasets/ingestion/tasks", handler.NewDocumentHandler(service.NewDocumentService()).ListIngestionTasks)
+	app.GET("/datasets/ingestion/tasks", handler.NewDocumentHandler(docsvc.NewDocumentService()).ListIngestionTasks)
 	for _, test := range []struct {
 		body  string
 		code  common.ErrorCode
@@ -667,7 +720,9 @@ func TestUploadDocumentsHandlerScratch(t *testing.T) {
 	}
 	app := gin.New()
 	app.Use(func(c *gin.Context) { c.Set("user", &entity.User{ID: actor}) })
-	app.POST("/:dataset_id/documents", handler.NewDocumentHandler(service.NewDocumentService()).UploadDocuments)
+	app.POST("/:dataset_id/documents", handler.NewDocumentHandler(docsvc.NewDocumentService()).UploadDocuments)
+	override := "{broken"
+	payload := "abc"
 	send := func(raw bool, want common.ErrorCode, names ...string) map[string]any {
 		t.Helper()
 		var buf bytes.Buffer
@@ -677,11 +732,11 @@ func TestUploadDocumentsHandlerScratch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = part.Write([]byte("abc")); err != nil {
+			if _, err = part.Write([]byte(payload)); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := form.WriteField("parser_config", "{broken"); err != nil {
+		if err := form.WriteField("parser_config", override); err != nil {
 			t.Fatal(err)
 		}
 		if err := form.Close(); err != nil {
@@ -713,7 +768,7 @@ func TestUploadDocumentsHandlerScratch(t *testing.T) {
 			t.Fatal(response)
 		}
 		doc := rows[0].(map[string]any)
-		if raw && (doc["kb_id"] != kb || doc["parser_id"] != "manual") || !raw && (doc["dataset_id"] != kb || doc["run"] != "UNSTART" || doc["chunk_method"] != "manual") || doc["created_by"] != actor || doc["parser_config"].(map[string]any)["keep"] != true {
+		if raw && (doc["kb_id"] != kb || doc["parser_id"] != "manual") || !raw && (doc["dataset_id"] != kb || doc["run"] != "UNSTART" || doc["parser_id"] != "manual" || doc["chunk_method"] != nil) || doc["created_by"] != actor || doc["parser_config"].(map[string]any)["keep"] != true {
 			t.Fatal(doc)
 		}
 		var name string
@@ -729,6 +784,31 @@ func TestUploadDocumentsHandlerScratch(t *testing.T) {
 	}
 	if keys := f.ObjectKeys(t); len(keys) != 3 {
 		t.Fatalf("stored objects do not match successful uploads: %v", keys)
+	}
+
+	override = `{"table_column_mode":"manual","table_column_roles":{"title":"indexing","title_3":"metadata","title_2":"metadata"}}`
+	payload = "title\ttitle\ttitle_2\nshared\t001\tred\nshared\t002\tblue\n"
+	send(false, common.CodeServerError, "rows.TSV")
+	if len(f.ObjectKeys(t)) != 3 {
+		t.Fatal("unbound TSV persisted bytes")
+	}
+	flowID := patchTestID()
+	if err := f.DB.Model(&entity.Knowledgebase{}).Where("id=?", kb).Update("pipeline_id", flowID).Error; err != nil {
+		t.Fatal(err)
+	}
+	response := send(false, common.CodeSuccess, "rows.TSV")
+	rows := response["data"].([]any)
+	if len(rows) != 1 {
+		t.Fatal(response)
+	}
+	uploaded := rows[0].(map[string]any)
+	if uploaded["parser_id"] != "" || uploaded["pipeline_id"] != flowID || uploaded["parser_config"].(map[string]any)["table_column_mode"] != "manual" {
+		t.Fatal(uploaded)
+	}
+	var matched bool
+	err := f.Read.QueryRow("SELECT pipeline_id=$1 AND type='doc' AND parser_config#>>'{table_column_roles,title_3}'='metadata' AND parser_config#>>'{table_column_roles,title}'='indexing' AND size=$2 FROM t_ai_documents WHERE id=$3 AND kb_id=$4", flowID, len(payload), uploaded["id"], kb).Scan(&matched)
+	if err != nil || !matched || len(f.ObjectKeys(t)) != 4 {
+		t.Fatalf("TSV storage or role mismatch: %v, %v", matched, err)
 	}
 }
 
@@ -815,8 +895,8 @@ func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
 	before := snapshot()
 	for _, tc := range []struct {
 		name string
-		svc  *service.DocumentService
-	}{{"index", service.NewDocumentService(store)}, {"row", service.NewDocumentService(nil)}} {
+		svc  *docsvc.DocumentService
+	}{{"index", docsvc.NewDocumentService(store)}, {"row", docsvc.NewDocumentService(nil)}} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := gin.New()
 			app.Use(func(c *gin.Context) { c.Set("user", &entity.User{ID: c.GetHeader("X-Actor")}) })
@@ -862,7 +942,7 @@ func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
 				}
 				for i, id := range test.want {
 					row := docs[i].(map[string]any)
-					if row["id"] != id || row["meta_fields"] == nil {
+					if row["id"] != id || row["meta_fields"] == nil || row["parser_id"] != "naive" || row["chunk_method"] != row["parser_id"] {
 						t.Fatalf("%s: %#v", test.query, row)
 					}
 				}

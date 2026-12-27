@@ -1,10 +1,10 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from fastapi.routing import APIRoute, iter_route_contexts
 
 from api.db.db_models import get_async_db, get_db
-from api.db.services.api_service import API4ConversationService
-from api.db.services.user_service import UserTenantService
+from api.db.services.stats_service import StatsService
 from api.utils.api_utils import async_current_user
 
 
@@ -28,18 +28,12 @@ def test_plugin_tools_uses_canonical_route(client, monkeypatch):
 
 
 def test_stats_uses_canonical_route(client, monkeypatch):
-    monkeypatch.setattr(
-        UserTenantService,
-        "query",
-        classmethod(lambda cls, db, **kwargs: [SimpleNamespace(tenant_id="tenant-unit")]),
-    )
-    monkeypatch.setattr(
-        API4ConversationService,
-        "stats",
-        classmethod(lambda cls, db, tenant_id, start, end, source: [{"dt": "2026-08-02", "pv": 3, "uv": 2, "tokens": 1000, "duration": 1, "round": 4, "thumb_up": 1}]),
-    )
-
+    get_stats = AsyncMock(return_value={"pv": [("2026-08-02", 3)]})
+    monkeypatch.setattr(StatsService, "get_stats", get_stats)
     response = client.get("/api/v1/system/stats")
+    get_stats.assert_awaited_once()
+    assert get_stats.await_args.args[-1] is None
+    assert get_stats.await_args.args[2] < get_stats.await_args.args[3]
 
     assert response.status_code == 200
     assert response.json()["data"]["pv"] == [["2026-08-02", 3]]

@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session, sessionmaker
 
 from api.db import db_models
-from api.db.db_models import Memory, Task
+from api.db.db_models import Memory, Task, Tenant
 from api.db.joint_services import memory_message_service as mms
 from api.db.joint_services import memory_write_runtime
 from api.db.memory_revision_models import MEMORY_REVISION_MODELS, MemoryPublicationOutbox
@@ -110,6 +110,7 @@ def memory_resources(bootstrapped_engine: sa.Engine, bootstrapped_async_engine: 
     try:
         with Session(bootstrapped_engine) as db:
             for owner, memory_id in [(tenant, mid), (foreign_tenant, foreign_mid)]:
+                db.add(Tenant(id=owner, name="Memory task", status="1", llm_id="", embd_id="", asr_id="", img2txt_id="", parser_ids="naive"))
                 identifiers = {}
                 for kind in ("embedding", "chat"):
                     journal.event("reserve-model-row", tenant_id=owner, model_name="controlled-" + kind, model_type=kind)
@@ -142,6 +143,7 @@ def memory_resources(bootstrapped_engine: sa.Engine, bootstrapped_async_engine: 
             db.execute(sa.delete(Memory).where(Memory.id.in_([mid, foreign_mid])))
             for owner in (tenant, foreign_tenant):
                 TenantLLMService.delete_by_tenant_id(db, owner)
+            db.execute(sa.delete(Tenant).where(Tenant.id.in_([tenant, foreign_tenant])))
             db.commit()
         with Session(bootstrapped_engine) as reader:
             remaining = {
@@ -149,6 +151,7 @@ def memory_resources(bootstrapped_engine: sa.Engine, bootstrapped_async_engine: 
                 for model in (*MEMORY_WRITER_MODELS, *MEMORY_REVISION_MODELS)
             }
             assert not any(remaining.values()), remaining
+            assert reader.scalar(sa.select(sa.func.count()).select_from(Tenant).where(Tenant.id.in_([tenant, foreign_tenant]))) == 0
             assert reader.scalar(sa.select(sa.func.count()).select_from(Memory).where(Memory.id.in_([mid, foreign_mid]))) == 0
             assert reader.scalar(sa.select(sa.func.count()).select_from(Task).where(Task.doc_id.in_([mid, foreign_mid]))) == 0
         asyncio.run(asynchronous.dispose())

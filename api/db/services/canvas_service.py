@@ -390,6 +390,14 @@ class UserCanvasService(CommonService):
         return cvs, dsl
 
 
+@dataclass(frozen=True, slots=True)
+class AgentShareScope:
+    """Created by the authenticated share endpoint, never by JSON parameters."""
+
+    tenant_id: str
+    agent_id: str
+
+
 @dataclass(frozen=True)
 class PreparedAgentRun:
     agent_id: str
@@ -515,6 +523,7 @@ async def completion(
     session_id: str | None = None,
     run_context: RunContext | None = None,
     prepared_run: PreparedAgentRun | None = None,
+    share_scope: AgentShareScope | None = None,
     **kwargs: Any,
 ) -> AsyncGenerator[str, None]:
     """
@@ -850,7 +859,10 @@ async def completion(
         if canvas.run_files:
             assistant_message[GENERATED_FILES] = copy.deepcopy(canvas.run_files)
         if aggregate.downloads:
-            assistant_message["downloads"] = list(aggregate.downloads.values())
+            # Message templates may also carry caller-supplied descriptors. A
+            # public session can expose only the IDs this execution generated.
+            shared = share_scope == AgentShareScope(tenant_id, agent_id)
+            assistant_message["downloads"] = [{**item, "shared": True} if shared and key in canvas.generated_attachment_ids else item for key, item in aggregate.downloads.items()]
         if aggregate.attachment:
             assistant_message["attachment"] = copy.deepcopy(aggregate.attachment)
         if aggregate.structured:

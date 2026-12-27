@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // DeepSeekModel implements provider model discovery for DeepSeek.
@@ -28,7 +30,8 @@ func (m *DeepSeekModel) Name() string {
 	return "deepseek"
 }
 
-func (m *DeepSeekModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig) (*ChatResponse, error) {
+func (m *DeepSeekModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	apiConfig, cancelCall := modelCallConfig(apiConfig)
 	defer cancelCall()
 	if strings.TrimSpace(modelName) == "" {
@@ -73,6 +76,13 @@ func (m *DeepSeekModel) ChatWithMessages(modelName string, messages []Message, a
 
 	if chatModelConfig.Stop != nil {
 		reqBody["stop"] = *chatModelConfig.Stop
+	}
+
+	if chatModelConfig.Tools != nil {
+		reqBody["tools"] = chatModelConfig.Tools
+		if chatModelConfig.ToolChoice != nil {
+			reqBody["tool_choice"] = *chatModelConfig.ToolChoice
+		}
 	}
 
 	if chatModelConfig.Thinking != nil {
@@ -138,7 +148,7 @@ func (m *DeepSeekModel) ChatWithMessages(modelName string, messages []Message, a
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
-	response, err := decodeLegacyChatResponse(resp.Body)
+	response, err := decodeLegacyChatWithTools(resp.Body, chatModelConfig.Tools != nil)
 	if ctxErr := requestContext(apiConfig).Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -152,7 +162,8 @@ func (m *DeepSeekModel) ChatWithMessages(modelName string, messages []Message, a
 	return response, nil
 }
 
-func (m *DeepSeekModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, sender func(*string, *string) error) error {
+func (m *DeepSeekModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	results := resetToolStream(chatModelConfig, modelUsage)
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil || apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
@@ -200,6 +211,13 @@ func (m *DeepSeekModel) ChatStreamlyWithSender(modelName string, messages []Mess
 
 	if chatModelConfig.Stop != nil {
 		reqBody["stop"] = *chatModelConfig.Stop
+	}
+
+	if chatModelConfig.Tools != nil {
+		reqBody["tools"] = chatModelConfig.Tools
+		if chatModelConfig.ToolChoice != nil {
+			reqBody["tool_choice"] = *chatModelConfig.ToolChoice
+		}
 	}
 
 	if chatModelConfig.Thinking != nil {
@@ -266,10 +284,10 @@ func (m *DeepSeekModel) ChatStreamlyWithSender(modelName string, messages []Mess
 		return fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
 
-	return readLegacyChatStream(resp.Body, apiConfig, false, sender)
+	return readIndexedToolStream(resp.Body, apiConfig, false, sender, results, modelUsage)
 }
 
-func (m *DeepSeekModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig) ([]EmbeddingData, error) {
+func (m *DeepSeekModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	suffix := m.URLSuffix.Embedding
 	if suffix == "" {
 		suffix = "embeddings"
@@ -386,6 +404,6 @@ func resolveModelBaseURL(baseURLs map[string]string, region *string) (string, er
 	return baseURL, nil
 }
 
-func (m *DeepSeekModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig) (*RerankResponse, error) {
+func (m *DeepSeekModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("%s: rerank is not supported", m.Name())
 }

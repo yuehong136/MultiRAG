@@ -291,10 +291,10 @@ func TestAdminUsersAndVersion(t *testing.T) {
 	if err != nil || resp.(*cli.CommonDataResponse).Data["version_type"] != "open source" || resp.(*cli.CommonDataResponse).Data["version"] != common.GetMultiRAGVersion() {
 		t.Fatal(resp, err)
 	}
-	for _, query := range []string{"page=-1", "page_size=0", "page=1&page=1", "page=9223372036854775807&page_size=10", "quota=101", "quota=-1", "days=bad", "top=", "order=email%20desc", "sort=unknown", "status=other"} {
+	for _, query := range []string{"page=-1", "page_size=0", "page=1&page=1", "page=9223372036854775807&page_size=10", "quota=101", "quota=-1", "quota=", "quota=0&quota=0", "days=bad", "top=", "order=email%20desc", "sort=unknown", "status=other"} {
 		f.request(t, "GET", "/users?"+query, "", token, 400)
 	}
-	for _, query := range []string{"role=staff", "plan=pro", "top=10", "quota=100", "days=1", "order=documents"} {
+	for _, query := range []string{"role=staff", "plan=pro", "top=10", "quota=0", "quota=100", "days=1", "order=documents"} {
 		f.request(t, "GET", "/users?"+query, "", token, 501)
 	}
 	for query, want := range map[string]string{
@@ -325,5 +325,112 @@ func TestAdminUsersAndVersion(t *testing.T) {
 	resp, err = f.command(t, "LIST USERS INACTIVE;")
 	if err != nil || len(resp.(*cli.CommonResponse).Data) != 1 || resp.(*cli.CommonResponse).Data[0]["email"] != "member@example.invalid" {
 		t.Fatal(resp, err)
+	}
+	var inactive bool
+	if err := f.reader.QueryRow("SELECT NOT is_active FROM t_ai_users WHERE id=$1", "member").Scan(&inactive); err != nil || !inactive {
+		t.Fatal("user filters changed membership", err)
+	}
+}
+
+func TestAdminPasswordResetAccountKinds(t *testing.T) {
+	t.Chdir("../..")
+	f := newAdminFixture(t)
+	token := f.client.AdminServerClient.LoginToken
+	body := fmt.Sprintf(`{"new_password":%q}`, encryptedRegistrationPassword(t))
+	type saved struct {
+		password sql.NullString
+		marker   sql.NullString
+		kind     string
+	}
+	read := func(id string) saved {
+		t.Helper()
+		var row saved
+		if err := f.reader.QueryRow("SELECT password, access_token, account_kind FROM t_ai_users WHERE id=$1", id).Scan(&row.password, &row.marker, &row.kind); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	for _, kind := range []string{"local", "hybrid", "external"} {
+		user := entity.User{ID: kind, Email: kind + "@example.invalid", Nickname: kind, AccountKind: kind}
+		if err := f.db.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+		path := "/users/" + url.PathEscape(common.EncodeToBase64(user.Email)) + "/password"
+		before := read(kind)
+		f.request(t, "PUT", path, body, "", 401)
+		f.request(t, "PUT", path, body, f.userToken, 403)
+		if before != read(kind) {
+			t.Fatal("denied reset changed account")
+		}
+		if kind == "external" {
+			f.request(t, "PUT", path, body, token, 409)
+			if before != read(kind) {
+				t.Fatal("external account was modified")
+			}
+			continue
+		}
+		f.request(t, "PUT", path, body, token, 200)
+		after := read(kind)
+		if !common.VerifyPassword("owned-password!", after.password.String) || !strings.HasPrefix(after.marker.String, "INVALID_") || after.kind != kind {
+			t.Fatalf("incorrect reset for %s", kind)
+		}
+		f.request(t, "PUT", path, body, token, 200)
+		if read(kind) != after {
+			t.Fatal("same password must be a no-op")
+		}
+	}
+}
+
+func TestAdminTokenStatsIntegration(t *testing.T) {
+	f := newAdminFixture(t)
+	admin := f.client.AdminServerClient.LoginToken
+	snapshot := func() string {
+		var value string
+		if err := f.reader.QueryRow("SELECT json_agg(u ORDER BY id)::text FROM t_ai_users u").Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	before := snapshot()
+	for _, suffix := range []string{"?user_name=private%2Bname%40example.invalid", "?user_name=private&granularity=MoNtH&from=2024-02-29&to=2024-02-29", "/users?top=10", "/summary", "/summary?from=2024-02-29+01%3A02%3A03&to=2024-02-29"} {
+		path := "/stats/token" + suffix
+		f.request(t, "GET", path, "", "", 401)
+		f.request(t, "GET", path, "", f.userToken, 403)
+		result := f.request(t, "GET", path, "", admin, 501)
+		if result["code"] != float64(common.CodeNotImplemented) || result["data"] != nil || strings.Contains(fmt.Sprint(result), "private") || !strings.Contains(fmt.Sprint(result), "not supported") {
+			t.Fatal("unexpected placeholder", result)
+		}
+	}
+	for _, suffix := range []string{"", "?user_name=+", "?user_name=a&user_name=b", "?user_name=a&granularity=minute", "?user_name=a&granularity=day&granularity=hour", "/users", "/users?top=-1", "/users?top=0", "/users?top=1.5", "/users?top=2&top=3", "/users?top=99999999999999999999", "/summary?user_name=x", "/summary?to=", "/summary?from=2025-02-29", "/summary?from=2024-03-01&to=2024-02-01", "/summary?from=2024-01-01&from=2024-01-01"} {
+		f.request(t, "GET", "/stats/token"+suffix, "", admin, 400)
+	}
+	for _, input := range []string{"STATS USER 'private+user@example.invalid' DAY;", "STATS USERS TOP 7;", "STATS SUMMARY;"} {
+		if _, err := f.command(t, input); err == nil || !strings.Contains(err.Error(), "not supported") || strings.Contains(err.Error(), "private") {
+			t.Fatalf("unexpected CLI result: %v", err)
+		}
+	}
+	if snapshot() != before {
+		t.Fatal("statistics changed administrator data")
+	}
+}
+
+func TestAdminOperationLogsIntegration(t *testing.T) {
+	f := newAdminFixture(t)
+	admin := f.client.AdminServerClient.LoginToken
+	for _, path := range []string{"/logs?user_name=private%2Bname%40example.invalid", "/logs?user_name=private&days=30"} {
+		f.request(t, "GET", path, "", "", 401)
+		f.request(t, "GET", path, "", f.userToken, 403)
+		result := f.request(t, "GET", path, "", admin, 501)
+		if result["code"] != float64(common.CodeNotImplemented) || result["data"] != nil || strings.Contains(fmt.Sprint(result), "private") || !strings.Contains(fmt.Sprint(result), "not supported") {
+			t.Fatal("misleading operation log result", result)
+		}
+	}
+	for _, query := range []string{"", "days=1", "user_name=+", "user_name=a&user_name=b", "user_name=a&days=", "user_name=a&days=0", "user_name=a&days=+2", "user_name=a&days=%2B2", "user_name=a&days=-2", "user_name=a&days=2.5", "user_name=a&days=1&days=2", "user_name=a&days=9223372036854775808", "user_name=a&scope=all"} {
+		f.request(t, "GET", "/logs?"+query, "", admin, 400)
+	}
+	for _, input := range []string{"LIST USER 'private+name@example.invalid' LOGS;", "LIST USER 'private+name@example.invalid' LOGS 30;"} {
+		if _, err := f.command(t, input); err == nil || !strings.Contains(err.Error(), "not supported") || strings.Contains(err.Error(), "private") {
+			t.Fatal("unexpected operation log result", err)
+		}
 	}
 }

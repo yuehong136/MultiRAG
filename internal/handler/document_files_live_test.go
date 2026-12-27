@@ -1,6 +1,8 @@
 package handler
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -90,7 +92,7 @@ func TestAfterAabDocumentFilesHTTPAndWeb(t *testing.T) {
 	}
 	journal := testsupport.NewCase(t)
 	t.Chdir("../..")
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal("test logger unavailable")
 	}
 	readConfig := func(path string, target any) {
@@ -317,7 +319,7 @@ func TestAfterAabDocumentFilesHTTPAndWeb(t *testing.T) {
 	r := gin.New()
 	r.Use(gin.Recovery())
 	metadataIndex := &documentHTTPMetadataIndex{documentID: ids["doc"], kbID: ids["kb"], tenantID: ids["token-tenant"]}
-	dh := NewDocumentHandler(service.NewDocumentService(metadataIndex))
+	dh := NewDocumentHandler(docsvc.NewDocumentService(metadataIndex))
 	ah := NewAuthHandler()
 	web := r.Group("/api/v1")
 	web.Use(func(c *gin.Context) { documentFileHeaders(c) }, ah.DocumentStatusAuthMiddleware())

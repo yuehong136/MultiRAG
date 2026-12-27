@@ -145,6 +145,28 @@ type DeepResearcher struct {
 	tavilyURL string
 }
 
+// researchDepth keeps boolean opt-in behavior, but numeric zero disables research
+// for this turn. Persisted JSON numbers decode as float64.
+func researchDepth(configured, requested any) int {
+	if level, ok := requested.(int); ok && level >= 0 && level <= 4 {
+		return level
+	}
+	switch value := configured.(type) {
+	case float64:
+		if value >= 1 && value <= 4 && value == float64(int(value)) {
+			return int(value)
+		}
+	case int:
+		if value >= 1 && value <= 4 {
+			return value
+		}
+	}
+	if configured == true || requested == true {
+		return 3
+	}
+	return 0
+}
+
 // NewDeepResearcher constructs a DeepResearcher.
 func NewDeepResearcher(
 	chatModel *modelModule.ChatModel,
@@ -207,7 +229,7 @@ func (dr *DeepResearcher) research(
 	depth int,
 	callback func(string),
 ) (string, error) {
-	if depth == 0 {
+	if depth <= 0 {
 		return "", nil
 	}
 
@@ -235,6 +257,10 @@ func (dr *DeepResearcher) research(
 	maxTokens := dr.ChatModelMaxTokens() / 2
 	knowledges := kbPrompt(kbinfos, maxTokens, false)
 	retContent := strings.Join(knowledges, "\n\n")
+
+	if depth == 1 {
+		return retContent, nil
+	}
 
 	// 4. Sufficiency check
 	if callback != nil {
@@ -617,7 +643,7 @@ func (dr *DeepResearcher) chatOnce(
 		modelModule.Message{Role: "user", Content: userPrompt},
 	}
 	resp, err := dr.ChatModel.ModelDriver.ChatWithMessages(
-		modelName, msgs, dr.ChatModel.APIConfig, cfg,
+		modelName, msgs, dr.ChatModel.APIConfig, cfg, nil,
 	)
 	if err != nil {
 		return "", err

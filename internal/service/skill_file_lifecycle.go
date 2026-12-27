@@ -30,7 +30,7 @@ func SetSkillCoreResources(doc engine.SkillDocEngine, blobs SkillBlobStore) {
 	coreRuntime.engine = doc
 	coreRuntime.blobs = blobs
 }
-func skillCoreResources() (engine.SkillDocEngine, SkillBlobStore) {
+func SkillCoreResources() (engine.SkillDocEngine, SkillBlobStore) {
 	coreRuntime.RLock()
 	defer coreRuntime.RUnlock()
 	return coreRuntime.engine, coreRuntime.blobs
@@ -42,7 +42,7 @@ type pendingCoreFile struct {
 	SkillName   string `json:"skill_name"`
 }
 
-func deleteSkillCoreFiles(ctx context.Context, tenant string, ids []string) (bool, error) {
+func DeleteSkillCoreFiles(ctx context.Context, tenant string, ids []string) (bool, error) {
 	if len(ids) == 0 {
 		return false, nil
 	}
@@ -150,7 +150,7 @@ func deleteSkillCoreFiles(ctx context.Context, tenant string, ids []string) (boo
 	return true, resumeCoreFiles(ctx, space)
 }
 func resumeCoreFiles(ctx context.Context, space *entity.SkillSpace) error {
-	doc, _ := skillCoreResources()
+	doc, _ := SkillCoreResources()
 	if doc == nil {
 		return fmt.Errorf("index unavailable")
 	}
@@ -198,7 +198,7 @@ func ReadSkillCoreFile(file *entity.File) (bool, []byte, error) {
 	if dao.CoreSpaceUnavailable(space) {
 		return true, nil, fmt.Errorf("not found")
 	}
-	_, blobs := skillCoreResources()
+	_, blobs := SkillCoreResources()
 	if blobs == nil || file.Location == nil {
 		return true, nil, fmt.Errorf("storage unavailable")
 	}
@@ -206,8 +206,8 @@ func ReadSkillCoreFile(file *entity.File) (bool, []byte, error) {
 	return true, data, e
 }
 
-// lockCoreFileMutation closes the deletion-vs-upload window across Go processes.
-func lockCoreFileMutation(ctx context.Context, tenant, id string) (func(), error) {
+// LockCoreFileMutation closes the deletion-vs-upload window across Go processes.
+func LockCoreFileMutation(ctx context.Context, tenant, id string) (func(), error) {
 	space, e := dao.FindSkillCoreSpace(id)
 	if e != nil {
 		return nil, e
@@ -254,15 +254,15 @@ type coreUploadAddress struct {
 	Key    string `json:"key"`
 }
 
-func beginCoreUpload(spaceID, bucket, key string) error {
+func BeginCoreUpload(spaceID, bucket, key string) error {
 	raw, _ := json.Marshal(coreUploadAddress{bucket, key})
 	return dao.DB.Exec(`UPDATE t_ai_go_skill_spaces SET core_state=jsonb_set(COALESCE(core_state,'{}'::jsonb),'{pending_upload}',?::jsonb) WHERE id=?`, string(raw), spaceID).Error
 }
-func claimCoreUpload(spaceID string) error {
+func ClaimCoreUpload(spaceID string) error {
 	return dao.DB.Exec(`UPDATE t_ai_go_skill_spaces SET core_state=NULLIF(core_state-'pending_upload','{}'::jsonb) WHERE id=?`, spaceID).Error
 }
 func recoverCoreUploads(ctx context.Context, space *entity.SkillSpace) error {
-	_, blobs := skillCoreResources()
+	_, blobs := SkillCoreResources()
 	if blobs == nil {
 		return fmt.Errorf("storage unavailable")
 	}

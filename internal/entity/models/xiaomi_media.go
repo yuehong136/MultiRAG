@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"multirag/internal/common"
 )
 
 func xiaomiOption(value string) bool {
@@ -265,7 +267,7 @@ func (x *XiaomiModel) mediaCall(body map[string]any, api *APIConfig, stream bool
 	return requestContext(local).Err()
 }
 
-func (x *XiaomiModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig) (*ASRResponse, error) {
+func (x *XiaomiModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
 	body, err := x.asrBody(name, audio, config)
 	if err != nil {
 		return nil, err
@@ -283,7 +285,7 @@ func (x *XiaomiModel) TranscribeAudio(name *string, audio []byte, api *APIConfig
 	}
 	return &ASRResponse{Text: text}, nil
 }
-func (x *XiaomiModel) TranscribeAudioWithSender(name *string, audio []byte, api *APIConfig, config *ASRConfig, send func(*ASRResponse) error) error {
+func (x *XiaomiModel) TranscribeAudioWithSender(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage, send func(*ASRResponse) error) error {
 	if send == nil {
 		return fmt.Errorf("sender is required")
 	}
@@ -311,7 +313,7 @@ func (x *XiaomiModel) TranscribeAudioWithSender(name *string, audio []byte, api 
 	}
 	return nil
 }
-func (x *XiaomiModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig) (*TTSResponse, error) {
+func (x *XiaomiModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
 	body, format, err := x.ttsBody(name, text, config)
 	if err != nil {
 		return nil, err
@@ -330,7 +332,7 @@ func (x *XiaomiModel) AudioSpeech(name *string, text string, api *APIConfig, con
 	}
 	return &TTSResponse{Audio: audio, Format: format}, nil
 }
-func (x *XiaomiModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, send func(*TTSResponse) error) error {
+func (x *XiaomiModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
 	if send == nil {
 		return fmt.Errorf("sender is required")
 	}

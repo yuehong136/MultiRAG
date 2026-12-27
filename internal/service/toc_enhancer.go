@@ -499,7 +499,7 @@ func (e *TOCEnhancer) scoreEntries(ctx context.Context, entries []tocEntry, limi
 			modelName = *e.chatModel.ModelName
 		}
 		resp, err := e.chatModel.ModelDriver.ChatWithMessages(
-			modelName, msgs, &api, cfg,
+			modelName, msgs, &api, cfg, nil,
 		)
 		if err != nil {
 			return nil, err
@@ -517,7 +517,7 @@ func (e *TOCEnhancer) scoreEntries(ctx context.Context, entries []tocEntry, limi
 			repaired = raw
 		}
 		scores = nil
-		if err := json.Unmarshal([]byte(repaired), &scores); err != nil {
+		if err = json.Unmarshal([]byte(repaired), &scores); err != nil {
 			lastErr = err.Error()
 			common.Warn("TOC enhancer: JSON parse failed, retrying",
 				zap.Error(err), zap.Int("attempt", attempt))

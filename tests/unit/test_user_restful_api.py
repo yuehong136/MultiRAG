@@ -1,5 +1,7 @@
 """RESTful user route registration and compatibility-boundary contracts."""
 
+import json
+import logging
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -262,3 +264,21 @@ def test_password_recovery_rejects_external_only_account_before_redis(client: Te
     assert response.json()["retcode"] != 0
     scalar.assert_awaited_once()
     redis_call.assert_not_called()
+
+
+def test_login_audit_covers_validation_without_changing_responses(client: TestClient, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.apps.restful_apis import user_api
+
+    caplog.set_level(logging.INFO, logger="multirag.auth")
+    body = {"password": "private-value"}
+    invalid = client.post("/api/v1/auth/login?token=private-value", json=body)
+    assert invalid.status_code == 422
+    [entry] = [r.getMessage() for r in caplog.records if r.name == "multirag.auth"]
+    assert "private-value" not in entry
+    event = json.loads(entry.removeprefix("auth_operation "))
+    assert (event["operation"], event["user_id"], event["outcome"], event["error_code"]) == ("login", "", "denied", 422)
+    sink = Mock(side_effect=OSError("unavailable"))
+    monkeypatch.setattr(user_api._auth_logger, "info", sink)
+    retry = client.post("/api/v1/auth/login?token=private-value", json=body)
+    sink.assert_called_once()
+    assert retry.status_code == invalid.status_code and retry.json() == invalid.json()

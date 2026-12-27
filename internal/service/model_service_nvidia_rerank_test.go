@@ -35,7 +35,7 @@ func TestNVIDIARerankConfiguredInstancesHTTP(t *testing.T) {
 				fmt.Fprintf(w, `{"rankings":[{"index":1,"logit":%d},{"index":0,"logit":0}]}`, i+1)
 			}))
 			defer server.Close()
-			extra, err := encodeProviderInstanceExtra("office", server.URL+"/"+instance+"/")
+			extra, err := EncodeProviderInstanceExtra("office", server.URL+"/"+instance+"/")
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -64,9 +64,9 @@ func TestBaiduMistralOCRHTTPContract(t *testing.T) {
 				var result *OCRResponse
 				var err error
 				if urlInput {
-					result, err = driver.(OCRURLDriver).OCRURL(&name, "https://files.invalid/doc.PDF?download=1", api, nil)
+					result, err = driver.(OCRURLDriver).OCRURL(&name, "https://files.invalid/doc.PDF?download=1", api, nil, nil)
 				} else {
-					result, err = driver.(OCRDriver).OCRFile(&name, []byte("%PDF-1.4 document"), api, nil)
+					result, err = driver.(OCRDriver).OCRFile(&name, []byte("%PDF-1.4 document"), api, nil, nil)
 				}
 				if err != nil || *result.Text != "page zero\n\npage one" {
 					t.Fatal("multi-page/order lost", result, err)
@@ -90,12 +90,12 @@ func TestBaiduMistralOCRStrictFailures(t *testing.T) {
 				driver = NewMistralModel(map[string]string{"default": srv.URL}, URLSuffix{OCR: "ocr"})
 			}
 			name, key := "ocr", "controlled-key"
-			if _, err := driver.(OCRDriver).OCRFile(&name, []byte("bytes"), &APIConfig{APIKey: &key}, nil); err == nil || strings.Contains(err.Error(), "private-body") {
+			if _, err := driver.(OCRDriver).OCRFile(&name, []byte("bytes"), &APIConfig{APIKey: &key}, nil, nil); err == nil || strings.Contains(err.Error(), "private-body") {
 				t.Fatal("invalid OCR result accepted/leaked", provider, raw, err)
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			if _, err := driver.(OCRDriver).OCRFile(&name, []byte("bytes"), &APIConfig{APIKey: &key, Context: ctx}, nil); err == nil {
+			if _, err := driver.(OCRDriver).OCRFile(&name, []byte("bytes"), &APIConfig{APIKey: &key, Context: ctx}, nil, nil); err == nil {
 				t.Fatal("OCR cancellation lost")
 			}
 			srv.Close()
@@ -142,7 +142,7 @@ func TestCoHereASRHTTPContract(t *testing.T) {
 	}))
 	defer srv.Close()
 	d := NewCoHereModel(map[string]string{"default": srv.URL}, URLSuffix{ASR: "audio/transcriptions"})
-	if result, err := d.TranscribeAudio(&name, []byte("audio bytes"), &APIConfig{APIKey: &key}, &ASRConfig{Language: []string{"en"}}); err != nil || *result.Text != "transcription" {
+	if result, err := d.TranscribeAudio(&name, []byte("audio bytes"), &APIConfig{APIKey: &key}, &ASRConfig{Language: []string{"en"}}, nil); err != nil || *result.Text != "transcription" {
 		t.Fatal(result, err)
 	}
 }

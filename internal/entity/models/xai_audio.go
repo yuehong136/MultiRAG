@@ -3,10 +3,12 @@ package models
 import (
 	"fmt"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // TranscribeAudio sends authorized bytes with the xAI multipart STT protocol.
-func (x *XAIModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig) (*ASRResponse, error) {
+func (x *XAIModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
 	local, cancel := modelLongOpConfig(api)
 	defer cancel()
 	resp, format, err := openAIASRRequest(x.httpClient, x.BaseURL, x.URLSuffix.ASR, name, audio, local, config, false)
@@ -38,7 +40,7 @@ func xaiSpeechBody(name *string, text string, config *TTSConfig) (map[string]any
 	return body, format, nil
 }
 
-func (x *XAIModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig) (*TTSResponse, error) {
+func (x *XAIModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
 	body, format, err := xaiSpeechBody(name, text, config)
 	if err != nil {
 		return nil, err
@@ -62,7 +64,7 @@ func (x *XAIModel) AudioSpeech(name *string, text string, api *APIConfig, config
 
 // xAI TTS returns binary audio. SSE is rejected by MIME validation; no OpenAI
 // event schema is assumed for a provider that does not expose that protocol.
-func (x *XAIModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, send func(*TTSResponse) error) error {
+func (x *XAIModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
 	if send == nil {
 		return fmt.Errorf("xai: speech sender required")
 	}

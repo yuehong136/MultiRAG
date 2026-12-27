@@ -59,7 +59,7 @@ func TestChatSessionUploadOwnershipScratch(t *testing.T) {
 	factory.SetStorage(f.Store)
 	t.Cleanup(func() { factory.SetStorage(previous) })
 	actor := f.Prefix
-	infos, err := NewFileService().UploadInfos(t.Context(), actor, agentUploadFileHeaders(t, "owned attachment"))
+	infos, err := NewAttachmentService().UploadInfos(t.Context(), actor, agentUploadFileHeaders(t, "owned attachment"))
 	if err != nil || len(infos) != 1 {
 		t.Fatal(infos, err)
 	}

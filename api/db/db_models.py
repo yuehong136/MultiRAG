@@ -3451,9 +3451,9 @@ class TenantLangfuse(BaseModel):
     __table_args__ = {"schema": "usr_ai"}
 
     tenant_id: Mapped[str] = mapped_column(String(32), primary_key=True, index=True, nullable=False)
-    secret_key: Mapped[str] = mapped_column(String(2048), index=True, nullable=False, doc="SECRET KEY")
-    public_key: Mapped[str] = mapped_column(String(2048), index=True, nullable=False, doc="PUBLIC KEY")
-    host: Mapped[str] = mapped_column(String(128), index=True, nullable=False, doc="HOST")
+    secret_key: Mapped[str] = mapped_column(String(2048), index=False, nullable=False, doc="SECRET KEY")
+    public_key: Mapped[str] = mapped_column(String(2048), index=False, nullable=False, doc="PUBLIC KEY")
+    host: Mapped[str] = mapped_column(String(128), index=False, nullable=False, doc="HOST")
 
     def __str__(self):
         # Mimicking the original __str__ method, but f-string is more Pythonic
@@ -3702,7 +3702,10 @@ class CompilationVersion(Base):
 
 class Knowledgebase(BaseModel):
     __tablename__ = "t_ai_knowledgebases"
-    __table_args__ = {"schema": "usr_ai"}
+    __table_args__ = (
+        sa.Index("idx_kb_tenant_name_ci", "tenant_id", text("lower(name)"), unique=True, postgresql_where=text("status = '1'")),
+        {"schema": "usr_ai"},
+    )
     id: Mapped[str] = mapped_column(String(32), primary_key=True, index=False, nullable=False)
     avatar: Mapped[str | None] = mapped_column(Text, index=False, nullable=True, doc="avatar base64 string")
     tenant_id: Mapped[str] = mapped_column(String(32), index=True, nullable=False)

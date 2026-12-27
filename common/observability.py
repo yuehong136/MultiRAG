@@ -6,7 +6,7 @@
 - 四件套 Instrumentor 全部走**全局 patch**（不引用具体 engine/app 对象）：
   - FastAPI/SQLAlchemy 的 patch 拦截的是"之后创建"的实例——bootstrap 在
     api.db.db_models（模块级建 engine/async_engine）与 api.apps（模块级建
-    FastAPI 实例）导入之前执行，因此同步/异步两个引擎与 app 都被覆盖；
+    FastAPI 实例）导入之前执行。插件按自身支持的依赖范围启用，不兼容时由 SDK 明确告警；
   - 这也规避了 common → api 的 import-linter 契约违规。
 - langfuse 自建独立的 TracerProvider（v3/v4 皆然，v4 可经 ``tracer_provider=``
   显式注入，我们不注入），与此处设置的全局 provider 互不干扰。
@@ -16,6 +16,7 @@ import logging
 import os
 import sys
 import threading
+from contextlib import ExitStack
 
 logger = logging.getLogger(__name__)
 
@@ -50,27 +51,45 @@ def init_otel() -> None:
         conf = get_app_config().observability
         if not conf.enabled:
             return
-        _initialized = True
+
+        host, port, secure = conf.grpc_target()
+        address = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        endpoint = f"{'https' if secure else 'http'}://{address}"
 
         from opentelemetry import trace
         from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+        from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+        from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+        from opentelemetry.instrumentation.redis import RedisInstrumentor
+        from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
         from opentelemetry.sdk.resources import Resource
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
         service_name = os.environ.get("OTEL_SERVICE_NAME") or conf.service_name or _derive_service_name()
-        provider = TracerProvider(resource=Resource.create({"service.name": service_name}))
-        provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=conf.otlp_endpoint)))
-        trace.set_tracer_provider(provider)
+        # Register the process-global provider only after all instrumentation is
+        # ready. The SDK drains it at exit. Roll back our own patches on failure.
+        with ExitStack() as rollback:
+            provider = TracerProvider(resource=Resource.create({"service.name": service_name}))
+            rollback.callback(provider.shutdown)
+            provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint, insecure=not secure)))
 
-        from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-        from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
-        from opentelemetry.instrumentation.redis import RedisInstrumentor
-        from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+            for instrumentor in (FastAPIInstrumentor(), SQLAlchemyInstrumentor(), RedisInstrumentor(), HTTPXClientInstrumentor()):
+                if instrumentor.is_instrumented_by_opentelemetry:
+                    continue
+                # The SDK checks the installed library version, logs dependency
+                # conflicts and leaves unsupported instrumentors inactive.
+                if isinstance(instrumentor, SQLAlchemyInstrumentor):
+                    instrumentor.instrument(tracer_provider=provider, enable_commenter=False)
+                else:
+                    instrumentor.instrument(tracer_provider=provider)
+                if instrumentor.is_instrumented_by_opentelemetry:
+                    rollback.callback(instrumentor.uninstrument)
 
-        FastAPIInstrumentor().instrument()
-        SQLAlchemyInstrumentor().instrument(enable_commenter=False)
-        RedisInstrumentor().instrument()
-        HTTPXClientInstrumentor().instrument()
+            trace.set_tracer_provider(provider)
+            if trace.get_tracer_provider() is not provider:
+                raise RuntimeError("A different OpenTelemetry provider is already registered")
+            _initialized = True
+            rollback.pop_all()
 
-        logger.info("OTel tracing enabled: service=%s endpoint=%s", service_name, conf.otlp_endpoint)
+        logger.info("OTel tracing enabled: service=%s", service_name)

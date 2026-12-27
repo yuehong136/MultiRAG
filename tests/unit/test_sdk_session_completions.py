@@ -181,3 +181,25 @@ def test_chatbot_completions_non_stream_returns_prologue_frame_string(sdk_auth, 
     assert isinstance(body["data"], str) and body["data"].startswith("data:")
     frame = json.loads(body["data"][len("data:") :])
     assert frame["data"]["answer"] == "您好！"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"internet": "1"},
+        {"internet": 2},
+        {"internet": 0.5},
+        {"reasoning": 5},
+        {"reasoning": -1},
+        {"reasoning": "1"},
+        {"reasoning": 1.0},
+        {"doc_ids": []},
+        {"doc_ids": " "},
+        {"doc_ids": "a,,b"},
+        {"doc_ids": ""},
+    ],
+)
+def test_chatbot_rejects_invalid_options_before_opening_session(sdk_auth: TestClient, completion_stubs: types.SimpleNamespace, payload: dict[str, object]) -> None:
+    response = sdk_auth.post("/api/v1/chatbots/dlg-1/completions", json=payload)
+    assert response.status_code == 422, response.text
+    assert not completion_stubs.updates

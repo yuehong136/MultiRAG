@@ -14,6 +14,7 @@ package component
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	einotool "github.com/cloudwego/eino/components/tool"
@@ -37,22 +38,26 @@ type AgentComponent struct {
 
 // AgentParam captures the (resolved) DSL parameters for an Agent node.
 type AgentParam struct {
-	Thinking              string
-	VisualFiles           []string
-	ModelID               string
-	SystemPrompt          string
-	UserPrompt            string
-	TopP                  *float64
-	Tools                 []string                  // Agent-visible tool names resolved into Eino BaseTool instances
-	ToolParams            map[string]map[string]any // node-level tool constructor params keyed by tool name
-	MaxRounds             int
-	Cite                  bool
-	OptimizeMultiTurn     bool
-	OptimizeHistoryWindow int
-	Meta                  AgentMeta
-	Driver                string
-	APIKey                string
-	BaseURL               string
+	Thinking                 string
+	VisualFiles              []string
+	ModelID                  string
+	SystemPrompt             string
+	UserPrompt               string
+	emptyUserPrompt          bool // An explicitly blank prompt after a form differs from an omitted prompt.
+	Temperature              *float64
+	TopP                     *float64
+	Tools                    []string // Agent-visible tool names resolved into Eino BaseTool instances
+	children                 []*childAgent
+	ToolParams               map[string]map[string]any // node-level tool constructor params keyed by tool name
+	MaxRounds                int
+	Cite                     bool
+	MessageHistoryWindowSize int
+	OptimizeMultiTurn        bool
+	OptimizeHistoryWindow    int
+	Meta                     AgentMeta
+	Driver                   string
+	APIKey                   string
+	BaseURL                  string
 }
 
 // AgentMeta describes the inputs exposed to callers inspecting an Agent.
@@ -74,6 +79,7 @@ type AgentMetaParam struct {
 //	"tool_calls"  []map[string]any  (one entry per tool call observed)
 //	"artifacts"   []map[string]any  (collected from tool responses)
 type AgentOutput struct {
+	Thinking  string
 	Content   string
 	ToolCalls []map[string]any
 	Artifacts []map[string]any
@@ -83,6 +89,26 @@ type AgentOutput struct {
 // delegates to eino's flow/agent/react. Tests replace it with a function
 // that returns canned *schema.Message values.
 var agentRunner = runEinoReActAgent
+
+// A ReAct turn needs the complete assistant message to decide on tool
+// dispatch. Stream the underlying provider once, then give ReAct its normal
+// result. This keeps the existing tool future and artifact collector intact.
+type streamingAgentModel struct {
+	model.ToolCallingChatModel
+	emit runtime.MessageEmitter
+}
+
+func (m *streamingAgentModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	bound, err := m.ToolCallingChatModel.WithTools(tools)
+	if err != nil {
+		return nil, err
+	}
+	return &streamingAgentModel{ToolCallingChatModel: bound, emit: m.emit}, nil
+}
+
+func (m *streamingAgentModel) Generate(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+	return streamModelAnswer(ctx, m.ToolCallingChatModel, input, m.emit, opts...)
+}
 
 // runEinoReActAgent creates an eino react agent and runs it against the
 // model built from p.
@@ -96,6 +122,15 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, []ma
 		return nil, nil, fmt.Errorf("build model: %w", err)
 	}
 
+	var assistantContent, assistantReasoning strings.Builder
+	emit := runtime.MessageEmitterFromContext(ctx)
+	if emit != nil {
+		chatModel = &streamingAgentModel{ToolCallingChatModel: chatModel, emit: func(content, reasoning string) error {
+			assistantContent.WriteString(content)
+			assistantReasoning.WriteString(reasoning)
+			return emit(content, reasoning)
+		}}
+	}
 	agent, err := react.NewAgent(ctx, &react.AgentConfig{
 		ToolCallingModel: chatModel,
 		ToolsConfig: compose.ToolsNodeConfig{
@@ -113,8 +148,11 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, []ma
 		return nil, nil, fmt.Errorf("create react agent: %w", err)
 	}
 
-	input := toEinoMessages(buildMessagesWithImages("", p.UserPrompt, p.VisualFiles))
+	input := buildAgentInputMessages(ctx, p)
 	options := thinkingOptions(p.Thinking)
+	if p.Temperature != nil {
+		options = append(options, model.WithTemperature(float32(*p.Temperature)))
+	}
 	if p.TopP != nil {
 		options = append(options, model.WithTopP(float32(*p.TopP)))
 	}
@@ -133,23 +171,58 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, []ma
 	if err != nil {
 		return nil, nil, fmt.Errorf("collect tool artifacts: %w", err)
 	}
+	// Keep assistant preambles from tool rounds in the same order as their
+	// live deltas. Tool replies remain private to ReAct and the artifact parser.
+	if emit != nil && msg != nil {
+		msg.Content = assistantContent.String()
+		msg.ReasoningContent = assistantReasoning.String()
+	}
 	return msg, artifacts, nil
+}
+
+// buildAgentInputMessages mirrors Canvas.get_history(N)[:-1]. The current
+// input is already in the Canvas, but the model should see its resolved prompt.
+func buildAgentInputMessages(ctx context.Context, p AgentParam) []*schema.Message {
+	current := buildMessagesWithImages("", p.UserPrompt, p.VisualFiles)
+	var messages []schema.Message
+	if p.MessageHistoryWindowSize > 0 {
+		if state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx); err == nil && state != nil {
+			prior := state.PriorHistorySnapshot()
+			// Bound before doubling to avoid overflow on a very large DSL value.
+			limit := len(prior)
+			if p.MessageHistoryWindowSize <= limit/2 {
+				limit = p.MessageHistoryWindowSize*2 - 1
+			}
+			messages = prependHistory(messages, prior, limit)
+		}
+	}
+	if len(messages) > 0 && messages[len(messages)-1].Role == schema.User {
+		messages = messages[:len(messages)-1]
+	}
+	return toEinoMessages(append(messages, current...))
 }
 
 func buildAgentTools(p AgentParam) ([]einotool.BaseTool, error) {
 	for _, name := range p.Tools {
 		switch strings.ToLower(strings.TrimSpace(name)) {
-		case "code_exec":
+		case "code_exec", "codeexec":
 			if stub, ok := agenttool.GetSandboxClient().(interface{ IsStubSandboxClient() bool }); ok && stub.IsStubSandboxClient() {
 				return nil, fmt.Errorf("%w: CodeExec has no configured Canvas sandbox", agenttool.ErrToolUnavailable)
 			}
-		case "retrieval", "search_my_dataset", "search_my_dateset":
+		case "retrieval", "searchmydataset", "search_my_dataset", "search_my_dateset":
 			if _, ok := agenttool.GetRetrievalService().(*agenttool.NLPRetrievalAdapter); !ok {
 				return nil, fmt.Errorf("%w: authorized retrieval is unavailable", agenttool.ErrToolUnavailable)
 			}
 		}
 	}
-	return agenttool.BuildAll(p.Tools, p.ToolParams)
+	tools, err := agenttool.BuildAll(p.Tools, p.ToolParams)
+	if err != nil {
+		return nil, err
+	}
+	for _, child := range p.children {
+		tools = append(tools, child)
+	}
+	return tools, nil
 }
 
 // NewAgentComponent builds an AgentComponent from raw params.
@@ -180,10 +253,17 @@ func (c *AgentComponent) GetInputForm() map[string]any {
 		return form
 	}
 	for _, tool := range tools {
-		if getter, ok := tool.(interface{ InputForm() map[string]any }); ok {
+		var fields map[string]any
+		switch value := tool.(type) {
+		case agenttool.ToolComponent:
+			fields = value.ComponentSpec().InputForm
+		case interface{ InputForm() map[string]any }:
+			fields = value.InputForm()
+		}
+		if len(fields) > 0 {
 			info, err := tool.Info(context.Background())
 			if err == nil && info != nil && info.Name != "" && info.Name != "self" {
-				form[info.Name] = getter.InputForm()
+				form[info.Name] = fields
 			}
 		}
 	}
@@ -206,6 +286,18 @@ func (c *AgentComponent) Reset() {
 // Invoke runs the ReAct loop via the configured agentRunner and returns
 // the output map.
 func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	return c.invoke(ctx, inputs, "")
+}
+
+func (c *AgentComponent) invoke(ctx context.Context, inputs map[string]any, order string) (map[string]any, error) {
+	if err := validateTemperature(inputs); err != nil {
+		return nil, err
+	}
+	if _, present := inputs["message_history_window_size"]; present {
+		if value, ok := intFrom(inputs, "message_history_window_size"); !ok || value < 0 {
+			return nil, &ParamError{Field: "message_history_window_size", Reason: "must be a non-negative integer"}
+		}
+	}
 	p := mergeAgentParam(c.param, inputs, true)
 	if p.Driver != "" || p.APIKey != "" || p.BaseURL != "" {
 		return nil, fmt.Errorf("DSL provider credentials and endpoints are not accepted")
@@ -213,7 +305,7 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 	if p.ModelID == "" {
 		return nil, &ParamError{Field: "model_id", Reason: "required"}
 	}
-	if shouldFallbackToSysQuery(p.UserPrompt) {
+	if order != "" || shouldFallbackToSysQuery(p.UserPrompt) {
 		p.UserPrompt = ""
 	}
 	if p.MaxRounds <= 0 || p.MaxRounds > 100 {
@@ -235,14 +327,19 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 	if err != nil {
 		return nil, fmt.Errorf("Agent system prompt: %w", err)
 	}
-	p.UserPrompt, err = resolvePrompt(promptCtx, p.UserPrompt)
-	if err != nil {
-		return nil, fmt.Errorf("Agent user prompt: %w", err)
+	if order != "" {
+		// Supervisor input is literal text, not another saved DSL template.
+		p.UserPrompt = order
+	} else {
+		p.UserPrompt, err = resolvePrompt(promptCtx, p.UserPrompt)
+		if err != nil {
+			return nil, fmt.Errorf("Agent user prompt: %w", err)
+		}
 	}
 	state, _, _ := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
 	// Never re-interpret the user's query as a template.
 	if shouldFallbackToSysQuery(p.UserPrompt) {
-		if state != nil {
+		if state != nil && (!p.emptyUserPrompt || strings.TrimSpace(p.SystemPrompt) == "") {
 			p.UserPrompt, _ = state.GetSys("query").(string)
 		}
 		if strings.TrimSpace(p.UserPrompt) == "" {
@@ -256,11 +353,17 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 		p.UserPrompt = formatAgentRuntimePrompt(inputs, p.UserPrompt)
 	}
 	if p.OptimizeMultiTurn && state != nil {
-		if question := optimizeMultiTurnQuestion(ctx, p, state.HistorySnapshot()); question != "" {
+		if question := optimizeMultiTurnQuestion(ctx, p, state.PriorHistorySnapshot()); question != "" {
 			p.UserPrompt = question
 		}
 	}
+	memoryPrompt := p.UserPrompt
 	p.UserPrompt = appendUploadText(p.UserPrompt, attachmentText)
+	// Child tool output belongs to its supervisor. A citation rewrite must
+	// finish before any ungrounded text can reach the user.
+	if order != "" || p.Cite {
+		ctx = runtime.WithMessageEmitter(ctx, nil)
+	}
 	msg, artifacts, err := agentRunner(ctx, p)
 	if err != nil {
 		return nil, fmt.Errorf("component: Agent.Invoke: %w", err)
@@ -273,11 +376,12 @@ func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 	calls := extractToolCalls(msg)
 	if state != nil && len(calls) > 0 {
 		if summary := summarizeToolCalls(ctx, p, calls); summary != "" {
-			state.AppendHistory("assistant", summary)
+			state.AppendMemory(memoryPrompt, msg.Content, summary)
 		}
 	}
 	out := map[string]any{
 		"content":    msg.Content,
+		"thinking":   msg.ReasoningContent,
 		"tool_calls": calls,
 		"artifacts":  artifacts,
 	}
@@ -357,7 +461,7 @@ func summarizeToolCalls(ctx context.Context, p AgentParam, calls []map[string]an
 
 func invokeAgentFollowUp(ctx context.Context, p AgentParam, system, user string) (string, error) {
 	response, err := chatInvokerFor(ctx).Invoke(ctx, ChatInvokeRequest{
-		ModelName: p.ModelID, Messages: buildMessages(system, user), TopP: p.TopP,
+		ModelName: p.ModelID, Messages: buildMessages(system, user), Temperature: p.Temperature, TopP: p.TopP,
 	})
 	if err != nil {
 		return "", err
@@ -407,10 +511,19 @@ func (c *AgentComponent) Inputs() map[string]string {
 func (c *AgentComponent) Outputs() map[string]string {
 	return map[string]string{
 		"content":          "Final assistant content (after the ReAct loop terminates)",
+		"thinking":         "Reasoning returned separately by the assistant.",
 		"tool_calls":       "One entry per tool call observed during the run",
 		"artifacts":        "Reserved output for tool artifacts.",
 		"grounding_status": "Citation grounding result, when enabled.",
 	}
+}
+
+type agentChatResolverKey struct{}
+
+// WithAgentChatResolver allows Agent nodes to resolve saved instance aliases.
+// Other model consumers retain their own strict selector contracts.
+func WithAgentChatResolver(ctx context.Context, resolve ModelResolver) context.Context {
+	return context.WithValue(ctx, agentChatResolverKey{}, resolve)
 }
 
 // buildAgentChatModel constructs an EinoChatModel from AgentParam by
@@ -418,6 +531,9 @@ func (c *AgentComponent) Outputs() map[string]string {
 func buildAgentChatModel(ctx context.Context, p AgentParam) (model.ToolCallingChatModel, error) {
 	if p.Driver != "" || p.APIKey != "" || p.BaseURL != "" {
 		return nil, fmt.Errorf("DSL provider credentials and endpoints are not accepted")
+	}
+	if resolve, ok := ctx.Value(agentChatResolverKey{}).(ModelResolver); ok && resolve != nil {
+		return resolve(ctx, p.ModelID)
 	}
 	return resolveChatModel(ctx, p.ModelID)
 }
@@ -440,11 +556,14 @@ func extractToolCalls(msg *schema.Message) []map[string]any {
 	return calls
 }
 
-const agentUserPromptSchemaDefault = "This is the order you need to send to the agent."
+const (
+	agentUserPromptSchemaDefault         = "This is the order you need to send to the agent."
+	defaultAgentMessageHistoryWindowSize = 13
+)
 
 // promptMessagesFromParams extracts the Python DSL `prompts` list into
 // the single system/user prompt shape supported by the Go ReAct runner.
-func promptMessagesFromParams(params map[string]any) (systemPrompt, userPrompt string, ok bool) {
+func promptMessagesFromParams(params map[string]any) (systemPrompt, userPrompt string, hasUser bool) {
 	raw, exists := params["prompts"]
 	if !exists {
 		return "", "", false
@@ -474,7 +593,7 @@ func promptMessagesFromParams(params map[string]any) (systemPrompt, userPrompt s
 		if len(systems) == 0 && len(users) == 0 {
 			return "", "", false
 		}
-		return strings.Join(systems, "\n"), strings.Join(users, "\n"), true
+		return strings.Join(systems, "\n"), strings.Join(users, "\n"), len(users) > 0
 	case []map[string]any:
 		items := make([]any, 0, len(v))
 		for _, item := range v {
@@ -538,19 +657,24 @@ func mergeAgentParam(base AgentParam, inputs map[string]any, runtimeInputs bool)
 	}
 	// Configured prompts take precedence over the legacy user_prompt.
 	// A runtime user_prompt overrides either form for a delegated task.
-	sys, user, ok := promptMessagesFromParams(inputs)
-	if ok {
-		p.SystemPrompt = appendPromptText(p.SystemPrompt, sys)
-		if !shouldFallbackToSysQuery(user) {
+	sys, user, hasUser := promptMessagesFromParams(inputs)
+	p.SystemPrompt = appendPromptText(p.SystemPrompt, sys)
+	if hasUser {
+		p.emptyUserPrompt = strings.TrimSpace(user) == ""
+		if p.emptyUserPrompt || !shouldFallbackToSysQuery(user) {
 			p.UserPrompt = user
 		}
 	}
-	if v, ok := stringFrom(inputs, "user_prompt"); ok && !shouldFallbackToSysQuery(v) && (runtimeInputs || shouldFallbackToSysQuery(user)) {
+	if v, ok := stringFrom(inputs, "user_prompt"); ok && !shouldFallbackToSysQuery(v) && (runtimeInputs || (!p.emptyUserPrompt && shouldFallbackToSysQuery(user))) {
 		p.UserPrompt = v
+	}
+	if v, ok := intFrom(inputs, "message_history_window_size"); ok {
+		p.MessageHistoryWindowSize = v
 	}
 	if v, ok := intFrom(inputs, "max_rounds"); ok {
 		p.MaxRounds = v
 	}
+	p.Temperature = mergeTemperature(p.Temperature, inputs)
 	if v, ok := floatFrom(inputs, "top_p"); ok {
 		p.TopP = &v
 	}
@@ -563,6 +687,11 @@ func mergeAgentParam(base AgentParam, inputs map[string]any, runtimeInputs bool)
 	if v, ok := intFrom(inputs, "optimize_history_window"); ok {
 		p.OptimizeHistoryWindow = v
 	}
+	// A predecessor emits data, never transport credentials or a new set
+	// of model-callable tools. Direct invocation can configure both.
+	if _, forwarded := inputs["__cpn_id__"]; runtimeInputs && forwarded {
+		return p
+	}
 	if v, ok := stringFrom(inputs, "driver"); ok {
 		p.Driver = v
 	}
@@ -572,13 +701,96 @@ func mergeAgentParam(base AgentParam, inputs map[string]any, runtimeInputs bool)
 	if v, ok := stringFrom(inputs, "base_url"); ok {
 		p.BaseURL = v
 	}
-	if v, ok := sliceFrom(inputs, "tools"); ok {
-		p.Tools = v
+	if tools, params, ok := agentToolsFrom(inputs, "tools"); ok {
+		p.Tools = tools
+		p.ToolParams = mergeToolParams(p.ToolParams, params)
 	}
-	if v, ok := nestedMapFrom(inputs, "tool_params"); ok {
-		p.ToolParams = v
+	if overrides, ok := nestedMapFrom(inputs, "tool_params"); ok {
+		p.ToolParams = mergeToolParams(p.ToolParams, overrides)
 	}
 	return p
+}
+
+// agentToolsFrom extracts the Agent tools list. The Go-native shape is
+// []string; the canvas DSL shape stores tool component objects with
+// component_name and params.
+func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]map[string]any, bool) {
+	v, ok := inputs[name]
+	if !ok {
+		return nil, nil, false
+	}
+	switch x := v.(type) {
+	case []string:
+		return append([]string(nil), x...), nil, true
+	case []any:
+		out := make([]string, 0, len(x))
+		params := make(map[string]map[string]any)
+		for _, item := range x {
+			switch tool := item.(type) {
+			case string:
+				if strings.TrimSpace(tool) == "" {
+					continue
+				}
+				out = append(out, strings.TrimSpace(tool))
+			case map[string]any:
+				// Child agents are bound separately by agentFromDSL.
+				if tool["component_name"] == "Agent" {
+					continue
+				}
+				toolName, toolParams, ok := agentToolObject(tool)
+				if !ok {
+					continue
+				}
+				out = append(out, toolName)
+				if len(toolParams) != 0 {
+					params[strings.ToLower(strings.TrimSpace(toolName))] = toolParams
+				}
+			}
+		}
+		return out, params, true
+	}
+	return nil, nil, false
+}
+
+func agentToolObject(item map[string]any) (string, map[string]any, bool) {
+	toolName, ok := stringFrom(item, "component_name")
+	if !ok || strings.TrimSpace(toolName) == "" {
+		toolName, ok = stringFrom(item, "tool_name")
+	}
+	if !ok || strings.TrimSpace(toolName) == "" {
+		toolName, ok = stringFrom(item, "name")
+	}
+	if !ok || strings.TrimSpace(toolName) == "" {
+		return "", nil, false
+	}
+	toolName = strings.TrimSpace(toolName)
+
+	rawParams, _ := item["params"].(map[string]any)
+	toolParams := maps.Clone(rawParams)
+	if fn, ok := stringFrom(item, "function_name"); ok && strings.TrimSpace(fn) != "" {
+		if toolParams == nil {
+			toolParams = make(map[string]any)
+		}
+		toolParams["function_name"] = strings.TrimSpace(fn)
+	}
+	return toolName, toolParams, true
+}
+
+// BuildAll looks up normalized tool names first. Give explicit tool_params
+// the same precedence regardless of the case used in the saved graph.
+func mergeToolParams(base, overrides map[string]map[string]any) map[string]map[string]any {
+	if len(base) == 0 && len(overrides) == 0 {
+		return nil
+	}
+	merged := make(map[string]map[string]any, len(base)+len(overrides))
+	for _, group := range []map[string]map[string]any{base, overrides} {
+		for name, params := range group {
+			if key := strings.ToLower(strings.TrimSpace(name)); key != "" && len(params) > 0 {
+				merged[key] = maps.Clone(params)
+			}
+		}
+	}
+	return merged
 }
 
 // sliceFrom extracts []string from inputs[name].
@@ -626,12 +838,6 @@ func nestedMapFrom(inputs map[string]any, name string) (map[string]map[string]an
 // init registers AgentComponent with the orchestrator-owned registry.
 func init() {
 	Register("Agent", func(params map[string]any) (Component, error) {
-		if _, present := params["top_p"]; present {
-			value, ok := floatFrom(params, "top_p")
-			if !ok || value < 0 || value > 1 {
-				return nil, &ParamError{Field: "top_p", Reason: "must be between 0 and 1"}
-			}
-		}
-		return NewAgentComponent(mergeAgentParam(AgentParam{}, params, false)), nil
+		return agentFromDSL(params, 0)
 	})
 }

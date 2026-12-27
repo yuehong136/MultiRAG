@@ -83,7 +83,7 @@ func TestOpenAIChatRealRoute(t *testing.T) {
 	if err := scoped.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Chat{}, &entity.ChatSession{}, &entity.TenantLLM{}, &entity.TenantLangfuse{}, &entity.Knowledgebase{}, &entity.TenantModel{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 1, DictPath: os.Getenv("RAG_DICT_PATH")}); err != nil {
@@ -165,7 +165,7 @@ func TestOpenAIChatRealRoute(t *testing.T) {
 	mp := service.NewModelProviderServiceWithCatalog(catalog, nil)
 	sess := service.NewChatSessionServiceWithModels(mp, service.NewChunkServiceWithModels(mp))
 	h := handler.NewOpenAIChatHandler(service.NewOpenAIChatService(&sess.ChatPipelineService))
-	route := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewChatSessionHandler(sess, nil), nil, nil, nil, nil, nil, nil, h, nil, nil)
+	route := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewChatSessionHandler(sess, nil), nil, nil, nil, nil, nil, nil, h, nil, nil)
 	app := gin.New()
 	route.Setup(app)
 	api := httptest.NewServer(app)
@@ -205,7 +205,7 @@ func TestOpenAIChatRealRoute(t *testing.T) {
 	r := send(t.Context(), token, "model", "q", true)
 	raw, err = io.ReadAll(r.Body)
 	r.Body.Close()
-	if err != nil || !strings.Contains(string(raw), `"content":"first"`) || !strings.Contains(string(raw), `"content":" second"`) || !strings.HasSuffix(string(raw), "data: [DONE]\n\n") {
+	if err != nil || !strings.Contains(string(raw), `"content":"first"`) || !strings.Contains(string(raw), `"content":" second"`) || !strings.Contains(string(raw), "\"reference\":[]") || !strings.HasSuffix(string(raw), "data: [DONE]\n\n") {
 		t.Fatalf("stream response: %s", raw)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

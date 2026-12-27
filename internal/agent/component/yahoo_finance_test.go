@@ -19,7 +19,7 @@ func TestYahooFinanceCanvasNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	component := node.(*yahooFinanceComponent)
+	component := node.(*ToolBackedComponent)
 	if component.Name() != "YahooFinance" || component.Inputs()["stock_code"] == "" || component.Outputs()["report"] == "" {
 		t.Fatal(component)
 	}
@@ -30,31 +30,49 @@ func TestYahooFinanceCanvasNode(t *testing.T) {
 	client := &http.Client{Transport: quoteTransport(func(req *http.Request) (*http.Response, error) {
 		calls++
 		status := 200
-		switch req.URL.Query().Get("symbols") {
-		case "AAPL":
-		case "FAIL":
-			status = 400
+		var body string
+		switch req.URL.Path {
+		case "/v1/finance/search":
+			switch req.URL.Query().Get("q") {
+			case "AAPL", "Apple":
+				body = `{"quotes":[{"symbol":"AAPL"}],"news":[{"title":"Latest"}]}`
+			case "FAIL":
+				status = 400
+			default:
+				t.Fatal("unexpected search query")
+			}
+		case "/v8/finance/chart/AAPL":
+			body = `{"chart":{"result":[{"meta":{"regularMarketPrice":177}}]}}`
 		default:
-			t.Fatalf("unexpected symbols %v", req.URL)
+			t.Fatal("unexpected quote endpoint")
 		}
-		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"quoteResponse":{"result":[{"symbol":"AAPL","regularMarketPrice":177}]}}`))}, nil
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
-	component.inner = agenttool.NewYahooFinanceToolWith(agenttool.NewHTTPHelper().WithClient(client))
+	component.tool = agenttool.NewYahooFinanceToolWith(agenttool.NewHTTPHelper().WithClient(client))
 	stream, err := component.Stream(ctx, nil)
 	if err != nil || stream == nil {
 		t.Fatal(err)
 	}
-	records := (<-stream)["report"].([]any)
-	if _, open := <-stream; open || len(records) != 1 || records[0].(map[string]any)["symbol"] != "AAPL" {
+	records := (<-stream)["report"].(string)
+	if _, open := <-stream; open || !strings.Contains(records, "# Information:") || !strings.Contains(records, "| symbol | AAPL |") || !strings.Contains(records, "177") {
 		t.Fatal(records)
 	}
 	for _, code := range []string{" ", "FAIL"} {
 		result, err := component.Invoke(ctx, map[string]any{"stock_code": code})
-		if err != nil || result["_ERROR"] == nil || result["report"] != nil {
+		if err != nil || result["report"] != "" || (code == "FAIL") != (result["_ERROR"] != nil) {
 			t.Fatal(result, err)
 		}
 	}
-	if calls != 2 {
+	alias, err := New("YahooFinance", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias.(*ToolBackedComponent).tool = component.tool
+	result, err := alias.Invoke(ctx, map[string]any{"query": "Apple", "info": false})
+	if err != nil || !strings.Contains(result["report"].(string), "Latest") || strings.Contains(result["report"].(string), "177") {
+		t.Fatal(result, err)
+	}
+	if calls != 4 {
 		t.Fatal(calls)
 	}
 }

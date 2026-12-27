@@ -1,6 +1,8 @@
 package handler_test
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -43,7 +45,7 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 	}
 	recordOwnedOptInTestBinary(t)
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {
@@ -237,7 +239,7 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 		}
 		c.Next()
 	})
-	datasets := handler.NewDatasetsHandler(service.NewDatasetService())
+	datasets := handler.NewDatasetsHandler(datasetsvc.NewDatasetService())
 	app.GET("/api/v1/datasets/:dataset_id", datasets.GetDataset)
 	app.GET("/api/v1/datasets", datasets.ListDatasets)
 	app.POST("/api/v1/datasets/search", datasets.SearchDatasets)
@@ -393,7 +395,7 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 	t.Log("real Infinity and CLI retrieval passed; controlled embedding calls", embeddingCalls.Load())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, err := service.NewDatasetService().GetDataset(ctx, ids["shared"], "member"); err == nil {
+	if _, _, err := datasetsvc.NewDatasetService().GetDataset(ctx, ids["shared"], "member"); err == nil {
 		t.Fatal("SQL cancellation ignored")
 	}
 	t.Log("independent SQL readback: total size 46; private/shared/revoked/foreign/disabled/mixed scopes; zero mutations; aggregate failure closed")

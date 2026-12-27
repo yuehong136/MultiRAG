@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
@@ -14,6 +15,7 @@ from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvid
 from api.db.services.tenant_llm_service import TenantLLMService
 from core.llm import OcrModel
 from deepdoc.parser.opendataloader_parser import OpenDataLoaderParser
+from tests.pdf_bbox_support import make_pdf
 
 
 class _Response:
@@ -40,7 +42,7 @@ def test_ocr_registry_exposes_opendataloader() -> None:
     assert OcrModel["OpenDataLoader"].__name__ == "OpenDataLoaderOcrModel"
 
 
-def test_parse_pdf_posts_binary_and_preserves_structured_sections(monkeypatch) -> None:
+def test_parse_pdf_posts_binary_and_preserves_structured_sections(monkeypatch: pytest.MonkeyPatch) -> None:
     parser = _parser()
     calls: list[dict[str, Any]] = []
     monkeypatch.setattr(opendataloader_module, "extract_pdf_outlines", lambda _source: [])
@@ -66,9 +68,9 @@ def test_parse_pdf_posts_binary_and_preserves_structured_sections(monkeypatch) -
 
     assert sections == [("Hello from OpenDataLoader", "paragraph", "")]
     assert tables == []
-    assert calls[0]["url"] == "http://opendataloader.local/file_parse"
-    assert calls[0]["files"]["file"] == ("document.pdf", b"%PDF", "application/pdf")
-    assert calls[0]["data"] == {"sanitize": "true"}
+    assert calls[0]["url"] == "http://opendataloader.local/v1/convert/file"
+    assert calls[0]["files"]["files"] == ("document.pdf", b"%PDF", "application/pdf")
+    assert calls[0]["data"] == {"sanitize": "true", "to_formats": '["json", "md"]'}
 
 
 def test_parse_pdf_falls_back_to_markdown(monkeypatch) -> None:
@@ -128,3 +130,84 @@ def test_opendataloader_env_config_reuses_matching_model(monkeypatch: pytest.Mon
     monkeypatch.setattr(db, "add", add)
     assert TenantLLMService.ensure_opendataloader_from_env(db, "tenant-1") == identifier
     add.assert_not_called()
+
+
+@pytest.mark.parametrize("shape", ["nested", "encoded", "document", "flat"])
+def test_docling_content_is_located_in_rendered_page_window(monkeypatch: pytest.MonkeyPatch, shape: str) -> None:
+    parser = _parser()
+    parser.api_key = "fake-odl"
+    binary = BytesIO(make_pdf(3))
+
+    def source(origin: str, top: int, bottom: int) -> list[dict[str, Any]]:
+        return [{"page_no": 1, "bbox": {"l": 10, "r": 160, "t": top, "b": bottom, "coord_origin": origin}}]
+
+    # The second rendered page is 480 x 560. Positions in the sliced PDF
+    # refer to its first page and are offset exactly once for the caller.
+    doc = {
+        "texts": [{"label": "page_header", "text": "ignored"}, {"label": "section_header", "text": "heading", "prov": source("TOPLEFT", 50, 100)}, {"label": "page_footer", "text": "ignored"}],
+        "tables": [
+            {
+                "data": {
+                    "num_rows": "2",
+                    "num_cols": 2,
+                    "table_cells": [
+                        {"start_row_offset_idx": 0, "start_col_offset_idx": 0, "text": "<row>", "row_span": 2},
+                        {"start_row_offset_idx": 0, "start_col_offset_idx": 1, "text": 42},
+                        {"start_row_offset_idx": 1, "start_col_offset_idx": 0, "text": "covered"},
+                        {"start_row_offset_idx": 1, "start_col_offset_idx": 1, "text": "B & D"},
+                    ],
+                },
+                "prov": source("BOTTOMLEFT", 400, 320),
+            }
+        ],
+        "pictures": [{"data": {"description": "a picture"}, "prov": source("TOPLEFT", 300, 360)}],
+    }
+    formats = {"nested": {"document": {"json_content": doc}}, "encoded": {"document": {"json_content": json.dumps(doc)}}, "document": {"document": doc}, "flat": doc}
+
+    def post(**kwargs: Any) -> _Response:
+        assert kwargs["url"] == "http://opendataloader.local/v1/convert/file"
+        assert list(kwargs["files"]) == ["files"]
+        assert kwargs["headers"] == {"Authorization": "Bearer fake-odl"}
+        assert json.loads(kwargs["data"]["to_formats"]) == ["json", "md"]
+        assert kwargs["data"]["sanitize"] == "false"
+        return _Response(formats[shape])
+
+    monkeypatch.setattr(opendataloader_module.requests, "post", post)
+    sections, tables = parser.parse_pdf("report.pdf", binary, page_from=1, page_to=2, parse_method="pipeline", sanitize=False)
+    assert not binary.closed
+    assert sections == [("heading", "section_header", "@@1\t10.0\t160.0\t50.0\t100.0##")]
+    crop, positions = parser.crop(sections[0][-1], need_position=True)
+    assert crop is not None and positions == [(1, 10, 160, 50, 100)]
+    assert len(tables) == 2
+    (img, markup), coords = tables[0]
+    assert img is not None and img.size == (150, 80)
+    assert markup == '<table><tr><td rowspan="2">&lt;row&gt;</td><td>42</td></tr><tr><td>B &amp; D</td></tr></table>'
+    assert coords == [(1, 10, 160, 160, 240)]
+    assert tables[1][0][1] == ["a picture"] and tables[1][1] == [(1, 10, 160, 300, 360)]
+
+
+def test_docling_invalid_cells_and_provenance_do_not_break_other_content() -> None:
+    cells = [{"text": None, "start_row_offset_idx": None, "col_span": "2"}, {"text": "hidden", "start_col_offset_idx": 1}, {"text": "skip", "row_span": "bad"}, {"text": 42, "start_col_offset_idx": 2}]
+    assert opendataloader_module._element_html({"table_cells": cells, "num_rows": 10**9, "num_cols": "3"}) == '<table><tr><td colspan="2"></td><td>42</td></tr></table>'
+    assert opendataloader_module._element_html({"num_cols": None, "table_cells": cells}) == ""
+    assert (
+        opendataloader_module._element_text({"cells": [{"row": 0, "row_index": 12, "content": "first"}, {"row": 1, "text": "second"}, {"row": "not numeric", "text": "zero"}]})
+        == "first | zero\nsecond"
+    )
+    assert opendataloader_module._element_html({"html_content": "<table></table>"}) == "<table></table>"
+    item = {"prov": [{"page_no": 1, "bbox": {"l": 10, "t": 100, "r": 200, "b": 150}}]}
+    assert opendataloader_module._extract_docling_prov(item) == (1, [10, 150, 200, 100])
+    assert opendataloader_module._extract_docling_prov(item, {1: 842.0}) == (1, [10, 692, 200, 742])
+    assert opendataloader_module._extract_docling_prov({"prov": [None]}) == (None, None)
+    assert opendataloader_module._extract_docling_prov({"prov": [{"page_no": "nan", "bbox": {}}]}) == (None, None)
+
+
+def test_docling_bad_json_uses_markdown_but_explicit_failure_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    parser = _parser()
+    responses = iter([{"document": {"json_content": "{", "md_content": "# fallback"}}, {"status": "failure", "md_text": "wrong"}, {}])
+    monkeypatch.setattr(opendataloader_module.requests, "post", lambda **_: _Response(next(responses)))
+    assert parser.parse_pdf("doc.pdf", make_pdf(1)) == ([("# fallback", "")], [])
+    with pytest.raises(RuntimeError, match="conversion failed"):
+        parser.parse_pdf("doc.pdf", make_pdf(1))
+    with pytest.raises(RuntimeError, match="No parsed"):
+        parser.parse_pdf("doc.pdf", make_pdf(1))

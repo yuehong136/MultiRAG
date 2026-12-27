@@ -28,7 +28,7 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/engine/redis"
 	"multirag/internal/entity/models"
-	"multirag/internal/httputil"
+	"multirag/internal/handler"
 	"multirag/internal/server"
 	"multirag/internal/service"
 	"multirag/internal/storage"
@@ -363,6 +363,10 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 	}
 
 	if err := h.service.ChangePassword(username, req.NewPassword); err != nil {
+		if errors.Is(err, errExternalPasswordReset) {
+			common.ResponseWithHttpCodeData(c, http.StatusConflict, common.CodeConflict, nil, err.Error())
+			return
+		}
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
@@ -988,7 +992,7 @@ func (f *ingestionTaskFilter) UnmarshalJSON(data []byte) error {
 }
 
 func respondIngestionTaskError(c *gin.Context, err error) {
-	code := httputil.IngestionTaskErrorCode(err)
+	code := handler.IngestionTaskErrorCode(err)
 	status := http.StatusInternalServerError
 	if code == common.CodeNotFound || code == common.CodeConflict {
 		status = int(code)

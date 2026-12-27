@@ -28,6 +28,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
+	"multirag/internal/engine/clickhouse"
 	"multirag/internal/engine/elasticsearch"
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/entity"
@@ -50,9 +51,10 @@ import (
 
 // Service errors
 var (
-	ErrInvalidToken = errors.New("invalid token")
-	ErrNotAdmin     = errors.New("user is not admin")
-	ErrUserInactive = errors.New("user is inactive")
+	ErrInvalidToken          = errors.New("invalid token")
+	ErrNotAdmin              = errors.New("user is not admin")
+	ErrUserInactive          = errors.New("user is inactive")
+	errExternalPasswordReset = errors.New("external-only users cannot reset a local password")
 )
 
 // Service admin service layer
@@ -252,30 +254,30 @@ func (s *Service) CreateUser(username, password, role string) (map[string]interf
 
 	// Get default model IDs from config
 	cfg := server.GetConfig()
-	chatMdl := ""
-	embdMdl := ""
-	asrMdl := ""
-	img2txtMdl := ""
-	rerankMdl := ""
+	chatModel := ""
+	embeddingModel := ""
+	asrModel := ""
+	vlmModel := ""
+	rerankModel := ""
 	parserIDs := "naive:General,qa:Q&A,resume:Resume,manual:Manual,table:Table,paper:Paper,book:Book,laws:Laws,presentation:Presentation,picture:Picture,one:One,audio:Audio,email:Email,tag:Tag"
 
 	if cfg != nil {
-		chatMdl = cfg.UserDefaultLLM.DefaultModels.ChatModel.Name
-		embdMdl = cfg.UserDefaultLLM.DefaultModels.EmbeddingModel.Name
-		asrMdl = cfg.UserDefaultLLM.DefaultModels.ASRModel.Name
-		img2txtMdl = cfg.UserDefaultLLM.DefaultModels.Image2TextModel.Name
-		rerankMdl = cfg.UserDefaultLLM.DefaultModels.RerankModel.Name
+		chatModel = cfg.UserDefaultLLM.DefaultModels.ChatModel.Name
+		embeddingModel = cfg.UserDefaultLLM.DefaultModels.EmbeddingModel.Name
+		asrModel = cfg.UserDefaultLLM.DefaultModels.ASRModel.Name
+		vlmModel = cfg.UserDefaultLLM.DefaultModels.Image2TextModel.Name
+		rerankModel = cfg.UserDefaultLLM.DefaultModels.RerankModel.Name
 	}
 
 	tenantStatus := "1"
 	tenant := &entity.Tenant{
 		ID:        userID,
 		Name:      &tenantName,
-		LLMID:     chatMdl,
-		EmbdID:    embdMdl,
-		ASRID:     asrMdl,
-		Img2TxtID: img2txtMdl,
-		RerankID:  rerankMdl,
+		LLMID:     chatModel,
+		EmbdID:    embeddingModel,
+		ASRID:     asrModel,
+		Img2TxtID: vlmModel,
+		RerankID:  rerankModel,
 		ParserIDs: parserIDs,
 		Credit:    512,
 		Status:    &tenantStatus,
@@ -717,6 +719,9 @@ func (s *Service) ChangePassword(username, newPassword string) error {
 	}
 
 	user := userList[0]
+	if user.AccountKind == "external" {
+		return errExternalPasswordReset
+	}
 
 	decryptedPassword, err := common.DecryptPassword(newPassword)
 	if err != nil {
@@ -732,7 +737,7 @@ func (s *Service) ChangePassword(username, newPassword string) error {
 		return fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	result := dao.DB.Model(&entity.User{}).Where("id = ?", user.ID).Updates(map[string]any{"password": hashedPassword, "access_token": "INVALID_" + utility.GenerateToken()})
+	result := dao.DB.Model(&entity.User{}).Where("id = ? AND account_kind <> ?", user.ID, "external").Updates(map[string]any{"password": hashedPassword, "access_token": "INVALID_" + utility.GenerateToken()})
 	if result.Error != nil || result.RowsAffected != 1 {
 		return fmt.Errorf("unable to update password")
 	}
@@ -956,7 +961,7 @@ func visibleServiceConfigs(configs []map[string]any) []map[string]any {
 	result := make([]map[string]any, 0, len(configs))
 	for _, config := range configs {
 		switch config["service_type"] {
-		case "message_queue", "meta_data", "retrieval", "file_store":
+		case "cache", "message_queue", "meta_data", "retrieval", "file_store", "olap", "tracing":
 			item := maps.Clone(config)
 			item["id"] = len(result)
 			result = append(result, item)
@@ -999,18 +1004,33 @@ func (s *Service) GetServiceDetails(configDict map[string]interface{}) (map[stri
 
 	// Call detail function based on service type
 	switch serviceType {
+	case "tracing":
+		cfg := server.GetConfig()
+		status := "unknown"
+		if cfg != nil && cfg.OTel.Enabled {
+			status = "timeout"
+			if server.TracingAlive(context.Background(), cfg.OTel) {
+				status = "alive"
+			}
+		}
+		return map[string]any{"service_name": name, "status": status}, nil
+	case "olap":
+		return s.checkOlapAlive(name)
 	case "meta_data":
 		return s.getMySQLStatus(name)
+	case "cache":
+		if name == "redis" {
+			return s.getRedisInfo(name)
+		}
+		return map[string]any{"service_name": name, "status": "unknown", "message": "Unsupported cache"}, nil
 	case "message_queue":
 		switch name {
-		case "redis":
-			return s.getRedisInfo(name)
 		case "nats":
-			status := "unknown"
-			if queue := engine.GetMessageQueueEngine(); queue != nil {
-				status = queue.CheckStatus()
+			queue := engine.GetMessageQueueEngine()
+			if queue == nil {
+				return map[string]any{"service_name": name, "status": "unknown", "message": "Message queue engine not initialized"}, nil
 			}
-			return map[string]any{"service_name": name, "status": status}, nil
+			return map[string]any{"service_name": name, "status": queue.CheckStatus()}, nil
 		default:
 			return map[string]any{"service_name": name, "status": "unknown", "message": "Unsupported message queue"}, nil
 		}
@@ -1028,8 +1048,6 @@ func (s *Service) GetServiceDetails(configDict map[string]interface{}) (map[stri
 		return s.checkMultiRAGServerAlive(name)
 	case "file_store":
 		return s.checkMinioAlive(name)
-	case "task_executor":
-		return s.checkTaskExecutorAlive(name)
 	default:
 		return map[string]interface{}{
 			"service_name": name,
@@ -1165,6 +1183,24 @@ func (s *Service) getInfinityStatus(name string) (map[string]interface{}, error)
 		"status":       "unknown",
 		"message":      "Infinity health check not implemented",
 	}, nil
+}
+
+func (s *Service) checkOlapAlive(name string) (map[string]any, error) {
+	unavailable := map[string]any{"service_name": name, "status": "timeout", "message": "ClickHouse unavailable"}
+	cfg := server.GetConfig()
+	if cfg == nil || !cfg.ClickHouse.Enabled {
+		return map[string]any{"service_name": name, "status": "unknown", "message": "ClickHouse disabled"}, nil
+	}
+	if clickhouse.GetDriver() == nil {
+		if err := clickhouse.Init(&cfg.ClickHouse, context.Background()); err != nil {
+			return unavailable, nil
+		}
+	}
+	status, err := clickhouse.GetDriver().Status()
+	if err != nil {
+		return unavailable, nil
+	}
+	return map[string]any{"service_name": name, "status": "alive", "message": status}, nil
 }
 
 // checkMultiRAGServerAlive checks if MultiRAG server is alive
@@ -1328,16 +1364,6 @@ func (s *Service) checkMinioAlive(name string) (map[string]interface{}, error) {
 		"service_name": name,
 		"status":       "timeout",
 		"message":      fmt.Sprintf("Confirm elapsed: %.1f ms.", float64(elapsed)),
-	}, nil
-}
-
-// checkTaskExecutorAlive checks if task executor is alive
-func (s *Service) checkTaskExecutorAlive(name string) (map[string]interface{}, error) {
-	// TODO: Implement actual task executor health check
-	return map[string]interface{}{
-		"service_name": name,
-		"status":       "unknown",
-		"message":      "Task executor health check not implemented",
 	}, nil
 }
 
@@ -1730,7 +1756,7 @@ func publicServiceConfig(config map[string]interface{}) map[string]interface{} {
 	}
 	if extra, ok := config["extra"].(map[string]interface{}); ok {
 		visible := make(map[string]interface{})
-		for _, key := range []string{"database", "db_name", "message_queue_type", "meta_type", "mq_type", "retrieval_type", "store_type"} {
+		for _, key := range []string{"database", "db_name", "meta_type", "mq_type", "retrieval_type", "store_type"} {
 			if val, ok := extra[key]; ok {
 				visible[key] = val
 			}

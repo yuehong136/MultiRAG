@@ -35,7 +35,7 @@ func setupChatHandlerTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db := scratch.New(t).DB
-	if err := db.AutoMigrate(&entity.Chat{}, &entity.Tenant{}); err != nil {
+	if err := db.AutoMigrate(&entity.Chat{}, &entity.Tenant{}, &entity.UserTenant{}); err != nil {
 		t.Fatalf("failed to migrate test schema: %v", err)
 	}
 
@@ -152,4 +152,19 @@ func setupRESTChatContextWithUser(method, path, body string) (*gin.Context, *htt
 	c.Request = httptest.NewRequest(method, path, strings.NewReader(body))
 	c.Set("user", &entity.User{ID: "user-1"})
 	return c, w
+}
+
+func TestChatRESTDeniesNonOwners(t *testing.T) {
+	db := setupChatHandlerTestDB(t)
+	createChatHandlerTestChat(t, db, "chat-1", "tenant-2")
+	h := NewChatHandler(service.NewChatService(), service.NewUserService())
+	for method, call := range map[string]func(*gin.Context){"GET": h.GetChat, "DELETE": h.DeleteChat, "PATCH": h.PatchChat, "PUT": h.UpdateChat} {
+		c, w := setupRESTChatContextWithUser(method, "/api/v1/chats/chat-1", `{"name":"stolen"}`)
+		c.Params = gin.Params{{Key: "chat_id", Value: "chat-1"}}
+		call(c)
+		var body map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK || body["code"] != float64(common.CodeAuthenticationError) || body["data"] != false || body["message"] != "No authorization." {
+			t.Fatalf("method=%s status=%d result=%v err=%v", method, w.Code, body, err)
+		}
+	}
 }

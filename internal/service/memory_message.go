@@ -69,7 +69,7 @@ func (s *MemoryService) withMemoryWrite(ctx context.Context, userID, memoryID st
 			}
 			// Hold current actor/tenant/membership authority through the external
 			// write. Invitations, revoked members and inactive owners fail closed.
-			if err := authorizeLinkTenant(tx, userID, memory.TenantID); err != nil {
+			if err := AuthorizeLinkTenant(tx, userID, memory.TenantID); err != nil {
 				if errors.Is(err, ErrLinkUnavailable) {
 					return ErrMemoryUnavailable
 				}

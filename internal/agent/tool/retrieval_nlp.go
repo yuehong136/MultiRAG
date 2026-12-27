@@ -59,6 +59,7 @@ package tool
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -123,7 +124,7 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, req RetrievalRequest) 
 		return nil, fmt.Errorf("retrieval: authenticated canvas state is required")
 	}
 	actor, _ := state.GetSys("user_id").(string)
-	if actor == "" || (req.TenantID != "" && req.TenantID != actor) {
+	if actor == "" || req.TenantID != "" && req.TenantID != retrievalTenantID(ctx) {
 		return nil, fmt.Errorf("retrieval: authenticated canvas actor is required")
 	}
 	if len(req.DatasetIDs) == 0 || len(req.DatasetIDs) > 100 {
@@ -156,23 +157,7 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, req RetrievalRequest) 
 		return nil, fmt.Errorf("retrieval: top_n must be between 1 and 100")
 	}
 
-	nlpReq := &nlp.RetrievalRequest{
-		Question:  req.Query,
-		TenantIDs: tenantIDs,
-		KbIDs:     append([]string(nil), req.DatasetIDs...),
-		Page:      1,
-		PageSize:  topN,
-		Aggs:      boolPtr(false),
-		Highlight: boolPtr(false),
-	}
-	if topN > 0 {
-		rerankBudget := topN * 4
-		nlpReq.Top = &rerankBudget
-	}
-	if req.SimilarityThreshold > 0 {
-		nlpReq.SimilarityThreshold = &req.SimilarityThreshold
-	}
-
+	nlpReq := nlpRequestFromRetrieval(req, tenantIDs, topN)
 	res, err := a.svc.Retrieval(ctx, nlpReq)
 	if err != nil {
 		return nil, err
@@ -193,10 +178,17 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, req RetrievalRequest) 
 // can't break the whole result list.
 func translateChunk(raw map[string]any) RetrievalChunk {
 	return RetrievalChunk{
-		ID:         stringFromMap(raw, "chunk_id"),
-		Content:    contentFromMap(raw),
-		DocumentID: stringFromMap(raw, "doc_id"),
-		Score:      scoreFromMap(raw),
+		ID:               firstStringFromMap(raw, "chunk_id", "id"),
+		Content:          contentFromMap(raw),
+		DocumentID:       firstStringFromMap(raw, "doc_id", "document_id"),
+		DocumentName:     firstStringFromMap(raw, "docnm_kwd", "document_name"),
+		DatasetID:        firstStringFromMap(raw, "kb_id", "dataset_id"),
+		ImageID:          firstStringFromMap(raw, "image_id", "img_id"),
+		URL:              firstStringFromMap(raw, "url", "document_url", "doc_url"),
+		Positions:        firstValueFromMap(raw, "positions", "position_int"),
+		Score:            scoreFromMap(raw),
+		TermSimilarity:   scoreValueFromMap(raw, "term_similarity"),
+		VectorSimilarity: scoreValueFromMap(raw, "vector_similarity"),
 	}
 }
 
@@ -254,6 +246,9 @@ func numberFromMap(raw map[string]any, key string) (float64, bool) {
 		return 0, false
 	}
 	switch x := v.(type) {
+	case json.Number:
+		n, err := x.Float64()
+		return n, err == nil
 	case float64:
 		return x, true
 	case float32:
@@ -267,3 +262,52 @@ func numberFromMap(raw map[string]any, key string) (float64, bool) {
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+func nlpRequestFromRetrieval(req RetrievalRequest, tenantIDs []string, topN int) *nlp.RetrievalRequest {
+	nlpReq := &nlp.RetrievalRequest{
+		Question:  req.Query,
+		TenantIDs: append([]string(nil), tenantIDs...),
+		KbIDs:     append([]string(nil), req.DatasetIDs...),
+		Page:      1,
+		PageSize:  topN,
+		Aggs:      boolPtr(false),
+		Highlight: boolPtr(false),
+	}
+	if req.TopK > 0 {
+		nlpReq.Top = &req.TopK
+	} else if topN > 0 {
+		rerankBudget := topN * 4
+		nlpReq.Top = &rerankBudget
+	}
+	if req.SimilarityThreshold > 0 {
+		nlpReq.SimilarityThreshold = &req.SimilarityThreshold
+	}
+	if req.KeywordsSimilarityWeight != nil {
+		vectorSimilarityWeight := 1 - *req.KeywordsSimilarityWeight
+		nlpReq.VectorSimilarityWeight = &vectorSimilarityWeight
+	}
+	return nlpReq
+}
+
+func firstStringFromMap(raw map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if value := stringFromMap(raw, key); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func firstValueFromMap(raw map[string]any, keys ...string) any {
+	for _, key := range keys {
+		if value, ok := raw[key]; ok && value != nil {
+			return value
+		}
+	}
+	return nil
+}
+
+func scoreValueFromMap(raw map[string]any, key string) float64 {
+	value, _ := numberFromMap(raw, key)
+	return value
+}

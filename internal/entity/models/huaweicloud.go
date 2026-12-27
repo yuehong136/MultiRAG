@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"multirag/internal/common"
 )
 
 // HuaweiCloudModel retains model-specific routes while sharing strict wire validation.
@@ -49,16 +51,16 @@ func (h *HuaweiCloudModel) chatDriver(name string) *openAIChatDriver {
 	}
 	return &d
 }
-func (h *HuaweiCloudModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig) (*ChatResponse, error) {
-	response, err := h.chatDriver(name).ChatWithMessages(name, messages, huaweiCloudAPI(api), config)
+func (h *HuaweiCloudModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	response, err := h.chatDriver(name).ChatWithMessages(name, messages, huaweiCloudAPI(api), config, modelUsage)
 	if err == nil && response.ReasoningContent != nil {
 		reason := strings.TrimPrefix(*response.ReasoningContent, "\n")
 		response.ReasoningContent = &reason
 	}
 	return response, err
 }
-func (h *HuaweiCloudModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, sender func(*string, *string) error) error {
-	return h.chatDriver(name).ChatStreamlyWithSender(name, messages, huaweiCloudAPI(api), config, sender)
+func (h *HuaweiCloudModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	return h.chatDriver(name).ChatStreamlyWithSender(name, messages, huaweiCloudAPI(api), config, modelUsage, sender)
 }
 
 func (h *HuaweiCloudModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
@@ -68,10 +70,10 @@ func (h *HuaweiCloudModel) CheckConnection(api *APIConfig) error {
 	_, err := h.ListModels(api)
 	return err
 }
-func (h *HuaweiCloudModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (h *HuaweiCloudModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(h.httpClient, h.BaseURL, h.URLSuffix.Embedding, name, texts, huaweiCloudAPI(api), config, embeddingHTTPOptions{rejectNonzeroCode: true})
 }
-func (h *HuaweiCloudModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (h *HuaweiCloudModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	if strings.TrimSpace(query) == "" {
 		return nil, fmt.Errorf("query is required")
 	}

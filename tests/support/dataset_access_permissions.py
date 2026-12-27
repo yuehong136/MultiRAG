@@ -26,7 +26,8 @@ def permission_rows(bootstrapped_engine: sa.Engine) -> Iterator[dict[str, str]]:
                 )
             )
         for key, permission, status in [("private", "me", "1"), ("team", "team", "1"), ("invalid", "team", "0"), ("unknown", "unexpected", "1")]:
-            db.add(Knowledgebase(id=ids[key], tenant_id=ids["tenant"], created_by=ids["creator"], name="Shared permission name", embd_id="test", permission=permission, status=status))
+            name = "Shared permission name" if key in {"private", "invalid"} else f"Shared permission {key}"
+            db.add(Knowledgebase(id=ids[key], tenant_id=ids["tenant"], created_by=ids["creator"], name=name, embd_id="test", permission=permission, status=status))
         for key, status in [("doc", "1"), ("dead_doc", "0")]:
             db.add(Document(id=ids[key], kb_id=ids["private"], created_by=ids["creator"], name="source.txt", parser_id="naive", type="txt", status=status))
         db.commit()

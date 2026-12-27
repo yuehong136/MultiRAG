@@ -4,8 +4,9 @@ from enum import Enum
 from typing import Any
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
+from common.app_config import ClickHouseConfig, ObservabilityConfig, is_service_host
 from common.config_utils import read_config
 
 
@@ -44,10 +45,21 @@ class ServiceType(Enum):
 
     METADATA = "metadata"
     RETRIEVAL = "retrieval"
+    CACHE = "cache"
     MESSAGE_QUEUE = "message_queue"
     MULTIRAG_SERVER = "multirag_server"
     TASK_EXECUTOR = "task_executor"
     FILE_STORE = "file_store"
+    OLAP = "olap"
+    TRACING = "tracing"
+
+
+class TracingServiceConfig(BaseConfig):
+    secure: bool = Field(exclude=True, repr=False)
+
+
+class ClickHouseServiceConfig(BaseConfig):
+    connection: ClickHouseConfig = Field(exclude=True, repr=False)
 
 
 class MetaConfig(BaseConfig):
@@ -223,7 +235,7 @@ class MessageQueueConfig(BaseConfig):
         return result
 
 
-class RedisConfig(MessageQueueConfig):
+class RedisConfig(BaseConfig):
     """Redis 配置"""
 
     database: int
@@ -528,6 +540,38 @@ def load_configurations(config_path: str) -> list[BaseConfig]:
                 configurations.append(config)
                 id_count += 1
 
+            case "observability":
+                tracing = ObservabilityConfig.model_validate(v)
+                if not tracing.enabled:
+                    continue
+                try:
+                    host, port, secure = tracing.grpc_target()
+                except ValueError:
+                    # Malformed endpoints are shown as unavailable without echoing the URL.
+                    host, port, secure = "-", 0, False
+                configurations.append(
+                    TracingServiceConfig(id=id_count, name="jaeger", host=host, port=port, service_type=ServiceType.TRACING.value, detail_func_name="check_tracing_alive", secure=secure)
+                )
+                id_count += 1
+
+            case "clickhouse":
+                analytics = ClickHouseConfig.model_validate(v)
+                if not analytics.enabled:
+                    continue
+                valid = is_service_host(analytics.host) and 1 <= analytics.http_port <= 65535
+                configurations.append(
+                    ClickHouseServiceConfig(
+                        id=id_count,
+                        name="clickhouse",
+                        host=analytics.host if valid else "-",
+                        port=analytics.http_port if valid else 0,
+                        service_type=ServiceType.OLAP.value,
+                        detail_func_name="check_olap_alive",
+                        connection=analytics,
+                    )
+                )
+                id_count += 1
+
             case "nats":
                 configurations.append(
                     MessageQueueConfig(id=id_count, name="nats", host=v["host"], port=v.get("port", 4222), service_type="message_queue", mq_type="nats", detail_func_name="get_nats_info")
@@ -542,7 +586,7 @@ def load_configurations(config_path: str) -> list[BaseConfig]:
                 port = int(parts[1])
                 password = v.get("password") or None
                 db = v.get("db", 0)
-                config = RedisConfig(id=id_count, name=name, host=host, port=port, password=password, database=db, service_type="message_queue", mq_type="redis", detail_func_name="get_redis_info")
+                config = RedisConfig(id=id_count, name=name, host=host, port=port, password=password, database=db, service_type="cache", detail_func_name="get_redis_info")
                 configurations.append(config)
                 id_count += 1
 

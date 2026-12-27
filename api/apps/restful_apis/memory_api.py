@@ -107,6 +107,8 @@ async def update_memory(memory_id: str, request_body: UpdateMemoryRequest, user:
             return get_json_result(data=False, retmsg=result, retcode=RetCode.SERVER_ERROR)
     except RevisionConflict as error:
         return get_json_result(data=False, retmsg=error.code, retcode=RetCode.CONFLICT)
+    except memory_api_service.MemoryPermissionDenied as error:
+        return get_json_result(data=False, retmsg=str(error), retcode=RetCode.FORBIDDEN)
     except NotFoundException as e:
         logger.error(e)
         return get_json_result(data=False, retmsg=str(e.msg), retcode=RetCode.NOT_FOUND)

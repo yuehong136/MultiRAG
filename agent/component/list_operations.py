@@ -1,3 +1,4 @@
+import json
 import os
 from abc import ABC
 from copy import deepcopy
@@ -46,7 +47,7 @@ class ListOperationsParam(ComponentParamBase):
         self.check_valid_value(self.operations, "Support operations", ["topN" if self.operations_version == 1 else "nth", "head", "tail", "filter", "sort", "drop_duplicates"])
 
     def get_input_form(self) -> dict[str, dict]:
-        return {}
+        return {"query": {"name": "Query", "type": "line"}}
 
 
 class ListOperations(ComponentBase, ABC):
@@ -62,7 +63,13 @@ class ListOperations(ComponentBase, ABC):
         self.input_objects = []
         inputs = getattr(self._param, "query", None)
         self.inputs = []
-        self.inputs = self._canvas.get_variable_value(inputs)
+        if "query" in kwargs:
+            raw = kwargs["query"]
+            self.inputs = json.loads(raw) if isinstance(raw, str) else raw
+            if not isinstance(self.inputs, list):
+                raise TypeError("The input of List Operations should be an array.")
+        else:
+            self.inputs = self._canvas.get_variable_value(inputs)
         if self.inputs is None:
             self.inputs = []
         elif not isinstance(self.inputs, list):

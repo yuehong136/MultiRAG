@@ -15,7 +15,6 @@
 #
 import json
 import math
-import os
 import pathlib
 import re
 import string
@@ -40,7 +39,9 @@ from pydantic_core import PydanticCustomError
 from api.constants import DATASET_NAME_LIMIT, FILE_NAME_LEN_LIMIT
 from api.db import FileType
 from api.db.model_contract import parse_model_id
+from api.utils.builtin_pipelines import builtin_parser_error, is_builtin_parser
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, RestPageSize
+from common import settings
 from common.constants import RetCode
 from common.graphrag_config import GraphRAGExecutionConfig
 from common.metadata_config import MetadataConfig, MetadataField, validate_parser_metadata
@@ -519,23 +520,6 @@ def validate_upload_parser_config(value: Any) -> dict[str, Any]:
     return dict(value)
 
 
-VALID_UPDATE_CHUNK_METHODS = {
-    "naive",
-    "manual",
-    "qa",
-    "table",
-    "paper",
-    "book",
-    "laws",
-    "presentation",
-    "picture",
-    "one",
-    "knowledge_graph",
-    "email",
-    "tag",
-}
-
-
 class UpdateDocumentReq(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -555,7 +539,7 @@ class UpdateDocumentReq(BaseModel):
             return None
         if not chunk_method:
             raise PydanticCustomError("format_invalid", "`chunk_method` (empty string) is not valid")
-        if chunk_method not in VALID_UPDATE_CHUNK_METHODS:
+        if not is_builtin_parser(chunk_method):
             raise PydanticCustomError("format_invalid", "`chunk_method` {chunk_method} doesn't exist", {"chunk_method": chunk_method})
         return chunk_method
 
@@ -662,8 +646,7 @@ class CreateDatasetReq(Base):
     def validate_embedding_model(cls, value: str | None) -> str | None:
         if value is None or parse_model_id(value) is not None:
             return value
-        builtin_name = os.getenv("TEI_MODEL")
-        if builtin_name and "tei-" in os.getenv("COMPOSE_PROFILES", "") and value in {builtin_name, f"{builtin_name}@Builtin"}:
+        if settings.builtin_embedding_name(value):
             return value
         raise PydanticCustomError("format_invalid", "Embedding model must be a registered model ID.")
 
@@ -797,10 +780,9 @@ class CreateDatasetReq(Base):
 
     @field_validator("chunk_method", mode="wrap")
     @classmethod
-    def validate_chunk_method(cls, v: Any, handler, info: Any) -> Any:
+    def validate_chunk_method(cls, v: Any, handler: Any, info: Any) -> Any:
         """Wrap validation to unify error messages, including type errors (e.g. list)."""
-        allowed = {"naive", "book", "email", "laws", "manual", "one", "paper", "picture", "presentation", "qa", "table", "tag", "resume"}
-        error_msg = "Input should be 'naive', 'book', 'email', 'laws', 'manual', 'one', 'paper', 'picture', 'presentation', 'qa', 'table', 'tag' or 'resume'"
+        error_msg = builtin_parser_error()
         try:
             # Run inner validation (type checking)
             result = handler(v)
@@ -809,7 +791,7 @@ class CreateDatasetReq(Base):
         if not result and not info.data.get("pipeline_id", None):
             raise PydanticCustomError("literal_error", error_msg)
         # After handler, enforce enumeration
-        if result and result not in allowed:
+        if result and not is_builtin_parser(result):
             raise PydanticCustomError("literal_error", error_msg)
         return result
 

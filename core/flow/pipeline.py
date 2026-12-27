@@ -25,9 +25,93 @@ from agent.canvas import Graph
 from api.db.db_models import db_connection
 from api.db.services.document_service import DocumentService
 from api.db.services.task_service import CANVAS_DEBUG_DOC_ID, TaskService, has_canceled
+from api.utils.document_pipeline_validation import global_parser_keys, pipeline_with_parameters
 from core.flow.checkpoint import FlowCheckpoint
+from core.flow.parser.utils import is_tcadp_method
 from core.utils.redis_conn import REDIS_CONN
+from core.utils.table_metadata import aggregate_table_doc_metadata
 from core.utils.task_runtime import require_runtime_finish
+
+
+def _local_sheet(node: dict[str, Any]) -> dict[str, Any] | None:
+    obj = node.get("obj", {})
+    if obj.get("component_name") != "Parser":
+        return None
+    params = obj.get("params", {})
+    sheet = params.get("spreadsheet")
+    if "spreadsheet" not in params and isinstance(params.get("setups"), dict):
+        sheet = params["setups"].get("spreadsheet")
+    if not isinstance(sheet, dict) or is_tcadp_method(sheet.get("parse_method")):
+        return None
+    return sheet
+
+
+def _structured_sheet(node: dict[str, Any]) -> dict[str, Any] | None:
+    sheet = _local_sheet(node)
+    if sheet is not None and sheet.get("output_format") == "json" and sheet.get("column_mode") in ("auto", "manual"):
+        return sheet
+    return None
+
+
+def _table_chunker_only(node: dict[str, Any], components: dict[str, Any]) -> bool:
+    downstream = node.get("downstream")
+    if not isinstance(downstream, list) or len(downstream) != 1 or not isinstance(downstream[0], str):
+        return False
+    return components.get(downstream[0], {}).get("obj", {}).get("component_name") == "TableChunker"
+
+
+def document_pipeline_dsl(dsl: str | dict[str, Any], parser_config: dict[str, Any] | None, model_id: str | None) -> dict[str, Any]:
+    """Apply the bound document snapshot before creating the graph or its checkpoint."""
+    source = json.loads(dsl) if isinstance(dsl, str) else dsl
+    canvas = source.get("dsl", source)
+    if not canvas.get("components"):
+        # A historical empty graph has no configurable nodes.
+        return deepcopy(canvas)
+    config = parser_config or {}
+    definition = pipeline_with_parameters(canvas, config)
+    if config:
+        unknown_count = len(config.keys() - definition["components"].keys() - global_parser_keys())
+        if unknown_count:
+            # Keys and nested values can contain user text or credentials.
+            logging.warning("Ignoring %d parser configuration keys absent from the pipeline", unknown_count)
+    for node in definition["components"].values():
+        obj = node["obj"]
+        params = obj["params"]
+        if obj["component_name"] == "Extractor" and model_id and not params.get("llm_id"):
+            params["llm_id"] = model_id
+        sheet = _local_sheet(node)
+        if sheet is None:
+            continue
+        keys = ("column_mode", "column_names", "column_roles")
+        explicit = any("table_" + key in config for key in keys)
+        # Older table templates requested HTML. Project before rendering so
+        # metadata-only cells cannot enter the text through that HTML.
+        if _table_chunker_only(node, definition["components"]) and (explicit or sheet.get("column_mode") in ("auto", "manual")):
+            sheet["output_format"] = "json"
+        elif _structured_sheet(node) is None:
+            continue
+        # The flat per-document selector takes precedence over the template as a unit.
+        if explicit:
+            for key in keys:
+                sheet.pop(key, None)
+                if "table_" + key in config:
+                    sheet[key] = deepcopy(config["table_" + key])
+            sheet.setdefault("column_mode", "auto")
+    return definition
+
+
+def pipeline_table_metadata(dsl: dict[str, Any], filename: str, chunks: list[dict[str, Any]]) -> dict[str, list[Any]] | None:
+    """Only structured spreadsheet runs own a table contribution, even when it becomes empty."""
+    if not filename.lower().endswith((".csv", ".tsv", ".xlsx")):
+        return None
+    sheets = [sheet for node in dsl.get("components", {}).values() if (sheet := _structured_sheet(node)) is not None]
+    if len(sheets) != 1:
+        return None
+    sheet = sheets[0]
+    names = sheet.get("column_names")
+    if sheet["column_mode"] == "auto" and not names:
+        names = list(dict.fromkeys(key for chunk in chunks if isinstance(chunk, dict) and isinstance(row := chunk.get("chunk_data"), dict) for key in row))
+    return aggregate_table_doc_metadata(chunks, {"table_column_mode": sheet["column_mode"], "table_column_names": names, "table_column_roles": sheet.get("column_roles")})
 
 
 class Pipeline(Graph):

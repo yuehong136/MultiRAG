@@ -137,7 +137,9 @@ func (n *chunkNode) getPaths(paths *[][]int, titles []int, depth int, includeHea
 // invokeHierarchy runs the HierarchyTitleChunker strategy.
 func invokeHierarchy(_ context.Context, inputs map[string]any, p *titleChunkerParam) (map[string]any, error) {
 	records := extractLineRecords(inputs)
+	plain := isPlainTextFormat(inputs)
 	if len(records) == 0 {
+		logTitleChunks("hierarchy", nil, 0, 0, plain)
 		return emptyOutputs(), nil
 	}
 	ctx := newLevelContext(records, p)
@@ -207,7 +209,8 @@ func invokeHierarchy(_ context.Context, inputs map[string]any, p *titleChunkerPa
 	}
 	flush()
 
-	chunks := buildChunksFromRecordGroups(recordGroups, p, isPlainTextFormat(inputs))
+	chunks := buildChunksFromRecordGroups(recordGroups, p, plain)
+	logTitleChunks("hierarchy", levels, len(recordGroups), len(chunks), plain)
 	if len(chunks) == 0 {
 		return emptyOutputs(), nil
 	}

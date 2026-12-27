@@ -2,12 +2,15 @@
 
 Only model config/provider output and Redis namespace routing are substituted.
 Routes, file parsing, service orchestration and all storage operations are real.
-No browser, remote model or background parse worker is run."""
+The worker completion case runs the production task handler in process.
+No browser or external language or embedding model is used."""
 
+import asyncio
 import builtins
 import json
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -23,6 +26,7 @@ from api.db.services.reference_service import ReferenceService
 from common import settings
 from common.constants import TaskStatus
 from core.utils.redis_conn import REDIS_CONN
+from tests.support.document_ingest import ingest_api as ingest_api
 from tests.support.document_parse_retirement import _counts, _headers, assert_retired_upload_has_no_work, index_snapshot
 from tests.support.document_parse_retirement import parse_api as parse_api
 from tests.support.runtime_upload import read_object
@@ -173,3 +177,101 @@ def test_write_reference_retains_real_shared_text_parser(parse_api: dict[str, An
         assert text in reference.content
     assert not list(env["storage"].list_objects(env["bucket"], recursive=True))
     assert not REDIS_CONN.REDIS.exists(env["queue"])
+
+
+def _submit_documents(env: dict[str, Any], action: str, document_ids: list[str]) -> dict[str, Any]:
+    url = f"{env['base']}/api/v1/datasets/{env['kb']}/documents/{action}"
+    response = requests.post(url, headers=_headers(env), json={"document_ids": document_ids}, timeout=60)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_canonical_mixed_selection_and_concurrent_parse_stop(ingest_api: dict[str, Any]) -> None:
+    env = ingest_api
+    first, second, outside = env["b"], env["c"], env["foreign"]
+    partial = _submit_documents(env, "parse", [first, first, outside])
+    assert partial["code"] == 102 and partial["data"]["success_count"] == 1
+    assert partial["data"]["errors"] == [f"Duplicate document ids: {first}", f"Documents not found: ['{outside}']"]
+    with Session(env["engine"]) as reader:
+        initial = reader.scalars(sa.select(Task).where(Task.doc_id.in_([first, second, outside]))).all()
+        assert len(initial) == 1 and initial[0].doc_id == first
+        initial_task = initial[0].id
+    assert REDIS_CONN.REDIS.xlen(env["queue"]) == 1
+    # Stop rejects the whole mixed selection before canceling any valid work.
+    rejected = _submit_documents(env, "stop", [first, outside])
+    assert rejected["code"] == 102 and outside in rejected["message"]
+    with Session(env["engine"]) as reader:
+        assert reader.get(Task, initial_task) is not None
+        assert reader.get(Document, first).run == TaskStatus.RUNNING.value
+    assert not REDIS_CONN.REDIS.exists(initial_task + "-cancel")
+
+    for _ in range(2):
+        stopped = _submit_documents(env, "stop", [first, first])
+        assert stopped["code"] == 0
+        assert stopped["data"] == {"success_count": 1, "errors": [f"Duplicate document ids: {first}"]}
+    assert REDIS_CONN.REDIS.exists(initial_task + "-cancel")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for action, expected in [("parse", TaskStatus.RUNNING.value), ("stop", TaskStatus.CANCEL.value)]:
+            jobs = [pool.submit(_submit_documents, env, action, [doc]) for doc in (first, second)]
+            for job in jobs:
+                assert job.result() == {"code": 0, "data": {"success_count": 1}}
+            with Session(env["engine"]) as reader:
+                assert {reader.get(Document, doc).run for doc in (first, second)} == {expected}
+                tasks = reader.scalars(sa.select(Task.doc_id).where(Task.doc_id.in_([first, second, outside]))).all()
+                assert sorted(tasks) == (sorted([first, second]) if action == "parse" else [])
+    assert index_snapshot(env) == []
+    assert REDIS_CONN.REDIS.xlen(env["queue"]) == 3
+    for key in ("b", "c", "foreign"):
+        dataset = env["other_kb"] if key == "foreign" else env["kb"]
+        assert read_object(env["storage"], env["bucket"], f"{dataset}/{key}.txt") == ("Original ingest " + key).encode()
+
+
+def test_canonical_bulk_parse_worker_and_chunk_readback(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    import numpy as np
+
+    from api.db.services.document_service import DocumentService
+    from api.db.services.task_service import TaskService
+    from core.svr import task_executor as worker
+
+    class Encoder:
+        max_length = 8192
+
+        def encode_queries(self, text: str) -> tuple[np.ndarray, int]:
+            return np.full(768, 0.2), len(text)
+
+        def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
+            return np.full((len(texts), 768), 0.2), len(texts)
+
+    env = ingest_api
+    monkeypatch.setattr(worker, "get_model_config_by_type_and_name", lambda *args: {})
+    monkeypatch.setattr(worker, "LLMBundle", lambda *args, **kwargs: Encoder())
+    docs = [env["b"], env["c"]]
+    assert _submit_documents(env, "parse", docs) == {"code": 0, "data": {"success_count": 2}}
+    messages = [json.loads(fields["message"]) for _, fields in REDIS_CONN.REDIS.xrange(env["queue"])]
+    assert sorted(msg["doc_id"] for msg in messages) == sorted(docs)
+    for msg in messages:
+        with Session(env["engine"]) as db:
+            task = TaskService.get_task(db, msg["id"])
+            assert task is not None and task["doc_id"] == msg["doc_id"]
+            asyncio.run(worker.do_handle_task(db, task))
+    with Session(env["engine"]) as db:
+        # Both tasks are already terminal before the first periodic refresh.
+        assert {item["id"] for item in DocumentService.get_unfinished_docs(db)} == set(docs)
+        DocumentService.update_progress(db)
+    with Session(env["engine"]) as reader:
+        assert DocumentService.get_unfinished_docs(reader) == []
+        assert all(reader.get(Task, msg["id"]).progress == 1 for msg in messages)
+        for doc_id in docs:
+            doc = reader.get(Document, doc_id)
+            assert (doc.run, doc.progress, doc.chunk_num) == (TaskStatus.DONE.value, 1, 1)
+        assert reader.get(Knowledgebase, env["kb"]).chunk_num == 2
+    native = index_snapshot(env)
+    assert sorted(item["doc_id"] for item in native) == sorted(docs)
+    for key in ("b", "c"):
+        doc_id = env[key]
+        url = f"{env['base']}/api/v1/datasets/{env['kb']}/documents/{doc_id}/chunks"
+        response = requests.get(url, headers=_headers(env), timeout=30)
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+        chunks = response.json()["data"]["chunks"]
+        assert len(chunks) == 1 and "Original ingest " + key in chunks[0]["content"]
+        assert chunks[0]["id"] == next(row["id"] for row in native if row["doc_id"] == doc_id)

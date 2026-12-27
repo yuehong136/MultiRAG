@@ -50,3 +50,22 @@ func (d FileCommitDAO) Items(ctx context.Context, id string) ([]entity.FileCommi
 	err := d.DB.WithContext(ctx).Where("commit_id = ?", id).Order("file_id").Find(&result).Error
 	return result, err
 }
+
+// CompilationDatasets mirrors the production compiler's read policy. User
+// and tenant IDs need not match, including on privately owned datasets.
+func CompilationDatasets(db *gorm.DB, userID string) *gorm.DB {
+	return db.Model(&entity.Knowledgebase{}).
+		Where("status = ? AND permission IN ?", "1", []string{"me", "team"}).
+		Where(`EXISTS (SELECT 1 FROM t_ai_user_tenants m
+            WHERE m.tenant_id=t_ai_knowledgebases.tenant_id AND m.user_id=? AND m.status='1'
+            AND m.role IN ('owner','admin','normal')
+            AND (m.role IN ('owner','admin') OR t_ai_knowledgebases.created_by=? OR t_ai_knowledgebases.permission='team'))`, userID, userID)
+}
+
+// VisibleCompilationVersions binds both dataset and tenant in the SQL read.
+// A foreign or stale snapshot with the same file ID must never win the lookup.
+func VisibleCompilationVersions(db *gorm.DB, userID string) *gorm.DB {
+	visible := CompilationDatasets(db, userID).Select("1").
+		Where("t_ai_knowledgebases.id=t_ai_compilation_versions.kb_id AND t_ai_knowledgebases.tenant_id=t_ai_compilation_versions.tenant_id")
+	return db.Model(&entity.CompilationVersion{}).Where("EXISTS (?)", visible)
+}

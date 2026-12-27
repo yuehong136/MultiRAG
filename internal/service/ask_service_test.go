@@ -6,7 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"multirag/internal/entity"
 	"multirag/internal/entity/models"
+
+	"multirag/internal/common"
 )
 
 type answerTestDelta struct{ content, reasoning string }
@@ -17,7 +20,7 @@ type answerTestDriver struct {
 	consumed int
 }
 
-func (d *answerTestDriver) ChatStreamlyWithSender(_ string, _ []models.Message, _ *models.APIConfig, cfg *models.ChatConfig, send func(*string, *string) error) error {
+func (d *answerTestDriver) ChatStreamlyWithSender(_ string, _ []models.Message, _ *models.APIConfig, cfg *models.ChatConfig, _ *common.ModelUsage, send func(*string, *string) error) error {
 	for _, delta := range d.deltas {
 		d.consumed++
 		a, b := delta.content, delta.reasoning
@@ -99,5 +102,52 @@ func TestAfter10bbeAskRejectsActorAndInputBeforeDependencies(t *testing.T) {
 		if err := svc.Stream(context.Background(), "actor", req, nil); !errors.Is(err, ErrRetrievalArgument) {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestAskSummaryPrompt(t *testing.T) {
+	prompt, err := LoadPrompt("ask_summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, knowledge := range []string{"苹果公司生产手机", "Apple is a fruit.", "", "Paris – a name, a date, or a city"} {
+		rendered := RenderPrompt(prompt, map[string]interface{}{"knowledge": knowledge})
+		for _, want := range []string{knowledge, "partially relevant", "closest relevant content", "a name, date, or phrase", "completely irrelevant", "language of user's question", "DO NOT make things up"} {
+			if !strings.Contains(rendered, want) {
+				t.Errorf("missing %q", want)
+			}
+		}
+		if strings.Contains(rendered, "JUST SAY") || strings.Contains(rendered, "{{ knowledge }}") {
+			t.Fatal("fixed refusal or missing knowledge substitution")
+		}
+	}
+}
+
+func TestSummarySettingsPreserveRelatedQuestions(t *testing.T) {
+	for _, tc := range []struct {
+		config   entity.JSONMap
+		expected float64
+	}{
+		{nil, 0.1},
+		{entity.JSONMap{"llm_setting": map[string]any{}}, 0.1},
+		{entity.JSONMap{"llm_setting": map[string]any{"thinking": true}}, 0.1},
+		{entity.JSONMap{"llm_setting": map[string]any{"thinking": true, "temperature": 0.0}}, 0},
+	} {
+		got, err := summarySettings(tc.config)
+		if err != nil || got["temperature"] != tc.expected || got["thinking"] != false {
+			t.Fatal(got, err)
+		}
+	}
+	input := map[string]any{"thinking": true, "max_tokens": 256, "top_p": 0.4}
+	settings, err := summarySettings(entity.JSONMap{"llm_setting": input})
+	if err != nil || settings["max_tokens"] != 256 || settings["top_p"] != 0.4 || settings["thinking"] != false || input["thinking"] != true || len(settings) != 3 {
+		t.Fatal(settings, input, err)
+	}
+	if _, err := summarySettings(entity.JSONMap{"llm_setting": "invalid"}); !errors.Is(err, ErrSearchbotArgument) {
+		t.Fatal(err)
+	}
+	related, err := relatedQuestionsConfig(nil)
+	if err != nil || related["temperature"] != 0.9 || len(related) != 1 {
+		t.Fatal(related, err)
 	}
 }

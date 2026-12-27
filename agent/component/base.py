@@ -21,7 +21,7 @@ import os
 import re
 import time
 from abc import ABC
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 import pandas as pd
@@ -332,9 +332,12 @@ class ComponentParamBase(ABC):
 class ComponentBase(ABC):
     component_name: str
     thread_limiter = asyncio.Semaphore(int(os.environ.get("MAX_CONCURRENT_CHATS", 10)))
-    # Spaces between double braces belong to the reference. Preserve the surrounding prose.
-    variable_ref_patt = r"(?:\{+ *)?\{([a-zA-Z_:0-9]+@[A-Za-z0-9_.-][A-Za-z0-9_@.-]*|sys\.[A-Za-z0-9_.]+|env\.[A-Za-z0-9_.]+)\}(?: *\}+)?"
-    iteration_alias_patt = r"\{* *\{(item|index|result)\} *\}*"
+    # Accept spacing inside the reference or between braces. Keep surrounding prose intact.
+    variable_ref_patt = r"(?:\{+ *)?\{\s*([a-zA-Z_:0-9]+@[A-Za-z0-9_.-][A-Za-z0-9_@.-]*|sys\.[A-Za-z0-9_.]+|env\.[A-Za-z0-9_.]+)\s*\}(?: *\}+)?"
+    iteration_alias_patt = r"(?:\{+ *)?\{\s*(item|index|result)\s*\}(?: *\}+)?"
+    variable_ref_patt_re = re.compile(variable_ref_patt, flags=re.IGNORECASE | re.DOTALL)
+    iteration_alias_patt_re = re.compile(iteration_alias_patt, flags=re.IGNORECASE | re.DOTALL)
+    _input_ref_patt_re = re.compile(f"{variable_ref_patt}|{iteration_alias_patt}", flags=re.IGNORECASE | re.DOTALL)
 
     def __str__(self):
         """
@@ -458,11 +461,11 @@ class ComponentBase(ABC):
             # component before '@'. Check mixed templates first so a suffix
             # cannot accidentally become part of the output field name.
             if isinstance(v, str) and (elements := self.get_input_elements_from_text(v)):
-                match = re.fullmatch(f"{self.variable_ref_patt}|{self.iteration_alias_patt}", v)
+                match = self.variable_ref_patt_re.fullmatch(v) or self.iteration_alias_patt_re.fullmatch(v)
                 if match and v == v.strip():
                     _logger.debug("Resolving variable reference")
                     # A reference is a value, whereas a mixed template is text.
-                    self.set_input_value(var, elements[match.group(1) or match.group(2)]["value"])
+                    self.set_input_value(var, elements[match.group(1)]["value"])
                 else:
                     _logger.debug("Resolving text template: references=%d", len(elements))
                     self.set_input_value(var, self.string_format(v, {k: e["value"] for k, e in elements.items()}))
@@ -492,10 +495,21 @@ class ComponentBase(ABC):
         return f"{start}@{exp}" if start else None
 
     def _iter_input_references(self, txt: str) -> Iterator[tuple[re.Match[str], str]]:
-        for match in re.finditer(f"{self.variable_ref_patt}|{self.iteration_alias_patt}", txt, flags=re.IGNORECASE | re.DOTALL):
+        for match in self._input_ref_patt_re.finditer(txt):
             ref = match.group(1) or self._resolve_iteration_alias_ref(match.group(2))
             if ref:
                 yield match, ref
+
+    def _reference_input_form(self, references: Iterable[tuple[str, str]]) -> dict[str, dict[str, str]]:
+        """Describe saved references without trying to read any runtime values."""
+        form: dict[str, dict[str, str]] = {}
+        for key, ref in references:
+            if key in form or ref in {"sys.user_id", "sys.tenant_id"}:
+                continue
+            owner, sep, field = ref.partition("@")
+            name = f"{self._canvas.get_component_name(owner) or owner}@{field}" if sep else ref
+            form[key] = {"name": name, "type": "line"}
+        return form
 
     def get_input_elements_from_text(self, txt: str) -> dict[str, dict[str, Any]]:
         res = {}
@@ -559,15 +573,17 @@ class ComponentBase(ABC):
         cpn_nms = self._canvas.get_component(self._id)["downstream"]
         return cpn_nms
 
-    @staticmethod
-    def string_format(content: str, kv: dict[str, str]) -> str:
-        for n, v in kv.items():
+    @classmethod
+    def string_format(cls, content: str, kv: dict[str, Any]) -> str:
+        # A value may itself contain braces. Replace each source reference once.
+        def repl(match: re.Match[str]) -> str:
+            key = match.group(1) or match.group(2)
+            if key not in kv:
+                return match.group(0)
+            value = kv[key]
+            return str(value) if value is not None else ""
 
-            def repl(_match, val=v):
-                return str(val) if val is not None else ""
-
-            content = re.sub(r"\{%s\}" % re.escape(n), repl, content)
-        return content
+        return cls._input_ref_patt_re.sub(repl, content)
 
     def exception_handler(self):
         if not self._param.exception_method:

@@ -138,6 +138,8 @@ func (p *Parser) parseAdminCommand() (*Command, error) {
 		return p.parseAdminDeleteCommands()
 	case TokenShow:
 		return p.parseAdminShowCommands()
+	case TokenStats:
+		return p.parseAdminStatsCommands()
 	case TokenCreate:
 		return p.parseAdminCreateCommand()
 	case TokenDrop:

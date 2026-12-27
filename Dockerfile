@@ -46,11 +46,11 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # 配置 Locale 支持中文 (必须在安装其他软件包之前)
 RUN if [ "$NEED_MIRROR" == "1" ]; then \
-        # ca-certificates 尚未安装，先使用 HTTP 镜像，下一步安装 CA 后再切换 HTTPS。
+        # 先用 HTTP 镜像安装证书和语言包，下一层再切换 HTTPS。
         sed -i 's|http://archive.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources; \
         sed -i 's|http://security.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources; \
     fi && \
-    apt update && apt -y install locales && \
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates locales && \
     locale-gen zh_CN.UTF-8 && \
     locale-gen en_US.UTF-8 && \
     update-locale LANG=zh_CN.UTF-8 LC_ALL=zh_CN.UTF-8 && \
@@ -69,29 +69,19 @@ ENV LANG=zh_CN.UTF-8 \
 # Keep runtime libraries here; C-extension headers are installed in builder.
 # pkg-config/libjemalloc-dev are runtime inputs for entrypoint.sh task_exe.
 RUN --mount=type=cache,id=multirag_apt,target=/var/cache/apt,sharing=locked \
-    apt update && apt -y install ca-certificates && \
     if [ "$NEED_MIRROR" == "1" ]; then \
-        sed -i 's|http://archive.ubuntu.com/ubuntu|https://mirrors.aliyun.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources; \
-        sed -i 's|http://security.ubuntu.com/ubuntu|https://mirrors.aliyun.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources; \
         sed -i 's|http://mirrors.aliyun.com/ubuntu|https://mirrors.aliyun.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources; \
     fi && \
     rm -f /etc/apt/apt.conf.d/docker-clean && \
     echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache && \
-    apt update && \
-    apt install -y libglib2.0-0 libglx-mesa0 libgl1 && \
-    apt install -y pkg-config libicu74 libgdiplus && \
-    apt install -y default-jdk && \
-    apt install -y libatk-bridge2.0-0 && \
-    apt install -y libgtk-4-1 libnss3 xdg-utils libgbm1 libasound2t64 libxcomposite1 && \
-    apt install -y libjemalloc-dev && \
-    apt install -y gnupg unzip curl wget git vim less && \
-    apt install -y ghostscript && \
-    apt install -y pandoc && \
-    apt install -y texlive texlive-latex-extra texlive-xetex texlive-lang-chinese && \
-    apt install -y fonts-freefont-ttf fonts-noto-cjk && \
-    apt install -y postgresql-client && \
-    apt install -y fonts-wqy-zenhei fonts-wqy-microhei && \
-    apt install -y lsb-release libdatrie1 net-tools ffmpeg && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+        libglib2.0-0 libglx-mesa0 libgl1 pkg-config libicu74 libgdiplus default-jdk \
+        libatk-bridge2.0-0 libgtk-4-1 libnss3 xdg-utils libgbm1 libasound2t64 libxcomposite1 \
+        libjemalloc-dev gnupg unzip curl wget git vim less ghostscript pandoc \
+        texlive texlive-latex-extra texlive-xetex texlive-lang-chinese \
+        fonts-freefont-ttf fonts-noto-cjk fonts-wqy-zenhei fonts-wqy-microhei \
+        postgresql-client lsb-release libdatrie1 net-tools ffmpeg && \
     rm -rf /var/lib/apt/lists/*
 
 # Download resource from GitHub to /usr/share/infinity
@@ -223,8 +213,8 @@ WORKDIR /multirag
 
 # Build Python C extensions without inheriting the toolchain in production.
 RUN --mount=type=cache,id=multirag_apt,target=/var/cache/apt,sharing=locked \
-    apt update && \
-    apt install -y build-essential libpython3-dev libicu-dev libgbm-dev libdatrie-dev unixodbc-dev && \
+    apt-get update --fix-missing && \
+    apt-get install -y build-essential libpython3-dev libicu-dev libgbm-dev libdatrie-dev unixodbc-dev && \
     rm -rf /var/lib/apt/lists/*
 
 # install dependencies from uv.lock file
@@ -249,11 +239,12 @@ RUN --mount=type=cache,id=multirag_uv,target=/root/.cache/uv,sharing=locked \
     # Ensure pip is available in the venv for runtime package installation (fixes #12651)
     .venv/bin/python3 -m ensurepip --upgrade
 
-COPY .git /multirag/.git
-RUN version_info=$(git describe --tags --match=v* --first-parent --always); \
-    version_info="$version_info"; \
-    echo "MultiRAG version: $version_info"; \
-    echo $version_info > /multirag/VERSION
+# A linked worktree has a .git file pointing outside the build context.
+ARG MULTIRAG_VERSION
+RUN --mount=type=bind,source=.git,target=/multirag/.git \
+    version_info="${MULTIRAG_VERSION:-$(git describe --tags --match='v*' --first-parent --always)}" && \
+    test -n "$version_info" && \
+    printf '%s\n' "$version_info" > /multirag/VERSION
 
 # production stage
 FROM base AS production
@@ -272,6 +263,7 @@ ENV HF_ENDPOINT=https://hf-mirror.com \
     PYTHONIOENCODING=utf-8
 ENV VIRTUAL_ENV=/multirag/.venv
 COPY --from=builder ${VIRTUAL_ENV} ${VIRTUAL_ENV}
+COPY --from=builder /multirag/VERSION /multirag/VERSION
 ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
 ENV PYTHONPATH=/multirag/
 

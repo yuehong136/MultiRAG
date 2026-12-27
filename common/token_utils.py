@@ -46,6 +46,15 @@ def num_tokens_from_string(string: str) -> int:
         return 0
 
 
+def embedding_token_count(value: object, previous: int = 0) -> int:
+    """Check model or JSON usage before adding it to a document's INTEGER ledger."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0 or previous < 0 or value + previous > 2**31 - 1:
+        raise ValueError("Invalid embedding token consumption")
+    return previous + value
+
+
 def total_token_count_from_response(resp):
     """
     Extract token count from LLM response in various formats.
@@ -130,18 +139,29 @@ def chat_tokens_from_response(response: Any) -> ChatTokens:
     if usage is None:
         return ChatTokens(0)
 
-    def read(name: str) -> int:
-        value = usage.get(name) if isinstance(usage, dict) else getattr(usage, name, None)
-        if isinstance(value, (int, str)):
+    def read(*names: str) -> int | None:
+        for name in names:
+            value = usage.get(name) if isinstance(usage, dict) else getattr(usage, name, None)
+            if isinstance(value, bool) or not isinstance(value, (int, str)):
+                continue
             try:
-                return max(0, int(value))
+                count = int(value)
             except ValueError:
-                return 0
-        return 0
+                continue
+            if count >= 0:
+                return count
+        return None
 
-    prompt = read("prompt_tokens") or read("input_tokens") or read("promptTokens")
-    completion = read("completion_tokens") or read("output_tokens") or read("completionTokens")
-    return ChatTokens(read("total_tokens") or read("totalTokens") or (prompt + completion), prompt, completion)
+    prompt = read("prompt_tokens", "input_tokens", "promptTokens")
+    completion = read("completion_tokens", "output_tokens", "completionTokens")
+    total = read("total_tokens", "totalTokens")
+    if prompt is None and completion is None and total is None:
+        return ChatTokens(0)
+    # A reported zero is a real snapshot. Missing usage has no call to
+    # report and can still fall back to a content estimate in a stream.
+    tokens = ChatTokens(total or (prompt or 0) + (completion or 0), prompt or 0, completion or 0)
+    tokens.calls = 1
+    return tokens
 
 
 @dataclass

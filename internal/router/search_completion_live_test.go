@@ -6,9 +6,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -20,9 +22,12 @@ import (
 	"multirag/internal/utility"
 )
 
+const savedSummarySelector = "Qwen3-summary@test@OpenAI"
+
 type searchRuntime struct {
 	owner, dataset string
 	calls          atomic.Int32
+	failStream     atomic.Bool
 }
 
 func (p *searchRuntime) RetrievalTest(ctx context.Context, req *service.RetrievalTestRequest, actor string) (*service.RetrievalTestResponse, error) {
@@ -47,12 +52,27 @@ func (p *searchRuntime) GenerateRelatedQuestions(ctx context.Context, userID, qu
 	}
 	return nil, errors.New("unexpected related questions")
 }
-func (p *searchRuntime) Chat(ctx context.Context, owner string, selector any, messages []models.Message, config map[string]interface{}) (string, error) {
-	prompt, _ := messages[0].Content.(string)
-	if ctx.Err() != nil || owner != p.owner || selector != "saved-chat@OpenAI" || !strings.Contains(prompt, "evidence") {
-		return "", errors.New("incorrect model context")
+func (p *searchRuntime) StreamMindMap(ctx context.Context, owner string, selector any, messages []models.Message, send func(string) error) error {
+	deadline, ok := ctx.Deadline()
+	if !ok || time.Until(deadline) > 10*time.Minute || ctx.Err() != nil || owner != p.owner || selector != savedSummarySelector {
+		return errors.New("incorrect model context")
 	}
-	return "# Title\n## Branch\n- Leaf\n  - **Detail**", nil
+	if len(messages) != 2 || messages[0].Role != "system" || messages[1].Role != "user" || messages[1].Content != "Output:" {
+		return errors.New("incorrect message roles")
+	}
+	prompt, _ := messages[0].Content.(string)
+	if !strings.Contains(prompt, "evidence") {
+		return errors.New("missing retrieval evidence")
+	}
+	for _, delta := range []string{"<thi", "nk>\n# Hidden\n</think>\n```markdown\n# Title\n## Br", "anch\n- Leaf\n  - **Detail**\n```"} {
+		if err := send(delta); err != nil {
+			return err
+		}
+	}
+	if p.failStream.Load() {
+		return errors.New("stream failed after partial output")
+	}
+	return nil
 }
 
 func TestSavedSearchCompletionAndMindMapHTTP(t *testing.T) {
@@ -62,14 +82,62 @@ func TestSavedSearchCompletionAndMindMapHTTP(t *testing.T) {
 	}
 	live := "1"
 	id, kb := utility.GenerateUUID(), utility.GenerateUUID()
-	row := &entity.Search{ID: id, CreatedBy: f.owner, TenantID: f.owner, Name: "saved", Status: &live, SearchConfig: entity.JSONMap{"kb_ids": []string{kb}, "chat_id": "saved-chat@OpenAI", "top_k": 5, "vector_similarity_weight": 0}}
+	// PrepareCompletion verifies the selected datasets against the real DB
+	// before invoking the controlled retriever.
+	if err := f.DB.Create(&entity.Knowledgebase{ID: kb, TenantID: f.owner, CreatedBy: f.owner, Name: "owned", EmbdID: "none", Status: &live, ParserConfig: entity.JSONMap{}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	var generated atomic.Int32
+	vendor := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count := generated.Add(1)
+		var body map[string]any
+		if r.URL.Path != "/v1/chat/completions" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer fixture" || json.NewDecoder(r.Body).Decode(&body) != nil {
+			t.Error("invalid summary request")
+			http.Error(w, "invalid summary request", http.StatusBadRequest)
+			return
+		}
+		temperature := 0.0
+		if count == 3 {
+			temperature = 0.1
+		}
+		if body["model"] != "Qwen3-summary" || body["stream"] != true || body["enable_thinking"] != false || body["temperature"] != temperature {
+			t.Errorf("summary %d model=%v stream=%v thinking=%v temperature=%v", count, body["model"], body["stream"], body["enable_thinking"], body["temperature"])
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	catalog, err := models.NewProviderManager(filepath.Join(utility.GetProjectRoot(), "configs", "models"))
+	if err != nil || catalog.FindProvider("OpenAI") == nil {
+		t.Fatalf("load provider catalog: %v", err)
+	}
+	baseURL := vendor.URL + "/v1"
+	catalog.FindProvider("OpenAI").URL = map[string]string{"default": baseURL}
+	extra, err := service.EncodeProviderInstanceExtra("default", baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, instance, model := utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID()
+	const defaults = `{"max_tokens":4096,"thinking":true}`
+	for _, record := range []any{
+		&entity.TenantModelProvider{ID: provider, TenantID: f.owner, ProviderName: "OpenAI"},
+		&entity.TenantModelInstance{ID: instance, ProviderID: provider, InstanceName: "test", APIKey: "fixture", Status: "active", Extra: extra},
+		&entity.TenantModel{ID: model, ProviderID: provider, InstanceID: instance, ModelName: "Qwen3-summary", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: defaults},
+	} {
+		if err := f.DB.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.DB.Model(&entity.Tenant{}).Where("id = ?", f.owner).Update("llm_id", savedSummarySelector).Error; err != nil {
+		t.Fatal(err)
+	}
+	row := &entity.Search{ID: id, CreatedBy: f.owner, TenantID: f.owner, Name: "saved", Status: &live, SearchConfig: entity.JSONMap{"kb_ids": []string{kb}, "chat_id": savedSummarySelector, "llm_setting": map[string]any{"temperature": 0, "thinking": true}, "top_k": 5, "vector_similarity_weight": 0}}
 	if err := f.DB.Create(row).Error; err != nil {
 		t.Fatal(err)
 	}
 	probe := &searchRuntime{owner: f.owner, dataset: kb}
 	svc := service.NewSearchService()
 	f.router.searchHandler = handler.NewSearchHandler(svc, service.NewUserService())
-	f.router.searchHandler.SetCompletionDependencies(service.NewAskService(probe, service.NewModelProviderService()))
+	f.router.searchHandler.SetCompletionDependencies(service.NewAskService(probe, service.NewModelProviderServiceWithCatalog(catalog, nil)))
 	f.router.chatHandler.SetMindMapDependencies(svc, probe, probe)
 	f.router.SetSearchbotHandler(handler.NewSearchbotHandler(probe, probe))
 	app := gin.New()
@@ -126,12 +194,12 @@ func TestSavedSearchCompletionAndMindMapHTTP(t *testing.T) {
 		denied(send(path, "", maps))
 		denied(send(path, f.jwt, strings.Replace(maps, kb, "not-readable", 1)))
 	}
-	if probe.calls.Load() != 0 {
+	if probe.calls.Load() != 0 || generated.Load() != 0 {
 		t.Fatal("denied request reached search")
 	}
 	for _, path := range []string{base, strings.TrimSuffix(base, "s")} {
 		result := send(path, f.key, body)
-		if !strings.Contains(result, `"final":true`) || strings.Count(result, `"data":true`) != 1 {
+		if !strings.Contains(result, `"answer":"answer"`) || !strings.Contains(result, `"final":true`) || strings.Count(result, `"data":true`) != 1 {
 			t.Fatalf("expected SSE completion, got %s", result)
 		}
 	}
@@ -144,6 +212,14 @@ func TestSavedSearchCompletionAndMindMapHTTP(t *testing.T) {
 	if probe.calls.Load() != 4 {
 		t.Fatal("incorrect retrieval count")
 	}
+	probe.failStream.Store(true)
+	for path, token := range map[string]string{"chat/mindmap": f.jwt, "searchbots/mindmap": f.beta} {
+		result := send(path, token, maps)
+		denied(result)
+		if strings.Contains(result, "Title") || strings.Contains(result, "Hidden") {
+			t.Fatal("returned an incomplete mind map")
+		}
+	}
 	for _, conf := range []entity.JSONMap{{"kb_ids": []string{}}, {"kb_ids": nil}, {"kb_ids": []string{"foreign"}}} {
 		if err := f.DB.Model(row).Update("search_config", conf).Error; err != nil {
 			t.Fatal(err)
@@ -155,5 +231,9 @@ func TestSavedSearchCompletionAndMindMapHTTP(t *testing.T) {
 	}
 	if result := send(base, f.jwt, `{"question":"fallback","kb_ids":["`+kb+`"]}`); !strings.Contains(result, `"data":true`) {
 		t.Fatalf("missing body fallback: %s", result)
+	}
+	var stored string
+	if err := f.Read.QueryRow("SELECT extra FROM tenant_model WHERE id=$1", model).Scan(&stored); err != nil || stored != defaults || generated.Load() != 3 {
+		t.Fatal("unexpected summary traffic or changed model defaults", generated.Load(), err)
 	}
 }

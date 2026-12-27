@@ -79,4 +79,17 @@ func TestIngestionProgressScopeAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	verify("task", .5)
+
+	// A user cancellation can commit before the task stop is acknowledged.
+	// Late progress for the current attempt must leave that document untouched.
+	if err := db.Model(&entity.Document{}).Where("id=?", "doc").Updates(map[string]any{"run": entity.TaskStatusCancel, "progress": -1, "progress_msg": "stopped"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := logs.MirrorProgress("task", "doc", "retry", 2, "late"); err != nil {
+		t.Fatal(err)
+	}
+	var canceled entity.Document
+	if err := db.First(&canceled, "id=?", "doc").Error; err != nil || canceled.Run == nil || *canceled.Run != string(entity.TaskStatusCancel) || canceled.Progress != -1 || canceled.ProgressMsg == nil || *canceled.ProgressMsg != "stopped" {
+		t.Fatal("late progress overwrote cancellation", err, canceled)
+	}
 }

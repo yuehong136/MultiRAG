@@ -5,6 +5,8 @@ package parser
 import (
 	"archive/zip"
 	"bytes"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -21,6 +23,29 @@ func TestDOCXParser_ParseWithResult_CGOMinimalDocument(t *testing.T) {
 	if res.Markdown == "" {
 		t.Fatal("Markdown is empty; want parsed content")
 	}
+}
+
+func TestDOCXParserCGOSections(t *testing.T) {
+	p := NewDOCXParser()
+	p.ConfigureFromSetup(map[string]any{"output_format": "json"})
+	res := p.ParseWithResult("sample.docx", minimalDOCX(t, "Native heading"))
+	if res.Err != nil || res.OutputFormat != "json" || len(res.JSON) != 1 || res.JSON[0]["text"] != "Native heading" ||
+		res.File["backend"] != OfficeOxide || res.Office == nil || res.Office.Text == "" {
+		t.Fatalf("native JSON result: %+v", res)
+	}
+	dir := os.Getenv("MULTIRAG_OFFICE_FIXTURES")
+	if dir == "" {
+		t.Fatal("native extraction requires registered MULTIRAG_OFFICE_FIXTURES")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "sample.docx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample := p.ParseWithResult("sample.docx", data)
+	if sample.Err != nil || len(sample.JSON) < 1 || sample.JSON[0]["text"] == "" || sample.File["backend"] != OfficeOxide {
+		t.Fatalf("sample.docx: %v, sections=%d", sample.Err, len(sample.JSON))
+	}
+	t.Logf("sample.docx: native sections=%d", len(sample.JSON))
 }
 
 func minimalDOCX(t *testing.T, text string) []byte {

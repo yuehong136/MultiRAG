@@ -49,27 +49,25 @@
                                 "value": ""
                             }
                         },
-                        "setups": {
-                            "email": {
-                                "fields": [
-                                    "from",
-                                    "to",
-                                    "cc",
-                                    "bcc",
-                                    "date",
-                                    "subject",
-                                    "body",
-                                    "attachments"
-                                ],
-                                "output_format": "text",
-                                "preprocess": [
-                                    "main_content"
-                                ],
-                                "suffix": [
-                                    "eml",
-                                    "msg"
-                                ]
-                            }
+                        "email": {
+                            "fields": [
+                                "from",
+                                "to",
+                                "cc",
+                                "bcc",
+                                "date",
+                                "subject",
+                                "body",
+                                "attachments"
+                            ],
+                            "output_format": "text",
+                            "preprocess": [
+                                "main_content"
+                            ],
+                            "suffix": [
+                                "eml",
+                                "msg"
+                            ]
                         }
                     }
                 },
@@ -79,7 +77,7 @@
             },
             "TokenChunker:WarmBreadSmells": {
                 "downstream": [
-                    "Tokenizer:NiceWordsSpoken"
+                    "Extractor:AutoExtractDefault"
                 ],
                 "obj": {
                     "component_name": "TokenChunker",
@@ -126,8 +124,31 @@
                     }
                 },
                 "upstream": [
-                    "TokenChunker:WarmBreadSmells"
+                    "Extractor:AutoExtractDefault"
                 ]
+            },
+            "Extractor:AutoExtractDefault": {
+                "upstream": [
+                    "TokenChunker:WarmBreadSmells"
+                ],
+                "downstream": [
+                    "Tokenizer:NiceWordsSpoken"
+                ],
+                "obj": {
+                    "component_name": "Extractor",
+                    "params": {
+                        "field_name": "",
+                        "outputs": {
+                            "chunks": {
+                                "type": "Array<Object>",
+                                "value": []
+                            }
+                        },
+                        "auto_keywords": 0,
+                        "auto_questions": 0,
+                        "llm_id": ""
+                    }
+                }
             }
         },
         "globals": {
@@ -150,13 +171,17 @@
                     "targetHandle": "end"
                 },
                 {
-                    "data": {
-                        "isHovered": false
-                    },
-                    "id": "xy-edge__TokenChunker:WarmBreadSmellsstart-Tokenizer:NiceWordsSpokenend",
+                    "id": "xy-edge__TokenChunker:WarmBreadSmellsstart-Extractor:AutoExtractDefaultend",
                     "source": "TokenChunker:WarmBreadSmells",
+                    "target": "Extractor:AutoExtractDefault",
                     "sourceHandle": "start",
+                    "targetHandle": "end"
+                },
+                {
+                    "id": "xy-edge__Extractor:AutoExtractDefaultstart-Tokenizer:NiceWordsSpokenend",
+                    "source": "Extractor:AutoExtractDefault",
                     "target": "Tokenizer:NiceWordsSpoken",
+                    "sourceHandle": "start",
                     "targetHandle": "end"
                 }
             ],
@@ -294,6 +319,30 @@
                     "type": "chunkerNode"
                 },
                 {
+                    "id": "Extractor:AutoExtractDefault",
+                    "type": "contextNode",
+                    "position": {
+                        "x": 916.9952409420641,
+                        "y": 195.39629819663406
+                    },
+                    "data": {
+                        "label": "Extractor",
+                        "name": "Extractor_0",
+                        "form": {
+                            "field_name": "",
+                            "outputs": {
+                                "chunks": {
+                                    "type": "Array<Object>",
+                                    "value": []
+                                }
+                            },
+                            "auto_keywords": 0,
+                            "auto_questions": 0,
+                            "llm_id": ""
+                        }
+                    }
+                },
+                {
                     "data": {
                         "form": {
                             "fields": "text",
@@ -313,7 +362,7 @@
                         "width": 200
                     },
                     "position": {
-                        "x": 916.9952409420641,
+                        "x": 1216.9952409420641,
                         "y": 195.39629819663406
                     },
                     "sourcePosition": "right",

@@ -264,19 +264,12 @@ func (p *Parser) buildTextBoxes(ctx context.Context, pageImg image.Image,
 			sortCharsYFirstly(boxChars[i], util.MedianCharHeight(boxChars[i]))
 			lineBox := lyt.LineToTextBox(boxChars[i])
 			tb.Text = lineBox.Text
-			var garbledCnt, totalCnt int
-			for _, c := range boxChars[i] {
-				for _, r := range c.Text {
-					totalCnt++
-					if util.IsGarbledChar(string(r)) {
-						garbledCnt++
-					}
-				}
-			}
-			if totalCnt > 0 && float64(garbledCnt)/float64(totalCnt) >= 0.5 {
+			// PUA / unmapped-glyph garbage: re-OCR regardless of script.
+			if util.IsGarbledText(tb.Text, 0.5) {
 				tb.Text = ""
-			}
-			if tb.Text != "" && util.IsGarbledByFontEncoding(boxChars[i], 5) {
+			} else if tb.Text != "" && util.OcrCanRepresent(tb.Text) && util.IsGarbledByFontEncoding(boxChars[i], 5) {
+				// Font-encoding garbling, but skipped for a script the recogniser
+				// cannot spell -- OCR would only produce garbage.
 				tb.Text = ""
 			}
 		}

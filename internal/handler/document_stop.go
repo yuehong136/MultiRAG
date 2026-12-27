@@ -1,6 +1,8 @@
 package handler
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"encoding/json"
 	"errors"
 	"strings"
@@ -27,7 +29,7 @@ func (h *DocumentHandler) StopParseDocuments(c *gin.Context) {
 	if err == nil {
 		raw, ok := fields["document_ids"]
 		if !ok || json.Unmarshal(raw, &ids) != nil {
-			err = service.ErrInvalidDocumentStopRequest
+			err = docsvc.ErrInvalidDocumentStopRequest
 		}
 	}
 	if err != nil || len(ids) == 0 {
@@ -37,13 +39,13 @@ func (h *DocumentHandler) StopParseDocuments(c *gin.Context) {
 	count, err := h.documentService.StopParseDocuments(c.Request.Context(), datasetID, user.ID, ids)
 	if err != nil {
 		code = common.CodeServerError
-		if errors.Is(err, service.ErrDocumentDeleteForbidden) || errors.Is(err, service.ErrTaskForbidden) {
+		if errors.Is(err, docsvc.ErrDocumentDeleteForbidden) || errors.Is(err, service.ErrTaskForbidden) {
 			code = common.CodeForbidden
 		}
-		if errors.Is(err, service.ErrDocumentStopInactive) {
+		if errors.Is(err, docsvc.ErrDocumentStopInactive) {
 			code = common.CodeDataError
 		}
-		if errors.Is(err, service.ErrInvalidDocumentStopRequest) {
+		if errors.Is(err, docsvc.ErrInvalidDocumentStopRequest) {
 			code = common.CodeBadRequest
 		}
 		common.ResponseWithCodeData(c, code, nil, "Unable to accept document cancellation")

@@ -263,6 +263,11 @@ def _chat_template_request_options(options: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _response_tokens(response: Any) -> int:
+    snapshot = chat_tokens_from_response(response)
+    return snapshot if snapshot.calls else total_token_count_from_response(response) or 0
+
+
 class _StreamUsage:
     """Providers may send cumulative usage repeatedly, or only on the last chunk."""
 
@@ -271,10 +276,12 @@ class _StreamUsage:
         self.estimate = 0
 
     def observe(self, chunk: Any) -> None:
-        self.snapshot = chat_tokens_from_response(chunk) or self.snapshot
+        snapshot = chat_tokens_from_response(chunk)
+        if snapshot.calls:
+            self.snapshot = snapshot
 
     def count_content(self, chunk: Any, content: str, *, tool_round: bool = False) -> None:
-        if not self.snapshot:
+        if not self.snapshot.calls:
             count = total_token_count_from_response(chunk)
             if tool_round and count:
                 self.estimate = count
@@ -282,46 +289,72 @@ class _StreamUsage:
                 self.estimate += count or num_tokens_from_string(content)
 
     def total(self) -> ChatTokens:
-        return self.snapshot or ChatTokens(self.estimate)
+        return self.snapshot if self.snapshot.calls else ChatTokens(self.estimate)
 
 
 class _StreamedCalls:
-    """Join the fragments of each tool call. Later ones may omit its identity, never change it."""
+    """Reassemble indexed deltas without allowing a completed tool identity to change."""
 
-    def __init__(self) -> None:
-        self._slots: dict[int | None, Any] = {}
+    def __init__(self, tools: list[dict[str, Any]]) -> None:
+        self._names = {tool["function"]["name"] for tool in tools}
+        self._slots: dict[int, Any] = {}
         self._choice: int | None = None
         self._conflict = False
+        self._invalid_index = False
 
     def __bool__(self) -> bool:
-        return bool(self._slots)
-
-    def _settle(self, known: Any, value: Any) -> Any:
-        if known and value and known != value:
-            self._conflict = True
-        return known or value
+        return bool(self._slots) or self._conflict or self._invalid_index
 
     def add(self, choice: int, fragment: Any) -> None:
         if self._choice is None:
             self._choice = choice
-        elif choice != self._choice:
-            self._conflict = True
-        if fragment.index not in self._slots:
-            # Keep the SDK's own object. History and callbacks read it.
-            fragment.function.arguments = fragment.function.arguments or ""
-            self._slots[fragment.index] = fragment
+        index = getattr(fragment, "index", None)
+        if type(index) is not int or index < 0:
+            # Defer protocol errors until batch validation, outside the SDK retry loop.
+            self._invalid_index = True
             return
-        call = self._slots[fragment.index]
-        call.id = self._settle(call.id, fragment.id)
-        call.type = self._settle(getattr(call, "type", None), getattr(fragment, "type", None))
-        if fragment.function is not None:
-            call.function.name = self._settle(call.function.name, fragment.function.name)
-            call.function.arguments += fragment.function.arguments or ""
+        if choice != self._choice or getattr(fragment, "type", None) not in (None, "", "function"):
+            self._conflict = True
+            return
+        if index not in self._slots:
+            # Keep the SDK's own object. History and callbacks read it.
+            if fragment.function is not None:
+                fragment.function.arguments = fragment.function.arguments or ""
+            self._slots[index] = fragment
+            return
+        call = self._slots[index]
+        name = (call.function.name or "") if call.function is not None else ""
+        # IDs are opaque. Only join distinct parts while the function itself
+        # is still a prefix of a bound name; otherwise a change is ambiguous.
+        partial = name not in self._names and any(bound.startswith(name) for bound in self._names)
+        if fragment.id and fragment.id != call.id:
+            if call.id and not partial:
+                self._conflict = True
+            call.id = (call.id or "") + fragment.id
+        call.type = getattr(call, "type", None) or getattr(fragment, "type", None)
+        if fragment.function is None:
+            return
+        if call.function is None:
+            call.function = fragment.function
+            call.function.arguments = fragment.function.arguments or ""
+            return
+        part = fragment.function.name or ""
+        if part and (part != name or name not in self._names):
+            merged = name + part
+            if not partial or not any(bound.startswith(merged) for bound in self._names):
+                self._conflict = True
+            call.function.name = merged
+        call.function.arguments += fragment.function.arguments or ""
 
     def batch(self) -> list[Any]:
+        if self._invalid_index or self._slots.keys() != set(range(len(self._slots))):
+            raise ValueError("Missing or invalid streamed tool index")
         if self._conflict:
             raise ValueError("Conflicting tool call fragments")
-        return list(self._slots.values())
+        ordered = [self._slots[index] for index in range(len(self._slots))]
+        if any(call.function is None or call.function.name not in self._names for call in ordered):
+            raise ValueError("Incomplete or unbound streamed tool name")
+        return ordered
 
 
 class _ToolRun:
@@ -387,10 +420,13 @@ class _ToolRun:
                 # failures may occur after the operation actually took effect.
                 if not isinstance(exc, ToolError):
                     self.uncertain.add(signature)
-                logging.error("[ToolLoop] tool invocation failed")
+                logging.error("[Tool loop] Tool invocation failed.")
                 return call, name, {}, None, exc
 
-        logging.info("[ToolLoop] executing %d tool(s)", len(batch))
+        if any(error for *_, error in batch):
+            logging.info("[Tool loop] Rejected the batch before execution.")
+        else:
+            logging.info("[Tool loop] Processing %d tool call%s.", len(batch), "" if len(batch) == 1 else "s")
         tasks = [asyncio.create_task(invoke(slot, item)) for slot, item in enumerate(batch)]
         try:
             return list(await asyncio.gather(*tasks))
@@ -492,7 +528,10 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
         return self._terminal_error(e, error_code)
 
     def _verbose_tool_use(self, name: str, args: dict[str, Any], res: Any) -> str:
-        return "<tool_call>" + json.dumps({"name": name, "args": args, "result": str(res) if isinstance(res, Exception) else res}, ensure_ascii=False, indent=2) + "</tool_call>"
+        # LLMBundle removes this envelope for non-verbose consumers. JSON
+        # values must never be able to end the envelope or open a thought.
+        payload = json.dumps({"name": name, "args": args, "result": str(res) if isinstance(res, Exception) else res}, ensure_ascii=False, indent=2)
+        return "<tool_call>" + payload.replace("<", r"\u003c") + "</tool_call>"
 
     def bind_tools(self, toolcall_session: Any = None, tools: list[Any] | None = None) -> None:
         binding = resolve_tool_binding(toolcall_session, tools)
@@ -526,8 +565,9 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                         if turns is not None:
                             await turns.keep(turn, SavedChoice.of(response), [])
                         return ans + response, tokens.plus(count)
+                    logging.info("[Tool loop] Checking whether step %d needs tools.", turn + 1)
                     async with self._tool_response(run.history, conf, stream=False, allow_tools=True, chat_template_kwargs=chat_template_kwargs) as response:
-                        tokens = tokens.plus(chat_tokens_from_response(response) or total_token_count_from_response(response) or 0)
+                        tokens = tokens.plus(_response_tokens(response))
                         if not getattr(response, "choices", None) or not response.choices[0].message:
                             raise ValueError("500 response structure error.")
                         choice = response.choices[0]
@@ -542,6 +582,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
             reasoning = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None) or ""
             calls = getattr(message, "tool_calls", None)
             if not calls:
+                logging.info("[Tool loop] No tools requested at step %d.", turn + 1)
                 content = message.content or ""
                 if turns is not None:
                     await turns.keep(turn, SavedChoice.of(content, reasoning, finish_reason=choice.finish_reason), [])
@@ -586,7 +627,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
             while True:
                 # Only the unfinished model response is discarded on retry.
                 # Never re-emit even a reasoning fragment already handed out.
-                calls = _StreamedCalls()
+                calls = _StreamedCalls(self.tools)
                 reasoning = text = ""
                 interrupted = False
                 thinking = emitted = answered = False
@@ -601,6 +642,8 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                         calls.add(0, call)
                     break
                 try:
+                    if not summary:
+                        logging.info("[Tool loop] Checking whether step %d needs tools.", turn + 1)
                     async with self._tool_response(run.history, conf, stream=True, allow_tools=not summary, chat_template_kwargs=chat_template_kwargs) as response:
                         async for chunk in response:
                             usage.observe(chunk)
@@ -649,6 +692,8 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                     run.retries += 1
 
             if summary or not calls:
+                if not summary:
+                    logging.info("[Tool loop] No tools requested at step %d.", turn + 1)
                 if turns is not None:
                     await turns.keep(turn, SavedChoice.of(text, reasoning), [])
                 # A reasoning-only first turn may use the component's answer
@@ -658,11 +703,13 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                 yield tokens
                 return
             try:
-                batch = run.prepare(calls.batch(), interrupted=interrupted)
+                ordered = calls.batch()
+                batch = run.prepare(ordered, interrupted=interrupted)
                 if turns is not None:
-                    batch = await turns.keep(turn, SavedChoice.of(text, reasoning, calls.batch()), batch)
-                for _, name, args, _, _ in batch:
-                    yield self._verbose_tool_use(name, args, "Begin to call...")
+                    batch = await turns.keep(turn, SavedChoice.of(text, reasoning, ordered), batch)
+                for _, name, _, _, error in batch:
+                    if error is None:
+                        yield self._verbose_tool_use(name, {}, "Running tool...")
                 results = await run.execute(self.toolcall_session, batch, partial(turns.call, turn) if turns is not None else None)
                 self._append_history_batch(run.history, results, reasoning_content=reasoning if self._need_reasoning_content_back() else None)
                 for _, name, args, result, err in results:
@@ -837,7 +884,7 @@ class Base(_AsyncToolChat):
         request_options = _chat_template_request_options({**gen_conf, **kwargs})
         response = await self.async_client.chat.completions.create(model=self.model_name, messages=history, **request_options)
 
-        tokens = chat_tokens_from_response(response) or total_token_count_from_response(response) or 0
+        tokens = _response_tokens(response)
         if not response.choices or not response.choices[0].message or not response.choices[0].message.content:
             return "", tokens
         ans = response.choices[0].message.content.strip()
@@ -1618,6 +1665,19 @@ class FuturMixChat(Base):
         super().__init__(key, model_name, base_url or "https://futurmix.ai/v1", **kwargs)
 
 
+def _aliyun_tool_choice(model_name: str, history: list[dict[str, Any]], configured: Any) -> Any:
+    """Avoid reissuing an automatic Flash call after receiving this turn's results."""
+    if isinstance(configured, dict) or (isinstance(configured, str) and configured.strip().lower() not in {"", "auto"}):
+        return configured
+    if model_name.rsplit("/", 1)[-1].strip().lower().startswith("qwen-flash"):
+        for message in reversed(history):
+            if message.get("role") == "user":
+                break
+            if message.get("role") == "tool" and message.get("tool_call_id"):
+                return "none"
+    return "auto"
+
+
 class LiteLLMBase(_AsyncToolChat):
     _FACTORY_NAME = [
         "Tongyi-Qianwen",
@@ -1766,7 +1826,7 @@ class LiteLLMBase(_AsyncToolChat):
 
         completion_args = self._construct_completion_args(history=history, stream=False, tools=False, **{**gen_conf, **kwargs})
         async with self._completion(completion_args) as response:
-            tokens = chat_tokens_from_response(response) or total_token_count_from_response(response) or 0
+            tokens = _response_tokens(response)
             if not response.choices or not response.choices[0].message or not response.choices[0].message.content:
                 return "", tokens
             ans = response.choices[0].message.content.strip()
@@ -1867,12 +1927,10 @@ class LiteLLMBase(_AsyncToolChat):
                 }
             )
         if tools and self.tools:
-            completion_args.update(
-                {
-                    "tools": self.tools,
-                    "tool_choice": "auto",
-                }
-            )
+            choice = "auto"
+            if self.provider in {SupportedLiteLLMProvider.Tongyi_Qianwen, SupportedLiteLLMProvider.Dashscope}:
+                choice = _aliyun_tool_choice(self.model_name, history, kwargs.get("tool_choice"))
+            completion_args.update(tools=self.tools, tool_choice=choice)
         if self.provider in FACTORY_DEFAULT_BASE_URL:
             completion_args.update({"api_base": self.base_url})
         elif self.provider == SupportedLiteLLMProvider.Bedrock:

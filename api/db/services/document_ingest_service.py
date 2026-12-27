@@ -26,7 +26,7 @@ from api.db.services.document_task_service import accounted_tokens, base_task_di
 from api.db.services.document_update_effects import apply_update_sql, apply_update_store, restore_update_effects, sql_row_version
 from api.db.services.file2document_service import File2DocumentService
 from api.db.services.task_service import _task_queue_payload, prepare_parse_tasks, reuse_prev_task_chunks
-from api.utils.document_parser_mode import document_pipeline_digest, resolve_pipeline_id
+from api.utils.document_parser_mode import document_pipeline_digest, media_parser, resolve_pipeline_id
 from api.utils.document_update_contract import DocumentUpdateError
 from common import settings
 from common.constants import MAXIMUM_TASK_PAGE_NUMBER, RetCode
@@ -518,7 +518,7 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
                     process_begin_at=datetime.now(),
                     progress_msg="Previous parsing results reused." if all_reused else "Task is queued...",
                 )
-            if run == "1" and doc.parser_id == "table" and not doc.chunk_num:
+            if run == "1" and doc.parser_id == "table" and not doc.chunk_num and not media_parser(doc.type, doc.name or ""):
                 db.refresh(kb, with_for_update=True)
                 completed_document = db.scalar(select(Document.id).where(Document.kb_id == kb.id, Document.run == "3").limit(1))
                 if completed_document is None:
@@ -590,9 +590,8 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
                     db.execute(delete(Task).where(Task.doc_id == doc.id))
                 values.update(chunk_num=0, token_num=0, process_duration=0)
             _set_document(db, doc, kb, values)
-            previous_groups = compilation_group_ids(original_doc["parser_config"])
-            current_groups = compilation_group_ids(values.get("parser_config", doc.parser_config))
-            if clear or obsolete or (run == "1" and values.get("run") == "1") or previous_groups != current_groups or values.get("status") == "0":
+            # Selecting templates configures the next parse. Keep the current results until then.
+            if clear or obsolete or (run == "1" and values.get("run") == "1") or values.get("status") == "0":
                 retired = detach_compilation(db, kb.tenant_id, kb.id, doc.id)
                 if retired:
                     compilation_scope = (kb.tenant_id, kb.id, kb.name)

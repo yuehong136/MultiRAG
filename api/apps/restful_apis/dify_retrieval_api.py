@@ -28,6 +28,8 @@ from common.constants import LLMType, RetCode
 from common.metadata_utils import convert_conditions, meta_filter
 from core.app.tag import label_question
 
+logger = logging.getLogger(__name__)
+
 
 class DifyRetrievalRoute(APIRoute):
     """Keep Dify's error envelope for validation and identity failures."""
@@ -242,6 +244,22 @@ class RetrievalResponse(BaseModel):
 # ============================================================================
 
 
+def _dify_id(value: object) -> str:
+    if isinstance(value, (list, tuple)) and len(value) == 1:
+        value = value[0]
+    return value if isinstance(value, str) else ""
+
+
+def _scoped_chunks(chunks: list[dict[str, Any]], kb_id: str, selected: set[str] | None) -> list[dict[str, Any]]:
+    """Parents may replace a child but cannot introduce another source document."""
+    result = []
+    for chunk in chunks:
+        doc_id = _dify_id(chunk.get("doc_id"))
+        if doc_id and _dify_id(chunk.get("kb_id")) == kb_id and (selected is None or doc_id in selected):
+            result.append({**chunk, "kb_id": kb_id, "doc_id": doc_id})
+    return result
+
+
 async def _run_retrieval(
     request_data: RetrievalRequest,
     db: Session,
@@ -269,16 +287,14 @@ async def _run_retrieval(
             )
 
         if not KnowledgebaseService.accessible(db, kb_id, tenant_id):
-            logging.warning("Dify retrieval access denied: tenant_id=%s knowledge_id=%s", tenant_id, kb_id)
+            logger.warning("Dify retrieval access denied: tenant_id=%s knowledge_id=%s", tenant_id, kb_id)
             return JSONResponse(status_code=403, content={"error_code": int(RetCode.AUTHENTICATION_ERROR), "error_msg": "No authorization for this knowledge base."})
-
-        metas = DocMetadataService.get_flatted_meta_by_kbs(db, [kb_id])
 
         # Resolve an active filter before any model, chunk or graph work.
         # An empty match set is final; a sentinel ID can still trigger KG IO.
-        filters = convert_conditions(metadata_condition)
         if metadata_condition:
-            doc_ids = meta_filter(metas, filters, (metadata_condition or {}).get("logic", "and"))
+            metas = DocMetadataService.get_flatted_meta_by_kbs(db, [kb_id])
+            doc_ids = meta_filter(metas, convert_conditions(metadata_condition), metadata_condition.get("logic", "and"))
             if not doc_ids:
                 return RetrievalResponse()
 
@@ -306,11 +322,19 @@ async def _run_retrieval(
             rank_feature=label_question(db, question, [kb]),
             search_mode=search_mode_dict,
         )
-        ranks["chunks"] = settings.retriever.retrieval_by_children(ranks["chunks"], [kb.tenant_id])
+        hits = _scoped_chunks(ranks["chunks"], kb_id, set(doc_ids) if metadata_condition else None)
+        source_ids = {hit["doc_id"] for hit in hits}
+        parents = settings.retriever.retrieval_by_children(hits, [kb.tenant_id]) if hits else []
+        chunks = _scoped_chunks(parents, kb_id, source_ids)
 
-        # KG aggregates have no SQL document; keep only this trusted synthetic
-        # result exempt from the ordinary source-document existence check.
-        kg_chunk: dict[str, Any] | None = None
+        # The index can lag a move or deletion, even during parent lookup.
+        ids = list(dict.fromkeys(chunk["doc_id"] for chunk in chunks))
+        documents = DocumentService.get_by_ids(db, ids, cols=["id", "kb_id", "status"]) if ids else []
+        live = {doc.id for doc in documents if doc.kb_id == kb_id and doc.status == "1"}
+        matched = [doc_id for doc_id in ids if doc_id in live]
+        metadata_map = DocMetadataService.get_metadata_for_documents(db, matched, kb_id) if matched else {}
+
+        records: list[RetrievalRecord] = []
         # 知识图谱增强检索
         if use_kg:
             kg_chat_config = get_tenant_default_model_by_type(db, kb.tenant_id, LLMType.CHAT)
@@ -321,24 +345,21 @@ async def _run_retrieval(
                 embd_mdl,
                 LLMBundle(db, kb.tenant_id, kg_chat_config),
             )
-            if kg_result.get("content_with_weight"):
-                kg_chunk = kg_result
-                ranks["chunks"].insert(0, kg_result)
+            if kg_result.get("content_with_weight") and _dify_id(kg_result.get("kb_id", kb_id)) == kb_id:
+                records.append(
+                    RetrievalRecord(
+                        content=kg_result["content_with_weight"],
+                        score=kg_result.get("similarity", 1.0),
+                        title=kg_result.get("docnm_kwd", ""),
+                        metadata={"doc_id": "", "document_id": ""},
+                    )
+                )
 
-        # 构建响应
-        chunks = ranks.get("chunks", [])
-        chunk_doc_ids = list(dict.fromkeys(chunk["doc_id"] for chunk in chunks if chunk.get("doc_id")))
-        existing_doc_ids = {doc.id for doc in DocumentService.get_by_ids(db, chunk_doc_ids)}
-        metadata_map = DocMetadataService.get_metadata_for_documents(db, chunk_doc_ids, kb_id)
-
-        records: list[RetrievalRecord] = []
         for chunk in chunks:
-            doc_id = chunk.get("doc_id", "")
-            if doc_id not in existing_doc_ids and not (chunk is kg_chunk and not doc_id):
+            doc_id = chunk["doc_id"]
+            if doc_id not in live:
                 continue
-            chunk.pop("vector", None)  # 移除向量数据
-
-            meta = dict(metadata_map.get(doc_id, {})) if doc_id in existing_doc_ids else {}
+            meta = dict(metadata_map.get(doc_id, {}))
             meta["doc_id"] = doc_id
             # Dify expects metadata.document_id for external retrieval sources.
             meta["document_id"] = doc_id
@@ -360,7 +381,7 @@ async def _run_retrieval(
                 error_msg="未找到文档块，请检查文档块状态",
                 retcode=RetCode.NOT_FOUND,
             )
-        logging.exception("检索过程中发生错误: %s", e)
+        logger.exception("Dify retrieval failed")
         return build_error_result(
             error_msg=error_msg,
             retcode=RetCode.SERVER_ERROR,

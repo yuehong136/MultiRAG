@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import html
+import json
 import logging
+import math
 import os
 import re
 from collections.abc import Callable, Iterable
@@ -58,8 +61,9 @@ ParseResult = tuple[list[Section], list[TablePayload]]
 
 def _as_float(value: Any) -> float | None:
     try:
-        return float(value)
-    except Exception:
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -90,7 +94,7 @@ def _bbox_from_element(el: dict[str, Any]) -> _BBox | None:
 
 def _iter_elements(node: Any) -> Iterable[dict[str, Any]]:
     if isinstance(node, dict):
-        if "type" in node and ("content" in node or "text" in node or "cells" in node):
+        if "type" in node and any(key in node for key in ("content", "text", "cells", "table_cells", "html", "html_content")):
             yield node
         for v in node.values():
             yield from _iter_elements(v)
@@ -113,18 +117,118 @@ def _element_text(el: dict[str, Any]) -> str:
         for c in cells:
             if not isinstance(c, dict):
                 continue
-            row = c.get("row") or c.get("row_index") or 0
-            rows.setdefault(int(row), []).append(str(c.get("content") or c.get("text") or ""))
+            raw_row = c.get("row")
+            if raw_row is None:
+                raw_row = c.get("row_index")
+            try:
+                row = int(raw_row) if raw_row is not None else 0
+            except (TypeError, ValueError, OverflowError):
+                row = 0
+            rows.setdefault(row, []).append(str(c.get("content") or c.get("text") or ""))
         return "\n".join(" | ".join(v) for _, v in sorted(rows.items()))
     return ""
 
 
 def _element_html(el: dict[str, Any]) -> str:
     for key in ("html", "html_content"):
-        v = el.get(key)
-        if isinstance(v, str) and v.strip():
-            return v
-    return ""
+        value = el.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    cells = el.get("table_cells")
+    if not isinstance(cells, list) or not cells:
+        return ""
+    try:
+        rows, cols = int(el["num_rows"]), int(el["num_cols"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return ""
+    # Index only actual cells. Remote dimensions and spans must never control
+    # a dense allocation or a walk over empty coordinates.
+    grid: dict[int, dict[int, tuple[int, int, str]]] = {}
+    for cell in cells:
+        if not isinstance(cell, dict):
+            continue
+        try:
+            row = int(cell.get("start_row_offset_idx") or 0)
+            col = int(cell.get("start_col_offset_idx") or 0)
+            row_span = max(1, int(cell.get("row_span") or 1))
+            col_span = max(1, int(cell.get("col_span") or 1))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if 0 <= row < rows and 0 <= col < cols:
+            value = cell.get("text")
+            text = html.escape(str(value) if value is not None else "")
+            grid.setdefault(row, {})[col] = (min(rows - row, row_span), min(cols - col, col_span), text)
+    if not grid:
+        return ""
+    rendered = []
+    occupied: list[tuple[int, int, int]] = []
+    for row, items in sorted(grid.items()):
+        occupied = [span for span in occupied if row < span[0]]
+        parts = []
+        next_col = 0
+        for col, (row_span, col_span, text) in sorted(items.items()):
+            if col < next_col or any(left <= col < right for _, left, right in occupied):
+                continue
+            attrs = ""
+            if row_span > 1:
+                attrs += f' rowspan="{row_span}"'
+                occupied.append((row + row_span, col, col + col_span))
+            if col_span > 1:
+                attrs += f' colspan="{col_span}"'
+            next_col = col + col_span
+            parts.append(f"<td{attrs}>{text}</td>")
+        rendered.append("<tr>" + "".join(parts) + "</tr>")
+    return "<table>" + "".join(rendered) + "</table>"
+
+
+def _extract_docling_prov(item: dict[str, Any], page_heights: dict[int, float] | None = None) -> tuple[int | None, list[float] | None]:
+    prov = item.get("prov")
+    if not isinstance(prov, list) or not prov or not isinstance(prov[0], dict):
+        return None, None
+    box = prov[0].get("bbox")
+    page = _as_float(prov[0].get("page_no"))
+    if not isinstance(box, dict) or page is None or page < 1 or not page.is_integer():
+        return None, None
+    left, top, right, bottom = (_as_float(box.get(key)) for key in ("l", "t", "r", "b"))
+    if left is None or top is None or right is None or bottom is None:
+        return None, None
+    page_no = int(page)
+    height = (page_heights or {}).get(page_no)
+    if height is not None and str(box.get("coord_origin", "TOPLEFT")).upper() != "BOTTOMLEFT":
+        top, bottom = height - top, height - bottom
+    return page_no, [left, bottom, right, top]
+
+
+def _normalize_docling_response(doc: dict[str, Any], page_heights: dict[int, float] | None = None) -> list[dict[str, Any]]:
+    """Adapt the structured conversion result to the existing element/crop path."""
+    elements = []
+    for collection in ("texts", "tables", "pictures"):
+        items = doc.get(collection)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            data = item.get("data")
+            if not isinstance(data, dict):
+                data = item
+            if collection == "texts":
+                label = str(item.get("label") or "text").lower()
+                if label in {"page_header", "page_footer"}:
+                    continue
+                element: dict[str, Any] = {"type": label, "text": item.get("text", "")}
+            elif collection == "tables":
+                element = {"type": "table"}
+                for key in ("table_cells", "num_rows", "num_cols", "html", "html_content", "cells", "text"):
+                    if key in data or key in item:
+                        element[key] = data.get(key, item.get(key))
+            else:
+                element = {"type": "picture", "content": data.get("description") or item.get("caption", "")}
+            page_no, bounds = _extract_docling_prov(item, page_heights)
+            if page_no is not None and bounds is not None:
+                element.update(page_number=page_no, bounding_box=bounds)
+            elements.append(element)
+    return elements
 
 
 class OpenDataLoaderParser(RAGFlowPdfParser):
@@ -189,12 +293,12 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
         # Guard: only emit a crop tag when the page was actually rendered.
         if not self.page_images or bbox.page_no <= 0 or len(self.page_images) < bbox.page_no:
             return ""
-        x0, x1 = bbox.x0, bbox.x1
-        # OpenDataLoader bbox uses PDF coordinate space (origin bottom-left).
-        # Convert to image-space (origin top-left) by subtracting from page height.
-        _, page_height = self.page_images[bbox.page_no - 1].size
-        top = page_height - bbox.y1
-        bott = page_height - bbox.y0
+        width, page_height = self.page_images[bbox.page_no - 1].size
+        x0, x1 = max(0.0, bbox.x0), min(width, bbox.x1)
+        top = max(0.0, page_height - bbox.y1)
+        bott = min(page_height, page_height - bbox.y0)
+        if x1 <= x0 or bott <= top:
+            return ""
         return f"@@{bbox.page_no}\t{x0:.1f}\t{x1:.1f}\t{top:.1f}\t{bott:.1f}##"
 
     @staticmethod
@@ -273,10 +377,10 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
             return None, ""
         page_img = self.page_images[idx]
         W, H = page_img.size
-        x0 = max(0.0, min(float(bbox.x0), W - 1))
-        y0 = max(0.0, min(float(H - bbox.y1), H - 1))
-        x1 = max(x0 + 1.0, min(float(bbox.x1), W))
-        y1 = max(y0 + 1.0, min(float(H - bbox.y0), H))
+        x0, y0 = max(0.0, bbox.x0), max(0.0, H - bbox.y1)
+        x1, y1 = min(float(W), bbox.x1), min(float(H), H - bbox.y0)
+        if int(x1) <= int(x0) or int(y1) <= int(y0):
+            return None, ""
         try:
             crop = page_img.crop((int(x0), int(y0), int(x1), int(y1))).convert("RGB")
         except Exception:
@@ -306,6 +410,8 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
 
             if el_type == OpenDataLoaderContentType.TABLE.value:
                 html = _element_html(el) or _element_text(el)
+                if not html.strip():
+                    continue
                 img = None
                 positions = ""
                 if bbox:
@@ -357,6 +463,8 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
         page_from: int = 0,
         page_to: int = MAXIMUM_PAGE_NUMBER,
     ) -> ParseResult:
+        if isinstance(binary, BytesIO):
+            binary = binary.getvalue()
         source = binary if binary is not None else filepath
         self.outlines = extract_pdf_outlines(source)
         if page_from or page_to != MAXIMUM_PAGE_NUMBER:
@@ -372,8 +480,7 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
         # runs inside the opendataloader service container.
         try:
             if binary is not None:
-                src = BytesIO(binary) if isinstance(binary, (bytes, bytearray)) else binary
-                self.__images__(src, zoomin=1)
+                self.__images__(binary, zoomin=1)
             else:
                 self.__images__(str(filepath), zoomin=1)
         except Exception as e:
@@ -381,9 +488,11 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
 
         self.page_from = page_from
 
+        page_heights = {i + 1: float(img.size[1]) for i, img in enumerate(self.page_images) if img is not None}
+
         # Read PDF bytes for the multipart upload
         if binary is not None:
-            pdf_bytes = binary if isinstance(binary, (bytes, bytearray)) else binary.getvalue()
+            pdf_bytes = binary
         else:
             with open(filepath, "rb") as fh:
                 pdf_bytes = fh.read()
@@ -393,7 +502,7 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
         if callback:
             callback(0.1, f"[OpenDataLoader] Sending '{filename}' to service")
 
-        form_data: dict[str, str] = {}
+        form_data: dict[str, str] = {"to_formats": '["json", "md"]'}
         if hybrid:
             form_data["hybrid"] = hybrid
         if image_output:
@@ -405,10 +514,10 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
         last_exc: Exception | None = None
         for attempt in range(1, 4):
             try:
-                self.logger.info(f"[OpenDataLoader] POST {self.api_url}/file_parse for '{filename}' (attempt {attempt})")
+                self.logger.info(f"[OpenDataLoader] POST {self.api_url}/v1/convert/file for '{filename}' (attempt {attempt})")
                 resp = requests.post(
-                    url=f"{self.api_url}/file_parse",
-                    files={"file": (filename, pdf_bytes, "application/pdf")},
+                    url=f"{self.api_url}/v1/convert/file",
+                    files={"files": (filename, pdf_bytes, "application/pdf")},
                     data=form_data,
                     headers=headers,
                     timeout=self.timeout,
@@ -425,21 +534,40 @@ class OpenDataLoaderParser(RAGFlowPdfParser):
         if callback:
             callback(0.7, "[OpenDataLoader] Processing response")
 
-        # Service response structure:
-        # {
-        #   "json_doc": {...} | null,   # structured parse tree (preferred)
-        #   "md_text":  "..." | null    # markdown fallback when json_doc is absent
-        # }
-        json_doc = result.get("json_doc")
-        md_text = result.get("md_text")
+        json_doc = None
+        md_text = None
+        if isinstance(result, dict):
+            if str(result.get("status", "")).lower() in {"failed", "failure", "error"}:
+                raise RuntimeError("[OpenDataLoader] Document conversion failed")
+            document = result.get("document")
+            if not isinstance(document, dict):
+                document = {}
+            inner = document.get("json_content")
+            if isinstance(inner, str):
+                try:
+                    inner = json.loads(inner)
+                except ValueError:
+                    self.logger.warning("[OpenDataLoader] Invalid json_content; checking fallback formats")
+                    inner = None
+            for candidate in (inner, document, result):
+                if isinstance(candidate, dict) and any(isinstance(candidate.get(name), list) for name in ("texts", "tables", "pictures")):
+                    json_doc = _normalize_docling_response(candidate, page_heights)
+                    break
+            if json_doc is None:
+                json_doc = result.get("json_doc")
+            md_text = document.get("md_content") or result.get("md_text")
+        elif isinstance(result, str):
+            md_text = result
 
         sections: list[Section] = []
         tables: list[TablePayload] = []
         if json_doc is not None:
             sections, tables = self._transfer_from_json(json_doc, parse_method=parse_method)
-        if not sections and md_text:
+        if not sections and not tables and isinstance(md_text, str) and md_text.strip():
             sections = self._sections_from_markdown(md_text, parse_method=parse_method)
 
+        if not sections and not tables:
+            raise RuntimeError("[OpenDataLoader] No parsed content")
         if callback:
             callback(1.0, f"[OpenDataLoader] Done. Sections: {len(sections)}, Tables: {len(tables)}")
 

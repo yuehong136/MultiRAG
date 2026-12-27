@@ -4,6 +4,7 @@ import random
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from types import ModuleType
 from typing import Any
 
 import xxhash
@@ -83,6 +84,24 @@ class DocumentService(CommonService):
             return set()
         ids = list(dict.fromkeys(doc_ids))
         return set((await db.scalars(select(cls.model.id).where(cls.model.id.in_(ids)))).all())
+
+    @classmethod
+    async def get_live_source_ids_async(cls, db: AsyncSession, reader_id: str, tenant_id: str, kb_id: str, doc_ids: list[str]) -> set[str]:
+        """Recheck published references against the current dataset owner and reader."""
+        if not doc_ids:
+            return set()
+        stmt = (
+            select(cls.model.id)
+            .join(Knowledgebase, Knowledgebase.id == cls.model.kb_id)
+            .where(
+                cls.model.id.in_(doc_ids),
+                cls.model.kb_id == kb_id,
+                cls.model.status == StatusEnum.VALID.value,
+                Knowledgebase.tenant_id == tenant_id,
+                KnowledgebaseService._visibility_and_status_filter(reader_id),
+            )
+        )
+        return set((await db.scalars(stmt)).all())
 
     def __init__(self):
         super().__init__(Document)
@@ -1406,9 +1425,11 @@ class DocumentService(CommonService):
         return PARSER_FACTORY.get(parser_id, naive)
 
     @classmethod
-    def _resolve_parser_for_filename(cls, filename: str, requested_parser_id: str | None):
+    def _resolve_parser_for_filename(cls, filename: str, requested_parser_id: str | None) -> tuple[ModuleType, str]:
         allowed = cls._get_allowed_parsers_for_filename(filename)
         if requested_parser_id:
+            if "naive" in allowed:
+                allowed.add("general")
             if requested_parser_id not in allowed:
                 raise ValueError(f"Unsupported parser_id '{requested_parser_id}' for file '{filename}'. Allowed: {sorted(allowed)}")
             return cls._get_module_by_parser_id(requested_parser_id), requested_parser_id
@@ -2095,6 +2116,7 @@ class DocumentService(CommonService):
                     select(
                         cls.model.id,
                         cls.model.kb_id,
+                        cls.model.parser_id,
                         cls.model.token_num,
                         cls.model.chunk_num,
                         cls.model.thumbnail,
@@ -2188,6 +2210,9 @@ class DocumentService(CommonService):
                 # another document at the same address keeps this object alive.
                 if doc_row["location"] and not file_row["shared_object"]:
                     orphan_file_payloads.append(OrphanFilePayload(file_id=file_id, bucket=doc_row["kb_id"], location=doc_row["location"]))
+
+            if doc_row["parser_id"] == ParserType.TABLE:
+                KnowledgebaseService.refresh_table_parser_fields(db, doc_row["kb_id"], doc_id, {})
 
             deleted_document = db.execute(sa_delete(cls.model).where(cls.model.id == doc_id))
             if not deleted_document.rowcount:
@@ -2399,7 +2424,7 @@ class DocumentService(CommonService):
         return query.all()
 
     @classmethod
-    def get_unfinished_docs(cls, db: Session):
+    def get_unfinished_docs(cls, db: Session) -> list[dict[str, Any]]:
         # Subquery: doc_ids with unfinished tasks
         unfinished_task_query = select(Task.doc_id).where(Task.progress >= 0, Task.progress < 1).scalar_subquery()
 
@@ -2412,6 +2437,9 @@ class DocumentService(CommonService):
             or_(cls.model.run.is_(None), cls.model.run != TaskStatus.CANCEL.value),
             or_(
                 and_(cls.model.progress < 1, cls.model.progress > 0),
+                # Canonical ingestion starts at zero. A short task can finish
+                # before the first poll and disappear from unfinished_task_query.
+                and_(cls.model.run == TaskStatus.RUNNING.value, cls.model.progress == 0, select(Task.id).where(Task.doc_id == cls.model.id).exists()),
                 cls.model.id.in_(unfinished_task_query),  # including unfinished tasks like GraphRAG, RAPTOR and Mindmap
                 and_(cls.model.progress == -1, cls.model.run == TaskStatus.FAIL.value, cls.model.id.in_(docs_with_non_failed_tasks)),  # re-sync failed docs with recoverable tasks
             ),
@@ -2559,10 +2587,6 @@ class DocumentService(CommonService):
     def accessible(cls, db: Session, doc_id: str, user_id: str) -> bool:
         kb_id = db.scalar(select(cls.model.kb_id).where(cls.model.id == doc_id, cls.model.status == StatusEnum.VALID.value))
         return kb_id is not None and KnowledgebaseService.accessible(db, kb_id, user_id)
-
-    @classmethod
-    def accessible4deletion(cls, db: Session, doc_id: str, user_id: str) -> bool:
-        return cls.accessible(db, doc_id, user_id)
 
     @classmethod
     def get_embd_id(cls, db: Session, doc_id: str) -> str | None:

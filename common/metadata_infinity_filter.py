@@ -34,12 +34,19 @@ def build_infinity_filter(filters: list[dict[str, Any]], logic: str, kb_ids: lis
         raise ValueError("Unsupported metadata filter logic")
     scope = "kb_id IN (" + ", ".join(_sql_string(kb_id) for kb_id in dict.fromkeys(kb_ids)) + ")"
     clauses: list[str] = []
+    keys: set[str] = set()
     for condition in filters:
         key = condition.get("key")
         if not isinstance(key, str) or not _KEY.fullmatch(key):
             if logic == "or":
                 return scope
             continue
+        # Infinity 0.7 loses rows with one missing JSON path even when the
+        # other side of an OR is true. Keep the authorized KB scope and let
+        # the source matcher evaluate the disjunction on each complete row.
+        keys.add(key)
+        if logic == "or" and len(keys) > 1:
+            return scope
         path = "'$." + key + "'"
         clause = f"JSON_EXTRACT_STRING(meta_fields, {path}) != 'null'"
         value = condition.get("value")
@@ -50,7 +57,10 @@ def build_infinity_filter(filters: list[dict[str, Any]], logic: str, kb_ids: lis
                 literals = ["'true'" if item is True else "'false'" if item is False else repr(item) for item in value]
                 clause = "(" + " OR ".join(f"JSON_CONTAINS(meta_fields, {path}, {literal})" for literal in dict.fromkeys(literals)) + ")"
         clauses.append(clause)
-    return scope if not clauses else scope + " AND (" + (" AND " if logic == "and" else " OR ").join(clauses) + ")"
+    if not clauses:
+        return scope
+    operator = " AND " if logic == "and" else " OR "
+    return scope + " AND (" + operator.join(clauses) + ")"
 
 
 def iter_infinity_metadata(connector: Any, index_name: str, kb_ids: list[str], filters: list[dict[str, Any]] | None = None, logic: str = "and") -> Iterator[tuple[str, dict[str, Any]]]:

@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"multirag/internal/common"
 )
 
 type ReplicateModel struct {
@@ -307,7 +309,7 @@ func (r *ReplicateModel) start(name string, api *APIConfig, messages []Message, 
 	return prediction, endpoint, err
 }
 
-func (r *ReplicateModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig) (*ChatResponse, error) {
+func (r *ReplicateModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	local, cancel := modelCallConfig(api)
 	defer cancel()
 	prediction, origin, err := r.start(name, local, messages, config, false)
@@ -325,7 +327,7 @@ func (r *ReplicateModel) ChatWithMessages(name string, messages []Message, api *
 	return &ChatResponse{Answer: &answer}, nil
 }
 
-func (r *ReplicateModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, sender func(*string, *string) error) error {
+func (r *ReplicateModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	if sender == nil || config != nil && config.Stream != nil && !*config.Stream {
 		return fmt.Errorf("replicate: sender is required and stream must be true")
 	}

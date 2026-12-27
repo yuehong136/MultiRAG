@@ -44,11 +44,40 @@ func NewAuthHandler() *AuthHandler {
 // Validates that the user is authenticated and is a superuser (admin)
 func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// The logout handler records authenticated requests. Authentication
+		// failures stop here, before the handler can see them.
+		if c.Request.Method == http.MethodPost && c.FullPath() == "/api/v1/auth/logout" {
+			audit := startAuthOperation("logout")
+			defer func() {
+				if c.IsAborted() && c.GetString("user_id") == "" {
+					audit.code = common.CodeUnauthorized
+					if c.Writer.Status() == http.StatusForbidden {
+						audit.code = common.CodeForbidden
+					}
+					audit.finish(c)
+				}
+			}()
+		}
+		upload := c.Request.Method == http.MethodPost && c.FullPath() == "/api/v1/agents/:agent_id/upload"
+		attachment := c.Request.Method == http.MethodGet && c.FullPath() == "/api/v1/agents/attachments/:attachment_id/download"
+		if attachment {
+			c.Header("Cache-Control", "no-store")
+			c.Header("X-Content-Type-Options", "nosniff")
+		}
 		token := c.GetHeader("Authorization")
 		if token == "" || len(c.Request.Header.Values("Authorization")) != 1 {
 			common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, common.CodeUnauthorized, nil, "Missing Authorization header")
 			c.Abort()
 			return
+		}
+
+		if attachment || upload {
+			parts := strings.Fields(token)
+			if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.Contains(parts[1], ",") {
+				common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, common.CodeUnauthorized, nil, "Invalid access token")
+				c.Abort()
+				return
+			}
 		}
 
 		// Get user by access token; fall back to API token authentication
@@ -57,6 +86,24 @@ func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 		if err != nil || code != common.CodeSuccess || user == nil || user.ID == "" {
 			authViaAPIToken = true
 			user, code, err = h.userService.GetUserByAPIToken(token)
+			// Scope beta credentials to these two exact file routes. The
+			// upload authorizes its path owner before parsing multipart data.
+			if (attachment || upload) && (err != nil || code != common.CodeSuccess || user == nil) {
+				agentID := c.Param("agent_id")
+				if attachment {
+					query := c.Request.URL.Query()
+					if len(query["agent_id"]) == 1 && len(query["session_id"]) == 1 && query.Get("session_id") != "" {
+						agentID = query.Get("agent_id")
+					}
+				}
+				if agentID != "" {
+					user, code, err = h.userService.GetUserByBotToken(token, "", agentID)
+					if err == nil && code == common.CodeSuccess && user != nil {
+						c.Set("bot_beta", true)
+						authViaAPIToken = false
+					}
+				}
+			}
 			if err != nil || code != common.CodeSuccess || user == nil || user.ID == "" {
 				common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, common.CodeUnauthorized, nil, "Invalid access token")
 				c.Abort()

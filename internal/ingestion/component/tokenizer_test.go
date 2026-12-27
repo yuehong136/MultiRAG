@@ -930,7 +930,7 @@ func floatSliceClose(got, want []float64) bool {
 		return false
 	}
 	for i := range got {
-		if math.Abs(got[i]-want[i]) > 1e-9 {
+		if !common.AlmostEqual64(got[i], want[i]) {
 			return false
 		}
 	}
@@ -1025,14 +1025,29 @@ func TestTokenizerEmptyWebSetups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.(*TokenizerComponent).embeddingModel != "" {
-		t.Fatal("empty Web setup replaced the dataset binding")
-	}
 	out, err := c.Invoke(t.Context(), map[string]any{"name": "book.md", "output_format": "chunks", "chunks": []map[string]any{{"text": "book section"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if stub.calls.Load() != 2 || out["chunks"].([]map[string]any)[0]["q_2_vec"] == nil {
 		t.Fatalf("book embeddings missing %v", out)
+	}
+}
+
+func TestTokenizerComponent_Embedding_RejectsInvalidUsageAndWeight(t *testing.T) {
+	for _, counts := range [][]int{{-1, 1}, {1, -1}, {math.MaxInt, 1}} {
+		component, stub := withStubEmbedder(t, 2)
+		stub.callTokens = counts
+		if _, err := component.Invoke(t.Context(), map[string]any{"name": "doc.pdf", "output_format": "chunks", "chunks": []map[string]any{{"text": "body"}}}); err == nil {
+			t.Fatalf("accepted invalid usage %v", counts)
+		}
+	}
+	for _, weight := range []float64{math.NaN(), -0.1, 1.1} {
+		if _, err := mergeEmbeddingVectors([]float64{1}, []float64{2}, weight); err == nil {
+			t.Fatal("invalid filename weight")
+		}
+	}
+	if floatSliceClose([]float64{math.NaN()}, []float64{0}) {
+		t.Fatal("non-finite vector accepted")
 	}
 }

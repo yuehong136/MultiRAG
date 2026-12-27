@@ -3,6 +3,8 @@
 package router
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -67,7 +69,7 @@ func newDatasetHTTPTest(t *testing.T, stores ...engine.DocEngine) *datasetHTTPTe
 	old := dao.DB
 	dao.DB = appDB
 	t.Cleanup(func() { dao.DB = old })
-	if err := appDB.AutoMigrate(&entity.User{}, &entity.UserTenant{}, &entity.Tenant{}, &entity.APIToken{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.Task{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}, &entity.File{}, &entity.File2Document{}, &entity.TenantLLM{}, &entity.TenantModel{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}); err != nil {
+	if err := appDB.AutoMigrate(&entity.User{}, &entity.UserTenant{}, &entity.Tenant{}, &entity.APIToken{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.Task{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}, &entity.File{}, &entity.File2Document{}, &entity.TenantLLM{}, &entity.TenantModel{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.UserCanvas{}); err != nil {
 		t.Fatal(err)
 	}
 	reader, err := sql.Open("pgx", raw)
@@ -75,7 +77,7 @@ func newDatasetHTTPTest(t *testing.T, stores ...engine.DocEngine) *datasetHTTPTe
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { reader.Close() })
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	state := local.GetAdminStatus()
@@ -83,7 +85,7 @@ func newDatasetHTTPTest(t *testing.T, stores ...engine.DocEngine) *datasetHTTPTe
 	t.Cleanup(func() { local.SetAdminStatus(state.Status, state.Reason) })
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	(&Router{authHandler: handler.NewAuthHandler(), datasetsHandler: handler.NewDatasetsHandler(service.NewDatasetService(), stores...), chunkHandler: handler.NewChunkHandler(chunk.NewChunkService(stores...), service.NewUserService())}).Setup(app)
+	(&Router{authHandler: handler.NewAuthHandler(), datasetsHandler: handler.NewDatasetsHandler(datasetsvc.NewDatasetService(), stores...), chunkHandler: handler.NewChunkHandler(chunk.NewChunkService(stores...), service.NewUserService())}).Setup(app)
 	live := httptest.NewServer(app)
 	t.Cleanup(live.Close)
 	owner := strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -128,22 +130,27 @@ func (f *datasetHTTPTest) request(t *testing.T, method, path, body, token string
 func TestUpdateDatasetHTTPAndSQL(t *testing.T) {
 	f := newDatasetHTTPTest(t)
 	active := "1"
+	// A partial edit of the same parser must preserve the saved chunk size.
+	if err := f.db.Model(&entity.Knowledgebase{}).Where("id=?", f.kb).Update("parser_id", "book").Error; err != nil {
+		t.Fatal(err)
+	}
 	other := strings.ReplaceAll(uuid.NewString(), "-", "")
 	link := strings.ReplaceAll(uuid.NewString(), "-", "")
-	f.add(t, &entity.Knowledgebase{ID: other, TenantID: f.owner, CreatedBy: f.owner, Name: "Taken", Status: &active}, &entity.Connector{ID: link, TenantID: f.owner, Name: "feed", Config: entity.JSONMap{"sync_deleted_files": true}})
+	f.add(t, &entity.Knowledgebase{ID: other, TenantID: f.owner, CreatedBy: f.owner, Name: "Taken", Status: &active}, &entity.Connector{ID: link, TenantID: f.owner, Name: "feed", PruneFreq: 60, Config: entity.JSONMap{"sync_deleted_files": true}})
 	f.request(t, "PUT", f.kb, "{}", "", 401, false)
 	f.request(t, "PUT", f.kb, `{"name":"taken"}`, f.owner, 200, false)
 	f.request(t, "PUT", f.kb, `{"name":"bad","connectors":[{"id":"other"}]}`, f.owner, 200, false)
 	f.request(t, "PUT", f.kb, `{"ext":{"tenant_id":"other"}}`, f.owner, 200, false)
-	f.request(t, "PUT", f.kb, `{"chunk_method":"bogus"}`, f.owner, 200, false)
+	f.request(t, "PUT", f.kb, `{"chunk_method":"book"}`, f.owner, 200, false)
+	f.request(t, "PUT", f.kb, `{"parser_id":"bogus"}`, f.owner, 200, false)
 	f.request(t, "PUT", f.kb, `{"embedding_model":"unregistered@instance@OpenAI"}`, f.owner, 200, false)
 	var before string
 	if err := f.reader.QueryRow("select name from t_ai_knowledgebases where id=$1", f.kb).Scan(&before); err != nil || before != "original" {
 		t.Fatal(before, err)
 	}
 	f.add(t, &entity.TenantModelProvider{ID: link, TenantID: f.owner, ProviderName: "OpenAI"}, &entity.TenantModelInstance{ID: link, ProviderID: link, InstanceName: "scratch", APIKey: "unused", Status: "active"})
-	data := f.request(t, "PUT", f.kb, `{"name":"  Renamed  ","permission":"team","language":"","description":"","pagerank":0,"chunk_method":"book","embedding_model":"text-embedding-3-small@scratch@OpenAI","parser_config":{"parent_child":{"use_parent_child":true},"ext":{"delimiter":"abc"}},"ext":{"vector_similarity_weight":0},"connectors":[{"id":"`+link+`","auto_parse":"0"}]}`, f.owner, 200, true)["data"].(map[string]any)
-	if data["name"] != "Renamed" || data["chunk_method"] != "book" || data["embedding_model"] != "text-embedding-3-small@scratch@OpenAI" || data["vector_similarity_weight"] != float64(0) || len(data["connectors"].([]any)) != 1 {
+	data := f.request(t, "PUT", f.kb, `{"name":"  Renamed  ","permission":"team","language":"","description":"","pagerank":0,"parser_id":"book","embedding_model":"text-embedding-3-small@scratch@OpenAI","parser_config":{"parent_child":{"use_parent_child":true},"ext":{"delimiter":"abc"}},"ext":{"vector_similarity_weight":0},"connectors":[{"id":"`+link+`","auto_parse":"0"}]}`, f.owner, 200, true)["data"].(map[string]any)
+	if data["name"] != "Renamed" || data["parser_id"] != "book" || data["chunk_method"] != nil || data["embedding_model"] != "text-embedding-3-small@scratch@OpenAI" || data["vector_similarity_weight"] != float64(0) || len(data["connectors"].([]any)) != 1 {
 		t.Fatal(data)
 	}
 	var name, auto string
@@ -154,6 +161,10 @@ func TestUpdateDatasetHTTPAndSQL(t *testing.T) {
 	if err != nil || json.Unmarshal(raw, &cfg) != nil || cfg["chunk_token_num"] != float64(91) || cfg["enable_children"] != true || cfg["delimiter"] != "abc" || auto != "0" || name != "Renamed" || scheduled != 2 {
 		t.Fatal(name, cfg, auto, scheduled, err)
 	}
+	var kinds int
+	if err = f.reader.QueryRow("select count(distinct task_type) from t_ai_sync_logs where kb_id=$1 and connector_id=$2 and task_type in ('sync','prune')", f.kb, link).Scan(&kinds); err != nil || kinds != 2 {
+		t.Fatal(kinds, err)
+	}
 	f.request(t, "PUT", f.kb, `{"connectors":[]}`, f.owner, 200, true)
 	if err = f.reader.QueryRow("select count(*) from t_ai_sync_logs where kb_id=$1 and status='2'", f.kb).Scan(&scheduled); err != nil || scheduled != 2 {
 		t.Fatal(scheduled, err)
@@ -162,7 +173,7 @@ func TestUpdateDatasetHTTPAndSQL(t *testing.T) {
 	foreign.request(t, "PUT", f.kb, `{"name":"foreign"}`, foreign.owner, 200, false)
 }
 
-func initDatasetQueue(t *testing.T) *redisengine.RedisClient {
+func initDatasetQueue(t *testing.T) *redisengine.Client {
 	t.Helper()
 	port, err := strconv.Atoi(os.Getenv("MULTIRAG_DATASET_REDIS_PORT"))
 	if err != nil {
@@ -376,12 +387,16 @@ func TestDatasetUpdateAccessAndModelBindings(t *testing.T) {
 	kind, name, key := "embedding", "text-embedding-3-small", "scratch"
 	binding := &entity.TenantLLM{TenantID: f.owner, LLMName: &name, LLMFactory: "OpenAI", Status: "1", APIKey: &key, ModelType: &kind}
 	selector := name + "@OpenAI"
-	f.add(t, binding)
+	canvasID := strings.ReplaceAll(uuid.NewString(), "-", "")
+	f.add(t, binding, &entity.UserCanvas{ID: canvasID, UserID: f.owner, CanvasCategory: "dataflow_canvas", DSL: entity.JSONMap{"components": map[string]any{
+		"File":     map[string]any{"obj": map[string]any{"component_name": "File", "params": map[string]any{}}, "downstream": []string{"Parser:1"}},
+		"Parser:1": map[string]any{"obj": map[string]any{"component_name": "Parser", "params": map[string]any{"pdf": map[string]any{"output_format": "html"}}}},
+	}}})
 	if err := f.db.Model(&entity.Knowledgebase{}).Where("id=?", f.kb).Updates(map[string]any{"embd_id": selector, "tenant_embd_id": fmt.Sprint(binding.ID)}).Error; err != nil {
 		t.Fatal(err)
 	}
-	data := f.request(t, "PUT", f.kb, `{"embedding_model":"`+selector+`","pipeline_id":"ABCDEF0123456789ABCDEF0123456789"}`, f.owner, 200, true)["data"].(map[string]any)
-	if data["embedding_model"] != selector || data["pipeline_id"] != "abcdef0123456789abcdef0123456789" || len(data["connectors"].([]any)) != 0 || data["name"] != "original" || data["tenant_id"] != f.owner {
+	data := f.request(t, "PUT", f.kb, `{"embedding_model":"`+selector+`","pipeline_id":"`+strings.ToUpper(canvasID)+`"}`, f.owner, 200, true)["data"].(map[string]any)
+	if data["embedding_model"] != selector || data["pipeline_id"] != canvasID || len(data["connectors"].([]any)) != 0 || data["name"] != "original" || data["tenant_id"] != f.owner {
 		t.Fatal(data)
 	}
 	var id sql.NullInt64

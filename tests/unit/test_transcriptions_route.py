@@ -6,8 +6,11 @@ ASR 同步 HTTP 在工作线程执行；流式：同步 ASR 流经线程池逐�
 
 import sys
 import threading
+from collections.abc import Iterator
+from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 from api.db.services.llm_service import LLMBundle
 
@@ -101,3 +104,55 @@ def test_transcriptions_surfaces_model_config_error(client, monkeypatch):
     body = resp.json()
     assert body["code"] != 0
     assert "No default speech2text model" in body["message"]
+
+
+def test_transcriptions_multipart_finishes_after_partial_only_driver(client: TestClient, asr_stubs: type[_FakeASRBundle]) -> None:
+    response = client.post("/api/v1/chat/audio/transcription", files={"file": ("a.wav", b"RIFFfakewav", "audio/wav")}, data={"stream": "true"})
+    assert response.status_code == 200
+    assert response.text.splitlines() == [
+        'data: {"event": "partial", "text": "t0"}',
+        "",
+        'data: {"event": "partial", "text": "t1"}',
+        "",
+        'data: {"event": "done", "text": "[DONE]"}',
+        "",
+    ]
+
+
+@pytest.mark.parametrize("form_stream", [False, True])
+@pytest.mark.parametrize("failure", ["explicit", "exception", "empty"])
+def test_transcriptions_failed_stream_never_completes(client: TestClient, asr_stubs: type[_FakeASRBundle], monkeypatch: pytest.MonkeyPatch, form_stream: bool, failure: str) -> None:
+    def broken(self: _FakeASRBundle, audio: str) -> Iterator[dict[str, str]]:
+        if failure == "empty":
+            return
+        yield {"event": "delta", "text": "first"}
+        if failure == "exception":
+            raise RuntimeError("provider details")
+        yield {"event": "error", "text": "provider details"}
+
+    monkeypatch.setattr(asr_stubs, "stream_transcription", broken)
+    url = "/api/v1/chat/audio/transcription" + ("" if form_stream else "?stream=true")
+    response = client.post(url, files={"file": ("a.wav", b"RIFFfakewav", "audio/wav")}, data={"stream": "true"} if form_stream else {})
+    assert response.status_code == 200
+    expected = []
+    if failure != "empty":
+        kind = "partial" if form_stream else "delta"
+        expected.append(f'data: {{"event": "{kind}", "text": "first"}}')
+    expected.append('data: {"event": "error", "text": "Speech recognition failed"}')
+    assert response.text.split("\n\n") == [*expected, ""]
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [(LookupError("model configuration details"), "No default speech2text model is available."), (RuntimeError("provider details"), "Speech recognition is unavailable")],
+)
+def test_transcriptions_masks_model_lookup_details(client: TestClient, monkeypatch: pytest.MonkeyPatch, error: Exception, message: str) -> None:
+    def unavailable(*args: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(_route_module(), "get_tenant_default_model_by_type", unavailable)
+    response = _post_audio(client)
+    assert response.status_code == 200
+    assert response.json()["code"] != 0
+    assert response.json()["message"] == message
+    assert str(error) not in response.text

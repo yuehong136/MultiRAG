@@ -1,6 +1,10 @@
 package models
 
-import "time"
+import (
+	"time"
+
+	"multirag/internal/common"
+)
 
 // AstraflowModel implements hosted chat, discovery, embeddings, reranking and speech.
 type AstraflowModel struct{ *openAIChatDriver }
@@ -17,15 +21,15 @@ func NewAstraflowModel(urls map[string]string, suffix URLSuffix) *AstraflowModel
 
 var _ ModelDriver = (*AstraflowModel)(nil)
 
-func (a *AstraflowModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (a *AstraflowModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(a.httpClient, a.BaseURL, a.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{rejectNonzeroCode: true})
 }
 
-func (a *AstraflowModel) Rerank(name *string, query string, documents []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (a *AstraflowModel) Rerank(name *string, query string, documents []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return rerankHTTP(a.httpClient, a.BaseURL, a.URLSuffix.Rerank, name, query, documents, api, config, nil)
 }
 
-func (a *AstraflowModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig) (*TTSResponse, error) {
+func (a *AstraflowModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
 	body, format, err := speechInput(name, text, config)
 	if err != nil {
 		return nil, err

@@ -31,25 +31,31 @@ package component
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
+	"multirag/internal/agent/runtime"
 	"multirag/internal/storage"
 	"multirag/internal/utility"
 
 	iow "multirag/internal/agent/component/io"
 )
 
-const componentNameDocsGenerator = "DocsGenerator"
+const (
+	componentNameDocsGenerator = "DocsGenerator"
+	componentNameDocGenerator  = "DocGenerator"
+)
 
 // Default font size for the rendered documents. Plan §2.11.3 row 21
 // mandates a minimum of 12pt for accessibility; we default to 12.
 const defaultDocsFontSize = 12
 
-// Default font families; Phase 5 will register a real TTF asset.
+// Default font family names for document styling.
 const (
 	defaultPDFFontFamily  = "Noto Sans CJK SC"
 	defaultDOCXFontFamily = "Noto Sans CJK SC"
@@ -69,15 +75,16 @@ var validOutputFormats = map[string]bool{
 
 // docsGeneratorParam is the static DSL param surface.
 type docsGeneratorParam struct {
-	OutputFormat   string `json:"output_format"`
-	Content        string `json:"content"`
-	Filename       string `json:"filename"`
-	HeaderText     string `json:"header_text"`
-	FooterText     string `json:"footer_text"`
-	WatermarkText  string `json:"watermark_text"`
-	AddPageNumbers bool   `json:"add_page_numbers"`
-	AddTimestamp   bool   `json:"add_timestamp"`
-	FontSize       int    `json:"font_size"`
+	OutputFormat                 string `json:"output_format"`
+	Content                      string `json:"content"`
+	Filename                     string `json:"filename"`
+	HeaderText                   string `json:"header_text"`
+	FooterText                   string `json:"footer_text"`
+	WatermarkText                string `json:"watermark_text"`
+	AddPageNumbers               bool   `json:"add_page_numbers"`
+	AddTimestamp                 bool   `json:"add_timestamp"`
+	FontSize                     int    `json:"font_size"`
+	IncludeDownloadInfoInContent bool   `json:"include_download_info_in_content"`
 }
 
 // Update copies a fresh params map into the receiver.
@@ -96,11 +103,17 @@ func (p *docsGeneratorParam) Update(conf map[string]any) error {
 	}
 	if v, ok := stringFrom(conf, "header_text"); ok {
 		p.HeaderText = v
+	} else if v, ok := stringFrom(conf, "header"); ok {
+		p.HeaderText = v
 	}
 	if v, ok := stringFrom(conf, "footer_text"); ok {
 		p.FooterText = v
+	} else if v, ok := stringFrom(conf, "footer"); ok {
+		p.FooterText = v
 	}
 	if v, ok := stringFrom(conf, "watermark_text"); ok {
+		p.WatermarkText = v
+	} else if v, ok := stringFrom(conf, "watermark"); ok {
 		p.WatermarkText = v
 	}
 	if v, ok := boolFrom(conf, "add_page_numbers"); ok {
@@ -117,6 +130,9 @@ func (p *docsGeneratorParam) Update(conf map[string]any) error {
 		p.FontSize = v
 	} else {
 		p.FontSize = defaultDocsFontSize
+	}
+	if v, ok := boolFrom(conf, "include_download_info_in_content"); ok {
+		p.IncludeDownloadInfoInContent = v
 	}
 	return nil
 }
@@ -149,15 +165,16 @@ func (p *docsGeneratorParam) Check() error {
 // AsDict returns the param as a plain map.
 func (p *docsGeneratorParam) AsDict() map[string]any {
 	return map[string]any{
-		"output_format":    p.OutputFormat,
-		"content":          p.Content,
-		"filename":         p.Filename,
-		"header_text":      p.HeaderText,
-		"footer_text":      p.FooterText,
-		"watermark_text":   p.WatermarkText,
-		"add_page_numbers": p.AddPageNumbers,
-		"add_timestamp":    p.AddTimestamp,
-		"font_size":        p.FontSize,
+		"output_format":                    p.OutputFormat,
+		"content":                          p.Content,
+		"filename":                         p.Filename,
+		"header_text":                      p.HeaderText,
+		"footer_text":                      p.FooterText,
+		"watermark_text":                   p.WatermarkText,
+		"add_page_numbers":                 p.AddPageNumbers,
+		"add_timestamp":                    p.AddTimestamp,
+		"font_size":                        p.FontSize,
+		"include_download_info_in_content": p.IncludeDownloadInfoInContent,
 	}
 }
 
@@ -186,9 +203,14 @@ func (d *DocsGenerator) Name() string { return d.name }
 // content / filename are honored.
 func (d *DocsGenerator) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
 	param := d.param
-	if v, ok := stringFrom(inputs, "content"); ok && v != "" {
-		param.Content = v
+	content, err := resolveDocsGeneratorContent(ctx, param.Content, inputs)
+	if err != nil {
+		return nil, fmt.Errorf("DocsGenerator: %w", err)
 	}
+	if strings.TrimSpace(content) == "" {
+		return nil, fmt.Errorf("DocsGenerator: content is empty")
+	}
+	param.Content = content
 	if v, ok := stringFrom(inputs, "filename"); ok && v != "" {
 		param.Filename = v
 	}
@@ -196,7 +218,11 @@ func (d *DocsGenerator) Invoke(ctx context.Context, inputs map[string]any) (map[
 		param.OutputFormat = v
 	}
 	for key, dest := range map[string]*string{"header_text": &param.HeaderText, "footer_text": &param.FooterText, "watermark_text": &param.WatermarkText} {
-		if value, present := inputs[key]; present {
+		value, present := inputs[key]
+		if !present {
+			value, present = inputs[strings.TrimSuffix(key, "_text")]
+		}
+		if present {
 			text, ok := value.(string)
 			if !ok {
 				return nil, &ParamError{Field: key, Reason: "must be a string"}
@@ -204,7 +230,7 @@ func (d *DocsGenerator) Invoke(ctx context.Context, inputs map[string]any) (map[
 			*dest = text
 		}
 	}
-	for key, dest := range map[string]*bool{"add_page_numbers": &param.AddPageNumbers, "add_timestamp": &param.AddTimestamp} {
+	for key, dest := range map[string]*bool{"add_page_numbers": &param.AddPageNumbers, "add_timestamp": &param.AddTimestamp, "include_download_info_in_content": &param.IncludeDownloadInfoInContent} {
 		if value, present := inputs[key]; present {
 			flag, ok := value.(bool)
 			if !ok {
@@ -220,7 +246,6 @@ func (d *DocsGenerator) Invoke(ctx context.Context, inputs map[string]any) (map[
 		}
 		param.FontSize = size
 	}
-	param.Content = stripDocumentThinking(param.Content)
 	if err := param.Check(); err != nil {
 		return nil, fmt.Errorf("DocsGenerator: %w", err)
 	}
@@ -312,17 +337,72 @@ func (d *DocsGenerator) Invoke(ctx context.Context, inputs map[string]any) (map[
 	if err != nil {
 		return nil, fmt.Errorf("DocsGenerator: store attachment: %w", err)
 	}
+	output["stored"] = stored
+	output["include_download_info_in_content"] = param.IncludeDownloadInfoInContent
 	if stored {
+		if generated, _ := ctx.Value(generatedAttachmentsKey{}).(*sync.Map); generated != nil {
+			generated.Store(docID, true)
+		}
 		extension := strings.TrimPrefix(ext, ".")
 		preview := utility.AgentAttachmentPreviewPath(docID, extension, mime)
-		output["preview_url"] = preview
-		output["download"] = map[string]any{
+		download := utility.AgentAttachmentDownloadPath(docID, extension, mime, safeName)
+		info := map[string]any{
 			"doc_id": docID, "filename": safeName, "mime_type": mime, "size": size,
-			"url":         utility.AgentAttachmentDownloadPath(docID, extension, mime, safeName),
-			"preview_url": preview,
+			"url": download, "download": download, "preview_url": preview,
+			"include_download_info_in_content": param.IncludeDownloadInfoInContent,
 		}
+		encoded, err := json.Marshal(info)
+		if err != nil {
+			return nil, fmt.Errorf("DocsGenerator: marshal download info: %w", err)
+		}
+		output["preview_url"] = preview
+		output["download"] = string(encoded)
+		output["download_info"] = info
 	}
 	return output, nil
+}
+
+func resolveDocsGeneratorContent(ctx context.Context, configured string, inputs map[string]any) (string, error) {
+	content := configured
+	if v, ok := stringFrom(inputs, "content"); ok && strings.TrimSpace(v) != "" {
+		content = v
+	}
+	if strings.TrimSpace(content) == "" {
+		for _, key := range []string{"query", "output", "text"} {
+			if v, ok := stringFrom(inputs, key); ok && strings.TrimSpace(v) != "" {
+				content = v
+				break
+			}
+		}
+	}
+	if !runtime.VarRefPattern.MatchString(content) {
+		return stripDocumentThinking(content), nil
+	}
+
+	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	if err != nil {
+		return "", err
+	}
+	if state == nil {
+		return "", fmt.Errorf("nil canvas state")
+	}
+	resolved, err := runtime.ResolveTemplate(content, state)
+	if err != nil {
+		return "", fmt.Errorf("resolve content template: %w", err)
+	}
+	return stripDocumentThinking(resolved), nil
+}
+
+type generatedAttachmentsKey struct{}
+
+// TrackGeneratedAttachments gives one run a private record of the objects it
+// wrote. Message content and caller-controlled descriptors are never evidence.
+func TrackGeneratedAttachments(ctx context.Context) (context.Context, func(string) bool) {
+	generated := new(sync.Map)
+	return context.WithValue(ctx, generatedAttachmentsKey{}, generated), func(id string) bool {
+		_, stored := generated.Load(id)
+		return stored
+	}
 }
 
 type attachmentOwnerKey struct{}
@@ -375,32 +455,40 @@ func (d *DocsGenerator) Stream(ctx context.Context, inputs map[string]any) (<-ch
 	return ch, nil
 }
 
+// GetInputForm describes the runtime override used by the canvas debugger.
+func (d *DocsGenerator) GetInputForm() map[string]any {
+	return map[string]any{"content": map[string]any{"name": "Content", "type": "line"}}
+}
+
 // Inputs returns parameter metadata.
 func (d *DocsGenerator) Inputs() map[string]string {
 	return map[string]string{
-		"content":          "Plain source text; Markdown output preserves the source, HTML escapes it.",
-		"filename":         "Override: output filename (sanitized; extension auto-appended if missing).",
-		"output_format":    "docx | txt | markdown | html; PDF is unavailable.",
-		"header_text":      "Header line (TXT), comment (Markdown), element (HTML) or DOCX header.",
-		"footer_text":      "Footer line/comment/element or DOCX footer.",
-		"watermark_text":   "DOCX/HTML only; TXT/Markdown reject watermarks.",
-		"add_page_numbers": "DOCX only (default true there); other available formats reject true.",
-		"add_timestamp":    "Include generation timestamp in every supported format.",
-		"font_size":        "Font size applies to DOCX/HTML; plain formats carry no font metadata.",
+		"content":                          "Plain source text; Markdown output preserves the source, HTML escapes it.",
+		"filename":                         "Override: output filename (sanitized; extension auto-appended if missing).",
+		"output_format":                    "pdf | docx | txt | markdown | html.",
+		"header_text":                      "Header line (TXT), comment (Markdown), element (HTML) or PDF/DOCX header.",
+		"footer_text":                      "Footer line/comment/element or PDF/DOCX footer.",
+		"watermark_text":                   "PDF/DOCX/HTML only; TXT/Markdown reject watermarks.",
+		"add_page_numbers":                 "PDF/DOCX only (default true there); other available formats reject true.",
+		"add_timestamp":                    "Include generation timestamp in every supported format.",
+		"include_download_info_in_content": "Allow downstream renderers to include attachment metadata in the message body.",
+		"font_size":                        "Font size applies to PDF/DOCX/HTML; plain formats carry no font metadata.",
 	}
 }
 
 // Outputs returns the response surface.
 func (d *DocsGenerator) Outputs() map[string]string {
 	return map[string]string{
-		"doc_id":      "Generated document id (UUID).",
-		"filename":    "Sanitized filename (extension matches output_format).",
-		"mime_type":   "MIME type for the payload.",
-		"size":        "Payload size in bytes.",
-		"bytes":       "Raw document bytes.",
-		"preview_url": "Authenticated URL for a stored attachment.",
-		"download":    "Attachment descriptor for a Message node.",
-		"created":     "RFC3339 timestamp of the generation.",
+		"doc_id":        "Generated document id (UUID).",
+		"filename":      "Sanitized filename (extension matches output_format).",
+		"mime_type":     "MIME type for the payload.",
+		"size":          "Payload size in bytes.",
+		"bytes":         "Raw document bytes.",
+		"preview_url":   "Authenticated URL for a stored attachment.",
+		"download":      "JSON attachment descriptor for a Message node.",
+		"download_info": "Structured attachment descriptor for a Message node.",
+		"stored":        "Whether the generated attachment was persisted.",
+		"created":       "RFC3339 timestamp of the generation.",
 	}
 }
 
@@ -454,19 +542,9 @@ func sanitizeFilename(raw, ext string) string {
 	return base
 }
 
-// renderTXT is the trivial plain-text path: header / footer / timestamp
-// are wrapped as plain text lines around the body.
-
-// renderMarkdown emits a Markdown doc with header/footer as HTML
-// comments and a YAML-ish front-matter timestamp.
-
-// renderHTML is a minimal HTML5 wrapper around the body. The header
-// and footer are placed in <header> and <footer> elements; the
-// watermark, when set, becomes a CSS background-image placeholder (the
-// Phase 5 polish task can swap this for an SVG).
-
 func init() {
 	Register(componentNameDocsGenerator, NewDocsGenerator)
+	Register(componentNameDocGenerator, NewDocsGenerator)
 }
 
 var thinkingTag = regexp.MustCompile(`</?think>`)

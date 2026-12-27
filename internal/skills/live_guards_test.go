@@ -1,6 +1,8 @@
 package skills
 
 import (
+	filesvc "multirag/internal/service/file"
+
 	"context"
 	"errors"
 	"net/http"
@@ -12,7 +14,7 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
-	"multirag/internal/service"
+
 	"multirag/internal/utility"
 )
 
@@ -82,7 +84,7 @@ func checkLiveFileGuards(t *testing.T, s *Service) {
 	if e != nil || total != 0 || len(files) != 0 {
 		t.Fatal("list or total leaked", e)
 	}
-	fs := service.NewFileService()
+	fs := filesvc.NewFileService()
 	if ok, _ := fs.DeleteFiles(context.Background(), tenant, []string{root}); ok {
 		t.Fatal("ancestor delete bypass")
 	}

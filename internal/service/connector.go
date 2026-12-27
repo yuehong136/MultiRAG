@@ -56,13 +56,14 @@ type ListConnectorsResponse struct {
 	Connectors []*dao.ConnectorListItem `json:"connectors"`
 }
 
-// ListConnectors list connectors for a user
-// Equivalent to Python's ConnectorService.list(current_user.id)
+// ListConnectors lists the caller's personal sources. Team membership is
+// checked separately for an authorized detail request or dataset binding.
 func (s *ConnectorService) ListConnectors(userID string) (*ListConnectorsResponse, error) {
+	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return nil, fmt.Errorf("No authorization.")
 	}
-	connectors, err := s.connectorDAO.ListAccessible(userID)
+	connectors, err := s.connectorDAO.ListByTenantID(userID)
 	if err != nil {
 		return nil, fmt.Errorf("Unable to list connectors.")
 	}

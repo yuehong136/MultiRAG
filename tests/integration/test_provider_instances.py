@@ -216,6 +216,77 @@ def test_builtin_default_is_readonly_without_selectable_placeholder(http: tuple[
         assert all(reader.scalar(select(func.count()).select_from(model)) == 0 for model in (TenantModelProvider, TenantModelInstance, TenantModel))
 
 
+def test_builtin_selection_registration_switch_and_inference(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services.tenant_llm_service import TenantLLMService
+
+    client, owner, engine, _ = http
+    name = "org/embed @revision"
+    monkeypatch.setenv("COMPOSE_PROFILES", "postgres, tei-cpu")
+    monkeypatch.setenv("TEI_MODEL", name)
+    seen: list[tuple[str, dict[str, Any], str | None]] = []
+
+    class TEI(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"]))), self.headers.get("Authorization")))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"[[0,1]]")
+
+    path = "/api/v1/models/default"
+    selection = {"model_type": "embedding", "model_provider": "Builtin", "model_instance": "default", "model_name": name}
+    display = {**selection, "model_id": "", "enable": True}
+    other = uuid4().hex
+    with registered_provider(TEI, "builtin-embedding-registered-switch") as endpoint:
+        monkeypatch.setattr(settings, "EMBEDDING_CFG", {"api_key": "must-not-forward", "base_url": endpoint + "/embed", "max_tokens": 0})
+        with Session(engine) as db:
+            db.add(tenant(other))
+            registered = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="registered", model_types=("embedding",)).id
+            db.commit()
+        assert client.get(path).json()["data"] == {"models": []}
+        assert client.get(path + "?include_builtin=true").json()["data"] == {"models": [], "builtin_models": [display]}
+        assert client.get(path + "?include_builtin=true&include_builtin=false").status_code == 422
+        assert client.patch(path, json={"model_type": "embedding", "model_id": registered}).status_code == 200
+        for change in ({"model_type": "chat"}, {"model_instance": "wrong"}, {"model_name": "other"}, {"model_id": registered}):
+            assert client.patch(path, json=selection | change).status_code == 404
+        for key, value in (("COMPOSE_PROFILES", "not-tei-cpu"), ("TEI_MODEL", "other")):
+            with monkeypatch.context() as patch:
+                patch.setenv(key, value)
+                assert client.get(path + "?include_builtin=true").json()["data"]["builtin_models"] == ([] if key == "COMPOSE_PROFILES" else [{**display, "model_name": value}])
+                assert client.patch(path, json=selection).status_code == 404
+        with Session(engine) as reader:
+            assert reader.get(Tenant, owner).tenant_embd_id == registered
+            with pytest.raises(LookupError):
+                get_model_config_by_type_and_name(reader, owner, "embedding", name + "@Builtin")
+        assert client.patch(path, json=selection).status_code == 200
+        assert client.get(path).json()["data"] == {"models": [display]}
+        with Session(engine) as reader:
+            row = reader.get(Tenant, owner)
+            assert row.embd_id == name + "@Builtin" and row.tenant_embd_id is None
+            assert all(reader.scalar(select(func.count()).select_from(model)) == 1 for model in (TenantModelProvider, TenantModelInstance, TenantModel))
+            for tenant_id in (other, uuid4().hex):
+                with pytest.raises(LookupError):
+                    get_model_config_by_type_and_name(reader, tenant_id, "embedding", name + "@Builtin")
+            config = get_tenant_default_model_by_type(reader, owner, "embedding")
+            assert config["id"] is None and config["llm_name"] == name and config["api_base"] == endpoint
+            for reference in (name, name + "@Builtin", name + "@default@Builtin"):
+                assert get_model_config_by_type_and_name(reader, owner, "embedding", reference) == config
+            driver = TenantLLMService.model_instance(reader, owner, config)
+            vectors, _ = driver.encode(["owned input"])
+            assert vectors.tolist() == [[0, 1]]
+        assert seen == [("/embed", {"inputs": ["owned input"]}, None)]
+        assert client.patch(path, json={"model_type": "embedding", "model_id": registered}).status_code == 200
+        assert client.get(path).json()["data"]["models"][0]["model_id"] == registered
+        assert client.patch(path, json={"model_type": "embedding", "model_id": ""}).status_code == 200
+        with Session(engine) as reader:
+            row = reader.get(Tenant, owner)
+            assert row.embd_id == "" and row.tenant_embd_id is None
+            assert reader.get(Tenant, other).embd_id == ""
+        assert len(seen) == 1
+
+
 def test_search_stream_uses_registered_default_and_rejects_foreign_override(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
     import asyncio
 
@@ -552,15 +623,23 @@ def test_image_generation_models_are_registered_and_listed_and_have_no_tenant_de
 
 def test_inactive_instances_and_models_keep_stable_order_across_pages(http: tuple[Any, ...]) -> None:
     client, _owner, engine, _module = http
-    for name in ("c_last", "a_first", "b_middle"):
-        create(client, name)
+    ids = {name: create(client, name)["id"] for name in ("c_last", "a_first", "b_middle")}
+    with Session(engine) as db:
+        for name, timestamp in [("b_middle", 30), ("c_last", 20), ("a_first", 20)]:
+            db.execute(update(TenantModelInstance).where(TenantModelInstance.id == ids[name]).values(create_time=timestamp))
+        db.commit()
     prefix = "/api/v1/providers/OpenAI/instances"
     assert client.put(prefix + "/a_first", json={"status": "inactive"}).status_code == 200
     pages = [client.get(f"{prefix}?page={page}&page_size=1").json()["data"] for page in (1, 2, 3)]
     assert all(page["total"] == 3 for page in pages)
     instances = [page["items"][0] for page in pages]
-    assert [row["instance_name"] for row in instances] == ["a_first", "b_middle", "c_last"]
-    assert [row["status"] for row in instances] == ["inactive", "active", "active"]
+    assert [row["instance_name"] for row in instances] == ["b_middle", "a_first", "c_last"]
+    assert [row["status"] for row in instances] == ["active", "inactive", "active"]
+    with Session(engine) as db:
+        assert db.execute(select(TenantModelInstance.create_time).order_by(TenantModelInstance.instance_name)).scalars().all() == [20, 30, 20]
+        db.execute(update(TenantModelInstance).where(TenantModelInstance.id == ids["a_first"]).values(create_time=None))
+        db.commit()
+    assert [row["id"] for row in client.get(prefix).json()["data"]["items"]] == [ids["b_middle"], ids["c_last"], ids["a_first"]]
 
     model_path = prefix + "/b_middle/models"
     for name in ("z_last", "a_first", "m_middle"):
@@ -1186,6 +1265,7 @@ def test_provider_connection_and_atomic_create_use_real_adapter_and_zero_write_f
     use_owned_provider_probe(monkeypatch, journal)
     requests_seen: list[str] = []
     state = {"failure": False, "malformed": False}
+    unblock = threading.Event()
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *args: Any) -> None:
@@ -1196,6 +1276,9 @@ def test_provider_connection_and_atomic_create_use_real_adapter_and_zero_write_f
             assert self.headers["Authorization"] == "Bearer probe-SECRET-key"
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests_seen.append(payload["model"])
+            if payload["model"] == "delayed":
+                unblock.wait(5)
+                return
             if state["failure"]:
                 status, body = 401, {"error": {"message": "probe-SECRET-key", "type": "authentication_error"}}
             elif state["malformed"]:
@@ -1285,6 +1368,15 @@ def test_provider_connection_and_atomic_create_use_real_adapter_and_zero_write_f
         assert "probe-SECRET-key" not in caplog.text
         assert client.delete(endpoint).status_code == 200
         assert counts() == (0, 0, 0)
+        if provider_name == "OpenAI":
+            monkeypatch.setenv("LLM_PROBE_TIMEOUT_SECONDS", "0.5")
+            delayed = {**candidate, "custom_model": {**candidate["custom_model"], "model_name": "delayed"}}
+            try:
+                timed_out = client.post(endpoint + "/instances", json={"instance_name": "delay", **delayed})
+                assert timed_out.status_code == 400 and "timed out" in timed_out.text and "probe-SECRET-key" not in timed_out.text
+                assert requests_seen[-1] == "delayed" and counts() == (0, 0, 0)
+            finally:
+                unblock.set()
         journal.event("sql-independent-readback", tenant=owner, counts=list(counts()), provider_calls=len(requests_seen))
     with socket.socket() as reader:
         assert reader.connect_ex(address) != 0
@@ -2052,7 +2144,7 @@ def test_replaced_provider_cannot_receive_previously_verified_credentials(http: 
             other.flush()
             other.add(TenantModelProvider(id=replacement, tenant_id=owner, provider_name="OpenAI", status="active"))
             other.commit()
-        return {"verified": True, "model_name": declaration.model_name}
+        return {"verified": True, "model_name": declaration.model_name, "model_type": declaration.model_types[0]}
 
     monkeypatch.setattr(provider_verification, "verify_model", replace)
     response = client.post(f"/api/v1/providers/{old}/instances", json={"instance_name": "east", "api_key": "fixture-private"})
@@ -2619,3 +2711,363 @@ def test_saved_model_discovery_uses_owned_connection_and_no_inference(http: tupl
         with Session(engine) as db:
             assert db.get(TenantModelInstance, instance_id).api_key == "rotated-fixture"
             assert set(db.scalars(select(TenantModel.model_name))) == {"known", "org/embed"}
+
+
+def test_historical_provider_spelling_uses_catalog_without_rewriting_identity(http: tuple[Any, ...]) -> None:
+    client, owner, engine, _ = http
+    root = "/api/v1/providers"
+    instance = create(client)
+    identifier = instance["provider_id"]
+    with Session(engine) as db:
+        db.execute(update(TenantModelProvider).where(TenantModelProvider.id == identifier).values(provider_name="openai"))
+        db.commit()
+
+    for suffix in ("", "?available=true"):
+        response = client.get(root + suffix, follow_redirects=False)
+        assert response.status_code == 200
+        (row,) = response.json()["data"]["items"]
+        assert row["name"] == "OpenAI" and row["has_instance"] is True
+        assert "image2text" in row["model_types"]
+    repeated = client.put(root, json={"provider_name": " OpEnAi "}, follow_redirects=False)
+    assert repeated.status_code == 200
+    assert repeated.json()["data"] == {"id": identifier, "name": "OpenAI", "status": "active"}
+    for selector in (identifier, "OpenAI", "openai"):
+        path = f"{root}/{selector}"
+        assert client.get(path).json()["data"]["name"] == "OpenAI"
+        assert client.get(f"{path}/instances").json()["data"]["items"][0]["id"] == instance["id"]
+        for suffix in ("/models", "/instances/first/models?supported=true"):
+            response = client.get(path + suffix)
+            assert response.status_code == 200 and "catalog-chat" in response.text
+    draft = client.post(root + "/OpenAI/instances", json={"instance_name": "draft"})
+    assert draft.status_code == 200 and draft.json()["data"]["provider_id"] == identifier
+
+    other = uuid4().hex
+    with Session(engine) as reader:
+        assert reader.scalar(select(TenantModelProvider.provider_name).where(TenantModelProvider.id == identifier)) == "openai"
+        assert reader.scalar(select(func.count()).select_from(TenantModelProvider).where(TenantModelProvider.tenant_id == owner)) == 1
+        assert reader.scalar(select(func.count()).select_from(TenantModelInstance).where(TenantModelInstance.provider_id == identifier)) == 2
+        reader.add(TenantModelProvider(id=other, tenant_id=owner, provider_name="OpenAI", status="active"))
+        reader.commit()
+
+    # Two exact selectors must never be collapsed or inherit each other's instances.
+    rows = client.get(root).json()["data"]["items"]
+    assert {row["name"]: (row["id"], row["has_instance"]) for row in rows} == {"OpenAI": (other, False), "openai": (identifier, True)}
+    assert client.get(root + "/OpenAI/instances").json()["data"]["items"] == []
+    assert client.get(root + "/OPENAI/instances").status_code == 404
+    assert client.put(root, json={"provider_name": "openai"}).status_code == 409
+
+
+def test_ocr_catalog_selection_saves_only_selected_models(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, owner, engine, _module = http
+    factories = json.loads((Path(__file__).resolve().parents[2] / "configs" / "llm_factories.json").read_text(encoding="utf-8"))["factory_llm_infos"]
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", factories)
+    for provider in ["MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"]:
+        path = f"/api/v1/providers/{provider}"
+        rows = client.get(path + "/models").json()["data"]["items"]
+        name = "PaddleOCR-VL" if provider == "PaddleOCR" else provider + "-model"
+        assert len(rows) == len({row["model_name"] for row in rows})
+        (preset,) = [row for row in rows if row["model_name"] == name]
+        assert preset["model_types"] == ["ocr"] and preset["max_tokens"] == (16384 if provider == "PaddleOCR" else 8192)
+        payload = {"instance_name": "configured", "model_ids": [name], "base_url": "https://private.invalid/ocr", "api_key": ""}
+        saved = client.post(path + "/instances", json=payload)
+        assert saved.status_code == 200, saved.text
+        assert client.post(path + "/instances", json=payload).status_code == 409
+        models = client.get(path + "/instances/configured/models").json()["data"]["items"]
+        assert [(row["name"], row["model_types"], row["max_tokens"]) for row in models] == [(name, ["ocr"], preset["max_tokens"])]
+        with Session(engine) as db:
+            assert db.get_one(TenantModel, models[0]["id"]).model_name == name
+            assert db.get_one(TenantModelInstance, saved.json()["data"]["id"]).base_url == payload["base_url"]
+            assert db.get_one(Tenant, owner).tenant_ocr_id is None
+
+
+def test_inventory_repairs_only_unambiguous_owned_zero_masks(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.db_models import UserTenant
+
+    client, owner, engine, _module = http
+    foreign = uuid4().hex
+    declarations = [
+        {"llm_name": "transcriber", "mdl_type": "asr"},
+        {"llm_name": "multimodal", "mdl_type": ["chat", "vision"]},
+        {"llm_name": "voice", "mdl_type": "tts"},
+        {"llm_name": "explicit", "mdl_type": "asr"},
+        {"llm_name": "incomplete", "mdl_type": ["tts", "unknown"]},
+        {"llm_name": "ambiguous", "mdl_type": "chat"},
+        {"llm_name": "ambiguous", "mdl_type": "vision"},
+    ]
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "OpenAI", "llm": declarations}])
+    with Session(engine) as db:
+        db.add(tenant(foreign))
+        ids = {
+            name: register_model(db, tenant_id=owner, model_name=name, provider_name="OpenAI", model_types=(), used_tokens=27).id
+            for name in ("transcriber", "multimodal", "voice", "ambiguous", "incomplete", "unknown")
+        }
+        explicit = register_model(db, tenant_id=owner, model_name="explicit", provider_name="OpenAI", model_types=("embedding",)).id
+        unlisted = register_model(db, tenant_id=owner, model_name="transcriber", provider_name="Other", model_types=()).id
+        other = register_model(db, tenant_id=foreign, model_name="transcriber", provider_name="OpenAI", model_types=()).id
+        db.commit()
+
+    def masks() -> dict[str, int]:
+        with Session(engine) as reader:
+            return dict(reader.execute(select(TenantModel.id, TenantModel.model_type)).all())
+
+    initial = masks()
+    inventory = "/api/v1/models"
+    defaults = inventory + "/default"
+    assert client.get(inventory, params={"owner_tenant_id": foreign}).status_code == 403
+    with Session(engine) as db, db.begin():
+        db.add(UserTenant(id=uuid4().hex, tenant_id=foreign, user_id=owner, role="normal", invited_by=foreign))
+    assert client.get(inventory, params={"owner_tenant_id": foreign}).json()["data"]["items"] == []
+    assert client.get(inventory, params={"page": "invalid"}).status_code == 422
+    assert client.patch(defaults, json={"model_id": ids["voice"], "model_type": "asr"}).status_code == 400
+    assert masks() == initial
+    # A direct selection also repairs its own row, with no OCR prerequisite.
+    assert client.patch(defaults, json={"model_id": ids["voice"], "model_type": "tts"}).status_code == 200
+    assert masks() == {**initial, ids["voice"]: 32}
+    for capability, name in [("asr", "transcriber"), ("speech2text", "transcriber"), ("vision", "multimodal"), ("image2text", "multimodal"), ("tts", "voice")]:
+        rows = client.get(inventory, params={"active": "true", "model_type": capability}).json()["data"]
+        assert rows["total"] == 1 and rows["items"][0]["id"] == ids[name]
+        assert client.patch(defaults, json={"model_id": ids[name], "model_type": capability}).status_code == 200
+    expected = {**initial, ids["voice"]: 32, ids["transcriber"]: 4, ids["multimodal"]: 9}
+    assert masks() == expected and expected[explicit] == 2 and expected[unlisted] == expected[other] == 0
+    assert [row["id"] for row in client.get(inventory, params={"model_type": "chat"}).json()["data"]["items"]] == [ids["multimodal"]]
+    saved = {row["model_type"]: row for row in client.get(defaults).json()["data"]["models"]}
+    assert set(saved) == {"tts", "speech2text", "image2text"} and all(row["enable"] for row in saved.values())
+    with Session(engine) as reader:
+        selected = reader.get(Tenant, owner)
+        assert selected.tenant_tts_id == selected.tts_id == ids["voice"]
+        assert selected.tenant_asr_id == selected.asr_id == ids["transcriber"]
+        assert selected.tenant_img2txt_id == selected.img2txt_id == ids["multimodal"]
+        assert reader.get(TenantModel, ids["transcriber"]).used_tokens == 27
+        for capability in saved:
+            assert get_tenant_default_model_by_type(reader, owner, capability)["id"] == saved[capability]["model_id"]
+    assert client.patch(defaults, json={"model_type": "tts"}).status_code == 200
+    assert {row["model_type"] for row in client.get(defaults).json()["data"]["models"]} == {"speech2text", "image2text"}
+    assert masks() == expected
+    # A user can explicitly configure a previously unknown model. The next
+    # inventory read must preserve that edit and the registration metadata.
+    changed = client.patch(
+        "/api/v1/providers/OpenAI/instances/fixture/models/unknown",
+        json={"model_id": ids["unknown"], "model_type": ["asr"], "extra": {"is_tools": False}, "max_tokens": 0},
+    )
+    assert changed.status_code == 200 and changed.json()["data"]["model_types"] == ["speech2text"]
+    assert client.get(inventory, params={"model_type": "asr"}).json()["data"]["total"] == 2
+    with Session(engine) as reader:
+        updated = reader.get_one(TenantModel, ids["unknown"])
+        assert updated.model_type == 4 and updated.used_tokens == 27
+        assert updated.extra == {"verify": "unknown", "is_tools": False, "max_tokens": 0}
+
+
+def test_inventory_repair_rollback_and_instance_scope(http: tuple[Any, ...]) -> None:
+    client, owner, engine, _module = http
+    with Session(engine) as db:
+        ids = [register_model(db, tenant_id=owner, model_name="catalog-chat", provider_name="OpenAI", instance_name=name, model_types=()).id for name in ("first", "second")]
+        db.execute(text("ALTER TABLE usr_ai.t_ai_tenant_models ADD CONSTRAINT reject_repair CHECK (model_type = 0) NOT VALID"))
+        db.commit()
+    inventory = "/api/v1/providers/OpenAI/instances/first/models"
+    result = client.get(inventory)
+    assert result.status_code == 500 and "reject_repair" not in result.text
+    with Session(engine) as reader:
+        assert all(reader.get(TenantModel, identifier).model_type == 0 for identifier in ids)
+        reader.execute(text("ALTER TABLE usr_ai.t_ai_tenant_models DROP CONSTRAINT reject_repair"))
+        reader.commit()
+    (item,) = client.get(inventory).json()["data"]["items"]
+    assert item["id"] == ids[0] and item["model_types"] == ["chat", "image2text"]
+    with Session(engine) as reader:
+        assert [reader.get(TenantModel, identifier).model_type for identifier in ids] == [9, 0]
+
+
+def test_inventory_repair_rechecks_after_concurrent_explicit_edit(http: tuple[Any, ...]) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from time import monotonic, sleep
+
+    client, owner, engine, _module = http
+    with Session(engine) as db, db.begin():
+        identifier = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="catalog-chat", model_types=()).id
+    # Hold the explicit writer's row lock until PostgreSQL reports the reader
+    # waiting on it. Its catalog value (9) must not overwrite the new mask (2).
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as writer:
+        writer.execute(update(TenantModel).where(TenantModel.id == identifier).values(model_type=2))
+        request = pool.submit(client.get, "/api/v1/models")
+        deadline = monotonic() + 10
+        while not writer.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))")):
+            assert not request.done() and monotonic() < deadline
+            writer.execute(text("SELECT pg_stat_clear_snapshot()"))
+            sleep(0.02)
+        writer.commit()
+        (item,) = request.result(timeout=10).json()["data"]["items"]
+        assert item["id"] == identifier and item["model_types"] == ["embedding"]
+    with Session(engine) as reader:
+        assert reader.get(TenantModel, identifier).model_type == 2
+
+
+def test_inventory_repair_distinguishes_provider_spelling_region_and_ambiguity(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, owner, engine, _module = http
+    monkeypatch.setattr(
+        settings,
+        "FACTORY_LLM_INFOS",
+        [
+            {"name": "SILICONFLOW", "llm": [{"llm_name": "shared", "mdl_type": "asr"}]},
+            {"name": "siliconflow_intl", "llm": [{"llm_name": "shared", "mdl_type": ["chat", "vision"]}]},
+            {"name": "Other", "llm": [{"llm_name": "shared", "mdl_type": "tts"}]},
+            {"name": "OTHER", "llm": [{"llm_name": "shared", "mdl_type": "chat"}]},
+        ],
+    )
+    with Session(engine) as db, db.begin():
+        ids = []
+        for provider, region in [("siliconflow", "default"), ("siliconflow", "intl"), ("siliconflow", "invalid"), ("Other", "default")]:
+            row = register_model(db, tenant_id=owner, provider_name=provider, model_name="shared", instance_name=region, model_types=())
+            db.execute(update(TenantModelInstance).where(TenantModelInstance.id == row.instance_id).values(region=region))
+            ids.append(row.id)
+    items = client.get("/api/v1/models").json()["data"]["items"]
+    assert {item["id"] for item in items} == set(ids[:2])
+    with Session(engine) as reader:
+        assert [reader.get(TenantModel, identifier).model_type for identifier in ids] == [4, 9, 0, 0]
+        assert {row.provider_name for row in reader.scalars(select(TenantModelProvider))} == {"siliconflow", "Other"}
+
+
+def test_builtin_dataset_creation_preserves_the_selected_embedding(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.apps.restful_apis import dataset_api
+    from api.db.db_models import Knowledgebase
+    from api.utils.api_utils import async_current_tenant_id
+
+    client, owner, engine, _ = http
+    client.app.include_router(dataset_api.router, prefix="/api/v1")
+    client.app.dependency_overrides[async_current_tenant_id] = lambda: owner
+    name = "org/embed @revision"
+    monkeypatch.setenv("COMPOSE_PROFILES", "postgres,tei-cpu")
+    monkeypatch.setenv("TEI_MODEL", name)
+    monkeypatch.setattr(settings, "EMBEDDING_CFG", {"api_key": "", "base_url": "http://tei.invalid"})
+    choice = {"model_type": "embedding", "model_provider": "Builtin", "model_instance": "default", "model_name": name}
+    assert client.patch("/api/v1/models/default", json=choice).status_code == 200
+    with Session(engine) as db:
+        registered = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="registered", model_types=("embedding",)).id
+        db.commit()
+    dataset_path = "/api/v1/datasets"
+    for label, model in (("builtin", name + "@Builtin"), ("registered", registered)):
+        response = client.post(dataset_path, json={"name": label, "embedding_model": model, "chunk_method": "naive"})
+        assert response.status_code == 200 and response.json()["code"] == 0
+        with Session(engine) as reader:
+            stored = reader.scalars(select(Knowledgebase).where(Knowledgebase.tenant_id == owner, Knowledgebase.name == label)).one()
+            assert stored.embd_id == model
+            assert stored.tenant_embd_id == (registered if label == "registered" else None)
+    with monkeypatch.context() as patch:
+        patch.setenv("COMPOSE_PROFILES", "not-tei-cpu")
+        assert client.post(dataset_path, json={"name": "inactive", "embedding_model": name + "@Builtin"}).status_code == 422
+    assert client.post(dataset_path, json={"name": "arbitrary", "embedding_model": "other@Builtin"}).status_code == 422
+    assert client.post(dataset_path, json={"name": "unregistered", "embedding_model": uuid4().hex}).json()["code"] != 0
+    with Session(engine) as reader:
+        assert set(reader.scalars(select(Knowledgebase.name).where(Knowledgebase.tenant_id == owner))) == {"registered", "builtin"}
+
+
+def test_chat_usage_is_per_request_and_matches_sql(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services import tenant_llm_service
+    from api.db.services.tenant_llm_service import TenantLLMService
+    from common.token_utils import AgentRunUsage, ChatTokens, agent_run_usage, chat_tokens_from_response
+
+    client, owner, engine, _ = http
+    with Session(engine) as db:
+        identifier = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="catalog-chat", model_types=("chat",), api_key="fixture-chat-key").id
+        db.commit()
+    path = "/api/v1/providers/OpenAI/instances/fixture/models/catalog-chat"
+    writer = create_async_engine(engine.url)
+    event.listen(writer.sync_engine, "before_cursor_execute", engine._provider_reserve)
+    monkeypatch.setattr(tenant_llm_service, "async_session_factory", async_sessionmaker(writer, expire_on_commit=False))
+
+    class Chat:
+        async def async_chat(self, system: str, history: list[dict[str, str]], options: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
+            match history[0]["content"]:
+                case "hi":
+                    return "first", ChatTokens(10, 7, 3)
+                case "second":
+                    return "second", ChatTokens(8, 5, 3)
+                case "reported-zero":
+                    return "free", chat_tokens_from_response({"usage": {"total_tokens": 0}})
+                case "fail":
+                    raise RuntimeError("private-provider-error")
+                case _:
+                    return "unknown", 0
+
+    monkeypatch.setattr(TenantLLMService, "model_instance_from_config", staticmethod(lambda *_args, **_kwargs: Chat()))
+    enclosing = AgentRunUsage(tenant_id=owner, session_id=None, user_id=owner)
+    enclosing.record(10, 10, 20)
+    token = agent_run_usage.set(enclosing)
+    try:
+        first = client.post(path, json={"message": "hi"})
+        assert first.status_code == 200 and first.json()["data"] == {"answer": "first", "reasoning_content": "", "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}}
+        failed = client.post(path, json={"message": "fail"})
+        assert failed.status_code == 502 and "private-provider-error" not in failed.text and "usage" not in failed.text
+        second = client.post(path, json={"message": "second"})
+        assert second.status_code == 200 and second.json()["data"]["usage"] == {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}
+        unknown = client.post(path, json={"message": "unknown"})
+        assert unknown.json()["data"] == {"answer": "unknown", "reasoning_content": ""}
+        assert enclosing.snapshot() == {"prompt_tokens": 22, "completion_tokens": 16, "total_tokens": 38, "calls": 3}
+        free = client.post(path, json={"message": "reported-zero"})
+        assert free.status_code == 200 and free.json()["data"] == {"answer": "free", "reasoning_content": "", "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}
+        assert enclosing.snapshot() == {"prompt_tokens": 22, "completion_tokens": 16, "total_tokens": 38, "calls": 4}
+        with Session(engine) as reader:
+            assert reader.get(TenantModel, identifier).used_tokens == 18
+    finally:
+        agent_run_usage.reset(token)
+        client.portal.call(writer.dispose)
+
+
+def test_selected_probe_results_are_scoped_and_atomic(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    import core.llm as drivers
+
+    client, owner, engine, _ = http
+    calls: list[str] = []
+    closed: list[str] = []
+
+    class Driver:
+        def __init__(self, model_name: str, **_: Any) -> None:
+            self.name = model_name
+
+        async def async_chat(self, *_: Any) -> tuple[str, int]:
+            calls.append(self.name)
+            if self.name == "slow":
+                await asyncio.sleep(5)
+            return ("OK" if self.name == "good" else " ", 1)
+
+        async def aclose(self) -> None:
+            closed.append(self.name)
+
+    def stored() -> dict[str, str]:
+        with Session(engine) as db:
+            assert all(row.tenant_id == owner for row in db.scalars(select(TenantModelProvider)))
+            return {row.model_name: row.extra["verify"] for row in db.scalars(select(TenantModel))}
+
+    monkeypatch.setattr(provider_verification, "verify_model", REAL_VERIFY_MODEL)
+    monkeypatch.setitem(drivers.ChatModel, "OpenAI", Driver)
+    monkeypatch.setenv("LLM_PROBE_TIMEOUT_SECONDS", "0.5")
+    endpoint = "/api/v1/providers/OpenAI"
+    instances = endpoint + "/instances"
+    models = [{"model_name": name, "model_types": ["chat"], "max_tokens": 64} for name in ("slow", "good", "empty")]
+    candidate = {"api_key": "private-test-marker", "model_ids": [], "custom_models": models}
+    for url, additional in ((endpoint + "/connection", {}), (instances, {"instance_name": "bad"})):
+        response = client.post(url, json={**candidate, "custom_models": models[::2], **additional})
+        assert response.status_code == 400 and "private-test-marker" not in response.text
+        assert [row["reason"] for row in response.json()["data"]["results"]] == ["timeout", "empty"]
+        assert not stored()
+        with Session(engine) as db:
+            assert db.scalar(select(TenantModelInstance)) is None and db.scalar(select(TenantModelProvider)) is None
+    verified = client.post(endpoint + "/connection", json=candidate)
+    assert verified.status_code == 200 and "private-test-marker" not in verified.text
+    data = verified.json()["data"]
+    assert data["model_name"] == "good" and data["model_type"] == "chat" and data["verified"] is True
+    assert [(row["model_name"], row["verified"], row.get("reason")) for row in data["results"]] == [("slow", False, "timeout"), ("good", True, None), ("empty", False, "empty")]
+    assert not stored()
+    result = client.post(instances, json={**candidate, "instance_name": "mixed"})
+    assert result.status_code == 200 and "private-test-marker" not in result.text
+    expected = {"slow": "fail", "good": "success", "empty": "fail"}
+    path = instances + "/mixed"
+    assert stored() == expected
+    projected = client.get(path + "/models").json()["data"]["items"]
+    assert {row["name"]: row["extra"]["verify"] for row in projected} == expected
+    inventory = [{"model_name": model["model_name"], "model_type": ["chat"], "max_tokens": 128} for model in models]
+    assert client.put(path, json={"model_info": inventory[::2]}).status_code == 400
+    assert stored() == expected
+    assert client.put(path, json={"model_info": inventory[1:]}).status_code == 200
+    assert stored() == {"good": "success", "empty": "fail"}
+    assert sorted(calls) == sorted(closed) and calls.count("good") == 3

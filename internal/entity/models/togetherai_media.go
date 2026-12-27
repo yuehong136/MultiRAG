@@ -6,21 +6,23 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"multirag/internal/common"
 )
 
-func (t *TogetherAIModel) Rerank(name *string, query string, documents []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (t *TogetherAIModel) Rerank(name *string, query string, documents []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return rerankHTTP(t.httpClient, t.BaseURL, t.URLSuffix.Rerank, name, query, documents, api, config, nil)
 }
 
-func (t *TogetherAIModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig) (*ASRResponse, error) {
+func (t *TogetherAIModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
 	return multipartASR(t.httpClient, t.BaseURL, t.URLSuffix.ASR, name, audio, api, config)
 }
 
-func (t *TogetherAIModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig) (*TTSResponse, error) {
+func (t *TogetherAIModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
 	return openAIBinarySpeech(t.httpClient, t.BaseURL, t.URLSuffix.TTS, name, text, api, config, nil)
 }
 
-func (t *TogetherAIModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, send func(*TTSResponse) error) error {
+func (t *TogetherAIModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
 	if send == nil {
 		return fmt.Errorf("speech sender required")
 	}

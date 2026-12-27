@@ -9,9 +9,12 @@ hybrid→hybrid_<method>、vlm→vlm），旧的「顶层 / 同名嵌套目录�
 """
 
 import json
+from pathlib import Path
+from typing import Any
 
 import pytest
 import requests
+from PIL import Image
 
 from deepdoc.parser.mineru_parser import MinerUParser
 
@@ -139,3 +142,61 @@ def test_mineru_html_cleanup_preserves_math_and_cell_boundaries(text: str, expec
 def test_mineru_skips_empty_html_sections(parser: MinerUParser) -> None:
     outputs = [{"type": "table", "table_body": "&lt;td&gt;&lt;/td&gt;", "page_idx": 0, "bbox": [0, 0, 1, 1]}]
     assert parser._transfer_to_sections(outputs, "pipeline", table_enable=False) == []
+
+
+@pytest.mark.parametrize("excluded", ["missing", "malformed", "unrelated", "duplicate", "independent", "out-of-range", "invalid-size", "broken-anchor", "non-table"])
+def test_middle_json_keeps_single_page_when_match_is_unsafe(parser: MinerUParser, tmp_path: Path, excluded: str) -> None:
+    output: dict[str, Any] = {"type": "table", "page_idx": 0, "bbox": [900, 900, 100, 100], "table_body": "<table><tr><td>first part</td><td>continued row</td></tr></table>"}
+    anchor = {"type": "table", "bbox": [20, 40, 180, 360], "content": "first part"}
+    later: dict[str, Any] = {"type": "table", "bbox": [0.1, 0, 0.9, 0.2], "content": "continued row"}
+    outputs = [output]
+    if excluded == "duplicate":
+        later["content"] = "first part"
+    if excluded == "independent":
+        outputs.append(dict(output, page_idx=1, bbox=[100, 0, 900, 200]))
+    if excluded == "broken-anchor":
+        anchor["bbox"] = [0, 0, 1]
+    if excluded == "non-table":
+        later["type"] = "text"
+    if excluded == "invalid-size":
+        later["bbox"] = [20, 0, 180, 80]
+    pages = [{"page_idx": 0, "page_size": [200, 400], "para_blocks": [anchor]}, {"page_idx": 5 if excluded == "out-of-range" else 1, "page_size": [0, 400], "preproc_blocks": [later]}]
+    _write_content_list(tmp_path, payload=outputs)
+    if excluded != "missing":
+        path = tmp_path / "report_middle.json"
+        if excluded == "unrelated":
+            path = tmp_path / "other" / "middle.json"
+            path.parent.mkdir()
+        path.write_text("{" if excluded == "malformed" else json.dumps({"pdf_info": pages}))
+    parser.page_images = [Image.new("RGB", (200, 400)) for _ in range(2)]
+    result = parser._read_output(tmp_path, _STEM)
+    assert "_mineru_positions" not in result[0]
+    assert parser.extract_positions(parser._line_tag(result[0])) == [([0], 20.0, 180.0, 40.0, 360.0)]
+    assert parser._middle_positions_for_output(dict(output, bbox=[1, 2, 3]), []) == []
+
+
+def test_middle_positions_deduplicate_and_keep_narrow_continuation(parser: MinerUParser, tmp_path: Path) -> None:
+    parser.page_images = [Image.new("RGB", (200, 400)) for _ in range(3)]
+    parser.page_from = 5
+    outputs = [
+        {"type": "table", "page_idx": 0, "bbox": [100, 100, 900, 900], "table_body": "first row second row third row"},
+        {"type": "text", "page_idx": 0, "bbox": [100, 100, 900, 900], "text": "first row second row third row"},
+    ]
+    folder = tmp_path / "report" / "auto"
+    _write_content_list(folder, payload=outputs)
+    pages = []
+    for i, text in enumerate(("first row", "second row", "third row")):
+        bbox = [360, 720, 40, 80] if i == 0 else [0.25, 0.0, 0.75, 0.2]
+        block = {"type": "table", "bbox": bbox, "blocks": [{"lines": [{"spans": [{"type": "table", "content": text}]}]}]}
+        pages.append({"page_idx": i, "page_size": [400, 800], "para_blocks": [block], "preproc_blocks": [block]})
+    (folder / "middle.json").write_text(json.dumps({"pdf_info": pages}))
+    items = parser._read_output(tmp_path, _STEM)
+    sections = parser._transfer_to_sections(items, parse_method="pipeline", table_enable=True)
+    assert len(sections) == 2 and len(parser.extract_positions(sections[1][2])) == 1
+    positions = [(5, 20, 180, 40, 360), (6, 50, 150, 0, 80), (7, 50, 150, 0, 80)]
+    image, crops = parser.crop(sections[0][2], need_position=True)
+    assert image is not None and crops == positions
+    assert parser._transfer_to_tables(items)[0][1] == positions
+    selected = parser._select_configured_pages(items, [(6, 8)], 5)
+    assert parser._transfer_to_tables(selected)[0][1] == positions[:2]
+    assert parser._select_configured_pages(items, [(7, 9)], 5) == []

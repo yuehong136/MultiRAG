@@ -1,10 +1,21 @@
 package handler
 
 import (
-	"github.com/gin-gonic/gin"
-	"multirag/internal/common"
 	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"multirag/internal/common"
+	"multirag/internal/service"
 )
+
+type StatsHandler struct {
+	statsService *service.StatsService
+}
+
+func NewStatsHandler(statsService *service.StatsService) *StatsHandler {
+	return &StatsHandler{statsService: statsService}
+}
 
 func parseStatsDate(value string, end bool) (time.Time, error) {
 	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02"} {
@@ -18,7 +29,8 @@ func parseStatsDate(value string, end bool) (time.Time, error) {
 	_, err := time.Parse(time.RFC3339, value)
 	return time.Time{}, err
 }
-func (h *SystemHandler) GetStats(c *gin.Context) {
+
+func (h *StatsHandler) GetStats(c *gin.Context) {
 	user, code, message := GetUser(c)
 	if code != common.CodeSuccess {
 		common.ResponseWithCodeData(c, code, nil, message)
@@ -45,7 +57,7 @@ func (h *SystemHandler) GetStats(c *gin.Context) {
 	if value, ok := c.GetQuery("canvas_id"); ok {
 		canvas = &value
 	}
-	result, code, err := h.systemService.GetStats(c.Request.Context(), user.ID, from, to, canvas)
+	result, code, err := h.statsService.GetStats(c.Request.Context(), user.ID, from, to, canvas)
 	if err != nil {
 		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return

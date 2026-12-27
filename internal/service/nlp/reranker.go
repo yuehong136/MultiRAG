@@ -368,16 +368,7 @@ func HybridSimilarity(
 
 	tsim = TokenSimilarity(atks, btkss, qb)
 
-	// Check if all vector similarities are zero
-	allZero := true
-	for _, s := range vsim {
-		if s != 0 {
-			allZero = false
-			break
-		}
-	}
-
-	if allZero {
+	if common.IsZeroVector(vsim) {
 		return tsim, tsim, vsim
 	}
 

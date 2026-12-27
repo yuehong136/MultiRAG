@@ -193,8 +193,8 @@ func (s *MetadataService) readTagCounts(ctx context.Context, kb *Knowledgebase, 
 			return nil, fmt.Errorf("tag directory exceeded its total")
 		}
 		for _, row := range found.Chunks {
-			id, ok := tagScopeString(row["id"])
-			rowKB, kbOK := tagScopeString(row["kb_id"])
+			id, ok := TagScopeString(row["id"])
+			rowKB, kbOK := TagScopeString(row["kb_id"])
 			if !ok || id == "" || !kbOK || rowKB != kb.ID || seen[id] {
 				return nil, fmt.Errorf("tag directory scope or identity mismatch")
 			}
@@ -205,7 +205,7 @@ func (s *MetadataService) readTagCounts(ctx context.Context, kb *Knowledgebase, 
 				}
 			}
 			seen[id] = true
-			tags, err := checkedTagValues(row["tag_kwd"])
+			tags, err := CheckedTagValues(row["tag_kwd"])
 			if err != nil {
 				return nil, err
 			}
@@ -226,7 +226,7 @@ func (s *MetadataService) readTagCounts(ctx context.Context, kb *Knowledgebase, 
 	}
 }
 
-func tagScopeString(raw interface{}) (string, bool) {
+func TagScopeString(raw interface{}) (string, bool) {
 	switch value := raw.(type) {
 	case string:
 		return value, true
@@ -243,7 +243,7 @@ func tagScopeString(raw interface{}) (string, bool) {
 	return "", false
 }
 
-func checkedTagValues(raw interface{}) ([]string, error) {
+func CheckedTagValues(raw interface{}) ([]string, error) {
 	values := []string{}
 	switch value := raw.(type) {
 	case nil:

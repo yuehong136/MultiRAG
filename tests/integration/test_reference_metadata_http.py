@@ -1,14 +1,18 @@
 """Real HTTP/auth/SQL/readback and OpenAI SDK; controlled retrieval/model output."""
 
 import json
+from collections.abc import AsyncIterator
 from typing import Any
+from uuid import uuid4
 
 import pytest
 import requests
 from openai import OpenAI
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Dialog, Search
+from api.db.db_models import Dialog, Search, TenantModel, TenantModelInstance, TenantModelProvider
+from api.db.joint_services import tenant_model_service
+from api.db.model_contract import MODEL_TYPE_BITS
 from api.db.services import dialog_service
 from api.db.services.doc_metadata_service import DocMetadataService
 from common import resources
@@ -156,16 +160,56 @@ def test_sql_references_through_openai_sdk(metadata_http: dict[str, Any], monkey
 def test_personal_mindmap_uses_saved_selection_and_real_extractor(metadata_http: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     env, ids = metadata_http, metadata_http["ids"]
 
-    async def chat(*args: Any, **kwargs: Any) -> str:
-        return "# Topic\n## Branch\n- Detail"
+    calls = []
+
+    async def chat(system: str, history: list[dict[str, Any]], config: dict[str, Any]) -> AsyncIterator[str]:
+        assert "mind map" in system and history == [{"role": "user", "content": "Output:"}]
+        calls.append(system)
+        yield "<thi"
+        yield "nk>\n# hidden\n</think>\n```markdown\n# Topic\n## Bra"
+        yield "nch\n- Detail\n```"
 
     monkeypatch.setattr(env["model"], "llm_name", "controlled", raising=False)
-    monkeypatch.setattr(env["model"], "async_chat", chat)
+    monkeypatch.setattr(env["model"], "async_chat_streamly_delta", chat)
+    monkeypatch.setattr(dialog_service, "get_model_config_by_type_and_name", tenant_model_service.get_model_config_by_type_and_name)
+    saved_id = uuid4().hex
+    with Session(env["engine"]) as db:
+        row = db.get(Search, ids["search"])
+        assert row is not None
+        row.search_config = {**row.search_config, "chat_id": saved_id}
+        db.commit()
     body = {"search_id": ids["search"], "question": "Question", "kb_ids": [ids["kb1"]]}
     result = call(env, "POST", "/chat/mindmap", json=body)
-    assert result["id"] == "Topic" and result["children"][0]["id"] == "Branch"
+    assert result == {"id": "Topic", "children": [{"id": "Branch", "children": [{"id": "Detail", "children": []}]}]}
+    assert len(calls) == 1
     assert requests.post(env["base"] + "/v1/conversation/mindmap", json=body, timeout=20).status_code == 404
     assert requests.post(env["base"] + "/api/v1/chat/mindmap", json=body, timeout=20).status_code == 401
     body["kb_ids"] = ["missing"]
     denied = requests.post(env["base"] + "/api/v1/chat/mindmap", json=body, headers={"Authorization": "Bearer " + env["api_key"]}, timeout=20).json()
     assert denied["code"] != 0 and not denied.get("data")
+
+    assert len(calls) == 1
+    # A cross-tenant registration must fail rather than switching models.
+    provider_id, instance_id = uuid4().hex, uuid4().hex
+    try:
+        with Session(env["engine"]) as db:
+            db.add(TenantModelProvider(id=provider_id, tenant_id=env["owners"][0], provider_name="controlled"))
+            db.flush()
+            db.add(TenantModelInstance(id=instance_id, provider_id=provider_id, instance_name="controlled", api_key="unused"))
+            db.flush()
+            db.add(TenantModel(id=saved_id, provider_id=provider_id, instance_id=instance_id, model_name="controlled", model_type=MODEL_TYPE_BITS["chat"]))
+            db.commit()
+        body["kb_ids"] = [ids["kb1"]]
+        denied = requests.post(env["base"] + "/api/v1/chat/mindmap", json=body, headers={"Authorization": "Bearer " + env["api_key"]}, timeout=20).json()
+        assert denied["code"] != 0 and not denied.get("data")
+        assert len(calls) == 1
+        with Session(env["engine"]) as db:
+            assert db.get(Search, ids["search"]).search_config["chat_id"] == saved_id
+            assert db.get(TenantModel, saved_id).used_tokens == 0
+    finally:
+        with Session(env["engine"]) as db:
+            for model, identifier in [(TenantModel, saved_id), (TenantModelInstance, instance_id), (TenantModelProvider, provider_id)]:
+                db.query(model).filter(model.id == identifier).delete()
+            db.commit()
+        with Session(env["engine"]) as db:
+            assert all(db.get(model, identifier) is None for model, identifier in [(TenantModel, saved_id), (TenantModelInstance, instance_id), (TenantModelProvider, provider_id)])

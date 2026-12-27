@@ -102,3 +102,23 @@ async def test_structured_root_heading_is_preserved(chunker: TitleChunker, outpu
     assert len(chunks) == 2
     assert chunks[0]["text"] == f"{root}\n\n1 First\n{body}\n"
     assert chunks[1]["text"] == f"{root}\n\n2 Second\n{body}\n"
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"text": "  first ", "content": "old", "markdown": "stale"}, "first"),
+        ({"content": "legacy", "html": "stale"}, "legacy"),
+        ({"markdown": "    code()  ", "html": "stale"}, "    code()  "),
+        ({"html": "  <li>item</li>"}, "  <li>item</li>"),
+        ({"output_format": "html", "text": "stale", "html": "<b>new</b>"}, "<b>new</b>"),
+        ({"output_format": "json", "json": [{"text": "item"}], "markdown": "stale"}, "item"),
+        ({"json": [], "text": "stale"}, None),
+        ({"chunks": [], "html": "stale"}, None),
+        ({}, None),
+    ],
+)
+async def test_untagged_title_inputs(chunker: TitleChunker, payload: dict[str, Any], expected: str | None) -> None:
+    result = await chunker.invoke(name="note.md", **payload)
+    assert "_ERROR" not in result and "content" not in result
+    assert [item["text"].rstrip("\n") for item in result["chunks"]] == ([expected] if expected else [])

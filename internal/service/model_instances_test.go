@@ -24,7 +24,7 @@ func TestProviderInstanceExtraAndDriverIsolation(t *testing.T) {
 	original := map[string]string{"default": "http://catalog.invalid/v1"}
 	provider := &models.Provider{Name: "vllm", URL: original, URLSuffix: models.URLSuffix{Chat: "chat/completions"}}
 	for _, address := range []string{"http://one.invalid/v1", "http://two.invalid/v1"} {
-		raw, err := encodeProviderInstanceExtra("", " "+address+" ")
+		raw, err := EncodeProviderInstanceExtra("", " "+address+" ")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +96,7 @@ func TestCustomModelMultipleCapabilities(t *testing.T) {
 func TestLocalAIInstanceWithoutKey(t *testing.T) {
 	provider := &models.Provider{Name: "LocalAI", URLSuffix: models.URLSuffix{Models: "models"}}
 	for _, base := range []string{"http://one.invalid/v1", "http://two.invalid/v1"} {
-		raw, err := encodeProviderInstanceExtra("", base)
+		raw, err := EncodeProviderInstanceExtra("", base)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -116,7 +116,7 @@ func TestLocalAIInstanceWithoutKey(t *testing.T) {
 func TestMinerULocalInstanceWithoutKey(t *testing.T) {
 	provider := &models.Provider{Name: "mineru_local", URLSuffix: models.URLSuffix{DocumentParse: "file_parse", Task: "tasks"}}
 	for _, base := range []string{"http://one.invalid", "http://two.invalid"} {
-		raw, err := encodeProviderInstanceExtra("", base)
+		raw, err := EncodeProviderInstanceExtra("", base)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -136,7 +136,7 @@ func TestMinerULocalInstanceWithoutKey(t *testing.T) {
 func TestPaddleOCRLocalInstanceWithoutKey(t *testing.T) {
 	provider := &models.Provider{Name: "PaddleOCR_Local", URLSuffix: models.URLSuffix{OCR: "layout-parsing"}}
 	for _, base := range []string{"http://one.invalid", "http://two.invalid"} {
-		raw, err := encodeProviderInstanceExtra("office", base)
+		raw, err := EncodeProviderInstanceExtra("office", base)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -152,7 +152,7 @@ func TestPaddleOCRLocalInstanceWithoutKey(t *testing.T) {
 		t.Fatal("missing local endpoint accepted")
 	}
 	provider.Name = "PaddleOCR"
-	raw, err := encodeProviderInstanceExtra("", "http://hosted.invalid")
+	raw, err := EncodeProviderInstanceExtra("", "http://hosted.invalid")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,5 +225,33 @@ func TestModelInfoWithTenantExtraCopiesMetadata(t *testing.T) {
 	if base.MaxTokens != 8192 || *base.MaxDimension != 128 || base.Dimensions[0] != 64 || base.ModelTypes[0] != "embedding" ||
 		base.Alias[0] != "alias" || !base.Thinking.DefaultValue || !base.ModelTypeMap["embedding"] {
 		t.Fatalf("catalog metadata changed: %#v", base)
+	}
+}
+
+func TestCatalogRepairRequiresUniqueRegionalDeclaration(t *testing.T) {
+	manager := &models.ProviderManager{Providers: []models.Provider{
+		{Name: "SiliconFlow", Models: []*models.Model{
+			{Name: "default", ModelTypes: []string{"speech2text"}},
+			{Name: "duplicate", ModelTypes: []string{"vision"}},
+			{Name: "duplicate", ModelTypes: []string{"chat"}},
+			{Name: "partial", ModelTypes: []string{"unknown", "asr"}},
+		}},
+		{Name: "siliconflow_intl", Models: []*models.Model{{Name: "default", ModelTypes: []string{"chat", "vision"}}}},
+	}}
+	svc := NewModelProviderServiceWithCatalog(manager, nil)
+	for _, row := range []struct {
+		model, extra string
+		want         entity.ModelType
+	}{
+		{"default", "{}", 4}, {"default", `{"region":"intl"}`, 9}, {"partial", "{}", 0},
+		{"duplicate", "{}", 0}, {"other", "{}", 0}, {"default", "malformed", 0}, {"default", `{"region":"bad"}`, 0},
+	} {
+		if got := svc.catalogRepairMask("SiliconFlow", row.model, row.extra); got != row.want {
+			t.Fatal(row.model, got)
+		}
+	}
+	manager.Providers = append(manager.Providers, manager.Providers[0])
+	if got := svc.catalogRepairMask("SiliconFlow", "default", "{}"); got != 0 {
+		t.Fatal("ambiguous provider", got)
 	}
 }

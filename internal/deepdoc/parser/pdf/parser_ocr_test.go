@@ -2,6 +2,10 @@ package pdf
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	pdf "multirag/internal/deepdoc/parser/pdf/type"
@@ -397,5 +401,60 @@ func TestPdfOxideUnmappedGarbled_RealWorldGarbled(t *testing.T) {
 	garbled := "和蔘语言###D_8-.*/*护理全科##%&$ 80引用\"\"###$#(点向患儿"
 	if !util.PdfOxideUnmappedGarbled(garbled) {
 		t.Error("real-world garbled text with ### clusters should be detected")
+	}
+}
+
+// The production dictionary is loaded once per process. Use a child test with
+// a small dictionary to cover the real page and box paths in any test order.
+func TestProcessPageHonorsOCRAlphabet(t *testing.T) {
+	if os.Getenv("MULTIRAG_TEST_OCR_ALPHABET") == "" {
+		root := t.TempDir()
+		folder := filepath.Join(root, "core", "res", "deepdoc")
+		if err := os.MkdirAll(folder, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder, "ocr.res"), []byte("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!?"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestProcessPageHonorsOCRAlphabet$", "-test.v")
+		cmd.Env = append(os.Environ(), "MULTIRAG_CONF_DIR="+root, "MULTIRAG_TEST_OCR_ALPHABET=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("isolated OCR alphabet: %v\n%s", err, out)
+		}
+		return
+	}
+	if util.OcrCanRepresent("Жук") || !util.OcrCanRepresent("abc") {
+		t.Fatal("test OCR alphabet not loaded")
+	}
+	for _, tt := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"short Cyrillic words", strings.Repeat("ДА!", 11), strings.Repeat("ДА!", 11)},
+		{"unsupported punctuation in a small box", "Я!!Я!", "Я!!Я!"},
+		{"representable broken font", "A!!B!", "Recovered"},
+		{"unmapped CID", "(cid:42)Ж", "Recovered"},
+		{"private use", "\ue001\ue002Ж", "Recovered"},
+		{"unmapped glyphs", strings.Repeat("Я###", 9), "Recovered"},
+		{"scan", "", "Recovered"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var chars []pdf.TextChar
+			for _, r := range tt.input {
+				left := 1 + 0.8*float64(len(chars))
+				chars = append(chars, pdf.TextChar{X0: left, X1: left + 0.8, Top: 2, Bottom: 31, Text: string(r), FontName: "DY1+Subset"})
+			}
+			eng := &MockEngine{NumPages: 1, Chars: map[int][]pdf.TextChar{0: chars}}
+			analyzer := &MockDocAnalyzer{Healthy: true,
+				OCRBoxes: []pdf.OCRBox{{X0: 0, Y0: 0, X1: 240, Y1: 0, X2: 240, Y2: 120, X3: 0, Y3: 120}},
+				OCRTexts: []pdf.OCRText{{Text: "Recovered", Confidence: 0.95}},
+			}
+			p := NewParser(pdf.DefaultParserConfig())
+			page := p.processPage(context.Background(), eng, 0, analyzer, NewTableBuilderFor(analyzer))
+			if page.Err != nil || len(page.Boxes) != 1 || page.Boxes[0].Text != tt.want {
+				t.Fatalf("processPage: err=%v scan=%t boxes=%+v, want %q", page.Err, page.IsScanNoise, page.Boxes, tt.want)
+			}
+		})
 	}
 }

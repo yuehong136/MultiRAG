@@ -104,7 +104,9 @@ func buildSectionIDs(levels []int, targetLevel int) []int {
 // record-buckets for the merge pass).
 func invokeGroup(_ context.Context, inputs map[string]any, p *titleChunkerParam) (map[string]any, error) {
 	records := extractLineRecords(inputs)
+	plain := isPlainTextFormat(inputs)
 	if len(records) == 0 {
+		logTitleChunks("group", nil, 0, 0, plain)
 		return emptyOutputs(), nil
 	}
 	ctx := newLevelContext(records, p)
@@ -120,7 +122,8 @@ func invokeGroup(_ context.Context, inputs map[string]any, p *titleChunkerParam)
 	secIDs := buildSectionIDs(levels, targetLevel)
 
 	groups := groupRecords(records, secIDs, p)
-	chunks := buildChunksFromRecordGroups(groups, p, isPlainTextFormat(inputs))
+	chunks := buildChunksFromRecordGroups(groups, p, plain)
+	logTitleChunks("group", levels, len(groups), len(chunks), plain)
 	if len(chunks) == 0 {
 		return emptyOutputs(), nil
 	}
@@ -241,22 +244,28 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, p *titleChunkerParam, pl
 	return chunks
 }
 
-// extractLineRecords reads the chunker inputs in the same order the
-// python BaseTitleChunker.extract_line_records uses:
-//
-//  1. If upstream emitted chunks (output_format == "chunks") OR
-//     upstream emitted JSON, normalise from the list payload.
-//  2. Otherwise, treat text/markdown/html as a "one record per line"
-//     stream (preserving indentation for non-text formats, strip-only
-//     for the text format).
+// extractLineRecords follows the declared output, even when an earlier
+// parser's JSON is still present alongside the current component's payload.
 func extractLineRecords(inputs map[string]any) []lineRecord {
+	format, _ := inputs["output_format"].(string)
+	switch format {
+	case "text", "html", "markdown":
+		text, _ := stringFromInputs(inputs, format)
+		records := lineRecordsFromText(text)
+		if format == "text" {
+			for i := range records {
+				records[i].text = trim(records[i].text)
+			}
+		}
+		return records
+	case "chunks", "json":
+		return recordsFromStructured(chunksFromInputs(map[string]any{format: inputs[format]}))
+	}
+	// Older canvases can send untagged structured data or plain text.
 	if docs := chunksFromInputs(inputs); docs != nil {
 		return recordsFromStructured(docs)
 	}
-	text, _ := stringFromInputs(inputs, "text", "content")
-	if text == "" {
-		return nil
-	}
+	text, _ := stringFromInputs(inputs, "text", "content", "markdown", "html")
 	return lineRecordsFromText(text)
 }
 

@@ -327,3 +327,245 @@ func TestAdminDependencyCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminListUsersRejectsDuplicateResponseWithoutUserData(t *testing.T) {
+	const reply = `{"code":0,"data":[{"email":"private@example.invalid"}]}`
+	for _, action := range []string{"admin_list_users_command", "admin_list_users_condition_command"} {
+		resp := &Response{StatusCode: http.StatusOK, Body: []byte(reply + reply)}
+		result, err := decodeAdminRows(NewCommand(action), resp, nil)
+		if result != nil || err == nil || strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), fmt.Sprintf("byte %d", len(reply)+1)) {
+			t.Fatalf("%s must report the byte offset without response content", action)
+		}
+		resp.Body = []byte(`{"code":400,"message":"private@example.invalid"}`)
+		if _, err := decodeAdminRows(NewCommand(action), resp, nil); err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatalf("%s must redact server errors", action)
+		}
+	}
+}
+
+func TestAdminTokenStatsGrammar(t *testing.T) {
+	for _, tc := range []struct {
+		input, kind string
+		params      map[string]any
+	}{
+		{"STATS USER 'a@b.invalid';", "admin_stats_user", map[string]any{"user_name": "a@b.invalid", "granularity": "HOUR"}},
+		{"stats user 'a b' from '2024-01-03' day", "admin_stats_user", map[string]any{"user_name": "a b", "from": "2024-01-03", "granularity": "DAY"}},
+		{"STATS USER 'member' TO '2024-02-29 15:23:45' MONTH;", "admin_stats_user", map[string]any{"user_name": "member", "to": "2024-02-29 15:23:45", "granularity": "MONTH"}},
+		{"STATS USERS", "admin_stats_users", map[string]any{"top": 10}},
+		{"STATS USERS TOP 7 FROM '2024-02-29' TO '2024-02-29';", "admin_stats_users", map[string]any{"top": 7, "from": "2024-02-29", "to": "2024-02-29"}},
+		{"STATS SUMMARY;", "admin_stats_summary", map[string]any{}},
+		{"STATS SUMMARY FROM '2024-01-01 01:02:03';", "admin_stats_summary", map[string]any{"from": "2024-01-01 01:02:03"}},
+	} {
+		cmd, err := NewParser(tc.input).Parse(true)
+		if err != nil || cmd.Type != tc.kind || len(cmd.Params) != len(tc.params) {
+			t.Fatal(tc.input, cmd, err)
+		}
+		for key, expected := range tc.params {
+			if cmd.Params[key] != expected {
+				t.Fatal(tc.input, key, cmd.Params)
+			}
+		}
+		if _, err = NewParser(tc.input).Parse(false); err == nil {
+			t.Fatal("user mode accepted", tc.input)
+		}
+	}
+	for _, input := range []string{
+		"STATS", "STATS MODEL", "STATS USER", "STATS USER '   '", "STATS USER member", "STATS USER 'member' WEEK", "STATS USER 'a' DAY DAY",
+		"STATS USERS TOP -1", "STATS USERS TOP 0", "STATS USERS TOP 2.1", "STATS USERS TOP 999999999999999999999", "STATS USERS DAY",
+		"STATS SUMMARY TOP 1", "STATS SUMMARY FROM '2025-02-29'", "STATS SUMMARY FROM '2024-01-02' TO '2024-01-01'",
+		"STATS SUMMARY TO 'bad'", "STATS USER 'x' FROM '2024-01-01' FROM '2024-01-01'", "STATS SUMMARY;;", "STATS USERS; LIST USERS;",
+	} {
+		if _, err := NewParser(input).Parse(true); err == nil {
+			t.Fatal("accepted invalid statistics syntax", input)
+		}
+	}
+}
+
+func TestAdminTokenStatsHTTP(t *testing.T) {
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("statistics dispatched to web")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer web.Close()
+	received := make(chan string, 10)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.Header.Get("Authorization") != "admin-session" || r.ContentLength > 0 {
+			t.Error("wrong admin authentication or method")
+		}
+		received <- r.URL.RequestURI()
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/admin/stats/token/summary" {
+			fmt.Fprint(w, `{"code":0,"data":{"tokens":9007199254740993}}`)
+			return
+		}
+		fmt.Fprint(w, `{"code":0,"data":[{"tokens":9007199254740993}]}`)
+	}))
+	defer server.Close()
+	configure := func(server *httptest.Server) *HTTPClient {
+		addr, _ := url.Parse(server.URL)
+		client := NewHTTPClient()
+		client.Host = addr.Hostname()
+		client.Port, _ = strconv.Atoi(addr.Port())
+		return client
+	}
+	admin := configure(server)
+	admin.APIKey = "not-a-session"
+	app := &CLI{client: &MultiRAGClient{HTTPClient: configure(web), ServerType: "admin"}, AdminServerClient: admin}
+	for _, tc := range []struct{ input, path string }{
+		{"STATS USER 'a+b &c@example.invalid' FROM '2024-01-01 00:00:00' MONTH", "?from=2024-01-01+00%3A00%3A00&granularity=MONTH&user_name=a%2Bb+%26c%40example.invalid"},
+		{"STATS USERS", "/users?top=10"},
+		{"STATS USERS TOP 3 FROM '2024-02-01' TO '2024-02-29'", "/users?from=2024-02-01&to=2024-02-29&top=3"},
+		{"STATS SUMMARY", "/summary"},
+	} {
+		cmd, err := NewParser(tc.input).Parse(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		admin.LoginToken = ""
+		if _, err = app.ExecuteAdminCommand(cmd); err == nil {
+			t.Fatal("key-only authentication succeeded")
+		}
+		admin.LoginToken = "admin-session"
+		app.client.ServerType = "user"
+		if _, err = app.ExecuteAdminCommand(cmd); err == nil {
+			t.Fatal("user mode dispatched statistics")
+		}
+		app.client.ServerType = "admin"
+		if len(received) > 0 {
+			t.Fatal("sent request without admin login")
+		}
+		result, err := app.ExecuteAdminCommand(cmd)
+		if err != nil || len(received) != 1 {
+			t.Fatal("wrong dispatch", err)
+		}
+		if got := <-received; got != "/api/v1/admin/stats/token"+tc.path {
+			t.Fatal(got)
+		}
+		var tokens any
+		if cmd.Type == "admin_stats_summary" {
+			tokens = result.(*CommonDataResponse).Data["tokens"]
+		} else {
+			tokens = result.(*CommonResponse).Data[0]["tokens"]
+		}
+		if tokens != json.Number("9007199254740993") {
+			t.Fatal("lost integer precision", tokens)
+		}
+	}
+}
+
+func TestAdminTokenStatsRejectsPlaceholderAndMalformedData(t *testing.T) {
+	for _, action := range []string{"admin_stats_user", "admin_stats_users", "admin_stats_summary", "admin_list_user_operation_logs"} {
+		decode := HandleCommonResponse
+		placeholder := `[{"error":"private-user is not supported"}]`
+		if action == "admin_stats_summary" {
+			decode = HandleCommonDataResponse
+			placeholder = `{"error":"private-user is not supported"}`
+		}
+		for _, resp := range []*Response{
+			{StatusCode: 501, Body: []byte("private-user")},
+			{StatusCode: 200, Body: []byte(`{"code":0,"data":` + placeholder + `}`)},
+			{StatusCode: 200, Body: []byte(`{"code":0,"data":null}`)},
+			{StatusCode: 200, Body: []byte(`{"code":400,"message":"private-user"}`)},
+			{StatusCode: 200, Body: []byte(`{"code":0}{"code":1}`)},
+		} {
+			if _, err := decode(resp, action); err == nil || strings.Contains(err.Error(), "private-user") {
+				t.Fatal("statistics failure not safely reported", action, err)
+			}
+		}
+	}
+}
+
+func TestAdminOperationLogs(t *testing.T) {
+	for _, bad := range []string{"LIST USER '   ' LOGS", "LIST USER member LOGS", "LIST USER 'u' LOGS 0", "LIST USER 'u' LOGS -1", "LIST USER 'u' LOGS +1", "LIST USER 'u' LOGS 1.5", "LIST USER 'u' LOGS 9223372036854775808", "LIST USER 'u' LOGS 7 8", "LIST USER 'u' LOGS; LIST USERS;", "LIST USER 'u' LOGS;;"} {
+		if _, err := NewParser(bad).Parse(true); err == nil {
+			t.Fatal("accepted invalid operation logs syntax", bad)
+		}
+	}
+	received := make(chan string, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.Header.Get("Authorization") != "admin-session" || r.ContentLength > 0 {
+			t.Error("wrong operation log request")
+		}
+		received <- r.URL.RequestURI()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"code":0,"data":[{"operation":"login","duration_ms":9007199254740993}]}`)
+	}))
+	defer server.Close()
+	addr, _ := url.Parse(server.URL)
+	admin := NewHTTPClient()
+	admin.Host = addr.Hostname()
+	admin.Port, _ = strconv.Atoi(addr.Port())
+	admin.APIKey = "not-a-session"
+	app := &CLI{client: &MultiRAGClient{ServerType: "admin"}, AdminServerClient: admin}
+	for _, tc := range []struct {
+		input string
+		days  int
+	}{
+		{"LIST USER 'a+b &c@example.invalid' LOGS;", 7},
+		{"list user 'a+b &c@example.invalid' logs 30", 30},
+	} {
+		if _, err := NewParser(tc.input).Parse(false); err == nil {
+			t.Fatal("user mode accepted logs")
+		}
+		cmd, err := NewParser(tc.input).Parse(true)
+		if err != nil || cmd.Type != "admin_list_user_operation_logs" || cmd.Params["days"] != tc.days {
+			t.Fatal("invalid command or default", cmd, err)
+		}
+		admin.LoginToken = ""
+		if _, err = app.ExecuteAdminCommand(cmd); err == nil {
+			t.Fatal("accepted API key")
+		}
+		admin.LoginToken = "admin-session"
+		app.client.ServerType = "user"
+		if _, err = app.ExecuteAdminCommand(cmd); err == nil {
+			t.Fatal("accepted non-admin")
+		}
+		if len(received) != 0 {
+			t.Fatal("session denial made a request")
+		}
+		app.client.ServerType = "admin"
+		response, err := app.ExecuteAdminCommand(cmd)
+		if err != nil || response.(*CommonResponse).Data[0]["duration_ms"] != json.Number("9007199254740993") {
+			t.Fatal("bad audit response", response, err)
+		}
+		if got := <-received; got != fmt.Sprintf("/api/v1/admin/logs?days=%d&user_name=a%%2Bb+%%26c%%40example.invalid", tc.days) {
+			t.Fatal("incorrect operation log path", got)
+		}
+	}
+}
+
+func TestAdminListUsersSendsFiltersOnlyInQuery(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		want    url.Values
+	}{
+		{"LIST USERS;", url.Values{}},
+		{"LIST USERS INACTIVE;", url.Values{"status": {"inactive"}}},
+		{"LIST USERS STORAGE TOP 3;", url.Values{"order": {"storage"}, "top": {"3"}}},
+		{"LIST USERS ACTIVE STORAGE TOP 3 PLAN 'team & gold' DAYS 7 QUOTA 0;", url.Values{"status": {"active"}, "order": {"storage"}, "top": {"3"}, "plan": {"team & gold"}, "days": {"7"}, "quota": {"0"}}},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			client := NewMultiRAGClient("admin")
+			client.HTTPClient = skillTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil || len(body) != 0 || r.Method != "GET" || r.URL.Path != "/api/v1/admin/users" || r.Header.Get("Authorization") != "admin-session" {
+					t.Error("expected authorized GET without body")
+				}
+				q := r.URL.Query()
+				for _, k := range []string{"status", "order"} {
+					if q.Has(k) {
+						q.Set(k, strings.ToLower(q.Get(k)))
+					}
+				}
+				if q.Encode() != tc.want.Encode() {
+					t.Errorf("query %q, want %q", q.Encode(), tc.want.Encode())
+				}
+				fmt.Fprint(w, `{"code":0,"data":[]}`)
+			})
+			client.HTTPClient.LoginToken = "admin-session"
+			if _, err := registryCommand(t, newTestCLIWithClient(t, client), tc.command); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

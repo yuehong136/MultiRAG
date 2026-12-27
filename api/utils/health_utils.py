@@ -1,16 +1,19 @@
 import json
 import os
+import re
 import socket
 from datetime import datetime
 from timeit import default_timer as timer
 from typing import Any
 
+import httpx
 import requests
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import engine, get_pool_status
 from common import settings
+from common.app_config import ClickHouseConfig, is_service_host
 from common.misc_utils import thread_pool_exec
 from core.utils.es_conn import ESConnection
 from core.utils.infinity_conn import InfinityConnection
@@ -424,6 +427,48 @@ def check_minio_alive():
             "status": "timeout",
             "message": f"error: {e!s}",
         }
+
+
+def check_tracing_alive(host: str, port: int, secure: bool) -> dict[str, str]:
+    """Confirm an empty OTLP export on the same gRPC interface as the Python exporter."""
+    if not is_service_host(host) or not 1 <= port <= 65535:
+        return {"status": "timeout"}
+
+    import grpc
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2_grpc import TraceServiceStub
+
+    address = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    channel = grpc.secure_channel(address, grpc.ssl_channel_credentials()) if secure else grpc.insecure_channel(address)
+    try:
+        with channel:
+            result = TraceServiceStub(channel).Export(ExportTraceServiceRequest(), timeout=5)
+            if not result.partial_success.rejected_spans:
+                return {"status": "alive"}
+    except grpc.RpcError:
+        return {"status": "timeout"}
+    return {"status": "timeout"}
+
+
+def check_olap_alive(config: ClickHouseConfig) -> dict[str, str]:
+    """Probe only the selected database and never return a raw remote error."""
+    if not config.enabled:
+        return {"status": "unknown"}
+    if not is_service_host(config.host) or not 1 <= config.http_port <= 65535 or not config.user or not config.database:
+        return {"status": "timeout"}
+    headers = {"X-ClickHouse-User": config.user, "X-ClickHouse-Key": config.password.get_secret_value(), "X-ClickHouse-Database": config.database}
+    try:
+        url = httpx.URL(scheme="https" if config.secure else "http", host=config.host, port=config.http_port, path="/")
+        with httpx.Client(timeout=5.0, trust_env=False, follow_redirects=False) as client, client.stream("POST", url, headers=headers, content=b"SELECT version() FORMAT TabSeparated") as response:
+            if response.status_code != 200:
+                return {"status": "timeout"}
+            raw = next(response.iter_bytes(chunk_size=128), b"")
+            version = raw.strip()
+            if len(raw) < 128 and re.fullmatch(rb"[0-9]+(?:[.][0-9]+){2,4}", version):
+                return {"status": "alive", "server_version": version.decode("ascii")}
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return {"status": "timeout"}
+    return {"status": "timeout"}
 
 
 def get_nats_info(host: str, port: int) -> dict[str, str]:

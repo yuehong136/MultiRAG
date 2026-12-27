@@ -3,41 +3,153 @@ package task
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 
 	"multirag/internal/storage"
+
+	"golang.org/x/sync/semaphore"
 )
 
-// Keep binary data outside the index. Object keys are derived from the
-// authorized document and chunk, never from an object name in the DSL.
-type chunkImages map[string][]byte
+func imageUploadConcurrency() int64 {
+	n, err := strconv.ParseInt(os.Getenv("MAX_CONCURRENT_MINIO"), 10, 64)
+	if err != nil || n <= 0 {
+		return 10
+	}
+	return n
+}
+
+var imageUploads = semaphore.NewWeighted(imageUploadConcurrency())
+
+// Hold the source payload until the task is locked and authorized. Never
+// retain a second, decoded copy of every image while embedding the document.
+type chunkImage struct {
+	encoded    string
+	binary     []byte
+	referenced bool
+}
+
+type chunkImages map[string]chunkImage
+
+func (image chunkImage) decode() ([]byte, error) {
+	if image.encoded != "" {
+		return base64.StdEncoding.DecodeString(image.encoded)
+	}
+	return image.binary, nil
+}
 
 func (images chunkImages) collect(chunk map[string]any, kbID string) error {
-	id := chunk["id"].(string)
-	if ref := chunk["img_id"]; ref != nil && ref != "" && ref != kbID+"-"+id {
-		return errors.New("image outside task document")
+	id, _ := chunk["id"].(string)
+	if id == "" || kbID == "" {
+		return errors.New("missing chunk image identity")
 	}
-	if chunk["image"] == nil || chunk["image"] == "" {
+	previous, seen := images[id]
+	raw := chunk["image"]
+	delete(chunk, "image")
+	if ref := chunk["img_id"]; ref != nil && ref != "" {
+		if ref != kbID+"-"+id {
+			return errors.New("image outside task document")
+		}
+		// Only accept the exact derived key. Confirm it exists at write time.
+		previous.referenced = true
+		images[id] = previous
 		return nil
 	}
-	raw, ok := chunk["image"].(string)
-	if !ok {
+	chunk["img_id"] = ""
+	var image chunkImage
+	switch v := raw.(type) {
+	case nil:
+		return nil
+	case []byte:
+		if len(v) == 0 {
+			return nil
+		}
+		image.binary = v
+	case string:
+		if v == "" {
+			return nil
+		}
+		if strings.HasPrefix(v, "data:image/") {
+			_, v, _ = strings.Cut(v, ",")
+		}
+		image.encoded = v
+	default:
 		return errors.New("invalid chunk image type")
 	}
-	data, err := decodeChunkImagePayload(raw)
+	data, err := image.decode()
 	if err != nil || len(data) == 0 {
 		return errors.New("invalid chunk image data")
 	}
-	if previous, exists := images[id]; exists && !bytes.Equal(previous, data) {
-		return errors.New("conflicting chunk images")
+	if seen {
+		old, err := previous.decode()
+		if err != nil || len(old) > 0 && !bytes.Equal(old, data) {
+			return errors.New("conflicting chunk images")
+		}
+		image.referenced = previous.referenced
 	}
-	images[id] = data
+	images[id] = image
 	return nil
 }
 
-// upload reuses identical objects and unwinds only confirmed new writes if
-// indexing fails. A storage outage must not be mistaken for an absent key.
+func imageExists(ctx context.Context, store storage.Storage, kbID, id string) (bool, error) {
+	switch backend := store.(type) {
+	case interface {
+		ObjectExistsContext(context.Context, string, string) (bool, error)
+	}:
+		return backend.ObjectExistsContext(ctx, kbID, id)
+	case *storage.MemoryStorage:
+		return backend.ObjExist(kbID, id), nil
+	default:
+		return false, errors.New("object existence check unavailable")
+	}
+}
+
+// The caller holds the document lock. Track only newly written keys, including
+// an observed successful write whose acknowledgement was lost.
+func (image chunkImage) store(ctx context.Context, store storage.Storage, kbID, id string) (bool, error) {
+	if err := imageUploads.Acquire(ctx, 1); err != nil {
+		return false, err
+	}
+	defer imageUploads.Release(1)
+	exists, err := imageExists(ctx, store, kbID, id)
+	if err != nil {
+		return false, err
+	}
+	if image.referenced && !exists {
+		return false, fmt.Errorf("chunk %s image reference missing", id)
+	}
+	data, err := image.decode()
+	if err != nil {
+		return false, err
+	}
+	if exists {
+		if len(data) == 0 {
+			return false, nil
+		}
+		old, err := store.Get(kbID, id)
+		if err != nil {
+			return false, err
+		}
+		if !bytes.Equal(old, data) {
+			return false, fmt.Errorf("chunk %s image already exists", id)
+		}
+		return false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	writeErr := store.Put(kbID, id, data)
+	saved, readErr := store.Get(kbID, id)
+	if readErr != nil || !bytes.Equal(saved, data) {
+		return writeErr == nil, errors.Join(writeErr, readErr, fmt.Errorf("chunk %s image write not verified", id))
+	}
+	return true, writeErr
+}
+
 func (images chunkImages) upload(ctx context.Context, store storage.Storage, kbID string, chunks []map[string]any, index func() error) (err error) {
 	if len(images) == 0 {
 		return index()
@@ -54,43 +166,23 @@ func (images chunkImages) upload(ctx context.Context, store storage.Storage, kbI
 		}
 	}()
 	for _, chunk := range chunks {
-		id := chunk["id"].(string)
-		data, hasImage := images[id]
-		if !hasImage {
+		id, _ := chunk["id"].(string)
+		image, ok := images[id]
+		if !ok {
 			continue
 		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		var exists bool
-		switch backend := store.(type) {
-		case interface {
-			ObjectExistsContext(context.Context, string, string) (bool, error)
-		}:
-			exists, err = backend.ObjectExistsContext(ctx, kbID, id)
-			if err != nil {
-				return err
-			}
-		case *storage.MemoryStorage:
-			exists = backend.ObjExist(kbID, id)
-		default:
-			return errors.New("object existence check unavailable")
-		}
-		if exists {
-			old, err := store.Get(kbID, id)
-			if err != nil {
-				return err
-			}
-			if !bytes.Equal(old, data) {
-				return fmt.Errorf("chunk %s image already exists", id)
-			}
-		} else {
-			if err := store.Put(kbID, id, data); err != nil {
-				return err
-			}
+		written, writeErr := image.store(ctx, store, kbID, id)
+		if written {
 			created = append(created, id)
 		}
+		if writeErr != nil {
+			return writeErr
+		}
 		chunk["img_id"] = kbID + "-" + id
+		delete(images, id)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return index()
 }

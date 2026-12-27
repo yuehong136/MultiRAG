@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"multirag/internal/common"
+
+	"go.uber.org/zap"
 	deepdocpdf "multirag/internal/deepdoc/parser/pdf"
 	"multirag/internal/deepdoc/parser/pdf/inference"
 	pdflayout "multirag/internal/deepdoc/parser/pdf/layout"
@@ -712,7 +714,9 @@ func (p *PDFParser) ParseWithResultContext(ctx context.Context, filename string,
 	if err := p.validateParseMethod(); err != nil {
 		return ParseResult{Err: err}
 	}
-	switch normalizePDFParseMethod(p.ParseMethod) {
+	method := normalizePDFParseMethod(p.ParseMethod)
+	common.Info("PDF parser selected", zap.String("parse_method", method))
+	switch method {
 	case "plain_text":
 		return parsePDFWithPlainText(ctx, filename, data, p)
 	case "mineru":

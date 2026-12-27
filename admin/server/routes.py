@@ -1,6 +1,6 @@
 import logging
 import sys
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from auth import AdminAuth, admin_manager, login_admin, logout_admin
@@ -378,6 +378,67 @@ def revoke_admin(username: str, user=Depends(admin_manager), db: Session = Depen
         return error_response(e.message, e.code)
     except Exception as e:
         return error_response(str(e), 500)
+
+
+@admin_router.get("/logs", status_code=501, response_model=APIResponse[None], summary="用户操作日志（仅企业版）")
+def list_user_operation_logs(request: Request, response: Response, _user: User = Depends(admin_manager)) -> APIResponse[None]:
+    query = request.query_params
+    if not query.get("user_name", "").strip() or any(key not in {"user_name", "days"} or len(query.getlist(key)) != 1 for key in query):
+        response.status_code = 400
+        return error_response("Invalid operation log query", 400)
+    days = query.get("days", "7")
+    if not days.isascii() or not days.isdigit() or len(days) > 19 or not 0 < int(days) <= sys.maxsize:
+        response.status_code = 400
+        return error_response("Invalid days", 400)
+    return error_response("Operation logs are not supported", 501)
+
+
+def _token_stats_report(request: Request, response: Response, report: Literal["user", "users", "summary"]) -> APIResponse[None]:
+    """Validate the enterprise query without reporting invented zero usage."""
+    query = request.query_params
+    fields = {"user": {"user_name", "granularity"}, "users": {"top"}, "summary": set()}
+    allowed = fields[report] | {"from", "to"}
+    if any(key not in allowed or len(query.getlist(key)) != 1 or not value.strip() for key, value in query.items()):
+        response.status_code = 400
+        return error_response("Invalid statistics query", 400)
+    if report == "user" and ("user_name" not in query or query.get("granularity", "hour").lower() not in {"hour", "day", "month"}):
+        response.status_code = 400
+        return error_response("Invalid user name or granularity", 400)
+    if report == "users":
+        top = query.get("top", "")
+        if not top.isascii() or not top.isdigit() or len(top) > 19 or not 0 < int(top) <= sys.maxsize:
+            response.status_code = 400
+            return error_response("Invalid top", 400)
+    now = datetime.now(UTC)
+    start = query.get("from", (now - timedelta(days=7)).strftime("%Y-%m-%d"))
+    end = query.get("to", now.strftime("%Y-%m-%d %H:%M:%S"))
+    if len(start) == 10:
+        start += " 00:00:00"
+    if len(end) == 10:
+        end += " 23:59:59"
+    try:
+        pattern = "%Y-%m-%d %H:%M:%S"
+        if start > end or any(datetime.strptime(bound, pattern).isoformat(sep=" ") != bound for bound in (start, end)):
+            raise ValueError
+    except ValueError:
+        response.status_code = 400
+        return error_response("Invalid statistics date or range", 400)
+    return error_response("API token statistics are not supported", 501)
+
+
+@admin_router.get("/stats/token", status_code=501, response_model=APIResponse[None], summary="用户令牌用量（仅企业版）")
+def get_token_stats(request: Request, response: Response, _user: User = Depends(admin_manager)) -> APIResponse[None]:
+    return _token_stats_report(request, response, "user")
+
+
+@admin_router.get("/stats/token/users", status_code=501, response_model=APIResponse[None], summary="用户令牌用量排行（仅企业版）")
+def get_token_users_stats(request: Request, response: Response, _user: User = Depends(admin_manager)) -> APIResponse[None]:
+    return _token_stats_report(request, response, "users")
+
+
+@admin_router.get("/stats/token/summary", status_code=501, response_model=APIResponse[None], summary="令牌用量汇总（仅企业版）")
+def get_token_stats_summary(request: Request, response: Response, _user: User = Depends(admin_manager)) -> APIResponse[None]:
+    return _token_stats_report(request, response, "summary")
 
 
 @admin_router.get("/users/plan/summary", status_code=501, response_model=APIResponse[None], summary="用户套餐汇总（仅企业版）")

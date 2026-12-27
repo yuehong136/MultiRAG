@@ -20,13 +20,14 @@ import logging
 import os
 import uuid
 from abc import ABC
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from copy import deepcopy
 from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
-from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
+from agent.tools.base import ToolBase, ToolMeta, ToolParamBase, current_tool_call
 from api.db.services.file_service import FileService
 from common import settings
 from common.connection_utils import timeout
@@ -324,21 +325,56 @@ class CodeExec(ToolBase, ABC):
     component_name = "CodeExec"
     _lifecycle_configured = False
 
+    def _argument_reference(self, value: str) -> str | None:
+        raw = value.strip()
+        wrapped = raw if raw.startswith("{") else "{" + raw + "}"
+        match = self._input_ref_patt_re.fullmatch(wrapped)
+        if match is None:
+            return None
+        if match.group(2):
+            return self._resolve_iteration_alias_ref(match.group(2))
+        ref = match.group(1)
+        # An ordinary literal such as an email address is not a node selector.
+        if raw == ref and "@" in ref and not self._canvas.is_reff(ref):
+            return None
+        return ref
+
+    def iter_variable_references(self) -> Iterator[str]:
+        def visit(value: Any) -> Iterator[str]:
+            if isinstance(value, dict):
+                for item in value.values():
+                    yield from visit(item)
+            elif isinstance(value, list):
+                for item in value:
+                    yield from visit(item)
+            elif isinstance(value, str) and (ref := self._argument_reference(value)):
+                yield ref
+
+        yield from visit(self._param.arguments)
+
+    def _resolve_argument(self, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: self._resolve_argument(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._resolve_argument(item) for item in value]
+        if isinstance(value, str) and (ref := self._argument_reference(value)):
+            return deepcopy(self._canvas.get_variable_value(ref))
+        return value
+
+    def get_input_elements(self) -> dict[str, Any]:
+        # The program is saved source code. Its braces are not a template.
+        # Model-driven calls get their separate schema from get_meta().
+        return {}
+
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)))
     def _invoke(self, **kwargs: Any) -> dict[str, Any]:
         if self.check_if_canceled("CodeExec processing"):
             return self._execution_failed("Task has been canceled")
 
-        lang = kwargs.get("lang", self._param.lang)
-        script = kwargs.get("script", self._param.script)
-        arguments = {}
-        for k, v in self._param.arguments.items():
-            if k in kwargs:
-                arguments[k] = kwargs[k]
-                continue
-            reference = self._resolve_iteration_alias_ref(v.strip("{} ")) if isinstance(v, str) else None
-            arguments[k] = self._canvas.get_variable_value(reference or v) if v else None
-
+        as_tool = current_tool_call() is not None
+        lang = kwargs.get("lang", self._param.lang) if as_tool else self._param.lang
+        script = kwargs.get("script", self._param.script) if as_tool else self._param.script
+        arguments = {key: deepcopy(kwargs[key]) if key in kwargs else self._resolve_argument(value) for key, value in self._param.arguments.items()}
         return self._execute_code(language=lang, code=script, arguments=arguments)
 
     def _execute_code(self, language: str, code: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -399,7 +435,7 @@ class CodeExec(ToolBase, ABC):
                 return self._execution_failed("Task has been canceled")
 
             resp = requests.post(url=f"http://{settings.SANDBOX_HOST}:9385/run", json=code_req, timeout=timeout_seconds)
-            logging.info(f"http://{settings.SANDBOX_HOST}:9385/run,  code_req: {code_req}, resp.status_code {resp.status_code}:")
+            logging.info("CodeExec executor returned HTTP %s", resp.status_code)
 
             if self.check_if_canceled("CodeExec execution"):
                 return self._execution_failed("Task has been canceled")

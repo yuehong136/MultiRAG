@@ -32,8 +32,8 @@ def metadata_rows(bootstrapped_engine: sa.Engine) -> Iterator[dict[str, Any]]:
     owners = [uuid4().hex, uuid4().hex]
     kb_ids = [uuid4().hex for _ in range(3)]
     rows = [
-        (uuid4().hex, {"tag": ["Alice", "Bob"], "number": 0, "boolean": False}),
-        (uuid4().hex, {"tag": ["Bob"], "number": "0", "boolean": "False"}),
+        (uuid4().hex, {"tag": ["Alice", "Bob"], "number": 0, "boolean": False, "status": "None", "score": "5"}),
+        (uuid4().hex, {"tag": ["Bob"], "number": "0", "boolean": "False", "status": "Active", "score": "10"}),
         (uuid4().hex, {"tag": "ALICE", "number": 1, "boolean": True, "blank": ""}),
         (uuid4().hex, {"tag": "K", "blank": None}),
         (uuid4().hex, {}),
@@ -117,6 +117,29 @@ async def _check_matrix(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) ->
     ]
     with Session(env["engine"]) as db:
         before = dict(db.execute(sa.select(DocumentMetadata.id, DocumentMetadata.meta_fields)).all())
+        # Comparisons use the aggregate fallback. Exercise the real loader
+        # and compare against explicit document IDs rather than the matcher.
+        first, second = (item[0] for item in env["rows"][:2])
+        kb_ids = env["kb_ids"][:2]
+
+        async def load_metadata() -> dict[str, Any]:
+            return DocMetadataService.get_flatted_meta_by_kbs(db, kb_ids)
+
+        async def filter_metadata(filters: list[dict[str, Any]], logic: str) -> list[str] | None:
+            return DocMetadataService.filter_doc_ids_by_meta_pushdown(db, kb_ids, filters, logic)
+
+        status = {"key": "status", "op": "=", "value": "none"}
+        score = {"key": "score", "op": ">", "value": "5"}
+        for predicates, combination, wanted in [
+            ([status], "and", {first}),
+            ([{**status, "op": "≠"}], "and", {second}),
+            ([score], "and", {second}),
+            ([status, score], "and", {"-999"}),
+            ([status, score], "or", {first, second}),
+        ]:
+            config = {"method": "manual", "manual": predicates, "logic": combination}
+            matched = await apply_meta_data_filter(config, metas_loader=load_metadata, metadata_filterer=filter_metadata)
+            assert set(matched or []) == wanted
         for key, op, value in cases:
             for logic in ("and", "or"):
                 conditions = [{"key": key, "op": op, "value": value}, {"key": "tag", "op": "in", "value": ["nobody"]}]

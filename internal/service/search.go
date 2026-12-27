@@ -177,15 +177,26 @@ type CreateSearchResponse struct {
 // 6. Save to database within DB.atomic() transaction
 // 7. Return {search_id: id} on success
 func (s *SearchService) CreateSearch(userID string, name string, description *string) (*CreateSearchResponse, error) {
+	if err := common.ValidateName(name); err != nil {
+		return nil, err
+	}
+	name = strings.TrimSpace(name)
 	// Generate UUID for search ID (same as Python get_uuid())
 	searchID := utility.GenerateUUID()
 
 	// Generate unique name (same as Python duplicate_name)
+	var lookupErr error
 	uniqueName, err := common.DuplicateName(func(name string, tid string) bool {
-		existing, _ := s.searchDAO.GetByNameAndTenant(name, tid)
+		existing, queryErr := s.searchDAO.GetByNameAndTenant(name, tid)
+		if queryErr != nil {
+			lookupErr = queryErr
+			return false
+		}
 		return len(existing) > 0
 	}, name, userID)
-
+	if lookupErr != nil {
+		return nil, fmt.Errorf("failed to check search name: %w", lookupErr)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -343,9 +354,18 @@ func (s *SearchService) UpdateSearch(userID string, searchID string, req *Update
 
 	// Step 3: Check for duplicate name (if name changed)
 	// Python: if req["name"].lower() != search_app.name.lower() and len(SearchService.query(...)) >= 1
-	trimmedName := req.Name
+	if req == nil {
+		return nil, errors.New("search update is required")
+	}
+	if err := common.ValidateName(req.Name); err != nil {
+		return nil, err
+	}
+	trimmedName := strings.TrimSpace(req.Name)
 	if search.Name != trimmedName {
-		existing, _ := s.searchDAO.GetByNameAndTenant(trimmedName, userID)
+		existing, err := s.searchDAO.GetByNameAndTenant(trimmedName, userID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check search name: %w", err)
+		}
 		if len(existing) > 0 {
 			return nil, fmt.Errorf("duplicated search name")
 		}

@@ -17,6 +17,8 @@
 package chunk
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -98,48 +100,13 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest, us
 		return nil, service.ErrInvalidChunkScope
 	}
 	datasetID := strings.ReplaceAll(parsed.String(), "-", "")
-	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, service.ErrDatasetAccessDenied
-	}
+	kb, doc, err := s.readChunkDocument(ctx, datasetID, req.DocumentID, userID)
 	if err != nil {
-		return nil, fmt.Errorf("authorize dataset: %w", err)
+		return nil, err
 	}
-	if kb.ID == "" || strings.TrimSpace(kb.TenantID) == "" {
-		return nil, fmt.Errorf("authorized dataset identity is missing")
-	}
-	var doc entity.Document
-	err = dao.DB.WithContext(ctx).Where("id = ? AND kb_id = ? AND status IN ?", req.DocumentID, kb.ID, []string{"0", "1"}).First(&doc).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, service.ErrChunkNotFound
-	}
+	c, err := s.readDocumentChunk(ctx, kb, doc.ID, req.ChunkID)
 	if err != nil {
-		return nil, fmt.Errorf("read document: %w", err)
-	}
-	if s.docEngine == nil {
-		return nil, fmt.Errorf("doc engine not initialized")
-	}
-	readChunk := s.docEngine.GetChunk
-	if reader, ok := s.docEngine.(engine.ManagementChunkReader); ok {
-		readChunk = reader.GetChunkForManagement
-	}
-	raw, err := readChunk(ctx, "multirag_"+kb.TenantID, req.ChunkID, []string{kb.ID})
-	if err != nil {
-		return nil, fmt.Errorf("read chunk: %w", err)
-	}
-	if raw == nil {
-		return nil, service.ErrChunkNotFound
-	}
-	c, ok := raw.(map[string]interface{})
-	if !ok {
-		return nil, fmt.Errorf("invalid stored chunk object")
-	}
-	if c["id"] != req.ChunkID || c["doc_id"] != doc.ID {
-		return nil, service.ErrChunkNotFound
-	}
-	scopes, _, err := types.ConditionValues(c["kb_id"])
-	if err != nil || len(scopes) != 1 || scopes[0] != kb.ID {
-		return nil, fmt.Errorf("stored chunk dataset identity mismatch")
+		return nil, err
 	}
 	// Format to match Python output
 	result := make(map[string]interface{})
@@ -147,7 +114,7 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest, us
 		"authors": true, "_id": true, "_score": true, "SCORE": true,
 	}
 	for k, v := range c {
-		if skipFields[k] || strings.HasSuffix(k, "_vec") || strings.Contains(k, "_sm_") || strings.HasSuffix(k, "_tks") || strings.HasSuffix(k, "_ltks") {
+		if skipFields[k] || isChunkRuntimeField(k) {
 			continue
 		}
 		switch k {
@@ -185,6 +152,70 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest, us
 	return &service.GetChunkResponse{Chunk: result, TenantID: kb.TenantID}, nil
 }
 
+func (s *ChunkService) readChunkDocument(ctx context.Context, datasetID, documentID, userID string) (*entity.Knowledgebase, *entity.Document, error) {
+	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil, service.ErrDatasetAccessDenied
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("authorize dataset: %w", err)
+	}
+	if kb.ID != datasetID || strings.TrimSpace(kb.TenantID) == "" {
+		return nil, nil, fmt.Errorf("authorized dataset identity is missing")
+	}
+	var doc entity.Document
+	err = dao.DB.WithContext(ctx).Where("id = ? AND kb_id = ? AND status IN ?", documentID, kb.ID, []string{"0", "1"}).First(&doc).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil, service.ErrChunkNotFound
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("read document: %w", err)
+	}
+	return kb, &doc, nil
+}
+
+func isChunkRuntimeField(name string) bool {
+	return name == "vector" || name == "compile_kwd" || strings.HasSuffix(name, "_vec") ||
+		strings.Contains(name, "_sm_") || strings.Contains(name, "_tks") || strings.Contains(name, "_ltks")
+}
+
+func chunkInDocument(row map[string]any, datasetID, documentID, chunkID string) bool {
+	id, ok := row["id"].(string)
+	if !ok || strings.TrimSpace(id) == "" || (chunkID != "" && id != chunkID) ||
+		row["doc_id"] != documentID || !utility.IsEmpty(row["compile_kwd"]) {
+		return false
+	}
+	scopes, _, err := types.ConditionValues(row["kb_id"])
+	return err == nil && len(scopes) == 1 && scopes[0] == datasetID
+}
+
+// readDocumentChunk is shared by the detail route and the list's exact-ID lookup.
+// Only management reads may include disabled rows.
+func (s *ChunkService) readDocumentChunk(ctx context.Context, kb *entity.Knowledgebase, documentID, chunkID string) (map[string]any, error) {
+	if s.docEngine == nil {
+		return nil, fmt.Errorf("doc engine not initialized")
+	}
+	if strings.TrimSpace(chunkID) == "" {
+		return nil, service.ErrChunkNotFound
+	}
+	read := s.docEngine.GetChunk
+	if reader, ok := s.docEngine.(engine.ManagementChunkReader); ok {
+		read = reader.GetChunkForManagement
+	}
+	raw, err := read(ctx, "multirag_"+kb.TenantID, chunkID, []string{kb.ID})
+	if err != nil {
+		return nil, fmt.Errorf("read chunk: %w", err)
+	}
+	row, ok := raw.(map[string]any)
+	if !ok && raw != nil {
+		return nil, fmt.Errorf("invalid stored chunk object")
+	}
+	if !chunkInDocument(row, kb.ID, documentID, chunkID) {
+		return nil, service.ErrChunkNotFound
+	}
+	return row, nil
+}
+
 // List retrieves the chunks belonging to a document.
 func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest, userID string) (*service.ListChunksResponse, error) {
 	if s.docEngine == nil {
@@ -200,22 +231,10 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest,
 		}
 		datasetID = strings.ReplaceAll(parsed.String(), "-", "")
 	}
-	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, service.ErrDatasetAccessDenied
-	}
+	kb, doc, err := s.readChunkDocument(ctx, datasetID, req.DocID, userID)
 	if err != nil {
 		return nil, err
 	}
-	var doc entity.Document
-	err = dao.DB.WithContext(ctx).Where("id = ? AND kb_id = ?", req.DocID, kb.ID).Take(&doc).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, service.ErrChunkNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	indexName := "multirag_" + kb.TenantID
 	page, size := 1, 30
 	if req.Page != nil {
 		page = *req.Page
@@ -226,89 +245,16 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest,
 	if page < 1 || size < 1 || size > 10000 || page > int(^uint(0)>>1)/size {
 		return nil, service.ErrInvalidChunkScope
 	}
-	searchReq := &types.SearchRequest{
-		IndexNames: []string{indexName}, KbIDs: []string{kb.ID},
-		Offset: (page - 1) * size, Limit: size, IncludeUnavailable: true,
-		Filter:  map[string]interface{}{"doc_id": doc.ID},
-		OrderBy: (&types.OrderByExpr{}).Asc("id"),
-	}
-	if req.Keywords != "" {
-		searchReq.MatchExprs = []any{&types.MatchTextExpr{MatchingText: req.Keywords, Fields: []string{"content_ltks", "content_with_weight"}, TopN: page * size}}
-	}
-	if req.AvailableInt != nil {
-		searchReq.Filter["available_int"] = *req.AvailableInt
-	}
-
-	searchResp, err := s.docEngine.Search(ctx, searchReq)
+	searchResp, err := s.listDocumentChunks(ctx, kb, doc.ID, req, page, size)
 	if err != nil {
-		return nil, fmt.Errorf("search failed: %w", err)
-	}
-
-	if searchResp == nil || searchResp.Total < 0 {
-		return nil, errors.New("invalid chunk list")
+		return nil, err
 	}
 	// Keep list keys stable for Go dataset consumers.
 	chunks := make([]map[string]interface{}, 0, len(searchResp.Chunks))
 	for _, chunk := range searchResp.Chunks {
-		ids, _, err := types.ConditionValues(chunk["kb_id"])
-		if err != nil || len(ids) != 1 || ids[0] != kb.ID || chunk["doc_id"] != doc.ID || chunk["id"] == nil {
-			return nil, service.ErrChunkNotFound
-		}
-		formatted := make(map[string]interface{})
-		skipFields := map[string]bool{
-			"_id": true, "authors": true, "_score": true, "SCORE": true,
-			"important_kwd_empty_count": true, "kb_id": true, "mom_id": true, "page_num_int": true,
-		}
-		for k, v := range chunk {
-			if skipFields[k] || strings.HasSuffix(k, "_vec") || strings.Contains(k, "_sm_") || strings.HasSuffix(k, "_ltks") || strings.HasSuffix(k, "_tks") {
-				continue
-			}
-			switch k {
-			case "img_id":
-				if strVal, ok := v.(string); ok {
-					formatted["image_id"] = strVal
-				} else {
-					formatted["image_id"] = ""
-				}
-			case "position_int":
-				formatted["positions"] = v
-			case "id":
-				formatted["chunk_id"] = v
-			case "content":
-				formatted["content_with_weight"] = v
-			case "docnm":
-				formatted["docnm_kwd"] = v
-			case "important_keywords", "important_kwd":
-				utility.SetFieldArray(formatted, "important_kwd", v)
-			case "questions", "question_kwd":
-				utility.SetFieldArray(formatted, "question_kwd", v)
-			case "entities_kwd", "entity_kwd", "entity_type_kwd", "from_entity_kwd",
-				"name_kwd", "raptor_kwd", "removed_kwd",
-				"source_id", "tag_kwd", "to_entity_kwd", "toc_kwd", "doc_type_kwd":
-				if utility.IsEmpty(v) {
-					formatted[k] = []interface{}{}
-				} else {
-					formatted[k] = v
-				}
-			default:
-				// Handle _kwd fields that need "###" splitting
-				if strings.HasSuffix(k, "_kwd") && k != "knowledge_graph_kwd" {
-					if strVal, ok := v.(string); ok && strings.Contains(strVal, "###") {
-						parts := strings.Split(strVal, "###")
-						var filtered []interface{}
-						for _, p := range parts {
-							if p != "" {
-								filtered = append(filtered, p)
-							}
-						}
-						formatted[k] = filtered
-					} else {
-						formatted[k] = v
-					}
-				} else {
-					formatted[k] = v
-				}
-			}
+		formatted, err := formatListedChunk(chunk, kb.ID, doc.ID)
+		if err != nil {
+			return nil, err
 		}
 		chunks = append(chunks, formatted)
 	}
@@ -318,6 +264,9 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest,
 	docInfo := map[string]interface{}{
 		"id":               doc.ID,
 		"thumbnail":        doc.Thumbnail,
+		"dataset_id":       doc.KbID,
+		"token_count":      doc.TokenNum,
+		"chunk_count":      doc.ChunkNum,
 		"kb_id":            doc.KbID,
 		"parser_id":        doc.ParserID,
 		"pipeline_id":      doc.PipelineID,
@@ -349,6 +298,150 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest,
 		Chunks: chunks,
 		Doc:    docInfo,
 	}, nil
+}
+
+func formatListedChunk(chunk map[string]any, datasetID, documentID string) (map[string]any, error) {
+	formatted := make(map[string]interface{})
+	skipFields := map[string]bool{
+		"_id": true, "authors": true, "_score": true, "SCORE": true,
+		"important_kwd_empty_count": true, "kb_id": true, "mom_id": true, "page_num_int": true,
+	}
+	for k, v := range chunk {
+		if skipFields[k] || isChunkRuntimeField(k) {
+			continue
+		}
+		switch k {
+		case "img_id", "position_int", "content", "docnm", "important_keywords", "important_kwd", "questions", "question_kwd":
+			// Prefer the engine's normalized fields, independent of map order.
+			continue
+		case "entities_kwd", "entity_kwd", "entity_type_kwd", "from_entity_kwd",
+			"name_kwd", "raptor_kwd", "removed_kwd",
+			"source_id", "tag_kwd", "to_entity_kwd", "toc_kwd", "doc_type_kwd":
+			if utility.IsEmpty(v) {
+				formatted[k] = []interface{}{}
+			} else {
+				formatted[k] = v
+			}
+		default:
+			// Handle _kwd fields that need "###" splitting
+			if strings.HasSuffix(k, "_kwd") && k != "knowledge_graph_kwd" {
+				if strVal, ok := v.(string); ok && strings.Contains(strVal, "###") {
+					parts := strings.Split(strVal, "###")
+					var filtered []interface{}
+					for _, p := range parts {
+						if p != "" {
+							filtered = append(filtered, p)
+						}
+					}
+					formatted[k] = filtered
+				} else {
+					formatted[k] = v
+				}
+			} else {
+				formatted[k] = v
+			}
+		}
+	}
+	// The Web client accepts both key sets; existing Go readers still read the
+	// engine names. Always take identifiers from the validated scope.
+	formatted["id"], formatted["chunk_id"] = chunk["id"], chunk["id"]
+	formatted["dataset_id"], formatted["document_id"] = datasetID, documentID
+	if formatted["content_with_weight"] == nil {
+		formatted["content_with_weight"], _ = chunk["content"].(string)
+	}
+	if formatted["docnm_kwd"] == nil {
+		formatted["docnm_kwd"], _ = chunk["docnm"].(string)
+	}
+	formatted["content"] = formatted["content_with_weight"]
+	formatted["important_kwd"] = chunkListValues(chunk, "important_kwd", "important_keywords", ",")
+	formatted["question_kwd"] = chunkListValues(chunk, "question_kwd", "questions", "\n")
+	formatted["important_keywords"] = formatted["important_kwd"]
+	formatted["questions"] = formatted["question_kwd"]
+	if imageID, ok := chunk["img_id"].(string); ok || formatted["image_id"] == nil {
+		formatted["image_id"] = imageID
+	}
+	if chunk["position_int"] != nil {
+		formatted["positions"] = chunk["position_int"]
+	} else if formatted["positions"] == nil {
+		formatted["positions"] = []any{}
+	}
+	available := true
+	if value := chunk["available_int"]; value != nil {
+		switch fmt.Sprint(value) {
+		case "0", "false":
+			available = false
+		case "1", "true":
+			available = true
+		default:
+			return nil, errors.New("invalid stored chunk availability")
+		}
+	}
+	formatted["available"] = available
+	return formatted, nil
+}
+
+// Infinity can return both the original delimited text and its decoded field.
+func chunkListValues(chunk map[string]any, decoded, raw, separator string) any {
+	value := chunk[decoded]
+	if value == nil {
+		value = chunk[raw]
+	}
+	if utility.IsEmpty(value) {
+		return []string{}
+	}
+	if text, ok := value.(string); ok {
+		return strings.Split(text, separator)
+	}
+	return value
+}
+
+func (s *ChunkService) listDocumentChunks(ctx context.Context, kb *entity.Knowledgebase, documentID string, req *service.ListChunksRequest, page, size int) (*types.SearchResult, error) {
+	if req.ChunkID != "" {
+		row, err := s.readDocumentChunk(ctx, kb, documentID, req.ChunkID)
+		if errors.Is(err, service.ErrChunkNotFound) {
+			return nil, service.ErrListedChunkNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &types.SearchResult{Total: 1, Chunks: []map[string]any{row}}, nil
+	}
+	searchReq := &types.SearchRequest{
+		IndexNames: []string{"multirag_" + kb.TenantID}, KbIDs: []string{kb.ID},
+		Offset: (page - 1) * size, Limit: size, IncludeUnavailable: true,
+		Filter:  map[string]interface{}{"doc_id": documentID},
+		OrderBy: (&types.OrderByExpr{}).Asc("id"),
+	}
+	// Infinity's fixed chunk schema has no compile_kwd column. Other stores
+	// exclude compiled artifacts before counting and applying pagination.
+	if engine.Type(s.docEngine) != engine.EngineInfinity {
+		searchReq.Filter["must_not"] = map[string]any{"exists": "compile_kwd"}
+	}
+	if keywords := strings.TrimSpace(req.Keywords); keywords != "" {
+		// Elasticsearch stores content_with_weight without indexing it. Both
+		// engines expose the coarse and fine token fields for text search.
+		searchReq.MatchExprs = []any{&types.MatchTextExpr{
+			MatchingText: keywords, Fields: []string{"content_ltks", "content_sm_ltks"}, TopN: page * size,
+		}}
+	}
+	if req.AvailableInt != nil {
+		searchReq.Filter["available_int"] = *req.AvailableInt
+	}
+
+	searchResp, err := s.docEngine.Search(ctx, searchReq)
+	if err != nil {
+		return nil, fmt.Errorf("search failed: %w", err)
+	}
+
+	if searchResp == nil || searchResp.Total < 0 {
+		return nil, errors.New("invalid chunk list")
+	}
+	for _, row := range searchResp.Chunks {
+		if !chunkInDocument(row, kb.ID, documentID, "") {
+			return nil, service.ErrChunkNotFound
+		}
+	}
+	return searchResp, nil
 }
 
 // withDocumentLock serializes the store write with document status changes.
@@ -614,7 +707,7 @@ func (s *ChunkService) decrementChunkStats(ctx context.Context, docID, kbID stri
 }
 
 func (s *ChunkService) Parse(ctx context.Context, userID, datasetID string, req *service.ParseFileRequest) (map[string]any, common.ErrorCode, error) {
-	return service.NewDocumentService(s.docEngine).ParseChunks(ctx, userID, datasetID, req)
+	return docsvc.NewDocumentService(s.docEngine).ParseChunks(ctx, userID, datasetID, req)
 }
 
 func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkRequest, userID string) (*service.AddChunkResponse, error) {
@@ -1149,4 +1242,9 @@ func releaseChunkImageMergeLock(key string) {
 	if lock.refs == 0 {
 		delete(chunkImageMergeLocks.locks, key)
 	}
+}
+
+// StopParsing uses the same authorization and cancellation protocol as document updates.
+func (s *ChunkService) StopParsing(ctx context.Context, userID, datasetID string, req service.StopParsingRequest) (*service.StopParsingResponse, common.ErrorCode, error) {
+	return docsvc.NewDocumentService(s.docEngine).StopParsing(ctx, userID, datasetID, req)
 }

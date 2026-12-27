@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"multirag/internal/common"
 )
 
 const azureOpenAIAPIVersion = "2024-10-21"
@@ -78,7 +80,7 @@ func (a *AzureOpenAIModel) adapter(deployment string, api *APIConfig) (*openAICh
 	return driver, &local, nil
 }
 
-func (a *AzureOpenAIModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig) (*ChatResponse, error) {
+func (a *AzureOpenAIModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("Azure OpenAI deployment is required")
 	}
@@ -86,10 +88,10 @@ func (a *AzureOpenAIModel) ChatWithMessages(name string, messages []Message, api
 	if err != nil {
 		return nil, err
 	}
-	return driver.ChatWithMessages(name, messages, local, config)
+	return driver.ChatWithMessages(name, messages, local, config, modelUsage)
 }
 
-func (a *AzureOpenAIModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, sender func(*string, *string) error) error {
+func (a *AzureOpenAIModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	if strings.TrimSpace(name) == "" {
 		return fmt.Errorf("Azure OpenAI deployment is required")
 	}
@@ -97,10 +99,10 @@ func (a *AzureOpenAIModel) ChatStreamlyWithSender(name string, messages []Messag
 	if err != nil {
 		return err
 	}
-	return driver.ChatStreamlyWithSender(name, messages, local, config, sender)
+	return driver.ChatStreamlyWithSender(name, messages, local, config, modelUsage, sender)
 }
 
-func (a *AzureOpenAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (a *AzureOpenAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	if len(texts) == 0 {
 		return []EmbeddingData{}, nil
 	}

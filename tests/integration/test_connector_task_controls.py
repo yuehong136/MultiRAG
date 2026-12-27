@@ -16,8 +16,8 @@ from alembic.operations import Operations
 from sqlalchemy.orm import Session
 
 from api.apps.services import connector_api_service
-from api.db.db_models import Connector, Connector2Kb, Knowledgebase, SyncLogs, get_engine_config
-from api.db.services.connector_service import ConnectorService, SyncLogsService, SyncTaskCancelled, _schedule_time_condition
+from api.db.db_models import Connector, Connector2Kb, Knowledgebase, SyncLogs, UserTenant, get_engine_config
+from api.db.services.connector_service import Connector2KbService, ConnectorService, SyncLogsService, SyncTaskCancelled, _schedule_time_condition
 from common.constants import ConnectorTaskType, TaskStatus
 from tests.support.database import scratch_database
 
@@ -38,7 +38,7 @@ def scheduled(connector_control_engine: sa.Engine) -> Iterator[dict[str, Any]]:
     owner = uuid4().hex
     with Session(connector_control_engine) as db:
         for kb_id in kb_ids:
-            db.add(Knowledgebase(id=kb_id, tenant_id=owner, created_by=owner, name="task control", embd_id="controlled"))
+            db.add(Knowledgebase(id=kb_id, tenant_id=owner, created_by=owner, name=f"task control {kb_id}", embd_id="controlled"))
             db.add(Connector2Kb(id=uuid4().hex, connector_id=connector_id, kb_id=kb_id))
         db.add(Connector2Kb(id=uuid4().hex, connector_id=other_connector, kb_id=kb_ids[0], auto_parse="0"))
         for identifier in (connector_id, other_connector):
@@ -231,3 +231,112 @@ def test_next_task_insert_failure_rolls_back_completion_and_checkpoint(scheduled
         row = db.get(SyncLogs, identifier)
         assert row.status == TaskStatus.RUNNING and row.poll_range_start == before and row.poll_range_end is None
         assert db.scalar(sa.select(sa.func.count()).select_from(SyncLogs).where(SyncLogs.connector_id == env["connector"])) == 1
+
+
+@pytest.fixture
+def sharepoint_binding(scheduled: dict[str, Any]) -> Iterator[tuple[sa.Engine, str, str, str]]:
+    engine, connector_id, kb_id = scheduled["engine"], scheduled["other"], scheduled["kbs"][1]
+    membership_id = uuid4().hex
+    with Session(engine) as db:
+        connector = db.get(Connector, connector_id)
+        assert connector is not None
+        owner = connector.tenant_id
+        connector.source = "sharepoint"
+        connector.refresh_freq, connector.prune_freq = 720, 1440
+        db.add(UserTenant(id=membership_id, tenant_id=owner, user_id=owner, role="owner", status="1", invited_by=owner))
+        db.commit()
+    try:
+        yield engine, connector_id, kb_id, owner
+    finally:
+        with Session(engine) as db:
+            db.execute(sa.delete(UserTenant).where(UserTenant.id == membership_id))
+            db.commit()
+
+
+def test_sharepoint_link_and_rebuild_are_immediate_but_successor_waits(sharepoint_binding: tuple[sa.Engine, str, str, str]) -> None:
+    engine, connector_id, kb_id, owner = sharepoint_binding
+
+    def check_pair() -> set[str]:
+        with Session(engine) as reader:
+            logs = list(reader.scalars(sa.select(SyncLogs).where(SyncLogs.connector_id == connector_id, SyncLogs.kb_id == kb_id)))
+            assert len(logs) == 2 and {(row.task_type, row.from_beginning) for row in logs} == {("sync", "1"), ("prune", "0")}
+            assert all(row.update_time > 0 and row.create_time > 0 and row.update_date == datetime(1970, 1, 1) for row in logs)
+            due = SyncLogsService.list_due_sync_tasks(reader) + SyncLogsService.list_due_prune_tasks(reader)
+            assert [row["task_type"] for row in due if row["connector_id"] == connector_id and row["kb_id"] == kb_id] == ["sync", "prune"]
+            return {row.id for row in logs}
+
+    with Session(engine) as db:
+        connector_api_service.link_dataset_connector(db, kb_id, connector_id, True)
+    original = check_pair()
+    with Session(engine) as db:
+        connector_api_service.link_dataset_connector(db, kb_id, connector_id, False)
+    assert check_pair() == original
+    with Session(engine) as db:
+        sync = SyncLogsService.get_latest_task(db, connector_id, kb_id, ConnectorTaskType.SYNC)
+        assert sync is not None
+        SyncLogsService.start(db, sync.id, connector_id)
+        SyncLogsService.fail(db, sync.id, connector_id, "controlled failure")
+        assert ConnectorService.rebuild(db, connector_id, kb_id, owner) == ""
+    assert check_pair().isdisjoint(original)
+    with Session(engine) as db:
+        sync = SyncLogsService.get_latest_task(db, connector_id, kb_id, ConnectorTaskType.SYNC)
+        assert sync and sync.from_beginning == "1"
+        sync_id = sync.id
+        SyncLogsService.start(db, sync_id, connector_id)
+        checkpoint = datetime(2026, 11, 12, tzinfo=UTC)
+        next_id = SyncLogsService.complete_and_schedule_next(db, sync_id, connector_id, kb_id, checkpoint)
+    with Session(engine) as reader:
+        following = reader.get(SyncLogs, next_id)
+        assert following and following.from_beginning == "0" and following.poll_range_start == checkpoint
+        assert not any(row["id"] == next_id for row in SyncLogsService.list_due_sync_tasks(reader))
+
+
+@pytest.mark.parametrize("rebuild", [False, True])
+def test_prune_failure_never_publishes_a_partial_pair(sharepoint_binding: tuple[sa.Engine, str, str, str], rebuild: bool) -> None:
+    engine, connector_id, kb_id, owner = sharepoint_binding
+
+    def snapshot() -> tuple[int, str, set[str]]:
+        with Session(engine) as reader:
+            links = reader.scalar(sa.select(sa.func.count()).select_from(Connector2Kb).where(Connector2Kb.connector_id == connector_id, Connector2Kb.kb_id == kb_id))
+            status = reader.scalar(sa.select(Connector.status).where(Connector.id == connector_id))
+            logs = set(reader.scalars(sa.select(SyncLogs.id).where(SyncLogs.connector_id == connector_id, SyncLogs.kb_id == kb_id)))
+            assert links is not None and status is not None
+            return links, status, logs
+
+    if rebuild:
+        with Session(engine) as db:
+            Connector2KbService.link_connector(db, kb_id, connector_id)
+    before = snapshot()
+    visible = []
+
+    def reject_prune(session: Session, *args: Any) -> None:
+        if any(isinstance(row, SyncLogs) and row.task_type == ConnectorTaskType.PRUNE for row in session.new):
+            visible.append(snapshot())
+            raise RuntimeError("controlled prune insert failure")
+
+    with Session(engine) as db:
+        sa.event.listen(db, "before_flush", reject_prune)
+        with pytest.raises(RuntimeError, match="controlled prune insert failure"):
+            if rebuild:
+                ConnectorService.rebuild(db, connector_id, kb_id, owner)
+            else:
+                Connector2KbService.link_connector(db, kb_id, connector_id)
+        db.rollback()
+    assert visible == [before] and snapshot() == before
+
+
+def test_parallel_sharepoint_link_creates_one_binding_and_one_pair(sharepoint_binding: tuple[sa.Engine, str, str, str]) -> None:
+    engine, connector_id, kb_id, _ = sharepoint_binding
+
+    def link() -> None:
+        with Session(engine) as db:
+            Connector2KbService.link_connector(db, kb_id, connector_id)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(link) for _ in range(2)]
+        for future in futures:
+            future.result(timeout=30)
+    with Session(engine) as reader:
+        assert reader.scalar(sa.select(sa.func.count()).select_from(Connector2Kb).where(Connector2Kb.connector_id == connector_id, Connector2Kb.kb_id == kb_id)) == 1
+        tasks = list(reader.scalars(sa.select(SyncLogs.task_type).where(SyncLogs.connector_id == connector_id, SyncLogs.kb_id == kb_id)))
+        assert sorted(tasks) == ["prune", "sync"]

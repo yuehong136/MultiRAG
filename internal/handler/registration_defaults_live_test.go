@@ -34,7 +34,7 @@ func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
 		t.Skip("requires owned SQL fixture")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("warn", common.FileOutput{}); err != nil {
+	if err := common.Init("warn", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(configPath); err != nil {
@@ -137,10 +137,11 @@ func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
 	}
 	readDefaults := func(email, tts, ocr string) string {
 		t.Helper()
-		var id, gotTTS, gotOCR string
+		var id string
+		var gotTTS, gotOCR sql.NullString
 		err := query("SELECT u.id, t.tts_id, t.ocr_id FROM t_ai_users u JOIN t_ai_tenants t ON t.id=u.id WHERE u.email=$1", email).Scan(&id, &gotTTS, &gotOCR)
-		if err != nil || gotTTS != tts || gotOCR != ocr {
-			t.Fatalf("SQL readback TTS=%q OCR=%q: %v", gotTTS, gotOCR, err)
+		if err != nil || gotTTS.String != tts || gotOCR.String != ocr || gotTTS.Valid != (tts != "") || gotOCR.Valid != (ocr != "") {
+			t.Fatalf("SQL readback TTS=%+v OCR=%+v: %v", gotTTS, gotOCR, err)
 		}
 		return id
 	}
@@ -201,11 +202,71 @@ func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
 		t.Fatalf("registration without defaults: %v", code)
 	}
 	id = readDefaults(unsetEmail, "", "")
-	exec("UPDATE t_ai_tenants SET tts_id=NULL, ocr_id=NULL WHERE tts_id='' AND ocr_id=''")
+	if defaults, err := tenants.ListTenantDefaultModelsWithContext(t.Context(), id); err != nil || len(defaults) != 0 {
+		t.Fatalf("unexpected defaults for new tenant: %v, %v", defaults, err)
+	}
+	if _, err := read.Exec("UPDATE t_ai_tenants SET tts_id='', ocr_id='' WHERE id=$1", id); err != nil {
+		t.Fatal(err)
+	}
 	for _, kind := range []entity.ModelType{entity.ModelTypeTTS, entity.ModelTypeOCR} {
 		if name, err := tenants.GetDefaultModelName(id, kind); name != "" || err != nil {
-			t.Fatalf("legacy NULL default returned %q: %v", name, err)
+			t.Fatalf("legacy empty default returned %q: %v", name, err)
 		}
 	}
 	readDefaults(email, tts, ocr)
+
+	// Existing SQL NULL and empty selectors both mean unset. A single TTS
+	// selection must survive a missing OCR default (and vice versa).
+	exec("UPDATE t_ai_tenants SET ocr_id=NULL, tenant_ocr_id=NULL WHERE tts_id<>''")
+	got, err := tenants.ListTenantDefaultModelsWithContext(t.Context(), readDefaults(email, tts, ""))
+	if err != nil || len(got) != 1 || got[0].ModelType != "tts" || !got[0].Enable {
+		t.Fatalf("standalone TTS default: %v %v", got, err)
+	}
+}
+
+func TestTenantAndUserRegistrationDefaults(t *testing.T) {
+	db, read, journal := modelIDScratchDB(t)
+	models := []any{&entity.User{}, &entity.UserTenant{}, &entity.Tenant{}, &entity.LLM{}, &entity.TenantLangfuse{}}
+	if err := db.AutoMigrate(models...); err != nil {
+		t.Fatal(err)
+	}
+	journal.Event("reserve-registration-defaults", map[string]any{"ids": []string{"fresh", "existing"}})
+	for _, id := range []string{"fresh", "existing"} {
+		for _, row := range []any{
+			&entity.User{ID: id, Email: id + "@defaults.invalid", Nickname: id},
+			&entity.UserTenant{ID: id, UserID: id, TenantID: id, Role: "owner", InvitedBy: id},
+			&entity.Tenant{ID: id},
+			&entity.LLM{ID: id, LLMName: id, FID: "supported", ModelType: "chat"},
+			&entity.TenantLangfuse{TenantID: id, Host: "https://tracing.invalid"},
+		} {
+			if err := db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, stmt := range []string{
+		"UPDATE t_ai_users SET language='Chinese', color_schema='Dark', timezone='UTC' WHERE id='existing'",
+		"UPDATE t_ai_user_tenants SET status='0' WHERE id='existing'",
+		"UPDATE t_ai_tenants SET status='0',credit=0 WHERE id='existing'",
+		"UPDATE t_ai_llms SET status='0' WHERE id='existing'",
+	} {
+		if _, err := read.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.AutoMigrate(models...); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{
+		"fresh":    "English|Bright|UTC+8\tAsia/Shanghai|1|1|1|512",
+		"existing": "Chinese|Dark|UTC|0|0|0|0",
+	} {
+		var got string
+		err := read.QueryRow(`SELECT concat_ws('|',u.language,u.color_schema,u.timezone,m.status,t.status,l.status,t.credit)
+			FROM t_ai_users u JOIN t_ai_user_tenants m ON m.user_id=u.id JOIN t_ai_tenants t ON t.id=m.tenant_id
+			JOIN t_ai_llms l ON l.id=u.id WHERE u.id=$1 AND t.tts_id IS NULL AND t.ocr_id IS NULL`, id).Scan(&got)
+		if err != nil || got != want {
+			t.Fatal(id, got, err)
+		}
+	}
 }

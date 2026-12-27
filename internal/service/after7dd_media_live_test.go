@@ -180,7 +180,7 @@ func TestAfter7ddXiaomiServiceMedia(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": payload, "finish_reason": finish}}})
 		}
 	}))
-	extra, err := encodeProviderInstanceExtra("default", server.URL)
+	extra, err := EncodeProviderInstanceExtra("default", server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}

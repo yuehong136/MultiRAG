@@ -28,3 +28,19 @@ func TestPostgresDSNPoolSchemaAndEscaping(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadModelProviderManagerReturnsConfigurationError(t *testing.T) {
+	modelProviderManagerMu.Lock()
+	saved := modelProviderManager
+	modelProviderManager = nil
+	modelProviderManagerMu.Unlock()
+	t.Cleanup(func() {
+		modelProviderManagerMu.Lock()
+		modelProviderManager = saved
+		modelProviderManagerMu.Unlock()
+	})
+	t.Chdir(t.TempDir())
+	if manager, err := LoadModelProviderManager(); err == nil || manager != nil {
+		t.Fatal("missing catalog should be reported to the caller")
+	}
+}

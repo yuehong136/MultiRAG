@@ -88,6 +88,21 @@ services:
       # Web Server 开关（1=启用 Nginx，0=禁用）
       - ENABLE_WEBSERVER=${ENABLE_WEBSERVER:-1}
 
+      # Optional admin probes and trace exporters also accept shell/--env-file overrides.
+      - CLICKHOUSE_ENABLED=${CLICKHOUSE_ENABLED:-false}
+      - CLICKHOUSE_HOST=${CLICKHOUSE_HOST:-clickhouse}
+      - CLICKHOUSE_TCP_PORT=${CLICKHOUSE_TCP_PORT:-9000}
+      - CLICKHOUSE_HTTP_PORT=${CLICKHOUSE_HTTP_PORT:-8123}
+      - CLICKHOUSE_USER=${CLICKHOUSE_USER:-multirag}
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:-}
+      - CLICKHOUSE_DATABASE=${CLICKHOUSE_DATABASE:-multirag}
+      - CLICKHOUSE_SECURE=${CLICKHOUSE_SECURE:-false}
+      - OTEL_ENABLED=${OTEL_ENABLED:-false}
+      - OTEL_HOST=${OTEL_HOST:-jaeger}
+      - OTEL_PORT=${OTEL_PORT:-4318}
+      - OBSERVABILITY_ENABLED=${OBSERVABILITY_ENABLED:-false}
+      - OBSERVABILITY_OTLP_ENDPOINT=${OBSERVABILITY_OTLP_ENDPOINT:-http://jaeger:4317}
+
       # Channel 控制面。两个都留空 = 内部私有路由关闭 = channel 不工作，
       # 这也是不启用 channel profile 时的默认状态。主密钥只出现在这里。
       # 主密钥是**有序密钥环**：轮换是 [新密钥, 旧密钥]，不是原地替换（api/channels/README.md）。
@@ -178,6 +193,21 @@ services:
       - ADMIN_SVR_HTTP_PORT=8130
       - WS=1
       - ENABLE_WEBSERVER=${ENABLE_WEBSERVER:-1}
+
+      # Optional admin probes and trace exporters also accept shell/--env-file overrides.
+      - CLICKHOUSE_ENABLED=${CLICKHOUSE_ENABLED:-false}
+      - CLICKHOUSE_HOST=${CLICKHOUSE_HOST:-clickhouse}
+      - CLICKHOUSE_TCP_PORT=${CLICKHOUSE_TCP_PORT:-9000}
+      - CLICKHOUSE_HTTP_PORT=${CLICKHOUSE_HTTP_PORT:-8123}
+      - CLICKHOUSE_USER=${CLICKHOUSE_USER:-multirag}
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:-}
+      - CLICKHOUSE_DATABASE=${CLICKHOUSE_DATABASE:-multirag}
+      - CLICKHOUSE_SECURE=${CLICKHOUSE_SECURE:-false}
+      - OTEL_ENABLED=${OTEL_ENABLED:-false}
+      - OTEL_HOST=${OTEL_HOST:-jaeger}
+      - OTEL_PORT=${OTEL_PORT:-4318}
+      - OBSERVABILITY_ENABLED=${OBSERVABILITY_ENABLED:-false}
+      - OBSERVABILITY_OTLP_ENDPOINT=${OBSERVABILITY_OTLP_ENDPOINT:-http://jaeger:4317}
 
       # Channel 控制面。两个都留空 = 内部私有路由关闭 = channel 不工作，
       # 这也是不启用 channel profile 时的默认状态。主密钥只出现在这里。

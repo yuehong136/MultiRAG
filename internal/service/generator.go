@@ -181,7 +181,7 @@ func chatWithContext(ctx context.Context, model *modelModule.ChatModel, messages
 	}
 	api.Context = ctx
 	local.APIConfig = &api
-	return local.ChatWithMessages(messages, nil)
+	return local.ChatWithMessages(messages, nil, nil)
 }
 
 // fullQuestionTmpl mirrors the Python Jinja2 template
@@ -311,7 +311,7 @@ func FullQuestion(
 		{Role: "user", Content: "Output: "},
 	}
 	resp, err := chatModel.ModelDriver.ChatWithMessages(
-		modelName, msgs, chatModel.APIConfig, nil,
+		modelName, msgs, chatModel.APIConfig, nil, nil,
 	)
 	if err != nil {
 		return fallbackToLatestUser(messages), err

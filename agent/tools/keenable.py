@@ -70,7 +70,8 @@ def _result_content(result: dict[str, Any]) -> str:
     has content. The chunks built from this feed retrieval, so the text is kept
     whole; only the newlines it arrives with are normalized.
     """
-    return " ".join(str(result.get("snippet") or result.get("description") or "").split())
+    snippet = str(result.get("snippet") or "").strip()
+    return " ".join(str(snippet or result.get("description") or "").split())
 
 
 class KeenableSearchParam(ToolParamBase):
@@ -153,13 +154,18 @@ class KeenableSearch(ToolBase, ABC):
         if self.check_if_canceled("KeenableSearch processing"):
             return None
         query = kwargs.get("query")
-        if not query:
+        if not isinstance(query, str) or not query.strip():
             return ""
 
-        payload = {"query": query, "mode": self._param.mode}
-        site = self._param.site or kwargs.get("site")
+        payload = {"query": query.strip(), "mode": self._param.mode}
+        site = self._param.site
         if site:
-            payload["site"] = site
+            variables = self.get_input_elements_from_text(site)
+            site = self.string_format(site, {key: item["value"] for key, item in variables.items()})
+        else:
+            site = kwargs.get("site")
+        if isinstance(site, str) and site.strip():
+            payload["site"] = site.strip()
 
         key = self._param.search_key()
         if (self._param.use_server_key or self._param.mode == "realtime") and not key:

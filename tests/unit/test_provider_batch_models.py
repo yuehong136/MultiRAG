@@ -373,3 +373,88 @@ async def test_probe_external_cleanup_cancellation_drains_owned_clients(monkeypa
     with pytest.raises(asyncio.CancelledError):
         await task
     assert seen == ["first", "second"]
+
+
+@pytest.mark.parametrize("answer", ["described", "", "**ERROR**: private diagnostic"])
+async def test_vision_connection_uses_native_description_and_closes_the_adapter(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+    import core.llm
+    from core.utils.base64_image import test_image
+
+    described: list[bytes] = []
+    closed: list[bool] = []
+
+    class Vision:
+        def __init__(self, **kwargs: Any) -> None:
+            self.client = SimpleNamespace(close=lambda: closed.append(True))
+
+        def describe(self, image: bytes) -> tuple[str, int]:
+            described.append(image)
+            return answer, 0
+
+    monkeypatch.setattr(core.llm, "CvModel", {"fixture": Vision})
+    model = ModelRegistration(model_name="native", model_types=["image2text", "speech2text"], max_tokens=4096)
+    if answer == "described":
+        result = await provider_verification.verify_model("fixture", "fixture", "", model)
+        assert result == {"verified": True, "model_name": "native", "model_type": "image2text"}
+    else:
+        with pytest.raises(ValueError, match="invalid model response") as error:
+            await provider_verification.verify_model("fixture", "fixture", "", model)
+        assert "private" not in str(error.value)
+    assert described == [test_image] and closed == [True]
+
+
+@pytest.mark.parametrize("prefix", ["TencentCloud", "tencent_cloud"])
+async def test_tencent_cloud_web_and_saved_credentials_use_binary_audio(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prefix: str) -> None:
+    import base64
+    import io
+    import wave
+
+    from tencentcloud.asr.v20190614 import asr_client
+
+    from core.llm.sequence2txt import TencentCloudSeq2txt
+
+    received: list[bytes] = []
+    state = {"status": "success"}
+
+    class Native:
+        def __init__(self, credential: Any, region: str) -> None:
+            assert (credential.secretId, credential.secretKey, region) == ("fixture-id", "fixture-key", "")
+
+        def CreateRecTask(self, req: Any) -> Any:
+            assert req.EngineModelType == "16k_zh" and req.SourceType == 1
+            received.append(base64.b64decode(req.Data))
+            return SimpleNamespace(Data=SimpleNamespace(TaskId=4))
+
+        def DescribeTaskStatus(self, req: Any) -> Any:
+            assert req.TaskId == 4
+            return SimpleNamespace(Data=SimpleNamespace(StatusStr=state["status"], Result="[0:0.0,0:1.0] Example"))
+
+    monkeypatch.setattr(asr_client, "AsrClient", Native)
+    key = json.dumps({f"{prefix}_sid": "fixture-id", f"{prefix}_sk": "fixture-key"})
+    registration = ModelRegistration(model_name="16k_zh", model_types=["speech2text"], max_tokens=16000)
+    result = await provider_verification.verify_model("Tencent Cloud", key, "", registration)
+    assert result["verified"] and result["model_type"] == "speech2text"
+    with wave.open(io.BytesIO(received[0])) as audio:
+        assert (audio.getframerate(), audio.getsampwidth(), audio.getnchannels()) == (16000, 2, 1)
+        assert not any(audio.readframes(audio.getnframes()))
+    adapter = TencentCloudSeq2txt(key)
+    recording = tmp_path / "input.wav"
+    recording.write_bytes(received[0])
+    assert adapter.transcription(str(recording))[0] == "Example"
+    assert adapter.transcription(io.BytesIO(received[0]))[0] == "Example"
+    assert received == [received[0]] * 3
+    state["status"] = "failed"
+    with pytest.raises(ValueError, match="invalid model response"):
+        await provider_verification.verify_model("Tencent Cloud", key, "", registration)
+    assert recording.exists()
+
+
+async def test_tencent_cloud_probe_rejects_mixed_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tencentcloud.asr.v20190614 import asr_client
+
+    monkeypatch.setattr(asr_client, "AsrClient", lambda *_: pytest.fail("cannot pair values from unrelated key envelopes"))
+    with pytest.raises(ValueError) as exc:
+        await provider_verification.verify_model(
+            "Tencent Cloud", json.dumps({"TencentCloud_sid": "fixture-id", "tencent_cloud_sk": "fixture-key"}), "", ModelRegistration(model_name="16k_zh", model_types=["speech2text"], max_tokens=0)
+        )
+    assert "fixture-key" not in str(exc.value)
