@@ -500,4 +500,5 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 	}
 	exerciseCompatibleProvider(t, j, api.URL, tokens, snapshot)
 	j.Event("discovery-contract", map[string]any{"providers": 2, "knownUnknownZero": true, "strictFailures": true, "SQLUnchanged": snapshot() == before, "snapshotBefore": before, "snapshotAfter": snapshot(), "cancelTimeout": true, "cli": os.Getenv("MULTIRAG_DISCOVERY_CLI") != ""})
+	exerciseHunyuanProvider(t, j, api.URL, tokens, db, read, snapshot)
 }

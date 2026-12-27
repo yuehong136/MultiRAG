@@ -133,3 +133,35 @@ func TestCompatibleDiscoveryRequestBoundaries(t *testing.T) {
 		t.Error("expanded inference to unrelated provider")
 	}
 }
+
+func TestHunyuanRegionalOverrides(t *testing.T) {
+	manager, err := models.NewProviderManager("../../configs/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := manager.FindProvider("Tencent Hunyuan")
+	if provider == nil || len(provider.Models) != 35 || len(provider.URL) != 4 {
+		t.Fatal("missing Hunyuan inventory")
+	}
+	for region, endpoint := range map[string]string{
+		"default": "https://tokenhub.tencentmaas.com/v1", "default-backup": "https://tokenhub.tencentmaas.cn/v1",
+		"intl": "https://tokenhub-intl.tencentmaas.com/v1", "intl-backup": "https://tokenhub-intl.tencentmaas.cn/v1",
+	} {
+		if provider.URL[region] != endpoint {
+			t.Fatal("wrong regional endpoint", region)
+		}
+		for _, address := range []string{"", endpoint, "https://private.invalid/v1"} {
+			if !validHunyuanEndpoint(provider, &providerInstanceExtra{Region: region, BaseURL: address}) {
+				t.Fatal("region or private endpoint rejected")
+			}
+		}
+		for other, url := range provider.URL {
+			if region != other && validHunyuanEndpoint(provider, &providerInstanceExtra{Region: region, BaseURL: strings.ToUpper(url) + "/"}) {
+				t.Fatal("accepted conflicting region")
+			}
+		}
+	}
+	if validHunyuanEndpoint(provider, &providerInstanceExtra{Region: "unknown", BaseURL: "https://private.invalid/v1"}) {
+		t.Fatal("unknown region")
+	}
+}
