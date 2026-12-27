@@ -409,26 +409,36 @@ func (s *ChunkService) listDocumentChunks(ctx context.Context, kb *entity.Knowle
 	searchReq := &types.SearchRequest{
 		IndexNames: []string{"multirag_" + kb.TenantID}, KbIDs: []string{kb.ID},
 		Offset: (page - 1) * size, Limit: size, IncludeUnavailable: true,
-		Filter:  map[string]interface{}{"doc_id": documentID},
-		OrderBy: (&types.OrderByExpr{}).Asc("id"),
+		Filter: map[string]interface{}{"doc_id": documentID},
 	}
-	// Infinity's fixed chunk schema has no compile_kwd column. Other stores
-	// exclude compiled artifacts before counting and applying pagination.
-	if engine.Type(s.docEngine) != engine.EngineInfinity {
-		searchReq.Filter["must_not"] = map[string]any{"exists": "compile_kwd"}
-	}
+	// Exclude compiled artifacts before counting and applying the window.
+	// The engine resolves this restriction against each table's schema.
+	searchReq.Filter["must_not"] = map[string]any{"exists": "compile_kwd"}
+	isInfinity := engine.Type(s.docEngine) == engine.EngineInfinity
 	if keywords := strings.TrimSpace(req.Keywords); keywords != "" {
 		// Elasticsearch stores content_with_weight without indexing it. Both
 		// engines expose the coarse and fine token fields for text search.
 		match := &types.MatchTextExpr{
 			MatchingText: keywords, Fields: []string{"content_ltks", "content_sm_ltks"}, TopN: page * size,
 		}
-		if engine.Type(s.docEngine) == engine.EngineInfinity {
+		if isInfinity {
 			// A ranked top-N truncates Infinity's count and changes the set
 			// sorted by id on every page. Filter before sorting this list.
 			match.ExtraOptions = map[string]any{"filter_only": true}
+			searchReq.OrderBy = (&types.OrderByExpr{}).Asc("id")
 		}
 		searchReq.MatchExprs = []any{match}
+	} else {
+		searchReq.OrderBy = (&types.OrderByExpr{}).
+			Asc("chunk_order_int").
+			Asc("page_num_int").
+			Asc("top_int").
+			Desc("create_timestamp_flt")
+		if isInfinity {
+			// Imported rows can share every position field. Unlike the text
+			// field in Elasticsearch, Infinity's id is a sortable column.
+			searchReq.OrderBy.Asc("id")
+		}
 	}
 	if req.AvailableInt != nil {
 		searchReq.Filter["available_int"] = *req.AvailableInt

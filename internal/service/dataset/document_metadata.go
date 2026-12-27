@@ -51,7 +51,7 @@ func (s *DatasetService) UpdateDocumentMetadataConfig(ctx context.Context, userI
 			return err
 		}
 		kb := &access.kb
-		doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(tx.Where("status = ?", "1"), documentID, kb.ID)
+		doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(ctx, tx.Where("status = ?", "1"), documentID, kb.ID)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				code = common.CodeNotFound
@@ -73,7 +73,7 @@ func (s *DatasetService) UpdateDocumentMetadataConfig(ctx context.Context, userI
 		}
 		// Read back inside the transaction: a failed projection cannot commit an
 		// unreported write. The DAO preserves numbers on this read too.
-		doc, err = s.documentDAO.GetByDocumentIDAndDatasetID(tx.Where("status = ?", "1"), documentID, kb.ID)
+		doc, err = s.documentDAO.GetByDocumentIDAndDatasetID(ctx, tx.Where("status = ?", "1"), documentID, kb.ID)
 		if err != nil {
 			return err
 		}

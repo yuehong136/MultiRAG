@@ -99,7 +99,7 @@ func TestLoadTaskContext(t *testing.T) {
 	db.Create(doc)
 	db.Create(task)
 
-	got, err := LoadTaskContext("task-1")
+	got, err := LoadTaskContext(t.Context(), "task-1")
 	if err != nil {
 		t.Fatalf("LoadTaskContext: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestLoadTaskContext_TaskNotFound(t *testing.T) {
 	db := setupTestDB(t)
 	pushDB(t, db)
 
-	_, err := LoadTaskContext("nonexistent")
+	_, err := LoadTaskContext(t.Context(), "nonexistent")
 	if err == nil {
 		t.Fatal("expected error for nonexistent task")
 	}
@@ -182,7 +182,7 @@ func TestLoadTaskContext_DocNotFound(t *testing.T) {
 		ToPage:   100000,
 	})
 
-	_, err := LoadTaskContext("task-1")
+	_, err := LoadTaskContext(t.Context(), "task-1")
 	if err == nil {
 		t.Fatal("expected error when document not found")
 	}
@@ -233,27 +233,27 @@ func TestBuiltinParserSnapshotChecksBinding(t *testing.T) {
 		}
 	}
 	task := &entity.IngestionTask{ID: "task", DatasetID: "kb", DocumentID: "doc", UserID: "owner"}
-	ctx, err := LoadFromIngestionTask(task)
+	ctx, err := LoadFromIngestionTask(t.Context(), task)
 	if err != nil || ctx.PipelineID != "task" || task.Schema["dsl"] == nil {
 		t.Fatalf("legacy builtin task: %v", err)
 	}
 	task.Schema["parser_id"] = "general"
-	if _, err := LoadFromIngestionTask(task); err != nil {
+	if _, err := LoadFromIngestionTask(t.Context(), task); err != nil {
 		t.Fatalf("compatible alias rejected: %v", err)
 	}
 	task.Schema["parser_id"] = "book"
-	if _, err := LoadFromIngestionTask(task); err == nil {
+	if _, err := LoadFromIngestionTask(t.Context(), task); err == nil {
 		t.Fatal("stale parser snapshot accepted")
 	}
 	task.Schema = entity.JSONMap{"pipeline_id": "changed"}
-	if _, err := LoadFromIngestionTask(task); err == nil {
+	if _, err := LoadFromIngestionTask(t.Context(), task); err == nil {
 		t.Fatal("stale canvas accepted")
 	}
 	if err := db.Model(&entity.Document{}).Where("id=?", "doc").Update("pipeline_id", "custom").Error; err != nil {
 		t.Fatal(err)
 	}
 	task.Schema = nil
-	ctx, err = LoadFromIngestionTask(task)
+	ctx, err = LoadFromIngestionTask(t.Context(), task)
 	if err != nil || ctx.PipelineID != "custom" || task.Schema != nil {
 		t.Fatalf("custom binding fell back: %v", err)
 	}

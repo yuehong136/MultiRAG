@@ -246,7 +246,7 @@ func TestDocumentGetByIDsLiveProjectionAndContext(t *testing.T) {
 	if err := f.db.Model(&entity.Document{}).Where("id = ?", f.b).Update("status", "0").Error; err != nil {
 		t.Fatal(err)
 	}
-	documents, err := dao.NewDocumentDAO().GetByIDs(context.Background(), []string{f.a, f.b, f.a, f.owner + "missing"})
+	documents, err := dao.NewDocumentDAO().GetByIDs(context.Background(), dao.DB, []string{f.a, f.b, f.a, f.owner + "missing"})
 	if err != nil || len(documents) != 2 {
 		t.Fatal("duplicate/missing/disabled DAO contract", len(documents), err)
 	}
@@ -260,13 +260,13 @@ func TestDocumentGetByIDsLiveProjectionAndContext(t *testing.T) {
 	if !seen[f.a] || !seen[f.b] {
 		t.Fatal("disabled parent was omitted")
 	}
-	missing, err := dao.NewDocumentDAO().GetByIDs(context.Background(), []string{f.owner + "missing"})
+	missing, err := dao.NewDocumentDAO().GetByIDs(context.Background(), dao.DB, []string{f.owner + "missing"})
 	if err != nil || len(missing) != 0 {
 		t.Fatal("no-match query failed", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := dao.NewDocumentDAO().GetByIDs(ctx, []string{f.a}); !errors.Is(err, context.Canceled) {
+	if _, err := dao.NewDocumentDAO().GetByIDs(ctx, dao.DB, []string{f.a}); !errors.Is(err, context.Canceled) {
 		t.Fatal("DAO lost request cancellation", err)
 	}
 	f.journal.Event("dao-business-readback", map[string]any{"selected": len(documents), "duplicates_collapsed": true, "disabled_parent_included": true, "projection": "id,kb_id", "request_context_preserved": true})

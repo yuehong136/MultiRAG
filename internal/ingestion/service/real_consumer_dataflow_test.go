@@ -240,7 +240,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	if task.Schema["pipeline_id"] != canvas {
 		t.Fatalf("dataset pipeline not inherited: %v", task.Schema)
 	}
-	progress, err := dao.NewIngestionTaskLogDAO().AggregateProgress(task.ID, task.AttemptID, task.ComponentTotal)
+	progress, err := dao.NewIngestionTaskLogDAO().AggregateProgress(t.Context(), dao.DB, task.ID, task.AttemptID, task.ComponentTotal)
 	if err != nil || task.ComponentTotal != 2 || progress.Done != 2 || progress.Running != 0 || progress.Failed != 0 || progress.Percent != 100 {
 		t.Fatalf("persisted components: %+v err=%v logs=%+v", progress, err, logs)
 	}

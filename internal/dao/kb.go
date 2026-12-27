@@ -498,9 +498,9 @@ func (dao *KnowledgebaseDAO) DeleteByTenantID(tenantID string) (int64, error) {
 }
 
 // GetKBIDsByTenantID gets all knowledge base IDs by tenant ID
-func (dao *KnowledgebaseDAO) GetKBIDsByTenantIDSimple(tenantID string) ([]string, error) {
+func (dao *KnowledgebaseDAO) GetKBIDsByTenantIDSimple(ctx context.Context, db *gorm.DB, tenantID string) ([]string, error) {
 	var kbIDs []string
-	err := DB.Model(&entity.Knowledgebase{}).
+	err := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Where("tenant_id = ?", tenantID).
 		Pluck("id", &kbIDs).Error
 	return kbIDs, err

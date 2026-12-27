@@ -327,7 +327,7 @@ func (f *afterFFDeleteFixture) assertRetired() {
 func TestAfterFFAdminDeleteUserModernCredentialsSQL(t *testing.T) {
 	f := afterFFDeleteUserFixture(t)
 	before, other := f.snapshot(), f.otherSnapshot()
-	if result, err := f.service.DeleteUser(f.targetEmail); err == nil || result != nil {
+	if result, err := f.service.DeleteUser(t.Context(), f.targetEmail); err == nil || result != nil {
 		t.Fatal("active user deletion was accepted")
 	}
 	if f.snapshot() != before {
@@ -342,7 +342,7 @@ func TestAfterFFAdminDeleteUserModernCredentialsSQL(t *testing.T) {
 	if err := dao.DB.Model(&entity.TenantModelProvider{}).Where("tenant_id=?", f.target).Order("id").Pluck("id", &f.targetProviders).Error; err != nil {
 		t.Fatal(err)
 	}
-	if result, err := f.service.DeleteUser(f.targetEmail); err != nil || result == nil {
+	if result, err := f.service.DeleteUser(t.Context(), f.targetEmail); err != nil || result == nil {
 		t.Fatal("deactivated account deletion failed", err)
 	}
 	f.assertRetired()
@@ -384,7 +384,7 @@ func TestAfterFFAdminDeleteUserModelFailureRollsBackSQL(t *testing.T) {
 					t.Error("failure trigger remains")
 				}
 			})
-			result, err := f.service.DeleteUser(f.targetEmail)
+			result, err := f.service.DeleteUser(t.Context(), f.targetEmail)
 			if err == nil || result != nil || strings.Contains(err.Error(), "owned-delete-fixture-") {
 				t.Fatal("modern credential failure was swallowed or exposed credential")
 			}
@@ -420,7 +420,11 @@ func TestAfterFFAdminDeleteUserFencesLateProviderSQL(t *testing.T) {
 	t.Cleanup(func() { resume(); workers.Wait(); _ = dao.DB.Callback().Delete().Remove(callback) })
 	deleted := make(chan error, 1)
 	workers.Add(1)
-	go func() { defer workers.Done(); _, err := f.service.DeleteUser(f.targetEmail); deleted <- err }()
+	go func() {
+		defer workers.Done()
+		_, err := f.service.DeleteUser(t.Context(), f.targetEmail)
+		deleted <- err
+	}()
 	select {
 	case <-paused:
 	case <-time.After(10 * time.Second):

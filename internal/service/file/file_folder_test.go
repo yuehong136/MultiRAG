@@ -21,8 +21,11 @@ func TestFileFolderConcurrentInitialization(t *testing.T) {
 	owner := f.Prefix + "o"
 	errors := make(chan error, 8)
 	for range 4 {
-		go func() { _, err := NewFileService().ListFiles(owner, "", 1, 20, "name", false, ""); errors <- err }()
-		go func() { _, err := coresvc.NewSkillSpaceService().EnsureSkillsFolder(owner); errors <- err }()
+		go func() {
+			_, err := NewFileService().ListFiles(t.Context(), owner, "", 1, 20, "name", false, "")
+			errors <- err
+		}()
+		go func() { _, err := coresvc.NewSkillSpaceService().EnsureSkillsFolder(t.Context(), owner); errors <- err }()
 	}
 	for range 8 {
 		if err := <-errors; err != nil {
@@ -56,7 +59,7 @@ func TestFileFolderConcurrentInitialization(t *testing.T) {
 	doc := newRow("skills", root, owner, "doc", "")
 	recovery := newRow("skills", root, owner, "folder", "")
 	blob := newRow("kept", recovery, owner, "doc", "object")
-	list, err := NewFileService().ListFiles(owner, "", 1, 20, "name", false, "")
+	list, err := NewFileService().ListFiles(t.Context(), owner, "", 1, 20, "name", false, "")
 	if err != nil || list.Total != 4 || len(list.Files) != 4 {
 		t.Fatalf("listing: %v %v", err, list)
 	}

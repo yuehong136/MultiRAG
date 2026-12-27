@@ -99,7 +99,7 @@ func WithTaskDocument(ctx context.Context, userID, datasetID, documentID string,
 func lookupDocument(ctx context.Context, id string) (*entity.Document, *entity.Knowledgebase, error) {
 	scope, scoped := ctx.Value(taskDocumentKey{}).(taskDocument)
 	if !scoped {
-		doc, err := dao.NewDocumentDAO().GetByID(id)
+		doc, err := dao.NewDocumentDAO().GetByID(ctx, dao.DB, id)
 		return doc, nil, err
 	}
 	if id == "" || id != scope.documentID || scope.userID == "" || scope.datasetID == "" {
@@ -133,7 +133,7 @@ func ResolveDocumentStorage(ctx context.Context, docID string) (*DocumentStorage
 		return nil, err
 	}
 	if len(mappings) > 0 && mappings[0].FileID != nil && *mappings[0].FileID != "" {
-		file, err := dao.NewFileDAO().GetByID(*mappings[0].FileID)
+		file, err := dao.NewFileDAO().GetByID(ctx, dao.DB, *mappings[0].FileID)
 		if err != nil {
 			return nil, err
 		}

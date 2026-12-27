@@ -123,7 +123,7 @@ func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 				ids = append(ids, kb.ID)
 			}
 		}
-		statusByKB, err = s.documentDAO.GetParsingStatusByKBIDs(ctx, ids)
+		statusByKB, err = s.documentDAO.GetParsingStatusByKBIDs(ctx, dao.DB, ids)
 		if err != nil {
 			return nil, 0, common.CodeServerError, errors.New("Database operation failed")
 		}
@@ -510,7 +510,7 @@ func (s *DatasetService) GetDataset(ctx context.Context, datasetID, userID strin
 	if err != nil {
 		return nil, common.CodeServerError, errors.New("database operation failed")
 	}
-	size, err := s.documentDAO.SumSizeByDatasetID(ctx, datasetID)
+	size, err := s.documentDAO.SumSizeByDatasetID(ctx, dao.DB, datasetID)
 	if err != nil {
 		return nil, common.CodeServerError, errors.New("database operation failed")
 	}

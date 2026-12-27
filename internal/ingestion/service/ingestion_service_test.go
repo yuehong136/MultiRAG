@@ -635,7 +635,7 @@ type testIndex struct {
 	count int
 }
 
-func (c *testIndex) IncrementChunkNum(docID, kbID string, n, tokens int, duration float64) error {
+func (c *testIndex) IncrementChunkNum(ctx context.Context, docID, kbID string, n, tokens int, duration float64) error {
 	c.count += n
 	return nil
 }
@@ -650,7 +650,7 @@ func (fixtureEmbedder) Embed(ctx context.Context, _ *string, texts []string, _ *
 	return rows, nil
 }
 func (c *testIndex) run(ctx context.Context, record *entity.IngestionTask) error {
-	tc, err := taskpkg.LoadFromIngestionTask(record)
+	tc, err := taskpkg.LoadFromIngestionTask(ctx, record)
 	if err != nil {
 		return err
 	}

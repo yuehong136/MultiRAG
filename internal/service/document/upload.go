@@ -303,7 +303,7 @@ func (s *DocumentService) InsertDocument(ctx context.Context, kb *entity.Knowled
 		if err := coresvc.HasKBTeamPermission(tx, &current, doc.CreatedBy); err != nil {
 			return err
 		}
-		names, err := s.documentDAO.ListNamesByKbID(tx, current.ID)
+		names, err := s.documentDAO.ListNamesByKbID(ctx, tx, current.ID)
 		if err != nil {
 			return err
 		}
@@ -480,7 +480,7 @@ func (s *DocumentService) GetThumbnails(ctx context.Context, userID string, ids 
 			return nil, ErrInvalidImage
 		}
 	}
-	documents, err := s.documentDAO.GetByIDsAndTenantIDs(ctx, ids, userID, coresvc.SharedReaderTenant(ctx))
+	documents, err := s.documentDAO.GetByIDsAndTenantIDs(ctx, dao.DB, ids, userID, coresvc.SharedReaderTenant(ctx))
 	if err != nil {
 		return nil, err
 	}

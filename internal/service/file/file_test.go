@@ -53,11 +53,11 @@ func TestMoveFilesRejectsInvalidTargetBeforeAnyWrite(t *testing.T) {
 		{[]string{"a"}, "text", "Destination is not a folder."},
 		{[]string{"a"}, "loop1", "Parent folder not found!"},
 	} {
-		if ok, message := svc.MoveFiles(f.Prefix, test.src, test.dest, ""); ok || message != test.message || fingerprint() != original {
+		if ok, message := svc.MoveFiles(t.Context(), f.Prefix, test.src, test.dest, ""); ok || message != test.message || fingerprint() != original {
 			t.Fatal(test, ok, message)
 		}
 	}
-	if ok, message := svc.MoveFiles(f.Prefix, []string{"sibling"}, "b", ""); !ok {
+	if ok, message := svc.MoveFiles(t.Context(), f.Prefix, []string{"sibling"}, "b", ""); !ok {
 		t.Fatal(message)
 	}
 	var count int
@@ -85,23 +85,23 @@ func TestFileNamesAreTenantScoped(t *testing.T) {
 		}
 	}
 	s := NewFileService()
-	if got := s.getUniqueFilename("note.txt", "root", f.Prefix); got != "note_1.txt" {
+	if got := s.getUniqueFilename(t.Context(), "note.txt", "root", f.Prefix); got != "note_1.txt" {
 		t.Fatal(got)
 	}
-	if _, err := s.CreateFolder(f.Prefix, "shared", "root", coresvc.FileTypeFolder); err != nil {
+	if _, err := s.CreateFolder(t.Context(), f.Prefix, "shared", "root", coresvc.FileTypeFolder); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateFolder(f.Prefix, "shared", "root", coresvc.FileTypeFolder); err == nil {
+	if _, err := s.CreateFolder(t.Context(), f.Prefix, "shared", "root", coresvc.FileTypeFolder); err == nil {
 		t.Fatal("same-tenant collision accepted")
 	}
-	if _, err := s.CreateFolder(f.Prefix, "invalid", "other", coresvc.FileTypeFolder); err == nil {
+	if _, err := s.CreateFolder(t.Context(), f.Prefix, "invalid", "other", coresvc.FileTypeFolder); err == nil {
 		t.Fatal("foreign parent accepted")
 	}
 	var id string
 	if err := f.Read.QueryRow("SELECT id FROM t_ai_files WHERE tenant_id=$1 AND parent_id='root' AND name='shared'", f.Prefix).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	if ids, err := s.fileDAO.GetIDListByID("root", f.Prefix, []string{"", "shared"}, 1, []string{"root"}); err != nil || !reflect.DeepEqual(ids, []string{"root", id}) {
+	if ids, err := s.fileDAO.GetIDListByID(t.Context(), dao.DB, "root", f.Prefix, []string{"", "shared"}, 1, []string{"root"}); err != nil || !reflect.DeepEqual(ids, []string{"root", id}) {
 		t.Fatal(ids, err)
 	}
 }
@@ -150,7 +150,7 @@ func TestMoveFilesRenamesAllLinkedDocuments(t *testing.T) {
 		f.ReadObject(t, parent, key, []byte("payload"))
 	}
 	svc := NewFileService()
-	if ok, _ := svc.MoveFiles(f.Prefix, []string{leaf}, destination, "renamed.txt"); ok {
+	if ok, _ := svc.MoveFiles(t.Context(), f.Prefix, []string{leaf}, destination, "renamed.txt"); ok {
 		t.Fatal("foreign link accepted")
 	}
 	check(name, source, name)
@@ -160,7 +160,7 @@ func TestMoveFilesRenamesAllLinkedDocuments(t *testing.T) {
 	if err := f.DB.Exec("ALTER TABLE t_ai_documents ADD CONSTRAINT reject_second CHECK(id<>'second' OR name<>'rejected.txt')").Error; err != nil {
 		t.Fatal(err)
 	}
-	if ok, msg := svc.MoveFiles(f.Prefix, []string{leaf}, destination, "rejected.txt"); ok || msg != "Database error (Document rename)!" {
+	if ok, msg := svc.MoveFiles(t.Context(), f.Prefix, []string{leaf}, destination, "rejected.txt"); ok || msg != "Database error (Document rename)!" {
 		t.Fatal(ok, msg)
 	}
 	check(name, source, name)
@@ -183,11 +183,11 @@ func TestMoveFilesRenamesAllLinkedDocuments(t *testing.T) {
 	if index.writes != 4 || index.Rows[first]["docnm_kwd"] != name || index.Rows[second]["docnm_kwd"] != name {
 		t.Fatal("title rollback failed", index.writes, index.Rows)
 	}
-	if ok, msg := svc.MoveFiles(f.Prefix, []string{leaf}, "", "renamed.txt"); !ok {
+	if ok, msg := svc.MoveFiles(t.Context(), f.Prefix, []string{leaf}, "", "renamed.txt"); !ok {
 		t.Fatal(msg)
 	}
 	check("renamed.txt", source, name)
-	if ok, msg := svc.MoveFiles(f.Prefix, []string{leaf}, destination, "moved.txt"); !ok {
+	if ok, msg := svc.MoveFiles(t.Context(), f.Prefix, []string{leaf}, destination, "moved.txt"); !ok {
 		t.Fatal(msg)
 	}
 	check("moved.txt", destination, "moved.txt")

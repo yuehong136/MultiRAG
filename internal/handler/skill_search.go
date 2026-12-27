@@ -404,7 +404,7 @@ func (h *SkillSearchHandler) CreateSpace(c *gin.Context) {
 		return
 	}
 
-	result, code, err := h.spaceService.CreateSpace(&service.CreateSpaceRequest{
+	result, code, err := h.spaceService.CreateSpace(c.Request.Context(), &service.CreateSpaceRequest{
 		TenantID:    user.ID,
 		Name:        req.Name,
 		Description: req.Description,
@@ -490,7 +490,7 @@ func (h *SkillSearchHandler) UpdateSpace(c *gin.Context) {
 		return
 	}
 
-	result, code, err := h.spaceService.UpdateSpace(spaceID, user.ID, &service.UpdateSpaceRequest{
+	result, code, err := h.spaceService.UpdateSpace(c.Request.Context(), spaceID, user.ID, &service.UpdateSpaceRequest{
 		Name:        req.Name,
 		Description: req.Description,
 		EmbdID:      req.EmbdID,

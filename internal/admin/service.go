@@ -386,7 +386,7 @@ type DeleteUserResult struct {
 // Returns:
 //   - *DeleteUserResult
 //   - error: error message
-func (s *Service) DeleteUser(username string) (*DeleteUserResult, error) {
+func (s *Service) DeleteUser(ctx context.Context, username string) (*DeleteUserResult, error) {
 	result := &DeleteUserResult{
 		Username:       username,
 		DeletedDetails: []string{fmt.Sprintf("Drop user: %s", username)},
@@ -413,7 +413,7 @@ func (s *Service) DeleteUser(username string) (*DeleteUserResult, error) {
 	}
 
 	// Start transaction for cascade delete
-	tx := dao.DB.Begin()
+	tx := dao.DB.WithContext(ctx).Begin()
 	if tx.Error != nil {
 		return nil, fmt.Errorf("failed to begin transaction: %w", tx.Error)
 	}
@@ -476,16 +476,16 @@ func (s *Service) DeleteUser(username string) (*DeleteUserResult, error) {
 	// Delete owned tenant data
 	if ownedTenantID != "" {
 		// 1. Get knowledge base IDs
-		kbIDs, err := s.kbDAO.GetKBIDsByTenantIDSimple(ownedTenantID)
+		kbIDs, err := s.kbDAO.GetKBIDsByTenantIDSimple(ctx, tx, ownedTenantID)
 		if err != nil {
-			common.Warn("failed to get knowledge base IDs", zap.Error(err))
+			return nil, fmt.Errorf("load knowledge bases for deletion: %w", err)
 		}
 
 		if len(kbIDs) > 0 {
 			// 2. Get document IDs
-			docIDs, err := s.documentDAO.GetAllDocIDsByKBIDs(kbIDs)
+			docIDs, err := s.documentDAO.GetAllDocIDsByKBIDs(ctx, tx, kbIDs)
 			if err != nil {
-				common.Warn("failed to get document IDs", zap.Error(err))
+				return nil, fmt.Errorf("load documents for deletion: %w", err)
 			}
 
 			// 3. Delete tasks by document IDs
@@ -1726,8 +1726,8 @@ func (s *Service) addTenantForAdmin(tx *gorm.DB, userID, nickname string) error 
 	return tx.Create(userTenant).Error
 }
 
-func (s *Service) ListIngestionTasks() ([]map[string]any, error) {
-	return s.ingestionTaskService.ListAllForAdmin()
+func (s *Service) ListIngestionTasks(ctx context.Context) ([]map[string]any, error) {
+	return s.ingestionTaskService.ListAllForAdmin(ctx)
 }
 
 func (s *Service) RemoveIngestionTasks(ctx context.Context, tasks []string) ([]map[string]string, error) {

@@ -80,7 +80,7 @@ func checkLiveFileGuards(t *testing.T, s *Service) {
 			t.Fatal("managed ancestor guard missing", e)
 		}
 	}
-	files, total, e := dao.NewFileDAO().GetByPfID(tenant, root, 1, 20, "name", false, "")
+	files, total, e := dao.NewFileDAO().GetByPfID(t.Context(), dao.DB, tenant, root, 1, 20, "name", false, "")
 	if e != nil || total != 0 || len(files) != 0 {
 		t.Fatal("list or total leaked", e)
 	}
@@ -88,16 +88,16 @@ func checkLiveFileGuards(t *testing.T, s *Service) {
 	if ok, _ := fs.DeleteFiles(context.Background(), tenant, []string{root}); ok {
 		t.Fatal("ancestor delete bypass")
 	}
-	if ok, _ := fs.MoveFiles(tenant, []string{managed}, root, ""); ok {
+	if ok, _ := fs.MoveFiles(t.Context(), tenant, []string{managed}, root, ""); ok {
 		t.Fatal("managed move bypass")
 	}
-	if ok, _ := fs.MoveFiles(tenant, []string{root}, managed, ""); ok {
+	if ok, _ := fs.MoveFiles(t.Context(), tenant, []string{root}, managed, ""); ok {
 		t.Fatal("managed destination bypass")
 	}
-	if _, e = fs.UploadFile(tenant, managed, nil); !errors.Is(e, dao.ErrSkillManagedFile) {
+	if _, e = fs.UploadFile(t.Context(), tenant, managed, nil); !errors.Is(e, dao.ErrSkillManagedFile) {
 		t.Fatal("upload bypass")
 	}
-	if _, e = fs.CreateFolder(tenant, "bad", managed, "folder"); !errors.Is(e, dao.ErrSkillManagedFile) {
+	if _, e = fs.CreateFolder(t.Context(), tenant, "bad", managed, "folder"); !errors.Is(e, dao.ErrSkillManagedFile) {
 		t.Fatal("folder bypass")
 	}
 	h := handler.NewFileHandler(fs, nil)

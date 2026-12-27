@@ -21,7 +21,7 @@ func TestDocumentGetChunkingConfigScansParserConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	config, err := dao.NewDocumentDAO().GetChunkingConfig(db.WithContext(t.Context()), "doc")
+	config, err := dao.NewDocumentDAO().GetChunkingConfig(t.Context(), db.WithContext(t.Context()), "doc")
 	if err != nil {
 		t.Fatal(err)
 	}

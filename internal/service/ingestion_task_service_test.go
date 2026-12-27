@@ -177,7 +177,7 @@ func TestIngestionTaskServiceListAllForAdminIncludesStepAndUserEmail(t *testing.
 	}
 
 	svc := NewIngestionTaskService()
-	tasks, err := svc.ListAllForAdmin()
+	tasks, err := svc.ListAllForAdmin(t.Context())
 	if err != nil {
 		t.Fatalf("ListAllForAdmin failed: %v", err)
 	}
@@ -601,7 +601,7 @@ func TestRunCounterSurvivesProgressAndChecksAttempt(t *testing.T) {
 	if err := dao.DB.Create(&entity.IngestionTaskLog{TaskID: "run", Checkpoint: entity.JSONMap{"current_step": 2, "run_count": "invalid"}}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.RecordComponentProgress("run", "", "", 1, 0, "File", 1, "File started"); err != nil {
+	if err := svc.RecordComponentProgress(t.Context(), "run", "", "", 1, 0, "File", 1, "File started"); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.IncrementRunCount(t.Context(), running); err != nil {

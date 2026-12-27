@@ -35,15 +35,15 @@ import (
 
 // GetFileContent gets file metadata and checks permission for download
 // Matches Python's file_api_service.get_file_content function
-func (s *AttachmentService) GetFileContent(uid, fileID string) (*entity.File, error) {
+func (s *AttachmentService) GetFileContent(ctx context.Context, uid, fileID string) (*entity.File, error) {
 	if err := dao.GuardSkillFile(fileID); err != nil {
 		return nil, err
 	}
-	file, err := s.fileDAO.GetByID(fileID)
+	file, err := s.fileDAO.GetByID(ctx, dao.DB, fileID)
 	if err != nil || file == nil {
 		return nil, fmt.Errorf("Document not found!")
 	}
-	if !s.CheckFileTeamPermission(file, uid) {
+	if !s.CheckFileTeamPermission(ctx, file, uid) {
 		return nil, fmt.Errorf("No authorization.")
 	}
 	return file, nil
@@ -57,7 +57,7 @@ type StorageAddress struct {
 
 // GetStorageAddress gets storage address for a file (fallback for when direct blob is empty)
 // Matches Python's File2DocumentService.get_storage_address function
-func (s *AttachmentService) GetStorageAddress(fileID string) (*StorageAddress, error) {
+func (s *AttachmentService) GetStorageAddress(ctx context.Context, fileID string) (*StorageAddress, error) {
 	if err := dao.GuardSkillFile(fileID); err != nil {
 		return nil, err
 	}
@@ -71,7 +71,7 @@ func (s *AttachmentService) GetStorageAddress(fileID string) (*StorageAddress, e
 	if f2d[0].FileID == nil {
 		return nil, fmt.Errorf("file_id is nil in file2document mapping")
 	}
-	file, err := s.fileDAO.GetByID(*f2d[0].FileID)
+	file, err := s.fileDAO.GetByID(ctx, dao.DB, *f2d[0].FileID)
 	if err != nil || file == nil {
 		return nil, fmt.Errorf("file not found")
 	}
@@ -93,7 +93,7 @@ func (s *AttachmentService) GetStorageAddress(fileID string) (*StorageAddress, e
 	}
 
 	documentDAO := dao.NewDocumentDAO()
-	doc, err := documentDAO.GetByID(*f2d[0].DocumentID)
+	doc, err := documentDAO.GetByID(ctx, dao.DB, *f2d[0].DocumentID)
 	if err != nil || doc == nil {
 		return nil, fmt.Errorf("document not found")
 	}
@@ -127,7 +127,7 @@ func (s *AttachmentService) GetFileContents(ctx context.Context, actor string, f
 			checked = append(checked, nil)
 			continue
 		}
-		f, err := s.GetFileContent(actor, id)
+		f, err := s.GetFileContent(ctx, actor, id)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -169,7 +169,7 @@ func (s *AttachmentService) GetFileContents(ctx context.Context, actor string, f
 		if f.SourceType == "" || entity.FileSource(f.SourceType) == entity.FileSourceLocal {
 			address = StorageAddress{Bucket: f.ParentID, Name: *f.Location}
 		} else {
-			linked, err := s.GetStorageAddress(f.ID)
+			linked, err := s.GetStorageAddress(ctx, f.ID)
 			if err != nil {
 				return nil, nil, err
 			}
