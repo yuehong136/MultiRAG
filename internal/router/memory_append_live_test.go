@@ -2,25 +2,31 @@ package router
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
-	"multirag/internal/engine/elasticsearch"
-	"multirag/internal/entity"
-	"multirag/internal/handler"
-	"multirag/internal/service"
-	"multirag/internal/testsupport"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"multirag/internal/engine/elasticsearch"
+	redisengine "multirag/internal/engine/redis"
+	"multirag/internal/entity"
+	"multirag/internal/handler"
+	"multirag/internal/service"
+	"multirag/internal/testsupport"
+	"multirag/internal/utility"
 )
 
 func TestMemoryAppendScratch(t *testing.T) {
 	f := newChatRESTFixture(t)
-	if err := f.DB.AutoMigrate(&entity.Memory{}, &entity.Task{}, &entity.TenantLLM{}); err != nil {
+	if err := f.DB.AutoMigrate(&entity.Memory{}, &entity.Task{}, &entity.TenantLLM{}, &entity.UserCanvas{}, &entity.UserCanvasVersion{}); err != nil {
 		t.Fatal(err)
 	}
 	owner := f.owner
@@ -93,7 +99,9 @@ func TestMemoryAppendScratch(t *testing.T) {
 	if err := f.DB.Create(&entity.Memory{ID: mid, TenantID: owner, Name: mid, Permissions: "me", TenantEmbdID: new(fmt.Sprint(model.ID))}).Error; err != nil {
 		t.Fatal(err)
 	}
-	f.router.memoryHandler = handler.NewMemoryHandler(service.NewMemoryServiceWithQueue(engine, f.Redis, f.Prefix))
+	memories := service.NewMemoryServiceWithQueue(engine, f.Redis, f.Prefix)
+	f.router.memoryHandler = handler.NewMemoryHandler(memories)
+	f.router.agentHandler = handler.NewAgentHandler(service.NewAgentServiceWithMemory(memories))
 	call := f.serve(t)
 	body := `{"memory_id":"` + mid + `","agent_id":"agent","session_id":"session","user_id":"external","user_input":"fixture","agent_response":"ok"}`
 	stream, counter := f.Prefix+"te.0.common", f.Prefix+"id_generator:memory"
@@ -119,11 +127,124 @@ func TestMemoryAppendScratch(t *testing.T) {
 	if calls.Load() != 2 {
 		t.Fatal("duplicate or missing embeddings")
 	}
+	// A run must save its rendered response exactly once under the caller, even
+	// when the canvas has a user_id override and no explicit memory_save flag.
+	if redisengine.Get() != nil {
+		t.Fatal("expected private Redis client")
+	}
+	if err := redisengine.Init(&f.Config.Redis); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := redisengine.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	canvasID := utility.GenerateUUID()
+	title := "memory agent"
+	var dsl entity.JSONMap
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`{"components":{"begin":{"obj":{"component_name":"Begin","params":{}},"downstream":["message"],"upstream":[]},"message":{"obj":{"component_name":"Message","params":{"text":"ok","memory_ids":[%q],"user_id":"spoof"}},"downstream":[],"upstream":["begin"]}}}`, mid)), &dsl); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.DB.Create(&entity.UserCanvas{ID: canvasID, UserID: owner, Permission: "me", Title: &title, DSL: dsl}).Error; err != nil {
+		t.Fatal(err)
+	}
+	path := "agents/" + canvasID + "/run"
+	const query = `{"query":"fixture"}`
+	call("POST", path, f.foreign, query, false)
+	if calls.Load() != 2 || f.Redis.XLen(t.Context(), stream).Val() != 2 {
+		t.Fatal("unauthorized run saved memory")
+	}
+	app := gin.New()
+	f.router.Setup(app)
+	server := testsupport.NewHTTP(t, app)
+	run := func(path, query string, chat bool) string {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/"+path, strings.NewReader(query))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+f.jwt)
+		req.Header.Set("Content-Type", "application/json")
+		res, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != 200 || !strings.HasSuffix(string(raw), "data:[DONE]\n\n") || strings.Count(string(raw), "[DONE]") != 1 {
+			t.Fatalf("invalid memory run stream: %d", res.StatusCode)
+		}
+		var runID, sessionID string
+		messages, finished := 0, false
+		for _, line := range strings.Split(string(raw), "\n") {
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			var event service.AgentRunEvent
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event); err != nil || len(event.RunID) != 32 {
+				t.Fatal("invalid agent stream identity", err)
+			}
+			if runID == "" {
+				runID = event.RunID
+				sessionID = event.SessionID
+				base := "agent:execution:" + runID
+				keys := []string{base, base + ":cancel", base + ":lock", "agent:cp:" + runID}
+				if chat {
+					scope, err := json.Marshal([]string{owner, canvasID, sessionID})
+					if err != nil {
+						t.Fatal(err)
+					}
+					keys = append(keys, fmt.Sprintf("agent:chat:%x", sha256.Sum256(scope)))
+				}
+				f.Journal.Event("agent-memory-run", map[string]any{"keys": keys})
+				t.Cleanup(func() {
+					ctx := context.Background()
+					if err := f.Redis.Del(ctx, keys...).Err(); err != nil {
+						t.Error(err)
+					}
+					n, err := f.Redis.Exists(ctx, keys...).Result()
+					f.Journal.Event("agent-memory-cleanup", map[string]any{"absent": err == nil && n == 0})
+					if err != nil || n != 0 {
+						t.Error("agent run records survived cleanup")
+					}
+				})
+			}
+			if event.RunID != runID || event.SessionID != sessionID || event.Event == "error" {
+				t.Fatal("agent run failed")
+			}
+			if event.Event == "message" {
+				messages++
+				if event.Data["content"] != "ok" {
+					t.Fatal("message changed")
+				}
+			}
+			if event.Event == "workflow_finished" {
+				finished = true
+			}
+		}
+		if !finished || messages != 1 {
+			t.Fatal("missing or repeated agent message", calls.Load(), messages, finished)
+		}
+		if chat {
+			if len(sessionID) != 32 || sessionID == runID {
+				t.Fatal("agent chat must provide a separate session ID")
+			}
+			return sessionID
+		}
+		return runID
+	}
+	single := run(path, query, false)
+	chat := run("agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"query":"fixture","stream":true,"release":false}`, canvasID), true)
+	if calls.Load() != 4 || single == chat {
+		t.Fatal("missing or repeated embedding")
+	}
+	expectedSessions := []string{"session", "session", single, chat}
 	entries, err := f.Redis.XRange(t.Context(), stream, "-", "+").Result()
-	if err != nil || len(entries) != 2 {
+	if err != nil || len(entries) != len(expectedSessions) {
 		t.Fatal("queue length", err)
 	}
-	for i, user := range []string{owner, "external"} {
+	for i, user := range []string{owner, "external", owner, owner} {
 		number := int64(9007199254740993 + i)
 		id := fmt.Sprint(number)
 		var task string
@@ -141,6 +262,9 @@ func TestMemoryAppendScratch(t *testing.T) {
 		if json.Unmarshal([]byte(entries[i].Values["message"].(string)), &payload) != nil || payload.ID != task || payload.TaskID != task || payload.Source != number || payload.Memory != mid || payload.Tenant != owner || payload.Msg["user_id"] != user {
 			t.Fatal("queue binding")
 		}
+		if i >= 2 && (payload.Msg["agent_id"] != canvasID || payload.Msg["session_id"] != expectedSessions[i]) {
+			t.Fatal("queue agent identity")
+		}
 		status, data := es("GET", "/_doc/"+mid+"_"+id)
 		var doc struct {
 			Source map[string]any `json:"_source"`
@@ -149,6 +273,9 @@ func TestMemoryAppendScratch(t *testing.T) {
 		dec.UseNumber()
 		if status != 200 || dec.Decode(&doc) != nil || doc.Source["user_id"] != user || doc.Source["memory_id"] != mid || fmt.Sprint(doc.Source["message_id"]) != id || doc.Source["q_4_vec"] == nil || doc.Source["kb_id"] != nil || doc.Source["_memory_embd_id"] != nil {
 			t.Fatal("ES source readback", status)
+		}
+		if i >= 2 && (doc.Source["agent_id"] != canvasID || doc.Source["session_id"] != expectedSessions[i]) {
+			t.Fatal("ES agent identity")
 		}
 		hit := call("GET", "messages/"+mid+":"+id+"/content", f.jwt, "", true).(map[string]any)
 		if hit["content"] != "User Input: fixture\nAgent Response: ok" || hit["user_id"] != user || hit["message_type"] != "raw" {
@@ -167,7 +294,7 @@ func TestMemoryAppendScratch(t *testing.T) {
 	}
 	call("POST", "messages", f.key, body, false)
 	var count int
-	if err = f.Read.QueryRow("SELECT count(*) FROM t_ai_tasks WHERE doc_id=$1", mid).Scan(&count); err != nil || count != 2 || f.Redis.XLen(t.Context(), stream).Val() != 2 {
+	if err = f.Read.QueryRow("SELECT count(*) FROM t_ai_tasks WHERE doc_id=$1", mid).Scan(&count); err != nil || count != 4 || f.Redis.XLen(t.Context(), stream).Val() != 4 {
 		t.Fatal("counter replay left an extra task")
 	}
 	if hit := call("GET", "messages/"+mid+":9007199254740993/content", f.jwt, "", true).(map[string]any); hit["user_id"] != owner {
