@@ -79,6 +79,12 @@ func (p *HTMLParser) ParseWithResult(ctx context.Context, filename string, data 
 // downstream chunker input.
 func walkHTMLBlocks(root *html.Node, out *[]map[string]any) {
 	for child := root.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.TextNode {
+			if text := strings.TrimSpace(child.Data); text != "" {
+				*out = append(*out, map[string]any{"text": text, "doc_type_kwd": "text", "ck_type": "text"})
+			}
+			continue
+		}
 		if child.Type != html.ElementNode {
 			continue
 		}
@@ -143,7 +149,7 @@ func walkHTMLLeaf(n *html.Node, b *strings.Builder) {
 	case html.TextNode:
 		b.WriteString(n.Data)
 	case html.ElementNode:
-		if n.Data == "script" || n.Data == "style" {
+		if n.Data == "script" || n.Data == "style" || n.Data == "noscript" {
 			return
 		}
 		// Add a line break between block children so headings,

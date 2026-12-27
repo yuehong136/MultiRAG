@@ -240,3 +240,13 @@ def test_pdf_toc_empty_tail_and_literal_headings() -> None:
     assert remove_toc(["封面", "目录", "", "  "]) == (["封面"], [0])
     rows = ["目录", "第一讲 1", "第二讲 2", "第一讲 正文", "内容"]
     assert remove_toc(rows) == (rows[3:], [3, 4])
+
+
+@pytest.mark.parametrize("output", ["json", "text"])
+def test_html_retains_loose_text_around_blocks(output: str) -> None:
+    parser = make_parser("html", True, output)
+    parser._html("fragment.html", b"<body>Preamble<h1>Title</h1>between<p>Body</p>tail</body>")
+    text = str(parser.output(output))
+    markers = ["Preamble", "Title", "between", "Body", "tail"]
+    assert all(text.count(marker) == 1 for marker in markers)
+    assert [text.index(marker) for marker in markers] == sorted(text.index(marker) for marker in markers)
