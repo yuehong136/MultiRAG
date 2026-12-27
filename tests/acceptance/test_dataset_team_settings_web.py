@@ -55,6 +55,8 @@ def test_shared_settings_save_and_revocation(management_api: dict[str, Any], mon
                 description = page.locator('textarea[name="description"]')
                 save = page.locator('button[type="submit"][form="kb-settings-form"]')
                 expect(description).to_be_visible(timeout=25000)
+                expect(page.get_by_role("radio", name="Only me", exact=True)).to_have_count(0)
+                expect(page.get_by_role("status", name="Access permission", exact=True)).to_have_text("Team visible")
                 description.fill("Shared field notes")
                 with page.expect_response(is_save) as saved:
                     save.click()
@@ -80,6 +82,29 @@ def test_shared_settings_save_and_revocation(management_api: dict[str, Any], mon
                 expect(description).to_have_value("Revoked request")
                 assert errors == [f"Business error [102]: /api/v1/datasets/{dataset}"], errors
                 errors.pop()
+            owner_client = ProductAPI(env["base"], env["jwt"][0], dataset)
+            report.secrets.append(owner_client.token)
+            try:
+                view = WebAcceptance(owner_client, report, base, lambda: None)
+                with view._context(browser, "dark", (390, 844), errors) as context:
+                    context.route("https://fonts.googleapis.com/**", lambda route: route.fulfill(status=200, content_type="text/css", body=""))
+                    page = context.new_page()
+                    view._observe(page, errors, [])
+                    view._navigate(page, f"/knowledge/{dataset}/settings")
+                    private = page.get_by_role("radio", name="Only me", exact=True)
+                    expect(private).to_be_enabled(timeout=25000)
+                    private.click()
+                    with page.expect_response(is_save) as changed:
+                        page.locator('button[type="submit"][form="kb-settings-form"]').click()
+                    assert changed.value.request.post_data_json["permission"] == "me"
+                    assert changed.value.json()["code"] == 0 and readback()["permission"] == "me"
+                    page.reload(wait_until="networkidle")
+                    expect(private).to_be_checked()
+                    private.scroll_into_view_if_needed()
+                    view._screenshot(page, "owner-private", "dark", (390, 844), status="Owner restricted access and reloaded")
+                    assert not errors, errors
+            finally:
+                owner_client.session.close()
         report.contact_sheets()
         report.finish()
     finally:
