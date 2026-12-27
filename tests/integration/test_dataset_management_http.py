@@ -436,3 +436,45 @@ def test_dataset_log_uses_its_own_task_and_commits_finish_with_log(management_ap
         with Session(env["engine"]) as reader:
             assert not reader.get(Task, task_id) and not reader.scalar(created)
         journal.event("log-task-cleanup", absent=True)
+
+
+def test_partial_progress_file_log_follows_persisted_status(management_api: dict[str, Any]) -> None:
+    import sqlalchemy as sa
+    from sqlalchemy.orm import Session
+
+    from api.db.services.pipeline_operation_log_service import PipelineOperationLogService
+    from common.constants import PipelineTaskType, TaskStatus
+    from tests.support.resource_journal import ResourceJournal
+
+    env = management_api
+    kb, doc = env["datasets"][0], env["documents"][0]
+    path = f"/datasets/{kb}/ingestions"
+    journal = ResourceJournal("partial-file-history")
+    private = sa.and_(PipelineOperationLog.document_id == doc, PipelineOperationLog.kb_id == kb, PipelineOperationLog.id.not_in(env["logs"]))
+    journal.event("reserve-file-logs", dataset=kb, doc=doc)
+    try:
+        for status in (TaskStatus.RUNNING, TaskStatus.CANCEL, TaskStatus.FAIL, TaskStatus.DONE):
+            with env["engine"].begin() as conn:
+                conn.execute(sa.update(Document).where(Document.id == doc).values(progress=0.375, run=status.value))
+            with Session(env["engine"], expire_on_commit=False) as db:
+                row = PipelineOperationLogService.record_pipeline_operation(db, doc, "", PipelineTaskType.PARSE)
+            with Session(env["engine"]) as reader:
+                saved = reader.scalar(sa.select(PipelineOperationLog).where(private, PipelineOperationLog.operation_status == status.value))
+                if status == TaskStatus.RUNNING:
+                    assert row is None and saved is None
+                    continue
+                assert row is not None and saved is not None and saved.id == row.id
+                assert saved.progress == 0.375 and saved.operation_status == status.value
+            for credential in (env["jwt"][0], env["keys"][0]):
+                data = request_api(env, "GET", path, credential=credential, params={"log_type": "file", "operation_status": status.value}).json()["data"]
+                assert data["total"] == 1
+                assert [(entry["id"], entry["operation_status"]) for entry in data["logs"]] == [(row.id, status.value)]
+        all_rows = request_api(env, "GET", path, credential=env["keys"][0], params={"log_type": "file"}).json()["data"]
+        assert all_rows["total"] == 4
+        assert {item["operation_status"] for item in all_rows["logs"]} == {"failed", "2", "3", "4"}
+    finally:
+        with env["engine"].begin() as conn:
+            conn.execute(sa.delete(PipelineOperationLog).where(private))
+        with Session(env["engine"]) as reader:
+            assert reader.scalar(sa.select(PipelineOperationLog).where(private)) is None
+        journal.event("file-logs-cleanup", absent=True)
