@@ -28,6 +28,17 @@ func cohereChatBody(name string, messages []Message, config *ChatConfig, stream 
 	}
 	delete(body, "top_p")
 	delete(body, "stop")
+	if choice, ok := body["tool_choice"].(string); ok {
+		switch strings.ToUpper(strings.TrimSpace(choice)) {
+		case "AUTO", "":
+			// Cohere V2 selects tools automatically when no choice is present.
+			delete(body, "tool_choice")
+		case "REQUIRED", "NONE":
+			body["tool_choice"] = strings.ToUpper(strings.TrimSpace(choice))
+		default:
+			return nil, fmt.Errorf("cohere: invalid tool choice")
+		}
+	}
 	if config == nil || config.Temperature == nil {
 		body["temperature"] = 0.3
 	}
@@ -62,7 +73,8 @@ func decodeCoHereJSON(reader io.Reader, target any) error {
 	return nil
 }
 
-func (c *CoHereModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (c *CoHereModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	api = api.withContext(ctx)
 
 	body, err := cohereChatBody(name, messages, config, false)
@@ -77,8 +89,12 @@ func (c *CoHereModel) ChatWithMessages(ctx context.Context, name string, message
 	}
 	defer resp.Body.Close()
 	var result struct {
+		Usage struct {
+			Tokens *replyUsage `json:"tokens"`
+		} `json:"usage"`
 		Message struct {
-			Content []struct {
+			ToolCalls []map[string]any `json:"tool_calls"`
+			Content   []struct {
 				Type     string `json:"type"`
 				Text     string `json:"text"`
 				Thinking string `json:"thinking"`
@@ -104,14 +120,39 @@ func (c *CoHereModel) ChatWithMessages(ctx context.Context, name string, message
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(answer.String()) == "" {
+	calls := result.Message.ToolCalls
+	if err := validateNativeToolCalls(config, calls); err != nil {
+		return nil, err
+	}
+	if len(calls) > 0 && result.FinishReason != "TOOL_CALLS" && result.FinishReason != "COMPLETE" {
+		return nil, fmt.Errorf("cohere: incomplete tool response")
+	}
+	counts, err := result.Usage.Tokens.counts()
+	if err != nil {
+		return nil, err
+	}
+	if len(calls) == 0 && (strings.TrimSpace(answer.String()) == "" || result.FinishReason == "TOOL_CALLS") {
 		return nil, fmt.Errorf("cohere: no text answer")
 	}
 	a, r := answer.String(), reasoning.String()
-	return &ChatResponse{Answer: &a, ReasoningContent: &r}, nil
+	return &ChatResponse{Answer: &a, ReasoningContent: &r, ToolCalls: calls, Usage: counts}, nil
+}
+
+// Cohere streams a single native call per event with its own top-level
+// index. A call cannot be published before its end and the final message-end.
+type cohereCall struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+	closed bool
+	args   strings.Builder
 }
 
 func (c *CoHereModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	results := resetToolStream(config, modelUsage)
 	api, cancelCall := modelStreamConfig(ctx, api)
 	defer cancelCall()
 	if sender == nil {
@@ -129,6 +170,7 @@ func (c *CoHereModel) ChatStreamlyWithSender(ctx context.Context, name string, m
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	receivedAnswer := false
+	var calls []*cohereCall
 	for scanner.Scan() {
 		if err := requestContext(api).Err(); err != nil {
 			return err
@@ -142,9 +184,14 @@ func (c *CoHereModel) ChatStreamlyWithSender(ctx context.Context, name string, m
 			continue
 		}
 		var event struct {
+			Index *int   `json:"index"`
 			Type  string `json:"type"`
 			Delta struct {
+				Usage struct {
+					Tokens *replyUsage `json:"tokens"`
+				} `json:"usage"`
 				Message struct {
+					Call    *cohereCall `json:"tool_calls"`
 					Content struct {
 						Text     string `json:"text"`
 						Thinking string `json:"thinking"`
@@ -161,12 +208,56 @@ func (c *CoHereModel) ChatStreamlyWithSender(ctx context.Context, name string, m
 			return fmt.Errorf("cohere: provider stream error")
 		}
 		switch event.Type {
+		case "tool-plan-delta":
+			// Planning metadata is not part of the public answer.
+		case "tool-call-start", "tool-call-delta", "tool-call-end":
+			if results == nil || config.Tools == nil || event.Index == nil || *event.Index < 0 {
+				return fmt.Errorf("cohere: unexpected tool event")
+			}
+			index, fragment := *event.Index, event.Delta.Message.Call
+			if event.Type == "tool-call-start" {
+				if index != len(calls) || fragment == nil || fragment.ID == "" || fragment.Type != "function" || fragment.Function.Name == "" {
+					return fmt.Errorf("cohere: invalid tool call start")
+				}
+				fragment.args.WriteString(fragment.Function.Arguments)
+				calls = append(calls, fragment)
+				continue
+			}
+			if index >= len(calls) || calls[index].closed {
+				return fmt.Errorf("cohere: unknown tool call index")
+			}
+			call := calls[index]
+			if event.Type == "tool-call-end" {
+				call.closed = true
+			} else {
+				if fragment == nil || fragment.ID != "" && fragment.ID != call.ID || fragment.Function.Name != "" && fragment.Function.Name != call.Function.Name {
+					return fmt.Errorf("cohere: invalid tool argument event")
+				}
+				call.args.WriteString(fragment.Function.Arguments)
+			}
 		case "message-end":
-			if !receivedAnswer || strings.HasPrefix(strings.ToUpper(event.Delta.FinishReason), "ERROR") {
+			reason := strings.ToUpper(event.Delta.FinishReason)
+			if len(calls) == 0 && (!receivedAnswer || reason == "TOOL_CALLS") || strings.HasPrefix(reason, "ERROR") {
 				return fmt.Errorf("cohere: stream returned no complete text answer")
 			}
-			done := "[DONE]"
-			return sender(&done, nil)
+			if len(calls) > 0 && reason != "TOOL_CALLS" && reason != "COMPLETE" {
+				return fmt.Errorf("cohere: incomplete tool stream")
+			}
+			var result []map[string]any
+			for _, call := range calls {
+				if !call.closed {
+					return io.ErrUnexpectedEOF
+				}
+				result = append(result, map[string]any{"id": call.ID, "type": call.Type, "function": map[string]any{"name": call.Function.Name, "arguments": call.args.String()}})
+			}
+			if err := validateNativeToolCalls(config, result); err != nil {
+				return err
+			}
+			counts, err := event.Delta.Usage.Tokens.counts()
+			if err != nil {
+				return err
+			}
+			return finishToolStream(results, result, counts, modelUsage, sender)
 		case "content-delta":
 			content := event.Delta.Message.Content
 			if content.Thinking != "" {
@@ -186,7 +277,7 @@ func (c *CoHereModel) ChatStreamlyWithSender(ctx context.Context, name string, m
 		case "message-start", "content-start", "content-end", "citation-start", "citation-end":
 			// Metadata events do not contain answer text.
 		default:
-			return fmt.Errorf("cohere: unsupported stream event %q", event.Type)
+			return fmt.Errorf("cohere: unsupported stream event")
 		}
 	}
 	if err := requestContext(api).Err(); err != nil {

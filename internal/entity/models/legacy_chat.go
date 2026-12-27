@@ -329,17 +329,7 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 		if err := requestContext(api).Err(); err != nil {
 			return err
 		}
-		if err := finishUsageStream(config, counts, modelUsage, sender); err != nil {
-			return err
-		}
-		if len(result) > 0 {
-			if config.ToolCallsResult == nil {
-				config.ToolCallsResult = &result
-			} else {
-				*config.ToolCallsResult = result
-			}
-		}
-		return nil
+		return finishToolStream(config, result, counts, modelUsage, sender)
 	}
 	for {
 		if err := requestContext(api).Err(); err != nil {
@@ -538,4 +528,30 @@ func decodeIndexedToolResponse(reader io.Reader, api *APIConfig, tools any) (*Ch
 		return nil, err
 	}
 	return response, nil
+}
+
+// Commit the call list and cumulative usage only after the terminal write succeeds.
+func finishToolStream(config *ChatConfig, calls []map[string]any, counts *TokenUsage, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	if err := finishUsageStream(config, counts, modelUsage, sender); err != nil {
+		return err
+	}
+	if len(calls) > 0 {
+		if config.ToolCallsResult == nil {
+			config.ToolCallsResult = &calls
+		} else {
+			*config.ToolCallsResult = calls
+		}
+	}
+	return nil
+}
+
+func validateNativeToolCalls(config *ChatConfig, calls []map[string]any) error {
+	if len(calls) == 0 {
+		return nil
+	}
+	if config == nil || config.Tools == nil || config.ToolChoice != nil && strings.EqualFold(*config.ToolChoice, "none") {
+		return fmt.Errorf("unexpected model tool call")
+	}
+	_, err := validateBoundToolCalls(calls, config.Tools)
+	return err
 }
