@@ -250,3 +250,11 @@ func TestExtractorTagsAuthorizedSource(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractorTagInvalidRecordRetainsFullSpan(t *testing.T) {
+	source := "\"first\nitem\",tag\n\n\"raw\r\nline\",extra,column\nnext,a.b"
+	want := []schema.TagLabel{{Content: "first\nitem", Tags: []string{"tag"}}, {Content: "\"raw\nline\",extra,column\nnext", Tags: []string{"a_b"}}}
+	if got, err := parseTagSourceByFilename([]byte(source), "labels.csv"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatal(got, err)
+	}
+}

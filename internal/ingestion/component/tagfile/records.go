@@ -32,6 +32,7 @@ func Delimiter(text string) string {
 type Pair struct {
 	Content string
 	Tags    string
+	RowNum  int // zero-based physical line containing the start of this record
 }
 
 // Records preserves malformed records as a prefix of the next labeled row.
@@ -49,9 +50,13 @@ func Records(text string) []Pair {
 func tabPairs(lines []string) []Pair {
 	var pairs []Pair
 	content := ""
-	for _, line := range lines {
+	start := -1
+	for i, line := range lines {
 		if strings.TrimSpace(line) == "" {
 			continue
+		}
+		if start < 0 {
+			start = i
 		}
 		parts := strings.Split(line, "\t")
 		if len(parts) != 2 {
@@ -59,7 +64,8 @@ func tabPairs(lines []string) []Pair {
 			continue
 		}
 		content += "\n" + parts[0]
-		pairs = append(pairs, Pair{Content: content, Tags: parts[1]})
+		pairs = append(pairs, Pair{Content: content, Tags: parts[1], RowNum: start})
+		start = -1
 		content = ""
 	}
 	return pairs
@@ -83,7 +89,9 @@ func csvPairs(text string) []Pair {
 			}
 			continue
 		}
-		pairs = append(pairs, Pair{Content: strings.Join(append(prefix, record[0]), "\n"), Tags: record[1]})
+		// FieldPos counts blank lines and quoted newlines, unlike a record counter.
+		line, _ := reader.FieldPos(0)
+		pairs = append(pairs, Pair{Content: strings.Join(append(prefix, record[0]), "\n"), Tags: record[1], RowNum: line - 1})
 		prefix = nil
 	}
 	return pairs

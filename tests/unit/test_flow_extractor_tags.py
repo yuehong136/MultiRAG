@@ -164,3 +164,8 @@ async def test_timeout_and_caller_cancellation_never_leave_predictions_running(i
     with pytest.raises(asyncio.CancelledError):
         await job
     assert stopped.is_set() and "tag_feas" not in original[0]
+
+
+def test_label_with_multiline_invalid_record_keeps_raw_text() -> None:
+    source = '"first\nitem",tag\n\n"raw\r\nline",extra,column\nnext,a.b'
+    assert tags.parse_examples(source.encode(), "labels.csv") == [("first\nitem", ("tag",)), ('"raw\nline",extra,column\nnext', ("a_b",))]

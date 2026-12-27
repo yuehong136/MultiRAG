@@ -273,6 +273,7 @@ async def test_tag_quoted_record_spans_and_prefix(extension: str) -> None:
     assert [(row["content_with_weight"], row["tag_kwd"]) for row in output["chunks"]] == expected
     assert [(row["content_with_weight"], row["tag_kwd"]) for row in rows] == expected
     assert [row["top_int"] for row in rows] == [[1], [4]]
+    assert [row["top_int"] for row in output["chunks"]] == [[1], [4]]
 
 
 def test_qa_tab_literal_quotes_do_not_hide_later_records() -> None:
@@ -280,7 +281,7 @@ def test_qa_tab_literal_quotes_do_not_hide_later_records() -> None:
 
     text = 'first\t"literal\nsecond\tcorrect'
     assert list(_pairs(text, tags=False)) == [(0, "first", '"literal'), (1, "second", "correct")]
-    assert list(_pairs(text, tags=True)) == [(-1, "first", '"literal'), (-1, "second", "correct")]
+    assert list(_pairs(text, tags=True)) == [(0, "first", '"literal'), (1, "second", "correct")]
 
 
 @pytest.mark.parametrize(
@@ -305,3 +306,46 @@ async def test_qa_source_and_default_language(fmt: str, source: Any, indices: li
     if fmt == "json":
         assert rows[0]["image"] == "img"
         assert rows[0]["positions"] == rows[0]["_pdf_positions"] == [[2, 1, 2, 3, 4]]
+
+
+@pytest.mark.parametrize("fmt", ["json", "chunks"])
+async def test_one_chunker_retains_geometry_only_for_one_source(fmt: str) -> None:
+    graph = Pipeline({"components": {}}, tenant_id="owner", language="English")
+    source = {"text": "slide", "image": "img", "doc_type_kwd": "image", "positions": [[2, 10, 22, 30, 44]], "_pdf_positions": [[1, 10, 22, 30, 44]]}
+    for items in [[source], [source, {"text": "notes", "positions": [[4, 1, 2, 3, 4]]}]]:
+        node = component_class("OneChunker")(graph, "OneChunker", component_class("OneChunkerParam")())
+        result = await node.invoke(name="slides", output_format=fmt, **{fmt: items})
+        assert not result.get("_ERROR"), result
+        (row,) = result["chunks"]
+        assert row["image"] == "img"
+        if len(items) == 1:
+            assert row["text"] == "slide"
+            assert row["positions"] == source["positions"]
+            assert row["_pdf_positions"] == source["_pdf_positions"]
+        else:
+            assert row["text"] == "slide\nnotes"
+            assert "positions" not in row and "_pdf_positions" not in row
+
+
+@pytest.mark.parametrize(
+    ("fmt", "source", "indices"),
+    [
+        ("text", "\nstart\nsecond\nthird\ttag\n\nnext\ta.b", [1, 5]),
+        ("markdown", '\ufeff\n"first\nitem",tag\n\n"raw\r\nline",extra,column\nnext,a.b', [1, 6]),
+        ("html", "<table><tr><td>bad</td></tr><tr><td>abc</td><td>a.b</td></tr></table>", [1]),
+        ("json", [{"text": "\n\nabc\ta.b"}], [2]),
+    ],
+)
+async def test_tag_chunker_uses_physical_row_starts(fmt: str, source: Any, indices: list[int]) -> None:
+    graph = Pipeline({"components": {}}, tenant_id="owner", language="English")
+    node = component_class("TagChunker")(graph, "TagChunker", component_class("TagChunkerParam")())
+    result = await node.invoke(name="doc", output_format=fmt, **{fmt: source})
+    assert not result.get("_ERROR"), result
+    rows = result["chunks"]
+    assert [row["top_int"] for row in rows] == [[i] for i in indices]
+    assert rows[-1]["tag_kwd"] == ["a_b"]
+    if fmt == "markdown":
+        assert rows[0]["content_with_weight"] == "first\nitem"
+        assert rows[1]["content_with_weight"] == '"raw\nline",extra,column\nnext'
+    elif fmt == "text":
+        assert rows[0]["content_with_weight"] == "start\nsecond\nthird"

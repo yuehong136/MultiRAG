@@ -19,24 +19,36 @@ def _text(item: _Row) -> str:
 
 def tag_rows(text: str) -> Iterator[tuple[str, str]]:
     """Share complete quoted records with file-backed extractor labels."""
-    from core.app.qa import qa_csv_rows
+    for _, content, labels in _tag_records(text):
+        yield content, labels
 
+
+def _tag_records(text: str) -> Iterator[tuple[int, str, str]]:
+    from core.app.qa import qa_csv_delimiter, qa_csv_rows
+
+    lines = text.splitlines()
+    delimiter = qa_csv_delimiter(lines)
     prefix: list[str] = []
-    for _, parts, raw in qa_csv_rows(text.splitlines(), literal_tabs=True):
+    start = -1
+    for index, parts, raw in qa_csv_rows(lines, literal_tabs=True, delimiter=delimiter):
         if len(parts) != 2:
             if raw.strip():
+                if not prefix:
+                    start = index
                 prefix.append(raw)
-        else:
-            yield "\n".join([*prefix, parts[0]]).strip(), parts[1]
-            prefix.clear()
+            continue
+        # Plain tabs allow a question to start on an earlier physical line.
+        # CSV coordinates describe the complete, possibly quoted record.
+        source = start if prefix and delimiter == "\t" else index
+        yield source, "\n".join([*prefix, parts[0]]).strip(), parts[1]
+        prefix.clear()
 
 
 def _pairs(text: str, *, tags: bool) -> Iterator[tuple[int, str, str]]:
     from core.app.qa import qa_csv_rows
 
     if tags:
-        for q, a in tag_rows(text):
-            yield -1, q, a
+        yield from _tag_records(text)
         return
 
     start = -1
@@ -147,7 +159,12 @@ class OneChunker(_Builtin):
         kind = "text"
         if not flat and len(rows) == 1:
             kind = rows[0].get("doc_type_kwd") or rows[0].get("ck_type") or rows[0].get("type") or "text"
-        return [{"text": body, "ck_type": kind, "doc_type_kwd": kind, **({"image": image} if image else {})}]
+        chunk = {"text": body, "ck_type": kind, "doc_type_kwd": kind, **({"image": image} if image else {})}
+        if not flat and len(rows) == 1:
+            for field in ("positions", "_pdf_positions"):
+                if rows[0].get(field) is not None:
+                    chunk[field] = rows[0][field]
+        return [chunk]
 
 
 class PresentationChunker(_Builtin):
@@ -195,4 +212,4 @@ class TagChunker(_Builtin):
     def split(self, data: TokenChunkerFromUpstream) -> list[_Row]:
         from core.app.tag import beAdoc
 
-        return [beAdoc({"doc_type_kwd": "text"}, q, a, True, language=getattr(self._canvas, "_language", None)) for _, q, a, _ in _records(data, tags=True) if q]
+        return [beAdoc({"doc_type_kwd": "text"}, q, a, True, row_num=index, language=getattr(self._canvas, "_language", None)) for index, q, a, _ in _records(data, tags=True) if q]
