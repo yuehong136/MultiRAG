@@ -47,6 +47,25 @@ func TestFileServiceUploadInfoScratch(t *testing.T) {
 	if _, _, err := service.GetFileContents(t.Context(), "other", attachments, false); !errors.Is(err, ErrAgentFileUnavailable) {
 		t.Fatal(err)
 	}
+	file := attachments[0]
+	delete(file, "created_at")
+	text, _, err := service.GetFileContents(t.Context(), f.Prefix, attachments, false)
+	if err != nil || !reflect.DeepEqual(text, []string{"one", "two"}) {
+		t.Fatal(text, err)
+	}
+	for key, invalid := range map[string]any{"id": strings.Repeat("f", 32), "created_by": "other", "name": "other.txt", "mime_type": "image/png"} {
+		original := file[key]
+		file[key] = invalid
+		if data, images, err := service.GetFileContents(t.Context(), f.Prefix, attachments, false); !errors.Is(err, ErrAgentFileUnavailable) || len(data)+len(images) > 0 {
+			t.Fatalf("invalid %s returned content or unexpected error: %v", key, err)
+		}
+		file[key] = original
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := service.GetFileContents(ctx, f.Prefix, attachments, false); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
 	before := f.ObjectKeys(t)
 	f.Store.PutFailure = true
 	if _, err := service.UploadInfos(t.Context(), f.Prefix, files); err == nil {
@@ -211,6 +230,19 @@ func TestAgentAttachmentOrderScratch(t *testing.T) {
 	for _, row := range rows {
 		refs = append(refs, map[string]any{"id": row.ID, "name": row.Name, "mime_type": row.MIMEType, "created_by": row.CreatedBy, "created_at": row.CreatedAt})
 	}
+	imageRef := refs[2]
+	delete(imageRef, "created_at")
+	for _, raw := range []bool{true, false} {
+		texts, images, err := service.GetFileContents(t.Context(), f.Prefix, []map[string]any{refs[0], imageRef}, raw)
+		expected := imageData.String()
+		if !raw {
+			expected = "data:image/png;base64," + base64.StdEncoding.EncodeToString(imageData.Bytes())
+		}
+		if err != nil || !reflect.DeepEqual(texts, []string{"first"}) || !reflect.DeepEqual(images, []string{expected}) {
+			t.Fatal("text and image readback changed", err)
+		}
+	}
+	imageRef["created_at"] = rows[2].CreatedAt
 	items, err := service.ParseAgentUploads(t.Context(), f.Prefix, refs, "Plain Text")
 	if err != nil || len(items) != 3 || !strings.Contains(items[0].(string), "first") || !strings.Contains(items[1].(string), "Attachment") || items[2] != "data:image/png;base64,"+base64.StdEncoding.EncodeToString(imageData.Bytes()) {
 		t.Fatal(items, err)

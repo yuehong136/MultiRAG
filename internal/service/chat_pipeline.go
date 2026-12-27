@@ -417,6 +417,11 @@ func completionRetrievalRequest(dialog *entity.Chat, kbIDs []string, question st
 }
 
 func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor string, dialog *entity.Chat, messages []map[string]interface{}, config map[string]interface{}, sender func(AnswerFrame) error) (*completionKnowledge, error) {
+	// Attachment data is untrusted runtime content. It must never be
+	// interpolated as a prompt template or become the retrieval question.
+	originalContent := messages[len(messages)-1]["content"]
+	attachmentText := ""
+	hasImages := false
 	if files := messages[len(messages)-1]["files"]; files != nil {
 		texts, images := []string{}, []string{}
 		if entries, ok := parseFileDicts(files); ok {
@@ -429,6 +434,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			texts, images = splitFileAttachments(files, false)
 		}
 		if len(images) > 0 {
+			hasImages = true
 			msg, err := common.ConvertLastUserMsgToMultimodal(messages[len(messages)-1], images, "openai")
 			if err != nil {
 				return nil, err
@@ -436,14 +442,8 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			messages = append([]map[string]interface{}(nil), messages...)
 			messages[len(messages)-1] = msg
 		}
-		if len(texts) > 0 {
-			dialogCopy := *dialog
-			dialogCopy.PromptConfig = maps.Clone(dialog.PromptConfig)
-			if dialogCopy.PromptConfig == nil {
-				dialogCopy.PromptConfig = entity.JSONMap{}
-			}
-			dialogCopy.PromptConfig["system"] = s.buildSystemPrompt(dialog) + "\n" + strings.Join(texts, "\n\n")
-			dialog = &dialogCopy
+		if text := strings.Join(texts, "\n\n"); strings.TrimSpace(text) != "" {
+			attachmentText = "\n" + text
 		}
 	}
 	template := s.buildSystemPrompt(dialog)
@@ -480,7 +480,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 	}
 	supplied, _ := config["knowledge"].(string)
 	system := strings.ReplaceAll(template, "{knowledge}", supplied)
-	history, err := s.modelMessages(s.processMessages(messages), system)
+	history, err := s.modelMessages(s.processMessages(messages), system+attachmentText)
 	if err != nil {
 		return nil, err
 	}
@@ -499,7 +499,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 		}
 		kbIDs = append(kbIDs, id)
 	}
-	question := completionQuestion(messages[len(messages)-1]["content"])
+	question := completionQuestion(originalContent)
 	if question == "" {
 		return nil, fmt.Errorf("%w: a text question is required for retrieval", ErrRetrievalArgument)
 	}
@@ -751,7 +751,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			if !ok {
 				return nil, ErrRetrievalArgument
 			}
-			if text != "" {
+			if text != "" && attachmentText == "" && !hasImages {
 				knowledge.emptyAnswer = &text
 				return knowledge, nil
 			}
@@ -769,7 +769,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 	if knowledge.citations && len(selected) > 0 {
 		system += "\nUse [ID:chunk_id] with actual chunk IDs from the provided knowledge blocks."
 	}
-	knowledge.history, err = s.modelMessages(s.processMessages(messages), system)
+	knowledge.history, err = s.modelMessages(s.processMessages(messages), system+attachmentText)
 	return knowledge, err
 }
 
