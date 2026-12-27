@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"multirag/internal/dao"
 	"multirag/internal/engine"
@@ -303,6 +304,16 @@ type ListMemoryResponse struct {
 	TotalCount int64 `json:"total_count"`
 }
 
+func validateMemoryName(name string) error {
+	if err := common.ValidateName(name); err != nil {
+		return err
+	}
+	if utf8.RuneCountInString(name) > MemoryNameLimit {
+		return fmt.Errorf("memory name exceeds limit of %d characters", MemoryNameLimit)
+	}
+	return nil
+}
+
 // CreateMemory creates a new memory with the given parameters
 // It validates the request, generates a unique name if needed, and creates the memory record
 //
@@ -324,11 +335,10 @@ func (s *MemoryService) CreateMemory(tenantID string, req *CreateMemoryRequest) 
 		return nil, errors.New("memory model storage is unavailable")
 	}
 
-	if err := common.ValidateName(req.Name); err != nil {
+	memoryName := strings.TrimSpace(req.Name)
+	if err := validateMemoryName(memoryName); err != nil {
 		return nil, err
 	}
-
-	memoryName := req.Name
 
 	if !isList(req.MemoryType) {
 		return nil, errors.New("memory type must be a list")
@@ -387,7 +397,10 @@ func (s *MemoryService) CreateMemory(tenantID string, req *CreateMemoryRequest) 
 		if err != nil {
 			return err
 		}
-		memory.TenantLLMID, memory.TenantEmbdID = &llmID, &embdID
+		memory.TenantLLMID = &llmID
+		if embdID != "" {
+			memory.TenantEmbdID = &embdID
+		}
 		return tx.Create(memory).Error
 	}); err != nil {
 		if errors.Is(err, errMemoryModelUnavailable) {
@@ -405,10 +418,29 @@ func (s *MemoryService) CreateMemory(tenantID string, req *CreateMemoryRequest) 
 }
 
 // memoryTenantModelID resolves registered models within the tenant before
-// checking the separate legacy inventory. Never fall back on a missing ID.
+// checking the separate legacy inventory. Only an authorized shared TEI
+// default has no tenant model row. A missing explicit ID always fails.
 func memoryTenantModelID(tx *gorm.DB, tenantID, selector string, explicitID *string, modelType entity.ModelType) (string, error) {
 	if selector == "" || selector != strings.TrimSpace(selector) || len(selector) > 128 {
 		return "", errMemoryModelUnavailable
+	}
+	if modelType == entity.ModelTypeEmbedding && explicitID == nil {
+		if name, builtin := builtinEmbeddingName(selector); builtin {
+			if _, _, err := configuredBuiltinEmbedding(name, "default", modelType); err != nil {
+				return "", errMemoryModelUnavailable
+			}
+			row, err := tenantBuiltinEmbedding(tx.Clauses(clause.Locking{Strength: "SHARE"}), tenantID, name)
+			if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, errModelDisabled) {
+				return "", errMemoryModelUnavailable
+			}
+			if err != nil || row == nil {
+				return "", err
+			}
+			if row.ID <= 0 {
+				return "", errMemoryModelUnavailable
+			}
+			return strconv.FormatInt(row.ID, 10), nil
+		}
 	}
 	id, registered := RegisteredSelector(selector)
 	if !registered && explicitID == nil && strings.Contains(selector, "@") {
@@ -548,7 +580,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, userID string, memoryI
 
 	if req.Name != nil {
 		memoryName := strings.TrimSpace(*req.Name)
-		if err := common.ValidateName(memoryName); err != nil {
+		if err := validateMemoryName(memoryName); err != nil {
 			return nil, err
 		}
 		if memoryName != strings.TrimSpace(currentMemory.Name) {
@@ -699,34 +731,51 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, userID string, memoryI
 			}
 		}
 
-		for key, kind := range map[string]entity.ModelType{"llm_id": entity.ModelTypeChat, "embd_id": entity.ModelTypeEmbedding} {
-			id, hasID := updateDict["tenant_"+key].(string)
-			selector, hasSelector := updateDict[key].(string)
-			_, opaque := RegisteredSelector(selector)
-			if !hasID && !hasSelector {
+		for _, model := range []struct {
+			key               string
+			kind              entity.ModelType
+			selector, binding *string
+		}{
+			{"llm_id", entity.ModelTypeChat, req.LLMID, req.TenantLLMID},
+			{"embd_id", entity.ModelTypeEmbedding, req.EmbdID, req.TenantEmbdID},
+		} {
+			key := "tenant_" + model.key
+			id, bindingChanged := updateDict[key].(string)
+			_, selectorChanged := updateDict[model.key]
+			if !bindingChanged && !selectorChanged {
 				continue
 			}
-			if userID != ownerID && !hasSelector {
+			if userID != ownerID && !selectorChanged {
 				return ErrMemoryAccessDenied
 			}
-			if userID == ownerID && !opaque && !models.IsRegisteredModelID(id) {
+			// The owner may explicitly clear a legacy binding without replacing
+			// the model. Never use zero as a resolved model for a new selector.
+			if !selectorChanged && id == "0" {
 				continue
 			}
-			if !hasSelector {
-				selector = id
+			// A matching field may have been removed from the diff. Validate the
+			// pair as supplied, including an unchanged explicit binding.
+			selector := id
+			if model.selector != nil {
+				selector = strings.TrimSpace(*model.selector)
 			}
 			var explicit *string
-			if hasID {
-				explicit = &id
+			if model.binding != nil {
+				value := strings.TrimSpace(*model.binding)
+				explicit = &value
 			}
-			resolved, err := memoryTenantModelID(tx, ownerID, selector, explicit, kind)
+			resolved, err := memoryTenantModelID(tx, ownerID, selector, explicit, model.kind)
 			if err != nil {
 				if userID != ownerID && errors.Is(err, errMemoryModelUnavailable) {
 					return ErrMemoryAccessDenied
 				}
 				return err
 			}
-			updateDict["tenant_"+key] = resolved
+			if resolved == "" {
+				updateDict[key] = nil
+			} else {
+				updateDict[key] = resolved
+			}
 		}
 		if _, ok := updateDict["memory_type"]; ok {
 			if _, ok := updateDict["system_prompt"]; !ok {
