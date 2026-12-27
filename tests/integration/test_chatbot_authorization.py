@@ -1,6 +1,8 @@
 """Beta chatbot HTTP authorization with real SQL and independent state readback."""
 
+import asyncio
 import json
+import threading
 from collections.abc import AsyncIterator, Iterator
 from contextlib import ExitStack
 from typing import Any
@@ -175,3 +177,166 @@ def test_beta_scope_and_session_source_checked_before_chatbot_execution(bots: di
     assert request(env, "owned").status_code == 401
     assert state(env) == before
     assert env["calls"] == []
+
+
+def _blocked_stream(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, release: threading.Event, closed: threading.Event) -> Any:
+    """Read the first SSE delta on a real socket, before releasing the generation."""
+
+    async def answer(dialog: Dialog, messages: list[dict[str, Any]], db: Any, stream: bool, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        question = messages[-1]["content"]
+        if question == "late":
+            try:
+                yield {"answer": "first", "reference": {"chunks": [{"chunk_id": "intermediate"}]}, "final": False}
+                if not await asyncio.to_thread(release.wait, 10):
+                    raise RuntimeError("provider was not released")
+                yield {"answer": " delta", "final": False}
+                yield {"answer": "first [ID:0] delta", "reference": {"chunks": [{"chunk_id": "late-source", "content_with_weight": "evidence"}]}, "prompt": "private rules", "final": True}
+            finally:
+                closed.set()
+        else:
+            assert question == "early"
+            yield {"answer": "second", "reference": {}, "final": True}
+
+    monkeypatch.setattr(conversation_service, "async_chat", answer)
+    url = env["base"] + f"/api/v1/chatbots/{env['dialogs']['owned']}/completions"
+    response = env["client"].post(
+        url, headers={"Authorization": f"Bearer {env['beta']['owned']}"}, json={"session_id": env["sessions"]["owned"], "question": "late", "stream": True, "quote": True}, timeout=20, stream=True
+    )
+    lines = response.iter_lines(chunk_size=1)
+    first = frames(next(lines).decode())[0]["data"]
+    assert first["answer"] == "first" and first["reference"] == {} and not first["final"]
+    return response, first, lines
+
+
+def test_concurrent_iframe_requests_preserve_each_pair_and_reference(bots: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = bots
+    sid = env["sessions"]["owned"]
+    release, closed = threading.Event(), threading.Event()
+    with Session(env["engine"]) as writer:
+        current = writer.get(API4Conversation, sid)
+        assert current is not None and current.message
+        current.message = [*current.message, {"role": "user", "content": "old", "id": "initial"}, {"role": "assistant", "content": "answer", "id": "initial"}]
+        current.reference = [{"chunks": [{"id": "initial-source"}]}]
+        current.round = 1
+        writer.commit()
+    response, first, lines = _blocked_stream(env, monkeypatch, release, closed)
+    with response:
+        try:
+            early = request(env, "owned", {"stream": False, "question": "early", "session_id": sid})
+            assert early.status_code == 200 and early.json()["code"] == 0, early.text
+            current_id = early.json()["data"]["id"]
+            assert current_id and current_id != first["id"]
+            with Session(env["engine"]) as reader:
+                saved = reader.get(API4Conversation, sid)
+                assert saved is not None and saved.round == 2 and saved.message and saved.message[-1]["content"] == "second"
+        finally:
+            release.set()
+        wire = b"\n".join(lines).decode()
+    assert closed.wait(2)
+    assert not any(s in wire for s in ["private rules", "intermediate", "[ID:0]"])
+    events = frames(wire.lstrip())
+    assert len(events) == 3 and events[2]["data"] is True
+    assert events[0]["data"]["answer"] == " delta" and events[0]["data"]["reference"] == {}
+    final = events[1]["data"]
+    assert final["final"] is True and final["answer"] == "" and final["reference"]["chunks"][0]["id"] == "late-source"
+    assert all(item["data"]["id"] == first["id"] and item["data"]["session_id"] == sid for item in events[:2])
+    with Session(env["engine"]) as reader:
+        saved = reader.get(API4Conversation, sid)
+        assert saved is not None and saved.round == 3 and saved.message and saved.reference
+        assert [msg["content"] for msg in saved.message] == ["Hello", "old", "answer", "early", "second", "late", "first delta"]
+        assert [msg["id"] for msg in saved.message[1:]] == ["initial", "initial", current_id, current_id, first["id"], first["id"]]
+        assert all(msg["created_at"] > 0 for msg in saved.message[3:])
+        assert len(saved.reference) == 3 and saved.reference[0]["chunks"] == [{"id": "initial-source"}]
+        assert saved.reference[1] == {"chunks": [], "doc_aggs": []} and saved.reference[2] == final["reference"]
+
+
+def test_cancelled_iframe_request_closes_provider_without_append(bots: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    release, closed = threading.Event(), threading.Event()
+    before = state(bots)
+    try:
+        response, _, _lines = _blocked_stream(bots, monkeypatch, release, closed)
+        response.close()
+        assert closed.wait(4), "model iterator did not observe disconnect"
+    finally:
+        release.set()
+    assert state(bots) == before
+
+
+@pytest.mark.parametrize("change", ["dialog", "owner", "source", "disabled", "deleted", "rollback"])
+def test_iframe_rechecks_session_inside_append_transaction(bots: dict[str, Any], monkeypatch: pytest.MonkeyPatch, change: str) -> None:
+    env = bots
+    sid = env["sessions"]["owned"]
+    release, closed = threading.Event(), threading.Event()
+    response, _first, lines = _blocked_stream(env, monkeypatch, release, closed)
+    with response:
+        try:
+            with Session(env["engine"]) as writer:
+                if change == "disabled":
+                    writer.execute(sa.update(Dialog).where(Dialog.id == env["dialogs"]["owned"]).values(status="0"))
+                elif change == "deleted":
+                    writer.execute(sa.delete(API4Conversation).where(API4Conversation.id == sid))
+                else:
+                    fields = {"dialog": {"dialog_id": env["dialogs"]["other"]}, "owner": {"user_id": env["owners"][1]}, "source": {"source": "agent"}, "rollback": {"round": 2147483647}}[change]
+                    writer.execute(sa.update(API4Conversation).where(API4Conversation.id == sid).values(**fields))
+                writer.commit()
+            expected = state(env)
+        finally:
+            release.set()
+        wire = b"\n".join(lines).decode()
+    assert closed.wait(2)
+    events = frames(wire.lstrip())
+    assert events[-1]["code"] == 500 and not any(item.get("data") is True for item in events)
+    assert all(value not in wire for value in ("late-source", "private rules", "UPDATE", "psycopg", "SQLAlchemy"))
+    assert state(env) == expected
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_iframe_keeps_zero_and_document_scope_and_sanitizes_provider_errors(bots: dict[str, Any], monkeypatch: pytest.MonkeyPatch, stream: bool) -> None:
+    env = bots
+    sid = env["sessions"]["owned"]
+    for requested in [None, False, True, 0, 1, 2, 3, 4]:
+        args: dict[str, Any] = {"session_id": sid, "question": "valid", "internet": 1, "doc_ids": "d1, d2,d1", "stream": stream}
+        if requested is not None:
+            args["reasoning"] = requested
+        response = request(env, "owned", args)
+        assert response.status_code == 200
+        options = env["trace_calls"][-1]
+        assert options.get("reasoning") == requested and type(options.get("reasoning")) is type(requested)
+        assert options["doc_ids"] == "d1,d2" and options["quote"] is False and options["internet"] is True
+    before = state(env)
+
+    async def failure(*args: Any, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        if stream:
+            yield {"answer": "partial", "final": False}
+        raise RuntimeError("private provider credentials")
+
+    monkeypatch.setattr(conversation_service, "async_chat", failure)
+    response = request(env, "owned", {"session_id": sid, "question": "fail", "stream": stream})
+    assert "private provider credentials" not in response.text
+    events = frames(response.text) if stream else [response.json()]
+    assert events[-1]["code"] == 500 and not any(event.get("data") is True for event in events)
+    assert state(env) == before
+
+
+@pytest.mark.parametrize(("allowed", "enabled", "requested"), [(True, "1", False), (False, "1", True), (True, "0", True), (True, "1", True)])
+def test_iframe_sql_shortcut_respects_citation_settings(bots: dict[str, Any], monkeypatch: pytest.MonkeyPatch, allowed: bool, enabled: str, requested: bool) -> None:
+    env = bots
+    sid = env["sessions"]["owned"]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(Dialog).where(Dialog.id == env["dialogs"]["owned"]).values(prompt_config={"quote": allowed}, do_refer=enabled))
+        db.commit()
+    quoted = allowed and enabled == "1" and requested
+
+    async def sql_answer(*args: Any, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        assert kwargs["quote"] is quoted
+        yield {"answer": "|3| ##0$$|", "reference": {"chunks": [{"chunk_id": "aggregate-source", "content_with_weight": "row"}]}, "prompt": "private", "final": True}
+
+    monkeypatch.setattr(conversation_service, "async_chat", sql_answer)
+    response = request(env, "owned", {"session_id": sid, "question": "count", "stream": False, "quote": requested})
+    assert response.status_code == 200 and response.json()["code"] == 0
+    data = response.json()["data"]
+    assert ("aggregate-source" in response.text) is quoted and ("##0$$" in data["answer"]) is quoted and "private" not in response.text
+    with Session(env["engine"]) as reader:
+        saved = reader.get(API4Conversation, sid)
+        assert saved and saved.message and saved.message[-1]["content"] == data["answer"]
+        assert saved.reference == [data["reference"]]

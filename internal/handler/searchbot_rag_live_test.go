@@ -162,9 +162,9 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 	oldDB := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = oldDB })
-	tables := []string{"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_search", "t_ai_knowledgebases", "t_ai_documents", "t_ai_tenant_llms", "t_ai_dialogs", "t_ai_conversations", "t_ai_api_tokens", "tenant_model_provider", "tenant_model_instance", "tenant_model"}
+	tables := []string{"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_search", "t_ai_knowledgebases", "t_ai_documents", "t_ai_tenant_llms", "t_ai_dialogs", "t_ai_conversations", "t_ai_api4conversations", "t_ai_api_tokens", "tenant_model_provider", "tenant_model_instance", "tenant_model"}
 	j.Event("reserve-schema-tables", map[string]any{"database": database, "schema": "public", "tables": tables})
-	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Search{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.TenantLLM{}, &entity.Chat{}, &entity.ChatSession{}, &entity.APIToken{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Search{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.TenantLLM{}, &entity.Chat{}, &entity.ChatSession{}, &entity.API4Conversation{}, &entity.APIToken{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal("scratch schema migration", err)
 	}
 	t.Chdir(filepath.Join("..", ".."))
@@ -410,6 +410,21 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			return
 		}
 		searchCalls.Add(1)
+		switch mode.Load() {
+		case "no-matches":
+			fmt.Fprint(w, `{"hits":{"total":{"value":0},"hits":[]}}`)
+			return
+		case "bot-filter":
+			if !strings.Contains(text, `"s-doc"`) {
+				t.Error("lost bot document scope")
+			}
+		case "bot-empty":
+			if !strings.Contains(text, `"s-other-doc"`) {
+				t.Error("broadened cross-KB document")
+			}
+			fmt.Fprint(w, `{"hits":{"total":{"value":0},"hits":[]}}`)
+			return
+		}
 		if mode.Load() == "retrieval-failure" {
 			w.WriteHeader(400)
 			fmt.Fprint(w, `{"error":"controlled search failure"}`)
@@ -512,7 +527,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewChatSessionHandler(chat, service.NewUserService()), nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewChatSessionHandler(chat, service.NewUserService()), nil, nil, nil, nil, nil, nil, handler.NewOpenAIChatHandler(service.NewOpenAIChatService(&chat.ChatPipelineService)), nil, handler.NewBotHandler(service.NewBotService(nil, chat)))
 	routes.SetSearchbotHandler(handler.NewSearchbotHandlerWithAsk(service.NewSearchbotService(provider), chunks, ask))
 	routes.Setup(app)
 	base := after10bbeServer(t, j, "actual-Router.Setup-JWT", app)
@@ -756,6 +771,110 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			t.Fatal("aborted comparison", err)
 		}
 		j.Event("comparison-readback", map[string]any{"models": 2, "same_default_and_history": true, "new_sessions": 0, "replay": true, "sender_failure": true, "provider_failure": true})
+	})
+	t.Run("shared-chat-beta-retrieval-and-empty-answer", func(t *testing.T) {
+		defer mode.Store("success")
+		const path = "/api/v1/chatbots/s-dialog/completions"
+		if err := db.Model(&entity.User{}).Where("id = ?", dialog.TenantID).Update("access_token", utility.GenerateUUID()).Error; err != nil {
+			t.Fatal(err)
+		}
+		source, beta := "dialog", utility.GenerateUUID()
+		create(t, &entity.APIToken{Token: utility.GenerateUUID(), TenantID: dialog.TenantID, Source: &source, DialogID: &dialog.ID, Beta: &beta})
+		tokens["s-share"] = beta
+		create(t, &entity.Document{ID: "s-other-doc", KbID: "s-other-kb", Name: &name, Status: &active, ParserConfig: entity.JSONMap{}})
+		before := counts()
+		_, raw := do(t, path, map[string]any{"question": "must not run", "stream": false, "internet": 0, "reasoning": 4}, "s-share")
+		hello := finalAnswer(t, raw)
+		sid, _ := hello["session_id"].(string)
+		if sid == "" || len(hello) != 5 || hello["id"] != nil || hello["answer"] != "" {
+			t.Fatal("wrong handshake", raw)
+		}
+		zeroCalls(t, before)
+		args := map[string]any{"session_id": sid, "question": "manual question", "quote": true, "doc_ids": "s-doc, s-doc", "stream": true, "reasoning": 0, "internet": false}
+		mode.Store("bot-filter")
+		_, raw = do(t, path, args, "s-share")
+		var frames []map[string]any
+		for _, line := range strings.Split(raw, "\n") {
+			line, ok := strings.CutPrefix(line, "data: ")
+			if !ok || line == "[DONE]" {
+				continue
+			}
+			var env struct{ Data any }
+			if json.Unmarshal([]byte(line), &env) != nil {
+				t.Fatal("bad SSE", line)
+			}
+			if f, ok := env.Data.(map[string]any); ok {
+				frames = append(frames, f)
+			}
+		}
+		if len(frames) != 4 || frames[0]["start_to_think"] != true || frames[1]["end_to_think"] != true || frames[2]["answer"] != "Grounded fact from manual." || frames[3]["final"] != true || frames[3]["answer"] != "" || strings.Contains(raw, "private") || strings.Count(raw, `"data":true`) != 1 || strings.Count(raw, "[DONE]") != 1 {
+			t.Fatal("shared deltas", raw)
+		}
+		id, _ := frames[3]["id"].(string)
+		if id == "" {
+			t.Fatal("missing turn ID")
+		}
+		for i, frame := range frames {
+			reference, _ := frame["reference"].(map[string]any)
+			if frame["session_id"] != sid || frame["id"] != id || reference == nil || i < 3 && (len(reference) != 0 || frame["final"] != false) || i == 3 && len(reference["chunks"].([]any)) != 1 {
+				t.Fatal("reference projection", raw)
+			}
+		}
+		delete(args, "quote")
+		args["stream"] = false
+		_, raw = do(t, path, args, "s-share")
+		noQuote := finalAnswer(t, raw)
+		if noQuote["answer"] != "Grounded fact from manual." || noQuote["final"] != true || strings.Contains(raw, "s-chunk") || strings.Contains(raw, "private") {
+			t.Fatal("default quote", raw)
+		}
+		mode.Store("bot-empty")
+		models := chatCalls.Load()
+		args["doc_ids"] = "s-other-doc"
+		args["stream"] = true
+		_, raw = do(t, path, args, "s-share")
+		if strings.Count(raw, "No matching knowledge.") != 1 || strings.Count(raw, `"final":true`) != 1 || strings.Contains(raw, "s-chunk") || chatCalls.Load() != models {
+			t.Fatal("empty retrieval generated or duplicated", raw)
+		}
+		var messages, refs []byte
+		if err := reader.QueryRow(`SELECT message,reference FROM t_ai_api4conversations WHERE id=$1 AND round=3`, sid).Scan(&messages, &refs); err != nil {
+			t.Fatal(err)
+		}
+		var turns []map[string]any
+		var references []map[string]any
+		if json.Unmarshal(messages, &turns) != nil || len(turns) != 7 || turns[1]["id"] != id || turns[2]["id"] != id || turns[2]["content"] != "Grounded fact from manual." || turns[6]["content"] != "No matching knowledge." || strings.Contains(string(messages), "private") || json.Unmarshal(refs, &references) != nil || len(references) != 3 || !strings.Contains(string(refs), "s-chunk") {
+			t.Fatal("shared SQL mismatch", string(messages), string(refs))
+		}
+		j.Event("bot-reference-readback", map[string]any{"turns": 3, "terminal_only_references": true, "empty_answer_once": true, "beta": true})
+		mode.Store("no-matches")
+		for _, stream := range []bool{false, true} {
+			for _, legacy := range []bool{false, true} {
+				idSession := fmt.Sprintf("s-empty-%t-%t", stream, legacy)
+				session(t, idSession, dialog.ID, "s-member")
+				body := completionBody(idSession, stream)
+				body["legacy"] = legacy
+				_, raw = do(t, "/api/v1/chat/completions", body, "s-member")
+				copies := 1
+				if stream {
+					// REST includes an authoritative full snapshot after the visible delta.
+					copies++
+				}
+				if chatCalls.Load() != models || strings.Count(readSession(t, idSession), "No matching knowledge.") != 1 || strings.Count(raw, "No matching knowledge.") != copies || finalAnswer(t, raw)["answer"] != "No matching knowledge." || strings.Contains(raw, "s-chunk") {
+					t.Fatal("ordinary empty-answer delta, authoritative final or SQL missing", raw)
+				}
+			}
+			for _, reference := range []bool{false, true} {
+				request := map[string]any{
+					"model": "model", "stream": stream, "extra_body": map[string]any{"reference": reference},
+					"messages": []map[string]any{{"role": "user", "content": "manual question"}},
+				}
+				_, raw = do(t, "/api/v1/openai/s-dialog/chat/completions", request, "s-member")
+				if chatCalls.Load() != models || strings.Count(raw, `"content":"No matching knowledge."`) != 1 ||
+					strings.Contains(raw, `"final_content":"No matching knowledge."`) != (stream && reference) ||
+					strings.Contains(raw, "[DONE]") != stream || strings.Contains(raw, "s-chunk") || !strings.Contains(raw, `"finish_reason":"stop"`) {
+					t.Fatal("OpenAI missing or repeated fallback", raw)
+				}
+			}
+		}
 	})
 	t.Run("Chat-sync-images-history-and-SQL", func(t *testing.T) {
 		mode.Store("image-history")

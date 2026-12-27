@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import Text as SAText
 from sqlalchemy import (
@@ -18,8 +19,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import desc as sa_desc
 from sqlalchemy.sql.elements import ColumnElement
 
-from api.db.db_models import API4Conversation, APIToken
+from api.db.db_models import API4Conversation, APIToken, Dialog, Tenant
 from api.db.services.common_service import CommonService
+from common.constants import StatusEnum
 from common.time_utils import current_timestamp, datetime_format
 
 
@@ -182,6 +184,47 @@ class API4ConversationService(CommonService):
         )
         rows = db.execute(stmt).mappings().all()
         return [dict(r) for r in rows]
+
+    @classmethod
+    def append_bot_turn(
+        cls,
+        db: Session,
+        tenant_id: str,
+        dialog_id: str,
+        session_id: str,
+        question: dict[str, Any],
+        answer: dict[str, Any],
+        reference: dict[str, Any],
+    ) -> None:
+        """Recheck access after generation and append to the latest committed history."""
+        try:
+            active = StatusEnum.VALID.value
+            tenant = db.scalar(select(Tenant.id).where(Tenant.id == tenant_id, Tenant.status == active).with_for_update(read=True))
+            dialog = db.scalar(select(Dialog.id).where(Dialog.id == dialog_id, Dialog.tenant_id == tenant_id, Dialog.status == active).with_for_update(read=True))
+            if not tenant or not dialog:
+                raise PermissionError("Authentication error: no access to this chatbot!")
+            current = db.scalar(
+                select(API4Conversation)
+                .where(
+                    API4Conversation.id == session_id,
+                    API4Conversation.user_id == tenant_id,
+                    API4Conversation.dialog_id == dialog_id,
+                    or_(API4Conversation.source.is_(None), API4Conversation.source.in_(("", "none", "dialog"))),
+                )
+                .execution_options(populate_existing=True)
+                .with_for_update()
+            )
+            if current is None:
+                raise PermissionError("Authentication error: no access to this chatbot!")
+            if (current.message is not None and not isinstance(current.message, list)) or (current.reference is not None and not isinstance(current.reference, list)):
+                raise ValueError("Invalid chatbot history")
+            current.message = [*(current.message or []), question, answer]
+            current.reference = [*(current.reference or []), reference]
+            current.round = (current.round or 0) + 1
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
 
     # ---------- 追加消息 & 自增轮次 ----------
     @classmethod

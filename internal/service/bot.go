@@ -156,16 +156,17 @@ type AgentbotCompletionRequest struct {
 }
 
 // ChatbotCompletionRequest is the request body for
-// /api/v1/chatbots/<dialog_id>/completions. Mirrors the python
-// `async_iframe_completion` body shape (session_id, question,
-// tts (unused) and a freeform dict).
+// /api/v1/chatbots/<dialog_id>/completions. The handler normalizes legacy
+// boolean switches and numeric research depths before calling the service.
 type ChatbotCompletionRequest struct {
 	SessionID string         `json:"session_id"`
 	Question  string         `json:"question"`
 	Stream    bool           `json:"stream"`
 	Inputs    map[string]any `json:"inputs"`
 	Quote     bool           `json:"quote"`
-	Internet  *bool          `json:"internet"`
+	Internet  *bool          `json:"-"`
+	Reasoning any            `json:"-"`
+	DocIDs    *string        `json:"doc_ids"`
 }
 
 // Public beta links never inherit a team member’s access to another tenant’s canvas.

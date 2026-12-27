@@ -220,34 +220,51 @@ func (d *API4ConversationDAO) DeleteAgentSessionsOwned(ctx context.Context, acto
 	return count, missing, nil
 }
 
-// GetBotSession isolates iframe sessions from agent runs even when a dialog
-// and a canvas happen to share an ID. Legacy iframe sessions have null source.
+// Shared chats must never resume a canvas session with a matching ID.
+func botSession(tx *gorm.DB, tenantID, dialogID, sessionID string) *gorm.DB {
+	return tx.Where("id=? AND user_id=? AND dialog_id=? AND (source IS NULL OR source IN ?)", sessionID, tenantID, dialogID, []string{"dialog", "", "none"})
+}
+
 func (d *API4ConversationDAO) GetBotSession(ctx context.Context, tenantID, dialogID, sessionID string) (*entity.API4Conversation, error) {
 	var row entity.API4Conversation
-	err := DB.WithContext(ctx).Where("id=? AND user_id=? AND dialog_id=? AND (source IS NULL OR source IN ?)", sessionID, tenantID, dialogID, []string{"dialog", "", "none"}).Take(&row).Error
+	err := botSession(DB.WithContext(ctx), tenantID, dialogID, sessionID).Take(&row).Error
 	return &row, err
 }
 
+func lockBotDialog(tx *gorm.DB, tenantID, dialogID string) error {
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id=? AND status=?", tenantID, "1").Take(&entity.Tenant{}).Error; err != nil {
+		return err
+	}
+	return tx.Clauses(clause.Locking{Strength: "SHARE"}).
+		Where("id=? AND tenant_id=? AND status=?", dialogID, tenantID, common.StatusDialogValid).Take(&entity.Chat{}).Error
+}
+
 func (d *API4ConversationDAO) Create(ctx context.Context, conv *entity.API4Conversation) error {
-	return d.writeBotSession(ctx, conv, true)
-}
-
-// Update requires the same round that supplied the model history. A later
-// generation must never replace a turn that committed concurrently.
-func (d *API4ConversationDAO) Update(ctx context.Context, conv *entity.API4Conversation) error {
-	return d.writeBotSession(ctx, conv, false)
-}
-
-func (d *API4ConversationDAO) writeBotSession(ctx context.Context, conv *entity.API4Conversation, create bool) error {
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var chat entity.Chat
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id=? AND tenant_id=? AND status=?", conv.DialogID, conv.UserID, common.StatusDialogValid).Take(&chat).Error; err != nil {
+		if err := lockBotDialog(tx, conv.UserID, conv.DialogID); err != nil {
 			return err
 		}
-		if create {
-			return tx.Create(conv).Error
+		return tx.Create(conv).Error
+	})
+}
+
+// AppendBotTurn merges only the completed turn into a fresh, authorized row.
+// Take both locks after generation so unrelated requests can run in parallel.
+func (d *API4ConversationDAO) AppendBotTurn(ctx context.Context, tenantID, dialogID, sessionID string, appendTurn func(*entity.API4Conversation) error) error {
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockBotDialog(tx, tenantID, dialogID); err != nil {
+			return err
 		}
-		result := tx.Model(&entity.API4Conversation{}).Where("id=? AND user_id=? AND dialog_id=? AND round=? AND (source IS NULL OR source IN ?)", conv.ID, conv.UserID, conv.DialogID, conv.Round, []string{"dialog", "", "none"}).Updates(map[string]any{"message": conv.Message, "reference": conv.Reference, "round": conv.Round + 1})
+		var current entity.API4Conversation
+		if err := botSession(tx, tenantID, dialogID, sessionID).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&current).Error; err != nil {
+			return err
+		}
+		if err := appendTurn(&current); err != nil {
+			return err
+		}
+		result := botSession(tx.Model(&entity.API4Conversation{}), tenantID, dialogID, sessionID).Updates(map[string]any{
+			"message": current.Message, "reference": current.Reference, "round": current.Round + 1,
+		})
 		if result.Error != nil {
 			return result.Error
 		}
