@@ -183,7 +183,7 @@ func TestMemoryAppendScratch(t *testing.T) {
 		if auth == f.beta && (strings.Contains(string(raw), "memory_error") || strings.Contains(string(raw), mid)) {
 			t.Fatal("private memory state leaked to a visitor")
 		}
-		var runID, sessionID string
+		var runID, sessionID, activeKey string
 		messages, finished := 0, false
 		for _, line := range strings.Split(string(raw), "\n") {
 			if !strings.HasPrefix(line, "data: ") {
@@ -196,8 +196,9 @@ func TestMemoryAppendScratch(t *testing.T) {
 			if runID == "" {
 				runID = event.RunID
 				sessionID = event.SessionID
+				activeKey = fmt.Sprintf("agent-runtime-session:v1:%x", sha256.Sum256([]byte(sessionID)))
 				base := "agent:execution:" + runID
-				keys := []string{base, base + ":cancel", base + ":lock", "agent:cp:" + runID}
+				keys := []string{base, base + ":cancel", base + ":lock", "agent:cp:" + runID, activeKey}
 				if chat {
 					scope, err := json.Marshal([]string{owner, canvasID, sessionID})
 					if err != nil {
@@ -218,7 +219,7 @@ func TestMemoryAppendScratch(t *testing.T) {
 					}
 				})
 			}
-			if event.RunID != runID || event.SessionID != sessionID || event.Event == "error" {
+			if event.RunID != runID || event.SessionID != sessionID || event.TaskID != sessionID || event.Event == "error" {
 				t.Fatal("agent run failed")
 			}
 			if event.Event == "message" {
@@ -234,18 +235,18 @@ func TestMemoryAppendScratch(t *testing.T) {
 		if !finished || messages != 1 {
 			t.Fatal("missing or repeated agent message", calls.Load(), messages, finished)
 		}
-		if chat {
-			if len(sessionID) != 32 || sessionID == runID {
-				t.Fatal("agent chat must provide a separate session ID")
-			}
-			return sessionID
+		if len(sessionID) != 32 || sessionID == runID {
+			t.Fatal("agent memory must use a session ID distinct from the execution ID")
 		}
-		return runID
+		if n, err := f.Redis.Exists(t.Context(), activeKey).Result(); err != nil || n != 0 {
+			t.Fatal("finished run retained its active session binding", err)
+		}
+		return sessionID
 	}
 	single := run(path, query, f.jwt, false)
-	apiRun := run(path, query, f.key, false)
+	apiSession := run(path, query, f.key, false)
 	chat := run("agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"query":"fixture","stream":true,"release":false}`, canvasID), f.jwt, true)
-	if calls.Load() != 5 || single == chat || apiRun == single || apiRun == chat {
+	if calls.Load() != 5 || single == chat || apiSession == single || apiSession == chat {
 		t.Fatal("missing or repeated embedding")
 	}
 	// Beta requests resolve to the publisher for canvas access only. A
@@ -262,7 +263,7 @@ func TestMemoryAppendScratch(t *testing.T) {
 	if status, _ := es("GET", "/_doc/"+mid+"_9007199254740998"); status != http.StatusNotFound {
 		t.Fatal("unexpected shared memory source", status)
 	}
-	expectedSessions := []string{"session", "session", single, apiRun, chat}
+	expectedSessions := []string{"session", "session", single, apiSession, chat}
 	entries, err := f.Redis.XRange(t.Context(), stream, "-", "+").Result()
 	if err != nil || len(entries) != len(expectedSessions) {
 		t.Fatal("queue length", err)
