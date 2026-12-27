@@ -67,7 +67,15 @@ func newDocumentStopHTTPFixture(t *testing.T) *documentStopHTTPFixture {
 		}
 		cfg.Redis.Host = host
 	}
-	if cfg.Database.Host != "127.0.0.1" || cfg.Database.Port != 5432 || !strings.HasPrefix(cfg.Database.Database, "multirag_batch_g_") || cfg.Database.Schema != "usr_ai" || cfg.Redis.Host != "127.0.0.1" || cfg.Redis.Port != 6379 || cfg.Redis.DB != 1 {
+	// CI uses fixed services. A local registered run instead owns a unique
+	// database and loopback ports published by its disposable containers.
+	runID := os.Getenv("MULTIRAG_RUN_ID")
+	ciTarget := cfg.Database.Database == "multirag_batch_g_afterff_20261028" && cfg.Database.Port == 5432 && cfg.Redis.Port == 6379
+	runTarget := len(runID) == 32 && strings.Trim(runID, "0123456789abcdef") == "" &&
+		cfg.Database.Database == "multirag_batch_g_afterff_"+runID &&
+		cfg.Database.Port > 0 && cfg.Database.Port <= 65535 && cfg.Database.Port != 5432 &&
+		cfg.Redis.Port > 0 && cfg.Redis.Port <= 65535 && cfg.Redis.Port != 6379
+	if !(ciTarget || runTarget) || cfg.Database.Host != "127.0.0.1" || cfg.Database.Schema != "usr_ai" || cfg.Redis.Host != "127.0.0.1" || cfg.Redis.DB != 1 {
 		t.Fatal("unowned SQL/Redis endpoint")
 	}
 	journal := testsupport.NewCase(t)

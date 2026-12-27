@@ -346,8 +346,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		bound.APIConfig.Context = ctx
-		_, err = bound.Chat(t.Context(), "", []map[string]string{{"role": "user", "content": "q"}}, map[string]interface{}{"thinking": false})
+		_, err = bound.Chat(ctx, "", []map[string]string{{"role": "user", "content": "q"}}, map[string]interface{}{"thinking": false})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancel %v", err)
 		}

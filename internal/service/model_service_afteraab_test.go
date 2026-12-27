@@ -464,7 +464,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	}
 	slow.Store(true)
 	done := make(chan error, 1)
-	go func() { _, err := bound.Embed(t.Context(), []string{"owned input"}); done <- err }()
+	go func() { _, err := bound.Embed(ctx, []string{"owned input"}); done <- err }()
 	select {
 	case <-entered:
 		cancel()

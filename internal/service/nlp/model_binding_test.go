@@ -58,8 +58,7 @@ func TestRetrievalVectorUsesBoundDriver(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	config.Context = ctx
-	if _, err := NewRetrievalService(nil).GetVector(t.Context(), "question", model, 7, 0.4); !errors.Is(err, context.Canceled) {
+	if _, err := NewRetrievalService(nil).GetVector(ctx, "question", model, 7, 0.4); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel error=%v", err)
 	}
 }
