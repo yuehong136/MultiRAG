@@ -85,11 +85,17 @@ func NormalizeDatasetUpdateExt(req UpdateDatasetRequest) (UpdateDatasetRequest, 
 	if err = json.Unmarshal(raw, &fields); err != nil {
 		return req, err
 	}
+	// omitempty drops both {} and null during the merge above. An explicit
+	// top-level parser_config must win over the extension even in that case.
+	if req.ParserConfigProvided || req.ParserConfig != nil {
+		fields["parser_config"] = req.ParserConfig
+	}
 	raw, err = json.Marshal(fields)
 	if err != nil {
 		return req, err
 	}
 	var merged UpdateDatasetRequest
+	_, merged.ParserConfigProvided = fields["parser_config"]
 	err = json.Unmarshal(raw, &merged)
 	return merged, err
 }

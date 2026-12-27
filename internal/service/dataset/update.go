@@ -62,10 +62,8 @@ func datasetUpdateEmbeddingID(req coresvc.UpdateDatasetRequest) (string, bool, e
 	if !provided {
 		return "", false, nil
 	}
-	if embdID != "" {
-		if err := validateDatasetEmbeddingModel(embdID); err != nil {
-			return "", true, err
-		}
+	if err := validateDatasetEmbeddingModel(embdID); err != nil {
+		return "", true, err
 	}
 	return embdID, true, nil
 }
@@ -163,7 +161,7 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, tenantID 
 				return fmt.Errorf("Dataset name '%s' already exists", updates["name"])
 			}
 		}
-		if len(updates) == 0 && req.Connectors == nil {
+		if len(updates) == 0 && req.Connectors == nil && req.ParserConfig == nil && !req.ParserConfigProvided {
 			code = common.CodeDataError
 			return errors.New("No properties were modified")
 		}
@@ -256,7 +254,10 @@ func (s *DatasetService) datasetUpdateFields(ctx context.Context, req coresvc.Up
 	updates := map[string]any{}
 	if req.Name != nil {
 		name := strings.TrimSpace(*req.Name)
-		if name == "" || utf8.RuneCountInString(name) > 128 {
+		if name == "" {
+			return nil, errors.New("`name` is required.")
+		}
+		if utf8.RuneCountInString(name) > 128 {
 			return nil, errors.New("Dataset name must have 1 to 128 characters")
 		}
 		updates["name"] = name
@@ -329,9 +330,6 @@ func (s *DatasetService) datasetUpdateFields(ctx context.Context, req coresvc.Up
 	}
 	if explicit {
 		models := coresvc.NewModelProviderService()
-		if emb == "" {
-			emb = kb.EmbdID
-		}
 		if emb == kb.EmbdID && kb.TenantEmbdID != nil {
 			_, err = models.GetEmbeddingModelByIDWithContext(ctx, kb.TenantID, *kb.TenantEmbdID)
 		} else {
