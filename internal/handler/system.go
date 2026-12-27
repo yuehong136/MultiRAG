@@ -183,7 +183,7 @@ func (h *SystemHandler) ListVariables(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid variable list request")
 		return
 	}
-	rows, err := h.systemService.ListAllVariables()
+	rows, err := h.systemService.ListAllVariables(c.Request.Context())
 	if err != nil {
 		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Failed to read settings")
 		return
@@ -202,7 +202,7 @@ func (h *SystemHandler) SetVariable(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Variable name and value required")
 		return
 	}
-	if err := h.systemService.SetVariable(req.VarName, *req.VarValue); err != nil {
+	if err := h.systemService.SetVariable(c.Request.Context(), req.VarName, *req.VarValue); err != nil {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Failed to set variable")
 		return
 	}
@@ -215,7 +215,7 @@ func (h *SystemHandler) ShowVariable(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid variable selector")
 		return
 	}
-	rows, err := h.systemService.ShowVariable(name)
+	rows, err := h.systemService.ShowVariable(c.Request.Context(), name)
 	if err != nil {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Failed to read variable")
 		return

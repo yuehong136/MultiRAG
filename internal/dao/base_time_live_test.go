@@ -1,6 +1,7 @@
 package dao
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/url"
@@ -257,7 +258,7 @@ func TestBaseModelTimeScratchPostgres(t *testing.T) {
 	})
 	t.Run("system-settings", func(t *testing.T) {
 		settings := NewSystemSettingsDAO()
-		if err := settings.SaveOrCreate("owned", "one", "initial", "string"); err != nil {
+		if err := settings.SaveOrCreate(t.Context(), db, "owned", "one", "initial", "string"); err != nil {
 			t.Fatal(err)
 		}
 		var create, update int64
@@ -272,7 +273,7 @@ func TestBaseModelTimeScratchPostgres(t *testing.T) {
 		check()
 		original := create
 		before := time.Now()
-		if err := settings.SaveOrCreate("owned", "two", "revised", "number"); err != nil {
+		if err := settings.SaveOrCreate(t.Context(), db, "owned", "two", "revised", "number"); err != nil {
 			t.Fatal(err)
 		}
 		check()
@@ -280,11 +281,11 @@ func TestBaseModelTimeScratchPostgres(t *testing.T) {
 			t.Fatal("settings metadata or creation changed")
 		}
 		checkNow(sql.NullInt64{Int64: update, Valid: true}, sql.NullTime{Time: updated, Valid: true}, before)
-		if err := settings.Transaction(func(tx *gorm.DB) error {
-			if err := settings.CreateWithTx(tx, &entity.SystemSettings{Name: "tx", Value: "x", Source: "local", DataType: "string"}); err != nil {
+		if err := settings.Transaction(t.Context(), db, func(tx *gorm.DB) error {
+			if err := settings.CreateWithTx(t.Context(), tx, &entity.SystemSettings{Name: "tx", Value: "x", Source: "local", DataType: "string"}); err != nil {
 				return err
 			}
-			return settings.UpdateByNameWithTx(tx, "tx", &entity.SystemSettings{Value: "y", Source: "updated", DataType: "number"})
+			return settings.UpdateByNameWithTx(t.Context(), tx, "tx", &entity.SystemSettings{Value: "y", Source: "updated", DataType: "number"})
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -295,6 +296,48 @@ func TestBaseModelTimeScratchPostgres(t *testing.T) {
 			t.Fatal("transaction settings lost")
 		}
 		checkNow(sql.NullInt64{Int64: update, Valid: true}, sql.NullTime{Time: updated, Valid: true}, before)
+	})
+	t.Run("settings-scope", func(t *testing.T) {
+		d := NewSystemSettingsDAO()
+		ctx := t.Context()
+		abort := errors.New("rollback settings")
+		const name = "rollback_100%"
+		assertInvisible := func() {
+			t.Helper()
+			var n int
+			if err := readback.QueryRow("SELECT COUNT(*) FROM t_ai_system_settings WHERE name=$1", name).Scan(&n); err != nil || n != 0 {
+				t.Fatalf("uncommitted setting leaked: %d, %v", n, err)
+			}
+		}
+		err := d.Transaction(ctx, db, func(tx *gorm.DB) error {
+			if err := d.SaveOrCreate(ctx, tx, name, "a", "probe", "string"); err != nil {
+				return err
+			}
+			if err := d.SaveOrCreate(ctx, tx, name, "b", "probe", "string"); err != nil {
+				return err
+			}
+			for _, q := range []func(context.Context, *gorm.DB, string) ([]entity.SystemSettings, error){d.GetByName, d.GetByNamePrefix} {
+				rows, err := q(ctx, tx, name)
+				if err != nil || len(rows) != 1 || rows[0].Value != "b" {
+					t.Fatalf("wrong transactional result: %d %v", len(rows), err)
+				}
+			}
+			assertInvisible()
+			return abort
+		})
+		if !errors.Is(err, abort) {
+			t.Fatalf("unexpected transaction: %v", err)
+		}
+		assertInvisible()
+		dead, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := d.SaveOrCreate(dead, db, name, "c", "probe", "string"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("write ignored cancellation: %v", err)
+		}
+		if _, err := d.GetAll(dead, db); !errors.Is(err, context.Canceled) {
+			t.Fatalf("read ignored cancellation: %v", err)
+		}
+		assertInvisible()
 	})
 	t.Run("private-skill-schema", func(t *testing.T) {
 		if err := MigrateSkillCore(db); err != nil {
@@ -311,11 +354,11 @@ func TestBaseModelTimeScratchPostgres(t *testing.T) {
 		}
 		spaceID := strings.ReplaceAll(uuid.NewString(), "-", "")
 		space := &entity.SkillSpace{ID: spaceID, TenantID: spaceID, FolderID: "folder", Name: "private", CoreState: entity.JSONMap{"retained": true}}
-		if err := NewSkillSpaceDAO().Create(space); err != nil {
+		if err := NewSkillSpaceDAO().Create(t.Context(), db, space); err != nil {
 			t.Fatal(err)
 		}
 		before := time.Now()
-		if err := NewSkillSpaceDAO().UpdateByID(space.ID, map[string]any{"description": "updated"}); err != nil {
+		if err := NewSkillSpaceDAO().UpdateByID(t.Context(), db, space.ID, map[string]any{"description": "updated"}); err != nil {
 			t.Fatal(err)
 		}
 		var stamp time.Time
@@ -326,11 +369,11 @@ func TestBaseModelTimeScratchPostgres(t *testing.T) {
 		if stamp.Before(before.Truncate(time.Microsecond)) || !strings.Contains(state, "retained") {
 			t.Fatal("private timestamp/state lost")
 		}
-		config, err := NewSkillSearchConfigDAO().CreateWithTenantSpace(space.TenantID, space.ID, "embedding")
+		config, err := NewSkillSearchConfigDAO().CreateWithTenantSpace(t.Context(), db, space.TenantID, space.ID, "embedding")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := NewSkillSearchConfigDAO().Update(config.ID, map[string]any{"top_k": 7}); err != nil {
+		if err := NewSkillSearchConfigDAO().Update(t.Context(), db, config.ID, map[string]any{"top_k": 7}); err != nil {
 			t.Fatal(err)
 		}
 		var topK int
