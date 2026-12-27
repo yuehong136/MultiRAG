@@ -1304,9 +1304,8 @@ class Parser(ProcessBase):
 
         if parser_flag(conf.get("remove_header_footer")):
             blob = remove_header_footer_html_blob(blob)
-        sections = HtmlParser()(name, blob, int(conf.get("chunk_token_num", 512)))
-        if parser_flag(conf.get("remove_toc")):
-            sections, _ = remove_toc(sections)
+        toc_filter = remove_toc if parser_flag(conf.get("remove_toc")) else None
+        sections = HtmlParser()(name, blob, int(conf.get("chunk_token_num", 512)), toc_filter=toc_filter)
         if conf.get("output_format") == "json":
             self.set_output("json", [{"text": section, "doc_type_kwd": "text"} for section in sections if section])
             return

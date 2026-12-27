@@ -47,10 +47,11 @@ const GoMarkdown = "go_markdown"
 var ssrfAllowLoopback bool
 
 type MarkdownParser struct {
-	libType      string
-	ParseMethod  string
-	OutputFormat string
-	VLM          map[string]any
+	libType            string
+	FlattenMediaToText bool
+	ParseMethod        string
+	OutputFormat       string
+	VLM                map[string]any
 }
 
 func NewMarkdownParser(libType string) (*MarkdownParser, error) {
@@ -68,6 +69,7 @@ func (p *MarkdownParser) ConfigureFromSetup(setup map[string]any) {
 	if p == nil || setup == nil {
 		return
 	}
+	p.FlattenMediaToText, _ = setup["flatten_media_to_text"].(bool)
 	if v, ok := setup["parse_method"].(string); ok && v != "" {
 		p.ParseMethod = v
 	}
@@ -93,6 +95,11 @@ func (p *MarkdownParser) ParseWithResult(ctx context.Context, filename string, d
 	}
 
 	items := markdownItems(parser.NormalizeNewlines(data))
+	if p.FlattenMediaToText {
+		for _, item := range items {
+			item["doc_type_kwd"] = "text"
+		}
+	}
 	if items == nil {
 		items = []map[string]any{{"text": "", "doc_type_kwd": "text"}}
 	}

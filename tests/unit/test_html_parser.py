@@ -47,3 +47,9 @@ def test_preamble_between_and_tail_are_kept_once(preamble: str) -> None:
     markers = ["Preamble", "# Title", "between", "Body", "tail"]
     assert all(text.count(marker) == 1 for marker in markers)
     assert [text.index(marker) for marker in markers] == sorted(text.index(marker) for marker in markers)
+
+
+def test_html_ignores_head_and_invisible_text_in_body_order() -> None:
+    raw = b"<!doctype html><html><head><title>secret</title></head><body>Intro<h1>Heading</h1>Middle<div>Body<noscript>Fallback</noscript><script>evil()</script><style>css</style></div>Tail</body></html>"
+    chunks = HtmlParser()("doc.html", raw)
+    assert "".join("".join(chunks).split()) == "Intro#HeadingMiddleBodyTail"
