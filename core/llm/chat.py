@@ -35,6 +35,7 @@ import openai
 from openai import AsyncOpenAI, OpenAI
 from openai.resources import AsyncChat
 
+from common.aimlapi_utils import model_client_options
 from common.exceptions import TaskCanceledException, ToolError, UnknownToolOutcome, tool_failure_text
 from common.llm_request_context import current_llm_user
 from common.misc_utils import thread_pool_exec
@@ -755,8 +756,11 @@ class Base(_AsyncToolChat):
         if self._use_openai_clients:
             base_url = ensure_api_version(base_url) or None
             timeout = int(os.environ.get("LLM_TIMEOUT_SECONDS", 600))
-            self.client = OpenAI(api_key=key, base_url=base_url, timeout=timeout, max_retries=0)
-            self.async_client = AsyncOpenAI(api_key=key, base_url=base_url, timeout=timeout, max_retries=0)
+            attributed = getattr(self, "_FACTORY_NAME", None) == "aimlapi.com"
+            options = model_client_options(base_url) if attributed and base_url else {}
+            async_options = model_client_options(base_url, asynchronous=True) if attributed and base_url else {}
+            self.client = OpenAI(api_key=key, base_url=base_url, timeout=timeout, max_retries=0, **options)
+            self.async_client = AsyncOpenAI(api_key=key, base_url=base_url, timeout=timeout, max_retries=0, **async_options)
         self.model_name = model_name
         # Configure retry parameters
         self.max_retries = kwargs.get("max_retries", int(os.environ.get("LLM_MAX_RETRIES", 5)))

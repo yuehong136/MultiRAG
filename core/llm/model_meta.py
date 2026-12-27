@@ -12,6 +12,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from common.aimlapi_utils import model_headers
 from common.asyncio_utils import finish_owned_work
 from common.url_utils import ensure_api_version
 from common.video_protocol import VIDEO_MODELS
@@ -674,6 +675,7 @@ class AIMLAPI(Base):
         headers = authorization(self.api_key, base)
         if not headers:
             raise DiscoveryError("AIMLAPI requires a key")
+        headers.update(model_headers(base))
         try:
             async with asyncio.timeout(DISCOVERY_SECONDS), self._session() as client:
                 raw = await self._request(client, "GET", base + "/models", headers=headers, allow_array=True)

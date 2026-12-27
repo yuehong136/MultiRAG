@@ -90,3 +90,48 @@ async def test_aimlapi_discovery_cancellation_closes_transport(monkeypatch: pyte
     with pytest.raises(asyncio.CancelledError):
         await model_meta.AIMLAPI("synthetic", "https://server.invalid").get_model_list()
     assert client.is_closed
+
+
+@pytest.mark.parametrize(
+    "base,trusted",
+    [
+        ("https://api.aimlapi.com/v1", True),
+        ("http://127.0.0.1:8000/team/v1/", True),
+        ("http://127.0.0.1:8000/other/v1", False),
+        ("http://127.0.0.1:8001/team/v1", False),
+        ("https://api.aimlapi.com.invalid/v1", False),
+    ],
+)
+async def test_aimlapi_sdk_scope_includes_prefix_and_blocks_redirects(monkeypatch: pytest.MonkeyPatch, base: str, trusted: bool) -> None:
+    monkeypatch.setenv("AIMLAPI_SOURCE", "agent/scope")
+    monkeypatch.setenv("AIMLAPI_PARTNER_ID", "operator")
+    monkeypatch.setenv("AIMLAPI_API_URL", "http://127.0.0.1:8000/team/v1")
+
+    def check(client: Any) -> None:
+        headers = client.default_headers
+        assert headers.get("X-AIMLAPI-Source") == ("agent/scope" if trusted else "agent/multirag")
+        assert headers.get("X-AIMLAPI-Partner-ID") == ("operator" if trusted else None)
+        assert not client._client.follow_redirects
+        assert str(client.base_url) == base.rstrip("/") + "/"
+
+    for registry in (ChatModel, CvModel, EmbeddingModel):
+        model = registry[PROVIDER]("fixture", "test-model", base_url=base)
+        try:
+            check(model.client)
+            if registry is not EmbeddingModel:
+                check(model.async_client)
+        finally:
+            model.client.close()
+            if registry is not EmbeddingModel:
+                await model.async_client.close()
+
+
+def test_aimlapi_attribution_defaults_do_not_require_a_partner(monkeypatch: pytest.MonkeyPatch) -> None:
+    from common.aimlapi_utils import model_headers
+
+    monkeypatch.delenv("AIMLAPI_PARTNER_ID", raising=False)
+    monkeypatch.setenv("AIMLAPI_SOURCE", "  ")
+    assert model_headers("https://api.aimlapi.com") == {"X-AIMLAPI-Source": "agent/multirag"}
+    monkeypatch.setenv("AIMLAPI_SOURCE", "invalid\r\nsource")
+    with pytest.raises(ValueError, match="Invalid AIMLAPI attribution"):
+        model_headers("https://api.aimlapi.com/v1")

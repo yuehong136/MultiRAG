@@ -31,6 +31,7 @@ import requests
 from openai import AsyncOpenAI, OpenAI
 from openai.lib.azure import AsyncAzureOpenAI, AzureOpenAI
 
+from common.aimlapi_utils import model_client_options
 from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string, total_token_count_from_response
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
@@ -475,8 +476,11 @@ class GptV4(Base):
             base_url = "https://api.openai.com/v1"
         self.api_key = key
         base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key=key, base_url=base_url)
-        self.async_client = AsyncOpenAI(api_key=key, base_url=base_url)
+        attributed = getattr(self, "_FACTORY_NAME", None) == "aimlapi.com"
+        options = model_client_options(base_url) if attributed and base_url else {}
+        async_options = model_client_options(base_url, asynchronous=True) if attributed and base_url else {}
+        self.client = OpenAI(api_key=key, base_url=base_url, **options)
+        self.async_client = AsyncOpenAI(api_key=key, base_url=base_url, **async_options)
         self.model_name = model_name
         self.lang = lang
         super().__init__(**kwargs)
