@@ -311,3 +311,44 @@ func TestAliyunStreamingToolResults(t *testing.T) {
 		})
 	}
 }
+
+func TestAliyunQwen3ThinkingWire(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		config *ChatConfig
+		want   any
+	}{
+		{"QWEN3-VL-PLUS", nil, false},
+		{"custom/Qwen3-32B", &ChatConfig{}, false},
+		{"qwen3-vl-plus", &ChatConfig{Thinking: new(bool)}, false},
+		{"qwen3-vl-plus", &ChatConfig{Thinking: new(true)}, true},
+		{"qwen-flash", nil, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["enable_thinking"] != test.want {
+					t.Errorf("enable_thinking = %v, want %v; error %v", body["enable_thinking"], test.want, err)
+				}
+				if body["stream"] == true {
+					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
+				} else {
+					fmt.Fprint(w, `{"choices":[{"message":{"content":"answer"}}]}`)
+				}
+			}))
+			driver := aliyunTestModel(server.URL)
+			api := &APIConfig{APIKey: stringPtr("fixture")}
+			msgs := []Message{{Role: "user", Content: "q"}}
+			if _, err := driver.ChatWithMessages(test.name, msgs, api, test.config, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := driver.ChatStreamlyWithSender(test.name, msgs, api, test.config, nil, func(*string, *string) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			other, err := openAIChatBody(test.name, msgs, test.config, false)
+			if _, found := other["enable_thinking"]; err != nil || found {
+				t.Fatal("DashScope option leaked to OpenAI", err)
+			}
+		})
+	}
+}

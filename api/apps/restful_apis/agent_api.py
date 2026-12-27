@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.convertors import StringConvertor, register_url_convertor
@@ -339,6 +340,10 @@ async def rm(agent_id: str, db: AsyncSession = Depends(get_async_db), user: Prin
     return get_json_result(data=True)
 
 
+def _agent_title_conflict(error: Exception) -> bool:
+    return isinstance(error, IntegrityError) and getattr(getattr(error.orig, "diag", None), "constraint_name", None) == "idx_user_canvas_user_category_title"
+
+
 def _agent_title_exists(db: Session, owner_id: str, category: str, title: str, exclude_id: str | None = None) -> bool:
     # A new name has no row to lock. Serialize claims on that name through the insert/update commit.
     normalized = title.strip().lower()
@@ -425,8 +430,13 @@ def save(request_body: SaveCanvasRequest, db: Session = Depends(get_db), user: A
     if _agent_title_exists(db, user.id, cate, req["title"]):
         return get_data_error_result(retmsg=f"{req['title']} already exists.")
     req["id"] = get_uuid()
-    if not UserCanvasService.save(db, **req):
-        return get_data_error_result(retmsg="Fail to save canvas.")
+    try:
+        if not UserCanvasService.save(db, **req):
+            return get_data_error_result(retmsg="Fail to save canvas.")
+    except IntegrityError as error:
+        if _agent_title_conflict(error):
+            return get_data_error_result(retmsg=f"{req['title']} already exists.")
+        raise
 
     # 保存版本
     UserCanvasVersionService.save_or_replace_latest(
@@ -497,8 +507,10 @@ def update_agent(
         current.update_time = UserCanvasService.current_timestamp()
         current.update_date = UserCanvasService.current_datetime()
         db.commit()
-    except Exception:
+    except Exception as error:
         db.rollback()
+        if _agent_title_conflict(error):
+            return get_data_error_result(retmsg=f"{title} already exists.")
         logging.exception("Failed to save agent %s", agent_id)
         return get_data_error_result(retmsg="Failed to save agent.")
 

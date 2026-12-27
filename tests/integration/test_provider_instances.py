@@ -3092,3 +3092,122 @@ def test_selected_probe_results_are_scoped_and_atomic(http: tuple[Any, ...], mon
     assert client.put(path, json={"model_info": inventory[1:]}).status_code == 200
     assert stored() == {"good": "success", "empty": "fail"}
     assert sorted(calls) == sorted(closed) and calls.count("good") == 3
+
+
+def test_instance_edits_keep_tool_and_token_overrides_separate_from_catalog(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.utils.api_utils import async_current_user
+    from common.app_config import get_factory_llm_infos
+
+    client, owner, engine, _module = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    path = "/api/v1/providers/Tongyi-Qianwen"
+    name = "qwen3-vl-plus"
+    records: dict[str, str] = {}
+    for instance, limit, tools in [("a", 8192, False), ("b", 0, True)]:
+        response = client.post(path + "/instances", json={"instance_name": instance, "api_key": "fixture-edit", "model_ids": [name]})
+        assert response.status_code == 200 and "fixture-edit" not in response.text, response.text
+        endpoint = f"{path}/instances/{instance}/models"
+        (model,) = client.get(endpoint).json()["data"]["items"]
+        assert model["name"] == name and model["is_tools"] and model["max_tokens"] == 256000
+        assert set(model["model_types"]) == {"chat", "image2text"}
+        records[instance] = model["id"]
+        with Session(engine) as db:
+            for capability in ("chat", "image2text"):
+                preset = get_model_config_by_id(db, model["id"], tenant_id=owner, model_type=capability)
+                assert preset["is_tools"] is True and preset["max_tokens"] == 256000 and preset["mdl_type"] == capability
+        changes = {"model_id": model["id"], "max_tokens": limit, "model_type": ["chat"], "extra": {"is_tools": tools}}
+        saved = client.patch(f"{endpoint}/{name}", json=changes)
+        assert saved.status_code == 200, saved.text
+        actual = saved.json()["data"]
+        assert actual["id"] == model["id"] and actual["max_tokens"] == limit and actual["is_tools"] is tools and actual["model_types"] == ["chat"]
+    assert records["a"] != records["b"]
+    patch = {"model_id": records["a"], "max_tokens": 12345, "extra": {"is_tools": True}}
+    assert client.patch(path + f"/instances/b/models/{name}", json=patch).status_code == 404
+    assert client.patch(path + "/instances/a/models/wrong", json=patch).status_code == 404
+    other = uuid4().hex
+    with Session(engine) as db:
+        db.add(tenant(other))
+        db.commit()
+    with monkeypatch.context() as denied:
+        denied.setitem(client.app.dependency_overrides, async_current_user, lambda: SimpleNamespace(id=other))
+        assert client.patch(path + f"/instances/a/models/{name}", json=patch).status_code == 404
+        assert client.get(path + "/instances/a/models").status_code == 404
+    for instance, limit, tools in [("a", 8192, False), ("b", 0, True)]:
+        (item,) = client.get(path + f"/instances/{instance}/models?page=1&page_size=1").json()["data"]["items"]
+        assert item["id"] == records[instance] and item["max_tokens"] == limit and item["is_tools"] is tools
+        with Session(engine) as reader:
+            persisted = reader.get(TenantModel, records[instance])
+            assert persisted is not None and persisted.model_types == ["chat"] and persisted.extra["is_tools"] is tools
+            assert persisted.extra["max_tokens"] == limit
+            actual = get_model_config_by_id(reader, records[instance], tenant_id=owner, model_type="chat")
+            assert actual["max_tokens"] == limit and actual["is_tools"] is tools
+            with pytest.raises(LookupError):
+                get_model_config_by_id(reader, records[instance], tenant_id=other, model_type="chat")
+
+
+@pytest.mark.parametrize(
+    ("provider", "name", "region", "version"),
+    [
+        ("HuaweiCloud", "DeepSeek-V3", "cn-southwest-2", "v1"),
+        ("HuaweiCloud", "deepseek-v4-pro", "ap-southeast-1", "v2"),
+        ("Qiniu", "deepseek/deepseek-v4-flash", "", "v1"),
+        ("Jina", "jina-vlm", "", "v1"),
+        ("SILICONFLOW", "qwen/qwen3-8b", "cn", "v1"),
+        ("Tongyi-Qianwen", "qwen3-vl-plus", "intl", "v1"),
+    ],
+)
+async def test_registered_chat_tool_adapter_uses_declaration_and_owned_endpoint(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, provider: str, name: str, region: str, version: str) -> None:
+    import httpx
+
+    from api.db.services.tenant_llm_service import TenantLLMService
+    from common.app_config import get_factory_llm_infos
+    from tests.support.openai_http import finish_test_logging, intercept_chat
+
+    client, owner, engine, _module = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    base = "https://fixture.invalid" + ("" if provider == "HuaweiCloud" else "/v1")
+    path = f"/api/v1/providers/{provider}/instances"
+    response = client.post(path, json={"instance_name": "owned", "region": region, "base_url": base, "api_key": "fixture-registered", "model_ids": [name]})
+    assert response.status_code == 200 and "fixture-registered" not in response.text, response.text
+    (saved,) = client.get(path + "/owned/models").json()["data"]["items"]
+    assert saved["name"] == name and saved["is_tools"] is True and "chat" in saved["model_types"]
+    calls: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == f"https://fixture.invalid/{version}/chat/completions"
+        assert request.headers["authorization"] == "Bearer fixture-registered"
+        body = json.loads(request.content)
+        assert body["model"] == ("deepseek-v3" if name == "DeepSeek-V3" else name)
+        assert "tools" not in body
+        if provider == "Tongyi-Qianwen":
+            assert body["enable_thinking"] is False
+        calls.append(body["model"])
+        return httpx.Response(
+            200,
+            json={
+                "id": "fixture",
+                "object": "chat.completion",
+                "created": 1,
+                "model": body["model"],
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
+            },
+        )
+
+    with Session(engine) as db:
+        stored = db.get(TenantModel, saved["id"])
+        assert stored is not None and stored.extra["is_tools"] is True
+        config = get_model_config_by_id(db, saved["id"], tenant_id=owner, model_type="chat")
+        assert config["region"] == region and config["api_base"] == base and config["is_tools"] is True
+        with pytest.raises(LookupError):
+            get_model_config_by_id(db, saved["id"], tenant_id=uuid4().hex, model_type="chat")
+        intercept_chat(monkeypatch, respond)
+        model = TenantLLMService.model_instance(db, owner, config, max_retries=0)
+        try:
+            answer, tokens = await model.async_chat("", [{"role": "user", "content": "check"}], {})
+            assert answer == "OK" and int(tokens) == 3 and len(calls) == 1
+        finally:
+            if hasattr(model, "client"):
+                model.client.close()
+                await model.async_client.close()
+            await finish_test_logging()

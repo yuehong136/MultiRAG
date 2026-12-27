@@ -45,11 +45,6 @@ from core.nlp import is_english
 from core.prompts.generator import vision_llm_describe_prompt
 
 
-def _qwen3_no_think_extra_body(model_name: str) -> dict[str, bool] | None:
-    """Disable reasoning for Qwen3.x extraction, including 3.5 and 3.6."""
-    return {"enable_thinking": False} if "qwen3." in model_name.lower() else None
-
-
 class Base(ABC):
     def __init__(self, **kwargs: Any) -> None:
         # Configure retry parameters
@@ -285,6 +280,9 @@ class Base(ABC):
             raise ValueError("LLM returned empty response")
         return response.choices[0].message.content.strip(), total_token_count_from_response(response)
 
+    def _chat_extra_body(self, gen_conf: dict[str, Any] | None) -> dict[str, Any] | None:
+        return self.extra_body
+
     async def async_chat(
         self,
         system: str | None,
@@ -303,13 +301,13 @@ class Base(ABC):
             response = await self.async_client.chat.completions.create(
                 model=self.model_name,
                 messages=self._form_history(system, history, images),
-                extra_body=self.extra_body,
+                extra_body=self._chat_extra_body(gen_conf),
             )
             return response.choices[0].message.content.strip(), response.usage.total_tokens
         except Exception as e:
             return "**ERROR**: " + str(e), 0
 
-    async def async_chat_streamly(self, system, history, gen_conf, images=None, **kwargs):
+    async def async_chat_streamly(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any], images: Any = None, **kwargs: Any) -> AsyncIterator[str | int]:
         ans = ""
         tk_count = 0
         try:
@@ -317,7 +315,7 @@ class Base(ABC):
                 model=self.model_name,
                 messages=self._form_history(system, history, images),
                 stream=True,
-                extra_body=self.extra_body,
+                extra_body=self._chat_extra_body(gen_conf),
             )
             async with response:
                 async for resp in response:
@@ -529,6 +527,16 @@ class xAICV(GptV4):
         super().__init__(key, model_name, lang=lang, base_url=base_url, **kwargs)
 
 
+class HuaweiCloudCV(GptV4):
+    _FACTORY_NAME = "HuaweiCloud"
+
+    def __init__(self, key: str, model_name: str, lang: str = "Chinese", base_url: str | None = None, **kwargs: Any) -> None:
+        from core.llm.chat import huawei_chat_settings
+
+        token, name, endpoint = huawei_chat_settings(key, model_name, base_url)
+        super().__init__(token, name, lang=lang, base_url=endpoint, **kwargs)
+
+
 class QWenCV(GptV4):
     _FACTORY_NAME = "Tongyi-Qianwen"
 
@@ -536,7 +544,15 @@ class QWenCV(GptV4):
         if not base_url:
             base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
         super().__init__(key, model_name, lang=lang, base_url=base_url, **kwargs)
-        self.extra_body = _qwen3_no_think_extra_body(self.model_name) or self.extra_body
+        if "qwen3" in self.model_name.lower():
+            self.extra_body = {"enable_thinking": False}
+
+    def _chat_extra_body(self, gen_conf: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not self.extra_body or "enable_thinking" not in self.extra_body:
+            return self.extra_body
+        from core.llm.chat import thinking_type_from_config
+
+        return {**self.extra_body, "enable_thinking": thinking_type_from_config(gen_conf or {}) == "enabled"}
 
     async def async_chat(
         self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any], images: Any = None, video_bytes: bytes | None = None, filename: str = "", **kwargs: Any

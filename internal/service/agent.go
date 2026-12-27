@@ -47,6 +47,7 @@ import (
 
 // AgentService agent service
 type AgentService struct {
+	memoryService *MemoryService
 	canvasDAO     *dao.UserCanvasDAO
 	userDAO       *dao.UserDAO
 	versionDAO    *dao.UserCanvasVersionDAO
@@ -774,6 +775,9 @@ func (s *AgentService) UpdateAgent(ctx context.Context, actorID, canvasID string
 			return nil
 		}
 		rows, err := s.canvasDAO.UpdateFields(tx, actorID, row.ID, updates)
+		if (req.Title != nil || category != row.CanvasCategory) && isAgentTitleConflict(err) {
+			return errAgentTitleExists
+		}
 		if err != nil {
 			return err
 		}

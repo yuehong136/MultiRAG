@@ -4169,7 +4169,7 @@ class ChannelCanvasCandidate(BaseModel):
 
 class UserCanvas(BaseModel):
     __tablename__ = "t_ai_user_canvases"
-    __table_args__ = {"schema": "usr_ai"}
+    __table_args__ = (sa.Index("idx_user_canvas_user_category_title", "user_id", "canvas_category", "title", unique=True), {"schema": "usr_ai"})
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, index=False, nullable=False)
     avatar: Mapped[str | None] = mapped_column(Text, index=False, nullable=True, doc="avatar base64 string")

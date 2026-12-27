@@ -26,7 +26,9 @@ def test_tongyi_and_local_inventory(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = {model.model_name: model for model in model_provider_service.catalog("Tongyi-Qianwen")}
     for name in ["qwen-asr-flash", "fun-asr", FLASH]:
         assert rows[name].model_types == ["speech2text"] and not rows[name].is_tools
-    assert rows["qwen3-vl-plus"].max_tokens == 260096 and rows["qwen3-vl-plus"].model_types == ["image2text"]
+    vl = rows["qwen3-vl-plus"]
+    assert vl.model_types == ["image2text", "chat"]
+    assert vl.max_tokens == 256000 and vl.is_tools
     assert rows["qwen-tts-flash"].model_types == ["tts"]
     assert model_provider_service.supported_capabilities("FunASR") == {"speech2text"}
     presets = [model for model, _ in model_provider_service.catalog_entries("FunASR")]

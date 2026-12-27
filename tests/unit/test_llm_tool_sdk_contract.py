@@ -183,7 +183,7 @@ async def test_sdk_tool_continuation_wire_contract(monkeypatch: pytest.MonkeyPat
 
 @pytest.fixture
 def loopback_llm(request: pytest.FixtureRequest) -> Iterator[Any]:
-    state = SimpleNamespace(requests=[], authorized=[], url="", final_content="answer")
+    state = SimpleNamespace(requests=[], paths=[], authorized=[], url="", final_content="answer", plain=False)
     evidence = Path(os.environ["B_MODEL_EVIDENCE_DIR"]) / f"{request.node.name}.json" if os.getenv("B_MODEL_EVIDENCE_DIR") else None
     if evidence:
         evidence.parent.mkdir(parents=True, exist_ok=True)
@@ -193,9 +193,10 @@ def loopback_llm(request: pytest.FixtureRequest) -> Iterator[Any]:
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             state.requests.append(body)
+            state.paths.append(self.path)
             state.authorized.append(self.headers.get("Authorization") == "Bearer controlled-key")
             req = httpx.Request("POST", state.url + self.path)
-            response = _http_response(req, stream=bool(body.get("stream")), final=len(state.requests) == 2)
+            response = _http_response(req, stream=bool(body.get("stream")), final=state.plain or len(state.requests) == 2)
             if len(state.requests) == 2 and not body.get("stream"):
                 payload = response.json()
                 payload["choices"][0]["message"]["content"] = state.final_content
@@ -244,10 +245,26 @@ def test_flash_choice_respects_turns_and_explicit_tool_policy() -> None:
     assert chat._aliyun_tool_choice("qwen-plus", [result], None) == "auto"
 
 
-@pytest.mark.parametrize("factory", ["VLLM", "OpenAI", "Tongyi-Qianwen", "GiteeAI", "VolcEngine", "ZHIPU-AI"])
+@pytest.mark.parametrize(
+    ("factory", "model_name"),
+    [
+        ("VLLM", "test-model"),
+        ("OpenAI", "test-model"),
+        ("Tongyi-Qianwen", "qwen-flash"),
+        ("GiteeAI", "Qwen3"),
+        ("VolcEngine", "doubao"),
+        ("ZHIPU-AI", "glm-4"),
+        ("HuaweiCloud", "DeepSeek-V3"),
+        ("HuaweiCloud", "deepseek-v4-pro"),
+        ("Qiniu", "deepseek/deepseek-v4-flash"),
+        ("Jina", "jina-vlm"),
+        ("SILICONFLOW", "qwen/qwen3-8b"),
+        ("Tongyi-Qianwen", "qwen3-vl-plus"),
+    ],
+)
 @pytest.mark.parametrize("registration", ["legacy", "decorated"])
 @pytest.mark.parametrize("stream", [False, True])
-async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytest.MonkeyPatch, db: Session, loopback_llm: Any, factory: str, registration: str, stream: bool) -> None:
+async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytest.MonkeyPatch, db: Session, loopback_llm: Any, factory: str, model_name: str, registration: str, stream: bool) -> None:
     monkeypatch.setattr(TenantLangfuseService, "filter_by_tenant", classmethod(lambda cls, *args, **kwargs: None))
     usages: list[tuple[int, int]] = []
 
@@ -256,9 +273,9 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
         return True
 
     monkeypatch.setattr(TenantLLMService, "increase_usage_by_id_async", classmethod(record))
-    model_name = {"Tongyi-Qianwen": "qwen-flash", "GiteeAI": "Qwen3", "VolcEngine": "doubao", "ZHIPU-AI": "glm-4"}.get(factory, "test-model")
     credential = json.dumps({"api_key": "controlled-key", "endpoint_id": "ep-ark-test"}) if factory == "VolcEngine" else "controlled-key"
-    config = {"id": 17, "llm_name": model_name, "llm_factory": factory, "mdl_type": "chat", "api_key": credential, "api_base": loopback_llm.url, "is_tools": True}
+    url = loopback_llm.url.removesuffix("/v1") if factory == "HuaweiCloud" else loopback_llm.url
+    config = {"id": 17, "llm_name": model_name, "llm_factory": factory, "mdl_type": "chat", "api_key": credential, "api_base": url, "is_tools": True}
     bundle = LLMBundle(db, "controlled-tenant", config, max_retries=0, max_rounds=1)
     session = _Session()
     if registration == "legacy":
@@ -287,15 +304,23 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
         assert len(loopback_llm.requests) == 2
         assert [msg["role"] for msg in loopback_llm.requests[1]["messages"]] == ["user", "assistant", "tool", "tool"]
         assert all(item["type"] == "function" for item in loopback_llm.requests[0]["tools"])
-        if factory in {"GiteeAI", "VolcEngine", "ZHIPU-AI"}:
+        if factory in {"HuaweiCloud", "Jina", "Qiniu", "SILICONFLOW", "Tongyi-Qianwen"}:
+            version = "v2" if factory == "HuaweiCloud" and model_name != "DeepSeek-V3" else "v1"
+            assert loopback_llm.paths == [f"/{version}/chat/completions"] * 2
+        if factory in {"GiteeAI", "VolcEngine", "ZHIPU-AI", "HuaweiCloud", "Qiniu", "Jina", "SILICONFLOW"}:
             assert loopback_llm.authorized == [True, True]
             expected_model = "ep-ark-test" if factory == "VolcEngine" else model_name
+            if factory == "HuaweiCloud":
+                expected_model = model_name.lower()
             assert [body["model"] for body in loopback_llm.requests] == [expected_model, expected_model]
             continuation = loopback_llm.requests[1]["messages"]
             assert [item["id"] for item in continuation[1]["tool_calls"]] == ["call-first", "call-second"]
             assert [message["tool_call_id"] for message in continuation[2:]] == ["call-first", "call-second"]
             assert [json.loads(call["function"]["arguments"]) for call in continuation[1]["tool_calls"]] == [{"query": "中文", "n": 1}, {"query": "two"}]
-        if factory == "Tongyi-Qianwen":
+        if model_name == "qwen3-vl-plus":
+            assert [body["model"] for body in loopback_llm.requests] == [model_name] * 2
+            assert all(body["enable_thinking"] is False for body in loopback_llm.requests)
+        elif factory == "Tongyi-Qianwen":
             assert [body["model"] for body in loopback_llm.requests] == ["qwen-flash", "qwen-flash"]
             assert [body["tool_choice"] for body in loopback_llm.requests] == ["auto", "none"]
             assert [message["tool_call_id"] for message in loopback_llm.requests[1]["messages"][2:]] == ["call-first", "call-second"]
@@ -343,3 +368,64 @@ async def test_bundle_empty_final_over_owned_loopback_http(monkeypatch: pytest.M
             bundle.mdl.client.close()
         if hasattr(bundle.mdl, "async_client"):
             await bundle.mdl.async_client.close()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("options", "expected"), [({}, False), ({"enable_thinking": True}, True), ({"enable_thinking": False}, False), ({"thinking": {"type": "enabled"}}, True)])
+async def test_qwen3_choice_reaches_dashscope_http(loopback_llm: Any, stream: bool, options: dict[str, Any], expected: bool) -> None:
+    model = ChatModel["Tongyi-Qianwen"]("controlled-key", "Qwen3-32B", loopback_llm.url, provider="Tongyi-Qianwen", max_retries=0)
+    # The next call returns a normal answer instead of asking to invoke tools.
+    loopback_llm.plain = True
+    before = deepcopy(options)
+    history = [{"role": "user", "content": "hello"}]
+    if stream:
+        answer = "".join([part async for part in model.async_chat_streamly("", history, options) if isinstance(part, str)])
+    else:
+        answer, _ = await model.async_chat("", history, options)
+    assert "answer" in answer
+    assert loopback_llm.authorized == [True]
+    body = loopback_llm.requests[0]
+    assert body["enable_thinking"] is expected
+    assert "chat_template_kwargs" not in body and "thinking" not in body
+    assert before == options
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("provider", "name", "options", "expected"),
+    [
+        ("Tongyi-Qianwen", "qwen3-vl-plus", {}, False),
+        ("Tongyi-Qianwen", "qwen3-vl-plus", {"enable_thinking": True}, True),
+        ("Tongyi-Qianwen", "QWEN3-VL-PLUS", {"thinking": {"type": "disabled"}}, False),
+        ("Tongyi-Qianwen", "qwen3.5-plus", {"thinking": "enabled"}, True),
+        ("Tongyi-Qianwen", "qwen-vl-v1", {}, None),
+        ("HuaweiCloud", "qwen2.5-vl-72b", {}, None),
+    ],
+)
+async def test_provider_vision_uses_registered_chat_endpoint(loopback_llm: Any, provider: str, name: str, options: dict[str, Any], expected: bool | None, stream: bool) -> None:
+    from core.llm import CvModel
+
+    loopback_llm.plain = True
+    base = loopback_llm.url.removesuffix("/v1")
+    model = CvModel[provider]("controlled-key", name, base_url=base)
+    original = deepcopy(options)
+    history = [{"role": "user", "content": "describe"}]
+    image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+    try:
+        if stream:
+            answer = "".join([part async for part in model.async_chat_streamly("", history, options, images=[image]) if isinstance(part, str)])
+        else:
+            answer, _ = await model.async_chat("", history, options, images=[image])
+        assert answer == "answer" and loopback_llm.authorized == [True]
+        assert loopback_llm.paths == ["/v2/chat/completions" if provider == "HuaweiCloud" else "/v1/chat/completions"]
+        body = loopback_llm.requests[0]
+        assert body["messages"][0]["content"][1]["image_url"]["url"] == image
+        assert body["model"] == name
+        if expected is None:
+            assert "enable_thinking" not in body
+        else:
+            assert body["enable_thinking"] is expected
+        assert options == original
+    finally:
+        await model.async_client.close()
+        model.client.close()
