@@ -138,7 +138,7 @@ class Tokenizer(ProcessBase):
         if name.strip():
             async with embed_limiter:
                 async with asyncio.timeout(60):
-                    vts, c = await finish_owned_work(thread_pool_exec(embedding_model.encode, [truncate(name.strip(), embedding_model.max_length - 10)]))
+                    vts, c = await finish_owned_work(thread_pool_exec(embedding_model.encode, [truncate(name, embedding_model.max_length - 10)]))
             token_count = embedding_token_count(c, token_count)
             title = np.asarray(vts)
             if title.ndim != 2 or title.shape[0] != 1 or not title.size or not np.isfinite(title).all():

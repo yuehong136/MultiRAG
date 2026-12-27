@@ -101,3 +101,13 @@ func TestDOCXVisionCancellationLeavesSectionsIntact(t *testing.T) {
 		t.Fatalf("cancelled: %+v %v", got, err)
 	}
 }
+
+func TestMarkdownVisionDescribesOnlyImageBackedTables(t *testing.T) {
+	driver := &docxTestModel{}
+	ctx := bindDOCXTestModel(t, driver)
+	result := parserDispatchResult{OutputFormat: "json", JSON: []map[string]any{{"doc_type_kwd": "table", "text": "<table/>", "image": "dHdv"}, {"doc_type_kwd": "table", "text": "plain"}, {"doc_type_kwd": "text", "text": "raw", "image": "b25l"}}}
+	got, handled, err := maybeDispatchMarkdownVision(ctx, utility.FileTypeMarkdown, result, nil)
+	if err != nil || !handled || driver.calls.Load() != 1 || got.JSON[0]["text"] != "<table/>\n\nSecond" || got.JSON[1]["text"] != "plain" || got.JSON[2]["text"] != "raw" {
+		t.Fatalf("tables: %v %+v", err, got.JSON)
+	}
+}

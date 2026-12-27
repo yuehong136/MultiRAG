@@ -303,7 +303,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, db *gorm.DB, name 
 	if trimmedName == "" {
 		log.Printf("Tokenizer: empty name provided from upstream, embedding will skip title weighting")
 	} else {
-		titleResults, err := encodeWithTimeout(ctx, embedder, []string{truncateForEmbedding(trimmedName, embedder.MaxTokens())})
+		titleResults, err := encodeWithTimeout(ctx, embedder, []string{truncateForEmbedding(name, embedder.MaxTokens())})
 		if err != nil {
 			return nil, 0, fmt.Errorf("Tokenizer: encode title: %w", err)
 		}

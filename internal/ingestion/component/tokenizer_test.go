@@ -21,6 +21,7 @@ import (
 
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -1085,5 +1086,53 @@ func TestTokenizerUsesRunLanguage(t *testing.T) {
 	}
 	if rows[1]["content_ltks"] != want || rows[2]["content_ltks"] != "existing" || rows[2]["content_sm_ltks"] != "saved" {
 		t.Fatal(rows)
+	}
+}
+
+// Python tokenizer.py:95 passes the raw name to embedding without .strip();
+// Go must match — the title embedding must receive the original name, not a
+// TrimSpace'd copy. The empty-name guard still uses TrimSpace (mirroring
+// Python's `.strip()==""` check at tokenizer.py:200), but the value encoded
+// is the raw name.
+func TestTokenizerComponent_Embedding_UsesRawNameNotTrimmed(t *testing.T) {
+	requireTokenizerPool(t)
+	c, stub := withStubEmbedder(t, 2)
+
+	if _, err := c.Invoke(t.Context(), nil, map[string]any{
+		"name":          "  report.pdf  ",
+		"output_format": "chunks",
+		"chunks":        []map[string]any{{"text": "alpha"}},
+	}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if len(stub.callInputs) < 1 {
+		t.Fatalf("callInputs len = %d, want >= 1", len(stub.callInputs))
+	}
+	// First call is the title embedding; it must receive the raw name with
+	// surrounding whitespace preserved, matching Python.
+	if got := stub.callInputs[0][0]; got != "  report.pdf  " {
+		t.Fatalf("title embedding input = %q, want %q (raw, not trimmed)", got, "  report.pdf  ")
+	}
+}
+
+func TestChunkDocsToMaps_PreservesPDFPositions(t *testing.T) {
+	pos := json.RawMessage(`[[1,10,20,30,40],[2,15,25,35,45]]`)
+	chunks := []schema.ChunkDoc{
+		{Text: "PDF paragraph", DocType: "text", CKType: "text",
+			Positions: pos, PDFPositions: pos},
+	}
+	maps := schema.ChunkDocsToMaps(chunks)
+
+	got, ok := maps[0]["positions"].([][]float64)
+	if !ok || len(got) != 2 {
+		t.Fatalf("positions not preserved through tokenizer output mapping: %#v", maps[0]["positions"])
+	}
+	if _, ok := maps[0]["_pdf_positions"].([][]float64); !ok {
+		t.Errorf("_pdf_positions not preserved through tokenizer output mapping: %#v", maps[0]["_pdf_positions"])
+	}
+	// Sanity: page numbers are still raw 1-indexed, i.e. not yet converted
+	// to page_num_int (the executor owns that step).
+	if int(got[0][0]) != 1 {
+		t.Errorf("positions page already converted; want raw 1-indexed page 1, got %v", got[0][0])
 	}
 }

@@ -183,9 +183,9 @@ func maybeDispatchImage(ctx context.Context,
 		}
 	}
 
-	outputFormat, _ := setup["output_format"].(string)
-	if outputFormat == "" {
-		outputFormat = "text"
+	dataURI := "data:" + imageMIME(filename) + ";base64," + base64.StdEncoding.EncodeToString(binary)
+	imageResult := func(text string) parserDispatchResult {
+		return parserDispatchResult{OutputFormat: "json", DocType: "image", Text: text, JSON: []map[string]any{{"text": text, "doc_type_kwd": "image", "image": dataURI}}}
 	}
 
 	// --- Phase 2: VLM description (when OCR text is short) ---
@@ -199,11 +199,7 @@ func maybeDispatchImage(ctx context.Context,
 		charCount := len(ocrText)
 		if (eng && wordCount > 32) || charCount > 32 {
 			// OCR returned substantial text — skip VLM.
-			return parserDispatchResult{
-				OutputFormat: outputFormat,
-				DocType:      "image",
-				Text:         ocrText,
-			}, true, nil
+			return imageResult(ocrText), true, nil
 		}
 	}
 
@@ -212,19 +208,11 @@ func maybeDispatchImage(ctx context.Context,
 	if err != nil {
 		// If VLM is unavailable but we have OCR text, return it.
 		if ocrText != "" {
-			return parserDispatchResult{
-				OutputFormat: outputFormat,
-				DocType:      "image",
-				Text:         ocrText,
-			}, true, nil
+			return imageResult(ocrText), true, nil
 		}
 		return parserDispatchResult{}, true,
 			fmt.Errorf("Parser: picture image2text model: %w", err)
 	}
-
-	imageB64 := base64.StdEncoding.EncodeToString(binary)
-	mimeType := imageMIME(filename)
-	dataURI := "data:" + mimeType + ";base64," + imageB64
 
 	prompt := "Describe this image in detail."
 	if v, ok := setup["system_prompt"].(string); ok && v != "" {
@@ -244,11 +232,7 @@ func maybeDispatchImage(ctx context.Context,
 	resp, err := driver.ChatWithMessages(ctx, modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision}, nil)
 	if err != nil {
 		if ocrText != "" {
-			return parserDispatchResult{
-				OutputFormat: outputFormat,
-				DocType:      "image",
-				Text:         ocrText,
-			}, true, nil
+			return imageResult(ocrText), true, nil
 		}
 		return parserDispatchResult{}, true,
 			fmt.Errorf("Parser: picture describe: %w", err)
@@ -268,11 +252,7 @@ func maybeDispatchImage(ctx context.Context,
 			combined = vlmText
 		}
 	}
-	return parserDispatchResult{
-		OutputFormat: outputFormat,
-		DocType:      "image",
-		Text:         combined,
-	}, true, nil
+	return imageResult(combined), true, nil
 }
 
 // Audio dispatch: SPEECH2TEXT transcription ---

@@ -226,7 +226,7 @@ func defaultSetups() map[string]schema.ParserSetup {
 				"from", "to", "cc", "bcc", "date", "subject",
 				"body", "attachments", "metadata",
 			},
-			"output_format": "text",
+			"output_format": "json",
 		},
 		"audio": {
 			"suffix": []string{
@@ -427,7 +427,9 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		}
 		switch dispatched.OutputFormat {
 		case "json":
-			dispatched.JSON = []map[string]any{{"text": dispatched.Text, "doc_type_kwd": dispatched.DocType}}
+			if len(dispatched.JSON) == 0 {
+				dispatched.JSON = []map[string]any{{"text": dispatched.Text, "doc_type_kwd": dispatched.DocType}}
+			}
 		case "text":
 		default:
 			return nil, fmt.Errorf("Parser: unsupported media output %q", dispatched.OutputFormat)
