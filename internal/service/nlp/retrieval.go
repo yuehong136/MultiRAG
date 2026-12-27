@@ -155,15 +155,16 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 
 	// Execute search via Search()
 	searchReq := &RetrievalSearchRequest{
-		TenantIDs:      req.TenantIDs,
-		Question:       req.Question,
-		KbIDs:          req.KbIDs,
-		DocIDs:         req.DocIDs,
-		Page:           searchPage,
-		PageSize:       rerankLimit,
-		Top:            *req.Top,
-		RankFeature:    *req.RankFeature,
-		EmbeddingModel: req.EmbeddingModel,
+		TenantIDs:              req.TenantIDs,
+		Question:               req.Question,
+		KbIDs:                  req.KbIDs,
+		DocIDs:                 req.DocIDs,
+		Page:                   searchPage,
+		PageSize:               rerankLimit,
+		Top:                    *req.Top,
+		RankFeature:            *req.RankFeature,
+		EmbeddingModel:         req.EmbeddingModel,
+		VectorSimilarityWeight: *req.VectorSimilarityWeight,
 	}
 	searchResult, err := s.Search(ctx, searchReq)
 	if err != nil {
@@ -415,19 +416,20 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 
 // RetrievalSearchRequest is the request struct for RetrievalService.Search()
 type RetrievalSearchRequest struct {
-	Question            string
-	TenantIDs           []string
-	KbIDs               []string
-	DocIDs              []string
-	Top                 int
-	Page                int
-	PageSize            int
-	Sort                bool
-	Highlight           *bool
-	SimilarityThreshold float64
-	RankFeature         map[string]float64
-	Filter              map[string]interface{}
-	EmbeddingModel      *models.EmbeddingModel
+	Question               string
+	TenantIDs              []string
+	KbIDs                  []string
+	DocIDs                 []string
+	Top                    int
+	Page                   int
+	PageSize               int
+	Sort                   bool
+	Highlight              *bool
+	SimilarityThreshold    float64
+	VectorSimilarityWeight float64
+	RankFeature            map[string]float64
+	Filter                 map[string]interface{}
+	EmbeddingModel         *models.EmbeddingModel
 }
 
 type RetrievalSearchResult struct {
@@ -515,8 +517,12 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 	} else {
 		// Non-empty question
 
-		// Compute keywords via QueryBuilder
-		matchText, keywords := GetQueryBuilder().Question(req.Question, "", 0.3)
+		// The final similarity weight, not the candidate fusion ratio, controls lexical recall.
+		initialMin, retryMin := 0.3, 0.1
+		if req.EmbeddingModel != nil && req.VectorSimilarityWeight >= 0.8 {
+			initialMin, retryMin = 0, 0
+		}
+		matchText, keywords := GetQueryBuilder().Question(req.Question, "", initialMin)
 		for _, k := range keywords {
 			kwds[k] = struct{}{}
 		}
@@ -581,7 +587,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 					}
 				} else {
 					// Retry with lower min_match via QueryBuilder
-					matchText, _ := GetQueryBuilder().Question(req.Question, "qa", 0.1)
+					matchText, _ := GetQueryBuilder().Question(req.Question, "qa", retryMin)
 					matchDense.ExtraOptions["similarity"] = 0.17
 					searchRequest.MatchExprs = []interface{}{matchText, matchDense, fusionExpr}
 					searchRequest.RankFeature = req.RankFeature

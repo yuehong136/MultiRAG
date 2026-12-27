@@ -16,6 +16,8 @@
 
 package types
 
+import "strconv"
+
 // SearchRequest unified search request for all engines
 type SearchRequest struct {
 	// Kind is a trusted internal capability, never decoded from client JSON.
@@ -88,6 +90,17 @@ type MatchTextExpr struct {
 	MatchingText string                 // Text to match
 	TopN         int                    // Number of results to return
 	ExtraOptions map[string]interface{} // Additional options (e.g., minimum_should_match, filter)
+}
+
+// MinimumShouldMatch preserves a requested zero while retaining the historical
+// 30% default when a retrieval expression carries no fractional threshold.
+func (m *MatchTextExpr) MinimumShouldMatch() string {
+	if m != nil {
+		if fraction, ok := m.ExtraOptions["minimum_should_match"].(float64); ok && fraction >= 0 && fraction <= 1 {
+			return strconv.Itoa(int(fraction*100)) + "%"
+		}
+	}
+	return "30%"
 }
 
 // MatchDenseExpr represents a dense vector match expression

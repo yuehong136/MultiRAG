@@ -254,7 +254,10 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 				tableNames = append(tableNames, buildChunkTableName(indexName, kbID))
 			}
 		}
-		minMatch := 0.3
+		var retrievalText *types.MatchTextExpr
+		if matchDense != nil && !isSkillIndex && memory == "" {
+			retrievalText = matchText
+		}
 
 		var questionText string
 		var vectorData []float64
@@ -340,7 +343,7 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 			// Add text match if question is provided
 			if hasTextMatch && !lexicalPrefilter {
 				extraOptions := map[string]string{
-					"minimum_should_match": fmt.Sprintf("%d%%", int(minMatch*100)),
+					"minimum_should_match": retrievalText.MinimumShouldMatch(),
 				}
 
 				if filterStr != "" {
