@@ -116,6 +116,12 @@ func (m *OpenAIAPICompatibleModel) ListModels(ctx context.Context, api *APIConfi
 }
 
 func readCompatibleInventory(ctx context.Context, body io.Reader) ([]ListModelResponse, error) {
+	return readCompatibleRows(ctx, body, false)
+}
+
+// NVIDIA may repeat IDs or return padded placeholders. All other inventories
+// require canonical, unique IDs and share the same size and completeness checks.
+func readCompatibleRows(ctx context.Context, body io.Reader, normalizeIDs bool) ([]ListModelResponse, error) {
 	var result struct {
 		Models []struct {
 			ID         string `json:"id"`
@@ -147,6 +153,12 @@ func readCompatibleInventory(ctx context.Context, body io.Reader) ([]ListModelRe
 	rows := make([]ListModelResponse, 0, len(result.Models))
 	for _, entry := range result.Models {
 		name := entry.ID
+		if normalizeIDs {
+			name = strings.TrimSpace(name)
+			if name == "" || seen[name] {
+				continue
+			}
+		}
 		if name == "" || strings.TrimSpace(name) != name || utf8.RuneCountInString(name) > 128 || strings.ContainsRune(name, '@') || strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 || seen[name] {
 			return nil, errors.New("invalid compatible model ID")
 		}
@@ -167,6 +179,9 @@ func readCompatibleInventory(ctx context.Context, body io.Reader) ([]ListModelRe
 			}
 		}
 		rows = append(rows, ListModelResponse{Name: name, ModelTypes: types, MaxTokens: &limit})
+	}
+	if normalizeIDs && len(result.Models) > 0 && len(rows) == 0 {
+		return nil, errors.New("empty compatible model inventory")
 	}
 	return rows, ctx.Err()
 }

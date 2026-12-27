@@ -20,6 +20,8 @@ func NewNVIDIAModel(baseURL map[string]string, suffix URLSuffix) *NVIDIAModel {
 	driver := newOpenAIChatDriver(baseURL, suffix, "NVIDIA", nvidiaChatBody)
 	driver.splitReasoning = true
 	driver.optionalDiscoveryKey = true
+	driver.httpClient.CheckRedirect = rejectModelRedirect
+	driver.accept = "application/json"
 	return &NVIDIAModel{driver}
 }
 
@@ -60,7 +62,14 @@ func (n *NVIDIAModel) Embed(parent context.Context, name *string, texts []string
 	ctx, cancel := context.WithTimeout(requestContext(api), 30*time.Second)
 	defer cancel()
 	local.Context = ctx
-	return embedHTTPWithConfig(n.httpClient, n.BaseURL, n.URLSuffix.Embedding, name, texts, &local, config, embeddingHTTPOptions{
+	urls := n.BaseURL
+	if name != nil && *name == "nvidia/embed-qa-4" && n.URLSuffix.Embedding == "embeddings" {
+		if base, _ := resolveModelBaseURL(urls, local.Region); base == "https://integrate.api.nvidia.com/v1" {
+			urls = map[string]string{"default": "https://ai.api.nvidia.com/v1/retrieval/nvidia"}
+			local.Region = nil
+		}
+	}
+	return embedHTTPWithConfig(n.httpClient, urls, n.URLSuffix.Embedding, name, texts, &local, config, embeddingHTTPOptions{
 		fallbackRegion: true,
 		parameters: map[string]any{
 			"input_type":      inputType,
@@ -107,8 +116,8 @@ func (n *NVIDIAModel) Rerank(parent context.Context, name *string, query string,
 		switch *name {
 		case "nvidia/nv-rerankqa-mistral-4b-v3":
 			endpoint = "https://ai.api.nvidia.com/v1/retrieval/nvidia"
-		case "nvidia/llama-3.2-nv-rerankqa-1b-v2":
-			endpoint = "https://ai.api.nvidia.com/v1/retrieval/nvidia/llama-3_2-nv-rerankqa-1b-v2"
+		case "nvidia/llama-3.2-nv-rerankqa-1b-v2", "nvidia/llama-3.2-nv-rerankqa-1b-v1", "nvidia/llama-3.2-nemoretriever-500m-rerank-v2":
+			endpoint = "https://ai.api.nvidia.com/v1/retrieval/" + strings.ReplaceAll(*name, ".", "_")
 		}
 		if endpoint != "" {
 			driver = newOpenAIChatDriver(map[string]string{"default": endpoint}, n.URLSuffix, n.Name(), nvidiaChatBody)
