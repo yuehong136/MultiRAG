@@ -27,13 +27,13 @@ func TestIngestionChatRegistration(t *testing.T) {
 		}
 	}
 	for selector, want := range map[string]string{"simple@openai": simple, "simple@default@OpenAI": simple, "a@b@east@OpenAI": revision} {
-		if got, err := ingestionChatRegistration(t.Context(), "tenant", selector); err != nil || got != want {
+		if got, err := ingestionChatRegistration(t.Context(), db, "tenant", selector); err != nil || got != want {
 			t.Fatalf("%s: %s %v", selector, got, err)
 		}
 	}
 	reject := func(owner, selector string) {
 		t.Helper()
-		if id, err := ingestionChatRegistration(t.Context(), owner, selector); err == nil || id != "" {
+		if id, err := ingestionChatRegistration(t.Context(), db, owner, selector); err == nil || id != "" {
 			t.Fatalf("unexpected binding for %s %s", owner, selector)
 		}
 	}
@@ -53,7 +53,7 @@ func TestIngestionChatRegistration(t *testing.T) {
 	reject("tenant", "simple@east@OpenAI")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := ingestionChatRegistration(ctx, "tenant", "simple@east@OpenAI"); !errors.Is(err, context.Canceled) {
+	if _, err := ingestionChatRegistration(ctx, db, "tenant", "simple@east@OpenAI"); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancellation lost", err)
 	}
 }

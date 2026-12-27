@@ -17,6 +17,8 @@
 package component
 
 import (
+	"gorm.io/gorm"
+
 	"multirag/internal/common"
 
 	"bytes"
@@ -150,7 +152,7 @@ func newStubEmbedder(dim int) *stubEmbedder {
 func withStubEmbedder(t *testing.T, dim int) (*TokenizerComponent, *stubEmbedder) {
 	t.Helper()
 	stub := newStubEmbedder(dim)
-	comp, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *entity.Knowledgebase) (Embedder, error) { return stub, nil })
+	comp, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) { return stub, nil })
 	if err != nil {
 		t.Fatalf("NewTokenizerComponentWithResolver: %v", err)
 	}
@@ -446,7 +448,7 @@ func TestTokenizerComponent_Invoke_FullTextOnly(t *testing.T) {
 func TestTokenizerComponent_Invoke_EmbeddingOnly(t *testing.T) {
 	cIntf, err := NewTokenizerComponentWithResolver(map[string]any{
 		"search_method": []any{"embedding"},
-	}, func(context.Context, *entity.Knowledgebase) (Embedder, error) {
+	}, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) {
 		return newStubEmbedder(4), nil
 	})
 	if err != nil {
@@ -547,7 +549,7 @@ func TestTokenizerComponent_Invoke_EncoderCountMismatch(t *testing.T) {
 	// Inject an embedder that returns the wrong number of vectors
 	// regardless of input.
 	wrong := &countMismatchedEmbedder{want: 1}
-	cIntf, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *entity.Knowledgebase) (Embedder, error) { return wrong, nil })
+	cIntf, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) { return wrong, nil })
 	if err != nil {
 		t.Fatalf("NewTokenizerComponentWithResolver: %v", err)
 	}
@@ -753,7 +755,7 @@ func TestTokenizerComponent_Embedding_MergesTitleAndContentVectors(t *testing.T)
 func TestTokenizerComponent_Embedding_UsesFilenameWeight(t *testing.T) {
 	cIntf, err := NewTokenizerComponentWithResolver(map[string]any{
 		"filename_embd_weight": 0.25,
-	}, func(context.Context, *entity.Knowledgebase) (Embedder, error) {
+	}, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) {
 		stub := newStubEmbedder(2)
 		stub.resultsByCall = []embeddingCallResult{
 			{vectors: [][]float64{{8, 8}}, tokenCount: 3},
@@ -963,7 +965,7 @@ func TestValidateTokenizerOutputs_BothModesFailWhenOneMissing(t *testing.T) {
 
 func TestTokenizerComponent_InstanceResolversDoNotLeakAcrossComponents(t *testing.T) {
 	requireTokenizerPool(t)
-	compAIntf, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *entity.Knowledgebase) (Embedder, error) {
+	compAIntf, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) {
 		stub := newStubEmbedder(2)
 		stub.resultsByCall = []embeddingCallResult{{vectors: [][]float64{{10, 10}}, tokenCount: 1}, {vectors: [][]float64{{1, 1}}, tokenCount: 1}}
 		return stub, nil
@@ -971,7 +973,7 @@ func TestTokenizerComponent_InstanceResolversDoNotLeakAcrossComponents(t *testin
 	if err != nil {
 		t.Fatalf("NewTokenizerComponentWithResolver(A): %v", err)
 	}
-	compBIntf, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *entity.Knowledgebase) (Embedder, error) {
+	compBIntf, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) {
 		stub := newStubEmbedder(2)
 		stub.resultsByCall = []embeddingCallResult{{vectors: [][]float64{{20, 20}}, tokenCount: 1}, {vectors: [][]float64{{2, 2}}, tokenCount: 1}}
 		return stub, nil
@@ -999,7 +1001,7 @@ func TestTokenizerComponent_InstanceResolversDoNotLeakAcrossComponents(t *testin
 
 func TestTokenizerEmbeddingUsesOnlyConfiguredFields(t *testing.T) {
 	stub := newStubEmbedder(2)
-	c, err := NewTokenizerComponentWithResolver(map[string]any{"fields": []any{"summary"}, "search_method": []string{"embedding"}}, func(context.Context, *entity.Knowledgebase) (Embedder, error) { return stub, nil })
+	c, err := NewTokenizerComponentWithResolver(map[string]any{"fields": []any{"summary"}, "search_method": []string{"embedding"}}, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) { return stub, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1023,7 +1025,7 @@ func TestTokenizerTimeoutFromEnvironment(t *testing.T) {
 func TestTokenizerEmptyWebSetups(t *testing.T) {
 	requireTokenizerPool(t)
 	stub := newStubEmbedder(2)
-	c, err := NewTokenizerComponentWithResolver(map[string]any{"setups": []any{}}, func(context.Context, *entity.Knowledgebase) (Embedder, error) { return stub, nil })
+	c, err := NewTokenizerComponentWithResolver(map[string]any{"setups": []any{}}, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) { return stub, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

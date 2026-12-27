@@ -14,6 +14,7 @@ import (
 
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/service"
 	"multirag/internal/storage"
 )
 
@@ -129,4 +130,74 @@ func TestDocumentStorageTransaction(t *testing.T) {
 	if err := db.Model(&entity.File2Document{}).Count(&count).Error; err != nil || count != 0 {
 		t.Fatalf("rollback: %d mappings: %v", count, err)
 	}
+}
+
+// A task may be started inside a transaction that changed the tenant's
+// defaults. None of its resolvers should consult another database handle.
+func TestModelResolversUseDocumentTransaction(t *testing.T) {
+	db := documentComponentDB(t, os.Getenv("MULTIRAG_GO_MODEL_DSN"))
+	if err := db.AutoMigrate(&entity.Tenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+		t.Fatal(err)
+	}
+	tx := db.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	defer tx.Rollback()
+	ctx := t.Context()
+	chat, vision, embedding := strings.Repeat("1", 32), strings.Repeat("2", 32), strings.Repeat("3", 32)
+	status := "1"
+	extra, err := service.EncodeProviderInstanceExtra("default", "http://127.0.0.1:33331/v1/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []any{
+		&entity.Tenant{ID: "owner", Status: &status, TenantEmbdID: &embedding, TenantImg2TxtID: &vision},
+		&entity.TenantModelProvider{ID: "provider", TenantID: "owner", ProviderName: "OpenAI"},
+		&entity.TenantModelInstance{ID: "instance", ProviderID: "provider", InstanceName: "east", APIKey: "fixture", Extra: extra, Status: "active"},
+		&entity.TenantModel{ID: chat, ProviderID: "provider", InstanceID: "instance", ModelName: "gpt-4o-mini", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: `{"max_tokens":1024,"model_types":["chat"]}`},
+		&entity.TenantModel{ID: vision, ProviderID: "provider", InstanceID: "instance", ModelName: "gpt-4o", ModelType: int(entity.ModelTypeImage2Text), Status: "active", Extra: `{"max_tokens":1024,"model_types":["image2text"]}`},
+		&entity.TenantModel{ID: embedding, ProviderID: "provider", InstanceID: "instance", ModelName: "text-embedding-3-small", ModelType: int(entity.ModelTypeEmbedding), Status: "active", Extra: `{"max_tokens":8192,"model_types":["embedding"]}`},
+	} {
+		if err := tx.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	kb := &entity.Knowledgebase{ID: "kb", TenantID: "owner"}
+	rejected := func() {
+		t.Helper()
+		if bound, err := service.ResolveIngestionModel(ctx, db, "owner", "gpt-4o-mini@OpenAI"); err == nil || bound != nil {
+			t.Fatal("uncommitted chat model escaped transaction")
+		}
+		if bound, err := service.IngestionEmbeddingModel(ctx, db, kb); err == nil || bound != nil {
+			t.Fatal("uncommitted embedding escaped transaction")
+		}
+		if _, _, api, err := service.ResolveIngestionMediaModel(ctx, db, "owner", entity.ModelTypeImage2Text); err == nil || api != nil {
+			t.Fatal("uncommitted media escaped transaction")
+		}
+	}
+	if db.Dialector.Name() == "postgres" {
+		rejected()
+	}
+	if chatModel, err := service.ResolveIngestionModel(ctx, tx, "owner", "gpt-4o-mini@OpenAI"); err != nil || chatModel == nil {
+		t.Fatalf("transaction chat binding: %v", err)
+	}
+	if _, _, api, err := service.ResolveIngestionMediaModel(ctx, tx, "owner", entity.ModelTypeImage2Text); err != nil || api == nil || api.RegisteredModelID != vision {
+		t.Fatalf("transaction vision binding: %v", err)
+	}
+	if _, _, api, err := service.ResolveIngestionPDFModel(ctx, tx, "owner", "model:"+vision); err != nil || api == nil || api.RegisteredModelID != vision {
+		t.Fatalf("transaction PDF binding: %v", err)
+	}
+	for _, id := range []*string{nil, &embedding} {
+		kb.TenantEmbdID = id
+		model, err := service.IngestionEmbeddingModel(ctx, tx, kb)
+		if err != nil || model == nil || model.APIConfig == nil || model.APIConfig.RegisteredModelID != embedding || kb.TenantEmbdID != id {
+			t.Fatalf("transaction dataset binding: %v", err)
+		}
+	}
+	if err := tx.Rollback().Error; err != nil {
+		t.Fatal(err)
+	}
+	kb.TenantEmbdID = nil
+	rejected()
 }

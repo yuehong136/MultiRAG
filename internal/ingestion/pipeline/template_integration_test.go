@@ -35,6 +35,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 	"multirag/internal/entity"
@@ -774,7 +776,7 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 				return
 			}
 			mem := withRealTemplateDeps(t)
-			ctx := componentpkg.WithMediaModelResolver(t.Context(), "owner", func(_ context.Context, tenant string, kind entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
+			ctx := componentpkg.WithMediaModelResolver(t.Context(), "owner", func(_ context.Context, _ *gorm.DB, tenant string, kind entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
 				if tenant != "owner" || (kind != entity.ModelTypeSpeech2Text && kind != entity.ModelTypeImage2Text) {
 					return nil, "", nil, fmt.Errorf("unexpected model request: %q %q", tenant, kind)
 				}
@@ -1145,7 +1147,7 @@ func attachFixedEmbedderFactory(t *testing.T, pipe *Pipeline) {
 	t.Helper()
 	pipe.WithComponentFactory(func(name string, params map[string]any) (runtime.Component, error) {
 		if name == componentpkg.ComponentNameTokenizer {
-			return componentpkg.NewTokenizerComponentWithResolver(params, func(context.Context, *entity.Knowledgebase) (componentpkg.Embedder, error) {
+			return componentpkg.NewTokenizerComponentWithResolver(params, func(context.Context, *gorm.DB, *entity.Knowledgebase) (componentpkg.Embedder, error) {
 				return fixedEmbedder{}, nil
 			})
 		}

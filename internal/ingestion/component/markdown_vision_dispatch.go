@@ -33,6 +33,8 @@ import (
 	"strings"
 	"sync"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/entity"
 	"multirag/internal/utility"
 )
@@ -53,7 +55,7 @@ var (
 // The function is called AFTER dispatchParse so the normal parse
 // path produces JSON items with doc_type_kwd == "image" or "table" and an
 // "image" base64 field. It returns (result, handled, error).
-func maybeDispatchMarkdownVision(ctx context.Context,
+func maybeDispatchMarkdownVision(ctx context.Context, db *gorm.DB,
 	fileType utility.FileType,
 	dispatched parserDispatchResult,
 	inputs map[string]any,
@@ -97,7 +99,7 @@ func maybeDispatchMarkdownVision(ctx context.Context,
 	}
 
 	// Resolve the tenant's IMAGE2TEXT model.
-	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, tenantID, entity.ModelTypeImage2Text)
+	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
 	if err != nil {
 		// Model not available — skip vision enhancement silently,
 		// matching Python's try/except pass behaviour.

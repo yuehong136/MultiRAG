@@ -6,13 +6,15 @@ import (
 	"fmt"
 	"strings"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/entity/models"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/utility"
 )
 
 type mistralResolverKey struct{}
-type mistralResolver func(context.Context, string, string) (*models.MistralOCRModel, string, *models.APIConfig, error)
+type mistralResolver func(context.Context, *gorm.DB, string, string) (*models.MistralOCRModel, string, *models.APIConfig, error)
 
 // WithMistralOCRResolver binds the model outside the serialized parser setup.
 func WithMistralOCRResolver(ctx context.Context, fn mistralResolver) context.Context {
@@ -32,7 +34,7 @@ func mistralPosition(block models.MistralOCRBlock, dimensions models.MistralOCRD
 	return [][]float64{{float64(page.PageNumber), min(x1, x2), max(x1, x2), min(y1, y2), max(y1, y2)}}
 }
 
-func dispatchMistralPDF(ctx context.Context, filename string, binary []byte, tenant, selector string, setup schema.ParserSetup) (parserDispatchResult, error) {
+func dispatchMistralPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenant, selector string, setup schema.ParserSetup) (parserDispatchResult, error) {
 	var empty parserDispatchResult
 	ranges, err := utility.NormalizePDFPages(setup["pages"])
 	if err != nil {
@@ -46,7 +48,7 @@ func dispatchMistralPDF(ctx context.Context, filename string, binary []byte, ten
 	if strings.EqualFold(ref, "mistral ocr") {
 		ref, _ = setup["mistral_ocr_llm_name"].(string)
 	}
-	driver, name, api, err := resolve(ctx, tenant, ref)
+	driver, name, api, err := resolve(ctx, db, tenant, ref)
 	if err != nil || driver == nil || api == nil {
 		return empty, errors.New("Mistral OCR model unavailable")
 	}

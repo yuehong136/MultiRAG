@@ -84,7 +84,7 @@ type Embedder interface {
 }
 
 // EmbedderResolver resolves the embedder for one tokenizer invocation.
-type EmbedderResolver func(context.Context, *entity.Knowledgebase) (Embedder, error)
+type EmbedderResolver func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error)
 
 // DefaultEmbedderResolver is installed at initialization by the task package.
 var DefaultEmbedderResolver EmbedderResolver
@@ -270,7 +270,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, db *gorm.DB, name 
 			return nil, 0, err
 		}
 	}
-	embedder, err := resolver(ctx, kb)
+	embedder, err := resolver(ctx, db, kb)
 	if err != nil {
 		return nil, 0, fmt.Errorf("Tokenizer: resolve embedder: %w", err)
 	}

@@ -32,6 +32,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
@@ -92,7 +93,7 @@ type PipelineExecutor struct {
 	chunkCounter          chunkCounter
 	insertChunksFunc      func(ctx context.Context, chunks []map[string]any, baseName string, datasetID string) ([]string, error)
 	logCreateFunc         func(ctx context.Context, db *gorm.DB, log *entity.PipelineOperationLog) error
-	getEmbeddingModelFunc func(tenantID, embdID string) (*models.EmbeddingModel, error)
+	getEmbeddingModelFunc func(context.Context, *gorm.DB, string, string) (*models.EmbeddingModel, error)
 	loadDSLFunc           func(ctx context.Context, dataflowID string) (string, string, error)
 	runPipelineFunc       func(ctx context.Context, dsl string) (map[string]any, string, error)
 }
@@ -160,8 +161,8 @@ func NewPipelineExecutor(
 			return engine.Get().InsertChunks(ctx, chunks, baseName, datasetID)
 		},
 		logCreateFunc: dao.NewPipelineOperationLogDAO().Create,
-		getEmbeddingModelFunc: func(tenantID, embdID string) (*models.EmbeddingModel, error) {
-			return service.IngestionEmbeddingModel(taskCtx.Ctx, &taskCtx.KB)
+		getEmbeddingModelFunc: func(ctx context.Context, db *gorm.DB, _, _ string) (*models.EmbeddingModel, error) {
+			return service.IngestionEmbeddingModel(ctx, db, &taskCtx.KB)
 		},
 	}
 	svc.loadDSLFunc = svc.loadDSLFromCanvas
@@ -185,7 +186,9 @@ func (s *PipelineExecutor) WithLogCreateFunc(f func(ctx context.Context, db *gor
 }
 
 func (s *PipelineExecutor) WithGetEmbeddingModelFunc(f func(tenantID, embdID string) (*models.EmbeddingModel, error)) *PipelineExecutor {
-	s.getEmbeddingModelFunc = f
+	s.getEmbeddingModelFunc = func(_ context.Context, _ *gorm.DB, tenantID, embdID string) (*models.EmbeddingModel, error) {
+		return f(tenantID, embdID)
+	}
 	return s
 }
 
@@ -442,7 +445,7 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 		return nil, 0, nil
 	}
 	s.progress(0.82, "\n-------------------------------------\nStart to embedding...")
-	model, err := s.getEmbeddingModel(s.taskCtx.Tenant.ID, s.taskCtx.KB.EmbdID)
+	model, err := s.getEmbeddingModel(ctx, s.taskCtx.Tenant.ID, s.taskCtx.KB.EmbdID)
 	if err != nil {
 		s.progress(-1, fmt.Sprintf("[ERROR]: %v", err))
 		return nil, tokenConsumption, err
@@ -604,8 +607,12 @@ func (s *PipelineExecutor) progress(prog float64, msg string) {
 	}
 }
 
-func (s *PipelineExecutor) getEmbeddingModel(tenantID, embdID string) (*models.EmbeddingModel, error) {
-	return s.getEmbeddingModelFunc(tenantID, embdID)
+func (s *PipelineExecutor) getEmbeddingModel(ctx context.Context, tenantID, embdID string) (*models.EmbeddingModel, error) {
+	db := runtime.ComponentDB(ctx)
+	if db == nil {
+		db = dao.DB
+	}
+	return s.getEmbeddingModelFunc(ctx, db, tenantID, embdID)
 }
 
 var matchQVec = regexp.MustCompile(`^q_\d+_vec$`)
