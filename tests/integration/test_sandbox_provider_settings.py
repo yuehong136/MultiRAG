@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -20,6 +21,69 @@ from tests.support.web_consumer import tsx_runner
 
 def _variable_path(name: str) -> str:
     return "/api/v1/admin/variables/" + quote(base64.b64encode(name.encode()).decode(), safe="")
+
+
+@pytest.fixture
+def settings_seed_engine(bootstrapped_engine: Engine) -> Iterator[Engine]:
+    """Keep this test's complete seed out of other tests' session-scoped tables."""
+    from uuid import uuid4
+
+    from sqlalchemy.schema import CreateSchema, DropSchema
+
+    schema = f"sandbox_seed_{uuid4().hex}"
+    isolated = bootstrapped_engine.execution_options(schema_translate_map={"usr_ai": schema})
+    with isolated.begin() as conn:
+        conn.execute(CreateSchema(schema))
+        SystemSettings.__table__.create(conn)
+    try:
+        yield isolated
+    finally:
+        with isolated.begin() as conn:
+            conn.execute(DropSchema(schema, cascade=True))
+
+
+def test_self_managed_seed_and_runtime_endpoint(settings_seed_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from agent.sandbox.providers.self_managed import SelfManagedProvider
+    from api.db.init_data import init_table
+
+    sessions = sessionmaker(settings_seed_engine, expire_on_commit=False)
+    for name in ("SANDBOX_PROVIDER_TYPE", "SANDBOX_HOST", "SANDBOX_EXECUTOR_MANAGER_PORT", "SANDBOX_EXECUTOR_MANAGER_POOL_SIZE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(client, "SessionLocal", sessions)
+    monkeypatch.setattr(client, "_provider_manager", None)
+    monkeypatch.setattr(client, "_provider_signature", None)
+    checks = Mock(return_value=Mock(status_code=200))
+    monkeypatch.setattr("agent.sandbox.providers.self_managed.requests.get", checks)
+    query = select(SystemSettings).where(SystemSettings.name == "sandbox.self_managed")
+    with sessions.begin() as db:
+        init_table(db)
+    default = "http://sandbox-executor-manager:9385"
+    with sessions() as reader:
+        assert json.loads(reader.scalars(query).one().value)["endpoint"] == default
+    assert SelfManagedProvider.get_config_schema()["endpoint"]["default"] == default
+    provider = client.get_provider_manager().get_provider()
+    assert isinstance(provider, SelfManagedProvider) and provider.endpoint == default
+    checks.assert_called_once_with(default + "/healthz", timeout=5)
+    custom = {"endpoint": "http://owned-manager:9321", "timeout": 9}
+    with sessions.begin() as db:
+        db.scalars(query).one().value = json.dumps(custom)
+    with sessions.begin() as db:
+        init_table(db)
+    with sessions() as reader:
+        assert json.loads(reader.scalars(query).one().value) == custom
+    provider = client.get_provider_manager().get_provider()
+    assert isinstance(provider, SelfManagedProvider) and provider.endpoint == custom["endpoint"] and provider.timeout == 9
+    checks.assert_called_with("http://owned-manager:9321/healthz", timeout=5)
+    monkeypatch.setenv("SANDBOX_HOST", "requested-manager")
+    monkeypatch.setenv("SANDBOX_EXECUTOR_MANAGER_PORT", "9527")
+    provider = client.get_provider_manager().get_provider()
+    assert isinstance(provider, SelfManagedProvider) and provider.endpoint == "http://requested-manager:9527"
+    checks.assert_called_with("http://requested-manager:9527/healthz", timeout=5)
+    assert checks.call_count == 3
+    with sessions() as reader:
+        assert json.loads(reader.scalars(query).one().value) == custom
 
 
 def test_local_provider_uses_committed_settings_with_environment_override(bootstrapped_engine: Engine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -72,7 +136,6 @@ def test_admin_variables_cli_routes_and_committed_sql(bootstrapped_engine: Engin
     import threading
     import time
     import uuid
-    from collections.abc import Iterator
 
     import httpx
     import uvicorn
