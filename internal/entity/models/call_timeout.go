@@ -13,22 +13,22 @@ const (
 
 // modelOperationConfig copies request settings and preserves parent cancellation.
 // The operation owns cancel until all response bodies and sender calls complete.
-func modelOperationConfig(api *APIConfig, timeout time.Duration) (*APIConfig, context.CancelFunc) {
+func modelOperationConfig(parent context.Context, api *APIConfig, timeout time.Duration) (*APIConfig, context.CancelFunc) {
 	local := APIConfig{}
 	if api != nil {
 		local = *api
 	}
-	ctx, cancel := context.WithTimeout(requestContext(api), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	local.Context = ctx
 	return &local, cancel
 }
 
-func modelCallConfig(api *APIConfig) (*APIConfig, context.CancelFunc) {
-	return modelOperationConfig(api, nonStreamCallTimeout)
+func modelCallConfig(ctx context.Context, api *APIConfig) (*APIConfig, context.CancelFunc) {
+	return modelOperationConfig(ctx, api, nonStreamCallTimeout)
 }
-func modelStreamConfig(api *APIConfig) (*APIConfig, context.CancelFunc) {
-	return modelOperationConfig(api, streamCallTimeout)
+func modelStreamConfig(ctx context.Context, api *APIConfig) (*APIConfig, context.CancelFunc) {
+	return modelOperationConfig(ctx, api, streamCallTimeout)
 }
-func modelLongOpConfig(api *APIConfig) (*APIConfig, context.CancelFunc) {
-	return modelOperationConfig(api, longOpCallTimeout)
+func modelLongOpConfig(ctx context.Context, api *APIConfig) (*APIConfig, context.CancelFunc) {
+	return modelOperationConfig(ctx, api, longOpCallTimeout)
 }

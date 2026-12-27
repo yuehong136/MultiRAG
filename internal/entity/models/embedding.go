@@ -88,7 +88,7 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 	if suffix == "" {
 		return nil, fmt.Errorf("embedding endpoint is not configured")
 	}
-	local, cancel := modelCallConfig(config)
+	local, cancel := modelCallConfig(requestContext(config), config)
 	defer cancel()
 	if option.fallbackRegion && local.Region != nil && strings.TrimRight(baseURLs[*local.Region], "/") == "" {
 		local.Region = nil
@@ -228,6 +228,8 @@ func NewOpenAIEmbeddingDriver(baseURLs map[string]string, suffix URLSuffix) *Ope
 	return &OpenAIEmbeddingDriver{DummyModel: NewDummyModel(maps.Clone(baseURLs), suffix), httpClient: &http.Client{Timeout: 120 * time.Second}}
 }
 func (m *OpenAIEmbeddingDriver) Name() string { return "openai-compatible" }
-func (m *OpenAIEmbeddingDriver) Embed(name *string, texts []string, config *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (m *OpenAIEmbeddingDriver) Embed(ctx context.Context, name *string, texts []string, config *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	config = config.withContext(ctx)
+
 	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, name, texts, config, embeddingConfig)
 }

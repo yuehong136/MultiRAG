@@ -83,7 +83,7 @@ func TestBoundOpenAIToolRounds(t *testing.T) {
 			var answer string
 			var usage common.ModelUsage
 			if stream {
-				err := model.ChatStreamlyWithSender(msgs, nil, &usage, func(delta, _ *string) error {
+				err := model.ChatStreamlyWithSender(ctx, msgs, nil, &usage, func(delta, _ *string) error {
 					if delta != nil && *delta != "[DONE]" {
 						answer += *delta
 					}
@@ -93,7 +93,7 @@ func TestBoundOpenAIToolRounds(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				response, err := model.ChatWithMessages(msgs, nil, &usage)
+				response, err := model.ChatWithMessages(ctx, msgs, nil, &usage)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -196,13 +196,13 @@ func TestProviderNativeToolCalls(t *testing.T) {
 			msgs := []Message{{Role: "user", Content: "what is marigold"}}
 			cfg := &ChatConfig{Tools: []map[string]any{{"type": "function", "function": map[string]any{"name": "search_knowledge"}}}, ToolChoice: stringPtr("required")}
 			var usage common.ModelUsage
-			reply, err := driver.ChatWithMessages("glm-4", msgs, api, cfg, &usage)
+			reply, err := driver.ChatWithMessages(t.Context(), "glm-4", msgs, api, cfg, &usage)
 			if err != nil || len(reply.ToolCalls) != 1 || reply.Usage == nil || reply.Usage.TotalTokens != 8 || usage.TotalTokens != 8 {
 				t.Fatalf("tool-only message %+v usage %+v: %v", reply, usage, err)
 			}
 			for round := 1; round <= 4; round++ {
 				done := 0
-				err := driver.ChatStreamlyWithSender("glm-4", msgs, api, cfg, &usage, func(content, reason *string) error {
+				err := driver.ChatStreamlyWithSender(t.Context(), "glm-4", msgs, api, cfg, &usage, func(content, reason *string) error {
 					if reason != nil || content == nil || *content != "[DONE]" {
 						t.Fatalf("unexpected delta %v %v", content, reason)
 					}
@@ -389,7 +389,7 @@ data: [DONE]
 				var usage common.ModelUsage
 				if stream {
 					var text strings.Builder
-					err := m.ChatStreamlyWithSender(msgs, nil, &usage, func(content, reason *string) error {
+					err := m.ChatStreamlyWithSender(ctx, msgs, nil, &usage, func(content, reason *string) error {
 						if content != nil && *content != "[DONE]" {
 							text.WriteString(*content)
 						}
@@ -399,7 +399,7 @@ data: [DONE]
 						t.Fatal(text.String(), err)
 					}
 				} else {
-					reply, err := m.ChatWithMessages(msgs, nil, &usage)
+					reply, err := m.ChatWithMessages(ctx, msgs, nil, &usage)
 					if err != nil || reply.Answer == nil || *reply.Answer != "done" {
 						t.Fatal("unexpected reply", err)
 					}
@@ -471,7 +471,7 @@ data: [DONE]
 				wg.Go(func() {
 					var usage common.ModelUsage
 					done := 0
-					err := driver.ChatStreamlyWithSender("fixture", []Message{{Role: "user", Content: "question"}}, &APIConfig{APIKey: stringPtr("fixture"), Context: t.Context()}, cfg, &usage, func(content, _ *string) error {
+					err := driver.ChatStreamlyWithSender(t.Context(), "fixture", []Message{{Role: "user", Content: "question"}}, &APIConfig{APIKey: stringPtr("fixture"), Context: t.Context()}, cfg, &usage, func(content, _ *string) error {
 						if content != nil && *content == "[DONE]" {
 							done++
 						}

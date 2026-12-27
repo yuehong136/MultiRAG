@@ -56,7 +56,7 @@ func buildKGDenseExpr(ctx context.Context, embModel *modelModule.EmbeddingModel,
 	}
 	embCfg.Query = true
 	local.EmbeddingConfig = &embCfg
-	embeddings, err := local.Embed([]string{question})
+	embeddings, err := local.Embed(ctx, []string{question})
 	if err != nil {
 		return nil, fmt.Errorf("KG entity embed failed: %w", err)
 	}

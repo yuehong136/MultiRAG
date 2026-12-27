@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"strings"
@@ -33,7 +34,9 @@ func gpuStackChatBody(name string, messages []Message, config *ChatConfig, strea
 }
 
 // Embed uses the catalog's v1-openai endpoint and preserves strict indexed batches.
-func (g *GPUStackModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (g *GPUStackModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	return embedHTTPWithConfig(g.httpClient, g.BaseURL, g.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{optionalAPIKey: true})
 }
 

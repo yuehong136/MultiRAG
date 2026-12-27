@@ -186,7 +186,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 					t.Fatal(err)
 				}
 				before := snapshot()
-				if _, code, err := us.Register(req); err == nil || code != common.CodeServerError {
+				if _, code, err := us.Register(t.Context(), req); err == nil || code != common.CodeServerError {
 					t.Fatal("late SQL failure accepted")
 				}
 				if snapshot() != before {
@@ -196,7 +196,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			user, code, err := us.Register(req)
+			user, code, err := us.Register(t.Context(), req)
 			if err != nil || code != 0 {
 				t.Fatal("legitimate zero catalog registration rejected", code, err)
 			}
@@ -224,7 +224,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if !ok {
 				t.Fatal("ASR capability missing")
 			}
-			result, err := capability.TranscribeAudio(&resolvedName, audio, api, nil, nil)
+			result, err := capability.TranscribeAudio(t.Context(), &resolvedName, audio, api, nil, nil)
 			if err != nil || result == nil || result.Text == nil || *result.Text != "catalog zero works" {
 				t.Fatal("controlled default ASR failed", err)
 			}
@@ -278,7 +278,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				if !ok {
 					t.Fatal("explicit zero custom ASR capability missing")
 				}
-				customResult, err := customASR.TranscribeAudio(&customName, audio, customAPI, nil, nil)
+				customResult, err := customASR.TranscribeAudio(t.Context(), &customName, audio, customAPI, nil, nil)
 				if err != nil || customResult == nil || customResult.Text == nil || *customResult.Text != "catalog zero works" {
 					t.Fatal("explicit zero controlled ASR failed", err)
 				}

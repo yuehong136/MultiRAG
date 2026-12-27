@@ -191,7 +191,7 @@ func (s *AttachmentService) GetFileContents(ctx context.Context, actor string, f
 				images = append(images, "data:"+media+";base64,"+base64.StdEncoding.EncodeToString(data))
 			}
 		} else {
-			content, err := parseFileContent(f.Name, data)
+			content, err := parseFileContent(ctx, f.Name, data)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -201,7 +201,7 @@ func (s *AttachmentService) GetFileContents(ctx context.Context, actor string, f
 	return texts, images, nil
 }
 
-func parseFileContent(filename string, data []byte) (string, error) {
+func parseFileContent(ctx context.Context, filename string, data []byte) (string, error) {
 	kind := utility.GetFileType(filename)
 	if kind == utility.FileTypeOTHER && utf8.Valid(data) {
 		return string(data), nil
@@ -210,7 +210,7 @@ func parseFileContent(filename string, data []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return parsedFileContent(fp.ParseWithResult(filename, data))
+	return parsedFileContent(fp.ParseWithResult(ctx, filename, data))
 }
 
 func parsedFileContent(result parser.ParseResult) (string, error) {
@@ -300,7 +300,7 @@ func parseAgentUploadContent(ctx context.Context, name string, data []byte, layo
 		default:
 			return "", parser.ErrUnsupported
 		}
-		text, err := parsedFileContent(pdf.ParseWithResultContext(ctx, name, data))
+		text, err := parsedFileContent(pdf.ParseWithResult(ctx, name, data))
 		if errors.Is(err, parser.ErrPDFEngineUnavailable) {
 			return "", parser.ErrUnsupported
 		}
@@ -319,5 +319,5 @@ func parseAgentUploadContent(ctx context.Context, name string, data []byte, layo
 	if err != nil {
 		return "", err
 	}
-	return parsedFileContent(fp.ParseWithResult(name, data))
+	return parsedFileContent(fp.ParseWithResult(ctx, name, data))
 }

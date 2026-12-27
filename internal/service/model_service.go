@@ -325,7 +325,7 @@ func (m *ModelProviderService) ListSupportedModels(ctx context.Context, provider
 	}
 	apiConfig.Context = ctx
 	apiConfig.Catalog = m.providerManager
-	modelList, err := driver.ListModels(apiConfig)
+	modelList, err := driver.ListModels(ctx, apiConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -347,12 +347,12 @@ func (m *ModelProviderService) ListSupportedModels(ctx context.Context, provider
 	return result, nil
 }
 
-func (m *ModelProviderService) CreateProviderInstance(providerName, instanceName, apiKey, userID, region string, baseURLs ...string) (common.ErrorCode, error) {
+func (m *ModelProviderService) CreateProviderInstance(ctx context.Context, providerName, instanceName, apiKey, userID, region string, baseURLs ...string) (common.ErrorCode, error) {
 	change := InstanceChange{Name: &instanceName, Key: &apiKey, Region: &region}
 	if len(baseURLs) > 0 {
 		change.BaseURL = &baseURLs[0]
 	}
-	_, code, err := m.SaveInstance(context.Background(), userID, providerName, "", change)
+	_, code, err := m.SaveInstance(ctx, userID, providerName, "", change)
 	return code, err
 }
 
@@ -481,7 +481,7 @@ func (m *ModelProviderService) ShowInstanceBalance(ctx context.Context, provider
 		return nil, common.CodeDataError, err
 	}
 	apiConfig.Context = ctx
-	result, err := driver.Balance(apiConfig)
+	result, err := driver.Balance(ctx, apiConfig)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -664,7 +664,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, ap
 	if entries == nil {
 		scoped := *api
 		scoped.Context = probe
-		remote, err := driver.ListModels(&scoped)
+		remote, err := driver.ListModels(probe, &scoped)
 		if err := ctx.Err(); err != nil {
 			return nil, common.CodeServerError, err
 		}
@@ -707,7 +707,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, ap
 				row.Attempted = true
 				config := *api
 				config.Context, config.ModelName = probe, row.ModelName
-				err := verifyModelCapability(driver, &config, row.ModelType)
+				err := verifyModelCapability(probe, driver, &config, row.ModelType)
 				if probe.Err() != nil {
 					continue
 				}
@@ -751,7 +751,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, ap
 
 var errEmptyProbe = errors.New("no usable model response")
 
-func verifyModelCapability(driver modelModule.ModelDriver, api *modelModule.APIConfig, kind string) error {
+func verifyModelCapability(ctx context.Context, driver modelModule.ModelDriver, api *modelModule.APIConfig, kind string) error {
 	name := api.ModelName
 	switch kind {
 	case "chat", "image2text":
@@ -760,7 +760,7 @@ func verifyModelCapability(driver modelModule.ModelDriver, api *modelModule.APIC
 		if vision {
 			prompt = []map[string]any{{"type": "text", "text": "Describe this image."}, {"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(minimalPNG())}}}
 		}
-		response, err := driver.ChatWithMessages(name, []modelModule.Message{{Role: "user", Content: prompt}}, api, &modelModule.ChatConfig{MaxTokens: &limit, Vision: &vision, Thinking: &thinking}, nil)
+		response, err := driver.ChatWithMessages(ctx, name, []modelModule.Message{{Role: "user", Content: prompt}}, api, &modelModule.ChatConfig{MaxTokens: &limit, Vision: &vision, Thinking: &thinking}, nil)
 		if err != nil {
 			return err
 		}
@@ -768,7 +768,7 @@ func verifyModelCapability(driver modelModule.ModelDriver, api *modelModule.APIC
 			return errEmptyProbe
 		}
 	case "embedding":
-		vectors, err := driver.Embed(&name, []string{"test"}, api, &modelModule.EmbeddingConfig{}, nil)
+		vectors, err := driver.Embed(ctx, &name, []string{"test"}, api, &modelModule.EmbeddingConfig{}, nil)
 		if err != nil {
 			return err
 		}
@@ -781,7 +781,7 @@ func verifyModelCapability(driver modelModule.ModelDriver, api *modelModule.APIC
 			}
 		}
 	case "rerank":
-		response, err := driver.Rerank(&name, "test", []string{"test"}, api, &modelModule.RerankConfig{TopN: 1}, nil)
+		response, err := driver.Rerank(ctx, &name, "test", []string{"test"}, api, &modelModule.RerankConfig{TopN: 1}, nil)
 		if err != nil {
 			return err
 		}
@@ -805,7 +805,7 @@ func verifyModelCapability(driver modelModule.ModelDriver, api *modelModule.APIC
 				input, options.Voice = "مرحبا", "noura"
 			}
 		}
-		speech, err := tts.AudioSpeech(&name, input, api, options, nil)
+		speech, err := tts.AudioSpeech(ctx, &name, input, api, options, nil)
 		if err != nil {
 			return err
 		}
@@ -813,21 +813,21 @@ func verifyModelCapability(driver modelModule.ModelDriver, api *modelModule.APIC
 			return errEmptyProbe
 		}
 	case "speech2text":
-		return verifyASRModel(driver, name, api)
+		return verifyASRModel(ctx, driver, name, api)
 	case "ocr":
-		return verifyOCRModel(driver, name, api)
+		return verifyOCRModel(ctx, driver, name, api)
 	default:
 		return modelModule.ErrUnsupportedCapability
 	}
 	return nil
 }
 
-func verifyASRModel(driver modelModule.ModelDriver, name string, api *modelModule.APIConfig) error {
+func verifyASRModel(ctx context.Context, driver modelModule.ModelDriver, name string, api *modelModule.APIConfig) error {
 	asr, ok := driver.(modelModule.ASRDriver)
 	if !ok {
 		return modelModule.ErrUnsupportedCapability
 	}
-	response, err := asr.TranscribeAudio(&name, generateTestWAV(), api, &modelModule.ASRConfig{Format: "wav"}, nil)
+	response, err := asr.TranscribeAudio(ctx, &name, generateTestWAV(), api, &modelModule.ASRConfig{Format: "wav"}, nil)
 	if err != nil {
 		return err
 	}
@@ -838,12 +838,12 @@ func verifyASRModel(driver modelModule.ModelDriver, name string, api *modelModul
 	return nil
 }
 
-func verifyOCRModel(driver modelModule.ModelDriver, name string, api *modelModule.APIConfig) error {
+func verifyOCRModel(ctx context.Context, driver modelModule.ModelDriver, name string, api *modelModule.APIConfig) error {
 	ocr, ok := driver.(modelModule.OCRDriver)
 	if !ok {
 		return modelModule.ErrUnsupportedCapability
 	}
-	response, err := ocr.OCRFile(&name, minimalPNG(), api, &modelModule.OCRConfig{}, nil)
+	response, err := ocr.OCRFile(ctx, &name, minimalPNG(), api, &modelModule.OCRConfig{}, nil)
 	if err != nil {
 		return err
 	}
@@ -902,7 +902,7 @@ var errDuplicateInstance = errors.New("instance name already exists")
 var errInvalidModelChange = errors.New("invalid model changes")
 
 // A nil key preserves the credential. An explicit empty key is valid for local providers.
-func (m *ModelProviderService) AlterProviderInstance(userID, providerName, instanceName, newInstanceName string, apiKey *string) (common.ErrorCode, error) {
+func (m *ModelProviderService) AlterProviderInstance(ctx context.Context, userID, providerName, instanceName, newInstanceName string, apiKey *string) (common.ErrorCode, error) {
 	if instanceName == "" || (newInstanceName == "" && apiKey == nil) {
 		return common.CodeBadRequest, errInvalidModelChange
 	}
@@ -910,7 +910,7 @@ func (m *ModelProviderService) AlterProviderInstance(userID, providerName, insta
 	if newInstanceName != "" {
 		change.Name = &newInstanceName
 	}
-	_, code, err := m.SaveInstance(context.Background(), userID, providerName, instanceName, change)
+	_, code, err := m.SaveInstance(ctx, userID, providerName, instanceName, change)
 	return code, err
 }
 
@@ -1322,15 +1322,15 @@ func alterModelMetadata(model *entity.TenantModel, fields, changes map[string]an
 	return nil
 }
 
-func (m *ModelProviderService) ChatToModelWithMessages(providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig, modelUsage *common.ModelUsage) (*modelModule.ChatResponse, common.ErrorCode, error) {
+func (m *ModelProviderService) ChatToModelWithMessages(ctx context.Context, providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig, modelUsage *common.ModelUsage) (*modelModule.ChatResponse, common.ErrorCode, error) {
 	if err := modelModule.ValidateMessages(messages); err != nil {
 		return nil, common.CodeBadRequest, err
 	}
-	bound, code, err := m.PrepareUserChatModel(providerName, instanceName, modelName, userID, apiConfig, modelConfig, modelUsage)
+	bound, code, err := m.PrepareUserChatModel(ctx, providerName, instanceName, modelName, userID, apiConfig, modelConfig, modelUsage)
 	if err != nil {
 		return nil, code, err
 	}
-	response, err := bound.ChatWithMessages(messages, nil, modelUsage)
+	response, err := bound.ChatWithMessages(ctx, messages, nil, modelUsage)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -1353,15 +1353,15 @@ func applyModelChatDefaults(model *modelModule.Model, config *modelModule.ChatCo
 	}
 }
 
-func (m *ModelProviderService) ChatToModelStreamWithSender(providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (common.ErrorCode, error) {
+func (m *ModelProviderService) ChatToModelStreamWithSender(ctx context.Context, providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (common.ErrorCode, error) {
 	if err := modelModule.ValidateMessages(messages); err != nil {
 		return common.CodeBadRequest, err
 	}
-	bound, code, err := m.PrepareUserChatModel(providerName, instanceName, modelName, userID, apiConfig, modelConfig, modelUsage)
+	bound, code, err := m.PrepareUserChatModel(ctx, providerName, instanceName, modelName, userID, apiConfig, modelConfig, modelUsage)
 	if err != nil {
 		return code, err
 	}
-	if err := bound.ChatStreamlyWithSender(messages, nil, modelUsage, sender); err != nil {
+	if err := bound.ChatStreamlyWithSender(ctx, messages, nil, modelUsage, sender); err != nil {
 		return common.CodeServerError, err
 	}
 	return common.CodeSuccess, nil

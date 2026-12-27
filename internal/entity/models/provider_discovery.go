@@ -14,7 +14,7 @@ func listProviderModels(client *http.Client, urls map[string]string, suffix stri
 	if suffix == "" {
 		return nil, fmt.Errorf("model discovery endpoint is missing")
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(requestContext(api), api)
 	defer cancel()
 	base, err := resolveModelBaseURL(urls, local.Region)
 	if err != nil {

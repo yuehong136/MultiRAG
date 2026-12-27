@@ -18,6 +18,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -48,9 +49,11 @@ func (m *GiteeModel) Name() string {
 	return "GiteeAI"
 }
 
-func (m *GiteeModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+func (m *GiteeModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	defer func() { reportReply(modelUsage, reply, callErr) }()
-	apiConfig, cancelCall := modelCallConfig(apiConfig)
+	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
 	defer cancelCall()
 	if strings.TrimSpace(modelName) == "" {
 		return nil, fmt.Errorf("model is required")
@@ -119,9 +122,11 @@ func (m *GiteeModel) ChatWithMessages(modelName string, messages []Message, apiC
 	return response, nil
 }
 
-func (m *GiteeModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+func (m *GiteeModel) ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	apiConfig = apiConfig.withContext(ctx)
+
 	results := resetToolStream(chatModelConfig, modelUsage)
-	apiConfig, cancelCall := modelStreamConfig(apiConfig)
+	apiConfig, cancelCall := modelStreamConfig(ctx, apiConfig)
 	defer cancelCall()
 	if sender == nil || apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
 		return fmt.Errorf("message or API key is nil")
@@ -219,7 +224,9 @@ func (m *GiteeModel) ChatStreamlyWithSender(modelName string, messages []Message
 }
 
 // Embed returns indexed embeddings for a list of texts
-func (m *GiteeModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (m *GiteeModel) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig, embeddingHTTPOptions{fallbackRegion: true})
 }
 
@@ -260,8 +267,8 @@ func (m *GiteeModel) getMetadata(suffix, action string, api *APIConfig, authenti
 	return resp, nil
 }
 
-func (m *GiteeModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(api)
+func (m *GiteeModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := m.getMetadata(m.URLSuffix.Models, "discovery", local, false)
 	if err != nil {
@@ -278,8 +285,8 @@ func (m *GiteeModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	return ParseListModel(api, m.Name(), names, nil)
 }
 
-func (m *GiteeModel) Balance(api *APIConfig) (map[string]interface{}, error) {
-	local, cancel := modelCallConfig(api)
+func (m *GiteeModel) Balance(ctx context.Context, api *APIConfig) (map[string]interface{}, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := m.getMetadata(m.URLSuffix.Balance, "balance", local, true)
 	if err != nil {
@@ -304,8 +311,8 @@ func (m *GiteeModel) Balance(api *APIConfig) (map[string]interface{}, error) {
 	return map[string]interface{}{"balance": *payload.Balance, "currency": "CNY"}, nil
 }
 
-func (m *GiteeModel) CheckConnection(apiConfig *APIConfig) error {
-	apiConfig, cancelCall := modelCallConfig(apiConfig)
+func (m *GiteeModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
+	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
 	defer cancelCall()
 	resp, err := m.getMetadata(m.URLSuffix.Status, "connection", apiConfig, true)
 	if err != nil {
@@ -317,6 +324,8 @@ func (m *GiteeModel) CheckConnection(apiConfig *APIConfig) error {
 }
 
 // Rerank returns validated indexed results, ordered by relevance.
-func (m *GiteeModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (m *GiteeModel) Rerank(ctx context.Context, modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	return rerankHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Rerank, modelName, query, texts, apiConfig, rerankConfig, nil)
 }

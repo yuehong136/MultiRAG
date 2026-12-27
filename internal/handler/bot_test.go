@@ -662,21 +662,21 @@ type stubUserTokenResolver struct {
 	getUserByBetaAPITokenFn func(token string) (*entity.User, common.ErrorCode, error)
 }
 
-func (s *stubUserTokenResolver) GetUserByToken(authorization string) (*entity.User, common.ErrorCode, error) {
+func (s *stubUserTokenResolver) GetUserByToken(ctx context.Context, authorization string) (*entity.User, common.ErrorCode, error) {
 	if s.getUserByTokenFn != nil {
 		return s.getUserByTokenFn(authorization)
 	}
 	return nil, common.CodeUnauthorized, errors.New("not stubbed")
 }
 
-func (s *stubUserTokenResolver) GetUserByAPIToken(token string) (*entity.User, common.ErrorCode, error) {
+func (s *stubUserTokenResolver) GetUserByAPIToken(ctx context.Context, token string) (*entity.User, common.ErrorCode, error) {
 	if s.getUserByAPITokenFn != nil {
 		return s.getUserByAPITokenFn(token)
 	}
 	return nil, common.CodeUnauthorized, errors.New("not stubbed")
 }
 
-func (s *stubUserTokenResolver) GetUserByBotToken(token, dialogID, agentID string) (*entity.User, common.ErrorCode, error) {
+func (s *stubUserTokenResolver) GetUserByBotToken(ctx context.Context, token, dialogID, agentID string) (*entity.User, common.ErrorCode, error) {
 	if s.getUserByBetaAPITokenFn != nil {
 		return s.getUserByBetaAPITokenFn(token)
 	}

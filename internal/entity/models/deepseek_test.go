@@ -63,7 +63,7 @@ func TestDeepSeekChatWithMessagesSupportsToolCalls(t *testing.T) {
 
 	apiKey := "test-key"
 	toolChoice := "auto"
-	resp, err := newDeepSeekForTest(srv.URL).ChatWithMessages(
+	resp, err := newDeepSeekForTest(srv.URL).ChatWithMessages(t.Context(),
 		"deepseek-chat",
 		[]Message{
 			{Role: "user", Content: "what is marigold"},
@@ -122,7 +122,7 @@ func TestDeepSeekChatWithMessagesForwardsToolHistory(t *testing.T) {
 	}))
 
 	apiKey := "test-key"
-	_, err := newDeepSeekForTest(srv.URL).ChatWithMessages(
+	_, err := newDeepSeekForTest(srv.URL).ChatWithMessages(t.Context(),
 		"deepseek-chat",
 		[]Message{
 			{
@@ -173,7 +173,7 @@ func TestDeepSeekStreamSeparatesSharedOptionsAndRequestUsage(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			if err := driver.ChatStreamlyWithSender("model", messages, api, options, nil, send); err != nil {
+			if err := driver.ChatStreamlyWithSender(api.Context, "model", messages, api, options, nil, send); err != nil {
 				t.Error(err)
 			}
 		})
@@ -184,7 +184,7 @@ func TestDeepSeekStreamSeparatesSharedOptionsAndRequestUsage(t *testing.T) {
 	}
 	name := "model"
 	model := NewChatModel(driver, &name, api)
-	if err := model.ChatStreamlyWithSender(messages, nil, nil, send); err != nil {
+	if err := model.ChatStreamlyWithSender(api.Context, messages, nil, nil, send); err != nil {
 		t.Fatal(err)
 	}
 	if p, c, n, calls := tokenizer.GetRunUsage(api.Context).Snapshot(); p != 2 || c != 3 || n != 5 || calls != 1 {

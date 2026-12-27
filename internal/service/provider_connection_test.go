@@ -43,8 +43,11 @@ func TestProviderConnectionProbeCancellation(t *testing.T) {
 					}
 				}()
 			}
-			code, err := probeProviderConnection(ctx, &models.APIConfig{}, func(config *models.APIConfig) error {
-				req, err := http.NewRequestWithContext(config.Context, http.MethodGet, server.URL, nil)
+			code, err := probeProviderConnection(ctx, &models.APIConfig{}, func(probe context.Context, config *models.APIConfig) error {
+				if probe != config.Context {
+					t.Fatal("connection probe lost its deadline scope")
+				}
+				req, err := http.NewRequestWithContext(probe, http.MethodGet, server.URL, nil)
 				if err != nil {
 					return err
 				}
@@ -76,7 +79,10 @@ func TestProviderConnectionProbeResults(t *testing.T) {
 		{nil, ""}, {fmt.Errorf("private %w", models.ErrUnsupportedCapability), "unsupported"}, {errors.New("private"), "connection failed"}, {context.DeadlineExceeded, "timed out"},
 	} {
 		config := &models.APIConfig{}
-		code, err := probeProviderConnection(context.Background(), config, func(in *models.APIConfig) error {
+		code, err := probeProviderConnection(context.Background(), config, func(probe context.Context, in *models.APIConfig) error {
+			if probe != in.Context {
+				t.Fatal("unexpected probe context")
+			}
 			deadline, ok := in.Context.Deadline()
 			if !ok || time.Until(deadline) > 30*time.Second {
 				t.Fatal("missing deadline")
@@ -96,7 +102,7 @@ func TestProviderConnectionProbeResults(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := probeProviderConnection(ctx, &models.APIConfig{}, func(*models.APIConfig) error { t.Fatal("cancelled request ran"); return nil })
+	_, err := probeProviderConnection(ctx, &models.APIConfig{}, func(context.Context, *models.APIConfig) error { t.Fatal("cancelled request ran"); return nil })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v", err)
 	}

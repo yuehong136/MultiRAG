@@ -175,14 +175,7 @@ func dispatchParse(ctx context.Context, fileType utility.FileType, filename stri
 	}
 
 	configureParserFromSetups(p, fileType, setups)
-	var res parser.ParseResult
-	if contextual, ok := p.(interface {
-		ParseWithResultContext(context.Context, string, []byte) parser.ParseResult
-	}); ok {
-		res = contextual.ParseWithResultContext(ctx, filename, data)
-	} else {
-		res = p.ParseWithResult(filename, data)
-	}
+	res := p.ParseWithResult(ctx, filename, data)
 	if res.Err != nil {
 		return parserDispatchResult{Err: fmt.Errorf("Parser: %q: %w", fileType, res.Err)}
 	}

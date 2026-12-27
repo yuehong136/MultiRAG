@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -8,8 +9,8 @@ import (
 )
 
 // TranscribeAudio sends authorized bytes with the xAI multipart STT protocol.
-func (x *XAIModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
-	local, cancel := modelLongOpConfig(api)
+func (x *XAIModel) TranscribeAudio(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, format, err := openAIASRRequest(x.httpClient, x.BaseURL, x.URLSuffix.ASR, name, audio, local, config, false)
 	if err != nil {
@@ -40,12 +41,14 @@ func xaiSpeechBody(name *string, text string, config *TTSConfig) (map[string]any
 	return body, format, nil
 }
 
-func (x *XAIModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+func (x *XAIModel) AudioSpeech(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+	api = api.withContext(ctx)
+
 	body, format, err := xaiSpeechBody(name, text, config)
 	if err != nil {
 		return nil, err
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(x.httpClient, x.BaseURL, x.URLSuffix.TTS, local, body, "")
 	if err != nil {
@@ -64,7 +67,9 @@ func (x *XAIModel) AudioSpeech(name *string, text string, api *APIConfig, config
 
 // xAI TTS returns binary audio. SSE is rejected by MIME validation; no OpenAI
 // event schema is assumed for a provider that does not expose that protocol.
-func (x *XAIModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+func (x *XAIModel) AudioSpeechWithSender(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+	api = api.withContext(ctx)
+
 	if send == nil {
 		return fmt.Errorf("xai: speech sender required")
 	}
@@ -72,7 +77,7 @@ func (x *XAIModel) AudioSpeechWithSender(name *string, text string, api *APIConf
 	if err != nil {
 		return err
 	}
-	local, cancel := modelStreamConfig(api)
+	local, cancel := modelStreamConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(x.httpClient, x.BaseURL, x.URLSuffix.TTS, local, body, "")
 	if err != nil {

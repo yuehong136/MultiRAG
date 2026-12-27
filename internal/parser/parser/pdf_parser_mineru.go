@@ -54,11 +54,11 @@ func parsePDFWithMinerU(ctx context.Context, filename string, data []byte, parse
 		apiConfig.APIKey = &apiKey
 	}
 
-	task, err := driver.ParseFile(&backend, data, "", apiConfig, nil)
+	task, err := driver.ParseFile(ctx, &backend, data, "", apiConfig, nil)
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: MinerU submit: %w", err)}
 	}
-	content, err := pollMinerUTask(driver, task.TaskID, apiConfig)
+	content, err := pollMinerUTask(ctx, driver, task.TaskID, apiConfig)
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: MinerU result: %w", err)}
 	}
@@ -66,12 +66,12 @@ func parsePDFWithMinerU(ctx context.Context, filename string, data []byte, parse
 	if strings.TrimSpace(content) != "" {
 		pageCount = 1
 	}
-	return parseMinerUMarkdownResult(filename, content, parser.OutputFormat, pageCount)
+	return parseMinerUMarkdownResult(ctx, filename, content, parser.OutputFormat, pageCount)
 }
 
-func pollMinerUTask(driver *models.MinerULocalModel, taskID string, apiConfig *models.APIConfig) (string, error) {
+func pollMinerUTask(ctx context.Context, driver *models.MinerULocalModel, taskID string, apiConfig *models.APIConfig) (string, error) {
 	for {
-		task, err := driver.ShowTask(taskID, apiConfig)
+		task, err := driver.ShowTask(ctx, taskID, apiConfig)
 		if err != nil {
 			return "", err
 		}
@@ -89,8 +89,8 @@ func pollMinerUTask(driver *models.MinerULocalModel, taskID string, apiConfig *m
 			return strings.Join(parts, "\n\n"), nil
 		case "pending", "running", "processing":
 			select {
-			case <-apiConfig.Context.Done():
-				return "", apiConfig.Context.Err()
+			case <-ctx.Done():
+				return "", ctx.Err()
 			case <-time.After(minerUPollInterval):
 			}
 		default:
@@ -99,12 +99,12 @@ func pollMinerUTask(driver *models.MinerULocalModel, taskID string, apiConfig *m
 	}
 }
 
-func parseMinerUMarkdownResult(filename, markdown, outputFormat string, pageCount int) ParseResult {
+func parseMinerUMarkdownResult(ctx context.Context, filename, markdown, outputFormat string, pageCount int) ParseResult {
 	fileMeta := pdfFileMeta(filename, pageCount)
 	switch strings.ToLower(strings.TrimSpace(outputFormat)) {
 	case "", "json":
 		mp, _ := NewMarkdownParser(GoMarkdown)
-		res := mp.ParseWithResult(filename, []byte(markdown))
+		res := mp.ParseWithResult(ctx, filename, []byte(markdown))
 		if res.Err != nil {
 			return res
 		}

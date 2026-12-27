@@ -469,7 +469,7 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 				return nil, tokenConsumption, err
 			}
 		}
-		vecs, tc, err := encodeTexts(model, batch)
+		vecs, tc, err := encodeTexts(ctx, model, batch)
 		if err != nil {
 			if lim := s.taskCtx.EmbedLimiter; lim != nil {
 				lim.Release(1)

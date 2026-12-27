@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
@@ -51,14 +52,14 @@ func (m *EmbeddingModel) ValidateDimension(config *EmbeddingConfig) error {
 	return nil
 }
 
-func (m *EmbeddingModel) Embed(texts []string) ([]EmbeddingData, error) {
+func (m *EmbeddingModel) Embed(ctx context.Context, texts []string) ([]EmbeddingData, error) {
 	if err := m.ValidateDimension(m.EmbeddingConfig); err != nil {
 		return nil, err
 	}
-	if err := requestContext(m.APIConfig).Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	data, err := m.ModelDriver.Embed(m.ModelName, texts, m.APIConfig, m.EmbeddingConfig, nil)
+	data, err := m.ModelDriver.Embed(ctx, m.ModelName, texts, m.APIConfig, m.EmbeddingConfig, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +74,7 @@ func (m *EmbeddingModel) Embed(texts []string) ([]EmbeddingData, error) {
 			}
 		}
 	}
-	if err := requestContext(m.APIConfig).Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	ordered := make([]EmbeddingData, len(data))
@@ -92,9 +93,15 @@ type RerankModel struct {
 func NewRerankModel(driver ModelDriver, name *string, config *APIConfig) *RerankModel {
 	return &RerankModel{driver, name, config}
 }
-func (m *RerankModel) Rerank(query string, texts []string) ([]float64, error) {
-	response, err := m.ModelDriver.Rerank(m.ModelName, query, texts, m.APIConfig, nil, nil)
+func (m *RerankModel) Rerank(ctx context.Context, query string, texts []string) ([]float64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	response, err := m.ModelDriver.Rerank(ctx, m.ModelName, query, texts, m.APIConfig, nil, nil)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if err := ValidateRerankResponse(response, len(texts), nil); err != nil {
@@ -193,15 +200,15 @@ func chatGenerationConfig(values map[string]interface{}, defaults ChatConfig, dr
 	return &result, nil
 }
 
-func (m *ChatModel) Chat(system string, history []map[string]string, values map[string]interface{}) (string, error) {
-	response, err := m.ChatWithMessages(chatHistory(system, history), values, nil)
+func (m *ChatModel) Chat(ctx context.Context, system string, history []map[string]string, values map[string]interface{}) (string, error) {
+	response, err := m.ChatWithMessages(ctx, chatHistory(system, history), values, nil)
 	if err != nil {
 		return "", err
 	}
 	return *response.Answer, nil
 }
 
-func (m *ChatModel) ChatWithMessages(messages []Message, values map[string]interface{}, modelUsage *common.ModelUsage) (response *ChatResponse, callErr error) {
+func (m *ChatModel) ChatWithMessages(ctx context.Context, messages []Message, values map[string]interface{}, modelUsage *common.ModelUsage) (response *ChatResponse, callErr error) {
 	defer func() {
 		if callErr != nil {
 			modelUsage.Finish(callErr)
@@ -214,22 +221,22 @@ func (m *ChatModel) ChatWithMessages(messages []Message, values map[string]inter
 	if err != nil {
 		return nil, err
 	}
-	if err := requestContext(m.APIConfig).Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if m.ToolConfig != nil {
 		config.toolUsage = modelUsage
-		answer, _, err := m.ChatWithTools(requestContext(m.APIConfig), "", messages, config)
+		answer, _, err := m.ChatWithTools(ctx, "", messages, config)
 		if err != nil {
 			return nil, err
 		}
 		return &ChatResponse{Answer: &answer}, nil
 	}
-	response, err = m.ModelDriver.ChatWithMessages(*m.ModelName, messages, m.APIConfig, config, modelUsage)
+	response, err = m.ModelDriver.ChatWithMessages(ctx, *m.ModelName, messages, m.APIConfig, config, modelUsage)
 	if err != nil {
 		return nil, err
 	}
-	if err := requestContext(m.APIConfig).Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if err := ValidateChatResponse(response); err != nil {
@@ -238,7 +245,7 @@ func (m *ChatModel) ChatWithMessages(messages []Message, values map[string]inter
 	if response.Usage != nil {
 		response.Usage.report(modelUsage)
 	}
-	recordUsageFromResponse(requestContext(m.APIConfig), response.Usage, 0)
+	recordUsageFromResponse(ctx, response.Usage, 0)
 	return response, nil
 }
 
@@ -255,7 +262,7 @@ func chatHistory(system string, history []map[string]string) []Message {
 	return messages
 }
 
-func (m *ChatModel) ChatStreamlyWithSender(messages []Message, values map[string]interface{}, modelUsage *common.ModelUsage, sender func(*string, *string) error) (callErr error) {
+func (m *ChatModel) ChatStreamlyWithSender(ctx context.Context, messages []Message, values map[string]interface{}, modelUsage *common.ModelUsage, sender func(*string, *string) error) (callErr error) {
 	defer func() {
 		if callErr != nil {
 			modelUsage.Finish(callErr)
@@ -273,7 +280,7 @@ func (m *ChatModel) ChatStreamlyWithSender(messages []Message, values map[string
 	}
 	completed, receivedAnswer := false, false
 	guardedSender := func(content, reasoning *string) error {
-		if err := requestContext(m.APIConfig).Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if completed {
@@ -293,7 +300,7 @@ func (m *ChatModel) ChatStreamlyWithSender(messages []Message, values map[string
 	}
 	if m.ToolConfig != nil {
 		config.toolUsage = modelUsage
-		_, err = m.ChatStreamlyWithTools(requestContext(m.APIConfig), "", messages, config, guardedSender)
+		_, err = m.ChatStreamlyWithTools(ctx, "", messages, config, guardedSender)
 		if err == nil && !completed {
 			done := "[DONE]"
 			err = guardedSender(&done, nil)
@@ -301,12 +308,12 @@ func (m *ChatModel) ChatStreamlyWithSender(messages []Message, values map[string
 	} else {
 		// Opt into usage collection on this request's copy, never on ModelConfig.
 		config.collectUsage = true
-		err = m.ModelDriver.ChatStreamlyWithSender(*m.ModelName, messages, m.APIConfig, config, modelUsage, guardedSender)
+		err = m.ModelDriver.ChatStreamlyWithSender(ctx, *m.ModelName, messages, m.APIConfig, config, modelUsage, guardedSender)
 	}
 	if err != nil {
 		return err
 	}
-	if err := requestContext(m.APIConfig).Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if !completed {
@@ -320,7 +327,7 @@ func (m *ChatModel) ChatStreamlyWithSender(messages []Message, values map[string
 		if config.UsageResult != nil {
 			config.UsageResult.report(modelUsage)
 		}
-		recordUsageFromResponse(requestContext(m.APIConfig), config.UsageResult, 0)
+		recordUsageFromResponse(ctx, config.UsageResult, 0)
 	}
 	return nil
 }

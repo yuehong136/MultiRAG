@@ -108,7 +108,7 @@ func (m *skillEmbeddingModel) Embed(ctx context.Context, texts []string, query b
 	}
 	config.Query = query
 	bound.APIConfig, bound.EmbeddingConfig = &api, &config
-	data, err := bound.Embed(texts)
+	data, err := bound.Embed(ctx, texts)
 	if err != nil {
 		return nil, err
 	}

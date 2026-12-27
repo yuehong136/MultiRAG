@@ -165,7 +165,7 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 					if providerName == "Jina" {
 						name = "jina-embeddings-v3"
 					}
-					r, code, e := svc.EmbedText(providerName, fmt.Sprint(i), name, "batch-b-owner", make([]string, 33), nil, &models.EmbeddingConfig{Query: true, Dimension: 2})
+					r, code, e := svc.EmbedText(t.Context(), providerName, fmt.Sprint(i), name, "batch-b-owner", make([]string, 33), nil, &models.EmbeddingConfig{Query: true, Dimension: 2})
 					if e != nil || code != common.CodeSuccess || len(r) != 33 || r[32].Index != 32 || r[32].Embedding[1] != float64(i+1) {
 						t.Fatal(r, code, e)
 					}
@@ -174,7 +174,7 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 						if e != nil {
 							t.Fatal(e)
 						}
-						scores, e := bound.Rerank("q", []string{"a", "b"})
+						scores, e := bound.Rerank(t.Context(), "q", []string{"a", "b"})
 						if e != nil || len(scores) != 2 || scores[0] != 0 || scores[1] != 1 {
 							t.Fatal(scores, e)
 						}
@@ -191,12 +191,12 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 					if name == "" {
 						t.Fatal("missing catalog chat entry")
 					}
-					r, code, e := svc.ChatToModelWithMessages(providerName, fmt.Sprint(i), name, "batch-b-owner", []models.Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "q"}}, nil, nil, nil)
+					r, code, e := svc.ChatToModelWithMessages(t.Context(), providerName, fmt.Sprint(i), name, "batch-b-owner", []models.Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "q"}}, nil, nil, nil)
 					if e != nil || code != common.CodeSuccess || *r.Answer != "answer" {
 						t.Fatal(r, code, e)
 					}
 					done := 0
-					code, e = svc.ChatToModelStreamWithSender(providerName, fmt.Sprint(i), name, "batch-b-owner", []models.Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(a, r *string) error {
+					code, e = svc.ChatToModelStreamWithSender(t.Context(), providerName, fmt.Sprint(i), name, "batch-b-owner", []models.Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(a, r *string) error {
 						if a != nil && *a == "[DONE]" {
 							done++
 						}
@@ -270,11 +270,11 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 		var e error
 		switch x.typ {
 		case entity.ModelTypeOCR:
-			_, code, e = svc.OCRFile("LongCat", "0", x.name, "batch-b-owner", []byte("file"), nil, nil)
+			_, code, e = svc.OCRFile(t.Context(), "LongCat", "0", x.name, "batch-b-owner", []byte("file"), nil, nil)
 		case entity.ModelTypeTTS:
-			_, code, e = svc.AudioSpeech("Mistral", "0", x.name, "batch-b-owner", "text", nil, nil)
+			_, code, e = svc.AudioSpeech(t.Context(), "Mistral", "0", x.name, "batch-b-owner", "text", nil, nil)
 		case entity.ModelTypeSpeech2Text:
-			_, code, e = svc.TranscribeAudio("Mistral", "0", x.name, "batch-b-owner", []byte("audio"), nil, nil)
+			_, code, e = svc.TranscribeAudio(t.Context(), "Mistral", "0", x.name, "batch-b-owner", []byte("audio"), nil, nil)
 		}
 		if code != common.CodeNotImplemented || e == nil {
 			t.Fatal("optional media must be 501", x, code, e)

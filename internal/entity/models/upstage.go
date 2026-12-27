@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"strings"
 
 	"multirag/internal/common"
@@ -24,7 +25,9 @@ func upstageChatBody(name string, messages []Message, config *ChatConfig, stream
 	return body, err
 }
 
-func (u *UpstageModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (u *UpstageModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	// The family selects a different model for queries and stored passages.
 	// Copy the name so concurrent calls never alter the caller's selection.
 	if name != nil {

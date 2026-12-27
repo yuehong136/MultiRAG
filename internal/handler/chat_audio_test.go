@@ -47,7 +47,7 @@ type singleShotAudio struct {
 	*models.DummyModel
 }
 
-func (s *singleShotAudio) TranscribeAudio(_ *string, data []byte, _ *models.APIConfig, cfg *models.ASRConfig, _ *common.ModelUsage) (*models.ASRResponse, error) {
+func (s *singleShotAudio) TranscribeAudio(ctx context.Context, _ *string, data []byte, _ *models.APIConfig, cfg *models.ASRConfig, _ *common.ModelUsage) (*models.ASRResponse, error) {
 	if err := models.ValidateASRConfig(cfg); err != nil {
 		return nil, err
 	}

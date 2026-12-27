@@ -1,12 +1,15 @@
 package models
 
 import (
+	"context"
 	"fmt"
 
 	"multirag/internal/common"
 )
 
-func (s *SiliconFlowModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+func (s *SiliconFlowModel) TranscribeAudio(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+	api = api.withContext(ctx)
+
 	return multipartASR(s.httpClient, s.BaseURL, s.URLSuffix.ASR, name, audio, api, config)
 }
 
@@ -33,12 +36,14 @@ func siliconFlowSpeechBody(name *string, text string, config *TTSConfig, stream 
 	return body, format, nil
 }
 
-func (s *SiliconFlowModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+func (s *SiliconFlowModel) AudioSpeech(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+	api = api.withContext(ctx)
+
 	body, format, err := siliconFlowSpeechBody(name, text, config, false)
 	if err != nil {
 		return nil, err
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(s.httpClient, s.BaseURL, s.URLSuffix.TTS, local, body, "")
 	if err != nil {
@@ -55,7 +60,9 @@ func (s *SiliconFlowModel) AudioSpeech(name *string, text string, api *APIConfig
 	return result, nil
 }
 
-func (s *SiliconFlowModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+func (s *SiliconFlowModel) AudioSpeechWithSender(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+	api = api.withContext(ctx)
+
 	if send == nil {
 		return fmt.Errorf("speech sender required")
 	}
@@ -63,7 +70,7 @@ func (s *SiliconFlowModel) AudioSpeechWithSender(name *string, text string, api 
 	if err != nil {
 		return err
 	}
-	local, cancel := modelStreamConfig(api)
+	local, cancel := modelStreamConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(s.httpClient, s.BaseURL, s.URLSuffix.TTS, local, body, "")
 	if err != nil {

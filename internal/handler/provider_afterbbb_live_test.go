@@ -381,7 +381,7 @@ func TestAfterBBBProvidersHTTPCLIAndSQL(t *testing.T) {
 	// checks mid-stream cancellation and a real stalled response).
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, code, err := svc.OCRURL("GiteeAI", "one", "HunyuanOCR", "a-owner", "https://example.com/image.png", &models.APIConfig{Context: ctx}, nil); err == nil || code == 0 {
+	if _, code, err := svc.OCRURL(ctx, "GiteeAI", "one", "HunyuanOCR", "a-owner", "https://example.com/image.png", &models.APIConfig{Context: ctx}, nil); err == nil || code == 0 {
 		t.Fatal("cancel ignored")
 	}
 	if err := os.Remove(image); err != nil {

@@ -65,7 +65,7 @@ func TestXiaomiFactoryAndWire(t *testing.T) {
 	if _, ok := driver.(*XiaomiModel); !ok || driver.Name() != "xiaomi" {
 		t.Fatalf("factory selected %T (%s)", driver, driver.Name())
 	}
-	response, err := driver.ChatWithMessages(name, messages, &APIConfig{APIKey: &key}, config, nil)
+	response, err := driver.ChatWithMessages(t.Context(), name, messages, &APIConfig{APIKey: &key}, config, nil)
 	if err != nil || response == nil || response.Answer == nil || *response.Answer != "answer" || response.ReasoningContent == nil || *response.ReasoningContent != "reason" {
 		t.Fatal(response, err)
 	}
@@ -93,12 +93,12 @@ func TestXiaomiInstanceAndRegionIsolation(t *testing.T) {
 			instance := prototype.NewInstance(instanceURLs)
 			instanceURLs["private"] = "http://unused.invalid"
 			region, key := "private", endpoint
-			response, err := instance.ChatWithMessages("mimo", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: &key, Region: &region}, nil, nil)
+			response, err := instance.ChatWithMessages(t.Context(), "mimo", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: &key, Region: &region}, nil, nil)
 			if err != nil || response.Answer == nil || *response.Answer != endpoint {
 				t.Fatal(response, err)
 			}
 			unknown := "unconfigured"
-			if _, err := instance.ChatWithMessages("mimo", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: &key, Region: &unknown}, nil, nil); err == nil {
+			if _, err := instance.ChatWithMessages(t.Context(), "mimo", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: &key, Region: &unknown}, nil, nil); err == nil {
 				t.Fatal("unknown region silently selected another endpoint")
 			}
 		})
@@ -123,7 +123,7 @@ func TestXiaomiStreamEventsAndUsage(t *testing.T) {
 			})
 			key, on := "key", true
 			var answer, reasoning string
-			err := model.ChatStreamlyWithSender("mimo", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: &key}, &ChatConfig{Thinking: &on}, nil, func(c, r *string) error {
+			err := model.ChatStreamlyWithSender(t.Context(), "mimo", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: &key}, &ChatConfig{Thinking: &on}, nil, func(c, r *string) error {
 				if c != nil {
 					answer += *c
 				}
@@ -151,7 +151,7 @@ func TestXiaomiLongStreamAndEmptyRegionMap(t *testing.T) {
 	model := NewXiaomiModel(map[string]string{"": srv.URL}, URLSuffix{})
 	name, key, message := "mimo", "key", "q"
 	var answer string
-	err := model.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, nil, func(c, r *string) error {
+	err := model.ChatStreamlyWithSender(t.Context(), name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, nil, func(c, r *string) error {
 		if c != nil {
 			answer += *c
 		}
@@ -170,12 +170,15 @@ func TestXiaomiDenialBeforeHTTP(t *testing.T) {
 	messages := []Message{{Role: "user", Content: "q"}}
 	sender := func(*string, *string) error { return nil }
 	for _, run := range []func() error{
-		func() error { _, err := model.ChatWithMessages("", messages, api, nil, nil); return err },
-		func() error { _, err := model.ChatWithMessages("mimo", messages, nil, nil, nil); return err },
-		func() error { _, err := model.ChatWithMessages("mimo", nil, api, nil, nil); return err },
-		func() error { return model.ChatStreamlyWithSender("mimo", messages, api, nil, nil, nil) },
+		func() error { _, err := model.ChatWithMessages(t.Context(), "", messages, api, nil, nil); return err },
 		func() error {
-			return model.ChatStreamlyWithSender("mimo", messages, api, &ChatConfig{Stream: &off}, nil, sender)
+			_, err := model.ChatWithMessages(t.Context(), "mimo", messages, nil, nil, nil)
+			return err
+		},
+		func() error { _, err := model.ChatWithMessages(t.Context(), "mimo", nil, api, nil, nil); return err },
+		func() error { return model.ChatStreamlyWithSender(t.Context(), "mimo", messages, api, nil, nil, nil) },
+		func() error {
+			return model.ChatStreamlyWithSender(t.Context(), "mimo", messages, api, &ChatConfig{Stream: &off}, nil, sender)
 		},
 	} {
 		if err := run(); err == nil {
@@ -183,7 +186,7 @@ func TestXiaomiDenialBeforeHTTP(t *testing.T) {
 		}
 	}
 	for _, value := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
-		if _, err := model.ChatWithMessages("mimo", messages, api, &ChatConfig{Temperature: &value}, nil); err == nil {
+		if _, err := model.ChatWithMessages(t.Context(), "mimo", messages, api, &ChatConfig{Temperature: &value}, nil); err == nil {
 			t.Fatal("nonfinite generation value accepted")
 		}
 	}
@@ -206,7 +209,7 @@ func TestXiaomiResponseFailures(t *testing.T) {
 		t.Run(label, func(t *testing.T) {
 			model := xiaomiFixture(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
 			key := "key"
-			if response, err := model.ChatWithMessages("mimo", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: &key}, nil, nil); err == nil || response != nil || strings.Contains(err.Error(), "private-secret") {
+			if response, err := model.ChatWithMessages(t.Context(), "mimo", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: &key}, nil, nil); err == nil || response != nil || strings.Contains(err.Error(), "private-secret") {
 				t.Fatal(response, err)
 			}
 		})
@@ -218,7 +221,7 @@ func TestXiaomiResponseFailures(t *testing.T) {
 				fmt.Fprint(w, "private-secret")
 			})
 			key := "key"
-			if _, err := model.ChatWithMessages("mimo", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: &key}, nil, nil); err == nil || !strings.Contains(err.Error(), fmt.Sprint(status)) || strings.Contains(err.Error(), "private-secret") {
+			if _, err := model.ChatWithMessages(t.Context(), "mimo", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: &key}, nil, nil); err == nil || !strings.Contains(err.Error(), fmt.Sprint(status)) || strings.Contains(err.Error(), "private-secret") {
 				t.Fatal(err)
 			}
 		})
@@ -244,7 +247,7 @@ func TestXiaomiStreamFailures(t *testing.T) {
 				fmt.Fprint(w, body)
 			})
 			key, done := "key", false
-			err := model.ChatStreamlyWithSender("mimo", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: &key}, nil, nil, func(c, r *string) error {
+			err := model.ChatStreamlyWithSender(t.Context(), "mimo", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: &key}, nil, nil, func(c, r *string) error {
 				done = done || c != nil && *c == "[DONE]"
 				return nil
 			})
@@ -286,11 +289,11 @@ func TestXiaomiCancellationAndSenderDrain(t *testing.T) {
 			}
 			go func() {
 				if mode == "nonstream" {
-					_, err := model.ChatWithMessages("mimo", []Message{{Role: "user", Content: "q"}}, api, nil, nil)
+					_, err := model.ChatWithMessages(ctx, "mimo", []Message{{Role: "user", Content: "q"}}, api, nil, nil)
 					result <- err
 					return
 				}
-				result <- model.ChatStreamlyWithSender("mimo", []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(c, r *string) error {
+				result <- model.ChatStreamlyWithSender(ctx, "mimo", []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(c, r *string) error {
 					if mode == "sender-error" {
 						return sentinel
 					}
@@ -330,15 +333,18 @@ func TestXiaomiRejectsRedirectAndUnsupportedCapabilities(t *testing.T) {
 	})
 	name, key := "mimo", "key"
 	api := &APIConfig{APIKey: &key}
-	if _, err := model.ChatWithMessages(name, []Message{{Role: "user", Content: "q"}}, api, nil, nil); err == nil || targetCalls.Load() != 0 {
+	if _, err := model.ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: "q"}}, api, nil, nil); err == nil || targetCalls.Load() != 0 {
 		t.Fatal("redirect followed", err, targetCalls.Load())
 	}
 	for _, run := range []func() error{
-		func() error { _, err := model.Embed(&name, []string{"q"}, api, nil, nil); return err },
-		func() error { _, err := model.Rerank(&name, "q", []string{"d"}, api, nil, nil); return err },
-		func() error { _, err := discoveredModelNames(model.ListModels(api)); return err },
-		func() error { _, err := model.Balance(api); return err },
-		func() error { return model.CheckConnection(api) },
+		func() error { _, err := model.Embed(t.Context(), &name, []string{"q"}, api, nil, nil); return err },
+		func() error {
+			_, err := model.Rerank(t.Context(), &name, "q", []string{"d"}, api, nil, nil)
+			return err
+		},
+		func() error { _, err := discoveredModelNames(model.ListModels(t.Context(), api)); return err },
+		func() error { _, err := model.Balance(t.Context(), api); return err },
+		func() error { return model.CheckConnection(t.Context(), api) },
 	} {
 		if err := run(); !errors.Is(err, ErrUnsupportedCapability) {
 			t.Fatal("capability did not fail explicitly", err)
@@ -384,12 +390,12 @@ func TestXiaomiExplicitToolChoiceAndRejectedReplies(t *testing.T) {
 		}
 		io.WriteString(w, `{"choices":[{"message":{"tool_calls":[{"id":"first","function":{"name":"query","arguments":"{"}}]},"finish_reason":"tool_calls"}]}`)
 	})
-	if reply, err := model.ChatWithMessages("mimo-v2.5", messages, api, config, nil); err == nil || reply != nil {
+	if reply, err := model.ChatWithMessages(t.Context(), "mimo-v2.5", messages, api, config, nil); err == nil || reply != nil {
 		t.Fatal("invalid JSON arguments were accepted")
 	}
 	old := []map[string]any{{"id": "stale"}}
 	config.ToolCallsResult = &old
-	if err := model.ChatStreamlyWithSender("mimo-v2.5", messages, api, config, nil, func(*string, *string) error { t.Fatal("truncated response delivered"); return nil }); err == nil || len(old) != 0 {
+	if err := model.ChatStreamlyWithSender(t.Context(), "mimo-v2.5", messages, api, config, nil, func(*string, *string) error { t.Fatal("truncated response delivered"); return nil }); err == nil || len(old) != 0 {
 		t.Fatal("truncated response accepted or previous tool calls remained")
 	}
 }

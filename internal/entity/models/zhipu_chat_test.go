@@ -35,12 +35,12 @@ func TestZhipuUsageAndThinkingAreRequestScoped(t *testing.T) {
 			}))
 			defer server.Close()
 			vllm := NewVLLMModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat/completions"})
-			vReply, vErr := vllm.ChatWithMessages("vllm-test", []Message{{Role: "user", Content: "hello"}}, &APIConfig{}, &ChatConfig{Thinking: &tc.thinking}, nil)
+			vReply, vErr := vllm.ChatWithMessages(t.Context(), "vllm-test", []Message{{Role: "user", Content: "hello"}}, &APIConfig{}, &ChatConfig{Thinking: &tc.thinking}, nil)
 			if tc.fail && (vErr == nil || vReply != nil) || !tc.fail && (vErr != nil || vReply == nil || !reflect.DeepEqual(vReply.Usage, tc.want)) {
 				t.Fatal("unexpected vllm usage", vReply, vErr)
 			}
 			driver := NewZhipuAIModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat/completions"})
-			reply, err := driver.ChatWithMessages("glm-test", []Message{{Role: "user", Content: "hello"}}, &APIConfig{APIKey: stringPtr("fixture")}, &ChatConfig{Thinking: &tc.thinking}, nil)
+			reply, err := driver.ChatWithMessages(t.Context(), "glm-test", []Message{{Role: "user", Content: "hello"}}, &APIConfig{APIKey: stringPtr("fixture")}, &ChatConfig{Thinking: &tc.thinking}, nil)
 			if tc.fail {
 				if err == nil || reply != nil {
 					t.Fatal("malformed provider reply accepted", reply)
@@ -81,7 +81,7 @@ func TestZhipuAndVLLMStreamUsage(t *testing.T) {
 			for _, driver := range []ModelDriver{NewZhipuAIModel(endpoint, suffix), NewVLLMModel(endpoint, suffix)} {
 				config := &ChatConfig{UsageResult: &TokenUsage{TotalTokens: 99}}
 				var result []string
-				err := driver.ChatStreamlyWithSender("chat-test", []Message{{Role: "user", Content: "hello"}}, &APIConfig{APIKey: stringPtr("fixture")}, config, nil, func(content, reasoning *string) error {
+				err := driver.ChatStreamlyWithSender(t.Context(), "chat-test", []Message{{Role: "user", Content: "hello"}}, &APIConfig{APIKey: stringPtr("fixture")}, config, nil, func(content, reasoning *string) error {
 					if content == nil || reasoning != nil {
 						return fmt.Errorf("unexpected delta")
 					}

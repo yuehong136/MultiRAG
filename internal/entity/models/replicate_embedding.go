@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,7 +11,9 @@ import (
 
 // Embed supports Replicate's text/text_batch prediction schema. Model-specific
 // schemas with other input fields require a separate adapter.
-func (r *ReplicateModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (r *ReplicateModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	if len(texts) == 0 {
 		return []EmbeddingData{}, nil
 	}
@@ -24,7 +27,7 @@ func (r *ReplicateModel) Embed(name *string, texts []string, api *APIConfig, con
 	if dimension < 0 {
 		return nil, fmt.Errorf("replicate: dimension must be non-negative")
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	endpoint, version, err := r.predictionEndpoint(*name, local)
 	if err != nil {

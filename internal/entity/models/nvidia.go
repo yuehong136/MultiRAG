@@ -46,7 +46,9 @@ func nvidiaChatBody(name string, messages []Message, config *ChatConfig, stream 
 	return body, nil
 }
 
-func (n *NVIDIAModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (n *NVIDIAModel) Embed(parent context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(parent)
+
 	inputType := "query"
 	if config != nil && !config.Query {
 		inputType = "passage"
@@ -69,7 +71,9 @@ func (n *NVIDIAModel) Embed(name *string, texts []string, api *APIConfig, config
 }
 
 // Rerank uses NIM's query/passages payload and preserves raw logit scores.
-func (n *NVIDIAModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (n *NVIDIAModel) Rerank(parent context.Context, name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	api = api.withContext(parent)
+
 	top, err := RerankTopN(len(texts), config)
 	if err != nil {
 		return nil, err

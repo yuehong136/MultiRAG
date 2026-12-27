@@ -239,7 +239,7 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 	t.Run("email-service-login", func(t *testing.T) {
 		oldToken, create, date := readCreation("foreign")
 		before := time.Now()
-		user, code, err := svc.LoginByEmail(&service.EmailLoginRequest{Email: "foreign@time.invalid", Password: cipher(password)})
+		user, code, err := svc.LoginByEmail(t.Context(), &service.EmailLoginRequest{Email: "foreign@time.invalid", Password: cipher(password)})
 		if err != nil || code != common.CodeSuccess || user == nil {
 			t.Fatal("email login failed")
 		}
@@ -259,7 +259,7 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 			if got.code == 0 || got.token != "" || snapshot(id) != old || writes(id) != n {
 				t.Fatal("failed HTTP login mutated user")
 			}
-			if user, code, err := svc.LoginByEmail(&service.EmailLoginRequest{Email: id + "@time.invalid", Password: cipher(input)}); err == nil || code == 0 || user != nil || snapshot(id) != old || writes(id) != n {
+			if user, code, err := svc.LoginByEmail(t.Context(), &service.EmailLoginRequest{Email: id + "@time.invalid", Password: cipher(input)}); err == nil || code == 0 || user != nil || snapshot(id) != old || writes(id) != n {
 				t.Fatal("failed email login mutated user")
 			}
 		}
@@ -277,7 +277,7 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 		if got.code != int(common.CodeForbidden) || snapshot("owner") != old || writes("owner") != n {
 			t.Fatal("disabled password login mutated user")
 		}
-		if user, code, err := svc.LoginByEmail(&service.EmailLoginRequest{Email: "owner@time.invalid", Password: cipher(password)}); err == nil || code != common.CodeForbidden || user != nil || snapshot("owner") != old {
+		if user, code, err := svc.LoginByEmail(t.Context(), &service.EmailLoginRequest{Email: "owner@time.invalid", Password: cipher(password)}); err == nil || code != common.CodeForbidden || user != nil || snapshot("owner") != old {
 			t.Fatal("disabled email login mutated user")
 		}
 		server.GetConfig().Authentication.DisablePasswordLogin = false
@@ -291,7 +291,7 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 		if got.code != int(common.CodeServerError) || got.token != "" || snapshot("write-fail") != old || writes("write-fail") != n {
 			t.Fatal("failed database login partially persisted")
 		}
-		if user, code, err := svc.LoginByEmail(&service.EmailLoginRequest{Email: "write-fail@time.invalid", Password: cipher(password)}); err == nil || code != common.CodeServerError || user != nil || snapshot("write-fail") != old || writes("write-fail") != n {
+		if user, code, err := svc.LoginByEmail(t.Context(), &service.EmailLoginRequest{Email: "write-fail@time.invalid", Password: cipher(password)}); err == nil || code != common.CodeServerError || user != nil || snapshot("write-fail") != old || writes("write-fail") != n {
 			t.Fatal("failed email database login partially persisted")
 		}
 	})

@@ -179,9 +179,9 @@ func (m *ModelProviderService) registeredModelDefinition(provider *models.Provid
 	return modelInfoWithTenantExtra(definition, stored)
 }
 
-func (m *ModelProviderService) userInstanceChatModel(providerName, instanceName, modelName, userID string, apiConfig *models.APIConfig, config *models.ChatConfig) (*models.ChatModel, common.ErrorCode, error) {
+func (m *ModelProviderService) userInstanceChatModel(ctx context.Context, providerName, instanceName, modelName, userID string, apiConfig *models.APIConfig, config *models.ChatConfig) (*models.ChatModel, common.ErrorCode, error) {
 	if apiConfig != nil && apiConfig.RegisteredModelID != "" {
-		driver, resolved, code, err := m.userInferenceModel(providerName, instanceName, modelName, userID, entity.ModelTypeChat, apiConfig)
+		driver, resolved, code, err := m.userInferenceModel(ctx, providerName, instanceName, modelName, userID, entity.ModelTypeChat, apiConfig)
 		if err != nil {
 			return nil, code, err
 		}
@@ -197,11 +197,11 @@ func (m *ModelProviderService) userInstanceChatModel(providerName, instanceName,
 		if providerName != "" || instanceName != "" || modelName != "" || *apiConfig.ModelID <= 0 {
 			return nil, common.CodeBadRequest, fmt.Errorf("select a positive model_id exclusively")
 		}
-		tenantID, err := activeOwnedModelTenant(mediaContext(apiConfig), userID)
+		tenantID, err := activeOwnedModelTenant(ctx, userID)
 		if err != nil {
 			return nil, common.CodeNotFound, err
 		}
-		bound, err := m.GetChatModelByIDWithContext(mediaContext(apiConfig), tenantID, fmt.Sprint(*apiConfig.ModelID))
+		bound, err := m.GetChatModelByIDWithContext(ctx, tenantID, fmt.Sprint(*apiConfig.ModelID))
 		if err != nil {
 			return nil, common.CodeNotFound, err
 		}
@@ -220,19 +220,19 @@ func (m *ModelProviderService) userInstanceChatModel(providerName, instanceName,
 			return nil, common.CodeBadRequest, fmt.Errorf("invalid model identifier")
 		}
 	}
-	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRoleWithContext(ctx, userID, "owner")
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
 	if len(tenants) == 0 {
 		return nil, common.CodeNotFound, fmt.Errorf("user has no tenants")
 	}
-	bound, err := m.GetChatModelWithContext(mediaContext(apiConfig), tenants[0].TenantID, modelName+"@"+instanceName+"@"+providerName)
+	bound, err := m.GetChatModelWithContext(ctx, tenants[0].TenantID, modelName+"@"+instanceName+"@"+providerName)
 	if err != nil {
 		return nil, common.CodeDataError, err
 	}
 	if apiConfig != nil {
-		bound.APIConfig.Context = apiConfig.Context
+		bound.APIConfig.Context = ctx
 	}
 	if config != nil {
 		selected := *config
@@ -282,8 +282,8 @@ func normalizeCustomModelTypes(primary string, declared []string) ([]string, err
 }
 
 // PrepareUserChatModel resolves tenant authorization and credentials without provider IO.
-func (m *ModelProviderService) PrepareUserChatModel(provider, instance, name, user string, api *models.APIConfig, config *models.ChatConfig, usage *common.ModelUsage) (*models.ChatModel, common.ErrorCode, error) {
-	bound, code, err := m.userInstanceChatModel(provider, instance, name, user, api, config)
+func (m *ModelProviderService) PrepareUserChatModel(ctx context.Context, provider, instance, name, user string, api *models.APIConfig, config *models.ChatConfig, usage *common.ModelUsage) (*models.ChatModel, common.ErrorCode, error) {
+	bound, code, err := m.userInstanceChatModel(ctx, provider, instance, name, user, api, config)
 	if err == nil && usage != nil {
 		usage.UserID, usage.Type = user, "chat"
 		usage.ModelName = *bound.ModelName

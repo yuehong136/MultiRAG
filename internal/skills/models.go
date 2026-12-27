@@ -67,7 +67,7 @@ func (m *LegacyModels) Embed(ctx context.Context, tenant string, id int64, texts
 	}
 	bound := models.NewEmbeddingModel(driver, &name, c)
 	bound.EmbeddingConfig = &models.EmbeddingConfig{Query: query}
-	data, e := bound.Embed(texts)
+	data, e := bound.Embed(ctx, texts)
 	if e != nil {
 		return nil, fault(503, "EMBEDDING_FAILED")
 	}

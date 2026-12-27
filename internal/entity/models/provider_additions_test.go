@@ -96,13 +96,13 @@ func TestAddedProvidersChatAndStreaming(t *testing.T) {
 			maxTokens, temperature, topP, thinking, stream, effort := 128, 0.0, 0.8, true, true, "high"
 			config := &ChatConfig{MaxTokens: &maxTokens, Temperature: &temperature, TopP: &topP, Thinking: &thinking, Stream: &stream, Effort: &effort}
 			messages := []Message{{Role: "system", Content: "rules"}, {Role: "assistant", Content: "prior"}, {Role: "user", Content: "question"}}
-			response, err := driver.ChatWithMessages("model", messages, addedProviderAPI(), config, nil)
+			response, err := driver.ChatWithMessages(t.Context(), "model", messages, addedProviderAPI(), config, nil)
 			if err != nil || response == nil || response.Answer == nil || *response.Answer != "answer" || response.ReasoningContent == nil || *response.ReasoningContent != "trace" {
 				t.Fatalf("chat: %#v %v", response, err)
 			}
 			stream = false // Entry point must still send stream=true.
 			var events []string
-			err = driver.ChatStreamlyWithSender("model", messages, addedProviderAPI(), config, nil, func(answer, reasoning *string) error {
+			err = driver.ChatStreamlyWithSender(t.Context(), "model", messages, addedProviderAPI(), config, nil, func(answer, reasoning *string) error {
 				if reasoning != nil {
 					events = append(events, "r:"+*reasoning)
 				}
@@ -156,7 +156,7 @@ func TestAddedProvidersStreamFailureAndCancellation(t *testing.T) {
 				api.Context = ctx
 				marker := errors.New("sender failure")
 				done := false
-				err := driver.ChatStreamlyWithSender("model", []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(answer, reasoning *string) error {
+				err := driver.ChatStreamlyWithSender(ctx, "model", []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(answer, reasoning *string) error {
 					if answer != nil && *answer == "[DONE]" {
 						done = true
 					}
@@ -243,7 +243,7 @@ func TestAddedProviderEmbeddingsBatchesAndQuery(t *testing.T) {
 				}
 				name := "solar-embedding-1-large-passage"
 				config := &EmbeddingConfig{Dimension: 2, Query: query}
-				data, err := driver.Embed(&name, texts, addedProviderAPI(), config, nil)
+				data, err := driver.Embed(t.Context(), &name, texts, addedProviderAPI(), config, nil)
 				if err != nil || len(data) != 65 || calls.Load() != 3 {
 					t.Fatal(len(data), err, calls.Load())
 				}
@@ -267,7 +267,7 @@ func TestAddedProviderEmbeddingFailures(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%d", provider, i), func(t *testing.T) {
 				server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, payload) })
 				driver := addedProviderDriver(t, provider, server.URL)
-				data, err := driver.Embed(addedProviderName("model"), []string{"a"}, addedProviderAPI(), &EmbeddingConfig{Dimension: 1}, nil)
+				data, err := driver.Embed(t.Context(), addedProviderName("model"), []string{"a"}, addedProviderAPI(), &EmbeddingConfig{Dimension: 1}, nil)
 				if err == nil || data != nil {
 					t.Fatal("malformed embeddings accepted", data, err)
 				}
@@ -277,7 +277,7 @@ func TestAddedProviderEmbeddingFailures(t *testing.T) {
 			server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprint(w, `{"data":[{"index":0,"embedding":[0]},{"index":0,"embedding":[0]}],"embeddings":{"float":[[0]]}}`)
 			})
-			data, err := addedProviderDriver(t, provider, server.URL).Embed(addedProviderName("model"), []string{"a", "b"}, addedProviderAPI(), nil, nil)
+			data, err := addedProviderDriver(t, provider, server.URL).Embed(t.Context(), addedProviderName("model"), []string{"a", "b"}, addedProviderAPI(), nil, nil)
 			if err == nil || data != nil {
 				t.Fatal(data, err)
 			}
@@ -296,7 +296,7 @@ func TestAddedProviderValidationAndIsolation(t *testing.T) {
 				t.Fatal(err)
 			}
 			urls["default"] = "http://127.0.0.1:1"
-			if _, err := discoveredModelNames(driver.ListModels(addedProviderAPI())); err == nil {
+			if _, err := discoveredModelNames(driver.ListModels(t.Context(), addedProviderAPI())); err == nil {
 				t.Fatal("HTTP failure accepted")
 			}
 			if provider != "BaiChuan" && calls.Load() != 1 {
@@ -304,10 +304,10 @@ func TestAddedProviderValidationAndIsolation(t *testing.T) {
 			}
 			calls.Store(0)
 			for _, api := range []*APIConfig{nil, {}, {APIKey: addedProviderName(" ")}, {APIKey: addedProviderName("fixture-key"), Region: addedProviderName("unknown")}} {
-				if _, err := discoveredModelNames(driver.ListModels(api)); err == nil {
+				if _, err := discoveredModelNames(driver.ListModels(t.Context(), api)); err == nil {
 					t.Fatal("invalid configuration accepted")
 				}
-				if _, err := driver.ChatWithMessages("model", []Message{{Role: "user", Content: "q"}}, api, nil, nil); err == nil {
+				if _, err := driver.ChatWithMessages(t.Context(), "model", []Message{{Role: "user", Content: "q"}}, api, nil, nil); err == nil {
 					t.Fatal("invalid chat configuration accepted")
 				}
 			}
@@ -315,12 +315,12 @@ func TestAddedProviderValidationAndIsolation(t *testing.T) {
 				t.Fatal("invalid config reached provider", calls.Load())
 			}
 			if provider == "Cohere" || provider == "BaiChuan" || provider == "Upstage" {
-				data, err := driver.Embed(nil, nil, nil, nil, nil)
+				data, err := driver.Embed(t.Context(), nil, nil, nil, nil, nil)
 				if err != nil || data == nil || len(data) != 0 {
 					t.Fatal(data, err)
 				}
 				for _, config := range []*EmbeddingConfig{nil, {Dimension: -1}} {
-					if _, err := driver.Embed(nil, []string{"a"}, addedProviderAPI(), config, nil); err == nil {
+					if _, err := driver.Embed(t.Context(), nil, []string{"a"}, addedProviderAPI(), config, nil); err == nil {
 						t.Fatal("missing model accepted")
 					}
 				}
@@ -345,7 +345,7 @@ func TestCoHereRerankStrictContract(t *testing.T) {
 				}
 				json.NewEncoder(w).Encode(map[string]any{"results": results})
 			})
-			response, err := addedProviderDriver(t, "Cohere", server.URL).Rerank(addedProviderName("model"), "q", []string{"a", "b"}, addedProviderAPI(), config, nil)
+			response, err := addedProviderDriver(t, "Cohere", server.URL).Rerank(t.Context(), addedProviderName("model"), "q", []string{"a", "b"}, addedProviderAPI(), config, nil)
 			if err != nil || response == nil {
 				t.Fatal(response, err)
 			}
@@ -357,7 +357,7 @@ func TestCoHereRerankStrictContract(t *testing.T) {
 	for i, payload := range []string{`{}`, `{"results":[{"index":0}]}`, `{"results":[{"index":0,"relevance_score":null}]}`, `{"results":[{"index":0,"relevance_score":0},{"index":0,"relevance_score":1}]}`, `{"results":[{"index":2,"relevance_score":0}]}`, `{"results":[{"index":0,"relevance_score":1e999}]}`} {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, payload) })
-			response, err := addedProviderDriver(t, "Cohere", server.URL).Rerank(addedProviderName("model"), "q", []string{"a"}, addedProviderAPI(), nil, nil)
+			response, err := addedProviderDriver(t, "Cohere", server.URL).Rerank(t.Context(), addedProviderName("model"), "q", []string{"a"}, addedProviderAPI(), nil, nil)
 			if err == nil || response != nil {
 				t.Fatal(response, err)
 			}
@@ -392,7 +392,7 @@ func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
 				}
 			})
 			driver := addedProviderDriver(t, provider, server.URL)
-			names, err := discoveredModelNames(driver.ListModels(addedProviderAPI()))
+			names, err := discoveredModelNames(driver.ListModels(t.Context(), addedProviderAPI()))
 			expected := []string{"first", "second"}
 			if provider == "Fish Audio" {
 				expected = []string{"voice", "id2"}
@@ -400,16 +400,16 @@ func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(names, expected) {
 				t.Fatal(names, err)
 			}
-			if err := driver.CheckConnection(addedProviderAPI()); err != nil {
+			if err := driver.CheckConnection(t.Context(), addedProviderAPI()); err != nil {
 				t.Fatal(err)
 			}
 			if provider == "Fish Audio" {
-				balance, err := driver.Balance(addedProviderAPI())
+				balance, err := driver.Balance(t.Context(), addedProviderAPI())
 				if err != nil || balance["credit"] != float64(0) {
 					t.Fatal(balance, err)
 				}
 			} else {
-				if _, err := driver.Balance(addedProviderAPI()); err == nil {
+				if _, err := driver.Balance(t.Context(), addedProviderAPI()); err == nil {
 					t.Fatal("unsupported balance succeeded")
 				}
 			}
@@ -420,7 +420,7 @@ func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/bad-list-%d", provider, i), func(t *testing.T) {
 				server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, payload) })
 				driver := addedProviderDriver(t, provider, server.URL)
-				if names, err := discoveredModelNames(driver.ListModels(addedProviderAPI())); err == nil || names != nil {
+				if names, err := discoveredModelNames(driver.ListModels(t.Context(), addedProviderAPI())); err == nil || names != nil {
 					t.Fatal(names, err)
 				}
 			})
@@ -429,7 +429,7 @@ func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
 	for _, payload := range []string{`{"items":[]}`, `{"items":[{},null,{"_id":" ","title":" "}]}`} {
 		t.Run("FishAudio/empty/"+payload, func(t *testing.T) {
 			server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, payload) })
-			rows, err := addedProviderDriver(t, "Fish Audio", server.URL).ListModels(addedProviderAPI())
+			rows, err := addedProviderDriver(t, "Fish Audio", server.URL).ListModels(t.Context(), addedProviderAPI())
 			if err != nil || rows == nil || len(rows) != 0 {
 				t.Fatal(rows, err)
 			}
@@ -437,14 +437,14 @@ func TestAddedProviderDiscoveryAndBalance(t *testing.T) {
 	}
 	t.Run("repeated Cohere page", func(t *testing.T) {
 		server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"models":[],"next_page_token":"loop"}`) })
-		if _, err := addedProviderDriver(t, "Cohere", server.URL).ListModels(addedProviderAPI()); err == nil {
+		if _, err := addedProviderDriver(t, "Cohere", server.URL).ListModels(t.Context(), addedProviderAPI()); err == nil {
 			t.Fatal("unbounded pagination")
 		}
 	})
 	for _, payload := range []string{`{}`, `null`, `{"credit":null}`, `{"credit":"0"}`, `{"credit":1e999}`, `{"credit":0,"error":{}}`} {
 		t.Run("bad balance "+payload, func(t *testing.T) {
 			server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, payload) })
-			if balance, err := addedProviderDriver(t, "Fish Audio", server.URL).Balance(addedProviderAPI()); err == nil || balance != nil {
+			if balance, err := addedProviderDriver(t, "Fish Audio", server.URL).Balance(t.Context(), addedProviderAPI()); err == nil || balance != nil {
 				t.Fatal(balance, err)
 			}
 		})
@@ -464,7 +464,7 @@ func TestAddedProvidersConcurrentConfiguration(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			if _, err := driver.Embed(&name, []string{"a"}, addedProviderAPI(), &EmbeddingConfig{Query: i%2 == 0}, nil); err != nil {
+			if _, err := driver.Embed(t.Context(), &name, []string{"a"}, addedProviderAPI(), &EmbeddingConfig{Query: i%2 == 0}, nil); err != nil {
 				t.Error(err)
 			}
 		}(i)
@@ -482,7 +482,7 @@ func TestCoHereLargeStreamChunk(t *testing.T) {
 		fmt.Fprintf(w, "data: %s\n\ndata: {\"type\":\"message-end\"}\n\n", data)
 	})
 	var got strings.Builder
-	err := addedProviderDriver(t, "Cohere", server.URL).ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, addedProviderAPI(), nil, nil, func(answer, reasoning *string) error {
+	err := addedProviderDriver(t, "Cohere", server.URL).ChatStreamlyWithSender(t.Context(), "m", []Message{{Role: "user", Content: "q"}}, addedProviderAPI(), nil, nil, func(answer, reasoning *string) error {
 		if answer != nil && *answer != "[DONE]" {
 			got.WriteString(*answer)
 		}
@@ -534,7 +534,7 @@ func TestAddedProviderEmbeddingPartialFailureAndCancellation(t *testing.T) {
 				})
 				api := addedProviderAPI()
 				api.Context = ctx
-				data, err := addedProviderDriver(t, provider, server.URL).Embed(addedProviderName("model"), make([]string, 33), api, nil, nil)
+				data, err := addedProviderDriver(t, provider, server.URL).Embed(ctx, addedProviderName("model"), make([]string, 33), api, nil, nil)
 				if data != nil || err == nil {
 					t.Fatal("partial or canceled result exposed", data, err)
 				}
@@ -563,7 +563,7 @@ func TestCoHereChatProviderErrorIsNotAnAnswer(t *testing.T) {
 			driver := addedProviderDriver(t, "Cohere", server.URL)
 			if stream {
 				done := false
-				err := driver.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, addedProviderAPI(), nil, nil, func(answer, reasoning *string) error {
+				err := driver.ChatStreamlyWithSender(t.Context(), "m", []Message{{Role: "user", Content: "q"}}, addedProviderAPI(), nil, nil, func(answer, reasoning *string) error {
 					if answer != nil && *answer == "[DONE]" {
 						done = true
 					}
@@ -573,7 +573,7 @@ func TestCoHereChatProviderErrorIsNotAnAnswer(t *testing.T) {
 					t.Fatal(err, done)
 				}
 			} else {
-				if response, err := driver.ChatWithMessages("m", []Message{{Role: "user", Content: "q"}}, addedProviderAPI(), nil, nil); err == nil || response != nil {
+				if response, err := driver.ChatWithMessages(t.Context(), "m", []Message{{Role: "user", Content: "q"}}, addedProviderAPI(), nil, nil); err == nil || response != nil {
 					t.Fatal(response, err)
 				}
 			}
@@ -586,16 +586,16 @@ func TestAddedProviderUnsupportedCapabilities(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			server := addedProviderServer(t, func(w http.ResponseWriter, r *http.Request) { t.Error("unsupported operation reached provider") })
 			driver := addedProviderDriver(t, provider, server.URL)
-			if response, err := driver.Rerank(addedProviderName("m"), "q", []string{"a"}, addedProviderAPI(), nil, nil); err == nil || response != nil {
+			if response, err := driver.Rerank(t.Context(), addedProviderName("m"), "q", []string{"a"}, addedProviderAPI(), nil, nil); err == nil || response != nil {
 				t.Fatal(response, err)
 			}
 			if provider == "Fish Audio" || provider == "StepFun" {
-				if response, err := driver.Embed(addedProviderName("m"), []string{"a"}, addedProviderAPI(), nil, nil); err == nil || response != nil {
+				if response, err := driver.Embed(t.Context(), addedProviderName("m"), []string{"a"}, addedProviderAPI(), nil, nil); err == nil || response != nil {
 					t.Fatal(response, err)
 				}
 			}
 			if provider == "Fish Audio" {
-				if err := driver.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, addedProviderAPI(), nil, nil, func(*string, *string) error { t.Error("unsupported stream emitted data"); return nil }); err == nil {
+				if err := driver.ChatStreamlyWithSender(t.Context(), "m", []Message{{Role: "user", Content: "q"}}, addedProviderAPI(), nil, nil, func(*string, *string) error { t.Error("unsupported stream emitted data"); return nil }); err == nil {
 					t.Fatal("unsupported stream succeeded")
 				}
 			}

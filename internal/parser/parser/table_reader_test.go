@@ -59,7 +59,7 @@ func TestTableReaderXLSXTypedCells(t *testing.T) {
 		t.Fatal(err)
 	}
 	parser.(*XLSXParser).ConfigureFromSetup(map[string]any{"output_format": "json", "parse_method": "DeepDOC", "column_mode": "auto", "column_roles": map[string]any{"code": "indexing", "code_3": "metadata"}})
-	result := parser.ParseWithResult("source.xlsx", workbook)
+	result := parser.ParseWithResult(t.Context(), "source.xlsx", workbook)
 	want := []map[string]any{
 		{"text": "- code: 001\n- Column_2: false\n- code_2: 3.25", "doc_type_kwd": "text", "chunk_data": map[string]any{"Column_2": false, "code_3": int64(0), "code_2": 3.25}, "__table_row_key__": "1:4"},
 		{"text": "Row 6", "doc_type_kwd": "text", "chunk_data": map[string]any{"code_3": "private"}, "__table_row_key__": "1:6"},
@@ -73,7 +73,7 @@ func TestTableReaderXLSXTypedCells(t *testing.T) {
 func TestTableReaderXLSXSparseBounds(t *testing.T) {
 	p := NewXLSXParser()
 	p.ConfigureFromSetup(map[string]any{"output_format": "json", "column_mode": "manual"})
-	ok := p.ParseWithResult("edge.xlsx", tableWorkbook(t, `<row><c r="XFD1" t="str"><v>edge</v></c></row><row r="1048576"><c r="XFD1048576"><v>2</v></c></row>`))
+	ok := p.ParseWithResult(t.Context(), "edge.xlsx", tableWorkbook(t, `<row><c r="XFD1" t="str"><v>edge</v></c></row><row r="1048576"><c r="XFD1048576"><v>2</v></c></row>`))
 	if ok.Err != nil || len(ok.JSON) != 1 || ok.JSON[0]["__table_row_key__"] != "0:1048575" || ok.JSON[0]["text"] != "- edge: 2" {
 		t.Fatalf("final legal cell = %#v, %v", ok.JSON, ok.Err)
 	}
@@ -84,7 +84,7 @@ func TestTableReaderXLSXSparseBounds(t *testing.T) {
 		`<row r="2"><c r="A2"/><c r="A2"/></row>`,
 		`<row r="2"><c r="A2" t="s"><v>12</v></c></row>`,
 	} {
-		got := p.ParseWithResult("invalid.xlsx", tableWorkbook(t, `<row><c t="str"><v>header</v></c></row>`+invalid))
+		got := p.ParseWithResult(t.Context(), "invalid.xlsx", tableWorkbook(t, `<row><c t="str"><v>header</v></c></row>`+invalid))
 		if got.Err == nil || len(got.JSON) != 0 {
 			t.Fatalf("unexpected result for %s: %+v", invalid, got)
 		}
@@ -106,11 +106,11 @@ func TestTableReaderDelimitedPositions(t *testing.T) {
 			sep = "\t"
 			body = strings.ReplaceAll(body, ",", sep)
 		}
-		r := p.ParseWithResult(name, []byte(body))
+		r := p.ParseWithResult(t.Context(), name, []byte(body))
 		if r.Err != nil || r.OutputFormat != "json" || len(r.JSON) != 2 || r.JSON[0]["__table_row_key__"] != "0:3" || r.JSON[1]["__table_row_key__"] != "0:5" || r.JSON[0]["text"] != "- code: 001" || !reflect.DeepEqual(r.JSON[0]["chunk_data"], map[string]any{"code": "001", "private": "two\nlines"}) {
 			t.Fatalf("delimited rows: %#v, %v", r.JSON, r.Err)
 		}
-		if invalid := p.ParseWithResult(name, []byte(strings.Repeat(sep, maxTableColumns))); invalid.Err == nil {
+		if invalid := p.ParseWithResult(t.Context(), name, []byte(strings.Repeat(sep, maxTableColumns))); invalid.Err == nil {
 			t.Fatal("accepted excessive column span")
 		}
 	}
@@ -121,13 +121,13 @@ func TestTableReaderPreservesOrdinaryAndExternalModes(t *testing.T) {
 	p.ConfigureFromSetup(map[string]any{"output_format": "json", "column_mode": "auto"})
 	for _, setup := range []map[string]any{{"output_format": "json"}, {"output_format": "html", "column_mode": "manual"}} {
 		p.ConfigureFromSetup(setup)
-		got := p.ParseWithResult("source.csv", []byte("a\nb"))
+		got := p.ParseWithResult(t.Context(), "source.csv", []byte("a\nb"))
 		if got.Err != nil || got.OutputFormat != "html" || len(got.JSON) != 0 || !strings.Contains(got.HTML, "<td>b</td>") {
 			t.Fatalf("unexpected generic CSV: %+v", got)
 		}
 	}
 	p.ConfigureFromSetup(map[string]any{"output_format": "json", "column_mode": "auto", "parse_method": "TCADP parser"})
-	if got := p.ParseWithResult("source.csv", []byte("a\nb")); got.Err == nil || len(got.JSON) != 0 {
+	if got := p.ParseWithResult(t.Context(), "source.csv", []byte("a\nb")); got.Err == nil || len(got.JSON) != 0 {
 		t.Fatalf("TCADP unexpectedly used local projection: %+v", got)
 	}
 }

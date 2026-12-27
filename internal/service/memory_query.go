@@ -328,7 +328,7 @@ func (s *MemoryService) memoryMessageDenseExpr(ctx context.Context, question str
 	if err != nil {
 		return nil, err
 	}
-	embeddings, err := model.Embed([]string{question})
+	embeddings, err := model.Embed(ctx, []string{question})
 	if err != nil {
 		return nil, err
 	}

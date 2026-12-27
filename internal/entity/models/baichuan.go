@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"fmt"
 
 	"multirag/internal/common"
@@ -13,15 +14,17 @@ func NewBaichuanModel(baseURL map[string]string, suffix URLSuffix) *BaichuanMode
 	return &BaichuanModel{newOpenAIChatDriver(baseURL, suffix, "BaiChuan", openAIChatBody)}
 }
 
-func (b *BaichuanModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (b *BaichuanModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	return embedHTTPWithConfig(b.httpClient, b.BaseURL, b.URLSuffix.Embedding, name, texts, api, config)
 }
 
-func (b *BaichuanModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
+func (b *BaichuanModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
 	return nil, fmt.Errorf("baichuan: model discovery is unsupported")
 }
 
-func (b *BaichuanModel) CheckConnection(api *APIConfig) error {
+func (b *BaichuanModel) CheckConnection(ctx context.Context, api *APIConfig) error {
 	return fmt.Errorf("baichuan: connection checking is unsupported")
 }
 

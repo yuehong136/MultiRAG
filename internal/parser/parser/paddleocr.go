@@ -31,7 +31,7 @@ func ParsePaddleOCRImage(ctx context.Context, data []byte) (string, error) {
 		algo = "PaddleOCR-VL"
 	}
 	driver := models.NewPaddleOCRModel(map[string]string{"default": base}, models.URLSuffix{OCR: "/api/v2/ocr/jobs"})
-	resp, err := driver.OCRFile(&algo, data, &models.APIConfig{APIKey: &token, Context: ctx}, &models.OCRConfig{Algorithm: algo}, nil)
+	resp, err := driver.OCRFile(ctx, &algo, data, &models.APIConfig{APIKey: &token, Context: ctx}, &models.OCRConfig{Algorithm: algo}, nil)
 	if err != nil {
 		return "", err
 	}

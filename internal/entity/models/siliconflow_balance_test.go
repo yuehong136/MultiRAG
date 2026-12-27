@@ -34,7 +34,7 @@ func TestSiliconFlowBalanceHTTP(t *testing.T) {
 			driver := NewSiliconFlowModel(map[string]string{"default": "http://unreachable.invalid", "office": server.URL + "/office/v1/"}, URLSuffix{Balance: "/user/info"})
 			key, region := "fixture", "office"
 			api := &APIConfig{APIKey: &key, Region: &region}
-			got, err := driver.Balance(api)
+			got, err := driver.Balance(t.Context(), api)
 			if err != nil || !reflect.DeepEqual(got, map[string]interface{}{"balance": tc.want, "currency": "CNY"}) || api.Context != nil {
 				t.Fatal(got, err)
 			}
@@ -67,7 +67,7 @@ func TestSiliconFlowBalanceRejectsInvalidResponsesHTTP(t *testing.T) {
 			defer server.Close()
 			key := "fixture"
 			driver := NewSiliconFlowModel(map[string]string{"default": server.URL}, URLSuffix{Balance: "user/info"})
-			got, err := driver.Balance(&APIConfig{APIKey: &key})
+			got, err := driver.Balance(t.Context(), &APIConfig{APIKey: &key})
 			if err == nil || got != nil || strings.Contains(err.Error(), "private-body") {
 				t.Fatal(got, err)
 			}
@@ -85,24 +85,24 @@ func TestSiliconFlowBalancePreflightAndCancel(t *testing.T) {
 	key, empty, unknown := "fixture", "", "missing"
 	driver := NewSiliconFlowModel(map[string]string{"default": server.URL}, URLSuffix{Balance: "user/info"})
 	for _, api := range []*APIConfig{nil, {}, {APIKey: &empty}, {APIKey: &key, Region: &unknown}} {
-		if got, err := driver.Balance(api); err == nil || got != nil {
+		if got, err := driver.Balance(t.Context(), api); err == nil || got != nil {
 			t.Fatal(got, err)
 		}
 	}
 	for _, d := range []*SiliconFlowModel{NewSiliconFlowModel(nil, URLSuffix{Balance: "user/info"}), NewSiliconFlowModel(map[string]string{"default": server.URL}, URLSuffix{})} {
-		if _, err := d.Balance(&APIConfig{APIKey: &key}); err == nil {
+		if _, err := d.Balance(t.Context(), &APIConfig{APIKey: &key}); err == nil {
 			t.Fatal("missing endpoint accepted")
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if got, err := driver.Balance(&APIConfig{APIKey: &key, Context: ctx}); !errors.Is(err, context.Canceled) || got != nil {
+	if got, err := driver.Balance(ctx, &APIConfig{APIKey: &key, Context: ctx}); !errors.Is(err, context.Canceled) || got != nil {
 		t.Fatal(got, err)
 	}
 	if calls.Load() != 0 {
 		t.Fatal("invalid/cancelled request reached provider")
 	}
-	if got, err := driver.Balance(&APIConfig{APIKey: &key, Region: &empty}); err != nil || got["balance"] != float64(1) || calls.Load() != 1 {
+	if got, err := driver.Balance(t.Context(), &APIConfig{APIKey: &key, Region: &empty}); err != nil || got["balance"] != float64(1) || calls.Load() != 1 {
 		t.Fatal(got, err)
 	}
 }
@@ -129,7 +129,7 @@ func testBalanceCancelDuringHTTP(t *testing.T, create func(string) ModelDriver) 
 	go func() { <-started; cancel() }()
 	key := "fixture"
 	api := &APIConfig{APIKey: &key, Context: ctx}
-	got, err := create(server.URL).Balance(api)
+	got, err := create(server.URL).Balance(ctx, api)
 	if !errors.Is(err, context.Canceled) || got != nil || api.Context != ctx {
 		t.Fatal(got, err)
 	}

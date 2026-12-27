@@ -7,6 +7,7 @@ package models
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -97,7 +98,7 @@ func (l *LMStudioModel) chat(name string, messages []Message, apiConfig *APIConf
 	if err != nil {
 		return nil, err
 	}
-	local, cancel := modelCallConfig(apiConfig)
+	local, cancel := modelCallConfig(requestContext(apiConfig), apiConfig)
 	defer cancel()
 	resp, err := l.request(http.MethodPost, l.URLSuffix.Chat, local, body)
 	if err != nil {
@@ -131,12 +132,14 @@ func (l *LMStudioModel) chat(name string, messages []Message, apiConfig *APIConf
 	}
 	return &ChatResponse{Answer: answer, ReasoningContent: reasoning}, nil
 }
-func (l *LMStudioModel) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (l *LMStudioModel) ChatWithMessages(ctx context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	return l.chat(name, messages, apiConfig, config)
 }
 
-func (l *LMStudioModel) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	apiConfig, cancelCall := modelStreamConfig(apiConfig)
+func (l *LMStudioModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	apiConfig, cancelCall := modelStreamConfig(ctx, apiConfig)
 	defer cancelCall()
 	if sender == nil {
 		return fmt.Errorf("stream sender is required")
@@ -233,8 +236,8 @@ func (l *LMStudioModel) ChatStreamlyWithSender(name string, messages []Message, 
 	}
 	return io.ErrUnexpectedEOF
 }
-func (l *LMStudioModel) ListModels(config *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(config)
+func (l *LMStudioModel) ListModels(ctx context.Context, config *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, config)
 	defer cancel()
 	resp, err := l.request(http.MethodGet, l.URLSuffix.Models, local, nil)
 	if err != nil {
@@ -264,17 +267,21 @@ func (l *LMStudioModel) ListModels(config *APIConfig) ([]ListModelResponse, erro
 	return ParseListModel(config, l.Name(), names, nil)
 }
 
-func (l *LMStudioModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (l *LMStudioModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	return embedHTTPWithConfig(l.httpClient, l.BaseURL, l.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{optionalAPIKey: true, fallbackRegion: true})
 }
-func (l *LMStudioModel) Rerank(name *string, query string, texts []string, api *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (l *LMStudioModel) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("lmstudio: rerank is not implemented")
 }
-func (l *LMStudioModel) Balance(api *APIConfig) (map[string]interface{}, error) {
+func (l *LMStudioModel) Balance(ctx context.Context, api *APIConfig) (map[string]interface{}, error) {
 	return nil, fmt.Errorf("lmstudio: balance is not implemented")
 }
-func (l *LMStudioModel) CheckConnection(api *APIConfig) error {
-	_, err := l.ListModels(api)
+func (l *LMStudioModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := l.ListModels(ctx, api)
 	return err
 }
 

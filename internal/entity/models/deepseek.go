@@ -2,6 +2,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -30,9 +31,11 @@ func (m *DeepSeekModel) Name() string {
 	return "deepseek"
 }
 
-func (m *DeepSeekModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+func (m *DeepSeekModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	defer func() { reportReply(modelUsage, reply, callErr) }()
-	apiConfig, cancelCall := modelCallConfig(apiConfig)
+	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
 	defer cancelCall()
 	if strings.TrimSpace(modelName) == "" {
 		return nil, fmt.Errorf("model is required")
@@ -162,9 +165,11 @@ func (m *DeepSeekModel) ChatWithMessages(modelName string, messages []Message, a
 	return response, nil
 }
 
-func (m *DeepSeekModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+func (m *DeepSeekModel) ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	apiConfig = apiConfig.withContext(ctx)
+
 	results := resetToolStream(chatModelConfig, modelUsage)
-	apiConfig, cancelCall := modelStreamConfig(apiConfig)
+	apiConfig, cancelCall := modelStreamConfig(ctx, apiConfig)
 	defer cancelCall()
 	if sender == nil || apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
 		return fmt.Errorf("message or API key is nil")
@@ -287,7 +292,9 @@ func (m *DeepSeekModel) ChatStreamlyWithSender(modelName string, messages []Mess
 	return readIndexedToolStream(resp.Body, apiConfig, false, sender, results, modelUsage)
 }
 
-func (m *DeepSeekModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (m *DeepSeekModel) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	suffix := m.URLSuffix.Embedding
 	if suffix == "" {
 		suffix = "embeddings"
@@ -295,8 +302,8 @@ func (m *DeepSeekModel) Embed(modelName *string, texts []string, apiConfig *APIC
 	return embedHTTPWithConfig(m.httpClient, m.BaseURL, suffix, modelName, texts, apiConfig, embeddingConfig)
 }
 
-func (m *DeepSeekModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, error) {
-	apiConfig, cancelCall := modelCallConfig(apiConfig)
+func (m *DeepSeekModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
+	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
 	defer cancelCall()
 	if apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
 		return nil, fmt.Errorf("API key is nil")
@@ -344,8 +351,8 @@ type deepSeekBalanceResponse struct {
 
 // Balance preserves each currency and account availability. The first pair also
 // supplies the common balance/currency fields consumed by the provider CLI.
-func (m *DeepSeekModel) Balance(apiConfig *APIConfig) (map[string]interface{}, error) {
-	apiConfig, cancelCall := modelCallConfig(apiConfig)
+func (m *DeepSeekModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {
+	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
 	defer cancelCall()
 	var result deepSeekBalanceResponse
 	if err := decodeBalanceHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Balance, apiConfig, &result); err != nil {
@@ -387,8 +394,10 @@ func (m *DeepSeekModel) Balance(apiConfig *APIConfig) (map[string]interface{}, e
 	}, nil
 }
 
-func (m *DeepSeekModel) CheckConnection(apiConfig *APIConfig) error {
-	_, err := m.ListModels(apiConfig)
+func (m *DeepSeekModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
+	apiConfig = apiConfig.withContext(ctx)
+
+	_, err := m.ListModels(ctx, apiConfig)
 	return err
 }
 
@@ -404,6 +413,6 @@ func resolveModelBaseURL(baseURLs map[string]string, region *string) (string, er
 	return baseURL, nil
 }
 
-func (m *DeepSeekModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (m *DeepSeekModel) Rerank(ctx context.Context, modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("%s: rerank is not supported", m.Name())
 }

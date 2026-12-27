@@ -274,7 +274,7 @@ func (m *EinoChatModel) Generate(ctx context.Context, msgs []*schema.Message, op
 	if len(m.tools) > 0 {
 		// The ReAct runner owns invocation. The bound text-only helper must
 		// neither dispatch the same call twice nor reject a tool-only reply.
-		response, err = cm.ModelDriver.ChatWithMessages(*cm.ModelName, messages, cm.APIConfig, &cm.ModelConfig, nil)
+		response, err = cm.ModelDriver.ChatWithMessages(ctx, *cm.ModelName, messages, cm.APIConfig, &cm.ModelConfig, nil)
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -285,7 +285,7 @@ func (m *EinoChatModel) Generate(ctx context.Context, msgs []*schema.Message, op
 			recordUsageFromResponse(ctx, response.Usage, 0)
 		}
 	} else {
-		response, err = cm.ChatWithMessages(messages, nil, nil)
+		response, err = cm.ChatWithMessages(ctx, messages, nil, nil)
 	}
 	if err != nil {
 		return nil, err
@@ -377,7 +377,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 		var err error
 		if len(m.tools) > 0 {
 			cfg := &cm.ModelConfig
-			err = cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, messages, cm.APIConfig, cfg, nil, sender)
+			err = cm.ModelDriver.ChatStreamlyWithSender(callCtx, *cm.ModelName, messages, cm.APIConfig, cfg, nil, sender)
 			if err == nil {
 				err = callCtx.Err()
 			}
@@ -397,7 +397,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 				}
 			}
 		} else {
-			err = cm.ChatStreamlyWithSender(messages, nil, nil, sender)
+			err = cm.ChatStreamlyWithSender(callCtx, messages, nil, nil, sender)
 		}
 		if err != nil {
 			select {

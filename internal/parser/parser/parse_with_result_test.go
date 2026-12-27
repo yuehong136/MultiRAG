@@ -45,7 +45,7 @@ import (
 func TestTextParser_ParseWithResult_ParaSplit(t *testing.T) {
 	p := NewTextParser()
 	src := []byte("First paragraph.\n\nSecond paragraph.\n\nThird.")
-	res := p.ParseWithResult("doc.txt", src)
+	res := p.ParseWithResult(t.Context(), "doc.txt", src)
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -72,7 +72,7 @@ func TestTextParser_ParseWithResult_ParaSplit(t *testing.T) {
 // at markdown_parser.go:71-76.
 func TestTextParser_ParseWithResult_Empty(t *testing.T) {
 	p := NewTextParser()
-	res := p.ParseWithResult("empty.txt", []byte{})
+	res := p.ParseWithResult(t.Context(), "empty.txt", []byte{})
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -87,7 +87,7 @@ func TestTextParser_ParseWithResult_Empty(t *testing.T) {
 func TestTextParser_ParseWithResult_LongParagraphSlicing(t *testing.T) {
 	p := NewTextParser()
 	long := strings.Repeat("a", 9000)
-	res := p.ParseWithResult("long.txt", []byte(long))
+	res := p.ParseWithResult(t.Context(), "long.txt", []byte(long))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -107,7 +107,7 @@ func TestTextParser_ParseWithResult_LongParagraphSlicing(t *testing.T) {
 func TestTextParser_ParseWithResult_InvalidUTF8(t *testing.T) {
 	p := NewTextParser()
 	bad := []byte{0xff, 0xfe, 0xfd}
-	res := p.ParseWithResult("bad.txt", bad)
+	res := p.ParseWithResult(t.Context(), "bad.txt", bad)
 	if res.Err == nil {
 		t.Fatal("want error for invalid UTF-8, got nil")
 	}
@@ -123,7 +123,7 @@ func TestHTMLParser_ParseWithResult_BlockSplit(t *testing.T) {
 <p>First paragraph.</p>
 <ul><li>Item one</li></ul>
 </body></html>`)
-	res := p.ParseWithResult("doc.html", src)
+	res := p.ParseWithResult(t.Context(), "doc.html", src)
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -164,7 +164,7 @@ func TestHTMLParser_ParseWithResult_SkipsScriptAndStyle(t *testing.T) {
 <style>body { color: red; }</style>
 <p>Also visible.</p>
 </body></html>`)
-	res := p.ParseWithResult("doc.html", src)
+	res := p.ParseWithResult(t.Context(), "doc.html", src)
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}

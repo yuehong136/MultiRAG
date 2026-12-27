@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -9,8 +10,8 @@ import (
 	"strings"
 )
 
-func (n *NovitaModel) Balance(api *APIConfig) (map[string]interface{}, error) {
-	local, cancel := modelCallConfig(api)
+func (n *NovitaModel) Balance(ctx context.Context, api *APIConfig) (map[string]interface{}, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := n.request(http.MethodGet, n.URLSuffix.Balance, local, nil)
 	if err != nil {

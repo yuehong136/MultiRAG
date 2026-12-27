@@ -455,13 +455,13 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 	}
 	bound.EmbeddingConfig = &models.EmbeddingConfig{Dimension: 65}
 	beforeEmbed := embedCalls.Load()
-	if result, err := bound.Embed([]string{"q"}); err == nil || result != nil || embedCalls.Load() != beforeEmbed {
+	if result, err := bound.Embed(t.Context(), []string{"q"}); err == nil || result != nil || embedCalls.Load() != beforeEmbed {
 		t.Fatal("bound consumer bypassed dimension preflight", err)
 	}
 	bound.EmbeddingConfig.Dimension = 64
 	embedCalls.Store(0)
 	embedFailure.Store(true)
-	if result, err := bound.Embed(make([]string, 33)); err == nil || result != nil || embedCalls.Load() != 2 {
+	if result, err := bound.Embed(t.Context(), make([]string, 33)); err == nil || result != nil || embedCalls.Load() != 2 {
 		t.Fatal("partial embedding failure succeeded", err)
 	}
 	embedFailure.Store(false)

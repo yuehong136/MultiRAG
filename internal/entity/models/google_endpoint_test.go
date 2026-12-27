@@ -56,12 +56,12 @@ func TestGoogleCustomEndpointSDKAndIsolation(t *testing.T) {
 			urls[instance] = fallback.URL
 			api := &APIConfig{APIKey: stringPtr(" " + instance + " "), Region: &instance}
 			name, message := "gemini-test", "hello"
-			reply, err := driver.ChatWithMessages(name, []Message{{Role: "user", Content: message}}, api, nil, nil)
+			reply, err := driver.ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: message}}, api, nil, nil)
 			if err != nil || reply == nil || reply.Answer == nil || *reply.Answer != instance {
 				t.Fatal("custom chat", reply, err)
 			}
 			var chunks []string
-			err = driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, api, nil, nil, func(answer, reasoning *string) error {
+			err = driver.ChatStreamlyWithSender(t.Context(), name, []Message{{Role: "user", Content: message}}, api, nil, nil, func(answer, reasoning *string) error {
 				if answer != nil {
 					chunks = append(chunks, *answer)
 				}
@@ -70,15 +70,15 @@ func TestGoogleCustomEndpointSDKAndIsolation(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(chunks, []string{instance, "[DONE]"}) {
 				t.Fatal("custom stream", chunks, err)
 			}
-			vectors, err := driver.Embed(&name, []string{"a", "b"}, api, &EmbeddingConfig{Dimension: 2}, nil)
+			vectors, err := driver.Embed(t.Context(), &name, []string{"a", "b"}, api, &EmbeddingConfig{Dimension: 2}, nil)
 			if err != nil || !reflect.DeepEqual(vectors, []EmbeddingData{{Index: 0, Embedding: []float64{0, 1}}, {Index: 1, Embedding: []float64{2, 0}}}) {
 				t.Fatal("custom embedding", vectors, err)
 			}
-			names, err := discoveredModelNames(driver.ListModels(api))
+			names, err := discoveredModelNames(driver.ListModels(t.Context(), api))
 			if err != nil || !reflect.DeepEqual(names, []string{"models/gemini-test"}) {
 				t.Fatal("custom discovery", names, err)
 			}
-			if err := driver.CheckConnection(api); err != nil {
+			if err := driver.CheckConnection(t.Context(), api); err != nil {
 				t.Fatal("custom connection", err)
 			}
 			if calls.Load() != 5 || api.Context != nil || *api.APIKey != " "+instance+" " || *api.Region != instance {

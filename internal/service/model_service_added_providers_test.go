@@ -117,20 +117,20 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 					t.Fatal("factory fell back", driver.Name())
 				}
 				if providerName == "Fish Audio" {
-					names, err := driver.ListModels(api)
+					names, err := driver.ListModels(t.Context(), api)
 					if err != nil || (len(names) != 2 || names[0].Name != "Voice" || names[1].Name != "fallback-id") {
 						t.Fatal(names, err)
 					}
-					balance, err := driver.Balance(api)
+					balance, err := driver.Balance(t.Context(), api)
 					if err != nil || balance["credit"] != float64(0) {
 						t.Fatal(balance, err)
 					}
-					if err := driver.CheckConnection(api); err != nil {
+					if err := driver.CheckConnection(t.Context(), api); err != nil {
 						t.Fatal(err)
 					}
 					name := "voice-id"
 					chat := models.NewChatModel(driver, &name, api)
-					if response, err := chat.ChatWithMessages([]models.Message{{Role: "user", Content: "q"}}, nil, nil); err == nil || response != nil {
+					if response, err := chat.ChatWithMessages(t.Context(), []models.Message{{Role: "user", Content: "q"}}, nil, nil); err == nil || response != nil {
 						t.Fatal("unsupported FishAudio chat succeeded")
 					}
 					if calls.Load() != 3 {
@@ -140,11 +140,11 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 					name := "chat-model"
 					chat := models.NewChatModel(driver, &name, api)
 					messages := []models.Message{{Role: "user", Content: "q"}}
-					if response, err := chat.ChatWithMessages(messages, nil, nil); err != nil || response == nil || *response.Answer != "answer" {
+					if response, err := chat.ChatWithMessages(t.Context(), messages, nil, nil); err != nil || response == nil || *response.Answer != "answer" {
 						t.Fatal(response, err)
 					}
 					var output []string
-					if err := chat.ChatStreamlyWithSender(messages, nil, nil, func(answer, reasoning *string) error {
+					if err := chat.ChatStreamlyWithSender(t.Context(), messages, nil, nil, func(answer, reasoning *string) error {
 						if answer != nil {
 							output = append(output, *answer)
 						}
@@ -156,7 +156,7 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 						embeddingName := "solar-embedding-1-large-passage"
 						bound := models.NewEmbeddingModel(driver, &embeddingName, api)
 						bound.EmbeddingConfig = &models.EmbeddingConfig{Query: true, Dimension: 2}
-						data, err := bound.Embed([]string{"a", "b"})
+						data, err := bound.Embed(t.Context(), []string{"a", "b"})
 						vectors, decodeErr := models.EmbeddingVectors(data, 2)
 						if err != nil || decodeErr != nil || !reflect.DeepEqual(vectors, [][]float64{{0, 1}, {1, 0}}) {
 							t.Fatal(data, err, decodeErr)
@@ -164,23 +164,23 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 					}
 					if providerName == "Cohere" {
 						name := "rerank-model"
-						scores, err := models.NewRerankModel(driver, &name, api).Rerank("q", []string{"a", "b"})
+						scores, err := models.NewRerankModel(driver, &name, api).Rerank(t.Context(), "q", []string{"a", "b"})
 						if err != nil || !reflect.DeepEqual(scores, []float64{0, 0.8}) {
 							t.Fatal(scores, err)
 						}
 					}
 					if providerName == "BaiChuan" {
-						if names, err := driver.ListModels(api); err == nil || names != nil {
+						if names, err := driver.ListModels(t.Context(), api); err == nil || names != nil {
 							t.Fatal("unsupported discovery succeeded")
 						}
-						if err := driver.CheckConnection(api); err == nil {
+						if err := driver.CheckConnection(t.Context(), api); err == nil {
 							t.Fatal("unsupported connection succeeded")
 						}
 						if calls.Load() != 3 {
 							t.Fatal(calls.Load())
 						}
 					} else {
-						if err := driver.CheckConnection(api); err != nil {
+						if err := driver.CheckConnection(t.Context(), api); err != nil {
 							t.Fatal(err)
 						}
 					}

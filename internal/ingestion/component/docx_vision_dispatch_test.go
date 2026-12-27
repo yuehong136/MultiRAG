@@ -19,7 +19,7 @@ type docxTestModel struct {
 	cancel context.CancelFunc
 }
 
-func (m *docxTestModel) ChatWithMessages(name string, msgs []models.Message, api *models.APIConfig, cfg *models.ChatConfig, usage *common.ModelUsage) (*models.ChatResponse, error) {
+func (m *docxTestModel) ChatWithMessages(ctx context.Context, name string, msgs []models.Message, api *models.APIConfig, cfg *models.ChatConfig, usage *common.ModelUsage) (*models.ChatResponse, error) {
 	m.calls.Add(1)
 	if api.Context == nil || cfg.Vision == nil || !*cfg.Vision || name != "vision" || len(msgs) != 1 {
 		return nil, errors.New("unexpected vision binding")

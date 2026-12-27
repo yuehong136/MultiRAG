@@ -120,7 +120,7 @@ func (h *Handler) Login(c *gin.Context) {
 
 	// Use userService.LoginByEmail with adminLogin=true
 	// This allows default admin account to login admin system
-	user, code, err := h.userService.LoginAdmin(&req)
+	user, code, err := h.userService.LoginAdmin(c.Request.Context(), &req)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
 		return
@@ -830,7 +830,7 @@ func (h *Handler) AuthMiddleware() gin.HandlerFunc {
 		}
 
 		// Get user by access token
-		user, code, err := h.userService.GetUserByToken(token)
+		user, code, err := h.userService.GetUserByToken(c.Request.Context(), token)
 		if err != nil {
 			common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, code, nil, "Invalid access token")
 			c.Abort()

@@ -73,7 +73,7 @@ func TestOpenRouterEmbeddingRouting(t *testing.T) {
 			input := make([]string, 33)
 			long := strings.Repeat(" hello", 8200)
 			input[0] = long
-			got, err := d.Embed(stringPtr("vendor/text"), input, api, nil, usage)
+			got, err := d.Embed(t.Context(), stringPtr("vendor/text"), input, api, nil, usage)
 			if err != nil || len(got) != 33 || calls.Load() != 3 || !usage.Reported || usage.TotalTokens != 6 || usage.InputTokens != 6 {
 				t.Fatal("invalid result, batch count or usage", err, calls.Load(), usage.TotalTokens)
 			}
@@ -95,7 +95,7 @@ func TestOpenRouterEmbeddingRejectsInvalidCredential(t *testing.T) {
 	defer server.Close()
 	d := NewOpenRouterModel(map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings"})
 	for _, key := range []string{"", " key", "key\n", "true", "null", "42", "NaN", "[]", "{}", `"hidden"`, `{"api_key":"hidden"`, `{"api_key":"hidden","api_key":"dup"}`, `{"api_key":"hidden","unknown":1}`, `{"api_key":"hidden","is_tools":null}`, `{"api_key":"hidden","provider_order":[null]}`, `{"api_key":"hidden","provider_order":false}`} {
-		data, err := d.Embed(stringPtr("vendor/text"), []string{"query"}, &APIConfig{APIKey: &key}, nil, nil)
+		data, err := d.Embed(t.Context(), stringPtr("vendor/text"), []string{"query"}, &APIConfig{APIKey: &key}, nil, nil)
 		if err == nil || strings.Contains(err.Error(), "hidden") || data != nil {
 			t.Fatal("malformed credential accepted or exposed")
 		}
@@ -122,14 +122,14 @@ func TestOpenRouterEmbeddingBatchFailure(t *testing.T) {
 	d := NewOpenRouterModel(map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings"})
 	api := &APIConfig{APIKey: stringPtr("controlled-key")}
 	usage := &common.ModelUsage{}
-	data, err := d.Embed(stringPtr("vendor/text"), make([]string, 17), api, nil, usage)
+	data, err := d.Embed(t.Context(), stringPtr("vendor/text"), make([]string, 17), api, nil, usage)
 	if err == nil || data != nil || usage.Reported || usage.TotalTokens != 0 || strings.Contains(err.Error(), "private") || calls.Load() != 2 {
 		t.Fatal("partial success or wrong batch count", err, calls.Load())
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	api.Context = ctx
-	_, err = d.Embed(stringPtr("vendor/text"), []string{"query"}, api, nil, nil)
+	_, err = d.Embed(ctx, stringPtr("vendor/text"), []string{"query"}, api, nil, nil)
 	if !errors.Is(err, context.Canceled) || calls.Load() != 2 {
 		t.Fatal("expected cancellation", err)
 	}

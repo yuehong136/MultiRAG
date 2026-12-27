@@ -13,13 +13,13 @@ func TestZhipuBlankKeyDenialHasNoHTTP(t *testing.T) {
 	srv := providerTestServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
 	d := NewZhipuAIModel(map[string]string{"default": srv.URL}, URLSuffix{Chat: "chat", Files: "files"})
 	for _, api := range []*APIConfig{nil, {}, {APIKey: stringPtr(" \t ")}} {
-		if result, err := d.ChatWithMessages("glm", []Message{{Role: "user", Content: "q"}}, api, nil, nil); err == nil || result != nil {
+		if result, err := d.ChatWithMessages(t.Context(), "glm", []Message{{Role: "user", Content: "q"}}, api, nil, nil); err == nil || result != nil {
 			t.Fatal("blank chat key accepted")
 		}
-		if err := d.ChatStreamlyWithSender("glm", []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(*string, *string) error { return nil }); err == nil {
+		if err := d.ChatStreamlyWithSender(t.Context(), "glm", []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(*string, *string) error { return nil }); err == nil {
 			t.Fatal("blank stream key accepted")
 		}
-		if err := d.CheckConnection(api); err == nil {
+		if err := d.CheckConnection(t.Context(), api); err == nil {
 			t.Fatal("blank probe key accepted")
 		}
 	}
@@ -43,11 +43,11 @@ func TestUnsupportedCapabilitiesPreserveProviderAndNoHTTP(t *testing.T) {
 			var err error
 			switch action {
 			case "balance":
-				_, err = d.Balance(nil)
+				_, err = d.Balance(t.Context(), nil)
 			case "rerank":
-				_, err = d.Rerank(nil, "", nil, nil, nil, nil)
+				_, err = d.Rerank(t.Context(), nil, "", nil, nil, nil, nil)
 			default:
-				_, err = d.Embed(nil, nil, nil, nil, nil)
+				_, err = d.Embed(t.Context(), nil, nil, nil, nil, nil)
 			}
 			if !errors.Is(err, ErrUnsupportedCapability) || !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(provider)) || !strings.Contains(err.Error(), action) {
 				t.Fatal(provider, action, err)

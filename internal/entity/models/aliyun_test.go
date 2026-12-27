@@ -43,11 +43,11 @@ func TestAliyunChatAndMessages(t *testing.T) {
 	model := aliyunTestModel(server.URL)
 	key, name, prompt := "test-key", "qwen-flash", "hello"
 	thinking, stream := true, true
-	response, err := model.ChatWithMessages(name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, &ChatConfig{Thinking: &thinking, Stream: &stream}, nil)
+	response, err := model.ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, &ChatConfig{Thinking: &thinking, Stream: &stream}, nil)
 	if err != nil || response.Answer == nil || *response.Answer != "answer" || response.ReasoningContent == nil || *response.ReasoningContent != "reason" {
 		t.Fatalf("Chat() = %#v, %v", response, err)
 	}
-	answer, err := model.ChatWithMessages(name, []Message{{Role: "system", Content: "guide"}, {Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, nil, nil)
+	answer, err := model.ChatWithMessages(t.Context(), name, []Message{{Role: "system", Content: "guide"}, {Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, nil, nil)
 	if err != nil || answer == nil || answer.Answer == nil || *answer.Answer != "answer" {
 		t.Fatalf("ChatWithMessages() = %v, %v", answer, err)
 	}
@@ -82,7 +82,7 @@ func TestAliyunStreamSendsDeltasAndDone(t *testing.T) {
 	model := aliyunTestModel(server.URL)
 	key, name, prompt, region := "test-key", "qwen-flash", "hello", "singapore"
 	var content, reasoning, done string
-	err := model.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key, Region: &region}, nil, nil, func(answer, thought *string) error {
+	err := model.ChatStreamlyWithSender(t.Context(), name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key, Region: &region}, nil, nil, func(answer, thought *string) error {
 		if answer != nil {
 			if *answer == "[DONE]" {
 				done = *answer
@@ -103,10 +103,10 @@ func TestAliyunStreamSendsDeltasAndDone(t *testing.T) {
 func TestAliyunRejectsErrorsWithoutFalseDone(t *testing.T) {
 	key, name, prompt, region := "test-key", "qwen-flash", "hello", "unknown"
 	model := aliyunTestModel("https://example.invalid")
-	if _, err := model.ChatWithMessages(name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key, Region: &region}, nil, nil); err == nil || !strings.Contains(err.Error(), "region") {
+	if _, err := model.ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key, Region: &region}, nil, nil); err == nil || !strings.Contains(err.Error(), "region") {
 		t.Fatalf("unknown region error = %v", err)
 	}
-	if _, err := model.ChatWithMessages(name, []Message{{Role: "user", Content: prompt}}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "API key") {
+	if _, err := model.ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: prompt}}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "API key") {
 		t.Fatalf("missing API key error = %v", err)
 	}
 
@@ -128,7 +128,7 @@ func TestAliyunRejectsErrorsWithoutFalseDone(t *testing.T) {
 			defer server.Close()
 			model := aliyunTestModel(server.URL)
 			var received []string
-			err := model.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, nil, nil, func(answer, thought *string) error {
+			err := model.ChatStreamlyWithSender(t.Context(), name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, nil, nil, func(answer, thought *string) error {
 				if answer != nil {
 					received = append(received, *answer)
 				}
@@ -164,7 +164,7 @@ func TestAliyunChatRejectsErrorResponses(t *testing.T) {
 			defer server.Close()
 			model := aliyunTestModel(server.URL)
 			key, name, prompt := "test-key", "qwen-flash", "hello"
-			if response, err := model.ChatWithMessages(name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, nil, nil); err == nil || response != nil {
+			if response, err := model.ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: prompt}}, &APIConfig{APIKey: &key}, nil, nil); err == nil || response != nil {
 				t.Fatalf("Chat() = %#v, %v", response, err)
 			}
 		})
@@ -181,7 +181,7 @@ func TestAliyunListModelsUsesConfiguredEndpoint(t *testing.T) {
 	defer server.Close()
 	model := aliyunTestModel(server.URL)
 	key := "test-key"
-	models, err := discoveredModelNames(model.ListModels(&APIConfig{APIKey: &key}))
+	models, err := discoveredModelNames(model.ListModels(t.Context(), &APIConfig{APIKey: &key}))
 	if err != nil || len(models) != 1 || models[0] != "qwen-flash" {
 		t.Fatalf("ListModels() = %#v, %v", models, err)
 	}
@@ -211,10 +211,10 @@ func TestAliyunListModelsRejectsBusinessError(t *testing.T) {
 			config := &APIConfig{APIKey: &key}
 			// Inventory failures must not publish partial models or echo a
 			// supplier response that can contain credentials.
-			if listed, err := discoveredModelNames(model.ListModels(config)); listed != nil || err == nil || err.Error() != test.want {
+			if listed, err := discoveredModelNames(model.ListModels(t.Context(), config)); listed != nil || err == nil || err.Error() != test.want {
 				t.Fatalf("ListModels() = %#v, %v", listed, err)
 			}
-			if err := model.CheckConnection(config); err == nil || err.Error() != test.want {
+			if err := model.CheckConnection(t.Context(), config); err == nil || err.Error() != test.want {
 				t.Fatalf("CheckConnection() error = %v", err)
 			}
 		})
@@ -291,7 +291,7 @@ func TestAliyunStreamingToolResults(t *testing.T) {
 			stale := []map[string]any{{"id": "stale"}}
 			config := &ChatConfig{Tools: []any{map[string]string{"type": "function"}}, ToolCallsResult: &stale}
 			var seen []string
-			err := aliyunTestModel(srv.URL).ChatStreamlyWithSender("qwen-flash", []Message{{Role: "user", Content: "test"}}, &APIConfig{Context: ctx, APIKey: &key}, config, nil, func(content, reason *string) error {
+			err := aliyunTestModel(srv.URL).ChatStreamlyWithSender(ctx, "qwen-flash", []Message{{Role: "user", Content: "test"}}, &APIConfig{Context: ctx, APIKey: &key}, config, nil, func(content, reason *string) error {
 				if tc.failSend {
 					return io.ErrClosedPipe
 				}
@@ -339,10 +339,10 @@ func TestAliyunQwen3ThinkingWire(t *testing.T) {
 			driver := aliyunTestModel(server.URL)
 			api := &APIConfig{APIKey: stringPtr("fixture")}
 			msgs := []Message{{Role: "user", Content: "q"}}
-			if _, err := driver.ChatWithMessages(test.name, msgs, api, test.config, nil); err != nil {
+			if _, err := driver.ChatWithMessages(t.Context(), test.name, msgs, api, test.config, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := driver.ChatStreamlyWithSender(test.name, msgs, api, test.config, nil, func(*string, *string) error { return nil }); err != nil {
+			if err := driver.ChatStreamlyWithSender(t.Context(), test.name, msgs, api, test.config, nil, func(*string, *string) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 			other, err := openAIChatBody(test.name, msgs, test.config, false)

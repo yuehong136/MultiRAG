@@ -309,8 +309,8 @@ func (r *ReplicateModel) start(name string, api *APIConfig, messages []Message, 
 	return prediction, endpoint, err
 }
 
-func (r *ReplicateModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
-	local, cancel := modelCallConfig(api)
+func (r *ReplicateModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	prediction, origin, err := r.start(name, local, messages, config, false)
 	if err != nil {
@@ -327,11 +327,13 @@ func (r *ReplicateModel) ChatWithMessages(name string, messages []Message, api *
 	return &ChatResponse{Answer: &answer}, nil
 }
 
-func (r *ReplicateModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+func (r *ReplicateModel) ChatStreamlyWithSender(parent context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	api = api.withContext(parent)
+
 	if sender == nil || config != nil && config.Stream != nil && !*config.Stream {
 		return fmt.Errorf("replicate: sender is required and stream must be true")
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(parent, api)
 	defer cancel()
 	prediction, origin, err := r.start(name, local, messages, config, true)
 	if err != nil {
@@ -400,8 +402,8 @@ func (r *ReplicateModel) ChatStreamlyWithSender(name string, messages []Message,
 	return sender(&done, nil)
 }
 
-func (r *ReplicateModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(api)
+func (r *ReplicateModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	endpoint, err := r.endpoint(r.URLSuffix.Models, local)
 	if err != nil {
@@ -442,8 +444,10 @@ func (r *ReplicateModel) ListModels(api *APIConfig) ([]ListModelResponse, error)
 	return ParseListModel(api, r.Name(), names, nil)
 }
 
-func (r *ReplicateModel) CheckConnection(api *APIConfig) error {
-	_, err := r.ListModels(api)
+func (r *ReplicateModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := r.ListModels(ctx, api)
 	return err
 }
 

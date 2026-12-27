@@ -2,6 +2,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -25,12 +26,14 @@ func fishSpeechBody(name *string, text string, config *TTSConfig) (map[string]an
 	}
 	return body, format, nil
 }
-func (f *FishAudioModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+func (f *FishAudioModel) AudioSpeech(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+	api = api.withContext(ctx)
+
 	body, format, err := fishSpeechBody(name, text, config)
 	if err != nil {
 		return nil, err
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(f.driver.httpClient, f.BaseURL, f.URLSuffix.TTS, local, body, *name)
 	if err != nil {
@@ -46,7 +49,9 @@ func (f *FishAudioModel) AudioSpeech(name *string, text string, api *APIConfig, 
 	}
 	return result, nil
 }
-func (f *FishAudioModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+func (f *FishAudioModel) AudioSpeechWithSender(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+	api = api.withContext(ctx)
+
 	if send == nil {
 		return fmt.Errorf("speech sender is required")
 	}
@@ -57,7 +62,7 @@ func (f *FishAudioModel) AudioSpeechWithSender(name *string, text string, api *A
 	if f.URLSuffix.TTS == "" {
 		return fmt.Errorf("fishaudio: speech endpoint is missing")
 	}
-	local, cancel := modelStreamConfig(api)
+	local, cancel := modelStreamConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(f.driver.httpClient, f.BaseURL, strings.TrimRight(f.URLSuffix.TTS, "/")+"/stream/with-timestamp", local, body, *name)
 	if err != nil {
@@ -114,7 +119,9 @@ func (f *FishAudioModel) AudioSpeechWithSender(name *string, text string, api *A
 	}
 	return nil
 }
-func (f *FishAudioModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+func (f *FishAudioModel) TranscribeAudio(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+	api = api.withContext(ctx)
+
 	if name == nil || strings.TrimSpace(*name) == "" {
 		return nil, fmt.Errorf("model name is required")
 	}
@@ -171,7 +178,7 @@ func (f *FishAudioModel) TranscribeAudio(name *string, audio []byte, api *APICon
 	if err := writer.Close(); err != nil {
 		return nil, err
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaRequest(f.driver.httpClient, f.BaseURL, f.URLSuffix.ASR, local, writer.FormDataContentType(), &body, *name)
 	if err != nil {

@@ -227,7 +227,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 			t.Fatal("authorized Builtin model did not bind", err)
 		}
 		bound.EmbeddingConfig = &models.EmbeddingConfig{Dimension: 0}
-		data, err := bound.Embed([]string{"owned input"})
+		data, err := bound.Embed(t.Context(), []string{"owned input"})
 		if err != nil || len(data) != 1 || data[0].Index != 0 || !reflect.DeepEqual(data[0].Embedding, []float64{0, 1}) || bound.APIConfig.Context != t.Context() {
 			t.Fatal("bound Builtin embedding/default/context failed", data, err)
 		}
@@ -282,7 +282,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 			t.Fatalf("unregistered TEI default did not bind %q: %v", selector, err)
 		}
 		bound.EmbeddingConfig = &models.EmbeddingConfig{Dimension: 0}
-		data, err := bound.Embed([]string{"owned input"})
+		data, err := bound.Embed(t.Context(), []string{"owned input"})
 		if err != nil || len(data) != 1 || !reflect.DeepEqual(data[0].Embedding, []float64{0, 1}) {
 			t.Fatal("unregistered TEI embedding changed", err)
 		}
@@ -318,7 +318,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	if err != nil || modernIdentity.Endpoint != server.URL || modernIdentity == numericIdentity || *modernBound.APIConfig.APIKey == numericKey {
 		t.Fatal("modern composite and numeric legacy identity collided")
 	}
-	data, err := numericBound.Embed([]string{"owned input"})
+	data, err := numericBound.Embed(t.Context(), []string{"owned input"})
 	if err != nil || len(data) != 1 || data[0].Index != 0 || !reflect.DeepEqual(data[0].Embedding, []float64{0, 1}) {
 		t.Fatal("numeric bound embedding did not reach legacy HTTP endpoint")
 	}
@@ -334,7 +334,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	if err != nil || defaultIdentity != numericIdentity {
 		t.Fatal("numeric tenant default identity changed embedding space")
 	}
-	defaultData, err := numericDefault.Embed([]string{"owned input"})
+	defaultData, err := numericDefault.Embed(t.Context(), []string{"owned input"})
 	if err != nil || len(defaultData) != 1 || !reflect.DeepEqual(defaultData[0].Embedding, []float64{0, 1}) {
 		t.Fatal("numeric tenant default did not reach exact legacy HTTP binding")
 	}
@@ -381,7 +381,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	}
 	numericCancel()
 	deny("numeric bound context canceled before HTTP", func() error {
-		_, err := numericCancelable.Embed([]string{"owned input"})
+		_, err := numericCancelable.Embed(numericCtx, []string{"owned input"})
 		if !errors.Is(err, context.Canceled) {
 			return nil
 		}
@@ -464,7 +464,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	}
 	slow.Store(true)
 	done := make(chan error, 1)
-	go func() { _, err := bound.Embed([]string{"owned input"}); done <- err }()
+	go func() { _, err := bound.Embed(t.Context(), []string{"owned input"}); done <- err }()
 	select {
 	case <-entered:
 		cancel()

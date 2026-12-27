@@ -1,16 +1,21 @@
 package models
 
 import (
+	"context"
 	"fmt"
 
 	"multirag/internal/common"
 )
 
-func (c *CometAPIModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+func (c *CometAPIModel) TranscribeAudio(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+	api = api.withContext(ctx)
+
 	return multipartASR(c.httpClient, c.BaseURL, c.URLSuffix.ASR, name, audio, api, config)
 }
 
-func (c *CometAPIModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+func (c *CometAPIModel) AudioSpeech(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+	api = api.withContext(ctx)
+
 	body, format, err := speechInput(name, text, config)
 	if err != nil {
 		return nil, err
@@ -26,7 +31,7 @@ func (c *CometAPIModel) AudioSpeech(name *string, text string, api *APIConfig, c
 			return nil, fmt.Errorf("cometapi: voice must be a nonempty string")
 		}
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(c.httpClient, c.BaseURL, c.URLSuffix.TTS, local, body, "")
 	if err != nil {

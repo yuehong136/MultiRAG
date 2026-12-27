@@ -53,7 +53,7 @@ func TestPerplexityNativeInt8BatchesAndDimensions(t *testing.T) {
 				texts[i] = strconv.Itoa(i)
 			}
 			d := NewPerplexityModel(map[string]string{"default": srv.URL + "/v1/"}, URLSuffix{Embedding: "v1/embeddings"})
-			result, err := d.Embed(&test.name, texts, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: test.requested, Query: true}, nil)
+			result, err := d.Embed(t.Context(), &test.name, texts, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: test.requested, Query: true}, nil)
 			if err != nil || len(result) != 33 || calls != 2 {
 				t.Fatal(result, err, calls)
 			}
@@ -79,7 +79,7 @@ func TestPerplexityRejectsInvalidEncodingShapeAndIndices(t *testing.T) {
 			defer srv.Close()
 			d := NewPerplexityModel(map[string]string{"default": srv.URL}, URLSuffix{Embedding: "embeddings"})
 			name := "pplx-embed-v1-0.6b"
-			data, err := d.Embed(&name, []string{"q"}, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: 128}, nil)
+			data, err := d.Embed(t.Context(), &name, []string{"q"}, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: 128}, nil)
 			if err == nil || data != nil || strings.Contains(err.Error(), "private-secret") {
 				t.Fatal(data, err)
 			}
@@ -90,11 +90,11 @@ func TestPerplexityRejectsInvalidEncodingShapeAndIndices(t *testing.T) {
 func TestPerplexityEmbeddingPreflightAndNoPartialBatch(t *testing.T) {
 	d := NewPerplexityModel(map[string]string{"default": "http://127.0.0.1:1"}, URLSuffix{Embedding: "embeddings"})
 	name := "pplx-embed-v1-0.6b"
-	if data, err := d.Embed(nil, nil, nil, nil, nil); err != nil || data == nil {
+	if data, err := d.Embed(t.Context(), nil, nil, nil, nil, nil); err != nil || data == nil {
 		t.Fatal(data, err)
 	}
 	for _, dimension := range []int{-1, 16, 127, 1025, 2561} {
-		if data, err := d.Embed(&name, []string{"q"}, nil, &EmbeddingConfig{Dimension: dimension}, nil); err == nil || data != nil {
+		if data, err := d.Embed(t.Context(), &name, []string{"q"}, nil, &EmbeddingConfig{Dimension: dimension}, nil); err == nil || data != nil {
 			t.Fatal(data, err)
 		}
 	}
@@ -117,12 +117,12 @@ func TestPerplexityEmbeddingPreflightAndNoPartialBatch(t *testing.T) {
 	for i := range texts {
 		texts[i] = "q"
 	}
-	if data, err := d.Embed(&name, texts, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: 128}, nil); err == nil || data != nil || calls != 2 {
+	if data, err := d.Embed(t.Context(), &name, texts, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: 128}, nil); err == nil || data != nil || calls != 2 {
 		t.Fatal(data, err, calls)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := d.Embed(&name, []string{"q"}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) {
+	if _, err := d.Embed(ctx, &name, []string{"q"}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }

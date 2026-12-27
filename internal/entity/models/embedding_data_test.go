@@ -17,7 +17,7 @@ type indexedEmbeddingDriver struct {
 	calls int
 }
 
-func (d *indexedEmbeddingDriver) Embed(_ *string, _ []string, _ *APIConfig, _ *EmbeddingConfig, _ *common.ModelUsage) ([]EmbeddingData, error) {
+func (d *indexedEmbeddingDriver) Embed(ctx context.Context, _ *string, _ []string, _ *APIConfig, _ *EmbeddingConfig, _ *common.ModelUsage) ([]EmbeddingData, error) {
 	d.calls++
 	return d.data, nil
 }
@@ -40,7 +40,7 @@ func TestBoundIndexedEmbeddings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			driver := &indexedEmbeddingDriver{data: tc.data}
 			bound := NewEmbeddingModel(driver, nil, nil)
-			data, err := bound.Embed([]string{"a", "b"})
+			data, err := bound.Embed(t.Context(), []string{"a", "b"})
 			if (err == nil) != tc.valid || !tc.valid && data != nil {
 				t.Fatal(data, err)
 			}
@@ -52,14 +52,14 @@ func TestBoundIndexedEmbeddings(t *testing.T) {
 	driver := &indexedEmbeddingDriver{}
 	bound := NewEmbeddingModel(driver, nil, nil)
 	bound.EmbeddingConfig = &EmbeddingConfig{Dimension: -1}
-	if _, err := bound.Embed([]string{"a"}); err == nil || driver.calls != 0 {
+	if _, err := bound.Embed(t.Context(), []string{"a"}); err == nil || driver.calls != 0 {
 		t.Fatal("invalid dimension reached provider")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	bound.EmbeddingConfig = nil
 	bound.APIConfig = &APIConfig{Context: ctx}
-	if _, err := bound.Embed([]string{"a"}); !errors.Is(err, context.Canceled) || driver.calls != 0 {
+	if _, err := bound.Embed(ctx, []string{"a"}); !errors.Is(err, context.Canceled) || driver.calls != 0 {
 		t.Fatal("cancelled request reached provider", err)
 	}
 }

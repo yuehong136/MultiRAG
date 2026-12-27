@@ -52,10 +52,10 @@ func TestChatSessionJSONGenerationConfig(t *testing.T) {
 				values := (&ChatSessionService{}).buildGenConf(&entity.Chat{LLMSetting: tc.stored}, tc.request)
 				history := []map[string]string{{"role": "user", "content": "question"}}
 				if stream {
-					if err := model.ChatStreamlyWithSender([]models.Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "question"}}, values, nil, func(*string, *string) error { return nil }); err != nil {
+					if err := model.ChatStreamlyWithSender(t.Context(), []models.Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "question"}}, values, nil, func(*string, *string) error { return nil }); err != nil {
 						t.Fatal(err)
 					}
-				} else if answer, err := model.Chat("rules", history, values); err != nil || answer != "answer" {
+				} else if answer, err := model.Chat(t.Context(), "rules", history, values); err != nil || answer != "answer" {
 					t.Fatalf("answer=%q error=%v", answer, err)
 				}
 				fixture.Close()
@@ -79,9 +79,9 @@ func TestChatSessionRejectsMalformedJSONGenerationConfig(t *testing.T) {
 			values := (&ChatSessionService{}).buildGenConf(&entity.Chat{}, config)
 			var err error
 			if stream {
-				err = model.ChatStreamlyWithSender([]models.Message{{Role: "user", Content: "question"}}, values, nil, func(*string, *string) error { return nil })
+				err = model.ChatStreamlyWithSender(t.Context(), []models.Message{{Role: "user", Content: "question"}}, values, nil, func(*string, *string) error { return nil })
 			} else {
-				_, err = model.Chat("", nil, values)
+				_, err = model.Chat(t.Context(), "", nil, values)
 			}
 			if err == nil {
 				t.Fatalf("malformed config accepted: %s stream=%v", raw, stream)

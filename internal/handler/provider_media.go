@@ -137,16 +137,16 @@ func (h *ProviderHandler) TranscribeAudio(c *gin.Context) {
 		config.Language = req.Language
 	}
 	if req.Stream {
-		if code, err := h.modelProviderService.ValidateUserInferenceSelection(req.ProviderName, req.InstanceName, req.ModelName, user, entity.ModelTypeSpeech2Text, api); err != nil {
+		if code, err := h.modelProviderService.ValidateUserInferenceSelection(c.Request.Context(), req.ProviderName, req.InstanceName, req.ModelName, user, entity.ModelTypeSpeech2Text, api); err != nil {
 			common.ResponseWithCodeData(c, code, nil, "media model unavailable")
 			return
 		}
 		mediaStream(c, func(send func(any) error) (common.ErrorCode, error) {
-			return h.modelProviderService.TranscribeAudioStream(req.ProviderName, req.InstanceName, req.ModelName, user, audio, api, config, func(r *models.ASRResponse) error { return send(r) })
+			return h.modelProviderService.TranscribeAudioStream(c.Request.Context(), req.ProviderName, req.InstanceName, req.ModelName, user, audio, api, config, func(r *models.ASRResponse) error { return send(r) })
 		})
 		return
 	}
-	data, code, err := h.modelProviderService.TranscribeAudio(req.ProviderName, req.InstanceName, req.ModelName, user, audio, api, config)
+	data, code, err := h.modelProviderService.TranscribeAudio(c.Request.Context(), req.ProviderName, req.InstanceName, req.ModelName, user, audio, api, config)
 	if err != nil {
 		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
@@ -183,16 +183,16 @@ func (h *ProviderHandler) AudioSpeech(c *gin.Context) {
 		config.Voice = req.Voice
 	}
 	if req.Stream {
-		if code, err := h.modelProviderService.ValidateUserInferenceSelection(req.ProviderName, req.InstanceName, req.ModelName, user, entity.ModelTypeTTS, api); err != nil {
+		if code, err := h.modelProviderService.ValidateUserInferenceSelection(c.Request.Context(), req.ProviderName, req.InstanceName, req.ModelName, user, entity.ModelTypeTTS, api); err != nil {
 			common.ResponseWithCodeData(c, code, nil, "media model unavailable")
 			return
 		}
 		mediaStream(c, func(send func(any) error) (common.ErrorCode, error) {
-			return h.modelProviderService.AudioSpeechStream(req.ProviderName, req.InstanceName, req.ModelName, user, req.Text, api, config, func(r *models.TTSResponse) error { return send(r) })
+			return h.modelProviderService.AudioSpeechStream(c.Request.Context(), req.ProviderName, req.InstanceName, req.ModelName, user, req.Text, api, config, func(r *models.TTSResponse) error { return send(r) })
 		})
 		return
 	}
-	data, code, err := h.modelProviderService.AudioSpeech(req.ProviderName, req.InstanceName, req.ModelName, user, req.Text, api, config)
+	data, code, err := h.modelProviderService.AudioSpeech(c.Request.Context(), req.ProviderName, req.InstanceName, req.ModelName, user, req.Text, api, config)
 	if err != nil {
 		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
@@ -219,7 +219,7 @@ func (h *ProviderHandler) OCRFile(c *gin.Context) {
 	api := &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID.binding, RegisteredModelID: req.ModelID.registered}
 	config := &models.OCRConfig{Language: req.Language}
 	if req.URL != nil {
-		data, code, err = h.modelProviderService.OCRURL(req.ProviderName, req.InstanceName, req.ModelName, user, *req.URL, api, config)
+		data, code, err = h.modelProviderService.OCRURL(c.Request.Context(), req.ProviderName, req.InstanceName, req.ModelName, user, *req.URL, api, config)
 	} else {
 		var content []byte
 		content, err = models.DecodeMediaData(*req.Content)
@@ -227,7 +227,7 @@ func (h *ProviderHandler) OCRFile(c *gin.Context) {
 			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
 			return
 		}
-		data, code, err = h.modelProviderService.OCRFile(req.ProviderName, req.InstanceName, req.ModelName, user, content, api, config)
+		data, code, err = h.modelProviderService.OCRFile(c.Request.Context(), req.ProviderName, req.InstanceName, req.ModelName, user, content, api, config)
 	}
 	if err != nil {
 		common.ResponseWithCodeData(c, code, nil, err.Error())

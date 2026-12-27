@@ -70,7 +70,7 @@ func (d *controlledMediaDriver) check(api *models.APIConfig) error {
 	}
 	return nil
 }
-func (d *controlledMediaDriver) TranscribeAudio(_ *string, audio []byte, api *models.APIConfig, config *models.ASRConfig, _ *common.ModelUsage) (*models.ASRResponse, error) {
+func (d *controlledMediaDriver) TranscribeAudio(ctx context.Context, _ *string, audio []byte, api *models.APIConfig, config *models.ASRConfig, _ *common.ModelUsage) (*models.ASRResponse, error) {
 	if err := d.check(api); err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func (d *controlledMediaDriver) TranscribeAudio(_ *string, audio []byte, api *mo
 	}
 	return &models.ASRResponse{Text: mediaText("transcribed-" + d.instance)}, nil
 }
-func (d *controlledMediaDriver) TranscribeAudioWithSender(_ *string, audio []byte, api *models.APIConfig, _ *models.ASRConfig, _ *common.ModelUsage, send func(*models.ASRResponse) error) error {
+func (d *controlledMediaDriver) TranscribeAudioWithSender(ctx context.Context, _ *string, audio []byte, api *models.APIConfig, _ *models.ASRConfig, _ *common.ModelUsage, send func(*models.ASRResponse) error) error {
 	if err := d.check(api); err != nil {
 		return err
 	}
@@ -111,7 +111,7 @@ func (d *controlledMediaDriver) TranscribeAudioWithSender(_ *string, audio []byt
 	}
 	return send(&models.ASRResponse{Text: mediaText(d.instance)})
 }
-func (d *controlledMediaDriver) AudioSpeech(_ *string, text string, api *models.APIConfig, _ *models.TTSConfig, _ *common.ModelUsage) (*models.TTSResponse, error) {
+func (d *controlledMediaDriver) AudioSpeech(ctx context.Context, _ *string, text string, api *models.APIConfig, _ *models.TTSConfig, _ *common.ModelUsage) (*models.TTSResponse, error) {
 	if err := d.check(api); err != nil {
 		return nil, err
 	}
@@ -123,7 +123,7 @@ func (d *controlledMediaDriver) AudioSpeech(_ *string, text string, api *models.
 	}
 	return &models.TTSResponse{Audio: []byte("controlled-audio-" + d.instance), Format: "wav"}, nil
 }
-func (d *controlledMediaDriver) AudioSpeechWithSender(_ *string, text string, api *models.APIConfig, _ *models.TTSConfig, _ *common.ModelUsage, send func(*models.TTSResponse) error) error {
+func (d *controlledMediaDriver) AudioSpeechWithSender(ctx context.Context, _ *string, text string, api *models.APIConfig, _ *models.TTSConfig, _ *common.ModelUsage, send func(*models.TTSResponse) error) error {
 	if err := d.check(api); err != nil {
 		return err
 	}
@@ -146,7 +146,7 @@ func (d *controlledMediaDriver) AudioSpeechWithSender(_ *string, text string, ap
 	}
 	return send(&models.TTSResponse{Audio: []byte(d.instance), Format: format})
 }
-func (d *controlledMediaDriver) OCRFile(_ *string, content []byte, api *models.APIConfig, _ *models.OCRConfig, _ *common.ModelUsage) (*models.OCRResponse, error) {
+func (d *controlledMediaDriver) OCRFile(ctx context.Context, _ *string, content []byte, api *models.APIConfig, _ *models.OCRConfig, _ *common.ModelUsage) (*models.OCRResponse, error) {
 	if err := d.check(api); err != nil {
 		return nil, err
 	}
@@ -453,7 +453,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 	key, region := "caller-key", "caller-region"
 	apiConfig := &models.APIConfig{APIKey: &key, Region: &region}
 	cfg := &models.ASRConfig{Language: []string{"en"}, Prompt: "keep"}
-	if _, code, err := svc.TranscribeAudio("DeepSeek", "a", "asr", "owner", []byte("x"), apiConfig, cfg); err != nil || code != 0 {
+	if _, code, err := svc.TranscribeAudio(t.Context(), "DeepSeek", "a", "asr", "owner", []byte("x"), apiConfig, cfg); err != nil || code != 0 {
 		t.Fatal(err)
 	}
 	if cfg.Language[0] != "en" || cfg.Prompt != "keep" || key != "caller-key" || region != "caller-region" {
@@ -573,7 +573,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 	}
 	// Even if an adapter ignores a failed sender and returns nil, success is forbidden.
 	sendErr := errors.New("controlled sender closed")
-	code, streamErr := svc.AudioSpeechStream("DeepSeek", "a", "tts", "owner", "ignore-sender", nil, nil, func(*models.TTSResponse) error { return sendErr })
+	code, streamErr := svc.AudioSpeechStream(t.Context(), "DeepSeek", "a", "tts", "owner", "ignore-sender", nil, nil, func(*models.TTSResponse) error { return sendErr })
 	if code == 0 || !errors.Is(streamErr, sendErr) {
 		t.Fatal("sender failure lost", streamErr)
 	}

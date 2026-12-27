@@ -327,12 +327,12 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		if _, err := svc.GetEmbeddingModel("owner-tenant", "Qwen/custom@"+instance+"@vllm"); err == nil {
 			t.Fatal("capability mismatch allowed")
 		}
-		answer, err := bound.Chat("system", []map[string]string{{"role": "assistant", "content": "history"}, {"role": "user", "content": "q"}}, map[string]interface{}{"thinking": false, "max_tokens": 64, "stop": []string{"STOP"}})
+		answer, err := bound.Chat(t.Context(), "system", []map[string]string{{"role": "assistant", "content": "history"}, {"role": "user", "content": "q"}}, map[string]interface{}{"thinking": false, "max_tokens": 64, "stop": []string{"STOP"}})
 		if err != nil || answer != fmt.Sprintf("answer-%d", i) {
 			t.Fatalf("bound %q %v", answer, err)
 		}
 		var frames []string
-		err = bound.ChatStreamlyWithSender([]models.Message{{Role: "system", Content: "system"}, {Role: "user", Content: "q"}}, map[string]interface{}{"thinking": false}, nil, func(content, reason *string) error {
+		err = bound.ChatStreamlyWithSender(t.Context(), []models.Message{{Role: "system", Content: "system"}, {Role: "user", Content: "q"}}, map[string]interface{}{"thinking": false}, nil, func(content, reason *string) error {
 			if content != nil {
 				frames = append(frames, *content)
 			}
@@ -347,7 +347,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		bound.APIConfig.Context = ctx
-		_, err = bound.Chat("", []map[string]string{{"role": "user", "content": "q"}}, map[string]interface{}{"thinking": false})
+		_, err = bound.Chat(t.Context(), "", []map[string]string{{"role": "user", "content": "q"}}, map[string]interface{}{"thinking": false})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancel %v", err)
 		}
@@ -512,7 +512,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if calls[0].Load() != 8 || calls[1].Load() != 8 {
 		t.Fatalf("unexpected provider calls %d %d", calls[0].Load(), calls[1].Load())
 	}
-	if code, err := svc.CreateProviderInstance("vllm", "default", "fixture-key-default", "owner", "", fixtures[0].URL+"/v1"); err != nil || code != common.CodeSuccess {
+	if code, err := svc.CreateProviderInstance(t.Context(), "vllm", "default", "fixture-key-default", "owner", "", fixtures[0].URL+"/v1"); err != nil || code != common.CodeSuccess {
 		t.Fatalf("default instance %v", err)
 	}
 	if code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "vllm", InstanceName: "default", ModelName: "default-model", ModelType: "chat", MaxTokens: 1024}, "owner"); err != nil || code != common.CodeSuccess {
@@ -538,13 +538,13 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if _, err := svc.GetChatModel("owner-tenant", ""); err == nil || !strings.Contains(err.Error(), "no default") {
 		t.Fatal("empty default not explicit", err)
 	}
-	if code, err := svc.AlterProviderInstance("owner", "vllm", "default", "renamed", nil); err != nil || code != common.CodeSuccess {
+	if code, err := svc.AlterProviderInstance(t.Context(), "owner", "vllm", "default", "renamed", nil); err != nil || code != common.CodeSuccess {
 		t.Fatal("rename failed", err)
 	}
 	if _, err := svc.GetChatModel("owner-tenant", "default-model@renamed@vllm"); err != nil {
 		t.Fatal("renamed model not found", err)
 	}
-	if code, err := svc.AlterProviderInstance("owner", "vllm", "renamed", "default", nil); err != nil || code != common.CodeSuccess {
+	if code, err := svc.AlterProviderInstance(t.Context(), "owner", "vllm", "renamed", "default", nil); err != nil || code != common.CodeSuccess {
 		t.Fatal("rename back failed", err)
 	}
 
@@ -566,7 +566,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if err := pool.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := svc.ChatToModelWithMessages("vllm", "local-0", "Qwen/custom", "owner", []models.Message{{Role: "user", Content: "q"}}, &models.APIConfig{}, &models.ChatConfig{}, nil); err == nil {
+	if _, _, err := svc.ChatToModelWithMessages(t.Context(), "vllm", "local-0", "Qwen/custom", "owner", []models.Message{{Role: "user", Content: "q"}}, &models.APIConfig{}, &models.ChatConfig{}, nil); err == nil {
 		t.Fatal("database failure became success")
 	}
 }

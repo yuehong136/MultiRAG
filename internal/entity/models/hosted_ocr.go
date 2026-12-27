@@ -2,6 +2,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -50,10 +51,14 @@ func ocrText(parts []string) (*OCRResponse, error) {
 	return &OCRResponse{Text: &text}, nil
 }
 
-func (b *BaiduModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+func (b *BaiduModel) OCRFile(ctx context.Context, name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+	api = api.withContext(ctx)
+
 	return b.ocr(name, content, "", api)
 }
-func (b *BaiduModel) OCRURL(name *string, fileURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+func (b *BaiduModel) OCRURL(ctx context.Context, name *string, fileURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+	api = api.withContext(ctx)
+
 	return b.ocr(name, nil, fileURL, api)
 }
 func (b *BaiduModel) ocr(name *string, content []byte, fileURL string, api *APIConfig) (*OCRResponse, error) {
@@ -72,7 +77,7 @@ func (b *BaiduModel) ocr(name *string, content []byte, fileURL string, api *APIC
 			typ = 0
 		}
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(requestContext(api), api)
 	defer cancel()
 	resp, err := mediaJSONRequest(b.httpClient, b.BaseURL, b.URLSuffix.OCR, local, map[string]any{"model": *name, "file": input, "fileType": typ}, "")
 	if err != nil {
@@ -107,10 +112,14 @@ func (b *BaiduModel) ocr(name *string, content []byte, fileURL string, api *APIC
 	return ocrText(parts)
 }
 
-func (m *MistralModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+func (m *MistralModel) OCRFile(ctx context.Context, name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+	api = api.withContext(ctx)
+
 	return m.ocr(name, content, "", api)
 }
-func (m *MistralModel) OCRURL(name *string, fileURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+func (m *MistralModel) OCRURL(ctx context.Context, name *string, fileURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+	api = api.withContext(ctx)
+
 	return m.ocr(name, nil, fileURL, api)
 }
 func (m *MistralModel) ocr(name *string, content []byte, fileURL string, api *APIConfig) (*OCRResponse, error) {
@@ -120,7 +129,7 @@ func (m *MistralModel) ocr(name *string, content []byte, fileURL string, api *AP
 	if fileURL == "" {
 		fileURL = "data:" + http.DetectContentType(content) + ";base64," + base64.StdEncoding.EncodeToString(content)
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(requestContext(api), api)
 	defer cancel()
 	resp, err := mediaJSONRequest(m.httpClient, m.BaseURL, m.URLSuffix.OCR, local, map[string]any{"model": *name, "document": map[string]string{"type": "document_url", "document_url": fileURL}}, "")
 	if err != nil {

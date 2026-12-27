@@ -235,7 +235,7 @@ type kgEmbedDriver struct {
 	cancel  context.CancelFunc
 }
 
-func (d *kgEmbedDriver) Embed(_ *string, _ []string, api *models.APIConfig, cfg *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
+func (d *kgEmbedDriver) Embed(ctx context.Context, _ *string, _ []string, api *models.APIConfig, cfg *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	d.calls++
 	if api.Context == nil || !cfg.Query {
 		return nil, errors.New("missing query context")

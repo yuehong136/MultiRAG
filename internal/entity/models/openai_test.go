@@ -45,11 +45,11 @@ func TestOpenAIReasoningModelsHTTP(t *testing.T) {
 			key, effort, limit, temperature := "fixture", "low", 32, 0.3
 			config := &ChatConfig{MaxTokens: &limit, Temperature: &temperature, TopP: &temperature, Effort: &effort}
 			history := []Message{{Role: "user", Content: "Reply OK"}}
-			response, err := driver.ChatWithMessages(name, history, &APIConfig{APIKey: &key}, config, nil)
+			response, err := driver.ChatWithMessages(t.Context(), name, history, &APIConfig{APIKey: &key}, config, nil)
 			if err != nil || response == nil || response.Answer == nil || *response.Answer != "OK" {
 				t.Fatal(response, err)
 			}
-			if err := driver.ChatStreamlyWithSender(name, history, &APIConfig{APIKey: &key}, config, nil, func(content, reasoning *string) error { return nil }); err != nil {
+			if err := driver.ChatStreamlyWithSender(t.Context(), name, history, &APIConfig{APIKey: &key}, config, nil, func(content, reasoning *string) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 			if *config.MaxTokens != 32 || *config.Temperature != 0.3 || *config.TopP != 0.3 {
@@ -117,13 +117,13 @@ func testHostedChatHTTP(t *testing.T, provider string, extra func(*testing.T, ma
 			off, on, zero, max := false, true, 0.0, 16
 			stop := []string{"stop"}
 			config := &ChatConfig{Stream: &on, Thinking: &off, Temperature: &zero, TopP: &zero, MaxTokens: &max, Stop: &stop, DoSample: &off}
-			response, err := driver.ChatWithMessages(instance, history, api, config, nil)
+			response, err := driver.ChatWithMessages(t.Context(), instance, history, api, config, nil)
 			if err != nil || response == nil || *response.Answer != instance || *response.ReasoningContent != "reason" {
 				t.Fatal(response, err)
 			}
 			config.Stream = &off
 			var frames []string
-			if err := driver.ChatStreamlyWithSender(instance, history, api, config, nil, func(c, r *string) error {
+			if err := driver.ChatStreamlyWithSender(t.Context(), instance, history, api, config, nil, func(c, r *string) error {
 				if r != nil {
 					frames = append(frames, *r)
 				}
@@ -138,11 +138,11 @@ func testHostedChatHTTP(t *testing.T, provider string, extra func(*testing.T, ma
 				t.Fatal(frames)
 			}
 			if strings.EqualFold(provider, "OpenAI") {
-				names, err := discoveredModelNames(driver.ListModels(api))
+				names, err := discoveredModelNames(driver.ListModels(t.Context(), api))
 				if err != nil || !reflect.DeepEqual(names, []string{instance}) {
 					t.Fatal(names, err)
 				}
-				if err := driver.CheckConnection(api); err != nil {
+				if err := driver.CheckConnection(t.Context(), api); err != nil {
 					t.Fatal(err)
 				}
 				if calls.Load() != 4 {
@@ -189,13 +189,13 @@ func testHostedChatFailures(t *testing.T, provider string, discovery bool) {
 			var err error
 			switch test.call {
 			case "chat":
-				_, err = driver.ChatWithMessages("m", history, api, nil, nil)
+				_, err = driver.ChatWithMessages(t.Context(), "m", history, api, nil, nil)
 			case "models":
-				_, err = discoveredModelNames(driver.ListModels(api))
+				_, err = discoveredModelNames(driver.ListModels(t.Context(), api))
 			case "connection":
-				err = driver.CheckConnection(api)
+				err = driver.CheckConnection(t.Context(), api)
 			case "stream":
-				err = driver.ChatStreamlyWithSender("m", history, api, nil, nil, func(c, r *string) error {
+				err = driver.ChatStreamlyWithSender(t.Context(), "m", history, api, nil, nil, func(c, r *string) error {
 					if c != nil && *c == "[DONE]" {
 						done++
 					}
@@ -260,14 +260,14 @@ func testHostedCancellation(t *testing.T, provider string, discovery bool) {
 				go func() { <-started; cancel() }()
 				switch mode {
 				case "cancel chat":
-					_, err = driver.ChatWithMessages("m", history, api, nil, nil)
+					_, err = driver.ChatWithMessages(ctx, "m", history, api, nil, nil)
 				case "cancel models":
-					_, err = discoveredModelNames(driver.ListModels(api))
+					_, err = discoveredModelNames(driver.ListModels(ctx, api))
 				case "cancel connection":
-					err = driver.CheckConnection(api)
+					err = driver.CheckConnection(ctx, api)
 				}
 			} else {
-				err = driver.ChatStreamlyWithSender("m", history, api, nil, nil, func(c, r *string) error {
+				err = driver.ChatStreamlyWithSender(ctx, "m", history, api, nil, nil, func(c, r *string) error {
 					terminal := c != nil && *c == "[DONE]"
 					if mode == "sender failure" || mode == "reasoning failure" && r != nil || mode == "terminal failure" && terminal {
 						return sentinel
@@ -302,27 +302,27 @@ func TestOpenAIInputAndLocalEmbedding(t *testing.T) {
 	history := []Message{{Role: "user", Content: "q"}}
 	key, name := "fixture", "m"
 	for _, api := range []*APIConfig{nil, {}, {APIKey: stringPtr(" ")}} {
-		if _, err := driver.ChatWithMessages(name, history, api, nil, nil); err == nil {
+		if _, err := driver.ChatWithMessages(t.Context(), name, history, api, nil, nil); err == nil {
 			t.Fatal("missing key accepted")
 		}
-		if err := driver.ChatStreamlyWithSender(name, history, api, nil, nil, func(*string, *string) error { return nil }); err == nil {
+		if err := driver.ChatStreamlyWithSender(t.Context(), name, history, api, nil, nil, func(*string, *string) error { return nil }); err == nil {
 			t.Fatal("missing stream key accepted")
 		}
 	}
 	api := &APIConfig{APIKey: &key}
-	if _, err := driver.ChatWithMessages(name, nil, api, nil, nil); err == nil {
+	if _, err := driver.ChatWithMessages(t.Context(), name, nil, api, nil, nil); err == nil {
 		t.Fatal("empty history accepted")
 	}
-	if err := driver.ChatStreamlyWithSender(name, history, api, nil, nil, nil); err == nil {
+	if err := driver.ChatStreamlyWithSender(t.Context(), name, history, api, nil, nil, nil); err == nil {
 		t.Fatal("nil sender accepted")
 	}
-	if err := driver.ChatStreamlyWithSender("", nil, api, nil, nil, nil); err == nil {
+	if err := driver.ChatStreamlyWithSender(t.Context(), "", nil, api, nil, nil, nil); err == nil {
 		t.Fatal("nil inputs accepted")
 	}
-	if _, err := NewRerankModel(driver, &name, api).Rerank("q", []string{"d"}); err == nil {
+	if _, err := NewRerankModel(driver, &name, api).Rerank(t.Context(), "q", []string{"d"}); err == nil {
 		t.Fatal("rerank fabricated")
 	}
-	if _, err := driver.Balance(api); err == nil {
+	if _, err := driver.Balance(t.Context(), api); err == nil {
 		t.Fatal("balance fabricated")
 	}
 	transport, ok := openAIChatTransport.(*http.Transport)
@@ -334,7 +334,7 @@ func TestOpenAIInputAndLocalEmbedding(t *testing.T) {
 		t.Fatal("per-instance connection pool")
 	}
 	// The existing shared Embed contract suite exercises reordered and validated vectors through factory.
-	if vectors, err := embeddingVectorsForTest(driver.Embed(&name, nil, nil, nil, nil)); err != nil || len(vectors) != 0 {
+	if vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), &name, nil, nil, nil, nil)); err != nil || len(vectors) != 0 {
 		t.Fatal(vectors, err)
 	}
 }
@@ -374,10 +374,10 @@ func TestOpenAIQwen3ThinkingHTTP(t *testing.T) {
 			key := "fixture"
 			api := &APIConfig{APIKey: &key}
 			history := []Message{{Role: "user", Content: "question"}}
-			if _, err := driver.ChatWithMessages(tc.name, history, api, tc.cfg, nil); err != nil {
+			if _, err := driver.ChatWithMessages(t.Context(), tc.name, history, api, tc.cfg, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := driver.ChatStreamlyWithSender(tc.name, history, api, tc.cfg, nil, func(content, thinking *string) error { return nil }); err != nil {
+			if err := driver.ChatStreamlyWithSender(t.Context(), tc.name, history, api, tc.cfg, nil, func(content, thinking *string) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 			if calls.Load() != 2 {

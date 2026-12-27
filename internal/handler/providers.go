@@ -606,7 +606,7 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 		usage.Finish(err)
 		c.Set("model_usage", usage)
 	}()
-	bound, errorCode, err := h.modelProviderService.PrepareUserChatModel(req.ProviderName, req.InstanceName, req.ModelName, user.ID, &apiConfig, &chatConfig, &usage)
+	bound, errorCode, err := h.modelProviderService.PrepareUserChatModel(c.Request.Context(), req.ProviderName, req.InstanceName, req.ModelName, user.ID, &apiConfig, &chatConfig, &usage)
 	if err != nil {
 		common.ErrorWithCode(c, errorCode, "Model request failed")
 		return
@@ -654,7 +654,7 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 		}
 
 		// Stream response using sender function (best performance, no channel)
-		err = bound.ChatStreamlyWithSender(messages, nil, &usage, sender)
+		err = bound.ChatStreamlyWithSender(c.Request.Context(), messages, nil, &usage, sender)
 
 		if err != nil {
 			c.SSEvent("error", "Model stream failed")
@@ -664,7 +664,7 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 	}
 
 	// Non-stream response
-	response, err := bound.ChatWithMessages(messages, nil, &usage)
+	response, err := bound.ChatWithMessages(c.Request.Context(), messages, nil, &usage)
 	if err != nil {
 		common.ErrorWithCode(c, common.CodeServerError, "Model request failed")
 		return

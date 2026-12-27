@@ -67,7 +67,7 @@ func TestAfterf9ASRMultipartAndFormatsHTTP(t *testing.T) {
 				defer srv.Close()
 				cfg := &ASRConfig{Format: "mp3", Language: []string{"en"}, Prompt: "hello", Params: map[string]any{"response_format": format, "temperature": 0, "timestamp_granularities[]": []string{"word", "segment"}}}
 				original, _ := json.Marshal(cfg)
-				result, err := afterf9Driver(t, provider, srv.URL).(ASRDriver).TranscribeAudio(stringPtr("whisper"), []byte("audio"), &APIConfig{APIKey: stringPtr("key")}, cfg, nil)
+				result, err := afterf9Driver(t, provider, srv.URL).(ASRDriver).TranscribeAudio(t.Context(), stringPtr("whisper"), []byte("audio"), &APIConfig{APIKey: stringPtr("key")}, cfg, nil)
 				if err != nil || result == nil || *result.Text != "transcribed" {
 					t.Fatal(result, err)
 				}
@@ -86,7 +86,7 @@ func TestAfterf9ASRInvalidHTTP(t *testing.T) {
 			t.Run(provider+body, func(t *testing.T) {
 				srv := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 				defer srv.Close()
-				result, err := afterf9Driver(t, provider, srv.URL).(ASRDriver).TranscribeAudio(stringPtr("whisper"), []byte("audio"), &APIConfig{APIKey: stringPtr("key")}, nil, nil)
+				result, err := afterf9Driver(t, provider, srv.URL).(ASRDriver).TranscribeAudio(t.Context(), stringPtr("whisper"), []byte("audio"), &APIConfig{APIKey: stringPtr("key")}, nil, nil)
 				if err == nil || result != nil || strings.Contains(err.Error(), "private-secret") {
 					t.Fatal(result, err)
 				}
@@ -123,7 +123,7 @@ func TestAfterf9SpeechHTTP(t *testing.T) {
 			defer srv.Close()
 			cfg := &TTSConfig{Voice: "voice", Format: "wav", Params: map[string]any{"speed": 1.25}}
 			original, _ := json.Marshal(cfg)
-			result, err := afterf9Driver(t, provider, srv.URL).(TTSDriver).AudioSpeech(stringPtr("tts"), "hello", &APIConfig{APIKey: stringPtr("key")}, cfg, nil)
+			result, err := afterf9Driver(t, provider, srv.URL).(TTSDriver).AudioSpeech(t.Context(), stringPtr("tts"), "hello", &APIConfig{APIKey: stringPtr("key")}, cfg, nil)
 			if err != nil || result == nil || result.Format != "wav" || !bytes.Equal(result.Audio, []byte{0, 255, 1, 2}) {
 				t.Fatal(result, err)
 			}
@@ -148,7 +148,7 @@ func TestAfterf9SpeechInvalidHTTP(t *testing.T) {
 					fmt.Fprint(w, test.body)
 				}))
 				defer srv.Close()
-				result, err := afterf9Driver(t, provider, srv.URL).(TTSDriver).AudioSpeech(stringPtr("tts"), "hello", &APIConfig{APIKey: stringPtr("key")}, &TTSConfig{Voice: "voice"}, nil)
+				result, err := afterf9Driver(t, provider, srv.URL).(TTSDriver).AudioSpeech(t.Context(), stringPtr("tts"), "hello", &APIConfig{APIKey: stringPtr("key")}, &TTSConfig{Voice: "voice"}, nil)
 				if err == nil || result != nil || strings.Contains(err.Error(), "private-secret") {
 					t.Fatal(result, err)
 				}
@@ -181,7 +181,7 @@ func TestAfterf9OpenAIASRStreamHTTP(t *testing.T) {
 			}))
 			defer srv.Close()
 			text := ""
-			err := afterf9Driver(t, "OpenAI", srv.URL).(ASRStreamDriver).TranscribeAudioWithSender(stringPtr("asr"), []byte("audio"), &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(result *ASRResponse) error { text += *result.Text; return nil })
+			err := afterf9Driver(t, "OpenAI", srv.URL).(ASRStreamDriver).TranscribeAudioWithSender(t.Context(), stringPtr("asr"), []byte("audio"), &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(result *ASRResponse) error { text += *result.Text; return nil })
 			if err != nil || text != "hello world" {
 				t.Fatal(text, err)
 			}
@@ -208,9 +208,9 @@ func TestAfterf9OpenAIStreamsRejectMissingTerminal(t *testing.T) {
 				api := &APIConfig{APIKey: stringPtr("key")}
 				var err error
 				if kind == "asr" {
-					err = d.(ASRStreamDriver).TranscribeAudioWithSender(stringPtr("asr"), []byte("audio"), api, nil, nil, func(*ASRResponse) error { return nil })
+					err = d.(ASRStreamDriver).TranscribeAudioWithSender(t.Context(), stringPtr("asr"), []byte("audio"), api, nil, nil, func(*ASRResponse) error { return nil })
 				} else {
-					err = d.(TTSStreamDriver).AudioSpeechWithSender(stringPtr("tts"), "hello", api, &TTSConfig{Voice: "voice", Params: map[string]any{"stream_format": "sse"}}, nil, func(*TTSResponse) error { return nil })
+					err = d.(TTSStreamDriver).AudioSpeechWithSender(t.Context(), stringPtr("tts"), "hello", api, &TTSConfig{Voice: "voice", Params: map[string]any{"stream_format": "sse"}}, nil, func(*TTSResponse) error { return nil })
 				}
 				if err == nil || strings.Contains(err.Error(), "private-secret") {
 					t.Fatal(err)
@@ -246,7 +246,7 @@ func TestAfterf9OpenAISpeechStreamsHTTP(t *testing.T) {
 			}))
 			defer srv.Close()
 			var output []byte
-			err := afterf9Driver(t, "OpenAI", srv.URL).(TTSStreamDriver).AudioSpeechWithSender(stringPtr("tts"), "hello", &APIConfig{APIKey: stringPtr("key")}, &TTSConfig{Voice: "voice", Params: map[string]any{"stream_format": mode}}, nil, func(result *TTSResponse) error { output = append(output, result.Audio...); return nil })
+			err := afterf9Driver(t, "OpenAI", srv.URL).(TTSStreamDriver).AudioSpeechWithSender(t.Context(), stringPtr("tts"), "hello", &APIConfig{APIKey: stringPtr("key")}, &TTSConfig{Voice: "voice", Params: map[string]any{"stream_format": mode}}, nil, func(result *TTSResponse) error { output = append(output, result.Audio...); return nil })
 			if err != nil || !bytes.Equal(output, expected) {
 				t.Fatal(output, err)
 			}
@@ -297,13 +297,13 @@ func TestAfterf9OpenAISenderFailureAndCancel(t *testing.T) {
 				api := &APIConfig{APIKey: stringPtr("key"), Context: ctx}
 				var err error
 				if kind == "asr" {
-					err = d.(ASRStreamDriver).TranscribeAudioWithSender(stringPtr("asr"), []byte("audio"), api, nil, nil, func(*ASRResponse) error { return sender() })
+					err = d.(ASRStreamDriver).TranscribeAudioWithSender(ctx, stringPtr("asr"), []byte("audio"), api, nil, nil, func(*ASRResponse) error { return sender() })
 				} else {
 					mode := "sse"
 					if kind == "tts-binary" {
 						mode = "audio"
 					}
-					err = d.(TTSStreamDriver).AudioSpeechWithSender(stringPtr("tts"), "hello", api, &TTSConfig{Voice: "voice", Params: map[string]any{"stream_format": mode}}, nil, func(*TTSResponse) error { return sender() })
+					err = d.(TTSStreamDriver).AudioSpeechWithSender(ctx, stringPtr("tts"), "hello", api, &TTSConfig{Voice: "voice", Params: map[string]any{"stream_format": mode}}, nil, func(*TTSResponse) error { return sender() })
 				}
 				expected := sentinel
 				if cancelInSender {
@@ -329,19 +329,19 @@ func TestAfterf9MediaPreflight(t *testing.T) {
 	d := afterf9Driver(t, "OpenAI", srv.URL)
 	api := &APIConfig{APIKey: stringPtr("key")}
 	for _, cfg := range []*ASRConfig{{Params: map[string]any{"file": "elsewhere"}}, {Params: map[string]any{"response_format": 5}}, {Params: map[string]any{"response_format": "unknown"}}, {Language: []string{"en", "zh"}}} {
-		if _, err := d.(ASRDriver).TranscribeAudio(stringPtr("asr"), []byte("audio"), api, cfg, nil); err == nil {
+		if _, err := d.(ASRDriver).TranscribeAudio(t.Context(), stringPtr("asr"), []byte("audio"), api, cfg, nil); err == nil {
 			t.Fatal("invalid ASR config")
 		}
 	}
 	for _, cfg := range []*TTSConfig{nil, {Params: map[string]any{"voice": 5}}, {Voice: "voice", Params: map[string]any{"input": "other"}}, {Voice: "voice", Params: map[string]any{"stream_format": "wrong"}}} {
-		if _, err := d.(TTSDriver).AudioSpeech(stringPtr("tts"), "hello", api, cfg, nil); err == nil {
+		if _, err := d.(TTSDriver).AudioSpeech(t.Context(), stringPtr("tts"), "hello", api, cfg, nil); err == nil {
 			t.Fatal("invalid TTS config")
 		}
 	}
-	if err := d.(ASRStreamDriver).TranscribeAudioWithSender(stringPtr("asr"), []byte("audio"), api, nil, nil, nil); err == nil {
+	if err := d.(ASRStreamDriver).TranscribeAudioWithSender(t.Context(), stringPtr("asr"), []byte("audio"), api, nil, nil, nil); err == nil {
 		t.Fatal("nil sender")
 	}
-	if err := d.(TTSStreamDriver).AudioSpeechWithSender(stringPtr("tts"), "hello", api, &TTSConfig{Voice: "voice"}, nil, nil); err == nil {
+	if err := d.(TTSStreamDriver).AudioSpeechWithSender(t.Context(), stringPtr("tts"), "hello", api, &TTSConfig{Voice: "voice"}, nil, nil); err == nil {
 		t.Fatal("nil sender")
 	}
 	if calls.Load() != 0 {
@@ -356,7 +356,7 @@ func TestAfterf9TextTranscriptionRejectsJSONError(t *testing.T) {
 	}))
 	defer srv.Close()
 	for _, provider := range []string{"Groq", "OpenAI"} {
-		result, err := afterf9Driver(t, provider, srv.URL).(ASRDriver).TranscribeAudio(stringPtr("whisper"), []byte("audio"), &APIConfig{APIKey: stringPtr("key")}, &ASRConfig{Params: map[string]any{"response_format": "text"}}, nil)
+		result, err := afterf9Driver(t, provider, srv.URL).(ASRDriver).TranscribeAudio(t.Context(), stringPtr("whisper"), []byte("audio"), &APIConfig{APIKey: stringPtr("key")}, &ASRConfig{Params: map[string]any{"response_format": "text"}}, nil)
 		if err == nil || result != nil || strings.Contains(err.Error(), "private-secret") {
 			t.Fatal(result, err)
 		}

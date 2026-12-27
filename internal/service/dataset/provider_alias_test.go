@@ -32,7 +32,7 @@ func TestRegisteredProviderAliases(t *testing.T) {
 	if rows, _, err := svc.ListProvidersOfTenant("owner"); err != nil || len(rows) != 1 || rows[0]["name"] != name {
 		t.Fatal(rows, err)
 	}
-	if code, err := svc.CreateProviderInstance("SiliconFlow", "one", "fixture", "owner", ""); err != nil {
+	if code, err := svc.CreateProviderInstance(t.Context(), "SiliconFlow", "one", "fixture", "owner", ""); err != nil {
 		t.Fatal(code, err)
 	}
 	for _, selector := range []string{"SiliconFlow", "SILICONFLOW", " siliconflow "} {

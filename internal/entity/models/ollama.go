@@ -155,12 +155,14 @@ type ollamaResponse struct {
 	Error json.RawMessage `json:"error"`
 }
 
-func (o *OllamaModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (o *OllamaModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	api = api.withContext(ctx)
+
 	body, err := ollamaBody(name, messages, config, false)
 	if err != nil {
 		return nil, err
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	response, err := o.request(http.MethodPost, o.URLSuffix.Chat, local, body)
 	if err != nil {
@@ -187,8 +189,8 @@ func (o *OllamaModel) ChatWithMessages(name string, messages []Message, api *API
 	return result, nil
 }
 
-func (o *OllamaModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
-	api, cancelCall := modelStreamConfig(api)
+func (o *OllamaModel) ChatStreamlyWithSender(parent context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
+	api, cancelCall := modelStreamConfig(parent, api)
 	defer cancelCall()
 	if sender == nil {
 		return fmt.Errorf("ollama: sender is required")
@@ -274,8 +276,8 @@ func (o *OllamaModel) ChatStreamlyWithSender(name string, messages []Message, ap
 		}
 	}
 }
-func (o *OllamaModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(api)
+func (o *OllamaModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	response, err := o.request(http.MethodGet, o.URLSuffix.Models, local, nil)
 	if err != nil {
@@ -316,11 +318,17 @@ func (o *OllamaModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	}
 	return ParseListModel(api, o.Name(), names, nil)
 }
-func (o *OllamaModel) CheckConnection(api *APIConfig) error { _, err := o.ListModels(api); return err }
+func (o *OllamaModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+	_, err := o.ListModels(ctx, api)
+	return err
+}
 
 // Embed uses the native batch endpoint. Explicit OpenAI-compatible endpoints
 // remain usable by existing configured instances.
-func (o *OllamaModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (o *OllamaModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	if strings.Trim(o.URLSuffix.Embedding, "/") != "api/embed" {
 		return embedHTTPWithConfig(o.httpClient, o.BaseURL, o.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{optionalAPIKey: true, fallbackRegion: true})
 	}
@@ -337,7 +345,7 @@ func (o *OllamaModel) Embed(name *string, texts []string, api *APIConfig, config
 	if dimension < 0 {
 		return nil, fmt.Errorf("embedding dimension must be non-negative")
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	result := make([]EmbeddingData, 0, len(texts))
 	for start := 0; start < len(texts); start += 32 {

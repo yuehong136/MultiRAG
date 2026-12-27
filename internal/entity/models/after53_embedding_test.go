@@ -63,7 +63,7 @@ func TestAfter53GPUStackEmbeddingBatches(t *testing.T) {
 			for i := range texts {
 				texts[i] = strings.Repeat("a", i+1)
 			}
-			data, err := bound.Embed(texts)
+			data, err := bound.Embed(t.Context(), texts)
 			if err != nil || len(data) != 33 || calls.Load() != 2 {
 				t.Fatal(data, err, calls.Load())
 			}
@@ -85,7 +85,7 @@ func TestAfter53EmbeddingNoHTTPPreflight(t *testing.T) {
 			if provider == "Tencent Hunyuan" {
 				d = NewHunyuanModel(map[string]string{"default": srv.URL}, URLSuffix{Embedding: "embeddings"})
 			}
-			if v, err := d.Embed(nil, nil, nil, nil, nil); err != nil || v == nil || len(v) != 0 {
+			if v, err := d.Embed(t.Context(), nil, nil, nil, nil, nil); err != nil || v == nil || len(v) != 0 {
 				t.Fatal(v, err)
 			}
 			cases := []struct {
@@ -109,13 +109,13 @@ func TestAfter53EmbeddingNoHTTPPreflight(t *testing.T) {
 				if provider == "GPUStack" && i >= 3 && i <= 6 {
 					continue
 				}
-				if v, err := d.Embed(c.name, []string{"a"}, c.api, c.cfg, nil); err == nil || v != nil {
+				if v, err := d.Embed(t.Context(), c.name, []string{"a"}, c.api, c.cfg, nil); err == nil || v != nil {
 					t.Fatal(i, v, err)
 				}
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			if v, err := d.Embed(stringPtr("served"), []string{"a"}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) || v != nil {
+			if v, err := d.Embed(ctx, stringPtr("served"), []string{"a"}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) || v != nil {
 				t.Fatal(v, err)
 			}
 			if calls.Load() != 0 {
@@ -123,7 +123,7 @@ func TestAfter53EmbeddingNoHTTPPreflight(t *testing.T) {
 			}
 			if provider == "GPUStack" {
 				d = NewGPUStackModel(map[string]string{"default": srv.URL}, URLSuffix{})
-				if v, err := d.Embed(stringPtr("served"), []string{"a"}, &APIConfig{APIKey: stringPtr("key")}, nil, nil); err == nil || v != nil || calls.Load() != 0 {
+				if v, err := d.Embed(t.Context(), stringPtr("served"), []string{"a"}, &APIConfig{APIKey: stringPtr("key")}, nil, nil); err == nil || v != nil || calls.Load() != 0 {
 					t.Fatal(v, err)
 				}
 			}
@@ -152,7 +152,7 @@ func TestAfter53GPUStackEmbeddingMalformed(t *testing.T) {
 	for i, raw := range cases {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, raw) }))
-			v, err := after53GPUStack(t, srv.URL).Embed(stringPtr("served"), []string{"a", "b"}, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: 2}, nil)
+			v, err := after53GPUStack(t, srv.URL).Embed(t.Context(), stringPtr("served"), []string{"a", "b"}, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: 2}, nil)
 			if err == nil || v != nil || strings.Contains(err.Error(), "private-secret") {
 				t.Fatal(v, err)
 			}
@@ -215,7 +215,7 @@ func TestAfter53GPUStackEmbeddingLaterBatchFailure(t *testing.T) {
 					}
 				}()
 			}
-			v, err := after53GPUStack(t, srv.URL).Embed(stringPtr("served"), make([]string, 33), &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil)
+			v, err := after53GPUStack(t, srv.URL).Embed(ctx, stringPtr("served"), make([]string, 33), &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil)
 			if err == nil || v != nil || calls.Load() != 2 || strings.Contains(err.Error(), "private-secret") {
 				t.Fatal(v, err, calls.Load())
 			}
@@ -243,7 +243,7 @@ func TestAfter53GPUStackEmbeddingTruncated(t *testing.T) {
 		w.Header().Set("Content-Length", "9999")
 		io.WriteString(w, `{"data":[{"index":0,"embedding":[0,1]}]}`)
 	}))
-	v, err := after53GPUStack(t, srv.URL).Embed(stringPtr("served"), []string{"a"}, &APIConfig{APIKey: stringPtr("key")}, nil, nil)
+	v, err := after53GPUStack(t, srv.URL).Embed(t.Context(), stringPtr("served"), []string{"a"}, &APIConfig{APIKey: stringPtr("key")}, nil, nil)
 	if err == nil || v != nil {
 		t.Fatal(v, err)
 	}

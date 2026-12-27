@@ -60,12 +60,12 @@ func TestHuggingFaceCatalogBoundCapabilitiesHTTP(t *testing.T) {
 			}
 			name := "org/m"
 			messages := []models.Message{{Role: "user", Content: "q"}}
-			response, err := driver.ChatWithMessages(name, messages, api, nil, nil)
+			response, err := driver.ChatWithMessages(t.Context(), name, messages, api, nil, nil)
 			if err != nil || response == nil || *response.Answer != "answer" {
 				t.Fatal(response, err)
 			}
 			frames := []string{}
-			err = driver.ChatStreamlyWithSender(name, messages, api, nil, nil, func(c, r *string) error {
+			err = driver.ChatStreamlyWithSender(t.Context(), name, messages, api, nil, nil, func(c, r *string) error {
 				if c != nil {
 					frames = append(frames, *c)
 				}
@@ -74,14 +74,14 @@ func TestHuggingFaceCatalogBoundCapabilitiesHTTP(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(frames, []string{"answer", "[DONE]"}) {
 				t.Fatal(frames, err)
 			}
-			names, err := driver.ListModels(api)
+			names, err := driver.ListModels(t.Context(), api)
 			if err != nil || (len(names) != 1 || names[0].Name != "org/m") {
 				t.Fatal(names, err)
 			}
-			if err := driver.CheckConnection(api); err != nil {
+			if err := driver.CheckConnection(t.Context(), api); err != nil {
 				t.Fatal(err)
 			}
-			vectors, err := embeddingVectorsForTest(driver.Embed(&name, []string{"a", "b"}, api, nil, nil))
+			vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), &name, []string{"a", "b"}, api, nil, nil))
 			if err != nil || !reflect.DeepEqual(vectors, [][]float64{{0, 1}, {2, 0}}) {
 				t.Fatal(vectors, err)
 			}

@@ -73,7 +73,7 @@ func TestFunASRDeployment(t *testing.T) {
 	}))
 	d := NewFunASRModel(map[string]string{"default": server.URL + "/v1"}, p.URLSuffix)
 	api := &APIConfig{}
-	rows, err := d.ListModels(api)
+	rows, err := d.ListModels(t.Context(), api)
 	if err != nil || len(rows) != 2 || rows[0].Name != "custom/sensevoice" || api.APIKey != nil {
 		t.Fatal(err, rows)
 	}
@@ -82,22 +82,22 @@ func TestFunASRDeployment(t *testing.T) {
 			t.Fatal(row)
 		}
 	}
-	if err := d.CheckConnection(nil); err != nil {
+	if err := d.CheckConnection(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	key := "custom"
 	api.APIKey = &key
-	res, err := d.TranscribeAudio(&rows[0].Name, []byte("audio"), api, &ASRConfig{Language: []string{"zh"}, Format: "mp3"}, nil)
+	res, err := d.TranscribeAudio(t.Context(), &rows[0].Name, []byte("audio"), api, &ASRConfig{Language: []string{"zh"}, Format: "mp3"}, nil)
 	if err != nil || res == nil || *res.Text != "recorded" || key != "custom" {
 		t.Fatal(res, err)
 	}
-	if _, err := d.ChatWithMessages("gpt-4", nil, api, nil, nil); !errors.Is(err, ErrUnsupportedCapability) {
+	if _, err := d.ChatWithMessages(t.Context(), "gpt-4", nil, api, nil, nil); !errors.Is(err, ErrUnsupportedCapability) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	api.Context = ctx
-	if _, err := d.ListModels(api); !errors.Is(err, context.Canceled) {
+	if _, err := d.ListModels(ctx, api); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if calls.Load() != 3 {
@@ -131,26 +131,26 @@ func TestFunASRDeploymentCredentialsAndPayload(t *testing.T) {
 	driver := NewFunASRModel(map[string]string{"default": server.URL + "/gateway/v1"}, URLSuffix{Models: "models", ASR: "audio/transcriptions"})
 	key, model := " owned ", " speech "
 	api := &APIConfig{APIKey: &key}
-	if err := driver.CheckConnection(api); err == nil {
+	if err := driver.CheckConnection(t.Context(), api); err == nil {
 		t.Fatal("empty discovery counted as a connection")
 	}
-	if _, err := driver.ListModels(api); err == nil {
+	if _, err := driver.ListModels(t.Context(), api); err == nil {
 		t.Fatal("empty deployment list accepted")
 	}
 	options := &ASRConfig{Params: map[string]any{"confidence": false, "offset": 0}, Prompt: "字母"}
-	if response, err := driver.TranscribeAudio(&model, []byte("silent"), nil, options, nil); err != nil || response.Text == nil || *response.Text != "" {
+	if response, err := driver.TranscribeAudio(t.Context(), &model, []byte("silent"), nil, options, nil); err != nil || response.Text == nil || *response.Text != "" {
 		t.Fatal("expected silent answer", err)
 	}
 	blank := " "
 	for _, bad := range []*string{nil, &blank} {
-		if _, err := driver.TranscribeAudio(bad, []byte("x"), nil, nil, nil); err == nil {
+		if _, err := driver.TranscribeAudio(t.Context(), bad, []byte("x"), nil, nil, nil); err == nil {
 			t.Fatal("missing model")
 		}
 	}
-	if _, err := driver.TranscribeAudio(&model, nil, nil, nil, nil); err == nil {
+	if _, err := driver.TranscribeAudio(t.Context(), &model, nil, nil, nil, nil); err == nil {
 		t.Fatal("empty audio accepted")
 	}
-	if _, err := driver.TranscribeAudio(&model, []byte("x"), nil, &ASRConfig{Params: map[string]any{"file": "other"}}, nil); err == nil {
+	if _, err := driver.TranscribeAudio(t.Context(), &model, []byte("x"), nil, &ASRConfig{Params: map[string]any{"file": "other"}}, nil); err == nil {
 		t.Fatal("reserved parameter accepted")
 	}
 	if calls.Load() != 3 || key != " owned " || model != " speech " {
@@ -178,7 +178,7 @@ func TestFunASRUploadContentType(t *testing.T) {
 			fmt.Fprint(w, `{"text":"ok"}`)
 		}))
 		model := NewFunASRModel(map[string]string{"default": server.URL + "/v1"}, URLSuffix{ASR: "audio/transcriptions"})
-		if _, err := model.TranscribeAudio(&name, []byte(item.body), nil, &ASRConfig{Format: item.format}, nil); err != nil {
+		if _, err := model.TranscribeAudio(t.Context(), &name, []byte(item.body), nil, &ASRConfig{Format: item.format}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

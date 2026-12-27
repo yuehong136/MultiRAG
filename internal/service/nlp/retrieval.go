@@ -532,7 +532,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 			if similarityForGetVector <= 0 {
 				similarityForGetVector = 0.1
 			}
-			matchDense, err := s.GetVector(req.Question, req.EmbeddingModel, topk, similarityForGetVector)
+			matchDense, err := s.GetVector(ctx, req.Question, req.EmbeddingModel, topk, similarityForGetVector)
 			if err != nil {
 				return nil, fmt.Errorf("GetVector failed: %w", err)
 			}
@@ -641,7 +641,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 }
 
 // GetVector computes query vector and returns MatchDenseExpr for hybrid search
-func (s *RetrievalService) GetVector(txt string, embModel *models.EmbeddingModel, topk int, similarity float64) (*types.MatchDenseExpr, error) {
+func (s *RetrievalService) GetVector(ctx context.Context, txt string, embModel *models.EmbeddingModel, topk int, similarity float64) (*types.MatchDenseExpr, error) {
 	if topk < 0 {
 		return nil, fmt.Errorf("top must be non-negative")
 	}
@@ -655,7 +655,7 @@ func (s *RetrievalService) GetVector(txt string, embModel *models.EmbeddingModel
 		config.Query = true
 	}
 	queryModel.EmbeddingConfig = &config
-	embeddings, err := queryModel.Embed([]string{txt})
+	embeddings, err := queryModel.Embed(ctx, []string{txt})
 	if err != nil {
 		return nil, err
 	}

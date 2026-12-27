@@ -47,7 +47,7 @@ func TestVolcEngineDiscoveryInventory(t *testing.T) {
 			defer server.Close()
 			driver := NewVolcEngine(map[string]string{"default": server.URL + "/api/v3/"}, URLSuffix{Models: "models"})
 			key := `{"ark_api_key":"key","endpoint_id":"ep"}`
-			names, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: &key}))
+			names, err := discoveredModelNames(driver.ListModels(t.Context(), &APIConfig{APIKey: &key}))
 			if (err != nil) != test.wantErr || !reflect.DeepEqual(names, test.want) {
 				t.Fatalf("ListModels() = %v, %v; want %v, error=%v", names, err, test.want, test.wantErr)
 			}
@@ -71,7 +71,7 @@ func TestVolcEngineDiscoveryEndpointValidation(t *testing.T) {
 	key, empty, unknown := "key", "", "unknown"
 	for _, region := range []*string{nil, &empty} {
 		driver := NewVolcEngine(map[string]string{"default": server.URL + "/api/v3/"}, URLSuffix{Models: " /models/ "})
-		if _, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: &key, Region: region})); err != nil {
+		if _, err := discoveredModelNames(driver.ListModels(t.Context(), &APIConfig{APIKey: &key, Region: region})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -91,7 +91,7 @@ func TestVolcEngineDiscoveryEndpointValidation(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			driver := NewVolcEngine(test.urls, URLSuffix{Models: test.suffix})
-			if names, err := discoveredModelNames(driver.ListModels(test.config)); err == nil || names != nil {
+			if names, err := discoveredModelNames(driver.ListModels(t.Context(), test.config)); err == nil || names != nil {
 				t.Fatalf("ListModels() = %v, %v", names, err)
 			}
 		})
@@ -102,7 +102,7 @@ func TestVolcEngineDiscoveryEndpointValidation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	driver := NewVolcEngine(map[string]string{"default": server.URL}, URLSuffix{Models: "models"})
-	if _, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: &key, Context: ctx})); !errors.Is(err, context.Canceled) {
+	if _, err := discoveredModelNames(driver.ListModels(ctx, &APIConfig{APIKey: &key, Context: ctx})); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation error = %v", err)
 	}
 }
@@ -126,7 +126,7 @@ func TestVolcEngineLiveModelTypesAndCatalog(t *testing.T) {
 	embed := &Model{Name: "registered", ModelTypes: []string{"embedding"}, MaxDimension: &dim, Dimensions: []int{64, 128}}
 	api := &APIConfig{APIKey: stringPtr("key"), Catalog: &ProviderManager{modelIndex: map[string]*Model{"vision": vision, "registered": embed}}}
 	d := NewVolcEngine(map[string]string{"default": peer.URL}, URLSuffix{Models: "models"})
-	got, err := d.ListModels(api)
+	got, err := d.ListModels(t.Context(), api)
 	names := []string{"vision", "embed", "task", "output", "both", "registered", "voice"}
 	types := [][]string{{"chat", "tts", "image2text", "speech2text"}, {"embedding"}, {"embedding"}, {"embedding"}, {"chat", "embedding"}, {"embedding"}, {"tts"}}
 	if err != nil || len(got) != len(names) {
@@ -154,7 +154,7 @@ func TestVolcEngineInventoryCompleteness(t *testing.T) {
 	} {
 		peer := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, raw) }))
 		d := NewVolcEngine(map[string]string{"default": peer.URL}, URLSuffix{Models: "models"})
-		if got, err := d.ListModels(&APIConfig{APIKey: stringPtr("key")}); err == nil || got != nil || strings.Contains(err.Error(), "secret") {
+		if got, err := d.ListModels(t.Context(), &APIConfig{APIKey: stringPtr("key")}); err == nil || got != nil || strings.Contains(err.Error(), "secret") {
 			t.Fatalf("bad inventory %s produced %v %v", raw, got, err)
 		}
 	}

@@ -254,7 +254,7 @@ func (h *SearchbotHandler) SearchbotDetail(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "Authentication error: API key is invalid!")
 		return
 	}
-	user, code, err := service.NewUserService().GetUserByBetaAPIToken(headers[0], ids[0])
+	user, code, err := service.NewUserService().GetUserByBetaAPIToken(c.Request.Context(), headers[0], ids[0])
 	if err != nil {
 		if code == common.CodeServerError {
 			jsonInternalError(c, err)

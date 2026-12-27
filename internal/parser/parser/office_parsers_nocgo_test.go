@@ -16,7 +16,7 @@ func TestOfficeParsers_ParseWithResult_NoCGO(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			res := p.ParseWithResult("a."+string(ft), []byte("office"))
+			res := p.ParseWithResult(t.Context(), "a."+string(ft), []byte("office"))
 			if res.Err == nil || (ft == utility.FileTypeDOC || ft == utility.FileTypePPT || ft == utility.FileTypeXLS) && !errors.Is(res.Err, ErrUnsupported) {
 				t.Fatalf("err = %v, want wraps ErrUnsupported", res.Err)
 			}

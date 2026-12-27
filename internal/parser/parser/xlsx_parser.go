@@ -65,11 +65,10 @@ func normalizeXLSXParseMethod(raw string) string {
 	return method
 }
 
-func (p *XLSXParser) ParseWithResult(filename string, data []byte) ParseResult {
-	return p.ParseWithResultContext(context.Background(), filename, data)
-}
-
-func (p *XLSXParser) ParseWithResultContext(ctx context.Context, filename string, data []byte) ParseResult {
+func (p *XLSXParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
+	if err := ctx.Err(); err != nil {
+		return ParseResult{Err: err}
+	}
 	method := normalizeXLSXParseMethod(p.ParseMethod)
 	switch method {
 	case "tcadp":
@@ -86,7 +85,7 @@ func (p *XLSXParser) ParseWithResultContext(ctx context.Context, filename string
 			backend.builtin = func(a *officeArchive) (*Result, error) {
 				return readXLSX(a, p.table)
 			}
-			result := backend.ParseWithResult(filename, data)
+			result := backend.ParseWithResult(ctx, filename, data)
 			if result.Err == nil {
 				result.OutputFormat = "json"
 				result.JSON = result.Office.tableRows
@@ -98,7 +97,7 @@ func (p *XLSXParser) ParseWithResultContext(ctx context.Context, filename string
 			// backend only exposes a flattened Markdown string.
 			backend.libType = Builtin
 		}
-		return spreadsheetResult(backend.ParseWithResult(filename, data), p.OutputFormat)
+		return spreadsheetResult(backend.ParseWithResult(ctx, filename, data), p.OutputFormat)
 	default:
 		return ParseResult{Err: fmt.Errorf("unsupported spreadsheet parse method: %q", p.ParseMethod)}
 	}

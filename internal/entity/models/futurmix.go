@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -27,19 +28,19 @@ func futurMixChatBody(name string, messages []Message, config *ChatConfig, strea
 	}
 	return openAIChatBody(name, messages, config, stream)
 }
-func (f *FuturMixModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
+func (f *FuturMixModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
 	return nil, fmt.Errorf("futurmix: dynamic model discovery is unsupported; use the catalog")
 }
-func (f *FuturMixModel) CheckConnection(api *APIConfig) error {
+func (f *FuturMixModel) CheckConnection(ctx context.Context, api *APIConfig) error {
 	return fmt.Errorf("%w: futurmix connection check is unsupported", ErrUnsupportedCapability)
 }
-func (f *FuturMixModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (f *FuturMixModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return nil, fmt.Errorf("futurmix: embedding is unsupported")
 }
-func (f *FuturMixModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (f *FuturMixModel) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("futurmix: rerank is unsupported")
 }
-func (f *FuturMixModel) Balance(api *APIConfig) (map[string]any, error) {
+func (f *FuturMixModel) Balance(ctx context.Context, api *APIConfig) (map[string]any, error) {
 	return nil, fmt.Errorf("futurmix: balance is unsupported")
 }
 

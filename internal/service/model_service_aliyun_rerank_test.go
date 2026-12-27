@@ -55,7 +55,7 @@ func TestAliyunRerankConfiguredInstancesHTTP(t *testing.T) {
 			}
 			name := "qwen3-rerank"
 			bound := models.NewRerankModel(driver, &name, api)
-			scores, err := bound.Rerank("q", []string{"zero", "one"})
+			scores, err := bound.Rerank(t.Context(), "q", []string{"zero", "one"})
 			if err != nil || !reflect.DeepEqual(scores, []float64{0, score}) {
 				t.Fatal(scores, err)
 			}

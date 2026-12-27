@@ -16,7 +16,7 @@ type structuredReranker struct {
 	err      error
 }
 
-func (d *structuredReranker) Rerank(_ *string, _ string, _ []string, _ *models.APIConfig, _ *models.RerankConfig, _ *common.ModelUsage) (*models.RerankResponse, error) {
+func (d *structuredReranker) Rerank(ctx context.Context, _ *string, _ string, _ []string, _ *models.APIConfig, _ *models.RerankConfig, _ *common.ModelUsage) (*models.RerankResponse, error) {
 	return d.response, d.err
 }
 func TestRerankByModelIndexedAndFailureResponses(t *testing.T) {

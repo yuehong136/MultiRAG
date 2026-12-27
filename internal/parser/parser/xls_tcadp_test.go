@@ -36,7 +36,7 @@ func TestXLSXParser_ParseWithResult_TCADPJSONIntegration(t *testing.T) {
 		"table_result_type":            "1",
 		"markdown_image_response_type": "1",
 	})
-	res := p.ParseWithResult("sample.xlsx", []byte("mock xlsx content"))
+	res := p.ParseWithResult(t.Context(), "sample.xlsx", []byte("mock xlsx content"))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -67,7 +67,7 @@ func TestXLSParser_ParseWithResult_TCADPJSONIntegration(t *testing.T) {
 		"tcadp_apiserver": server.URL,
 		"tcadp_api_key":   "tcadp-secret",
 	})
-	res := p.ParseWithResult("sample.xls", []byte("mock xls content"))
+	res := p.ParseWithResult(t.Context(), "sample.xls", []byte("mock xls content"))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -98,7 +98,7 @@ func TestCSVParser_ParseWithResult_TCADPJSONIntegration(t *testing.T) {
 		"tcadp_apiserver": server.URL,
 		"tcadp_api_key":   "tcadp-secret",
 	})
-	res := p.ParseWithResult("sample.csv", []byte("a,b,c\n1,2,3"))
+	res := p.ParseWithResult(t.Context(), "sample.csv", []byte("a,b,c\n1,2,3"))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -128,7 +128,7 @@ func TestXLSXParser_ParseWithResult_TCADPMarkdownIntegration(t *testing.T) {
 		"output_format":   "markdown",
 		"tcadp_apiserver": server.URL,
 	})
-	res := p.ParseWithResult("sample.xlsx", []byte("mock xlsx content"))
+	res := p.ParseWithResult(t.Context(), "sample.xlsx", []byte("mock xlsx content"))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -140,7 +140,7 @@ func TestXLSXParser_ParseWithResult_TCADPMarkdownIntegration(t *testing.T) {
 func TestXLSXParser_ParseWithResult_TCADPRequiresAPIServer(t *testing.T) {
 	p := NewXLSXParser()
 	p.ConfigureFromSetup(map[string]any{"parse_method": "TCADP parser"})
-	res := p.ParseWithResult("sample.xlsx", []byte("mock xlsx content"))
+	res := p.ParseWithResult(t.Context(), "sample.xlsx", []byte("mock xlsx content"))
 	if res.Err == nil {
 		t.Fatal("expected error about tcadp_apiserver, got nil")
 	}
@@ -149,7 +149,7 @@ func TestXLSXParser_ParseWithResult_TCADPRequiresAPIServer(t *testing.T) {
 func TestXLSParser_ParseWithResult_TCADPRequiresAPIServer(t *testing.T) {
 	p := NewXLSParser()
 	p.ConfigureFromSetup(map[string]any{"parse_method": "TCADP parser"})
-	res := p.ParseWithResult("sample.xls", []byte("mock xls content"))
+	res := p.ParseWithResult(t.Context(), "sample.xls", []byte("mock xls content"))
 	if res.Err == nil {
 		t.Fatal("expected error about tcadp_apiserver, got nil")
 	}
@@ -158,7 +158,7 @@ func TestXLSParser_ParseWithResult_TCADPRequiresAPIServer(t *testing.T) {
 func TestCSVParser_ParseWithResult_TCADPRequiresAPIServer(t *testing.T) {
 	p := NewCSVParser()
 	p.ConfigureFromSetup(map[string]any{"parse_method": "TCADP parser"})
-	res := p.ParseWithResult("sample.csv", []byte("mock csv content"))
+	res := p.ParseWithResult(t.Context(), "sample.csv", []byte("mock csv content"))
 	if res.Err == nil {
 		t.Fatal("expected error about tcadp_apiserver, got nil")
 	}
@@ -166,7 +166,7 @@ func TestCSVParser_ParseWithResult_TCADPRequiresAPIServer(t *testing.T) {
 
 func TestXLSXParser_ParseWithResult_InvalidXLSXHandled(t *testing.T) {
 	p := NewXLSXParser()
-	res := p.ParseWithResult("sample.xlsx", []byte("not a valid xlsx"))
+	res := p.ParseWithResult(t.Context(), "sample.xlsx", []byte("not a valid xlsx"))
 	if res.Err == nil {
 		t.Fatal("expected error for invalid xlsx, got nil")
 	}
@@ -174,7 +174,7 @@ func TestXLSXParser_ParseWithResult_InvalidXLSXHandled(t *testing.T) {
 
 func TestXLSParser_ParseWithResult_InvalidXLSHandled(t *testing.T) {
 	p := NewXLSParser()
-	res := p.ParseWithResult("sample.xls", []byte("not a valid xls"))
+	res := p.ParseWithResult(t.Context(), "sample.xls", []byte("not a valid xls"))
 	if res.Err == nil {
 		t.Fatal("expected error for invalid xls, got nil")
 	}
@@ -182,7 +182,7 @@ func TestXLSParser_ParseWithResult_InvalidXLSHandled(t *testing.T) {
 
 func TestCSVParser_ParseWithResult_DefaultCSVBehavior(t *testing.T) {
 	p := NewCSVParser()
-	res := p.ParseWithResult("sample.csv", []byte("a,b\n1,2"))
+	res := p.ParseWithResult(t.Context(), "sample.csv", []byte("a,b\n1,2"))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -242,7 +242,7 @@ func TestXLSXTemplateDeepDOC(t *testing.T) {
 	}
 	p := NewXLSXParser()
 	p.ConfigureFromSetup(map[string]any{"parse_method": "DeepDOC", "output_format": "html"})
-	got := p.ParseWithResult("qa.xlsx", buf.Bytes())
+	got := p.ParseWithResult(t.Context(), "qa.xlsx", buf.Bytes())
 	if got.Err != nil || got.OutputFormat != "html" || !strings.Contains(got.HTML, "<th>Q</th><th>A</th>") || !strings.Contains(got.HTML, "<td>x &amp; y</td><td>5</td>") {
 		t.Fatalf("unexpected spreadsheet: %+v", got)
 	}
@@ -253,10 +253,10 @@ func TestSpreadsheetParserHonorsTaskCancellation(t *testing.T) {
 	cancel()
 	for _, p := range []interface {
 		ConfigureFromSetup(map[string]any)
-		ParseWithResultContext(context.Context, string, []byte) ParseResult
+		ParseWithResult(context.Context, string, []byte) ParseResult
 	}{NewXLSParser(), NewXLSXParser(), NewCSVParser()} {
 		p.ConfigureFromSetup(map[string]any{"parse_method": "tcadp", "tcadp_apiserver": "http://127.0.0.1:1"})
-		res := p.ParseWithResultContext(ctx, "test", []byte("sample"))
+		res := p.ParseWithResult(ctx, "test", []byte("sample"))
 		if !errors.Is(res.Err, context.Canceled) {
 			t.Errorf("%T: %v", p, res.Err)
 		}

@@ -54,7 +54,7 @@ func TestModelUsageDirectDrivers(t *testing.T) {
 					u := common.ModelUsage{Reported: true, TotalTokens: 100}
 					if stream {
 						var chunks []string
-						err := driver.ChatStreamlyWithSender("model", messages, api, nil, &u, func(delta, reason *string) error {
+						err := driver.ChatStreamlyWithSender(t.Context(), "model", messages, api, nil, &u, func(delta, reason *string) error {
 							if delta != nil {
 								chunks = append(chunks, *delta)
 							}
@@ -64,7 +64,7 @@ func TestModelUsageDirectDrivers(t *testing.T) {
 							t.Fatalf("%T stream %v chunks %v", driver, err, chunks)
 						}
 					} else {
-						reply, err := driver.ChatWithMessages("model", messages, api, nil, &u)
+						reply, err := driver.ChatWithMessages(t.Context(), "model", messages, api, nil, &u)
 						if err != nil || reply == nil || (reply.Usage != nil) != tt.reported {
 							t.Fatalf("%T reply %v", driver, err)
 						}
@@ -97,7 +97,7 @@ func TestModelUsageInterruptedStreamDoesNotCommit(t *testing.T) {
 		}
 	}
 	u := common.ModelUsage{}
-	err := model.ChatStreamlyWithSender([]Message{{Role: "user", Content: "hello"}}, nil, &u, func(delta, reason *string) error {
+	err := model.ChatStreamlyWithSender(api.Context, []Message{{Role: "user", Content: "hello"}}, nil, &u, func(delta, reason *string) error {
 		if delta != nil && *delta == "[DONE]" {
 			return io.ErrClosedPipe
 		}
@@ -140,11 +140,11 @@ func TestModelUsageUnmeteredCalls(t *testing.T) {
 	name := "glm"
 	api := &APIConfig{APIKey: stringPtr("fixture")}
 	for _, u := range []*common.ModelUsage{nil, {UserID: "owner"}} {
-		result, err := driver.Embed(&name, []string{"query"}, api, nil, u)
+		result, err := driver.Embed(t.Context(), &name, []string{"query"}, api, nil, u)
 		if err != nil || len(result) != 1 || len(result[0].Embedding) != 2 {
 			t.Fatalf("embedding: %v", err)
 		}
-		ranked, err := driver.Rerank(&name, "query", []string{"document"}, api, nil, u)
+		ranked, err := driver.Rerank(t.Context(), &name, "query", []string{"document"}, api, nil, u)
 		if err != nil || len(ranked.Data) != 1 || ranked.Data[0].RelevanceScore != 0.75 {
 			t.Fatalf("rerank: %v", err)
 		}

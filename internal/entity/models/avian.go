@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -25,8 +26,8 @@ func NewAvianModel(urls map[string]string, suffix URLSuffix) *AvianModel {
 	return &AvianModel{d}
 }
 
-func (a *AvianModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(api)
+func (a *AvianModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := a.request(http.MethodGet, a.URLSuffix.Models, local, nil)
 	if err != nil {
@@ -50,8 +51,10 @@ func (a *AvianModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	return ParseListModel(api, a.Name(), names, err)
 }
 
-func (a *AvianModel) CheckConnection(api *APIConfig) error {
-	_, err := a.ListModels(api)
+func (a *AvianModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := a.ListModels(ctx, api)
 	return err
 }
 

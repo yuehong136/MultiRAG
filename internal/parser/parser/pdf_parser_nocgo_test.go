@@ -10,7 +10,7 @@ import (
 func TestPDFParser_ParseWithResult_NoCGO(t *testing.T) {
 	pdf := NewPDFParser()
 
-	empty := pdf.ParseWithResult("empty.pdf", nil)
+	empty := pdf.ParseWithResult(t.Context(), "empty.pdf", nil)
 	if empty.Err != nil {
 		t.Fatalf("empty input: want nil err, got %v", empty.Err)
 	}
@@ -21,7 +21,7 @@ func TestPDFParser_ParseWithResult_NoCGO(t *testing.T) {
 		t.Fatalf("empty input JSON len = %d, want 1", len(empty.JSON))
 	}
 
-	res := pdf.ParseWithResult("a.pdf", []byte("%PDF-1.4"))
+	res := pdf.ParseWithResult(t.Context(), "a.pdf", []byte("%PDF-1.4"))
 	if res.Err == nil {
 		t.Fatal("want ErrPDFEngineUnavailable, got nil")
 	}

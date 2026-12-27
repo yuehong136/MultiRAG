@@ -1,16 +1,21 @@
 package models
 
 import (
+	"context"
 	"fmt"
 
 	"multirag/internal/common"
 )
 
-func (x *XinferenceModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+func (x *XinferenceModel) TranscribeAudio(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+	api = api.withContext(ctx)
+
 	return multipartASR(x.httpClient, x.BaseURL, x.URLSuffix.ASR, name, audio, api, config, mediaHTTPOptions{optionalAPIKey: true})
 }
 
-func (x *XinferenceModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+func (x *XinferenceModel) AudioSpeech(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+	api = api.withContext(ctx)
+
 	body, format, err := speechInput(name, text, config)
 	if err != nil {
 		return nil, err
@@ -26,7 +31,7 @@ func (x *XinferenceModel) AudioSpeech(name *string, text string, api *APIConfig,
 			return nil, fmt.Errorf("xinference: voice must be a string")
 		}
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(x.httpClient, x.BaseURL, x.URLSuffix.TTS, local, body, "", mediaHTTPOptions{optionalAPIKey: true})
 	if err != nil {

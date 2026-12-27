@@ -40,7 +40,7 @@ func TestSharedChatTransportPreservesCustomDefaultRoundTripper(t *testing.T) {
 	})
 	openAIChatTransport = newOpenAIChatTransport()
 	driver := NewNovitaModel(map[string]string{"default": "http://routing.invalid"}, URLSuffix{Embedding: "embeddings"})
-	data, err := driver.Embed(stringPtr("model"), []string{"q"}, &APIConfig{APIKey: stringPtr("fixture")}, &EmbeddingConfig{Dimension: 2}, nil)
+	data, err := driver.Embed(t.Context(), stringPtr("model"), []string{"q"}, &APIConfig{APIKey: stringPtr("fixture")}, &EmbeddingConfig{Dimension: 2}, nil)
 	if err != nil || len(data) != 1 || len(data[0].Embedding) != 2 || calls != 1 {
 		t.Fatal("actual provider request bypassed custom transport", data, err, calls)
 	}
@@ -124,7 +124,7 @@ func TestLongCatCustomTransportRequestsAndIsolation(t *testing.T) {
 		t.Fatal("clients/pool isolation")
 	}
 	for _, m := range []*LongCatModel{first, second} {
-		if _, err := m.ChatWithMessages("model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil); err != nil {
+		if _, err := m.ChatWithMessages(t.Context(), "model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -2,6 +2,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -46,14 +47,16 @@ func NewBuiltinModel(baseURL, model string) (*BuiltinModel, error) {
 
 func (b *BuiltinModel) Name() string { return "Builtin" }
 
-func (b *BuiltinModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (b *BuiltinModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	if name == nil || *name != b.model {
 		return nil, fmt.Errorf("builtin model does not match the configured TEI model")
 	}
 	if config != nil && config.Dimension < 0 {
 		return nil, fmt.Errorf("embedding dimension must be non-negative")
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
@@ -127,12 +130,16 @@ func (b *BuiltinModel) Embed(name *string, texts []string, api *APIConfig, confi
 	return embeddingData(vectors), nil
 }
 
-func (b *BuiltinModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
+func (b *BuiltinModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	api = api.withContext(ctx)
+
 	return ParseListModel(api, b.Name(), []string{b.model}, nil)
 }
 
-func (b *BuiltinModel) CheckConnection(api *APIConfig) error {
-	_, err := b.Embed(&b.model, []string{"test"}, api, nil, nil)
+func (b *BuiltinModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := b.Embed(ctx, &b.model, []string{"test"}, api, nil, nil)
 	return err
 }
 

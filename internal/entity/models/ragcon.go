@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"time"
 
 	"multirag/internal/common"
@@ -19,6 +20,8 @@ func NewRAGconModel(urls map[string]string, suffix URLSuffix) *RAGconModel {
 	return &RAGconModel{driver}
 }
 
-func (r *RAGconModel) Rerank(name *string, query string, documents []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (r *RAGconModel) Rerank(ctx context.Context, name *string, query string, documents []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	api = api.withContext(ctx)
+
 	return rerankHTTP(r.httpClient, r.BaseURL, r.URLSuffix.Rerank, name, query, documents, api, config, nil)
 }

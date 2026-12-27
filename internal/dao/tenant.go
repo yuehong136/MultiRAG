@@ -17,6 +17,7 @@
 package dao
 
 import (
+	"context"
 	"multirag/internal/entity"
 )
 
@@ -89,8 +90,12 @@ func (dao *TenantDAO) GetInfoByUserID(userID string) ([]*TenantInfo, error) {
 
 // GetByID gets tenant by ID
 func (dao *TenantDAO) GetByID(id string) (*entity.Tenant, error) {
+	return dao.GetByIDWithContext(context.Background(), id)
+}
+
+func (dao *TenantDAO) GetByIDWithContext(ctx context.Context, id string) (*entity.Tenant, error) {
 	var tenant entity.Tenant
-	err := DB.Where("id = ? AND status = ?", id, "1").First(&tenant).Error
+	err := DB.WithContext(ctx).Where("id = ? AND status = ?", id, "1").First(&tenant).Error
 	if err != nil {
 		return nil, err
 	}

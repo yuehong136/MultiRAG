@@ -6,6 +6,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -149,9 +150,11 @@ func (v *VolcEngine) request(method, suffix string, config *APIConfig, body map[
 	return resp, nil
 }
 
-func (v *VolcEngine) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+func (v *VolcEngine) ChatWithMessages(ctx context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	defer func() { reportReply(modelUsage, reply, callErr) }()
-	apiConfig, cancelCall := modelCallConfig(apiConfig)
+	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
 	defer cancelCall()
 	body, err := volcEngineBody(name, messages, config, false)
 	if err != nil {
@@ -172,9 +175,11 @@ func (v *VolcEngine) ChatWithMessages(name string, messages []Message, apiConfig
 	return reply, err
 }
 
-func (v *VolcEngine) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+func (v *VolcEngine) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	apiConfig = apiConfig.withContext(ctx)
+
 	results := resetToolStream(config, modelUsage)
-	apiConfig, cancelCall := modelStreamConfig(apiConfig)
+	apiConfig, cancelCall := modelStreamConfig(ctx, apiConfig)
 	defer cancelCall()
 	if sender == nil {
 		return fmt.Errorf("stream sender is required")
@@ -269,8 +274,8 @@ func (m volcEngineModel) modelTypes(fallback []string) []string {
 	return []string{"chat"}
 }
 
-func (v *VolcEngine) ListModels(config *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(config)
+func (v *VolcEngine) ListModels(ctx context.Context, config *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, config)
 	defer cancel()
 	suffix := strings.Trim(strings.TrimSpace(v.URLSuffix.Models), "/")
 	resp, err := v.request(http.MethodGet, suffix, local, nil)
@@ -343,8 +348,8 @@ func (v *VolcEngine) ListModels(config *APIConfig) ([]ListModelResponse, error) 
 	return result, nil
 }
 
-func (v *VolcEngine) CheckConnection(config *APIConfig) error {
-	local, cancel := modelCallConfig(config)
+func (v *VolcEngine) CheckConnection(ctx context.Context, config *APIConfig) error {
+	local, cancel := modelCallConfig(ctx, config)
 	defer cancel()
 	resp, err := v.request(http.MethodGet, v.URLSuffix.Files, local, nil)
 	if err != nil {
@@ -353,7 +358,9 @@ func (v *VolcEngine) CheckConnection(config *APIConfig) error {
 	return resp.Body.Close()
 }
 
-func (v *VolcEngine) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (v *VolcEngine) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	if len(texts) == 0 {
 		return []EmbeddingData{}, nil
 	}
@@ -363,7 +370,7 @@ func (v *VolcEngine) Embed(name *string, texts []string, api *APIConfig, config 
 	if config != nil && config.Dimension < 0 {
 		return nil, fmt.Errorf("embedding dimension must be non-negative")
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	vectors := make([][]float64, 0, len(texts))
 	for _, text := range texts {

@@ -61,7 +61,7 @@ type capturedReranker struct {
 	cancel context.CancelFunc
 }
 
-func (d *capturedReranker) Rerank(_ *string, _ string, texts []string, _ *models.APIConfig, _ *models.RerankConfig, _ *common.ModelUsage) (*models.RerankResponse, error) {
+func (d *capturedReranker) Rerank(ctx context.Context, _ *string, _ string, texts []string, _ *models.APIConfig, _ *models.RerankConfig, _ *common.ModelUsage) (*models.RerankResponse, error) {
 	d.texts = append([]string(nil), texts...)
 	if d.cancel != nil {
 		d.cancel()
@@ -131,11 +131,11 @@ func TestInfinityFallbackRejectsMissingAndInvalidScores(t *testing.T) {
 
 func TestRetrievalVectorZeroTopUsesExplicitCandidateDefault(t *testing.T) {
 	model := models.NewEmbeddingModel(&retrievalEmbeddingDriver{vectors: [][]float64{{1, 0}}}, nil, nil)
-	expression, err := NewRetrievalService(nil).GetVector("question", model, 0, 0)
+	expression, err := NewRetrievalService(nil).GetVector(t.Context(), "question", model, 0, 0)
 	if err != nil || expression.TopN != 1024 || expression.ExtraOptions["similarity"] != 0.0 {
 		t.Fatal("legal zero top/threshold lost", expression, err)
 	}
-	if expression, err := NewRetrievalService(nil).GetVector("question", model, -1, 0); err == nil || expression != nil {
+	if expression, err := NewRetrievalService(nil).GetVector(t.Context(), "question", model, -1, 0); err == nil || expression != nil {
 		t.Fatal("negative top accepted", expression, err)
 	}
 }

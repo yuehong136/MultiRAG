@@ -89,14 +89,14 @@ func TestBedrockConverseAndCatalog(t *testing.T) {
 	api := bedrockTestAPI()
 	def := "default"
 	api.Region = &def
-	result, err := driver.ChatWithMessages("arn:aws:bedrock:us-east-1:123:inference-profile/m", []Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "q"}}, api, &ChatConfig{Temperature: &zero, TopP: &zero}, nil)
+	result, err := driver.ChatWithMessages(t.Context(), "arn:aws:bedrock:us-east-1:123:inference-profile/m", []Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "q"}}, api, &ChatConfig{Temperature: &zero, TopP: &zero}, nil)
 	if err != nil || *result.Answer != "Hello world" {
 		t.Fatal(result, err)
 	}
-	if names, err := discoveredModelNames(driver.ListModels(api)); err != nil || !reflect.DeepEqual(names, []string{"m"}) {
+	if names, err := discoveredModelNames(driver.ListModels(t.Context(), api)); err != nil || !reflect.DeepEqual(names, []string{"m"}) {
 		t.Fatal(names, err)
 	}
-	if err := driver.CheckConnection(api); err != nil {
+	if err := driver.CheckConnection(t.Context(), api); err != nil {
 		t.Fatal(err)
 	}
 	if endpoint, err := NewBedrockModel(nil, URLSuffix{}).endpoint("cn-north-1", "m", "converse", false); err != nil || endpoint != "https://bedrock-runtime.cn-north-1.amazonaws.com.cn/model/m/converse" {
@@ -107,7 +107,7 @@ func TestBedrockStrictRawResponses(t *testing.T) {
 	for _, raw := range []string{`{}`, `null`, `{"output":{"message":{"role":"assistant","content":[{"text":""}]}},"stopReason":"end_turn"}`, `{"output":{"message":{"role":"user","content":[{"text":"answer"}]}},"stopReason":"end_turn"}`, `{"output":{"message":{"role":"assistant","content":[{"text":"answer"}]}}}`, `{"output":{"message":{"role":"assistant","content":[{"text":"answer"}]}},"stopReason":"tool_use"}`, `{"output":{"message":{"role":"assistant","content":[{"text":"answer"},{"toolUse":{}}]}},"stopReason":"end_turn"}`, `{"error":"private-secret"}`, `{} {}`} {
 		server := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, raw) }))
 		driver := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{})
-		if result, err := driver.ChatWithMessages("m", []Message{{Role: "user", Content: "q"}}, bedrockTestAPI(), nil, nil); err == nil || result != nil || strings.Contains(err.Error(), "private-secret") {
+		if result, err := driver.ChatWithMessages(t.Context(), "m", []Message{{Role: "user", Content: "q"}}, bedrockTestAPI(), nil, nil); err == nil || result != nil || strings.Contains(err.Error(), "private-secret") {
 			t.Fatal(result, err)
 		}
 		server.Close()
@@ -115,14 +115,14 @@ func TestBedrockStrictRawResponses(t *testing.T) {
 	for _, raw := range []string{`{}`, `{"modelSummaries":null}`, `{"modelSummaries":[{"modelId":" "}]}`, `{"modelSummaries":[{"modelId":"m"},{"modelId":"m"}]}`, `{"modelSummaries":[{}]}`, `{"modelSummaries":[],"error":"private-secret"}`, `{"modelSummaries":[]} {}`} {
 		server := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, raw) }))
 		driver := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{})
-		if names, err := discoveredModelNames(driver.ListModels(bedrockTestAPI())); err == nil || names != nil || strings.Contains(err.Error(), "private-secret") {
+		if names, err := discoveredModelNames(driver.ListModels(t.Context(), bedrockTestAPI())); err == nil || names != nil || strings.Contains(err.Error(), "private-secret") {
 			t.Fatal(names, err)
 		}
 		server.Close()
 	}
 	server := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"modelSummaries":[]}`) }))
 	defer server.Close()
-	if names, err := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{}).ListModels(bedrockTestAPI()); err != nil || names == nil || len(names) != 0 {
+	if names, err := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{}).ListModels(t.Context(), bedrockTestAPI()); err != nil || names == nil || len(names) != 0 {
 		t.Fatal(names, err)
 	}
 }
@@ -132,12 +132,12 @@ func TestBedrockInvalidInputsNoHTTP(t *testing.T) {
 	defer server.Close()
 	driver := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{})
 	for _, key := range []string{"", `null`, `{}`, `not-json`, `{"auth_mode":"unknown","bedrock_region":"us-east-1"}`, `{"auth_mode":"access_key_secret","bedrock_ak":"a","bedrock_sk":"b","bedrock_region":"../host"}`, `{"auth_mode":"access_key_secret","bedrock_ak":"a"}`, `{"auth_mode":"iam_role"}`} {
-		if _, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: &key})); err == nil || strings.Contains(err.Error(), "not-json") {
+		if _, err := discoveredModelNames(driver.ListModels(t.Context(), &APIConfig{APIKey: &key})); err == nil || strings.Contains(err.Error(), "not-json") {
 			t.Fatal(err)
 		}
 	}
 	for _, history := range [][]Message{nil, {{Role: "user", Content: " "}}, {{Role: "system", Content: "rules"}}, {{Role: "user", Content: "q"}, {Role: "system", Content: "rules"}}, multimodalFixture(), {{Role: "tool", Content: "q"}}} {
-		if _, err := driver.ChatWithMessages("m", history, bedrockTestAPI(), nil, nil); err == nil {
+		if _, err := driver.ChatWithMessages(t.Context(), "m", history, bedrockTestAPI(), nil, nil); err == nil {
 			t.Fatal("invalid history")
 		}
 	}
@@ -180,7 +180,7 @@ func TestBedrockBinaryEventStream(t *testing.T) {
 	defer server.Close()
 	driver := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{})
 	var chunks []string
-	err := driver.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, bedrockTestAPI(), nil, nil, func(c, r *string) error {
+	err := driver.ChatStreamlyWithSender(t.Context(), "m", []Message{{Role: "user", Content: "q"}}, bedrockTestAPI(), nil, nil, func(c, r *string) error {
 		if c != nil {
 			chunks = append(chunks, *c)
 		}
@@ -232,7 +232,7 @@ func TestBedrockStreamCancellationIdleAndSender(t *testing.T) {
 			api := bedrockTestAPI()
 			api.Context = ctx
 			want := errors.New("sender stopped")
-			err := driver.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(c, r *string) error {
+			err := driver.ChatStreamlyWithSender(ctx, "m", []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(c, r *string) error {
 				if mode == "sender" {
 					return want
 				}
@@ -294,7 +294,7 @@ func TestBedrockInstanceIsolation(t *testing.T) {
 				defer wg.Done()
 				raw, _ := json.Marshal(bedrockKey{AuthMode: "access_key_secret", Region: region, AccessKey: key, SecretKey: secret})
 				blob := string(raw)
-				names, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: &blob}))
+				names, err := discoveredModelNames(driver.ListModels(t.Context(), &APIConfig{APIKey: &blob}))
 				if err != nil || !reflect.DeepEqual(names, []string{region}) {
 					t.Error(names, err)
 				}
@@ -314,7 +314,7 @@ func TestBedrockTransportFailures(t *testing.T) {
 			fmt.Fprint(w, "private-secret")
 		}))
 		driver := NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{})
-		if _, err := discoveredModelNames(driver.ListModels(bedrockTestAPI())); err == nil || !strings.Contains(err.Error(), fmt.Sprint(status)) || strings.Contains(err.Error(), "private-secret") {
+		if _, err := discoveredModelNames(driver.ListModels(t.Context(), bedrockTestAPI())); err == nil || !strings.Contains(err.Error(), fmt.Sprint(status)) || strings.Contains(err.Error(), "private-secret") {
 			t.Fatal(err)
 		}
 	}
@@ -328,14 +328,14 @@ func TestBedrockTransportFailures(t *testing.T) {
 	cancel()
 	api := bedrockTestAPI()
 	api.Context = ctx
-	if _, err := discoveredModelNames(driver.ListModels(api)); !errors.Is(err, context.Canceled) {
+	if _, err := discoveredModelNames(driver.ListModels(ctx, api)); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if calls.Load() != 0 {
 		t.Fatal("pre-canceled request reached HTTP")
 	}
 	done := false
-	err := driver.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, bedrockTestAPI(), nil, nil, func(c, r *string) error { done = done || c != nil && *c == "[DONE]"; return nil })
+	err := driver.ChatStreamlyWithSender(t.Context(), "m", []Message{{Role: "user", Content: "q"}}, bedrockTestAPI(), nil, nil, func(c, r *string) error { done = done || c != nil && *c == "[DONE]"; return nil })
 	if err == nil || done {
 		t.Fatal("JSON accepted as binary stream", err, done)
 	}
@@ -373,7 +373,7 @@ func TestBedrockSTSFailureHasNoRuntimeCall(t *testing.T) {
 			key := `{"auth_mode":"iam_role","bedrock_region":"us-east-1","aws_role_arn":"arn:aws:iam::123456789012:role/Owned"}`
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 			defer cancel()
-			value, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: &key, Context: ctx}))
+			value, err := discoveredModelNames(driver.ListModels(ctx, &APIConfig{APIKey: &key, Context: ctx}))
 			if err == nil || value != nil || strings.Contains(err.Error(), "private-secret") || runtime.Load() != 0 {
 				t.Fatal(value, err, runtime.Load())
 			}

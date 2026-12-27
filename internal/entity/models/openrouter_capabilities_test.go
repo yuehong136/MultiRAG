@@ -58,19 +58,19 @@ func TestOpenRouterBoundCapabilitiesHTTP(t *testing.T) {
 	driver, _ := NewModelFactory().CreateModelDriver("OpenRouter", map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings", Rerank: "rerank", Balance: "credits"})
 	name := "model"
 	api := &APIConfig{APIKey: stringPtr("key"), Region: stringPtr("")}
-	vectors, err := embeddingVectorsForTest(NewEmbeddingModel(driver, &name, api).Embed(make([]string, 33)))
+	vectors, err := embeddingVectorsForTest(NewEmbeddingModel(driver, &name, api).Embed(t.Context(), make([]string, 33)))
 	if err != nil || len(vectors) != 33 || !reflect.DeepEqual(vectors[15], []float64{15, 2}) || !reflect.DeepEqual(vectors[16], []float64{0, 2}) || !reflect.DeepEqual(vectors[31], []float64{15, 2}) || !reflect.DeepEqual(vectors[32], []float64{0, 2}) {
 		t.Fatal(vectors, err)
 	}
-	scores, err := NewRerankModel(driver, &name, api).Rerank("q", []string{"first", "second"})
+	scores, err := NewRerankModel(driver, &name, api).Rerank(t.Context(), "q", []string{"first", "second"})
 	if err != nil || !reflect.DeepEqual(scores, []float64{0, 0.8}) {
 		t.Fatal(scores, err)
 	}
-	balance, err := driver.Balance(api)
+	balance, err := driver.Balance(t.Context(), api)
 	if err != nil || !reflect.DeepEqual(balance, map[string]any{"total_credits": 10.5, "total_usage": 2.25, "balance": 8.25, "currency": "USD"}) {
 		t.Fatal(balance, err)
 	}
-	if err := driver.CheckConnection(api); err != nil {
+	if err := driver.CheckConnection(t.Context(), api); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(paths, []string{"/embeddings", "/embeddings", "/embeddings", "/rerank", "/credits", "/credits"}) {
@@ -113,11 +113,11 @@ func TestOpenRouterMalformedCapabilitiesHTTP(t *testing.T) {
 			var err error
 			switch test.path {
 			case "embeddings":
-				_, err = embeddingVectorsForTest(driver.Embed(&name, make([]string, test.count), api, nil, nil))
+				_, err = embeddingVectorsForTest(driver.Embed(t.Context(), &name, make([]string, test.count), api, nil, nil))
 			case "rerank":
-				_, err = NewRerankModel(driver, &name, api).Rerank("q", make([]string, test.count))
+				_, err = NewRerankModel(driver, &name, api).Rerank(t.Context(), "q", make([]string, test.count))
 			case "credits":
-				err = driver.CheckConnection(api)
+				err = driver.CheckConnection(t.Context(), api)
 			}
 			if err == nil || strings.Contains(err.Error(), "private-body") {
 				t.Fatal("malformed response accepted or leaked", err)
@@ -128,10 +128,10 @@ func TestOpenRouterMalformedCapabilitiesHTTP(t *testing.T) {
 
 func TestOpenRouterCapabilitiesPreflightAndHTTPStatus(t *testing.T) {
 	driver := NewOpenRouterModel(map[string]string{"default": "http://invalid.invalid"}, URLSuffix{})
-	if vectors, err := embeddingVectorsForTest(driver.Embed(nil, nil, nil, nil, nil)); err != nil || vectors == nil || len(vectors) != 0 {
+	if vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), nil, nil, nil, nil, nil)); err != nil || vectors == nil || len(vectors) != 0 {
 		t.Fatal(vectors, err)
 	}
-	if scores, err := NewRerankModel(driver, nil, nil).Rerank("", nil); err != nil || scores == nil || len(scores) != 0 {
+	if scores, err := NewRerankModel(driver, nil, nil).Rerank(t.Context(), "", nil); err != nil || scores == nil || len(scores) != 0 {
 		t.Fatal(scores, err)
 	}
 	for _, path := range []string{"embeddings", "rerank", "credits"} {
@@ -147,11 +147,11 @@ func TestOpenRouterCapabilitiesPreflightAndHTTPStatus(t *testing.T) {
 				var err error
 				switch path {
 				case "embeddings":
-					_, err = embeddingVectorsForTest(driver.Embed(&name, []string{"x"}, api, nil, nil))
+					_, err = embeddingVectorsForTest(driver.Embed(t.Context(), &name, []string{"x"}, api, nil, nil))
 				case "rerank":
-					_, err = NewRerankModel(driver, &name, api).Rerank("q", []string{"x"})
+					_, err = NewRerankModel(driver, &name, api).Rerank(t.Context(), "q", []string{"x"})
 				case "credits":
-					err = driver.CheckConnection(api)
+					err = driver.CheckConnection(t.Context(), api)
 				}
 				if err == nil || strings.Contains(err.Error(), "private-body") {
 					t.Fatal(err)
@@ -186,11 +186,11 @@ func TestOpenRouterCapabilitiesCancellationHTTP(t *testing.T) {
 			var err error
 			switch path {
 			case "embeddings":
-				_, err = embeddingVectorsForTest(driver.Embed(&name, []string{"x"}, api, nil, nil))
+				_, err = embeddingVectorsForTest(driver.Embed(ctx, &name, []string{"x"}, api, nil, nil))
 			case "rerank":
-				_, err = NewRerankModel(driver, &name, api).Rerank("q", []string{"x"})
+				_, err = NewRerankModel(driver, &name, api).Rerank(ctx, "q", []string{"x"})
 			case "credits":
-				err = driver.CheckConnection(api)
+				err = driver.CheckConnection(ctx, api)
 			}
 			if !errors.Is(err, context.Canceled) {
 				t.Fatal(err)

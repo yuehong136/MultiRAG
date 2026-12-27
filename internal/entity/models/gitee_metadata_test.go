@@ -41,7 +41,7 @@ func TestGiteeBalanceRawContract(t *testing.T) {
 			d := NewGiteeModel(base, URLSuffix{Balance: "/balance"})
 			base["office"] = "http://changed.invalid"
 			api := &APIConfig{APIKey: stringPtr(" key "), Region: stringPtr("office")}
-			result, err := d.Balance(api)
+			result, err := d.Balance(t.Context(), api)
 			if test.ok {
 				if err != nil || !reflect.DeepEqual(result, map[string]any{"balance": test.want, "currency": "CNY"}) {
 					t.Fatal(result, err)
@@ -73,7 +73,7 @@ func TestGiteePublicDiscoveryStrictIDs(t *testing.T) {
 			}))
 			d := NewGiteeModel(map[string]string{"default": srv.URL}, URLSuffix{Models: "models"})
 			for _, api := range []*APIConfig{nil, {APIKey: stringPtr("private-key")}} {
-				got, err := discoveredModelNames(d.ListModels(api))
+				got, err := discoveredModelNames(d.ListModels(t.Context(), api))
 				valid := raw == `{"data":[]}` || strings.Contains(raw, "metadata")
 				if valid && (err != nil || got == nil) || !valid && (err == nil || got != nil) {
 					t.Fatal(got, err)
@@ -95,15 +95,15 @@ func TestGiteeMetadataPreflightAndSafeErrors(t *testing.T) {
 	}))
 	d := NewGiteeModel(map[string]string{"default": srv.URL}, URLSuffix{Balance: "balance", Models: "models"})
 	for _, api := range []*APIConfig{nil, {}, {APIKey: stringPtr(" ")}} {
-		if result, err := d.Balance(api); err == nil || result != nil {
+		if result, err := d.Balance(t.Context(), api); err == nil || result != nil {
 			t.Fatal("invalid credentials accepted")
 		}
 	}
 	api := &APIConfig{APIKey: stringPtr("private-key"), Region: stringPtr("missing")}
-	if _, err := d.Balance(api); err == nil {
+	if _, err := d.Balance(t.Context(), api); err == nil {
 		t.Fatal("unknown region accepted")
 	}
-	if _, err := discoveredModelNames(d.ListModels(api)); err == nil {
+	if _, err := discoveredModelNames(d.ListModels(t.Context(), api)); err == nil {
 		t.Fatal("unknown discovery region accepted")
 	}
 	if calls.Load() != 0 {
@@ -112,16 +112,16 @@ func TestGiteeMetadataPreflightAndSafeErrors(t *testing.T) {
 	for _, balance := range []bool{false, true} {
 		var err error
 		if balance {
-			_, err = d.Balance(&APIConfig{APIKey: stringPtr("private-key")})
+			_, err = d.Balance(t.Context(), &APIConfig{APIKey: stringPtr("private-key")})
 		} else {
-			_, err = discoveredModelNames(d.ListModels(nil))
+			_, err = discoveredModelNames(d.ListModels(t.Context(), nil))
 		}
 		if err == nil || !strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), srv.URL) || strings.Contains(err.Error(), "private-") {
 			t.Fatal("unsafe or missing status error", err)
 		}
 	}
 	invalid := NewGiteeModel(map[string]string{"default": "http://user:private-key@%bad/private-path"}, URLSuffix{Balance: "balance", Models: "models"})
-	if _, err := invalid.Balance(&APIConfig{APIKey: stringPtr("private-key")}); err == nil || strings.Contains(err.Error(), "private-") {
+	if _, err := invalid.Balance(t.Context(), &APIConfig{APIKey: stringPtr("private-key")}); err == nil || strings.Contains(err.Error(), "private-") {
 		t.Fatal("unsafe endpoint error", err)
 	}
 }
@@ -150,9 +150,9 @@ func TestGiteeMetadataBoundedAndCancelled(t *testing.T) {
 					api := &APIConfig{Context: ctx, APIKey: stringPtr("key")}
 					var err error
 					if balance {
-						_, err = d.Balance(api)
+						_, err = d.Balance(ctx, api)
 					} else {
-						_, err = discoveredModelNames(d.ListModels(api))
+						_, err = discoveredModelNames(d.ListModels(ctx, api))
 					}
 					done <- err
 				}()
@@ -198,7 +198,7 @@ func TestGiteeConcurrentBalanceInstances(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				result, err := d.Balance(&APIConfig{APIKey: &key})
+				result, err := d.Balance(t.Context(), &APIConfig{APIKey: &key})
 				if err != nil || result["balance"] != float64(amount) {
 					t.Error(result, err)
 				}
@@ -215,10 +215,10 @@ func TestGiteeMetadataDoesNotFollowRedirects(t *testing.T) {
 		http.Redirect(w, r, target.URL+"/private-target", http.StatusFound)
 	}))
 	d := NewGiteeModel(map[string]string{"default": origin.URL}, URLSuffix{Balance: "balance", Models: "models"})
-	if _, err := d.Balance(&APIConfig{APIKey: stringPtr("private-key")}); err == nil || strings.Contains(err.Error(), origin.URL) || strings.Contains(err.Error(), "private-") {
+	if _, err := d.Balance(t.Context(), &APIConfig{APIKey: stringPtr("private-key")}); err == nil || strings.Contains(err.Error(), origin.URL) || strings.Contains(err.Error(), "private-") {
 		t.Fatal("unsafe redirect error", err)
 	}
-	if _, err := discoveredModelNames(d.ListModels(nil)); err == nil {
+	if _, err := discoveredModelNames(d.ListModels(t.Context(), nil)); err == nil {
 		t.Fatal("discovery followed redirect")
 	}
 	if forwarded.Load() != 0 || d.httpClient.CheckRedirect != nil {

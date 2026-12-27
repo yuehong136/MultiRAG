@@ -91,8 +91,12 @@ func (dao *UserTenantDAO) FilterByUserIDAndTenantID(userID, tenantID string) (*e
 
 // GetByUserIDAndRole get user tenant relationships by user ID and role
 func (dao *UserTenantDAO) GetByUserIDAndRole(userID, role string) ([]*entity.UserTenant, error) {
+	return dao.GetByUserIDAndRoleWithContext(context.Background(), userID, role)
+}
+
+func (dao *UserTenantDAO) GetByUserIDAndRoleWithContext(ctx context.Context, userID, role string) ([]*entity.UserTenant, error) {
 	var relations []*entity.UserTenant
-	err := DB.Where("user_id = ? AND role = ? AND status = ?", userID, role, "1").Find(&relations).Error
+	err := DB.WithContext(ctx).Where("user_id = ? AND role = ? AND status = ?", userID, role, "1").Find(&relations).Error
 	return relations, err
 }
 

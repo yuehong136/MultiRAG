@@ -71,12 +71,12 @@ func TestAfterB7JieKouAIWire(t *testing.T) {
 	api := &APIConfig{APIKey: stringPtr(" key ")}
 	on, off, zero := true, false, 0.0
 	cfg := &ChatConfig{Stream: &on, Thinking: &off, DoSample: &off, Temperature: &zero}
-	if got, err := m.ChatWithMessages(" model ", []Message{{Role: "user", Content: "q"}}, api, cfg, nil); err != nil || *got.Answer != "answer" {
+	if got, err := m.ChatWithMessages(t.Context(), " model ", []Message{{Role: "user", Content: "q"}}, api, cfg, nil); err != nil || *got.Answer != "answer" {
 		t.Fatal(got, err)
 	}
 	cfg.Stream = &off
 	var answer, reason string
-	err := m.ChatStreamlyWithSender(" model ", []Message{{Role: "user", Content: "q"}}, api, cfg, nil, func(c, r *string) error {
+	err := m.ChatStreamlyWithSender(t.Context(), " model ", []Message{{Role: "user", Content: "q"}}, api, cfg, nil, func(c, r *string) error {
 		if c != nil {
 			answer += *c
 		}
@@ -88,14 +88,14 @@ func TestAfterB7JieKouAIWire(t *testing.T) {
 	if err != nil || answer != "answer[DONE]" || reason != "reason" {
 		t.Fatal(answer, reason, err)
 	}
-	if names, err := discoveredModelNames(m.ListModels(api)); err != nil || names == nil || len(names) != 0 {
+	if names, err := discoveredModelNames(m.ListModels(t.Context(), api)); err != nil || names == nil || len(names) != 0 {
 		t.Fatal(names, err)
 	}
 	name := " model "
-	if got, err := m.Embed(&name, []string{"one", "two"}, api, nil, nil); err != nil || len(got) != 2 || got[0].Index != 0 || got[0].Embedding[0] != 0 {
+	if got, err := m.Embed(t.Context(), &name, []string{"one", "two"}, api, nil, nil); err != nil || len(got) != 2 || got[0].Index != 0 || got[0].Embedding[0] != 0 {
 		t.Fatal(got, err)
 	}
-	if got, err := m.Rerank(&name, " query ", []string{"one", "two"}, api, nil, nil); err != nil || len(got.Data) != 2 || got.Data[1].RelevanceScore != 0 {
+	if got, err := m.Rerank(t.Context(), &name, " query ", []string{"one", "two"}, api, nil, nil); err != nil || len(got.Data) != 2 || got.Data[1].RelevanceScore != 0 {
 		t.Fatal(got, err)
 	}
 	if name != " model " || *cfg.Stream {
@@ -110,24 +110,27 @@ func TestAfterB7JieKouAIDenial(t *testing.T) {
 	msg := []Message{{Role: "user", Content: "q"}}
 	send := func(*string, *string) error { return nil }
 	cases := []func() error{
-		func() error { _, e := m.ChatWithMessages(" ", msg, api, nil, nil); return e },
-		func() error { _, e := m.ChatWithMessages("model", msg, nil, nil, nil); return e },
+		func() error { _, e := m.ChatWithMessages(t.Context(), " ", msg, api, nil, nil); return e },
+		func() error { _, e := m.ChatWithMessages(t.Context(), "model", msg, nil, nil, nil); return e },
 		func() error {
-			_, e := m.ChatWithMessages("model", msg, &APIConfig{APIKey: stringPtr(" ")}, nil, nil)
+			_, e := m.ChatWithMessages(t.Context(), "model", msg, &APIConfig{APIKey: stringPtr(" ")}, nil, nil)
 			return e
 		},
-		func() error { _, e := m.ChatWithMessages("model", nil, api, nil, nil); return e },
-		func() error { return m.ChatStreamlyWithSender("model", msg, api, nil, nil, nil) },
-		func() error { return m.ChatStreamlyWithSender("model", msg, nil, nil, nil, send) },
-		func() error { _, e := m.Embed(nil, []string{"q"}, api, nil, nil); return e },
-		func() error { _, e := m.Embed(stringPtr("model"), []string{"q"}, nil, nil, nil); return e },
-		func() error { _, e := m.Rerank(stringPtr("model"), " ", []string{"q"}, api, nil, nil); return e },
-		func() error { _, e := m.Rerank(nil, "q", []string{"q"}, api, nil, nil); return e },
+		func() error { _, e := m.ChatWithMessages(t.Context(), "model", nil, api, nil, nil); return e },
+		func() error { return m.ChatStreamlyWithSender(t.Context(), "model", msg, api, nil, nil, nil) },
+		func() error { return m.ChatStreamlyWithSender(t.Context(), "model", msg, nil, nil, nil, send) },
+		func() error { _, e := m.Embed(t.Context(), nil, []string{"q"}, api, nil, nil); return e },
+		func() error { _, e := m.Embed(t.Context(), stringPtr("model"), []string{"q"}, nil, nil, nil); return e },
 		func() error {
-			_, e := m.Rerank(stringPtr("model"), "q", []string{"q"}, api, &RerankConfig{TopN: -1}, nil)
+			_, e := m.Rerank(t.Context(), stringPtr("model"), " ", []string{"q"}, api, nil, nil)
 			return e
 		},
-		func() error { _, e := discoveredModelNames(m.ListModels(nil)); return e },
+		func() error { _, e := m.Rerank(t.Context(), nil, "q", []string{"q"}, api, nil, nil); return e },
+		func() error {
+			_, e := m.Rerank(t.Context(), stringPtr("model"), "q", []string{"q"}, api, &RerankConfig{TopN: -1}, nil)
+			return e
+		},
+		func() error { _, e := discoveredModelNames(m.ListModels(t.Context(), nil)); return e },
 	}
 	for i, call := range cases {
 		if err := call(); err == nil {
@@ -157,11 +160,11 @@ func TestAfterB7JieKouAIRawFailures(t *testing.T) {
 				var err error
 				switch kind {
 				case "models":
-					_, err = discoveredModelNames(m.ListModels(api))
+					_, err = discoveredModelNames(m.ListModels(t.Context(), api))
 				case "embed":
-					_, err = m.Embed(&name, texts, api, nil, nil)
+					_, err = m.Embed(t.Context(), &name, texts, api, nil, nil)
 				case "rerank":
-					_, err = m.Rerank(&name, "q", texts, api, nil, nil)
+					_, err = m.Rerank(t.Context(), &name, "q", texts, api, nil, nil)
 				}
 				if err == nil {
 					t.Fatal("malformed response accepted", raw)
@@ -178,7 +181,7 @@ func TestAfterB7JieKouAIStreamFailure(t *testing.T) {
 				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"prefix\"}}]}\n"+tail)
 			})
 			var answer string
-			err := m.ChatStreamlyWithSender("model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(c, r *string) error {
+			err := m.ChatStreamlyWithSender(t.Context(), "model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(c, r *string) error {
 				if c != nil {
 					answer += *c
 				}
@@ -208,15 +211,15 @@ func TestAfterB7JieKouAICancellation(t *testing.T) {
 			var err error
 			switch kind {
 			case "chat":
-				_, err = m.ChatWithMessages(name, msg, api, nil, nil)
+				_, err = m.ChatWithMessages(ctx, name, msg, api, nil, nil)
 			case "stream":
-				err = m.ChatStreamlyWithSender(name, msg, api, nil, nil, func(*string, *string) error { return nil })
+				err = m.ChatStreamlyWithSender(ctx, name, msg, api, nil, nil, func(*string, *string) error { return nil })
 			case "embed":
-				_, err = m.Embed(&name, []string{"q"}, api, nil, nil)
+				_, err = m.Embed(ctx, &name, []string{"q"}, api, nil, nil)
 			case "rerank":
-				_, err = m.Rerank(&name, "q", []string{"q"}, api, nil, nil)
+				_, err = m.Rerank(ctx, &name, "q", []string{"q"}, api, nil, nil)
 			case "models":
-				_, err = discoveredModelNames(m.ListModels(api))
+				_, err = discoveredModelNames(m.ListModels(ctx, api))
 			}
 			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal("deadline lost", err)
@@ -255,7 +258,7 @@ func TestAfterB7JieKouAILargeStreamAndStop(t *testing.T) {
 			defer cancel()
 			stop := errors.New("sender stopped")
 			var answer string
-			err := m.ChatStreamlyWithSender("model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil, func(c, r *string) error {
+			err := m.ChatStreamlyWithSender(ctx, "model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil, func(c, r *string) error {
 				if c != nil {
 					answer += *c
 				}
@@ -307,15 +310,15 @@ func TestAfterB7JieKouAIHTTPFailures(t *testing.T) {
 			var err error
 			switch kind {
 			case "chat":
-				_, err = m.ChatWithMessages(name, msg, api, nil, nil)
+				_, err = m.ChatWithMessages(t.Context(), name, msg, api, nil, nil)
 			case "stream":
-				err = m.ChatStreamlyWithSender(name, msg, api, nil, nil, func(*string, *string) error { return nil })
+				err = m.ChatStreamlyWithSender(t.Context(), name, msg, api, nil, nil, func(*string, *string) error { return nil })
 			case "embed":
-				_, err = m.Embed(&name, []string{"q"}, api, nil, nil)
+				_, err = m.Embed(t.Context(), &name, []string{"q"}, api, nil, nil)
 			case "rerank":
-				_, err = m.Rerank(&name, "q", []string{"q"}, api, nil, nil)
+				_, err = m.Rerank(t.Context(), &name, "q", []string{"q"}, api, nil, nil)
 			case "models":
-				_, err = discoveredModelNames(m.ListModels(api))
+				_, err = discoveredModelNames(m.ListModels(t.Context(), api))
 			}
 			if err == nil || strings.Contains(err.Error(), "secret-provider-response") {
 				t.Fatal("HTTP failure lost/leaked", err)

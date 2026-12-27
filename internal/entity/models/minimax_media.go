@@ -2,6 +2,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -94,12 +95,14 @@ func minimaxSpeechBody(name *string, text string, config *TTSConfig, stream bool
 	}
 	return body, format, nil
 }
-func (m *MinimaxModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+func (m *MinimaxModel) AudioSpeech(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+	api = api.withContext(ctx)
+
 	body, format, err := minimaxSpeechBody(name, text, config, false)
 	if err != nil {
 		return nil, err
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(m.httpClient, m.BaseURL, m.URLSuffix.TTS, local, body, "")
 	if err != nil {
@@ -130,7 +133,9 @@ func (m *MinimaxModel) AudioSpeech(name *string, text string, api *APIConfig, co
 	}
 	return result, nil
 }
-func (m *MinimaxModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+func (m *MinimaxModel) AudioSpeechWithSender(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+	api = api.withContext(ctx)
+
 	if send == nil {
 		return fmt.Errorf("speech sender is required")
 	}
@@ -138,7 +143,7 @@ func (m *MinimaxModel) AudioSpeechWithSender(name *string, text string, api *API
 	if err != nil {
 		return err
 	}
-	local, cancel := modelStreamConfig(api)
+	local, cancel := modelStreamConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(m.httpClient, m.BaseURL, m.URLSuffix.TTS, local, body, "")
 	if err != nil {

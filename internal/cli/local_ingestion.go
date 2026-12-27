@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -110,7 +111,7 @@ func (c *MultiRAGClient) APIParseLocalFileCommand(cmd *Command) (ResponseIf, err
 	if err != nil {
 		return nil, err
 	}
-	parsed := fileParser.ParseWithResult(filename, data)
+	parsed := fileParser.ParseWithResult(context.Background(), filename, data)
 	if parsed.Err != nil {
 		return nil, parsed.Err
 	}

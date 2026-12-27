@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"time"
 
 	"multirag/internal/common"
@@ -33,7 +34,9 @@ func orcaRouterChatBody(name string, messages []Message, config *ChatConfig, str
 	}
 	return body, nil
 }
-func (o *OrcaRouterModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+func (o *OrcaRouterModel) AudioSpeech(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+	api = api.withContext(ctx)
+
 	body, format, err := speechInput(name, text, config)
 	if err != nil {
 		return nil, err
@@ -44,7 +47,7 @@ func (o *OrcaRouterModel) AudioSpeech(name *string, text string, api *APIConfig,
 	if config != nil && config.Voice != "" {
 		body["voice"] = config.Voice
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(o.httpClient, o.BaseURL, o.URLSuffix.TTS, local, body, "")
 	if err != nil {

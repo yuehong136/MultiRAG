@@ -41,7 +41,7 @@ func TestProviderDiscoveryBodyCancellation(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: body}, nil
 			})
 			key := "fixture"
-			rows, err := driver.ListModels(&APIConfig{APIKey: &key, Context: ctx})
+			rows, err := driver.ListModels(ctx, &APIConfig{APIKey: &key, Context: ctx})
 			if !errors.Is(err, context.Canceled) || rows != nil || !body.closed {
 				t.Fatalf("rows=%v err=%v closed=%v", rows, err, body.closed)
 			}
@@ -70,7 +70,7 @@ func TestProviderSharedOptionalKeyAndThinking(t *testing.T) {
 				var err error
 				reason := ""
 				if stream {
-					err = d.ChatStreamlyWithSender("model", []Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(a, r *string) error {
+					err = d.ChatStreamlyWithSender(t.Context(), "model", []Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(a, r *string) error {
 						if r != nil {
 							reason += *r
 						}
@@ -78,7 +78,7 @@ func TestProviderSharedOptionalKeyAndThinking(t *testing.T) {
 					})
 				} else {
 					var result *ChatResponse
-					result, err = d.ChatWithMessages("model", []Message{{Role: "user", Content: "q"}}, nil, nil, nil)
+					result, err = d.ChatWithMessages(t.Context(), "model", []Message{{Role: "user", Content: "q"}}, nil, nil, nil)
 					if result != nil && result.ReasoningContent != nil {
 						reason = *result.ReasoningContent
 					}

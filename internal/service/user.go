@@ -17,6 +17,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"multirag/internal/common"
@@ -92,7 +93,7 @@ type UserResponse struct {
 }
 
 // Register user registration
-func (s *UserService) Register(req *RegisterRequest) (*entity.User, common.ErrorCode, error) {
+func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*entity.User, common.ErrorCode, error) {
 	cfg := server.GetConfig()
 	if cfg == nil {
 		return nil, common.CodeServerError, fmt.Errorf("Configuration unavailable.")
@@ -109,7 +110,7 @@ func (s *UserService) Register(req *RegisterRequest) (*entity.User, common.Error
 		return nil, common.CodeOperatingError, fmt.Errorf("Invalid email address: %s!", req.Email)
 	}
 
-	existUser, lookupErr := s.userDAO.GetByEmail(req.Email)
+	existUser, lookupErr := s.userDAO.GetByEmailWithContext(ctx, req.Email)
 	if lookupErr != nil && !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to check existing user.")
 	}
@@ -186,7 +187,7 @@ func (s *UserService) Register(req *RegisterRequest) (*entity.User, common.Error
 		Size:      0,
 	}
 
-	if err := dao.DB.Transaction(func(tx *gorm.DB) error {
+	if err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, row := range []any{user, tenant, userTenant} {
 			if err := tx.Create(row).Error; err != nil {
 				return err
@@ -204,12 +205,12 @@ func (s *UserService) Register(req *RegisterRequest) (*entity.User, common.Error
 }
 
 // Login user login
-func (s *UserService) Login(req *LoginRequest) (*entity.User, common.ErrorCode, error) {
+func (s *UserService) Login(ctx context.Context, req *LoginRequest) (*entity.User, common.ErrorCode, error) {
 	if server.GetConfig().Authentication.DisablePasswordLogin {
 		return nil, common.CodeForbidden, fmt.Errorf("password login is disabled")
 	}
 	// Get user by email (using username field as email)
-	user, err := s.userDAO.GetByEmail(req.Username)
+	user, err := s.userDAO.GetByEmailWithContext(ctx, req.Username)
 	if err != nil {
 		return nil, common.CodeAuthenticationError, fmt.Errorf("invalid email or password")
 	}
@@ -232,15 +233,15 @@ func (s *UserService) Login(req *LoginRequest) (*entity.User, common.ErrorCode, 
 		return nil, common.CodeForbidden, fmt.Errorf("user is disabled")
 	}
 
-	return s.startSession(user)
+	return s.startSession(ctx, user)
 }
 
 // Only rotate credentials if the password we verified is still current.
 // Saving the whole login snapshot could undo a concurrent password reset.
-func (s *UserService) startSession(user *entity.User) (*entity.User, common.ErrorCode, error) {
+func (s *UserService) startSession(ctx context.Context, user *entity.User) (*entity.User, common.ErrorCode, error) {
 	token := utility.NewSessionToken()
 	now := time.Now().Truncate(time.Second)
-	result := dao.DB.Model(&entity.User{}).
+	result := dao.DB.WithContext(ctx).Model(&entity.User{}).
 		Where("id = ? AND password = ? AND status = ? AND is_active AND is_authenticated AND NOT is_anonymous", user.ID, *user.Password, "1").
 		Updates(map[string]any{"access_token": token, "last_login_time": now})
 	if result.Error != nil {
@@ -259,11 +260,11 @@ func (s *UserService) startSession(user *entity.User) (*entity.User, common.Erro
 // - CodeAuthenticationError (109): Email not registered or password mismatch
 // - CodeServerError (500): Password decryption failure
 // - CodeForbidden (403): Account disabled
-func (s *UserService) LoginByEmail(req *EmailLoginRequest) (*entity.User, common.ErrorCode, error) {
+func (s *UserService) LoginByEmail(ctx context.Context, req *EmailLoginRequest) (*entity.User, common.ErrorCode, error) {
 	if server.GetConfig().Authentication.DisablePasswordLogin {
 		return nil, common.CodeForbidden, fmt.Errorf("password login is disabled")
 	}
-	user, err := s.userDAO.GetByEmail(req.Email)
+	user, err := s.userDAO.GetByEmailWithContext(ctx, req.Email)
 	if err != nil {
 		return nil, common.CodeAuthenticationError, fmt.Errorf("email: %s is not registered!", req.Email)
 	}
@@ -284,12 +285,12 @@ func (s *UserService) LoginByEmail(req *EmailLoginRequest) (*entity.User, common
 		return nil, common.CodeForbidden, fmt.Errorf("This account has been disabled, please contact the administrator!")
 	}
 
-	return s.startSession(user)
+	return s.startSession(ctx, user)
 }
 
 // GetUserByID get user by ID
-func (s *UserService) GetUserByID(id uint) (*UserResponse, common.ErrorCode, error) {
-	user, err := s.userDAO.GetByID(id)
+func (s *UserService) GetUserByID(ctx context.Context, id uint) (*UserResponse, common.ErrorCode, error) {
+	user, err := s.userDAO.GetByID(ctx, id)
 	if err != nil {
 		return nil, common.CodeNotFound, err
 	}
@@ -311,7 +312,7 @@ func (s *UserService) GetUserByID(id uint) (*UserResponse, common.ErrorCode, err
 // GetUserByToken gets user by authorization header
 // Current main API JWTs resolve their signed user id subject against current SQL state.
 // Previously issued Go CLI tokens remain valid against their stored access token.
-func (s *UserService) GetUserByToken(authorization string) (*entity.User, common.ErrorCode, error) {
+func (s *UserService) GetUserByToken(ctx context.Context, authorization string) (*entity.User, common.ErrorCode, error) {
 	secret := server.GetSecretKey()
 	if secret == "" {
 		return nil, common.CodeUnauthorized, fmt.Errorf("signing key unavailable")
@@ -319,7 +320,7 @@ func (s *UserService) GetUserByToken(authorization string) (*entity.User, common
 	var user *entity.User
 	var err error
 	if claims, jwtErr := utility.ParseUserJWT(authorization, secret); jwtErr == nil {
-		user, err = s.userDAO.GetByUserID(claims.Subject)
+		user, err = s.userDAO.GetByUserIDWithContext(ctx, claims.Subject)
 		if err == nil && (user == nil || !utility.MatchesUserSession(claims.ID, user.AccessToken)) {
 			return nil, common.CodeUnauthorized, fmt.Errorf("invalid user session")
 		}
@@ -329,7 +330,7 @@ func (s *UserService) GetUserByToken(authorization string) (*entity.User, common
 		if decodeErr != nil || len(accessToken) < 32 {
 			return nil, common.CodeUnauthorized, fmt.Errorf("invalid authorization token")
 		}
-		user, err = s.userDAO.GetByAccessToken(accessToken)
+		user, err = s.userDAO.GetByAccessTokenWithContext(ctx, accessToken)
 	}
 	if err != nil || !validAuthenticatedUser(user) {
 		return nil, common.CodeUnauthorized, fmt.Errorf("invalid authorization user")
@@ -356,7 +357,7 @@ func (s *UserService) Logout(user *entity.User) (common.ErrorCode, error) {
 }
 
 // GetUserProfile returns user profile information
-func (s *UserService) GetUserProfile(user *entity.User) map[string]interface{} {
+func (s *UserService) GetUserProfile(ctx context.Context, user *entity.User) map[string]interface{} {
 	// Format create time and date (from database fields)
 	createTime := user.CreateTime
 	createDate := ""
@@ -447,7 +448,7 @@ func (s *UserService) GetUserProfile(user *entity.User) map[string]interface{} {
 }
 
 // UpdateUserSettings updates user settings
-func (s *UserService) UpdateUserSettings(user *entity.User, req *UpdateSettingsRequest) (common.ErrorCode, error) {
+func (s *UserService) UpdateUserSettings(ctx context.Context, user *entity.User, req *UpdateSettingsRequest) (common.ErrorCode, error) {
 
 	if user == nil || user.ID == "" || req == nil {
 		return common.CodeAuthenticationError, fmt.Errorf("No authorization.")
@@ -480,7 +481,7 @@ func (s *UserService) UpdateUserSettings(user *entity.User, req *UpdateSettingsR
 		}
 	}
 	if len(updates) > 0 {
-		query := dao.DB.Model(&entity.User{}).Where("id = ?", user.ID)
+		query := dao.DB.WithContext(ctx).Model(&entity.User{}).Where("id = ?", user.ID)
 		if req.NewPassword != nil {
 			query = query.Where("password = ?", *user.Password)
 		}
@@ -493,7 +494,7 @@ func (s *UserService) UpdateUserSettings(user *entity.User, req *UpdateSettingsR
 }
 
 // ChangePassword changes user password
-func (s *UserService) ChangePassword(user *entity.User, req *ChangePasswordRequest) (common.ErrorCode, error) {
+func (s *UserService) ChangePassword(ctx context.Context, user *entity.User, req *ChangePasswordRequest) (common.ErrorCode, error) {
 	if user == nil || req == nil || req.Password == nil || user.Password == nil || !common.VerifyPassword(*req.Password, *user.Password) {
 		return common.CodeBadRequest, fmt.Errorf("current password is incorrect")
 	}
@@ -504,7 +505,7 @@ func (s *UserService) ChangePassword(user *entity.User, req *ChangePasswordReque
 	if err != nil {
 		return common.CodeServerError, fmt.Errorf("failed to hash new password: %w", err)
 	}
-	result := dao.DB.Model(&entity.User{}).Where("id = ? AND password = ?", user.ID, *user.Password).
+	result := dao.DB.WithContext(ctx).Model(&entity.User{}).Where("id = ? AND password = ?", user.ID, *user.Password).
 		Updates(map[string]any{"password": hash, "access_token": "INVALID_" + utility.GenerateToken()})
 	if result.Error != nil || result.RowsAffected != 1 {
 		return common.CodeServerError, fmt.Errorf("unable to update password")
@@ -558,7 +559,7 @@ type SetTenantInfoRequest struct {
 }
 
 // SetTenantInfo updates only the caller's managed tenant and resolves model ownership atomically.
-func (s *UserService) SetTenantInfo(userID string, req *SetTenantInfoRequest) error {
+func (s *UserService) SetTenantInfo(ctx context.Context, userID string, req *SetTenantInfoRequest) error {
 	if userID == "" || req == nil {
 		return fmt.Errorf("No authorization.")
 	}
@@ -569,7 +570,7 @@ func (s *UserService) SetTenantInfo(userID string, req *SetTenantInfoRequest) er
 	if tenantID != userID {
 		return fmt.Errorf("No authorization.")
 	}
-	return dao.DB.Transaction(func(tx *gorm.DB) error {
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var tenant entity.Tenant
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", tenantID).Take(&tenant).Error; err != nil {
 			return fmt.Errorf("Unable to read tenant.")
@@ -686,7 +687,7 @@ func convertToUserTenantRelation(userTenant *entity.UserTenant) *UserTenantRelat
 // GetUserByAPIToken gets user by access key from Authorization header.
 // This is used for API token authentication.
 // The authorization parameter should be in format: "Bearer <token>" or just "<token>".
-func (s *UserService) GetUserByAPIToken(authorization string) (*entity.User, common.ErrorCode, error) {
+func (s *UserService) GetUserByAPIToken(ctx context.Context, authorization string) (*entity.User, common.ErrorCode, error) {
 	if authorization == "" {
 		return nil, common.CodeUnauthorized, fmt.Errorf("authorization header is empty")
 	}
@@ -705,13 +706,13 @@ func (s *UserService) GetUserByAPIToken(authorization string) (*entity.User, com
 
 	// Query API token from database
 	apiTokenDAO := dao.NewAPITokenDAO()
-	userToken, err := apiTokenDAO.GetUserByAPIToken(token)
+	userToken, err := apiTokenDAO.GetUserByAPITokenContext(ctx, token)
 	if err != nil {
 		return nil, common.CodeUnauthorized, fmt.Errorf("invalid access token")
 	}
 
 	// Get user by tenant_id from API token (tenant_id equals the owner user's id)
-	user, err := s.userDAO.GetByTenantID(userToken.TenantID)
+	user, err := s.userDAO.GetByTenantIDWithContext(ctx, userToken.TenantID)
 	if err != nil {
 		return nil, common.CodeUnauthorized, fmt.Errorf("user not found for this access token")
 	}
@@ -726,14 +727,14 @@ func (s *UserService) GetUserByAPIToken(authorization string) (*entity.User, com
 
 // GetUserByBetaAPIToken validates one Bearer credential and its object binding
 // before resolving a live tenant owner. An API token is never a beta fallback.
-func (s *UserService) GetUserByBetaAPIToken(authorization, searchID string) (*entity.User, common.ErrorCode, error) {
+func (s *UserService) GetUserByBetaAPIToken(ctx context.Context, authorization, searchID string) (*entity.User, common.ErrorCode, error) {
 	invalid := errors.New("invalid beta access token")
 	parts := strings.Fields(authorization)
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.Contains(parts[1], ",") {
 		return nil, common.CodeUnauthorized, invalid
 	}
 	key := parts[1]
-	tokens, err := dao.NewAPITokenDAO().GetByBeta(key)
+	tokens, err := dao.NewAPITokenDAO().GetByBeta(ctx, key)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, common.CodeUnauthorized, invalid
@@ -755,7 +756,7 @@ func (s *UserService) GetUserByBetaAPIToken(authorization, searchID string) (*en
 		if source != "search_detail" || boundID == "" || token.Beta != nil {
 			return nil, common.CodeUnauthorized, invalid
 		}
-		memberships, err := dao.NewUserTenantDAO().GetActiveByUserID(token.TenantID)
+		memberships, err := dao.NewUserTenantDAO().GetActiveByUserIDWithContext(ctx, token.TenantID)
 		if err != nil {
 			return nil, common.CodeServerError, err
 		}
@@ -772,13 +773,13 @@ func (s *UserService) GetUserByBetaAPIToken(authorization, searchID string) (*en
 	} else if token.Beta == nil || *token.Beta != key || (source != "" && source != "none" && source != "search") || (source == "search" && boundID == "") {
 		return nil, common.CodeUnauthorized, invalid
 	}
-	if _, err = dao.NewTenantDAO().GetByID(token.TenantID); err != nil {
+	if _, err = dao.NewTenantDAO().GetByIDWithContext(ctx, token.TenantID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, common.CodeUnauthorized, invalid
 		}
 		return nil, common.CodeServerError, err
 	}
-	user, err := s.userDAO.GetByTenantID(token.TenantID)
+	user, err := s.userDAO.GetByTenantIDWithContext(ctx, token.TenantID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeServerError, err
 	}
@@ -792,12 +793,12 @@ func validAuthenticatedUser(user *entity.User) bool {
 	return user.CanSignIn() && !user.SignedOut()
 }
 
-func (s *UserService) LoginAdmin(req *EmailLoginRequest) (*entity.User, common.ErrorCode, error) {
-	user, err := s.userDAO.GetByEmail(req.Email)
+func (s *UserService) LoginAdmin(ctx context.Context, req *EmailLoginRequest) (*entity.User, common.ErrorCode, error) {
+	user, err := s.userDAO.GetByEmailWithContext(ctx, req.Email)
 	if err != nil || user.IsSuperuser == nil || !*user.IsSuperuser {
 		return nil, common.CodeForbidden, fmt.Errorf("only superuser can login admin system")
 	}
-	return s.LoginByEmail(req)
+	return s.LoginByEmail(ctx, req)
 }
 
 func activeUser(user *entity.User) bool {

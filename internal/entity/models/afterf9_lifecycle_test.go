@@ -42,11 +42,11 @@ func TestAfterf9MediaInFlightDeadlineAndIsolation(t *testing.T) {
 			var err error
 			switch p.kind {
 			case "asr":
-				_, err = d.(ASRDriver).TranscribeAudio(stringPtr("served"), []byte("audio"), api, nil, nil)
+				_, err = d.(ASRDriver).TranscribeAudio(ctx, stringPtr("served"), []byte("audio"), api, nil, nil)
 			case "tts":
-				_, err = d.(TTSDriver).AudioSpeech(stringPtr("served"), "hello", api, &TTSConfig{Voice: "voice"}, nil)
+				_, err = d.(TTSDriver).AudioSpeech(ctx, stringPtr("served"), "hello", api, &TTSConfig{Voice: "voice"}, nil)
 			default:
-				_, err = d.(OCRDriver).OCRFile(stringPtr("served"), []byte("image"), api, nil, nil)
+				_, err = d.(OCRDriver).OCRFile(ctx, stringPtr("served"), []byte("image"), api, nil, nil)
 			}
 			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal(err)
@@ -116,17 +116,17 @@ func TestAfterf9ConcurrentInstancesAndRegions(t *testing.T) {
 					api := &APIConfig{APIKey: &key, Region: &region}
 					name := "served-" + key
 					if provider == "PaddleOCR_Local" || provider == "ZHIPU-AI" {
-						result, err := d.(OCRDriver).OCRFile(&name, []byte("image"), api, nil, nil)
+						result, err := d.(OCRDriver).OCRFile(t.Context(), &name, []byte("image"), api, nil, nil)
 						if err != nil || result == nil || *result.Text != key {
 							t.Error(result, err)
 						}
 					} else if provider == "Groq" {
-						result, err := d.(ASRDriver).TranscribeAudio(&name, []byte("audio"), api, nil, nil)
+						result, err := d.(ASRDriver).TranscribeAudio(t.Context(), &name, []byte("audio"), api, nil, nil)
 						if err != nil || result == nil || *result.Text != key {
 							t.Error(result, err)
 						}
 					} else {
-						result, err := d.Embed(&name, []string{"text"}, api, nil, nil)
+						result, err := d.Embed(t.Context(), &name, []string{"text"}, api, nil, nil)
 						if err != nil || len(result) != 1 || result[0].Embedding[0] != float64(len(key)) {
 							t.Error(result, err)
 						}
@@ -154,7 +154,7 @@ func TestAfterf9MediaRejectRedirect(t *testing.T) {
 	}))
 	defer redirect.Close()
 	for _, provider := range []string{"Astraflow", "Groq", "OpenAI"} {
-		_, err := afterf9Driver(t, provider, redirect.URL).(TTSDriver).AudioSpeech(stringPtr("served"), "hello", &APIConfig{APIKey: stringPtr("key")}, &TTSConfig{Voice: "voice"}, nil)
+		_, err := afterf9Driver(t, provider, redirect.URL).(TTSDriver).AudioSpeech(t.Context(), stringPtr("served"), "hello", &APIConfig{APIKey: stringPtr("key")}, &TTSConfig{Voice: "voice"}, nil)
 		if err == nil || !strings.Contains(err.Error(), "307") {
 			t.Fatal(provider, err)
 		}

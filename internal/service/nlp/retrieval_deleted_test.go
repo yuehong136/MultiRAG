@@ -168,7 +168,7 @@ type retrievalRerankDriver struct {
 	calls [][]string
 }
 
-func (d *retrievalRerankDriver) Rerank(_ *string, _ string, texts []string, _ *models.APIConfig, _ *models.RerankConfig, _ *common.ModelUsage) (*models.RerankResponse, error) {
+func (d *retrievalRerankDriver) Rerank(ctx context.Context, _ *string, _ string, texts []string, _ *models.APIConfig, _ *models.RerankConfig, _ *common.ModelUsage) (*models.RerankResponse, error) {
 	d.calls = append(d.calls, append([]string(nil), texts...))
 	response := &models.RerankResponse{Data: make([]models.RerankResult, len(texts))}
 	for i := range response.Data {

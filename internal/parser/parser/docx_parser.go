@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"context"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -105,8 +106,12 @@ func parseDOCX(a *officeArchive) (*Result, error) {
 // ParseWithResult reads embedded (never linked) images from the same bounded
 // OPC archive on both the native and pure Go paths. Keep their order and
 // surrounding text for the optional vision stage.
-func (p *DOCXParser) ParseWithResult(name string, data []byte) ParseResult {
-	out := p.officeParser.ParseWithResult(name, data)
+func (p *DOCXParser) ParseWithResult(ctx context.Context, name string, data []byte) ParseResult {
+	if err := ctx.Err(); err != nil {
+		return ParseResult{Err: err}
+	}
+
+	out := p.officeParser.ParseWithResult(ctx, name, data)
 	if out.Err != nil {
 		return out
 	}

@@ -41,7 +41,7 @@ func (s *SearchbotService) Chat(ctx context.Context, tenantID string, selector a
 		api = *model.APIConfig
 	}
 	api.Context, local.APIConfig = ctx, &api
-	response, err := local.ChatWithMessages(messages, config, nil)
+	response, err := local.ChatWithMessages(ctx, messages, config, nil)
 	if err != nil {
 		return "", err
 	}
@@ -61,7 +61,7 @@ func chatStreamWithContext(ctx context.Context, model *models.ChatModel, message
 	}
 	// The bound model validates the driver terminator and records usage on
 	// success. This layer reports completion by returning, never as text.
-	return local.ChatStreamlyWithSender(messages, config, nil, func(content, reasoning *string) error {
+	return local.ChatStreamlyWithSender(ctx, messages, config, nil, func(content, reasoning *string) error {
 		if content != nil && *content == "[DONE]" {
 			return nil
 		}

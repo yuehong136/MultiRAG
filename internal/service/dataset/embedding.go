@@ -109,7 +109,7 @@ func (s *DatasetService) CheckEmbedding(ctx context.Context, userID, datasetID s
 		if ctx.Err() != nil {
 			return nil, common.CodeServerError, errors.New("Embedding check canceled")
 		}
-		vectors, err := datasetEncodeEmbedding(embeddingModel, []string{title, textInput})
+		vectors, err := datasetEncodeEmbedding(ctx, embeddingModel, []string{title, textInput})
 		if err != nil || !validDatasetVector(vectors[0]) || !validDatasetVector(vectors[1]) {
 			return nil, common.CodeDataError, errors.New("Embedding failure. Invalid embedding response")
 		}
@@ -327,8 +327,8 @@ func datasetCleanEmbeddingText(s string) string {
 	return strings.TrimSpace(datasetTableTags.ReplaceAllString(s, " "))
 }
 
-func datasetEncodeEmbedding(embeddingModel *models.EmbeddingModel, texts []string) ([][]float64, error) {
-	data, err := embeddingModel.Embed(texts)
+func datasetEncodeEmbedding(ctx context.Context, embeddingModel *models.EmbeddingModel, texts []string) ([][]float64, error) {
+	data, err := embeddingModel.Embed(ctx, texts)
 	if err != nil {
 		return nil, err
 	}

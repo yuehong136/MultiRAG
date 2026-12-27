@@ -2,6 +2,7 @@ package models
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -61,12 +62,14 @@ func decodeCoHereJSON(reader io.Reader, target any) error {
 	return nil
 }
 
-func (c *CoHereModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (c *CoHereModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	api = api.withContext(ctx)
+
 	body, err := cohereChatBody(name, messages, config, false)
 	if err != nil {
 		return nil, err
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := c.request(http.MethodPost, c.URLSuffix.Chat, local, body)
 	if err != nil {
@@ -108,8 +111,8 @@ func (c *CoHereModel) ChatWithMessages(name string, messages []Message, api *API
 	return &ChatResponse{Answer: &a, ReasoningContent: &r}, nil
 }
 
-func (c *CoHereModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	api, cancelCall := modelStreamConfig(api)
+func (c *CoHereModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	api, cancelCall := modelStreamConfig(ctx, api)
 	defer cancelCall()
 	if sender == nil {
 		return fmt.Errorf("cohere: stream sender is required")
@@ -195,7 +198,9 @@ func (c *CoHereModel) ChatStreamlyWithSender(name string, messages []Message, ap
 	return io.ErrUnexpectedEOF
 }
 
-func (c *CoHereModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (c *CoHereModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	if len(texts) == 0 {
 		return []EmbeddingData{}, nil
 	}
@@ -209,7 +214,7 @@ func (c *CoHereModel) Embed(name *string, texts []string, api *APIConfig, config
 	if dimension < 0 {
 		return nil, fmt.Errorf("cohere: embedding dimension must be non-negative")
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	vectors := make([][]float64, 0, len(texts))
 	for start := 0; start < len(texts); start += 32 {
@@ -265,12 +270,14 @@ func (c *CoHereModel) Embed(name *string, texts []string, api *APIConfig, config
 	return embeddingData(vectors), nil
 }
 
-func (c *CoHereModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (c *CoHereModel) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	api = api.withContext(ctx)
+
 	return rerankHTTP(c.httpClient, c.BaseURL, c.URLSuffix.Rerank, name, query, texts, api, config, nil)
 }
 
-func (c *CoHereModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(api)
+func (c *CoHereModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	names := []string{}
 	seenTokens := map[string]bool{}
@@ -323,8 +330,10 @@ func (c *CoHereModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	}
 }
 
-func (c *CoHereModel) CheckConnection(api *APIConfig) error {
-	_, err := c.ListModels(api)
+func (c *CoHereModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := c.ListModels(ctx, api)
 	return err
 }
 

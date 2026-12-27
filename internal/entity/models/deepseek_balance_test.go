@@ -19,13 +19,13 @@ func TestDeepSeekBalancePreflightAndCancel(t *testing.T) {
 	driver := NewDeepSeekModel(map[string]string{"default": server.URL}, URLSuffix{Balance: "user/balance"})
 	key, empty, unknown := "fixture", "", "missing"
 	for _, api := range []*APIConfig{nil, {}, {APIKey: &empty}, {APIKey: &key, Region: &unknown}} {
-		if got, err := driver.Balance(api); err == nil || got != nil {
+		if got, err := driver.Balance(t.Context(), api); err == nil || got != nil {
 			t.Fatal(got, err)
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if got, err := driver.Balance(&APIConfig{APIKey: &key, Context: ctx}); !errors.Is(err, context.Canceled) || got != nil {
+	if got, err := driver.Balance(ctx, &APIConfig{APIKey: &key, Context: ctx}); !errors.Is(err, context.Canceled) || got != nil {
 		t.Fatal(got, err)
 	}
 	if calls.Load() != 0 {
@@ -48,7 +48,7 @@ func TestDeepSeekBalanceCurrenciesAndAvailabilityHTTP(t *testing.T) {
 			defer server.Close()
 			driver := NewDeepSeekModel(map[string]string{"default": server.URL + "/"}, URLSuffix{Balance: "/user/balance"})
 			key, region := "fixture", ""
-			got, err := driver.Balance(&APIConfig{APIKey: &key, Region: &region})
+			got, err := driver.Balance(t.Context(), &APIConfig{APIKey: &key, Region: &region})
 			want := map[string]interface{}{
 				"balance": float64(0), "currency": "USD", "is_available": available,
 				"balance_infos": []map[string]interface{}{
@@ -89,7 +89,7 @@ func TestDeepSeekBalanceRejectsInvalidResponsesHTTP(t *testing.T) {
 			defer server.Close()
 			key := "fixture"
 			driver := NewDeepSeekModel(map[string]string{"default": server.URL}, URLSuffix{Balance: "user/balance"})
-			got, err := driver.Balance(&APIConfig{APIKey: &key})
+			got, err := driver.Balance(t.Context(), &APIConfig{APIKey: &key})
 			if err == nil || got != nil || strings.Contains(err.Error(), "private-body") {
 				t.Fatal(got, err)
 			}

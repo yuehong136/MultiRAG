@@ -53,7 +53,7 @@ func TestBedrockEmbeddingCatalogConfiguredInstanceHTTP(t *testing.T) {
 				t.Fatal(err)
 			}
 			name := "amazon.titan-embed-text-v2:0"
-			data, err := models.NewEmbeddingModel(driver, &name, api).Embed([]string{"text"})
+			data, err := models.NewEmbeddingModel(driver, &name, api).Embed(t.Context(), []string{"text"})
 			if err != nil || !reflect.DeepEqual(data, []models.EmbeddingData{{Index: 0, Embedding: []float64{0, 1}}}) {
 				t.Fatal(data, err)
 			}
