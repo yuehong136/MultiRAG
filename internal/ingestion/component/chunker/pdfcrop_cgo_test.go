@@ -3,10 +3,15 @@
 package chunker
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/png"
+	deepdocpdf "multirag/internal/deepdoc/parser/pdf"
+	"multirag/internal/parser/testpdf"
 	"strings"
 	"testing"
 
@@ -177,5 +182,31 @@ func TestCropImageChunks_RenderFailureSkipsChunk(t *testing.T) {
 	// mockCropEngine renders successfully, so a non-empty crop is expected.
 	if !strings.HasPrefix(out[0].Image, "data:image/png;base64,") {
 		t.Errorf("chunk image = %q, want data:image/png;base64, prefix", out[0].Image)
+	}
+}
+
+func TestCropImageChunksNativeSelectedPages(t *testing.T) {
+	engine, err := deepdocpdf.NewEngine(testpdf.Build("1", "2", "3", "4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	var input []schema.ChunkDoc
+	for _, n := range []float64{1, 2, 4} {
+		input = append(input, schema.ChunkDoc{Text: "selected page", CKType: "text", PDFPositions: jsonPositions(t, []float64{n, 10, 100, 10, 100})})
+	}
+	got := cropImageChunks(t.Context(), engine, input)
+	if len(got) != 3 {
+		t.Fatalf("cropped chunks %d", len(got))
+	}
+	for i, chunk := range got {
+		body, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(chunk.Image, "data:image/png;base64,"))
+		if err != nil || len(body) == 0 {
+			t.Fatalf("missing preview on %d: %v", i, err)
+		}
+		img, err := png.Decode(bytes.NewReader(body))
+		if err != nil || img.Bounds().Empty() {
+			t.Fatalf("invalid native preview: %v", err)
+		}
 	}
 }
