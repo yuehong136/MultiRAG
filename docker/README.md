@@ -512,6 +512,14 @@ Go 和 hybrid 分别覆盖 `multirag.conf.golang`、`multirag.conf.hybrid` 同�
 Python 源挂载只影响 Python 模式，不会取代其他模式的内置源。
 macOS Compose 已启用 Python 源挂载；普通 Compose 的覆盖示例默认注释。
 
+### 开发环境单独启动摄取进程
+
+在项目根目录运行 `API_PROXY_SCHEME=go WS=2 bash docker/launch_backend_service.sh ingestor` 启动两个 Go 摄取进程。
+`ingestor` 与 `task_executor` 等价。Go 模式要求已构建的 `bin/multirag_server` 和完整词典，可用 `RAG_DICT_PATH` 指定。单独启动 Go 摄取进程时不会运行 Python 数据库引导。
+默认的 `python` 模式和 `hybrid` 模式仍运行 Python 任务进程。`data_sync` 在所有模式下都使用 Python，启动前检查 Python 数据库结构。
+本脚本的 `--migrate` 仅用于 Python 数据库。Go 模式请先对独立数据库运行 `bin/multirag_server --api --migrate`。
+这些参数只适用于开发启动脚本，容器仍由 `docker/entrypoint.sh` 启动。
+
 ### 端口映射
 
 根据 `configs/service_conf.yaml` 配置：
