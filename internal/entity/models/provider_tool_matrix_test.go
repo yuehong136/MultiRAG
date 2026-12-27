@@ -30,7 +30,7 @@ func TestHostedToolBindings(t *testing.T) {
 		{"Groq", "groq/compound"},
 		{"Tencent Hunyuan", "deepseek-v3.2"},
 		{"Jiekou.AI", "deepseek-v4-flash"},
-		{"LongCat", "LongCat-2.0-Preview"},
+		{"LongCat", "LongCat-2.0"},
 		{"Mistral", "codestral-latest"},
 		{"n1n", "claude-sonnet-4-6"},
 		{"NovitaAI", "deepseek/deepseek-v4-pro"},

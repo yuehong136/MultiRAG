@@ -269,7 +269,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 	type providerCase struct{ name, chat, embed, rerank, ocr, parse string }
 	providers := []providerCase{
 		{name: "TokenHub", chat: "gpt-4o-mini", embed: "text-embedding-3-small"},
-		{name: "LongCat", chat: "LongCat-Flash-Chat"},
+		{name: "LongCat", chat: "LongCat-2.0"},
 		{name: "xAI", chat: "grok-4"},
 		{name: "VolcEngine", chat: "doubao-seed-2-0-pro-260215", embed: "doubao-embedding-vision-250615"},
 		{name: "GiteeAI", chat: "qwen3-8b", embed: "BAAI/bge-m3", rerank: "BAAI/bge-reranker-v2-m3"},
@@ -463,7 +463,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 					if len(data) != 2 || data[1].(map[string]any)["relevance_score"] != float64(0) {
 						t.Fatal("zero/index lost", data)
 					}
-					bound, err := svc.GetRerankModel("after0fb-d-owner-tenant", composite(p.rerank))
+					bound, err := svc.GetRerankModel(t.Context(), "after0fb-d-owner-tenant", composite(p.rerank))
 					if err != nil {
 						t.Fatal(err)
 					}

@@ -140,6 +140,12 @@ func TestHostedProviderRoutesScratchPostgres(t *testing.T) {
 			if e := dao.DB.Create(&entity.TenantModelInstance{ID: key, ProviderID: p, InstanceName: strconv.Itoa(i), APIKey: key, Status: "active", Extra: string(extra)}).Error; e != nil {
 				t.Fatal(e)
 			}
+			if p == "LongCat" && i == 1 {
+				legacy := entity.TenantModel{ID: strings.Repeat("b", 32), ProviderID: p, InstanceID: key, ModelName: "LongCat-Flash-Chat", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: `{"max_tokens":131072,"is_tools":true}`}
+				if e := dao.DB.Create(&legacy).Error; e != nil {
+					t.Fatal(e)
+				}
+			}
 		}
 	}
 	svc := service.NewModelProviderService()
@@ -182,7 +188,7 @@ func TestHostedProviderRoutesScratchPostgres(t *testing.T) {
 			t.Fatal(e)
 		}
 		if (result.Code == common.CodeSuccess) != valid {
-			t.Fatal(path, result.Code, valid)
+			t.Fatal(path, body["provider_name"], body["model_name"], result.Code, valid)
 		}
 		return string(data)
 	}
@@ -217,7 +223,11 @@ func TestHostedProviderRoutesScratchPostgres(t *testing.T) {
 					request("/api/v1/rerank", "hosted-owner", map[string]any{"provider_name": p, "instance_name": fmt.Sprint(i), "model_name": "jina-reranker-v3", "query": "q", "documents": []string{"a", "b"}}, true)
 				}
 			} else {
-				model := "LongCat-Flash-Chat"
+				model := "LongCat-2.0"
+				if p == "LongCat" && i == 1 {
+					// Replacing the static catalog must not invalidate an explicit model on an existing connection.
+					model = "LongCat-Flash-Chat"
+				}
 				if p == "NovitaAI" {
 					model = "deepseek/deepseek-v4-pro"
 				}
