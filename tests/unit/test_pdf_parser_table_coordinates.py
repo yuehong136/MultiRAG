@@ -6,6 +6,20 @@ import pytest
 from PIL import Image
 
 from deepdoc.parser.pdf_parser import RAGFlowPdfParser
+from deepdoc.vision.recognizer import Recognizer
+
+
+@pytest.mark.parametrize(("top", "bottom"), [(50, 90), (990, 1050), (1080, 1100), (1055, 1055)])
+def test_table_column_must_overlap_the_cell_vertically(top: int, bottom: int) -> None:
+    # Page coordinates are cumulative but each page starts again at table-0.
+    cell = {"layoutno": "table-0", "x0": 100, "x1": 200, "top": 1050, "bottom": 1080}
+    wrong_span = {**cell, "top": top, "bottom": bottom}
+    other_table = {**cell, "layoutno": "table-1"}
+    assert Recognizer.find_horizontally_tightest_fit(cell, [wrong_span, other_table]) is None
+
+    wider = {**cell, "x0": 70, "x1": 170}
+    closest = {**cell, "x0": 103, "x1": 204, "top": 1079}
+    assert Recognizer.find_horizontally_tightest_fit(cell, [wrong_span, other_table, wider, closest]) == 3
 
 
 @pytest.mark.parametrize("angle", [0, 90, 180, 270])
