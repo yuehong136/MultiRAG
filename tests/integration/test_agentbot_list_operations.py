@@ -71,7 +71,11 @@ def assert_agentbot_success(response: Response, stream: bool, session_id: str, e
         assert body["code"] == 0 and body["data"]["event"] == "message_end"
         assert body["data"]["session_id"] == session_id
         content = body["data"]["data"]["content"]
-    assert json.loads(content) == expected and "[DONE]" not in response.text
+    assert json.loads(content) == expected
+    if stream:
+        assert response.text.endswith("data:[DONE]\n\n") and response.text.count("[DONE]") == 1
+    else:
+        assert "[DONE]" not in response.text
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -110,11 +114,16 @@ def test_agentbot_first_and_continued_runs_persist_results(agentbot_api: dict[st
         if scenario == "strict":
             if stream:
                 events = sse_events(response.text)
-                assert events[-1]["event"] == "error" and events[-1]["code"] != 0 and "strict mode" in events[-1]["message"]
+                assert events[-1]["event"] == "error" and events[-1]["code"] != 0
+                assert events[-1]["message"] == "Agent execution failed." and events[-1]["data"] == {"error": "Agent execution failed."}
+                assert events[-1]["session_id"] == events[-1]["task_id"] == session_id
                 assert not any(event.get("event") in {"message", "message_end", "workflow_finished"} for event in events)
                 assert "[DONE]" not in response.text
             else:
-                assert response.json()["code"] != 0 and "strict mode" in response.json()["message"] and "data" not in response.json()
+                assert response.json()["code"] != 0 and response.json()["message"] == "Agent execution failed." and "data" not in response.json()
+            # Published bots expose a stable public error. The owner keeps
+            # the exact diagnostic in the independently read session state.
+            assert "strict mode" not in response.text
             assert "strict mode" in state["errors"]
             assert [m["role"] for m in state["message"]] == ["user"] * turn
             params = state["dsl"]["components"]["ListOperations:list"]["obj"]["params"]
@@ -187,6 +196,7 @@ def test_agentbot_user_inputs_pause_and_resume(agentbot_api: dict[str, Any], str
     assert response.status_code == 200 and not state["errors"]
     if stream:
         frames = sse_events(response.text)
+        assert response.text.endswith("data:[DONE]\n\n") and response.text.count("[DONE]") == 1
         paused = [frame for frame in frames if frame["event"] == "user_inputs"]
         assert len(paused) == 1 and not any(frame["event"] == "workflow_finished" for frame in frames)
         terminal = paused[0]
