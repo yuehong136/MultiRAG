@@ -351,13 +351,19 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	runCtx, cancel := context.WithTimeout(ctx, agentExecutionTimeout)
 	runCtx = tokenizer.WithRunUsage(runCtx)
 	runCtx = component.WithAttachmentOwner(runCtx, actorID)
-	sessionID := record.SessionID
-	if sessionID == "" {
-		sessionID = runID
+	var saver component.MemorySaver
+	// A shared bot authenticates the canvas owner for access, but its visitor
+	// cannot write memories as that owner. Shadow any inherited writer too.
+	if !req.shared {
+		sessionID := record.SessionID
+		if sessionID == "" {
+			sessionID = runID
+		}
+		saver = agentMemorySaver{
+			memories: s.memoryService, actorID: actorID, canvasID: canvasID, sessionID: sessionID,
+		}
 	}
-	runCtx = component.WithMemorySaver(runCtx, agentMemorySaver{
-		memories: s.memoryService, actorID: actorID, canvasID: canvasID, sessionID: sessionID,
-	})
+	runCtx = component.WithMemorySaver(runCtx, saver)
 	if req.textOnly || req.webhookPayload != nil {
 		runCtx = component.WithoutMessageAudio(runCtx)
 	}
