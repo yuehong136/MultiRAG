@@ -394,7 +394,7 @@ class InfinityConnection(InfinityConnectionBase):
                     raise
                 if vector_size == 0:
                     raise ValueError("Cannot infer vector size from documents")
-                self.create_idx(index_name, memory_id, vector_size)
+                self._create_idx(inf_conn, index_name, memory_id, vector_size)
                 table_instance = db_instance.get_table(table_name)
 
             # embedding fields can't have a default value....

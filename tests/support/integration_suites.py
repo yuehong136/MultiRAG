@@ -107,7 +107,14 @@ DATABASE_TESTS = frozenset(
 )
 REDIS_TESTS = frozenset({"test_shared_auth_secret.py", "test_synonym_redis.py"})
 INFINITY_TESTS = frozenset(
-    {"test_infinity_available_filter.py", "test_infinity_metadata_contention.py", "test_infinity_stable_release.py", "test_infinity_raptor_extra.py", "test_metadata_infinity_pushdown.py"}
+    {
+        "test_infinity_available_filter.py",
+        "test_infinity_connection_pool.py",
+        "test_infinity_metadata_contention.py",
+        "test_infinity_stable_release.py",
+        "test_infinity_raptor_extra.py",
+        "test_metadata_infinity_pushdown.py",
+    }
 )
 ELASTICSEARCH_TESTS = frozenset({"test_es_conn_keyword_ids.py", "test_raptor_search_storage.py"})
 
