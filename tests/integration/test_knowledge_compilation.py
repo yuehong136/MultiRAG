@@ -258,6 +258,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
 async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts(raptor_storage: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     """Check warm reuse, parallel mapping, provenance and a failed rebuild against SQL and ANN."""
     import asyncio
+    import json
     from types import SimpleNamespace
 
     from api.db.db_models import CompilationTemplateGroup, UserCanvas
@@ -282,7 +283,7 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
     extract = AsyncMock(
         side_effect=[
             {"entities": [{"name": "Mars", "type": "planet", "source_chunk_id": "C1", "description": "A planet"}]},
-            {"pages": [{"slug": "concept/mars", "page_type": "concept", "title": "The Red Planet", "topic": "  Solar System  ", "entity_names": ["Mars"]}]},
+            {"pages": [{"action": "CREATE", "slug": "concept/mars", "page_type": "concept", "title": "The Red Planet", "topic": "  Solar System  ", "entity_names": ["Mars"]}]},
         ]
     )
     monkeypatch.setattr(wiki, "gen_json", extract)
@@ -313,8 +314,14 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
         assert not index.rank(old, [0.0, 1.0], 1)
         (page,) = index.read(index.rank(live, [0.0, 1.0], 1, 0.9))
         assert page["topic_kwd"] == "Solar System"
-        assert f"[The Red Planet](artifact/{kb}/concept/mars) [Red Dwarf](artifact/{kb}/entity/red-dwarf)" in page["content_with_weight"]
-        assert page["outlinks_kwd"] == ["concept/mars", "entity/red-dwarf"]
+        assert f"[The Red Planet](artifact/{kb}/concept/mars) Red Dwarf" in page["content_with_weight"]
+        assert page["outlinks_kwd"] == ["concept/mars"]
+        assert "entity/red-dwarf" not in page["content_with_weight"]
+        plan, draft = (json.loads(index.read([next(m for m in live if m["compile_kwd"] == kind)])[0]["content_with_weight"]) for kind in ("artifact_compilation_plan", "artifact_page_draft"))
+        assert plan["estimated_page_count"] == len(plan["pages"]) == 1
+        assert plan["pages"][0]["slug"] == draft["slug"] == page["slug_kwd"]
+        assert draft["outlinks"] == ["concept/mars"] and "[[entity/red-dwarf]]" in draft["content_md_raw"]
+        assert draft["content_md_rendered"] == page["content_with_weight"]
         (folder_manifest,) = [m for m in live if m["compile_kwd"] == "artifact_page_topic"]
         (folder,) = index.read([folder_manifest])
         assert folder["content_with_weight"] == folder["topic_kwd"] == "Solar System"
@@ -349,7 +356,7 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
             return {"entities": [{"name": "Mars", "type": "planet", "source_chunk_id": "C1", "description": text}]}
         assert seen == {"Mars is red.", "Mars is a planet."}
         assert system == wiki.WIKI_PLAN_PLANNING_SYSTEM
-        return {"pages": [{"slug": "concept/mars", "page_type": "concept", "title": "The Red Planet", "topic": "Solar System", "entity_names": ["Mars"]}]}
+        return {"pages": [{"action": "CREATE", "slug": "concept/mars", "page_type": "concept", "title": "The Red Planet", "topic": "Solar System", "entity_names": ["Mars"]}]}
 
     extract.side_effect = parallel_extract
 
@@ -360,7 +367,15 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
             message = queue.call_args.kwargs["message"]
             assert tasks.admit_compilation(db, message)
             assert sorted(message["doc_ids"]) == sorted([doc, doc2])
-            await worker.run_compilation(db, {**message, "tenant_id": tenant, "kb_id": kb, "language": "en"}, "artifact")
+            try:
+                await worker.run_compilation(db, {**message, "tenant_id": tenant, "kb_id": kb, "language": "en"}, "artifact")
+            except (RuntimeError, ValueError):
+                # This fixture invokes the worker without the queue executor.
+                # Mark its failed task terminal before admitting a retry.
+                db.rollback()
+                db.get(Task, message["id"]).progress = -1
+                db.commit()
+                raise
             db.get(Task, message["id"]).progress = 1
             db.commit()
 
@@ -375,6 +390,17 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
     for kind in ("artifact_page", "artifact_page_topic", "artifact_page_draft", "artifact_reduce_result", "artifact_compilation_plan"):
         assert set(derived[kind]["source_doc_ids"]) == {doc, doc2}
     assert {r["doc_id"]: r["source_doc_ids"] for r in published if r["compile_kwd"] == "artifact_map_extract"} == {doc: [doc], doc2: [doc2]}
+    # Replan the same published sources with only an invalid response. No
+    # partial plan or draft can replace the last readable publication.
+    with monkeypatch.context() as planned:
+        planned.setattr(wiki, "_wiki_load_plan_resume", AsyncMock(return_value=None))
+        planned.setattr(wiki, "gen_json", AsyncMock(return_value={"pages": [{"action": "CREATE", "slug": "concept/mars", "title": "Mars", "page_type": "concept"}]}))
+        with pytest.raises(ValueError, match="no valid pages"):
+            await rebuild()
+        with Session(env["engine"]) as reader:
+            unchanged = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
+        assert sorted(unchanged, key=lambda row: row["id"]) == sorted(published, key=lambda row: row["id"])
+        assert index.read([derived["artifact_page"]])[0]["content_with_weight"] == page["content_with_weight"]
     monkeypatch.setattr(wiki, "wiki_reduce_from_extracts", AsyncMock(side_effect=RuntimeError("failed reduction")))
     with pytest.raises(RuntimeError, match="failed reduction"):
         await rebuild()
@@ -417,7 +443,11 @@ async def test_session_essence_replaces_only_its_document_in_milvus(raptor_stora
     monkeypatch.setattr(worker, "build_named_bundle_async", AsyncMock(return_value=SessionEmbedding()))
     monkeypatch.setattr(worker, "build_default_bundle_async", AsyncMock(return_value=chat))
     monkeypatch.setattr(structure, "gen_json", AsyncMock(side_effect=[{"items": [{"name": "Migration", "type": "topic"}]}, {"items": []}] * 2))
-    monkeypatch.setattr(wiki, "gen_json", AsyncMock(return_value={"pages": [{"slug": "topic/migration", "title": "Migration", "page_type": "topic", "entity_names": ["Migration"]}]}))
+    monkeypatch.setattr(
+        wiki,
+        "gen_json",
+        AsyncMock(return_value={"pages": [{"action": "CREATE", "topic": "Migration", "slug": "topic/migration", "title": "Migration", "page_type": "topic", "entity_names": ["Migration"]}]}),
+    )
     cfg = next(t["config"] for t in builtin_templates() if t["kind"] == "session_essence")
     text = "Migration begins in May."
     model_id = uuid4().hex

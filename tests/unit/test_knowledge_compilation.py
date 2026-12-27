@@ -233,7 +233,7 @@ async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch
     extractor = AsyncMock(
         side_effect=[
             {"entities": [{"name": "Mars", "type": "planet", "source_chunk_id": "C1", "description": "A planet"}]},
-            {"pages": [{"slug": "concept/mars", "page_type": "concept", "title": "Mars", "entity_names": ["Mars"]}]},
+            {"pages": [{"action": "CREATE", "topic": "Mars", "slug": "concept/mars", "page_type": "concept", "title": "Mars", "entity_names": ["Mars"]}]},
         ]
     )
     monkeypatch.setattr(wiki, "gen_json", extractor)
@@ -251,10 +251,10 @@ async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch
     assert pages[0]["topic_kwd"] == "Mars"
     assert [r["slug_kwd"] for r in store.rows.values() if r["compile_kwd"] == "artifact_page_topic"] == ["topic/mars"]
     assert pages[0]["content_with_weight"].endswith(" edited")
-    assert pages[0]["outlinks_kwd"] == ["concept/space", "concept/mars"]
+    assert pages[0]["outlinks_kwd"] == ["concept/mars"]
     assert pages[0]["source_doc_ids"] == ["document"]
     assert pages[0]["source_chunk_ids"] == ["c1"]
-    assert "[Space](artifact/kb/concept/space) [Mars](artifact/kb/concept/mars)" in pages[0]["content_with_weight"]
+    assert "Space [Mars](artifact/kb/concept/mars)" in pages[0]["content_with_weight"]
 
 
 async def test_tree_navigation_and_cluster_vectors_share_the_template_binding(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -293,7 +293,9 @@ async def test_session_synthesis_is_template_scoped_and_cancellable(monkeypatch:
     chat = SimpleNamespace(max_length=8192, async_chat=AsyncMock(return_value="Mars is a planet."))
     monkeypatch.setattr(worker, "has_canceled", lambda _: False)
     monkeypatch.setattr(structure, "gen_json", AsyncMock(side_effect=[{"items": [{"name": "Mars", "type": "topic"}]}, {"items": []}] * 2))
-    monkeypatch.setattr(wiki, "gen_json", AsyncMock(return_value={"pages": [{"slug": "topic/mars", "title": "Mars", "page_type": "topic", "entity_names": ["Mars"]}]}))
+    monkeypatch.setattr(
+        wiki, "gen_json", AsyncMock(return_value={"pages": [{"action": "CREATE", "topic": "Mars", "slug": "topic/mars", "title": "Mars", "page_type": "topic", "entity_names": ["Mars"]}]})
+    )
     store = CompilationStore("tenant", "kb", doc["chunks"], [])
     task = {"id": "t", "language": "en"}
     with store.activate():
@@ -589,3 +591,14 @@ async def test_runner_uses_each_models_context_and_retains_graph_width(monkeypat
     inputs[0].chunks = [{"id": "empty", "content_with_weight": "  "}]
     with pytest.raises(ValueError, match="No compiled structure"):
         await runner.run_structure_compile_over_batches(inputs[:1], None, "t", "kb", "doc", lambda: False)
+
+
+def test_wiki_render_limits_only_internal_targets_to_the_actual_publication() -> None:
+    literal = "[other](artifact/elsewhere/entity/gone) [site](https://example.org/x) \x60[[entity/gone]]\x60\n~~~\n[[entity/gone]]\n~~~"
+    raw = "[[entity/red-dwarf]] [[entity/gone|Old]] [More](artifact/kb/entity/gone) [[entity/stars]] [[entity/stars|Night]] " + literal
+    titles = {"entity/red-dwarf": "Red Dwarf", "entity/stars": "Stars"}
+    cleaned = "Red Dwarf Old More [Stars](artifact/kb/entity/stars) [Night](artifact/kb/entity/stars) " + literal
+    assert wiki._wiki_transform_links(raw, "kb", titles, valid_slugs={"entity/stars"}) == (cleaned, ["entity/stars"])
+    assert wiki._wiki_transform_links(cleaned, "kb", titles, valid_slugs={"entity/stars"}) == (cleaned, ["entity/stars"])
+    assert wiki._wiki_transform_links(raw, "kb", titles, valid_slugs=set()) == ("Red Dwarf Old More Stars Night " + literal, [])
+    assert wiki._wiki_transform_links(raw, "kb", titles)[1] == ["entity/red-dwarf", "entity/gone", "entity/stars"]
