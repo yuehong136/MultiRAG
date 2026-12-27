@@ -411,12 +411,10 @@ func (s *ChunkService) listDocumentChunks(ctx context.Context, kb *entity.Knowle
 		Offset: (page - 1) * size, Limit: size, IncludeUnavailable: true,
 		Filter: map[string]interface{}{"doc_id": documentID},
 	}
-	// Infinity's fixed chunk schema has no compile_kwd column. Other stores
-	// exclude compiled artifacts before counting and applying pagination.
+	// Exclude compiled artifacts before counting and applying the window.
+	// The engine resolves this restriction against each table's schema.
+	searchReq.Filter["must_not"] = map[string]any{"exists": "compile_kwd"}
 	isInfinity := engine.Type(s.docEngine) == engine.EngineInfinity
-	if !isInfinity {
-		searchReq.Filter["must_not"] = map[string]any{"exists": "compile_kwd"}
-	}
 	if keywords := strings.TrimSpace(req.Keywords); keywords != "" {
 		// Elasticsearch stores content_with_weight without indexing it. Both
 		// engines expose the coarse and fine token fields for text search.
