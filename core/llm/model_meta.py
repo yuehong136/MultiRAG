@@ -525,7 +525,7 @@ class VolcEngine(Base):
                 return ModelMetadata(name, ["video_generation"], 0, [], name)
             return None
         else:
-            types = (["chat"] if "text" in outputs else []) + (["embedding"] if "embeddings" in outputs else [])
+            types = (["chat"] if "text" in outputs else []) + (["embedding"] if {"embedding", "embeddings"}.intersection(outputs) else [])
             if "image" in inputs and "text" in outputs:
                 types.append("image2text")
         tools = features.get("tools", {})

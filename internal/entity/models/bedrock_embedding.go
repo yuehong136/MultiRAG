@@ -104,7 +104,7 @@ func (b *BedrockModel) Embed(name *string, texts []string, api *APIConfig, confi
 			Embeddings json.RawMessage `json:"embeddings"`
 			Error      json.RawMessage `json:"error"`
 		}
-		decodeErr := decodeBedrockJSON(resp.Body, &response)
+		decodeErr := decodeStrictModelJSON(resp.Body, &response)
 		resp.Body.Close()
 		if err := requestContext(local).Err(); err != nil {
 			return nil, err

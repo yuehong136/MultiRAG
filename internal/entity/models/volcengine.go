@@ -11,7 +11,10 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"multirag/internal/common"
 )
@@ -23,7 +26,7 @@ type VolcEngine struct {
 }
 
 func NewVolcEngine(baseURL map[string]string, suffix URLSuffix) *VolcEngine {
-	return &VolcEngine{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: openAIChatTransport}}
+	return &VolcEngine{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: openAIChatTransport, CheckRedirect: rejectModelRedirect}}
 }
 func (v *VolcEngine) Name() string { return "volcengine" }
 
@@ -57,7 +60,49 @@ func volcEngineBody(name string, messages []Message, config *ChatConfig, stream 
 	return body, nil
 }
 
-func (v *VolcEngine) request(method, suffix string, config *APIConfig, body interface{}) (*http.Response, error) {
+// The provider form stores api_key and endpoint_id. Older instances use
+// ark_api_key and ep_id. Never forward an invalid JSON envelope as a token.
+func volcEngineCredentials(stored string) (key, endpoint string, err error) {
+	invalid := fmt.Errorf("volcengine: invalid stored credentials")
+	if stored == "" || strings.TrimSpace(stored) != stored {
+		return "", "", invalid
+	}
+	if strings.HasPrefix(stored, "{") {
+		var fields map[string]any
+		if decodeStrictModelJSON(strings.NewReader(stored), &fields) != nil {
+			return "", "", invalid
+		}
+		for name, value := range fields {
+			var dest *string
+			switch name {
+			case "api_key", "ark_api_key":
+				dest = &key
+			case "endpoint_id", "ep_id":
+				dest = &endpoint
+			case "is_tools", "dimensions", "encoding_format":
+				continue
+			default:
+				return "", "", invalid
+			}
+			text, ok := value.(string)
+			if !ok || text == "" || strings.TrimSpace(text) != text || strings.IndexFunc(text, unicode.IsControl) >= 0 || *dest != "" && *dest != text {
+				return "", "", invalid
+			}
+			*dest = text
+		}
+	} else {
+		if stored[0] == '[' || stored[0] == '"' || json.Valid([]byte(stored)) {
+			return "", "", invalid
+		}
+		key = stored
+	}
+	if key == "" || strings.IndexFunc(key, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+		return "", "", invalid
+	}
+	return key, endpoint, nil
+}
+
+func (v *VolcEngine) request(method, suffix string, config *APIConfig, body map[string]any) (*http.Response, error) {
 	if config == nil || config.APIKey == nil || strings.TrimSpace(*config.APIKey) == "" {
 		return nil, fmt.Errorf("volcengine: API key is required")
 	}
@@ -68,15 +113,14 @@ func (v *VolcEngine) request(method, suffix string, config *APIConfig, body inte
 	if err != nil {
 		return nil, err
 	}
-	key := strings.TrimSpace(*config.APIKey)
-	if strings.HasPrefix(key, "{") {
-		var stored struct {
-			ArkAPIKey string `json:"ark_api_key"`
-		}
-		if err := json.Unmarshal([]byte(key), &stored); err != nil || strings.TrimSpace(stored.ArkAPIKey) == "" {
-			return nil, fmt.Errorf("volcengine: invalid stored API key")
-		}
-		key = stored.ArkAPIKey
+	key, endpoint, err := volcEngineCredentials(*config.APIKey)
+	if err != nil {
+		return nil, err
+	}
+	// A deployment is a chat alias only. Embedding and discovery use the
+	// catalog ID even when this instance also serves chat.
+	if endpoint != "" && body["messages"] != nil {
+		body["model"] = endpoint
 	}
 	var reader io.Reader
 	if body != nil {
@@ -148,6 +192,83 @@ func (v *VolcEngine) ChatStreamlyWithSender(name string, messages []Message, api
 	return decoder.stream(resp.Body, apiConfig, config == nil || config.Tools == nil, sender, config, modelUsage)
 }
 
+// Missing modalities are allowed on legacy ID-only inventories. Explicit nulls
+// and non-string members must not silently become a chat capability.
+type volcEngineStrings []string
+
+func (values *volcEngineStrings) UnmarshalJSON(data []byte) error {
+	var items []*string
+	if err := json.Unmarshal(data, &items); err != nil || items == nil {
+		return fmt.Errorf("invalid model attributes")
+	}
+	*values = make([]string, len(items))
+	for i, item := range items {
+		if item == nil {
+			return fmt.Errorf("invalid model attribute")
+		}
+		(*values)[i] = *item
+	}
+	return nil
+}
+
+type volcEngineModel struct {
+	ModelListItem
+	Domain     string            `json:"domain"`
+	Status     string            `json:"status"`
+	Tasks      volcEngineStrings `json:"task_type"`
+	Modalities struct {
+		Input  volcEngineStrings `json:"input_modalities"`
+		Output volcEngineStrings `json:"output_modalities"`
+	} `json:"modalities"`
+	Features struct {
+		Tools struct {
+			FunctionCalling *bool `json:"function_calling"`
+		} `json:"tools"`
+	} `json:"features"`
+}
+
+func (m volcEngineModel) modelTypes(fallback []string) []string {
+	if m.Domain == "Embedding" || slices.Contains(m.Tasks, "TextEmbedding") || slices.Contains(m.Tasks, "ImageEmbedding") {
+		return []string{"embedding"}
+	}
+	var types []string
+	add := func(kind string) {
+		if !slices.Contains(types, kind) {
+			types = append(types, kind)
+		}
+	}
+	for _, out := range m.Modalities.Output {
+		switch out {
+		case "text":
+			add("chat")
+		case "embedding", "embeddings":
+			add("embedding")
+		case "audio":
+			add("tts")
+		}
+	}
+	if slices.Contains(types, "chat") {
+		for _, in := range m.Modalities.Input {
+			switch in {
+			case "image":
+				add("image2text")
+			case "audio":
+				add("speech2text")
+			}
+		}
+	}
+	if len(types) > 0 {
+		return types
+	}
+	if len(fallback) > 0 {
+		return fallback
+	}
+	if len(m.Modalities.Output) > 0 {
+		return nil
+	}
+	return []string{"chat"}
+}
+
 func (v *VolcEngine) ListModels(config *APIConfig) ([]ListModelResponse, error) {
 	local, cancel := modelCallConfig(config)
 	defer cancel()
@@ -157,17 +278,75 @@ func (v *VolcEngine) ListModels(config *APIConfig) ([]ListModelResponse, error) 
 		return nil, err
 	}
 	defer resp.Body.Close()
-	// IDs remain exactly as supplied by Ark; owned_by is metadata, not part
-	// of the identity selected by a tenant model instance.
-	names, err := strictProviderModelNames(resp.Body)
-	if err == nil {
-		err = requestContext(local).Err()
+	var inventory struct {
+		Models   []volcEngineModel `json:"data"`
+		Error    json.RawMessage   `json:"error"`
+		Code     json.RawMessage   `json:"code"`
+		HasMore  json.RawMessage   `json:"has_more"`
+		Next     json.RawMessage   `json:"next"`
+		NextPage json.RawMessage   `json:"next_page"`
+		Total    json.RawMessage   `json:"total"`
 	}
-	return ParseListModel(config, v.Name(), names, err)
+	err = decodeStrictModelJSON(resp.Body, &inventory)
+	if ctxErr := requestContext(local).Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if err != nil || inventory.Models == nil || len(inventory.Models) > 2000 || modelResponseHasError(inventory.Error) || validateModelResponseCode(inventory.Code) != nil {
+		return nil, fmt.Errorf("volcengine: invalid model inventory")
+	}
+	// Ark returns a complete account inventory. Do not publish a partial page.
+	if len(inventory.HasMore) > 0 && string(inventory.HasMore) != "false" || len(inventory.Total) > 0 && string(inventory.Total) != strconv.Itoa(len(inventory.Models)) {
+		return nil, fmt.Errorf("volcengine: incomplete model inventory")
+	}
+	for _, next := range []json.RawMessage{inventory.Next, inventory.NextPage} {
+		switch string(next) {
+		case "", "null", `""`, "false", "0":
+		default:
+			return nil, fmt.Errorf("volcengine: incomplete model inventory")
+		}
+	}
+	names := make([]string, 0, len(inventory.Models))
+	byID := make(map[string]*volcEngineModel, len(inventory.Models))
+	for i := range inventory.Models {
+		model := &inventory.Models[i]
+		id := model.ID
+		if id == "" || strings.TrimSpace(id) != id || strings.IndexFunc(id, unicode.IsControl) >= 0 || byID[id] != nil {
+			return nil, fmt.Errorf("volcengine: invalid or duplicate model ID")
+		}
+		byID[id] = model
+		// Media generators are not callable through this Go chat driver.
+		if model.Status == "Shutdown" || model.Domain == "ImageGeneration" || model.Domain == "VideoGeneration" || model.Domain == "3DGeneration" {
+			continue
+		}
+		names = append(names, id)
+	}
+	// Keep Ark's exact callable ID, never a display label or an owner suffix.
+	rows, err := ParseListModel(config, v.Name(), names, nil)
+	if err != nil {
+		return nil, err
+	}
+	result := rows[:0]
+	for _, row := range rows {
+		model := byID[row.Name]
+		row.ModelTypes = model.modelTypes(row.ModelTypes)
+		if len(row.ModelTypes) == 0 {
+			continue
+		}
+		if support := model.Features.Tools.FunctionCalling; support != nil && row.Tools == nil {
+			row.Tools = &ModelTools{Support: *support}
+		}
+		result = append(result, row)
+	}
+	if err := requestContext(local).Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (v *VolcEngine) CheckConnection(config *APIConfig) error {
-	resp, err := v.request(http.MethodGet, v.URLSuffix.Files, config, nil)
+	local, cancel := modelCallConfig(config)
+	defer cancel()
+	resp, err := v.request(http.MethodGet, v.URLSuffix.Files, local, nil)
 	if err != nil {
 		return err
 	}

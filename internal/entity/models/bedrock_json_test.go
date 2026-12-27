@@ -20,12 +20,12 @@ func TestBedrockJSONRejectsAmbiguousMembers(t *testing.T) {
 		`{"embedding":"` + string([]byte{255}) + `"}`,
 	} {
 		var target any
-		if err := decodeBedrockJSON(strings.NewReader(raw), &target); err == nil {
+		if err := decodeStrictModelJSON(strings.NewReader(raw), &target); err == nil {
 			t.Fatal("ambiguous JSON accepted")
 		}
 	}
 	var target any
-	if err := decodeBedrockJSON(strings.NewReader(`{"a":[{"key":0},{"key":1}]}`), &target); err != nil {
+	if err := decodeStrictModelJSON(strings.NewReader(`{"a":[{"key":0},{"key":1}]}`), &target); err != nil {
 		t.Fatal("members in separate objects conflicted", err)
 	}
 }
