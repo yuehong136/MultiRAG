@@ -180,7 +180,13 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	f.journal.Event("reserve-document-stores", map[string]any{"chunk_index": base, "metadata_index": service.BuildMetadataIndexName(f.owner), "bucket": kb, "dataset": kb, "document": doc, "file": file})
 	name, otherName, status, run := "old.pdf", "used.pdf", "1", "3"
 	for _, row := range []any{
-		&entity.UserCanvas{ID: "pipeline-one", UserID: f.owner, CanvasCategory: "dataflow_canvas"},
+		&entity.UserCanvas{ID: "pipeline-one", UserID: f.owner, CanvasCategory: "dataflow_canvas", DSL: entity.JSONMap{
+			"components": map[string]any{
+				"File":  map[string]any{"obj": map[string]any{"component_name": "File", "params": map[string]any{}}},
+				"read":  map[string]any{"obj": map[string]any{"component_name": "Parser", "params": map[string]any{"pdf": map[string]any{"parse_method": "plain_text", "remove_toc": true}}}},
+				"split": map[string]any{"obj": map[string]any{"component_name": "TokenChunker", "params": map[string]any{"chunk_token_size": 256}}},
+			},
+		}},
 		&entity.UserCanvas{ID: "pipeline-foreign", UserID: f.other, CanvasCategory: "dataflow_canvas"},
 		&entity.Knowledgebase{ID: kb, TenantID: f.owner, Name: "patch", CreatedBy: f.owner, Status: &status, TokenNum: 20, ChunkNum: 8},
 		&entity.Knowledgebase{ID: foreignKB, TenantID: f.other, Name: "other", CreatedBy: f.other, Status: &status},
@@ -383,7 +389,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	svc = docsvc.NewDocumentService(index)
 	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
 	f.serve(t, svc)
-	reply = patch(`{"pipeline_id":"pipeline-one","parser_id":"paper"}`, 0)["data"].(map[string]any)
+	reply = patch(`{"pipeline_id":"pipeline-one","parser_id":"paper","parser_config":{"read":{"pdf":{"remove_toc":false}},"split":{"chunk_token_size":128}}}`, 0)["data"].(map[string]any)
 	if reply["pipeline_id"] != "pipeline-one" || reply["parser_id"] != "" || reply["chunk_method"] != nil {
 		t.Fatal("custom pipeline missing from document PATCH response")
 	}
@@ -398,6 +404,27 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	if remaining, err := runtime.Exists(ctx, receipt).Result(); err != nil || remaining != 0 {
 		t.Fatal("acknowledged cleanup left a receipt")
 	}
+	// Check the committed snapshot independently of the PATCH response.
+	checkPipeline := func(size int) {
+		t.Helper()
+		var matches bool
+		if err := f.read.QueryRow("SELECT parser_config#>>'{read,pdf,parse_method}'='plain_text' AND parser_config#>>'{read,pdf,remove_toc}'='false' AND (parser_config#>>'{split,chunk_token_size}')::int=$2 FROM t_ai_documents WHERE id=$1", doc, size).Scan(&matches); err != nil || !matches {
+			t.Fatal("sparse pipeline snapshot", err)
+		}
+	}
+	checkPipeline(128)
+	before = snapshot()
+	for _, body := range []string{`{"parser_config":{"split":{"outputs":{}}}}`, `{"parser_config":{"unknown":{"chunk_token_size":3}}}`, `{"parser_config":{"File":{"name":"file"}}}`} {
+		patch(body, common.CodeDataError)
+	}
+	if before != snapshot() {
+		t.Fatal("rejected pipeline parameters changed SQL")
+	}
+	edited := patch(`{"parser_config":{"split":{"chunk_token_size":64},"raptor":{"do_raptor":false}}}`, 0)["data"].(map[string]any)
+	if edited["pipeline_id"] != "pipeline-one" || edited["parser_config"].(map[string]any)["raptor"].(map[string]any)["do_raptor"] != false {
+		t.Fatal("joint node and global edit failed")
+	}
+	checkPipeline(64)
 	// Editing presentation and metadata must not implicitly select a parser.
 	metadataOnly := patch(`{"meta_fields":{"stage":"review"}}`, 0)["data"].(map[string]any)
 	if metadataOnly["pipeline_id"] != "pipeline-one" ||
