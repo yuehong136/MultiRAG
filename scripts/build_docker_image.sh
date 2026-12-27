@@ -37,6 +37,8 @@ for excluded_path in \
   fi
 done
 
+# Only the optional mirror fetch in the application build needs this secret.
+export -n GITEE_TOKEN
 download_args=()
 if [[ "${NEED_MIRROR}" == "1" ]]; then
   download_args+=(--china-mirrors)
@@ -44,7 +46,7 @@ if [[ "${NEED_MIRROR}" == "1" ]]; then
 fi
 
 echo "[1/4] Downloading build-only resources"
-uv run --script ragflow_deps/download_deps.py "${download_args[@]}"
+uv run --script ragflow_deps/download_deps.py ${download_args[@]+"${download_args[@]}"}
 
 echo "[2/4] Building ${MULTIRAG_DEPS_IMAGE}"
 docker build \
@@ -56,7 +58,13 @@ docker build \
 
 echo "[3/4] Building ${MULTIRAG_IMAGE}"
 version_info="$(git describe --tags --match='v*' --first-parent --always)"
+mirror_args=()
+if [[ "${NEED_MIRROR}" == "1" && -n "${GITEE_TOKEN:-}" ]]; then
+  export GITEE_TOKEN
+  mirror_args+=(--secret id=gitee_token,env=GITEE_TOKEN)
+fi
 docker build \
+  ${mirror_args[@]+"${mirror_args[@]}"} \
   --platform "${DOCKER_PLATFORM}" \
   --build-arg MULTIRAG_VERSION="${version_info}" \
   --build-arg NEED_MIRROR="${NEED_MIRROR}" \
@@ -65,6 +73,7 @@ docker build \
   -f Dockerfile \
   -t "${MULTIRAG_IMAGE}" \
   .
+unset GITEE_TOKEN
 
 echo "[4/4] Verifying uv and the external-model contract"
 docker run --rm --entrypoint uv "${MULTIRAG_IMAGE}" --version
