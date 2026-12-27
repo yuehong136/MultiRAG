@@ -1,6 +1,8 @@
 package component
 
 import (
+	"gorm.io/gorm"
+
 	"context"
 	"fmt"
 	"maps"
@@ -60,6 +62,7 @@ func resolvePDFVisionModel(ctx context.Context, tenantID, modelID string) (model
 
 func maybeDispatchPDFVision(
 	ctx context.Context,
+	db *gorm.DB,
 	fileType utility.FileType,
 	filename string,
 	binary []byte,
@@ -96,7 +99,7 @@ func maybeDispatchPDFVision(
 	}
 	tenantID := getStringOr(inputs, "tenant_id", "")
 	if scoped {
-		_, kb, err := lookupDocument(ctx, scope.documentID)
+		_, kb, err := lookupDocument(ctx, db, scope.documentID)
 		if err != nil {
 			return parserDispatchResult{}, true, err
 		}

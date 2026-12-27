@@ -38,6 +38,8 @@ import (
 	"fmt"
 	"strings"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/agent/runtime"
 	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
@@ -360,7 +362,7 @@ func (c *GroupTitleChunkerComponent) Outputs() map[string]string {
 	return ChunkerOutputs
 }
 
-func (c *GroupTitleChunkerComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *GroupTitleChunkerComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	if inputs == nil {
 		inputs = map[string]any{}
 	}

@@ -40,7 +40,7 @@ func TestExtractorCatalogEndpointAndTaskIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := map[string]any{"chunks": []map[string]any{{"text": "input"}}}
-	out, err := c.Invoke(t.Context(), input)
+	out, err := c.Invoke(t.Context(), nil, input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,10 +79,10 @@ func TestExtractorCatalogEndpointAndTaskIsolation(t *testing.T) {
 		}
 		return nil, denied
 	}
-	if _, err := c.Invoke(WithTaskDocument(t.Context(), "reader", "kb", "doc", resolver), input); !errors.Is(err, denied) {
+	if _, err := c.Invoke(WithTaskDocument(t.Context(), "reader", "kb", "doc", resolver), db, input); !errors.Is(err, denied) {
 		t.Fatalf("unauthorized model: %v", err)
 	}
-	if _, err := c.Invoke(WithTaskDocument(t.Context(), "other", "kb", "doc", resolver), input); err == nil {
+	if _, err := c.Invoke(WithTaskDocument(t.Context(), "other", "kb", "doc", resolver), db, input); err == nil {
 		t.Fatal("unauthorized document accepted")
 	}
 	if resolutions.Load() != 1 || calls.Load() != 1 {

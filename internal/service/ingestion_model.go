@@ -83,7 +83,7 @@ func IngestionEmbeddingModel(ctx context.Context, kb *entity.Knowledgebase) (*mo
 	if kb.TenantEmbdID != nil {
 		bound, err = provider.GetEmbeddingModelByIDWithContext(ctx, kb.TenantID, *kb.TenantEmbdID)
 	} else {
-		bound, err = provider.GetEmbeddingModelWithContext(ctx, kb.TenantID, kb.EmbdID)
+		bound, err = provider.GetEmbeddingModel(ctx, kb.TenantID, kb.EmbdID)
 	}
 	if err != nil || bound == nil {
 		return nil, errors.New("dataset embedding model unavailable")

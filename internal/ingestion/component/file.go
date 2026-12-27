@@ -42,6 +42,8 @@ import (
 	"context"
 	"fmt"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/agent/runtime"
 	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
@@ -128,10 +130,10 @@ func (c *FileComponent) Outputs() map[string]string {
 //     the document name and emit metadata only.
 //  2. doc_id is empty — pull the first file descriptor out of
 //     `file` and use its `name`/`id` directly.
-func (c *FileComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *FileComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	// Parse the wire input through the schema type so the
 	// validation errors match the package convention.
-	in, err := parseFileInputs(ctx, inputs)
+	in, err := parseFileInputs(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +174,7 @@ type fileInputs struct {
 // parseFileInputs parses and validates the upstream input map.
 // Mirrors python's branching on `self._canvas._doc_id` vs.
 // `kwargs.get("file")[0]`.
-func parseFileInputs(ctx context.Context, inputs map[string]any) (fileInputs, error) {
+func parseFileInputs(ctx context.Context, db *gorm.DB, inputs map[string]any) (fileInputs, error) {
 	if inputs == nil {
 		return fileInputs{}, fmt.Errorf("file: inputs map is nil")
 	}
@@ -229,7 +231,7 @@ func parseFileInputs(ctx context.Context, inputs map[string]any) (fileInputs, er
 		out.path = v
 	}
 	if out.docID != "" {
-		name, err := resolveDocumentName(ctx, out.docID)
+		name, err := resolveDocumentName(ctx, db, out.docID)
 		if err != nil {
 			return fileInputs{}, fmt.Errorf("file: resolve doc_id %q: %w", out.docID, err)
 		}

@@ -215,7 +215,7 @@ func TestExtractorTagsAuthorizedSource(t *testing.T) {
 	input := []map[string]any{{"text": "wrong", "content_with_weight": "apple pear", "tag_kwd": []string{"kept"}}, {"text": "pear", "tag_feas": map[string]int{"old": 2}}, {"text": "  "}}
 	invoke := func(ctx context.Context, rows []map[string]any) []map[string]any {
 		t.Helper()
-		result, err := node.Invoke(ctx, map[string]any{"tenant_id": "tenant", "lang": "English", "chunks": rows})
+		result, err := node.Invoke(ctx, db, map[string]any{"tenant_id": "tenant", "lang": "English", "chunks": rows})
 		if err != nil {
 			t.Fatal(err)
 		}

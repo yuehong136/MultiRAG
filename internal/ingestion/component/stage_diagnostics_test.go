@@ -29,7 +29,7 @@ func TestStageDiagnosticsReportCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc, err := pc.Invoke(t.Context(), map[string]any{"name": "private-input.txt", "binary": []byte("private-data")})
+	doc, err := pc.Invoke(t.Context(), nil, map[string]any{"name": "private-input.txt", "binary": []byte("private-data")})
 	if err != nil || len(doc["json"].([]map[string]any)) != 1 {
 		t.Fatalf("parse: %v %v", doc, err)
 	}
@@ -47,11 +47,11 @@ func TestStageDiagnosticsReportCounts(t *testing.T) {
 	}
 	for _, size := range []int{0, 1} {
 		chunks := []map[string]any{{"text": "private-data"}}
-		out, err := ec.Invoke(t.Context(), map[string]any{"chunks": chunks[:size]})
+		out, err := ec.Invoke(t.Context(), nil, map[string]any{"chunks": chunks[:size]})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = tc.Invoke(t.Context(), out); err != nil {
+		if _, err = tc.Invoke(t.Context(), nil, out); err != nil {
 			t.Fatal(err)
 		}
 		for _, stage := range []string{"tokenizer stage", "extractor stage"} {
@@ -75,20 +75,20 @@ func TestStageDiagnosticsNeverClaimFailedOutputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pc.Invoke(t.Context(), map[string]any{"name": "broken.docx", "binary": []byte("bad")}); err == nil {
+	if _, err = pc.Invoke(t.Context(), nil, map[string]any{"name": "broken.docx", "binary": []byte("bad")}); err == nil {
 		t.Fatal("expected invalid archive error")
 	}
 	withStubChatInvoker(t, stubResponse{Err: errors.New("generation failed")})
 	ec := &ExtractorComponent{Param: schema.ExtractorParam{FieldName: "summary", LLMID: "gpt-4o-mini"}}
 	inputs := map[string]any{"chunks": []map[string]any{{"text": "private-data"}}, "output_format": "chunks"}
-	if _, err = ec.Invoke(t.Context(), inputs); err == nil {
+	if _, err = ec.Invoke(t.Context(), nil, inputs); err == nil {
 		t.Fatal("expected extraction error")
 	}
 	tc, err := NewTokenizerComponent(map[string]any{"search_method": []any{"embedding"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tc.Invoke(t.Context(), inputs); err == nil {
+	if _, err = tc.Invoke(t.Context(), nil, inputs); err == nil {
 		t.Fatal("expected unconfigured embedding error")
 	}
 	if logs.FilterMessage("parser stage output").Len() != 0 || logs.FilterFieldKey("output_chunks").Len() != 0 || logs.FilterFieldKey("input_chunks").Len() != 2 {

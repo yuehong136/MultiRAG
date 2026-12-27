@@ -32,6 +32,8 @@ import (
 
 	"go.uber.org/zap"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 	"multirag/internal/ingestion/component/globals"
@@ -314,9 +316,9 @@ func (c *ParserComponent) Outputs() map[string]string {
 // that downstream Chunker / Tokenizer rely on for stable chunk
 // IDs (chunks that span pages must reference adjacent PageNumbers
 // in input order).
-func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	// 1. Decode the binary input.
-	binary, err := readParserBinary(ctx, inputs)
+	binary, err := readParserBinary(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -362,7 +364,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 		}
 	}
 
-	dispatched, handledVision, err := maybeDispatchPDFVision(ctx, fileTypeExt, filename, binary, inputs, c.Setups)
+	dispatched, handledVision, err := maybeDispatchPDFVision(ctx, db, fileTypeExt, filename, binary, inputs, c.Setups)
 	if err != nil {
 		return nil, err
 	}
@@ -555,7 +557,7 @@ func buildPagesFromBytes(ctx context.Context, pages [][]byte, docType string) ([
 // A non-UTF-8 string is rejected with a clear error so a caller
 // that mistakenly hands a base64 string sees the failure
 // immediately (mirrors pipeline_chunker's "no try-base64" rule).
-func readParserBinary(ctx context.Context, inputs map[string]any) ([]byte, error) {
+func readParserBinary(ctx context.Context, db *gorm.DB, inputs map[string]any) ([]byte, error) {
 	if _, ok := ctx.Value(taskDocumentKey{}).(taskDocument); ok {
 		id, _ := inputs["doc_id"].(string)
 		if inputs["binary"] != nil || inputs["bucket"] != nil || inputs["path"] != nil || id == "" {
@@ -580,14 +582,14 @@ func readParserBinary(ctx context.Context, inputs map[string]any) ([]byte, error
 	bucket, _ := getString(inputs, "bucket")
 	path, _ := getString(inputs, "path")
 	if bucket != "" && path != "" {
-		return FetchBinary(ctx, bucket, path)
+		return FetchBinary(ctx, db, bucket, path)
 	}
 	if docID, ok := getString(inputs, "doc_id"); ok && docID != "" {
-		ref, err := ResolveDocumentStorage(ctx, docID)
+		ref, err := ResolveDocumentStorage(ctx, db, docID)
 		if err != nil {
 			return nil, fmt.Errorf("Parser: resolve doc_id %q: %w", docID, err)
 		}
-		return FetchBinary(ctx, ref.Bucket, ref.Path)
+		return FetchBinary(ctx, db, ref.Bucket, ref.Path)
 	}
 	return nil, nil
 }

@@ -34,6 +34,8 @@ import (
 	"regexp"
 	"strings"
 
+	"gorm.io/gorm"
+
 	"github.com/gomarkdown/markdown"
 	"github.com/gomarkdown/markdown/parser"
 
@@ -80,7 +82,7 @@ func (c *QAChunkerComponent) Inputs() map[string]string { return ChunkerInputs }
 
 func (c *QAChunkerComponent) Outputs() map[string]string { return ChunkerOutputs }
 
-func (c *QAChunkerComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *QAChunkerComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	return c.invoke(ctx, inputs)
 }
 

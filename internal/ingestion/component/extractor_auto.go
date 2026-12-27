@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"strings"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/tokenizer"
 	"multirag/internal/utility"
 )
@@ -63,7 +65,7 @@ Propose questions about a given piece of text content.
 %s`
 )
 
-func (c *ExtractorComponent) enrich(ctx context.Context, in extractorInputs, chunk map[string]any, text string) error {
+func (c *ExtractorComponent) enrich(ctx context.Context, db *gorm.DB, in extractorInputs, chunk map[string]any, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
@@ -81,7 +83,7 @@ func (c *ExtractorComponent) enrich(ctx context.Context, in extractorInputs, chu
 		request := in
 		request.prompt, request.fieldName = "Output: ", ""
 		request.systemPrompt = fmt.Sprintf(task.prompt, task.count, text)
-		answer, err := c.call(ctx, request, "")
+		answer, err := c.call(ctx, db, request, "")
 		if err != nil {
 			return fmt.Errorf("%s: %w", task.key, err)
 		}

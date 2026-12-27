@@ -150,14 +150,14 @@ func TestExtractorTagFileAndLLMLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	node := raw.(*ExtractorComponent)
-	index := node.resolveTagSource(ctx, "English")
-	if index == nil || index != node.resolveTagSource(ctx, "English") || index == node.resolveTagSource(ctx, "Dutch") {
+	index := node.resolveTagSource(ctx, db, "English")
+	if index == nil || index != node.resolveTagSource(ctx, db, "English") || index == node.resolveTagSource(ctx, db, "Dutch") {
 		t.Fatal("file cache did not isolate languages")
 	}
 	examples := []map[string]any{{"content_with_weight": "RAGFlow, the guide"}, {"text": "orchard"}}
 	invoke := func() []map[string]any {
 		t.Helper()
-		out, err := node.Invoke(ctx, map[string]any{"lang": "English", "chunks": examples})
+		out, err := node.Invoke(ctx, db, map[string]any{"lang": "English", "chunks": examples})
 		if err != nil {
 			t.Fatal(err)
 		}

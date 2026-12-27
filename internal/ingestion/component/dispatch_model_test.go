@@ -57,7 +57,7 @@ func TestParserMediaUsesBoundTenant(t *testing.T) {
 				t.Fatal(err)
 			}
 			inputs := map[string]any{"name": "sample.mp3", "binary": []byte("payload")}
-			out, err := parser.Invoke(ctx, inputs)
+			out, err := parser.Invoke(ctx, nil, inputs)
 			if calls != 1 || driver.calls != 1 {
 				t.Fatalf("lookups=%d transcriptions=%d", calls, driver.calls)
 			}
@@ -82,13 +82,13 @@ func TestParserMediaUsesBoundTenant(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := one.Invoke(ctx, out)
+			result, err := one.Invoke(ctx, nil, out)
 			chunks, ok := result["chunks"].([]map[string]any)
 			if err != nil || !ok || len(chunks) != 1 || chunks[0]["text"] != tc.text {
 				t.Fatalf("chunks: %v error %v", result, err)
 			}
 			inputs["tenant_id"] = "other"
-			if _, err := parser.Invoke(ctx, inputs); err == nil || calls != 1 || driver.calls != 1 {
+			if _, err := parser.Invoke(ctx, nil, inputs); err == nil || calls != 1 || driver.calls != 1 {
 				t.Fatalf("cross-tenant model access, error %v calls %d", err, calls)
 			}
 		})
@@ -119,7 +119,7 @@ func TestParserVideoDescriptionOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := parser.Invoke(ctx, map[string]any{"name": "clip.mp4", "binary": []byte("sample")})
+		out, err := parser.Invoke(ctx, nil, map[string]any{"name": "clip.mp4", "binary": []byte("sample")})
 		if driver.calls != 1 {
 			t.Fatalf("model called %d times", driver.calls)
 		}

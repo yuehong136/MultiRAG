@@ -30,6 +30,8 @@ import (
 	"sync"
 	"time"
 
+	"gorm.io/gorm"
+
 	eschema "github.com/cloudwego/eino/schema"
 	"go.uber.org/zap"
 
@@ -422,7 +424,7 @@ func extractorChunkList(v any) ([]map[string]any, bool) {
 //	                                  short-circuits with an error.
 //	_created_time, _elapsed_time    — stamped by the canvas framework
 //	                                 (realComponentBody), not here.
-func (c *ExtractorComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	if err := c.Param.Validate(); err != nil {
 		return nil, fmt.Errorf("extractor: %w", err)
 	}
@@ -444,14 +446,14 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, inputs map[string]any) 
 				in.chunks = []map[string]any{}
 				return nil
 			}
-			ans, err := c.call(timeoutCtx, in, "")
+			ans, err := c.call(timeoutCtx, db, in, "")
 			if err != nil {
 				return err
 			}
 			in.chunks = []map[string]any{{in.fieldName: ans}}
 			return nil
 		}
-		if err := c.runAutoTags(timeoutCtx, in); err != nil {
+		if err := c.runAutoTags(timeoutCtx, db, in); err != nil {
 			return err
 		}
 		for i, chunk := range in.chunks {
@@ -459,11 +461,11 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, inputs map[string]any) 
 				return fmt.Errorf("chunk %d is empty", i)
 			}
 			text := getChunkText(chunk)
-			if err := c.enrich(timeoutCtx, in, chunk, text); err != nil {
+			if err := c.enrich(timeoutCtx, db, in, chunk, text); err != nil {
 				return fmt.Errorf("chunk %d: %w", i, err)
 			}
 			if in.fieldName != "" {
-				answer, err := c.call(timeoutCtx, in, text)
+				answer, err := c.call(timeoutCtx, db, in, text)
 				if err != nil {
 					return fmt.Errorf("chunk %d: %w", i, err)
 				}
@@ -488,11 +490,11 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, inputs map[string]any) 
 // (empty string in the no-chunk fast path). The result is the
 // raw string from the model — JSON parsing happens here so
 // callers can rely on a structured value downstream.
-func (c *ExtractorComponent) call(ctx context.Context, in extractorInputs, chunkText string) (any, error) {
+func (c *ExtractorComponent) call(ctx context.Context, db *gorm.DB, in extractorInputs, chunkText string) (any, error) {
 	msgs := buildExtractorMessages(in.systemPrompt, in.prompt, chunkText, in.chunks)
 	var raw string
 	if scope, ok := ctx.Value(taskDocumentKey{}).(taskDocument); ok {
-		_, kb, err := lookupDocument(ctx, scope.documentID)
+		_, kb, err := lookupDocument(ctx, db, scope.documentID)
 		if err != nil {
 			return nil, err
 		}

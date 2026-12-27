@@ -198,7 +198,7 @@ func TestTokenizerComponent_Invoke_HappyPath(t *testing.T) {
 		{"text": "bravo chunk text"},
 		{"text": "charlie chunk text"},
 	}
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"tenant_id":     "t1",
 		"model_id":      "embd-1",
 		"name":          "doc.pdf",
@@ -258,7 +258,7 @@ func TestTokenizerComponent_Invoke_EmptyChunks(t *testing.T) {
 		t.Fatalf("NewTokenizerComponent: %v", err)
 	}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"output_format": "chunks",
 		"chunks":        []map[string]any{},
 	})
@@ -286,7 +286,7 @@ func TestTokenizerComponent_Invoke_EmptyChunks(t *testing.T) {
 func TestTokenizerComponent_Invoke_NilChunks(t *testing.T) {
 	c, stub := withStubEmbedder(t, 4)
 	_ = stub
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"output_format": "chunks",
 	})
 	if err != nil {
@@ -319,7 +319,7 @@ func TestTokenizerComponent_Invoke_Unicode(t *testing.T) {
 		chunks[i] = map[string]any{"text": txt}
 	}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"output_format": "chunks",
 		"chunks":        chunks,
 	})
@@ -348,7 +348,7 @@ func TestTokenizerComponent_Invoke_TextPayload(t *testing.T) {
 	c, _ := NewTokenizerComponent(map[string]any{
 		"search_method": []any{"full_text"},
 	})
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "note.txt",
 		"output_format": "text",
 		"text":          "plain payload",
@@ -374,7 +374,7 @@ func TestTokenizerComponent_Invoke_JSONPayload(t *testing.T) {
 	c, _ := NewTokenizerComponent(map[string]any{
 		"search_method": []any{"full_text"},
 	})
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "note.pdf",
 		"output_format": "json",
 		"json":          []map[string]any{{"text": "row one"}, {"text": "row two"}},
@@ -402,7 +402,7 @@ func TestTokenizerComponent_Invoke_BatchedEmbedding(t *testing.T) {
 		{"text": "two"},
 		{"text": "three"},
 	}
-	if _, err := c.Invoke(context.Background(), map[string]any{
+	if _, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.txt",
 		"output_format": "chunks",
 		"chunks":        chunks,
@@ -423,7 +423,7 @@ func TestTokenizerComponent_Invoke_FullTextOnly(t *testing.T) {
 	c, _ := NewTokenizerComponent(map[string]any{
 		"search_method": []any{"full_text"},
 	})
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha bravo"}},
 	})
@@ -451,7 +451,7 @@ func TestTokenizerComponent_Invoke_EmbeddingOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTokenizerComponentWithResolver: %v", err)
 	}
-	out, err := cIntf.(*TokenizerComponent).Invoke(context.Background(), map[string]any{
+	out, err := cIntf.(*TokenizerComponent).Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha bravo"}},
@@ -477,7 +477,7 @@ func TestTokenizerComponent_Invoke_EmbeddingOnly(t *testing.T) {
 func TestTokenizerComponent_Invoke_FullTextAndEmbedding(t *testing.T) {
 	requireTokenizerPool(t)
 	c, _ := withStubEmbedder(t, 4)
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha bravo"}},
@@ -507,7 +507,7 @@ func TestTokenizerComponent_Invoke_FullTextAndEmbedding(t *testing.T) {
 func TestTokenizerComponent_Invoke_EmbedNoResolver(t *testing.T) {
 	requireTokenizerPool(t)
 	c, _ := NewTokenizerComponent(nil)
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha"}},
 	})
@@ -526,7 +526,7 @@ func TestTokenizerComponent_Invoke_EmbedderError(t *testing.T) {
 	c, stub := withStubEmbedder(t, 4)
 	stub.err = errors.New("simulated upstream error")
 
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha"}},
 	})
@@ -552,7 +552,7 @@ func TestTokenizerComponent_Invoke_EncoderCountMismatch(t *testing.T) {
 	}
 	c := cIntf.(*TokenizerComponent)
 	_ = stub
-	_, err = c.Invoke(context.Background(), map[string]any{
+	_, err = c.Invoke(context.Background(), nil, map[string]any{
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "a"}, {"text": "b"}, {"text": "c"}},
 	})
@@ -583,7 +583,7 @@ func TestTokenizerComponent_Invoke_HonorsTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 
-	_, err := c.Invoke(ctx, map[string]any{
+	_, err := c.Invoke(ctx, nil, map[string]any{
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha"}},
 	})
@@ -683,7 +683,7 @@ func TestTokenizerComponent_Smoke_EndToEnd(t *testing.T) {
 	}
 
 	start := time.Now()
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"tenant_id":     "tenant-smoke",
 		"model_id":      "embd-smoke",
 		"name":          "smoke.pdf",
@@ -730,7 +730,7 @@ func TestTokenizerComponent_Embedding_MergesTitleAndContentVectors(t *testing.T)
 		{vectors: [][]float64{{10, 20}}, tokenCount: 7},
 		{vectors: [][]float64{{1, 2}, {3, 4}}, tokenCount: 11},
 	}
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha"}, {"text": "beta"}},
@@ -764,7 +764,7 @@ func TestTokenizerComponent_Embedding_UsesFilenameWeight(t *testing.T) {
 		t.Fatalf("NewTokenizerComponentWithResolver: %v", err)
 	}
 	c := cIntf.(*TokenizerComponent)
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha"}},
@@ -793,7 +793,7 @@ func TestTokenizerComponent_Embedding_EmptyNameWarnsAndUsesContentVector(t *test
 		log.SetFlags(prevFlags)
 	})
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "   ",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha"}},
@@ -821,7 +821,7 @@ func TestTokenizerComponent_Embedding_TruncatesByMaxTokensMinus10(t *testing.T) 
 	c, stub := withStubEmbedder(t, 2)
 	stub.maxTokens = 12
 	longText := strings.Repeat("hello world ", 20)
-	if _, err := c.Invoke(context.Background(), map[string]any{
+	if _, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": longText}},
@@ -841,7 +841,7 @@ func TestTokenizerComponent_Embedding_TruncatesByMaxTokensMinus10(t *testing.T) 
 
 func TestTokenizerComponent_Embedding_SkipsEmptyCleanedTextsButReturnsZeroWhenAllSkipped(t *testing.T) {
 	c, stub := withStubEmbedder(t, 2)
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks": []map[string]any{
@@ -870,7 +870,7 @@ func TestTokenizerComponent_Embedding_SetsTokenConsumptionIncludingTitleCall(t *
 	c, stub := withStubEmbedder(t, 2)
 	stub.callTokens = []int{3, 5, 7}
 
-	out, err := c.Invoke(WithEmbeddingBatchSize(t.Context(), 1), map[string]any{
+	out, err := c.Invoke(WithEmbeddingBatchSize(t.Context(), 1), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha"}, {"text": "beta"}},
@@ -886,7 +886,7 @@ func TestTokenizerComponent_Embedding_SetsTokenConsumptionIncludingTitleCall(t *
 func TestTokenizerComponent_Embedding_BatchesByConfiguredBatchSize(t *testing.T) {
 	c, stub := withStubEmbedder(t, 2)
 
-	if _, err := c.Invoke(WithEmbeddingBatchSize(t.Context(), 2), map[string]any{
+	if _, err := c.Invoke(WithEmbeddingBatchSize(t.Context(), 2), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks": []map[string]any{
@@ -910,7 +910,7 @@ func TestTokenizerComponent_Embedding_BatchesByConfiguredBatchSize(t *testing.T)
 
 func TestTokenizerComponent_Embedding_ZeroChunksStillEmitsConsumptionZero(t *testing.T) {
 	c, stub := withStubEmbedder(t, 2)
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{},
@@ -981,11 +981,11 @@ func TestTokenizerComponent_InstanceResolversDoNotLeakAcrossComponents(t *testin
 	compA := compAIntf.(*TokenizerComponent)
 	compB := compBIntf.(*TokenizerComponent)
 
-	outA, err := compA.Invoke(context.Background(), map[string]any{"name": "docA", "output_format": "chunks", "chunks": []map[string]any{{"text": "alpha"}}})
+	outA, err := compA.Invoke(context.Background(), nil, map[string]any{"name": "docA", "output_format": "chunks", "chunks": []map[string]any{{"text": "alpha"}}})
 	if err != nil {
 		t.Fatalf("Invoke A: %v", err)
 	}
-	outB, err := compB.Invoke(context.Background(), map[string]any{"name": "docB", "output_format": "chunks", "chunks": []map[string]any{{"text": "beta"}}})
+	outB, err := compB.Invoke(context.Background(), nil, map[string]any{"name": "docB", "output_format": "chunks", "chunks": []map[string]any{{"text": "beta"}}})
 	if err != nil {
 		t.Fatalf("Invoke B: %v", err)
 	}
@@ -1002,7 +1002,7 @@ func TestTokenizerEmbeddingUsesOnlyConfiguredFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Invoke(t.Context(), map[string]any{"output_format": "chunks", "chunks": []map[string]any{{"text": "body", "summary": "summary"}}})
+	_, err = c.Invoke(t.Context(), nil, map[string]any{"output_format": "chunks", "chunks": []map[string]any{{"text": "body", "summary": "summary"}}})
 	if err != nil || !reflect.DeepEqual(stub.callInputs, [][]string{{"summary"}}) {
 		t.Fatal("unexpected fields", stub.callInputs, err)
 	}
@@ -1026,7 +1026,7 @@ func TestTokenizerEmptyWebSetups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := c.Invoke(t.Context(), map[string]any{"name": "book.md", "output_format": "chunks", "chunks": []map[string]any{{"text": "book section"}}})
+	out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "book.md", "output_format": "chunks", "chunks": []map[string]any{{"text": "book section"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1039,7 +1039,7 @@ func TestTokenizerComponent_Embedding_RejectsInvalidUsageAndWeight(t *testing.T)
 	for _, counts := range [][]int{{-1, 1}, {1, -1}, {math.MaxInt, 1}} {
 		component, stub := withStubEmbedder(t, 2)
 		stub.callTokens = counts
-		if _, err := component.Invoke(t.Context(), map[string]any{"name": "doc.pdf", "output_format": "chunks", "chunks": []map[string]any{{"text": "body"}}}); err == nil {
+		if _, err := component.Invoke(t.Context(), nil, map[string]any{"name": "doc.pdf", "output_format": "chunks", "chunks": []map[string]any{{"text": "body"}}}); err == nil {
 			t.Fatalf("accepted invalid usage %v", counts)
 		}
 	}
@@ -1070,7 +1070,7 @@ func TestTokenizerUsesRunLanguage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := node.Invoke(ctx, map[string]any{"name": sample + ".txt", "lang": "English", "output_format": "chunks", "chunks": []map[string]any{
+	out, err := node.Invoke(ctx, nil, map[string]any{"name": sample + ".txt", "lang": "English", "output_format": "chunks", "chunks": []map[string]any{
 		{"text": "unused", "summary": sample, "questions": sample, "keywords": sample},
 		{"text": sample}, {"text": "already tokenized", "content_ltks": "existing", "content_sm_ltks": "saved"},
 	}})

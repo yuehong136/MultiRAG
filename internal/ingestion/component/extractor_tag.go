@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gorm.io/gorm"
+
 	"github.com/cloudwego/eino/components/model"
 	eschema "github.com/cloudwego/eino/schema"
 	"github.com/xuri/excelize/v2"
@@ -101,22 +103,22 @@ func supportedTagFile(name string) bool {
 
 // Only the registered task binds dataset and actor. Upstream node values must
 // never be allowed to supply an object address, user id or bucket.
-func resolveTagSourceFile(ctx context.Context, id, lang string) (tagSourceVersion, bool) {
+func resolveTagSourceFile(ctx context.Context, db *gorm.DB, id, lang string) (tagSourceVersion, bool) {
 	scope, ok := ctx.Value(taskDocumentKey{}).(taskDocument)
-	if !ok || id == "" || dao.DB == nil || ctx.Err() != nil {
+	if !ok || id == "" || db == nil || ctx.Err() != nil {
 		return tagSourceVersion{}, false
 	}
-	_, kb, err := lookupDocument(ctx, scope.documentID)
+	_, kb, err := lookupDocument(ctx, db, scope.documentID)
 	if err != nil {
 		return tagSourceVersion{}, false
 	}
 	var file entity.File
-	query := dao.DB.WithContext(ctx).Where("id = ? AND tenant_id = ? AND source_type = ? AND type <> ?", id, kb.TenantID, entity.FileSourceLocal, "folder")
+	query := db.WithContext(ctx).Where("id = ? AND tenant_id = ? AND source_type = ? AND type <> ?", id, kb.TenantID, entity.FileSourceLocal, "folder")
 	if err = query.Where("id NOT IN (" + dao.SkillManagedFileIDs + ")").First(&file).Error; err != nil || file.ParentID == "" || file.Location == nil || *file.Location == "" || !supportedTagFile(file.Name) {
 		return tagSourceVersion{}, false
 	}
 	var parent entity.File
-	if dao.DB.WithContext(ctx).Where("id = ? AND tenant_id = ? AND type = ?", file.ParentID, kb.TenantID, "folder").First(&parent).Error != nil {
+	if db.WithContext(ctx).Where("id = ? AND tenant_id = ? AND type = ?", file.ParentID, kb.TenantID, "folder").First(&parent).Error != nil {
 		return tagSourceVersion{}, false
 	}
 	version := tagSourceVersion{Tenant: kb.TenantID, ID: file.ID, Bucket: file.ParentID, Location: *file.Location, Name: file.Name, Language: lang, Size: file.Size}
@@ -126,9 +128,9 @@ func resolveTagSourceFile(ctx context.Context, id, lang string) (tagSourceVersio
 	return version, true
 }
 
-func (c *ExtractorComponent) resolveTagSource(ctx context.Context, lang string) *indexedTagSource {
+func (c *ExtractorComponent) resolveTagSource(ctx context.Context, db *gorm.DB, lang string) *indexedTagSource {
 	// Recheck ownership and current file version even on a cache hit.
-	version, ok := resolveTagSourceFile(ctx, c.Param.TagFileID, lang)
+	version, ok := resolveTagSourceFile(ctx, db, c.Param.TagFileID, lang)
 	if !ok {
 		return nil
 	}
@@ -159,7 +161,7 @@ func (c *ExtractorComponent) resolveTagSource(ctx context.Context, lang string) 
 	if err != nil {
 		return nil
 	}
-	latest, ok := resolveTagSourceFile(ctx, c.Param.TagFileID, lang)
+	latest, ok := resolveTagSourceFile(ctx, db, c.Param.TagFileID, lang)
 	if !ok || latest != version {
 		return nil
 	}
@@ -411,11 +413,11 @@ func llmTagChunk(ctx context.Context, chat model.ToolCallingChatModel, modelID s
 	return tags
 }
 
-func (c *ExtractorComponent) runAutoTags(ctx context.Context, in extractorInputs) error {
+func (c *ExtractorComponent) runAutoTags(ctx context.Context, db *gorm.DB, in extractorInputs) error {
 	if c.Param.AutoTags == 0 || c.Param.TagFileID == "" || len(in.chunks) == 0 {
 		return nil
 	}
-	index := c.resolveTagSource(ctx, in.lang)
+	index := c.resolveTagSource(ctx, db, in.lang)
 	if index == nil {
 		common.Warn("extractor: tag source unavailable")
 		return ctx.Err()
