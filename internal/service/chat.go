@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"gorm.io/gorm"
@@ -559,6 +560,15 @@ func applyCreatePromptDefaults(req map[string]interface{}) {
 	system, _ := promptConfig["system"].(string)
 	if len(kbIDs) > 0 && !isTruthy(promptConfig["parameters"]) && strings.Contains(system, "{knowledge}") {
 		promptConfig["parameters"] = []interface{}{map[string]interface{}{"key": "knowledge", "optional": false}}
+	}
+	if params, ok := listFromValue(promptConfig["parameters"]); ok || promptConfig["parameters"] == nil {
+		found := slices.ContainsFunc(params, func(value any) bool {
+			entry, _ := mapFromValue(value)
+			return entry["key"] == "date"
+		})
+		if !found {
+			promptConfig["parameters"] = append(params, map[string]any{"key": "date", "optional": true})
+		}
 	}
 	req["prompt_config"] = promptConfig
 }

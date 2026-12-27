@@ -299,7 +299,9 @@ func (s *ChatPipelineService) buildSystemPrompt(dialog *entity.Chat) string {
 	}
 
 	system, _ := dialog.PromptConfig["system"].(string)
-	return system
+	// Bind the server clock before interpolating request values or retrieval
+	// results. Those values are data and may themselves contain "{date}".
+	return strings.ReplaceAll(system, "{date}", time.Now().UTC().Format(time.DateTime))
 }
 
 // processMessages processes messages and handles attachments
@@ -463,6 +465,9 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			key, _ := param["key"].(string)
 			if key == "" {
 				return nil, ErrRetrievalArgument
+			}
+			if key == "date" {
+				continue
 			}
 			if key == "knowledge" {
 				retrieveKnowledge = true
