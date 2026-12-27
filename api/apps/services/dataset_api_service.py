@@ -395,7 +395,7 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
     req.update(ext_fields)
 
     if not req:
-        return False, "No properties were modified"
+        return False, "no properties were modified"
 
     actor_id = tenant_id.strip()
     dataset_id = dataset_id.strip()

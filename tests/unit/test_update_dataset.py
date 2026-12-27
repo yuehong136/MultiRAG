@@ -46,7 +46,7 @@ def _patch_update_common(monkeypatch: pytest.MonkeyPatch, kb: Any, captured_upda
 def test_update_no_props(db):
     ok, msg = svc.update_dataset(db, "t1", "kb1", {})
     assert ok is False
-    assert "No properties" in msg
+    assert msg == "no properties were modified"
 
 
 def test_update_permission_error(monkeypatch, db):
