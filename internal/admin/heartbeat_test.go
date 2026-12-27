@@ -65,7 +65,7 @@ func TestHeartbeatReceiptTimeAndRecovery(t *testing.T) {
 
 func assertHeartbeatList(t *testing.T, svc *Service, want string) {
 	t.Helper()
-	services, err := svc.ListServices()
+	services, err := svc.ListServices(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestHeartbeatConcurrentReportsAndReads(t *testing.T) {
 				store.GetServerInfo("worker")
 				store.ListInfos()
 				store.ListInfosByType(common.ServerTypeWorker)
-				svc.ListServices()
+				svc.ListServices(t.Context())
 			}
 		})
 	}
@@ -129,7 +129,7 @@ func TestVisibleServiceIDsAndQueueTypes(t *testing.T) {
 		t.Fatal(visible)
 	}
 	for _, row := range visible {
-		detail, err := (&Service{}).GetServiceDetails(row)
+		detail, err := (&Service{}).GetServiceDetails(t.Context(), row)
 		if row["name"] == "nats" && detail["message"] != "Message queue engine not initialized" {
 			t.Fatalf("missing queue diagnostic: %v", detail)
 		}
@@ -153,11 +153,11 @@ func TestCacheIsSeparateFromQueueAndWorkerHeartbeats(t *testing.T) {
 		t.Fatal("cache exposed private configuration")
 	}
 	service := &Service{}
-	result, err := service.GetServiceDetails(rows[0])
+	result, err := service.GetServiceDetails(t.Context(), rows[0])
 	if err != nil || result["service_name"] != "redis" || result["status"] != "timeout" || result["error"] != "Redis client not initialized" {
 		t.Errorf("missing Redis diagnostic: %v %v", result, err)
 	}
-	legacy, err := service.GetServiceDetails(map[string]any{"service_type": "message_queue", "name": "redis"})
+	legacy, err := service.GetServiceDetails(t.Context(), map[string]any{"service_type": "message_queue", "name": "redis"})
 	if err != nil || legacy["status"] != "unknown" {
 		t.Fatalf("old Redis queue probe still active: %v %v", legacy, err)
 	}

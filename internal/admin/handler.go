@@ -506,7 +506,7 @@ func (h *Handler) DeleteUserAPIToken(c *gin.Context) {
 
 // GetServices handle get all services
 func (h *Handler) GetServices(c *gin.Context) {
-	services, err := h.service.ListServices()
+	services, err := h.service.ListServices(c.Request.Context())
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -523,7 +523,7 @@ func (h *Handler) GetServicesByType(c *gin.Context) {
 		return
 	}
 
-	services, err := h.service.GetServicesByType(serviceType)
+	services, err := h.service.GetServicesByType(c.Request.Context(), serviceType)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -564,12 +564,15 @@ func (h *Handler) GetService(c *gin.Context) {
 		return
 	}
 
-	serviceStatus, err := h.service.GetServiceDetails(targetService)
+	serviceStatus, err := h.service.GetServiceDetails(c.Request.Context(), targetService)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
 
+	if targetService["service_type"] == "file_store" {
+		serviceStatus["id"] = targetService["id"]
+	}
 	common.SuccessWithData(c, serviceStatus, "")
 }
 

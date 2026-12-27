@@ -525,8 +525,39 @@ func Init(configPath string) error {
 		allConfigs = append(allConfigs, configDict)
 		id++
 	}
+	if cfg := globalConfig.StorageEngine.S3; cfg != nil {
+		host, port := s3ServiceAddress(cfg.EndpointURL)
+		allConfigs = append(allConfigs, map[string]any{
+			"id": id, "service_type": "file_store", "name": "s3", "host": host, "port": port,
+			"extra": map[string]any{"store_type": "s3"},
+		})
+	}
 
 	return nil
+}
+
+// s3ServiceAddress exposes only the network endpoint. An invalid address
+// must never surface in the inventory or cause a probe against a default.
+func s3ServiceAddress(endpoint string) (string, int) {
+	if endpoint == "" {
+		return "s3.amazonaws.com", 443
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil ||
+		!validServiceHost(u.Hostname()) || strings.HasSuffix(u.Host, ":") || strings.ContainsAny(endpoint, "?#") {
+		return "-", 0
+	}
+	port := 80
+	if u.Scheme == "https" {
+		port = 443
+	}
+	if u.Port() != "" {
+		port, err = strconv.Atoi(u.Port())
+		if err != nil || port < 1 || port > 65535 {
+			return "-", 0
+		}
+	}
+	return u.Hostname(), port
 }
 
 func FromEnvironments() error {
@@ -595,7 +626,7 @@ func FromEnvironments() error {
 	switch storageType {
 	case "minio":
 		globalConfig.StorageEngine.Type = StorageMinio
-	case "s3":
+	case "s3", "aws_s3":
 		globalConfig.StorageEngine.Type = StorageS3
 	case "oss":
 		globalConfig.StorageEngine.Type = StorageOSS
@@ -966,12 +997,15 @@ func FromConfigFile(configPath string) error {
 					globalConfig.StorageEngine.S3 = &S3Config{
 						AccessKey:       s3Config.GetString("access_key"),
 						SecretKey:       s3Config.GetString("secret_key"),
-						Region:          s3Config.GetString("region"),
+						Region:          s3Config.GetString("region_name"),
 						Bucket:          s3Config.GetString("bucket"),
 						PrefixPath:      s3Config.GetString("prefix_path"),
 						EndpointURL:     s3Config.GetString("endpoint_url"),
 						AddressingStyle: s3Config.GetString("addressing_style"),
 						SessionToken:    s3Config.GetString("session_token"),
+					}
+					if globalConfig.StorageEngine.S3.Region == "" {
+						globalConfig.StorageEngine.S3.Region = s3Config.GetString("region")
 					}
 				}
 			}

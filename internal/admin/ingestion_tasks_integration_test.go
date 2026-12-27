@@ -148,7 +148,7 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	}
 	assertQueue := func(want string) {
 		t.Helper()
-		details, err := (&Service{}).GetServiceDetails(map[string]any{"name": "nats", "service_type": "message_queue"})
+		details, err := (&Service{}).GetServiceDetails(t.Context(), map[string]any{"name": "nats", "service_type": "message_queue"})
 		status, _ := service.GetComponentsHealthz(t.Context())
 		if (status.MessageQueue == "ok") != (want == "CONNECTED") {
 			t.Fatal(status)

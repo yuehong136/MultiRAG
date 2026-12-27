@@ -35,6 +35,7 @@ import (
 	"multirag/internal/entity/models"
 	"multirag/internal/server"
 	"multirag/internal/service"
+	"multirag/internal/storage"
 	"multirag/internal/utility"
 	"net/http"
 	"regexp"
@@ -958,8 +959,22 @@ func (s *Service) DeleteUserAPIToken(ctx context.Context, username, key string) 
 // visibleServiceConfigs assigns the same public IDs for list and detail.
 // Runtime heartbeats replace the static API and executor placeholders.
 func visibleServiceConfigs(configs []map[string]any) []map[string]any {
+	current := server.StorageMinio
+	if cfg := server.GetConfig(); cfg != nil && cfg.StorageEngine.Type != "" {
+		current = cfg.StorageEngine.Type
+	}
+	return selectedServiceConfigs(configs, current)
+}
+
+func selectedServiceConfigs(configs []map[string]any, active server.StorageType) []map[string]any {
 	result := make([]map[string]any, 0, len(configs))
 	for _, config := range configs {
+		if config["service_type"] == "file_store" {
+			extra, _ := config["extra"].(map[string]any)
+			if extra["store_type"] != string(active) {
+				continue
+			}
+		}
 		switch config["service_type"] {
 		case "cache", "message_queue", "meta_data", "retrieval", "file_store", "olap", "tracing":
 			item := maps.Clone(config)
@@ -970,10 +985,10 @@ func visibleServiceConfigs(configs []map[string]any) []map[string]any {
 	return result
 }
 
-func (s *Service) ListServices() ([]map[string]interface{}, error) {
+func (s *Service) ListServices(ctx context.Context) ([]map[string]interface{}, error) {
 	result := visibleServiceConfigs(server.GetAllConfigs())
 	for i, config := range result {
-		detail, err := s.GetServiceDetails(config)
+		detail, err := s.GetServiceDetails(ctx, config)
 		config["status"] = "timeout"
 		if err == nil && detail["status"] != nil {
 			config["status"] = detail["status"]
@@ -983,8 +998,8 @@ func (s *Service) ListServices() ([]map[string]interface{}, error) {
 	return append(result, heartbeatServices(len(result))...), nil
 }
 
-func (s *Service) GetServicesByType(serviceType string) ([]map[string]interface{}, error) {
-	all, err := s.ListServices()
+func (s *Service) GetServicesByType(ctx context.Context, serviceType string) ([]map[string]interface{}, error) {
+	all, err := s.ListServices(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -998,7 +1013,7 @@ func (s *Service) GetServicesByType(serviceType string) ([]map[string]interface{
 }
 
 // GetServiceDetails get service details
-func (s *Service) GetServiceDetails(configDict map[string]interface{}) (map[string]interface{}, error) {
+func (s *Service) GetServiceDetails(ctx context.Context, configDict map[string]interface{}) (map[string]interface{}, error) {
 	serviceType, _ := configDict["service_type"].(string)
 	name, _ := configDict["name"].(string)
 
@@ -1047,7 +1062,22 @@ func (s *Service) GetServiceDetails(configDict map[string]interface{}) (map[stri
 	case "multirag_server":
 		return s.checkMultiRAGServerAlive(name)
 	case "file_store":
-		return s.checkMinioAlive(name)
+		switch name {
+		case "s3":
+			status := "timeout"
+			if store, ok := storage.GetStorageFactory().GetStorage().(*storage.S3Storage); ok && configDict["host"] != "-" {
+				probe, cancel := context.WithTimeout(ctx, server.DefaultConnectTimeout)
+				defer cancel()
+				if store.Probe(probe) {
+					status = "alive"
+				}
+			}
+			return map[string]any{"service_name": name, "status": status}, nil
+		case "minio":
+			return s.checkMinioAlive(name)
+		default:
+			return map[string]any{"service_name": name, "status": "unknown"}, nil
+		}
 	default:
 		return map[string]interface{}{
 			"service_name": name,
@@ -1281,7 +1311,7 @@ func (s *Service) checkMinioAlive(name string) (map[string]interface{}, error) {
 
 	allConfigs := server.GetAllConfigs()
 	for _, config := range allConfigs {
-		if serviceType, ok := config["service_type"].(string); ok && serviceType == "file_store" {
+		if serviceType, ok := config["service_type"].(string); ok && serviceType == "file_store" && config["name"] == "minio" {
 			// Get host from config
 			if h, ok := config["host"].(string); ok {
 				host = h
