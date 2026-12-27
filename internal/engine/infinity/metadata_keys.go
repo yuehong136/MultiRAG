@@ -24,10 +24,11 @@ func (e *infinityEngine) DeleteMetadataKeys(ctx context.Context, id, kb string, 
 	if err != nil {
 		return err
 	}
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	db, release, err := e.client.checkoutDatabase(ctx, "DeleteMetadataKeys")
 	if err != nil {
 		return err
 	}
+	defer release()
 	table, err := db.GetTable(buildMetadataTableName(tenant))
 	if err != nil {
 		return err

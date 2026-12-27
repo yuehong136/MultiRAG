@@ -6,22 +6,26 @@ import (
 	"fmt"
 	infinity "github.com/infiniflow/infinity-go-sdk"
 	"multirag/internal/engine/types"
+	"net"
 	"sort"
 	"strconv"
 	"strings"
 )
 
-// OpenDocumentStatusStore isolates the complete transaction from the shared
-// Thrift client, which is not safe for concurrent use. Its owner closes it only
-// after count/update/recovery RPCs have finished, including HTTP cancellation.
+// A status operation owns its RPCs, not the engine's shared pool. Every
+// update or readback releases its exclusive connection before returning.
+type documentStatusStore struct{ *infinityEngine }
+
+func (*documentStatusStore) Close() error { return nil }
+
 func (e *infinityEngine) OpenDocumentStatusStore() (types.DocumentStatusStore, error) {
-	client, err := NewInfinityClient(e.config)
-	if err != nil {
-		return nil, err
+	if e == nil || e.client == nil || e.client.pool == nil {
+		return nil, errors.New("Infinity client not initialized")
 	}
-	owned := *e
-	owned.client = client
-	return &owned, nil
+	if e.client.shutdown.Err() != nil {
+		return nil, net.ErrClosed
+	}
+	return &documentStatusStore{e}, nil
 }
 
 // documentAvailabilityParents reads every row in the same dataset/doc scope.
@@ -98,10 +102,11 @@ func documentParentFilter(data map[string][]interface{}, count int64) (string, e
 
 // DocumentChunkCount distinguishes an absent table/empty document from indexed rows.
 func (e *infinityEngine) DocumentChunkCount(ctx context.Context, prefix, datasetID, docID string) (int64, error) {
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	db, release, err := e.client.checkoutDatabase(ctx, "DocumentChunkCount")
 	if err != nil {
 		return 0, err
 	}
+	defer release()
 	table, err := db.GetTable(prefix + "_" + datasetID)
 	if err != nil {
 		var missing *infinity.InfinityException

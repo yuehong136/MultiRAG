@@ -116,15 +116,11 @@ func (e *infinityEngine) updateSingleMemoryMessage(ctx context.Context, index, m
 	if err != nil {
 		return err
 	}
-	conn, err := openMemoryConnection(ctx, e.config)
+	db, release, err := e.client.checkoutDatabase(ctx, "updateSingleMemoryMessage")
 	if err != nil {
 		return err
 	}
-	defer conn.Disconnect()
-	db, err := conn.GetDatabase(e.config.DBName)
-	if err != nil {
-		return err
-	}
+	defer release()
 	table, err := db.GetTable(index + "_" + memory)
 	if err != nil {
 		return err
@@ -194,7 +190,7 @@ func (e *infinityEngine) AdjustChunkPagerank(ctx context.Context, baseName, chun
 	if err != nil {
 		return err
 	}
-	if e == nil || e.client == nil || e.client.conn == nil {
+	if e == nil || e.client == nil || e.client.pool == nil {
 		return fmt.Errorf("Infinity client not initialized")
 	}
 
@@ -203,15 +199,11 @@ func (e *infinityEngine) AdjustChunkPagerank(ctx context.Context, baseName, chun
 	lock.Lock()
 	defer lock.Unlock()
 
-	conn, err := openPrivateConnection(ctx, e.client.hostURI)
+	db, release, err := e.client.checkoutDatabase(ctx, "AdjustChunkPagerank")
 	if err != nil {
 		return err
 	}
-	defer conn.Disconnect()
-	db, err := conn.GetDatabase(e.client.dbName)
-	if err != nil {
-		return err
-	}
+	defer release()
 	table, err := db.GetTable(tableName)
 	if err != nil {
 		return err

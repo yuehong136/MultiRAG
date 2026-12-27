@@ -42,13 +42,20 @@ func (e *infinityEngine) CreateMetadataStore(ctx context.Context, tenantID strin
 	}
 	indexName := buildMetadataTableName(tenantID)
 	// Get database
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	db, release, err := e.client.checkoutDatabase(ctx, "CreateMetadataStore")
 	if err != nil {
 		return fmt.Errorf("Failed to get database: %w", err)
 	}
+	defer release()
 
-	// Check if table already exists
-	exists, err := e.tableExists(ctx, indexName)
+	return e.createMetadataStore(ctx, db, indexName)
+}
+
+func (e *infinityEngine) createMetadataStore(ctx context.Context, db *infinity.Database, indexName string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	exists, err := tableExistsIn(db, indexName)
 	if err != nil {
 		return fmt.Errorf("Failed to check if table exists: %w", err)
 	}
@@ -155,10 +162,11 @@ func (e *infinityEngine) InsertMetadata(ctx context.Context, metadata []map[stri
 	tableName := buildMetadataTableName(tenantID)
 	common.Info("InfinityConnection.InsertMetadata called", zap.String("tableName", tableName), zap.Int("metaCount", len(metadata)))
 
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	db, release, err := e.client.checkoutDatabase(ctx, "InsertMetadata")
 	if err != nil {
 		return nil, fmt.Errorf("Failed to get database: %w", err)
 	}
+	defer release()
 
 	table, err := db.GetTable(tableName)
 	if err != nil {
@@ -168,7 +176,7 @@ func (e *infinityEngine) InsertMetadata(ctx context.Context, metadata []map[stri
 		}
 
 		// Create metadata table
-		if createErr := e.CreateMetadataStore(ctx, tenantID); createErr != nil {
+		if createErr := e.createMetadataStore(ctx, db, tableName); createErr != nil {
 			return nil, fmt.Errorf("Failed to create metadata table: %w", createErr)
 		}
 
@@ -240,10 +248,11 @@ func (e *infinityEngine) UpdateMetadata(ctx context.Context, docID string, kbID 
 		return err
 	}
 	tableName := buildMetadataTableName(tenantID)
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	db, release, err := e.client.checkoutDatabase(ctx, "UpdateMetadata")
 	if err != nil {
 		return err
 	}
+	defer release()
 	table, err := db.GetTable(tableName)
 	if err != nil {
 		return err
@@ -405,7 +414,7 @@ func (e *infinityEngine) SearchMetadata(ctx context.Context, req *types.SearchRe
 	if err := validateStoreName(name); err != nil {
 		return nil, err
 	}
-	if e.client == nil || e.client.conn == nil {
+	if e.client == nil || e.client.pool == nil {
 		return nil, fmt.Errorf("Infinity client is unavailable")
 	}
 	conditions := []string{}
@@ -426,10 +435,11 @@ func (e *infinityEngine) SearchMetadata(ctx context.Context, req *types.SearchRe
 		}
 		conditions = append(conditions, filter)
 	}
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	db, release, err := e.client.checkoutDatabase(ctx, "SearchMetadata")
 	if err != nil {
 		return nil, fmt.Errorf("get metadata database: %w", err)
 	}
+	defer release()
 	tbl, err := db.GetTable(name)
 	if err != nil {
 		return nil, fmt.Errorf("get metadata table %s: %w", name, err)
