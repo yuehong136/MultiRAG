@@ -177,3 +177,13 @@ func TestTagChunkerPhysicalStartLines(t *testing.T) {
 		}
 	}
 }
+
+func TestTagChunkerTabQuotedRecords(t *testing.T) {
+	const source = "\ufeff\r\n\"a\tb,\r\n\"\"quoted\"\"\"\t\"news,ops.example\"\r\nprefix\r\nsecond\tplain,tag\r\n"
+	rows := tagChunksOf(t, map[string]any{"name": "labels.csv", "output_format": "text", "text": source})
+	if len(rows) != 2 || rows[0]["content_with_weight"] != "a\tb,\n\"quoted\"" || rows[1]["content_with_weight"] != "prefix\nsecond" ||
+		fmt.Sprint(tagKwdOf(t, rows[0])) != "[news ops_example]" || fmt.Sprint(tagKwdOf(t, rows[1])) != "[plain tag]" ||
+		fmt.Sprint(rows[0]["top_int"]) != "[1]" || fmt.Sprint(rows[1]["top_int"]) != "[3]" {
+		t.Fatal(rows)
+	}
+}

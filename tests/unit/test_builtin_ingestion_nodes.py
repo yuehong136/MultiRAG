@@ -349,3 +349,27 @@ async def test_tag_chunker_uses_physical_row_starts(fmt: str, source: Any, indic
         assert rows[1]["content_with_weight"] == '"raw\nline",extra,column\nnext'
     elif fmt == "text":
         assert rows[0]["content_with_weight"] == "start\nsecond\nthird"
+
+
+@pytest.mark.parametrize("extension", ["csv", "txt"])
+async def test_tag_tab_delimited_quoted_fields(extension: str) -> None:
+    from core.app import tag
+    from core.flow.extractor.extractor_tag import parse_examples
+
+    source = '\ufeff\r\n"a\tb,\r\n""quoted"""\t"news,ops.example"\r\nprefix\r\nsecond\tplain,tag\r\n'
+    expected = [('a\tb,\n"quoted"', ["news", "ops_example"]), ("prefix\nsecond", ["plain", "tag"])]
+    graph = Pipeline({"components": {}}, tenant_id="owner", language="English")
+    graph.callback = lambda *args, **kwargs: None
+    node = component_class("TagChunker")(graph, "TagChunker", component_class("TagChunkerParam")())
+    name = f"labels.{extension}"
+    output = await node.invoke(name=name, output_format="text", text=source)
+    assert not output.get("_ERROR"), output
+    rows = tag.chunk(name, source.encode(), callback=graph.callback)
+    for parsed in (rows, output["chunks"]):
+        assert [(row["content_with_weight"], row["tag_kwd"]) for row in parsed] == expected
+    assert [row["top_int"] for row in rows] == [[1], [4]]
+    assert [row["top_int"] for row in output["chunks"]] == [[1], [3]]
+    assert parse_examples(source.encode(), name) == [(content, tuple(tags)) for content, tags in expected]
+    assert parse_examples(b'"comma\tcontent",one\nsecond,two', name) == [("comma\tcontent", ("one",)), ("second", ("two",))]
+    assert parse_examples(b"first, part\nsecond, part\nlast\tone,two", name) == [("first, part\nsecond, part\nlast", ("one", "two"))]
+    assert parse_examples(b'literal "\talpha\nnext\tbeta', name) == [('literal "', ("alpha",)), ("next", ("beta",))]

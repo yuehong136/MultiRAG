@@ -24,13 +24,13 @@ def tag_rows(text: str) -> Iterator[tuple[str, str]]:
 
 
 def _tag_records(text: str) -> Iterator[tuple[int, str, str]]:
-    from core.app.qa import qa_csv_delimiter, qa_csv_rows
+    from core.app.qa import qa_csv_rows, tag_csv_delimiter
 
     lines = text.splitlines()
-    delimiter = qa_csv_delimiter(lines)
+    delimiter = tag_csv_delimiter(lines)
     prefix: list[str] = []
     start = -1
-    for index, parts, raw in qa_csv_rows(lines, literal_tabs=True, delimiter=delimiter):
+    for index, parts, raw in qa_csv_rows(lines, delimiter=delimiter):
         if len(parts) != 2:
             if raw.strip():
                 if not prefix:
