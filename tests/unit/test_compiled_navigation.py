@@ -80,3 +80,19 @@ def test_navigation_type_is_normalized_for_pruning_without_mutating_published_ro
     rows[0]["type_kwd"] = ["nav_cluster", "nav_doc"]
     with pytest.raises(CommitError, match="Inconsistent"):
         _prune(rows, rows[1]["id"])
+
+
+def test_deep_subtree_is_not_cut_off_and_matching_document_names_do_not_capture_siblings() -> None:
+    root, _, a, _, c = _rows()
+    root["doc_ids_kwd"] = ["a", "c"]
+    parent = root["name"]
+    chain = []
+    for depth in range(1, 70):
+        name = f"chapter-{depth}"
+        chain.append(_make_nav_cluster_row("kb", name, "same title", parent, depth, ["a"], [0.0, 0.0, 1.0]))
+        parent = name
+    a["parent_kwd"] = parent
+    a["name"] = c["name"] = chain[0]["name"]
+    changed, (rebuilt,) = _prune([root, *chain, a, c], chain[0]["id"])
+    assert changed == {row["id"] for row in [root, *chain, a]}
+    assert rebuilt["doc_ids_kwd"] == ["c"] and rebuilt["q_3_vec"] == c["q_3_vec"]
