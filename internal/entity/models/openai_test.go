@@ -338,3 +338,51 @@ func TestOpenAIInputAndLocalEmbedding(t *testing.T) {
 		t.Fatal(vectors, err)
 	}
 }
+
+func TestOpenAIQwen3ThinkingHTTP(t *testing.T) {
+	for _, tc := range []struct {
+		label, name string
+		cfg         *ChatConfig
+		want        any
+	}{
+		{"default", "Qwen3", nil, false},
+		{"unset", "qwen3.5", &ChatConfig{}, false},
+		{"off", "vendor/QWen3-8b", &ChatConfig{Thinking: boolPtr(false)}, false},
+		{"on", "vendor/QwEn3-8b", &ChatConfig{Thinking: boolPtr(true)}, true},
+		{"unrelated", "other", &ChatConfig{Thinking: boolPtr(true)}, nil},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			var calls atomic.Int32
+			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					return
+				}
+				got, ok := body["enable_thinking"]
+				if got != tc.want || ok != (tc.want != nil) {
+					t.Errorf("enable_thinking=%v (present=%v), want %v", got, ok, tc.want)
+				}
+				calls.Add(1)
+				if body["stream"] == true {
+					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n")
+				} else {
+					fmt.Fprint(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+				}
+			}))
+			driver := NewOpenAIModel(map[string]string{"default": server.URL + "/v1"}, URLSuffix{Chat: "chat/completions"})
+			key := "fixture"
+			api := &APIConfig{APIKey: &key}
+			history := []Message{{Role: "user", Content: "question"}}
+			if _, err := driver.ChatWithMessages(tc.name, history, api, tc.cfg, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := driver.ChatStreamlyWithSender(tc.name, history, api, tc.cfg, nil, func(content, thinking *string) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if calls.Load() != 2 {
+				t.Fatal("missing request")
+			}
+		})
+	}
+}

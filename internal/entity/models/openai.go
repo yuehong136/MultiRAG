@@ -30,8 +30,8 @@ func NewOpenAIModel(baseURL map[string]string, suffix URLSuffix) *OpenAIModel {
 				body["presence_penalty"] = *cfg.PresencePenalty
 			}
 		}
-		if strings.Contains(strings.ToLower(name), "qwen3") && (cfg == nil || cfg.Thinking == nil) {
-			body["enable_thinking"] = false
+		if strings.Contains(strings.ToLower(name), "qwen3") {
+			body["enable_thinking"] = cfg != nil && cfg.Thinking != nil && *cfg.Thinking
 		}
 		return body, nil
 	})
