@@ -70,6 +70,7 @@ def cancel_redis(monkeypatch: pytest.MonkeyPatch) -> CancelRedis:
     redis = CancelRedis()
     monkeypatch.setattr(service, "runtime_redis", lambda: redis)
     monkeypatch.setattr(service, "read_binding", lambda task_id: None)
+    monkeypatch.setattr(service, "read_session_runtime", lambda task_id: None)
     return redis
 
 
@@ -152,7 +153,8 @@ async def test_unbound_dataflow_is_denied(cancel_redis: CancelRedis) -> None:
 
 
 async def test_binding_failure_is_not_silenced(monkeypatch: pytest.MonkeyPatch) -> None:
-    def reject(*args: Any) -> None:
+    def reject(*args: Any, **kwargs: Any) -> None:
+        assert kwargs.get("session_id") is None
         raise ConnectionError("binding Redis failed")
 
     monkeypatch.setattr(service, "register_runtime", reject)

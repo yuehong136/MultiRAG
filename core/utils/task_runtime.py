@@ -1,8 +1,10 @@
 """Trusted, expiring ownership of one execution attempt, shared with Go."""
 
+import hashlib
 import json
 import logging
-from typing import Literal, TypedDict, cast
+import re
+from typing import Literal, NotRequired, TypedDict, cast
 
 from redis import Redis
 
@@ -32,6 +34,17 @@ class TaskBinding(TypedDict):
     resource_id: str
     kind: str
     state: str
+    session_key: NotRequired[str]
+
+
+# A public Agent session is stable across turns. Bind it before the first
+# event, while the unique execution ID continues to own logs and cancel flags.
+REGISTER_AGENT_SCRIPT = """
+if redis.call('EXISTS', KEYS[1], KEYS[2]) ~= 0 then return 0 end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[3])
+redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[3])
+return 1
+"""
 
 
 # Compare the entire server-written binding. A concurrent finish or expiry must
@@ -40,6 +53,7 @@ CANCEL_RUNTIME_SCRIPT = """
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 local binding = cjson.decode(ARGV[1])
 if binding.state ~= 'active' then return 0 end
+if binding.session_key and redis.call('GET', binding.session_key) ~= ARGV[4] then return 0 end
 binding.state = 'cancel_requested'
 binding.cancel_token = ARGV[2]
 redis.call('SET', KEYS[1], cjson.encode(binding), 'EX', ARGV[3])
@@ -63,6 +77,9 @@ local raw = redis.call('GET', KEYS[1])
 if not raw then return 0 end
 local binding = cjson.decode(raw)
 if binding.version ~= 1 then return redis.error_reply('Invalid task runtime binding') end
+if binding.session_key and redis.call('GET', binding.session_key) == ARGV[2] then
+    redis.call('DEL', binding.session_key)
+end
 if binding.state == 'cancel_requested' then return 2 end
 if binding.state == 'finished' then return 1 end
 if binding.state ~= 'active' then return redis.error_reply('Invalid task runtime state') end
@@ -109,8 +126,35 @@ def read_binding(task_id: str) -> tuple[str, TaskBinding] | None:
     return raw, cast(TaskBinding, binding)
 
 
-def register_runtime(task_id: str, principal_id: str, tenant_id: str, resource_id: str, kind: Literal["agent", "dataflow"]) -> None:
+def agent_session_key(session_id: str) -> str:
+    return "agent-runtime-session:v1:" + hashlib.sha256(session_id.encode()).hexdigest()
+
+
+def read_session_runtime(session_id: str) -> tuple[str, tuple[str, TaskBinding]] | None:
+    key = agent_session_key(session_id)
+    value = runtime_redis().get(key)
+    if value is None:
+        return None
+    task_id = value.decode() if isinstance(value, bytes) else str(value)
+    if not re.fullmatch(r"[a-f0-9]{32}", task_id):
+        raise ValueError("Invalid Agent execution reference.")
+    current = read_binding(task_id)
+    if current is None:
+        return None
+    if current[1]["kind"] != "agent" or current[1].get("session_key") != key:
+        raise ValueError("Invalid Agent session binding.")
+    return task_id, current
+
+
+def register_runtime(task_id: str, principal_id: str, tenant_id: str, resource_id: str, kind: Literal["agent", "dataflow"], *, session_id: str | None = None) -> None:
     binding: TaskBinding = {"version": 1, "principal_id": principal_id, "tenant_id": tenant_id, "resource_id": resource_id, "kind": kind, "state": "active"}
+    if session_id is not None:
+        if kind != "agent" or not session_id or not re.fullmatch(r"[a-f0-9]{32}", task_id):
+            raise ValueError("Invalid Agent session or execution ID.")
+        binding["session_key"] = agent_session_key(session_id)
+        if not runtime_redis().eval(REGISTER_AGENT_SCRIPT, 2, binding_key(task_id), binding["session_key"], json.dumps(binding), task_id, TASK_RUNTIME_TTL):
+            raise RuntimeError("Agent session already has an active turn.")
+        return
     if not runtime_redis().set(binding_key(task_id), json.dumps(binding), ex=TASK_RUNTIME_TTL, nx=True):
         raise RuntimeError("Failed to register task runtime ownership.")
 
@@ -121,7 +165,7 @@ def finish_runtime(task_id: str) -> RuntimeFinish:
     Ordinary background tasks have no runtime binding and return unbound.
     Agent success must require finished before persisting or emitting success.
     """
-    result = runtime_redis().eval(FINISH_RUNTIME_SCRIPT, 1, binding_key(task_id), TASK_RUNTIME_TTL)
+    result = runtime_redis().eval(FINISH_RUNTIME_SCRIPT, 1, binding_key(task_id), TASK_RUNTIME_TTL, task_id)
     outcomes: dict[int, RuntimeFinish] = {0: "unbound", 1: "finished", 2: "cancel_requested"}
     if type(result) is not int or result not in outcomes:
         raise ConnectionError("Failed to resolve task runtime completion.")
@@ -137,7 +181,7 @@ def require_runtime_finish(task_id: str) -> None:
 
 
 def request_runtime_cancel(task_id: str, expected: str, token: str) -> bool:
-    return bool(runtime_redis().eval(CANCEL_RUNTIME_SCRIPT, 2, binding_key(task_id), f"{task_id}-cancel", expected, token, TASK_RUNTIME_TTL))
+    return bool(runtime_redis().eval(CANCEL_RUNTIME_SCRIPT, 2, binding_key(task_id), f"{task_id}-cancel", expected, token, TASK_RUNTIME_TTL, task_id))
 
 
 def restore_runtime(task_id: str, expected: str, token: str) -> bool:
