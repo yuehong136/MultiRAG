@@ -49,7 +49,7 @@ func TestXAIInstanceLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := service.NewModelProviderService()
-	if code, err := svc.AddModelProvider("xAI", "xai-owner"); err != nil || code != common.CodeSuccess {
+	if code, err := svc.AddModelProvider(t.Context(), "xAI", "xai-owner"); err != nil || code != common.CodeSuccess {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
@@ -78,7 +78,7 @@ func TestXAIInstanceLiveHTTPAndSQL(t *testing.T) {
 		if code, err := svc.CreateProviderInstance(t.Context(), "xAI", instance, key, "xai-owner", "", fixture.URL+"/v1"); err != nil || code != common.CodeSuccess {
 			t.Fatal(err)
 		}
-		if code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "xAI", InstanceName: instance, ModelName: "grok-test", ModelType: "chat", MaxTokens: 2048}, "xai-owner"); err != nil || code != common.CodeSuccess {
+		if code, err := svc.AddCustomModel(t.Context(), &service.ModelRequest{ProviderName: "xAI", InstanceName: instance, ModelName: "grok-test", ModelType: "chat", MaxTokens: 2048}, "xai-owner"); err != nil || code != common.CodeSuccess {
 			t.Fatal(err)
 		}
 		if names, err := svc.ListSupportedModels(t.Context(), "xAI", instance, "xai-owner"); err != nil || (len(names) != 1 || names[0]["name"] != "grok-test") {

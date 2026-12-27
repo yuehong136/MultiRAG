@@ -37,7 +37,7 @@ func exerciseMistralOCR(t *testing.T, svc *service.ModelProviderService, db *sql
 		}
 		fmt.Fprint(w, `{"data":[]}`)
 	}))
-	if code, err := svc.AddModelProvider(provider, "owner"); code != common.CodeSuccess || err != nil {
+	if code, err := svc.AddModelProvider(t.Context(), provider, "owner"); code != common.CodeSuccess || err != nil {
 		t.Fatal("add Mistral OCR provider", code, err)
 	}
 	probe := map[string]any{"api_key": `{"api_key":{"api_key":"fixture-ocr","mistral_ocr_table_format":"markdown","mistral_ocr_keep_header_footer":false}}`, "base_url": vendor.URL + "/private", "model_ids": []string{model}}

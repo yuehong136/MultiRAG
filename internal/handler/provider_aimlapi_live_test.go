@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"multirag/internal/common"
 	"multirag/internal/entity/models"
@@ -118,11 +120,13 @@ func exerciseAIMLAPIProvider(t *testing.T, svc *service.ModelProviderService, db
 			t.Fatal("incorrect model union, static metadata, or page boundary")
 		}
 		count(0)
-		if code, err := svc.AddModelProvider(models.AIMLAPIProvider, "owner"); code != common.CodeSuccess || err != nil {
+		if code, err := svc.AddModelProvider(t.Context(), models.AIMLAPIProvider, "owner"); code != common.CodeSuccess || err != nil {
 			t.Fatalf("add AIMLAPI provider: %v %v", code, err)
 		}
 		t.Cleanup(func() {
-			if code, err := svc.DeleteModelProvider("owner", models.AIMLAPIProvider); err != nil || code != common.CodeSuccess {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+			defer cancel()
+			if code, err := svc.DeleteModelProvider(ctx, "owner", models.AIMLAPIProvider); err != nil || code != common.CodeSuccess {
 				t.Errorf("delete isolated AIMLAPI registration: %v %v", code, err)
 			}
 			var remaining int

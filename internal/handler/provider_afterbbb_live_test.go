@@ -146,7 +146,7 @@ func TestAfterBBBProvidersHTTPCLIAndSQL(t *testing.T) {
 	})
 	providerNames := []string{"LocalAI", "GiteeAI", "Voyage AI", "ZHIPU-AI"}
 	for pi, provider := range providerNames {
-		if code, err := svc.AddModelProvider(provider, "a-owner"); err != nil || code != 0 {
+		if code, err := svc.AddModelProvider(t.Context(), provider, "a-owner"); err != nil || code != 0 {
 			t.Fatal("register canonical provider", provider, code, err)
 		}
 		instances := []string{"one"}

@@ -24,7 +24,7 @@ func exerciseMistralMedia(t *testing.T, svc *service.ModelProviderService, db *s
 		instance = "voxtral-audio"
 		prefix   = "/api/v1/providers/Mistral"
 	)
-	if code, err := svc.AddModelProvider(provider, "owner"); err != nil || code != common.CodeSuccess {
+	if code, err := svc.AddModelProvider(t.Context(), provider, "owner"); err != nil || code != common.CodeSuccess {
 		t.Fatal(code, err)
 	}
 	var calls atomic.Int32
@@ -98,7 +98,7 @@ func exerciseMistralMedia(t *testing.T, svc *service.ModelProviderService, db *s
 	if err := db.QueryRow(`SELECT count(*) FROM tenant_model_instance WHERE instance_name=$1 AND api_key='fixture-alternate'`, instance).Scan(&count); err != nil || count != 1 || calls.Load() != 4 {
 		t.Fatal("voice crossed endpoints", err, count, calls.Load())
 	}
-	if code, err := svc.DropProviderInstances(provider, "owner", []string{instance}); err != nil || code != common.CodeSuccess {
+	if code, err := svc.DropProviderInstances(t.Context(), provider, "owner", []string{instance}); err != nil || code != common.CodeSuccess {
 		t.Fatal(err)
 	}
 }

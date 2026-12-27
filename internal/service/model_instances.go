@@ -169,12 +169,12 @@ func normalizeCustomModelType(raw string) (entity.ModelType, error) {
 var errCustomModelExists = errors.New("model already exists")
 var errProviderInstanceExists = errors.New("provider instance already exists")
 
-// AddCustomModel remains the single-declaration entry used by the CLI consumer.
-func (m *ModelProviderService) AddCustomModel(request *ModelRequest, userID string) (common.ErrorCode, error) {
+// AddCustomModel registers a single model on a provider instance.
+func (m *ModelProviderService) AddCustomModel(ctx context.Context, request *ModelRequest, userID string) (common.ErrorCode, error) {
 	if request == nil {
 		return common.CodeBadRequest, fmt.Errorf("request is required")
 	}
-	_, code, err := m.AddModel(context.Background(), &AddModelRequest{ProviderName: request.ProviderName, InstanceName: request.InstanceName, Models: []ModelRequest{*request}}, userID)
+	_, code, err := m.AddModel(ctx, &AddModelRequest{ProviderName: request.ProviderName, InstanceName: request.InstanceName, Models: []ModelRequest{*request}}, userID)
 	return code, err
 }
 

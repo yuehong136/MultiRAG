@@ -378,7 +378,7 @@ func TestDatasetReadHTTPAndSQL(t *testing.T) {
 	if err := dao.DB.Exec(`CREATE TRIGGER c_reject_provider BEFORE INSERT ON tenant_model_provider FOR EACH ROW EXECUTE FUNCTION c_reject_provider()`).Error; err != nil {
 		t.Fatal(err)
 	}
-	code, createErr := service.NewModelProviderService().AddModelProvider("ZHIPU-AI", "owner")
+	code, createErr := service.NewModelProviderService().AddModelProvider(t.Context(), "ZHIPU-AI", "owner")
 	if err := dao.DB.Exec(`DROP TRIGGER c_reject_provider ON tenant_model_provider`).Error; err != nil {
 		t.Fatal(err)
 	}

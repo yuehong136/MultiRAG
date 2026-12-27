@@ -109,7 +109,7 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if err := dao.DB.Create(&entity.TenantModelInstance{ID: "other-instance", ProviderID: "other-provider", InstanceName: "local-0", APIKey: "other-fixture", Status: "active", Extra: "{}"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "vllm", InstanceName: "local-0", ModelName: "multi", ModelType: "chat", MaxTokens: 1024}, "other"); code != common.CodeSuccess || err != nil {
+	if code, err := svc.AddCustomModel(t.Context(), &service.ModelRequest{ProviderName: "vllm", InstanceName: "local-0", ModelName: "multi", ModelType: "chat", MaxTokens: 1024}, "other"); code != common.CodeSuccess || err != nil {
 		t.Fatalf("other declaration %d %v", code, err)
 	}
 	var firstID, secondID string
@@ -235,7 +235,7 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 
 func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService, db *sql.DB) {
 	t.Helper()
-	if code, err := svc.AddModelProvider("Gemini", "owner"); code != common.CodeSuccess || err != nil {
+	if code, err := svc.AddModelProvider(t.Context(), "Gemini", "owner"); code != common.CodeSuccess || err != nil {
 		t.Fatalf("Google provider %d %v", code, err)
 	}
 	var provider entity.TenantModelProvider
@@ -246,7 +246,7 @@ func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService
 	if err := dao.DB.Create(&instance).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, code, err := svc.AlterModel("Gemini", "catalog", "gemini-2.5-flash", "owner", "", map[string]any{"status": "inactive"}); code != common.CodeSuccess || err != nil {
+	if _, code, err := svc.AlterModel(t.Context(), "Gemini", "catalog", "gemini-2.5-flash", "owner", "", map[string]any{"status": "inactive"}); code != common.CodeSuccess || err != nil {
 		t.Fatalf("catalog disable %d %v", code, err)
 	}
 	if code, err := svc.DropInstanceModels(t.Context(), "Gemini", "catalog", "owner", nil, []string{"gemini-2.5-flash"}); code != common.CodeBadRequest || err == nil {
@@ -273,17 +273,17 @@ func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService
 	started := make(chan struct{}, 3)
 	go func() {
 		started <- struct{}{}
-		code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "Gemini", InstanceName: "catalog", ModelName: "race-model", ModelType: "chat", MaxTokens: 100}, "owner")
+		code, err := svc.AddCustomModel(t.Context(), &service.ModelRequest{ProviderName: "Gemini", InstanceName: "catalog", ModelName: "race-model", ModelType: "chat", MaxTokens: 100}, "owner")
 		outcomes <- outcome{code, err, false}
 	}()
 	go func() {
 		started <- struct{}{}
-		_, code, err := svc.AlterModel("Gemini", "catalog", "gemini-2.5-flash", "owner", "", map[string]any{"status": "inactive"})
+		_, code, err := svc.AlterModel(t.Context(), "Gemini", "catalog", "gemini-2.5-flash", "owner", "", map[string]any{"status": "inactive"})
 		outcomes <- outcome{code, err, false}
 	}()
 	go func() {
 		started <- struct{}{}
-		code, err := svc.DropProviderInstances("Gemini", "owner", []string{"catalog"})
+		code, err := svc.DropProviderInstances(t.Context(), "Gemini", "owner", []string{"catalog"})
 		outcomes <- outcome{code, err, true}
 	}()
 	for range 3 {

@@ -52,9 +52,7 @@ func TestAfterFFAdminRegistrationSQL(t *testing.T) {
 		t.Fatal("owned configuration unavailable")
 	}
 	cfg := server.GetConfig()
-	if cfg.Database.Host != "127.0.0.1" || cfg.Database.Port != 5432 || cfg.Database.Database != "multirag_batch_g_afterff_20261028" || cfg.Database.Schema != "usr_ai" {
-		t.Fatal("exact owned PostgreSQL target required")
-	}
+	requireAfterFFDatabase(t, cfg)
 	journal.Event("reserve-schema-before-SQL", map[string]any{"database": cfg.Database.Database, "schema": cfg.Database.Schema, "host": cfg.Database.Host, "port": cfg.Database.Port})
 	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("owned schema initialization failed")

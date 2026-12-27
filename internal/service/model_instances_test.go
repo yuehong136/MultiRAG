@@ -164,7 +164,7 @@ func TestPaddleOCRLocalInstanceWithoutKey(t *testing.T) {
 func TestCustomModelBoundaryBeforeDatabase(t *testing.T) {
 	service := &ModelProviderService{}
 	for _, request := range []*ModelRequest{nil, {}, {ProviderName: "OpenAI", InstanceName: "default", ModelName: "valid", ModelTypes: []string{}, MaxTokens: 0}, {ProviderName: "OpenAI", InstanceName: "default", ModelName: " valid ", ModelTypes: []string{"chat"}, MaxTokens: 0}} {
-		if code, err := service.AddCustomModel(request, "owner"); err == nil || code != common.CodeBadRequest {
+		if code, err := service.AddCustomModel(t.Context(), request, "owner"); err == nil || code != common.CodeBadRequest {
 			t.Fatalf("invalid request reached database: %v %v", code, err)
 		}
 	}

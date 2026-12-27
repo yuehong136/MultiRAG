@@ -347,7 +347,7 @@ func (m *ModelProviderService) SaveInstance(ctx context.Context, userID, provide
 		}
 	}
 	var result map[string]any
-	code, err := m.mutateOwnedModelResourcesWithContext(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+	code, err := m.mutateOwnedModelResources(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
 		row := entity.TenantModelInstance{ProviderID: provider.ID}
 		if !create {
 			if err := dao.LookupModelInstance(tx.Clauses(clause.Locking{Strength: "UPDATE"}), provider.ID, selector, &row); err != nil {

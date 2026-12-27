@@ -112,7 +112,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		defer fixtures[i].Close()
 	}
 	svc := service.NewModelProviderService()
-	if code, err := svc.AddModelProvider("vllm", "owner"); code != common.CodeSuccess || err != nil {
+	if code, err := svc.AddModelProvider(t.Context(), "vllm", "owner"); code != common.CodeSuccess || err != nil {
 		t.Fatalf("add provider %d %v", code, err)
 	}
 	h := handler.NewProviderHandler(nil, svc)
@@ -387,7 +387,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			outcomes[i], _ = svc.AddCustomModel(&service.ModelRequest{ProviderName: "vllm", InstanceName: "local-0", ModelName: "concurrent", ModelType: "chat", MaxTokens: 1024}, "owner")
+			outcomes[i], _ = svc.AddCustomModel(t.Context(), &service.ModelRequest{ProviderName: "vllm", InstanceName: "local-0", ModelName: "concurrent", ModelType: "chat", MaxTokens: 1024}, "owner")
 		}()
 	}
 	group.Wait()
@@ -447,7 +447,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if _, _, _, enabled, err := tenantSvc.GetModelInfo(t.Context(), "owner-tenant", saved, "chat"); err != nil || !enabled {
 		t.Fatalf("custom default not available: %v", err)
 	}
-	if code, err := svc.AddModelProvider("OpenAI", "owner"); code != common.CodeSuccess || err != nil {
+	if code, err := svc.AddModelProvider(t.Context(), "OpenAI", "owner"); code != common.CodeSuccess || err != nil {
 		t.Fatalf("add static provider: %v %v", code, err)
 	}
 	_, createdEmpty := request("POST", "/api/v1/providers/OpenAI/instances", "owner", map[string]interface{}{
@@ -492,7 +492,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if accepted["code"] != float64(common.CodeSuccess) {
 		t.Fatalf("registered custom model was rejected: %v", accepted)
 	}
-	if code, err := svc.DropProviderInstances("OpenAI", "owner", []string{"empty"}); code != common.CodeSuccess || err != nil {
+	if code, err := svc.DropProviderInstances(t.Context(), "OpenAI", "owner", []string{"empty"}); code != common.CodeSuccess || err != nil {
 		t.Fatalf("remove isolated catalog fixture: %v %v", code, err)
 	}
 	if tts, err := tenantSvc.GetDefaultModelName(t.Context(), "owner-tenant", entity.ModelTypeTTS); err != nil || tts != "" {
@@ -516,7 +516,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if code, err := svc.CreateProviderInstance(t.Context(), "vllm", "default", "fixture-key-default", "owner", "", fixtures[0].URL+"/v1"); err != nil || code != common.CodeSuccess {
 		t.Fatalf("default instance %v", err)
 	}
-	if code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "vllm", InstanceName: "default", ModelName: "default-model", ModelType: "chat", MaxTokens: 1024}, "owner"); err != nil || code != common.CodeSuccess {
+	if code, err := svc.AddCustomModel(t.Context(), &service.ModelRequest{ProviderName: "vllm", InstanceName: "default", ModelName: "default-model", ModelType: "chat", MaxTokens: 1024}, "owner"); err != nil || code != common.CodeSuccess {
 		t.Fatal(err)
 	}
 	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "default-model@vllm"); err != nil {
@@ -558,7 +558,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "Qwen/custom").Update("extra", `{"max_tokens":131072,"thinking":true}`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if code, err := svc.DropProviderInstances("vllm", "owner", []string{"default"}); err != nil || code != common.CodeSuccess {
+	if code, err := svc.DropProviderInstances(t.Context(), "vllm", "owner", []string{"default"}); err != nil || code != common.CodeSuccess {
 		t.Fatal(err)
 	}
 	exerciseAIMLAPIProvider(t, svc, readback, request)
@@ -580,7 +580,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 // A shared catalog name must never replace the settings owned by an instance.
 func exerciseInstanceModelEdit(t *testing.T, svc *service.ModelProviderService, db *sql.DB, request func(string, string, string, map[string]any) (int, map[string]any), endpoint string) {
 	t.Helper()
-	if code, err := svc.AddModelProvider("Tongyi-Qianwen", "owner"); code != common.CodeSuccess || err != nil {
+	if code, err := svc.AddModelProvider(t.Context(), "Tongyi-Qianwen", "owner"); code != common.CodeSuccess || err != nil {
 		t.Fatalf("add provider for edit: %v %v", code, err)
 	}
 	const prefix = "/api/v1/providers/Tongyi-Qianwen/instances"
@@ -771,7 +771,7 @@ func exerciseProviderVerification(t *testing.T, svc *service.ModelProviderServic
 	}
 	assertStatus(good, "unknown")
 	assertStatus(bad, "fail")
-	if code, err := svc.DropProviderInstances("vllm", "owner", []string{"probe"}); err != nil || code != common.CodeSuccess {
+	if code, err := svc.DropProviderInstances(t.Context(), "vllm", "owner", []string{"probe"}); err != nil || code != common.CodeSuccess {
 		t.Fatal(err)
 	}
 }

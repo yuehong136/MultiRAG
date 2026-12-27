@@ -152,7 +152,7 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 		{"XunFei Spark", "spark-x", "", true, 2},
 	}
 	for _, provider := range providers {
-		if code, err := svc.AddModelProvider(provider.name, "a-owner"); err != nil || code != common.CodeSuccess {
+		if code, err := svc.AddModelProvider(t.Context(), provider.name, "a-owner"); err != nil || code != common.CodeSuccess {
 			t.Fatal("register catalog provider", provider.name, code, err)
 		}
 		for _, instance := range []string{"one", "two"} {
