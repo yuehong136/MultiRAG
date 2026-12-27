@@ -33,8 +33,22 @@ def usage_provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
 
         def do_POST(self) -> None:
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            state.requests.append((self.path, self.headers["Authorization"] == "Bearer local-key", payload))
-            if payload.get("stream"):
+            state.requests.append((self.path, self.headers.get("x-api-key") == "local-key" if self.path.endswith("/messages") else self.headers["Authorization"] == "Bearer local-key", payload))
+            if self.path.endswith("/messages"):
+                assert payload["stream"]
+                events = [
+                    {
+                        "type": "message_start",
+                        "message": {"id": "msg-ok", "model": payload["model"], "role": "assistant", "type": "message", "usage": {"input_tokens": 5, "output_tokens": 0}, "content": []},
+                    },
+                    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                    {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "answer"}},
+                    {"type": "content_block_stop", "index": 0},
+                    {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 2}},
+                    {"type": "message_stop"},
+                ]
+                data = "".join("event: " + event["type"] + "\ndata: " + json.dumps(event) + "\n\n" for event in events).encode()
+            elif payload.get("stream"):
                 base = {"model": payload["model"], "id": "meter", "created": 1, "object": "chat.completion.chunk"}
                 events = [{"choices": [{"index": 0, "delta": {"role": "assistant", "content": "answer"}, "finish_reason": None}]}]
                 if not state.truncated:
@@ -206,3 +220,14 @@ def test_registered_vector_usage(usage_provider: Any, factory: str) -> None:
     usage_provider.reply["results"][0]["index"] = 0
     with pytest.raises(ValueError):
         client.similarity("query", ["a", "b"])
+
+
+async def test_anthropic_messages_stream_usage(usage_provider: Any) -> None:
+    model = ChatModel["Anthropic"]("local-key", "claude-sonnet-4-5-20250929", usage_provider.url, provider="Anthropic", max_retries=0)
+    parts = [p async for p in model.async_chat_streamly("policy", [{"role": "user", "content": "usage"}], {"max_tokens": 128})]
+    ((path, authenticated, body),) = usage_provider.requests
+    assert path == "/private/v1/messages" and authenticated and body["stream"]
+    assert body["system"] and body["messages"][0]["role"] == "user"
+    assert "".join(parts[:-1]) == "answer"
+    total = parts[-1]
+    assert (total, total.prompt, total.completion, total.calls) == (7, 5, 2, 1)
