@@ -101,7 +101,7 @@ async def test_async_ask_strips_bundles_and_finalizes_citation_off_loop(monkeypa
 
     search_config: dict[str, Any] = {"vector_similarity_weight": weight}
     if weight == 0:
-        search_config["llm_setting"] = {"temperature": 0, "top_p": 0, "presence_penalty": 0, "parameter": "custom"}
+        search_config["llm_setting"] = {"temperature": 0, "top_p": 0, "presence_penalty": 0, "parameter": "custom", "thinking": "enabled"}
     elif weight == 1:
         search_config["llm_setting"] = {}
     frames = []
@@ -119,7 +119,10 @@ async def test_async_ask_strips_bundles_and_finalizes_citation_off_loop(monkeypa
     assert captured["thread"] is not threading.main_thread()
     # 全部 bundle 剥离 facade（AGENTS.md 规约）
     assert _FakeBundle.instances
-    assert _FakeBundle.instances[-1].generation_config == ({"temperature": 0, "top_p": 0, "presence_penalty": 0} if weight == 0 else {"temperature": 0.1})
+    expected = {"temperature": 0, "top_p": 0, "presence_penalty": 0} if weight == 0 else {"temperature": 0.1}
+    assert _FakeBundle.instances[-1].generation_config == {**expected, "thinking": "disabled"}
+    if weight == 0:
+        assert search_config["llm_setting"]["thinking"] == "enabled"
     prompt, messages = _FakeBundle.instances[-1].request
     assert "closest relevant content" in prompt and "language of user's question" in prompt and "{{ knowledge }}" not in prompt
     assert messages == [{"role": "user", "content": "q"}]

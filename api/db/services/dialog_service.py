@@ -2559,7 +2559,7 @@ def ask(db: Session, question: str, kb_ids: list[str], tenant_id: str, chat_llm_
         return {"answer": answer, "reference": refs}
 
     answer = ""
-    for ans in chat_mdl.chat_streamly(sys_prompt, msg, {"temperature": 0.1}):
+    for ans in chat_mdl.chat_streamly(sys_prompt, msg, {"temperature": 0.1, "thinking": "disabled"}):
         answer = ans
         yield {"answer": answer, "reference": {}}
     _require_search_answer(answer)
@@ -2685,7 +2685,12 @@ async def async_ask(
     if llm_setting is not None and not isinstance(llm_setting, dict):
         raise ValueError("Invalid search generation configuration.")
     gen_conf = {key: value for key, value in (llm_setting or {}).items() if key in {"temperature", "top_p", "presence_penalty", "frequency_penalty", "max_tokens"} and value is not None}
-    stream_iter = chat_mdl.async_chat_streamly_delta(sys_prompt, msg, gen_conf or {"temperature": 0.1})
+    # Keep the output budget for the visible summary. Providers may still
+    # emit reasoning, so keep parsing the stream boundaries below.
+    if not gen_conf:
+        gen_conf["temperature"] = 0.1
+    gen_conf["thinking"] = "disabled"
+    stream_iter = chat_mdl.async_chat_streamly_delta(sys_prompt, msg, gen_conf)
     last_state = None
     async for kind, value, state in _stream_with_think_delta(stream_iter):
         last_state = state
