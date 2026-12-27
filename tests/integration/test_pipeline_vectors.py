@@ -485,7 +485,9 @@ def _uploaded_graph(template: str) -> dict[str, Any]:
     return json.loads(raw)["dsl"]
 
 
-@pytest.mark.parametrize(("template", "payload", "expected"), [("one", "alpha beta", "alpha beta"), ("qa", "Q: sun\tA: star", "star"), ("tag", "alpha beta\tsolar", "alpha beta")])
+@pytest.mark.parametrize(
+    ("template", "payload", "expected"), [("one", "alpha beta", "alpha beta"), ("qa", "Q: sun\tA: star", "star"), ("tag", "alpha beta\tsolar", "alpha beta"), ("selected_pdf", "", "PAGE4")]
+)
 def test_builtin_pipeline_to_milvus(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, template: str, payload: str, expected: str) -> None:
 
     import numpy as np
@@ -495,12 +497,20 @@ def test_builtin_pipeline_to_milvus(ingest_api: dict[str, Any], monkeypatch: pyt
 
     env = ingest_api
     tenant, doc, kb = env["owners"][0], env["b"], env["kb"]
-    dsl = _uploaded_graph(template)
+    dsl = _uploaded_graph("one" if template == "selected_pdf" else template)
+    changes = {"pipeline_id": env["canvas"]}
+    data = payload.encode()
+    if template == "selected_pdf":
+        from tests.pdf_bbox_support import make_pdf
+
+        data = make_pdf(5)
+        parser_id = next(k for k, node in dsl["components"].items() if node["obj"]["component_name"] == "Parser")
+        changes.update(name="selected.pdf", parser_config={parser_id: {"pdf": {"suffix": ["pdf"], "output_format": "json", "parse_method": "plain_text", "pages": [[1, 2], [4, 4]]}}})
     with Session(env["engine"]) as db:
         db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
-        db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=env["canvas"]))
+        db.execute(sa.update(Document).where(Document.id == doc).values(**changes))
         db.commit()
-    env["storage_adapter"].put(kb, "b.txt", payload.encode())
+    env["storage_adapter"].put(kb, "b.txt", data)
 
     class Encoder:
         max_length = 512
@@ -534,6 +544,9 @@ def test_builtin_pipeline_to_milvus(ingest_api: dict[str, Any], monkeypatch: pyt
         assert finished.progress == 1, finished.progress_msg
     (row,) = index_snapshot(env)
     assert expected in row["content_with_weight"]
+    if template == "selected_pdf":
+        text = row["content_with_weight"]
+        assert [i for i in range(1, 6) if f"PAGE{i}" in text] == [1, 2, 4]
     np.testing.assert_allclose(row["q_768_vec"], [1.0] * 768)
 
 

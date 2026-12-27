@@ -2101,3 +2101,32 @@ def test_template_patch_preserves_original_chunks_vectors_and_counts(parser_api:
     after = snapshot(env)
     assert not any(row["doc_id"] == doc for row in after["index"]["kb"]["rows"])
     assert after["index"]["foreign"] == before["index"]["foreign"]
+
+
+def test_document_pdf_page_selection_roundtrip(parser_api: dict[str, Any]) -> None:
+    env = parser_api
+    with Session(env["engine"]) as db:
+        canvas = db.get_one(UserCanvas, env["canvas"])
+        graph = copy.deepcopy(canvas.dsl)
+        graph["components"]["Parser"]["obj"]["params"]["setups"]["pdf"] = {"parse_method": "plain_text", "output_format": "json"}
+        canvas.dsl = graph
+        db.commit()
+
+    def config(pages: Any) -> dict[str, Any]:
+        return {"parser_config": {"Parser": {"pdf": {"pages": pages}}}}
+
+    def check(reply: dict[str, Any], expected: list[list[int]]) -> None:
+        with Session(env["engine"]) as db:
+            document = db.get_one(Document, env["docs"]["a"])
+            assert document.pipeline_id == env["canvas"]
+            assert reply["data"]["parser_config"] == document.parser_config == _read_metadata_document(env)["parser_config"]
+            assert document.parser_config["Parser"]["pdf"] == {"parse_method": "plain_text", "output_format": "json", "pages": expected}
+            assert db.get_one(UserCanvas, env["canvas"]).dsl == graph
+
+    check(patch(env, {"pipeline_id": env["canvas"], **config([[4, 4], [1, 2], [2, 2]])}), [[1, 2], [4, 4]])
+    before = snapshot(env)
+    for invalid in ([[1, 2], [3, 0]], [[2, 1]], [[True, 2]], "1-2"):
+        assert patch(env, config(invalid), status=400)["code"] == "DOCUMENT_UPDATE_INVALID"
+    assert snapshot(env) == before
+    check(patch(env, config([[2, 3], [3, 6]])), [[2, 6]])
+    check(patch(env, config([])), [])
