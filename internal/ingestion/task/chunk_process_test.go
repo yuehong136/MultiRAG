@@ -325,3 +325,19 @@ func TestProcessChunksForPipeline_NilChunks(t *testing.T) {
 		t.Errorf("metadata should be empty for nil chunks, got %v", meta)
 	}
 }
+
+func TestProcessChunkPositionsAlwaysDropsPDFCoordinates(t *testing.T) {
+	for _, value := range []any{nil, "bad", []float64{5, 1, 2, 3, 4}} {
+		chunk := map[string]any{"_pdf_positions": []any{[]any{4, 1, 2, 3, 4}}}
+		if value != nil {
+			chunk["positions"] = value
+		}
+		processChunkPositions(chunk)
+		if _, found := chunk["_pdf_positions"]; found {
+			t.Fatalf("left PDF coordinates in %+v", chunk)
+		}
+		if _, found := chunk["positions"]; found {
+			t.Fatalf("left raw positions in %+v", chunk)
+		}
+	}
+}

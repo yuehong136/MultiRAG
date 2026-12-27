@@ -121,14 +121,8 @@ func ProcessChunksForPipeline(
 		metadata = mergeChunkMetadata(metadata, ck)
 		RenameTextToContentWithWeight(ck)
 		processChunkPositions(ck)
-		removeInternalChunkFields(ck)
 	}
 	return metadata, nil
-}
-
-func removeInternalChunkFields(ck map[string]any) {
-	delete(ck, "_pdf_positions")
-	delete(ck, "image")
 }
 
 // Keep tokenizer-supplied arrays and linguistic tokens. A raw terminal
@@ -147,6 +141,9 @@ func cleanupConsumedChunkFields(ck map[string]any) {
 	delete(ck, "questions")
 	delete(ck, "keywords")
 	delete(ck, "summary")
+	// The executor has already collected the image. Standalone callers may
+	// still pass its raw bytes, which must never enter the search document.
+	delete(ck, "image")
 }
 
 func mergeChunkMetadata(metadata map[string]any, ck map[string]any) map[string]any {
@@ -162,6 +159,8 @@ func mergeChunkMetadata(metadata map[string]any, ck map[string]any) map[string]a
 }
 
 func processChunkPositions(ck map[string]any) {
+	// The crop pass has consumed these even when no public positions exist.
+	delete(ck, "_pdf_positions")
 	poss, exists := ck["positions"]
 	if !exists {
 		return
