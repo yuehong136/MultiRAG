@@ -5,6 +5,8 @@ from enum import StrEnum
 from threading import RLock
 from typing import Any
 
+from common.url_utils import ensure_api_version
+
 
 class SupportedLiteLLMProvider(StrEnum):
     Tongyi_Qianwen = "Tongyi-Qianwen"
@@ -148,6 +150,11 @@ LITELLM_PROVIDER_PREFIX = {
 
 # Keep provider metadata available to direct chat/cv imports without loading
 # every unrelated model family during application registration.
+def greenpt_endpoint(base_url: str | None) -> str:
+    """Normalize a per-instance endpoint once for GreenPT's four model APIs."""
+    return ensure_api_version(base_url or "https://api.greenpt.ai/v1")
+
+
 def aimlapi_endpoint(base_url: str | None) -> str:
     return base_url or os.getenv("AIMLAPI_API_URL") or FACTORY_DEFAULT_BASE_URL[SupportedLiteLLMProvider.AIMLAPI]
 

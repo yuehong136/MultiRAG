@@ -294,6 +294,7 @@ def test_flash_choice_respects_turns_and_explicit_tool_policy() -> None:
         pytest.param("LocalAI", "local-chat", id="LocalAI"),
         pytest.param("ModelScope", "local-chat", id="ModelScope"),
         pytest.param("TokenHub", "gpt-4o-mini", id="TokenHub"),
+        pytest.param("GreenPT", "glm-5.2", id="GreenPT"),
         pytest.param("aimlapi.com", "openai/gpt-4o", id="AIMLAPI"),
         ("OpenAI", "test-model"),
         ("Tongyi-Qianwen", "qwen-flash"),
@@ -354,7 +355,7 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
         assert len(loopback_llm.requests) == 2
         assert [msg["role"] for msg in loopback_llm.requests[1]["messages"]] == ["user", "assistant", "tool", "tool"]
         assert all(item["type"] == "function" for item in loopback_llm.requests[0]["tools"])
-        if factory in {"Tencent Hunyuan", "XunFei Spark", "TokenPony", "TokenHub", "OrcaRouter", "aimlapi.com"}:
+        if factory in {"Tencent Hunyuan", "XunFei Spark", "TokenPony", "TokenHub", "OrcaRouter", "aimlapi.com", "GreenPT"}:
             assert loopback_llm.authorized == [True, True]
             assert loopback_llm.paths == ["/v1/chat/completions"] * 2
             assert [body["model"] for body in loopback_llm.requests] == [model_name] * 2

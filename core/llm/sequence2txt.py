@@ -28,6 +28,7 @@ from openai.lib.azure import AzureOpenAI
 
 from common.token_utils import num_tokens_from_string
 from common.url_utils import append_path_segment, ensure_api_version
+from core.llm import greenpt_endpoint
 from core.llm.dashscope_transport import native_http_api_url
 
 
@@ -50,6 +51,64 @@ class Base(ABC):
         if isinstance(audio, io.BytesIO):
             return base64.b64encode(audio.getvalue()).decode("utf-8")
         raise TypeError("The input audio file should be in binary format.")
+
+
+class GreenPTSeq2txt(Base):
+    """Send the recording as a raw body. The listen API does not use multipart."""
+
+    _FACTORY_NAME = "GreenPT"
+
+    def __init__(self, key: str, model_name: str = "green-s", base_url: str | None = None, **kwargs: Any) -> None:
+        if not key.strip() or not model_name.strip():
+            raise ValueError("GreenPT speech requires an API key and a model")
+        self.api_key = key.strip()
+        self.model_name = model_name
+        self.base_url = greenpt_endpoint(base_url)
+
+    def transcription(self, audio_path: str | os.PathLike[str], **kwargs: Any) -> tuple[str, int]:
+        params = {"model": self.model_name}
+        for name, value in kwargs.items():
+            if name == "language" and isinstance(value, str) and re.fullmatch("[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8}){0,3}", value):
+                params[name] = value
+            elif name in {"detect_language", "punctuate", "smart_format", "diarize", "utterances", "paragraphs"} and isinstance(value, bool):
+                params[name] = str(value).lower()
+            else:
+                raise ValueError("Unsupported GreenPT transcription option")
+        suffix = os.path.splitext(audio_path)[1].lower()
+        content_type = {
+            ".wav": "audio/wav",
+            ".mp3": "audio/mpeg",
+            ".m4a": "audio/mp4",
+            ".opus": "audio/opus",
+            ".flac": "audio/flac",
+            ".ogg": "audio/ogg",
+            ".webm": "audio/webm",
+            ".aac": "audio/aac",
+            ".wma": "audio/wma",
+        }.get(suffix, "application/octet-stream")
+        try:
+            with open(audio_path, "rb") as audio:
+                if os.fstat(audio.fileno()).st_size == 0:
+                    raise ValueError("A non-empty recording is required")
+                with requests.post(
+                    append_path_segment(self.base_url, "listen"),
+                    data=audio,
+                    params=params,
+                    headers={"Authorization": "Token " + self.api_key, "Content-Type": content_type},
+                    timeout=300,
+                    allow_redirects=False,
+                ) as response:
+                    if response.status_code != 200:
+                        raise ValueError("GreenPT transcription request failed")
+                    try:
+                        transcript = response.json()["results"]["channels"][0]["alternatives"][0]["transcript"]
+                    except (IndexError, KeyError, TypeError, ValueError, RecursionError):
+                        raise ValueError("Invalid GreenPT transcription response") from None
+        except (OSError, requests.RequestException):
+            raise ValueError("GreenPT transcription request failed") from None
+        if not isinstance(transcript, str) or not (text := transcript.strip()):
+            raise ValueError("Invalid GreenPT transcription response")
+        return text, num_tokens_from_string(text)
 
 
 class RecordingsNotServed(ValueError):

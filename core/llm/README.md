@@ -5,6 +5,12 @@
 [`chat_model/base.py`](./chat_model/base.py) 与 `chat_model/models/` 仍提供同步入口。
 排查模型行为时先确认实际注册和调用方，不只按模型文件名定位。
 
+## GreenPT 连接
+
+在模型提供商中选择 [GreenPT](https://greenpt.ai)，填写 API 密钥。默认端点是 `https://api.greenpt.ai/v1`。专有连接可以使用带前缀的根地址或 `/v1` 地址。模型发现只读取目录，展示的六个预设不代表当前账号已有权限。选择要用的模型后再验证和保存，验证会发起真实模型调用，可能产生费用。
+
+`glm-5.2` 与 `kimi-k2.7-code` 支持对话和工具调用。`green-embedding` 和 `green-rerank` 分别用于向量和重排。`green-s` 与 `green-s-pro` 只处理已上传的录音，客户端用 Token 认证向 `/v1/listen` 提交原始音频，不使用聊天接口或实时转写协议。所有调用都使用选中实例的地址和密钥。
+
 ## AIMLAPI 连接
 
 在模型提供商中选择 `aimlapi.com`，粘贴自己的密钥或通过 AIMLAPI 页面授权。只有部署方设置了自己的 `AIMLAPI_PARTNER_ID` 才能发起授权。默认合作方显示名为 MultiRAG，`AIMLAPI_PARTNER_NAME` 可修改显示名。`AIMLAPI_REQUESTED_USD_LIMIT_MINOR` 是申请的美元分额度，默认 1000。用户在 AIMLAPI 官方页面核对额度、决定是否批准。设备码只保存在服务端 Redis，成功后只向发起用户当前页面返回一次密钥。授权完成后仍需自行选择、验证并保存模型。

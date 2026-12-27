@@ -42,7 +42,7 @@ from common.exceptions import ModelException
 from common.token_utils import chat_tokens_from_response, cohere_meta_tokens, num_tokens_from_string, total_token_count_from_response, truncate
 from common.url_utils import append_path_segment, ensure_api_version
 from common.volc_auth import decode_volc_key
-from core.llm import HUNYUAN_URLS, aimlapi_endpoint
+from core.llm import HUNYUAN_URLS, aimlapi_endpoint, greenpt_endpoint
 from core.llm.async_stream import iterate_owned_stream
 from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.dashscope_transport import native_http_api_url
@@ -951,6 +951,13 @@ class LmStudioEmbed(LocalAIEmbed):
         self.model_name = model_name
 
 
+class GreenPTEmbed(OpenAIEmbed):
+    _FACTORY_NAME = "GreenPT"
+
+    def __init__(self, key: str, model_name: str = "green-embedding", base_url: str | None = None) -> None:
+        super().__init__(key, model_name, base_url=greenpt_endpoint(base_url))
+
+
 class AIMLAPIEmbed(OpenAIEmbed):
     _FACTORY_NAME = "aimlapi.com"
 
@@ -1434,7 +1441,7 @@ class PPIOEmbed(SILICONFLOWEmbed):
 class NovitaEmbed(SILICONFLOWEmbed):
     _FACTORY_NAME = "NovitaAI"
 
-    def __init__(self, key, model_name, base_url="https://api.novita.ai/v3/openai/embeddings"):
+    def __init__(self, key: str, model_name: str, base_url: str | None = "https://api.novita.ai/v3/openai/embeddings") -> None:
         if not base_url:
             base_url = "https://api.novita.ai/v3/openai/embeddings"
         if urlsplit(base_url).path.rstrip("/").endswith(("/openai", "/v1")):

@@ -35,6 +35,7 @@ from common import settings
 from common.log_utils import log_exception
 from common.token_utils import chat_tokens_from_response, cohere_meta_tokens, num_tokens_from_string, total_token_count_from_response, truncate
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
+from core.llm import greenpt_endpoint
 from core.llm.dashscope_transport import native_http_api_url
 
 
@@ -248,6 +249,14 @@ class JinaRerank(Base):
         res = _post_json(self.base_url, headers=self.headers, json=data)
         rank = _rank_from_results(_field(res, "results"), len(texts), "relevance_score")
         return rank, total_token_count_from_response(res)
+
+
+class GreenPTRerank(JinaRerank):
+    _FACTORY_NAME = "GreenPT"
+
+    def __init__(self, key: str, model_name: str = "green-rerank", base_url: str | None = None) -> None:
+        root = strip_trailing_segment(base_url, "rerank")
+        super().__init__(key, model_name, append_path_segment(greenpt_endpoint(root), "rerank"))
 
 
 class YoudaoRerank(DefaultRerank):
@@ -733,7 +742,7 @@ class PPIORerank(JinaRerank):
 class NovitaRerank(JinaRerank):
     _FACTORY_NAME = "NovitaAI"
 
-    def __init__(self, key, model_name, base_url="https://api.novita.ai/v3/openai/rerank"):
+    def __init__(self, key: str, model_name: str, base_url: str | None = "https://api.novita.ai/v3/openai/rerank") -> None:
         if not base_url:
             base_url = "https://api.novita.ai/v3/openai/rerank"
         if urlsplit(base_url).path.rstrip("/").endswith(("/openai", "/v1")):

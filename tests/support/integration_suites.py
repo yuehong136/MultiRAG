@@ -14,6 +14,7 @@ DATABASE_TESTS = frozenset(
     {
         "test_after10bbe_provider_parser.py",
         "test_aimlapi_provider.py",
+        "test_greenpt_provider.py",
         "test_after325_model_instance_indexes.py",
         "test_after325_storage_contract.py",
         "test_after5e_agent_history_web.py",
