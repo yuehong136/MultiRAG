@@ -147,8 +147,10 @@ async def test_slot_that_changes_identity_starts_nothing(monkeypatch: pytest.Mon
         [[call(0), call(1, call_id="id-0")]],
         [[call(0)], [call(1, call_id="id-0", name="other")]],
         [[{k: v for k, v in call(0).items() if k != "id"}, call(1)]],
+        [[call(0), call(1, name="not_bound")]],
+        [[call(0), call(-1)]],
     ],
-    ids=["same-id-two-slots", "same-id-later-slot", "no-id"],
+    ids=["same-id-two-slots", "same-id-later-slot", "no-id", "unbound-sibling", "negative-index"],
 )
 async def test_contradictory_slots_start_nothing(monkeypatch: pytest.MonkeyPatch, model: Any, deltas: list[list[dict[str, Any]]]) -> None:
     await Exchange(monkeypatch, model, True, lambda request: sse(request, deltas)).refused()

@@ -300,15 +300,20 @@ class _StreamedCalls:
         self._slots: dict[int, Any] = {}
         self._choice: int | None = None
         self._conflict = False
+        self._invalid_index = False
 
     def __bool__(self) -> bool:
-        return bool(self._slots) or self._conflict
+        return bool(self._slots) or self._conflict or self._invalid_index
 
     def add(self, choice: int, fragment: Any) -> None:
         if self._choice is None:
             self._choice = choice
         index = getattr(fragment, "index", None)
-        if choice != self._choice or not isinstance(index, int) or index < 0 or getattr(fragment, "type", None) not in (None, "", "function"):
+        if type(index) is not int or index < 0:
+            # Defer protocol errors until batch validation, outside the SDK retry loop.
+            self._invalid_index = True
+            return
+        if choice != self._choice or getattr(fragment, "type", None) not in (None, "", "function"):
             self._conflict = True
             return
         if index not in self._slots:
@@ -342,7 +347,9 @@ class _StreamedCalls:
         call.function.arguments += fragment.function.arguments or ""
 
     def batch(self) -> list[Any]:
-        if self._conflict or self._slots.keys() != set(range(len(self._slots))):
+        if self._invalid_index or self._slots.keys() != set(range(len(self._slots))):
+            raise ValueError("Missing or invalid streamed tool index")
+        if self._conflict:
             raise ValueError("Conflicting tool call fragments")
         ordered = [self._slots[index] for index in range(len(self._slots))]
         if any(call.function is None or call.function.name not in self._names for call in ordered):
