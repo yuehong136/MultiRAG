@@ -115,7 +115,8 @@ type tavilyExtractResult struct {
 }
 
 type tavilyExtractResponse struct {
-	Results []tavilyExtractResult `json:"results"`
+	Results       []tavilyExtractResult `json:"results"`
+	FailedResults []json.RawMessage     `json:"failed_results"`
 }
 
 type tavilyExtractEnvelope struct {
@@ -264,14 +265,15 @@ const tavilyEndpoint = "https://api.tavily.com/search"
 const tavilyExtractEndpoint = "https://api.tavily.com/extract"
 
 func (t *TavilyTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool.Option) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	p := t.defaults
 	if err := json.Unmarshal([]byte(argsJSON), &p); err != nil {
-		return tavilyErrJSON(fmt.Errorf("tavily: invalid arguments")),
-			fmt.Errorf("tavily: invalid arguments")
+		return tavilyFailure(ctx, "tavily: invalid arguments")
 	}
 	if strings.TrimSpace(p.Query) == "" {
-		return tavilyErrJSON(fmt.Errorf("query is required")),
-			fmt.Errorf("tavily: query is required")
+		return tavilyFailure(ctx, "query is required")
 	}
 	if p.MaxResults <= 0 {
 		p.MaxResults = 6
@@ -288,8 +290,7 @@ func (t *TavilyTool) InvokableRun(ctx context.Context, argsJSON string, _ ...too
 		apiKey = t.envKey()
 	}
 	if apiKey == "" {
-		return tavilyErrJSON(fmt.Errorf("tavily: api_key is required")),
-			fmt.Errorf("tavily: api_key is required")
+		return tavilyFailure(ctx, "tavily: api_key is required")
 	}
 
 	body, _ := json.Marshal(tavilyRequestBody{
@@ -311,38 +312,32 @@ func (t *TavilyTool) InvokableRun(ctx context.Context, argsJSON string, _ ...too
 		map[string]string{"Authorization": "Bearer " + apiKey},
 	)
 	if err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		} else {
-			err = fmt.Errorf("tavily request failed")
-		}
-		return tavilyErrJSON(err), err
+		return tavilyFailure(ctx, "tavily request failed")
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return tavilyErrJSON(fmt.Errorf("tavily: upstream returned %d", resp.StatusCode)),
-			fmt.Errorf("tavily: upstream returned %d", resp.StatusCode)
+		return tavilyFailure(ctx, fmt.Sprintf("tavily: upstream returned %d", resp.StatusCode))
 	}
 
 	var raw tavilyResponse
 	if err := decodeToolJSON(resp.Body, &raw); err != nil || raw.Results == nil {
-		return tavilyErrJSON(fmt.Errorf("tavily: invalid response")),
-			fmt.Errorf("tavily: invalid response")
+		return tavilyFailure(ctx, "tavily: invalid response")
 	}
-	return tavilyJSON(tavilyEnvelope{Results: raw.Results}), nil
+	return tavilyJSON(tavilyEnvelope{Results: raw.Results}), ctx.Err()
 }
 
 func (t *TavilyExtractTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool.Option) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	p := t.defaults
 	if err := json.Unmarshal([]byte(argsJSON), &p); err != nil {
-		return tavilyExtractErrJSON(fmt.Errorf("tavily_extract: invalid arguments")),
-			fmt.Errorf("tavily_extract: invalid arguments")
+		return tavilyFailure(ctx, "tavily_extract: invalid arguments")
 	}
 	urls := normalizeTavilyURLs(p.URLs)
 	if len(urls) == 0 {
-		return tavilyExtractErrJSON(fmt.Errorf("urls is required")),
-			fmt.Errorf("tavily_extract: urls is required")
+		return tavilyFailure(ctx, "urls is required")
 	}
 	if p.ExtractDepth == "" {
 		p.ExtractDepth = "basic"
@@ -359,8 +354,7 @@ func (t *TavilyExtractTool) InvokableRun(ctx context.Context, argsJSON string, _
 		apiKey = t.envKey()
 	}
 	if apiKey == "" {
-		return tavilyExtractErrJSON(fmt.Errorf("tavily_extract: api_key is required")),
-			fmt.Errorf("tavily_extract: api_key is required")
+		return tavilyFailure(ctx, "tavily_extract: api_key is required")
 	}
 
 	body, _ := json.Marshal(tavilyExtractRequestBody{
@@ -374,26 +368,22 @@ func (t *TavilyExtractTool) InvokableRun(ctx context.Context, argsJSON string, _
 		map[string]string{"Authorization": "Bearer " + apiKey},
 	)
 	if err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		} else {
-			err = fmt.Errorf("tavily request failed")
-		}
-		return tavilyExtractErrJSON(err), err
+		return tavilyFailure(ctx, "tavily request failed")
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return tavilyExtractErrJSON(fmt.Errorf("tavily_extract: upstream returned %d", resp.StatusCode)),
-			fmt.Errorf("tavily_extract: upstream returned %d", resp.StatusCode)
+		return tavilyFailure(ctx, fmt.Sprintf("tavily_extract: upstream returned %d", resp.StatusCode))
 	}
 
 	var raw tavilyExtractResponse
 	if err := decodeToolJSON(resp.Body, &raw); err != nil || raw.Results == nil {
-		return tavilyExtractErrJSON(fmt.Errorf("tavily_extract: invalid response")),
-			fmt.Errorf("tavily_extract: invalid response")
+		return tavilyFailure(ctx, "tavily_extract: invalid response")
 	}
-	return tavilyExtractJSON(tavilyExtractEnvelope{Results: raw.Results}), nil
+	if len(raw.Results) == 0 && len(raw.FailedResults) > 0 {
+		return tavilyFailure(ctx, "tavily_extract: no pages could be extracted")
+	}
+	return tavilyExtractJSON(tavilyExtractEnvelope{Results: raw.Results}), ctx.Err()
 }
 
 // tavilyJSON marshals the envelope to a JSON string for the model.
@@ -405,9 +395,14 @@ func tavilyJSON(env tavilyEnvelope) string {
 	return string(b)
 }
 
-// tavilyErrJSON wraps an error in the standard envelope.
-func tavilyErrJSON(err error) string {
-	return tavilyJSON(tavilyEnvelope{Error: err.Error()})
+// ReAct discards a tool result when the call also returns a Go error.
+// Both Tavily tools expose the same failure envelope. A cancelled run must
+// still stop before the model can request another tool call.
+func tavilyFailure(ctx context.Context, message string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return tavilyJSON(tavilyEnvelope{Error: message}), nil
 }
 
 func tavilyExtractJSON(env tavilyExtractEnvelope) string {
@@ -416,10 +411,6 @@ func tavilyExtractJSON(env tavilyExtractEnvelope) string {
 		return fmt.Sprintf(`{"_ERROR":"tavily_extract: marshal result: %s"}`, err)
 	}
 	return string(b)
-}
-
-func tavilyExtractErrJSON(err error) string {
-	return tavilyExtractJSON(tavilyExtractEnvelope{Error: err.Error()})
 }
 
 func normalizeTavilyURLs(raw any) []string {
