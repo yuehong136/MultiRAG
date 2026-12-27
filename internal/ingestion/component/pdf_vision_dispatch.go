@@ -60,6 +60,29 @@ func resolvePDFVisionModel(ctx context.Context, db *gorm.DB, tenantID, modelID s
 	return resolve(ctx, db, tenantID, modelID)
 }
 
+// maybeDispatchPDFVisionEnhancement describes embedded images only for
+// structured PDF output. Whole-page vision parsers do not take this path.
+func maybeDispatchPDFVisionEnhancement(ctx context.Context, db *gorm.DB, fileType utility.FileType, dispatched parserDispatchResult, inputs map[string]any, setup schema.ParserSetup) (parserDispatchResult, bool, error) {
+	if fileType != utility.FileTypePDF || dispatched.OutputFormat != "json" || setup["flatten_media_to_text"] == true {
+		return dispatched, false, nil
+	}
+	var modelID string
+	if raw := setup["vlm"]; raw != nil {
+		selection, ok := raw.(map[string]any)
+		if !ok || selection["enabled"] == false {
+			return dispatched, false, nil
+		}
+		if value, has := selection["llm_id"]; has {
+			name, ok := value.(string)
+			if !ok {
+				return dispatched, false, nil
+			}
+			modelID = strings.TrimSpace(name)
+		}
+	}
+	return enhanceDocumentFigures(ctx, db, dispatched, inputs, modelID)
+}
+
 func maybeDispatchPDFVision(
 	ctx context.Context,
 	db *gorm.DB,

@@ -132,39 +132,42 @@ def _is_english(indexed):
 
 
 def enhance_media_sections_with_vision(
-    sections,
-    tenant_id,
-    vlm_conf=None,
-    callback=None,
-):
+    sections: list[dict[str, Any]],
+    tenant_id: str | None,
+    vlm_conf: Any = None,
+    callback: Any = None,
+) -> list[dict[str, Any]]:
     if not sections or not tenant_id:
+        return sections
+    if vlm_conf is not None and (not isinstance(vlm_conf, dict) or vlm_conf.get("enabled") is False):
+        return sections
+    model_id = (vlm_conf or {}).get("llm_id", "")
+    if not isinstance(model_id, str):
+        return sections
+    candidates = []
+    for item in sections:
+        if item.get("doc_type_kwd") not in {"image", "table"}:
+            continue
+        image = item.get("image")
+        if image is None or (isinstance(image, (bytes, str)) and not image.strip()):
+            continue
+        candidates.append(item)
+    if not candidates:
         return sections
 
     try:
         with db_connection() as db:
-            try:
-                vision_model_config = get_model_config_by_type_and_name(
-                    db,
-                    tenant_id,
-                    LLMType.IMAGE2TEXT.value,
-                    vlm_conf["llm_id"],
-                )
-            except Exception:
-                vision_model_config = get_tenant_default_model_by_type(
-                    db,
-                    tenant_id,
-                    LLMType.IMAGE2TEXT.value,
-                )
+            # A failed explicit binding must not send the document to another
+            # provider. An optional enhancement can leave the source intact.
+            if model_id.strip():
+                vision_model_config = get_model_config_by_type_and_name(db, tenant_id, LLMType.IMAGE2TEXT.value, model_id.strip())
+            else:
+                vision_model_config = get_tenant_default_model_by_type(db, tenant_id, LLMType.IMAGE2TEXT.value)
             vision_model = LLMBundle(db, tenant_id, vision_model_config)
     except Exception:
         return sections
 
-    for item in sections:
-        if item.get("doc_type_kwd") not in {"image", "table"}:
-            continue
-        if item.get("image") is None:
-            continue
-
+    for item in candidates:
         text = item.get("text") or ""
         try:
             parsed = VisionFigureParser(

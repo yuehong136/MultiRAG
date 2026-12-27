@@ -985,14 +985,13 @@ class Parser(ProcessBase):
             if abstract_idx is not None:
                 bboxes[abstract_idx]["abstract"] = True
 
-        enhance_media_sections_with_vision(
-            bboxes,
-            self._canvas._tenant_id,
-            conf.get("vlm"),
-            callback=self.callback,
-        )
-
         if conf.get("output_format") == "json":
+            enhance_media_sections_with_vision(
+                bboxes,
+                self._canvas._tenant_id,
+                conf.get("vlm"),
+                callback=self.callback,
+            )
             normalize_pdf_items_metadata(bboxes)
             for box in bboxes:
                 if positions := box.get("_pdf_positions"):

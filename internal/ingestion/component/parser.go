@@ -402,6 +402,11 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 			return nil, dispatched.Err
 		}
 
+		dispatched, _, visionErr = maybeDispatchPDFVisionEnhancement(ctx, db, fileTypeExt, dispatched, inputs, c.Setups["pdf"])
+		if visionErr != nil {
+			return nil, visionErr
+		}
+
 		// Enrich the matching JSON sections or explicit Markdown output.
 		dispatched, _, visionErr = maybeDispatchDOCXVision(ctx, db, fileTypeExt, dispatched, inputs)
 		if visionErr != nil {
