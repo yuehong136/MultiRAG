@@ -42,7 +42,7 @@ from common.exceptions import ModelException
 from common.token_utils import num_tokens_from_string, total_token_count_from_response, truncate
 from common.url_utils import append_path_segment, ensure_api_version
 from common.volc_auth import decode_volc_key
-from core.llm import HUNYUAN_URLS
+from core.llm import HUNYUAN_URLS, aimlapi_endpoint
 from core.llm.async_stream import iterate_owned_stream
 from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.dashscope_transport import native_http_api_url
@@ -941,6 +941,13 @@ class LmStudioEmbed(LocalAIEmbed):
         base_url = ensure_api_version(base_url)
         self.client = OpenAI(api_key="lm-studio", base_url=base_url)
         self.model_name = model_name
+
+
+class AIMLAPIEmbed(OpenAIEmbed):
+    _FACTORY_NAME = "aimlapi.com"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None) -> None:
+        super().__init__(key, model_name, base_url=aimlapi_endpoint(base_url))
 
 
 class OpenAI_APIEmbed(OpenAIEmbed):

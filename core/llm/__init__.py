@@ -1,5 +1,6 @@
 import importlib
 import inspect
+import os
 from enum import StrEnum
 from threading import RLock
 from typing import Any
@@ -48,6 +49,7 @@ class SupportedLiteLLMProvider(StrEnum):
     Astraflow = "Astraflow"
     Astraflow_CN = "Astraflow-CN"
     FuturMix = "FuturMix"
+    AIMLAPI = "aimlapi.com"
 
 
 HUNYUAN_URLS = {
@@ -89,6 +91,7 @@ FACTORY_DEFAULT_BASE_URL = {
     SupportedLiteLLMProvider.Avian: "https://api.avian.io/v1",
     SupportedLiteLLMProvider.Astraflow: "https://api-us-ca.umodelverse.ai/v1",
     SupportedLiteLLMProvider.Astraflow_CN: "https://api.modelverse.cn/v1",
+    SupportedLiteLLMProvider.AIMLAPI: "https://api.aimlapi.com/v1",
     SupportedLiteLLMProvider.FuturMix: "https://futurmix.ai/v1",
 }
 
@@ -138,11 +141,17 @@ LITELLM_PROVIDER_PREFIX = {
     SupportedLiteLLMProvider.Avian: "openai/",
     SupportedLiteLLMProvider.Astraflow: "openai/",
     SupportedLiteLLMProvider.Astraflow_CN: "openai/",
+    SupportedLiteLLMProvider.AIMLAPI: "openai/",
     SupportedLiteLLMProvider.FuturMix: "openai/",
 }
 
+
 # Keep provider metadata available to direct chat/cv imports without loading
 # every unrelated model family during application registration.
+def aimlapi_endpoint(base_url: str | None) -> str:
+    return base_url or os.getenv("AIMLAPI_API_URL") or FACTORY_DEFAULT_BASE_URL[SupportedLiteLLMProvider.AIMLAPI]
+
+
 _REGISTRY_MODULES = {
     "ChatModel": "chat",
     "CvModel": "cv",

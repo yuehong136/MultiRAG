@@ -168,7 +168,13 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
             # A saved connection can expose only IDs with inferred types and default
             # limits. Preserve curated registrations on a match. The original
             # new-connection discovery contract still prefers the live declaration.
-            if preserve_presets and item.model_name in merged:
+            if provider_name == "aimlapi.com" and (preset := merged.get(item.model_name)):
+                # Live endpoint rows carry modalities but omit the tool declaration.
+                item.model_types = list(dict.fromkeys([*item.model_types, *preset.model_types]))
+                item.features = list(dict.fromkeys([*item.features, *preset.features]))
+                item.is_tools = "is_tools" in item.features
+                item.max_tokens = max(item.max_tokens, preset.max_tokens)
+            elif preserve_presets and item.model_name in merged:
                 continue
             merged[item.model_name] = item
     return sorted(merged.values(), key=lambda item: item.model_name)

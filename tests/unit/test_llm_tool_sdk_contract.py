@@ -294,6 +294,7 @@ def test_flash_choice_respects_turns_and_explicit_tool_policy() -> None:
         pytest.param("LocalAI", "local-chat", id="LocalAI"),
         pytest.param("ModelScope", "local-chat", id="ModelScope"),
         pytest.param("TokenHub", "gpt-4o-mini", id="TokenHub"),
+        pytest.param("aimlapi.com", "openai/gpt-4o", id="AIMLAPI"),
         ("OpenAI", "test-model"),
         ("Tongyi-Qianwen", "qwen-flash"),
         ("GiteeAI", "Qwen3"),
@@ -353,7 +354,7 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
         assert len(loopback_llm.requests) == 2
         assert [msg["role"] for msg in loopback_llm.requests[1]["messages"]] == ["user", "assistant", "tool", "tool"]
         assert all(item["type"] == "function" for item in loopback_llm.requests[0]["tools"])
-        if factory in {"Tencent Hunyuan", "XunFei Spark", "TokenPony", "TokenHub", "OrcaRouter"}:
+        if factory in {"Tencent Hunyuan", "XunFei Spark", "TokenPony", "TokenHub", "OrcaRouter", "aimlapi.com"}:
             assert loopback_llm.authorized == [True, True]
             assert loopback_llm.paths == ["/v1/chat/completions"] * 2
             assert [body["model"] for body in loopback_llm.requests] == [model_name] * 2
@@ -463,6 +464,7 @@ async def test_qwen3_choice_reaches_dashscope_http(loopback_llm: Any, stream: bo
         ("Tongyi-Qianwen", "qwen3.5-plus", {"thinking": "enabled"}, True),
         ("Tongyi-Qianwen", "qwen-vl-v1", {}, None),
         ("HuaweiCloud", "qwen2.5-vl-72b", {}, None),
+        ("aimlapi.com", "openai/gpt-4o", {}, None),
     ],
 )
 async def test_provider_vision_uses_registered_chat_endpoint(loopback_llm: Any, provider: str, name: str, options: dict[str, Any], expected: bool | None, stream: bool) -> None:
