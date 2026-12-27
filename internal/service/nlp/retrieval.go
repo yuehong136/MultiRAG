@@ -450,10 +450,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 		req.Highlight = func() *bool { v := false; return &v }()
 	}
 	filters := req.GetFilters()
-	pg := req.Page - 1
-	if pg < 0 {
-		pg = 0
-	}
+	pg := max(req.Page-1, 0)
 	topk := req.Top
 	if topk <= 0 {
 		topk = 1024

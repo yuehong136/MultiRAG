@@ -217,10 +217,7 @@ func (o *SplitOperator) splitByLength(text string) []ChunkData {
 		chunkSize = defaultLengthChunkSize
 	}
 
-	overlap := o.overlap
-	if overlap < 0 {
-		overlap = 0
-	}
+	overlap := max(o.overlap, 0)
 	if overlap >= chunkSize {
 		overlap = chunkSize - 1
 	}
