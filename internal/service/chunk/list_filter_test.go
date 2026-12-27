@@ -269,6 +269,9 @@ func TestChunkListKeywordWindowAndWeightedText(t *testing.T) {
 		if !ok || match.MatchingText != "padded query" || match.TopN != 10 {
 			t.Fatalf("match: %+v", search.MatchExprs)
 		}
+		if (match.ExtraOptions["filter_only"] == true) != (kind == engine.EngineInfinity) {
+			t.Fatalf("unexpected list match mode for %s: %v", kind, match.ExtraOptions)
+		}
 		blank := *req
 		blank.Keywords = " \t\n "
 		if _, err := svc.List(t.Context(), &blank, "actor"); err != nil || len(store.searches[len(store.searches)-1].MatchExprs) != 0 {

@@ -145,6 +145,7 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 	}
 	hasTextMatch := false
 	hasVectorMatch := false
+	var filterParts []string
 	var matchText *types.MatchTextExpr
 	var matchDense *types.MatchDenseExpr
 	var fusionExpr *types.FusionExpr
@@ -155,6 +156,17 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 			}
 			switch e := expr.(type) {
 			case *types.MatchTextExpr:
+				if e.ExtraOptions["filter_only"] == true {
+					if !req.IncludeUnavailable || memory != "" || isSkillIndex || len(req.MatchExprs) != 1 {
+						return nil, fmt.Errorf("full-text filter requires a standalone administrative chunk query")
+					}
+					clause, err := chunkListTextFilter(e)
+					if err != nil {
+						return nil, err
+					}
+					filterParts = append(filterParts, clause)
+					continue
+				}
 				hasTextMatch = true
 				matchText = e
 			case *types.MatchDenseExpr:
@@ -194,8 +206,6 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 	if hasVectorMatch && matchDense != nil && matchDense.VectorColumnName != "" {
 		outputColumns = append(outputColumns, matchDense.VectorColumnName)
 	}
-
-	var filterParts []string
 
 	if memory == "" && !isSkillIndex && !explicitVisibility {
 		filterParts = append(filterParts, "available_int=1")
@@ -523,6 +533,27 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 		Chunks: allResults,
 		Total:  totalHits,
 	}, nil
+}
+
+// A document list needs the full count and a stable sort before pagination.
+// Preserve the same full-text indexes and minimum match as ranked search.
+func chunkListTextFilter(match *types.MatchTextExpr) (string, error) {
+	if len(match.Fields) == 0 || strings.TrimSpace(match.MatchingText) == "" {
+		return "", fmt.Errorf("full-text filter requires fields and keywords")
+	}
+	fields := make([]string, len(match.Fields))
+	for i, name := range match.Fields {
+		fields[i] = convertMatchingField(name)
+	}
+	indexes, err := filterLiteral(strings.Join(fields, ","))
+	if err != nil {
+		return "", err
+	}
+	term, err := filterLiteral(match.MatchingText)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("filter_fulltext(%s, %s, 'minimum_should_match=30%%')", indexes, term), nil
 }
 
 // infinityDenseOptions keeps explicit fusion's dense candidates independent of
