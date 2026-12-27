@@ -7,10 +7,24 @@
     "chat": "chat/completions",
     "models": "models",
     "embedding": "embeddings",
+    "asr": "audio/transcriptions",
+    "tts": "audio/speech",
     "ocr": "ocr"
   },
   "class": "mistral",
   "models": [
+    {
+      "name": "voxtral-mini-latest",
+      "model_types": [
+        "asr"
+      ]
+    },
+    {
+      "name": "voxtral-mini-tts-2603",
+      "model_types": [
+        "tts"
+      ]
+    },
     {
       "name": "mistral-large-latest",
       "max_tokens": 128000,

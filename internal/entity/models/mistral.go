@@ -23,6 +23,13 @@ func NewMistralModel(urls map[string]string, suffix URLSuffix) *MistralModel {
 
 func (m *MistralModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	api = api.withContext(ctx)
+	if len(texts) > 0 {
+		local, _, err := mistralAPI(api)
+		if err != nil {
+			return nil, err
+		}
+		api = local
+	}
 
 	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{dimensionField: "output_dimension"})
 }

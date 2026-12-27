@@ -208,11 +208,11 @@ func TestNewProviderCancellationAndUnsupported(t *testing.T) {
 			if _, ok := d.(OCRDriver); ok != (provider == "Mistral") {
 				t.Fatal("OCR capability mismatch")
 			}
-			if _, ok := d.(ASRDriver); ok {
-				t.Fatal("invented ASR")
+			if _, ok := d.(ASRDriver); ok != (provider == "Mistral") {
+				t.Fatal("ASR capability mismatch")
 			}
-			if _, ok := d.(TTSDriver); ok {
-				t.Fatal("invented TTS")
+			if _, ok := d.(TTSDriver); ok != (provider == "Mistral") {
+				t.Fatal("TTS capability mismatch")
 			}
 		})
 	}

@@ -129,7 +129,11 @@ func (m *MistralModel) ocr(name *string, content []byte, fileURL string, api *AP
 	if fileURL == "" {
 		fileURL = "data:" + http.DetectContentType(content) + ";base64," + base64.StdEncoding.EncodeToString(content)
 	}
-	local, cancel := modelLongOpConfig(requestContext(api), api)
+	auth, _, err := mistralAPI(api)
+	if err != nil {
+		return nil, err
+	}
+	local, cancel := modelLongOpConfig(requestContext(api), auth)
 	defer cancel()
 	resp, err := mediaJSONRequest(m.httpClient, m.BaseURL, m.URLSuffix.OCR, local, map[string]any{"model": *name, "document": map[string]string{"type": "document_url", "document_url": fileURL}}, "")
 	if err != nil {
