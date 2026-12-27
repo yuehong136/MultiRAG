@@ -1065,3 +1065,34 @@ def test_parent_child_fields_round_trip_without_stale_values(contracts: dict[str
     response = request_api(env, "PUT", path, credential=env["keys"][1], payload={"parser_config": {"enable_children": True}})
     assert response.status_code in (403, 404) or response.json()["code"] != 0
     assert stored(env, identifier) == before
+
+
+def test_pipeline_metadata_preserves_omissions_and_explicit_empty_values(existing_pipeline: tuple[dict[str, Any], str, str]) -> None:
+    env, dataset, pipeline_id = existing_pipeline
+    path = f"/datasets/{dataset}"
+    metadata: dict[str, Any] = {"metadata": [{"key": "topic", "type": "string"}], "built_in_metadata": [{"key": "title"}], "enable_metadata": True}
+    disabled = {"metadata": [], "built_in_metadata": [], "enable_metadata": False}
+    for patch, expected in [
+        (metadata, metadata),
+        ({"Parser": {"pdf": {"remove_toc": True}}}, metadata),
+        ({"enable_metadata": False}, {**metadata, "enable_metadata": False}),
+        (disabled, disabled),
+        ({"Parser": {"pdf": {"remove_toc": False}}}, disabled),
+    ]:
+        saved = api(env, "PUT", path, {"pipeline_id": pipeline_id, "parser_config": patch})["data"]
+        read = api(env, "GET", path)["data"]
+        with Session(env["engine"]) as reader:
+            row = reader.get_one(Knowledgebase, dataset)
+            assert row.pipeline_id == pipeline_id
+            assert row.parser_config == saved["parser_config"] == read["parser_config"]
+            assert {name: row.parser_config[name] for name in expected} == expected
+            if "Parser" in patch:
+                assert row.parser_config["Parser"]["pdf"]["remove_toc"] is patch["Parser"]["pdf"]["remove_toc"]
+    for selected in ("", pipeline_id):
+        api(env, "PUT", path, {"pipeline_id": selected})
+        retained = stored(env, dataset)["parser_config"]
+        assert {name: retained[name] for name in disabled} == disabled
+    before = sql_state(env)
+    denied = request_api(env, "PUT", path, credential=env["keys"][1], payload={"parser_config": metadata})
+    assert denied.status_code == 200 and denied.json()["code"] != 0
+    assert sql_state(env) == before
