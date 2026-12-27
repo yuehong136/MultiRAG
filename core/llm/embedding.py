@@ -39,7 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
 from api.utils.file_utils import get_home_cache_dir
 from common import settings
 from common.exceptions import ModelException
-from common.token_utils import num_tokens_from_string, total_token_count_from_response, truncate
+from common.token_utils import chat_tokens_from_response, num_tokens_from_string, total_token_count_from_response, truncate
 from common.url_utils import append_path_segment, ensure_api_version
 from common.volc_auth import decode_volc_key
 from core.llm import HUNYUAN_URLS, aimlapi_endpoint
@@ -166,11 +166,14 @@ class Base(ABC):
         return _validated_embedding_vectors(vectors, len(texts)), tokens
 
     @staticmethod
-    def _openai_http_embeddings(response: requests.Response, count: int) -> tuple[list[Any], int]:
+    def _openai_http_embeddings(response: requests.Response, count: int, *, check_code: bool = False) -> tuple[list[Any], int]:
         try:
             _raise_model_exception_if_failed(response)
             res = response.json()
-            return [item["embedding"] for item in _ordered_embedding_entries(res["data"], count)], total_token_count_from_response(res)
+            if check_code and (res.get("error") or res.get("code") not in (None, 0, "0")):
+                raise ModelException("Embedding provider returned an error")
+            usage = chat_tokens_from_response(res)
+            return [item["embedding"] for item in _ordered_embedding_entries(res["data"], count)], int(usage) if usage.calls else total_token_count_from_response(res)
         except ModelException:
             raise
         except Exception:
@@ -1030,7 +1033,7 @@ class SILICONFLOWEmbed(Base):
             "content-type": "application/json",
             "authorization": f"Bearer {key}",
         }
-        self.base_url = base_url
+        self.base_url = append_path_segment(base_url, "embeddings") if base_url.rstrip("/").endswith("/v1") else base_url
         self.model_name = model_name
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
@@ -1045,7 +1048,15 @@ class SILICONFLOWEmbed(Base):
         if self.model_name in {"BAAI/bge-large-zh-v1.5", "BAAI/bge-large-en-v1.5"}:
             cleaned = [truncate(text, 256) for text in cleaned]
         response = _post_embedding(self.base_url, headers=self.headers, json={"model": self.model_name, "input": cleaned, "encoding_format": "float"})
-        return self._openai_http_embeddings(response, len(batch))
+        return self._openai_http_embeddings(response, len(batch), check_code=self._FACTORY_NAME == "HuaweiCloud")
+
+
+class HuaweiCloudEmbed(SILICONFLOWEmbed):
+    _FACTORY_NAME = "HuaweiCloud"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        endpoint = ensure_api_version((base_url or "https://api.modelarts-maas.com").rstrip("/").removesuffix("/embeddings"))
+        super().__init__(key.strip().removeprefix("Bearer ").strip(), model_name, append_path_segment(endpoint, "embeddings"))
 
 
 class ReplicateEmbed(Base):

@@ -733,6 +733,23 @@ class _ToolChatClient(Protocol):
 
 class Base(_AsyncToolChat):
     _use_openai_clients = True
+    _request_stream_usage = False
+    _require_finish_reason = False
+
+    def _set_stream_usage(self, options: dict[str, Any]) -> None:
+        if self._request_stream_usage:
+            options["stream_options"] = {**(options.get("stream_options") or {}), "include_usage": True}
+
+    async def _stream_chunks(self, response: Any) -> AsyncIterator[Any]:
+        # The compatible client consumes [DONE] itself. At the Volc endpoint
+        # closing the socket without a final choice must not commit partial tools.
+        finished = False
+        async for chunk in response:
+            if self._require_finish_reason and chunk.choices and chunk.choices[0].finish_reason:
+                finished = True
+            yield chunk
+        if self._require_finish_reason and not finished:
+            raise ValueError("Incomplete model stream")
 
     def __init__(self, key: Any, model_name: str, base_url: str | None, **kwargs: Any) -> None:
         if self._use_openai_clients:
@@ -779,11 +796,12 @@ class Base(_AsyncToolChat):
             request_kwargs["stop"] = stop
 
         request_kwargs = _chat_template_request_options({**request_kwargs, "chat_template_kwargs": kwargs.get("chat_template_kwargs")})
+        self._set_stream_usage(request_kwargs)
         response = await self.async_client.chat.completions.create(**request_kwargs)
 
         usage = kwargs.get("_usage") or _StreamUsage()
         async with response:
-            async for resp in response:
+            async for resp in self._stream_chunks(response):
                 usage.observe(resp)
                 if not resp.choices:
                     continue
@@ -865,12 +883,13 @@ class Base(_AsyncToolChat):
         options = _chat_template_request_options({**conf, "chat_template_kwargs": chat_template_kwargs})
         if stream:
             options["stream"] = True
+            self._set_stream_usage(options)
         if allow_tools:
             options.update(tools=self.tools, tool_choice="auto")
         response = await self._tool_client().chat.completions.create(model=self.model_name, messages=history, **options)
         if stream:
             async with response:
-                yield response
+                yield self._stream_chunks(response) if self._require_finish_reason else response
         else:
             yield response
 
@@ -1148,6 +1167,7 @@ class HuaweiCloudChat(Base):
 
 
 class QiniuChat(Base):
+    _request_stream_usage = True
     _FACTORY_NAME = "Qiniu"
     # Qiniu exposes two different wire formats on the same chat endpoint.
     _BOOLEAN_THINKING = {
@@ -1224,12 +1244,33 @@ class JinaChat(Base):
 
 
 class VolcEngineChat(Base):
+    _request_stream_usage = True
+    _require_finish_reason = True
     _FACTORY_NAME = "VolcEngine"
 
     def __init__(self, key: str, model_name: str, base_url: str | None = "https://ark.cn-beijing.volces.com/api/v3", **kwargs: Any) -> None:
         base_url = base_url if base_url else "https://ark.cn-beijing.volces.com/api/v3"
         ark_api_key, model_name, _payload = decode_volc_key(key, model_name)
         super().__init__(ark_api_key, model_name, base_url, **kwargs)
+
+    def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
+        mode = thinking_type_from_config(gen_conf)
+        if isinstance(gen_conf.get("thinking"), bool):
+            mode = "enabled" if gen_conf["thinking"] else "disabled"
+        options = super()._clean_conf(gen_conf)
+        if mode is None:
+            return options
+        if mode == "enabled":
+            effort = str(gen_conf.get("reasoning_effort") or "medium").lower()
+            if effort in ("none", "minimal"):
+                mode, effort = "disabled", "minimal"
+            elif effort in ("auto", "default"):
+                effort = "medium"
+            elif effort not in ("low", "medium", "high", "xhigh", "max"):
+                raise ValueError("Invalid VolcEngine reasoning effort")
+            options["reasoning_effort"] = effort
+        options["extra_body"] = {"thinking": {"type": mode}}
+        return options
 
 
 class MistralChat(Base):
@@ -1262,7 +1303,7 @@ class MistralChat(Base):
                 ans += LENGTH_NOTIFICATION_CN
             else:
                 ans += LENGTH_NOTIFICATION_EN
-        return ans, total_token_count_from_response(response)
+        return ans, chat_tokens_from_response(response)
 
     def chat_streamly(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> Iterator[str | int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
@@ -1270,14 +1311,15 @@ class MistralChat(Base):
             history.insert(0, {"role": "system", "content": system})
         gen_conf = self._clean_conf(gen_conf)
         ans = ""
-        total_tokens = 0
+        usage = _StreamUsage()
         try:
             response = self.client.chat_stream(model=self.model_name, messages=history, **gen_conf, **kwargs)
             for resp in response:
+                usage.observe(resp)
                 if not resp.choices or not resp.choices[0].delta.content:
                     continue
                 ans = resp.choices[0].delta.content
-                total_tokens += 1
+                usage.count_content(resp, ans)
                 if resp.choices[0].finish_reason == "length":
                     if is_chinese(ans):
                         ans += LENGTH_NOTIFICATION_CN
@@ -1288,7 +1330,7 @@ class MistralChat(Base):
         except openai.APIError as e:
             yield ans + "\n**ERROR**: " + str(e)
 
-        yield total_tokens
+        yield usage.total()
 
 
 class LmStudioChat(Base):

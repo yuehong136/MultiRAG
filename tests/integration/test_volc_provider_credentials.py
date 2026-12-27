@@ -13,8 +13,9 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import event, func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session, sessionmaker
 
 from api.db.db_models import TenantModel, TenantModelInstance
 from api.db.joint_services.tenant_model_service import get_model_config_by_id
@@ -51,8 +52,25 @@ def provider_http() -> Iterator[tuple[str, list[tuple[str, str, str]]]]:
         def do_POST(self) -> None:
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append((self.path, self.headers["Authorization"], payload["model"]))
+            if payload.get("stream") and payload["model"] == "count-chat":
+                if payload.get("stream_options", {}).get("include_usage") is not True:
+                    self.send_error(400)
+                    return
+                base = {"model": "count-chat", "object": "chat.completion.chunk", "id": "usage", "created": 1}
+                chunks = [
+                    {"choices": [{"index": 0, "delta": {"content": "paid answer"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}},
+                    {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8}},
+                ]
+                stream = "".join("data: " + json.dumps({**base, **entry}) + "\n\n" for entry in chunks)
+                body = (stream + "data: [DONE]\n\n").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path.endswith("/embeddings/multimodal"):
-                data = {"data": {"embedding": [0.25, 0.75]}, "usage": {"total_tokens": 0}}
+                data = {"data": {"embedding": [0.25, 0.75]}, "usage": {"total_tokens": 7 if payload["model"] == "count-embedding" else 0}}
             else:
                 data = {
                     "id": "fixture",
@@ -156,3 +174,52 @@ def test_verify_atomic_create_and_registered_bundle_share_key_semantics(http: tu
         assert reader.scalar(select(func.count()).select_from(TenantModel)) == 3
         assert reader.scalar(select(func.count()).select_from(TenantModel)) == 3
         assert all(tokens == 0 for tokens in reader.scalars(select(TenantModel.used_tokens)))
+
+
+def test_registered_stream_and_multimodal_embedding_charge_once_per_call(http: tuple[Any, ...], provider_http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, owner, engine, _module = http
+    base, seen = provider_http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "VolcEngine", "llm": []}])
+    monkeypatch.setattr(provider_verification, "verify_model", REAL_VERIFY_MODEL)
+    monkeypatch.setattr("api.db.services.tenant_llm_service.db_connection", sessionmaker(bind=engine))
+    expected = {}
+    for capability in ("chat", "embedding"):
+        name = "count-" + capability
+        instance = {
+            "instance_name": name,
+            "api_key": "fixture-ark",
+            "base_url": base,
+            "region": "cn-beijing",
+            "model_ids": [],
+            "custom_model": {"model_name": name, "model_types": [capability], "max_tokens": 8192},
+        }
+        created = client.post("/api/v1/providers/VolcEngine/instances", json=instance)
+        assert created.status_code == 200 and created.json()["code"] == 0
+        identifier = client.get(f"/api/v1/providers/VolcEngine/instances/{name}/models").json()["data"]["items"][0]["id"]
+        with Session(engine) as reader:
+            config = get_model_config_by_id(reader, identifier, tenant_id=owner, model_type=capability)
+            bundle = LLMBundle(reader, owner, config, max_retries=0)
+            bundle.db = None
+            assert reader.scalar(select(TenantModel.used_tokens).where(TenantModel.id == identifier)) == 0
+
+        async def infer() -> None:
+            usage_engine = create_async_engine(engine.url)
+            event.listen(usage_engine.sync_engine, "before_cursor_execute", engine._provider_reserve)
+            monkeypatch.setattr("api.db.services.tenant_llm_service.async_session_factory", async_sessionmaker(usage_engine))
+            try:
+                if capability == "chat":
+                    replies = [part async for part in bundle.async_chat_streamly("", [{"role": "user", "content": "hello"}], {})]
+                    assert replies[-1] == "paid answer"
+                else:
+                    vectors, tokens = bundle.encode(["first", "second"])
+                    assert vectors.tolist() == [[0.25, 0.75], [0.25, 0.75]] and tokens == 14
+            finally:
+                await bundle.aclose()
+                await usage_engine.dispose()
+
+        before = len(seen)
+        asyncio.run(infer())
+        assert len(seen) - before == (1 if capability == "chat" else 2)
+        expected[identifier] = 8 if capability == "chat" else 14
+        with Session(engine) as reader:
+            assert dict(reader.execute(select(TenantModel.id, TenantModel.used_tokens)).all()) == expected
