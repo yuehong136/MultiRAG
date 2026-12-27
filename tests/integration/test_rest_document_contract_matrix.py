@@ -728,8 +728,7 @@ def test_upload_link_failure_rolls_back_only_failed_document(rest_documents: dic
     assert state["objects"] == {f"{dataset}/first.txt": b"abc", f"{dataset}/last.txt": b"abc"}
 
 
-@pytest.mark.external_consumer
-def test_web_partial_upload_retries_only_unconfirmed_files(rest_documents: dict[str, Any]) -> None:
+def _document_web_consumer(env: dict[str, Any], filename: str, **selection: str) -> dict[str, Any]:
     import json
     import os
     import subprocess
@@ -737,22 +736,41 @@ def test_web_partial_upload_retries_only_unconfirmed_files(rest_documents: dict[
 
     from tests.support.web_consumer import pinned_web_checkout, tsx_runner
 
-    env = rest_documents
     checkout, sha = pinned_web_checkout()
-    script = Path(__file__).resolve().parents[1] / "support/document_upload_web_consumer.mts"
+    script = Path(__file__).resolve().parents[1] / "support" / filename
     env["journal"].event("borrow-web-consumer", checkout=str(checkout), script=str(script), sha=sha)
     token = env["jwt"][0]
     result = subprocess.run(
         [str(tsx_runner(checkout)), "--tsconfig", str(checkout / "tsconfig.app.json"), str(script)],
         cwd=checkout,
         env=os.environ,
-        input=json.dumps({"base": env["base"], "token": token, "dataset": env["datasets"][0]}),
+        input=json.dumps({"base": env["base"], "token": token, "dataset": env["datasets"][0], **selection}),
         capture_output=True,
         text=True,
         timeout=60,
     )
     assert result.returncode == 0, result.stderr.replace(token, "[redacted]")[-1500:]
-    receipt = json.loads(result.stdout.splitlines()[-1])
+    return json.loads(result.stdout.splitlines()[-1])
+
+
+@pytest.mark.external_consumer
+def test_web_delete_rejects_mixed_selection_and_counts_unique_documents(rest_documents: dict[str, Any]) -> None:
+    env = rest_documents
+    target, keep = upload(env, ["target.txt", "keep.txt"])
+    receipt = _document_web_consumer(env, "document_delete_web_consumer.mts", target=target["id"], keep=keep["id"])
+    assert receipt["codes"] == [102, 0, 102]
+    rows = documents(env)
+    assert set(rows) == {keep["id"]}
+    stored = rows[keep["id"]]
+    assert read_object(env["storage"], env["bucket"], f"{stored['kb_id']}/{stored['location']}") == b"contents: keep.txt"
+    assert len(snapshot(env)["objects"]) == 1
+    env["journal"].event("web-delete-readback", codes=receipt["codes"], kept=keep["id"], deleted=target["id"])
+
+
+@pytest.mark.external_consumer
+def test_web_partial_upload_retries_only_unconfirmed_files(rest_documents: dict[str, Any]) -> None:
+    env = rest_documents
+    receipt = _document_web_consumer(env, "document_upload_web_consumer.mts")
     rows = documents(env)
     assert set(rows) == {receipt["id"]}
     stored = rows[receipt["id"]]
