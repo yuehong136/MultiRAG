@@ -242,7 +242,7 @@ func (s *ChatChannelService) UpdateChatChannel(ctx context.Context, userID, chan
 	updated, err := s.chatChannelDAO.GetByID(ctx, dao.DB, channelID, channel.TenantID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, common.CodeDataError, errors.New("Can't find this chat channel!")
+			return nil, common.CodeDataError, errors.New("can't find this chat channel")
 		}
 		return nil, common.CodeServerError, err
 	}

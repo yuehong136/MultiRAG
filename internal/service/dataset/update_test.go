@@ -13,6 +13,15 @@ import (
 	coresvc "multirag/internal/service"
 )
 
+func TestDatasetUpdateAmbiguousParser(t *testing.T) {
+	parser, pipeline := "naive", "canvas"
+	req := coresvc.UpdateDatasetRequest{ParserID: &parser, PipelineID: &pipeline}
+	got, code, err := new(DatasetService).UpdateDataset(t.Context(), "kb", "owner", req, nil)
+	if err == nil || err.Error() != "mutually exclusive" || code != common.CodeDataError || got != nil {
+		t.Fatalf("ambiguous update: %#v %v %v", got, code, err)
+	}
+}
+
 func TestDatasetUpdateExtensionPrecedence(t *testing.T) {
 	zero := float64(0)
 	got, err := coresvc.NormalizeDatasetUpdateExt(coresvc.UpdateDatasetRequest{VectorSimilarityWeight: &zero, Ext: map[string]any{"vector_similarity_weight": 0.7, "similarity_threshold": 0.2}})

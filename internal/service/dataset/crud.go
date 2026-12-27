@@ -508,15 +508,15 @@ func (s *DatasetService) GetDataset(ctx context.Context, datasetID, userID strin
 		return nil, common.CodeForbidden, coresvc.ErrDatasetAccessDenied
 	}
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("Database operation failed")
+		return nil, common.CodeServerError, errors.New("database operation failed")
 	}
 	size, err := s.documentDAO.SumSizeByDatasetID(ctx, datasetID)
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("Database operation failed")
+		return nil, common.CodeServerError, errors.New("database operation failed")
 	}
-	connectors, err := s.connectorDAO.ListByDatasetID(ctx, datasetID, kb.TenantID)
+	connectors, err := s.connectorDAO.ListByDatasetID(ctx, dao.DB, datasetID, kb.TenantID)
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("Database operation failed")
+		return nil, common.CodeServerError, errors.New("database operation failed")
 	}
 	data := datasetToMap(kb)
 	data["size"], data["connectors"] = size, datasetConnectorsOrEmpty(connectors)

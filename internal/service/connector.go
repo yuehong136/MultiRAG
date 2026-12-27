@@ -58,12 +58,12 @@ type ListConnectorsResponse struct {
 
 // ListConnectors lists the caller's personal sources. Team membership is
 // checked separately for an authorized detail request or dataset binding.
-func (s *ConnectorService) ListConnectors(userID string) (*ListConnectorsResponse, error) {
+func (s *ConnectorService) ListConnectors(ctx context.Context, userID string) (*ListConnectorsResponse, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
-		return nil, fmt.Errorf("No authorization.")
+		return nil, fmt.Errorf("no authorization")
 	}
-	connectors, err := s.connectorDAO.ListByTenantID(userID)
+	connectors, err := s.connectorDAO.ListByTenantID(ctx, dao.DB, userID)
 	if err != nil {
 		return nil, fmt.Errorf("Unable to list connectors.")
 	}
@@ -76,11 +76,11 @@ func (s *ConnectorService) GetConnector(ctx context.Context, connectorID, userID
 		return nil, common.CodeDataError, fmt.Errorf("connector_id is required")
 	}
 	if userID == "" {
-		return nil, common.CodeAuthenticationError, fmt.Errorf("No authorization.")
+		return nil, common.CodeAuthenticationError, fmt.Errorf("no authorization")
 	}
-	detail, err := s.connectorDAO.GetAccessibleDetail(ctx, connectorID, userID)
+	detail, err := s.connectorDAO.GetAccessibleDetail(ctx, dao.DB, connectorID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, common.CodeAuthenticationError, fmt.Errorf("No authorization.")
+		return nil, common.CodeAuthenticationError, fmt.Errorf("no authorization")
 	}
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to read connector.")
@@ -105,7 +105,7 @@ type CreateConnectorRequest struct {
 // CreateConnector persists configuration without contacting a source or scheduling work.
 func (s *ConnectorService) CreateConnector(ctx context.Context, userID string, req *CreateConnectorRequest) (*dao.ConnectorDetail, common.ErrorCode, error) {
 	if userID == "" {
-		return nil, common.CodeAuthenticationError, fmt.Errorf("No authorization.")
+		return nil, common.CodeAuthenticationError, fmt.Errorf("no authorization")
 	}
 	if req == nil || strings.TrimSpace(req.Name) == "" || !utf8.ValidString(req.Name) || utf8.RuneCountInString(req.Name) > 128 || strings.TrimSpace(req.Source) == "" || !utf8.ValidString(req.Source) || utf8.RuneCountInString(req.Source) > 128 || req.Config == nil {
 		return nil, common.CodeArgumentError, fmt.Errorf("name, source and config are required")
@@ -129,7 +129,7 @@ func (s *ConnectorService) CreateConnector(ctx context.Context, userID string, r
 		delete(config, "rdbms_sync_scopes")
 	}
 	connector := &entity.Connector{ID: utility.GenerateUUID(), TenantID: userID, Name: req.Name, Source: req.Source, Config: config, InputType: "poll", RefreshFreq: refresh, PruneFreq: prune, TimeoutSecs: timeout, Status: "0"}
-	if err := dao.DB.WithContext(ctx).Create(connector).Error; err != nil {
+	if err := s.connectorDAO.Create(ctx, dao.DB, connector); err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to create connector.")
 	}
 	return &dao.ConnectorDetail{ID: connector.ID, TenantID: userID, Name: connector.Name, Source: connector.Source, InputType: connector.InputType, RefreshFreq: refresh, PruneFreq: prune, TimeoutSecs: timeout, Status: connector.Status}, common.CodeSuccess, nil

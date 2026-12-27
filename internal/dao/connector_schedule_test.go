@@ -102,7 +102,7 @@ func TestConnectorImmediateSchedule(t *testing.T) {
 	}
 	link := func(kb string) error {
 		return db.Transaction(func(tx *gorm.DB) error {
-			_, err := NewConnectorDAO().LinkDatasetConnectors(tx, kb, conn.TenantID, []DatasetConnectorLink{{ID: conn.ID, AutoParse: "1"}})
+			_, err := NewConnectorDAO().LinkDatasetConnectors(t.Context(), tx, kb, conn.TenantID, []DatasetConnectorLink{{ID: conn.ID, AutoParse: "1"}})
 			return err
 		})
 	}

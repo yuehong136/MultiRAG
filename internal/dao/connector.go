@@ -43,10 +43,10 @@ type ConnectorListItem struct {
 
 // ListByTenantID list connectors by tenant ID
 // Only selects id, name, source, status fields (matching Python implementation)
-func (dao *ConnectorDAO) ListByTenantID(tenantID string) ([]*ConnectorListItem, error) {
+func (dao *ConnectorDAO) ListByTenantID(ctx context.Context, db *gorm.DB, tenantID string) ([]*ConnectorListItem, error) {
 	var connectors []*ConnectorListItem
 
-	err := DB.Model(&entity.Connector{}).
+	err := db.WithContext(ctx).Model(&entity.Connector{}).
 		Select("id", "name", "source", "status").
 		Where("tenant_id = ?", tenantID).
 		Find(&connectors).Error
@@ -59,9 +59,9 @@ func (dao *ConnectorDAO) ListByTenantID(tenantID string) ([]*ConnectorListItem, 
 }
 
 // GetByID get connector by ID
-func (dao *ConnectorDAO) GetByID(id string) (*entity.Connector, error) {
+func (dao *ConnectorDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.Connector, error) {
 	var connector entity.Connector
-	err := DB.Where("id = ?", id).First(&connector).Error
+	err := db.WithContext(ctx).Where("id = ?", id).First(&connector).Error
 	if err != nil {
 		return nil, err
 	}
@@ -69,18 +69,18 @@ func (dao *ConnectorDAO) GetByID(id string) (*entity.Connector, error) {
 }
 
 // Create create a new connector
-func (dao *ConnectorDAO) Create(connector *entity.Connector) error {
-	return DB.Create(connector).Error
+func (dao *ConnectorDAO) Create(ctx context.Context, db *gorm.DB, connector *entity.Connector) error {
+	return db.WithContext(ctx).Create(connector).Error
 }
 
 // UpdateByID update connector by ID
-func (dao *ConnectorDAO) UpdateByID(id string, updates map[string]interface{}) error {
-	return DB.Model(&entity.Connector{}).Where("id = ?", id).Updates(updates).Error
+func (dao *ConnectorDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
+	return db.WithContext(ctx).Model(&entity.Connector{}).Where("id = ?", id).Updates(updates).Error
 }
 
 // DeleteByID delete connector by ID
-func (dao *ConnectorDAO) DeleteByID(id string) error {
-	return DB.Where("id = ?", id).Delete(&entity.Connector{}).Error
+func (dao *ConnectorDAO) DeleteByID(ctx context.Context, db *gorm.DB, id string) error {
+	return db.WithContext(ctx).Where("id = ?", id).Delete(&entity.Connector{}).Error
 }
 
 // ConnectorDatasetListItem is the public metadata for a linked connector.
@@ -94,13 +94,9 @@ type ConnectorDatasetListItem struct {
 }
 
 // ListByDatasetID reads links only when the connector belongs to the dataset tenant.
-func (dao *ConnectorDAO) ListByDatasetID(ctx context.Context, datasetID, tenantID string) ([]*ConnectorDatasetListItem, error) {
-	return dao.ListByDatasetIDInTx(DB.WithContext(ctx), datasetID, tenantID)
-}
-
-func (dao *ConnectorDAO) ListByDatasetIDInTx(db *gorm.DB, datasetID, tenantID string) ([]*ConnectorDatasetListItem, error) {
+func (dao *ConnectorDAO) ListByDatasetID(ctx context.Context, db *gorm.DB, datasetID, tenantID string) ([]*ConnectorDatasetListItem, error) {
 	connectors := make([]*ConnectorDatasetListItem, 0)
-	err := db.Model(&entity.Connector2Kb{}).
+	err := db.WithContext(ctx).Model(&entity.Connector2Kb{}).
 		Select("connector.id, connector.source, connector.name, t_ai_connector2kb.auto_parse, connector.status").
 		Joins("JOIN t_ai_connectors AS connector ON t_ai_connector2kb.connector_id = connector.id").
 		Where("t_ai_connector2kb.kb_id = ? AND connector.tenant_id = ?", datasetID, tenantID).
@@ -125,11 +121,11 @@ type ConnectorDetail struct {
 
 // GetAccessibleDetail applies the current connector resource access policy in SQL.
 // Unknown IDs and inaccessible tenants both produce gorm.ErrRecordNotFound.
-func (dao *ConnectorDAO) GetAccessibleDetail(ctx context.Context, connectorID, userID string) (*ConnectorDetail, error) {
+func (dao *ConnectorDAO) GetAccessibleDetail(ctx context.Context, db *gorm.DB, connectorID, userID string) (*ConnectorDetail, error) {
 	var detail ConnectorDetail
-	membership := DB.WithContext(ctx).Model(&entity.UserTenant{}).
+	membership := db.WithContext(ctx).Model(&entity.UserTenant{}).
 		Select("1").Where("user_id = ? AND tenant_id = t_ai_connectors.tenant_id AND status = ? AND role IN ?", userID, "1", []string{"owner", "admin", "normal"})
-	err := DB.WithContext(ctx).Model(&entity.Connector{}).
+	err := db.WithContext(ctx).Model(&entity.Connector{}).
 		Select("id", "tenant_id", "name", "source", "input_type", "refresh_freq", "prune_freq", "timeout_secs", "indexing_start", "status").
 		Where("id = ?", connectorID).
 		Where("tenant_id = ? OR EXISTS (?)", userID, membership).
@@ -245,8 +241,8 @@ func createRebuildSyncLog(tx *gorm.DB, connectorID, kbID, taskType string, reind
 }
 
 // ListLogsByConnectorID lists sync logs for one connector with pagination.
-func (dao *ConnectorDAO) ListLogsByConnectorID(ctx context.Context, connectorID, userID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
-	baseQuery := DB.WithContext(ctx).Model(&entity.SyncLogs{}).
+func (dao *ConnectorDAO) ListLogsByConnectorID(ctx context.Context, db *gorm.DB, connectorID, userID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
+	baseQuery := db.WithContext(ctx).Model(&entity.SyncLogs{}).
 		Joins("JOIN t_ai_connectors AS connector ON t_ai_sync_logs.connector_id = connector.id").
 		Joins("JOIN t_ai_connector2kb ON t_ai_sync_logs.connector_id = t_ai_connector2kb.connector_id AND t_ai_sync_logs.kb_id = t_ai_connector2kb.kb_id").
 		Joins("JOIN t_ai_knowledgebases ON t_ai_sync_logs.kb_id = t_ai_knowledgebases.id AND t_ai_knowledgebases.tenant_id = connector.tenant_id").
@@ -302,7 +298,8 @@ type DatasetConnectorLink struct {
 }
 
 // LinkDatasetConnectors syncs connector2kb rows for a dataset.
-func (dao *ConnectorDAO) LinkDatasetConnectors(tx *gorm.DB, kbID, tenantID string, connectors []DatasetConnectorLink) ([]*ConnectorDatasetListItem, error) {
+func (dao *ConnectorDAO) LinkDatasetConnectors(ctx context.Context, tx *gorm.DB, kbID, tenantID string, connectors []DatasetConnectorLink) ([]*ConnectorDatasetListItem, error) {
+	tx = tx.WithContext(ctx)
 	var existing []entity.Connector2Kb
 	if err := tx.Where("kb_id = ?", kbID).Find(&existing).Error; err != nil {
 		return nil, err
@@ -381,5 +378,5 @@ func (dao *ConnectorDAO) LinkDatasetConnectors(tx *gorm.DB, kbID, tenantID strin
 		}
 	}
 
-	return dao.ListByDatasetIDInTx(tx, kbID, tenantID)
+	return dao.ListByDatasetID(ctx, tx, kbID, tenantID)
 }

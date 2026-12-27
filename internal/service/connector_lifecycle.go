@@ -12,7 +12,7 @@ import (
 	"multirag/internal/entity"
 )
 
-var errConnectorDenied = errors.New("No authorization.")
+var errConnectorDenied = errors.New("no authorization")
 
 // accessibleConnector binds active membership to the resource inside the mutation transaction.
 func accessibleConnector(tx *gorm.DB, id, userID string) (*entity.Connector, error) {
@@ -111,7 +111,7 @@ func (s *ConnectorService) ListLog(ctx context.Context, id, userID string, page,
 	if _, code, err := s.GetConnector(ctx, id, userID); err != nil {
 		return nil, 0, code, err
 	}
-	logs, total, err := s.connectorDAO.ListLogsByConnectorID(ctx, id, userID, (page-1)*size, size)
+	logs, total, err := s.connectorDAO.ListLogsByConnectorID(ctx, dao.DB, id, userID, (page-1)*size, size)
 	if err != nil {
 		return nil, 0, common.CodeServerError, fmt.Errorf("Unable to read connector logs.")
 	}
