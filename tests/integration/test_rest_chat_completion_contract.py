@@ -746,3 +746,80 @@ def test_comparison_is_request_local_and_never_writes_session_history(rest_chat_
     ctx.provider["failure"] = True
     failed = ctx.request("POST", "/chat/completions", credential=credential, json=request)
     assert failed.json()["code"] != 0 and ctx.snapshot() == before
+
+
+@pytest.mark.parametrize("credential", ["jwt", "api_key"])
+def test_empty_search_returns_one_answer_across_completion_protocols(rest_chat_contract: RestChatContract, monkeypatch: pytest.MonkeyPatch, credential: str) -> None:
+    from api.db.db_models import Knowledgebase
+    from common import settings
+
+    ctx = rest_chat_contract
+    kb = ctx.datasets["parsed" if credential == "jwt" else "foreign"]
+    with Session(ctx.runtime["engine"]) as db:
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(embd_id=""))
+        db.commit()
+    searches: list[str] = []
+
+    async def empty_search(query: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        assert kwargs["kb_ids"] == [kb]
+        searches.append(query)
+        return {"total": 0, "chunks": [], "doc_aggs": []}
+
+    monkeypatch.setattr(settings.retriever, "retrieval", empty_search)
+    fallback = "No matching passages."
+    config = {"system": "Answer from {knowledge}", "parameters": [{"key": "knowledge"}], "empty_response": fallback, "refine_multiturn": False}
+    chat = ctx.create_chat(credential=credential, dataset_ids=[kb], prompt_config=config)
+    chat_id = chat["id"]
+    initial = ctx.snapshot()
+    question = "What does the document say?"
+    for invalid in (-1, 5, 1.5, "2", [], {}):
+        response = ctx.request("POST", "/chat/completions", credential=credential, json={"chat_id": chat_id, "question": question, "reasoning": invalid})
+        assert response.status_code == 422
+    assert ctx.snapshot() == initial and not ctx.provider["calls"] and not searches
+
+    for stream in (False, True):
+        for legacy in (False, True):
+            body = {"chat_id": chat_id, "question": question, "stream": stream, "legacy": legacy, "reasoning": 0}
+            response = ctx.request("POST", "/chat/completions", credential=credential, json=body)
+            assert response.status_code == 200
+            if stream:
+                events = sse_frames(response)
+                assert events[-1]["data"] is True and all(frame["code"] == 0 for frame in events), events
+                data = events[-2]["data"]
+                assert data["final"] and data["answer"] == (fallback if legacy else "")
+                assert "".join(frame["data"]["answer"] for frame in events[:-2]) == fallback
+            else:
+                result = response.json()
+                assert result["code"] == 0, result
+                data = result["data"]
+                assert data["answer"] == fallback
+            assert not data["reference"]["chunks"]
+            saved = ctx.read_session(data["session_id"])
+            assert saved and saved["message"][-1]["content"] == fallback
+            assert saved["message"][-1]["id"] == data["id"] and saved["reference"][-1] == data["reference"]
+
+        # The OpenAI surface emits only deltas. Its finish frame and usage must
+        # not append the session protocol's full answer a second time.
+        if credential == "api_key":
+            before = ctx.snapshot()
+            payload = {"model": "model", "messages": [{"role": "user", "content": question}], "stream": stream}
+            response = ctx.request("POST", f"/openai/{chat_id}/chat/completions", credential=credential, json=payload)
+            assert response.status_code == 200
+            if stream:
+                frames = sse_frames(response)
+                assert frames[-1] == "[DONE]" and frames[-2]["choices"][0]["finish_reason"] == "stop", frames
+                assert "".join(frame["choices"][0]["delta"].get("content") or "" for frame in frames[:-1]) == fallback
+                usage = frames[-2]["usage"]
+            else:
+                result = response.json()
+                assert result["choices"][0]["message"]["content"] == fallback
+                usage = result["usage"]
+            assert usage["completion_tokens"] == num_tokens_from_string(fallback)
+            assert ctx.snapshot() == before
+    assert len(searches) == (6 if credential == "api_key" else 4)
+    assert not ctx.provider["calls"] and ctx.snapshot()["chats"] == initial["chats"]
+
+    no_fallback = ctx.create_chat(credential=credential, dataset_ids=[kb], prompt_config={**config, "empty_response": ""})
+    response = ctx.request("POST", "/chat/completions", credential=credential, json={"chat_id": no_fallback["id"], "question": question, "stream": False})
+    assert response.json()["data"]["answer"] == "Controlled answer"
+    assert len(ctx.provider["calls"]) == 1
