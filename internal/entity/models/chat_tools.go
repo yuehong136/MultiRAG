@@ -296,22 +296,36 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 	return totalTokens, err
 }
 
+// boundToolNames accepts decoded JSON tool definitions and Eino's typed slice.
+func boundToolNames(tools any) map[string]bool {
+	names := map[string]bool{}
+	add := func(definition map[string]any) {
+		fn, _ := definition["function"].(map[string]any)
+		if name, _ := fn["name"].(string); name != "" {
+			names[name] = true
+		}
+	}
+	switch definitions := tools.(type) {
+	case []map[string]any:
+		for _, definition := range definitions {
+			add(definition)
+		}
+	case []any:
+		for _, entry := range definitions {
+			definition, _ := entry.(map[string]any)
+			add(definition)
+		}
+	}
+	return names
+}
+
 // invokeTools validates the complete batch before any invocation and keeps
 // results in request order even when the session finishes them out of order.
 func invokeTools(ctx context.Context, history []Message, calls []map[string]interface{}, tools any, session ToolCallSession) ([]Message, error) {
 	if session == nil {
 		return nil, fmt.Errorf("tool session is required")
 	}
-	definitions, _ := tools.([]interface{})
-	allowed := map[string]bool{}
-	for _, definition := range definitions {
-		d, _ := definition.(map[string]interface{})
-		f, _ := d["function"].(map[string]interface{})
-		n, _ := f["name"].(string)
-		if n != "" {
-			allowed[n] = true
-		}
-	}
+	allowed := boundToolNames(tools)
 	type invocation struct {
 		id, name string
 		args     map[string]interface{}

@@ -120,7 +120,7 @@ func (m *GiteeModel) ChatWithMessages(modelName string, messages []Message, apiC
 }
 
 func (m *GiteeModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	resetToolStream(chatModelConfig, modelUsage)
+	results := resetToolStream(chatModelConfig, modelUsage)
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil || apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
@@ -215,7 +215,7 @@ func (m *GiteeModel) ChatStreamlyWithSender(modelName string, messages []Message
 			}
 		}
 		return nil
-	}, chatModelConfig, modelUsage)
+	}, results, modelUsage)
 }
 
 // Embed returns indexed embeddings for a list of texts

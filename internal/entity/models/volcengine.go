@@ -173,7 +173,7 @@ func (v *VolcEngine) ChatWithMessages(name string, messages []Message, apiConfig
 }
 
 func (v *VolcEngine) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	resetToolStream(config, modelUsage)
+	results := resetToolStream(config, modelUsage)
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil {
@@ -189,7 +189,7 @@ func (v *VolcEngine) ChatStreamlyWithSender(name string, messages []Message, api
 	}
 	defer resp.Body.Close()
 	decoder := legacyChatDecoder{fragmentedIDs: true}
-	return decoder.stream(resp.Body, apiConfig, config == nil || config.Tools == nil, sender, config, modelUsage)
+	return decoder.stream(resp.Body, apiConfig, config == nil || config.Tools == nil, sender, results, modelUsage)
 }
 
 // Missing modalities are allowed on legacy ID-only inventories. Explicit nulls

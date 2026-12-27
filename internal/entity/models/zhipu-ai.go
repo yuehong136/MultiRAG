@@ -131,7 +131,7 @@ func (z *ZhipuAIModel) historyRequest(apiConfig *APIConfig, body map[string]inte
 }
 
 func (z *ZhipuAIModel) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	resetToolStream(config, modelUsage)
+	results := resetToolStream(config, modelUsage)
 	if modelUsage != nil {
 		modelUsage.RequestID = ""
 	}
@@ -150,7 +150,7 @@ func (z *ZhipuAIModel) ChatStreamlyWithSender(name string, messages []Message, a
 	}
 	defer resp.Body.Close()
 	decoder := legacyChatDecoder{fragmentedIDs: true, strictUsage: true}
-	if err := decoder.stream(resp.Body, apiConfig, false, sender, config, modelUsage); err != nil {
+	if err := decoder.stream(resp.Body, apiConfig, false, sender, results, modelUsage); err != nil {
 		return err
 	}
 	if modelUsage != nil {

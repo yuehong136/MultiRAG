@@ -278,15 +278,10 @@ func (d *openAIChatDriver) ChatWithMessages(name string, messages []Message, api
 }
 
 func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
-	if config != nil {
-		config.UsageResult = nil
-	}
+	results := resetToolStream(config, modelUsage)
 	defer func() {
 		if streamErr != nil {
-			if config != nil {
-				config.UsageResult = nil
-			}
-			(*TokenUsage)(nil).report(modelUsage)
+			resetToolStream(results, modelUsage)
 		}
 	}()
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
@@ -327,7 +322,11 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 		resp.Body = &activeModelStream{ReadCloser: resp.Body, active: active}
 	}
 	if body["tools"] != nil {
-		return readLegacyChatWithTools(resp.Body, apiConfig, false, sender, config, modelUsage)
+		switch d.provider {
+		case "openai", "RAGcon", "xiaomi":
+			return readIndexedToolStream(resp.Body, apiConfig, false, sender, results, modelUsage)
+		}
+		return readLegacyChatWithTools(resp.Body, apiConfig, false, sender, results, modelUsage)
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -369,7 +368,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 		if !receivedAnswer {
 			return fmt.Errorf("openai-compatible: stream returned no text answer")
 		}
-		return finishUsageStream(config, usage, modelUsage, sender)
+		return finishUsageStream(results, usage, modelUsage, sender)
 	}
 	for {
 		data, ok, err := nextOpenAIStreamData(scanner, d.sseEvents)
@@ -522,7 +521,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 
 type openAIToolDelta struct {
 	Type     string `json:"type"`
-	Index    int    `json:"index"`
+	Index    *int   `json:"index"`
 	ID       string `json:"id"`
 	Function struct {
 		Name      string `json:"name"`
@@ -545,6 +544,7 @@ func validateStrictChatFinish(reason *string) error {
 }
 
 type openAIStreamChoice struct {
+	Index        int                `json:"index"`
 	FinishReason *string            `json:"finish_reason"`
 	Delta        *openAIStreamDelta `json:"delta"`
 }

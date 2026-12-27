@@ -293,42 +293,61 @@ class _StreamUsage:
 
 
 class _StreamedCalls:
-    """Join the fragments of each tool call. Later ones may omit its identity, never change it."""
+    """Reassemble indexed deltas without allowing a completed tool identity to change."""
 
-    def __init__(self) -> None:
-        self._slots: dict[int | None, Any] = {}
+    def __init__(self, tools: list[dict[str, Any]]) -> None:
+        self._names = {tool["function"]["name"] for tool in tools}
+        self._slots: dict[int, Any] = {}
         self._choice: int | None = None
         self._conflict = False
 
     def __bool__(self) -> bool:
-        return bool(self._slots)
-
-    def _settle(self, known: Any, value: Any) -> Any:
-        if known and value and known != value:
-            self._conflict = True
-        return known or value
+        return bool(self._slots) or self._conflict
 
     def add(self, choice: int, fragment: Any) -> None:
         if self._choice is None:
             self._choice = choice
-        elif choice != self._choice:
+        index = getattr(fragment, "index", None)
+        if choice != self._choice or not isinstance(index, int) or index < 0 or getattr(fragment, "type", None) not in (None, "", "function"):
             self._conflict = True
-        if fragment.index not in self._slots:
-            # Keep the SDK's own object. History and callbacks read it.
-            fragment.function.arguments = fragment.function.arguments or ""
-            self._slots[fragment.index] = fragment
             return
-        call = self._slots[fragment.index]
-        call.id = self._settle(call.id, fragment.id)
-        call.type = self._settle(getattr(call, "type", None), getattr(fragment, "type", None))
-        if fragment.function is not None:
-            call.function.name = self._settle(call.function.name, fragment.function.name)
-            call.function.arguments += fragment.function.arguments or ""
+        if index not in self._slots:
+            # Keep the SDK's own object. History and callbacks read it.
+            if fragment.function is not None:
+                fragment.function.arguments = fragment.function.arguments or ""
+            self._slots[index] = fragment
+            return
+        call = self._slots[index]
+        name = (call.function.name or "") if call.function is not None else ""
+        # IDs are opaque. Only join distinct parts while the function itself
+        # is still a prefix of a bound name; otherwise a change is ambiguous.
+        partial = name not in self._names and any(bound.startswith(name) for bound in self._names)
+        if fragment.id and fragment.id != call.id:
+            if call.id and not partial:
+                self._conflict = True
+            call.id = (call.id or "") + fragment.id
+        call.type = getattr(call, "type", None) or getattr(fragment, "type", None)
+        if fragment.function is None:
+            return
+        if call.function is None:
+            call.function = fragment.function
+            call.function.arguments = fragment.function.arguments or ""
+            return
+        part = fragment.function.name or ""
+        if part and (part != name or name not in self._names):
+            merged = name + part
+            if not partial or not any(bound.startswith(merged) for bound in self._names):
+                self._conflict = True
+            call.function.name = merged
+        call.function.arguments += fragment.function.arguments or ""
 
     def batch(self) -> list[Any]:
-        if self._conflict:
+        if self._conflict or self._slots.keys() != set(range(len(self._slots))):
             raise ValueError("Conflicting tool call fragments")
-        return list(self._slots.values())
+        ordered = [self._slots[index] for index in range(len(self._slots))]
+        if any(call.function is None or call.function.name not in self._names for call in ordered):
+            raise ValueError("Incomplete or unbound streamed tool name")
+        return ordered
 
 
 class _ToolRun:
@@ -601,7 +620,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
             while True:
                 # Only the unfinished model response is discarded on retry.
                 # Never re-emit even a reasoning fragment already handed out.
-                calls = _StreamedCalls()
+                calls = _StreamedCalls(self.tools)
                 reasoning = text = ""
                 interrupted = False
                 thinking = emitted = answered = False
@@ -677,9 +696,10 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                 yield tokens
                 return
             try:
-                batch = run.prepare(calls.batch(), interrupted=interrupted)
+                ordered = calls.batch()
+                batch = run.prepare(ordered, interrupted=interrupted)
                 if turns is not None:
-                    batch = await turns.keep(turn, SavedChoice.of(text, reasoning, calls.batch()), batch)
+                    batch = await turns.keep(turn, SavedChoice.of(text, reasoning, ordered), batch)
                 for _, name, _, _, error in batch:
                     if error is None:
                         yield self._verbose_tool_use(name, {}, "Running tool...")
