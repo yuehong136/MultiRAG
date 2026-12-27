@@ -54,7 +54,7 @@ func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCh
 		}
 		switch m.inner.ModelDriver.(type) {
 		case *AliyunModel, *HuaweiCloudModel, *QiniuModel, *SiliconFlowModel, *JinaModel,
-			*AI302Model, *AstraflowModel, *AvianModel, *BaichuanModel, *CometAPIModel, *DeepInfraModel,
+			*CoHereModel, *AI302Model, *AstraflowModel, *AvianModel, *BaichuanModel, *CometAPIModel, *DeepInfraModel,
 			*FuturMixModel, *GPUStackModel, *GroqModel, *HuggingFaceModel, *HunyuanModel, *JieKouAIModel,
 			*LMStudioModel, *LocalAIModel, *LongCatModel, *MistralModel, *ModelScopeModel, *N1NModel,
 			*NovitaModel, *NVIDIAModel, *OpenRouterModel, *OrcaRouterModel, *PPIOModel, *StepFunModel,
