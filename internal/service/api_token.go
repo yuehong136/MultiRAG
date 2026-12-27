@@ -17,6 +17,7 @@
 package service
 
 import (
+	"context"
 	"time"
 
 	"multirag/internal/dao"
@@ -38,9 +39,9 @@ type APIKeyResponse struct {
 }
 
 // ListAPIKeys list all API keys for a tenant
-func (s *SystemService) ListAPIKeys(tenantID string) ([]*APIKeyResponse, error) {
+func (s *SystemService) ListAPIKeys(ctx context.Context, tenantID string) ([]*APIKeyResponse, error) {
 	apiTokenDAO := dao.NewAPITokenDAO()
-	keys, err := apiTokenDAO.GetByTenantID(tenantID)
+	keys, err := apiTokenDAO.GetByTenantID(ctx, dao.DB, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +49,7 @@ func (s *SystemService) ListAPIKeys(tenantID string) ([]*APIKeyResponse, error) 
 	responses := make([]*APIKeyResponse, len(keys))
 	for i, key := range keys {
 		if key.Beta == nil || *key.Beta == "" {
-			key, err = apiTokenDAO.BackfillBeta(tenantID, key.Token, utility.GenerateBetaAPIToken())
+			key, err = apiTokenDAO.BackfillBeta(ctx, dao.DB, tenantID, key.Token, utility.GenerateBetaAPIToken())
 			if err != nil {
 				return nil, err
 			}
@@ -65,7 +66,7 @@ type CreateAPIKeyRequest struct {
 }
 
 // CreateAPIKey creates a new API key for a tenant
-func (s *SystemService) CreateAPIKey(tenantID string, req *CreateAPIKeyRequest) (*APIKeyResponse, error) {
+func (s *SystemService) CreateAPIKey(ctx context.Context, tenantID string, req *CreateAPIKeyRequest) (*APIKeyResponse, error) {
 	apiTokenDAO := dao.NewAPITokenDAO()
 
 	// Generate key and beta values
@@ -80,7 +81,7 @@ func (s *SystemService) CreateAPIKey(tenantID string, req *CreateAPIKeyRequest) 
 		Beta:     &betaAPIKey,
 	}
 
-	if err := apiTokenDAO.Create(apiTokenData); err != nil {
+	if err := apiTokenDAO.Create(ctx, dao.DB, apiTokenData); err != nil {
 		return nil, err
 	}
 
@@ -102,8 +103,8 @@ func apiKeyResponse(key *entity.APIToken) *APIKeyResponse {
 }
 
 // DeleteAPIKey deletes an API key by tenant ID and key value
-func (s *SystemService) DeleteAPIKey(tenantID, key string) error {
+func (s *SystemService) DeleteAPIKey(ctx context.Context, tenantID, key string) error {
 	apiTokenDAO := dao.NewAPITokenDAO()
-	_, err := apiTokenDAO.DeleteByTenantIDAndToken(tenantID, key)
+	_, err := apiTokenDAO.DeleteByTenantIDAndToken(ctx, dao.DB, tenantID, key)
 	return err
 }

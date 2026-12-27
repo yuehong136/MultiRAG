@@ -577,7 +577,7 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 	})
 
 	t.Run("tokens independent random values", func(t *testing.T) {
-		response, err := service.NewSystemService().CreateAPIKey("owner", &service.CreateAPIKeyRequest{})
+		response, err := service.NewSystemService().CreateAPIKey(t.Context(), "owner", &service.CreateAPIKeyRequest{})
 		if err != nil {
 			t.Fatal("create token")
 		}

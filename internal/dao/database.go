@@ -17,8 +17,7 @@
 package dao
 
 import (
-	modelModule "multirag/internal/entity/models"
-
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -30,6 +29,7 @@ import (
 
 	"multirag/internal/common"
 	"multirag/internal/entity"
+	modelModule "multirag/internal/entity/models"
 	"multirag/internal/server"
 	"os"
 	"sync"
@@ -49,7 +49,10 @@ var modelProviderManagerMu sync.Mutex
 var modelProviderManager *modelModule.ProviderManager
 
 // ConnectDB opens the configured pool without applying schema migrations.
-func ConnectDB() error {
+func ConnectDB(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	cfg := server.GetConfig()
 	dbCfg := cfg.Database
 
@@ -69,9 +72,11 @@ func ConnectDB() error {
 		NowFunc: func() time.Time {
 			return time.Now().Local()
 		},
-		TranslateError: true,
+		TranslateError:       true,
+		DisableAutomaticPing: true,
 	}
 
+	var pool *gorm.DB
 	var err error
 	switch dbCfg.Driver {
 	case "postgres", "postgresql":
@@ -79,14 +84,14 @@ func ConnectDB() error {
 		if err != nil {
 			return err
 		}
-		DB, err = gorm.Open(postgres.Open(dsn), gormConfig)
+		pool, err = gorm.Open(postgres.Open(dsn), gormConfig)
 		if err != nil {
 			return fmt.Errorf("failed to connect postgres database: %w", err)
 		}
 	case "mysql", "":
 		dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=%s&parseTime=True&loc=Local",
 			dbCfg.Username, dbCfg.Password, dbCfg.Host, dbCfg.Port, dbCfg.Database, dbCfg.Charset)
-		DB, err = gorm.Open(mysql.Open(dsn), gormConfig)
+		pool, err = gorm.Open(mysql.Open(dsn), gormConfig)
 		if err != nil {
 			return fmt.Errorf("failed to connect mysql database: %w", err)
 		}
@@ -95,31 +100,35 @@ func ConnectDB() error {
 	}
 
 	// Get general database object sql.DB
-	sqlDB, err := DB.DB()
+	sqlDB, err := pool.DB()
 	if err != nil {
 		return fmt.Errorf("failed to get database instance: %w", err)
 	}
 
+	if err := sqlDB.PingContext(ctx); err != nil {
+		return errors.Join(fmt.Errorf("ping database: %w", err), sqlDB.Close())
+	}
 	// Set connection pool
 	sqlDB.SetMaxIdleConns(10)
 	sqlDB.SetMaxOpenConns(100)
 	sqlDB.SetConnMaxLifetime(time.Hour)
+	DB = pool
 
 	return nil
 }
 
 // InitDB always seeds templates and loads providers. Only explicit startup migrations may issue DDL.
-func InitDB(migrateDB bool) error {
-	if err := ConnectDB(); err != nil {
+func InitDB(ctx context.Context, migrateDB bool) error {
+	if err := ConnectDB(ctx); err != nil {
 		return err
 	}
 	if migrateDB {
-		if err := migrateDatabase(); err != nil {
+		if err := migrateDatabase(ctx); err != nil {
 			return err
 		}
 		common.Info("Database schema migrated successfully")
 	}
-	if err := SeedCanvasTemplates(DB); err != nil {
+	if err := SeedCanvasTemplates(ctx, DB); err != nil {
 		return fmt.Errorf("seed canvas templates: %w", err)
 	}
 	common.Info("Database connected successfully")
@@ -132,12 +141,16 @@ func InitDB(migrateDB bool) error {
 	return nil
 }
 
-func migrateDatabase() error {
-	if DB.Dialector.Name() == "postgres" {
+func migrateDatabase(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db := DB.WithContext(ctx)
+	if db.Dialector.Name() == "postgres" {
 		// Detect Python-owned databases before the first DDL, even if search_path
-		// points to a different schema. A separate schema is not an independent DB.
+		// points to a different schema. A separate schema is not an independent db.
 		var managed bool
-		if err := DB.Raw(`SELECT EXISTS (
+		if err := db.Raw(`SELECT EXISTS (
             SELECT FROM pg_catalog.pg_tables
             WHERE tablename IN ('alembic_version', 't_ai_tenant_model_providers')
         )`).Scan(&managed).Error; err != nil {
@@ -146,7 +159,7 @@ func migrateDatabase() error {
 		if managed {
 			return fmt.Errorf("--migrate requires an independent Go database; Python schema detected")
 		}
-		if err := checkSkillOwnership(DB); err != nil {
+		if err := checkSkillOwnership(db); err != nil {
 			return err
 		}
 	}
@@ -199,23 +212,26 @@ func migrateDatabase() error {
 	}
 
 	// Bootstrap a missing channel table, but never remigrate Python's managed schema.
-	if DB.Dialector.Name() == "postgres" && !DB.Migrator().HasTable(&entity.ChatChannel{}) {
+	if db.Dialector.Name() == "postgres" && !db.Migrator().HasTable(&entity.ChatChannel{}) {
 		models = append(models, &entity.ChatChannel{})
 	}
 
 	for _, m := range models {
-		if err := autoMigrateSafely(DB, m); err != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := autoMigrateSafely(ctx, db, m); err != nil {
 			return fmt.Errorf("failed to migrate model %T: %w", m, err)
 		}
 	}
 
 	// Run manual migrations for complex schema changes
-	if err := RunMigrations(DB); err != nil {
+	if err := RunMigrations(ctx, db); err != nil {
 		return fmt.Errorf("failed to run manual migrations: %w", err)
 	}
 
-	if DB.Dialector.Name() == "postgres" {
-		return MigrateSkillCore(DB)
+	if db.Dialector.Name() == "postgres" {
+		return MigrateSkillCore(db)
 	}
 	return nil
 }
@@ -284,17 +300,21 @@ type mysqlTenantLLM struct {
 }
 
 // autoMigrateSafely tolerates known schema drift before manual migrations.
-func autoMigrateSafely(db *gorm.DB, model any) error {
+func autoMigrateSafely(ctx context.Context, db *gorm.DB, model any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db = db.WithContext(ctx)
 	if _, ok := model.(*entity.TenantLLM); ok {
 		// Resolve historic composite keys before AutoMigrate can add a new
 		// identity column or rewrite existing IDs behind the migration.
 		if db.Dialector.Name() == "mysql" {
-			if err := migrateTenantModelKey(db); err != nil {
+			if err := migrateTenantModelKey(ctx, db); err != nil {
 				return err
 			}
 			model = &mysqlTenantLLM{}
 		}
-		if err := migrateTenantLLMPrimaryKey(db); err != nil {
+		if err := migrateTenantLLMPrimaryKey(ctx, db); err != nil {
 			return err
 		}
 	}

@@ -77,7 +77,7 @@ func TestBatchGMySQLCredentials(t *testing.T) {
 		}
 	}
 	before := mysqlCredentialSnapshot(t, read)
-	if err := migrateModelInstanceCredentials(db); err == nil || !strings.Contains(err.Error(), "duplicate model instance names") {
+	if err := migrateModelInstanceCredentials(t.Context(), db); err == nil || !strings.Contains(err.Error(), "duplicate model instance names") {
 		t.Fatal("missing conflict diagnosis")
 	}
 	if mysqlCredentialSnapshot(t, read) != before || !db.Migrator().HasIndex(&entity.TenantModelInstance{}, "idx_tenant_model_instance_api_key") || db.Migrator().HasIndex(&entity.TenantModelInstance{}, "idx_tenant_model_instance_provider_name") {

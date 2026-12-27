@@ -21,14 +21,14 @@ import (
 
 func TestChatChannelServiceRejectsInvalidInput(t *testing.T) {
 	svc := NewChatChannelService()
-	if svc.Insert(nil) == nil {
+	if svc.Insert(t.Context(), nil) == nil {
 		t.Fatal("nil channel accepted")
 	}
-	if _, err := svc.GetByID(""); err == nil {
+	if _, err := svc.GetByID(t.Context(), ""); err == nil {
 		t.Fatal("empty ID accepted")
 	}
 	for _, name := range []string{"", "   ", strings.Repeat("测", 129)} {
-		if _, err := svc.CreateChatChannel("owner", name, "wecom", entity.JSONMap{}, nil); !errors.Is(err, ErrInvalidChannel) {
+		if _, err := svc.CreateChatChannel(t.Context(), "owner", name, "wecom", entity.JSONMap{}, nil); !errors.Is(err, ErrInvalidChannel) {
 			t.Fatal("invalid channel name accepted")
 		}
 	}
@@ -108,27 +108,27 @@ func TestChatChannelServiceOnPythonSchema(t *testing.T) {
 			VALUES ($1,$2,'Assistant','model','{}','simple','{}',0.2,0.3,6,1024,'1','[]','1')`, id, tenant)
 	}
 	exec(`INSERT INTO t_ai_user_tenants (id,user_id,tenant_id,invited_by,role,status) VALUES ($1,$1,$2,$2,'normal','1')`, member, owner)
-	row, err := svc.CreateChatChannel(owner, "bot-a", "wecom", entity.JSONMap{"locale": "zh"}, &first)
+	row, err := svc.CreateChatChannel(t.Context(), owner, "bot-a", "wecom", entity.JSONMap{"locale": "zh"}, &first)
 	if err != nil || row.ID == "" || row.Status != 0 || row.Generation != 1 || row.TenantID != owner || row.Name != "bot-a" || row.Channel != "wecom" {
 		t.Fatalf("create or disabled default: %v", err)
 	}
-	list, err := svc.List(owner)
+	list, err := svc.List(t.Context(), owner)
 	if err != nil || len(list) != 1 || list[0].DialogName == nil || *list[0].DialogName != "Assistant" {
 		t.Fatal("joined list", err)
 	}
-	got, code, err := svc.GetChatChannel(member, row.ID)
+	got, code, err := svc.GetChatChannel(t.Context(), member, row.ID)
 	if err != nil || code != common.CodeSuccess || got.ID != row.ID {
 		t.Fatal("member read", code, err)
 	}
 	for _, actor := range []string{member, outsider} {
-		if _, code, err := svc.UpdateChatChannel(actor, row.ID, map[string]any{"name": "forbidden"}); code != common.CodeAuthenticationError || !errors.Is(err, dao.ErrChannelAccess) {
+		if _, code, err := svc.UpdateChatChannel(t.Context(), actor, row.ID, map[string]any{"name": "forbidden"}); code != common.CodeAuthenticationError || !errors.Is(err, dao.ErrChannelAccess) {
 			t.Fatal("unauthorized update", code, err)
 		}
-		if deleted, code, err := svc.DeleteChatChannel(actor, row.ID); deleted || code != common.CodeAuthenticationError || !errors.Is(err, dao.ErrChannelAccess) {
+		if deleted, code, err := svc.DeleteChatChannel(t.Context(), actor, row.ID); deleted || code != common.CodeAuthenticationError || !errors.Is(err, dao.ErrChannelAccess) {
 			t.Fatal("unauthorized delete", code, err)
 		}
 	}
-	if _, code, err := svc.UpdateChatChannel(owner, row.ID, map[string]any{"name": "bad", "chat_id": foreign}); code != common.CodeAuthenticationError || !errors.Is(err, dao.ErrChannelAccess) {
+	if _, code, err := svc.UpdateChatChannel(t.Context(), owner, row.ID, map[string]any{"name": "bad", "chat_id": foreign}); code != common.CodeAuthenticationError || !errors.Is(err, dao.ErrChannelAccess) {
 		t.Fatal("foreign dialog accepted", code, err)
 	}
 	check := func(name, locale string, chatID *string) {
@@ -141,12 +141,12 @@ func TestChatChannelServiceOnPythonSchema(t *testing.T) {
 		}
 	}
 	check("bot-a", "zh", &first)
-	updated, code, err := svc.UpdateChatChannel(owner, row.ID, map[string]any{"name": "bot-b", "config": map[string]any{"locale": "en"}, "chat_id": second})
+	updated, code, err := svc.UpdateChatChannel(t.Context(), owner, row.ID, map[string]any{"name": "bot-b", "config": map[string]any{"locale": "en"}, "chat_id": second})
 	if err != nil || code != common.CodeSuccess || updated.Name != "bot-b" || updated.Config["locale"] != "en" || updated.ChatID == nil || *updated.ChatID != second {
 		t.Fatal("update", code, err)
 	}
 	check("bot-b", "en", &second)
-	if _, code, err := svc.UpdateChatChannel(owner, row.ID, map[string]any{"chat_id": nil}); code != common.CodeSuccess || err != nil {
+	if _, code, err := svc.UpdateChatChannel(t.Context(), owner, row.ID, map[string]any{"chat_id": nil}); code != common.CodeSuccess || err != nil {
 		t.Fatal("unbind", code, err)
 	}
 	check("bot-b", "en", nil)
@@ -154,21 +154,21 @@ func TestChatChannelServiceOnPythonSchema(t *testing.T) {
 	bindingID := utility.GenerateUUID()
 	exec(`INSERT INTO t_ai_channel_bindings (id,channel_id,target_type,target_id,generation)
 		VALUES ($1,$2,'multirag.dialog',$3,7)`, bindingID, row.ID, second)
-	if _, code, err := svc.GetChatChannel(member, row.ID); code != common.CodeAuthenticationError || !errors.Is(err, dao.ErrChannelAccess) {
+	if _, code, err := svc.GetChatChannel(t.Context(), member, row.ID); code != common.CodeAuthenticationError || !errors.Is(err, dao.ErrChannelAccess) {
 		t.Fatal("member read a managed connection", code, err)
 	}
-	if _, code, err := svc.UpdateChatChannel(owner, row.ID, map[string]any{"name": "bypass"}); code != common.CodeAuthenticationError || !errors.Is(err, dao.ErrChannelAccess) {
+	if _, code, err := svc.UpdateChatChannel(t.Context(), owner, row.ID, map[string]any{"name": "bypass"}); code != common.CodeAuthenticationError || !errors.Is(err, dao.ErrChannelAccess) {
 		t.Fatal("managed update", code, err)
 	}
-	if deleted, code, err := svc.DeleteChatChannel(owner, row.ID); deleted || code != common.CodeAuthenticationError || !errors.Is(err, dao.ErrChannelAccess) {
+	if deleted, code, err := svc.DeleteChatChannel(t.Context(), owner, row.ID); deleted || code != common.CodeAuthenticationError || !errors.Is(err, dao.ErrChannelAccess) {
 		t.Fatal("managed delete", code, err)
 	}
 	check("bot-b", "en", nil)
 	exec(`DELETE FROM t_ai_channel_bindings WHERE id=$1 AND generation=7`, bindingID)
-	if deleted, code, err := svc.DeleteChatChannel(owner, row.ID); !deleted || code != common.CodeSuccess || err != nil {
+	if deleted, code, err := svc.DeleteChatChannel(t.Context(), owner, row.ID); !deleted || code != common.CodeSuccess || err != nil {
 		t.Fatal("delete", code, err)
 	}
-	if _, err := svc.GetByID(row.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+	if _, err := svc.GetByID(t.Context(), row.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatal("deleted row still exists", err)
 	}
 }

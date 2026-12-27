@@ -63,6 +63,15 @@ func newOpenAIChatDriver(baseURL map[string]string, suffix URLSuffix, provider s
 }
 func (d *openAIChatDriver) Name() string { return d.provider }
 
+// Only providers that reject an explicit false on a streaming call opt in.
+// The entry point still determines the wire protocol.
+func validateStreamConfig(config *ChatConfig, stream bool) error {
+	if stream && config != nil && config.Stream != nil && !*config.Stream {
+		return fmt.Errorf("stream must be true")
+	}
+	return nil
+}
+
 func openAIChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("model name is required")

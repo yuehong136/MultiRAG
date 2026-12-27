@@ -146,7 +146,7 @@ func TestMigrateIngestionDocumentUniqueness(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := migrateIngestionTaskDocumentIDUnique(db); err == nil {
+	if err := migrateIngestionTaskDocumentIDUnique(t.Context(), db); err == nil {
 		t.Fatal("accepted duplicate document IDs")
 	}
 	var count int64
@@ -157,7 +157,7 @@ func TestMigrateIngestionDocumentUniqueness(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := migrateIngestionTaskDocumentIDUnique(db); err != nil {
+		if err := migrateIngestionTaskDocumentIDUnique(t.Context(), db); err != nil {
 			t.Fatal(err)
 		}
 	}

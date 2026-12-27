@@ -41,7 +41,7 @@ func (h *SystemHandler) ListAPIKeys(c *gin.Context) {
 	}
 	tenantID := tenants[0].TenantID
 
-	keys, err := h.systemService.ListAPIKeys(tenantID)
+	keys, err := h.systemService.ListAPIKeys(c.Request.Context(), tenantID)
 	if err != nil {
 		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Failed to list keys")
 		return
@@ -76,7 +76,7 @@ func (h *SystemHandler) CreateKey(c *gin.Context) {
 		}
 	}
 
-	key, err := h.systemService.CreateAPIKey(tenantID, &req)
+	key, err := h.systemService.CreateAPIKey(c.Request.Context(), tenantID, &req)
 	if err != nil {
 		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Failed to create key")
 		return
@@ -109,7 +109,7 @@ func (h *SystemHandler) DeleteKey(c *gin.Context) {
 		return
 	}
 
-	if err := h.systemService.DeleteAPIKey(tenantID, key); err != nil {
+	if err := h.systemService.DeleteAPIKey(c.Request.Context(), tenantID, key); err != nil {
 		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Failed to delete key")
 		return
 	}

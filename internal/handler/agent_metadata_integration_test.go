@@ -358,10 +358,10 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 	if _, code, err := service.NewAgentService().DeleteAgentSessions(ctx, "owner", "shared", service.DeleteAgentSessionsRequest{DeleteAll: true}); err == nil || code != common.CodeServerError || snapshot("t_ai_api4conversations") != beforeSessions {
 		t.Fatal("cancelled bulk delete side effect", code, err)
 	}
-	if _, err := dao.NewAPITokenDAO().GetUserByAPITokenContext(ctx, "owner-key"); err == nil {
+	if _, err := dao.NewAPITokenDAO().GetUserByAPIToken(ctx, dao.DB, "owner-key"); err == nil {
 		t.Fatal("token lookup ignored cancellation")
 	}
-	ids, err := dao.NewAPI4ConversationDAO().ListIDsByAgentID(t.Context(), "shared")
+	ids, err := dao.NewAPI4ConversationDAO().ListIDsByAgentID(t.Context(), dao.DB, "shared")
 	if err != nil || strings.Join(ids, ",") != "s-a,s-b" {
 		t.Fatal("DAO source scope", ids, err)
 	}

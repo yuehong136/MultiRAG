@@ -493,7 +493,7 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 		check("t_ai_tenants", "id", adminID)
 		check("t_ai_user_tenants", "user_id", adminID)
 		check("t_ai_files", "tenant_id", adminID)
-		apiToken, err := service.NewSystemService().CreateAPIKey(registeredID, &service.CreateAPIKeyRequest{})
+		apiToken, err := service.NewSystemService().CreateAPIKey(t.Context(), registeredID, &service.CreateAPIKeyRequest{})
 		if err != nil {
 			t.Fatal(err)
 		}

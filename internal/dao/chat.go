@@ -17,6 +17,7 @@
 package dao
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -35,10 +36,10 @@ func NewChatDAO() *ChatDAO {
 }
 
 // ListByTenantID list chats by tenant ID
-func (dao *ChatDAO) ListByTenantID(tenantID string, status string) ([]*entity.Chat, error) {
+func (dao *ChatDAO) ListByTenantID(ctx context.Context, db *gorm.DB, tenantID string, status string) ([]*entity.Chat, error) {
 	var chats []*entity.Chat
 
-	query := DB.Model(&entity.Chat{}).
+	query := db.WithContext(ctx).Model(&entity.Chat{}).
 		Where("tenant_id = ?", tenantID)
 
 	if status != "" {
@@ -53,27 +54,27 @@ func (dao *ChatDAO) ListByTenantID(tenantID string, status string) ([]*entity.Ch
 	return chats, nil
 }
 
-func visibleChats(userID string) *gorm.DB {
-	return DB.Model(&entity.Chat{}).
+func visibleChats(ctx context.Context, db *gorm.DB, userID string) *gorm.DB {
+	return db.WithContext(ctx).Model(&entity.Chat{}).
 		Joins("JOIN t_ai_tenants ON t_ai_tenants.id = t_ai_dialogs.tenant_id AND t_ai_tenants.status = ?", "1").
 		Where("t_ai_dialogs.status = ?", string(entity.StatusValid)).
 		Where("EXISTS (SELECT 1 FROM t_ai_user_tenants ut WHERE ut.tenant_id=t_ai_dialogs.tenant_id AND ut.user_id=? AND ut.status='1' AND ut.role IN ?)", userID, []string{"owner", "admin", "normal"})
 }
 
-func (dao *ChatDAO) GetVisibleByID(userID, chatID string) (*entity.Chat, error) {
+func (dao *ChatDAO) GetVisibleByID(ctx context.Context, db *gorm.DB, userID, chatID string) (*entity.Chat, error) {
 	var chat entity.Chat
-	if err := visibleChats(userID).Where("t_ai_dialogs.id = ?", chatID).Take(&chat).Error; err != nil {
+	if err := visibleChats(ctx, db, userID).Where("t_ai_dialogs.id = ?", chatID).Take(&chat).Error; err != nil {
 		return nil, err
 	}
 	return &chat, nil
 }
 
 // ListByTenantIDs list chats by tenant IDs with pagination and filtering
-func (dao *ChatDAO) ListByTenantIDs(tenantIDs []string, userID string, page, pageSize int, orderby string, desc bool, keywords string) ([]*entity.ChatListItem, int64, error) {
+func (dao *ChatDAO) ListByTenantIDs(ctx context.Context, db *gorm.DB, tenantIDs []string, userID string, page, pageSize int, orderby string, desc bool, keywords string) ([]*entity.ChatListItem, int64, error) {
 	var chats []*entity.ChatListItem
 	var total int64
 
-	query := visibleChats(userID)
+	query := visibleChats(ctx, db, userID)
 	if tenantIDs != nil {
 		query = query.Where("t_ai_dialogs.tenant_id IN ?", tenantIDs)
 	}
@@ -108,17 +109,17 @@ func (dao *ChatDAO) ListByTenantIDs(tenantIDs []string, userID string, page, pag
 }
 
 // ListByOwnerIDs uses the same membership and ordering rules for an unpaged result.
-func (dao *ChatDAO) ListByOwnerIDs(ownerIDs []string, userID string, orderby string, desc bool, keywords string) ([]*entity.ChatListItem, int64, error) {
+func (dao *ChatDAO) ListByOwnerIDs(ctx context.Context, db *gorm.DB, ownerIDs []string, userID string, orderby string, desc bool, keywords string) ([]*entity.ChatListItem, int64, error) {
 	if len(ownerIDs) == 0 {
 		return []*entity.ChatListItem{}, 0, nil
 	}
-	return dao.ListByTenantIDs(ownerIDs, userID, 0, 0, orderby, desc, keywords)
+	return dao.ListByTenantIDs(ctx, db, ownerIDs, userID, 0, 0, orderby, desc, keywords)
 }
 
 // GetByID gets chat by ID
-func (dao *ChatDAO) GetByID(id string) (*entity.Chat, error) {
+func (dao *ChatDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.Chat, error) {
 	var chat entity.Chat
-	err := DB.Where("id = ?", id).First(&chat).Error
+	err := db.WithContext(ctx).Where("id = ?", id).First(&chat).Error
 	if err != nil {
 		return nil, err
 	}
@@ -126,9 +127,9 @@ func (dao *ChatDAO) GetByID(id string) (*entity.Chat, error) {
 }
 
 // GetByIDAndStatus gets chat by ID and status
-func (dao *ChatDAO) GetByIDAndStatus(id string, status string) (*entity.Chat, error) {
+func (dao *ChatDAO) GetByIDAndStatus(ctx context.Context, db *gorm.DB, id string, status string) (*entity.Chat, error) {
 	var chat entity.Chat
-	err := DB.Where("id = ? AND status = ?", id, status).First(&chat).Error
+	err := db.WithContext(ctx).Where("id = ? AND status = ?", id, status).First(&chat).Error
 	if err != nil {
 		return nil, err
 	}
@@ -157,11 +158,11 @@ func reserveChatName(tx *gorm.DB, tenantID, name, excludeID string) error {
 	return nil
 }
 
-func (dao *ChatDAO) Create(chat *entity.Chat) error {
+func (dao *ChatDAO) Create(ctx context.Context, db *gorm.DB, chat *entity.Chat) error {
 	if chat.Name == nil {
 		return gorm.ErrInvalidData
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := reserveChatName(tx, chat.TenantID, *chat.Name, ""); err != nil {
 			return err
 		}
@@ -170,16 +171,16 @@ func (dao *ChatDAO) Create(chat *entity.Chat) error {
 }
 
 // UpdateByID updates a chat by ID
-func (dao *ChatDAO) UpdateByID(id, tenantID string, updates map[string]interface{}) error {
+func (dao *ChatDAO) UpdateByID(ctx context.Context, db *gorm.DB, id, tenantID string, updates map[string]interface{}) error {
 	if name, ok := updates["name"].(string); ok {
-		return DB.Transaction(func(tx *gorm.DB) error {
+		return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			if err := reserveChatName(tx, tenantID, name, id); err != nil {
 				return err
 			}
 			return updateOwnedChat(tx, id, tenantID, updates)
 		})
 	}
-	return updateOwnedChat(DB, id, tenantID, updates)
+	return updateOwnedChat(db.WithContext(ctx), id, tenantID, updates)
 }
 
 func updateOwnedChat(tx *gorm.DB, id, tenantID string, updates map[string]any) error {
@@ -208,21 +209,21 @@ func updateOwnedChat(tx *gorm.DB, id, tenantID string, updates map[string]any) e
 }
 
 // SoftDeleteOwned repeats the scope at the write boundary to close the read/write race.
-func (dao *ChatDAO) SoftDeleteOwned(userID, chatID string) (bool, error) {
-	result := DB.Model(&entity.Chat{}).Where("id = ? AND tenant_id = ? AND status = ?", chatID, userID, string(entity.StatusValid)).Update("status", string(entity.StatusInvalid))
+func (dao *ChatDAO) SoftDeleteOwned(ctx context.Context, db *gorm.DB, userID, chatID string) (bool, error) {
+	result := db.WithContext(ctx).Model(&entity.Chat{}).Where("id = ? AND tenant_id = ? AND status = ?", chatID, userID, string(entity.StatusValid)).Update("status", string(entity.StatusInvalid))
 	return result.RowsAffected == 1, result.Error
 }
 
 // DeleteByTenantID deletes all chats by tenant ID (hard delete)
-func (dao *ChatDAO) DeleteByTenantID(tenantID string) (int64, error) {
-	result := DB.Unscoped().Where("tenant_id = ?", tenantID).Delete(&entity.Chat{})
+func (dao *ChatDAO) DeleteByTenantID(ctx context.Context, db *gorm.DB, tenantID string) (int64, error) {
+	result := db.WithContext(ctx).Unscoped().Where("tenant_id = ?", tenantID).Delete(&entity.Chat{})
 	return result.RowsAffected, result.Error
 }
 
 // GetAllDialogIDsByTenantID gets all dialog IDs by tenant ID
-func (dao *ChatDAO) GetAllDialogIDsByTenantID(tenantID string) ([]string, error) {
+func (dao *ChatDAO) GetAllDialogIDsByTenantID(ctx context.Context, db *gorm.DB, tenantID string) ([]string, error) {
 	var dialogIDs []string
-	err := DB.Model(&entity.Chat{}).
+	err := db.WithContext(ctx).Model(&entity.Chat{}).
 		Where("tenant_id = ?", tenantID).
 		Pluck("id", &dialogIDs).Error
 	return dialogIDs, err

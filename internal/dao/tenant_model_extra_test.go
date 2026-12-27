@@ -55,7 +55,7 @@ func TestTenantModelExtraScratchPostgres(t *testing.T) {
         VALUES ('unsupported','bad','provider','instance','unknown')`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := autoMigrateSafely(db, &entity.TenantModel{}); err == nil {
+	if err := autoMigrateSafely(t.Context(), db, &entity.TenantModel{}); err == nil {
 		t.Fatal("unsupported capability erased")
 	}
 	var old string
@@ -66,7 +66,7 @@ func TestTenantModelExtraScratchPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, model := range []any{&entity.TenantModel{}, &entity.TenantModelInstance{}} {
-		if err := autoMigrateSafely(db, model); err != nil {
+		if err := autoMigrateSafely(t.Context(), db, model); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -84,7 +84,7 @@ func TestTenantModelExtraScratchPostgres(t *testing.T) {
 			}
 		}
 		for range 2 {
-			if err := autoMigrateSafely(db, &entity.Tenant{}); err != nil {
+			if err := autoMigrateSafely(t.Context(), db, &entity.Tenant{}); err != nil {
 				t.Fatal(err)
 			}
 		}

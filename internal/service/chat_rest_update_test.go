@@ -77,7 +77,7 @@ func TestChatServicePatchChatMergesPromptConfigAndLLMSetting(t *testing.T) {
 	createChatRESTUpdateServiceTestChat(t, db, "chat-1", "user-1")
 
 	svc := NewChatService()
-	resp, err := svc.PatchChat("user-1", "chat-1", map[string]interface{}{
+	resp, err := svc.PatchChat(t.Context(), "user-1", "chat-1", map[string]interface{}{
 		"prompt_config": map[string]interface{}{"quote": false},
 		"llm_setting":   map[string]interface{}{"temperature": float64(0.2)},
 	})
@@ -91,7 +91,7 @@ func TestChatServicePatchChatMergesPromptConfigAndLLMSetting(t *testing.T) {
 		t.Fatalf("response should expose dataset_ids: %+v", resp)
 	}
 
-	chat, err := svc.chatDAO.GetByID("chat-1")
+	chat, err := svc.chatDAO.GetByID(t.Context(), dao.DB, "chat-1")
 	if err != nil {
 		t.Fatalf("failed to fetch updated chat: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestChatServiceUpdateChatRejectsTenantID(t *testing.T) {
 	createChatRESTUpdateServiceTestChat(t, db, "chat-1", "user-1")
 
 	svc := NewChatService()
-	_, err := svc.UpdateChat("user-1", "chat-1", map[string]interface{}{
+	_, err := svc.UpdateChat(t.Context(), "user-1", "chat-1", map[string]interface{}{
 		"tenant_id": "tenant-2",
 	})
 	if err == nil || err.Error() != "`tenant_id` must not be provided." {
@@ -127,14 +127,14 @@ func TestChatServiceUpdateChatRejectsInvalidLLMSetting(t *testing.T) {
 	createChatRESTUpdateServiceTestChat(t, db, "chat-1", "user-1")
 
 	svc := NewChatService()
-	_, err := svc.UpdateChat("user-1", "chat-1", map[string]interface{}{
+	_, err := svc.UpdateChat(t.Context(), "user-1", "chat-1", map[string]interface{}{
 		"llm_setting": "invalid",
 	})
 	if err == nil || err.Error() != "`llm_setting` should be an object" {
 		t.Fatalf("expected llm_setting error, got %v", err)
 	}
 
-	chat, err := svc.chatDAO.GetByID("chat-1")
+	chat, err := svc.chatDAO.GetByID(t.Context(), dao.DB, "chat-1")
 	if err != nil {
 		t.Fatalf("failed to fetch chat: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestChatServiceUpdateChatAcceptsMetaDataFilterObject(t *testing.T) {
 	createChatRESTUpdateServiceTestChat(t, db, "chat-1", "user-1")
 
 	svc := NewChatService()
-	_, err := svc.UpdateChat("user-1", "chat-1", map[string]interface{}{
+	_, err := svc.UpdateChat(t.Context(), "user-1", "chat-1", map[string]interface{}{
 		"name": "chat-chat-1",
 		"meta_data_filter": map[string]interface{}{
 			"method": "disabled",
@@ -159,7 +159,7 @@ func TestChatServiceUpdateChatAcceptsMetaDataFilterObject(t *testing.T) {
 		t.Fatalf("UpdateChat failed: %v", err)
 	}
 
-	chat, err := svc.chatDAO.GetByID("chat-1")
+	chat, err := svc.chatDAO.GetByID(t.Context(), dao.DB, "chat-1")
 	if err != nil {
 		t.Fatalf("failed to fetch chat: %v", err)
 	}
@@ -173,7 +173,7 @@ func TestChatServicePatchChatIgnoresTenantIDAndUpdatesName(t *testing.T) {
 	createChatRESTUpdateServiceTestChat(t, db, "chat-1", "user-1")
 
 	svc := NewChatService()
-	_, err := svc.PatchChat("user-1", "chat-1", map[string]interface{}{
+	_, err := svc.PatchChat(t.Context(), "user-1", "chat-1", map[string]interface{}{
 		"tenant_id": "tenant-2",
 		"name":      "  renamed chat  ",
 	})
@@ -181,7 +181,7 @@ func TestChatServicePatchChatIgnoresTenantIDAndUpdatesName(t *testing.T) {
 		t.Fatalf("PatchChat failed: %v", err)
 	}
 
-	chat, err := svc.chatDAO.GetByID("chat-1")
+	chat, err := svc.chatDAO.GetByID(t.Context(), dao.DB, "chat-1")
 	if err != nil {
 		t.Fatalf("failed to fetch updated chat: %v", err)
 	}
@@ -214,7 +214,7 @@ func TestChatServiceCreateDefaultsMetaDataFilter(t *testing.T) {
 	setupChatRESTUpdateServiceTestDB(t)
 
 	svc := NewChatService()
-	resp, code, err := svc.Create("user-1", map[string]interface{}{
+	resp, code, err := svc.Create(t.Context(), "user-1", map[string]interface{}{
 		"name": "created chat",
 	})
 	if err != nil {
@@ -229,7 +229,7 @@ func TestChatServiceCreateDefaultsMetaDataFilter(t *testing.T) {
 	if !ok || chatID == "" {
 		t.Fatalf("expected created chat id, got %+v", resp["id"])
 	}
-	chat, err := svc.chatDAO.GetByID(chatID)
+	chat, err := svc.chatDAO.GetByID(t.Context(), dao.DB, chatID)
 	if err != nil {
 		t.Fatalf("failed to fetch created chat: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestChatServiceCreateAcceptsNilMetaDataFilter(t *testing.T) {
 	setupChatRESTUpdateServiceTestDB(t)
 
 	svc := NewChatService()
-	resp, code, err := svc.Create("user-1", map[string]interface{}{
+	resp, code, err := svc.Create(t.Context(), "user-1", map[string]interface{}{
 		"name":             "created chat",
 		"meta_data_filter": nil,
 	})
@@ -260,7 +260,7 @@ func TestChatServiceCreateRejectsInvalidMetaDataFilter(t *testing.T) {
 	setupChatRESTUpdateServiceTestDB(t)
 
 	svc := NewChatService()
-	_, code, err := svc.Create("user-1", map[string]interface{}{
+	_, code, err := svc.Create(t.Context(), "user-1", map[string]interface{}{
 		"name":             "created chat",
 		"meta_data_filter": []interface{}{"invalid"},
 	})
@@ -277,7 +277,7 @@ func TestChatServiceUpdateChatBackfillsNilMetaDataFilter(t *testing.T) {
 	createChatRESTUpdateServiceTestChat(t, db, "chat-1", "user-1")
 
 	svc := NewChatService()
-	resp, err := svc.UpdateChat("user-1", "chat-1", map[string]interface{}{
+	resp, err := svc.UpdateChat(t.Context(), "user-1", "chat-1", map[string]interface{}{
 		"name": "chat-chat-1",
 	})
 	if err != nil {
@@ -285,7 +285,7 @@ func TestChatServiceUpdateChatBackfillsNilMetaDataFilter(t *testing.T) {
 	}
 	assertEmptyMetaDataFilter(t, resp["meta_data_filter"])
 
-	chat, err := svc.chatDAO.GetByID("chat-1")
+	chat, err := svc.chatDAO.GetByID(t.Context(), dao.DB, "chat-1")
 	if err != nil {
 		t.Fatalf("failed to fetch chat: %v", err)
 	}
@@ -309,22 +309,22 @@ func TestChatSessionUpdateTimestampsAndScope(t *testing.T) {
 	}
 	sessions := dao.NewChatSessionDAO()
 	for _, updates := range []map[string]any{nil, {"name": name}} {
-		if err := sessions.UpdateByID(row.ID, updates); err != nil {
+		if err := sessions.UpdateByID(t.Context(), dao.DB, row.ID, updates); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got, err := sessions.GetByID(row.ID)
+	got, err := sessions.GetByID(t.Context(), dao.DB, row.ID)
 	if err != nil || got.UpdateTime == nil || *got.UpdateTime <= 1 || got.UpdateDate == nil || got.Name == nil || *got.Name != name {
 		t.Fatalf("row after two updates: %+v %v", got, err)
 	}
-	if !errors.Is(sessions.UpdateByID("missing", nil), gorm.ErrRecordNotFound) {
+	if !errors.Is(sessions.UpdateByID(t.Context(), dao.DB, "missing", nil), gorm.ErrRecordNotFound) {
 		t.Fatal("missing session accepted")
 	}
 	chats := dao.NewChatDAO()
-	if err := chats.UpdateByID("chat-1", "user-1", nil); err != nil {
+	if err := chats.UpdateByID(t.Context(), dao.DB, "chat-1", "user-1", nil); err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(chats.UpdateByID("chat-1", "other", nil), gorm.ErrRecordNotFound) {
+	if !errors.Is(chats.UpdateByID(t.Context(), dao.DB, "chat-1", "other", nil), gorm.ErrRecordNotFound) {
 		t.Fatal("wrong tenant accepted")
 	}
 }
@@ -344,7 +344,7 @@ func TestGetChatResolvesEachDatasetOnce(t *testing.T) {
 	if err := db.Model(&entity.Chat{}).Where("id=?", "chat-1").Update("kb_ids", entity.JSONSlice{"first", "missing", "second"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	chat, err := NewChatService().GetChat("user-1", "chat-1")
+	chat, err := NewChatService().GetChat(t.Context(), "user-1", "chat-1")
 	if err != nil || len(chat.DatasetIDs) != 2 || len(chat.KBNames) != 2 || chat.DatasetIDs[0] != "first" || chat.DatasetIDs[1] != "second" || chat.KBNames[0] != "kb-first" || chat.KBNames[1] != "kb-second" {
 		t.Fatal(chat, err)
 	}
@@ -370,7 +370,7 @@ func TestChatRESTNamesAndNumericSettings(t *testing.T) {
 		{map[string]any{"name": "typed", "tenant_id": "user-2"}, "`tenant_id` must not be provided."},
 		{map[string]any{"name": "typed", "prompt_config": nil}, "`prompt_config` should be an object."},
 	} {
-		_, code, err := svc.Create("user-1", tc.fields)
+		_, code, err := svc.Create(t.Context(), "user-1", tc.fields)
 		if code != common.CodeDataError || err == nil || err.Error() != tc.want {
 			t.Fatalf("create expected %q got %v %v", tc.want, code, err)
 		}
@@ -386,14 +386,14 @@ func TestChatRESTNamesAndNumericSettings(t *testing.T) {
 		{map[string]any{"meta_data_filter": "not an object"}, "`meta_data_filter` should be an object."},
 		{map[string]any{"prompt_config": []any{false}}, "`prompt_config` should be an object."},
 	} {
-		if _, err := svc.PatchChat("user-1", "two", tc.fields); err == nil || err.Error() != tc.want {
+		if _, err := svc.PatchChat(t.Context(), "user-1", "two", tc.fields); err == nil || err.Error() != tc.want {
 			t.Fatalf("patch expected %q got %v", tc.want, err)
 		}
 	}
-	if _, err := svc.UpdateChat("user-1", "two", map[string]any{"name": "  "}); err == nil || err.Error() != "`name` is required." {
+	if _, err := svc.UpdateChat(t.Context(), "user-1", "two", map[string]any{"name": "  "}); err == nil || err.Error() != "`name` is required." {
 		t.Fatal(err)
 	}
-	if row, err := svc.chatDAO.GetByID("two"); err != nil || row.Name == nil || *row.Name != "chat-two" {
+	if row, err := svc.chatDAO.GetByID(t.Context(), dao.DB, "two"); err != nil || row.Name == nil || *row.Name != "chat-two" {
 		t.Fatalf("failed updates changed stored name: %+v %v", row, err)
 	}
 }
@@ -406,12 +406,12 @@ func TestChatRESTConcurrentNameReservation(t *testing.T) {
 	results := make(chan error, 2)
 	go func() {
 		<-start
-		_, _, err := svc.Create("user-1", map[string]any{"name": "Same"})
+		_, _, err := svc.Create(t.Context(), "user-1", map[string]any{"name": "Same"})
 		results <- err
 	}()
 	go func() {
 		<-start
-		_, err := svc.PatchChat("user-1", "rename", map[string]any{"name": "SAME"})
+		_, err := svc.PatchChat(t.Context(), "user-1", "rename", map[string]any{"name": "SAME"})
 		results <- err
 	}()
 	close(start)

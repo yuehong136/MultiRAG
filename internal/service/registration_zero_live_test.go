@@ -61,10 +61,10 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 	}
 	journal := testsupport.NewCase(t)
 	journal.Event("before-schema", map[string]any{"database": cfg.Database.Database})
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
-	templates, err := dao.NewCanvasTemplateDAO().GetAll(t.Context())
+	templates, err := dao.NewCanvasTemplateDAO().GetAll(t.Context(), dao.DB)
 	if err != nil || len(templates) == 0 {
 		t.Fatal("empty seeded template catalogue", err)
 	}
@@ -73,7 +73,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			t.Fatal("incomplete template", row.ID)
 		}
 	}
-	if err := dao.SeedCanvasTemplates(dao.DB); err != nil {
+	if err := dao.SeedCanvasTemplates(t.Context(), dao.DB); err != nil {
 		t.Fatal(err)
 	}
 	pool, _ := dao.DB.DB()
@@ -203,6 +203,9 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			var parsers string
 			if err := read.QueryRow("SELECT parser_ids FROM t_ai_tenants WHERE id=$1", user.ID).Scan(&parsers); err != nil || !strings.Contains(","+parsers+",", ",resume:Resume,") {
 				t.Fatal("resume parser not registered", parsers, err)
+			}
+			if strings.Contains(","+parsers+",", ",tag:Tag,") {
+				t.Fatal("retired Tag parser included in new tenant", parsers)
 			}
 			var count int
 			if err := read.QueryRow("SELECT count(*) FROM t_ai_canvas_templates").Scan(&count); err != nil || count != len(templates) {

@@ -159,7 +159,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	// InitDB migrates only this already-owned scratch database and loads the
 	// current source catalog. It never opens the configured business database.
 	journal.Event("reserve-owned-schema-before-InitDB", map[string]interface{}{"host": cfg.Host, "port": cfg.Port, "database": cfg.Database, "schema": "public", "operation": "dao.InitDB current source models and manual migrations"})
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("owned scratch SQL initialization failed")
 	}
 	pool, err := dao.DB.DB()

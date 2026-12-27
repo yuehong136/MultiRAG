@@ -27,8 +27,8 @@ func NewGPUStackModel(urls map[string]string, suffix URLSuffix) *GPUStackModel {
 }
 
 func gpuStackChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]any, error) {
-	if stream && config != nil && config.Stream != nil && !*config.Stream {
-		return nil, fmt.Errorf("gpustack: stream must be true")
+	if err := validateStreamConfig(config, stream); err != nil {
+		return nil, fmt.Errorf("gpustack: %w", err)
 	}
 	return openAIChatBody(name, messages, config, stream)
 }

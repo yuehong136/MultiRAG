@@ -84,7 +84,7 @@ func TestBatchGoAPI(t *testing.T) {
 		t.Fatal("unowned database")
 	}
 	recordOwnedOptInResource(t, "before-create", "sql-schema", cfg.Database.Database+":public")
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
 	pool, _ := dao.DB.DB()
@@ -214,7 +214,7 @@ func TestBatchGoAPI(t *testing.T) {
 			}
 		}
 		before := snapshot("tenant_model_instance")
-		if err := dao.RunMigrations(dao.DB); err == nil || !strings.Contains(err.Error(), "duplicate model instance names") {
+		if err := dao.RunMigrations(t.Context(), dao.DB); err == nil || !strings.Contains(err.Error(), "duplicate model instance names") {
 			t.Fatal("ambiguous old identities not diagnosed", err)
 		}
 		if snapshot("tenant_model_instance") != before || !dao.DB.Migrator().HasIndex(&entity.TenantModelInstance{}, "idx_tenant_model_instance_api_key") || dao.DB.Migrator().HasIndex(&entity.TenantModelInstance{}, "idx_tenant_model_instance_provider_name") {
@@ -223,7 +223,7 @@ func TestBatchGoAPI(t *testing.T) {
 		execSQL("DELETE FROM tenant_model_instance WHERE id='g-legacy-b'")
 		before = snapshot("tenant_model_instance")
 		for i := 0; i < 2; i++ {
-			if err := dao.RunMigrations(dao.DB); err != nil {
+			if err := dao.RunMigrations(t.Context(), dao.DB); err != nil {
 				t.Fatal("old upgrade/idempotence", err)
 			}
 		}
@@ -611,7 +611,7 @@ func TestBatchGoAPI(t *testing.T) {
 	})
 	t.Run("AdminUserTokenOwnedTenant", func(t *testing.T) {
 		adminService := admin.NewService()
-		value, err := adminService.GenerateUserAPIToken("g-member@owned.invalid")
+		value, err := adminService.GenerateUserAPIToken(t.Context(), "g-member@owned.invalid")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -619,13 +619,13 @@ func TestBatchGoAPI(t *testing.T) {
 			t.Fatal("admin username token selected joined tenant")
 		}
 		before := snapshot("t_ai_api_tokens")
-		if err := adminService.DeleteUserAPIToken("g-owner@owned.invalid", value["token"].(string)); err == nil {
+		if err := adminService.DeleteUserAPIToken(t.Context(), "g-owner@owned.invalid", value["token"].(string)); err == nil {
 			t.Fatal("other username deleted token")
 		}
 		if snapshot("t_ai_api_tokens") != before {
 			t.Fatal("admin token denial wrote")
 		}
-		if err := adminService.DeleteUserAPIToken("g-member@owned.invalid", value["token"].(string)); err != nil {
+		if err := adminService.DeleteUserAPIToken(t.Context(), "g-member@owned.invalid", value["token"].(string)); err != nil {
 			t.Fatal(err)
 		}
 	})

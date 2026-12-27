@@ -370,7 +370,7 @@ func TestSessionMessageOwnershipReferencesAndFeedback(t *testing.T) {
 		if _, code, err := svc.DeleteSessionMessage(ctx, "user-1", "chat-1", name, "two"); err != nil || code != common.CodeSuccess {
 			t.Fatal(err, code)
 		}
-		saved, err := dao.NewChatSessionDAO().GetByID(name)
+		saved, err := dao.NewChatSessionDAO().GetByID(t.Context(), dao.DB, name)
 		if err != nil {
 			t.Fatal(err)
 		}

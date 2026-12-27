@@ -19,7 +19,7 @@ func NewNovitaModel(urls map[string]string, suffix URLSuffix) *NovitaModel {
 	return &NovitaModel{d}
 }
 func novitaChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {
-	body, err := openAIChatBody(name, messages, config, stream)
+	body, err := hostedChatBody(name, messages, config, stream)
 	if err != nil {
 		return nil, err
 	}

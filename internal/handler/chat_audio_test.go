@@ -153,7 +153,7 @@ func TestChatAudioLiveHTTPAndSQL(t *testing.T) {
 	if server.FromConfigFile(config) != nil || !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_chat_audio_") || server.GetConfig().Database.Host != "127.0.0.1" {
 		t.Fatal("invalid private chat audio config")
 	}
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
 	pool, err := dao.DB.DB()

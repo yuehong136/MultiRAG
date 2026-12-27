@@ -160,7 +160,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 	tenant := &entity.Tenant{
 		ID:        userID,
 		Name:      &tenantName,
-		ParserIDs: "naive:General,qa:Q&A,resume:Resume,manual:Manual,table:Table,paper:Research Paper,book:Book,laws:Laws,presentation:Presentation,picture:Picture,one:One,audio:Audio,email:Email,tag:Tag",
+		ParserIDs: "naive:General,qa:Q&A,resume:Resume,manual:Manual,table:Table,paper:Research Paper,book:Book,laws:Laws,presentation:Presentation,picture:Picture,one:One,audio:Audio,email:Email",
 		Status:    &status,
 	}
 
@@ -706,7 +706,7 @@ func (s *UserService) GetUserByAPIToken(ctx context.Context, authorization strin
 
 	// Query API token from database
 	apiTokenDAO := dao.NewAPITokenDAO()
-	userToken, err := apiTokenDAO.GetUserByAPITokenContext(ctx, token)
+	userToken, err := apiTokenDAO.GetUserByAPIToken(ctx, dao.DB, token)
 	if err != nil {
 		return nil, common.CodeUnauthorized, fmt.Errorf("invalid access token")
 	}
@@ -734,7 +734,7 @@ func (s *UserService) GetUserByBetaAPIToken(ctx context.Context, authorization, 
 		return nil, common.CodeUnauthorized, invalid
 	}
 	key := parts[1]
-	tokens, err := dao.NewAPITokenDAO().GetByBeta(ctx, key)
+	tokens, err := dao.NewAPITokenDAO().GetByBeta(ctx, dao.DB, key)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, common.CodeUnauthorized, invalid

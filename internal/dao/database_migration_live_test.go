@@ -73,21 +73,21 @@ func TestUserEmailMigration(t *testing.T) {
 	}
 
 	user := &entity.User{}
-	if err := autoMigrateSafely(db, user); err != nil {
+	if err := autoMigrateSafely(t.Context(), db, user); err != nil {
 		t.Fatal(err)
 	}
 	const index = "idx_user_email_unique"
-	if err := migrateAddUniqueEmail(db); err != nil || !db.Migrator().HasIndex(user, index) {
+	if err := migrateAddUniqueEmail(t.Context(), db); err != nil || !db.Migrator().HasIndex(user, index) {
 		t.Fatalf("email unique index missing: %v", err)
 	}
 	const insert = "INSERT INTO t_ai_users (id,nickname,email) VALUES (?,?,?)"
 	const email = "migration@fixture.invalid"
 	exec(insert, "seed", "seed", email)
 
-	if err := autoMigrateSafely(db, user); err != nil {
+	if err := autoMigrateSafely(t.Context(), db, user); err != nil {
 		t.Fatal("migration with existing index failed", err)
 	}
-	if err := migrateAddUniqueEmail(db); err != nil {
+	if err := migrateAddUniqueEmail(t.Context(), db); err != nil {
 		t.Fatal("existing unique index was rejected", err)
 	}
 	err = db.Exec(insert, "duplicate", "second", email).Error
@@ -108,17 +108,17 @@ func TestUserEmailMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec("CREATE INDEX idx_user_email_unique ON t_ai_users(email)")
-	if err := migrateAddUniqueEmail(db); err == nil || !strings.Contains(err.Error(), "does not enforce email uniqueness") {
+	if err := migrateAddUniqueEmail(t.Context(), db); err == nil || !strings.Contains(err.Error(), "does not enforce email uniqueness") {
 		t.Fatalf("nonunique replacement index was accepted: %v", err)
 	}
 	if err := db.Migrator().DropIndex(user, index); err != nil {
 		t.Fatal(err)
 	}
 	exec(insert, "historic-duplicate", "historic", email)
-	if err := autoMigrateSafely(db, user); !isDuplicate(err) {
+	if err := autoMigrateSafely(t.Context(), db, user); !isDuplicate(err) {
 		t.Fatalf("duplicate historical data error was swallowed: %v", err)
 	}
-	if err := migrateAddUniqueEmail(db); !isDuplicate(err) {
+	if err := migrateAddUniqueEmail(t.Context(), db); !isDuplicate(err) {
 		t.Fatalf("manual index creation hid the unique violation: %v", err)
 	}
 	if err := pool.QueryRow("SELECT count(*) FROM t_ai_users").Scan(&count); err != nil || count != 2 {
@@ -126,7 +126,7 @@ func TestUserEmailMigration(t *testing.T) {
 	}
 
 	if !IsPostgres() {
-		err := autoMigrateSafely(db, &entity.FileCommit{})
+		err := autoMigrateSafely(t.Context(), db, &entity.FileCommit{})
 		if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1064 {
 			t.Fatalf("unexpected MySQL DDL error was swallowed: %v", err)
 		}
@@ -149,7 +149,7 @@ func TestUserEmailMigration(t *testing.T) {
 			if err := tx.Exec("SELECT set_config('multirag.fixture_sqlstate', ?, true)", state).Error; err != nil {
 				return err
 			}
-			err := autoMigrateSafely(tx, &FixtureSchemaDrift{})
+			err := autoMigrateSafely(t.Context(), tx, &FixtureSchemaDrift{})
 			if state == "42P07" && err != nil {
 				t.Errorf("known schema drift should warn and allow later migrations: %v", err)
 			}
@@ -173,12 +173,12 @@ func TestKnowledgebaseNameMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := migrateKnowledgebaseNameUnique(db); err != nil {
+	if err := migrateKnowledgebaseNameUnique(t.Context(), db); err != nil {
 		t.Fatal("absent table", err)
 	}
 	exec("CREATE TABLE t_ai_knowledgebases (id INT PRIMARY KEY, tenant_id VARCHAR(32) NOT NULL, name VARCHAR(128) NOT NULL, status VARCHAR(1))")
 	exec("INSERT INTO t_ai_knowledgebases VALUES (1,'a','Sales','1'), (2,'b','sales','1'), (3,'a','SALES','1')")
-	if err := migrateKnowledgebaseNameUnique(db); err == nil || !strings.Contains(err.Error(), "1 duplicate active dataset name") {
+	if err := migrateKnowledgebaseNameUnique(t.Context(), db); err == nil || !strings.Contains(err.Error(), "1 duplicate active dataset name") {
 		t.Fatal("historic duplicates were not reported", err)
 	}
 	var n int64
@@ -187,14 +187,14 @@ func TestKnowledgebaseNameMigration(t *testing.T) {
 	}
 	exec("UPDATE t_ai_knowledgebases SET status = '0' WHERE id = 3")
 	exec("CREATE INDEX idx_kb_tenant_name_ci ON t_ai_knowledgebases (name)")
-	if err := migrateKnowledgebaseNameUnique(db); err == nil || !strings.Contains(err.Error(), "does not enforce") {
+	if err := migrateKnowledgebaseNameUnique(t.Context(), db); err == nil || !strings.Contains(err.Error(), "does not enforce") {
 		t.Fatal("wrong index was accepted", err)
 	}
 	if err := db.Migrator().DropIndex(&entity.Knowledgebase{}, index); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := migrateKnowledgebaseNameUnique(db); err != nil {
+		if err := migrateKnowledgebaseNameUnique(t.Context(), db); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -217,12 +217,12 @@ func TestUserCanvasTitleMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := migrateUserCanvasTitleUnique(db); err != nil {
+	if err := migrateUserCanvasTitleUnique(t.Context(), db); err != nil {
 		t.Fatal("absent table", err)
 	}
 	exec("CREATE TABLE t_ai_user_canvases (id INT PRIMARY KEY,user_id VARCHAR(255) NOT NULL,canvas_category VARCHAR(32) NOT NULL,title VARCHAR(255))")
 	exec("INSERT INTO t_ai_user_canvases VALUES (1,'a','agent_canvas','FAQ'),(2,'b','agent_canvas','FAQ'),(3,'a','dataflow_canvas','FAQ'),(4,'a','agent_canvas','FAQ'),(5,'a','agent_canvas',NULL),(6,'a','agent_canvas',NULL)")
-	if err := migrateUserCanvasTitleUnique(db); err == nil || !strings.Contains(err.Error(), "1 duplicate") || strings.Contains(err.Error(), "FAQ") {
+	if err := migrateUserCanvasTitleUnique(t.Context(), db); err == nil || !strings.Contains(err.Error(), "1 duplicate") || strings.Contains(err.Error(), "FAQ") {
 		t.Fatal("historic conflict", err)
 	}
 	var count int64
@@ -235,7 +235,7 @@ func TestUserCanvasTitleMigration(t *testing.T) {
 		"CREATE UNIQUE INDEX " + index + " ON t_ai_user_canvases (title,canvas_category,user_id)",
 	} {
 		exec(stmt)
-		if err := migrateUserCanvasTitleUnique(db); err == nil || !strings.Contains(err.Error(), "does not enforce") {
+		if err := migrateUserCanvasTitleUnique(t.Context(), db); err == nil || !strings.Contains(err.Error(), "does not enforce") {
 			t.Fatal("incorrect existing index", err)
 		}
 		if err := db.Migrator().DropIndex(&entity.UserCanvas{}, index); err != nil {
@@ -243,7 +243,7 @@ func TestUserCanvasTitleMigration(t *testing.T) {
 		}
 	}
 	for range 2 {
-		if err := migrateUserCanvasTitleUnique(db); err != nil {
+		if err := migrateUserCanvasTitleUnique(t.Context(), db); err != nil {
 			t.Fatal(err)
 		}
 	}
