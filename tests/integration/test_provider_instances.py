@@ -2293,6 +2293,27 @@ async def test_vllm_without_key_discovery_probe_create_and_runtime(http: tuple[A
             await adapter.async_client.close()
             adapter.client.close()
         assert calls == [("/v1/models", True)] + [("/v1/chat/completions", True)] * 5
+        # The CLI may check credentials without spending tokens, including when
+        # the stored model has previously failed an inference check.
+        with Session(engine) as writer:
+            row = writer.get(TenantModel, model_id)
+            assert row is not None
+            row.extra = {**row.extra, "verify": "fail"}
+            writer.commit()
+        connection = base + "/instances/keyless/connection"
+        check = "?connection_only=true"
+        before = calls.copy()
+        for response in (client.get(connection + check), client.post(base + "/connection" + check, json={"base_url": origin})):
+            assert response.status_code == 200 and response.json()["data"] is None
+            assert response.headers["cache-control"] == "no-store"
+        assert client.post("/api/v1/providers/OpenAI/connection" + check, json={"api_key": "test", "base_url": origin}).status_code == 501
+        assert client.post(base + "/connection" + check, json=candidate).status_code == 400
+        for suffix in ("?connection_only=invalid", check + "&connection_only=false"):
+            assert client.get(connection + suffix).status_code == 422
+        assert client.get(connection + check + "&model_id=" + model_id).status_code == 400
+        assert calls == before + [("/v1/models", True)] * 2
+        with Session(engine) as reader:
+            assert reader.scalars(select(TenantModel)).one().extra["verify"] == "fail"
 
 
 def test_provider_case_fallback_preserves_explicit_identity(http: tuple[Any, ...]) -> None:

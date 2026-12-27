@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from api.db.db_models import TenantModel, TenantModelInstance
+from api.db.db_models import Tenant, TenantModel, TenantModelInstance
 from api.db.joint_services.tenant_model_service import get_model_config_by_id
 from api.db.services.tenant_llm_service import TenantLLMService
 from common import settings
@@ -124,6 +124,18 @@ def test_remote_discovery_probe_and_persisted_transcription(http: tuple[Any, ...
         finally:
             adapter.client.close()
         assert len(calls) == len(identifiers) + 3 and all(ok for _, ok in calls)
+        if local:
+            assert client.get(api + "/instances/speech/connection?connection_only=true").json() == {"code": 0, "message": "success", "data": None}
+            assert len(calls) == len(identifiers) + 4 and calls[-1] == ("/relay/v1/models", True)
+            defaults = "/api/v1/models/default"
+            choice = {"model_type": "speech2text", "model_provider": provider, "model_name": asr_id, "model_instance": "speech"}
+            assert client.patch(defaults, json=choice).status_code == 200
+            assert client.patch(defaults, json={**choice, "model_name": "not-registered"}).status_code == 404
+            assert {**choice, "model_id": model_id, "enable": True} in client.get(defaults).json()["data"]["models"]
+            with Session(engine) as reader:
+                tenant = reader.get(Tenant, owner)
+                assert tenant is not None and tenant.tenant_asr_id == model_id
+                assert reader.scalars(select(TenantModel.model_name)).one() == asr_id
 
 
 def test_gpustack_speech_roundtrip_uses_the_registered_endpoint(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
