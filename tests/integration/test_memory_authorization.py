@@ -341,6 +341,44 @@ def test_membership_state_readback(memory_api: dict[str, Any]) -> None:
         assert snapshot(env) == before
 
 
+def test_team_permission_change_requires_the_memory_owner(memory_api: dict[str, Any]) -> None:
+    env = memory_api
+    mid, owner, member = env["memories"]["team"], env["owners"][0], env["owners"][1]
+    path = f"/memories/{mid}"
+    for role in ("normal", "admin", "owner"):
+        with Session(env["engine"]) as db:
+            db.execute(sa.update(UserTenant).where(UserTenant.user_id == member, UserTenant.tenant_id == owner).values(role=role))
+            db.commit()
+        before = snapshot(env)
+        denied = request(env, "PUT", path, json={"permissions": "me", "name": "forbidden", "llm_id": env["model_ids"]["member-chat"]})
+        assert denied["retcode"] == RetCode.FORBIDDEN and denied["data"] is False
+        assert snapshot(env) == before
+        assert request(env, "PUT", path, json={"permissions": "team", "description": role})["retcode"] == 0
+        with Session(env["engine"]) as db:
+            row = db.get(Memory, mid)
+            assert (row.permissions, row.description, row.tenant_id) == ("team", role, owner)
+
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(Tenant).where(Tenant.id == owner).values(status="0"))
+        db.commit()
+    try:
+        before = snapshot(env)
+        assert request(env, "PUT", path, json={"description": "forbidden"})["retcode"] == RetCode.NOT_FOUND
+        assert request(env, "GET", path + "/config")["retcode"] == RetCode.NOT_FOUND
+        assert snapshot(env) == before
+    finally:
+        with Session(env["engine"]) as db:
+            db.execute(sa.update(Tenant).where(Tenant.id == owner).values(status="1"))
+            db.commit()
+
+    renamed = request(env, "PUT", path, json={"name": "private"})
+    assert renamed["retcode"] == 0 and renamed["data"]["name"] == "private(1)"
+    assert request(env, "PUT", path, json={"permissions": "me"}, actor=0)["retcode"] == 0
+    before = snapshot(env)
+    assert request(env, "PUT", path, json={"description": "forbidden"})["retcode"] == RetCode.NOT_FOUND
+    assert snapshot(env) == before
+
+
 def test_memory_selector_shares_retrieval_space_and_distinguishes_quantization(memory_api: dict[str, Any]) -> None:
     from api.db.db_models import TenantModel
     from api.db.services.knowledgebase_service import embedding_space_keys
@@ -536,6 +574,10 @@ if (input.adopted) {
   assert.notEqual(memory_list[0].embd_id, memory_list[1].embd_id)
   assert.match(memory_list[0].embedding_space, /^[a-f0-9]{64}$/)
   assert.equal(memory_list[0].embedding_space, memory_list[1].embedding_space)
+  const shared = await memoryAPI.memory.update(team, { permissions: 'team', description: 'web team edit' })
+  assert.equal(shared.id, team)
+  assert.equal(shared.permissions, 'team')
+  await assert.rejects(memoryAPI.memory.update(team, { permissions: 'me', description: 'must not commit' }))
   const saved = await memoryAPI.memory.update(personal, { name: 'personal', description: 'web edit' })
   assert.equal(saved.name, 'personal')
   assert.equal(saved.id, personal)
@@ -565,6 +607,8 @@ if (input.adopted) {
         with Session(env["engine"]) as reader:
             edited = reader.get(Memory, ids["personal"])
             assert edited.name == "personal" and edited.description == "web edit"
+            shared = reader.get(Memory, ids["team"])
+            assert shared.permissions == "team" and shared.description == "web team edit"
         stored = MessageService.get_by_message_id(ids["team"], 900, env["tenants"]["team"])
         if adopted:
             assert stored is None
