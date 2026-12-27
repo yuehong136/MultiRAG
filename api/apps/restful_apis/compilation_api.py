@@ -288,6 +288,17 @@ async def dataset_structure(db: DB, kb: Read, user: User, response: Response, ki
     for row in graphs:
         key = row["compilation_template_ids"][0]
         templates.append({**json.loads(row["content_with_weight"]), "template_id": key, "template_name": names.get(key, key), "kind": resolved})
+    # Name a citation only through a currently readable document in this
+    # dataset. Recheck the published generation after reading all names.
+    citations = [source for graph in templates for item in [*graph["entities"], *graph["relations"]] for source in item.get("sources", [])]
+    if citations:
+        documents = {source["document_id"] for source in citations}
+        query = select(Document.id, Document.name).where(Document.kb_id == kb.id, Document.status == "1", Document.run == TaskStatus.DONE.value, Document.id.in_(documents))
+        labels = dict((await db.execute(query)).tuples().all())
+        if set(labels) != documents:
+            raise CommitError(409, "Structure sources changed. Please refresh.")
+        for source in citations:
+            source["document_name"] = labels[source["document_id"]]
     if not await dataset(db, kb.id, user) or (manifests, stale) != await visible_graphs(db, kb, resolved):
         raise CommitError(409, "Structure changed. Please refresh.")
     return success({"kind": resolved, "templates": templates, "stale": stale, "can_write": await can_write_dataset(db, kb.id, user)})

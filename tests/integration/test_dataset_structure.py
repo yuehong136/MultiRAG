@@ -86,6 +86,8 @@ def test_graph_build_all_and_individual_kinds(structures: Data) -> None:
             assert {r["to"] for r in item["relations"]} == {item["template_name"]}
             node = next(e for e in item["entities"] if e["name"] == item["template_name"])
             assert set(node["source_doc_ids"]) == set(env["documents"])
+            assert {entry["document_id"] for entry in node["sources"]} == set(env["documents"])
+            assert next(entry["document_name"] for entry in node["sources"] if entry["document_id"] == env["documents"][1]) == "second.txt"
         with Session(env["engine"]) as db:
             kb = db.get(Knowledgebase, env["dataset"])
             assert getattr(kb, f"{name}_task_id") == task and getattr(kb, f"{name}_task_finish_at")
