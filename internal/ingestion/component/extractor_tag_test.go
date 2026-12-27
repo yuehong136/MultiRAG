@@ -140,8 +140,8 @@ func seedTagSource(t *testing.T, db *gorm.DB, bucket string, data []byte) {
 	for _, stmt := range []string{
 		"CREATE TABLE t_ai_knowledgebases(id text, tenant_id text, permission text, created_by text, status text)",
 		"INSERT INTO t_ai_knowledgebases VALUES('kb','tenant','team','owner','1')",
-		"CREATE TABLE t_ai_tenants(id text,status text)",
-		"INSERT INTO t_ai_tenants VALUES('tenant','1')",
+		"CREATE TABLE t_ai_tenants(id text,status text,tenant_llm_id text,llm_id text)",
+		"INSERT INTO t_ai_tenants(id,status) VALUES('tenant','1')",
 		"CREATE TABLE t_ai_user_tenants(tenant_id text,user_id text,status text,role text)",
 		"INSERT INTO t_ai_user_tenants VALUES('tenant','reader','1','normal')",
 	} {

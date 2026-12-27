@@ -4,11 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/cloudwego/eino/components/model"
+	eschema "github.com/cloudwego/eino/schema"
 	"gorm.io/gorm"
 
 	"multirag/internal/entity"
@@ -93,4 +99,115 @@ func TestExtractorCatalogEndpointAndTaskIsolation(t *testing.T) {
 	if resolutions.Load() != 1 || calls.Load() != 1 {
 		t.Fatal("tenant checks bypassed or standalone credentials reused")
 	}
+}
+
+func TestExtractorRealRetryAndParallelGeneration(t *testing.T) {
+	requireTokenizerPool(t)
+	var observed atomic.Int32
+	var arrivals atomic.Int32
+	ready := make(chan struct{})
+	instance := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Options  struct{ Temperature *float64 }
+			Messages []struct{ Role, Content string }
+			Model    string
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || len(in.Messages) != 2 || in.Model != "extract" {
+			t.Error("provider request", err)
+			http.Error(w, "bad", 400)
+			return
+		}
+		observed.Add(1)
+		sys := in.Messages[0].Content
+		answer := "word"
+		if strings.Contains(sys, "## Role") {
+			if in.Options.Temperature == nil || math.Abs(*in.Options.Temperature-.2) > .00001 {
+				t.Error("generation temperature")
+			}
+			n := arrivals.Add(1)
+			if n == 2 {
+				close(ready)
+			}
+			select {
+			case <-ready:
+			case <-time.After(3 * time.Second):
+				http.Error(w, "not concurrent", 400)
+				return
+			}
+			if n == 1 {
+				http.Error(w, "private error", http.StatusTooManyRequests)
+				return
+			}
+			if strings.Contains(sys, "questions") {
+				answer = "Where?"
+			}
+		} else {
+			if in.Options.Temperature != nil && math.Abs(*in.Options.Temperature-.2) < .00001 {
+				t.Error("field generation inherited sampling options")
+			}
+			if sys != "read {title}/0" || in.Messages[1].Content != `topic {rank} {"b":true} {unknown}` {
+				t.Errorf("templates %v", in.Messages)
+			}
+			answer = `<think>one</think><think>two</think>{"keep":"</think>"}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"done": true, "message": map[string]string{"role": "assistant", "content": answer}})
+	}))
+	old := getExtractorChatTargetResolverOverride()
+	SetExtractorChatTargetResolverOverride(func(string) (string, string, string, string, bool) {
+		return "Ollama", "extract", "", instance.URL, true
+	})
+	t.Cleanup(func() { SetExtractorChatTargetResolverOverride(old) })
+	c, err := NewExtractorComponent(map[string]any{"field_name": "answer", "auto_keywords": 1, "auto_questions": 1, "sys_prompt": "read {text}/{rank}", "prompt": "topic {title} {extra} {unknown}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := map[string]any{"content_with_weight": "{title}", "title": "{rank}", "rank": 0, "extra": map[string]any{"b": true}}
+	got, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": []map[string]any{row}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := got["chunks"].([]map[string]any)[0]
+	if fmt.Sprint(r["important_kwd"]) != "[word]" || fmt.Sprint(r["question_kwd"]) != "[Where?]" || fmt.Sprint(r["answer"]) != "map[keep:</think>]" || len(row) != 4 || observed.Load() != 4 {
+		t.Fatal(r, observed.Load())
+	}
+}
+
+type retryingTaskChat struct {
+	model.ToolCallingChatModel
+	calls    int
+	problems []error
+}
+
+func (m *retryingTaskChat) Generate(_ context.Context, _ []*eschema.Message, _ ...model.Option) (*eschema.Message, error) {
+	m.calls++
+	if len(m.problems) > 0 {
+		err := m.problems[0]
+		m.problems = m.problems[1:]
+		return nil, err
+	}
+	return &eschema.Message{Content: "done"}, nil
+}
+
+func TestExtractorBoundModelRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := new(ExtractorComponent)
+		for _, text := range []string{"400 Bad Request", "401 Unauthorized", "403 forbidden", "404 Not Found", "405 Method Not Allowed", "422 Unprocessable Entity"} {
+			failure := errors.New(text + " confidential")
+			bound := &retryingTaskChat{problems: []error{failure}}
+			if _, err := node.call(t.Context(), nil, extractorInputs{chat: bound}, ""); !errors.Is(err, failure) || strings.Contains(err.Error(), "confidential") || bound.calls != 1 {
+				t.Fatal(text, bound.calls, err)
+			}
+		}
+		bound := &retryingTaskChat{problems: []error{errors.New("connection lost after 4000"), errors.New("429"), errors.New("HTTP 500")}}
+		if res, err := node.call(t.Context(), nil, extractorInputs{chat: bound}, ""); err != nil || res != "done" || bound.calls != 4 {
+			t.Fatal(res, err, bound.calls)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		bound = &retryingTaskChat{problems: []error{errors.New("429")}}
+		if _, err := node.call(ctx, nil, extractorInputs{chat: bound}, ""); !errors.Is(err, context.DeadlineExceeded) || bound.calls != 1 {
+			t.Fatal(err, bound.calls)
+		}
+	})
 }

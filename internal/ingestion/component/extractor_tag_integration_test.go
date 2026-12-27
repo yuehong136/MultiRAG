@@ -207,8 +207,48 @@ func TestExtractorTagFileAndLLMLive(t *testing.T) {
 	if err := db.Model(&entity.TenantModelInstance{}).Where("id=?", "instance").Update("status", "inactive").Error; err != nil {
 		t.Fatal(err)
 	}
+	const alt = "ff112233445566778899aabbccddeeff"
+	for _, record := range []any{
+		&entity.TenantModelInstance{ID: "second", ProviderID: "provider", InstanceName: "west", APIKey: modelKey, Status: "active", Extra: fmt.Sprintf(`{"region":"default","base_url":"%s/v1/"}`, instance.URL)},
+		&entity.TenantModel{ID: alt, ProviderID: "provider", InstanceID: "second", ModelName: "gpt-4o-mini", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: `{"max_tokens":1024,"model_types":["chat"]}`},
+	} {
+		if err := db.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	setDefault := func(id string) {
+		t.Helper()
+		r := db.Model(&entity.Tenant{}).Where("id=?", "tenant").UpdateColumn("tenant_llm_id", id)
+		if r.Error != nil || r.RowsAffected != 1 {
+			t.Fatal(r.Error, r.RowsAffected)
+		}
+	}
+	setDefault(alt)
 	if rows := invoke(); rows[1]["tag_feas"] != nil || calls.Load() != 1 {
 		t.Fatal("revoked model reused cached output")
+	}
+	node.Param.LLMID = ""
+	for range 2 {
+		if rows := invoke(); !reflect.DeepEqual(rows[1]["tag_feas"], map[string]int{"RAG": 7}) || calls.Load() != 2 {
+			t.Fatal("default not isolated", rows, calls.Load())
+		}
+	}
+	if keys, err := cache.Keys(ctx, pattern).Result(); err != nil || len(keys) != 2 {
+		t.Fatal("default tag cache", len(keys), err)
+	}
+	if _, _, total, n := tokenizer.GetRunUsage(ctx).Snapshot(); total != 6 || n != 2 {
+		t.Fatal(total, n)
+	}
+	// Legacy name and explicit ID refer to the same authorized instance.
+	if err := db.Model(&entity.Tenant{}).Where("id=?", "tenant").UpdateColumns(map[string]any{"tenant_llm_id": nil, "llm_id": "gpt-4o-mini@west@OpenAI"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rows := invoke(); !reflect.DeepEqual(rows[1]["tag_feas"], map[string]int{"RAG": 7}) || calls.Load() != 2 {
+		t.Fatal("legacy default lost registration", rows, calls.Load())
+	}
+	setDefault(id)
+	if rows := invoke(); rows[1]["tag_feas"] != nil || calls.Load() != 2 {
+		t.Fatal("disabled default reused earlier result")
 	}
 	replacement := []byte("\"RAGFlow, the guide\",replaced")
 	if err := store.Put(bucket, "examples.csv", replacement); err != nil {
@@ -229,7 +269,7 @@ func TestExtractorTagFileAndLLMLive(t *testing.T) {
 	if err := db.Delete(&entity.File{}, "id=?", "source").Error; err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(invoke(), examples) || calls.Load() != 1 {
+	if !reflect.DeepEqual(invoke(), examples) || calls.Load() != 2 {
 		t.Fatal("deleted source reached provider")
 	}
 }

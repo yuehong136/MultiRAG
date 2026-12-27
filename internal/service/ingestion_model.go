@@ -13,6 +13,15 @@ import (
 	"multirag/internal/entity/models"
 )
 
+// A display name may be rebound to a different registration. Cache keys
+// must identify the model actually authorized for this invocation.
+type ingestionChat struct {
+	*models.EinoChatModel
+	id string
+}
+
+func (m *ingestionChat) RegistrationID() string { return m.id }
+
 // ResolveIngestionModel enforces the same tenant model bindings as agent runs.
 func ResolveIngestionModel(ctx context.Context, db *gorm.DB, tenantID, modelID string) (model.ToolCallingChatModel, error) {
 	modelID = strings.TrimSpace(modelID)
@@ -21,7 +30,11 @@ func ResolveIngestionModel(ctx context.Context, db *gorm.DB, tenantID, modelID s
 		if err != nil {
 			return nil, err
 		}
-		modelID = id
+		bound, err := authorizedAgentChat(ctx, db, tenantID, id)
+		if err != nil {
+			return nil, err
+		}
+		return &ingestionChat{EinoChatModel: models.NewEinoChatModel(bound, nil), id: id}, nil
 	}
 	return resolveAgentModel(ctx, db, tenantID, modelID)
 }
