@@ -10,11 +10,12 @@ import (
 	"image/png"
 
 	deepdocpdf "multirag/internal/deepdoc/parser/pdf"
+	"multirag/internal/utility"
 )
 
 const pdfVisionZoom = 3.0
 
-func defaultRenderPDFVisionPages(ctx context.Context, binary []byte, visit func(pdfVisionPage) error) error {
+func defaultRenderPDFVisionPages(ctx context.Context, binary []byte, pages [][]int, visit func(pdfVisionPage) error) error {
 	engine, err := deepdocpdf.NewEngine(binary)
 	if err != nil {
 		return err
@@ -28,7 +29,11 @@ func defaultRenderPDFVisionPages(ctx context.Context, binary []byte, visit func(
 	if pageCount == 0 {
 		return fmt.Errorf("PDF contains no pages")
 	}
-	for pageIdx := 0; pageIdx < pageCount; pageIdx++ {
+	indexes, err := utility.PDFPageIndexes(pages, 0, pageCount-1)
+	if err != nil {
+		return err
+	}
+	for _, pageIdx := range indexes {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

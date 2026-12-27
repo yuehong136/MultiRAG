@@ -305,6 +305,7 @@ func TestResolveOutputFormat_DefaultsAndWhitelist(t *testing.T) {
 
 func TestConfigureParserFromSetups_UsesPythonFamilySetup(t *testing.T) {
 	setups := defaultSetups()
+	setups["pdf"]["pages"] = [][]int{{1, 2}, {4, 4}}
 	got := &captureSetupConfigurer{}
 
 	configureParserFromSetups(got, utility.FileTypePDF, setups)
@@ -334,7 +335,7 @@ func TestDispatch_PDFUnsupportedParseMethod_HardErrors(t *testing.T) {
 	}
 }
 
-func renderTestVisionPages(_ context.Context, _ []byte, visit func(pdfVisionPage) error) error {
+func renderTestVisionPages(_ context.Context, _ []byte, _ [][]int, visit func(pdfVisionPage) error) error {
 	for _, page := range []pdfVisionPage{
 		{PageNumber: 1, WidthPts: 100, HeightPts: 200, ImageURL: "data:image/png;base64,aaa"},
 		{PageNumber: 2, WidthPts: 120, HeightPts: 240, ImageURL: "data:image/png;base64,bbb"},

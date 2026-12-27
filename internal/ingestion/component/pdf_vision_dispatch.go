@@ -157,6 +157,10 @@ func dispatchPDFVision(
 	modelID string,
 	setup schema.ParserSetup,
 ) (parserDispatchResult, error) {
+	pages, err := utility.NormalizePDFPages(setup["pages"])
+	if err != nil {
+		return parserDispatchResult{}, fmt.Errorf("Parser: pdf vision: %w", err)
+	}
 	driver, resolvedModelName, apiConfig, err := pdfVisionModelResolver(ctx, tenantID, modelID)
 	if err != nil {
 		return parserDispatchResult{}, fmt.Errorf("Parser: pdf vision model %q: %w", modelID, err)
@@ -170,7 +174,7 @@ func dispatchPDFVision(
 	// do not keep every encoded image alive during model inference.
 	var items []map[string]any
 	var markdownParts []string
-	err = pdfVisionPageRenderer(ctx, binary, func(page pdfVisionPage) error {
+	err = pdfVisionPageRenderer(ctx, binary, pages, func(page pdfVisionPage) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
