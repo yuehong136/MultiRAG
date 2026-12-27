@@ -56,6 +56,9 @@ func RunMigrations(db *gorm.DB) error {
 		return fmt.Errorf("failed to migrate model instance credentials: %w", err)
 	}
 
+	if err := migrateUserCanvasTitleUnique(db); err != nil {
+		return fmt.Errorf("canvas title uniqueness: %w", err)
+	}
 	if err := migrateKnowledgebaseNameUnique(db); err != nil {
 		return fmt.Errorf("knowledgebase name uniqueness: %w", err)
 	}
@@ -70,6 +73,69 @@ func RunMigrations(db *gorm.DB) error {
 
 	common.Info("All manual migrations completed successfully")
 	return nil
+}
+
+// Preserve legacy NULL titles and stop before changing duplicate names.
+func migrateUserCanvasTitleUnique(db *gorm.DB) error {
+	model := &entity.UserCanvas{}
+	if !db.Migrator().HasTable(model) {
+		return nil
+	}
+	const index = "idx_user_canvas_user_category_title"
+	validate := func() error {
+		var valid bool
+		var err error
+		switch db.Dialector.Name() {
+		case "postgres":
+			err = db.Raw(`SELECT EXISTS (
+    SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+    WHERE i.indrelid='t_ai_user_canvases'::regclass AND c.relname=?
+     AND i.indisunique AND i.indisvalid AND i.indnkeyatts=3
+     AND i.indpred IS NULL AND i.indexprs IS NULL
+     AND NOT COALESCE((to_jsonb(i)->>'indnullsnotdistinct')::boolean, false)
+     AND pg_get_indexdef(c.oid,1,false)='user_id'
+     AND pg_get_indexdef(c.oid,2,false)='canvas_category'
+     AND pg_get_indexdef(c.oid,3,false)='title'
+   )`, index).Scan(&valid).Error
+		case "mysql":
+			err = db.Raw(`SELECT EXISTS (
+    SELECT 1 FROM information_schema.statistics
+    WHERE table_schema=DATABASE() AND table_name='t_ai_user_canvases' AND index_name=?
+    GROUP BY index_name HAVING COUNT(*)=3 AND MAX(non_unique)=0 AND MAX(sub_part) IS NULL
+     AND GROUP_CONCAT(column_name ORDER BY seq_in_index)='user_id,canvas_category,title'
+   )`, index).Scan(&valid).Error
+		default:
+			return fmt.Errorf("unsupported canvas database %s", db.Dialector.Name())
+		}
+		if err != nil {
+			return err
+		}
+		if !valid {
+			return fmt.Errorf("index %s does not enforce canvas title uniqueness", index)
+		}
+		return nil
+	}
+	if db.Migrator().HasIndex(model, index) {
+		return validate()
+	}
+	var count int64
+	if err := db.Raw(`SELECT COUNT(*) FROM (
+  SELECT user_id, canvas_category, title FROM t_ai_user_canvases
+  WHERE title IS NOT NULL
+  GROUP BY user_id, canvas_category, title HAVING COUNT(*)>1
+ ) AS duplicates`).Scan(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return fmt.Errorf("found %d duplicate (user_id, canvas_category, title) groups in t_ai_user_canvases; resolve these before upgrading", count)
+	}
+	if err := db.Exec("CREATE UNIQUE INDEX " + index + " ON t_ai_user_canvases (user_id, canvas_category, title)").Error; err != nil {
+		// Concurrent initializers may race. Only accept the intended index.
+		if !db.Migrator().HasIndex(model, index) {
+			return err
+		}
+	}
+	return validate()
 }
 
 // Active names must be unique per tenant. Soft-deleted datasets keep their
