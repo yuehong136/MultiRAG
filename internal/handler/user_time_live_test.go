@@ -481,7 +481,7 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 			t.Fatal("registration session and login readback differ")
 		}
 		// Admin creation uses a transaction spanning these same shared models.
-		created, err := admin.NewService().CreateUser("admin-created@time.invalid", cipher(password), "user")
+		created, err := admin.NewService().CreateUser(t.Context(), "admin-created@time.invalid", cipher(password), "user")
 		if err != nil {
 			t.Fatal("admin user creation failed", err)
 		}

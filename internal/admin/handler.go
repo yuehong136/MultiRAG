@@ -158,7 +158,7 @@ func (h *Handler) Logout(c *gin.Context) {
 		return
 	}
 
-	if err := h.service.Logout(user); err != nil {
+	if err := h.service.Logout(c.Request.Context(), user); err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
@@ -291,7 +291,7 @@ func (h *Handler) CreateUser(c *gin.Context) {
 		req.Role = "user"
 	}
 
-	userInfo, err := h.service.CreateUser(req.Username, req.Password, req.Role)
+	userInfo, err := h.service.CreateUser(c.Request.Context(), req.Username, req.Password, req.Role)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -362,7 +362,7 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 		return
 	}
 
-	if err := h.service.ChangePassword(username, req.NewPassword); err != nil {
+	if err := h.service.ChangePassword(c.Request.Context(), username, req.NewPassword); err != nil {
 		if errors.Is(err, errExternalPasswordReset) {
 			common.ResponseWithHttpCodeData(c, http.StatusConflict, common.CodeConflict, nil, err.Error())
 			return
@@ -399,7 +399,7 @@ func (h *Handler) UpdateUserActivateStatus(c *gin.Context) {
 	}
 
 	isActive := req.ActivateStatus == "on"
-	if err := h.service.UpdateUserActivateStatus(username, isActive); err != nil {
+	if err := h.service.UpdateUserActivateStatus(c.Request.Context(), username, isActive); err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
@@ -422,7 +422,7 @@ func (h *Handler) GrantAdmin(c *gin.Context) {
 		return
 	}
 
-	if err := h.service.GrantAdmin(username); err != nil {
+	if err := h.service.GrantAdmin(c.Request.Context(), username); err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
@@ -445,7 +445,7 @@ func (h *Handler) RevokeAdmin(c *gin.Context) {
 		return
 	}
 
-	if err := h.service.RevokeAdmin(username); err != nil {
+	if err := h.service.RevokeAdmin(c.Request.Context(), username); err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}

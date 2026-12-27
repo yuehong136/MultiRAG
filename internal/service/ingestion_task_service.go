@@ -205,7 +205,7 @@ func (s *IngestionTaskService) ListAllForAdmin(ctx context.Context) ([]map[strin
 	}
 	rows := make([]map[string]interface{}, 0, len(tasks))
 	for _, task := range tasks {
-		user, err := s.userDAO.GetByTenantIDWithContext(ctx, task.UserID)
+		user, err := s.userDAO.GetByTenantID(ctx, dao.DB, task.UserID)
 		if err != nil {
 			return nil, err
 		}

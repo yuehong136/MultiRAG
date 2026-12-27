@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"gorm.io/gorm"
+	"multirag/internal/dao"
 
 	"multirag/internal/common"
 	"multirag/internal/entity"
@@ -125,8 +126,8 @@ func (s *Service) RevokeRolePermission(roleName string, actions []string, resour
 }
 
 // ShowUserActivity show user activity
-func (s *Service) ShowUserActivity(email string, days int) (map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ShowUserActivity(ctx context.Context, email string, days int) (map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -142,8 +143,8 @@ func (s *Service) ShowUserActivity(email string, days int) (map[string]interface
 }
 
 // ShowUserDatasetSummary show user dataset summary
-func (s *Service) ShowUserDatasetSummary(email, dataset string) (map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ShowUserDatasetSummary(ctx context.Context, email, dataset string) (map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -159,8 +160,8 @@ func (s *Service) ShowUserDatasetSummary(email, dataset string) (map[string]inte
 }
 
 // GetUserSummary get user summary
-func (s *Service) ShowUserSummary(email string) (map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ShowUserSummary(ctx context.Context, email string) (map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -175,8 +176,8 @@ func (s *Service) ShowUserSummary(email string) (map[string]interface{}, error) 
 }
 
 // ShowUserStorage show user storage
-func (s *Service) ShowUserStorage(email string) (map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ShowUserStorage(ctx context.Context, email string) (map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -191,8 +192,8 @@ func (s *Service) ShowUserStorage(email string) (map[string]interface{}, error) 
 }
 
 // ShowUserQuota show user quota
-func (s *Service) ShowUserQuota(email string) (map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ShowUserQuota(ctx context.Context, email string) (map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -207,8 +208,8 @@ func (s *Service) ShowUserQuota(email string) (map[string]interface{}, error) {
 }
 
 // ShowUserIndex show user index
-func (s *Service) ShowUserIndex(email string) (map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ShowUserIndex(ctx context.Context, email string) (map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -223,8 +224,8 @@ func (s *Service) ShowUserIndex(email string) (map[string]interface{}, error) {
 }
 
 // UpdateUserRole update user role
-func (s *Service) UpdateUserRole(email, roleName string) (map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) UpdateUserRole(ctx context.Context, email, roleName string) (map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -241,8 +242,8 @@ func (s *Service) UpdateUserRole(email, roleName string) (map[string]interface{}
 }
 
 // ShowUserPermission show user permissions
-func (s *Service) ShowUserPermission(email string) (map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ShowUserPermission(ctx context.Context, email string) (map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -456,8 +457,8 @@ func (s *Service) PurgeOrphanData(preview bool) (map[string]interface{}, error) 
 }
 
 // PurgeUserData purge user data
-func (s *Service) PurgeUserData(email string, preview bool) (map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) PurgeUserData(ctx context.Context, email string, preview bool) (map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -496,8 +497,8 @@ func (s *Service) PurgeUsersData(preview bool, days int, userPlan *string, userA
 	return result, nil
 }
 
-func (s *Service) enterpriseUser(email string) (*entity.User, error) {
-	user, err := s.userDAO.GetByEmail(email)
+func (s *Service) enterpriseUser(ctx context.Context, email string) (*entity.User, error) {
+	user, err := s.userDAO.GetByEmail(ctx, dao.DB, email)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrUserNotFound
 	}
@@ -579,8 +580,8 @@ func (s *Service) RemoveIngestionTasksByCondition(tasks []string, email, status 
 	return []map[string]interface{}{element}, nil
 }
 
-func (s *Service) ListUserDatasets(email string) ([]map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ListUserDatasets(ctx context.Context, email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -597,8 +598,8 @@ func (s *Service) ListUserDatasets(email string) ([]map[string]interface{}, erro
 	return result, nil
 }
 
-func (s *Service) ListUserAgents(email string) ([]map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ListUserAgents(ctx context.Context, email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -615,8 +616,8 @@ func (s *Service) ListUserAgents(email string) ([]map[string]interface{}, error)
 	return result, nil
 }
 
-func (s *Service) ListUserChats(email string) ([]map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ListUserChats(ctx context.Context, email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -633,8 +634,8 @@ func (s *Service) ListUserChats(email string) ([]map[string]interface{}, error) 
 	return result, nil
 }
 
-func (s *Service) ListUserSearches(email string) ([]map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ListUserSearches(ctx context.Context, email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -651,8 +652,8 @@ func (s *Service) ListUserSearches(email string) ([]map[string]interface{}, erro
 	return result, nil
 }
 
-func (s *Service) ListUserModels(email string) ([]map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ListUserModels(ctx context.Context, email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -669,8 +670,8 @@ func (s *Service) ListUserModels(email string) ([]map[string]interface{}, error)
 	return result, nil
 }
 
-func (s *Service) ListUserFiles(email string) ([]map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ListUserFiles(ctx context.Context, email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -738,9 +739,9 @@ func (s *Service) UpdateSystemLicenseConfig(timeRecordSaveInterval, timeRecordTa
 	return result, nil
 }
 
-func (s *Service) GenerateUserAPIKey(username string) (map[string]interface{}, error) {
+func (s *Service) GenerateUserAPIKey(ctx context.Context, username string) (map[string]interface{}, error) {
 
-	user, err := s.enterpriseUser(username)
+	user, err := s.enterpriseUser(ctx, username)
 	if err != nil {
 		return nil, err
 	}
@@ -755,9 +756,9 @@ func (s *Service) GenerateUserAPIKey(username string) (map[string]interface{}, e
 	return result, nil
 }
 
-func (s *Service) ListUserAPIKeys(username string) ([]map[string]interface{}, error) {
+func (s *Service) ListUserAPIKeys(ctx context.Context, username string) ([]map[string]interface{}, error) {
 
-	user, err := s.enterpriseUser(username)
+	user, err := s.enterpriseUser(ctx, username)
 	if err != nil {
 		return nil, err
 	}
@@ -774,9 +775,9 @@ func (s *Service) ListUserAPIKeys(username string) ([]map[string]interface{}, er
 	return result, nil
 }
 
-func (s *Service) DeleteUserAPIKey(username, key string) (map[string]interface{}, error) {
+func (s *Service) DeleteUserAPIKey(ctx context.Context, username, key string) (map[string]interface{}, error) {
 
-	user, err := s.enterpriseUser(username)
+	user, err := s.enterpriseUser(ctx, username)
 	if err != nil {
 		return nil, err
 	}
@@ -791,8 +792,8 @@ func (s *Service) DeleteUserAPIKey(username, key string) (map[string]interface{}
 	return result, nil
 }
 
-func (s *Service) ListUserProviders(email string) ([]map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ListUserProviders(ctx context.Context, email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -809,8 +810,8 @@ func (s *Service) ListUserProviders(email string) ([]map[string]interface{}, err
 	return result, nil
 }
 
-func (s *Service) ListUserProviderInstances(email, providerName string) ([]map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ListUserProviderInstances(ctx context.Context, email, providerName string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -828,8 +829,8 @@ func (s *Service) ListUserProviderInstances(email, providerName string) ([]map[s
 	return result, nil
 }
 
-func (s *Service) ListUserProviderInstanceModels(email, providerName, instanceName string) ([]map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ListUserProviderInstanceModels(ctx context.Context, email, providerName, instanceName string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -848,8 +849,8 @@ func (s *Service) ListUserProviderInstanceModels(email, providerName, instanceNa
 	return result, nil
 }
 
-func (s *Service) ListUserDefaultModels(email string) ([]map[string]interface{}, error) {
-	user, err := s.enterpriseUser(email)
+func (s *Service) ListUserDefaultModels(ctx context.Context, email string) ([]map[string]interface{}, error) {
+	user, err := s.enterpriseUser(ctx, email)
 	if err != nil {
 		return nil, err
 	}

@@ -168,7 +168,7 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 	})
 	create := func(label string) string {
 		t.Helper()
-		result, err := NewService().CreateUser("gff-numeric-"+label+"-"+suffix+"@example.invalid", encryptedRegistrationPassword(t), "user")
+		result, err := NewService().CreateUser(t.Context(), "gff-numeric-"+label+"-"+suffix+"@example.invalid", encryptedRegistrationPassword(t), "user")
 		if err != nil || result == nil {
 			t.Fatal("admin numeric account creation failed", err)
 		}

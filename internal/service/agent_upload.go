@@ -94,7 +94,7 @@ func checkAgentUploadQuota(ctx context.Context, userID string) (common.ErrorCode
 		return common.CodeServerError, fmt.Errorf("invalid runtime upload quota configuration")
 	}
 	if limit > 0 {
-		count, err := dao.NewUserCanvasVersionDAO().CountTenantDocuments(ctx, userID)
+		count, err := dao.NewUserCanvasVersionDAO().CountTenantDocuments(ctx, dao.DB, userID)
 		if err != nil {
 			return common.CodeServerError, fmt.Errorf("unable to check runtime upload quota")
 		}

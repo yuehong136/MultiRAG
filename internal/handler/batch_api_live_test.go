@@ -564,7 +564,7 @@ func TestBatchGoAPI(t *testing.T) {
 			t.Fatal("nonowner invited")
 		}
 		check("POST", "/api/v1/tenants/g-owner/users", "g-owner", `{"email":"g-other@owned.invalid"}`, 0)
-		ids, err := dao.NewUserTenantDAO().GetTenantIDsByUserID("g-other")
+		ids, err := dao.NewUserTenantDAO().GetTenantIDsByUserID(t.Context(), dao.DB, "g-other")
 		if err != nil {
 			t.Fatal(err)
 		}

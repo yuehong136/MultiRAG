@@ -220,7 +220,7 @@ func (h *Handler) ShowUserActivity(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Email must match username")
 		return
 	}
-	userActivity, err := h.service.ShowUserActivity(username, req.Days)
+	userActivity, err := h.service.ShowUserActivity(c.Request.Context(), username, req.Days)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "User not found")
@@ -251,7 +251,7 @@ func (h *Handler) ShowUserDatasetSummary(c *gin.Context) {
 		return
 	}
 
-	userDatasetSummary, err := h.service.ShowUserDatasetSummary(username, req.Dataset)
+	userDatasetSummary, err := h.service.ShowUserDatasetSummary(c.Request.Context(), username, req.Dataset)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "User not found")
@@ -272,7 +272,7 @@ func (h *Handler) ShowUserSummary(c *gin.Context) {
 		return
 	}
 
-	userSummary, err := h.service.ShowUserSummary(username)
+	userSummary, err := h.service.ShowUserSummary(c.Request.Context(), username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "User not found")
@@ -293,7 +293,7 @@ func (h *Handler) ShowUserStorage(c *gin.Context) {
 		return
 	}
 
-	userStorage, err := h.service.ShowUserStorage(username)
+	userStorage, err := h.service.ShowUserStorage(c.Request.Context(), username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "User not found")
@@ -314,7 +314,7 @@ func (h *Handler) ShowUserQuota(c *gin.Context) {
 		return
 	}
 
-	userQuota, err := h.service.ShowUserQuota(username)
+	userQuota, err := h.service.ShowUserQuota(c.Request.Context(), username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "User not found")
@@ -335,7 +335,7 @@ func (h *Handler) ShowUserIndex(c *gin.Context) {
 		return
 	}
 
-	userIndex, err := h.service.ShowUserIndex(username)
+	userIndex, err := h.service.ShowUserIndex(c.Request.Context(), username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "User not found")
@@ -367,7 +367,7 @@ func (h *Handler) UpdateUserRole(c *gin.Context) {
 		return
 	}
 
-	result, err := h.service.UpdateUserRole(username, req.RoleName)
+	result, err := h.service.UpdateUserRole(c.Request.Context(), username, req.RoleName)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -384,7 +384,7 @@ func (h *Handler) ShowUserPermission(c *gin.Context) {
 		return
 	}
 
-	permissions, err := h.service.ShowUserPermission(username)
+	permissions, err := h.service.ShowUserPermission(c.Request.Context(), username)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -681,7 +681,7 @@ func (h *Handler) PurgeUserData(c *gin.Context) {
 		return
 	}
 
-	result, err := h.service.PurgeUserData(username, request.Preview)
+	result, err := h.service.PurgeUserData(c.Request.Context(), username, request.Preview)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "User not found")
@@ -757,7 +757,7 @@ func (h *Handler) ListUserDatasets(c *gin.Context) {
 		return
 	}
 
-	datasets, err := h.service.ListUserDatasets(username)
+	datasets, err := h.service.ListUserDatasets(c.Request.Context(), username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, err.Error())
@@ -777,7 +777,7 @@ func (h *Handler) ListUserAgents(c *gin.Context) {
 		return
 	}
 
-	agents, err := h.service.ListUserAgents(username)
+	agents, err := h.service.ListUserAgents(c.Request.Context(), username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, err.Error())
@@ -797,7 +797,7 @@ func (h *Handler) ListUserChats(c *gin.Context) {
 		return
 	}
 
-	chats, err := h.service.ListUserChats(username)
+	chats, err := h.service.ListUserChats(c.Request.Context(), username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, err.Error())
@@ -817,7 +817,7 @@ func (h *Handler) ListUserSearches(c *gin.Context) {
 		return
 	}
 
-	searches, err := h.service.ListUserSearches(username)
+	searches, err := h.service.ListUserSearches(c.Request.Context(), username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, err.Error())
@@ -837,7 +837,7 @@ func (h *Handler) ListUserModels(c *gin.Context) {
 		return
 	}
 
-	models, err := h.service.ListUserModels(username)
+	models, err := h.service.ListUserModels(c.Request.Context(), username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, err.Error())
@@ -857,7 +857,7 @@ func (h *Handler) ListUserFiles(c *gin.Context) {
 		return
 	}
 
-	files, err := h.service.ListUserFiles(username)
+	files, err := h.service.ListUserFiles(c.Request.Context(), username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, err.Error())
@@ -941,7 +941,7 @@ func (h *Handler) UpdateSystemLicenseConfig(c *gin.Context) {
 func (h *Handler) GenerateUserAPIKey(c *gin.Context) {
 	username := c.Param("username")
 
-	apiKey, err := h.service.GenerateUserAPIKey(username)
+	apiKey, err := h.service.GenerateUserAPIKey(c.Request.Context(), username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, err.Error())
@@ -961,7 +961,7 @@ func (h *Handler) ListUserAPIKeys(c *gin.Context) {
 		return
 	}
 
-	result, err := h.service.ListUserAPIKeys(username)
+	result, err := h.service.ListUserAPIKeys(c.Request.Context(), username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, err.Error())
@@ -982,7 +982,7 @@ func (h *Handler) DeleteUserAPIKey(c *gin.Context) {
 		return
 	}
 
-	result, err := h.service.DeleteUserAPIKey(username, key)
+	result, err := h.service.DeleteUserAPIKey(c.Request.Context(), username, key)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, err.Error())
@@ -1028,7 +1028,7 @@ func (h *Handler) ListUserProviders(c *gin.Context) {
 		return
 	}
 
-	providers, err := h.service.ListUserProviders(username)
+	providers, err := h.service.ListUserProviders(c.Request.Context(), username)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, err.Error())
@@ -1054,7 +1054,7 @@ func (h *Handler) ListUserProviderInstances(c *gin.Context) {
 		return
 	}
 
-	instances, err := h.service.ListUserProviderInstances(userName, providerName)
+	instances, err := h.service.ListUserProviderInstances(c.Request.Context(), userName, providerName)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, err.Error())
@@ -1086,7 +1086,7 @@ func (h *Handler) ListUserProviderInstanceModels(c *gin.Context) {
 		return
 	}
 
-	models, err := h.service.ListUserProviderInstanceModels(userName, providerName, instanceName)
+	models, err := h.service.ListUserProviderInstanceModels(c.Request.Context(), userName, providerName, instanceName)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, err.Error())
@@ -1106,7 +1106,7 @@ func (h *Handler) ListUserDefaultModels(c *gin.Context) {
 		return
 	}
 
-	models, err := h.service.ListUserDefaultModels(userName)
+	models, err := h.service.ListUserDefaultModels(c.Request.Context(), userName)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, err.Error())

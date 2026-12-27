@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"multirag/internal/dao"
 	"net/url"
 	"slices"
 	"strings"
@@ -261,7 +262,7 @@ func (m *ModelProviderService) userInstanceChatModel(ctx context.Context, provid
 			return nil, common.CodeBadRequest, fmt.Errorf("invalid model identifier")
 		}
 	}
-	tenants, err := m.userTenantDAO.GetByUserIDAndRoleWithContext(ctx, userID, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, userID, "owner")
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}

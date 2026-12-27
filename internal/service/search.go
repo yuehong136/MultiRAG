@@ -76,7 +76,7 @@ type SearchShareDetail struct {
 func (s *SearchService) ListSearches(ctx context.Context, userID string, keywords string, page, pageSize int, orderby string, desc bool, ownerIDs []string) (*ListSearchAppsResponse, error) {
 	if ownerIDs != nil {
 		var err error
-		ownerIDs, err = s.filterAccessibleSearchOwnerIDs(userID, ownerIDs)
+		ownerIDs, err = s.filterAccessibleSearchOwnerIDs(ctx, userID, ownerIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -105,8 +105,8 @@ func (s *SearchService) ListSearches(ctx context.Context, userID string, keyword
 	}, nil
 }
 
-func (s *SearchService) filterAccessibleSearchOwnerIDs(userID string, ownerIDs []string) ([]string, error) {
-	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(userID)
+func (s *SearchService) filterAccessibleSearchOwnerIDs(ctx context.Context, userID string, ownerIDs []string) ([]string, error) {
+	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(ctx, dao.DB, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +234,7 @@ func (s *SearchService) CreateSearch(ctx context.Context, userID string, name st
 
 func (s *SearchService) GetSearchDetail(ctx context.Context, userID string, searchID string) (*entity.Search, error) {
 	// Step 1: Get user tenants (same as Python UserTenantService.query(user_id=current_user.id))
-	tenants, err := s.userTenantDAO.GetActiveByUserID(userID)
+	tenants, err := s.userTenantDAO.GetActiveByUserID(ctx, dao.DB, userID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get user tenants: %w", err)
 	}

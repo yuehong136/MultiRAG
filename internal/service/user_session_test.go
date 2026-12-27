@@ -62,7 +62,7 @@ func TestUserSessionRotationAndPasswordChange(t *testing.T) {
 	first := login()
 	stale := user
 	second := login()
-	if _, err := service.Logout(&stale); err != nil {
+	if _, err := service.Logout(t.Context(), &stale); err != nil {
 		t.Fatal(err)
 	}
 	current, _ := read()
@@ -121,7 +121,7 @@ func TestLogoutOnlyRevokesMatchingSession(t *testing.T) {
 	logout := func(user *entity.User, want int64) {
 		t.Helper()
 		affected = -1
-		if code, err := NewUserService().Logout(user); err != nil || code != common.CodeSuccess {
+		if code, err := NewUserService().Logout(t.Context(), user); err != nil || code != common.CodeSuccess {
 			t.Fatal("logout failed", err)
 		}
 		t.Logf("logout %s affected %d row(s)", user.ID, affected)
