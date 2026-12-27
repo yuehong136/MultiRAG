@@ -87,6 +87,14 @@ func aliyunChatBody(modelName string, messages []Message, config *ChatConfig, st
 	return body, nil
 }
 
+// DashScope enables Qwen3 reasoning by default. Apply our default only at
+// the DashScope endpoint, since other drivers also build on aliyunChatBody.
+func applyQwen3ThinkingDefault(modelName string, body map[string]any) {
+	if _, set := body["enable_thinking"]; !set && strings.Contains(strings.ToLower(modelName), "qwen3") {
+		body["enable_thinking"] = false
+	}
+}
+
 // A Flash model can otherwise repeat the same tool call until the step limit.
 // Stop at the current turn so that earlier tool use cannot disable a new ask.
 func aliyunToolChoice(modelName string, messages []Message, configured *string) string {
@@ -157,6 +165,7 @@ func (m *AliyunModel) chat(modelName string, messages []Message, apiConfig *APIC
 	if err != nil {
 		return nil, err
 	}
+	applyQwen3ThinkingDefault(modelName, body)
 	resp, err := m.request(http.MethodPost, m.URLSuffix.Chat, apiConfig, body)
 	if err != nil {
 		return nil, err
@@ -202,6 +211,7 @@ func (m *AliyunModel) ChatStreamlyWithSender(modelName string, messages []Messag
 	if err != nil {
 		return err
 	}
+	applyQwen3ThinkingDefault(modelName, body)
 	resp, err := m.request(http.MethodPost, m.URLSuffix.Chat, apiConfig, body)
 	if err != nil {
 		return err

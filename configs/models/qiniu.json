@@ -15,6 +15,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -26,6 +29,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -52,6 +58,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -62,6 +71,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -72,6 +84,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -82,6 +97,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -92,6 +110,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -101,7 +122,10 @@
       "name": "minimax/minimax-m2.1",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "kimi-k2-thinking",
@@ -109,6 +133,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -118,13 +145,19 @@
       "name": "meituan/longcat-flash-lite",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "qwen3-max",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "z-ai/glm-4.6",
@@ -132,6 +165,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -141,13 +177,19 @@
       "name": "z-ai/glm-4.7",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "deepseek/deepseek-v3.2-251201",
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -158,6 +200,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -167,13 +212,19 @@
       "name": "deepseek/deepseek-v3.1-terminus",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "deepseek/deepseek-v3.1-terminus-thinking",
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -183,19 +234,28 @@
       "name": "deepseek-v3.1",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "deepseek-v3-0324",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "deepseek-r1-0528",
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -206,6 +266,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -255,6 +318,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -276,6 +342,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -286,6 +355,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -296,6 +368,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -306,6 +381,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -315,13 +393,19 @@
       "name": "qwen3-next-80b-a3b-instruct",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "qwen3-max-preview",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "qwen-2.5-vl-72b-instruct",
@@ -333,13 +417,19 @@
       "name": "qwen3-coder-480b-a35b-instruct",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "qwen-turbo",
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -349,13 +439,19 @@
       "name": "qwen3-235b-a22b-instruct-2507",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "qwen3-32b",
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -366,6 +462,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -375,7 +474,10 @@
       "name": "qwen3-235b-a22b",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "qwen-2.5-vl-7b-instruct",
@@ -393,7 +495,10 @@
       "name": "qwen2.5-max-2025-01-25",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "minimax-m1",
@@ -401,6 +506,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -411,6 +519,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -426,13 +537,19 @@
       "name": "deepseek-v3",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "qwen3-30b-a3b-thinking-2507",
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -443,6 +560,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -469,6 +589,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -478,13 +601,19 @@
       "name": "deepseek/deepseek-v3.2-exp",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "qwen/qwen3.7-max",
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -506,6 +635,9 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
@@ -535,7 +667,10 @@
       "name": "qwen3-30b-a3b-instruct-2507",
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     }
   ]
 }

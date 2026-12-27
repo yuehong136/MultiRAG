@@ -19,7 +19,7 @@ func TestAliyunVisionAndSpeechCatalog(t *testing.T) {
 		for _, m := range p.Models {
 			if m.Name == name {
 				seen++
-				if !slices.Contains(m.ModelTypes, typ) || typ == "vision" && m.MaxTokens != 260096 {
+				if !slices.Contains(m.ModelTypes, typ) || typ == "vision" && (m.MaxTokens != 256000 || !slices.Contains(m.ModelTypes, "chat") || m.Tools == nil || !m.Tools.Support) {
 					t.Error(m)
 				}
 			}

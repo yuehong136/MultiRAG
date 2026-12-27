@@ -47,6 +47,7 @@ import (
 
 // AgentService agent service
 type AgentService struct {
+	memoryService *MemoryService
 	canvasDAO     *dao.UserCanvasDAO
 	userDAO       *dao.UserDAO
 	versionDAO    *dao.UserCanvasVersionDAO
