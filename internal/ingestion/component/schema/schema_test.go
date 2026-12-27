@@ -569,3 +569,19 @@ func TestExtractorOutputsJSONRoundTrip(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func ptrString(s string) *string { return &s }
+
+func TestExtractorTagParametersRoundTrip(t *testing.T) {
+	for _, source := range []string{`{}`, `{"auto_tags":0,"tag_file_id":"old"}`, `{"auto_tags":2,"tag_file_id":"file"}`} {
+		var params, roundTrip ExtractorParam
+		if err := json.Unmarshal([]byte(source), &params); err != nil {
+			t.Fatal(err)
+		}
+		if err := params.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(params)
+		if err != nil || !strings.Contains(string(raw), `"auto_tags":`) || json.Unmarshal(raw, &roundTrip) != nil || roundTrip != params {
+			t.Fatal(source, string(raw), err)
+		}
+	}
+}

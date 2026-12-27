@@ -200,14 +200,23 @@ def test_pipeline_templates_keep_editor_and_executable_edges_in_sync() -> None:
         if auto in nodes:
             params = nodes[auto]["obj"]["params"]
             assert params["field_name"] == params["llm_id"] == ""
-            assert params["auto_keywords"] == params["auto_questions"] == 0
+            assert params["auto_keywords"] == params["auto_questions"] == params["auto_tags"] == 0
             (before,) = nodes[auto]["upstream"]
             (after,) = nodes[auto]["downstream"]
             assert nodes[before]["downstream"] == [auto] and nodes[after]["upstream"] == [auto]
             assert nodes[after]["obj"]["component_name"] == "Tokenizer"
         if path.stem == "ingestion_pipeline_resume":
             params = nodes["Extractor:ThreeDrinksAct"]["obj"]["params"]
-            assert params["field_name"] and params["auto_keywords"] == params["auto_questions"] == 0
+            assert params["field_name"] and params["auto_keywords"] == params["auto_questions"] == params["auto_tags"] == 0
+        for node in graph["nodes"]:
+            if node["id"].startswith("Extractor:"):
+                form = node["data"]["form"]
+                executable = nodes[node["id"]]["obj"]["params"]
+                if path.stem.startswith("ingestion_pipeline_"):
+                    assert form["auto_tags"] == executable["auto_tags"] == 0
+                else:
+                    # Older saved custom graphs omit the new, disabled option.
+                    assert "auto_tags" not in form and "auto_tags" not in executable
         runtime = Pipeline(raw["dsl"], tenant_id="owner")
         assert set(runtime.components) == set(nodes)
 
@@ -235,3 +244,29 @@ async def test_qa_pipeline_quoted_records(monkeypatch: pytest.MonkeyPatch, fmt: 
         'Question: second,\nquestion\tAnswer: two\t"words"\ncontinued',
         "Question: third\tAnswer: three",
     ]
+
+
+@pytest.mark.parametrize("extension", ["csv", "txt"])
+async def test_tag_quoted_record_spans_and_prefix(extension: str) -> None:
+    from core.app import tag
+
+    source = '\ufeffprefix\r\n"RAG,\r\n""guide""","RAG,ops.example"\r\ncontinuation\r\nsecond,tag'
+    expected = [('prefix\nRAG,\n"guide"', ["RAG", "ops_example"]), ("continuation\nsecond", ["tag"])]
+    graph = Pipeline({"components": {}}, tenant_id="owner", language="English")
+    graph.callback = lambda *args, **kwargs: None
+    node = component_class("TagChunker")(graph, "TagChunker", component_class("TagChunkerParam")())
+    filename = f"tags.{extension}"
+    output = await node.invoke(name=filename, output_format="text", text=source)
+    assert not output.get("_ERROR"), output
+    rows = tag.chunk(filename, source.encode(), callback=graph.callback)
+    assert [(row["content_with_weight"], row["tag_kwd"]) for row in output["chunks"]] == expected
+    assert [(row["content_with_weight"], row["tag_kwd"]) for row in rows] == expected
+    assert [row["top_int"] for row in rows] == [[1], [4]]
+
+
+def test_qa_tab_literal_quotes_do_not_hide_later_records() -> None:
+    from core.flow.chunker.builtin import _pairs
+
+    text = 'first\t"literal\nsecond\tcorrect'
+    assert list(_pairs(text, tags=False)) == [("first", '"literal'), ("second", "correct")]
+    assert list(_pairs(text, tags=True)) == [("first", '"literal'), ("second", "correct")]

@@ -63,3 +63,30 @@ async def test_failed_generation_does_not_mutate_upstream_chunks(monkeypatch: py
 def test_auto_counts_are_nonnegative_integers(value: Any) -> None:
     with pytest.raises(ValueError, match="auto_questions"):
         node(auto_questions=value)
+
+
+async def test_weighted_text_is_used_before_text_by_both_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = AsyncMock(side_effect=["topic", "summary"])
+    model = SimpleNamespace(max_length=2048, async_chat=calls)
+    monkeypatch.setattr(extractor.Extractor, "_load_chat_model", lambda *_: (model, None))
+    original = [{"content_with_weight": "canonical $1", "text": "wrong"}]
+    component = node(auto_keywords=1, field_name="summary")
+    component._canvas.globals["sys.query"] = original
+    result = await component.invoke(chunks=original)
+    assert result["chunks"][0]["summary"] == "summary"
+    assert len(original[0]) == 2 and len(calls.await_args_list) == 2
+    for call in calls.await_args_list:
+        assert "canonical $1" in str(call.args[:2]) and "wrong" not in str(call.args[:2])
+
+
+def test_pipeline_globals_are_per_run_and_not_supplied_by_dsl() -> None:
+    source = {"globals": {"sys.chat_template_kwargs": {"ignored": True}}, "components": {}}
+    first = Pipeline(source, tenant_id="owner")
+    second = Pipeline(source, tenant_id="other")
+    try:
+        assert first.globals == second.globals == {}
+        first.globals["sys.chat_template_kwargs"] = {"custom": True}
+        assert not second.globals and "ignored" in source["globals"]["sys.chat_template_kwargs"]
+    finally:
+        first._thread_pool.shutdown(wait=True)
+        second._thread_pool.shutdown(wait=True)

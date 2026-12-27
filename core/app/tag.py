@@ -13,14 +13,13 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-import csv
 import json
 import re
 from copy import deepcopy
 from typing import Any
 
 from common import settings
-from core.app.qa import Excel
+from core.app.qa import Excel, qa_csv_rows
 from core.nlp import rag_tokenizer
 from deepdoc.parser.utils import get_text
 
@@ -57,59 +56,24 @@ def chunk(filename, binary=None, lang="Chinese", callback=None, **kwargs):
             res.append(beAdoc(deepcopy(doc), q, a, eng, ii, language=lang))
         return res
 
-    elif re.search(r"\.(txt)$", filename, re.IGNORECASE):
+    if re.search(r"\.(txt|csv)$", filename, re.IGNORECASE):
         callback(0.1, "Start to parse.")
-        txt = get_text(filename, binary)
-        lines = txt.split("\n")
-        comma, tab = 0, 0
-        for line in lines:
-            if len(line.split(",")) == 2:
-                comma += 1
-            if len(line.split("\t")) == 2:
-                tab += 1
-        delimiter = "\t" if tab >= comma else ","
-
-        fails = []
-        content = ""
-        i = 0
-        while i < len(lines):
-            arr = lines[i].split(delimiter)
-            if len(arr) != 2:
-                content += "\n" + lines[i]
-            elif len(arr) == 2:
-                content += "\n" + arr[0]
-                res.append(beAdoc(deepcopy(doc), content, arr[1], eng, i, language=lang))
-                content = ""
-            i += 1
-            if len(res) % 999 == 0:
-                callback(len(res) * 0.6 / len(lines), (f"Extract TAG: {len(res)}" + (f"{len(fails)} failure, line: %s..." % (",".join(fails[:3])) if fails else "")))
-
-        callback(0.6, (f"Extract TAG: {len(res)}" + (f"{len(fails)} failure, line: %s..." % (",".join(fails[:3])) if fails else "")))
-
-        return res
-
-    elif re.search(r"\.(csv)$", filename, re.IGNORECASE):
-        callback(0.1, "Start to parse.")
-        txt = get_text(filename, binary)
-        lines = txt.split("\n")
-
-        fails = []
-        content = ""
-        res = []
-        reader = csv.reader(lines)
-
-        for i, row in enumerate(reader):
-            row = [r.strip() for r in row if r.strip()]
+        lines = get_text(filename, binary).splitlines()
+        prefix: list[str] = []
+        for i, row, raw in qa_csv_rows(lines, literal_tabs=True):
             if len(row) != 2:
-                content += "\n" + lines[i]
-            elif len(row) == 2:
-                content += "\n" + row[0]
-                res.append(beAdoc(deepcopy(doc), content, row[1], eng, i, language=lang))
-                content = ""
+                if raw.strip():
+                    prefix.append(raw)
+                continue
+            content = "\n".join([*prefix, row[0]]).strip()
+            prefix.clear()
+            if not content:
+                continue
+            res.append(beAdoc(deepcopy(doc), content, row[1], eng, i, language=lang))
             if len(res) % 999 == 0:
-                callback(len(res) * 0.6 / len(lines), (f"Extract Tags: {len(res)}" + (f"{len(fails)} failure, line: %s..." % (",".join(fails[:3])) if fails else "")))
+                callback(len(res) * 0.6 / len(lines), f"Extract TAG: {len(res)}")
 
-        callback(0.6, (f"Extract TAG : {len(res)}" + (f"{len(fails)} failure, line: %s..." % (",".join(fails[:3])) if fails else "")))
+        callback(0.6, f"Extract TAG: {len(res)}")
         return res
 
     raise NotImplementedError("Excel, csv(txt) format files are supported.")

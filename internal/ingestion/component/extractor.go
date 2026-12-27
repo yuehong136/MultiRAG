@@ -37,6 +37,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity/models"
+	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
 )
 
@@ -64,7 +65,7 @@ type ExtractorComponent struct {
 // map. A blank field disables the custom prompt, independent of automatic terms.
 func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
 	p := schema.ExtractorParam{}.Defaults()
-	for key, value := range map[string]*int{"auto_keywords": &p.AutoKeywords, "auto_questions": &p.AutoQuestions} {
+	for key, value := range map[string]*int{"auto_keywords": &p.AutoKeywords, "auto_questions": &p.AutoQuestions, "auto_tags": &p.AutoTags} {
 		if raw, exists := params[key]; exists {
 			data, err := json.Marshal(raw)
 			if err != nil || raw == nil || json.Unmarshal(data, value) != nil {
@@ -73,6 +74,13 @@ func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
 		}
 	}
 	if params != nil {
+		if raw, exists := params["tag_file_id"]; exists {
+			id, ok := raw.(string)
+			if !ok {
+				return nil, fmt.Errorf("extractor: tag_file_id must be a string")
+			}
+			p.TagFileID = strings.TrimSpace(id)
+		}
 		if raw, exists := params["field_name"]; exists {
 			v, ok := raw.(string)
 			if !ok {
@@ -307,6 +315,7 @@ func toExtractorEinoMessages(msgs []eschema.Message) []*eschema.Message {
 // input map. Computed once at the top of Invoke so the rest of
 // the function reads as straight-line code.
 type extractorInputs struct {
+	lang         string
 	fieldName    string
 	llmID        string
 	systemPrompt string
@@ -421,6 +430,7 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, inputs map[string]any) 
 	if err != nil {
 		return nil, err
 	}
+	in.lang = globals.GlobalOrInput(ctx, inputs, "lang", "")
 	common.Debug("extractor stage", zap.String("component", componentNameExtractor), zap.Int("input_chunks", len(in.chunks)))
 	if in.fieldName == "toc" {
 		// TODO(parity-gap): _build_TOC is not ported yet — surface
@@ -441,14 +451,14 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, inputs map[string]any) 
 			in.chunks = []map[string]any{{in.fieldName: ans}}
 			return nil
 		}
+		if err := c.runAutoTags(timeoutCtx, in); err != nil {
+			return err
+		}
 		for i, chunk := range in.chunks {
 			if chunk == nil {
 				return fmt.Errorf("chunk %d is empty", i)
 			}
-			text, _ := chunk["text"].(string)
-			if strings.TrimSpace(text) == "" {
-				text, _ = chunk["content_with_weight"].(string)
-			}
+			text := getChunkText(chunk)
 			if err := c.enrich(timeoutCtx, in, chunk, text); err != nil {
 				return fmt.Errorf("chunk %d: %w", i, err)
 			}
@@ -617,12 +627,12 @@ func substitutePromptPlaceholders(prompt string, chunks []map[string]any) string
 	// joined with a blank line so a downstream LLM sees clear
 	// chunk boundaries.
 	var b strings.Builder
-	for i, ck := range chunks {
-		t, _ := ck["text"].(string)
+	for _, ck := range chunks {
+		t := getChunkText(ck)
 		if t == "" {
 			continue
 		}
-		if i > 0 {
+		if b.Len() > 0 {
 			b.WriteString("\n\n")
 		}
 		b.WriteString(t)
@@ -631,7 +641,7 @@ func substitutePromptPlaceholders(prompt string, chunks []map[string]any) string
 	if repl == "" {
 		return prompt
 	}
-	return placeholderRE.ReplaceAllString(prompt, repl)
+	return placeholderRE.ReplaceAllStringFunc(prompt, func(string) string { return repl })
 }
 
 // placeholderRE matches `{CmpName:ParamName@chunks}` patterns in

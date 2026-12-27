@@ -200,23 +200,24 @@ class Tokenizer(ProcessBase):
                 chunk["text"] = chunk["content_with_weight"]
         parts = sum(["full_text" in self._param.search_method, "embedding" in self._param.search_method])
         if "full_text" in self._param.search_method:
+            tokenizer = rag_tokenizer.for_language(getattr(self._canvas, "_language", None) or from_upstream.lang)
             self.callback(random.randint(1, 5) / 100.0, "Start to tokenize.")
             for i, ck in enumerate(chunks):
                 ck["chunk_order_int"] = i
-                ck["title_tks"] = rag_tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", from_upstream.name))
-                ck["title_sm_tks"] = rag_tokenizer.fine_grained_tokenize(ck["title_tks"])
+                ck["title_tks"] = tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", from_upstream.name))
+                ck["title_sm_tks"] = tokenizer.fine_grained_tokenize(ck["title_tks"])
                 if ck.get("questions"):
                     ck["question_kwd"] = split_questions(ck["questions"])
-                    ck["question_tks"] = rag_tokenizer.tokenize(str(ck["questions"]))
+                    ck["question_tks"] = tokenizer.tokenize(str(ck["questions"]))
                 if ck.get("keywords"):
                     ck["important_kwd"] = split_and_sanitize_terms(ck["keywords"], max_term_bytes=256, max_terms=4096)
-                    ck["important_tks"] = rag_tokenizer.tokenize(" ".join(ck["important_kwd"]))
+                    ck["important_tks"] = tokenizer.tokenize(" ".join(ck["important_kwd"]))
                 if str(ck.get("summary") or "").strip():
-                    ck["content_ltks"] = rag_tokenizer.tokenize(str(ck["summary"]))
-                    ck["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(ck["content_ltks"])
+                    ck["content_ltks"] = tokenizer.tokenize(str(ck["summary"]))
+                    ck["content_sm_ltks"] = tokenizer.fine_grained_tokenize(ck["content_ltks"])
                 elif ck.get("text") and not (ck.get("content_ltks") and ck.get("content_sm_ltks")):
-                    ck["content_ltks"] = rag_tokenizer.tokenize(ck["text"])
-                    ck["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(ck["content_ltks"])
+                    ck["content_ltks"] = tokenizer.tokenize(ck["text"])
+                    ck["content_sm_ltks"] = tokenizer.fine_grained_tokenize(ck["content_ltks"])
                 if i % 100 == 99:
                     self.callback(i * 1.0 / len(chunks) / parts)
 

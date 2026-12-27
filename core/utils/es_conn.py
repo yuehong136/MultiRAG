@@ -16,6 +16,7 @@
 
 import copy
 import json
+import math
 import re
 import time
 from collections.abc import Iterator
@@ -35,6 +36,41 @@ from common.float_utils import get_float
 ATTEMPT_TIME = 2
 MAX_RESULT_WINDOW = 10000
 SEARCH_AFTER_BATCH_SIZE = 1000
+
+
+# Elasticsearch's free-form reason and nested causes can contain the entire
+# offending document. Only expose known categories, never source snippets.
+_BULK_ERROR_TYPES = {
+    "mapper_parsing_exception",
+    "document_parsing_exception",
+    "illegal_argument_exception",
+    "es_rejected_execution_exception",
+    "version_conflict_engine_exception",
+    "cluster_block_exception",
+}
+
+
+def _bulk_failures(response: Any, documents: list[dict]) -> list[str]:
+    items = response.get("items")
+    if not isinstance(response.get("errors"), bool) or not isinstance(items, list) or len(items) != len(documents):
+        return ["Incomplete Elasticsearch bulk response"]
+    failures = []
+    for item, document in zip(items, documents, strict=True):
+        result = item.get("index") if isinstance(item, dict) else None
+        if not isinstance(result, dict) or not isinstance(result.get("status"), int):
+            failures.append(f"{document['id']}:invalid bulk item")
+            continue
+        if 200 <= result["status"] < 300 and result.get("error") is None:
+            continue
+        category = f"HTTP {result['status']}"
+        if len(failures) < 5 and isinstance(result.get("error"), dict):
+            kind = result["error"].get("type")
+            if isinstance(kind, str) and kind in _BULK_ERROR_TYPES:
+                category = kind
+        failures.append(f"{document['id']}:{category}")
+    if response["errors"] and not failures:
+        return ["Elasticsearch bulk write failed without item errors"]
+    return failures
 
 
 @singleton
@@ -329,30 +365,19 @@ class ESConnection(ESConnectionBase):
             operations.append({"index": {"_index": index_name, "_id": meta_id}})
             operations.append(d_copy)
 
-        res = []
-        for _ in range(ATTEMPT_TIME):
+        for attempt in range(ATTEMPT_TIME):
             try:
-                res = []
-                r = self.es.bulk(index=index_name, operations=operations, refresh="wait_for", timeout="60s")
-                if r["errors"] is False:
-                    return res
-
-                for item in r["items"]:
-                    for action in ["create", "delete", "index", "update"]:
-                        if action in item and "error" in item[action]:
-                            res.append(str(item[action]["_id"]) + ":" + str(item[action]["error"]))
-                return res or ["Elasticsearch bulk write failed without item errors"]
-            except ConnectionTimeout as e:
-                res = [str(e)]
-                self.logger.exception("ES request timeout")
-                time.sleep(3)
-                self._connect()
-                continue
-            except Exception as e:
-                self.logger.warning("ESConnection.insert got exception: " + str(e))
-                return [str(e)]
-
-        return res
+                result = self.es.bulk(index=index_name, operations=operations, refresh="wait_for", timeout="60s")
+                return _bulk_failures(result, documents)
+            except ConnectionTimeout:
+                self.logger.warning("ES bulk request timed out")
+                if attempt + 1 < ATTEMPT_TIME:
+                    time.sleep(3)
+                    self._connect()
+            except Exception as error:
+                self.logger.warning("ES bulk request failed (%s)", type(error).__name__)
+                return ["Elasticsearch bulk request failed"]
+        return ["Elasticsearch bulk request timed out"]
 
     def update(self, condition: dict, new_value: dict, index_name: str, knowledgebase_id: str) -> bool:
         from common.doc_store.availability import availability_script, availability_search_parents, complete_availability_update, scoped_chunk_script
@@ -360,7 +385,7 @@ class ESConnection(ESConnectionBase):
         availability = set(new_value) == {"available_int"} and "doc_id" in condition
         doc = copy.deepcopy(new_value)
         doc.pop("id", None)
-        condition["kb_id"] = knowledgebase_id
+        condition = {**condition, "kb_id": knowledgebase_id}
         if "id" in condition and isinstance(condition["id"], str):
             if "doc_id" in condition:
                 script = scoped_chunk_script(knowledgebase_id, condition["doc_id"], doc)
@@ -387,14 +412,14 @@ class ESConnection(ESConnectionBase):
         # update unspecific maybe-multiple documents
         bool_query = Q("bool")
         for k, v in condition.items():
-            if not isinstance(k, str) or not v:
+            if not isinstance(k, str) or (not v and not isinstance(v, (int, float))):
                 continue
             if k == "exists":
                 bool_query.filter.append(Q("exists", field=v))
                 continue
             if isinstance(v, list):
                 bool_query.filter.append(Q("terms", **{k: v}))
-            elif isinstance(v, str) or isinstance(v, int):
+            elif isinstance(v, (str, int)) or (isinstance(v, float) and math.isfinite(v)):
                 bool_query.filter.append(Q("term", **{k: v}))
             else:
                 raise Exception(f"Condition `{k!s}={v!s}` value type is {type(v)!s}, expected to be int, str or list.")
@@ -428,19 +453,24 @@ class ESConnection(ESConnectionBase):
                         scripts.append(f"ctx._source.{kk}.add(params.pp_{kk});")
                         params[f"pp_{kk}"] = vv.strip()
                 continue
-            if (not isinstance(k, str) or not v) and k != "available_int":
+            if not isinstance(k, str) or (not v and not isinstance(v, (int, float))):
                 continue
             if isinstance(v, str):
                 v = re.sub(r"(['\n\r]|\\.)", " ", v)
                 params[f"pp_{k}"] = v
                 scripts.append(f"ctx._source.{k}=params.pp_{k};")
-            elif isinstance(v, int) or isinstance(v, float):
-                scripts.append(f"ctx._source.{k}={v};")
+            elif isinstance(v, (int, float)):
+                if isinstance(v, float) and not math.isfinite(v):
+                    raise ValueError("Expected a finite update value")
+                scripts.append(f"ctx._source.{k}=params.pp_{k};")
+                params[f"pp_{k}"] = v
             elif isinstance(v, list):
                 scripts.append(f"ctx._source.{k}=params.pp_{k};")
                 params[f"pp_{k}"] = json.dumps(v, ensure_ascii=False)
             else:
-                raise Exception(f"newValue `{k!s}={v!s}` value type is {type(v)!s}, expected to be int, str.")
+                raise ValueError(f"Unsupported update value type: {type(v).__name__}")
+        if not scripts:
+            raise ValueError("No supported fields for update by query")
         ubq = UpdateByQuery(index=index_name).using(self.es).query(bool_query)
         ubq = ubq.script(source="".join(scripts), params=params)
         ubq = ubq.params(refresh=True)

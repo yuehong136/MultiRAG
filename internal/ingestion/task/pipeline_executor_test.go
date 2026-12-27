@@ -945,3 +945,30 @@ func TestPipelineQueuedRunRejectsChangedParametersAndDefinition(t *testing.T) {
 	delete(task.IngestionTask.Schema, "binding_digest")
 	load("task-1", true)
 }
+
+func TestPipelineTagObjectAndItemFailure(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		var indexed bool
+		svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).
+			WithInsertChunksFunc(func(ctx context.Context, chunks []map[string]any, baseName, datasetID string) ([]string, error) {
+				indexed = true
+				tags, err := json.Marshal(chunks[0]["tag_feas"])
+				if err != nil || string(tags) != `{"fruit":2}` || chunks[0]["content_with_weight"] != "apple" {
+					t.Fatal(chunks, err)
+				}
+				if failed {
+					return []string{"rejected"}, nil
+				}
+				return nil, nil
+			}).
+			WithDocService(&stubDocService{}).
+			WithLogCreateFunc(func(log *entity.PipelineOperationLog) error { return nil }).
+			WithChunkCounter(&stubChunkCounter{}).
+			WithProgressFunc(func(prog float64, msg string) {})
+		output := map[string]any{"chunks": []map[string]any{{"text": "apple", "tag_feas": map[string]int{"fruit": 2}, "q_2_vec": []float64{.1, .2}}}}
+		err := svc.processOutput(t.Context(), time.Now(), output)
+		if !indexed || (err != nil) != failed || (failed && !strings.Contains(err.Error(), "failed to index 1 chunks")) {
+			t.Fatal(indexed, failed, err)
+		}
+	}
+}

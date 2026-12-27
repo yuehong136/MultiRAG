@@ -1,6 +1,5 @@
 """Chunkers used by the saved ingestion templates."""
 
-import csv
 import re
 from collections.abc import Iterator
 from typing import Any
@@ -18,21 +17,26 @@ def _text(item: _Row) -> str:
     return str(item.get("text") or item.get("content_with_weight") or item.get("content") or "")
 
 
-def _pairs(text: str, *, tags: bool) -> Iterator[tuple[str, str]]:
-    if tags:
-        lines = [line for line in text.splitlines() if line.strip()]
-        delimiter = max(("\t", ","), key=lambda char: sum(line.count(char) == 1 for line in lines))
-        prefix: list[str] = []
-        for line in lines:
-            parts = line.split("\t") if delimiter == "\t" else next(csv.reader([line]))
-            if len(parts) != 2:
-                prefix.append(line)
-            else:
-                yield "\n".join([*prefix, parts[0]]).strip(), parts[1]
-                prefix.clear()
-        return
-
+def tag_rows(text: str) -> Iterator[tuple[str, str]]:
+    """Share complete quoted records with file-backed extractor labels."""
     from core.app.qa import qa_csv_rows
+
+    prefix: list[str] = []
+    for _, parts, raw in qa_csv_rows(text.splitlines(), literal_tabs=True):
+        if len(parts) != 2:
+            if raw.strip():
+                prefix.append(raw)
+        else:
+            yield "\n".join([*prefix, parts[0]]).strip(), parts[1]
+            prefix.clear()
+
+
+def _pairs(text: str, *, tags: bool) -> Iterator[tuple[str, str]]:
+    from core.app.qa import qa_csv_rows
+
+    if tags:
+        yield from tag_rows(text)
+        return
 
     question = ""
     answer: list[str] = []

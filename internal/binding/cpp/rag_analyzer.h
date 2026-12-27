@@ -50,7 +50,9 @@ public:
 
     ~RAGAnalyzer();
 
-    void InitStemmer(Language language) { stemmer_->Init(language); }
+    void InitStemmer(Language language);
+    void SetLanguage(const std::string &language);
+    static bool IsStopword(const std::string &term);
 
     int32_t Load();
 
@@ -90,7 +92,7 @@ public:
     std::string Tag(std::string_view key) const;
 
 protected:
-    int AnalyzeImpl(const Term& input, void* data, bool fine_grained, bool enable_position, HookType func) const;
+    int AnalyzeImpl(const Term& input, void* data, bool fine_grained, bool enable_position, HookType func) const override;
 
 private:
     static constexpr float DENOMINATOR = 1000000;
@@ -151,6 +153,8 @@ public:
     std::unique_ptr<Stemmer> stemmer_;
 
     OpenCC* opencc_{nullptr};
+
+    bool use_lemmatizer_{true};
 
     bool fine_grained_{false};
 

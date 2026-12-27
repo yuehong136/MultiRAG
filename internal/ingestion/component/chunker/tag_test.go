@@ -133,3 +133,20 @@ func TestTagChunker_HTMLTable(t *testing.T) {
 		t.Errorf("chunk0 tag_kwd = %v, want [a1 b1]", tags0)
 	}
 }
+
+func TestTagChunkerQuotedRecords(t *testing.T) {
+	const source = "\ufeffprefix\r\n\"RAG,\r\n\"\"guide\"\"\",\"RAG,ops.example\"\r\ncontinuation\r\nsecond,tag"
+	for _, name := range []string{"tags.csv", "tags.txt"} {
+		rows := tagChunksOf(t, map[string]any{"name": name, "output_format": "text", "text": source})
+		if len(rows) != 2 || rows[0]["content_with_weight"] != "prefix\nRAG,\n\"guide\"" || rows[1]["content_with_weight"] != "continuation\nsecond" {
+			t.Fatalf("%s records: %+v", name, rows)
+		}
+		if tags := tagKwdOf(t, rows[0]); len(tags) != 2 || tags[0] != "RAG" || tags[1] != "ops_example" {
+			t.Fatalf("tags: %v", tags)
+		}
+	}
+	rows := tagChunksOf(t, map[string]any{"name": "tags.txt", "output_format": "text", "text": "first\t\"literal\nsecond\tcorrect"})
+	if len(rows) != 2 || tagKwdOf(t, rows[0])[0] != "\"literal" || rows[1]["content_with_weight"] != "second" {
+		t.Fatalf("tab records: %+v", rows)
+	}
+}

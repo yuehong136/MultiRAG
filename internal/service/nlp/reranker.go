@@ -632,15 +632,8 @@ func applyRankFeatureScores(chunks []map[string]interface{}, sim []float64, rank
 	// Compute tag score for each chunk
 	tagScores := make([]float64, len(chunks))
 	for i, chunk := range chunks {
-		tagFeaStr, ok := chunk[common.TAG_FLD].(string)
-		if !ok || tagFeaStr == "" {
-			tagScores[i] = 0
-			continue
-		}
-
-		// Parse tag_feas JSON string: {"tag1": 0.5, "tag2": 0.3}
+		tagFeaMap := extractTagFeasMap(chunk[common.TAG_FLD])
 		nor, denor := 0.0, 0.0
-		tagFeaMap := parseTagFeasRerank(tagFeaStr)
 		for _, t := range sortedScoreKeys(tagFeaMap) {
 			sc := tagFeaMap[t]
 			if weight, exists := rankFeature[t]; exists {
@@ -681,22 +674,47 @@ func toFloat64(v interface{}) (float64, bool) {
 	}
 }
 
-// parseTagFeasRerank parses a tag_feas JSON string into a map
-// Format: {"tag1": 0.5, "tag2": 0.3}
-func parseTagFeasRerank(tagFeasStr string) map[string]float64 {
+// New indices store rank_features objects, while older rows may contain JSON.
+func extractTagFeasMap(raw any) map[string]float64 {
 	result := make(map[string]float64)
-	if tagFeasStr == "" || tagFeasStr == "{}" {
-		return result
+	put := func(key string, value any) {
+		var score float64
+		if val, ok := value.(json.Number); ok {
+			number, err := val.Float64()
+			if err != nil {
+				return
+			}
+			score = number
+		} else {
+			number, ok := toFloat64(value)
+			if !ok {
+				return
+			}
+			score = number
+		}
+		if !math.IsNaN(score) && !math.IsInf(score, 0) {
+			result[key] = score
+		}
 	}
-
-	// Parse JSON string
-	var m map[string]interface{}
-	if err := json.Unmarshal([]byte(tagFeasStr), &m); err != nil {
-		return result
+	if text, ok := raw.(string); ok {
+		var decoded map[string]any
+		if json.Unmarshal([]byte(text), &decoded) != nil {
+			return nil
+		}
+		raw = decoded
 	}
-	for k, v := range m {
-		if f, ok := toFloat64(v); ok {
-			result[k] = f
+	switch values := raw.(type) {
+	case map[string]any:
+		for k, v := range values {
+			put(k, v)
+		}
+	case map[string]float64:
+		for k, v := range values {
+			put(k, v)
+		}
+	case map[string]int:
+		for k, v := range values {
+			put(k, v)
 		}
 	}
 	return result

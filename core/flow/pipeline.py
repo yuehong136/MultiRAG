@@ -128,6 +128,9 @@ class Pipeline(Graph):
     ) -> None:
         if isinstance(dsl, dict):
             dsl = json.dumps(dsl, ensure_ascii=False)
+        # Graph only declares globals. Ingestion nodes inherit the prompt
+        # helpers and must never see the state of another document or canvas.
+        self.globals = {}
         super().__init__(dsl, tenant_id, task_id)
         self._debug = doc_id == CANVAS_DEBUG_DOC_ID
         if self._debug:

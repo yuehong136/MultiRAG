@@ -321,3 +321,10 @@ func TestQAChunkerQuotedRecords(t *testing.T) {
 		}
 	}
 }
+
+func TestQAChunkerTabLiteralQuote(t *testing.T) {
+	got := extractQAText("first\t\"literal\nsecond\tcorrect")
+	if len(got) != 2 || got[0].Answer != "\"literal" || got[1].Question != "second" || got[1].Answer != "correct" {
+		t.Fatalf("tab records: %+v", got)
+	}
+}

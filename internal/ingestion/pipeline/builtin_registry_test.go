@@ -108,9 +108,15 @@ func assertPipelineFamilies(t *testing.T, entry BuiltinPipeline) {
 	if exists != want {
 		t.Fatalf("unexpected automatic extractor in %s: %t", entry.ParserID, exists)
 	}
+	if entry.ParserID == "resume" {
+		resume := dsl.Components["Extractor:ThreeDrinksAct"].Obj
+		if resume.Name != "Extractor" || resume.Params["auto_tags"] != float64(0) || resume.Params["field_name"] == "" {
+			t.Fatalf("resume extractor: %v", resume)
+		}
+	}
 	if exists {
 		p := n.Obj.Params
-		if n.Obj.Name != "Extractor" || p["auto_questions"] != float64(0) || p["auto_keywords"] != float64(0) || p["field_name"] != "" || p["llm_id"] != "" {
+		if n.Obj.Name != "Extractor" || p["auto_questions"] != float64(0) || p["auto_keywords"] != float64(0) || p["auto_tags"] != float64(0) || p["field_name"] != "" || p["llm_id"] != "" {
 			t.Fatalf("extractor enabled in %s: %v", entry.ParserID, p)
 		}
 		if len(n.Upstream) != 1 || len(n.Downstream) != 1 || !slices.Equal(dsl.Components[n.Upstream[0]].Downstream, []string{auto}) || !slices.Equal(dsl.Components[n.Downstream[0]].Upstream, []string{auto}) || dsl.Components[n.Downstream[0]].Obj.Name != "Tokenizer" {

@@ -238,13 +238,21 @@ class Docx(DocxParser):
         return qai_list, tbls
 
 
-def qa_csv_rows(lines: list[str]) -> Iterator[tuple[int, list[str], str]]:
+def qa_csv_rows(lines: list[str], *, literal_tabs: bool = False) -> Iterator[tuple[int, list[str], str]]:
     """Return the physical start, decoded fields and raw span of each QA record."""
     # Quoted commas and tabs are data. Count candidate separators only in
     # complete records, preferring tabs for ties as in the text chunker.
+    if lines and lines[0].startswith("\ufeff"):
+        lines = [lines[0].removeprefix("\ufeff"), *lines[1:]]
     unquoted = re.sub(r'"(?:[^"]|"")*"', "", "\n".join(lines))
     records = unquoted.split("\n")
     delimiter = max(("\t", ","), key=lambda sep: sum(row.count(sep) == 1 for row in records))
+    # Quoted TSV answers may span rows. Treat unmatched quotes in plain TSV literally.
+    if delimiter == "\t" and (literal_tabs or sum(line.count('"') for line in lines) % 2):
+        for index, line in enumerate(lines):
+            if line.strip():
+                yield index, line.split("\t"), line
+        return
     reader = csv.reader((line + "\n" for line in lines), delimiter=delimiter)
     start = 0
     for row in reader:

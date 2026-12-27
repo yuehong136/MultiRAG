@@ -131,3 +131,22 @@ def test_legacy_document_setup_replaces_a_direct_canvas_family() -> None:
     assert dsl["components"]["P"]["obj"]["params"]["pdf"]["parse_method"] == "deepdoc"
     with pytest.raises(ValueError):
         document_pipeline_dsl(dsl, {"P": {"setups": {"outputs": {}}}}, None)
+
+
+@pytest.mark.parametrize(("key", "value"), [("auto_tags", -1), ("auto_tags", 1.5), ("auto_tags", True), ("auto_tags", "1"), ("auto_tags", None), ("tag_file_id", 1)])
+def test_extractor_rejects_invalid_tag_parameters(key: str, value: Any) -> None:
+    from core.flow.extractor.extractor import ExtractorParam
+
+    params = ExtractorParam()
+    params.check()
+    assert (params.auto_tags, params.tag_file_id) == (0, "")
+    setattr(params, key, value)
+    with pytest.raises(ValueError, match=key):
+        params.check()
+
+
+def test_extractor_tag_pipeline_snapshot_accepts_explicit_zero() -> None:
+    original = {"components": {"E": {"obj": {"component_name": "Extractor", "params": {"auto_tags": 2, "tag_file_id": "saved"}}}}}
+    run = document_pipeline_dsl(original, {"E": {"auto_tags": 0}}, None)
+    assert run["components"]["E"]["obj"]["params"] == {"auto_tags": 0, "tag_file_id": "saved"}
+    assert original["components"]["E"]["obj"]["params"]["auto_tags"] == 2
