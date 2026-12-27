@@ -50,16 +50,10 @@ import (
 	"multirag/internal/utility"
 )
 
-// Video dispatch: IMAGE2TEXT vision chat ---
-
-func maybeDispatchVideo(ctx context.Context, db *gorm.DB,
-	fileType utility.FileType,
-	filename string,
-	binary []byte,
-	inputs map[string]any,
-	setups map[string]schema.ParserSetup,
-) (parserDispatchResult, bool, error) {
-	if fileType != utility.FileTypeVIDEO {
+// No registered Go vision driver currently accepts a video payload. Never
+// request a description from a prompt whose accompanying media was discarded.
+func maybeDispatchVideo(ctx context.Context, fileType utility.FileType, binary []byte, setups map[string]schema.ParserSetup) (parserDispatchResult, bool, error) {
+	if fileType != utility.FileTypeVIDEO || setups["video"] == nil {
 		return parserDispatchResult{}, false, nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -68,64 +62,7 @@ func maybeDispatchVideo(ctx context.Context, db *gorm.DB,
 	if err := modelModule.ValidateMediaBytes(binary); err != nil {
 		return parserDispatchResult{}, true, err
 	}
-	setup, ok := setups["video"]
-	if !ok {
-		return parserDispatchResult{}, false, nil
-	}
-	tenantID := mediaTenantID(ctx, inputs)
-	if tenantID == "" {
-		return parserDispatchResult{}, true,
-			fmt.Errorf("Parser: video requires tenant_id")
-	}
-
-	// Resolve the tenant's IMAGE2TEXT model.
-	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
-	if err != nil {
-		return parserDispatchResult{}, true,
-			fmt.Errorf("Parser: video image2text model: %w", err)
-	}
-
-	videoPrompt, _ := setup["prompt"].(string)
-	videoB64 := base64.StdEncoding.EncodeToString(binary)
-
-	// Build a multimodal message with the video payload.
-	// Python uses cv_mdl.async_chat(video_bytes=blob, ...);
-	// Go ChatWithMessages is synchronous and uses a data URI.
-	mimeType := videoMIME(filename)
-	dataURI := "data:" + mimeType + ";base64," + videoB64
-	messages := []modelModule.Message{{
-		Role: "user",
-		Content: []interface{}{
-			map[string]any{"type": "text", "text": videoPrompt},
-			map[string]any{"type": "video_url", "video_url": map[string]any{"url": dataURI}},
-		},
-	}}
-	if err := ctx.Err(); err != nil {
-		return parserDispatchResult{}, true, err
-	}
-	vision := true
-	resp, err := driver.ChatWithMessages(ctx, modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision}, nil)
-	if err != nil {
-		return parserDispatchResult{}, true,
-			fmt.Errorf("Parser: video describe: %w", err)
-	}
-	txt := ""
-	if resp != nil && resp.Answer != nil {
-		txt = strings.TrimSpace(*resp.Answer)
-	}
-	if txt == "" {
-		return parserDispatchResult{}, true, fmt.Errorf("Parser: video description is empty")
-	}
-
-	outputFormat, _ := setup["output_format"].(string)
-	if outputFormat == "" {
-		outputFormat = "text"
-	}
-	return parserDispatchResult{
-		OutputFormat: outputFormat,
-		DocType:      "video",
-		Text:         txt,
-	}, true, nil
+	return parserDispatchResult{}, true, fmt.Errorf("Parser: video parsing: %w", modelModule.ErrUnsupportedCapability)
 }
 
 // Image dispatch: OCR + IMAGE2TEXT vision describe ---
@@ -309,7 +246,7 @@ func maybeDispatchAudio(ctx context.Context, db *gorm.DB,
 
 	outputFormat, _ := setup["output_format"].(string)
 	if outputFormat == "" {
-		outputFormat = "text"
+		outputFormat = "json"
 	}
 	return parserDispatchResult{
 		OutputFormat: outputFormat,
@@ -368,37 +305,6 @@ func imageMIME(filename string) string {
 		return "image/heic"
 	default:
 		return "image/png"
-	}
-}
-
-// videoMIME maps common video filename extensions to MIME types
-// for constructing base64 data URIs.
-func videoMIME(filename string) string {
-	dot := strings.LastIndex(filename, ".")
-	if dot == -1 {
-		return "video/mp4"
-	}
-	switch strings.ToLower(filename[dot+1:]) {
-	case "mp4":
-		return "video/mp4"
-	case "avi":
-		return "video/x-msvideo"
-	case "mkv":
-		return "video/x-matroska"
-	case "mov":
-		return "video/quicktime"
-	case "wmv":
-		return "video/x-ms-wmv"
-	case "flv":
-		return "video/x-flv"
-	case "webm":
-		return "video/webm"
-	case "mpeg", "mpg":
-		return "video/mpeg"
-	case "3gp":
-		return "video/3gpp"
-	default:
-		return "video/mp4"
 	}
 }
 

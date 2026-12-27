@@ -234,7 +234,7 @@ func defaultSetups() map[string]schema.ParserSetup {
 				"aiff", "au", "midi", "wma", "realaudio", "vqf",
 				"oggvorbis", "ape",
 			},
-			"output_format": "text",
+			"output_format": "json",
 		},
 		"video": {
 			"suffix":        []string{"mp4", "avi", "mkv"},
@@ -372,9 +372,8 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	var handledMedia bool
 	var visionErr error
 	if !handledVision {
-		// Video dispatch: IMAGE2TEXT vision chat.
-		// Mirrors Python's _video().
-		dispatched, handledMedia, visionErr = maybeDispatchVideo(ctx, db, fileTypeExt, filename, binary, inputs, c.Setups)
+		// Report unsupported video input before model resolution.
+		dispatched, handledMedia, visionErr = maybeDispatchVideo(ctx, fileTypeExt, binary, c.Setups)
 		if visionErr != nil {
 			return nil, visionErr
 		}

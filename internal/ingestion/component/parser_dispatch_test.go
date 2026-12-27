@@ -274,6 +274,9 @@ func TestResolveOutputFormat_DefaultsAndWhitelist(t *testing.T) {
 			want:   "text",
 		},
 		{
+			name: "audio defaults to structured transcription", setups: map[string]schema.ParserSetup{"audio": {}}, family: "audio", want: "json",
+		},
+		{
 			name:    "pdf asking for html (not allowed) → reject",
 			setups:  map[string]schema.ParserSetup{"pdf": {"output_format": "html"}},
 			family:  "pdf",

@@ -304,7 +304,7 @@ class ParserParam(ProcessParamBase):
             },
             "audio": {
                 "suffix": ["da", "wave", "wav", "mp3", "aac", "flac", "ogg", "aiff", "au", "midi", "wma", "realaudio", "vqf", "oggvorbis", "ape"],
-                "output_format": "text",
+                "output_format": "json",
             },
             "video": {
                 "suffix": ["mp4", "avi", "mkv"],
@@ -421,7 +421,7 @@ class ParserParam(ProcessParamBase):
             media = self.setups.get(kind)
             if media:
                 if kind == "audio":
-                    self.check_valid_value(media.get("output_format", "text"), "Audio output format abnormal.", self.allowed_output_format["audio"])
+                    self.check_valid_value(media.get("output_format", "json"), "Audio output format abnormal.", self.allowed_output_format["audio"])
                 vlm = media.get("vlm") or {}
                 if not isinstance(vlm, dict) or not isinstance(vlm.get("llm_id", ""), str):
                     raise ValueError(f"Invalid {kind} model binding")

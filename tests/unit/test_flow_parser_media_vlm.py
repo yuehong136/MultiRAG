@@ -19,6 +19,8 @@ class _FakeBundle:
         return "transcript"
 
     async def async_chat(self, **_kwargs: Any) -> str:
+        assert _kwargs["video_bytes"] == b"video"
+        assert _kwargs["filename"] == "sample.mp4"
         return "video description"
 
 
@@ -47,15 +49,22 @@ def _patch_model_lookup(monkeypatch: pytest.MonkeyPatch, captured: list[tuple[st
     monkeypatch.setattr(parser_module, "LLMBundle", _FakeBundle)
 
 
-def test_audio_parser_resolves_nested_vlm_config(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("saved_format", [None, "text", "json"])
+def test_audio_parser_resolves_nested_vlm_config(monkeypatch: pytest.MonkeyPatch, saved_format: str | None) -> None:
     captured: list[tuple[str, str]] = []
     _patch_model_lookup(monkeypatch, captured)
     parser = _make_parser("audio", "audio-model")
 
+    if saved_format:
+        parser._param.update({"setups": {"audio": {"output_format": saved_format, "llm_id": "audio-model"}}})
     parser._audio("sample.wav", b"audio")
 
     assert captured == [("tenant-1", "audio-model")]
-    assert parser.output("text") == "transcript"
+    assert parser.output("output_format") == (saved_format or "json")
+    if saved_format == "text":
+        assert parser.output("text") == "transcript"
+    else:
+        assert parser.output("json") == [{"text": "transcript", "doc_type_kwd": "audio"}]
 
 
 def test_video_parser_resolves_nested_vlm_config(monkeypatch: pytest.MonkeyPatch) -> None:
