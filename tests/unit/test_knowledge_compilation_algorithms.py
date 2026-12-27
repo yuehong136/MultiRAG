@@ -430,3 +430,72 @@ async def test_navigation_ranks_only_immediate_children_and_rejects_parent_cycle
         with pytest.raises(ValueError, match="Cycle"):
             await dataset_nav.remove_dataset_nav_doc("tenant", "kb", "doc", object(), object())
         assert store.rows == original
+
+
+async def test_page_index_marks_each_source_and_filters_references_before_embedding(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services.compilation_template_group_service import builtin_templates
+
+    config = next(t["config"] for t in builtin_templates() if t["id"] == "page_index")
+    assert [f["type"] for f in config["entity"]["fields"]] == ["title", "fact", "conclusion"]
+    nodes = [
+        {"name": "Visits", "type": "title", "source_chunk_ids": "c1"},
+        {"name": "130 people", "type": "fact", "source_chunk_ids": [" c1 ", "foreign", "c1"]},
+        {"name": "Growth", "type": "conclusion", "source_chunk_ids": ["c3"]},
+    ]
+    edges = [
+        {"source": "Visits", "target": "130 people", "type": "include", "source_chunk_ids": ["c1", "c1"]},
+        {"source": "Visits", "target": "Growth", "type": "include", "source_chunk_ids": ["c3", "foreign", "c1"]},
+    ]
+    reply = AsyncMock(side_effect=[{"items": nodes}, {"items": edges}])
+    monkeypatch.setattr(structure, "gen_json", reply)
+    chunks = [{"id": f"c{i}", "text": value} for i, value in enumerate(["Visits: 130 people", "Caption", "Growth", "   "], start=1)]
+    rows = await structure.compile_structure_from_text(chunks, config, SimpleNamespace(), _Vectors(), "doc", compilation_template_id="contents")
+    assert reply.await_count == 2
+    for call in reply.await_args_list:
+        assert "source_chunk_ids" in call.args[0]
+        assert "[CHUNK_ID: c4]" not in call.args[1]
+        assert all(f"[CHUNK_ID: {c['id']}]\n{c['text']}\n[END_CHUNK]" in call.args[1] for c in chunks[:3])
+    assert "## Known Entities:\n- Visits\n- 130 people\n- Growth" in reply.await_args_list[-1].args[0]
+    assert [r["source_chunk_ids"] for r in rows] == [["c1"], ["c1"], ["c3"], ["c1"], ["c3", "c1"]]
+    assert all("foreign" not in str(r) and "source_chunk_ids" not in json.loads(r["content_with_weight"]) for r in rows)
+    assert all(r["compilation_template_ids"] == ["contents"] for r in rows)
+    assert [(r["from_entity_kwd"], r["to_entity_kwd"]) for r in rows[3:]] == [("Visits", "130 people"), ("Visits", "Growth")]
+
+
+@pytest.mark.parametrize("raw", [None, [], {}, "missing", ["foreign", {"id": "c1"}]])
+def test_missing_or_invalid_sources_fall_back_to_this_prompt_only(raw: Any) -> None:
+    assert structure._struct_payload_chunk_ids({"source_chunk_ids": raw}, ["c1", "c2"]) == ["c1", "c2"]
+
+
+async def test_identical_entities_keep_both_sources_without_affecting_their_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    nodes = [{"name": "Mars", "type": "title", "source_chunk_ids": [cid]} for cid in ["a", "b"]]
+    monkeypatch.setattr(structure, "_struct_extract_hypergraph", AsyncMock(side_effect=[([n], []) for n in nodes]))
+    inputs = [{"id": cid, "text": "Mars"} for cid in ("a", "b")]
+    rows = []
+    for item in inputs:
+        rows.extend(await structure.compile_structure_from_text([item], {"kind": "page_index"}, SimpleNamespace(max_length=4096), _Vectors(), "doc", compilation_template_id="id"))
+    assert len(rows) == 2 and rows[0]["id"] == rows[1]["id"]
+    merged, _ = await structure.prepare_structure_merge(rows, None, _Vectors())
+    assert len(merged) == 1 and merged[0]["source_chunk_ids"] == ["a", "b"]
+
+
+async def test_tree_embedding_mismatch_preserves_workspace_and_tenant_scope() -> None:
+    store = CompilationStore("tenant", "kb", [], [{"id": "old"}])
+    graph = {"entities": [{"name": "a", "source_chunk_ids": ["one"]}], "relations": []}
+
+    class Partial:
+        def encode(self, texts: list[str]) -> tuple[list[list[float]], int]:
+            return [], len(texts)
+
+    with store.activate():
+        with pytest.raises(PermissionError):
+            await structure._struct_upsert_tree_graph_rows(graph, "other", "kb", "doc", _Vectors(), "tree1")
+        with pytest.raises(ValueError, match="Incomplete structure embedding"):
+            await structure._struct_upsert_tree_graph_rows(graph, "tenant", "kb", "doc", Partial(), "tree1")
+        with pytest.raises(ValueError, match="Empty tree graph"):
+            await structure._struct_upsert_tree_graph_rows({"entities": [], "relations": []}, "tenant", "kb", "doc", _Vectors(), "tree1")
+        assert store.rows == {"old": {"id": "old"}}
+        for key in ("tree1", "tree2"):
+            await structure._struct_upsert_tree_graph_rows(graph, "tenant", "kb", "doc", _Vectors(), key)
+        assert len(store.rows) == 3
+        assert {r["compilation_template_ids"][0] for r in store.rows.values() if r["id"] != "old"} == {"tree1", "tree2"}
