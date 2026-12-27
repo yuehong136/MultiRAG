@@ -1134,6 +1134,12 @@ docker exec tei-gpu nvidia-smi
 `ragflow_deps/` 为构建上下文生成依赖镜像，最后构建并验证主镜像。
 首次构建或更新依赖时需要执行完整流程。
 
+构建脚本默认从 Gitee 拉取公开的 Infinity 资源。如镜像源需要鉴权，可通过受管环境变量
+`GITEE_TOKEN` 提供只读令牌。脚本仅向主镜像构建传递 BuildKit 密钥，资源下载步骤从
+`/run/secrets/gitee_token` 读取。手动构建时可加
+`--build-arg NEED_MIRROR=1 --secret id=gitee_token,env=GITEE_TOKEN`。
+不要把令牌拼入 URL 或构建参数。未配置时仍可匿名访问，`NEED_MIRROR=0` 走 GitHub。
+
 主镜像使用 `Dockerfile.dockerignore` 收敛构建上下文；日志、运行数据、测试结果和
 本地编译产物不会传入构建器。`bin`、`mirror` 仍是所需输入。
 构建脚本从当前检出读取版本号。手动构建时，普通检出可用只读挂载的 `.git` 生成版本号。
