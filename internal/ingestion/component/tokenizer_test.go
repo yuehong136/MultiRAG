@@ -1138,3 +1138,85 @@ func TestChunkDocsToMaps_PreservesPDFPositions(t *testing.T) {
 		t.Errorf("positions page already converted; want raw 1-indexed page 1, got %v", got[0][0])
 	}
 }
+
+func TestTokenizerRetainsOnlyUsefulRowsInSourceOrder(t *testing.T) {
+	for _, method := range [][]string{{"full_text"}, {"embedding"}, {"full_text", "embedding"}} {
+		for _, format := range []string{"chunks", "json"} {
+			c, stub := withStubEmbedder(t, 2)
+			c.param.SearchMethod = method
+			rows := []map[string]any{{}, {"text": " ", "summary": " "}, {"content_with_weight": "first", "chunk_order_int": 15}, {"image": "photo"}, {"summary": "summary"}, {"img_id": "stored"}, {"text": "last", "summary": " ", "chunk_order_int": 0}}
+			out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "sample.txt", "output_format": format, format: rows})
+			if err != nil {
+				t.Fatal(err)
+			}
+			visible := out["chunks"].([]map[string]any)
+			if len(visible) != 5 || visible[0]["text"] != "first" || visible[1]["image"] != "photo" || visible[2]["summary"] != "summary" || visible[3]["img_id"] != "stored" || visible[4]["text"] != "last" {
+				t.Errorf("%s %v: %#v", format, method, visible)
+				continue
+			}
+			for i, item := range visible {
+				if fmt.Sprint(item["chunk_order_int"]) != fmt.Sprint(i) {
+					t.Fatalf("order %d: %v", i, item)
+				}
+			}
+			if contains(method, "embedding") && !reflect.DeepEqual(stub.callInputs, [][]string{{"sample.txt"}, {"first", "last"}}) {
+				t.Fatalf("called provider with %+v", stub.callInputs)
+			}
+			if rows[2]["chunk_order_int"] != 15 {
+				t.Fatal("caller input order was overwritten")
+			}
+		}
+	}
+}
+
+func TestTokenizerRejectsEmptyWorkBeforeEmbedding(t *testing.T) {
+	c, stub := withStubEmbedder(t, 2)
+	c.param.SearchMethod = []string{"embedding"}
+	result, err := c.Invoke(t.Context(), nil, map[string]any{"name": "sample.txt", "output_format": "chunks", "chunks": []map[string]any{{"text": ""}, {}, {"summary": " "}, {"doc_name": "ignored"}}})
+	if err != nil || len(result["chunks"].([]map[string]any)) != 0 || stub.calls.Load() != 0 || result["embedding_token_consumption"] != 0 {
+		t.Fatalf("phantom rows: %v err=%v calls=%d", result, err, stub.calls.Load())
+	}
+}
+
+func TestTokenizerSmallAndUnknownModelLimits(t *testing.T) {
+	for _, sample := range []struct{ limit, want int }{{-10, 8182}, {0, 8182}, {1, 1}, {2, 2}, {10, 10}, {11, 1}, {24, 14}} {
+		c, stub := withStubEmbedder(t, 2)
+		c.param.SearchMethod = []string{"embedding"}
+		stub.maxTokens = sample.limit
+		text := strings.Repeat("known ", 8300)
+		if _, err := c.Invoke(t.Context(), nil, map[string]any{"name": text, "output_format": "chunks", "chunks": []map[string]any{{"text": text}}}); err != nil {
+			t.Fatal(err)
+		}
+		if len(stub.callInputs) != 2 {
+			t.Fatalf("limit %d: %d calls", sample.limit, len(stub.callInputs))
+		}
+		for _, batch := range stub.callInputs {
+			if len(batch) != 1 || tokenizer.NumTokensFromString(batch[0]) != sample.want || !strings.HasPrefix(text, batch[0]) {
+				t.Fatalf("limit %d expected %d tokens", sample.limit, sample.want)
+			}
+		}
+	}
+}
+
+func TestTokenizerBatchSizePrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		raw      string
+		explicit int
+		want     []int
+	}{{"2", 0, []int{2, 2, 1}}, {"2", 3, []int{3, 2}}, {"invalid", 0, []int{5}}, {"-2", 0, []int{5}}, {"0", 0, []int{5}}} {
+		t.Setenv("TOKENIZER_EMBEDDING_BATCH_SIZE", tc.raw)
+		c, stub := withStubEmbedder(t, 2)
+		c.param.SearchMethod = []string{"embedding"}
+		_, err := c.Invoke(WithEmbeddingBatchSize(t.Context(), tc.explicit), nil, map[string]any{"name": "", "output_format": "chunks", "chunks": []map[string]any{{"text": "a"}, {"text": "b"}, {"text": "c"}, {"text": "d"}, {"text": "e"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int
+		for _, batch := range stub.callInputs {
+			got = append(got, len(batch))
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q / %d: %v expected %v", tc.raw, tc.explicit, got, tc.want)
+		}
+	}
+}

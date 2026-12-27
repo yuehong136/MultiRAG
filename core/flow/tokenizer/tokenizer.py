@@ -84,6 +84,26 @@ class TokenizerParam(ProcessParamBase):
         return {}
 
 
+def _embedding_budget(limit: int | None) -> int:
+    if limit is None or limit <= 0:
+        limit = 8192
+    return limit - 10 if limit > 10 else limit
+
+
+def _has_content(chunk: dict[str, Any], fields: list[str]) -> bool:
+    for key in ("text", "content_with_weight", "summary", "image", "img_id", *fields):
+        value = chunk.get(key)
+        if isinstance(value, str):
+            if value.strip():
+                return True
+        elif isinstance(value, list):
+            if any(str(part).strip() for part in value):
+                return True
+        elif key == "image" and value is not None:
+            return True
+    return False
+
+
 class Tokenizer(ProcessBase):
     component_name = "Tokenizer"
 
@@ -134,11 +154,12 @@ class Tokenizer(ProcessBase):
         if not texts:
             return chunks, token_count
 
+        budget = _embedding_budget(embedding_model.max_length)
         title = None
         if name.strip():
             async with embed_limiter:
                 async with asyncio.timeout(60):
-                    vts, c = await finish_owned_work(thread_pool_exec(embedding_model.encode, [truncate(name, embedding_model.max_length - 10)]))
+                    vts, c = await finish_owned_work(thread_pool_exec(embedding_model.encode, [truncate(name, budget)]))
             token_count = embedding_token_count(c, token_count)
             title = np.asarray(vts)
             if title.ndim != 2 or title.shape[0] != 1 or not title.size or not np.isfinite(title).all():
@@ -147,7 +168,7 @@ class Tokenizer(ProcessBase):
         @timeout(60)
         def batch_encode(txts: list[str]) -> tuple[np.ndarray, int]:
             nonlocal embedding_model
-            return embedding_model.encode([truncate(c, embedding_model.max_length - 10) for c in txts])
+            return embedding_model.encode([truncate(c, budget) for c in txts])
 
         cnts_batches = []
         for i in range(0, len(texts), settings.EMBEDDING_BATCH_SIZE):
@@ -195,15 +216,18 @@ class Tokenizer(ProcessBase):
         else:
             chunks = from_upstream.json_result or []
         _logger.debug("tokenizer stage input_chunks=%d", len(chunks))
-        for chunk in chunks:
-            if not chunk.get("text") and chunk.get("content_with_weight"):
+        fields = self._param.fields
+        selected = [fields] if isinstance(fields, str) else fields
+        chunks = [chunk for chunk in chunks if _has_content(chunk, selected)]
+        for index, chunk in enumerate(chunks):
+            chunk["chunk_order_int"] = index
+            if not str(chunk.get("text") or "").strip() and chunk.get("content_with_weight"):
                 chunk["text"] = chunk["content_with_weight"]
         parts = sum(["full_text" in self._param.search_method, "embedding" in self._param.search_method])
         if "full_text" in self._param.search_method:
             tokenizer = rag_tokenizer.for_language(getattr(self._canvas, "_language", None) or from_upstream.lang)
             self.callback(random.randint(1, 5) / 100.0, "Start to tokenize.")
             for i, ck in enumerate(chunks):
-                ck["chunk_order_int"] = i
                 ck["title_tks"] = tokenizer.tokenize(re.sub(r"\.[a-zA-Z]+$", "", from_upstream.name))
                 ck["title_sm_tks"] = tokenizer.fine_grained_tokenize(ck["title_tks"])
                 if ck.get("questions"):

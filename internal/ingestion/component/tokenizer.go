@@ -220,6 +220,17 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	titleStem := titleExtRE.ReplaceAllString(name, "")
 
 	normalizeChunkTextFallback(chunks)
+	// Discard empty parser rows before either index pass. Keep image handles,
+	// summaries and explicitly selected embedding fields even without body text.
+	kept := chunks[:0]
+	for _, chunk := range chunks {
+		if strings.TrimSpace(chunk.Text) == "" && strings.TrimSpace(chunk.Summary) == "" && strings.TrimSpace(chunk.Image) == "" && strings.TrimSpace(chunk.ImgID) == "" && strings.TrimSpace(concatFields(chunk, c.param.Fields)) == "" {
+			continue
+		}
+		chunk.ChunkOrderInt = intPtr(len(kept))
+		kept = append(kept, chunk)
+	}
+	chunks = kept
 
 	if contains(c.param.SearchMethod, "full_text") {
 		language := globals.GlobalOrInput(ctx, inputs, "lang", "English")
@@ -321,6 +332,9 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, db *gorm.DB, name 
 	contentResults := make([]EmbeddingResult, 0, len(texts))
 	batchSize, _ := ctx.Value(embeddingBatchSizeKey{}).(int)
 	if batchSize <= 0 {
+		batchSize, _ = strconv.Atoi(strings.TrimSpace(os.Getenv("TOKENIZER_EMBEDDING_BATCH_SIZE")))
+	}
+	if batchSize <= 0 {
 		batchSize = defaultTokenizerBatchSize
 	}
 	for start := 0; start < len(texts); start += batchSize {
@@ -380,10 +394,13 @@ func encodeWithTimeout(ctx context.Context, embedder Embedder, texts []string) (
 }
 
 func truncateForEmbedding(text string, maxTokens int) string {
-	if maxTokens <= 10 {
-		return text
+	if maxTokens <= 0 {
+		maxTokens = 8192
 	}
-	return tokenizer.TrimContentToTokenLimit(text, maxTokens-10)
+	if maxTokens > 10 {
+		maxTokens -= 10
+	}
+	return tokenizer.TrimContentToTokenLimit(text, maxTokens)
 }
 
 func mergeEmbeddingVectors(titleVec, contentVec []float64, titleWeight float64) ([]float64, error) {
@@ -506,7 +523,7 @@ func cloneTokenizerChunkDoc(in schema.ChunkDoc) schema.ChunkDoc {
 // contract where the chunker's emitted text is authoritative.
 func normalizeChunkTextFallback(chunks []schema.ChunkDoc) {
 	for i := range chunks {
-		if chunks[i].Text != "" {
+		if strings.TrimSpace(chunks[i].Text) != "" {
 			continue
 		}
 		if chunks[i].ContentWithWeight != "" {
@@ -522,7 +539,6 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem, language string) error 
 	tok := tokenizer.New(language)
 	for i := range chunks {
 		ck := &chunks[i]
-		ck.ChunkOrderInt = intPtr(i)
 		titleTk, err := tok.Tokenize(titleStem)
 		if err != nil {
 			return fmt.Errorf("Tokenizer: title tokenize: %w", err)
