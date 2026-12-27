@@ -417,7 +417,7 @@ def test_admin_sandbox_identity_strict_types_defaults_and_no_denied_effects(
             assert snapshot() == before
             assert not (tmp_path / "forbidden").exists()
     providers = http.get(base + "/providers", headers=headers["admin"]).json()["data"]
-    assert {item["id"] for item in providers} == {"local", "ssh", "self_managed", "aliyun_codeinterpreter", "e2b"}
+    assert {item["id"] for item in providers} == {"local", "ssh", "self_managed", "aliyun_codeinterpreter", "e2b", "tenki"}
     assert next(item for item in providers if item["id"] == "local")["available"] is False
     defaults = http.get(base + "/config", headers=headers["admin"]).json()["data"]
     assert defaults["config"]["endpoint"] == "http://sandbox-executor-manager:9385"
@@ -556,6 +556,85 @@ def test_admin_sandbox_test_failure_always_destroys_and_does_not_write(sandbox_a
     assert executed == [True] and destroyed == ["owned-instance"]
     with sessions() as reader:
         assert list(reader.scalars(select(SystemSettings))) == []
+
+
+def test_tenki_admin_real_login_settings_and_probe(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine], monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from agent.sandbox.providers import tenki
+    from agent.sandbox.result_protocol import RESULT_MARKER_PREFIX
+    from api.db.db_models import User
+    from api.db.services.user_service import UserService
+
+    http, headers, sessions, _ = sandbox_admin_runtime
+    base = "/api/v1/admin/sandbox"
+    for key in os.environ.copy():
+        if key.startswith("TENKI_"):
+            monkeypatch.delenv(key)
+    password = "owned-" + os.urandom(12).hex()
+    with sessions() as writer:
+        user = writer.get(User, "owned-sandbox-admin")
+        user.password = UserService.hash_password(password)
+        email = user.email
+        writer.commit()
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "admin/client"))
+    login = http.post("/api/v1/admin/login", json={"email": email, "password": importlib.import_module("user").encrypt_password(password)})
+    assert login.status_code == 200 and login.json()["code"] == 0
+    admin = {"Authorization": login.headers["Authorization"]}
+
+    def snapshot() -> dict[str, str]:
+        with sessions() as reader:
+            return {row.name: row.value for row in reader.scalars(select(SystemSettings))}
+
+    sdk = MagicMock()
+    monkeypatch.setattr(tenki, "_load_sdk", lambda: sdk)
+    box = sdk.Client.return_value.create.return_value
+    box.fs.list.return_value = []
+    key = "tk_" + os.urandom(10).hex()
+    marker = base64.b64encode(json.dumps({"present": True, "type": "json", "value": {"ok": True}}).encode()).decode()
+    box.exec.return_value = SimpleNamespace(
+        stdout_text="TEST_PASSED\n" + RESULT_MARKER_PREFIX + marker + "\n", stderr_text=key, exit_code=0, timed_out=False, stdout_truncated=False, stderr_truncated=False
+    )
+    payload = {"provider_type": "tenki", "config": {"base_url": "https://testing.invalid", "api_key": key, "allow_outbound": False, "timeout": 8}, "set_active": False}
+    before = snapshot()
+    for denied in ({}, headers["user"]):
+        assert http.get(base + "/providers/tenki/schema", headers=denied).status_code in (401, 403)
+        for action in ("test", "config"):
+            assert http.post(base + "/" + action, headers=denied, json=payload).status_code in (401, 403)
+        assert snapshot() == before
+    sdk.Client.assert_not_called()
+    schema = http.get(base + "/providers/tenki/schema", headers=admin).json()["data"]
+    assert schema["api_key"]["secret"] and schema["allow_outbound"]["default"] is False and "project_id" not in schema
+    response = http.post(base + "/test", headers=admin, json={"provider_type": "tenki", "config": payload["config"]})
+    assert key not in response.text and response.json()["data"]["success"] is True and snapshot() == before
+    assert box.close.call_count == 1 and sdk.Client.call_args.kwargs["base_url"] == "https://testing.invalid"
+    save = http.post(base + "/config", headers=admin, json=payload)
+    assert key not in save.text and save.json()["code"] == 0
+    saved = snapshot()
+    assert saved.get("sandbox.provider_type") == before.get("sandbox.provider_type")
+    stored = json.loads(saved["sandbox.tenki"])
+    assert stored["api_key"] == key and stored["allow_outbound"] is False and stored["timeout"] == 8
+    reopened = http.get(base + "/config?provider_type=tenki", headers=admin)
+    assert key not in reopened.text and reopened.json()["data"]["configured_secrets"] == ["api_key"]
+    for action in ("test", "config"):
+        bad = http.post(base + "/" + action, headers=admin, json={"provider_type": "tenki", "config": {"base_url": "https://changed.invalid"}})
+        assert bad.json()["code"] != 0 and snapshot() == saved
+    assert sdk.Client.call_count == 1
+    updated = {"provider_type": "tenki", "config": {"base_url": stored["base_url"], "timeout": 12}}
+    box.exec.side_effect = ValueError("untrusted " + key)
+    failed = http.post(base + "/test", headers=admin, json=updated)
+    assert failed.json()["code"] != 0 and key not in failed.text and snapshot() == saved and box.close.call_count == 2
+    box.exec.side_effect = None
+    activate = http.post(base + "/config", headers=admin, json=updated)
+    assert activate.json()["code"] == 0 and key not in activate.text
+    actual = snapshot()
+    assert actual["sandbox.provider_type"] == "tenki"
+    assert json.loads(actual["sandbox.tenki"])["api_key"] == key
+    assert client.execute_code("def main(): return True").metadata["result_value"] == {"ok": True}
+    assert box.close.call_count == 3 and sdk.Client.call_args.kwargs["auth_token"] == key
+    assert snapshot() == actual
 
 
 @pytest.mark.external_consumer
