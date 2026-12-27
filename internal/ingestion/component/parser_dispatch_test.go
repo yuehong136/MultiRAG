@@ -835,3 +835,61 @@ func TestDispatchDOCXSections(t *testing.T) {
 		t.Error("unsupported output accepted")
 	}
 }
+
+func TestDispatchMediaFamilySettings(t *testing.T) {
+	for _, tc := range []struct {
+		kind                  utility.FileType
+		family, alias, suffix string
+	}{
+		{utility.FileTypeVISUAL, "image", "picture", "apng"},
+		{utility.FileTypeAURAL, "audio", "aural", "opus"},
+		{utility.FileTypeVIDEO, "video", "video", "mov"},
+		{utility.FileTypeEMAIL, "email", "email", "msg"},
+	} {
+		t.Run(tc.family, func(t *testing.T) {
+			params := map[string]any{
+				"image": map[string]any{"lang": "zh"},
+				"audio": map[string]any{"vlm": map[string]any{"llm_id": "speech"}},
+				"email": map[string]any{"fields": []string{"body"}},
+				"video": map[string]any{"prompt": "describe"},
+			}
+			target := params[tc.family].(map[string]any)
+			target["suffix"] = []string{tc.suffix}
+			target["output_format"] = "bad"
+			params["allowed_output_format"] = map[string]any{tc.family: []any{"text", "json"}}
+			instance, err := NewParserComponent(params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parser := instance.(*ParserComponent)
+			if family := pythonFamilyName(string(tc.kind)); family != tc.family {
+				t.Fatalf("unexpected family %q", family)
+			}
+			if _, ok := (schema.ParserParam{}).Defaults().AllowedOutputFormat[tc.family]; !ok {
+				t.Fatal("missing default format policy")
+			}
+			for _, input := range []map[string]any{
+				{"name": "sample." + tc.suffix},
+				{"name": "sample.pdf", "file_type": tc.alias},
+				{"name": "sample.pdf", "file_type": string(tc.kind)},
+				{"name": "sample.txt", "file": map[string]any{"name": "sample." + tc.suffix}},
+			} {
+				ft := resolveParserFileType(input, "", parser.Setups)
+				if ft != tc.kind {
+					t.Fatalf("%v selected %v", input, ft)
+				}
+				var receiver captureSetupConfigurer
+				configureParserFromSetups(&receiver, ft, parser.Setups)
+				for key, value := range target {
+					if !reflect.DeepEqual(receiver.setup[key], value) {
+						t.Fatalf("%s: wrong setup %v", key, receiver.setup)
+					}
+				}
+				input["binary"] = []byte("content")
+				if out, err := parser.Invoke(t.Context(), input); err == nil || out != nil || !strings.Contains(err.Error(), "output_format") || !strings.Contains(err.Error(), tc.family) {
+					t.Fatalf("family policy not applied before dispatch: %v %v", out, err)
+				}
+			}
+		})
+	}
+}

@@ -122,7 +122,38 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 		}
 		p.AllowedOutputFormat = allowed
 	}
-	return &ParserComponent{Param: p, Setups: setups}, nil
+	parser := &ParserComponent{Param: p, Setups: setups}
+	if err := parser.Check(); err != nil {
+		return nil, fmt.Errorf("Parser: %w", err)
+	}
+	return parser, nil
+}
+
+// Check validates the effective settings after defaults and saved families
+// have been merged. Output format validation depends on the actual file type.
+func (c *ParserComponent) Check() error {
+	if pdf, ok := c.Setups["pdf"]; ok {
+		method, methodOK := pdf["parse_method"].(string)
+		layout, layoutOK := pdf["layout_recognizer"].(string)
+		if pdf["parse_method"] != nil && !methodOK || pdf["layout_recognizer"] != nil && !layoutOK {
+			return errors.New("Parse method abnormal. Expected a string.")
+		}
+		if strings.TrimSpace(method) == "" && strings.TrimSpace(layout) == "" {
+			return errors.New("Parse method abnormal. does not support empty value.")
+		}
+		lang, _ := pdf["lang"].(string)
+		if _, vision := resolvePDFVisionModelID(pdf); vision && strings.TrimSpace(lang) == "" {
+			return errors.New("PDF VLM language does not support empty value.")
+		}
+	}
+	if image, ok := c.Setups["image"]; ok {
+		method, _ := image["parse_method"].(string)
+		lang, _ := image["lang"].(string)
+		if method != "ocr" && strings.TrimSpace(lang) == "" {
+			return errors.New("Image VLM language does not support empty value.")
+		}
+	}
+	return nil
 }
 
 func defaultSetups() map[string]schema.ParserSetup {
