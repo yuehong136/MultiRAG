@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"math"
 	"multirag/internal/agent/runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -156,12 +157,16 @@ func (s *AgentService) UpdateAgentTags(ctx context.Context, userID, canvasID str
 
 // AgentItem is one entry in the list response.
 type AgentItem struct {
-	Description  *string `json:"description,omitempty"`
-	UserID       string  `json:"user_id"`
-	TenantID     string  `json:"tenant_id"`
-	Nickname     string  `json:"nickname"`
-	TenantAvatar *string `json:"tenant_avatar,omitempty"`
-	Tags         string  `json:"tags"`
+	Type          string  `json:"type"`
+	Name          *string `json:"name,omitempty"`
+	Scope         *string `json:"scope,omitempty"`
+	TemplateCount *int    `json:"template_count,omitempty"`
+	Description   *string `json:"description,omitempty"`
+	UserID        string  `json:"user_id"`
+	TenantID      string  `json:"tenant_id"`
+	Nickname      string  `json:"nickname"`
+	TenantAvatar  *string `json:"tenant_avatar,omitempty"`
+	Tags          string  `json:"tags"`
 
 	ID             string  `json:"id"`
 	Avatar         *string `json:"avatar,omitempty"`
@@ -194,6 +199,10 @@ func toAgentItem(c *dao.UserCanvasListItem) *AgentItem {
 	}
 
 	return &AgentItem{
+		Type:           c.Type,
+		Name:           c.Name,
+		Scope:          c.Scope,
+		TemplateCount:  c.TemplateCount,
 		Description:    c.Description,
 		UserID:         c.UserID,
 		TenantID:       c.TenantID,
@@ -209,6 +218,25 @@ func toAgentItem(c *dao.UserCanvasListItem) *AgentItem {
 		CreateTime:     c.CreateTime,
 		UpdateTime:     c.UpdateTime,
 	}
+}
+
+func catalogCategories(raw string) ([]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	categories := []string{}
+	for _, part := range strings.Split(raw, ",") {
+		value := strings.TrimSpace(part)
+		switch value {
+		case "agent_canvas", "dataflow_canvas", dao.CompilationGroupCategory:
+			if !slices.Contains(categories, value) {
+				categories = append(categories, value)
+			}
+		default:
+			return nil, fmt.Errorf("invalid canvas_category")
+		}
+	}
+	return categories, nil
 }
 
 // ListAgents returns agent canvases visible to userID.
@@ -239,10 +267,9 @@ func (s *AgentService) ListAgents(
 	if utf8.RuneCountInString(canvasType) > 32 {
 		return nil, common.CodeArgumentError, fmt.Errorf("invalid canvas_type")
 	}
-	switch canvasCategory {
-	case "", "agent_canvas", "dataflow_canvas":
-	default:
-		return nil, common.CodeArgumentError, fmt.Errorf("invalid canvas_category")
+	categories, err := catalogCategories(canvasCategory)
+	if err != nil {
+		return nil, common.CodeArgumentError, err
 	}
 	// Build the set of tenant IDs the user is authorized to query.
 	memberships, err := s.userTenantDAO.GetActiveByUserIDWithContext(ctx, userID)
@@ -280,10 +307,13 @@ func (s *AgentService) ListAgents(
 		orderBy,
 		desc,
 		keywords,
-		canvasCategory,
+		categories,
 		canvasType,
 		tags,
 	)
+	if errors.Is(err, dao.ErrCompilationGroupsUnavailable) {
+		return nil, common.CodeServerError, err
+	}
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to list agents.")
 	}

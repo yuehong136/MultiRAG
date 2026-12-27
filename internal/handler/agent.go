@@ -166,7 +166,7 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 			*dest = value
 		}
 	}
-	orderby := c.DefaultQuery("orderby", "create_time")
+	orderby := c.DefaultQuery("orderby", "update_time")
 	desc := true
 	if raw, ok := c.GetQuery("desc"); ok {
 		if raw != "true" && raw != "false" {

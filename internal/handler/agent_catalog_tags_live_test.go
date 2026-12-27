@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +63,7 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 	}
 	t.Cleanup(func() { admin.Close() })
 	name := "multirag_after98_a_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
-	journal.Event("reserve-database", map[string]any{"endpoint": u.Host, "database": name, "config_file": path, "tables": []string{"t_ai_user_canvases", "t_ai_canvas_templates", "t_ai_user_canvas_version", "t_ai_users", "t_ai_tenants", "t_ai_user_tenants"}})
+	journal.Event("reserve-database", map[string]any{"endpoint": u.Host, "database": name, "config_file": path, "tables": []string{"t_ai_compilation_template_groups", "t_ai_user_canvases", "t_ai_canvas_templates", "t_ai_user_canvas_version", "t_ai_users", "t_ai_tenants", "t_ai_user_tenants"}})
 	var present bool
 	if err = admin.QueryRow("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname=$1)", name).Scan(&present); err != nil || present {
 		t.Fatal("database absence precondition", err)
@@ -235,6 +236,82 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 			t.Fatalf("business response %+v want %d", body, want)
 		}
 	}
+	t.Run("CompilationGroups", func(t *testing.T) {
+		const category = "compilation_template_group"
+		list := func(query string, total int) []any {
+			t.Helper()
+			body := request("GET", base+query, "", "owner")
+			assertCode(body, common.CodeSuccess)
+			data := body["data"].(map[string]any)
+			if data["total"] != float64(total) {
+				t.Fatalf("wrong count for %s: %+v", query, data)
+			}
+			return data["canvas"].([]any)
+		}
+		list("", 4)
+		assertCode(request("GET", base+"?canvas_category="+category, "", "owner"), common.CodeServerError)
+		if _, err := reader.Exec(`CREATE TABLE t_ai_compilation_template_groups (
+            id varchar(32) PRIMARY KEY,tenant_id varchar(32) NOT NULL,name varchar(128) NOT NULL,
+            description varchar(1024),scope varchar(16),templates jsonb,create_time bigint,update_time bigint
+        )`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reader.Exec(`INSERT INTO t_ai_compilation_template_groups VALUES
+            ('first','owner','A%_ Quarter','Template','file','[{"prompt":"never-inline"}]',0,9999999999999),
+            ('owned','owner','Quarter owned','Template','dataset','[]',10,1),
+            ('private','foreign','Secret','Secret','file','[]',11,9999999999999)`); err != nil {
+			t.Fatal(err)
+		}
+		beforeGroup := snapshot("t_ai_compilation_template_groups", "first")
+		groups := list("?canvas_category="+category, 2)
+		row := groups[0].(map[string]any)
+		if row["name"] != "A%_ Quarter" || row["title"] != row["name"] || row["type"] != category || row["tenant_id"] != "owner" || row["scope"] != "file" || row["template_count"] != float64(1) || row["templates"] != nil || row["dsl"] != nil {
+			t.Fatal(row)
+		}
+		if len(list("?keywords="+url.QueryEscape("%_ q"), 1)) != 1 {
+			t.Fatal("literal text was not matched")
+		}
+		list("?owner_ids=foreign", 1)
+		list("?owner_ids=owner,foreign", 6)
+		list("?owner_ids=foreign&canvas_category="+category, 0)
+		list("?tags=protected", 4)
+		list("?canvas_type=chat", 3)
+		list("?canvas_category=agent_canvas,dataflow_canvas", 4)
+		list("?canvas_category=agent_canvas,"+category, 6)
+		list("?canvas_category="+category+"&tags=protected", 0)
+		assertCode(request("GET", base+"?canvas_category="+category+",bad", "", "owner"), common.CodeArgumentError)
+		assertCode(request("GET", base+"?canvas_category="+category+"&owner_ids=reader", "", "owner"), common.CodeOperatingError)
+		seen := map[string]bool{}
+		for page := 1; page <= 7; page++ {
+			rows := list("?page_size=1&page="+strconv.Itoa(page), 6)
+			if page == 7 {
+				if len(rows) != 0 {
+					t.Fatal("nonempty final page")
+				}
+				break
+			}
+			if len(rows) != 1 {
+				t.Fatal(rows)
+			}
+			item := rows[0].(map[string]any)
+			key := item["type"].(string) + ":" + item["id"].(string)
+			if seen[key] || key == category+":private" || (page == 1 && key != category+":first") {
+				t.Fatal(page, key)
+			}
+			seen[key] = true
+		}
+		if !seen["agent:owned"] || !seen[category+":owned"] || snapshot("t_ai_compilation_template_groups", "first") != beforeGroup {
+			t.Fatal("catalog identity or mutation", seen)
+		}
+		if _, err := reader.Exec("ALTER TABLE t_ai_compilation_template_groups RENAME COLUMN scope TO missing_scope"); err != nil {
+			t.Fatal(err)
+		}
+		assertCode(request("GET", base, "", "owner"), common.CodeServerError)
+		list("?canvas_category=agent_canvas", 4)
+		if _, err := reader.Exec("DROP TABLE t_ai_compilation_template_groups"); err != nil {
+			t.Fatal(err)
+		}
+	})
 	assertCode(request("GET", base+"/templates", "", ""), common.CodeUnauthorized)
 	result := request("GET", base+"/templates", "", "owner")
 	assertCode(result, common.CodeSuccess)

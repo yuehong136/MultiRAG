@@ -37,7 +37,7 @@ from api.apps.services.agent_db_probe import DatabaseProbePolicyError, probe_dat
 from api.apps.services.agent_file_auth import read_agent_download, require_agent_file_user, require_agent_upload_owner
 from api.apps.services.canvas_replica_service import CanvasReplicaService
 from api.apps.services.document_file_http import DocumentFileRoute
-from api.db import CanvasCategory
+from api.db import VALID_CANVAS_CATEGORIES, CanvasCategory
 from api.db.db_models import API4Conversation, User, UserCanvas, UserCanvasVersion, async_db_connection, get_async_db, get_db
 from api.db.services.agent_execution_service import execution_context, save_agent_session, save_agent_session_turn
 from api.db.services.canvas_service import (
@@ -1592,7 +1592,7 @@ def list_canvas(
     keywords: str = Query("", description="搜索关键词"),
     page: int = Query(0, description="页码"),
     page_size: int = Query(0, description="每页数量", ge=0, le=REST_API_MAX_PAGE_SIZE),
-    orderby: str = Query("create_time", description="排序字段"),
+    orderby: str = Query("update_time", description="排序字段"),
     desc: bool = Query(True, description="是否降序"),
     canvas_category: str | None = Query(None, description="Canvas类别"),
     canvas_type: str | None = Query(None, max_length=32, description="Canvas 类型标签，精确匹配"),
@@ -1610,16 +1610,16 @@ def list_canvas(
     - **keywords**: 搜索关键词，匹配Canvas标题
     - **page**: 页码，0表示不分页
     - **page_size**: 每页数量，0表示不分页
-    - **orderby**: 排序字段，默认按创建时间
+    - **orderby**: 排序字段，默认按更新时间
     - **desc**: 是否降序排列
-    - **canvas_category**: Canvas类别筛选
+    - **canvas_category**: 逗号分隔的画布类别，可包含 compilation_template_group
     - **canvas_type**: 自定义类型标签，与类别独立
     - **owner_ids**: 所有者ID列表，逗号分隔
     - **tags**: 标签列表，逗号分隔；多个标签为 OR，按完整 token 匹配
 
     返回：
     - dict: 包含以下字段
-        - canvas: Canvas列表
+        - canvas: 带 type 的画布和本人编译模板组摘要
         - total: 总数量
 
     功能：
@@ -1645,20 +1645,20 @@ def list_canvas(
     - owner_ids为空时使用默认权限逻辑
     - 支持跨租户查询（如果在多个租户中）
     """
-    owner_id_list = [owner_id for owner_id in owner_ids.strip().split(",") if owner_id]
+    categories = {value.strip() for value in (canvas_category or "").split(",") if value.strip()}
+    if (canvas_category and not categories) or categories - {*VALID_CANVAS_CATEGORIES, UserCanvasService.GROUP_CATEGORY}:
+        return get_json_result(data=False, retmsg="Invalid canvas_category.", retcode=RetCode.ARGUMENT_ERROR)
+    if orderby not in {"create_time", "update_time", "title", "id"}:
+        return get_json_result(data=False, retmsg="Invalid orderby.", retcode=RetCode.ARGUMENT_ERROR)
+    owner_id_list = [owner_id.strip() for owner_id in owner_ids.strip().split(",") if owner_id.strip()]
     tenants = TenantService.get_joined_tenants_by_user_id(db, user.id)
     authorized_owner_ids = {member.tenant_id for member in tenants}
     authorized_owner_ids.add(user.id)
-
-    if not owner_id_list:
-        # 默认模式：获取用户有权限的所有Canvas
-        canvas, total = UserCanvasService.get_by_tenant_ids(db, list(authorized_owner_ids), user.id, page, page_size, orderby, desc, keywords, canvas_category, tags, canvas_type)
-    else:
-        # 指定所有者模式
-        if set(owner_id_list) - authorized_owner_ids:
-            return get_json_result(data=False, retmsg="Only authorized owner_ids can be queried.", retcode=RetCode.OPERATING_ERROR)
-        canvas, total = UserCanvasService.get_by_tenant_ids(db, owner_id_list, user.id, 0, 0, orderby, desc, keywords, canvas_category, tags, canvas_type)
-
+    if set(owner_id_list) - authorized_owner_ids:
+        return get_json_result(data=False, retmsg="Only authorized owner_ids can be queried.", retcode=RetCode.OPERATING_ERROR)
+    if owner_id_list:
+        page = page_size = 0
+    canvas, total = UserCanvasService.get_by_tenant_ids(db, owner_id_list or list(authorized_owner_ids), user.id, page, page_size, orderby, desc, keywords, categories, tags, canvas_type)
     return get_json_result(data={"canvas": canvas, "total": total})
 
 
