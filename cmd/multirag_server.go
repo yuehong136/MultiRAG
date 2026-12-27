@@ -392,7 +392,7 @@ func startServer(config *server.Config, name string) error {
 	})
 
 	// Initialize router
-	agentService := service.NewAgentService()
+	agentService := service.NewAgentServiceWithMemory(memoryService)
 	agentHandler := handler.NewAgentHandler(agentService)
 	botHandler := handler.NewBotHandler(service.NewBotService(agentService, chatSessionService))
 	r := router.NewRouter(authHandler, userHandler, tenantHandler, documentHandler, datasetsHandler, systemHandler, statsHandler, chunkStoreHandler, chunkHandler, chatHandler, chatChannelHandler, langfuseHandler, chatSessionHandler, connectorHandler, searchHandler, fileHandler, memoryHandler, providerHandler, taskHandler, openaiChatHandler, agentHandler, botHandler)

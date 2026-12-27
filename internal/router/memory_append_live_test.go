@@ -101,7 +101,9 @@ func TestMemoryAppendScratch(t *testing.T) {
 	}
 	memories := service.NewMemoryServiceWithQueue(engine, f.Redis, f.Prefix)
 	f.router.memoryHandler = handler.NewMemoryHandler(memories)
-	f.router.agentHandler = handler.NewAgentHandler(service.NewAgentServiceWithMemory(memories))
+	agents := service.NewAgentServiceWithMemory(memories)
+	f.router.agentHandler = handler.NewAgentHandler(agents)
+	f.router.botHandler = handler.NewBotHandler(service.NewBotService(agents, service.NewChatSessionService()))
 	call := f.serve(t)
 	body := `{"memory_id":"` + mid + `","agent_id":"agent","session_id":"session","user_id":"external","user_input":"fixture","agent_response":"ok"}`
 	stream, counter := f.Prefix+"te.0.common", f.Prefix+"id_generator:memory"
@@ -149,6 +151,9 @@ func TestMemoryAppendScratch(t *testing.T) {
 	if err := f.DB.Create(&entity.UserCanvas{ID: canvasID, UserID: owner, Permission: "me", Title: &title, DSL: dsl}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := f.DB.Create(&entity.UserCanvasVersion{ID: utility.GenerateUUID(), UserCanvasID: canvasID, Release: true, DSL: dsl}).Error; err != nil {
+		t.Fatal(err)
+	}
 	path := "agents/" + canvasID + "/run"
 	const query = `{"query":"fixture"}`
 	call("POST", path, f.foreign, query, false)
@@ -158,13 +163,13 @@ func TestMemoryAppendScratch(t *testing.T) {
 	app := gin.New()
 	f.router.Setup(app)
 	server := testsupport.NewHTTP(t, app)
-	run := func(path, query string, chat bool) string {
+	run := func(path, query, auth string, chat bool) string {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/"+path, strings.NewReader(query))
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer "+f.jwt)
+		req.Header.Set("Authorization", "Bearer "+auth)
 		req.Header.Set("Content-Type", "application/json")
 		res, err := server.Client().Do(req)
 		if err != nil {
@@ -173,7 +178,10 @@ func TestMemoryAppendScratch(t *testing.T) {
 		raw, err := io.ReadAll(res.Body)
 		res.Body.Close()
 		if err != nil || res.StatusCode != 200 || !strings.HasSuffix(string(raw), "data:[DONE]\n\n") || strings.Count(string(raw), "[DONE]") != 1 {
-			t.Fatalf("invalid memory run stream: %d", res.StatusCode)
+			t.Fatalf("invalid memory run stream for %s: %d", path, res.StatusCode)
+		}
+		if auth == f.beta && (strings.Contains(string(raw), "memory_error") || strings.Contains(string(raw), mid)) {
+			t.Fatal("private memory state leaked to a visitor")
 		}
 		var runID, sessionID string
 		messages, finished := 0, false
@@ -234,17 +242,32 @@ func TestMemoryAppendScratch(t *testing.T) {
 		}
 		return runID
 	}
-	single := run(path, query, false)
-	chat := run("agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"query":"fixture","stream":true,"release":false}`, canvasID), true)
-	if calls.Load() != 4 || single == chat {
+	single := run(path, query, f.jwt, false)
+	apiRun := run(path, query, f.key, false)
+	chat := run("agents/chat/completions", fmt.Sprintf(`{"agent_id":%q,"query":"fixture","stream":true,"release":false}`, canvasID), f.jwt, true)
+	if calls.Load() != 5 || single == chat || apiRun == single || apiRun == chat {
 		t.Fatal("missing or repeated embedding")
 	}
-	expectedSessions := []string{"session", "session", single, chat}
+	// Beta requests resolve to the publisher for canvas access only. A
+	// returning visitor must not gain write access via the pinned session.
+	public := "agentbots/" + canvasID + "/completions"
+	shared := run(public, `{"question":"fixture","user_id":"spoof","stream":true,"release":true}`, f.beta, true)
+	continued := run(public, fmt.Sprintf(`{"session_id":%q,"question":"fixture","stream":true,"release":true}`, shared), f.beta, true)
+	if continued != shared {
+		t.Fatal("shared chat did not resume its own session")
+	}
+	if calls.Load() != 5 || f.Redis.XLen(t.Context(), stream).Val() != 5 || f.Redis.Get(t.Context(), counter).Val() != "9007199254740997" {
+		t.Fatal("shared chat persisted as publisher", calls.Load(), f.Redis.XLen(t.Context(), stream).Val())
+	}
+	if status, _ := es("GET", "/_doc/"+mid+"_9007199254740998"); status != http.StatusNotFound {
+		t.Fatal("unexpected shared memory source", status)
+	}
+	expectedSessions := []string{"session", "session", single, apiRun, chat}
 	entries, err := f.Redis.XRange(t.Context(), stream, "-", "+").Result()
 	if err != nil || len(entries) != len(expectedSessions) {
 		t.Fatal("queue length", err)
 	}
-	for i, user := range []string{owner, "external", owner, owner} {
+	for i, user := range []string{owner, "external", owner, owner, owner} {
 		number := int64(9007199254740993 + i)
 		id := fmt.Sprint(number)
 		var task string
@@ -294,7 +317,7 @@ func TestMemoryAppendScratch(t *testing.T) {
 	}
 	call("POST", "messages", f.key, body, false)
 	var count int
-	if err = f.Read.QueryRow("SELECT count(*) FROM t_ai_tasks WHERE doc_id=$1", mid).Scan(&count); err != nil || count != 4 || f.Redis.XLen(t.Context(), stream).Val() != 4 {
+	if err = f.Read.QueryRow("SELECT count(*) FROM t_ai_tasks WHERE doc_id=$1", mid).Scan(&count); err != nil || count != 5 || f.Redis.XLen(t.Context(), stream).Val() != 5 {
 		t.Fatal("counter replay left an extra task")
 	}
 	if hit := call("GET", "messages/"+mid+":9007199254740993/content", f.jwt, "", true).(map[string]any); hit["user_id"] != owner {
