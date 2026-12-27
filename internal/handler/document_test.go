@@ -399,7 +399,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	svc = docsvc.NewDocumentService(index)
 	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
 	f.serve(t, svc)
-	reply = patch(`{"parse_type":2,"pipeline_id":"pipeline-one","parser_id":"paper","parser_config":{"read":{"pdf":{"remove_toc":false}},"split":{"chunk_token_size":128}}}`, 0)["data"].(map[string]any)
+	reply = patch(`{"parse_type":2,"pipeline_id":"pipeline-one","parser_id":"paper","parser_config":{"read":{"pdf":{"remove_toc":false,"pages":[[4,4],[2,2],[1,2]]}},"split":{"chunk_token_size":128}}}`, 0)["data"].(map[string]any)
 	if reply["pipeline_id"] != "pipeline-one" || reply["parser_id"] != "" || reply["chunk_method"] != nil {
 		t.Fatal("custom pipeline missing from document PATCH response")
 	}
@@ -418,13 +418,13 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	checkPipeline := func(size int) {
 		t.Helper()
 		var matches bool
-		if err := f.read.QueryRow("SELECT parser_config#>>'{read,pdf,parse_method}'='plain_text' AND parser_config#>>'{read,pdf,remove_toc}'='false' AND (parser_config#>>'{split,chunk_token_size}')::int=$2 FROM t_ai_documents WHERE id=$1", doc, size).Scan(&matches); err != nil || !matches {
+		if err := f.read.QueryRow("SELECT parser_config#>>'{read,pdf,parse_method}'='plain_text' AND parser_config#>>'{read,pdf,remove_toc}'='false' AND parser_config#>'{read,pdf,pages}'='[[1,2],[4,4]]'::jsonb AND (parser_config#>>'{split,chunk_token_size}')::int=$2 FROM t_ai_documents WHERE id=$1", doc, size).Scan(&matches); err != nil || !matches {
 			t.Fatal("sparse pipeline snapshot", err)
 		}
 	}
 	checkPipeline(128)
 	before = snapshot()
-	for _, body := range []string{`{"parser_config":{"split":{"outputs":{}}}}`, `{"parser_config":{"unknown":{"chunk_token_size":3}}}`, `{"parser_config":{"File":{"name":"file"}}}`} {
+	for _, body := range []string{`{"parser_config":{"read":{"pdf":{"pages":[[1,2],[4,3]]}}}}`, `{"parser_config":{"split":{"outputs":{}}}}`, `{"parser_config":{"unknown":{"chunk_token_size":3}}}`, `{"parser_config":{"File":{"name":"file"}}}`} {
 		patch(body, common.CodeDataError)
 	}
 	if before != snapshot() {

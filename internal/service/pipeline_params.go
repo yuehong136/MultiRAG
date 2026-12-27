@@ -159,9 +159,13 @@ func BuiltinParserConfig(parserID string, saved, patch map[string]any) (entity.J
 		return nil, err
 	}
 	components, _ := dsl["components"].(map[string]any)
+	parsers := make(map[string]bool)
 	for id, raw := range components {
 		node, _ := raw.(map[string]any)
 		obj, _ := node["obj"].(map[string]any)
+		if obj["component_name"] == "Parser" {
+			parsers[id] = true
+		}
 		params, _ := config[id].(map[string]any)
 		edited, _ := changes[id].(map[string]any)
 		for flat, key := range BuiltinParserKeys(id, obj["component_name"]) {
@@ -171,6 +175,9 @@ func BuiltinParserConfig(parserID string, saved, patch map[string]any) (entity.J
 				params[key] = v
 			}
 		}
+	}
+	if err := pipeline.NormalizeParserConfigPages(config, parsers); err != nil {
+		return nil, err
 	}
 	return config, nil
 }

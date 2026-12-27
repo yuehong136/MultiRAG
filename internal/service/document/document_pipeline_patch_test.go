@@ -94,7 +94,12 @@ func TestDocumentPipelinePatch(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(cfg["read"], family(map[string]any{"output_format": "text", "remove_toc": true, "suffix": []any{}})) {
 		t.Fatal("legacy setups", err, cfg)
 	}
+	cfg, err = edit(&target, map[string]any{"read": legacy(map[string]any{"pages": []any{[]any{4, 4}, []any{1, 2}, []any{2, 2}}})})
+	if err != nil || !reflect.DeepEqual(cfg["read"], family(map[string]any{"output_format": "text", "remove_toc": true, "pages": [][]int{{1, 2}, {4, 4}}})) {
+		t.Fatal(err, cfg)
+	}
 	for _, bad := range []map[string]any{
+		{"read": family(map[string]any{"pages": [][]int{{2, 1}}})},
 		{"File": map[string]any{}}, {"old": map[string]any{}}, {"read": false}, {"split": map[string]any{"missing": 3}}, {"read": map[string]any{"outputs": nil}}, {"read": map[string]any{"setups": map[string]any{"outputs": false}}}, {"extract": map[string]any{"llm_id": 1}},
 	} {
 		if _, err := edit(&target, bad); !errors.Is(err, errDocumentPipelineConfig) {

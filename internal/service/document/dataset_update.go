@@ -37,6 +37,7 @@ import (
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/component/schema"
+	"multirag/internal/ingestion/pipeline"
 	coresvc "multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/tokenizer"
@@ -597,14 +598,16 @@ func documentPipelineSwitch(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.D
 			}
 			base[id] = saved
 		}
+		kind, _ := obj["component_name"].(string)
+		if kind == "Parser" {
+			parsers[id] = true
+		}
 		if !explicit {
 			continue
 		}
 		if !validDocumentNodeParams(obj, incoming) {
 			return nil, errDocumentPipelineConfig
 		}
-		kind, _ := obj["component_name"].(string)
-		parsers[id] = kind == "Parser"
 		fields, _ := defaults[id].(map[string]any)
 		params := common.DeepMergeMaps(nil, incoming.(map[string]any))
 		if parsers[id] {
@@ -618,7 +621,11 @@ func documentPipelineSwitch(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.D
 	}
 	// Runtime replaces a complete file family. Seed a missing family from the
 	// selected canvas only. A saved partial (even empty) family wins as a unit.
-	return common.MergePipelineParameters(base, req.ParserConfig, defaults, parsers), nil
+	cfg := common.MergePipelineParameters(base, req.ParserConfig, defaults, parsers)
+	if err := pipeline.NormalizeParserConfigPages(cfg, parsers); err != nil {
+		return nil, errDocumentPipelineConfig
+	}
+	return cfg, nil
 }
 
 func validDocumentNodeParams(obj map[string]any, value any) bool {
