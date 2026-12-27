@@ -202,7 +202,7 @@ def run_consumer(env: dict[str, Any], script_name: str, descriptor: dict[str, An
     node = shutil.which("node")
     assert node is not None, "Actual Web consumer requires Node.js"
     runner = ROOT / "scripts/run_registered.py"
-    inputs = [runner, runner.with_name("resource_journal.py"), Path(__file__), config, *env["token_files"], Path(node), ROOT / "pyproject.toml", ROOT / "uv.lock", ROOT / ".github/consumer-web.json"]
+    inputs = [runner.with_name("resource_journal.py"), Path(__file__), config, *env["token_files"], Path(node), ROOT / "pyproject.toml", ROOT / "uv.lock", ROOT / ".github/consumer-web.json"]
     for source in (ROOT / "api", ROOT / "common", ROOT / "core", ROOT / "tests", checkout / "src", checkout / "scripts"):
         inputs.extend(path for path in source.rglob("*") if path.is_file() and path.suffix in {".py", ".ts", ".tsx", ".json", ".yaml"})
     inputs.extend(path for path in checkout.iterdir() if path.is_file() and (path.suffix in {".json", ".ts"} or path.name in {"pnpm-lock.yaml", "yarn.lock"}))
@@ -211,8 +211,9 @@ def run_consumer(env: dict[str, Any], script_name: str, descriptor: dict[str, An
     if overlay := os.environ.get("MULTIRAG_CONFIG_OVERLAY_FILE"):
         inputs.append(Path(overlay))
     command = [sys.executable, "-B", str(runner), "--evidence-root", str(evidence), "--label", script.stem]
-    for path in dict.fromkeys(inputs):
-        command.extend(("--input", str(path)))
+    manifest = env["private"] / "consumer-inputs.json"
+    private_consumer_file(manifest, json.dumps(list(dict.fromkeys(map(str, inputs)))), journal, env["private_paths"])
+    command.extend(("--input", str(runner), "--input-list", str(manifest)))
     command.extend(("--borrowed", str(checkout / "node_modules"), "--", node, "--import", "tsx", str(script), str(config)))
     output_path = evidence / "web-runner.output"
     journal.event("reserve-consumer-command", command=command, output=str(output_path), web_sha=web_sha, backend_sha=configuration["backendSha"])
