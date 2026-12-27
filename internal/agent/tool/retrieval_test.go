@@ -107,13 +107,13 @@ func TestRetrieval_EmptyArgsIsHandled(t *testing.T) {
 	t.Parallel()
 
 	rt := NewRetrievalTool()
-	// Empty arguments should still return a stub error (not panic) — the
-	// Python tool defaults to empty_response in this case, but in Phase 3
-	// batch 1 we don't have wiring, so we surface the service-missing
-	// error.
-	_, err := rt.InvokableRun(context.Background(), "")
-	if !errors.Is(err, ErrRetrievalServiceMissing) {
-		t.Fatalf("err = %v, want ErrRetrievalServiceMissing", err)
+	out, err := rt.InvokableRun(t.Context(), "")
+	if err != nil || out != `{"formalized_content":""}` {
+		t.Fatalf("empty arguments: %q, %v", out, err)
+	}
+	args, err := json.Marshal(retrievalArgs{Query: "x"})
+	if err != nil || strings.Contains(string(args), "empty_response") {
+		t.Fatalf("default arguments: %s, %v", args, err)
 	}
 }
 
@@ -199,7 +199,7 @@ func TestRetrieval_UsesNodeParamsAsDefaults(t *testing.T) {
 	}
 }
 
-func TestRetrieval_IgnoresPythonOnlyNodeParams(t *testing.T) {
+func TestRetrieval_UsesNodeEmptyResponse(t *testing.T) {
 	t.Parallel()
 
 	built, err := BuildByName("retrieval", map[string]any{
@@ -220,8 +220,44 @@ func TestRetrieval_IgnoresPythonOnlyNodeParams(t *testing.T) {
 		t.Fatalf("BuildByName(retrieval) returned %T, want *RetrievalTool", built)
 	}
 	if rt.defaults.TopN != 0 || rt.defaults.TopK != 0 || rt.defaults.KeywordsSimilarityWeight != nil {
-		t.Fatalf("python-only params should not mutate retrieval defaults: %#v", rt.defaults)
+		t.Fatalf("unrelated defaults changed: %#v", rt.defaults)
 	}
+	result, err := rt.InvokableRun(t.Context(), `{"query":""}`)
+	if err != nil || result != `{"formalized_content":"empty"}` {
+		t.Fatalf("configured empty query: %q, %v", result, err)
+	}
+}
+
+func TestRetrievalEmptyResponseAndScope(t *testing.T) {
+	prev := GetRetrievalService()
+	SetRetrievalService(staticRetrievalService{})
+	t.Cleanup(func() { SetRetrievalService(prev) })
+	built, err := BuildByName("retrieval", map[string]any{"dataset_ids": []string{"chosen"}, "empty_response": "未找到"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := built.(*RetrievalTool)
+	for input, want := range map[string]string{`{"query":"x"}`: "未找到", `{"query":"y","empty_response":"per call"}`: "per call", `{"query":"z","empty_response":""}`: "未找到"} {
+		out, err := rt.InvokableRun(t.Context(), input)
+		var data map[string]any
+		if err != nil || json.Unmarshal([]byte(out), &data) != nil || data["formalized_content"] != want || data["chunks"] != nil {
+			t.Fatalf("%s: %s, %v", input, out, err)
+		}
+	}
+	if _, err := rt.InvokableRun(t.Context(), `{"query":"","dataset_ids":["other"]}`); err == nil {
+		t.Fatal("empty query bypassed scope")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := rt.InvokableRun(ctx, ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled query: %v", err)
+	}
+	SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{{ID: "match", Content: "Hit"}}})
+	out, err := rt.InvokableRun(t.Context(), `{"query":"x"}`)
+	if err != nil || strings.Contains(out, "未找到") || !strings.Contains(out, "Hit") {
+		t.Fatalf("matched: %s, %v", out, err)
+	}
+
 }
 
 func TestRetrieval_IgnoresCanvasMetadataNodeParams(t *testing.T) {
@@ -329,7 +365,7 @@ func TestRetrieval_RejectsInvalidControlsAndModelScopeExpansion(t *testing.T) {
 	svc := &capturingRetrievalService{}
 	SetRetrievalService(svc)
 	t.Cleanup(func() { SetRetrievalService(prev) })
-	for _, config := range []map[string]any{{"kb_ids": []any{false}}, {"top_k": -1}, {"top_n": 1.5}, {"keywords_similarity_weight": 2}, {"similarity_threshold": "invalid"}, {"use_kg": "true"}} {
+	for _, config := range []map[string]any{{"kb_ids": []any{false}}, {"top_k": -1}, {"top_n": 1.5}, {"keywords_similarity_weight": 2}, {"similarity_threshold": "invalid"}, {"use_kg": "true"}, {"empty_response": 1}} {
 		if _, err := BuildByName("retrieval", config); err == nil {
 			t.Fatal("invalid saved config", config)
 		}

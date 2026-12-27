@@ -19,6 +19,8 @@ async def test_canvas_tool_passes_recall_limit_and_complementary_vector_weight(m
     param = RetrievalParam()
     param.dataset_ids = ["dataset"]
     param.top_n = 3
+    if top_k is not None:
+        param.empty_response = "未找到"
     param.keywords_similarity_weight = keyword_weight
     if top_k is not None:
         param.top_k = top_k
@@ -33,6 +35,7 @@ async def test_canvas_tool_passes_recall_limit_and_complementary_vector_weight(m
     try:
         await tool.invoke_async(query="user: recall this")
         assert not tool.error()
+        assert tool.output("formalized_content") == ("" if top_k is None else "未找到")
         fetch.assert_awaited_once()
         assert fetch.call_args.args == ("recall this", "", bundle, ["owner"], ["Dataset"], 1, 3, 0.2, 1 - keyword_weight)
         assert fetch.call_args.kwargs["top"] == (1024 if top_k is None else top_k)
@@ -58,3 +61,13 @@ async def test_empty_query_does_not_recall(monkeypatch: pytest.MonkeyPatch, quer
         resolve.assert_not_called()
     finally:
         canvas._thread_pool.shutdown(wait=True)
+
+
+def test_empty_response_configuration() -> None:
+    for fields in ({}, {"empty_response": ""}, {"empty_response": "未找到"}):
+        param = RetrievalParam().update(fields)
+        param.check()
+        assert param.empty_response == fields.get("empty_response", "")
+    for value in (None, 0, False, ["fallback"]):
+        with pytest.raises(ValueError, match="empty_response"):
+            RetrievalParam().update({"empty_response": value}).check()
