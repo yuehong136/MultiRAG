@@ -90,3 +90,30 @@ def test_pipeline_globals_are_per_run_and_not_supplied_by_dsl() -> None:
     finally:
         first._thread_pool.shutdown(wait=True)
         second._thread_pool.shutdown(wait=True)
+
+
+@pytest.mark.parametrize(
+    ("settings", "system", "messages"),
+    [
+        ({"system_prompt": "long", "sys_prompt": "short", "prompts": [{"content": "first"}]}, "long", [{"role": "user", "content": "first"}]),
+        ({"sys_prompt": "short", "prompts": "plain"}, "short", [{"role": "user", "content": "plain"}]),
+        ({"system_prompt": "", "sys_prompt": "stale", "prompt": "only", "prompts": "ignored"}, "", [{"role": "user", "content": "only"}]),
+        ({"prompts": [{"role": "assistant", "content": "hello"}, {"role": "user", "content": "help"}]}, "", [{"role": "assistant", "content": "hello"}, {"role": "user", "content": "help"}]),
+    ],
+)
+async def test_extractor_saved_and_runtime_prompt_aliases(monkeypatch: pytest.MonkeyPatch, settings: dict[str, Any], system: str, messages: list[dict[str, str]]) -> None:
+    calls = AsyncMock(return_value="result")
+    model = SimpleNamespace(max_length=2048, async_chat=calls)
+    monkeypatch.setattr(extractor.Extractor, "_load_chat_model", lambda _: (model, None))
+    original = deepcopy(settings)
+    component = node(field_name="summary", **settings)
+    try:
+        await component._invoke(chunks=[], prompt="dynamic", sys_prompt="dynamic system")
+        assert calls.await_args.args[:2] == ("dynamic system", [{"role": "user", "content": "dynamic"}])
+        await component._invoke(chunks=[{"text": "body {Other:input@chunks}"}], prompt="read {chunks}", system_prompt="preferred", sys_prompt="ignored")
+        assert calls.await_args.args[:2] == ("preferred", [{"role": "user", "content": "read body {Other:input@chunks}"}])
+        await component._invoke(chunks=[])
+        assert calls.await_args.args[:2] == (system, messages)
+        assert settings == original
+    finally:
+        component._canvas._thread_pool.shutdown(wait=True)

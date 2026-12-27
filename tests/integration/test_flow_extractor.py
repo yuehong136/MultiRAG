@@ -70,6 +70,7 @@ def test_extractor_reresolves_only_one_active_instance(owned_engine: Engine, mon
 async def test_extractor_instance_endpoint_and_revocation(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     owner, key = uuid4().hex, uuid4().hex
     calls: list[tuple[str, str, bool]] = []
+    messages: list[list[dict[str, str]]] = []
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:
@@ -78,6 +79,7 @@ async def test_extractor_instance_endpoint_and_revocation(owned_engine: Engine, 
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append((self.path, body["model"], self.headers.get("Authorization") == f"Bearer {key}"))
+            messages.append(body["messages"])
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -121,13 +123,25 @@ async def test_extractor_instance_endpoint_and_revocation(owned_engine: Engine, 
             assert calls == [("/east/v1/chat/completions", "local-extractor", True)]
             with Session(owned_engine) as db:
                 assert db.get(TenantModel, identifier).used_tokens == 3
+
+            cfg.update({"auto_keywords": 0, "field_name": "summary", "sys_prompt": "short", "system_prompt": "saved", "prompts": [{"content": "read {chunks}"}]})
+            cfg.check()
+            result = await node.invoke(chunks=original, sys_prompt="run")
+            assert result["chunks"][0]["summary"] == "orchard"
+            assert messages[-1] == [{"role": "system", "content": "run"}, {"role": "user", "content": "read Fruit trees grow here"}]
+            cfg.llm_id = "model:" + identifier
+            await node._invoke(chunks=original)
+            assert messages[-1] == [{"role": "system", "content": "saved"}, {"role": "user", "content": "read Fruit trees grow here"}]
+            assert calls == [("/east/v1/chat/completions", "local-extractor", True)] * 3
+            with Session(owned_engine) as db:
+                assert db.get(TenantModel, identifier).used_tokens == 9
                 db.get(TenantModelInstance, instance_id).status = "inactive"
                 db.commit()
             with pytest.raises(LookupError):
                 await node._invoke(chunks=original)
-            assert len(calls) == 1
+            assert len(calls) == 3
             with Session(owned_engine) as db:
-                assert db.get(TenantModel, identifier).used_tokens == 3
+                assert db.get(TenantModel, identifier).used_tokens == 9
                 assert db.get(TenantModelInstance, instance_id).status == "inactive"
         finally:
             if node.chat_mdl is not None:

@@ -135,7 +135,7 @@ func TestExtractorContentPriorityAcrossPrompts(t *testing.T) {
 	}
 	rows := got["chunks"].([]map[string]any)
 	last := inv.lastReq.Messages[len(inv.lastReq.Messages)-1].Content
-	if inv.Calls() != 2 || strings.Contains(last, "wrong") || strings.Count(last, "canonical $1") != 2 || rows[0]["summary"] != "summary" || len(source[0]) != 2 {
+	if inv.Calls() != 2 || last != "canonical $1" || rows[0]["summary"] != "summary" || len(source[0]) != 2 {
 		t.Fatal(rows, last, source)
 	}
 }

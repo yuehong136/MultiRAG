@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	eschema "github.com/cloudwego/eino/schema"
 
@@ -43,8 +44,9 @@ type stubExtractorChatInvoker struct {
 
 	// lastReq records the most recent call's request for inspection
 	// (e.g. driver / model name resolved from the llm_id).
-	lastReq extractorChatRequest
-	calls   atomic.Int32
+	lastReq  extractorChatRequest
+	deadline time.Time
+	calls    atomic.Int32
 }
 
 // stubResponse couples a Content value and an Err. tests populate
@@ -54,10 +56,11 @@ type stubResponse struct {
 	Err     error
 }
 
-func (s *stubExtractorChatInvoker) Chat(_ context.Context, req extractorChatRequest) (*extractorChatResponse, error) {
+func (s *stubExtractorChatInvoker) Chat(ctx context.Context, req extractorChatRequest) (*extractorChatResponse, error) {
 	s.calls.Add(1)
 	s.mu.Lock()
 	s.lastReq = req
+	s.deadline, _ = ctx.Deadline()
 	var resp stubResponse
 	if len(s.responses) > 0 {
 		resp = s.responses[0]
@@ -606,5 +609,76 @@ func TestExtractorTagParameters(t *testing.T) {
 	p := node.(*ExtractorComponent).Param
 	if p.AutoTags != 3 || p.TagFileID != "example" {
 		t.Fatal(p)
+	}
+}
+
+func TestExtractorPromptAliasesAndCallDeadline(t *testing.T) {
+	stub := withStubChatInvoker(t)
+	c, err := NewExtractorComponent(map[string]any{
+		"field_name": "summary", "llm_id": "test@provider", "sys_prompt": "stored short",
+		"prompts": []any{map[string]any{"content": "First user prompt"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Invoke(t.Context(), map[string]any{"sys_prompt": "run short"}); err != nil {
+		t.Fatal(err)
+	}
+	if msg := stub.lastReq.Messages; len(msg) != 2 || msg[0].Content != "run short" || msg[1].Content != "First user prompt" {
+		t.Errorf("runtime prompt mismatch: %v", msg)
+	}
+	if remain := time.Until(stub.deadline); remain < 9*time.Minute || remain > 10*time.Minute {
+		t.Errorf("call budget %v", remain)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err = c.Invoke(ctx, map[string]any{"sys_prompt": "run short", "system_prompt": "run long", "prompt": "override"}); err != nil {
+		t.Fatal(err)
+	}
+	if msg := stub.lastReq.Messages; len(msg) != 2 || msg[0].Content != "run long" || msg[1].Content != "override" {
+		t.Errorf("runtime priority: %v", msg)
+	}
+	if deadline, _ := ctx.Deadline(); !stub.deadline.Equal(deadline) {
+		t.Fatalf("shorter deadline lost: %v", stub.deadline)
+	}
+	cancel()
+	if _, err = c.Invoke(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancel lost: %v", err)
+	}
+}
+
+func TestExtractorPromptSelection(t *testing.T) {
+	messages := []any{map[string]any{"role": "assistant", "content": "previous"}, map[string]any{"role": "user", "content": "user text"}}
+	for _, tc := range []struct {
+		params         map[string]any
+		system, prompt string
+	}{
+		{map[string]any{"prompts": messages, "sys_prompt": "short"}, "short", "user text"},
+		{map[string]any{"prompts": "plain", "sys_prompt": "short", "system_prompt": ""}, "", "plain"},
+		{map[string]any{"prompts": messages, "prompt": "", "sys_prompt": "short", "system_prompt": "long"}, "long", ""},
+		{map[string]any{"prompts": []any{messages[0]}}, "", ""},
+	} {
+		tc.params["field_name"] = "summary"
+		c, err := NewExtractorComponent(tc.params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := c.(*ExtractorComponent).Param
+		if p.SystemPrompt != tc.system || p.Prompt != tc.prompt {
+			t.Fatalf("%#v got %q %q", tc.params, p.SystemPrompt, p.Prompt)
+		}
+	}
+}
+
+func TestExtractorSubstitutesOnlyTheTemplate(t *testing.T) {
+	chunks := []map[string]any{{"text": "body {Other:x@chunks}"}, {"text": "second"}}
+	for _, tc := range []struct{ prompt, want string }{
+		{"read {Title:x@chunks}", "read body {Other:x@chunks}\n\nsecond"},
+		{"read", "read\n\nbody {Other:x@chunks}"},
+	} {
+		got := buildExtractorMessages("", tc.prompt, getChunkText(chunks[0]), chunks)
+		if len(got) != 1 || got[0].Content != tc.want {
+			t.Errorf("template was expanded twice: %v", got)
+		}
 	}
 }

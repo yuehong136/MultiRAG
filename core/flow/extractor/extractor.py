@@ -15,7 +15,7 @@
 import json
 import logging
 import random
-from copy import deepcopy
+from copy import copy, deepcopy
 from typing import Any
 
 import xxhash
@@ -39,6 +39,22 @@ class ExtractorParam(ProcessParamBase, LLMParam):
         self.auto_tags = 0
         self.tag_file_id = ""
         self.knowledge_compilation: dict[str, Any] = {}
+
+    def update(self, conf: dict[str, Any], allow_redundant: bool = False) -> "ExtractorParam":
+        # Canonicalize once so validation, reference discovery and rendering
+        # all see the same messages. Do not rewrite a shared pipeline template.
+        options = dict(conf)
+        if isinstance(options.get("system_prompt"), str):
+            options["sys_prompt"] = options.pop("system_prompt")
+        if isinstance(options.get("prompt"), str):
+            options["prompts"] = options.pop("prompt")
+        prompts = options.get("prompts")
+        if isinstance(prompts, str):
+            options["prompts"] = [{"role": "user", "content": prompts}]
+        elif isinstance(prompts, list):
+            options["prompts"] = [{**item, "role": item.get("role") or "user"} if isinstance(item, dict) else item for item in prompts]
+        super().update(options, allow_redundant)
+        return self
 
     def check(self) -> None:
         if not isinstance(self.field_name, str):
@@ -140,14 +156,29 @@ class Extractor(ProcessBase, LLM):
                     chunk["question_kwd"] = lines
                     chunk["question_tks"] = tokenizer.tokenize("\n".join(lines))
 
+    def _prompt_context(self, inputs: dict[str, Any]) -> "Extractor":
+        # Runtime overrides must not change prompts in the next invocation.
+        context = copy(self)
+        context._param = copy(self._param)
+        for key in ("system_prompt", "sys_prompt"):
+            value = inputs.get(key)
+            if isinstance(value, str) and value:
+                context._param.sys_prompt = value
+                break
+        prompt = inputs.get("prompt")
+        if isinstance(prompt, str) and prompt:
+            context._param.prompts = [{"role": "user", "content": prompt}]
+        return context
+
     async def _invoke(self, **kwargs: Any) -> None:
         self.set_output("output_format", "chunks")
         self.callback(random.randint(1, 5) / 100.0, "Start to generate.")
         chunks_key = "chunks"
         args: dict[str, Any] = {}
         source = kwargs.get("chunks", kwargs.get("json", []))
+        prompts = self._prompt_context(kwargs) if self._param.field_name else self
         if self._param.field_name:
-            for key, item in self.get_input_elements().items():
+            for key, item in prompts.get_input_elements().items():
                 args[key] = item["value"]
                 if isinstance(args[key], list):
                     source, chunks_key = args[key], key
@@ -192,7 +223,7 @@ class Extractor(ProcessBase, LLM):
             prog = 0
             for i, ck in enumerate(chunks):
                 args[chunks_key] = chunk_text(ck)
-                msg, sys_prompt = self._sys_prompt_and_msg([], args)
+                msg, sys_prompt = prompts._sys_prompt_and_msg([], args)
                 msg.insert(0, {"role": "system", "content": sys_prompt})
                 ck[self._param.field_name] = await self._generate_async(msg)
                 prog += 1.0 / len(chunks)
@@ -201,7 +232,7 @@ class Extractor(ProcessBase, LLM):
             self._finish_extraction(chunks)
         else:
             await self._prepare_chat_model()
-            msg, sys_prompt = self._sys_prompt_and_msg([], args)
+            msg, sys_prompt = prompts._sys_prompt_and_msg([], args)
             msg.insert(0, {"role": "system", "content": sys_prompt})
             self._finish_extraction([{self._param.field_name: await self._generate_async(msg)}])
 
