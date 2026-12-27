@@ -106,6 +106,21 @@ func TestDatasetOwnerFilterHTTP(t *testing.T) {
 			t.Fatalf("owner pagination: %s %v", raw, err)
 		}
 	}
+	for query, want := range map[string]int{
+		"owner_ids=%20&owner_ids=":                               4,
+		"owner_ids=%20stranger%20&owner_ids=":                    0,
+		"owner_ids=%20self%20":                                   1,
+		"owner_ids=team&owner_ids=%20team%20&owner_ids=stranger": 2,
+	} {
+		var rows struct {
+			Data  []map[string]any
+			Total int `json:"total_datasets"`
+		}
+		raw := call("self", query)
+		if err := json.Unmarshal(raw, &rows); err != nil || len(rows.Data) != want || rows.Total != want {
+			t.Fatalf("filtered owner count for %s: %s %v", query, raw, err)
+		}
+	}
 	var count int64
 	if err := s.Read.QueryRowContext(t.Context(), "SELECT count(*) FROM t_ai_knowledgebases").Scan(&count); err != nil || count != 9 {
 		t.Fatalf("read changed rows: %d %v", count, err)

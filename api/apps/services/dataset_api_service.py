@@ -552,7 +552,9 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
     desc = args.get("desc", True)
     keywords = args.get("keywords") or ""
     parser_id = args.get("parser_id")
-    owner_ids = args.get("owner_ids") or []
+    # Restrict the already-authorized rows in get_list. An unknown owner must
+    # remain a filter, never collapse to an unfiltered query.
+    owner_ids = [owner.strip() for owner in args.get("owner_ids") or [] if isinstance(owner, str) and owner.strip()]
     ips_arg = args.get("include_parsing_status", False)
     if isinstance(ips_arg, str):
         include_parsing_status = ips_arg.lower() not in ("false", "0", "")

@@ -77,6 +77,10 @@ def test_list_owner_ids_narrow_the_authenticated_scope(monkeypatch: pytest.Monke
     assert cap["user_id"] == "t1"
     assert cap["joined_tenant_ids"] == ["t1"]
     assert cap["owner_ids"] == ["tA", "tB"]
+    ok, _ = svc.list_datasets(db, "t1", {"owner_ids": [" tA ", "\t", None, 0, "unknown"]})
+    assert ok is True
+    assert cap["owner_ids"] == ["tA", "unknown"]
+    assert cap["user_id"] == "t1" and cap["joined_tenant_ids"] == ["t1"]
 
 
 def test_list_permission_error_on_unknown_id(monkeypatch, db):
