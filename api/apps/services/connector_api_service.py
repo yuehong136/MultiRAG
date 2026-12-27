@@ -36,6 +36,7 @@ from common.constants import ConnectorTaskType, FileSource, RetCode, TaskStatus
 from common.data_source.azure_blob_connector import AzureBlobConnector
 from common.data_source.bigquery_connector import BigQueryConnector
 from common.data_source.exceptions import ConnectorMissingCredentialError, ConnectorValidationError
+from common.data_source.google_util.constant import DB_CREDENTIALS_DICT_SERVICE_ACCOUNT_KEY, DB_CREDENTIALS_DICT_TOKEN_KEY
 from common.data_source.microsoft_graph import graph_batch_size
 from common.data_source.onedrive_connector import OneDriveConnector
 from common.data_source.outlook_connector import OutlookConnector
@@ -51,6 +52,8 @@ _UPDATABLE_FIELDS = ("prune_freq", "refresh_freq", "config", "timeout_secs")
 
 AUTH_ERROR = "No authorization."
 
+_GOOGLE_SOURCES = {FileSource.GMAIL, FileSource.GOOGLE_DRIVE}
+_PRIVATE_CREDENTIAL_SOURCES = _GOOGLE_SOURCES | {FileSource.BIGQUERY, FileSource.BOX}
 _WORKER_STATE_FIELDS = {"bigquery": "rdbms_sync_scopes", "imap": "imap_sync_scopes", "mysql": "rdbms_sync_scopes", "postgresql": "rdbms_sync_scopes", "mssql": "rdbms_sync_scopes"}
 
 
@@ -82,7 +85,12 @@ def get_connector(db: Session, connector_id: str) -> tuple[bool, Any, RetCode | 
     if not connector:
         return False, "Can't find this Connector!", RetCode.DATA_ERROR
     data = connector.to_dict()
-    if connector.source in {FileSource.BIGQUERY, FileSource.BOX}:
+    if connector.source in _GOOGLE_SOURCES:
+        credentials = (connector.config or {}).get("credentials")
+        data["credentials_configured"] = isinstance(credentials, dict) and any(
+            isinstance(value, str) and bool(value.strip()) for value in (credentials.get(DB_CREDENTIALS_DICT_TOKEN_KEY), credentials.get(DB_CREDENTIALS_DICT_SERVICE_ACCOUNT_KEY))
+        )
+    if connector.source in _PRIVATE_CREDENTIAL_SOURCES:
         data["config"] = {k: v for k, v in (connector.config or {}).items() if k not in ("credentials", "rdbms_sync_scopes")}
     return True, data, None
 
@@ -148,7 +156,7 @@ def update_connector(db: Session, connector_id: str, req: dict[str, Any]) -> tup
         return False, "Can't find this Connector!", RetCode.DATA_ERROR
 
     changes = {field: req[field] for field in _UPDATABLE_FIELDS if field in req}
-    if "config" in changes and connector.source in {FileSource.BIGQUERY, FileSource.BOX}:
+    if "config" in changes and connector.source in _PRIVATE_CREDENTIAL_SOURCES:
         config = dict(changes["config"])
         if "credentials" not in config and "credentials" in (connector.config or {}):
             config["credentials"] = connector.config["credentials"]
