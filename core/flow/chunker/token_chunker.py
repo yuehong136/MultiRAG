@@ -365,7 +365,8 @@ class TokenChunker(ProcessBase):
                         if not text.strip():
                             continue
                         docs.append({"text": text, "mom": c})
-            elif length is not None:
+            elif length is not None or delimiter_pattern:
+                # Explicit boundaries preserve the text on either side, including newlines.
                 docs = [{"text": c} for c in cks]
             else:
                 docs = [{"text": c.strip()} for c in cks if c.strip()]

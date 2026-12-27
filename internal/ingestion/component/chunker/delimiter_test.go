@@ -71,3 +71,26 @@ func TestCustomDelimiterPreservesTable(t *testing.T) {
 		t.Fatalf("chunks: %v, %v", out, err)
 	}
 }
+
+func TestCustomDelimiterStaysWithPreviousText(t *testing.T) {
+	c, err := NewTokenChunker(map[string]any{"delimiter_mode": "delimiter", "delimiters": []string{"`666`"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string][]string{
+		"alpha section\n666\nbeta section": {"alpha section\n666", "\nbeta section"},
+		"666甲666666乙666":                   {"甲666", "乙666"},
+		"unchanged":                        {"unchanged"},
+	} {
+		out, err := c.Invoke(t.Context(), map[string]any{"name": "doc.txt", "output_format": "text", "text": text})
+		chunks, ok := out["chunks"].([]map[string]any)
+		if err != nil || !ok || len(chunks) != len(want) || out["_ERROR"] != nil {
+			t.Fatalf("chunks: %v, %v", out, err)
+		}
+		for i, row := range chunks {
+			if row["text"] != want[i] {
+				t.Errorf("%q[%d] = %q, want %q", text, i, row["text"], want[i])
+			}
+		}
+	}
+}
