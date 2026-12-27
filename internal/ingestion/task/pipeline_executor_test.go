@@ -972,3 +972,31 @@ func TestPipelineTagObjectAndItemFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestRunDataflowCountsDistinctStoredIDs(t *testing.T) {
+	counter := &stubChunkCounter{}
+	var stored []string
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 2, 2).
+		WithInsertChunksFunc(func(ctx context.Context, chunks []map[string]any, baseName, datasetID string) ([]string, error) {
+			for _, chunk := range chunks {
+				if chunk["id"] == "untrusted" || chunk["id"] == "" {
+					t.Fatal("untrusted ID persisted")
+				}
+				stored = append(stored, chunk["content_with_weight"].(string))
+			}
+			return nil, nil
+		}).
+		WithDocService(&stubDocService{}).
+		WithChunkCounter(counter).
+		WithProgressFunc(func(float64, string) {})
+	var input []map[string]any
+	for _, text := range []string{"x", "y", "x", "z", "y"} {
+		input = append(input, map[string]any{"id": "untrusted", "text": text, "q_2_vec": []float64{1, 2}})
+	}
+	if err := svc.processOutput(t.Context(), time.Now(), map[string]any{"chunks": input, EmbeddingTokenConsumptionKey: 17}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(stored, []string{"x", "y", "z"}) || counter.callCount != 1 || counter.lastChunkNum != len(stored) || counter.lastTokenNum != 17 || counter.lastDocID != svc.Doc().ID || counter.lastKbID != svc.KB().ID {
+		t.Fatalf("stored=%v, counters=%+v", stored, counter)
+	}
+}

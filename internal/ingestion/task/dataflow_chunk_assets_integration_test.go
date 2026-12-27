@@ -3,7 +3,22 @@
 package task
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
 	"reflect"
+	"strconv"
+	"time"
+
+	"gorm.io/gorm"
+	"multirag/internal/common"
+	"multirag/internal/dao"
+	"multirag/internal/engine/elasticsearch"
+	"multirag/internal/engine/types"
+	"multirag/internal/entity"
+	docsvc "multirag/internal/service/document"
+	"multirag/internal/utility"
 	"testing"
 
 	"multirag/internal/testsupport/scratch"
@@ -53,4 +68,140 @@ func TestDataflowImageScratch(t *testing.T) {
 	}
 	f.ReadObject(t, f.Prefix, "new", []byte("test"))
 	f.ReadObject(t, f.Prefix, "kept", []byte("old"))
+}
+
+// Exercise the transaction boundary reached by the executor after generating
+// distinct IDs. Replacing the same rows must not increment either SQL counter.
+func TestDataflowDistinctRowsScratch(t *testing.T) {
+	f := scratch.New(t)
+	u, err := url.Parse(f.Config.Elasticsearch.Hosts)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Path != "" || u.User != nil {
+		t.Fatal("requires disposable loopback Elasticsearch")
+	}
+	ctx := t.Context()
+	idx, err := elasticsearch.NewEngine(&f.Config.Elasticsearch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Close()
+	saved := dao.DB
+	dao.DB = f.DB
+	defer func() { dao.DB = saved }()
+	if err := f.DB.AutoMigrate(&entity.Knowledgebase{}, &entity.Document{}); err != nil {
+		t.Fatal(err)
+	}
+	actor, kb, doc, other := utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID()
+	base, active, name := "multirag_"+actor, "1", "fixture"
+	dataset := entity.Knowledgebase{ID: kb, TenantID: actor, Name: name, Status: &active}
+	if err := f.DB.Create(&dataset).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{doc, other} {
+		if err := f.DB.Create(&entity.Document{ID: id, KbID: kb, CreatedBy: actor, ParserID: "naive", ParserConfig: entity.JSONMap{}, Type: "doc", Name: &name, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := idx.ChunkStoreExists(ctx, base, kb); err != nil || ok {
+		t.Fatal("index precondition", err)
+	}
+	f.Journal.Event("reserve-dataflow-index", map[string]any{"index": base})
+	t.Cleanup(func() {
+		client := http.Client{Transport: &http.Transport{}, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		defer client.CloseIdleConnections()
+		for _, m := range []string{http.MethodDelete, http.MethodHead} {
+			req, err := http.NewRequestWithContext(context.Background(), m, u.String()+"/"+base, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if f.Config.Elasticsearch.Username != "" {
+				req.SetBasicAuth(f.Config.Elasticsearch.Username, f.Config.Elasticsearch.Password)
+			}
+			res, err := client.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			res.Body.Close()
+			if res.StatusCode != 404 && !(m == http.MethodDelete && res.StatusCode == 200) {
+				t.Error("index cleanup", res.StatusCode)
+				return
+			}
+		}
+		f.Journal.Event("dataflow-index-absent", map[string]any{"index": base})
+	})
+	svc := docsvc.NewDocumentService(idx)
+	injected := errors.New("fail after indexing")
+	write := func(id string, texts []string, tokens int64, fail bool) error {
+		keys := map[string]bool{}
+		rows := make([]map[string]any, 0, len(texts))
+		for _, text := range texts {
+			key := common.ChunkID(id, text)
+			keys[key] = true
+			rows = append(rows, map[string]any{"id": key, "kb_id": kb, "doc_id": id, "available_int": 1, "content_with_weight": text, "docnm_kwd": strconv.FormatInt(tokens, 10)})
+		}
+		return f.DB.Transaction(func(tx *gorm.DB) error {
+			var d entity.Document
+			if err := tx.Where("id=?", id).Take(&d).Error; err != nil {
+				return err
+			}
+			return svc.PersistIngestion(ctx, &dataset, &d, 4, keys, func(total int, mark func()) error {
+				if err := svc.ApplyDocumentCounts(tx, &d, int64(total), tokens, 1); err != nil {
+					return err
+				}
+				mark()
+				failed, err := idx.InsertChunks(ctx, rows, base, kb)
+				if err != nil {
+					return err
+				}
+				if len(failed) > 0 {
+					return errors.New("index rejected rows")
+				}
+				if fail {
+					return injected
+				}
+				return nil
+			})
+		})
+	}
+	check := func(want int64) {
+		t.Helper()
+		var d, k, dt, kt int64
+		if err := f.Read.QueryRow("SELECT d.chunk_num,k.chunk_num,d.token_num,k.token_num FROM t_ai_documents d JOIN t_ai_knowledgebases k ON d.kb_id=k.id WHERE d.id=$1", doc).Scan(&d, &k, &dt, &kt); err != nil || d != 3 || k != 4 || dt != want || kt != want+1 {
+			t.Fatalf("SQL counts %d %d %d %d: %v", d, k, dt, kt, err)
+		}
+		page, err := idx.Search(ctx, &types.SearchRequest{IndexNames: []string{base}, KbIDs: []string{kb}, SelectFields: []string{"*"}, Limit: 10, IncludeUnavailable: true})
+		if err != nil || page.Total != 4 || len(page.Chunks) != 4 {
+			t.Fatal("stored rows mismatch", err)
+		}
+		seen := map[string]bool{}
+		for _, row := range page.Chunks {
+			id := row["id"].(string)
+			seen[id] = true
+			if row["doc_id"] == doc && row["docnm_kwd"] != strconv.FormatInt(want, 10) {
+				t.Fatalf("wrong stored revision %T %v", row["docnm_kwd"], row["docnm_kwd"])
+			}
+		}
+		for _, text := range []string{"x", "y", "z"} {
+			if !seen[common.ChunkID(doc, text)] {
+				t.Fatal("missing indexed chunk")
+			}
+		}
+		if !seen[common.ChunkID(other, "x")] {
+			t.Fatal("same content in a sibling document was lost")
+		}
+	}
+	if err := write(other, []string{"x"}, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, tokens := range []int64{17, 17, 18} {
+		if err := write(doc, []string{"x", "y", "z"}, tokens, false); err != nil {
+			t.Fatal(err)
+		}
+		check(tokens)
+	}
+	if err := write(doc, []string{"x", "new"}, 90, true); !errors.Is(err, injected) {
+		t.Fatal(err)
+	}
+	check(18)
 }
