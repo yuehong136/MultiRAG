@@ -3,9 +3,11 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
-## 2026-12-28 · 第二十一批派发
+## 2026-12-28 · 第二十一批本地组合验收
 
-从 `b7ddf45774e081751e8335a0442ba3e30a7b55e7` 到 `c1e1d012bbbcec37841f259b06ccfbdc4258b3cf` [派发 20 项](batch-after-730de9cc.md)，拆为 62 个子项。此前连续本地验收到 `730de9cc7f521a4a444daf42675e5e7b5260a377`。本批另行验收。
+[第二十一批](batch-after-730de9cc.md)从 `b7ddf45774e081751e8335a0442ba3e30a7b55e7` 到 `c1e1d012bbbcec37841f259b06ccfbdc4258b3cf`，共 20 项、62 个子项。累计连续本地验收 420 项、974 个子项，299 项核对固定 Web。受验后端 `99010ed90a9186c0533b1408ccd28ad668a5d27a`，固定 Web `6c70965c09a211aab338f44c9b5afa558372e36b`。
+
+本批改进 Wiki 规划和图谱、文档解析和记忆任务的失败处理，接入 GreenPT 模型与 Tenki 沙箱。删除末卡、跨页查看解析日志和新一轮搜索时保留正确的页面状态。
 
 ## 2026-12-28 · 第二十批本地组合验收
 
