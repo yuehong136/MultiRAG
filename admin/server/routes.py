@@ -380,6 +380,19 @@ def revoke_admin(username: str, user=Depends(admin_manager), db: Session = Depen
         return error_response(str(e), 500)
 
 
+@admin_router.get("/logs", status_code=501, response_model=APIResponse[None], summary="用户操作日志（仅企业版）")
+def list_user_operation_logs(request: Request, response: Response, _user: User = Depends(admin_manager)) -> APIResponse[None]:
+    query = request.query_params
+    if not query.get("user_name", "").strip() or any(key not in {"user_name", "days"} or len(query.getlist(key)) != 1 for key in query):
+        response.status_code = 400
+        return error_response("Invalid operation log query", 400)
+    days = query.get("days", "7")
+    if not days.isascii() or not days.isdigit() or len(days) > 19 or not 0 < int(days) <= sys.maxsize:
+        response.status_code = 400
+        return error_response("Invalid days", 400)
+    return error_response("Operation logs are not supported", 501)
+
+
 def _token_stats_report(request: Request, response: Response, report: Literal["user", "users", "summary"]) -> APIResponse[None]:
     """Validate the enterprise query without reporting invented zero usage."""
     query = request.query_params

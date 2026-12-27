@@ -81,6 +81,12 @@ Commands are case-insensitive and must be terminated with a semicolon (`;`).
     -   Shows detailed status information for the service identified by `<id>`.
 
 
+### Operation logs
+
+`LIST USER 'member@example.invalid' LOGS 30;` requires an admin session.
+See [Admin operation logs](COMMAND.md#admin-operation-logs) for the default
+window and the community server response.
+
 ### Token Statistics
 
 Use `STATS USER 'member@example.invalid' DAY;`, `STATS USERS TOP 5;`, or

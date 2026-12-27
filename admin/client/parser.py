@@ -56,6 +56,7 @@ sql_command: login_user
            | ping_server
            | live_server
            | health_server
+           | list_user_operation_logs
            | stats_user
            | stats_users
            | stats_summary
@@ -281,6 +282,7 @@ login_user: LOGIN USER quoted_string ";"
 ping_server: PING ";"
 live_server: "LIVE"i ";"
 health_server: "HEALTH"i ";"
+list_user_operation_logs: LIST USER QUOTED_STRING "LOGS"i NUMBER? ";"
 stats_user: "STATS"i "USER"i QUOTED_STRING stats_from? stats_to? STATS_BUCKET? ";"
 stats_users: "STATS"i "USERS"i stats_top? stats_from? stats_to? ";"
 stats_summary: "STATS"i "SUMMARY"i stats_from? stats_to? ";"
@@ -586,6 +588,13 @@ class MultiRAGCLITransformer(Transformer):
 
     def health_server(self, items: list[object]) -> dict[str, str]:
         return {"type": "health_server"}
+
+    def list_user_operation_logs(self, items: list[Any]) -> dict[str, Any]:
+        name = str(items[2])[1:-1]
+        raw = str(items[3]) if len(items) > 3 else "7"
+        if not name.strip() or len(raw) > 19 or not 0 < int(raw) <= 2**63 - 1:
+            raise ValueError("Expected a user name and positive days")
+        return {"type": "list_user_operation_logs", "user_name": name, "days": int(raw)}
 
     def stats_from(self, items: list[Any]) -> tuple[str, str]:
         return "from", str(items[0])[1:-1]
