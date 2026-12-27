@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -210,7 +211,9 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 	if memory == "" && !isSkillIndex && !explicitVisibility {
 		filterParts = append(filterParts, "available_int=1")
 	}
-	perTable := memory == "" && !isSkillIndex && hasCompilationFilter(req.Filter)
+	exclude, _ := req.Filter["must_not"].(map[string]any)
+	listChunks := req.Filter["doc_id"] != nil && len(exclude) == 1 && exclude["exists"] == "compile_kwd"
+	perTable := memory == "" && !isSkillIndex && (listChunks || hasCompilationFilter(req.Filter))
 	if len(req.Filter) > 0 && !perTable {
 		clause, err := strictSearchFilter(req.Filter, nil, memory != "")
 		if err != nil {
@@ -287,7 +290,19 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 				if err != nil {
 					return nil, err
 				}
-				clause, err := strictSearchFilter(req.Filter, columns, false)
+				filter := req.Filter
+				if _, present := columns["compile_kwd"]; listChunks && !present {
+					// Older chunk tables cannot contain compiled rows. Keep
+					// the dataset, document and all other constraints intact.
+					for _, required := range []string{"id", "doc_id", "kb_id"} {
+						if _, ok := columns[required]; !ok {
+							return nil, fmt.Errorf("invalid legacy chunk table: missing %s", required)
+						}
+					}
+					filter = maps.Clone(req.Filter)
+					delete(filter, "must_not")
+				}
+				clause, err := strictSearchFilter(filter, columns, false)
 				if err != nil {
 					return nil, err
 				}

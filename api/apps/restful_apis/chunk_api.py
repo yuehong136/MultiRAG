@@ -242,6 +242,8 @@ async def list_chunks(
         "question": keywords,
         "sort": True,
     }
+    if settings.docStoreConn.db_type() == "infinity":
+        query["must_not"] = {"exists": "compile_kwd"}
     if isinstance(chunk_ids, list):
         query["id"] = list(dict.fromkeys(key.strip() for raw in chunk_ids for key in raw.split(",") if key.strip()))
     if available is not None:

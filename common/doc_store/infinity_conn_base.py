@@ -222,7 +222,7 @@ class InfinityConnectionBase(DocStoreConnection):
             return lst
         return sep.join(lst)
 
-    def equivalent_condition_to_str(self, condition: dict[Any, Any], table_instance: Any = None) -> str | None:
+    def equivalent_condition_to_str(self, condition: dict[Any, Any], table_instance: Any = None, *, read_legacy_chunks: bool = False) -> str | None:
         assert "_id" not in condition
         columns = {}
         if table_instance:
@@ -245,6 +245,17 @@ class InfinityConnectionBase(DocStoreConnection):
                 continue
             if k in COMPILATION_LIST_FIELDS:
                 cond.append(_compilation_filter(k, v, columns.get(k, ("", None))[0]))
+                continue
+            if k in {"compile_kwd", "type_kwd", "parent_kwd"}:
+                # Navigation names are identities. A token match on "root"
+                # must not select children of "root-1" during a move.
+                exact = []
+                for item in v if isinstance(v, list | tuple) else [v]:
+                    if not isinstance(item, str) or not item.strip():
+                        raise ValueError(f"Expected a nonempty string for {k}")
+                    literal = item.replace("'", "''")
+                    exact.append(f"{k}='{literal}'")
+                cond.append("(" + " OR ".join(exact) + ")" if exact else "1=0")
                 continue
             if k == "available_int" and v == 0:
                 cond.append("available_int=0")
@@ -278,6 +289,10 @@ class InfinityConnectionBase(DocStoreConnection):
                     strInCond = f"{k} IN ({strInCond})"
                     cond.append(strInCond)
             elif k == "must_not":
+                # Only document-list reads may inspect a pre-compilation
+                # table. Never discard a mutation or a positive predicate.
+                if read_legacy_chunks and v == {"exists": "compile_kwd"} and "compile_kwd" not in columns and {"doc_id", "kb_id", "id"} <= columns.keys():
+                    continue
                 if isinstance(v, dict):
                     for kk, vv in v.items():
                         if kk == "exists":

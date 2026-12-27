@@ -89,7 +89,8 @@ func strictSearchFilter(condition map[string]interface{}, columns map[string]str
 				literals = append(literals, fmt.Sprint(v))
 			}
 		}
-		if !memory && fieldKeyword(key) {
+		// Cluster names and kinds are scalar identities, never token sets.
+		if !memory && fieldKeyword(key) && key != "compile_kwd" && key != "type_kwd" && key != "parent_kwd" {
 			ors := make([]string, 0, len(values))
 			for _, v := range values {
 				str, ok := v.(string)

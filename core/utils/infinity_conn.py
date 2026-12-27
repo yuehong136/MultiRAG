@@ -180,7 +180,8 @@ class InfinityConnection(InfinityConnectionBase):
 
             # Prepare expressions common to all tables
             filter_cond = None
-            per_table = bool(COMPILATION_LIST_FIELDS.intersection(condition or {}))
+            list_chunks = bool(condition and condition.get("doc_id") and condition.get("must_not") == {"exists": "compile_kwd"})
+            per_table = list_chunks or bool(COMPILATION_LIST_FIELDS.intersection(condition or {}))
             if condition and not per_table:
                 # For metadata table (ragflow_doc_meta_), keep kb_id filter
                 # For chunk tables, remove kb_id filter as they use table separation per KB
@@ -278,7 +279,7 @@ class InfinityConnection(InfinityConnectionBase):
                     table_list.append(table_name)
                     if per_table:
                         # One query can span both pre-migration and JSON tables.
-                        filter_cond = self.equivalent_condition_to_str(condition, table_instance)
+                        filter_cond = self.equivalent_condition_to_str(condition, table_instance, read_legacy_chunks=list_chunks)
                     builder = table_instance.output(output)
                     if len(match_expressions) > 0:
                         for matchExpr in match_expressions:
@@ -629,8 +630,6 @@ class InfinityConnection(InfinityConnectionBase):
                     del new_value[k]
                 elif k in COMPILATION_LIST_FIELDS:
                     new_value[k] = _write_compilation_list(k, v, clmns)
-                elif isinstance(v, list) and not v and re.fullmatch(r"q_\d+_vec", k):
-                    del new_value[k]
                 elif k == "docnm_kwd":
                     new_value["docnm"] = self.list2str(v)
                 elif k == "title_kwd":
@@ -722,6 +721,13 @@ class InfinityConnection(InfinityConnectionBase):
                 "question_tks",
             ]:
                 new_value.pop(k, None)
+
+            # List and keyword clears are already encoded above. The SDK
+            # cannot construct a constant from any other empty array, e.g.
+            # a vector omitted by a partial read.
+            for key, value in list(new_value.items()):
+                if isinstance(value, list) and not value:
+                    del new_value[key]
 
             remove_opt = {}  # "[k,new_value]": [id_to_update, ...]
             if removeValue:

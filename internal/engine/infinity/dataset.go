@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 
 	"regexp"
 	"slices"
@@ -477,9 +478,18 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 		return err
 	}
 
-	for field := range newValue {
+	for field, value := range newValue {
 		if _, ok := clmns[field]; !ok {
 			return fmt.Errorf("unknown update column %q", field)
+		}
+		// JSON-list clears are encoded above. Empty keyword slices
+		// clear the value, but a missing vector must not erase it.
+		if v := reflect.ValueOf(value); v.Kind() == reflect.Slice && v.Len() == 0 {
+			if fieldKeyword(field) {
+				newValue[field] = ""
+			} else {
+				delete(newValue, field)
+			}
 		}
 	}
 	for field, value := range removeValue {

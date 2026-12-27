@@ -148,10 +148,7 @@ func TestChunkListExactIDAndPagination(t *testing.T) {
 			t.Fatal(result, err)
 		}
 		filtered := store.searches[len(store.searches)-1]
-		wantFilter := map[string]any{"doc_id": "doc", "available_int": 1}
-		if kind == engine.EngineElasticsearch {
-			wantFilter["must_not"] = map[string]any{"exists": "compile_kwd"}
-		}
+		wantFilter := map[string]any{"doc_id": "doc", "available_int": 1, "must_not": map[string]any{"exists": "compile_kwd"}}
 		if filtered.Offset != 8 || filtered.Limit != 1 || !reflect.DeepEqual(filtered.Filter, wantFilter) || len(filtered.MatchExprs) != 1 {
 			t.Fatal(filtered)
 		}

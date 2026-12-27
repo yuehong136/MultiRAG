@@ -128,6 +128,62 @@ func TestCompilationListsInfinityScratch(t *testing.T) {
 			}
 		}
 	}
+	t.Run("navigation", func(t *testing.T) {
+		for _, spec := range [][4]string{
+			{"cluster", "dataset_nav", "nav_cluster", "root"},
+			{"sibling", "dataset_nav", "nav_cluster", "root-1"},
+			{"other", "dataset_nav-extra", "nav_cluster", "root"},
+			{"child", "dataset_nav", "nav_doc", "O'Reilly"},
+		} {
+			row := map[string]any{"id": spec[0], "compile_kwd": spec[1], "type_kwd": spec[2], "parent_kwd": spec[3],
+				"doc_id": "doc", "kb_id": "new", "q_8_vec": vector, "source_doc_ids": []string{"a"}, "tag_kwd": []any{"leaf"}}
+			if _, err := engine.InsertChunks(ctx, []map[string]any{row}, base, "new"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lookup := func(datasets []string, filter map[string]any, expected ...string) {
+			t.Helper()
+			rows, err := reader.Search(ctx, &types.SearchRequest{IndexNames: []string{base}, KbIDs: datasets, Filter: filter, SelectFields: []string{"id"}, Limit: 10, IncludeUnavailable: true})
+			if err != nil || int(rows.Total) != len(expected) {
+				t.Fatalf("lookup %v: %#v %v", filter, rows, err)
+			}
+			var keys []string
+			for _, row := range rows.Chunks {
+				keys = append(keys, row["id"].(string))
+			}
+			slices.Sort(keys)
+			if !slices.Equal(keys, expected) {
+				t.Fatalf("lookup %v: got %v want %v", filter, keys, expected)
+			}
+		}
+		listing := map[string]any{"doc_id": "doc", "must_not": map[string]any{"exists": "compile_kwd"}}
+		lookup([]string{"old", "new"}, listing, "new", "newaa", "old", "oldaa")
+		lookup([]string{"new", "old"}, listing, "new", "newaa", "old", "oldaa")
+		if listing["must_not"] == nil {
+			t.Fatal("mutated caller's filter")
+		}
+		scope := map[string]any{"compile_kwd": "dataset_nav", "type_kwd": []string{"nav_cluster"}, "parent_kwd": "root"}
+		lookup([]string{"new"}, scope, "cluster")
+		lookup([]string{"new"}, map[string]any{"compile_kwd": []string{"dataset_nav"}, "type_kwd": "nav_doc", "parent_kwd": []string{"O'Reilly"}}, "child")
+		if err := engine.UpdateChunks(ctx, scope, map[string]any{"source_doc_ids": []string{}, "tag_kwd": []string{}, "q_8_vec": []float32{}}, base, "new"); err != nil {
+			t.Fatal(err)
+		}
+		row, err := reader.GetChunk(ctx, base, "cluster", []string{"new"})
+		if err != nil || row == nil {
+			t.Fatal(err)
+		}
+		item := row.(map[string]any)
+		if item["compile_kwd"] != "dataset_nav" || item["tag_kwd"] != "" || len(item["source_doc_ids"].([]string)) != 0 {
+			t.Fatalf("incorrect navigation readback %#v", item)
+		}
+		if deleted, err := engine.DeleteChunks(ctx, scope, base, "new"); err != nil || deleted != 1 {
+			t.Fatal(deleted, err)
+		}
+		lookup([]string{"new"}, map[string]any{"compile_kwd": "dataset_nav"}, "child", "sibling")
+		if deleted, err := engine.DeleteChunks(ctx, map[string]any{"id": []string{"child", "sibling", "other"}}, base, "new"); err != nil || deleted != 3 {
+			t.Fatal(deleted, err)
+		}
+	})
 	for _, dataset := range []string{"new", "old"} {
 		if err := engine.UpdateChunks(ctx, map[string]any{"source_doc_ids": []string{"missing", "A"}}, map[string]any{"source_doc_ids": []string{}, "img_id": nil}, base, dataset); err != nil {
 			t.Fatal(err)
