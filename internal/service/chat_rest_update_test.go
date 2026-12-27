@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"gorm.io/gorm"
@@ -116,7 +117,7 @@ func TestChatServiceUpdateChatRejectsTenantID(t *testing.T) {
 	_, err := svc.UpdateChat("user-1", "chat-1", map[string]interface{}{
 		"tenant_id": "tenant-2",
 	})
-	if err == nil || err.Error() != "`tenant_id` must not be provided" {
+	if err == nil || err.Error() != "`tenant_id` must not be provided." {
 		t.Fatalf("expected tenant_id error, got %v", err)
 	}
 }
@@ -263,7 +264,7 @@ func TestChatServiceCreateRejectsInvalidMetaDataFilter(t *testing.T) {
 		"name":             "created chat",
 		"meta_data_filter": []interface{}{"invalid"},
 	})
-	if err == nil || err.Error() != "`meta_data_filter` should be an object" {
+	if err == nil || err.Error() != "`meta_data_filter` should be an object." {
 		t.Fatalf("expected meta_data_filter error, got %v", err)
 	}
 	if code != common.CodeDataError {
@@ -346,5 +347,83 @@ func TestGetChatResolvesEachDatasetOnce(t *testing.T) {
 	chat, err := NewChatService().GetChat("user-1", "chat-1")
 	if err != nil || len(chat.DatasetIDs) != 2 || len(chat.KBNames) != 2 || chat.DatasetIDs[0] != "first" || chat.DatasetIDs[1] != "second" || chat.KBNames[0] != "kb-first" || chat.KBNames[1] != "kb-second" {
 		t.Fatal(chat, err)
+	}
+}
+
+func TestChatRESTNamesAndNumericSettings(t *testing.T) {
+	db := setupChatRESTUpdateServiceTestDB(t)
+	svc := NewChatService()
+	createChatRESTUpdateServiceTestChat(t, db, "one", "user-1")
+	createChatRESTUpdateServiceTestChat(t, db, "two", "user-1")
+	for _, tc := range []struct {
+		fields map[string]any
+		want   string
+	}{
+		{map[string]any{"name": " "}, "`name` is required."},
+		{map[string]any{"name": 123}, "Chat name must be a string."},
+		{map[string]any{"name": strings.Repeat("名", 86)}, "Chat name length is 258 which is larger than 255."},
+		{map[string]any{"name": "CHAT-ONE"}, "Duplicated chat name in creating chat."},
+		{map[string]any{"name": "typed", "top_n": -1}, "Invalid top_n"},
+		{map[string]any{"name": "typed", "top_n": 0.1}, "Invalid top_n"},
+		{map[string]any{"name": "typed", "top_n": 1 << 31}, "Invalid top_n"},
+		{map[string]any{"name": "typed", "do_refer": []any{false}}, "Invalid do_refer"},
+		{map[string]any{"name": "typed", "tenant_id": "user-2"}, "`tenant_id` must not be provided."},
+		{map[string]any{"name": "typed", "prompt_config": nil}, "`prompt_config` should be an object."},
+	} {
+		_, code, err := svc.Create("user-1", tc.fields)
+		if code != common.CodeDataError || err == nil || err.Error() != tc.want {
+			t.Fatalf("create expected %q got %v %v", tc.want, code, err)
+		}
+	}
+	for _, tc := range []struct {
+		fields map[string]any
+		want   string
+	}{
+		{map[string]any{"name": " CHAT-ONE "}, "Duplicated chat name."},
+		{map[string]any{"name": " "}, "`name` cannot be empty."},
+		{map[string]any{"name": 12}, "Chat name must be a string."},
+		{map[string]any{"name": strings.Repeat("x", 256)}, "Chat name length is 256 which is larger than 255."},
+		{map[string]any{"meta_data_filter": "not an object"}, "`meta_data_filter` should be an object."},
+		{map[string]any{"prompt_config": []any{false}}, "`prompt_config` should be an object."},
+	} {
+		if _, err := svc.PatchChat("user-1", "two", tc.fields); err == nil || err.Error() != tc.want {
+			t.Fatalf("patch expected %q got %v", tc.want, err)
+		}
+	}
+	if _, err := svc.UpdateChat("user-1", "two", map[string]any{"name": "  "}); err == nil || err.Error() != "`name` is required." {
+		t.Fatal(err)
+	}
+	if row, err := svc.chatDAO.GetByID("two"); err != nil || row.Name == nil || *row.Name != "chat-two" {
+		t.Fatalf("failed updates changed stored name: %+v %v", row, err)
+	}
+}
+
+func TestChatRESTConcurrentNameReservation(t *testing.T) {
+	db := setupChatRESTUpdateServiceTestDB(t)
+	createChatRESTUpdateServiceTestChat(t, db, "rename", "user-1")
+	svc := NewChatService()
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	go func() {
+		<-start
+		_, _, err := svc.Create("user-1", map[string]any{"name": "Same"})
+		results <- err
+	}()
+	go func() {
+		<-start
+		_, err := svc.PatchChat("user-1", "rename", map[string]any{"name": "SAME"})
+		results <- err
+	}()
+	close(start)
+	a, b := <-results, <-results
+	if a == nil {
+		a, b = b, a
+	}
+	if a == nil || b != nil || (a.Error() != "Duplicated chat name." && a.Error() != "Duplicated chat name in creating chat.") {
+		t.Fatalf("create/rename errors: %v, %v", a, b)
+	}
+	var count int64
+	if err := db.Model(&entity.Chat{}).Where("tenant_id = ? AND LOWER(name) = ?", "user-1", "same").Count(&count).Error; err != nil || count != 1 {
+		t.Fatal(count, err)
 	}
 }

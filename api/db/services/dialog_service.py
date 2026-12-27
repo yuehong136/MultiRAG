@@ -17,7 +17,8 @@ from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from api.db.db_models import CompilationRow, Dialog, Document, Knowledgebase
+from api.db import UserTenantRole
+from api.db.db_models import CompilationRow, Dialog, Document, Knowledgebase, Tenant, UserTenant
 from api.db.joint_services.tenant_model_service import detached_bundle, get_model_config_by_id, get_model_config_by_type_and_name, get_tenant_default_model_by_type, resolve_model_type
 from api.db.services.common_service import CommonService
 from api.db.services.doc_metadata_service import DocMetadataService
@@ -342,6 +343,30 @@ def _deep_research_event_payload(message: str) -> dict[str, Any]:
 
 class DialogService(CommonService):
     model = Dialog
+
+    @classmethod
+    def get_visible_by_id(cls, db: Session, user_id: str, chat_id: str) -> Dialog | None:
+        """Resolve the active owner or team scope in the same query as the requested chat."""
+        valid = StatusEnum.VALID.value
+        member = select(UserTenant.id).where(
+            UserTenant.tenant_id == Dialog.tenant_id,
+            UserTenant.user_id == user_id,
+            UserTenant.status == valid,
+            UserTenant.role.in_([UserTenantRole.OWNER.value, UserTenantRole.ADMIN.value, UserTenantRole.NORMAL.value]),
+        )
+        return db.scalar(
+            select(Dialog).join(Tenant, Tenant.id == Dialog.tenant_id).where(Dialog.id == chat_id, Dialog.status == valid, Tenant.status == valid, (Dialog.tenant_id == user_id) | member.exists())
+        )
+
+    @classmethod
+    def name_conflicts(cls, db: Session, tenant_id: str, name: str, *, exclude_id: str | None = None) -> bool:
+        """Serialize creates and renames under the same tenant until request commit."""
+        valid = StatusEnum.VALID.value
+        db.execute(select(Tenant.id).where(Tenant.id == tenant_id, Tenant.status == valid).with_for_update()).scalar_one()
+        query = select(Dialog.id).where(Dialog.tenant_id == tenant_id, Dialog.status == valid, func.lower(Dialog.name) == func.lower(name))
+        if exclude_id is not None:
+            query = query.where(Dialog.id != exclude_id)
+        return db.scalar(query.limit(1).with_for_update()) is not None
 
     @classmethod
     def save(cls, db: Session, **kwargs):

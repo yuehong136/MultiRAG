@@ -130,12 +130,13 @@ func TestChatRESTSessionLifecycleScratch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	row := call("POST", "chats", f.key, `{"name":" first ","prompt_config":{"prologue":"hello"},"similarity_threshold":0,"vector_similarity_weight":0}`, true).(map[string]any)
+	row := call("POST", "chats", f.key, `{"name":" first ","prompt_config":{"prologue":"hello"},"similarity_threshold":0,"vector_similarity_weight":0,"top_n":0,"do_refer":false}`, true).(map[string]any)
 	if row["name"] != "first" || row["tenant_id"] != f.owner || row["llm_id"] != "chat-example@test@OpenAI" || row["similarity_threshold"] != 0.0 || row["vector_similarity_weight"] != 0.0 {
 		t.Fatal("chat default or explicit zero lost")
 	}
 	call("POST", "chats", f.jwt, `{"name":"first"}`, false)
 	base := "chats/" + row["id"].(string)
+	assertChatRESTReadback(t, f, call, row, base)
 	call("PUT", base, f.foreign, `{"name":"stolen"}`, false)
 	call("PATCH", base, f.key, `{"kb_ids":["missing"]}`, false)
 	call("PUT", base, f.jwt, `{"prompt_config":{"prologue":"updated"},"name":"updated"}`, true)
@@ -146,6 +147,14 @@ func TestChatRESTSessionLifecycleScratch(t *testing.T) {
 	}
 	path := base + "/sessions"
 	call("POST", path, f.foreign, "{}", false)
+	for _, body := range []string{`{"name":""}`, `{"name":"  "}`, `{"name":2}`} {
+		call("POST", path, f.jwt, body, false)
+	}
+	long := call("POST", path, f.jwt, `{"name":"`+strings.Repeat("名", 300)+`"}`, true).(map[string]any)
+	if long["name"] != strings.Repeat("名", 255) {
+		t.Fatal("session name must be truncated by rune")
+	}
+	call("DELETE", path, f.jwt, `{"ids":["`+long["id"].(string)+`"]}`, true)
 	create := func() string {
 		item := call("POST", path, f.jwt, `{"name":"  My session  ","user_id":"forged"}`, true).(map[string]any)
 		if item["name"] != "My session" || item["user_id"] != f.owner || item["messages"].([]any)[0].(map[string]any)["content"] != "updated" {
@@ -189,4 +198,62 @@ func TestChatRESTSessionLifecycleScratch(t *testing.T) {
 	if len(f.ObjectKeys(t)) != 0 {
 		t.Fatal("unreferenced uploads survived deletion")
 	}
+}
+
+func assertChatRESTReadback(t *testing.T, f *chatRESTFixture, call func(string, string, string, string, bool) any, row map[string]any, base string) {
+	t.Helper()
+	other := call("POST", "chats", f.jwt, `{"name":"Second"}`, true).(map[string]any)
+	if other["top_n"] != 6.0 || other["top_k"] != 1024.0 || other["do_refer"] != "1" || other["similarity_threshold"] != 0.1 || other["vector_similarity_weight"] != 0.3 {
+		t.Fatal("missing values lost their service defaults")
+	}
+	prompt := other["prompt_config"].(map[string]any)
+	params := prompt["parameters"].([]any)
+	if prompt["quote"] != true || prompt["system"] == "" || prompt["prologue"] == "" || prompt["empty_response"] == "" || len(params) != 1 || params[0].(map[string]any)["key"] != "knowledge" || params[0].(map[string]any)["optional"] != false {
+		t.Fatal("missing prompt defaults", prompt)
+	}
+	assertZero := func(item map[string]any) {
+		t.Helper()
+		if item["id"] != row["id"] || item["top_n"] != 0.0 || item["do_refer"] != "0" || item["similarity_threshold"] != 0.0 || item["vector_similarity_weight"] != 0.0 {
+			t.Fatal("explicit zero values lost", item)
+		}
+	}
+	assertZero(row)
+	for path, count := range map[string]int{"chats": 2, "chats?keywords=first": 1, "chats?keywords=second": 1, "chats?keywords=unknown": 0} {
+		items := call("GET", path, f.jwt, "", true).(map[string]any)
+		if len(items["chats"].([]any)) != count || items["total"] != float64(count) {
+			t.Fatal(path, items)
+		}
+		if path == "chats?keywords=first" {
+			assertZero(items["chats"].([]any)[0].(map[string]any))
+		}
+		assertZero(call("GET", base, f.key, "", true).(map[string]any))
+	}
+	call("GET", "chats/unknown", f.jwt, "", false)
+	call("POST", "chats", f.jwt, `{"name":"FIRST"}`, false)
+	call("PUT", base, f.jwt, `{"name":"SECOND","top_n":3}`, false)
+	call("PATCH", base, f.key, `{"name":"SECOND","top_n":3}`, false)
+	call("PATCH", base, f.key, `{"prompt_config":[],"top_n":2}`, false)
+	call("PATCH", base, f.key, `{"meta_data_filter":false,"top_n":2}`, false)
+	call("PATCH", base, f.key, `{"name":"FIRST","do_refer":0}`, true)
+	call("GET", base, f.foreign, "", false)
+	membership := utility.GenerateUUID()
+	active := "1"
+	if err := f.DB.Create(&entity.UserTenant{ID: membership, TenantID: f.owner, UserID: f.Prefix + "other", Role: "normal", Status: &active}).Error; err != nil {
+		t.Fatal(err)
+	}
+	assertZero(call("GET", base, f.foreign, "", true).(map[string]any))
+	call("DELETE", base, f.foreign, "", false)
+	call("PATCH", base, f.foreign, `{"top_n":1}`, false)
+	for _, change := range []map[string]any{{"role": "invite"}, {"role": "normal", "status": "0"}} {
+		if err := f.DB.Model(&entity.UserTenant{}).Where("id = ?", membership).Updates(change).Error; err != nil {
+			t.Fatal(err)
+		}
+		call("GET", base, f.foreign, "", false)
+	}
+	var n int
+	if err := f.Read.QueryRow(`SELECT count(*) FROM t_ai_dialogs WHERE tenant_id=$1 AND id=$2 AND name='FIRST' AND top_n=0 AND top_k=1024 AND similarity_threshold=0 AND vector_similarity_weight=0 AND do_refer='0' AND status='1'`, f.owner, row["id"]).Scan(&n); err != nil || n != 1 {
+		t.Fatal("independent zero-value SQL readback", n, err)
+	}
+	call("DELETE", "chats/"+other["id"].(string), f.jwt, "", true)
+	call("POST", "chats", f.jwt, `{"name":"SECOND"}`, true)
 }
