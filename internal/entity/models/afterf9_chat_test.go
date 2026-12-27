@@ -227,16 +227,12 @@ func TestAfterf9ProviderDefaults(t *testing.T) {
 		for _, test := range []struct {
 			name  string
 			build func(string, []Message, *ChatConfig, bool) (map[string]any, error)
-		}{{"Tencent Hunyuan", validatedHostedChatBody}, {"TokenHub", tokenHubChatBody}} {
+		}{{"Tencent Hunyuan", validatedHostedChatBody}, {"TokenHub", NewTokenHubModel(map[string]string{}, URLSuffix{}).buildBody}} {
 			body, err := test.build("served", []Message{{Role: "user", Content: "q"}}, nil, stream)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if test.name == "TokenHub" && !stream {
-				if body["temperature"] != 0.6 {
-					t.Fatal(body)
-				}
-			} else if _, present := body["temperature"]; present {
+			if _, present := body["temperature"]; present {
 				t.Fatal("provider default overwritten", body)
 			}
 		}

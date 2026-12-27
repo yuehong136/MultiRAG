@@ -16,6 +16,7 @@ func NewHuaweiCloudModel(urls map[string]string, suffix URLSuffix) *HuaweiCloudM
 	d := newGatewayChatDriver(urls, suffix, "huaweicloud")
 	d.buildBody = huaweiCloudChatBody
 	d.sseEvents = true
+	d.waitForStreamEOF = true
 	d.streamIdleTimeout = 60 * time.Second
 	d.httpClient.CheckRedirect = rejectModelRedirect
 	return &HuaweiCloudModel{d}
@@ -78,11 +79,12 @@ func (h *HuaweiCloudModel) CheckConnection(ctx context.Context, api *APIConfig) 
 func (h *HuaweiCloudModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	api = api.withContext(ctx)
 
-	return embedHTTPWithConfig(h.httpClient, h.BaseURL, h.URLSuffix.Embedding, name, texts, huaweiCloudAPI(api), config, embeddingHTTPOptions{rejectNonzeroCode: true})
+	return embedHTTPWithConfig(h.httpClient, h.BaseURL, h.URLSuffix.Embedding, name, texts, huaweiCloudAPI(api), config, embeddingHTTPOptions{rejectNonzeroCode: true, usage: modelUsage})
 }
 func (h *HuaweiCloudModel) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	api = api.withContext(ctx)
 
+	startUsage(modelUsage, "rerank")
 	if strings.TrimSpace(query) == "" {
 		return nil, fmt.Errorf("query is required")
 	}
@@ -91,7 +93,7 @@ func (h *HuaweiCloudModel) Rerank(ctx context.Context, name *string, query strin
 		return nil, err
 	}
 	// Huawei returns all scores; validate the complete mapping before selecting TopN.
-	response, err := rerankHTTP(h.httpClient, h.BaseURL, h.URLSuffix.Rerank, name, query, texts, huaweiCloudAPI(api), nil, map[string]any{"top_n": nil, "return_documents": nil})
+	response, err := rerankHTTP(h.httpClient, h.BaseURL, h.URLSuffix.Rerank, name, query, texts, huaweiCloudAPI(api), nil, map[string]any{"top_n": nil, "return_documents": nil}, rerankHTTPOptions{usage: modelUsage})
 	if err != nil {
 		return nil, err
 	}

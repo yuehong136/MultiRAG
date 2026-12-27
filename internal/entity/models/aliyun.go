@@ -74,9 +74,6 @@ func aliyunChatBody(modelName string, messages []Message, config *ChatConfig, st
 	if err != nil {
 		return nil, err
 	}
-	if config == nil || config.Temperature == nil {
-		body["temperature"] = 1
-	}
 	if config != nil {
 		if config.Thinking != nil {
 			body["enable_thinking"] = *config.Thinking
@@ -190,7 +187,7 @@ func (m *AliyunModel) chat(modelName string, messages []Message, apiConfig *APIC
 func (m *AliyunModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
 	apiConfig = apiConfig.withContext(ctx)
 
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
 	return m.chat(modelName, messages, apiConfig, chatConfig)
 }
 
@@ -198,12 +195,7 @@ func (m *AliyunModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 	apiConfig, cancelCall := modelStreamConfig(ctx, apiConfig)
 	defer cancelCall()
 	tools := chatConfig != nil && chatConfig.Tools != nil
-	if tools {
-		chatConfig.UsageResult = nil
-		if chatConfig.ToolCallsResult != nil {
-			*chatConfig.ToolCallsResult = nil
-		}
-	}
+	results := resetToolStream(chatConfig, modelUsage)
 	if sender == nil {
 		return fmt.Errorf("stream sender is required")
 	}
@@ -214,6 +206,7 @@ func (m *AliyunModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 	if err != nil {
 		return err
 	}
+	body["stream_options"] = map[string]bool{"include_usage": true}
 	applyQwen3ThinkingDefault(modelName, body)
 	resp, err := m.request(http.MethodPost, m.URLSuffix.Chat, apiConfig, body)
 	if err != nil {
@@ -222,17 +215,13 @@ func (m *AliyunModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 	defer resp.Body.Close()
 	// Ordinary text requests keep the existing strict [DONE] requirement.
 	// Tool streams can also end with a complete finish_reason event.
-	var results *ChatConfig
-	if tools || chatConfig != nil && chatConfig.collectUsage {
-		results = chatConfig
-	}
 	return readLegacyChatWithTools(resp.Body, apiConfig, !tools, sender, results, modelUsage)
 }
 
 func (m *AliyunModel) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	apiConfig = apiConfig.withContext(ctx)
 
-	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig)
+	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig, embeddingHTTPOptions{usage: modelUsage})
 }
 
 // ListModels checks the configured endpoint and returns model names.
@@ -288,5 +277,5 @@ func (m *AliyunModel) CheckConnection(ctx context.Context, apiConfig *APIConfig)
 func (m *AliyunModel) Rerank(ctx context.Context, modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	apiConfig = apiConfig.withContext(ctx)
 
-	return rerankHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Rerank, modelName, query, texts, apiConfig, rerankConfig, nil)
+	return rerankHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Rerank, modelName, query, texts, apiConfig, rerankConfig, nil, rerankHTTPOptions{usage: modelUsage})
 }

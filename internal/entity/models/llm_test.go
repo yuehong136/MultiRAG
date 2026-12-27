@@ -333,12 +333,11 @@ func TestProviderToolDefaultsAndErrors(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		build func(string, []Message, *ChatConfig, bool) (map[string]any, error)
-		temp  any
 	}{
-		{"minimax", minimaxChatBody, 1}, {"moonshot", moonshotChatBody, 0.6}, {"baidu", baiduChatBody, nil},
+		{"minimax", minimaxChatBody}, {"moonshot", moonshotChatBody}, {"baidu", baiduChatBody},
 	} {
 		body, err := test.build("fixture", []Message{{Role: "user", Content: "question"}}, cfg, true)
-		if err != nil || body["tools"] == nil || body["tool_choice"] != "auto" || (test.temp != nil && body["temperature"] != test.temp) {
+		if err != nil || body["tools"] == nil || body["tool_choice"] != "auto" || body["temperature"] != nil {
 			t.Fatal(test.name, err, body)
 		}
 	}

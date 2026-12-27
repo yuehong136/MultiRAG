@@ -24,13 +24,6 @@ func huggingFaceChatBody(name string, messages []Message, config *ChatConfig, st
 	if err != nil {
 		return nil, err
 	}
-	if config == nil || config.Temperature == nil {
-		if stream {
-			delete(body, "temperature")
-		} else {
-			body["temperature"] = 0.6
-		}
-	}
 	if config != nil && config.Thinking != nil {
 		mode := "disabled"
 		if *config.Thinking {

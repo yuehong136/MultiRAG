@@ -92,7 +92,7 @@ func (d *legacyChatDecoder) usage(raw, id json.RawMessage) (*TokenUsage, error) 
 // Plain sampling options may be reused by concurrent callers. Only a tool
 // binding or an explicit result receiver opts into request-local writeback.
 func resetToolStream(config *ChatConfig, usage *common.ModelUsage) *ChatConfig {
-	(*TokenUsage)(nil).report(usage)
+	startUsage(usage, "chat")
 	if config == nil || (config.Tools == nil && config.ToolCallsResult == nil && !config.collectUsage && config.UsageResult == nil) {
 		return nil
 	}
@@ -124,10 +124,9 @@ func (d *legacyChatDecoder) decode(reader io.Reader, allowTools bool) (*ChatResp
 				Reasoning *string          `json:"reasoning_content"`
 			} `json:"message"`
 		} `json:"choices"`
-		Usage     json.RawMessage `json:"usage"`
-		RequestID json.RawMessage `json:"request_id"`
-		Error     json.RawMessage `json:"error"`
-		Code      json.RawMessage `json:"code"`
+		wireUsage
+		Error json.RawMessage `json:"error"`
+		Code  json.RawMessage `json:"code"`
 	}
 	if err := decodeBoundedModelJSON(reader, &response); err != nil {
 		return nil, fmt.Errorf("invalid model chat response")
@@ -169,7 +168,7 @@ func (d *legacyChatDecoder) decode(reader io.Reader, allowTools bool) (*ChatResp
 		return nil, err
 	}
 	message := response.Choices[0].Message
-	return &ChatResponse{Answer: message.Content, ReasoningContent: message.Reasoning, ToolCalls: message.ToolCalls, Usage: counts}, nil
+	return &ChatResponse{requestID: response.id(), Answer: message.Content, ReasoningContent: message.Reasoning, ToolCalls: message.ToolCalls, Usage: counts}, nil
 }
 
 func modelResponseHasError(raw json.RawMessage) bool {
@@ -251,7 +250,7 @@ func (d *legacyChatDecoder) appendToolDelta(current *openAIToolDelta, part openA
 
 func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error, config *ChatConfig, modelUsage *common.ModelUsage) error {
 	var counts *TokenUsage
-	counts.report(modelUsage)
+	startUsage(modelUsage, "chat")
 	if config != nil {
 		config.UsageResult = nil
 	}
@@ -329,7 +328,13 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 		if err := requestContext(api).Err(); err != nil {
 			return err
 		}
-		return finishToolStream(config, result, counts, modelUsage, sender)
+		if err := finishToolStream(config, result, counts, modelUsage, sender); err != nil {
+			return err
+		}
+		if modelUsage != nil {
+			modelUsage.RequestID = safeRequestID(d.requestID, api)
+		}
+		return nil
 	}
 	for {
 		if err := requestContext(api).Err(); err != nil {
@@ -359,9 +364,8 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 			FinishReason *string                `json:"finish_reason"`
 			Choices      *[]*openAIStreamChoice `json:"choices"`
 			Error        json.RawMessage        `json:"error"`
-			Usage        json.RawMessage        `json:"usage"`
-			RequestID    json.RawMessage        `json:"request_id"`
-			Code         json.RawMessage        `json:"code"`
+			wireUsage
+			Code json.RawMessage `json:"code"`
 		}
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
 			return fmt.Errorf("invalid model stream event")
@@ -374,6 +378,9 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 		}
 		if err := validateModelResponseCode(event.Code); err != nil {
 			return err
+		}
+		if id := event.id(); !d.strictUsage && id != "" {
+			d.requestID = id
 		}
 		if usage, err := d.usage(event.Usage, event.RequestID); err != nil {
 			return err

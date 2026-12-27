@@ -26,9 +26,6 @@ func orcaRouterChatBody(name string, messages []Message, config *ChatConfig, str
 	if err != nil {
 		return nil, err
 	}
-	if config == nil || config.Temperature == nil {
-		body["temperature"] = 1
-	}
 	if config != nil && config.Effort != nil {
 		body["reasoning_effort"] = *config.Effort
 	}

@@ -59,7 +59,7 @@ func TestBaiduThinkingHTTP(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
 				}
-				if !reflect.DeepEqual(body["thinking"], test.want) || body["enable_thinking"] != test.enable || body["reasoning_effort"] != test.wantEffort || body["temperature"] != float64(1) {
+				if !reflect.DeepEqual(body["thinking"], test.want) || body["enable_thinking"] != test.enable || body["reasoning_effort"] != test.wantEffort || body["temperature"] != nil {
 					t.Errorf("unexpected Baidu options: %v", body)
 				}
 				if body["stream"] == true {
