@@ -143,7 +143,14 @@ func WriteChatbotRunEvent(w http.ResponseWriter, ev AgentRunEvent) error {
 		}
 		// Both chat surfaces recognize cancellation from the public error envelope.
 		// Never expose the provider error or the private workflow data.
-		return writeSSEJSON(w, map[string]any{"event": "error", "session_id": ev.SessionID, "code": 500, "message": message, "data": false})
+		frame := map[string]any{"event": "error", "session_id": ev.SessionID, "code": 500, "message": message, "data": false}
+		if ev.SessionID != "" {
+			frame["task_id"] = ev.SessionID
+		}
+		if ev.RunID != "" {
+			frame["run_id"] = ev.RunID
+		}
+		return writeSSEJSON(w, frame)
 	}
 	if ev.Data == nil {
 		ev.Data = map[string]any{}

@@ -161,9 +161,9 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 			common.ResponseWithCodeData(c, common.CodeDataError, nil, perr.Error())
 			return
 		}
-		// Detached background run — does NOT inherit c.Request.Context()
-		// so a client disconnect does not cancel the canvas run.
-		go h.runWebhookDetached(user.ID, cv, clean, isTest, startTs)
+		// Keep correlation metadata after the immediate HTTP response. The
+		// background run has its own deadline and cancellation handle.
+		go h.runWebhookDetached(c.Request.Context(), user.ID, cv, clean, isTest, startTs)
 		c.Data(status, contentType, payload)
 		return
 	}
@@ -385,9 +385,9 @@ func renderImmediatelyResponse(cfg map[string]any) (int, string, []byte, error) 
 }
 
 func (h *AgentHandler) runWebhookDetached(
-	actorID string, cv *entity.UserCanvas, payload map[string]any, isTest bool, startTs time.Time,
+	parent context.Context, actorID string, cv *entity.UserCanvas, payload map[string]any, isTest bool, startTs time.Time,
 ) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Minute)
 	defer cancel()
 
 	events, err := h.loader.RunAgentWithWebhook(ctx, actorID, cv, payload)
@@ -434,7 +434,11 @@ func (h *AgentHandler) runWebhookSync(
 	}
 
 	contents := []string{}
+	var sessionID string
 	for ev := range events {
+		if ev.SessionID != "" {
+			sessionID = ev.SessionID
+		}
 		if isTest {
 			appendWebhookTrace(cv.ID, startTs, ev)
 		}
@@ -476,7 +480,7 @@ func (h *AgentHandler) runWebhookSync(
 	}
 	final := strings.Join(contents, "")
 	if isTest {
-		appendWebhookTrace(cv.ID, startTs, canvas.RunEvent{Type: "finished", Data: mustJSON(map[string]any{"success": true})})
+		appendWebhookTrace(cv.ID, startTs, canvas.RunEvent{Type: "finished", SessionID: sessionID, TaskID: sessionID, Data: mustJSON(map[string]any{"success": true})})
 	}
 	return webhookSyncResult{status: status, body: gin.H{
 		"message": final,

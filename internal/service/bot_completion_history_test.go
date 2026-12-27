@@ -194,3 +194,18 @@ func TestChatbotPrivateReasoningCannotBecomeAnAnswer(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteChatbotRunErrorKeepsSessionAndHidesPrivateData(t *testing.T) {
+	for _, kind := range []string{"cancelled", "error"} {
+		recorder := httptest.NewRecorder()
+		ev := AgentRunEvent{Event: kind, TaskID: "spoof", RunID: "attempt", SessionID: "session", Data: map[string]any{"error": "sensitive"}}
+		if err := WriteChatbotRunEvent(recorder, ev); err != nil {
+			t.Fatal(err)
+		}
+		frame := recorder.Body.String()
+		var got map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(frame, "data: ")), &got); err != nil || got["task_id"] != "session" || got["session_id"] != "session" || got["run_id"] != "attempt" || got["event"] != "error" || strings.Contains(frame, "sensitive") || strings.Contains(frame, "spoof") {
+			t.Fatal(frame, err)
+		}
+	}
+}
