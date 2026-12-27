@@ -406,7 +406,7 @@ class InfinityConnection(InfinityConnectionBase):
                     parser_id = ParserType.TABLE.value
                     self.logger.debug("Detected TABLE parser from document structure")
 
-                self.create_idx(index_name, knowledgebase_id, vector_size, parser_id)
+                self._create_idx(inf_conn, index_name, knowledgebase_id, vector_size, parser_id)
                 table_instance = db_instance.get_table(table_name)
 
             # embedding fields can't have a default value....

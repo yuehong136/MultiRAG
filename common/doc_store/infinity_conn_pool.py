@@ -15,14 +15,15 @@
 #
 import logging
 import time
+from functools import partial
 
 import infinity
-from infinity.connection_pool import ConnectionPool
 from infinity.errors import ErrorCode
 
 from common import settings
 from common.app_config import get_app_config
 from common.decorator import singleton
+from common.doc_store.infinity_pool import BoundedInfinityPool, InfinityPoolTimeout
 
 
 @singleton
@@ -39,12 +40,12 @@ class InfinityConnectionPool:
             host, port = infinity_uri.split(":")
             self.infinity_uri = infinity.common.NetworkAddress(host, int(port))
 
-        self.conn_pool: ConnectionPool | None = None
+        self.conn_pool: BoundedInfinityPool | None = None
         for _ in range(24):
             conn_pool = None
             inf_conn = None
             try:
-                conn_pool = ConnectionPool(self.infinity_uri, max_size=self.pool_max_size)
+                conn_pool = BoundedInfinityPool(partial(infinity.connect, self.infinity_uri), self.pool_max_size)
                 inf_conn = conn_pool.get_conn()
                 res = inf_conn.show_current_node()
                 if res.error_code == ErrorCode.OK and res.server_status in ["started", "alive"]:
@@ -68,29 +69,30 @@ class InfinityConnectionPool:
 
         logging.info(f"Infinity {infinity_uri} is healthy. Connection pool max_size={self.pool_max_size}")
 
-    def get_conn_pool(self):
+    def get_conn_pool(self) -> BoundedInfinityPool:
+        if self.conn_pool is None:
+            raise RuntimeError("Infinity pool is unavailable")
         return self.conn_pool
 
-    def refresh_conn_pool(self) -> ConnectionPool | None:
+    def refresh_conn_pool(self) -> BoundedInfinityPool:
+        pool = self.get_conn_pool()
         try:
-            inf_conn = self.conn_pool.get_conn()
+            inf_conn = pool.get_conn()
             try:
                 res = inf_conn.show_current_node()
             finally:
-                self.conn_pool.release_conn(inf_conn)
-            if res.error_code == ErrorCode.OK and res.server_status in ["started", "alive"]:
-                return self.conn_pool
-            else:
-                raise Exception(f"{res.error_code}: {res.server_status}")
+                pool.release_conn(inf_conn)
+            if res.error_code != ErrorCode.OK or res.server_status not in ("started", "alive"):
+                raise RuntimeError(f"{res.error_code}: {res.server_status}")
+        except InfinityPoolTimeout:
+            # A busy pool is not evidence of an unhealthy node.
+            raise
+        except Exception:
+            logging.exception("Infinity health check failed, retiring existing sessions")
+            pool.reset()
+        return pool
 
-        except Exception as e:
-            logging.error(str(e))
-            if hasattr(self, "conn_pool") and self.conn_pool:
-                self.conn_pool.destroy()
-                self.conn_pool = ConnectionPool(self.infinity_uri, max_size=self.pool_max_size)
-                return self.conn_pool
-
-    def get_conn_uri(self):
+    def get_conn_uri(self) -> str:
         """Get connection URI for PostgreSQL protocol."""
         infinity_uri = self.INFINITY_CONFIG["uri"]
         postgres_port = self.INFINITY_CONFIG.get("postgres_port", 5432)
@@ -101,7 +103,7 @@ class InfinityConnectionPool:
             return f"host={host} port={postgres_port} dbname={db_name}"
         return f"host=localhost port={postgres_port} dbname={db_name}"
 
-    def __del__(self):
+    def __del__(self) -> None:
         if hasattr(self, "conn_pool") and self.conn_pool:
             self.conn_pool.destroy()
 

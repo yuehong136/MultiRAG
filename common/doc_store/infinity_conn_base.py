@@ -32,6 +32,7 @@ from infinity.index import IndexInfo, IndexType
 from common import settings
 from common.doc_store.doc_store_base import DocStoreConnection, MatchExpr, OrderByExpr
 from common.doc_store.infinity_metadata import _retry_on_meta_contention
+from common.doc_store.infinity_pool import InfinityPoolTimeout
 from common.file_utils import get_project_base_directory
 from core.nlp import is_english
 
@@ -48,7 +49,6 @@ class InfinityConnectionBase(DocStoreConnection):
         if ":" in infinity_uri:
             host, port = infinity_uri.split(":")
             infinity_uri = infinity.common.NetworkAddress(host, int(port))
-        self.connPool = None
         self.logger.info(f"Use Infinity {infinity_uri} as the doc engine.")
         conn_pool = INFINITY_CONN.get_conn_pool()
         for _ in range(24):
@@ -62,6 +62,8 @@ class InfinityConnectionBase(DocStoreConnection):
                     break
                 self.logger.warning(f"Infinity status: {res.server_status}. Waiting Infinity {infinity_uri} to be healthy.")
                 time.sleep(5)
+            except InfinityPoolTimeout:
+                raise
             except Exception as e:
                 conn_pool = INFINITY_CONN.refresh_conn_pool()
                 self.logger.warning(f"{e!s}. Waiting Infinity {infinity_uri} to be healthy.")
@@ -292,114 +294,118 @@ class InfinityConnectionBase(DocStoreConnection):
     """
 
     def create_idx(self, index_name: str, dataset_id: str, vector_size: int, parser_id: str | None = None) -> bool:
+        inf_conn = self.connPool.get_conn()
+        try:
+            return self._create_idx(inf_conn, index_name, dataset_id, vector_size, parser_id)
+        finally:
+            self.connPool.release_conn(inf_conn)
+
+    def _create_idx(self, inf_conn: Any, index_name: str, dataset_id: str, vector_size: int, parser_id: str | None = None) -> bool:
+        """Create a table using the caller's session, including first-write provisioning."""
         table_name = f"{index_name}_{dataset_id}"
         self.logger.debug(f"CREATE_IDX: Creating table {table_name}, parser_id: {parser_id}")
 
-        inf_conn = self.connPool.get_conn()
-        try:
-            inf_db = _retry_on_meta_contention("create_database", partial(inf_conn.create_database, self.dbName, ConflictType.Ignore), logger=self.logger)
+        inf_db = _retry_on_meta_contention("create_database", partial(inf_conn.create_database, self.dbName, ConflictType.Ignore), logger=self.logger)
 
-            # Use configured schema
-            fp_mapping = os.path.join(get_project_base_directory(), "configs", self.mapping_file_name)
-            if not os.path.exists(fp_mapping):
-                raise Exception(f"Mapping file not found at {fp_mapping}")
-            with open(fp_mapping) as f:
-                schema = json.load(f)
+        # Use configured schema
+        fp_mapping = os.path.join(get_project_base_directory(), "configs", self.mapping_file_name)
+        if not os.path.exists(fp_mapping):
+            raise Exception(f"Mapping file not found at {fp_mapping}")
+        with open(fp_mapping) as f:
+            schema = json.load(f)
 
-            if parser_id is not None:
-                from common.constants import ParserType
+        if parser_id is not None:
+            from common.constants import ParserType
 
-                if parser_id == ParserType.TABLE.value:
-                    schema["chunk_data"] = {"type": "json", "default": "{}"}
-                    self.logger.info("Added chunk_data column for TABLE parser")
+            if parser_id == ParserType.TABLE.value:
+                schema["chunk_data"] = {"type": "json", "default": "{}"}
+                self.logger.info("Added chunk_data column for TABLE parser")
 
-            vector_name = f"q_{vector_size}_vec"
-            schema[vector_name] = {"type": f"vector,{vector_size},float"}
-            inf_table = _retry_on_meta_contention(
-                "create_table",
-                partial(
-                    inf_db.create_table,
-                    table_name,
-                    schema,
-                    ConflictType.Ignore,
+        vector_name = f"q_{vector_size}_vec"
+        schema[vector_name] = {"type": f"vector,{vector_size},float"}
+        inf_table = _retry_on_meta_contention(
+            "create_table",
+            partial(
+                inf_db.create_table,
+                table_name,
+                schema,
+                ConflictType.Ignore,
+            ),
+            logger=self.logger,
+        )
+        _retry_on_meta_contention(
+            "create_index",
+            partial(
+                inf_table.create_index,
+                "q_vec_idx",
+                IndexInfo(
+                    vector_name,
+                    IndexType.Hnsw,
+                    {
+                        "M": "16",
+                        "ef_construction": "50",
+                        "metric": "cosine",
+                        "encode": "lvq",
+                    },
                 ),
-                logger=self.logger,
-            )
-            _retry_on_meta_contention(
-                "create_index",
-                partial(
-                    inf_table.create_index,
-                    "q_vec_idx",
-                    IndexInfo(
-                        vector_name,
-                        IndexType.Hnsw,
-                        {
-                            "M": "16",
-                            "ef_construction": "50",
-                            "metric": "cosine",
-                            "encode": "lvq",
-                        },
+                ConflictType.Ignore,
+            ),
+            logger=self.logger,
+        )
+        for field_name, field_info in schema.items():
+            if field_info["type"] != "varchar" or "analyzer" not in field_info:
+                continue
+            analyzers = field_info["analyzer"]
+            if isinstance(analyzers, str):
+                analyzers = [analyzers]
+            for analyzer in analyzers:
+                _retry_on_meta_contention(
+                    "create_index",
+                    partial(
+                        inf_table.create_index,
+                        f"ft_{re.sub(r'[^a-zA-Z0-9]', '_', field_name)}_{re.sub(r'[^a-zA-Z0-9]', '_', analyzer)}",
+                        IndexInfo(field_name, IndexType.FullText, {"ANALYZER": analyzer}),
+                        ConflictType.Ignore,
                     ),
-                    ConflictType.Ignore,
-                ),
-                logger=self.logger,
-            )
-            for field_name, field_info in schema.items():
-                if field_info["type"] != "varchar" or "analyzer" not in field_info:
-                    continue
-                analyzers = field_info["analyzer"]
-                if isinstance(analyzers, str):
-                    analyzers = [analyzers]
-                for analyzer in analyzers:
-                    _retry_on_meta_contention(
-                        "create_index",
-                        partial(
-                            inf_table.create_index,
-                            f"ft_{re.sub(r'[^a-zA-Z0-9]', '_', field_name)}_{re.sub(r'[^a-zA-Z0-9]', '_', analyzer)}",
-                            IndexInfo(field_name, IndexType.FullText, {"ANALYZER": analyzer}),
-                            ConflictType.Ignore,
-                        ),
-                        logger=self.logger,
-                    )
+                    logger=self.logger,
+                )
 
-            # Create secondary indexes for fields with index_type
-            for field_name, field_info in schema.items():
-                if "index_type" not in field_info:
-                    continue
-                index_config = field_info["index_type"]
-                if isinstance(index_config, str) and index_config == "secondary":
+        # Create secondary indexes for fields with index_type
+        for field_name, field_info in schema.items():
+            if "index_type" not in field_info:
+                continue
+            index_config = field_info["index_type"]
+            if isinstance(index_config, str) and index_config == "secondary":
+                _retry_on_meta_contention(
+                    "create_index",
+                    partial(
+                        inf_table.create_index,
+                        f"sec_{field_name}",
+                        IndexInfo(field_name, IndexType.Secondary),
+                        ConflictType.Ignore,
+                    ),
+                    logger=self.logger,
+                )
+                self.logger.info(f"INFINITY created secondary index sec_{field_name} for field {field_name}")
+            elif isinstance(index_config, dict):
+                if index_config.get("type") == "secondary":
+                    params = {}
+                    if "cardinality" in index_config:
+                        params = {"cardinality": index_config["cardinality"]}
                     _retry_on_meta_contention(
                         "create_index",
                         partial(
                             inf_table.create_index,
                             f"sec_{field_name}",
-                            IndexInfo(field_name, IndexType.Secondary),
+                            IndexInfo(field_name, IndexType.Secondary, params),
                             ConflictType.Ignore,
                         ),
                         logger=self.logger,
                     )
-                    self.logger.info(f"INFINITY created secondary index sec_{field_name} for field {field_name}")
-                elif isinstance(index_config, dict):
-                    if index_config.get("type") == "secondary":
-                        params = {}
-                        if "cardinality" in index_config:
-                            params = {"cardinality": index_config["cardinality"]}
-                        _retry_on_meta_contention(
-                            "create_index",
-                            partial(
-                                inf_table.create_index,
-                                f"sec_{field_name}",
-                                IndexInfo(field_name, IndexType.Secondary, params),
-                                ConflictType.Ignore,
-                            ),
-                            logger=self.logger,
-                        )
-                        self.logger.info(f"INFINITY created secondary index sec_{field_name} for field {field_name} with params {params}")
+                    self.logger.info(f"INFINITY created secondary index sec_{field_name} for field {field_name} with params {params}")
 
-            self.logger.info(f"INFINITY created table {table_name}, vector size {vector_size}")
-            return True
-        finally:
-            self.connPool.release_conn(inf_conn)
+        self.logger.info(f"INFINITY created table {table_name}, vector size {vector_size}")
+        return True
 
     def create_doc_meta_idx(self, index_name: str) -> bool:
         """Create a per-tenant document metadata table (no dataset_id suffix)."""
