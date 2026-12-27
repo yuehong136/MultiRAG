@@ -29,6 +29,11 @@ def test_owner_filters_are_independent_of_the_current_page(owner_catalog: dict[s
     first = request(orderby="update_time", page_size=100)
     assert first["total_datasets"] == 230
     assert len(first["data"]) == 100 and all(item["tenant_id"] == actor for item in first["data"])
+    assert request(owner_ids=["", "  ", "\t"])["total_datasets"] == 230
+    assert request(owner_ids=[" ", f" {other} "]) == {"code": 0, "data": [], "total_datasets": 0}
+    scoped = request(owner_ids=[f" {shared} ", "", f"\t{shared}", other], page_size=10, page=3)
+    assert scoped["total_datasets"] == 25 and len(scoped["data"]) == 5
+    assert all(row["tenant_id"] == shared for row in scoped["data"])
     own = request(owner_ids=[actor], page=3, page_size=100)
     assert own["total_datasets"] == 205 and len(own["data"]) == 5
     assert all(item["tenant_id"] == actor for item in own["data"])
