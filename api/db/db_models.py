@@ -3736,6 +3736,18 @@ class Knowledgebase(BaseModel):
     artifact_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     skill_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     skill_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    structure_graph_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    structure_graph_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    structure_mindmap_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    structure_mindmap_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    timeline_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    timeline_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    session_graph_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    session_graph_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    session_essence_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    session_essence_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    structure_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    structure_task_finish_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     status: Mapped[str | None] = mapped_column(String(1), index=True, nullable=True, default="1", doc="is it validate(0: wasted，1: validate)")
 

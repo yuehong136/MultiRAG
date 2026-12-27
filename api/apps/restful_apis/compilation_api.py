@@ -18,6 +18,7 @@ from api.db.services.compilation_service import can_write_dataset, dataset, docu
 from api.db.services.compilation_template_group_service import saved_template_names
 from api.db.services.compiled_navigation_service import delete_navigation, navigation_rows, revision_of
 from api.db.services.compiled_skill_service import delete_skills
+from api.db.services.dataset_structure_service import structure_kind, visible_graphs
 from api.db.services.file_commit_service import CommitError
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
 from api.utils.api_utils import async_current_tenant_id
@@ -244,6 +245,30 @@ async def artifacts(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
     query = query.order_by(Row.payload["page_type_kwd"].astext, Row.payload["title_kwd"].astext, Row.id).offset((page - 1) * page_size).limit(page_size)
     return success({"total": total, "items": [page_payload(row, detail=False) for row in await _read(kb, list(await db.scalars(query)))]})
+
+
+@router.get("/artifacts/structure")
+async def dataset_structure(db: DB, kb: Read, user: User, response: Response, kind: str = "") -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
+    resolved = structure_kind(kind)
+    if not resolved:
+        raise CommitError(400, "Expected graph, mindmap, timeline, session_graph or session_essence.")
+    manifests, stale = await visible_graphs(db, kb, resolved)
+    try:
+        graphs = await _read(kb, manifests) if manifests else []
+    except KeyError as error:
+        raise CommitError(409, "Structure changed. Please refresh.") from error
+    except Exception as error:
+        raise CommitError(503, "Compiled structure data unavailable") from error
+    ids = {g["compilation_template_ids"][0] for g in graphs}
+    names = await saved_template_names(db, kb.tenant_id, ids)
+    templates = []
+    for row in graphs:
+        key = row["compilation_template_ids"][0]
+        templates.append({**json.loads(row["content_with_weight"]), "template_id": key, "template_name": names.get(key, key), "kind": resolved})
+    if not await dataset(db, kb.id, user) or (manifests, stale) != await visible_graphs(db, kb, resolved):
+        raise CommitError(409, "Structure changed. Please refresh.")
+    return success({"kind": resolved, "templates": templates, "stale": stale, "can_write": await can_write_dataset(db, kb.id, user)})
 
 
 @router.get("/artifacts/graph")
