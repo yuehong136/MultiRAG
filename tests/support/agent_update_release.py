@@ -250,6 +250,9 @@ def release_api(bootstrapped_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch)
             else:
                 kwargs["task_id"] = task_id
             journal.event("reserve-canvas-task", pid=os.getpid(), task_id=task_id)
+            # Cross-language acceptance also cancels from a separate Go
+            # process, which cannot pass through the Python command hook.
+            reserve_redis_keys(f"{task_id}-cancel")
             task_ids.append(task_id)
             runtime_tenants.append(args[1] if len(args) > 1 else kwargs.get("tenant_id"))
             canvases.append(self)

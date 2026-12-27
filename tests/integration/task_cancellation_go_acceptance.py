@@ -42,6 +42,8 @@ def go_task_api(cancel_api: dict[str, Any], tmp_path: Any) -> Iterator[str]:
     if not go:
         pytest.fail("Go task acceptance requires Go >=1.25; set MULTIRAG_TEST_GO to its executable")
     env = cancel_api
+    # The Go HTTP writer runs outside Python's Redis command journal.
+    env["reserve_redis_keys"](f"{env['document_task_id']}-cancel")
     url = env["engine"].url
     redis = REDIS_CONN.REDIS.connection_pool.connection_kwargs
     config = {
@@ -100,10 +102,11 @@ def test_go_http_cancels_python_document_and_dataflow(cancel_api: dict[str, Any]
         flow_id = (
             env["client"].post(env["base"] + "/api/v1/agents", json={"title": f"go pipeline {uuid4().hex}", "dsl": dsl, "canvas_category": CanvasCategory.DataFlow}, timeout=30).json()["data"]["id"]
         )
-        queued = env["client"].post(env["base"] + "/api/v1/agents/chat/completion", json={"agent_id": flow_id}, timeout=30)
+        queued = env["client"].post(env["base"] + "/api/v1/agents/chat/completions", json={"agent_id": flow_id}, timeout=30)
         assert queued.json()["retcode"] == 0
         flow_task_id = queued.json()["data"]["message_id"]
         env["task_ids"].append(flow_task_id)
+        env["reserve_redis_keys"](f"{flow_task_id}-cancel")
         assert go.post(go_task_api + f"/api/v1/tasks/{flow_task_id}/cancel", timeout=10).json()["code"] == 0
         assert read_binding(flow_task_id)[1]["state"] == "cancel_requested"
         pipeline = Pipeline(dsl, tenant_id=env["owners"][0], doc_id="dataflow_x", task_id=flow_task_id, flow_id=flow_id)
@@ -157,6 +160,7 @@ def test_go_graph_binding_and_terminal_noops(cancel_api: dict[str, Any], go_task
         assert ok, result
         task_id = result["task_id"]
         env["task_ids"].append(task_id)
+        env["reserve_redis_keys"](f"{task_id}-cancel")
         assert db.get(Knowledgebase, env["kb_id"]).graphrag_task_id == task_id
     with HTTPSession() as client:
         client.headers["Authorization"] = f"Bearer {env['keys'][0]}"
