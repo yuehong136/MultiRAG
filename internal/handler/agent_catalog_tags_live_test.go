@@ -121,13 +121,14 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 			owner = "foreign"
 			permission = "team"
 		}
+		title := "Quarter " + id
 		tags := "protected"
 		kind := "chat"
 		if id == "team" {
 			tags = "protected, 100%_[x],protected"
 			kind = "workflow"
 		}
-		if err = db.Create(&entity.UserCanvas{ID: id, UserID: owner, Permission: permission, Tags: tags, CanvasType: &kind, DSL: entity.JSONMap{"id": id}, Release: true, BaseModel: entity.BaseModel{UpdateTime: &stamp}}).Error; err != nil {
+		if err = db.Create(&entity.UserCanvas{ID: id, UserID: owner, Title: &title, Permission: permission, Tags: tags, CanvasType: &kind, DSL: entity.JSONMap{"id": id}, Release: true, BaseModel: entity.BaseModel{UpdateTime: &stamp}}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -385,11 +386,37 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 			t.Fatal(category, result, err)
 		}
 	}
+	// The same title and tag match the current user, a public and a private
+	// canvas on a joined team, and a public canvas on an unrelated team.
+	journal.Event("reserve-rows", map[string]any{"canvases": []string{"unrelated"}})
+	title := "Quarter D"
+	if err = db.Create(&entity.UserCanvas{ID: "unrelated", UserID: "reader", Title: &title, Permission: "team", Tags: "protected"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	filter := base + "?keywords=Quarter&tags=protected&orderby=title&desc=false&page_size=1"
+	checkOwner := func(query string, total int, first string) {
+		t.Helper()
+		got := request("GET", filter+query, "", "owner")
+		assertCode(got, common.CodeSuccess)
+		data := got["data"].(map[string]any)
+		rows := data["canvas"].([]any)
+		if data["total"] != float64(total) || len(rows) != min(total, 1) || len(rows) > 0 && rows[0].(map[string]any)["id"] != first {
+			t.Fatal(query, data)
+		}
+	}
+	checkOwner("&page=1", 2, "other")
+	checkOwner("&page=1&owner_ids=", 0, "")
+	checkOwner("&page=1&owner_ids=foreign", 1, "team")
+	checkOwner("&page=1&owner_ids=owner", 1, "other")
+	checkOwner("&page=2&owner_ids=owner,foreign", 2, "team")
+	assertCode(request("GET", filter+"&page=1&owner_ids=owner,reader", "", "owner"), common.CodeOperatingError)
 	if _, err = reader.Exec("UPDATE t_ai_user_tenants SET status='0' WHERE id='joined'"); err != nil {
 		t.Fatal(err)
 	}
 	checkCounts("owner", `[{"count":1,"tag":"a"},{"count":1,"tag":"b"},{"count":1,"tag":"protected"}]`)
 	checkPipelineCounts("[]")
+	checkOwner("&page=1", 1, "other")
+	assertCode(request("GET", filter+"&page=1&owner_ids=foreign", "", "owner"), common.CodeOperatingError)
 	afterRevoke := request("GET", base+"?tags=ingestion", "", "owner")
 	assertCode(afterRevoke, common.CodeSuccess)
 	if afterRevoke["data"].(map[string]any)["total"] != float64(0) {

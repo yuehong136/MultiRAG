@@ -380,3 +380,21 @@ def test_canvas_type_filters_visible_rows_before_count_and_pagination(source_env
     assert query(canvas_type="Fin") == (0, [])
     assert query(canvas_type="") == (3, ["A", "B", "F"])
     assert client.get("/api/v1/agents", params={"canvas_type": "Finance", "owner_ids": other}).json()["retcode"] != 0
+
+    # A title and tags shared by all four principals must not widen a selection.
+    with source_env["sessions"]() as db:
+        db.execute(sa.update(UserCanvas).where(UserCanvas.id.in_(source_env["canvas_ids"]), UserCanvas.title.in_(list("ABCD"))).values(title="Quarter " + UserCanvas.title))
+        db.commit()
+    common = {"keywords": "Quarter", "tags": "Q4"}
+    assert query(**common) == (2, ["Quarter A", "Quarter B"])
+    assert query(**common, owner_ids=team) == (1, ["Quarter B"])
+    assert query(**common, owner_ids=owner) == (1, ["Quarter A"])
+    # The Python selection view returns the complete selected owners list.
+    assert query(**common, owner_ids=f"{owner},{team}", page=2, page_size=1) == (2, ["Quarter A", "Quarter B"])
+    assert query(**common, owner_ids="", page=2, page_size=1) == (2, ["Quarter B"])
+    assert client.get("/api/v1/agents", params={**common, "owner_ids": f"{owner},{other}"}).json()["retcode"] != 0
+    with source_env["sessions"]() as db:
+        db.execute(sa.update(UserTenant).where(UserTenant.tenant_id == team, UserTenant.user_id == owner).values(status="0"))
+        db.commit()
+    assert query(**common) == (1, ["Quarter A"])
+    assert client.get("/api/v1/agents", params={**common, "owner_ids": team}).json()["retcode"] != 0
