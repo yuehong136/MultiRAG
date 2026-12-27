@@ -27,6 +27,7 @@ from typing import Any
 from docx import Document
 from docx.opc.oxml import parse_xml
 from docx.opc.pkgreader import _SerializedRelationship, _SerializedRelationships
+from docx.oxml.ns import qn
 from docx.table import Table as DocxTable
 from docx.text.paragraph import Paragraph
 from markdown import markdown
@@ -390,6 +391,47 @@ PARSERS = {
 }
 
 
+def _docx_text_box_sections(paragraph: Paragraph) -> list[tuple[str, bool]]:
+    """Split a paragraph at inline Word text boxes, including legacy VML."""
+    box_tag = qn("w:txbxContent")
+    if paragraph._p.find(f".//{box_tag}") is None:
+        return []
+
+    parts: list[tuple[str, bool]] = []
+    runs: list[str] = []
+
+    def flush() -> None:
+        if text := "".join(runs).strip():
+            parts.append((text, False))
+        runs.clear()
+
+    def visit(node: Any) -> None:
+        if node.tag == box_tag:
+            lines = (Paragraph(item, paragraph._parent).text.strip() for item in node.iter(qn("w:p")))
+            if text := "\n".join(line for line in lines if line):
+                flush()
+                parts.append((text, True))
+        elif node.tag == "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent":
+            # A fallback may contain a second representation of the same text.
+            for branch in node:
+                if branch.find(f".//{box_tag}") is not None:
+                    visit(branch)
+                    break
+        elif node.tag == qn("w:t"):
+            runs.append(node.text or "")
+        elif node.tag in {qn("w:br"), qn("w:cr")}:
+            runs.append("\n")
+        elif node.tag == qn("w:tab"):
+            runs.append("\t")
+        else:
+            for child in node:
+                visit(child)
+
+    visit(paragraph._p)
+    flush()
+    return parts
+
+
 class Docx(DocxParser):
     def __init__(self):
         pass
@@ -532,7 +574,13 @@ class Docx(DocxParser):
                     text = p.text.strip()
                     style_name = p.style.name if p.style else ""
 
-                    if text:
+                    if sections := _docx_text_box_sections(p):
+                        flush_last_image()
+                        for part, in_box in sections:
+                            lines.append({"text": self.__clean(part), "style": "" if in_box else style_name, "image": None, "table": None})
+                        if (image := self.get_picture(self.doc, p)) is not None:
+                            lines.append({"text": "", "image": image, "table": None, "style": "Image"})
+                    elif text:
                         if style_name == "Caption":
                             former_image = None
 
