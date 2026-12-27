@@ -27,12 +27,13 @@ from contextlib import AbstractAsyncContextManager, AsyncExitStack, aclosing, as
 from copy import deepcopy
 from enum import StrEnum
 from functools import partial
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 import httpx2
 import litellm
 import openai
 from openai import AsyncOpenAI, OpenAI
+from openai.resources import AsyncChat
 
 from common.exceptions import TaskCanceledException, ToolError, UnknownToolOutcome, tool_failure_text
 from common.llm_request_context import current_llm_user
@@ -724,6 +725,12 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                 return
 
 
+@runtime_checkable
+class _ToolChatClient(Protocol):
+    @property
+    def chat(self) -> AsyncChat: ...
+
+
 class Base(_AsyncToolChat):
     _use_openai_clients = True
 
@@ -850,7 +857,7 @@ class Base(_AsyncToolChat):
         logging.error("Model request failed code=%s", error_code)
         return msg
 
-    def _tool_client(self) -> AsyncOpenAI:
+    def _tool_client(self) -> _ToolChatClient:
         return self.async_client
 
     @asynccontextmanager
@@ -1228,13 +1235,14 @@ class VolcEngineChat(Base):
 class MistralChat(Base):
     _FACTORY_NAME = "Mistral"
 
-    def __init__(self, key, model_name, base_url=None, **kwargs):
-        super().__init__(key, model_name, base_url=base_url, **kwargs)
-
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
         from mistralai.client import MistralClient
 
-        self.client = MistralClient(api_key=key)
-        self.model_name = model_name
+        # The native SDK appends v1 itself. Async tools use the versioned OpenAI-compatible endpoint.
+        endpoint = ensure_api_version(base_url) or "https://api.mistral.ai/v1"
+        super().__init__(key, model_name, base_url=endpoint, **kwargs)
+        self.client.close()
+        self.client = MistralClient(api_key=key, endpoint=strip_trailing_segment(endpoint, "v1"))
 
     def _clean_conf(self, gen_conf):
         for k in list(gen_conf.keys()):
