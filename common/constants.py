@@ -139,10 +139,26 @@ class PipelineTaskType(StrEnum):
     MINDMAP = "Mindmap"
     ARTIFACT = "Artifact"
     SKILL = "Skill"
+    STRUCTURE_GRAPH = "StructureGraph"
+    STRUCTURE_MINDMAP = "StructureMindmap"
+    TIMELINE = "Timeline"
+    SESSION_GRAPH = "SessionGraph"
+    SESSION_ESSENCE = "SessionEssence"
+    STRUCTURE = "Structure"
     MEMORY = "Memory"
 
 
+STRUCTURE_TASKS = {
+    "structure_graph": PipelineTaskType.STRUCTURE_GRAPH,
+    "structure_mindmap": PipelineTaskType.STRUCTURE_MINDMAP,
+    "timeline": PipelineTaskType.TIMELINE,
+    "session_graph": PipelineTaskType.SESSION_GRAPH,
+    "session_essence": PipelineTaskType.SESSION_ESSENCE,
+    "structure": PipelineTaskType.STRUCTURE,
+}
+
 VALID_PIPELINE_TASK_TYPES = {
+    *STRUCTURE_TASKS.values(),
     PipelineTaskType.PARSE,
     PipelineTaskType.DOWNLOAD,
     PipelineTaskType.RAPTOR,
@@ -153,6 +169,7 @@ VALID_PIPELINE_TASK_TYPES = {
 }
 
 PIPELINE_SPECIAL_PROGRESS_FREEZE_TASK_TYPES = {
+    *STRUCTURE_TASKS,
     PipelineTaskType.RAPTOR.lower(),
     PipelineTaskType.GRAPH_RAG.lower(),
     PipelineTaskType.MINDMAP.lower(),

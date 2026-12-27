@@ -94,7 +94,7 @@ def detach_compilation(db: Session, tenant: str, kb_id: str, document_id: str) -
     # Retire summaries that include this document with its graph. Unaffected
     # leaves remain readable even when their former parent is retired.
     ancestors = and_(row.c.domain == "structure", row.c.kind == "dataset_nav", row.c.payload["doc_ids_kwd"].contains([document_id]))
-    methods = and_(row.c.domain == "method", row.c.payload["input_document_ids"].contains([document_id]))
+    methods = and_(row.c.domain.in_(("method", "structure_kb")), row.c.payload["input_document_ids"].contains([document_id]))
     stmt = delete(row).where(*scope, or_(methods, ancestors, and_(row.c.domain.in_(("structure", "raptor")), row.c.doc_id == document_id), row.c.domain.in_(linked))).returning(row)
     return [dict(item) for item in db.execute(stmt).mappings().all()]
 
@@ -103,13 +103,15 @@ def restore_compilation(db: Session, kb: Knowledgebase, document_id: str, retire
     """Restore a compensated write without overwriting a newer publication."""
     row = cast(Table, CompilationRow.__table__)
     for domain in {r["domain"] for r in retired}:
-        if domain not in {"structure", "raptor", "artifact", "skill", "method"}:
+        if domain not in {"structure", "raptor", "artifact", "skill", "method", "structure_kb"}:
             raise ValueError("Unexpected compilation domain")
         rows = [r for r in retired if r["domain"] == domain]
 
         def owned(r: Row) -> bool:
             if r["tenant_id"] != kb.tenant_id or r["kb_id"] != kb.id:
                 return False
+            if domain == "structure_kb":
+                return r["doc_id"] == kb.id and document_id in r["payload"].get("input_document_ids", [])
             if domain == "method":
                 return r["kind"] == "skill_method" and r["doc_id"] == kb.id and document_id in r["payload"].get("input_document_ids", [])
             if domain not in {"structure", "raptor"} or r["doc_id"] == document_id:
@@ -119,7 +121,7 @@ def restore_compilation(db: Session, kb: Knowledgebase, document_id: str, retire
         if not all(owned(r) for r in rows):
             raise ValueError("Mismatched compilation recovery scope")
         query = select(row.c.id).where(row.c.tenant_id == kb.tenant_id, row.c.kb_id == kb.id, row.c.domain == domain)
-        if domain == "method":
+        if domain in {"method", "structure_kb"}:
             query = query.where(row.c.id.in_([r["id"] for r in rows]))
         if domain in {"structure", "raptor"}:
             query = query.where(or_(row.c.doc_id == document_id, row.c.id.in_([r["id"] for r in rows])))

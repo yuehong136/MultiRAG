@@ -28,10 +28,8 @@ class Embedding:
 
 def test_group_validation_and_partial_patch() -> None:
     builtins = builtin_templates()
-    assert {item["id"] for item in builtins} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "empty", "wiki", "session_graph", "session_essence"}
+    assert {item["id"] for item in builtins} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "wiki", "session_graph", "session_essence"}
     for item in builtins:
-        if item["kind"] == "empty":
-            continue
         GroupCreate(name="test", templates=[{"name": item["display_name"], "kind": item["kind"], "config": item["config"]}])
     tree = {"name": "Tree", "kind": "tree", "config": {"raptor": {"rechunk": True}}}
     with pytest.raises(ValidationError, match="Only one tree"):

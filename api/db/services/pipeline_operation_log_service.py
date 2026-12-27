@@ -31,7 +31,7 @@ from api.db.services.common_service import CommonService
 from api.db.services.document_service import DocumentService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, TaskService
-from common.constants import VALID_PIPELINE_TASK_TYPES, PipelineTaskType, TaskStatus
+from common.constants import STRUCTURE_TASKS, VALID_PIPELINE_TASK_TYPES, PipelineTaskType, TaskStatus
 from common.misc_utils import get_uuid
 from common.time_utils import current_timestamp, datetime_format
 
@@ -163,6 +163,7 @@ class PipelineOperationLogService(CommonService):
             referred_document_id = document_id
 
         special_task_types = {
+            *STRUCTURE_TASKS.values(),
             PipelineTaskType.GRAPH_RAG,
             PipelineTaskType.RAPTOR,
             PipelineTaskType.MINDMAP,

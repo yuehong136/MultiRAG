@@ -52,7 +52,17 @@ from common import settings
 from common.asyncio_utils import finish_owned_work
 from common.config_utils import show_configs
 from common.connection_utils import timeout
-from common.constants import MAXIMUM_TASK_PAGE_NUMBER, PAGERANK_FLD, PIPELINE_SPECIAL_PROGRESS_FREEZE_TASK_TYPES, SVR_CONSUMER_GROUP_NAME, TAG_FLD, LLMType, ParserType, PipelineTaskType
+from common.constants import (
+    MAXIMUM_TASK_PAGE_NUMBER,
+    PAGERANK_FLD,
+    PIPELINE_SPECIAL_PROGRESS_FREEZE_TASK_TYPES,
+    STRUCTURE_TASKS,
+    SVR_CONSUMER_GROUP_NAME,
+    TAG_FLD,
+    LLMType,
+    ParserType,
+    PipelineTaskType,
+)
 from common.doc_store.doc_store_base import OrderByExpr
 from common.exceptions import TaskCanceledException
 from common.file_utils import get_project_base_directory
@@ -182,6 +192,7 @@ TASK_TYPE_TO_PIPELINE_TASK_TYPE = {
     "raptor": PipelineTaskType.RAPTOR,
     "graphrag": PipelineTaskType.GRAPH_RAG,
     "mindmap": PipelineTaskType.MINDMAP,
+    **STRUCTURE_TASKS,
     "skill": PipelineTaskType.SKILL,
     "artifact": PipelineTaskType.ARTIFACT,
     "memory": PipelineTaskType.MEMORY,
@@ -372,7 +383,16 @@ async def collect(db: Session, *, claims: _DocumentClaim | None = None) -> tuple
     canceled = False
     task_type = msg.get("task_type", "")
 
-    if task_type in {"skill", "artifact"}:
+    structure_task = None
+    if task_type in STRUCTURE_TASKS:
+        from api.db.services.dataset_structure_service import admit_structure
+
+        structure_task = admit_structure(db, msg)
+        db.commit()
+        if not structure_task:
+            redis_msg.ack()
+            return None, None
+    elif task_type in {"skill", "artifact"}:
         from api.db.services.compilation_task_service import admit_compilation
 
         admitted = admit_compilation(db, msg)
@@ -397,7 +417,7 @@ async def collect(db: Session, *, claims: _DocumentClaim | None = None) -> tuple
     # ownership across all of get_task's and the pipeline's independent
     # commits. PostgreSQL releases the guard if the worker disconnects.
     document_job = task_type in ("", "dataflow", "dataflow_rerun") and msg.get("doc_id") not in (GRAPH_RAPTOR_FAKE_DOC_ID, CANVAS_DEBUG_DOC_ID)
-    if document_job and claims is not None:
+    if (document_job or structure_task) and claims is not None:
         if not claims.acquire(db, msg["id"]):
             # It may be the same stream entry. Never ACK another worker's
             # attempt. Revisit after the active task has committed.
@@ -423,7 +443,9 @@ async def collect(db: Session, *, claims: _DocumentClaim | None = None) -> tuple
             DONE_TASKS += 1
             return None, None
 
-    if msg.get("doc_id", "") in [GRAPH_RAPTOR_FAKE_DOC_ID, CANVAS_DEBUG_DOC_ID]:
+    if structure_task:
+        task = structure_task
+    elif msg.get("doc_id", "") in [GRAPH_RAPTOR_FAKE_DOC_ID, CANVAS_DEBUG_DOC_ID]:
         # Redis消息已包含fake_doc_id和doc_ids，先使用它
         task = msg
 
@@ -3201,6 +3223,15 @@ async def do_handle_task(db: Session, task: Any) -> None:
             return []  # 解析失败时，返回空列表
 
     task_type = task.get("task_type", "")
+
+    if task_type in STRUCTURE_TASKS:
+        # A dataset rebuild uses the published document manifests. It must
+        # never borrow model settings or credentials from a sample document.
+        from core.svr.dataset_structure import build_structure
+
+        db.commit()
+        await finish_status_write(asyncio.to_thread(build_structure, db.get_bind().engine, task))
+        return
 
     if task_type == "memory":
         if supports_coordinated_writes():

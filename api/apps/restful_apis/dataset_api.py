@@ -588,10 +588,13 @@ async def rename_tag(
         return get_error_data_result(retmsg="Internal server error")
 
 
-@router.post("/datasets/{dataset_id}/index", summary="运行索引任务（graph/raptor/mindmap/artifact/skill）")
+_INDEX_TYPES_DESCRIPTION = "索引类型：" + " / ".join(dataset_api_service.VALID_INDEX_TYPES)
+
+
+@router.post("/datasets/{dataset_id}/index", summary="运行知识库索引任务")
 async def run_index(
     dataset_id: str,
-    type: str = Query("", description="索引类型：graph / raptor / mindmap / artifact / skill"),
+    type: str = Query("", description=_INDEX_TYPES_DESCRIPTION),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
     try:
@@ -605,7 +608,7 @@ async def run_index(
 @router.get("/datasets/{dataset_id}/index", summary="追踪索引任务状态")
 async def trace_index(
     dataset_id: str,
-    type: str = Query("", description="索引类型：graph / raptor / mindmap / artifact / skill"),
+    type: str = Query("", description=_INDEX_TYPES_DESCRIPTION),
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
@@ -620,7 +623,7 @@ async def trace_index(
 @router.delete("/datasets/{dataset_id}/index", summary="删除索引任务及其产物")
 async def delete_index_by_query(
     dataset_id: str,
-    type: str = Query("", description="索引类型：graph / raptor / mindmap / artifact / skill"),
+    type: str = Query("", description=_INDEX_TYPES_DESCRIPTION),
     wipe: bool = Query(True, description="false 仅请求暂停，保留产物和 trace"),
     task_id: str | None = Query(None, description="可选 trace ID；绑定已变化时拒绝操作"),
     tenant_id: str = Depends(async_current_tenant_id),
