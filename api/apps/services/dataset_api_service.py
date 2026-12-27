@@ -1077,7 +1077,7 @@ async def list_ingestion_logs(
         if suffix:
             stmt = stmt.where(model.document_suffix.in_(suffix))
     if operation_status:
-        stmt = stmt.where(model.operation_status.in_(operation_status))
+        stmt = stmt.where(PipelineOperationLogService.status_filter(operation_status))
     if create_date_from:
         stmt = stmt.where(model.create_date >= create_date_from)
     if create_date_to:

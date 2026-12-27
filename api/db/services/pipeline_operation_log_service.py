@@ -19,7 +19,7 @@ import os
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import asc, func, select
+from sqlalchemy import asc, case, func, select
 from sqlalchemy import desc as sa_desc
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
@@ -34,6 +34,18 @@ from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, TaskService
 from common.constants import STRUCTURE_TASKS, VALID_PIPELINE_TASK_TYPES, PipelineTaskType, TaskStatus
 from common.misc_utils import get_uuid
 from common.time_utils import current_timestamp, datetime_format
+
+_DATASET_TASKS = {
+    PipelineTaskType.GRAPH_RAG: "graphrag",
+    PipelineTaskType.RAPTOR: "raptor",
+    PipelineTaskType.MINDMAP: "mindmap",
+    PipelineTaskType.ARTIFACT: "artifact",
+    PipelineTaskType.SKILL: "skill",
+    **{kind: name for name, kind in STRUCTURE_TASKS.items()},
+}
+
+# Older Go workers wrote a textual value instead of the wire status.
+_DONE_STATUSES = ("done", "DONE", TaskStatus.DONE.value)
 
 
 class PipelineOperationLogService(CommonService):
@@ -90,6 +102,18 @@ class PipelineOperationLogService(CommonService):
         return (cls.model.kb_id == kb_id) & (cls.model.tenant_id == owner)
 
     @classmethod
+    def status_filter(cls, statuses: list[str]) -> ColumnElement[bool]:
+        values = set(statuses)
+        if values.intersection(_DONE_STATUSES):
+            values.update(_DONE_STATUSES)
+        return cls.model.operation_status.in_(values)
+
+    @classmethod
+    def _status_field(cls) -> ColumnElement[str]:
+        status = cls.model.operation_status
+        return case((status.in_(_DONE_STATUSES), TaskStatus.DONE.value), else_=status).label("operation_status")
+
+    @classmethod
     def get_file_logs_fields(cls):
         return [
             cls.model.id,
@@ -109,7 +133,7 @@ class PipelineOperationLogService(CommonService):
             cls.model.process_duration,
             cls.model.dsl,
             cls.model.task_type,
-            cls.model.operation_status,
+            cls._status_field(),
             cls.model.avatar,
             cls.model.status,
             cls.model.create_time,
@@ -129,7 +153,7 @@ class PipelineOperationLogService(CommonService):
             cls.model.process_begin_at,
             cls.model.process_duration,
             cls.model.task_type,
-            cls.model.operation_status,
+            cls._status_field(),
             cls.model.avatar,
             cls.model.status,
             cls.model.create_time,
@@ -162,25 +186,20 @@ class PipelineOperationLogService(CommonService):
         if document_id != GRAPH_RAPTOR_FAKE_DOC_ID:
             referred_document_id = document_id
 
-        special_task_types = {
-            *STRUCTURE_TASKS.values(),
-            PipelineTaskType.GRAPH_RAG,
-            PipelineTaskType.RAPTOR,
-            PipelineTaskType.MINDMAP,
-            PipelineTaskType.ARTIFACT,
-            PipelineTaskType.SKILL,
-        }
-        if task_type not in special_task_types:
-            document = DocumentService.get_by_id(db, referred_document_id)
-            if not document:
-                logging.warning(f"Document for referred_document_id {referred_document_id} not found")
-                return None
-            DocumentService.update_progress_immediately(db, [document.to_dict()])
+        if task_type not in VALID_PIPELINE_TASK_TYPES:
+            raise ValueError(f"Invalid task type: {task_type}")
 
+        dataset_job = _DATASET_TASKS.get(task_type)
         document = DocumentService.get_by_id(db, referred_document_id)
         if not document:
-            logging.warning(f"Document for referred_document_id {referred_document_id} not found")
-            return None
+            raise RuntimeError("Document for pipeline log not found")
+        if not dataset_job:
+            DocumentService.update_progress_immediately(db, [document.to_dict()], strict=True)
+            document = DocumentService.get_by_id(db, referred_document_id)
+            if not document:
+                raise RuntimeError("Document for pipeline log not found")
+            if document.progress not in (-1, 1) and document.run not in (TaskStatus.DONE, TaskStatus.FAIL, TaskStatus.CANCEL):
+                return None
 
         title = document.parser_id
         avatar = document.thumbnail
@@ -201,13 +220,22 @@ class PipelineOperationLogService(CommonService):
                 raise RuntimeError(f"Pipeline {pipeline_id} not found")
             title = user_pipeline.title
             avatar = user_pipeline.avatar
-        if task_type not in VALID_PIPELINE_TASK_TYPES:
-            raise ValueError(f"Invalid task type: {task_type}")
-
-        if task_type in special_task_types:
+        if dataset_job:
             task = TaskService.get_by_id(db, task_id)
             if not task:
                 raise RuntimeError(f"Task not found for dataset {document.kb_id}")
+            # Progress may have been committed by a worker using another session.
+            db.refresh(task)
+            if task.progress not in (-1, 1):
+                return None
+            if task.doc_id != document_id or task.task_type != dataset_job:
+                raise RuntimeError("Task does not match pipeline log")
+            if document_id == GRAPH_RAPTOR_FAKE_DOC_ID:
+                # The sentinel alone cannot establish which dataset owns the task.
+                db.refresh(kb_info, with_for_update=True)
+                if getattr(kb_info, f"{dataset_job}_task_id") != task_id:
+                    return None
+
             title = task_type
             document_name = task_type
             operation_status = TaskStatus.DONE if task.progress == 1 else TaskStatus.FAIL
@@ -216,25 +244,11 @@ class PipelineOperationLogService(CommonService):
             process_begin_at = task.begin_at
             process_duration = task.process_duration
 
-            finish_at = process_begin_at + timedelta(seconds=process_duration)
-            if task_type == PipelineTaskType.GRAPH_RAG:
-                KnowledgebaseService.update_by_id(
-                    db,
-                    document.kb_id,
-                    {"graphrag_task_finish_at": finish_at},
-                )
-            elif task_type == PipelineTaskType.RAPTOR:
-                KnowledgebaseService.update_by_id(
-                    db,
-                    document.kb_id,
-                    {"raptor_task_finish_at": finish_at},
-                )
-            elif task_type == PipelineTaskType.MINDMAP:
-                KnowledgebaseService.update_by_id(
-                    db,
-                    document.kb_id,
-                    {"mindmap_task_finish_at": finish_at},
-                )
+            if task_type in (PipelineTaskType.GRAPH_RAG, PipelineTaskType.RAPTOR, PipelineTaskType.MINDMAP):
+                # Compilation and structure workers maintain their own timestamps.
+                # Save this one in the same transaction as the log.
+                finish_at = process_begin_at + timedelta(seconds=process_duration)
+                setattr(kb_info, f"{dataset_job}_task_finish_at", finish_at)
 
         log = {
             "id": get_uuid(),
@@ -267,6 +281,8 @@ class PipelineOperationLogService(CommonService):
         # SQLAlchemy transaction
         try:
             obj = cls.save(db, **log)
+            if obj is None:
+                raise RuntimeError("Pipeline operation log could not be confirmed.")
 
             limit = int(os.getenv("PIPELINE_OPERATION_LOG_LIMIT", 1000))
             total = db.query(func.count(cls.model.id)).filter(cls.dataset_scope(document.kb_id)).scalar()
@@ -337,7 +353,7 @@ class PipelineOperationLogService(CommonService):
         query = query.filter(cls.model.document_id != GRAPH_RAPTOR_FAKE_DOC_ID)
 
         if operation_status:
-            query = query.filter(cls.model.operation_status.in_(operation_status))
+            query = query.filter(cls.status_filter(operation_status))
         if types:
             query = query.filter(cls.model.document_type.in_(types))
         if suffix:
@@ -385,7 +401,7 @@ class PipelineOperationLogService(CommonService):
 
         # Apply filters
         if operation_status:
-            query = query.filter(cls.model.operation_status.in_(operation_status))
+            query = query.filter(cls.status_filter(operation_status))
         if create_date_from:
             query = query.filter(cls.model.create_date >= create_date_from)
         if create_date_to:

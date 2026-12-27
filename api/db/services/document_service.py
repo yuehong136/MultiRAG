@@ -2747,14 +2747,14 @@ class DocumentService(CommonService):
         cls._sync_progress(db, docs)
 
     @classmethod
-    def update_progress_immediately(cls, db: Session, docs: list[dict]):
+    def update_progress_immediately(cls, db: Session, docs: list[dict[str, Any]], *, strict: bool = False) -> None:
         if not docs:
             return
 
-        cls._sync_progress(db, docs)
+        cls._sync_progress(db, docs, strict=strict)
 
     @classmethod
-    def _sync_progress(cls, db: Session, docs: list[dict[str, Any]]) -> None:
+    def _sync_progress(cls, db: Session, docs: list[dict[str, Any]], *, strict: bool = False) -> None:
         from api.db.services.task_service import TASK_LOG_MAX_BYTES, TaskService, trim_header_by_lines
 
         for d in docs:
@@ -2828,6 +2828,8 @@ class DocumentService(CommonService):
                 db.commit()
             except Exception as e:
                 db.rollback()
+                if strict:
+                    raise
                 if str(e).find("'0'") < 0:
                     logging.exception("fetch task exception")
 

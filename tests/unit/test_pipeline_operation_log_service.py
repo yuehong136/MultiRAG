@@ -38,6 +38,7 @@ def _stub_log_storage(monkeypatch: pytest.MonkeyPatch) -> tuple[Session, list[di
     query = MagicMock()
     query.return_value.filter.return_value.scalar.return_value = 0
     monkeypatch.setattr(db, "query", query)
+    monkeypatch.setattr(db, "refresh", lambda *args, **kwargs: None)
     saved: list[dict] = []
 
     def fake_save(_db: Session, **kwargs) -> PipelineOperationLog:
@@ -54,18 +55,22 @@ def test_special_task_log_uses_task_progress_and_timing(monkeypatch: pytest.Monk
     document = _document(progress=0.25)
     task_begin_at = datetime(2026, 7, 17, 10, 30)
     task = SimpleNamespace(
+        id="task-1",
+        doc_id=GRAPH_RAPTOR_FAKE_DOC_ID,
+        task_type="graphrag",
         progress=1,
         progress_msg="GraphRAG done",
         begin_at=task_begin_at,
         process_duration=42.0,
     )
     document_updates: list[list[dict]] = []
-    kb_updates: list[tuple[str, dict]] = []
+    kb = SimpleNamespace(tenant_id="tenant-1", graphrag_task_id="task-1")
 
     monkeypatch.setattr(DocumentService, "get_by_id", lambda _db, document_id: document if document_id == "doc-1" else None)
-    monkeypatch.setattr(DocumentService, "update_progress_immediately", lambda _db, documents: document_updates.append(documents))
+    monkeypatch.setattr(DocumentService, "update_progress_immediately", lambda _db, documents, *, strict: document_updates.append(documents))
     monkeypatch.setattr(TaskService, "get_by_id", lambda _db, task_id: task if task_id == "task-1" else None)
-    monkeypatch.setattr(KnowledgebaseService, "update_by_id", lambda _db, kb_id, values: kb_updates.append((kb_id, values)))
+    monkeypatch.setattr(KnowledgebaseService, "get_by_id", lambda _db, kb_id: kb if kb_id == "kb-1" else None)
+    monkeypatch.setattr(KnowledgebaseService, "update_by_id", lambda *_: pytest.fail("must not commit the timestamp before the log"))
 
     PipelineOperationLogService.create(
         db,
@@ -86,7 +91,7 @@ def test_special_task_log_uses_task_progress_and_timing(monkeypatch: pytest.Monk
     assert saved[0]["progress_msg"] == "GraphRAG done"
     assert saved[0]["process_begin_at"] == task_begin_at
     assert saved[0]["process_duration"] == 42.0
-    assert kb_updates == [("kb-1", {"graphrag_task_finish_at": datetime(2026, 7, 17, 10, 30, 42)})]
+    assert kb.graphrag_task_finish_at == datetime(2026, 7, 17, 10, 30, 42)
 
 
 def test_regular_task_log_is_created_after_progress_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -95,7 +100,7 @@ def test_regular_task_log_is_created_after_progress_refresh(monkeypatch: pytest.
     document_updates: list[list[dict]] = []
 
     monkeypatch.setattr(DocumentService, "get_by_id", lambda _db, _document_id: document)
-    monkeypatch.setattr(DocumentService, "update_progress_immediately", lambda _db, documents: document_updates.append(documents))
+    monkeypatch.setattr(DocumentService, "update_progress_immediately", lambda _db, documents, *, strict: document_updates.append(documents))
 
     PipelineOperationLogService.create(
         db,
@@ -125,3 +130,42 @@ def test_preserve_static_fields_even_when_names_match_runtime_slots() -> None:
     assert projected == {"components": {"Parser": {"obj": {"params": {"setups": fields}}}}, "variables": fields}
     assert PipelineOperationLogService.definition(raw) == PipelineOperationLogService.definition(projected) == projected
     assert raw["components"]["Parser"]["obj"]["params"]["outputs"]["json"]["value"] == "PRIVATE"
+
+
+@pytest.mark.parametrize(("progress", "status"), [(0, TaskStatus.UNSTART), (0.25, "1"), (0.99, TaskStatus.RUNNING), (None, "5")])
+def test_nonfinal_file_is_skipped_after_refresh(monkeypatch: pytest.MonkeyPatch, progress: float | None, status: str) -> None:
+    db, saved = _stub_log_storage(monkeypatch)
+    doc = _document()
+    monkeypatch.setattr(DocumentService, "get_by_id", lambda *_: doc)
+
+    def refresh(_db: Session, documents: list[dict[str, str]], **kwargs: object) -> None:
+        assert documents == [{"id": "doc-1"}]
+        doc.progress = progress
+        doc.run = status
+
+    monkeypatch.setattr(DocumentService, "update_progress_immediately", refresh)
+    assert PipelineOperationLogService.create(db, "doc-1", "", PipelineTaskType.PARSE) is None
+    assert saved == []
+
+
+@pytest.mark.parametrize(("progress", "status"), [(0.3, TaskStatus.CANCEL), (0.4, "3"), (0, TaskStatus.FAIL), (-1, "1"), (1, TaskStatus.RUNNING)])
+def test_terminal_progress_or_file_status_is_preserved(monkeypatch: pytest.MonkeyPatch, progress: float, status: str) -> None:
+    db, saved = _stub_log_storage(monkeypatch)
+    doc = _document(progress=progress)
+    doc.run = status
+    monkeypatch.setattr(DocumentService, "get_by_id", lambda *_: doc)
+    monkeypatch.setattr(DocumentService, "update_progress_immediately", lambda *args, **kwargs: None)
+    assert PipelineOperationLogService.create(db, "doc-1", "", PipelineTaskType.PARSE) is not None
+    assert [(row["progress"], row["operation_status"]) for row in saved] == [(progress, status)]
+
+
+@pytest.mark.parametrize("progress", [0, 0.4, 0.999])
+def test_running_dataset_task_cannot_inherit_terminal_document(monkeypatch: pytest.MonkeyPatch, progress: float) -> None:
+    db, saved = _stub_log_storage(monkeypatch)
+    doc = _document()
+    task = SimpleNamespace(id="task-1", doc_id=GRAPH_RAPTOR_FAKE_DOC_ID, task_type="graphrag", progress=progress, progress_msg="", begin_at=None, process_duration=0)
+    monkeypatch.setattr(DocumentService, "get_by_id", lambda *_: doc)
+    monkeypatch.setattr(TaskService, "get_by_id", lambda *_: task)
+    monkeypatch.setattr(KnowledgebaseService, "update_by_id", lambda *_: pytest.fail("unfinished task changed finish time"))
+    assert PipelineOperationLogService.create(db, GRAPH_RAPTOR_FAKE_DOC_ID, "", PipelineTaskType.GRAPH_RAG, "task-1", "doc-1") is None
+    assert saved == []
