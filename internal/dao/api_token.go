@@ -134,23 +134,23 @@ func (dao *API4ConversationDAO) DeleteByDialogIDs(dialogIDs []string) (int64, er
 	return result.RowsAffected, result.Error
 }
 
-// BackfillBeta performs a compare-and-set and returns the persisted concurrent winner.
-func (dao *APITokenDAO) BackfillBeta(tenantID, token, candidate string) (string, error) {
+// BackfillBeta performs a compare-and-set and returns the persisted winner with its update timestamps.
+func (dao *APITokenDAO) BackfillBeta(tenantID, token, candidate string) (*entity.APIToken, error) {
 	if candidate == "" {
-		return "", fmt.Errorf("empty beta candidate")
+		return nil, fmt.Errorf("empty beta candidate")
 	}
 	result := DB.Model(&entity.APIToken{}).Where("tenant_id = ? AND token = ? AND (beta IS NULL OR beta = '')", tenantID, token).Update("beta", candidate)
 	if result.Error != nil {
-		return "", result.Error
+		return nil, result.Error
 	}
 	var stored entity.APIToken
 	if err := DB.Where("tenant_id = ? AND token = ?", tenantID, token).First(&stored).Error; err != nil {
-		return "", err
+		return nil, err
 	}
 	if stored.Beta == nil || *stored.Beta == "" {
-		return "", fmt.Errorf("beta readback is empty")
+		return nil, fmt.Errorf("beta readback is empty")
 	}
-	return *stored.Beta, nil
+	return &stored, nil
 }
 
 // AgentSession keeps immutable DSL JSON numeric identifiers lossless on read.

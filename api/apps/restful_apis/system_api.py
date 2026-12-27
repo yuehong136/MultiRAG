@@ -29,7 +29,6 @@ from api.utils.api_utils import Principal, async_current_user, generate_beta_api
 from api.utils.health_utils import get_oceanbase_status, is_health_result_ok, run_health_checks_async
 from common import settings
 from common.log_utils import get_log_levels, set_log_level
-from common.time_utils import current_timestamp, datetime_format
 from common.versions import get_multirag_version
 from core.utils.redis_conn import REDIS_CONN
 
@@ -236,17 +235,29 @@ async def token_list(db: AsyncSession = Depends(get_async_db), user: Principal =
             tenant_id = _owner_tenant_id(s, user)
             if not tenant_id:
                 return None
-            objs = APITokenService.query(s, tenant_id=tenant_id)
-            tokens = [o.to_dict() for o in objs if getattr(o, "source", None) != "search_detail"]
-            for token_payload in tokens:
-                if not token_payload.get("beta"):
-                    token_payload["beta"] = generate_beta_api_token()
-                    APITokenService.filter_update(
-                        s,
-                        [APIToken.tenant_id == tenant_id, APIToken.token == token_payload["token"]],
-                        dict(token_payload),
-                    )
-            return tokens
+
+            def visible_tokens() -> list[dict[str, Any]]:
+                return [row.to_dict() for row in APITokenService.query(s, tenant_id=tenant_id) if row.source != "search_detail"]
+
+            tokens = visible_tokens()
+            missing = [row["token"] for row in tokens if not row.get("beta")]
+            if not missing:
+                return tokens
+            for token in missing:
+                APITokenService.filter_update(
+                    s,
+                    [
+                        APIToken.tenant_id == tenant_id,
+                        APIToken.token == token,
+                        APIToken.source.is_(None) | (APIToken.source != "search_detail"),
+                        APIToken.beta.is_(None) | (APIToken.beta == ""),
+                    ],
+                    {"beta": generate_beta_api_token()},
+                )
+            # The repair updates modification timestamps. Another request may
+            # have won the conditional write, so read its committed values too.
+            s.expire_all()
+            return visible_tokens()
 
         tokens = await db.run_sync(_list_tokens)  # TODO(async-phase4)
         if tokens is None:
@@ -271,23 +282,20 @@ async def new_token(
             if not tenant_id:
                 return None, "Tenant not found!"
 
-            current_ts = current_timestamp()
-            current_date = datetime_format(datetime.now())
             obj = {
                 "tenant_id": tenant_id,
                 "token": generate_confirmation_token(),
                 "beta": generate_beta_api_token(),
                 "name": (request.name if request and request.name else name) or "API Token",
                 "description": request.description if request else None,
-                "create_time": current_ts,
-                "create_date": current_date,
-                "update_time": None,
-                "update_date": None,
             }
 
-            if not APITokenService.save(s, **obj):
+            saved = APITokenService.save(s, **obj)
+            if not saved:
                 return None, "Fail to new a dialog!"
-            return obj, ""
+            # The insert hook sets both timestamp pairs. Keep the public field
+            # set while using the values refreshed from the committed record.
+            return {key: getattr(saved, key) for key in (*obj, "create_time", "create_date", "update_time", "update_date")}, ""
 
         obj, err = await db.run_sync(_create_token)  # TODO(async-phase4)
         if obj is None:
