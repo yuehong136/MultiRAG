@@ -43,7 +43,7 @@ from api.db.services.llm_service import LLMBundle
 from api.db.services.search_service import SearchService
 from api.db.services.user_service import UserTenantService
 from api.identity.principal import AuthenticationSource, Principal
-from api.utils.agent_completion import BUILDER_ONLY_EVENTS, TOOL_EVENTS, AgentCompletionAccumulator, normalize_agent_event, parse_agent_completion_chunk, public_agent_event
+from api.utils.agent_completion import AgentCompletionAccumulator, parse_agent_completion_chunk, public_agentbot_event
 from api.utils.agent_streaming import AgentStreamingResponse, sound_response
 from api.utils.api_utils import (
     SDKAuthError,
@@ -211,26 +211,13 @@ class SearchBotMindmapRequest(BaseModel):
     search_id: str | None = ""
 
 
-def build_sse_error_payload(error: Exception) -> str:
-    message = str(error) or "Unknown error"
-    error_result = {
-        "code": RetCode.EXCEPTION_ERROR,
-        "message": message,
-    }
-    return (
-        "data:"
-        + json.dumps(
-            {
-                "event": "message",
-                "data": {
-                    "content": f"Error {error_result['code']}: {message}\n\n",
-                },
-                **error_result,
-            },
-            ensure_ascii=False,
-        )
-        + "\n\n"
-    )
+def _agentbot_failure(event: dict[str, Any]) -> str:
+    canceled = event.get("event") == "cancelled" or agent_event_error(event) == "Task has been canceled"
+    message = "Task has been canceled" if canceled else "Agent execution failed."
+    data = {"event": "error", "code": RetCode.EXCEPTION_ERROR, "message": message, "data": {"error": message}}
+    if isinstance(session_id := event.get("session_id"), str):
+        data["session_id"] = session_id
+    return "data:" + json.dumps(data, ensure_ascii=False) + "\n\n"
 
 
 @router.post("/chats/{chat_id}/completions", summary="聊天补全")
@@ -661,20 +648,26 @@ async def agent_bot_completions(
     if req.get("stream", True):
 
         async def stream() -> AsyncGenerator[str, None]:
+            terminal = False
             try:
                 async with aclosing(agent_completion(db=db, tenant_id=tenant_id, agent_id=agent_id, **req)) as answers:
                     async for answer in answers:
-                        if isinstance(answer, str) and any(f'"event": "{name}"' in answer for name in TOOL_EVENTS | BUILDER_ONLY_EVENTS):
-                            # Whoever opens a shared bot is a viewer: no tool arguments, no provider errors, and
-                            # nothing about how the Agent is set up.
-                            for event in parse_agent_completion_chunk(answer):
-                                if event.get("event") not in BUILDER_ONLY_EVENTS:
-                                    yield "data:" + json.dumps(public_agent_event(event), ensure_ascii=False) + "\n\n"
-                            continue
-                        yield answer
-            except Exception as e:
-                logging.exception(e)
-                yield build_sse_error_payload(e)
+                        for event in parse_agent_completion_chunk(answer):
+                            if agent_event_error(event) or event.get("event") == "cancelled":
+                                yield _agentbot_failure(event)
+                                return
+                            public = public_agentbot_event(event)
+                            if public is None:
+                                continue
+                            if public["event"] in {"workflow_finished", "user_inputs", "message_end"}:
+                                terminal = True
+                            yield "data:" + json.dumps(public, ensure_ascii=False) + "\n\n"
+                # Canvas can flush message_end after workflow_finished. Emit a
+                # single marker only after all persisted terminal frames arrive.
+                yield "data:[DONE]\n\n" if terminal else _agentbot_failure({})
+            except Exception:
+                logging.exception("Shared Agent stream failed")
+                yield _agentbot_failure({})
 
         resp = AgentStreamingResponse(stream(), media_type="text/event-stream")
         resp.headers["Cache-control"] = "no-cache"
@@ -688,14 +681,14 @@ async def agent_bot_completions(
         async with aclosing(agent_completion(db=db, tenant_id=tenant_id, agent_id=agent_id, **req)) as answers:
             async for answer in answers:
                 for event in parse_agent_completion_chunk(answer):
-                    failure = agent_event_error(event)
-                    if failure:
-                        return get_error_data_result(retmsg=failure)
-                    aggregate.add(normalize_agent_event(event))
+                    if agent_event_error(event) or event.get("event") == "cancelled":
+                        return get_error_data_result(retmsg="Agent execution failed.")
+                    if (public := public_agentbot_event(event)) is not None:
+                        aggregate.add(public)
         return get_result(data=aggregate.finish(require_terminal=True))
-    except Exception as e:
-        logging.exception(e)
-        return get_error_data_result(retmsg=str(e) or "Unknown error")
+    except Exception:
+        logging.exception("Shared Agent completion failed")
+        return get_error_data_result(retmsg="Agent execution failed.")
 
 
 @router.get("/agentbots/{agent_id}/inputs", summary="获取代理机器人输入表单")
