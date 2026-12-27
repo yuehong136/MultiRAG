@@ -121,8 +121,12 @@ def test_dashboard_patch_actions_validation_and_sql_readback(connector_sync_api:
                     expect(page.locator('input[name="refresh_freq"]')).to_have_value("8")
                     assert sql_state()[1] == 7
                     page.unroute(pattern, fail_save)
-                    page.get_by_role("button", name="Save", exact=True).click()
-                    expect(page.get_by_role("button", name="Stop", exact=True)).to_be_visible()
+                    # Stop stays on the page while there are edits, so only the answer says the save is through.
+                    with page.expect_response(lambda response: response.request.method == "PATCH" and response.url.endswith(f"/connectors/{identifier}")) as retried:
+                        page.get_by_role("button", name="Save", exact=True).click()
+                    response_data(retried.value.json(), label="connector save after a failure", http_status=retried.value.status)
+                    expect(page.get_by_role("button", name="Save", exact=True)).to_have_count(0)
+                    expect(page.get_by_role("button", name="Stop", exact=True)).to_be_enabled()
                     assert sql_state()[1] == 8
                     with Session(env["engine"]) as db:
                         active = list(db.scalars(sa.select(SyncLogs).where(SyncLogs.connector_id == identifier, SyncLogs.status == TaskStatus.SCHEDULE)))
