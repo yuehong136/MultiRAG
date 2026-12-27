@@ -115,3 +115,68 @@ def test_overlap_does_not_copy_pdf_tags_or_lose_source() -> None:
     assert original[1]["text"] == "y"
     merged = _merge_text_chunks_by_token_size(original, 1024, 0)
     assert merged[0]["_pdf_positions"] == [[1, 1, 2, 3, 4], [2, 1, 2, 3, 4]]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (0, 0),
+        (0.2, 20),
+        ("20", 20),
+        (0.29, 29),
+        (0.125, 13),
+        (0.285, 28),
+        (1, 1),
+        (0.95, 90),
+        (95, 90),
+        (-20, 0),
+        (1e300, 90),
+        (None, 0),
+        ("", 0),
+        ("wrong", 0),
+        (True, 0),
+        (float("inf"), 0),
+        (float("nan"), 0),
+    ],
+)
+def test_token_overlap_normalization(raw: object, expected: int) -> None:
+    from common.float_utils import normalize_overlapped_percent
+
+    assert normalize_overlapped_percent(raw) == expected
+    settings = TokenChunkerParam()
+    settings.update({"overlapped_percent": raw})
+    settings.check()
+    settings.update({"chunk_token_size": 32})
+    assert settings.overlapped_percent == expected and settings.chunk_token_size == 32
+
+
+@pytest.mark.parametrize("raw", [-1, 95, float("inf"), float("nan"), True])
+def test_token_direct_overlap_is_strict(raw: float) -> None:
+    settings = TokenChunkerParam()
+    settings.overlapped_percent = raw
+    with pytest.raises(ValueError):
+        settings.check()
+
+
+@pytest.mark.parametrize(("raw", "percent"), [(0.2, 20), (20, 20), ("20", 20), (0.29, 29), (90, 90)])
+async def test_token_overlap_applies_to_text_and_structured_rows(graph: Graph, raw: int | float | str, percent: int) -> None:
+    settings = TokenChunkerParam()
+    settings.delimiter_mode = "token_size"
+    settings.chunk_token_size = 8
+    settings.delimiters = []
+    settings.update({"overlapped_percent": raw})
+    settings.check()
+    first, second = "甲📚" * 30, "乙🧪" * 22
+    node = TokenChunker(graph, "text", settings)
+    text = await node.invoke(name="sample.txt", output_format="text", text=first + "\r\n\r\n" + second)
+    assert "_ERROR" not in text
+
+    def suffix(value: str) -> str:
+        return value[int(len(value) * (100 - percent) / 100) :]
+
+    assert [row["text"] for row in text["chunks"]] == [first, suffix("\n" + first) + "\n\n" + second]
+    data = [{"text": first}, {"text": second}, {"text": "table", "doc_type_kwd": "table"}, {"text": "after"}, {"text": "image", "doc_type_kwd": "image", "img_id": "source"}, {"text": "last"}]
+    parsed = await TokenChunker(graph, "json", settings).invoke(name="sample.pdf", output_format="json", json=data)
+    assert "_ERROR" not in parsed
+    assert [row["text"] for row in parsed["chunks"]] == [first, suffix(first) + second, "table", "after", "image", "last"]
+    assert parsed["chunks"][4]["img_id"] == "source"

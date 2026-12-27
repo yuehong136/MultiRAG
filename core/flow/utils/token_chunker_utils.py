@@ -18,12 +18,12 @@ from core.flow.chunker.token_chunker import (
     _compile_delimiter_pattern,
     _filter_chunks,
     _finalize_json_chunks,
+    _merge_plain_text,
     _merge_text_chunks_by_token_size,
     _split_by_length,
     _split_chunk_docs_by_children,
     _split_text_by_pattern,
 )
-from core.nlp import naive_merge
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +48,7 @@ class FlowTokenChunker:
         children_delimiters: list[str] | None = None,
         callback: Callable[..., Any] | None = None,
         *,
+        delimiter_mode: str = "token_size",
         length: tuple[int, int] | None = None,
         drop_empty: bool = False,
         drop_duplicates: bool = False,
@@ -66,11 +67,11 @@ class FlowTokenChunker:
             chunks = _split_text_by_pattern(payload, delimiter_pattern)
         else:
             chunks = await _to_thread(
-                naive_merge,
+                _merge_plain_text,
                 payload,
                 chunk_token_size,
-                "",
                 overlapped_percent,
+                delimiter_mode,
             )
 
         if children_pattern:
@@ -173,6 +174,7 @@ async def split_chunks(
             overlapped_percent,
             children_delimiters,
             callback,
+            delimiter_mode=delimiter_mode,
             length=length,
             drop_empty=drop_empty,
             drop_duplicates=drop_duplicates,
