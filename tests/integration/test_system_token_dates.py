@@ -9,8 +9,8 @@ import pytest
 import sqlalchemy as sa
 
 from api.db.db_models import APIToken
-from tests.integration.test_agent_lifecycle_source_contracts import evidence as evidence
-from tests.integration.test_agent_lifecycle_source_contracts import source_env as source_env
+from tests.support.agent_lifecycle_source import evidence as evidence
+from tests.support.agent_lifecycle_source import source_env as source_env
 
 
 @pytest.mark.parametrize("alias", ["keys", "tokens"])
