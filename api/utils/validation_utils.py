@@ -425,7 +425,7 @@ class GraphragConfig(GraphRAGExecutionConfig, Base):
 
 class ParentChildConfig(Base):
     use_parent_child: Annotated[bool, Field(default=False)]
-    children_delimiter: Annotated[str, Field(default=r"\n", min_length=1)]
+    children_delimiter: Annotated[str, Field(default="\n", min_length=1)]
 
 
 class AutoMetadataField(MetadataField):
@@ -447,7 +447,9 @@ class ParserConfig(Base):
     graphrag: Annotated[GraphragConfig, Field(default_factory=lambda: GraphragConfig(use_graphrag=False))]
     html4excel: Annotated[bool, Field(default=False)]
     layout_recognize: Annotated[str, Field(default="DeepDOC")]
-    parent_child: Annotated[ParentChildConfig, Field(default_factory=lambda: ParentChildConfig(use_parent_child=False))]
+    parent_child: Annotated[ParentChildConfig, Field(default_factory=ParentChildConfig)]
+    enable_children: bool = False
+    children_delimiter: str = ""
     raptor: Annotated[RaptorConfig, Field(default_factory=lambda: RaptorConfig(use_raptor=False))]
     compilation_template_group_id: list[str] = Field(default_factory=list, max_length=64)
     tag_kb_ids: Annotated[list[str], Field(default_factory=list)]
@@ -459,6 +461,21 @@ class ParserConfig(Base):
     table_column_mode: Literal["auto", "manual"] | None = None
     table_column_roles: dict[str, Literal["indexing", "metadata", "both"]] | None = None
     table_column_names: list[str] | None = None
+
+    @model_validator(mode="after")
+    def consistent_children(self) -> "ParserConfig":
+        nested = self.parent_child.model_fields_set
+        fields = self.model_fields_set
+        if "enable_children" in fields and "use_parent_child" in nested and self.enable_children != self.parent_child.use_parent_child:
+            raise ValueError("parent_child and enable_children conflict")
+        if "children_delimiter" in fields:
+            if "children_delimiter" in nested and self.children_delimiter != self.parent_child.children_delimiter:
+                raise ValueError("nested and flat children_delimiter conflict")
+            if not self.children_delimiter:
+                disabled = ("enable_children" in fields and not self.enable_children) or ("use_parent_child" in nested and not self.parent_child.use_parent_child)
+                if not disabled:
+                    raise ValueError("empty children_delimiter requires explicit parent-child disable")
+        return self
 
     @field_validator("table_column_roles", mode="before")
     @classmethod

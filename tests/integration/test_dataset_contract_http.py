@@ -154,19 +154,21 @@ def test_dataset_pipeline_parameters_round_trip_and_reset(contracts: dict[str, A
             db.execute(sa.update(Tenant).where(Tenant.id == env["users"][0]).values(llm_id="tenant-default"))
             db.commit()
 
+        fallback = create(env, parse_type=2, pipeline_id=keys[0], parser_config={extractor: {"llm_id": ""}})
+        assert stored(env, fallback["id"])["parser_config"][extractor]["llm_id"] == "tenant-default"
         source = uuid4().hex
         first = create(
             env,
             parse_type=2,
             pipeline_id=keys[0],
-            parser_config={parser: {"pdf": {"remove_toc": True}}, extractor: {"auto_questions": 3, "auto_tags": 2, "tag_file_id": source, "llm_id": "from-template"}},
+            parser_config={parser: {"pdf": {"remove_toc": True}}, extractor: {"auto_questions": 3, "auto_tags": 2, "tag_file_id": source, "llm_id": "a@b@east@OpenAI"}},
         )
         path = "/datasets/" + first["id"]
         cfg = stored(env, first["id"])["parser_config"]
         assert first["parser_config"] == cfg
         assert "File" not in cfg and "outputs" not in cfg[parser] and "chunk_token_num" not in cfg
         assert cfg[parser]["pdf"] == {**general["components"][parser]["obj"]["params"]["pdf"], "remove_toc": True}
-        assert cfg[extractor]["llm_id"] == "tenant-default" and cfg[extractor]["auto_questions"] == 3
+        assert cfg[extractor]["llm_id"] == "a@b@east@OpenAI" and cfg[extractor]["auto_questions"] == 3
         assert cfg[extractor]["auto_tags"] == 2 and cfg[extractor]["tag_file_id"] == source
         patch = {parser: {"pdf": {"output_format": "markdown"}}, extractor: {"auto_questions": 0, "auto_tags": 0}}
         changed = api(env, "PUT", path, {"parser_config": patch})["data"]
@@ -174,6 +176,7 @@ def test_dataset_pipeline_parameters_round_trip_and_reset(contracts: dict[str, A
         assert changed["parser_config"] == cfg
         assert cfg[extractor]["auto_questions"] == 0 and cfg[parser]["pdf"]["remove_toc"] is True and cfg[parser]["pdf"]["output_format"] == "markdown"
         assert cfg[extractor]["auto_tags"] == 0 and cfg[extractor]["tag_file_id"] == source
+        assert cfg[extractor]["llm_id"] == "a@b@east@OpenAI"
         api(env, "PUT", path, {"ext": {"pipeline_id": keys[0]}, "description": "keep"})
         assert stored(env, first["id"])["parser_config"] == cfg
         with Session(env["engine"]) as db:
@@ -184,6 +187,7 @@ def test_dataset_pipeline_parameters_round_trip_and_reset(contracts: dict[str, A
             {"parser_config": {parser: {"pdf": {"prompt": "a" * 65000}}}},
             {"parser_config": {parser: {"pdf": {"output_format": "invalid"}}}},
             {"parser_config": {extractor: {"auto_questions": -1}}},
+            {"parser_config": {extractor: {"llm_id": 7}}},
             {"parser_config": {parser: {"outputs": {}}}},
             {"parser_config": {"File": {"name": "changed"}}},
             {"parser_config": {"Parser:missing": {"pdf": {}}}},
@@ -992,3 +996,44 @@ def test_failed_embedding_update_does_not_rename_folder(contracts: dict[str, Any
     assert sql_state(env) == before
     with env["engine"].connect() as db:
         assert db.scalar(sa.select(File.name).where(File.id == identifier)) == data["name"]
+
+
+def test_parent_child_fields_round_trip_without_stale_values(contracts: dict[str, Any]) -> None:
+    env = contracts
+    row = create(env, chunk_method="naive", parser_config={"enable_children": True, "children_delimiter": "。", "chunk_token_num": 320})
+    identifier = row["id"]
+    path = "/datasets/" + identifier
+
+    def check(data: dict[str, Any], enabled: bool, delimiter: str) -> None:
+        config = stored(env, identifier)["parser_config"]
+        assert config == data["parser_config"] == api(env, "GET", path)["data"]["parser_config"]
+        assert config["enable_children"] is enabled and config["children_delimiter"] == delimiter
+        assert config["parent_child"] == ({"use_parent_child": True, "children_delimiter": delimiter} if enabled else {})
+        assert config["chunk_token_num"] == 320
+
+    check(row, True, "。")
+    for patch, enabled, delimiter in [
+        ({"children_delimiter": "!"}, True, "!"),
+        ({"parent_child": {"children_delimiter": "；"}}, True, "；"),
+        ({"enable_children": False}, False, ""),
+        ({"parent_child": {"use_parent_child": True, "children_delimiter": "?"}}, True, "?"),
+        ({"enable_children": True, "children_delimiter": "\n", "parent_child": {"use_parent_child": True, "children_delimiter": "\n"}}, True, "\n"),
+        ({"parent_child": {"use_parent_child": False}, "enable_children": False, "children_delimiter": ""}, False, ""),
+        ({"enable_children": True, "children_delimiter": "；"}, True, "；"),
+        ({"parent_child": {}, "enable_children": False, "children_delimiter": ""}, False, ""),
+    ]:
+        check(api(env, "PUT", path, {"parser_config": patch})["data"], enabled, delimiter)
+
+    before = stored(env, identifier)
+    for patch in [
+        {"parent_child": {"use_parent_child": True}, "enable_children": False},
+        {"parent_child": {"children_delimiter": "a"}, "children_delimiter": "b"},
+        {"enable_children": True, "children_delimiter": ""},
+        {"children_delimiter": []},
+    ]:
+        response = request_api(env, "PUT", path, credential=env["keys"][0], payload={"parser_config": patch})
+        assert response.status_code in (400, 422) or response.json()["code"] != 0
+        assert stored(env, identifier) == before
+    response = request_api(env, "PUT", path, credential=env["keys"][1], payload={"parser_config": {"enable_children": True}})
+    assert response.status_code in (403, 404) or response.json()["code"] != 0
+    assert stored(env, identifier) == before

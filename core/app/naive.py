@@ -970,6 +970,20 @@ def load_from_xml_v2(baseURI, rels_item_xml):
     return srels
 
 
+def _child_delimiter_pattern(config: dict[str, Any]) -> str:
+    """Plain characters split individually. Backticks group literal sequences."""
+    nested = config.get("parent_child") or {}
+    if not nested.get("use_parent_child", config.get("enable_children", True)):
+        return ""
+    value = nested.get("children_delimiter", config.get("children_delimiter")) or ""
+    # Older clients persisted escaped newlines and tabs. Avoid decoding
+    # arbitrary escape sequences in multilingual user text.
+    escapes = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
+    value = re.sub(r"\\([nrt\\])", lambda m: escapes[m[1]], value)
+    parts = {group or single for group, single in re.findall(r"`([^`]+)`|(.)", value, flags=re.DOTALL)}
+    return "|".join(re.escape(item) for item in sorted(parts, key=len, reverse=True))
+
+
 def chunk(
     filename: str,
     binary: bytes | None = None,
@@ -993,13 +1007,7 @@ def chunk(
     is_english = lang.lower() == "english"  # is_english(cks)
     parser_config = kwargs.get("parser_config", {"chunk_token_num": 512, "delimiter": "\n!?。；！？", "layout_recognize": "DeepDOC", "analyze_hyperlink": True})
 
-    child_deli = (parser_config.get("children_delimiter") or "").encode("utf-8").decode("unicode_escape").encode("latin1").decode("utf-8")
-    cust_child_deli = re.findall(r"`([^`]+)`", child_deli)
-    child_deli = "|".join(re.sub(r"`([^`]+)`", "", child_deli))
-    if cust_child_deli:
-        cust_child_deli = sorted(set(cust_child_deli), key=lambda x: -len(x))
-        cust_child_deli = "|".join(re.escape(t) for t in cust_child_deli if t)
-        child_deli += cust_child_deli
+    child_deli = _child_delimiter_pattern(parser_config)
 
     overlapped_percent = normalize_overlapped_percent(parser_config.get("overlapped_percent", 0))
     is_markdown = False

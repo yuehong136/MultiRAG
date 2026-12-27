@@ -71,28 +71,6 @@ func datasetUpdateEmbeddingID(req coresvc.UpdateDatasetRequest) (string, bool, e
 
 func normalizeDatasetUpdateParserConfig(parserConfig map[string]interface{}) map[string]interface{} {
 	normalized := common.DeepMergeMaps(nil, parserConfig)
-	parentChild, _ := normalized["parent_child"].(map[string]interface{})
-	if parentChild == nil {
-		parentChild = map[string]interface{}{}
-	}
-
-	if datasetBoolValue(parentChild["use_parent_child"]) {
-		childrenDelimiter, ok := parentChild["children_delimiter"]
-		if !ok {
-			childrenDelimiter = "\n"
-		}
-		normalized["children_delimiter"] = childrenDelimiter
-		enableChildren, ok := parentChild["use_parent_child"]
-		if !ok {
-			enableChildren = true
-		}
-		normalized["enable_children"] = enableChildren
-	} else if _, provided := normalized["parent_child"]; provided {
-		normalized["children_delimiter"] = ""
-		normalized["enable_children"] = false
-		normalized["parent_child"] = map[string]interface{}{}
-	}
-
 	if extFields, ok := normalized["ext"].(map[string]interface{}); ok {
 		delete(normalized, "ext")
 		for key, value := range extFields {
@@ -101,23 +79,6 @@ func normalizeDatasetUpdateParserConfig(parserConfig map[string]interface{}) map
 	}
 
 	return normalized
-}
-
-func datasetBoolValue(value interface{}) bool {
-	switch typedValue := value.(type) {
-	case bool:
-		return typedValue
-	case string:
-		return typedValue == "1" || strings.EqualFold(typedValue, "true")
-	case int:
-		return typedValue != 0
-	case int64:
-		return typedValue != 0
-	case float64:
-		return typedValue != 0
-	default:
-		return false
-	}
 }
 
 func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, userID string, req coresvc.UpdateDatasetRequest, store engine.DocEngine) (map[string]any, common.ErrorCode, error) {
@@ -434,9 +395,6 @@ func updateDatasetParser(tx *gorm.DB, access *datasetSettingsAccess, req coresvc
 	cfg, err := coresvc.BuiltinParserConfig(parser, base, patch)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errDatasetParserConfig, err)
-	}
-	if children, ok := cfg["enable_children"].(bool); ok && !children && patch["parent_child"] != nil {
-		cfg["parent_child"] = map[string]any{}
 	}
 	if roles, ok := patch["table_column_roles"]; ok {
 		cfg["table_column_roles"] = roles
