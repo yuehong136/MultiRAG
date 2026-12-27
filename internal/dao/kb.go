@@ -196,7 +196,7 @@ func (dao *KnowledgebaseDAO) GetByTenantIDs(ctx context.Context, db *gorm.DB, te
 		Select(`t_ai_knowledgebases.id, t_ai_knowledgebases.avatar, t_ai_knowledgebases.name,
 			t_ai_knowledgebases.language, t_ai_knowledgebases.description, t_ai_knowledgebases.tenant_id,
 			t_ai_knowledgebases.permission, t_ai_knowledgebases.doc_num, t_ai_knowledgebases.token_num,
-			t_ai_knowledgebases.chunk_num, t_ai_knowledgebases.parser_id, t_ai_knowledgebases.embd_id,
+			t_ai_knowledgebases.chunk_num, t_ai_knowledgebases.parser_id, t_ai_knowledgebases.embd_id, t_ai_knowledgebases.tenant_embd_id,
 			t_ai_users.nickname, t_ai_users.avatar as tenant_avatar, t_ai_knowledgebases.update_time`)
 	if len(tenantIDs) > 0 {
 		query = query.Where("t_ai_knowledgebases.tenant_id IN ?", tenantIDs)
