@@ -93,9 +93,11 @@ the DeepDoc adapter when built with native PDF support.
 
 Native verification requires a registered fixture directory containing
 `sample.doc`, `sample.docx`, `sample.xls`, `sample.xlsx`, `sample.ppt` and
-`sample.pptx`, passed as `MULTIRAG_OFFICE_FIXTURES`. In `sample.ppt.txt`, put a
-short UTF-8 phrase from a slide body that is absent from the document properties.
-The native test checks that both plain text and Markdown include it. Run
+`sample.pptx`, passed as `MULTIRAG_OFFICE_FIXTURES`. In `sample.ppt.txt`, list
+the UTF-8 slide text in reading order, one visible paragraph per line. Use
+different values in the document properties. The native test compares the
+full plain text after whitespace normalization and checks each Markdown
+paragraph. Run
 `go test -tags office_oxide ./internal/parser/parser` with the selected
 header/static-library flags. Those files are test inputs, not production data.
 On macOS, use the release static archive. This avoids depending on a dynamic library

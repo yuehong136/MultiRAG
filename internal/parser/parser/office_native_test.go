@@ -46,9 +46,14 @@ func TestOfficeNativeExtraction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			marker := strings.TrimSpace(string(body))
-			if marker == "" || !strings.Contains(result.Text, marker) || !strings.Contains(result.Markdown, marker) {
-				t.Error("PPT extraction did not preserve the expected slide body")
+			want := strings.Join(strings.Fields(string(body)), " ")
+			if want == "" || strings.Join(strings.Fields(result.Text), " ") != want {
+				t.Errorf("PPT plain text should contain only the slide body (%d bytes, expected %d)", len(result.Text), len(want))
+			}
+			for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
+				if !strings.Contains(result.Markdown, strings.TrimSpace(line)) {
+					t.Error("PPT Markdown lost slide text")
+				}
 			}
 		}
 		t.Logf("%s: format=%s text_bytes=%d markdown_bytes=%d", name, result.Format, len(result.Text), len(result.Markdown))
