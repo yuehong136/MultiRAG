@@ -69,18 +69,22 @@ func (m *ModelProviderService) DiscoverProviderModels(ctx context.Context, userI
 		return nil, common.CodeServerError
 	}
 	provider := m.providerManager.FindProvider(selector)
-	if provider == nil || provider.Name != models.AIMLAPIProvider && !strings.EqualFold(provider.Name, "OpenAI-API-Compatible") {
+	if provider == nil || provider.Name != models.AIMLAPIProvider && provider.Name != models.GreenPTProvider && !strings.EqualFold(provider.Name, "OpenAI-API-Compatible") {
 		return nil, common.CodeNotFound
 	}
 	if request.Region != "" && request.Region != "default" || utf8.RuneCountInString(request.APIKey) > 16384 {
 		return nil, common.CodeArgumentError
 	}
 	key, err := models.CompatibleAccessToken(request.APIKey)
-	if provider.Name == models.AIMLAPIProvider {
+	if provider.Name == models.AIMLAPIProvider || provider.Name == models.GreenPTProvider {
 		if key == "" {
 			return nil, common.CodeArgumentError
 		}
-		request.BaseURL = models.AIMLAPIEndpoint(request.BaseURL)
+		if provider.Name == models.AIMLAPIProvider {
+			request.BaseURL = models.AIMLAPIEndpoint(request.BaseURL)
+		} else if request.BaseURL == "" {
+			request.BaseURL = provider.URL["default"]
+		}
 	}
 	if err != nil || !validDiscoveryURL(request.BaseURL, key != "") {
 		return nil, common.CodeArgumentError
@@ -100,7 +104,7 @@ func (m *ModelProviderService) DiscoverProviderModels(ctx context.Context, userI
 		return nil, common.CodeServerError
 	}
 	var presets map[string]InstanceModelInfo
-	if provider.Name == models.AIMLAPIProvider {
+	if provider.Name == models.AIMLAPIProvider || provider.Name == models.GreenPTProvider {
 		catalog, err := m.catalogInventory(provider.Name, request.Region)
 		if err != nil {
 			return nil, common.CodeServerError

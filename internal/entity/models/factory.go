@@ -33,6 +33,8 @@ func NewModelFactory() *ModelFactory {
 func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string]string, urlSuffix URLSuffix) (ModelDriver, error) {
 	providerLower := strings.ToLower(providerName)
 	switch providerLower {
+	case "greenpt":
+		return NewGreenPTModel(baseURL, urlSuffix), nil
 	case AIMLAPIProvider:
 		return NewAIMLAPIModel(baseURL, urlSuffix), nil
 	case "xiaomi":
