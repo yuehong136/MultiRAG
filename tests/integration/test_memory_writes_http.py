@@ -97,7 +97,8 @@ def test_unknown_queue_recovers_then_real_task_extracts_once(writes_api: dict[st
     task_id = pending["extraction_task_id"]
     with Session(env["engine"]) as reader:
         task = reader.get(Task, task_id)
-        assert task and task.doc_id == mid and task.digest == pending["raw_source_id"] and task.progress == 0
+        assert task and task.doc_id == mid and task.task_type == "memory" and task.digest == pending["raw_source_id"] and task.progress == 0
+        assert task.progress_msg == ""
     assert REDIS_CONN.REDIS.xlen(env["queue"]) == 0
     assert result(api_request(env, "GET", f"/memories/{mid}/operations/append-queue"))["queue_state"] == "unknown"
     assert REDIS_CONN.REDIS.xlen(env["queue"]) == 0 and not env["chat_calls"]
