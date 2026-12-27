@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"multirag/internal/common"
 )
 
 func anthropicTestPtr[T any](value T) *T { return &value }
@@ -110,8 +112,13 @@ func TestAnthropicPreflightAndUnsupported(t *testing.T) {
 	if _, err := d.ChatWithMessages(t.Context(), " ", good, api, nil, nil); err == nil {
 		t.Fatal("empty model")
 	}
-	if err := d.ChatStreamlyWithSender(t.Context(), "claude", good, api, nil, nil, func(*string, *string) error { return nil }); err == nil {
-		t.Fatal("streaming")
+	if err := d.ChatStreamlyWithSender(t.Context(), "claude", good, api, nil, nil, nil); err == nil {
+		t.Fatal("missing stream sender")
+	}
+	for _, msgs := range badMessages {
+		if err := d.ChatStreamlyWithSender(t.Context(), "claude", msgs, api, nil, nil, func(*string, *string) error { return nil }); err == nil {
+			t.Fatal("invalid stream input")
+		}
 	}
 	if _, err := d.Embed(t.Context(), stringPtr("claude"), []string{"q"}, api, nil, nil); err == nil {
 		t.Fatal("embedding")
@@ -205,5 +212,145 @@ func TestAnthropicHTTPStatusAndCancellation(t *testing.T) {
 	}
 	if err := <-result; !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+func TestAnthropicStreamNativeFrames(t *testing.T) {
+	first := make(chan struct{})
+	peer := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["stream"] != true || body["system"] != "system" || body["max_tokens"] != float64(2048) || body["thinking"] == nil || r.URL.Path != "/gateway/v1/messages" || r.Header.Get("Accept") != "text/event-stream" || r.Header.Get("x-api-key") != "fixture" || r.Header.Get("anthropic-version") != anthropicVersion {
+			t.Error("invalid native stream", err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `: heartbeat
+
+event: message_start
+data: {"type":"message_start","message":{"id":"req-1","usage":{"input_tokens":5}}}
+
+data: {"type":"ping"}
+
+data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"reason"}}
+
+`)
+		w.(http.Flusher).Flush()
+		select {
+		case <-first:
+		case <-r.Context().Done():
+			return
+		case <-time.After(5 * time.Second):
+			t.Error("buffered stream")
+			return
+		}
+		fmt.Fprint(w, `data: {"type":"content_block_delta",
+data: "delta":{"type":"text_delta","text":"answer"}}
+
+data: {"type":"message_delta","usage":{"output_tokens":1}}
+
+data: {"type":"message_delta","usage":{"output_tokens":2}}
+
+data: {"type":"message_stop"}
+
+`)
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+			t.Error("did not close after stop")
+		}
+	}))
+	defer peer.Close()
+	d := NewAnthropicModel(map[string]string{"default": peer.URL + "/gateway/v1/"}, URLSuffix{Chat: "v1/messages"})
+	cfg := &ChatConfig{Thinking: anthropicTestPtr(true), collectUsage: true}
+	var usage common.ModelUsage
+	var output []string
+	err := d.ChatStreamlyWithSender(t.Context(), "claude-3-5-sonnet", []Message{{Role: "system", Content: "system"}, {Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("fixture")}, cfg, &usage, func(text, reason *string) error {
+		if reason != nil {
+			output = append(output, "reason:"+*reason)
+			close(first)
+		}
+		if text != nil {
+			output = append(output, *text)
+		}
+		if usage.Reported || cfg.UsageResult != nil {
+			t.Error("charged before terminal write")
+		}
+		return nil
+	})
+	if err != nil || !reflect.DeepEqual(output, []string{"reason:reason", "answer", "[DONE]"}) || usage.RequestID != "req-1" || usage.InputTokens != 5 || usage.OutputTokens != 2 || usage.TotalTokens != 7 || cfg.UsageResult == nil || cfg.UsageResult.TotalTokens != 7 {
+		t.Fatal(output, usage, err)
+	}
+}
+
+func TestAnthropicStreamFailure(t *testing.T) {
+	for _, name := range []string{"truncated", "malformed", "bad-type", "provider", "status", "cancel", "write", "done", "timeout", "invalid-usage", "partial-stop"} {
+		t.Run(name, func(t *testing.T) {
+			peer := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				if name == "status" {
+					http.Error(w, "private", 429)
+					return
+				}
+				fmt.Fprint(w, `data: {"type":"message_start","message":{"usage":{"input_tokens":5}}}
+
+data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"first"}}
+
+`)
+				switch name {
+				case "truncated":
+					return
+				case "malformed":
+					fmt.Fprint(w, "data: {private\n\n")
+				case "bad-type":
+					fmt.Fprint(w, "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":42}}\n\n")
+				case "invalid-usage":
+					fmt.Fprint(w, "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":-1}}\n\n")
+				case "provider":
+					fmt.Fprint(w, "data: {\"type\":\"error\",\"error\":{\"message\":\"private\"}}\n\n")
+				case "timeout":
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+					return
+				case "partial-stop":
+					fmt.Fprint(w, "data: {\"type\":\"message_stop\"}\n")
+					return
+				}
+				fmt.Fprint(w, "data: {\"type\":\"message_stop\"}\n\n")
+			}))
+			defer peer.Close()
+			d := NewAnthropicModel(map[string]string{"default": peer.URL}, URLSuffix{Chat: "v1/messages"})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if name == "timeout" {
+				var end context.CancelFunc
+				ctx, end = context.WithTimeout(ctx, 200*time.Millisecond)
+				defer end()
+			}
+			cfg := &ChatConfig{UsageResult: &TokenUsage{TotalTokens: 77}}
+			u := common.ModelUsage{Reported: true, TotalTokens: 77, RequestID: "stale"}
+			rejected := errors.New("receiver failed")
+			terminals := 0
+			err := d.ChatStreamlyWithSender(ctx, "claude", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("fixture")}, cfg, &u, func(text, _ *string) error {
+				if text != nil && *text == "[DONE]" {
+					terminals++
+					if name == "done" {
+						return rejected
+					}
+				}
+				if name == "cancel" {
+					cancel()
+				}
+				if name == "write" {
+					return rejected
+				}
+				return nil
+			})
+			if err == nil || strings.Contains(err.Error(), "private") || u.Reported || u.RequestID != "" || cfg.UsageResult != nil || terminals > 0 && name != "done" {
+				t.Fatal(err, u, terminals)
+			}
+			if name == "cancel" && !errors.Is(err, context.Canceled) || name == "timeout" && !errors.Is(err, context.DeadlineExceeded) || (name == "write" || name == "done") && !errors.Is(err, rejected) {
+				t.Fatal(err)
+			}
+		})
 	}
 }

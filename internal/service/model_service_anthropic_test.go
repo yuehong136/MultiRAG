@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 )
@@ -35,8 +36,24 @@ func TestAnthropicCatalogBoundChatHTTP(t *testing.T) {
 				calls.Add(1)
 				var body map[string]any
 				json.NewDecoder(r.Body).Decode(&body)
-				if r.URL.Path != "/instance/v1/messages" || r.Header.Get("x-api-key") != instance || body["system"] != "rules" {
+				if r.URL.Path != "/instance/v1/messages" || r.Header.Get("x-api-key") != "credential-"+instance || body["system"] != "rules" {
 					t.Error("native instance binding lost", body)
+				}
+				if body["stream"] == true {
+					if r.Header.Get("Accept") != "text/event-stream" {
+						t.Error("wrong accept")
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprintf(w, `data: {"type":"message_start","message":{"id":"request-%s","usage":{"input_tokens":5}}}
+
+data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"%s"}}
+
+data: {"type":"message_delta","usage":{"output_tokens":2}}
+
+data: {"type":"message_stop"}
+
+`, instance, instance)
+					return
 				}
 				fmt.Fprintf(w, `{"content":[{"type":"thinking","thinking":"reason"},{"type":"text","text":%q}]}`, instance)
 			}))
@@ -45,7 +62,7 @@ func TestAnthropicCatalogBoundChatHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			driver, api, err := instanceModelDriver(provider, &entity.TenantModelInstance{Status: "active", APIKey: instance, Extra: extra})
+			driver, api, err := instanceModelDriver(provider, &entity.TenantModelInstance{Status: "active", APIKey: "credential-" + instance, Extra: extra})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -56,8 +73,16 @@ func TestAnthropicCatalogBoundChatHTTP(t *testing.T) {
 			if err != nil || answer == nil || *answer.Answer != instance || *answer.ReasoningContent != "reason" {
 				t.Fatal(answer, err)
 			}
-			if err := bound.ChatStreamlyWithSender(t.Context(), messages, nil, nil, func(*string, *string) error { return nil }); err == nil || calls.Load() != 1 {
-				t.Fatal("unsupported stream made request", err, calls.Load())
+			var frames []string
+			usage := new(common.ModelUsage)
+			err = bound.ChatStreamlyWithSender(t.Context(), messages, nil, usage, func(a, _ *string) error {
+				if a != nil {
+					frames = append(frames, *a)
+				}
+				return nil
+			})
+			if err != nil || calls.Load() != 2 || len(frames) != 2 || frames[0] != instance || frames[1] != "[DONE]" || usage.TotalTokens != 7 || usage.RequestID != "request-"+instance {
+				t.Fatal("stream lost bound instance", err, calls.Load(), frames, usage)
 			}
 			if provider.URL["default"] != original {
 				t.Fatal("catalog mutated")
