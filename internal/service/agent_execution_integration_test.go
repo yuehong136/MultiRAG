@@ -1535,9 +1535,14 @@ func TestAgentExecutionIntegrationCategorize(t *testing.T) {
 // first content delta. A final-response splitter cannot pass this test.
 func TestAgentExecutionIntegrationStreamingModel(t *testing.T) {
 	for _, kind := range []string{"LLM", "Agent"} {
-		for _, action := range []string{"success", "buffered", "provider-error", "cancel", "disconnect", "persist-error"} {
+		for _, action := range []string{"success", "direct", "buffered", "provider-error", "cancel", "disconnect", "persist-error"} {
 			t.Run(kind+"/"+action, func(t *testing.T) {
-				events := runAgentStreamingModel(t, kind, action)
+				template, want := "A[{{source@content}}]", "A[<think>想法</think>甲甲]"
+				if action == "direct" {
+					// Identical deltas are intentional. The terminal must not replay the full answer.
+					template, want = "{{source@content}}", "<think>想法</think>甲甲"
+				}
+				events := runAgentStreamingModel(t, kind, action, template, want)
 				var text strings.Builder
 				endings, finished, failures, cancelled := 0, 0, 0, 0
 				for _, event := range events {
@@ -1548,7 +1553,7 @@ func TestAgentExecutionIntegrationStreamingModel(t *testing.T) {
 						endings++
 					case "workflow_finished":
 						finished++
-						if event.Data["outputs"] != "A[<think>想法</think>甲甲]" {
+						if event.Data["outputs"] != want {
 							t.Fatal(event.Data)
 						}
 					case "error":
@@ -1557,8 +1562,8 @@ func TestAgentExecutionIntegrationStreamingModel(t *testing.T) {
 						cancelled++
 					}
 				}
-				if action == "success" || action == "buffered" {
-					if text.String() != "A[<think>想法</think>甲甲]" || endings != 1 || finished != 1 || failures+cancelled != 0 {
+				if action == "success" || action == "direct" || action == "buffered" {
+					if text.String() != want || endings != 1 || finished != 1 || failures+cancelled != 0 {
 						t.Fatal(text.String(), endings, finished, failures, cancelled)
 					}
 				} else {
@@ -1574,7 +1579,7 @@ func TestAgentExecutionIntegrationStreamingModel(t *testing.T) {
 	}
 }
 
-func runAgentStreamingModel(t *testing.T, kind, action string) []AgentRunEvent {
+func runAgentStreamingModel(t *testing.T, kind, action, template, want string) []AgentRunEvent {
 	t.Helper()
 	f := newAgentExecutionFixture(t)
 	svc := f.service()
@@ -1657,8 +1662,8 @@ func runAgentStreamingModel(t *testing.T, kind, action string) []AgentRunEvent {
 	dsl := json.RawMessage(fmt.Sprintf(`{"components":{
  "begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["source"]},
  "source":{"obj":{"component_name":%q,"params":{"model_id":%q,"user_prompt":"{{sys.query}}","max_rounds":3}},"upstream":["begin"],"downstream":["answer"]},
- "answer":{"obj":{"component_name":"Message","params":{"content":["A[{{source@content}}]"]}},"upstream":["source"],"downstream":[]}
- }}`, kind, modelID))
+ "answer":{"obj":{"component_name":"Message","params":{"content":[%q]}},"upstream":["source"],"downstream":[]}
+ }}`, kind, modelID, template))
 	row := f.create(t, svc, f.owner, dsl, "me")
 	session := agentTestID()
 	key := agentSessionKey(f.owner, row.ID, session)
@@ -1681,7 +1686,7 @@ func runAgentStreamingModel(t *testing.T, kind, action string) []AgentRunEvent {
 			t.Fatal(err)
 		}
 		if committed {
-			if len(messages) != 2 || messages[0].Content != "check" || messages[1].Role != "assistant" || messages[1].Content != "A[<think>想法</think>甲甲]" || messages[1].ID != replyID || refs != 1 || rounds != 1 {
+			if len(messages) != 2 || messages[0].Content != "check" || messages[1].Role != "assistant" || messages[1].Content != want || messages[1].ID != replyID || refs != 1 || rounds != 1 {
 				t.Fatal(messages, refs)
 			}
 		} else if len(messages) != 0 || refs != 0 || rounds != 0 {
