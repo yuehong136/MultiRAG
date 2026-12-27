@@ -1818,7 +1818,7 @@ func TestAgentExecutionIntegrationSessionHistory(t *testing.T) {
  AND dsl#>>'{globals,exact_id}'='9007199254740993' AND dsl#>>'{globals,sys.user_id}'=$2
  AND dsl#>>'{globals,sys.files}'='[]' AND (dsl#>>'{globals,sys.conversation_turns}')::int=$1 AND round=$1
  AND dsl#>>'{history,0,1}'='hi' AND dsl#>>'{history,1,1,content}'=message->1->>'content'
- AND version_title=$3 AND ($1=1 OR message->2->>'content'='again')
+ AND name='hi' AND exp_user_id=$2 AND version_title=$3 AND ($1=1 OR message->2->>'content'='again')
  FROM t_ai_api4conversations WHERE id=$4 AND user_id=$2 AND dialog_id=$5 AND source='agent'`,
 			turns, f.owner, published.Title, first.SessionID, row.ID).Scan(&ok)
 		if err != nil || !ok {
@@ -1999,5 +1999,83 @@ func exerciseAgentException(t *testing.T, f *agentExecutionFixture, primary stri
 				t.Fatal(status, content.String(), counts)
 			}
 		})
+	}
+}
+
+func TestAgentExecutionIntegrationExplicitSession(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	s := f.service()
+	ctx := t.Context()
+	row := f.create(t, s, f.owner, agentMessageDSL("pinned"), "team")
+	if err := f.db.AutoMigrate(&entity.API4Conversation{}); err != nil {
+		t.Fatal(err)
+	}
+	_, code, err := s.PublishAgent(ctx, f.owner, row.ID)
+	assertAgentSuccess(t, code, err)
+	session, code, err := s.CreateAgentSession(ctx, f.owner, row.ID, CreateAgentSessionRequest{Name: "stay here", Release: true})
+	assertAgentSuccess(t, code, err)
+	id := session["id"].(string)
+	key := agentSessionKey(f.owner, row.ID, id)
+	f.journal.Event("reserve-explicit-chat", map[string]any{"session": id, "key": key})
+	if n, err := f.redisRead.Exists(ctx, key).Result(); err != nil || n != 0 {
+		t.Fatal("occupied session key")
+	}
+	f.keys = append(f.keys, key)
+	code, err = s.UpdateAgent(ctx, f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("replacement")})
+	assertAgentSuccess(t, code, err)
+	_, code, err = s.PublishAgent(ctx, f.owner, row.ID)
+	assertAgentSuccess(t, code, err)
+	for i, query := range []string{"first", "next"} {
+		runID := f.reserveRun(t, s)
+		events, code, err := s.RunAgentChat(ctx, f.owner, row.ID, AgentChatRunRequest{SessionID: id, Query: query, RequireExistingSession: true})
+		assertAgentSuccess(t, code, err)
+		stream := collectAgentIntegrationEvents(t, ctx, events)
+		if out := agentEvent(t, stream, "workflow_finished").Data["outputs"]; out != "pinned" || f.record(t, runID).Status != "succeeded" {
+			t.Fatal("snapshot changed", out)
+		}
+		var ok bool
+		err = f.read.QueryRowContext(ctx, `SELECT name='stay here' AND exp_user_id=user_id AND user_id=$2 AND source='agent'
+			AND jsonb_array_length(message)=1+2*$3 AND message->-1->>'content'='pinned' AND round=$3
+			FROM t_ai_api4conversations WHERE id=$1`, id, f.owner, i+1).Scan(&ok)
+		if err != nil || !ok {
+			t.Fatal("turn readback", i, err)
+		}
+	}
+}
+
+func TestAgentExecutionIntegrationSessionName(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	s := f.service()
+	ctx := t.Context()
+	row := f.create(t, s, f.owner, agentMessageDSL("ok"), "team")
+	if err := f.db.AutoMigrate(&entity.API4Conversation{}); err != nil {
+		t.Fatal(err)
+	}
+	title := strings.Repeat("问", 249) + "😃"
+	for _, tt := range []struct {
+		query  string
+		inputs map[string]any
+		want   string
+	}{{title + "尾", nil, title}, {"", nil, ""}, {"", map[string]any{"private_field": "not in title"}, ""}} {
+		chat := AgentChatRunRequest{Query: tt.query, Inputs: tt.inputs}
+		chat.EnsureSessionID()
+		key := agentSessionKey(f.owner, row.ID, chat.SessionID)
+		f.journal.Event("reserve-session-name", map[string]any{"session": chat.SessionID, "key": key})
+		if n, err := f.redisRead.Exists(ctx, key).Result(); err != nil || n != 0 {
+			t.Fatal("occupied session key")
+		}
+		f.keys = append(f.keys, key)
+		runID := f.reserveRun(t, s)
+		events, code, err := s.RunAgentChat(ctx, f.owner, row.ID, chat)
+		assertAgentSuccess(t, code, err)
+		collectAgentIntegrationEvents(t, ctx, events)
+		if f.record(t, runID).Status != "succeeded" {
+			t.Fatal("session name run failed")
+		}
+		var ok bool
+		err = f.read.QueryRowContext(ctx, `SELECT name=$1 AND exp_user_id=$2 AND user_id=$2 AND source='agent' AND round=1 FROM t_ai_api4conversations WHERE id=$3`, tt.want, f.owner, chat.SessionID).Scan(&ok)
+		if err != nil || !ok {
+			t.Fatal("title readback", err)
+		}
 	}
 }

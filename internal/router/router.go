@@ -463,6 +463,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			v1.GET("/agents/:agent_id/versions", r.agentHandler.ListAgentVersions)
 			v1.GET("/agents/:agent_id/versions/:version_id", r.agentHandler.GetAgentVersion)
 			v1.GET("/agents/:agent_id/sessions", r.agentHandler.ListAgentSessions)
+			v1.POST("/agents/:agent_id/sessions", r.agentHandler.CreateAgentSession)
 			v1.DELETE("/agents/:agent_id/sessions", r.agentHandler.DeleteAgentSessions)
 			v1.GET("/agents/:agent_id/sessions/:session_id", r.agentHandler.GetAgentSession)
 			v1.DELETE("/agents/:agent_id/sessions/:session_id", r.agentHandler.DeleteAgentSessionItem)
