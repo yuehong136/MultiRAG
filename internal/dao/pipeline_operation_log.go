@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"multirag/internal/entity"
+	"slices"
 	"strings"
 	"time"
 )
@@ -71,7 +72,14 @@ func (d *PipelineOperationLogDAO) List(ctx context.Context, kbID, tenantID strin
 		query = query.Where("LOWER(document_name) LIKE ? ESCAPE E'\\\\'", "%"+escaped+"%")
 	}
 	if q.Status != nil {
-		query = query.Where("operation_status IN ?", q.Status)
+		// Older Go workers wrote "done". Match it before counting and
+		// paging without rewriting the original history or the caller's query.
+		statuses := q.Status
+		done := string(entity.TaskStatusDone)
+		if slices.Contains(statuses, done) || slices.Contains(statuses, "done") || slices.Contains(statuses, "DONE") {
+			statuses = append(slices.Clip(statuses), done, "done", "DONE")
+		}
+		query = query.Where("operation_status IN ?", statuses)
 	}
 	if q.LogType == "file" {
 		if q.Types != nil {

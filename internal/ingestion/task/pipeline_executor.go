@@ -365,7 +365,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 			return err
 		}
 		if s.pipelineDSL != "" {
-			if err := s.recordPipelineLog(s.Doc().ID, s.pipelineDSL, "done"); err != nil {
+			if err := s.recordPipelineLog(s.Doc().ID, s.pipelineDSL, string(entity.TaskStatusDone)); err != nil {
 				return err
 			}
 		}
