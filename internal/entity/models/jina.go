@@ -8,7 +8,7 @@ import (
 	"multirag/internal/common"
 )
 
-// JinaModel implements non-streaming chat, embeddings, rerank and public model discovery.
+// JinaModel supports chat, tool calls, embeddings, rerank and public model discovery.
 type JinaModel struct{ *openAIChatDriver }
 
 func NewJinaModel(urls map[string]string, suffix URLSuffix) *JinaModel {
@@ -22,7 +22,12 @@ func (j *JinaModel) ChatWithMessages(name string, messages []Message, api *APICo
 }
 
 func (j *JinaModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	return j.DummyModel.ChatStreamlyWithSender(name, messages, api, config, modelUsage, sender)
+	// A tool-bound Agent streams the next model response, including its
+	// final text answer. Plain Jina chat still uses the non-streaming API.
+	if config == nil || config.Tools == nil {
+		return j.DummyModel.ChatStreamlyWithSender(name, messages, api, config, modelUsage, sender)
+	}
+	return j.openAIChatDriver.ChatStreamlyWithSender(name, messages, api, config, modelUsage, sender)
 }
 func (j *JinaModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	options := embeddingHTTPOptions{}

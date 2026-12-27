@@ -105,6 +105,7 @@ func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message
 		reqBody["enable_thinking"] = false
 	}
 
+	addBoundChatTools(reqBody, chatModelConfig, false)
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
@@ -127,7 +128,10 @@ func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
-	response, err := decodeLegacyChatResponse(resp.Body)
+	if chatModelConfig.Tools != nil {
+		return decodeBoundToolResponse(resp.Body, apiConfig)
+	}
+	response, err := decodeLegacyChatWithTools(resp.Body, false)
 	if ctxErr := requestContext(apiConfig).Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -142,12 +146,17 @@ func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message
 	if answer == nil || strings.TrimSpace(*answer) == "" {
 		return nil, fmt.Errorf("model chat response has no text answer")
 	}
-	return &ChatResponse{Answer: answer, ReasoningContent: thinking}, nil
+	response.Answer, response.ReasoningContent = answer, thinking
+	return response, nil
 }
 
-// ChatWithMessages sends multiple messages with roles and returns response
-
-func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (err error) {
+	results := resetToolStream(chatModelConfig, modelUsage)
+	defer func() {
+		if err != nil {
+			resetToolStream(results, modelUsage)
+		}
+	}()
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil || apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
@@ -202,6 +211,7 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []M
 		reqBody["enable_thinking"] = false
 	}
 
+	addBoundChatTools(reqBody, chatModelConfig, true)
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
 		return fmt.Errorf("failed to marshal request: %w", err)
@@ -225,7 +235,7 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []M
 		return fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
 
-	return readLegacyChatStream(resp.Body, apiConfig, false, chatModelConfig, modelUsage, sender)
+	return readLegacyChatWithTools(resp.Body, apiConfig, false, sender, results, modelUsage)
 }
 
 // Embed returns indexed embeddings for a list of texts
