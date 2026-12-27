@@ -54,7 +54,7 @@ func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCh
 		}
 		switch m.inner.ModelDriver.(type) {
 		case *AliyunModel, *HuaweiCloudModel, *QiniuModel, *SiliconFlowModel, *JinaModel,
-			*CoHereModel, *AI302Model, *AstraflowModel, *AvianModel, *BaichuanModel, *CometAPIModel, *DeepInfraModel,
+			*CoHereModel, *GoogleModel, *AI302Model, *AstraflowModel, *AvianModel, *BaichuanModel, *CometAPIModel, *DeepInfraModel,
 			*FuturMixModel, *GPUStackModel, *GroqModel, *HuggingFaceModel, *HunyuanModel, *JieKouAIModel,
 			*LMStudioModel, *LocalAIModel, *LongCatModel, *MistralModel, *ModelScopeModel, *N1NModel,
 			*NovitaModel, *NVIDIAModel, *OpenRouterModel, *OrcaRouterModel, *PPIOModel, *StepFunModel,
@@ -115,11 +115,11 @@ func toolCallsToInternal(calls []schema.ToolCall) []map[string]interface{} {
 			"name":      call.Function.Name,
 			"arguments": call.Function.Arguments,
 		}
-		out = append(out, map[string]interface{}{
-			"id":       call.ID,
-			"type":     call.Type,
-			"function": fn,
-		})
+		item := map[string]any{"id": call.ID, "type": call.Type, "function": fn}
+		if sig, ok := call.Extra["thought_signature"].(string); ok && sig != "" {
+			item["thought_signature"] = sig
+		}
+		out = append(out, item)
 	}
 	return out
 }
@@ -148,7 +148,11 @@ func toolCallsFromInternal(calls []map[string]any) ([]schema.ToolCall, error) {
 			return nil, fmt.Errorf("invalid model tool call")
 		}
 		seen[id] = true
-		out = append(out, schema.ToolCall{ID: id, Type: "function", Function: schema.FunctionCall{Name: name, Arguments: args}})
+		parsed := schema.ToolCall{ID: id, Type: "function", Function: schema.FunctionCall{Name: name, Arguments: args}}
+		if sig, ok := call["thought_signature"].(string); ok && sig != "" {
+			parsed.Extra = map[string]any{"thought_signature": sig}
+		}
+		out = append(out, parsed)
 	}
 	return out, nil
 }
