@@ -568,6 +568,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	exerciseInstanceModelEdit(t, svc, readback, request, fixtures[0].URL+"/v1")
 	exerciseProviderToolMatrix(t, svc, readback, request)
 	exerciseMistralOCR(t, svc, readback, request)
+	exerciseMistralMedia(t, svc, readback, request)
 	if err := pool.Close(); err != nil {
 		t.Fatal(err)
 	}
