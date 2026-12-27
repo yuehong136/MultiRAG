@@ -6,8 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cloudwego/eino/components/model"
@@ -196,4 +199,109 @@ func exerciseAgentDelegation(t *testing.T, f *agentExecutionFixture, primary, in
 	if _, err := component.New("Agent", saved); err == nil {
 		t.Fatal("recursive child tool accepted")
 	}
+}
+
+// An editor stores a reference, never the driver, endpoint or key. Exercise both
+// the debug component and the compiled graph through the real provider adapter.
+func TestAgentExecutionIntegrationRegisteredLLM(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	s := f.service()
+	s.modelResolver = resolveAgentModel
+	if err := f.db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+		t.Fatal(err)
+	}
+	provider, instance, modelID, alternate, altModel := agentTestID(), agentTestID(), agentTestID(), agentTestID(), agentTestID()
+	f.journal.Event("reserve-custom-models", map[string]any{"owner": f.owner, "provider": provider, "instances": []string{instance, alternate}, "models": []string{modelID, altModel}})
+	var calls atomic.Int32
+	server := registeredModelServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		path, key := "/chosen/v1/chat/completions", "first-fixture"
+		if n == 2 {
+			path, key = "/other/v1/chat/completions", "other-fixture"
+		}
+		if n == 3 {
+			key = "rotated-fixture"
+		}
+		var body struct {
+			Model    string
+			Stream   bool
+			Messages []struct{ Content any }
+		}
+		if r.URL.Path != path || r.Header.Get("Authorization") != "Bearer "+key || json.NewDecoder(r.Body).Decode(&body) != nil || body.Model != "custom/chat-v1" || len(body.Messages) == 0 {
+			t.Error("wrong endpoint, credentials, model name or messages")
+			http.Error(w, "rejected", http.StatusBadRequest)
+			return
+		}
+		if body.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"selected\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"selected"},"finish_reason":"stop"}]}`)
+		}
+	}))
+	defer server.Close()
+	if err := f.db.Create(&entity.TenantModelProvider{ID: provider, TenantID: f.owner, ProviderName: "OpenAI-API-Compatible"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []struct{ instance, id, name, key string }{{instance, modelID, "chosen", "first-fixture"}, {alternate, altModel, "other", "other-fixture"}} {
+		extra, err := EncodeProviderInstanceExtra("default", server.URL+"/"+v.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []any{
+			&entity.TenantModelInstance{ID: v.instance, ProviderID: provider, InstanceName: v.name, APIKey: v.key, Extra: extra},
+			&entity.TenantModel{ID: v.id, InstanceID: v.instance, ProviderID: provider, ModelName: "custom/chat-v1", ModelType: int(entity.ModelTypeChat)},
+		} {
+			if err := f.db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	debug := func(ctx context.Context, owner, id string, inputs map[string]any, ok bool) {
+		t.Helper()
+		node, err := component.New("LLM", map[string]any{"llm_id": id, "user_prompt": "question", "max_retries": 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := calls.Load()
+		out, err := node.Invoke(s.WithAgentModels(ctx, owner), inputs)
+		if ok {
+			if err != nil || out["content"] != "selected" || calls.Load() != before+1 {
+				t.Fatalf("debug failed: %v", err)
+			}
+		} else if err == nil || calls.Load() != before || strings.Contains(err.Error(), server.URL) || strings.Contains(err.Error(), "-fixture") {
+			t.Fatal("denied debug leaked configuration or reached provider")
+		}
+	}
+	debug(t.Context(), f.owner, modelID, nil, true)
+	debug(t.Context(), f.owner, "model:"+altModel, nil, true)
+	debug(t.Context(), f.team, modelID, nil, false)
+	debug(t.Context(), f.owner, "custom/chat-v1", nil, false)
+	for _, field := range []string{"api_key", "base_url", "driver"} {
+		debug(t.Context(), f.owner, modelID, map[string]any{field: "injected"}, false)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	debug(ctx, f.owner, modelID, nil, false)
+	dsl := json.RawMessage(fmt.Sprintf(`{"components":{
+ "begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["source"]},
+ "source":{"obj":{"component_name":"LLM","params":{"llm_id":%q,"user_prompt":"{{sys.query}}","max_retries":0}},"upstream":["begin"],"downstream":["answer"]},
+ "answer":{"obj":{"component_name":"Message","params":{"content":["{{source@content}}"]}},"upstream":["source"],"downstream":[]}
+ }}`, modelID))
+	row := f.create(t, s, f.owner, dsl, "me")
+	f.exec(t, "UPDATE tenant_model_instance SET api_key = ? WHERE id = ?", "rotated-fixture", instance)
+	run := f.reserveRun(t, s)
+	out := f.run(t, s, f.owner, row.ID, &AgentRunRequest{Query: "question"})
+	wire, err := json.Marshal(out)
+	if err != nil || !strings.Contains(string(wire), "selected") || strings.Contains(string(wire), "-fixture") || calls.Load() != 3 || f.record(t, run).Status != "succeeded" {
+		t.Fatal("compiled LLM did not resolve its saved model")
+	}
+	f.exec(t, "UPDATE tenant_model SET status = 'inactive' WHERE id = ?", modelID)
+	debug(t.Context(), f.owner, modelID, nil, false)
+	var active int
+	if err := f.read.QueryRow("SELECT count(*) FROM tenant_model WHERE provider_id=$1 AND status='active'", provider).Scan(&active); err != nil || active != 1 {
+		t.Fatal(active, err)
+	}
+	f.journal.Event("registered-llm-readback", map[string]any{"active": active, "calls": calls.Load()})
 }

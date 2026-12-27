@@ -422,3 +422,47 @@ async def test_categorize_refuses_unavailable_model(routing: dict[str, Any], den
     assert not component.output("category_name")
     with Session(env["engine"]) as reader:
         assert reader.get(TenantModel, env["id"]).used_tokens == 0
+
+
+async def test_llm_reference_reloads_rotated_instance_without_crossing_names(routing: dict[str, Any]) -> None:
+    env = routing
+    canvas, component = load(env, "LLM")
+    canvas.globals["sys.visual_files"] = []
+    with Session(env["engine"]) as writer:
+        registered = register_model(
+            writer,
+            tenant_id=env["owner"],
+            provider_name="OpenAI",
+            model_name="routing-fixture",
+            model_types=("chat",),
+            instance_name="other",
+            api_key="other-fixture",
+            base_url="http://other.invalid/v1",
+        )
+        other_id, other_instance = registered.id, registered.instance_id
+        writer.commit()
+    try:
+        original = component.chat_mdl
+        for key, host in [("fixture", "fixture"), ("rotated-fixture", "replacement")]:
+            if host == "replacement":
+                with Session(env["engine"]) as writer:
+                    row = writer.get(TenantModelInstance, env["instance"])
+                    row.base_url = f"http://{host}.invalid/v1"
+                    row.api_key = key
+                    writer.commit()
+            [event async for event in canvas.run(query="invoke selected model")]
+            assert not canvas.error and component.output("content") == "answer"
+            body = env["wire"][-1]
+            assert body["model"].split("/")[-1] == "routing-fixture" and body["api_base"] == f"http://{host}.invalid/v1"
+            assert body["api_key"] == key
+        assert len(env["wire"]) == 2 and original._provider_closed and component.chat_mdl is not original
+        with Session(env["engine"]) as reader:
+            assert reader.get(TenantModel, other_id).used_tokens == 0
+            assert reader.get(TenantModel, env["id"]).used_tokens > 0
+    finally:
+        with Session(env["engine"]) as writer:
+            writer.execute(delete(TenantModel).where(TenantModel.id == other_id))
+            writer.execute(delete(TenantModelInstance).where(TenantModelInstance.id == other_instance))
+            writer.commit()
+        with Session(env["engine"]) as reader:
+            assert reader.get(TenantModel, other_id) is None and reader.get(TenantModelInstance, other_instance) is None

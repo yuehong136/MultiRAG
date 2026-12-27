@@ -78,7 +78,9 @@ func TestBotLifecycleScratch(t *testing.T) {
 		}
 	}
 	dsl := func(text string) entity.JSONMap {
-		return entity.JSONMap{"components": map[string]any{"hello": map[string]any{"obj": map[string]any{"component_name": "Begin", "input_form": map[string]any{"question": "value"}, "prologue": text, "mode": "Agent"}}}}
+		return entity.JSONMap{"components": map[string]any{"hello": map[string]any{"obj": map[string]any{"component_name": "Begin", "input_form": map[string]any{"question": "stale"}, "prologue": "stale", "mode": "stale",
+			"params": map[string]any{"prologue": text, "mode": "conversational", "inputs": map[string]any{"topic": map[string]any{"type": "line", "name": "Topic"}}},
+		}}}}
 	}
 	if err := f.DB.Create(&entity.UserCanvas{ID: agent, Title: &title, UserID: f.owner, Permission: "me", DSL: dsl("draft")}).Error; err != nil {
 		t.Fatal(err)
@@ -126,7 +128,26 @@ func TestBotLifecycleScratch(t *testing.T) {
 	if err := f.Redis.Set(t.Context(), trace, `[{"component_id":"Step","trace":[{"path":"Agent","tool_name":"lookup","elapsed_time":0.1,"arguments":"hidden","result":"hidden"}]}]`, time.Minute).Err(); err != nil {
 		t.Fatal(err)
 	}
+	bound, sourceAgent, second := utility.GenerateUUID(), "agent", utility.GenerateUUID()
+	if err := f.DB.Create(&entity.APIToken{Token: utility.GenerateUUID(), Beta: &bound, TenantID: f.owner, Source: &sourceAgent, DialogID: &agent}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.DB.Create(&entity.UserCanvas{ID: second, Title: &title, UserID: f.owner, Permission: "me", DSL: dsl("second")}).Error; err != nil {
+		t.Fatal(err)
+	}
+	secondLogs := "agentbots/" + second + "/logs/" + message
+	call("GET", secondLogs, bound, "", false)
+	for _, path := range []string{secondLogs, "agentbots/" + agent + "/logs/" + utility.GenerateUUID()} {
+		if got := call("GET", path, f.beta, "", true); len(got.(map[string]any)) != 0 {
+			t.Fatal("log escaped its canvas or message")
+		}
+	}
+	call("GET", "agentbots/"+agent+"/logs/invalid%20message", bound, "", false)
 	result, _ := json.Marshal(call("GET", logs, f.beta, "", true))
+	scoped, _ := json.Marshal(call("GET", logs, bound, "", true))
+	if string(scoped) != string(result) {
+		t.Fatal("bound log differs")
+	}
 	if strings.Contains(string(result), "hidden") || !strings.Contains(string(result), "lookup") {
 		t.Fatalf("unsafe tool timeline: %s", result)
 	}
@@ -153,7 +174,7 @@ func TestBotLifecycleScratch(t *testing.T) {
 	call("POST", "agentbots/"+agent+"/completions", f.foreign, `{"stream":false}`, false)
 	for _, release := range []bool{true, false} {
 		item := call("GET", fmt.Sprintf("agentbots/%s/inputs?release=%t", agent, release), f.beta, "", true).(map[string]any)
-		if item["prologue"] != map[bool]string{true: "published", false: "draft"}[release] || item["inputs"].(map[string]any)["question"] != "value" {
+		if item["prologue"] != map[bool]string{true: "published", false: "draft"}[release] || item["mode"] != "conversational" || item["inputs"].(map[string]any)["topic"].(map[string]any)["name"] != "Topic" {
 			t.Fatal("wrong release inputs")
 		}
 	}
