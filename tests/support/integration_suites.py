@@ -13,6 +13,7 @@ ACCEPTANCE = ROOT / "tests" / "acceptance"
 DATABASE_TESTS = frozenset(
     {
         "test_after10bbe_provider_parser.py",
+        "test_aimlapi_provider.py",
         "test_after325_model_instance_indexes.py",
         "test_after325_storage_contract.py",
         "test_after5e_agent_history_web.py",
@@ -370,7 +371,7 @@ def required_services(paths: list[Path]) -> set[str]:
         if path.name == "test_after325_native_history.py":
             required.update(("elasticsearch", "infinity"))
             continue
-        if path.name in {"test_tts_cache.py", "test_customer_service_template.py"}:
+        if path.name in {"test_tts_cache.py", "test_customer_service_template.py", "test_aimlapi_authorization.py"}:
             required.update(("postgresql", "redis"))
             continue
         if path.name == "test_worker_index_dimension.py":
