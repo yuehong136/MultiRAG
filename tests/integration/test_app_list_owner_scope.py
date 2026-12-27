@@ -25,7 +25,17 @@ def app_lists(bootstrapped_engine: sa.Engine) -> Iterator[dict[str, Any]]:
     token = "list-scope-" + uuid4().hex
     with Session(bootstrapped_engine) as db:
         for role, tenant in ids.items():
-            db.add(User(id=tenant, email=f"{tenant}@list.test", nickname=role, password="unused", access_token="active"))
+            db.add(
+                User(
+                    id=tenant,
+                    email=f"{tenant}@list.test",
+                    nickname="  " if role == "admin" else f" {role} ",
+                    avatar=f"/profiles/{role}",
+                    status="0" if role == "normal" else "1",
+                    password="unused",
+                    access_token="active",
+                )
+            )
             db.add(Tenant(id=tenant, name=role, status="0" if role == "disabled" else "1", llm_id="", embd_id="", asr_id="", img2txt_id="", parser_ids="naive"))
             if role != "foreign":
                 db.add(
@@ -99,15 +109,19 @@ def test_authorized_scope_pagination_and_denied_zero_business_reads(app_lists: d
         assert filtered["code"] == 0 and filtered["data"]["total"] == 3, filtered
         assert [row["name"] for row in filtered["data"][payload_key]] == [f"{role} App 1"]
         assert {row["tenant_id"] for row in filtered["data"][payload_key]} == {ids[role]}
+        item = filtered["data"][payload_key][0]
+        assert item["nickname"] == (role if role == "owner" else ids[role])
+        assert item.get("tenant_avatar") == (None if role == "normal" else f"/profiles/{role}")
     multi = request([("owner_ids", ids["owner"]), ("owner_ids", ids["normal"]), ("page", "2"), ("page_size", "2")])
     assert multi["code"] == 0 and multi["data"]["total"] == 6 and len(multi["data"][payload_key]) == 2
     assert request({"keywords": "nOrMaL aPP 2"})["data"]["total"] == 1
     assert request({"keywords": "missing"})["data"]["total"] == 0
-    if family == "searches":
-        aliases = request({"owner_id": f"{ids['owner']}, {ids['normal']}"})
-        assert aliases["code"] == 0 and aliases["data"]["total"] == 6
-        explicit = request({"owner_id": ids["owner"], "owner_ids": ids["normal"]})
-        assert explicit["code"] == 0 and {row["tenant_id"] for row in explicit["data"][payload_key]} == {ids["normal"]}
+    aliases = request({"owner_id": f"{ids['owner']}, {ids['normal']}"})
+    assert aliases["code"] == 0 and aliases["data"]["total"] == 6
+    explicit = request({"owner_id": ids["owner"], "owner_ids": ids["normal"]})
+    assert explicit["code"] == 0 and {row["tenant_id"] for row in explicit["data"][payload_key]} == {ids["normal"]}
+    empty = request({"owner_ids": " , ", "owner_id": ids["owner"]})
+    assert empty["code"] == 0 and empty["data"]["total"] == 0 and empty["data"][payload_key] == []
     if family == "chats":
         row = default["data"][payload_key][0]
         for field in ["id", "name"]:

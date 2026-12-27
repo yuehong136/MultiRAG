@@ -514,7 +514,7 @@ class DialogService(CommonService):
         tenant_scope = cls.model.tenant_id.in_(joined_tenant_ids)
         if not owner_ids_only:
             tenant_scope = tenant_scope | (cls.model.tenant_id == user_id)
-        query = db.query(*fields).join(User, cls.model.tenant_id == User.id).filter(tenant_scope & (cls.model.status == StatusEnum.VALID.value))
+        query = db.query(*fields).outerjoin(User, (cls.model.tenant_id == User.id) & (User.status == StatusEnum.VALID.value)).filter(tenant_scope & (cls.model.status == StatusEnum.VALID.value))
 
         if id:
             query = query.filter(cls.model.id == id)
@@ -562,7 +562,7 @@ class DialogService(CommonService):
                 "kb_ids": dlg[15],
                 "icon": dlg[16],
                 "status": dlg[17],
-                "nickname": dlg[18],
+                "nickname": (dlg[18] or "").strip() or dlg[1],
                 "tenant_avatar": dlg[19],
                 # DateTime 对象直接转为 ISO 格式字符串（与 ragflow 一致）
                 "update_date": dlg[20].isoformat() if dlg[20] else None,
