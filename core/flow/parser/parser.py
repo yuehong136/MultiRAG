@@ -29,6 +29,7 @@ from PIL import Image
 
 from api.db.db_models import db_connection
 from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name, get_tenant_default_model_by_type
+from api.db.model_contract import parse_model_id
 from api.db.services.document_status_service import finish_status_write
 from api.db.services.document_task_service import task_image_writer
 from api.db.services.file2document_service import File2DocumentService
@@ -102,9 +103,12 @@ def _pdf_method(conf: dict[str, Any]) -> str:
     if layout is not None and not isinstance(layout, str):
         raise ValueError("Parse method abnormal. Expected a string.")
     layout = (layout or "").strip()
+    method = conf.get("parse_method")
+    # A stale layout must never turn an explicit registration into a default.
+    if isinstance(method, str) and parse_model_id(method.strip()) is not None:
+        return method.strip()
     if layout.casefold().startswith("mineru") or "@mineru" in layout.casefold():
         return "mineru"
-    method = conf.get("parse_method")
     if method is not None and not isinstance(method, str):
         raise ValueError("Parse method abnormal. Expected a string.")
     raw = (method or layout).strip()

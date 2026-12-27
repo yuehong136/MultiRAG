@@ -285,7 +285,10 @@ def test_naive_and_pipeline_keep_complete_instance_reference(owned_engine: Engin
         def crop(self, *args: Any) -> None:
             return None
 
+    calls: list[str] = []
+
     def bundle(_db: Session, _owner: str, config: dict[str, Any], **kwargs: Any) -> Any:
+        calls.append(str(config["id"]))
         return SimpleNamespace(mdl=ControlledParser(config["id"]))
 
     for module in (naive, pipeline):
@@ -304,12 +307,31 @@ def test_naive_and_pipeline_keep_complete_instance_reference(owned_engine: Engin
         options = {provider.lower() + "_llm_name": config["parse_method"]} if explicit else {}
         sections, _, _ = method("fixture.pdf", binary=b"controlled-pdf", tenant_id=owner, **options)
         assert sections[0][0] == str(ids[1])
+    # An explicit ID must select the first instance over the default.
+    config["parse_method"] = ids[0]
+    config["layout_recognizer"] = "previous@MinerU"
+    pipeline.Parser._pdf(process, "fixture.pdf", b"controlled-pdf")
+    assert outputs["json"][0]["text"] == str(ids[0])
+    assert calls == [str(ids[1])] * 4 + [str(ids[0])]
+    calls.clear()
+    config["pages"] = [[2, 2]]
+    with pytest.raises(ValueError, match="cannot restrict pages"):
+        pipeline.Parser._pdf(process, "fixture.pdf", b"controlled-pdf")
+    del config["pages"]
+    process._canvas._tenant_id = uuid4().hex
+    with pytest.raises(LookupError):
+        pipeline.Parser._pdf(process, "fixture.pdf", b"controlled-pdf")
+    process._canvas._tenant_id = owner
+    config["parse_method"] = ids[1]
     with Session(owned_engine) as db:
         db.get(TenantModel, ids[1]).status = "inactive"
         db.commit()
     with Session(owned_engine) as reader:
         assert get_ocr_model_reference(reader, owner, provider) == str(ids[0])
         assert reader.get(Tenant, owner).tenant_ocr_id == ids[1]
+    with pytest.raises(LookupError, match="unavailable"):
+        pipeline.Parser._pdf(process, "fixture.pdf", b"controlled-pdf")
+    assert not calls
 
 
 def test_default_admin_first_start_model_failure_rolls_back_user(owned_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:

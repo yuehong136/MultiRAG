@@ -16,6 +16,13 @@ from core.flow.parser.parser import Parser, ParserParam
 from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 
 
+def test_registered_pdf_id_precedes_residual_legacy_layout() -> None:
+    layout = "previous@MinerU"
+    registered_id = "1" * 32
+    assert flow._pdf_method({"parse_method": registered_id, "layout_recognizer": layout}) == registered_id
+    assert flow._pdf_method({"parse_method": "deepdoc", "layout_recognizer": layout}) == "mineru"
+
+
 def pdf_fixture() -> bytes:
     buf = BytesIO()
     pdf = canvas.Canvas(buf, pagesize=(200, 100))
