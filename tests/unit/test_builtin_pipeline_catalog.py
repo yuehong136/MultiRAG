@@ -28,6 +28,11 @@ def test_public_pipeline_catalog_and_parser_contract(client: Any) -> None:
         details = client.get(f"/api/v1/pipelines/{parser_id}")
         assert details.status_code == 200 and details.json()["code"] == 0
         assert details.json()["data"] == {"dsl": template["dsl"]}
+        if parser_id == "picture":
+            dsl = details.json()["data"]["dsl"]
+            [parser] = [item["obj"]["params"] for item in dsl["components"].values() if item["obj"]["component_name"] == "Parser"]
+            assert parser["image"]["output_format"] == "json"
+            assert parser["video"]["output_format"] == "text"
         assert set(entry) <= {"title", "filename", "description", "id", "enabled"}
     assert client.get("/api/v1/pipelines?type=user").status_code == 400
     for parser_id in [*expected, "naive"]:

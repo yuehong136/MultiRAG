@@ -109,3 +109,14 @@ def test_image_prompt_is_independent_of_video(monkeypatch: pytest.MonkeyPatch, s
 
     assert calls == [("image", system_prompt or "default"), ("video", "describe every frame")]
     assert captured == [("tenant-1", "image-model"), ("tenant-1", "video-model")]
+
+
+def test_audio_json_keeps_one_typed_transcript(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[tuple[str, str]] = []
+    _patch_model_lookup(monkeypatch, captured)
+    parser = _make_parser("audio", "audio-model")
+    parser._param.setups["audio"]["output_format"] = "json"
+    parser._audio("sample.wav", b"audio")
+    assert captured == [("tenant-1", "audio-model")]
+    assert parser.output("json") == [{"text": "transcript", "doc_type_kwd": "audio"}]
+    assert parser.output("output_format") == "json"

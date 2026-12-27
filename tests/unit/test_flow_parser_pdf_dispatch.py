@@ -326,3 +326,11 @@ def test_named_remote_method_rejects_subset_during_validation(method: str) -> No
         pipeline_parser(method, lang="English", pages=[[1, 2], [4, 4]])
     pipeline_parser(method, lang="English", pages=[[1, 100000]])
     pipeline_parser(method, lang="English", pages=[])
+
+
+def test_mistral_suffix_preserves_full_reference_without_hijacking_vision() -> None:
+    for value in ("model@instance@Mistral OCR", "model@instance@MISTRAL OCR"):
+        assert flow.resolve_pdf_parser("owner", value) == ("Mistral OCR", value)
+        pipeline_parser(value, pages=[[2, 2]])
+    raw = "pixtral@instance@Mistral"
+    assert flow.resolve_pdf_parser("owner", raw) == (raw, None)
