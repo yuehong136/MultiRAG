@@ -175,7 +175,7 @@ type DocumentListOptions struct {
 // ListByKBIDWithOptions applies the same active-document selection to both
 // the count and the page. Direct uploads need not have a file tree link.
 func (dao *DocumentDAO) ListByKBIDWithOptions(ctx context.Context, db *gorm.DB, tenantID string, opts DocumentListOptions) ([]entity.DocumentListItem, int64, error) {
-	query := applyDocumentListFilters(db, opts)
+	query := applyDocumentListFilters(db.WithContext(ctx), opts)
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -203,12 +203,12 @@ func (dao *DocumentDAO) ListIDsByKBIDWithOptions(ctx context.Context, db *gorm.D
 		fields += ", document.run, document.suffix"
 	}
 	var rows []entity.Document
-	err := applyDocumentListFilters(db, opts).Select(fields).Order("document.id ASC").Scan(&rows).Error
+	err := applyDocumentListFilters(db.WithContext(ctx), opts).Select(fields).Order("document.id ASC").Scan(&rows).Error
 	return rows, err
 }
 
 // GetFilterByKBID summarizes exactly the rows that survived metadata filtering.
-func (dao *DocumentDAO) GetFilterByKBID(ctx context.Context, db *gorm.DB, rows []entity.Document) map[string]any {
+func (dao *DocumentDAO) GetFilterByKBID(rows []entity.Document) map[string]any {
 	suffixes, statuses := map[string]int64{}, map[string]int64{}
 	for _, row := range rows {
 		if row.Suffix != "" {

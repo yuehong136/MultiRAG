@@ -282,17 +282,14 @@ func (dao *FileDAO) Insert(ctx context.Context, db *gorm.DB, file *entity.File) 
 }
 
 // IsParentFolderExist checks if parent folder exists
-func (dao *FileDAO) IsParentFolderExist(ctx context.Context, db *gorm.DB, parentID, tenantID string) bool {
+func (dao *FileDAO) IsParentFolderExist(ctx context.Context, db *gorm.DB, parentID, tenantID string) (bool, error) {
 	var count int64
 	err := db.WithContext(ctx).Model(&entity.File{}).Where("id = ? AND tenant_id = ? AND type = ?", parentID, tenantID, "folder").Count(&count).Error
-	if err != nil || count == 0 {
-		return false
-	}
-	return true
+	return count > 0, err
 }
 
 // Query scopes every sibling lookup to one tenant, even for a shared parent.
-func (dao *FileDAO) Query(ctx context.Context, db *gorm.DB, name, parentID, tenantID string) []*entity.File {
+func (dao *FileDAO) Query(ctx context.Context, db *gorm.DB, name, parentID, tenantID string) ([]*entity.File, error) {
 	var files []*entity.File
 	query := db.WithContext(ctx).Model(&entity.File{}).Where("tenant_id = ?", tenantID)
 	if name != "" {
@@ -301,8 +298,8 @@ func (dao *FileDAO) Query(ctx context.Context, db *gorm.DB, name, parentID, tena
 	if parentID != "" {
 		query = query.Where("parent_id = ?", parentID)
 	}
-	query.Find(&files)
-	return files
+	err := query.Find(&files).Error
+	return files, err
 }
 
 // UpdateByID updates file by ID with the given fields

@@ -71,7 +71,7 @@ func (s *DocumentService) ListDocumentsByDatasetIDWithOptions(ctx context.Contex
 			return nil, common.CodeServerError, err
 		}
 		if opts.ForFilter {
-			return s.GetDocumentFiltersByDatasetID(ctx, matches, fields), common.CodeSuccess, nil
+			return s.GetDocumentFiltersByDatasetID(matches, fields), common.CodeSuccess, nil
 		}
 		opts.DocIDFilterApplied = true
 		opts.DocIDs = make([]string, len(matches))
@@ -164,8 +164,8 @@ func documentMetadataLabels(value any) map[string]bool {
 }
 
 // GetDocumentFiltersByDatasetID counts each metadata value once per document.
-func (s *DocumentService) GetDocumentFiltersByDatasetID(ctx context.Context, documents []entity.Document, metadata map[string]map[string]any) *DatasetDocuments {
-	filter := s.documentDAO.GetFilterByKBID(ctx, dao.DB, documents)
+func (s *DocumentService) GetDocumentFiltersByDatasetID(documents []entity.Document, metadata map[string]map[string]any) *DatasetDocuments {
+	filter := s.documentDAO.GetFilterByKBID(documents)
 	counts := map[string]map[string]int64{"empty_metadata": {"true": 0}}
 	for _, doc := range documents {
 		fields := metadata[doc.ID]

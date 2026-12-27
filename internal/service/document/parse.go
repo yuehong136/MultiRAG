@@ -552,7 +552,7 @@ func (s *DocumentService) Ingest(ctx context.Context, userID string, req *Ingest
 	byKB := map[string][]string{}
 	for start := 0; start < len(ids); start += DocumentDeletePageSize {
 		page := ids[start:min(start+DocumentDeletePageSize, len(ids))]
-		docs, err := s.documentDAO.GetByIDs(ctx, dao.DB, page)
+		docs, err := s.documentDAO.GetByIDs(ctx, s.db, page)
 		if err != nil {
 			return common.CodeServerError, errors.New("Document lookup unavailable")
 		}
