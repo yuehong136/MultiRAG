@@ -125,3 +125,30 @@ func TestCohereRejectsPartialAndUnboundTools(t *testing.T) {
 		})
 	}
 }
+
+func TestCohereMessageEndUsage(t *testing.T) {
+	for _, tc := range []struct {
+		bounds string
+		want   int
+		valid  bool
+	}{
+		{`"response":{"usage":{"tokens":{"input_tokens":4,"output_tokens":2}}},"usage":{"tokens":{"input_tokens":999}}`, 6, true},
+		{`"delta":{"finish_reason":"COMPLETE","usage":{"tokens":{"input_tokens":4,"output_tokens":2}}}`, 6, true},
+		{`"usage":{"tokens":{"input_tokens":4,"output_tokens":2}}`, 6, true},
+		{`"usage":{"tokens":{"input_tokens":-1}}`, 0, false},
+		{`"usage":{"tokens":{"input_tokens":"bad"}}`, 0, false},
+		{`"usage":{}`, 0, true},
+	} {
+		s := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintln(w, `data: {"type":"content-delta","delta":{"message":{"content":{"text":"hello"}}}}`)
+			fmt.Fprintln(w, `data: {"type":"message-end",`+tc.bounds+"}")
+		}))
+		d := usageDriver(t, "cohere", s.URL)
+		cfg := &ChatConfig{collectUsage: true}
+		err := d.ChatStreamlyWithSender(t.Context(), "command", []Message{{Role: "user", Content: "test"}}, &APIConfig{APIKey: stringPtr("fixture")}, cfg, nil, func(_, _ *string) error { return nil })
+		s.Close()
+		if (err == nil) != tc.valid || ((cfg.UsageResult != nil) != (tc.want > 0)) || cfg.UsageResult != nil && cfg.UsageResult.TotalTokens != tc.want {
+			t.Errorf("event %s: %v, %#v", tc.bounds, err, cfg.UsageResult)
+		}
+	}
+}

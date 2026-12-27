@@ -310,3 +310,23 @@ func TestLongCatDefaultCatalog(t *testing.T) {
 		t.Fatalf("unexpected LongCat entry: %+v", model)
 	}
 }
+
+func TestLongCatReasoningOnlyUsage(t *testing.T) {
+	s := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"id":"id","choices":[{"message":{"content":null,"reasoning_content":"\nreason"}}],"usage":{"prompt_tokens":20,"completion_tokens":15,"total_tokens":35,"completion_tokens_details":{"reasoning_tokens":5}}}`)
+	}))
+	defer s.Close()
+	for _, p := range []string{"longcat", "novita"} {
+		d := usageDriver(t, p, s.URL)
+		result, err := d.ChatWithMessages(t.Context(), "test", []Message{{Role: "user", Content: "test"}}, &APIConfig{APIKey: stringPtr("fixture")}, nil, nil)
+		if p != "longcat" {
+			if err == nil {
+				t.Fatal("other providers must still require content")
+			}
+			continue
+		}
+		if err != nil || result.Answer == nil || *result.Answer != "" || result.ReasoningContent == nil || *result.ReasoningContent != "reason" || result.Usage == nil || result.Usage.TotalTokens != 35 {
+			t.Fatal(result, err)
+		}
+	}
+}

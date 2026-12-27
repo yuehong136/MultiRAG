@@ -11,13 +11,15 @@ import (
 type BaichuanModel struct{ *openAIChatDriver }
 
 func NewBaichuanModel(baseURL map[string]string, suffix URLSuffix) *BaichuanModel {
-	return &BaichuanModel{newOpenAIChatDriver(baseURL, suffix, "BaiChuan", openAIChatBody)}
+	d := newOpenAIChatDriver(baseURL, suffix, "BaiChuan", openAIChatBody)
+	d.waitForStreamEOF = true
+	return &BaichuanModel{d}
 }
 
 func (b *BaichuanModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	api = api.withContext(ctx)
 
-	return embedHTTPWithConfig(b.httpClient, b.BaseURL, b.URLSuffix.Embedding, name, texts, api, config)
+	return embedHTTPWithConfig(b.httpClient, b.BaseURL, b.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{usage: modelUsage})
 }
 
 func (b *BaichuanModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {

@@ -14,6 +14,7 @@ func NewOrcaRouterModel(urls map[string]string, suffix URLSuffix) *OrcaRouterMod
 	d := newGatewayChatDriver(urls, suffix, "orcarouter")
 	d.buildBody = orcaRouterChatBody
 	d.sseEvents = true
+	d.waitForStreamEOF = true
 	d.streamIdleTimeout = 60 * time.Second
 	d.httpClient.CheckRedirect = rejectModelRedirect
 	return &OrcaRouterModel{d}

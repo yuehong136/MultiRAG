@@ -74,7 +74,7 @@ func decodeCoHereJSON(reader io.Reader, target any) error {
 }
 
 func (c *CoHereModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+	defer func() { reportChatUsage(modelUsage, api, reply, callErr) }()
 	api = api.withContext(ctx)
 
 	body, err := cohereChatBody(name, messages, config, false)
@@ -89,9 +89,8 @@ func (c *CoHereModel) ChatWithMessages(ctx context.Context, name string, message
 	}
 	defer resp.Body.Close()
 	var result struct {
-		Usage struct {
-			Tokens *replyUsage `json:"tokens"`
-		} `json:"usage"`
+		ID      string      `json:"id"`
+		Usage   cohereUsage `json:"usage"`
 		Message struct {
 			ToolCalls []map[string]any `json:"tool_calls"`
 			Content   []struct {
@@ -135,7 +134,25 @@ func (c *CoHereModel) ChatWithMessages(ctx context.Context, name string, message
 		return nil, fmt.Errorf("cohere: no text answer")
 	}
 	a, r := answer.String(), reasoning.String()
-	return &ChatResponse{Answer: &a, ReasoningContent: &r, ToolCalls: calls, Usage: counts}, nil
+	return &ChatResponse{requestID: result.ID, Answer: &a, ReasoningContent: &r, ToolCalls: calls, Usage: counts}, nil
+}
+
+type cohereUsage struct {
+	Tokens *replyUsage `json:"tokens"`
+}
+
+// A V2 message-end can report the same cumulative snapshot in multiple places.
+func cohereStreamCounts(snapshots ...cohereUsage) (*TokenUsage, error) {
+	for _, snapshot := range snapshots {
+		counts, err := snapshot.Tokens.counts()
+		if err != nil {
+			return nil, err
+		}
+		if counts != nil && counts.TotalTokens > 0 {
+			return counts, nil
+		}
+	}
+	return nil, nil
 }
 
 // Cohere streams a single native call per event with its own top-level
@@ -184,12 +201,14 @@ func (c *CoHereModel) ChatStreamlyWithSender(ctx context.Context, name string, m
 			continue
 		}
 		var event struct {
-			Index *int   `json:"index"`
-			Type  string `json:"type"`
+			Index    *int        `json:"index"`
+			Type     string      `json:"type"`
+			Usage    cohereUsage `json:"usage"`
+			Response struct {
+				Usage cohereUsage `json:"usage"`
+			} `json:"response"`
 			Delta struct {
-				Usage struct {
-					Tokens *replyUsage `json:"tokens"`
-				} `json:"usage"`
+				Usage   cohereUsage `json:"usage"`
 				Message struct {
 					Call    *cohereCall `json:"tool_calls"`
 					Content struct {
@@ -253,7 +272,7 @@ func (c *CoHereModel) ChatStreamlyWithSender(ctx context.Context, name string, m
 			if err := validateNativeToolCalls(config, result); err != nil {
 				return err
 			}
-			counts, err := event.Delta.Usage.Tokens.counts()
+			counts, err := cohereStreamCounts(event.Response.Usage, event.Delta.Usage, event.Usage)
 			if err != nil {
 				return err
 			}
@@ -292,6 +311,7 @@ func (c *CoHereModel) ChatStreamlyWithSender(ctx context.Context, name string, m
 func (c *CoHereModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	api = api.withContext(ctx)
 
+	startUsage(modelUsage, "embedding")
 	if len(texts) == 0 {
 		return []EmbeddingData{}, nil
 	}
@@ -307,6 +327,8 @@ func (c *CoHereModel) Embed(ctx context.Context, name *string, texts []string, a
 	}
 	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
+	var total common.ModelUsage
+	completeUsage := modelUsage != nil
 	vectors := make([][]float64, 0, len(texts))
 	for start := 0; start < len(texts); start += 32 {
 		end := min(start+32, len(texts))
@@ -322,6 +344,8 @@ func (c *CoHereModel) Embed(ctx context.Context, name *string, texts []string, a
 			return nil, err
 		}
 		var result struct {
+			ID         string      `json:"id"`
+			Meta       cohereUsage `json:"meta"`
 			Embeddings struct {
 				Float [][]*float64 `json:"float"`
 			} `json:"embeddings"`
@@ -354,9 +378,22 @@ func (c *CoHereModel) Embed(ctx context.Context, name *string, texts []string, a
 			}
 			vectors = append(vectors, vector)
 		}
+		if completeUsage {
+			counts, err := result.Meta.Tokens.counts()
+			if err != nil {
+				return nil, err
+			}
+			completeUsage = counts != nil
+			counts.addRound(&total)
+			total.RequestID = safeRequestID(result.ID, api)
+		}
 	}
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
+	}
+	if completeUsage {
+		modelUsage.RequestID = total.RequestID
+		(&TokenUsage{PromptTokens: total.InputTokens, CompletionTokens: total.OutputTokens, TotalTokens: total.TotalTokens}).report(modelUsage)
 	}
 	return embeddingData(vectors), nil
 }
@@ -364,7 +401,7 @@ func (c *CoHereModel) Embed(ctx context.Context, name *string, texts []string, a
 func (c *CoHereModel) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	api = api.withContext(ctx)
 
-	return rerankHTTP(c.httpClient, c.BaseURL, c.URLSuffix.Rerank, name, query, texts, api, config, nil)
+	return rerankHTTP(c.httpClient, c.BaseURL, c.URLSuffix.Rerank, name, query, texts, api, config, nil, rerankHTTPOptions{usage: modelUsage, metaTokens: true})
 }
 
 func (c *CoHereModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
