@@ -482,22 +482,25 @@ func TestPipelineRun_RequireResumeRejectsWithoutStore(t *testing.T) {
 // can assert the pipeline forwards progress to the sink instead of writing
 // the DAO layer directly.
 type recordingSink struct {
+	contexts []context.Context
 	mu       sync.Mutex
 	total    int
 	totalSet bool
 	events   []ProgressEvent
 }
 
-func (r *recordingSink) OnComponentTotal(taskID string, total int) {
+func (r *recordingSink) OnComponentTotal(ctx context.Context, taskID string, total int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.contexts = append(r.contexts, ctx)
 	r.total = total
 	r.totalSet = true
 }
 
-func (r *recordingSink) OnComponentProgress(ev ProgressEvent) {
+func (r *recordingSink) OnComponentProgress(ctx context.Context, ev ProgressEvent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.contexts = append(r.contexts, ctx)
 	r.events = append(r.events, ev)
 }
 
@@ -534,12 +537,24 @@ func TestPipelineRunForwardsProgressToSink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
-	if _, err := pipe.Run(context.Background(), map[string]any{"name": "doc-sink"}, nil); err != nil {
+	type runKey struct{}
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), runKey{}, "run-id"))
+	defer cancel()
+	if _, err := pipe.Run(ctx, map[string]any{"name": "doc-sink"}, nil); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
 	sink.mu.Lock()
 	defer sink.mu.Unlock()
+	if len(sink.contexts) != 1+len(sink.events) {
+		t.Fatal("missing run context on progress events")
+	}
+	cancel()
+	for _, observed := range sink.contexts {
+		if observed.Value(runKey{}) != "run-id" || observed.Err() != context.Canceled {
+			t.Fatal("progress sink lost request scope or cancellation")
+		}
+	}
 	if !sink.totalSet || sink.total != 3 {
 		t.Fatalf("OnComponentTotal = (%d, set=%v), want 3", sink.total, sink.totalSet)
 	}
