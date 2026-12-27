@@ -39,7 +39,8 @@ import asyncio
 import logging
 import string
 from collections.abc import Awaitable, Callable, Iterable
-from typing import Any
+from itertools import islice
+from typing import Any, TypeVar
 
 import xxhash
 
@@ -471,6 +472,31 @@ def build_chunk_batches(
     return batches, info
 
 
+_T = TypeVar("_T")
+_R = TypeVar("_R")
+
+
+async def bounded_map(items: list[_T], limit: int, fn: Callable[[_T], Awaitable[_R]]) -> list[_R]:
+    """Keep worker count bounded and drain every sibling before leaving a failed phase."""
+    source = iter(enumerate(items))
+    results: dict[int, _R] = {}
+
+    async def worker() -> None:
+        for index, item in source:
+            results[index] = await fn(item)
+
+    workers = [asyncio.create_task(worker()) for _ in range(min(max(1, limit), len(items)))]
+    try:
+        await asyncio.gather(*workers)
+    except BaseException:
+        for task in workers:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        raise
+    return [results[i] for i in range(len(items))]
+
+
 async def run_chunked_pipeline(
     batches: list[list[dict]],
     *,
@@ -495,28 +521,14 @@ async def run_chunked_pipeline(
         return aggregate([]) if aggregate else []
 
     total = len(batches)
-    semaphore = asyncio.Semaphore(max_workers) if max_workers and max_workers > 0 else None
-
-    async def _one(idx: int, entries: list[dict]) -> Any:
-        async def _do() -> Any:
-            return await process_batch(entries, idx, total)
-
-        if semaphore is not None:
-            async with semaphore:
-                return await _do()
-        return await _do()
-
-    tasks = [asyncio.create_task(_one(i, b)) for i, b in enumerate(batches) if b]
-    if not tasks:
+    pending = [i for i, batch in enumerate(batches) if batch]
+    if not pending:
         return aggregate([]) if aggregate else []
 
-    try:
-        results = await asyncio.gather(*tasks, return_exceptions=False)
-    except Exception:
-        for t in tasks:
-            t.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        raise
+    async def process(index: int) -> Any:
+        return await process_batch(batches[index], index, total)
+
+    results = await bounded_map(pending, max_workers if max_workers and max_workers > 0 else 6, process)
 
     if callback:
         try:
@@ -626,6 +638,22 @@ def _exact_dedup_by_key(
     return canonical
 
 
+def _root(parents: dict[int, int], index: int) -> int:
+    while index in parents:
+        index = parents[index]
+    return index
+
+
+def _merge_pair(items: list[dict], parents: dict[int, int], left: int, right: int) -> None:
+    a, b = _root(parents, left), _root(parents, right)
+    if a == b:
+        return
+    if items[a].get("mention_count", 0) >= items[b].get("mention_count", 0):
+        parents[b] = a
+    else:
+        parents[a] = b
+
+
 async def _embedding_dedup(
     canonical: list[dict],
     embd_mdl: Any,
@@ -658,44 +686,51 @@ async def _embedding_dedup(
 
     try:
         import numpy as np
-        from sklearn.metrics.pairwise import cosine_similarity
 
-        matrix = np.asarray([list(v) for v in vectors], dtype=float)
-        sims = cosine_similarity(matrix)
+        matrix = np.asarray(vectors, dtype=float)
+        if matrix.ndim != 2 or matrix.shape[0] != n or not matrix.shape[1] or not np.isfinite(matrix).all():
+            raise ValueError("Invalid embedding matrix")
+        norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+        matrix = np.divide(matrix, norms, out=np.zeros_like(matrix), where=norms > 0)
     except Exception:
         logging.exception("bulk_dedup: pairwise cosine failed; skipping")
         return {}, [], vectors
 
     merged_into: dict[int, int] = {}
-
-    def _root(i: int) -> int:
-        while i in merged_into:
-            i = merged_into[i]
-        return i
-
-    auto_pairs: list[tuple[int, int]] = []
     ambiguous_pairs: list[tuple[int, int]] = []
+    groups: dict[Any, list[int]] = {}
+    for index, item in enumerate(canonical):
+        groups.setdefault(item.get(type_key) if type_key else None, []).append(index)
 
-    for i in range(n):
-        for j in range(i + 1, n):
-            if type_key and canonical[i].get(type_key) != canonical[j].get(type_key):
-                continue
-            s = float(sims[i, j])
-            if s >= merge_threshold:
-                auto_pairs.append((i, j))
-            elif s >= ambiguous_low:
-                ambiguous_pairs.append((i, j))
-
-    for i, j in auto_pairs:
-        ri, rj = _root(i), _root(j)
-        if ri == rj:
+    # Restrict both the score matrix and the automatic matches waiting for
+    # earlier rows. Applying pairs in (i, j) order preserves tie-breaking.
+    block = 1024
+    for indices in groups.values():
+        count = len(indices)
+        if count < 2:
             continue
-        if canonical[ri].get("mention_count", 0) >= canonical[rj].get("mention_count", 0):
-            merged_into[rj] = ri
-        else:
-            merged_into[ri] = rj
+        stride = min(block, max(1, block * block // count))
+        for start in range(0, count, stride):
+            left = indices[start : start + stride]
+            vectors_left = matrix[left]
+            matches: list[list[int]] = [[] for _ in left]
+            for offset in range(start, count, block):
+                right = indices[offset : offset + block]
+                scores = np.matmul(vectors_left, matrix[right].T)
+                mask = scores >= min(ambiguous_low, merge_threshold)
+                if offset == start:
+                    mask = np.triu(mask, k=1)
+                rows, cols = np.nonzero(mask)
+                for row, col in zip(rows, cols, strict=True):
+                    if scores[row, col] >= merge_threshold:
+                        matches[row].append(right[col])
+                    else:
+                        ambiguous_pairs.append((left[row], right[col]))
+            for i, targets in zip(left, matches, strict=True):
+                for j in targets:
+                    _merge_pair(canonical, merged_into, i, j)
 
-    still_ambiguous = [(i, j) for i, j in ambiguous_pairs if _root(i) != _root(j)]
+    still_ambiguous = sorted((i, j) for i, j in ambiguous_pairs if _root(merged_into, i) != _root(merged_into, j))
     return merged_into, still_ambiguous, vectors
 
 
@@ -715,17 +750,7 @@ async def _resolve_ambiguous_pairs(
     if not ambiguous_pairs:
         return merged_into
 
-    def _root(i: int) -> int:
-        while i in merged_into:
-            i = merged_into[i]
-        return i
-
-    for start in range(0, len(ambiguous_pairs), batch_size):
-        batch = ambiguous_pairs[start : start + batch_size]
-        batch = [(i, j) for i, j in batch if _root(i) != _root(j)]
-        if not batch:
-            continue
-
+    async def decide(batch: list[tuple[int, int]]) -> list[Any]:
         lines: list[str] = []
         for k, (i, j) in enumerate(batch):
             a_type = f" ({canonical[i].get(type_key, '')})" if type_key else ""
@@ -746,34 +771,29 @@ async def _resolve_ambiguous_pairs(
             )
         except TimeoutError:
             logging.warning("bulk_dedup: disambiguation timed out (%d pairs)", len(batch))
-            continue
+            return []
         except Exception:
             logging.exception("bulk_dedup: disambiguation call failed (%d pairs)", len(batch))
-            continue
+            return []
+        if isinstance(res, dict):
+            res = next((value for value in res.values() if isinstance(value, list)), None)
+        if not isinstance(res, list):
+            logging.warning("bulk_dedup: unexpected disambiguation response shape")
+            return []
+        return res
 
-        decisions = None
-        if isinstance(res, list):
-            decisions = res
-        elif isinstance(res, dict):
-            for v in res.values():
-                if isinstance(v, list):
-                    decisions = v
-                    break
-        if not isinstance(decisions, list):
-            logging.warning("bulk_dedup: disambiguation returned unexpected shape: %r", type(res))
-            continue
-
-        for k, (i, j) in enumerate(batch):
-            verdict = decisions[k] if k < len(decisions) else False
-            if not verdict:
-                continue
-            ri, rj = _root(i), _root(j)
-            if ri == rj:
-                continue
-            if canonical[ri].get("mention_count", 0) >= canonical[rj].get("mention_count", 0):
-                merged_into[rj] = ri
-            else:
-                merged_into[ri] = rj
+    # A wave observes the completed unions of the preceding wave. Iterate
+    # once instead of repeatedly filtering the whole remaining pair list.
+    width = max(1, int(getattr(getattr(chat_mdl, "pool", None), "max_concurrency", 10)))
+    size = max(1, batch_size)
+    eligible = ((i, j) for i, j in ambiguous_pairs if _root(merged_into, i) != _root(merged_into, j))
+    while wave := list(islice(eligible, width * size)):
+        batches = [wave[k : k + size] for k in range(0, len(wave), size)]
+        results = await bounded_map(batches, width, decide)
+        for batch, answers in zip(batches, results, strict=True):
+            for (i, j), verdict in zip(batch, answers, strict=False):
+                if verdict is True:
+                    _merge_pair(canonical, merged_into, i, j)
 
     return merged_into
 
@@ -839,7 +859,7 @@ async def bulk_dedup_items(
     ``aggregate_extra(group)``.
 
     Phase 2 (when ``embd_mdl`` is provided AND ``len(canonical) > 1``):
-    vectorised pairwise cosine over the canonical ``name_key`` values.
+    blockwise pairwise cosine over the canonical ``name_key`` values.
     Pairs at similarity ≥ ``merge_threshold`` auto-merge; pairs in
     ``[ambiguous_low, merge_threshold)`` move to phase 3. When ``type_key``
     is given, pairs are only considered when both endpoints share the same

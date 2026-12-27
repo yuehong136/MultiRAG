@@ -20,7 +20,7 @@ from common import settings
 from common.exceptions import TaskCanceledException
 from common.misc_utils import thread_pool_exec
 from core.advanced_rag.knowlege_compile import dataset_nav, structure, wiki
-from core.advanced_rag.knowlege_compile._common import encode, stable_row_id
+from core.advanced_rag.knowlege_compile._common import bounded_map, encode, stable_row_id
 from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 from core.advanced_rag.knowlege_compile.runner import StructureInput, run_structure_compile_over_batches
 from core.svr.dataset_skill_generator import generate_skills
@@ -239,13 +239,24 @@ def artifact_template(doc: Row) -> Row:
     return next(t for t in doc["templates"] if t["kind"] == "artifacts")
 
 
+WIKI_MODEL_CONCURRENCY = 20
+WIKI_MODEL_PENDING = 25
+
+
 async def compile_artifacts(store: CompilationStore, sources: list[Row], task: Row, bundles: dict[str, Any], embedding: Any, name: str, description: str) -> None:
-    for doc in sources:
+    if not sources:
+        raise ValueError("No Wiki source documents")
+    pool = structure.LLMCallPool(WIKI_MODEL_CONCURRENCY, max_pending=WIKI_MODEL_PENDING)
+    first = artifact_template(sources[0])
+
+    async def map_document(doc: Row) -> None:
         check_task(task)
         template = artifact_template(doc)
+        # Compare all chunks of a document once. A partial input would cause
+        # the resume sweep to drop this document's other batches.
         await wiki.wiki_map_from_chunks(
             doc["chunks"],
-            bundles[template["id"]],
+            pool.wrap(bundles[template["id"]], priority=20),
             embedding,
             doc["id"],
             store.tenant_id,
@@ -254,9 +265,12 @@ async def compile_artifacts(store: CompilationStore, sources: list[Row], task: R
             parser_config=template["config"],
             batch_size_cap=8,
             window_fraction=0.5,
+            max_workers=6,
         )
-    first = artifact_template(sources[0])
-    args = (bundles[first["id"]], embedding, store.tenant_id, store.kb_id)
+        check_task(task)
+
+    await bounded_map(sources, WIKI_MODEL_CONCURRENCY, map_document)
+    args = (pool.wrap(bundles[first["id"]], priority=10), embedding, store.tenant_id, store.kb_id)
     check_task(task)
     prior_hash = await wiki._wiki_load_reduce_input_hash(store.tenant_id, store.kb_id)
     await wiki.wiki_reduce_from_extracts(*args)
@@ -266,7 +280,7 @@ async def compile_artifacts(store: CompilationStore, sources: list[Row], task: R
     check_task(task)
     plan = await wiki.wiki_plan_from_reduction(*args, kb_name=name, kb_description=description)
     check_task(task)
-    pages = await wiki.wiki_refine_from_plan(*args, example=first["config"].get("example"))
+    pages = await wiki.wiki_refine_from_plan(*args, max_workers=WIKI_MODEL_CONCURRENCY, example=first["config"].get("example"))
     slugs = {page["slug"] for page in pages}
     if not pages or len(slugs) != len(pages) or len(slugs) != len(plan.get("pages", [])) or slugs != {p.get("slug") for p in plan["pages"]}:
         raise ValueError("Incomplete artifact compilation")

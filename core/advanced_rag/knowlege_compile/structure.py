@@ -29,6 +29,7 @@ from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string
 from core.prompts.generator import gen_json
 
+from ._common import bounded_map
 from ._common import (
     build_chunk_batches as _build_chunk_batches,
 )
@@ -60,24 +61,35 @@ _ES_DEDUP_INSERT_BATCH_SIZE = 256
 
 Row = dict[str, Any]
 _T = TypeVar("_T")
-_R = TypeVar("_R")
 
 
 class LLMCallPool:
     """One queue per compilation. Lower priorities run first, FIFO within a priority."""
 
-    def __init__(self, max_concurrency: int) -> None:
+    def __init__(self, max_concurrency: int, max_pending: int | None = None) -> None:
         self.max_concurrency = max(1, max_concurrency)
+        # Structure jobs use the priority queue without an admission cap.
+        self.max_pending = max(self.max_concurrency, max_pending) if max_pending is not None else None
         self._waiting: list[tuple[int, int]] = []
         self._tickets = count()
         self._active = 0
         self._condition = asyncio.Condition()
+
+    @property
+    def active_count(self) -> int:
+        return self._active
+
+    @property
+    def pending_count(self) -> int:
+        return self._active + len(self._waiting)
 
     def wrap(self, chat: Any, *, priority: int) -> "PooledChatModel":
         return PooledChatModel(self, chat, priority)
 
     async def call(self, priority: int, invoke: Callable[[], Awaitable[str]]) -> str:
         async with self._condition:
+            if self.max_pending is not None:
+                await self._condition.wait_for(lambda: self.max_pending is None or self.pending_count < self.max_pending)
             ticket = (priority, next(self._tickets))
             heapq.heappush(self._waiting, ticket)
             try:
@@ -109,27 +121,6 @@ class PooledChatModel:
 
     async def async_chat(self, system: str, history: list[Row], gen_conf: Row | None = None, **kwargs: Any) -> str:
         return await self.pool.call(self.priority, lambda: self.chat_model.async_chat(system, history, gen_conf=gen_conf, **kwargs))
-
-
-async def _bounded_map(items: list[_T], limit: int, fn: Callable[[_T], Awaitable[_R]]) -> list[_R]:
-    """Keep worker count bounded and drain every sibling before leaving a failed phase."""
-    source = iter(enumerate(items))
-    results: dict[int, _R] = {}
-
-    async def worker() -> None:
-        for index, item in source:
-            results[index] = await fn(item)
-
-    workers = [asyncio.create_task(worker()) for _ in range(min(limit, len(items)))]
-    try:
-        await asyncio.gather(*workers)
-    except BaseException:
-        for task in workers:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*workers, return_exceptions=True)
-        raise
-    return [results[i] for i in range(len(items))]
 
 
 async def _finish_native(work: Awaitable[_T]) -> _T:
@@ -760,7 +751,7 @@ async def compile_structure_from_text(
         return []
 
     async def _process_one(batch: list[dict], bi: int, total: int) -> list[dict]:
-        # The engine's semaphore already bounds concurrency.
+        # The engine already bounds concurrency through its worker queue.
         return await _struct_process_batch(
             packed=batch,
             batch_idx=bi,
@@ -1147,7 +1138,7 @@ async def prepare_structure_merge(docs: list[Row], chat: Any, embedding: Any, th
     for rows in (entities, relations):
         if rows is relations:
             rows = await _rewrite_relations(rows, aliases, embedding)
-        results = await _bounded_map(_candidate_groups(rows, threshold), _LOCAL_DEDUP_GROUP_CONCURRENCY, dedup)
+        results = await bounded_map(_candidate_groups(rows, threshold), _LOCAL_DEDUP_GROUP_CONCURRENCY, dedup)
         for kept, changes in results:
             result.extend(kept)
             aliases.update(changes)
@@ -1268,7 +1259,7 @@ async def _merge_index_groups(rows: list[Row], chat: Any, embedding: Any, kb: st
         check()
         return await _finish_native(thread_pool_exec(_index_candidate, row, kb, threshold))
 
-    candidates = await _bounded_map(rows, _ES_DEDUP_KNN_CONCURRENCY, lookup)
+    candidates = await bounded_map(rows, _ES_DEDUP_KNN_CONCURRENCY, lookup)
     check()
     groups: dict[str, list[Row]] = {}
     survivors: dict[str, Row] = {}
@@ -1307,7 +1298,7 @@ async def _merge_index_groups(rows: list[Row], chat: Any, embedding: Any, kb: st
                 used = 0
             batches[-1].append((survivors[key], docs))
             used += len(docs)
-        results = await _bounded_map(batches, _ES_DEDUP_LLM_CONCURRENCY, judge)
+        results = await bounded_map(batches, _ES_DEDUP_LLM_CONCURRENCY, judge)
         check()
         for batch, decisions in zip(batches, results, strict=True):
             for (old, docs), (duplicates, merged) in zip(batch, decisions, strict=True):

@@ -226,7 +226,8 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
 
 
 async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts(raptor_storage: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run a queued wiki twice with a live source, SQL publication and independent ANN reads."""
+    """Check warm reuse, parallel mapping, provenance and a failed rebuild against SQL and ANN."""
+    import asyncio
     from types import SimpleNamespace
 
     from api.db.db_models import CompilationTemplateGroup
@@ -294,6 +295,54 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
         assert {r["pk"] for r in physical} == {chunk, *(part for row in live for part in row["parts"])}
         old = live
     assert extract.await_count == 2 and chat.async_chat.await_count == 1
+
+    # A second source invalidates the input signature. Neither map may start
+    # the reduction alone, even if the first worker finishes much earlier.
+    doc2, chunk2 = uuid4().hex, uuid4().hex
+    with Session(env["engine"]) as db:
+        db.add(Document(id=doc2, kb_id=kb, name="color.txt", type="txt", parser_id="naive", parser_config=config, created_by=tenant, run="3"))
+        db.commit()
+    assert not env["store"].insert([{**source, "id": chunk2, "doc_id": doc2, "content_with_weight": "Mars is red."}], env["collection"], kb)
+    mapping = asyncio.Barrier(2)
+    seen: set[str] = set()
+
+    async def parallel_extract(system: str, prompt: str, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        if system == wiki.WIKI_MAP_SYSTEM:
+            text = next(text for text in ("Mars is red.", "Mars is a planet.") if text in prompt)
+            seen.add(text)
+            await asyncio.wait_for(mapping.wait(), timeout=10)
+            return {"entities": [{"name": "Mars", "type": "planet", "source_chunk_id": "C1", "description": text}]}
+        assert seen == {"Mars is red.", "Mars is a planet."}
+        assert system == wiki.WIKI_PLAN_PLANNING_SYSTEM
+        return {"pages": [{"slug": "concept/mars", "page_type": "concept", "title": "The Red Planet", "topic": "Solar System", "entity_names": ["Mars"]}]}
+
+    extract.side_effect = parallel_extract
+
+    async def rebuild() -> None:
+        with Session(env["engine"]) as db:
+            ok, _receipt = tasks.queue_compilation(db, db.get(Knowledgebase, kb), tenant, "artifact")
+            assert ok
+            message = queue.call_args.kwargs["message"]
+            assert tasks.admit_compilation(db, message)
+            await worker.run_compilation(db, {**message, "tenant_id": tenant, "kb_id": kb, "language": "en"}, "artifact")
+            db.get(Task, message["id"]).progress = 1
+            db.commit()
+
+    await rebuild()
+    assert extract.await_count == 5 and chat.async_chat.await_count == 2
+    with Session(env["engine"]) as reader:
+        published = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
+    (page,) = index.read([row for row in published if row["compile_kwd"] == "artifact_page"])
+    assert set(page["source_chunk_ids"]) == {chunk, chunk2}
+    assert set(page["source_doc_ids"]) == {doc, doc2}
+    monkeypatch.setattr(wiki, "wiki_reduce_from_extracts", AsyncMock(side_effect=RuntimeError("failed reduction")))
+    with pytest.raises(RuntimeError, match="failed reduction"):
+        await rebuild()
+    with Session(env["engine"]) as reader:
+        remaining = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
+    assert sorted(remaining, key=lambda row: row["id"]) == sorted(published, key=lambda row: row["id"])
+    physical = env["reader"].query(env["collection"], filter=f'kb_id == "{kb}"', output_fields=["pk"], consistency_level="Strong")
+    assert {r["pk"] for r in physical} == {chunk, chunk2, *(part for row in published for part in row["parts"])}
 
 
 @pytest.mark.parametrize("pipeline", [False, True])
