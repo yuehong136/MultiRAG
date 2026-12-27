@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestOptionalServicesInventory(t *testing.T) {
@@ -127,5 +128,44 @@ func TestIngestorUsesOwnQueueAndRedisRemainsCache(t *testing.T) {
 	t.Setenv("MULTIRAG_INGESTOR_MQ_TYPE", "nats")
 	if err := load(""); err != nil || GetConfig().Ingestor.MQType != "nats" {
 		t.Fatalf("environment override lost: %v", err)
+	}
+}
+
+func TestGeneralHeartbeatSeconds(t *testing.T) {
+	oldCfg, oldViper := globalConfig, globalViper
+	t.Cleanup(func() { globalConfig, globalViper = oldCfg, oldViper })
+	t.Setenv("MULTIRAG_GENERAL_HEARTBEAT_INTERVAL", "")
+	path := filepath.Join(t.TempDir(), "heartbeat.yaml")
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", 3 * time.Second},
+		{"1", time.Second},
+		{"179", 179 * time.Second},
+		{"9223372036", 9223372036 * time.Second},
+		{"9223372037", 0},
+		{"18446744073709551616", 0},
+		{"-1", 0}, {"0", 0}, {"1.75", 0}, {"3ns", 0}, {"true", 0},
+	} {
+		body := "{}"
+		if tc.value != "" {
+			body = "general:\n  heartbeat_interval: " + tc.value + "\n"
+		}
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := FromConfigFile(path)
+		if tc.want == 0 {
+			if err == nil {
+				t.Fatalf("accepted invalid heartbeat interval %q", tc.value)
+			}
+		} else if err != nil || globalConfig.General.HeartbeatInterval != tc.want {
+			t.Fatalf("heartbeat interval %q: expected %v, err=%v", tc.value, tc.want, err)
+		}
+	}
+	t.Setenv("MULTIRAG_GENERAL_HEARTBEAT_INTERVAL", "7")
+	if err := FromConfigFile(path); err != nil || globalConfig.General.HeartbeatInterval != 7*time.Second {
+		t.Fatalf("environment override: %v", err)
 	}
 }
