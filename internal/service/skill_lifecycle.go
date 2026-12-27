@@ -20,7 +20,7 @@ func (s *SkillSpaceService) RecoverDeletes(ctx context.Context, doc engine.Skill
 				if ctx.Err() != nil {
 					return
 				}
-				s.asyncDeleteSpace(space.ID, space.FolderID, space.TenantID, doc, ctx)
+				s.asyncDeleteSpace(ctx, space.ID, space.FolderID, space.TenantID, doc)
 			}
 		}
 		var pending []entity.SkillSpace
@@ -36,7 +36,7 @@ func (s *SkillSpaceService) RecoverDeletes(ctx context.Context, doc engine.Skill
 				}
 				key := "go-skills:" + space.TenantID + ":" + space.ID
 				if _, e = conn.ExecContext(ctx, "SELECT pg_advisory_lock(hashtextextended($1,0))", key); e == nil {
-					if dao.DB.First(&space, "id = ?", space.ID).Error == nil {
+					if dao.DB.WithContext(ctx).First(&space, "id = ?", space.ID).Error == nil {
 						if space.CoreState["pending_upload"] != nil || space.CoreState["upload_tombstones"] != nil {
 							_ = recoverCoreUploads(ctx, &space)
 						}

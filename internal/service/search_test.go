@@ -31,11 +31,11 @@ func TestSearchServiceOwnerAndDeletion(t *testing.T) {
 	}
 	s := NewSearchService()
 	for _, name := range []string{"", "  ", strings.Repeat("超", 100)} {
-		if _, err := s.CreateSearch("owner", name, nil); err == nil {
+		if _, err := s.CreateSearch(t.Context(), "owner", name, nil); err == nil {
 			t.Fatal("invalid name accepted")
 		}
 	}
-	created, err := s.CreateSearch("owner", " My Search ", nil)
+	created, err := s.CreateSearch(t.Context(), "owner", " My Search ", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,24 +50,24 @@ func TestSearchServiceOwnerAndDeletion(t *testing.T) {
 	req := &UpdateSearchRequest{Name: "Updated", SearchConfig: map[string]any{"summary": true}}
 	denied := func(actor, target string) {
 		t.Helper()
-		if ok, err := s.searchDAO.Accessible4Deletion(target, actor); ok || err != nil {
+		if ok, err := s.searchDAO.Accessible4Deletion(t.Context(), dao.DB, target, actor); ok || err != nil {
 			t.Fatalf("access: %v %v", ok, err)
 		}
-		if _, err := s.UpdateSearch(actor, target, req); err == nil || err.Error() != "no authorization" {
+		if _, err := s.UpdateSearch(t.Context(), actor, target, req); err == nil || err.Error() != "no authorization" {
 			t.Fatalf("update: %v", err)
 		}
-		if err := s.DeleteSearch(actor, target); err == nil || err.Error() != "no authorization" {
+		if err := s.DeleteSearch(t.Context(), actor, target); err == nil || err.Error() != "no authorization" {
 			t.Fatalf("delete: %v", err)
 		}
 	}
 	denied("other", id)
 	denied("owner", "missing")
 	read("My Search", "1")
-	updated, err := s.UpdateSearch("owner", id, req)
+	updated, err := s.UpdateSearch(t.Context(), "owner", id, req)
 	if err != nil || updated.Name != "Updated" || updated.SearchConfig["summary"] != true {
 		t.Fatalf("update: %+v %v", updated, err)
 	}
-	if err := s.DeleteSearch("owner", id); err != nil {
+	if err := s.DeleteSearch(t.Context(), "owner", id); err != nil {
 		t.Fatal(err)
 	}
 	denied("owner", id)
@@ -75,10 +75,10 @@ func TestSearchServiceOwnerAndDeletion(t *testing.T) {
 	if err := db.Migrator().DropTable(&entity.Search{}); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := s.searchDAO.Accessible4Deletion(id, "owner"); ok || err == nil {
+	if ok, err := s.searchDAO.Accessible4Deletion(t.Context(), dao.DB, id, "owner"); ok || err == nil {
 		t.Fatal("storage failure was treated as missing")
 	}
-	if _, err := s.CreateSearch("owner", "valid", nil); err == nil || !strings.Contains(err.Error(), "check search name") {
+	if _, err := s.CreateSearch(t.Context(), "owner", "valid", nil); err == nil || !strings.Contains(err.Error(), "check search name") {
 		t.Fatalf("lookup: %v", err)
 	}
 }

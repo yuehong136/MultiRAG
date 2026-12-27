@@ -45,10 +45,10 @@ func TestSearchCompletionScopeScratch(t *testing.T) {
 	if _, err := prepare("allowed"); !errors.Is(err, coresvc.ErrSearchbotAccessDenied) {
 		t.Fatalf("revoked membership %v", err)
 	}
-	if err := dao.NewSearchDAO().DeleteByID("foreign", "body"); !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := dao.NewSearchDAO().DeleteByID(t.Context(), dao.DB, "foreign", "body"); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("foreign delete %v", err)
 	}
-	if err := service.DeleteSearch("owner", "body"); err != nil {
+	if err := service.DeleteSearch(t.Context(), "owner", "body"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := prepare("body", tagKB); !errors.Is(err, coresvc.ErrSearchbotAccessDenied) {

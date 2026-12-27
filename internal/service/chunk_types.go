@@ -245,7 +245,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 		if req.TenantRerankID != nil {
 			rerankModel, err = modelProvider.GetRerankModelByIDWithContext(ctx, rerankTenantID, string(*req.TenantRerankID))
 		} else {
-			rerankModel, err = modelProvider.GetRerankModelWithContext(ctx, rerankTenantID, rerankCompositeName)
+			rerankModel, err = modelProvider.GetRerankModel(ctx, rerankTenantID, rerankCompositeName)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("selected rerank model unavailable: %w", err)

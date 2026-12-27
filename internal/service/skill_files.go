@@ -17,7 +17,7 @@ var errSkillMarkdownMissing = errors.New("SKILL.md missing")
 // ResolveSkills reads authoritative persisted content, after checking every
 // folder's tenant/space ownership. Client content never escapes these checks.
 func (s *SkillIndexerService) ResolveSkills(ctx context.Context, tenant, spaceID string, requested []SkillInfo) ([]SkillInfo, error) {
-	space, e := s.spaceDAO.GetByID(spaceID)
+	space, e := s.spaceDAO.GetByID(ctx, dao.DB, spaceID)
 	if e != nil || space.TenantID != tenant {
 		return nil, fmt.Errorf("space not found")
 	}

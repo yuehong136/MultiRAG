@@ -36,10 +36,20 @@ def test_auth_and_invalid_targets_have_zero_mutation(rest_chunk_contract: RestCh
             response = ctx.request(method, path, credential=credential, **({"json": payload} if payload is not None else {}))
             assert response.status_code == 401, response.text
             assert ctx.snapshot() == before
-    for path in (ctx.path.replace(ctx.env["dataset"], "missing"), ctx.path.replace(ctx.env["doc"], "missing")):
-        for method, suffix, payload in (("POST", "", {"content": "denied"}), ("GET", "", None), ("PATCH", "/" + chunk["id"], {"content": "denied"}), ("DELETE", "", {"chunk_ids": [chunk["id"]]})):
+    for target in ("dataset", "doc"):
+        path = ctx.path.replace(ctx.env[target], "missing")
+        for method, suffix, payload in (
+            ("POST", "", {"content": "denied"}),
+            ("GET", "", None),
+            ("GET", "/" + chunk["id"], None),
+            ("PATCH", "/" + chunk["id"], {"content": "denied"}),
+            ("DELETE", "", {"chunk_ids": [chunk["id"]]}),
+        ):
             response = ctx.request(method, path + suffix, **({"json": payload} if payload is not None else {}))
-            assert response.status_code == 200 and response.json()["code"] != 0, response.text
+            expected = "you don't own the document missing"
+            if target == "dataset":
+                expected = f"You don't own the dataset or document missing/{ctx.env['doc']}." if method == "GET" else "You don't own the dataset or document."
+            assert response.status_code == 200 and response.json() == {"code": 102, "message": expected}, response.text
             assert ctx.snapshot() == before
 
 

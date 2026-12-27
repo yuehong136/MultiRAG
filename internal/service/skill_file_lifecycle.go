@@ -92,7 +92,7 @@ func DeleteSkillCoreFiles(ctx context.Context, tenant string, ids []string) (boo
 		return true, e
 	}
 	defer conn.ExecContext(context.Background(), "SELECT pg_advisory_unlock(hashtextextended($1,0))", key)
-	space, e = dao.NewSkillSpaceDAO().GetByIDAnyStatus(space.ID)
+	space, e = dao.NewSkillSpaceDAO().GetByIDAnyStatus(ctx, dao.DB, space.ID)
 	if e != nil {
 		return true, e
 	}
@@ -173,7 +173,7 @@ func resumeCoreFiles(ctx context.Context, space *entity.SkillSpace) error {
 			return e
 		}
 	}
-	config, e := dao.NewSkillSearchConfigDAO().GetLatestByTenantID(space.TenantID, space.ID)
+	config, e := dao.NewSkillSearchConfigDAO().GetLatestByTenantID(ctx, dao.DB, space.TenantID, space.ID)
 	if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
 		return e
 	}
@@ -235,7 +235,7 @@ func LockCoreFileMutation(ctx context.Context, tenant, id string) (func(), error
 		_, _ = conn.ExecContext(context.Background(), "SELECT pg_advisory_unlock(hashtextextended($1,0))", key)
 		conn.Close()
 	}
-	fresh, e := dao.NewSkillSpaceDAO().GetByIDAnyStatus(space.ID)
+	fresh, e := dao.NewSkillSpaceDAO().GetByIDAnyStatus(ctx, dao.DB, space.ID)
 	if e != nil {
 		release()
 		return nil, e

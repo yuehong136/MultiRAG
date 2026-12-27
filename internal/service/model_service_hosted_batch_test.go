@@ -86,7 +86,7 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 	svc := NewModelProviderService()
 	svc.providerManager = manager
 	active := "1"
-	for _, id := range []string{"batch-b-owner", "batch-b-other"} {
+	for _, id := range []string{"batch-b-owner", "batch-b-other", "batch-b-legacy"} {
 		if e := db.Create(&entity.Tenant{ID: id, Status: &active}).Error; e != nil {
 			t.Fatal(e)
 		}
@@ -170,7 +170,7 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 						t.Fatal(r, code, e)
 					}
 					if providerName == "Jina" {
-						bound, e := svc.GetRerankModel("batch-b-owner", "jina-reranker-v3@"+fmt.Sprint(i)+"@Jina")
+						bound, e := svc.GetRerankModel(t.Context(), "batch-b-owner", "jina-reranker-v3@"+fmt.Sprint(i)+"@Jina")
 						if e != nil {
 							t.Fatal(e)
 						}

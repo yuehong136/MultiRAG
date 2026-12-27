@@ -339,7 +339,7 @@ func TestDocumentParseHTTPQueue(t *testing.T) {
 	}
 	want := map[string][][2]int64{pdf: {{0, 2}, {2, 3}}, table: {{0, 3000}, {3000, 3001}}, resume: {{0, 100000000}}}
 	for id, ranges := range want {
-		rows, err := dao.NewTaskDAO().GetByDocID(ctx, id)
+		rows, err := dao.NewTaskDAO().GetByDocID(ctx, dao.DB, id)
 		if err != nil {
 			t.Fatal(err)
 		}

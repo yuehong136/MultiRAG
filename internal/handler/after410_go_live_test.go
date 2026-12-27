@@ -579,7 +579,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 		if !strings.Contains(out, "0.8") || !strings.Contains(out, "0") {
 			t.Fatal(out)
 		}
-		bound, err := service.NewModelProviderService().GetRerankModel("a410-owner", "ranker@one@vllm")
+		bound, err := service.NewModelProviderService().GetRerankModel(t.Context(), "a410-owner", "ranker@one@vllm")
 		if err != nil {
 			t.Fatal(err)
 		}

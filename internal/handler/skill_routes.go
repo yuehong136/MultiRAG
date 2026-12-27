@@ -155,7 +155,7 @@ func (h *SkillSearchHandler) coreBoundary(c *gin.Context) {
 		return
 	}
 	defer conn.ExecContext(context.Background(), "SELECT pg_advisory_unlock(hashtextextended($1,0))", key)
-	row, e := dao.NewSkillSpaceDAO().GetByIDAnyStatus(space)
+	row, e := dao.NewSkillSpaceDAO().GetByIDAnyStatus(c.Request.Context(), dao.DB, space)
 	allowDeleting := c.Request.Method == "GET" && c.Param("space_id") != "" || c.Request.Method == "DELETE" && c.Param("space_id") != ""
 	if e != nil || row.TenantID != user.ID || row.Status == entity.SpaceStatusDeleted || (!allowDeleting && dao.CoreSpaceUnavailable(row)) {
 		c.AbortWithStatusJSON(404, gin.H{"code": 404, "message": "space not found", "data": nil})

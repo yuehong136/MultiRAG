@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -108,6 +110,20 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	}
 	svc := NewModelProviderService()
 	svc.providerManager = manager
+	const reranker = "BAAI/bge-reranker-v2-m3@fixture@SiliconFlow"
+	if _, err := svc.GetRerankModel(t.Context(), "tenant", reranker); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("unregistered tenant reached reranker: %v", err)
+	}
+	name := "doubao-seed-2-0-pro-260215@fixture@VolcEngine"
+	tenantName, tenantStatus := "fixture", "1"
+	if err := db.Create(&entity.Tenant{ID: "tenant", Name: &tenantName, LLMID: name, Status: &tenantStatus}).Error; err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := svc.GetRerankModel(canceled, "tenant", reranker); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled reranker: %v", err)
+	}
 	embedding, err := svc.GetEmbeddingModel(t.Context(), "tenant", "Qwen/Qwen3-Embedding-0.6B@fixture@SiliconFlow")
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +141,7 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	if err != nil || expression.VectorColumnName != "q_2_vec" || !reflect.DeepEqual(expression.EmbeddingData, queryVector) {
 		t.Fatalf("bound retrieval expression=%v error=%v", expression, err)
 	}
-	rerank, err := svc.GetRerankModel("tenant", "BAAI/bge-reranker-v2-m3@fixture@SiliconFlow")
+	rerank, err := svc.GetRerankModel(t.Context(), "tenant", reranker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +149,6 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(scores, []float64{0.8}) {
 		t.Fatalf("scores=%v, error=%v", scores, err)
 	}
-	name := "doubao-seed-2-0-pro-260215@fixture@VolcEngine"
 	chat, err := svc.GetChatModel(t.Context(), "tenant", name)
 	if err != nil {
 		t.Fatal(err)
@@ -149,10 +164,6 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	volcExpression, err := nlp.NewRetrievalService(nil).GetVector(t.Context(), "question", volcEmbedding, 7, 0.4)
 	if err != nil || volcExpression.VectorColumnName != "q_2_vec" || !reflect.DeepEqual(volcExpression.EmbeddingData, []float64{1, 2}) {
 		t.Fatalf("VolcEngine bound retrieval expression=%v error=%v", volcExpression, err)
-	}
-	tenantName, tenantStatus := "fixture", "1"
-	if err := db.Create(&entity.Tenant{ID: "tenant", Name: &tenantName, LLMID: name, Status: &tenantStatus}).Error; err != nil {
-		t.Fatal(err)
 	}
 	if _, err := svc.GetChatModel(t.Context(), "tenant", ""); err != nil {
 		t.Fatalf("default model: %v", err)
@@ -173,6 +184,11 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	}
 	if len(paths) != before {
 		t.Fatal("disabled model reached provider")
+	}
+	for _, id := range []string{"legacy", "custom"} {
+		if err := db.Create(&entity.Tenant{ID: id, Status: &tenantStatus}).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Legacy credentials and a custom URL remain callable after retiring the old factory.
 	legacyName, key, base, typ := "legacy-embedding", "fixture-key", server.URL+"/legacy", entity.ModelTypeEmbedding.String()

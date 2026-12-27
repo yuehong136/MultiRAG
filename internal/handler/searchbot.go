@@ -263,7 +263,7 @@ func (h *SearchbotHandler) SearchbotDetail(c *gin.Context) {
 		common.ResponseWithCodeData(c, code, nil, "Authentication error: API key is invalid!")
 		return
 	}
-	detail, err := h.searchSvc.GetSearchShareDetail(user.ID, ids[0])
+	detail, err := h.searchSvc.GetSearchShareDetail(c.Request.Context(), user.ID, ids[0])
 	if err != nil {
 		switch err.Error() {
 		case "has no permission for this operation":
