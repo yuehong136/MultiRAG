@@ -91,7 +91,7 @@ async def test_structure_links_source_chunks(monkeypatch: pytest.MonkeyPatch) ->
     assert chat.async_chat.await_count == 2 and "Mars" in chat.async_chat.await_args.args[0]
     graphs = [r for r in store.rows.values() if r["knowledge_graph_kwd"] == "graph"]
     assert len(graphs) == 1
-    assert {row["compile_kwd"] for row in store.rows.values()} == {"knowledge_graph"}
+    assert {row["compile_kwd"] for row in store.rows.values()} == {"hypergraph"}
     assert graphs[0]["compilation_template_kind_kwd"] == "knowledge_graph"
     assert graphs[0]["template_name"] == "Template"
     entity = json.loads(graphs[0]["content_with_weight"])["entities"][0]
@@ -113,18 +113,28 @@ async def test_page_index_grounds_compact_parent_and_child_summaries(monkeypatch
         {"type": "title", "name": "1.1 Visitors", "description": "130 visitors arrived in March 2024."},
     ]
     if language == "zh":
-        doc["chunks"][0]["content_with_weight"] = "# 第一章 接待情况\n## 第一节 访客\n2024 年 3 月，"
-        doc["chunks"].append({"id": "c2", "doc_id": "document", "content_with_weight": "展馆共接待访客 130 人。\n图注：停车场俯视图。"})
+        doc["chunks"][0]["content_with_weight"] = "# 第一章 接待情况\n## 第一节 访客\n2024 年 3 月，展馆共接待访客 130 人。"
+        doc["chunks"].append({"id": "c2", "doc_id": "document", "content_with_weight": "图注：停车场俯视图。"})
         nodes = [
             {"type": "title", "name": "第一章 接待情况", "description": "本章介绍 2024 年展馆的接待规模。"},
             {"type": "title", "name": "第一节 访客", "description": "2024 年 3 月展馆接待访客 130 人。"},
         ]
     edge = {"type": "include", "source": nodes[0]["name"], "target": nodes[1]["name"]}
-    chat = SimpleNamespace(llm_name="controlled", max_length=8192, async_chat=AsyncMock(side_effect=[json.dumps({"items": nodes}), json.dumps({"items": [edge]}), json.dumps({"duplicated": False})]))
+
+    async def reply(system: str, history: list[dict[str, Any]], **kwargs: Any) -> str:
+        if "duplicat" in system.casefold() and "Source Text" not in str(history):
+            return json.dumps({"duplicated": False})
+        if "停车场俯视图" in str(history):
+            return json.dumps({"items": []})
+        if "Known Entities" in system:
+            return json.dumps({"items": [edge]})
+        return json.dumps({"items": nodes})
+
+    chat = SimpleNamespace(llm_name="controlled", max_length=8192, async_chat=AsyncMock(side_effect=reply))
     store = CompilationStore("t", "kb", doc["chunks"], [])
     with store.activate():
         await worker.compile_structure(store, doc, {"id": "task", "language": language}, {"t": chat}, Embedding())
-    assert chat.async_chat.await_count == 3
+    assert chat.async_chat.await_count == (5 if language == "zh" else 3)
     prompt = chat.async_chat.await_args_list[0].args[0]
     assert all(
         text in prompt
@@ -132,15 +142,14 @@ async def test_page_index_grounds_compact_parent_and_child_summaries(monkeypatch
     )
     request = str(chat.async_chat.await_args_list[0].args[1])
     if language == "zh":
-        assert "第一节 访客" in request and "访客 130 人" in request and "停车场俯视图" in request
+        assert "第一节 访客" in request and "访客 130 人" in request and "停车场俯视图" not in request
+        assert any("停车场俯视图" in str(call.args[1]) and "第一节 访客" not in str(call.args[1]) for call in chat.async_chat.await_args_list)
         assert "image captions" in prompt and "Do not copy the child" in prompt
     else:
         assert "130 visitors" in request
-    assert nodes[1]["name"] in chat.async_chat.await_args_list[1].args[0]
+    assert any(nodes[1]["name"] in call.args[0] for call in chat.async_chat.await_args_list[1:])
     (graph,) = [json.loads(row["content_with_weight"]) for row in store.rows.values() if row["knowledge_graph_kwd"] == "graph"]
-    assert {entity["name"]: (entity["discription"], entity["source_chunk_ids"]) for entity in graph["entities"]} == {
-        node["name"]: (node["description"], [chunk["id"] for chunk in doc["chunks"]]) for node in nodes
-    }
+    assert {entity["name"]: (entity["discription"], entity["source_chunk_ids"]) for entity in graph["entities"]} == {node["name"]: (node["description"], ["c1"]) for node in nodes}
 
 
 async def test_page_index_preserves_unheaded_marker_without_hierarchy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -265,7 +274,7 @@ async def test_session_synthesis_is_template_scoped_and_cancellable(monkeypatch:
     with store.activate():
         await worker.compile_structure(store, doc, task, {t["id"]: chat for t in doc["templates"]}, Embedding())
         assert current_store() is store
-        assert {r["compile_kwd"] for r in store.rows.values()} == {"knowledge_graph", "artifact_page", "essence"}
+        assert {r["compile_kwd"] for r in store.rows.values()} == {"hypergraph", "artifact_page", "essence"}
         (article,) = [r for r in store.rows.values() if r["compile_kwd"] == "artifact_page"]
         assert article["slug_kwd"].startswith("topic/mars-") and article["compilation_template_ids"] == ["session_graph"]
         (summary,) = [r for r in store.rows.values() if r["compile_kwd"] == "essence"]
@@ -471,3 +480,17 @@ async def test_chain_timeout_retains_prepared_rows_and_drains_the_validator(monk
     with CompilationStore("t", "kb", [], []).activate():
         await runner.run_structure_compile_over_batches([item], None, "t", "kb", "doc", lambda: False)
     assert drained.is_set() and merge.await_count == 1 and merge.await_args.args[0] == rows
+
+
+@pytest.mark.parametrize(("groups", "expected"), [("  g  ", ["g"]), (["g", " g ", "h"], ["g", "h"]), ("", None), (["bad", 1], None), ([], None)])
+def test_compiler_group_input(groups: Any, expected: list[str] | None) -> None:
+    from core.flow.compiler.compiler import CompilerParam
+
+    params = CompilerParam()
+    params.update({"compilation_template_group_ids": groups, "llm_id": "controlled"})
+    if expected is None:
+        with pytest.raises(ValueError, match="nonempty compilation"):
+            params.check()
+    else:
+        params.check()
+        assert params.compilation_template_group_ids == expected

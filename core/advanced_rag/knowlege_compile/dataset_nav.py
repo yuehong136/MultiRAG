@@ -69,6 +69,20 @@ def _extract_root_summary_from_tree(tree: dict | None) -> str:
     return ""
 
 
+def page_index_summary(graph: Row) -> str:
+    """Keep the active document order, cap the prompt and discard placeholders."""
+    lines = []
+    for item in graph.get("entities") or []:
+        name = str(item.get("name") or "").strip()
+        if not name or name == "-1":
+            continue
+        body = str(item.get("description") or item.get("discription") or "").strip()
+        lines.append(f"{name}: {body}" if body and body != "-1" else name)
+        if len(lines) == 80:
+            break
+    return "\n".join(lines)
+
+
 def _vec_field(dim: int) -> str:
     return f"q_{dim}_vec"
 
@@ -82,11 +96,14 @@ async def _store_knn(tenant_id: str, kb_id: str, vec: list[float], vec_dim: int,
 
 
 async def _embed(embd_mdl: Any, text: str) -> list[float]:
-    (vec,) = await encode(embd_mdl, [text])
+    vectors = await encode(embd_mdl, [text])
+    if vectors is None or len(vectors) == 0 or vectors[0] is None:
+        return []
+    (vec,) = vectors
     result = [float(v) for v in vec]
-    if not any(result) or not all(map(math.isfinite, result)):
+    if not all(map(math.isfinite, result)):
         raise ValueError("Invalid navigation embedding")
-    return result
+    return result if any(result) else []
 
 
 def _make_nav_doc_row(kb_id: str, doc_id: str, summary: str, parent_kwd: str, depth_int: int, embedding: list[float]) -> Row:
@@ -105,7 +122,7 @@ def _make_nav_doc_row(kb_id: str, doc_id: str, summary: str, parent_kwd: str, de
         "content_with_weight": json.dumps({"type": "nav_doc", "description": summary}, ensure_ascii=False),
         "content_ltks": ltks,
         "content_sm_ltks": fine,
-        _vec_field(len(embedding)): embedding,
+        **({_vec_field(len(embedding)): embedding} if embedding else {}),
     }
 
 
@@ -127,7 +144,7 @@ def _make_nav_cluster_row(kb_id: str, name: str, description: str, parent_kwd: s
         "content_with_weight": json.dumps({"type": "nav_cluster", "description": description}, ensure_ascii=False),
         "content_ltks": ltks,
         "content_sm_ltks": fine,
-        _vec_field(len(embedding)): embedding,
+        **({_vec_field(len(embedding)): embedding} if embedding else {}),
     }
 
 
@@ -186,11 +203,15 @@ def search_dataset_nav(index: CompilationIndex, manifests: list[Row], query: str
             docs = [doc_id]
         else:
             continue
+        if kind == "nav_cluster" and name.startswith("navc_") and description.strip():
+            name = " ".join(description.split())[:48]
         hits.append({"type": kind, "doc_id": doc_id, "doc_ids": docs, "name": name, "description": description, "doc_count": len(docs), "score": score})
     return sorted(hits, key=lambda hit: -hit["score"])[:top_k]
 
 
 async def _find_best_cluster(tenant_id: str, kb_id: str, doc_embedding: list[float], vec_dim: int) -> tuple[str | None, str | None, float]:
+    if not vec_dim:
+        return None, None, 0.0
     condition = {"compile_kwd": _COMPILE_KWD, "type_kwd": "nav_cluster", "parent_kwd": "root"}
     best: Row | None = None
     visited: set[str] = set()
@@ -288,7 +309,7 @@ async def upsert_dataset_nav_doc(tenant_id: str, kb_id: str, doc_id: str, summar
         cluster = store.rows[_nav_cluster_id(kb_id, name)]
         old = _description(cluster)
         merged = await _llm_merge(chat_mdl, old, summary)
-        embedding = await _embed(embd_mdl, merged) if merged != old else cluster[_vec_field(dim)]
+        embedding = await _embed(embd_mdl, merged) if merged != old else cluster.get(_vec_field(dim), [])
         members = [*cluster["doc_ids_kwd"], doc_id]
         store.insert([_make_nav_cluster_row(kb_id, name, merged, cluster["parent_kwd"], cluster["depth_int"], members, embedding)], kb_id, kb_id)
         await _maybe_split_cluster(tenant_id, kb_id, name, embd_mdl, chat_mdl, dim)
@@ -322,7 +343,7 @@ async def _maybe_split_cluster(tenant_id: str, kb_id: str, cluster_name: str, em
     children = [r for r in store.rows.values() if r.get("parent_kwd") == cluster_name and r["compile_kwd"] == _COMPILE_KWD]
     if len(children) <= _MAX_FANOUT and sum(r["type_kwd"] == "nav_doc" for r in children) <= _MAX_DOCS_PER_CLUSTER:
         return
-    vectors = [r[_vec_field(dim)] for r in children]
+    vectors = [r.get(_vec_field(dim)) or [0.0] * dim for r in children]
     centroids = [vectors[0], vectors[len(vectors) // 2]]
     for _ in range(10):
         groups: list[list[int]] = [[], []]

@@ -153,7 +153,7 @@ async def saved_template_names(db: AsyncSession, tenant_id: str, template_ids: s
     return {identity: label for identity, label in await db.execute(query) if isinstance(identity, str) and isinstance(label, str) and label.strip()}
 
 
-def resolve_pipeline_templates(db: Session, tenant_id: str, groups: list[str], *, lock: bool = False) -> list[dict[str, Any]]:
+def resolve_pipeline_templates(db: Session, tenant_id: str, groups: str | list[str], *, lock: bool = False) -> list[dict[str, Any]]:
     templates = resolve_templates(db, tenant_id, {GROUP_FIELD: groups}, lock=lock)
     return [t for t in templates if t.get("id") and t.get("kind") and t["kind"] != "artifacts"]
 

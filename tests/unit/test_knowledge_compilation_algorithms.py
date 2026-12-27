@@ -143,9 +143,7 @@ async def test_model_pool_prioritizes_publication_and_releases_canceled_tickets(
 
 def _row(name: str, *, relation: str | None = None, vector: list[float] | None = None, template: str = "temp") -> dict[str, Any]:
     item = {"name": name} if relation is None else {"source": name, "target": relation}
-    return structure._struct_to_es_doc(
-        item, "hypergraph", "doc", [name + (relation or "")], vector or [1.0, 0.0], "relation" if relation else "entity", "source", "target", template, "knowledge_graph"
-    )
+    return structure._structure_row(item, "hypergraph", "doc", [name + (relation or "")], vector or [1.0, 0.0], "relation" if relation else "entity", "source", "target", template, "knowledge_graph")
 
 
 class _Vectors:
@@ -294,7 +292,15 @@ async def test_oversized_decision_does_not_truncate_or_remove_candidates(monkeyp
 
 @pytest.mark.parametrize(
     ("raw", "normalized"),
-    [("pageindex", "pageindex"), ("page_index", "page_index"), (" Page-Index ", "page_index"), (" KNOWLEDGE-GRAPH ", "knowledge_graph"), ("timeline", "timeline"), (" list ", "list")],
+    [
+        ("pageindex", "pageindex"),
+        ("page_index", "page_index"),
+        (" Page-Index ", "page_index"),
+        (" KNOWLEDGE-GRAPH ", "hypergraph"),
+        ("graph", "hypergraph"),
+        ("timeline", "timeline"),
+        (" list ", "list"),
+    ],
 )
 def test_template_kind_is_not_an_alias_for_timeline(raw: str, normalized: str) -> None:
     assert structure._struct_infer_type({"kind": raw}) == normalized
@@ -353,3 +359,29 @@ async def test_timeline_cleanup_uses_edges_beyond_the_first_page_and_rejects_par
                 await structure.cleanup_timeline_isolated_entities("tenant", "kb", "doc", "temp")
         assert await structure.cleanup_timeline_isolated_entities("tenant", "kb", "doc", "temp") == 999
         assert set(store.rows) == {rows[0]["id"], rows[-1]["id"], edge["id"], structure._struct_graph_row_id("doc", "timeline", "temp")}
+
+
+async def test_navigation_without_a_vector_and_stable_page_order() -> None:
+    store = CompilationStore("t", "kb", [], [])
+    with store.activate():
+        for key, value in (("a", []), ("b", np.array([])), ("c", [0.0, 0.0])):
+            embed = SimpleNamespace(encode=lambda *_args, v=value: ([v], 0))
+            await dataset_nav.upsert_dataset_nav_doc("t", "kb", key, "Grounded title", embed, object())
+        assert all(not any(name.startswith("q_") for name in row) for row in store.rows.values())
+        assert len(store.rows) == 6
+    assert not structure._struct_graph_relation({"source": "-1", "target": "A"})
+    assert not structure._struct_graph_entity({"name": " -1 "})
+    index = {
+        "entities": [
+            {"name": "old"},
+            {"name": "second", "source_chunk_ids": ["y"]},
+            {"name": "first", "source_chunk_ids": ["y", "x"]},
+            {"name": "other", "source_chunk_ids": ["z"]},
+            {"name": "first-part", "source_chunk_ids": ["x"]},
+        ]
+    }
+    structure.order_page_index(index, ["x", "y", "x"])
+    assert [row["name"] for row in index["entities"]] == ["first", "first-part", "second", "old", "other"]
+    assert dataset_nav.page_index_summary(index) == "first\nfirst-part\nsecond\nold\nother"
+    assert structure._struct_infer_type({"compile_type": "graph", "kind": "timeline"}) == "hypergraph"
+    assert structure._struct_infer_type({"kind": "timeline"}) == "timeline"
