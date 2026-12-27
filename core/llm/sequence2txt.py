@@ -265,7 +265,7 @@ class XinferenceSeq2txt(Base):
         self.model_name = model_name
         self.key = key
 
-    def transcription(self, audio: Any, language: str = "zh", prompt: str | None = None, response_format: str = "json", temperature: float = 0.7) -> tuple[str, int]:
+    def transcription(self, audio: Any, language: str = "zh", prompt: str | None = None, response_format: str = "json", temperature: float | None = None) -> tuple[str, int]:
         if isinstance(audio, str):
             with open(audio, "rb") as audio_file:
                 audio_data = audio_file.read()
@@ -274,7 +274,9 @@ class XinferenceSeq2txt(Base):
             audio_data = audio
             audio_file_name = "audio.wav"
 
-        payload = {"model": self.model_name, "language": language, "prompt": prompt, "response_format": response_format, "temperature": temperature}
+        payload: dict[str, Any] = {"model": self.model_name, "language": language, "prompt": prompt, "response_format": response_format}
+        if temperature is not None:
+            payload["temperature"] = temperature
 
         files = {"file": (audio_file_name, audio_data, "audio/wav")}
 

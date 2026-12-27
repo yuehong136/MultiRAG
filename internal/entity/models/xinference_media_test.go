@@ -200,3 +200,30 @@ func TestXinferenceMediaCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestXinferenceTemperatureIsOptIn(t *testing.T) {
+	for _, value := range []string{"", "0", "0.5"} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := r.ParseMultipartForm(1024); err != nil {
+				t.Error(err)
+				return
+			}
+			fields := r.MultipartForm.Value
+			if r.URL.Path != "/v1/audio/transcriptions" || r.FormValue("temperature") != value || (value == "" && fields["temperature"] != nil) || r.FormValue("language") != "zh" || r.FormValue("prompt") != "hint" || r.FormValue("model") != "local" {
+				t.Error("unexpected Xinference fields", fields)
+			}
+			fmt.Fprint(w, `{"text":"recorded"}`)
+		}))
+		t.Cleanup(server.Close)
+		driver := NewXinferenceModel(map[string]string{"default": server.URL}, URLSuffix{ASR: "v1/audio/transcriptions"})
+		params := map[string]any{}
+		if value != "" {
+			params["temperature"] = json.Number(value)
+		}
+		name := "local"
+		got, err := driver.TranscribeAudio(t.Context(), &name, []byte("RIFFsample"), nil, &ASRConfig{Language: []string{"zh"}, Prompt: "hint", Params: params}, nil)
+		if err != nil || got == nil || got.Text == nil || *got.Text != "recorded" {
+			t.Fatal(got, err)
+		}
+	}
+}
