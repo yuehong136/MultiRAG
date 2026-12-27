@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from api.apps.services import file_convert_service
 from api.db.db_models import Document, File, File2Document, Knowledgebase, Task, UserTenant
+from api.db.services.file_service import FileService
 from common import resources, settings
 from common.config_utils import CONFIGS
 from common.constants import RetCode
@@ -481,3 +482,27 @@ def test_file_link_authorization_before_background_side_effects(release_api: dic
         allow([source_file], [], "replace")
         assert storage.get_bytes(target, copied_key) is None
         evidence.update(verified_copy=True, download_after_original_removal=True, failed_copy_compensated=True)
+
+        # Removing the last document must not remove a file-manager upload.
+        with Session(env["engine"]) as db:
+            # DELETE also initializes the tenant's knowledge-base folder. Track
+            # that private fixture alongside the file being unlinked.
+            files.append(FileService.get_kb_folder(db, owner)["id"])
+            linked_docs = dict(db.execute(sa.select(Document.kb_id, Document.id).join(File2Document, File2Document.document_id == Document.id).where(File2Document.file_id == ids["leaf"])).all())
+        assert set(linked_docs) == {source, target}
+        for removed, dataset_id in enumerate((source, target), start=1):
+            doc_id = linked_docs[dataset_id]
+            response = env["client"].delete(
+                f"{env['base']}/api/v1/datasets/{dataset_id}/documents",
+                headers={"Authorization": f"Bearer {env['keys'][0]}"},
+                json={"ids": [doc_id]},
+                timeout=30,
+            )
+            assert response.status_code == 200 and response.json().get("code", response.json().get("retcode")) == 0, response.text
+            with Session(env["engine"]) as db:
+                assert db.get(Document, doc_id) is None
+                assert db.scalar(sa.select(sa.func.count()).select_from(File2Document).where(File2Document.file_id == ids["leaf"])) == 2 - removed
+                original = db.get_one(File, ids["leaf"])
+                assert (original.parent_id, original.location, original.name) == (ids["nested"], ids["leaf"], "leaf.txt")
+            assert storage.get_bytes(ids["nested"], ids["leaf"]) == b"owned source bytes"
+        evidence.update(manager_file_preserved_after_last_document=True)
