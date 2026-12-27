@@ -14,6 +14,7 @@ from sqlalchemy.orm import load_only
 from api.apps.restful_apis.file_commit_api import CommitRoute, success
 from api.db.db_models import CompilationRow as Row
 from api.db.db_models import Document, Knowledgebase, Task, get_async_db
+from api.db.services import wiki_sources
 from api.db.services.compilation_service import can_write_dataset, dataset, document_mark, page_payload, page_version
 from api.db.services.compilation_template_group_service import saved_template_names
 from api.db.services.compiled_navigation_service import delete_navigation, navigation_rows, revision_of
@@ -247,6 +248,25 @@ async def artifacts(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
     query = query.order_by(Row.payload["page_type_kwd"].astext, Row.payload["title_kwd"].astext, Row.id).offset((page - 1) * page_size).limit(page_size)
     return success({"total": total, "items": [page_payload(row, detail=False) for row in await _read(kb, list(await db.scalars(query)))]})
+
+
+@router.get("/artifacts/alteration")
+async def wiki_alteration(db: DB, kb: Read, user: User, response: Response) -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
+    docs = await db.scalars(select(Document).where(Document.kb_id == kb.id, Document.status == "1", Document.run == TaskStatus.DONE.value))
+    selected = await db.run_sync(wiki_sources.bindings, kb, list(docs), user=user)
+    query = select(Row.payload).where(*_scope(kb), Row.domain == "artifact", Row.kind == WIKI_PAGE_COMPILE_KWD).order_by(Row.id)
+    manifests = list(await db.scalars(query))
+    pages = [item for item in manifests if "source_doc_ids" in item]
+    historical = [item for item in manifests if "source_doc_ids" not in item and "parts" in item]
+    if historical:
+        try:
+            pages.extend(await _read(kb, historical))
+        except (KeyError, ValueError, RuntimeError) as exc:
+            raise CommitError(503, "Wiki source records unavailable") from exc
+    if not await dataset(db, kb.id, user) or (historical and manifests != list(await db.scalars(query))):
+        raise CommitError(409, "Wiki changed. Please refresh.")
+    return success(wiki_sources.alteration(set(selected), pages))
 
 
 @router.get("/artifacts/structure")
