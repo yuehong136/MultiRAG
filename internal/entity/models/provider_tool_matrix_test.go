@@ -150,3 +150,32 @@ func TestHostedToolsRejectIncompleteAndUnboundReplies(t *testing.T) {
 		}
 	}
 }
+
+func TestSparkToolRouteIsScopedToTheSelectedInstanceAndTurn(t *testing.T) {
+	const official = "https://spark-api-open.xf-yun.com"
+	const v1, v2, x2 = "v1/chat/completions", "v2/chat/completions", "x2/chat/completions"
+	cfg := &ChatConfig{Tools: []map[string]any{{"type": "function", "function": map[string]any{"name": "lookup"}}}}
+	result := Message{Role: "tool", ToolCallID: "one", Content: "ok"}
+	for _, tc := range []struct {
+		host, route, name string
+		config            *ChatConfig
+		history           []Message
+		want              string
+	}{
+		{official, v2, "spark-x", cfg, nil, x2},
+		{official, v2, "spark-x", nil, []Message{result}, x2},
+		{official, v2, "spark-x", nil, []Message{result, {Role: "user", Content: "new"}}, v2},
+		{official, v2, "spark-x", nil, nil, v2},
+		{official, v2, "Spark-Max", cfg, nil, v1},
+		{official, "custom", "spark-x", cfg, nil, "custom"},
+		{official + "/v2", v2, "spark-x", cfg, nil, v2},
+		{"https://private.invalid", v2, "spark-x", cfg, nil, v2},
+	} {
+		driver := NewXunFeiModel(map[string]string{"default": official, "active": tc.host}, URLSuffix{Chat: tc.route})
+		region := "active"
+		selected := driver.driverForModel(tc.name, tc.history, &APIConfig{Region: &region}, tc.config)
+		if selected.URLSuffix.Chat != tc.want || driver.URLSuffix.Chat != tc.route || selected.BaseURL["active"] != tc.host {
+			t.Fatalf("route=%s, original=%s, want=%s", selected.URLSuffix.Chat, driver.URLSuffix.Chat, tc.want)
+		}
+	}
+}
