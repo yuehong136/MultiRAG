@@ -394,3 +394,14 @@ def test_picture_chunk_uses_tenant_ocr_and_survives_transport_failure(http: tupl
     assert not calls
     with Session(engine) as reader:
         assert reader.scalars(sa.select(TenantModel.id)).all() == [model_id]
+
+    with Session(engine) as db:
+        instance_id = db.get(TenantModel, model_id).instance_id
+        db.get(TenantModelInstance, instance_id).status = "inactive"
+        db.commit()
+    for selector in (model_id, "0" * 32, "invalid", False):
+        assert picture._try_paddleocr_image("inactive.png", image.getvalue(), owner, {"layout_recognize": selector}, callback) == ""
+        assert not calls
+    with Session(engine) as reader:
+        assert reader.get(TenantModelInstance, instance_id).status == "inactive"
+        assert reader.get(TenantModel, model_id).status == "active"
