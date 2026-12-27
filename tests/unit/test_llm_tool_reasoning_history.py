@@ -108,7 +108,7 @@ def _check_history(requests: list[list[dict[str, Any]]], *, deepseek: bool, fail
 def test_sync_tool_loop_preserves_round_reasoning_and_protocol(stream: bool, deepseek: bool, alias: bool, fail: bool) -> None:
     model = (DeepSeekChat if deepseek else SyncBase)("fixture-key", "test-model", "http://fixture.invalid/v1", max_retries=0, max_rounds=2)
     session = _Session(fail=fail)
-    model.bind_tools(session, [{"type": "function", "function": {"name": "first"}}])
+    model.bind_tools(session, [{"type": "function", "function": {"name": name}} for name in ("first", "second", "third")])
     requests: list[list[dict[str, Any]]] = []
     responses = iter(
         [
@@ -149,7 +149,7 @@ async def test_async_tool_loop_preserves_round_reasoning_and_protocol(monkeypatc
     else:
         model = (_ReasoningBase if deepseek else chat.Base)("fixture-key", "test-model", "http://fixture.invalid/v1", max_retries=0, max_rounds=2)
     session = _Session(fail=fail)
-    model.bind_tools(session, [{"type": "function", "function": {"name": "first"}}])
+    model.bind_tools(session, [{"type": "function", "function": {"name": name}} for name in ("first", "second", "third")])
     requests: list[list[dict[str, Any]]] = []
     responses = iter(
         [
