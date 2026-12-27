@@ -20,7 +20,7 @@ and ``wiki.py`` (the MAP→REDUCE→PLAN→REFINE artifact pipeline) need the sa
 of plumbing: encode-through-LLMBundle, stable id minting, search-tokenizer
 pairs, order-preserving chunk-id unions, defensive LLMBundle validation, the
 ``chat_mdl.max_length * INPUT_UTILIZATION - prompt_overhead`` token-budget
-calculation, and thin ES I/O wrappers.
+calculation.
 
 Anything in this module is meant to be:
   - LLMBundle-aware but provider-agnostic;
@@ -186,119 +186,12 @@ def ensure_llm_bundle(mdl: Any, method: str, *, label: str = "model") -> Any:
 
 
 # ---------------------------------------------------------------------------
-# ES I/O wrappers
-# ---------------------------------------------------------------------------
-
-
-async def es_search(
-    select_fields: list[str],
-    condition: dict,
-    *,
-    tenant_id: str,
-    kb_ids: list[str],
-    match_expressions: list | None = None,
-    offset: int = 0,
-    limit: int = 1000,
-    label: str = "es_search",
-) -> dict:
-    """Thin wrapper around ``docStoreConn.search`` + ``get_fields``.
-
-    Returns ``{row_id: row_dict}``. Returns ``{}`` on failure (with a
-    logged exception). ``label`` is included in the failure log so each
-    call site is identifiable.
-    """
-    from common.doc_store.doc_store_base import OrderByExpr
-    from core.utils.compilation_store import current_store
-
-    store = current_store()
-    if len(kb_ids) != 1:
-        raise ValueError("Compilation searches require one dataset")
-    index = kb_ids[0]
-    try:
-        res = await thread_pool_exec(
-            store.search,
-            select_fields,
-            [],
-            condition,
-            match_expressions or [],
-            OrderByExpr(),
-            offset,
-            limit,
-            index,
-            kb_ids,
-        )
-        return store.get_fields(res, select_fields) or {}
-    except Exception:
-        logging.exception("%s failed (condition=%r)", label, condition)
-        return {}
-
-
-async def es_insert(
-    rows: list[dict],
-    tenant_id: str,
-    kb_id: str,
-    *,
-    label: str = "es_insert",
-) -> None:
-    """Bulk insert wrapped in ``thread_pool_exec``. Logs on failure."""
-    if not rows:
-        return
-    from core.utils.compilation_store import current_store
-
-    store = current_store()
-    index = kb_id
-    try:
-        await thread_pool_exec(store.insert, rows, index, kb_id)
-    except Exception:
-        logging.exception("%s failed (%d row(s))", label, len(rows))
-
-
-async def es_delete(
-    condition: dict,
-    tenant_id: str,
-    kb_id: str,
-    *,
-    label: str = "es_delete",
-) -> None:
-    """Bulk delete wrapped in ``thread_pool_exec``. Best-effort; logs on
-    failure (some callers rely on id-based upsert as a fallback)."""
-    from core.utils.compilation_store import current_store
-
-    store = current_store()
-    index = kb_id
-    try:
-        await thread_pool_exec(store.delete, condition, index, kb_id)
-    except Exception:
-        logging.debug("%s failed (condition=%r); caller may rely on id-upsert", label, condition)
-
-
-async def es_upsert_one(
-    filter_condition: dict,
-    row: dict,
-    tenant_id: str,
-    kb_id: str,
-    *,
-    label: str = "es_upsert_one",
-) -> None:
-    """Delete-by-filter then insert. Used when an in-place update would
-    require knowing the existing row's id and we'd rather drop+re-create.
-
-    Best-effort delete (failures are debug-logged) followed by the insert.
-    Set ``row["id"]`` to a stable value derived from the filter
-    (:func:`stable_row_id`) so id-based dedup at the connector catches any
-    race that bypasses the delete.
-    """
-    await es_delete(filter_condition, tenant_id, kb_id, label=f"{label}.delete")
-    await es_insert([row], tenant_id, kb_id, label=f"{label}.insert")
-
-
-# ---------------------------------------------------------------------------
 # Doc-vector field discovery
 # ---------------------------------------------------------------------------
 
 
 def find_vec_field(doc: dict) -> tuple[str | None, list | None]:
-    """Locate the ``q_<dim>_vec`` field on an ES doc dict. Returns
+    """Locate the ``q_<dim>_vec`` field on a document. Returns
     ``(field_name, vec)`` or ``(None, None)`` if the doc carries no
     embedding."""
     for k, v in doc.items():
@@ -920,10 +813,6 @@ __all__ = [
     "bulk_dedup_items",
     "encode",
     "ensure_llm_bundle",
-    "es_delete",
-    "es_insert",
-    "es_search",
-    "es_upsert_one",
     "find_vec_field",
     "make_input_budget",
     # New engines

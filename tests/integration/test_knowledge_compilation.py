@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from api.apps.deps import get_storage
 from api.apps.restful_apis import compilation_api, compilation_template_api, file_commit_api
-from api.db.db_models import CompilationRow, CompilationVersion, Document, Knowledgebase, Task, UserTenant, get_async_db
+from api.db.db_models import CompilationRow, CompilationTemplateGroup, CompilationVersion, Document, Knowledgebase, Task, UserTenant, get_async_db
 from api.db.joint_services import tenant_model_service
 from api.db.services import compilation_task_service as tasks
 from api.db.services.compilation_service import detach_compilation, restore_compilation
@@ -75,6 +75,17 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
     url = base + "/artifacts/concept/mars"
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            templates = (await client.get("/api/v1/compilation_templates/builtins")).json()["data"]
+            assert {item["kind"] for item in templates} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "artifacts", "session_graph", "session_essence"}
+            retired = {"name": "Blank", "kind": "empty", "config": {"kind": "empty"}}
+            assert (await client.post(groups, json={"name": "Former", "templates": [retired]})).json()["code"] != 0
+            legacy_group, legacy_child = uuid4().hex, uuid4().hex
+            with Session(env["engine"]) as db:
+                db.add(CompilationTemplateGroup(id=legacy_group, tenant_id=tenant, name="Legacy", scope="file", templates=[{**retired, "id": legacy_child}]))
+                db.commit()
+            retained = (await client.put(f"{groups}/{legacy_group}", json={"name": "Previous", "templates": [{**retired, "id": legacy_child}]})).json()["data"]
+            assert retained["templates"][0]["id"] == legacy_child and retained["templates"][0]["kind"] == "empty"
+            assert (await client.delete(f"{groups}/{legacy_group}")).json()["code"] == 0
             presets = (await client.get("/api/v1/compilation_templates/wiki_presets")).json()["data"]
             assert [row["id"] for row in presets] == ["brand", "engineering", "general", "market", "product", "user_interview"]
             preset = presets[1]
