@@ -563,11 +563,96 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	exerciseProviderVerification(t, svc, readback, request)
 	exerciseModelDeletion(t, svc, readback, request)
 	exerciseCatalogDeletionRace(t, svc, readback)
+	exerciseInstanceModelEdit(t, svc, readback, request, fixtures[0].URL+"/v1")
 	if err := pool.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := svc.ChatToModelWithMessages("vllm", "local-0", "Qwen/custom", "owner", []models.Message{{Role: "user", Content: "q"}}, &models.APIConfig{}, &models.ChatConfig{}, nil); err == nil {
 		t.Fatal("database failure became success")
+	}
+}
+
+// A shared catalog name must never replace the settings owned by an instance.
+func exerciseInstanceModelEdit(t *testing.T, svc *service.ModelProviderService, db *sql.DB, request func(string, string, string, map[string]any) (int, map[string]any), endpoint string) {
+	t.Helper()
+	if code, err := svc.AddModelProvider("Tongyi-Qianwen", "owner"); code != common.CodeSuccess || err != nil {
+		t.Fatalf("add provider for edit: %v %v", code, err)
+	}
+	const prefix = "/api/v1/providers/Tongyi-Qianwen/instances"
+	const model = "qwen3-vl-plus"
+	list := func(path string) map[string]any {
+		t.Helper()
+		_, result := request("GET", path, "owner", nil)
+		items, ok := result["data"].([]any)
+		if !ok {
+			t.Fatalf("model inventory: %v", result)
+		}
+		var found map[string]any
+		for _, item := range items {
+			row := item.(map[string]any)
+			if row["name"] == model {
+				if found != nil {
+					t.Fatal("duplicate registration")
+				}
+				found = row
+			}
+		}
+		if found == nil {
+			t.Fatal("catalog model not registered")
+		}
+		return found
+	}
+	var firstID string
+	for i, limit := range []int{8192, 0} {
+		name := fmt.Sprintf("edit-%d", i)
+		_, created := request("POST", prefix, "owner", map[string]any{"instance_name": name, "api_key": "controlled-test-key", "base_url": endpoint})
+		if created["code"] != float64(0) {
+			t.Fatalf("instance creation: %v", created)
+		}
+		path := prefix + "/" + name + "/models"
+		initial := list(path)
+		if initial["max_tokens"] != float64(256000) || initial["is_tools"] != true || initial["instance_name"] != name {
+			t.Fatalf("catalog defaults missing: %v", initial)
+		}
+		id, ok := initial["model_id"].(string)
+		if !ok || !models.IsRegisteredModelID(id) || id == firstID {
+			t.Fatalf("invalid model identity for %s", name)
+		}
+		if i == 0 {
+			firstID = id
+		}
+		payload := map[string]any{"model_id": id, "model_type": []string{"chat"}, "max_tokens": limit, "extra": map[string]bool{"is_tools": i == 1}}
+		_, saved := request("PATCH", path+"/"+model, "owner", payload)
+		if saved["code"] != float64(0) {
+			t.Fatalf("edit: %v", saved)
+		}
+		for _, row := range []map[string]any{saved["data"].(map[string]any), list(path)} {
+			if row["model_id"] != id || row["max_tokens"] != float64(limit) || row["is_tools"] != (i == 1) || !reflect.DeepEqual(row["model_types"], []any{"chat"}) {
+				t.Fatalf("edit lost during readback: %v", row)
+			}
+		}
+		payload["max_tokens"] = 12345
+		if _, foreign := request("PATCH", path+"/"+model, "other", payload); foreign["code"] == float64(0) {
+			t.Fatal("foreign edit allowed")
+		}
+		if i == 1 {
+			payload["model_id"] = firstID
+			if _, other := request("PATCH", path+"/"+model, "owner", payload); other["code"] == float64(0) {
+				t.Fatal("wrong instance accepted")
+			}
+		}
+	}
+	for i, limit := range []int{8192, 0} {
+		name := fmt.Sprintf("edit-%d", i)
+		row := list(prefix + "/" + name + "/models")
+		var raw string
+		if err := db.QueryRow("SELECT extra FROM tenant_model WHERE id=$1 AND model_name=$2", row["model_id"], model).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var extra map[string]any
+		if json.Unmarshal([]byte(raw), &extra) != nil || extra["max_tokens"] != float64(limit) || extra["is_tools"] != (i == 1) || row["max_tokens"] != extra["max_tokens"] || row["is_tools"] != extra["is_tools"] {
+			t.Fatal("edit or denial affected instance metadata")
+		}
 	}
 }
 
