@@ -74,10 +74,10 @@ type ListChatSessionsResponse struct {
 }
 
 // ListChatSessions lists chat sessions for a dialog
-func (s *ChatSessionService) ListChatSessions(userID string, dialogID string) (*ListChatSessionsResponse, error) {
+func (s *ChatSessionService) ListChatSessions(ctx context.Context, userID string, dialogID string) (*ListChatSessionsResponse, error) {
 	// Match Python REST's tenant-owned chat contract. Membership does not
 	// grant access to another tenant's private conversations.
-	exists, err := s.chatSessionDAO.CheckDialogExists(userID, dialogID)
+	exists, err := s.chatSessionDAO.CheckDialogExists(ctx, dao.DB, userID, dialogID)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +86,7 @@ func (s *ChatSessionService) ListChatSessions(userID string, dialogID string) (*
 	}
 
 	// List chat sessions
-	sessions, err := s.chatSessionDAO.ListByDialogID(dialogID)
+	sessions, err := s.chatSessionDAO.ListByDialogID(ctx, dao.DB, dialogID)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +127,7 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 			if dialog.TenantID != userID {
 				return nil, ErrChatSessionAccessDenied
 			}
-			session, err = s.createSessionForCompletion(chatID, dialog, userID, storeHistory)
+			session, err = s.createSessionForCompletion(ctx, chatID, dialog, userID, storeHistory)
 			if err != nil {
 				return nil, err
 			}
@@ -398,7 +398,7 @@ func (s *ChatSessionService) buildDefaultCompletionDialog(tenantID string) *enti
 }
 
 // createSessionForCompletion mirrors Python _create_session_for_completion.
-func (s *ChatSessionService) createSessionForCompletion(chatID string, dialog *entity.Chat, userID string, storeHistory bool) (*entity.ChatSession, error) {
+func (s *ChatSessionService) createSessionForCompletion(ctx context.Context, chatID string, dialog *entity.Chat, userID string, storeHistory bool) (*entity.ChatSession, error) {
 	// A comparison only needs a request-local history. Never advertise a
 	// session ID that a second request could try to resume.
 	var newID string
@@ -448,7 +448,7 @@ func (s *ChatSessionService) persistCompletion(ctx context.Context, actor string
 	if newSession {
 		session.Message, session.Reference = raw, refs
 		return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if _, err := s.ensureOwnedChat(tx.Clauses(clause.Locking{Strength: "SHARE"}), actor, session.DialogID); err != nil {
+			if _, err := s.ensureOwnedChat(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), actor, session.DialogID); err != nil {
 				return err
 			}
 			return tx.Create(session).Error
@@ -532,12 +532,12 @@ func truncateSessionName(name string) string {
 
 // Like the production chat API, session management is limited to the owner
 // of an active chat. Joining a tenant does not grant its private history.
-func (s *ChatSessionService) ensureOwnedChat(tx *gorm.DB, userID, chatID string) (*entity.Chat, error) {
+func (s *ChatSessionService) ensureOwnedChat(ctx context.Context, tx *gorm.DB, userID, chatID string) (*entity.Chat, error) {
 	if userID == "" || chatID == "" {
 		return nil, ErrChatSessionAccessDenied
 	}
 	var chat entity.Chat
-	err := tx.Where("id = ? AND tenant_id = ? AND status = ?", chatID, userID, "1").Take(&chat).Error
+	err := tx.WithContext(ctx).Where("id = ? AND tenant_id = ? AND status = ?", chatID, userID, "1").Take(&chat).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrChatSessionAccessDenied
 	}
@@ -599,7 +599,7 @@ func (s *ChatSessionService) sessionPayload(ctx context.Context, userID, chatID,
 	code := common.CodeServerError
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Keep the chat's active owner stable until the payload is read back.
-		chat, err := s.ensureOwnedChat(tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
+		chat, err := s.ensureOwnedChat(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
 		if errors.Is(err, ErrChatSessionAccessDenied) {
 			code = common.CodeAuthenticationError
 			return errors.New("No authorization.")
@@ -611,7 +611,7 @@ func (s *ChatSessionService) sessionPayload(ctx context.Context, userID, chatID,
 		if update {
 			query = tx.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
-		row, err := s.chatSessionDAO.GetBySessionIDAndChatID(query, sessionID, chatID)
+		row, err := s.chatSessionDAO.GetBySessionIDAndChatID(ctx, query, sessionID, chatID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			if !update {
 				// Differentiate a wrong owned chat from an absent session without
@@ -646,7 +646,7 @@ func (s *ChatSessionService) sessionPayload(ctx context.Context, userID, chatID,
 					code = common.CodeDataError
 					return errors.New("Session not found!")
 				}
-				row, err = s.chatSessionDAO.GetBySessionIDAndChatID(tx, sessionID, chatID)
+				row, err = s.chatSessionDAO.GetBySessionIDAndChatID(ctx, tx, sessionID, chatID)
 				if err != nil {
 					return err
 				}
@@ -779,7 +779,7 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, userID, chatID s
 	var payload *ChatSessionPayload
 	code := common.CodeServerError
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		dialog, err := s.ensureOwnedChat(tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
+		dialog, err := s.ensureOwnedChat(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
 		if errors.Is(err, ErrChatSessionAccessDenied) {
 			code = common.CodeAuthenticationError
 			return errors.New("No authorization.")
@@ -814,7 +814,7 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, userID, chatID s
 		if err := tx.Create(conv).Error; err != nil {
 			return err
 		}
-		row, err := s.chatSessionDAO.GetBySessionIDAndChatID(tx, conv.ID, chatID)
+		row, err := s.chatSessionDAO.GetBySessionIDAndChatID(ctx, tx, conv.ID, chatID)
 		if err != nil {
 			return err
 		}
@@ -828,7 +828,7 @@ func (s *ChatSessionService) CreateSession(ctx context.Context, userID, chatID s
 }
 
 func (s *ChatSessionService) DeleteSessions(ctx context.Context, userID, chatID string, req map[string]interface{}) (interface{}, string, common.ErrorCode, error) {
-	_, err := s.ensureOwnedChat(dao.DB.WithContext(ctx), userID, chatID)
+	_, err := s.ensureOwnedChat(ctx, dao.DB.WithContext(ctx), userID, chatID)
 	if err != nil && !errors.Is(err, ErrChatSessionAccessDenied) {
 		return nil, "", common.CodeServerError, err
 	}
@@ -854,7 +854,7 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, userID, chatID 
 	if !hasIDs || len(sessionIDs) == 0 {
 
 		if deleteAll {
-			sessions, err := s.chatSessionDAO.ListByDialogID(chatID)
+			sessions, err := s.chatSessionDAO.ListByDialogID(ctx, dao.DB, chatID)
 			if err != nil {
 				return nil, "", common.CodeServerError, err
 			}
@@ -880,10 +880,10 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, userID, chatID 
 			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "runtime-upload-cleanup:"+userID).Error; err != nil {
 				return err
 			}
-			if _, err := s.ensureOwnedChat(tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID); err != nil {
+			if _, err := s.ensureOwnedChat(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID); err != nil {
 				return err
 			}
-			row, err := s.chatSessionDAO.GetBySessionIDAndChatID(tx.Clauses(clause.Locking{Strength: "UPDATE"}), sid, chatID)
+			row, err := s.chatSessionDAO.GetBySessionIDAndChatID(ctx, tx.Clauses(clause.Locking{Strength: "UPDATE"}), sid, chatID)
 			if err != nil {
 				return err
 			}
@@ -1090,7 +1090,7 @@ func (s *ChatSessionService) mutateSessionMessage(ctx context.Context, userID, c
 	var undo bool
 	code := common.CodeServerError
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		_, err := s.ensureOwnedChat(tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
+		_, err := s.ensureOwnedChat(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), userID, chatID)
 		if errors.Is(err, ErrChatSessionAccessDenied) {
 			code = common.CodeAuthenticationError
 			return errors.New("No authorization.")
@@ -1098,7 +1098,7 @@ func (s *ChatSessionService) mutateSessionMessage(ctx context.Context, userID, c
 		if err != nil {
 			return err
 		}
-		row, err := s.chatSessionDAO.GetBySessionIDAndChatID(tx.Clauses(clause.Locking{Strength: "UPDATE"}), sessionID, chatID)
+		row, err := s.chatSessionDAO.GetBySessionIDAndChatID(ctx, tx.Clauses(clause.Locking{Strength: "UPDATE"}), sessionID, chatID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			code = common.CodeDataError
 			return errors.New("Session not found!")
@@ -1174,7 +1174,7 @@ func (s *ChatSessionService) mutateSessionMessage(ctx context.Context, userID, c
 		if result.RowsAffected != 1 {
 			return gorm.ErrRecordNotFound
 		}
-		row, err = s.chatSessionDAO.GetBySessionIDAndChatID(tx, sessionID, chatID)
+		row, err = s.chatSessionDAO.GetBySessionIDAndChatID(ctx, tx, sessionID, chatID)
 		if err != nil {
 			return err
 		}

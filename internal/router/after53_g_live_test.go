@@ -575,7 +575,7 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 			t.Fatal("missing key dates, or synthetic legacy dates")
 		}
 	}
-	token, err := service.NewSystemService().CreateAPIKey("owner", &service.CreateAPIKeyRequest{})
+	token, err := service.NewSystemService().CreateAPIKey(t.Context(), "owner", &service.CreateAPIKeyRequest{})
 	if err != nil || token.Beta == nil || len(*token.Beta) != 32 || strings.HasPrefix(strings.TrimPrefix(token.Token, "multirag-"), *token.Beta) {
 		t.Fatal("beta is not independent")
 	}

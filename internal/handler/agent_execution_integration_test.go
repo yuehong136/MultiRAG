@@ -380,7 +380,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 			}
 		}
 		for keyword, want := range map[string]int64{"中文": 2, "中文😃": 2, "50%_OFF": 1, "%": 1, "_": 1, "没有": 0} {
-			total, records, err := dao.NewChatSessionDAO().ListAgentSessions(t.Context(), dao.ListAgentSessionsParams{AgentID: id, UserID: owner, Page: 1, PageSize: 100, OrderBy: "id", Keywords: keyword})
+			total, records, err := dao.NewChatSessionDAO().ListAgentSessions(t.Context(), dao.DB, dao.ListAgentSessionsParams{AgentID: id, UserID: owner, Page: 1, PageSize: 100, OrderBy: "id", Keywords: keyword})
 			if err != nil || int64(len(records)) != want || total != want {
 				t.Fatalf("keyword %q records=%d total=%d want=%d err=%v", keyword, len(records), total, want, err)
 			}

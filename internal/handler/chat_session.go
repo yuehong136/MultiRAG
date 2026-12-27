@@ -63,7 +63,7 @@ func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 
 	dialogID := c.Param("chat_id")
 	// Call service to list chat sessions
-	result, err := h.chatSessionService.ListChatSessions(userID, dialogID)
+	result, err := h.chatSessionService.ListChatSessions(c.Request.Context(), userID, dialogID)
 	if err != nil {
 		// Check if it's an authorization error
 		if err.Error() == "Only owner of dialog authorized for this operation" {

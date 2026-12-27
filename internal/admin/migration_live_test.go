@@ -75,21 +75,21 @@ func TestExplicitMigrationScratchPostgres(t *testing.T) {
 
 	const tableCount = "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')"
 	assertCount(tableCount, 0)
-	if err := dao.InitDB(false); err == nil || !strings.Contains(err.Error(), "seed canvas templates") {
+	if err := dao.InitDB(t.Context(), false); err == nil || !strings.Contains(err.Error(), "seed canvas templates") {
 		t.Fatalf("startup should report missing template table: %v", err)
 	}
 	closePool()
 	assertCount(tableCount, 0)
 	exec("CREATE SCHEMA python_owned")
 	exec("CREATE TABLE python_owned.alembic_version (version_num varchar(32))")
-	if err := dao.InitDB(true); err == nil || !strings.Contains(err.Error(), "independent Go database") {
+	if err := dao.InitDB(t.Context(), true); err == nil || !strings.Contains(err.Error(), "independent Go database") {
 		t.Fatalf("migration must reject a Python-managed database: %v", err)
 	}
 	closePool()
 	assertCount(tableCount, 1)
 	exec("DROP TABLE python_owned.alembic_version")
 	exec("DROP SCHEMA python_owned")
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
 	if err := dao.CheckSkillCore(dao.DB); err != nil {
@@ -100,7 +100,7 @@ func TestExplicitMigrationScratchPostgres(t *testing.T) {
 	// A normal restart restores built-in templates, but never repairs missing DDL.
 	exec("DELETE FROM t_ai_canvas_templates")
 	exec("DROP INDEX go_skill_space_name")
-	if err := dao.InitDB(false); err != nil {
+	if err := dao.InitDB(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
 	files, err := filepath.Glob("agent/templates/*.json")
@@ -116,7 +116,7 @@ func TestExplicitMigrationScratchPostgres(t *testing.T) {
 	closePool()
 
 	// The explicit upgrade path can be run again and repairs the missing index.
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
 	defer closePool()
@@ -135,12 +135,12 @@ func verifyTokenPersistence(t *testing.T, read *sql.DB) {
 	if err := dao.DB.Create(&entity.UserTenant{ID: "membership", UserID: user.ID, TenantID: "tenant", Role: "owner", Status: &active}).Error; err != nil {
 		t.Fatal(err)
 	}
-	adminKey, err := NewService().GenerateUserAPIToken(user.Email)
+	adminKey, err := NewService().GenerateUserAPIToken(t.Context(), user.Email)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sys := service.NewSystemService()
-	key, err := sys.CreateAPIKey("tenant", &service.CreateAPIKeyRequest{})
+	key, err := sys.CreateAPIKey(t.Context(), "tenant", &service.CreateAPIKeyRequest{})
 	if err != nil || key.Beta == nil {
 		t.Fatal("API key generation failed", err)
 	}
@@ -156,7 +156,7 @@ func verifyTokenPersistence(t *testing.T, read *sql.DB) {
 	if _, err := read.Exec("UPDATE t_ai_api_tokens SET beta=NULL WHERE token=$1", key.Token); err != nil {
 		t.Fatal("legacy fixture failed")
 	}
-	rows, err := sys.ListAPIKeys("tenant")
+	rows, err := sys.ListAPIKeys(t.Context(), "tenant")
 	if err != nil || len(rows) != 2 {
 		t.Fatal("token list failed")
 	}

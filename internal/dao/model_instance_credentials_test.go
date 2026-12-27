@@ -25,7 +25,7 @@ func checkModelInstanceCredentialMigration(t *testing.T, db *gorm.DB) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := migrateModelInstanceCredentials(db); err != nil {
+		if err := migrateModelInstanceCredentials(t.Context(), db); err != nil {
 			t.Fatal("old schema/idempotent upgrade", err)
 		}
 	}
@@ -47,7 +47,7 @@ func checkModelInstanceCredentialMigration(t *testing.T, db *gorm.DB) {
 	if err := db.AutoMigrate(model); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrateModelInstanceCredentials(db); err != nil {
+	if err := migrateModelInstanceCredentials(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
 	if db.Migrator().HasIndex(model, "idx_tenant_model_instance_api_key") || db.Migrator().HasIndex(model, "idx_tenant_model_instance_api_key_nonempty") || !db.Migrator().HasIndex(model, "idx_tenant_model_instance_provider_name") {

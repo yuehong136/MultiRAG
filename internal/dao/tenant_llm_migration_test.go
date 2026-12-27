@@ -36,7 +36,7 @@ func TestTenantLLMPrimaryKeyAndCredentialMigration(t *testing.T) {
 			defer execute("DROP TABLE t_ai_tenant_llms")
 			execute("INSERT INTO t_ai_tenant_llms ("+fields+"tenant_id,llm_factory,llm_name,api_key) VALUES ("+values+"'owner','vendor','old',?)", strings.Repeat("k", 8192))
 			execute("CREATE INDEX idx_tenant_llm_unique ON t_ai_tenant_llms (tenant_id)")
-			if err := migrateTenantLLMPrimaryKey(db); err == nil || !strings.Contains(err.Error(), "does not enforce") {
+			if err := migrateTenantLLMPrimaryKey(t.Context(), db); err == nil || !strings.Contains(err.Error(), "does not enforce") {
 				t.Fatal("nonunique index accepted", err)
 			}
 			if db.Migrator().HasColumn(table, "id") != existing {
@@ -46,10 +46,10 @@ func TestTenantLLMPrimaryKeyAndCredentialMigration(t *testing.T) {
 				t.Fatal(err)
 			}
 			for range 2 {
-				if err := migrateTenantLLMPrimaryKey(db); err != nil {
+				if err := migrateTenantLLMPrimaryKey(t.Context(), db); err != nil {
 					t.Fatal(err)
 				}
-				if err := migrateTenantModelKey(db); err != nil {
+				if err := migrateTenantModelKey(t.Context(), db); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -76,14 +76,14 @@ func TestTenantLLMPrimaryKeyAndCredentialMigration(t *testing.T) {
 	execute("CREATE TABLE t_ai_tenant_llms (id BIGINT,tenant_id VARCHAR(32),llm_factory VARCHAR(128),llm_name VARCHAR(128),api_key TEXT, PRIMARY KEY (tenant_id,llm_factory,llm_name))")
 	defer execute("DROP TABLE t_ai_tenant_llms")
 	execute("INSERT INTO t_ai_tenant_llms VALUES (7,'owner','vendor','first',?), (7,'owner','vendor','second',NULL)", strings.Repeat("x", 8193))
-	if err := migrateTenantLLMPrimaryKey(db); err == nil {
+	if err := migrateTenantLLMPrimaryKey(t.Context(), db); err == nil {
 		t.Fatal("duplicate primary IDs accepted")
 	}
 	if db.Migrator().HasIndex(table, "idx_tenant_llm_unique") {
 		t.Fatal("partial index after failure")
 	}
 	var count, size int
-	if !IsPostgres() && migrateTenantModelKey(db) == nil {
+	if !IsPostgres() && migrateTenantModelKey(t.Context(), db) == nil {
 		t.Fatal("oversized key would be truncated")
 	}
 	if err := reader.QueryRow("SELECT COUNT(*),MAX(CHAR_LENGTH(api_key)) FROM t_ai_tenant_llms WHERE id=7").Scan(&count, &size); err != nil || count != 2 || size != 8193 {
@@ -100,7 +100,7 @@ func TestTenantLLMStartupMigration(t *testing.T) {
 		t.Fatal("scratch table exists")
 	}
 	defer db.Exec("DROP TABLE IF EXISTS t_ai_tenant_llms")
-	if err := autoMigrateSafely(db, &entity.TenantLLM{}); err != nil {
+	if err := autoMigrateSafely(t.Context(), db, &entity.TenantLLM{}); err != nil {
 		t.Fatal(err)
 	}
 	if !IsPostgres() {
@@ -111,7 +111,7 @@ func TestTenantLLMStartupMigration(t *testing.T) {
 		if err := db.Create(&entity.TenantLLM{TenantID: "test", LLMFactory: "vendor", APIKey: &long}).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := autoMigrateSafely(db, &entity.TenantLLM{}); err == nil || !strings.Contains(err.Error(), "exceeds 8192") {
+		if err := autoMigrateSafely(t.Context(), db, &entity.TenantLLM{}); err == nil || !strings.Contains(err.Error(), "exceeds 8192") {
 			t.Fatal("missing preflight", err)
 		}
 		var size int
@@ -123,7 +123,7 @@ func TestTenantLLMStartupMigration(t *testing.T) {
 		}
 	}
 	for range 2 {
-		if err := autoMigrateSafely(db, &entity.TenantLLM{}); err != nil {
+		if err := autoMigrateSafely(t.Context(), db, &entity.TenantLLM{}); err != nil {
 			t.Fatal(err)
 		}
 		if !IsPostgres() {

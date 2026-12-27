@@ -48,11 +48,11 @@ func TestSeedCanvasTemplatesRetiresOnlyKnownBuiltins(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := seedCanvasTemplates(db, dir); err != nil {
+	if err := seedCanvasTemplates(t.Context(), db, dir); err != nil {
 		t.Fatal(err)
 	}
 	write("current.json", `{"id":"current","title":{"en":"second"},"dsl":{}}`)
-	if err := seedCanvasTemplates(db, dir); err != nil {
+	if err := seedCanvasTemplates(t.Context(), db, dir); err != nil {
 		t.Fatal(err)
 	}
 	var rows []entity.CanvasTemplate
@@ -64,7 +64,7 @@ func TestSeedCanvasTemplatesRetiresOnlyKnownBuiltins(t *testing.T) {
 	}
 	write("current.json", `{"id":"current","title":{"en":"broken"},"dsl":{}}`)
 	write("../retired_templates.json", `[{"id":"local"}]`)
-	if err := seedCanvasTemplates(db, dir); err == nil {
+	if err := seedCanvasTemplates(t.Context(), db, dir); err == nil {
 		t.Fatal("invalid retired identity accepted")
 	}
 	var current entity.CanvasTemplate

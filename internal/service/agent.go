@@ -82,7 +82,7 @@ func (s *AgentService) ListTemplates(ctx context.Context, userID string) ([]*ent
 	if userID == "" {
 		return nil, common.CodeAuthenticationError, fmt.Errorf("No authorization.")
 	}
-	rows, err := dao.NewCanvasTemplateDAO().GetAll(ctx)
+	rows, err := dao.NewCanvasTemplateDAO().GetAll(ctx, dao.DB)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to list agent templates.")
 	}
@@ -598,7 +598,7 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, actorID, agentID s
 	}
 	sessionDAO := dao.NewChatSessionDAO()
 	if req.ExpUserID != "" {
-		rows, err := sessionDAO.ListAgentSessionNames(ctx, agentID, req.ExpUserID)
+		rows, err := sessionDAO.ListAgentSessionNames(ctx, dao.DB, agentID, req.ExpUserID)
 		if err != nil {
 			return nil, common.CodeServerError, fmt.Errorf("Unable to list agent sessions.")
 		}
@@ -608,7 +608,7 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, actorID, agentID s
 		}
 		return &ListAgentSessionsResponse{Sessions: items, Total: int64(len(items))}, common.CodeSuccess, nil
 	}
-	total, rows, err := sessionDAO.ListAgentSessions(ctx, dao.ListAgentSessionsParams{AgentID: agentID, Page: req.Page, PageSize: req.PageSize, OrderBy: req.OrderBy, Desc: req.Desc, SessionID: req.SessionID, UserID: req.UserID, Keywords: req.Keywords, IncludeDSL: req.IncludeDSL, FromDate: from, ToDate: to})
+	total, rows, err := sessionDAO.ListAgentSessions(ctx, dao.DB, dao.ListAgentSessionsParams{AgentID: agentID, Page: req.Page, PageSize: req.PageSize, OrderBy: req.OrderBy, Desc: req.Desc, SessionID: req.SessionID, UserID: req.UserID, Keywords: req.Keywords, IncludeDSL: req.IncludeDSL, FromDate: from, ToDate: to})
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to list agent sessions.")
 	}
@@ -630,7 +630,7 @@ func (s *AgentService) GetAgentSession(ctx context.Context, actorID, agentID, se
 	if _, code, err := s.requireCanvasAccess(ctx, actorID, agentID); err != nil {
 		return nil, code, err
 	}
-	row, err := dao.NewAPI4ConversationDAO().GetBySessionID(ctx, sessionID, agentID)
+	row, err := dao.NewAPI4ConversationDAO().GetBySessionID(ctx, dao.DB, sessionID, agentID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeNotFound, fmt.Errorf("Agent session not found.")
 	}
@@ -651,7 +651,7 @@ func (s *AgentService) DeleteAgentSessionItem(ctx context.Context, actorID, agen
 	if _, code, err := s.requireCanvasAccess(ctx, actorID, agentID); err != nil {
 		return false, code, err
 	}
-	rows, err := dao.NewAPI4ConversationDAO().DeleteBySessionIDAndAgentID(ctx, sessionID, agentID)
+	rows, err := dao.NewAPI4ConversationDAO().DeleteBySessionIDAndAgentID(ctx, dao.DB, sessionID, agentID)
 	if err != nil {
 		return false, common.CodeServerError, fmt.Errorf("Unable to delete agent session.")
 	}

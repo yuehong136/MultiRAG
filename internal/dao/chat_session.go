@@ -42,9 +42,9 @@ func NewChatSessionDAO() *ChatSessionDAO {
 }
 
 // GetByID gets chat session by ID
-func (dao *ChatSessionDAO) GetByID(id string) (*entity.ChatSession, error) {
+func (dao *ChatSessionDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.ChatSession, error) {
 	var conv entity.ChatSession
-	err := DB.Where("id = ?", id).First(&conv).Error
+	err := db.WithContext(ctx).Where("id = ?", id).First(&conv).Error
 	if err != nil {
 		return nil, err
 	}
@@ -52,12 +52,12 @@ func (dao *ChatSessionDAO) GetByID(id string) (*entity.ChatSession, error) {
 }
 
 // Create creates a new chat session
-func (dao *ChatSessionDAO) Create(conv *entity.ChatSession) error {
-	return DB.Create(conv).Error
+func (dao *ChatSessionDAO) Create(ctx context.Context, db *gorm.DB, conv *entity.ChatSession) error {
+	return db.WithContext(ctx).Create(conv).Error
 }
 
 // UpdateByID updates a chat session by ID
-func (dao *ChatSessionDAO) UpdateByID(id string, updates map[string]interface{}) error {
+func (dao *ChatSessionDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
 	if updates == nil {
 		updates = make(map[string]interface{})
 	}
@@ -66,13 +66,13 @@ func (dao *ChatSessionDAO) UpdateByID(id string, updates map[string]interface{})
 	updates["update_time"] = now.UnixMilli()
 	updates["update_date"] = now.Truncate(time.Second)
 
-	result := DB.Session(&gorm.Session{SkipHooks: true}).Model(&entity.ChatSession{}).Where("id = ?", id).Updates(updates)
+	result := db.WithContext(ctx).Session(&gorm.Session{SkipHooks: true}).Model(&entity.ChatSession{}).Where("id = ?", id).Updates(updates)
 	if result.Error != nil {
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
 		var count int64
-		if err := DB.Model(&entity.ChatSession{}).Where("id = ?", id).Count(&count).Error; err != nil {
+		if err := db.WithContext(ctx).Model(&entity.ChatSession{}).Where("id = ?", id).Count(&count).Error; err != nil {
 			return err
 		}
 		if count == 0 {
@@ -83,23 +83,23 @@ func (dao *ChatSessionDAO) UpdateByID(id string, updates map[string]interface{})
 }
 
 // DeleteByID deletes a chat session by ID (hard delete)
-func (dao *ChatSessionDAO) DeleteByID(id string) error {
-	return DB.Where("id = ?", id).Delete(&entity.ChatSession{}).Error
+func (dao *ChatSessionDAO) DeleteByID(ctx context.Context, db *gorm.DB, id string) error {
+	return db.WithContext(ctx).Where("id = ?", id).Delete(&entity.ChatSession{}).Error
 }
 
 // ListByDialogID lists chat sessions by dialog ID
-func (dao *ChatSessionDAO) ListByDialogID(dialogID string) ([]*entity.ChatSession, error) {
+func (dao *ChatSessionDAO) ListByDialogID(ctx context.Context, db *gorm.DB, dialogID string) ([]*entity.ChatSession, error) {
 	var convs []*entity.ChatSession
-	err := DB.Where("dialog_id = ?", dialogID).
+	err := db.WithContext(ctx).Where("dialog_id = ?", dialogID).
 		Order("create_time DESC").
 		Find(&convs).Error
 	return convs, err
 }
 
 // CheckDialogExists checks if a dialog exists with given tenant_id and dialog_id
-func (dao *ChatSessionDAO) CheckDialogExists(tenantID, dialogID string) (bool, error) {
+func (dao *ChatSessionDAO) CheckDialogExists(ctx context.Context, db *gorm.DB, tenantID, dialogID string) (bool, error) {
 	var count int64
-	err := DB.Model(&entity.Chat{}).
+	err := db.WithContext(ctx).Model(&entity.Chat{}).
 		Where("tenant_id = ? AND id = ? AND status = ?", tenantID, dialogID, common.StatusDialogValid).
 		Count(&count).Error
 	if err != nil {
@@ -109,9 +109,9 @@ func (dao *ChatSessionDAO) CheckDialogExists(tenantID, dialogID string) (bool, e
 }
 
 // GetDialogByID gets dialog by ID
-func (dao *ChatSessionDAO) GetDialogByID(dialogID string) (*entity.Chat, error) {
+func (dao *ChatSessionDAO) GetDialogByID(ctx context.Context, db *gorm.DB, dialogID string) (*entity.Chat, error) {
 	var dialog entity.Chat
-	err := DB.Where("id = ? AND status = ?", dialogID, common.StatusDialogValid).First(&dialog).Error
+	err := db.WithContext(ctx).Where("id = ? AND status = ?", dialogID, common.StatusDialogValid).First(&dialog).Error
 	if err != nil {
 		return nil, err
 	}
@@ -119,10 +119,10 @@ func (dao *ChatSessionDAO) GetDialogByID(dialogID string) (*entity.Chat, error) 
 }
 
 // GetBotDialog verifies tenant status for both JWT and beta requests.
-func (dao *ChatSessionDAO) GetBotDialog(ctx context.Context, tenantID, dialogID string) (*entity.Chat, error) {
+func (dao *ChatSessionDAO) GetBotDialog(ctx context.Context, db *gorm.DB, tenantID, dialogID string) (*entity.Chat, error) {
 	var dialog entity.Chat
-	active := DB.Model(&entity.Tenant{}).Select("id").Where("id=? AND status=?", tenantID, "1")
-	err := DB.WithContext(ctx).Where("id=? AND tenant_id IN (?) AND status=?", dialogID, active, common.StatusDialogValid).Take(&dialog).Error
+	active := db.WithContext(ctx).Model(&entity.Tenant{}).Select("id").Where("id=? AND status=?", tenantID, "1")
+	err := db.WithContext(ctx).Where("id=? AND tenant_id IN (?) AND status=?", dialogID, active, common.StatusDialogValid).Take(&dialog).Error
 	if err != nil {
 		return nil, err
 	}
@@ -130,11 +130,11 @@ func (dao *ChatSessionDAO) GetBotDialog(ctx context.Context, tenantID, dialogID 
 }
 
 // DeleteByDialogIDs deletes chat sessions by dialog IDs (hard delete)
-func (dao *ChatSessionDAO) DeleteByDialogIDs(dialogIDs []string) (int64, error) {
+func (dao *ChatSessionDAO) DeleteByDialogIDs(ctx context.Context, db *gorm.DB, dialogIDs []string) (int64, error) {
 	if len(dialogIDs) == 0 {
 		return 0, nil
 	}
-	result := DB.Unscoped().Where("dialog_id IN ?", dialogIDs).Delete(&entity.ChatSession{})
+	result := db.WithContext(ctx).Unscoped().Where("dialog_id IN ?", dialogIDs).Delete(&entity.ChatSession{})
 	return result.RowsAffected, result.Error
 }
 
@@ -169,9 +169,9 @@ type AgentSessionName struct {
 	Name *string `json:"name"`
 }
 
-func (d *ChatSessionDAO) ListAgentSessionNames(ctx context.Context, agentID, expUserID string) ([]AgentSessionName, error) {
+func (d *ChatSessionDAO) ListAgentSessionNames(ctx context.Context, db *gorm.DB, agentID, expUserID string) ([]AgentSessionName, error) {
 	rows := []AgentSessionName{}
-	err := DB.WithContext(ctx).Model(&entity.API4Conversation{}).Select("id", "name").
+	err := db.WithContext(ctx).Model(&entity.API4Conversation{}).Select("id", "name").
 		Where("dialog_id = ? AND source = ? AND exp_user_id = ?", agentID, "agent", expUserID).
 		Order("create_date DESC").Order("id DESC").Find(&rows).Error
 	return rows, err
@@ -209,14 +209,14 @@ func agentSessionSearchTerms(keywords string) []string {
 	return terms
 }
 
-func (d *ChatSessionDAO) ListAgentSessions(ctx context.Context, params ListAgentSessionsParams) (int64, []*AgentSession, error) {
+func (d *ChatSessionDAO) ListAgentSessions(ctx context.Context, db *gorm.DB, params ListAgentSessionsParams) (int64, []*AgentSession, error) {
 	if err := ValidateAgentSessionPagination(params.Page, params.PageSize); err != nil {
 		return 0, nil, err
 	}
 	if !ValidAgentSessionOrderBy(params.OrderBy) {
 		return 0, nil, fmt.Errorf("invalid orderby")
 	}
-	query := DB.WithContext(ctx).Model(&entity.API4Conversation{}).Where("dialog_id = ? AND source = ?", params.AgentID, "agent")
+	query := db.WithContext(ctx).Model(&entity.API4Conversation{}).Where("dialog_id = ? AND source = ?", params.AgentID, "agent")
 	if params.SessionID != "" {
 		query = query.Where("id = ?", params.SessionID)
 	}
@@ -270,9 +270,9 @@ func (d *ChatSessionDAO) ListAgentSessions(ctx context.Context, params ListAgent
 
 // GetBySessionIDAndChatID uses the caller's transaction so that ownership,
 // scoped lookup and a possible rename are performed under the same locks.
-func (d *ChatSessionDAO) GetBySessionIDAndChatID(tx *gorm.DB, sessionID, chatID string) (*entity.ChatSession, error) {
+func (d *ChatSessionDAO) GetBySessionIDAndChatID(ctx context.Context, tx *gorm.DB, sessionID, chatID string) (*entity.ChatSession, error) {
 	var row entity.ChatSession
-	if err := tx.Where("id=? AND dialog_id=?", sessionID, chatID).Take(&row).Error; err != nil {
+	if err := tx.WithContext(ctx).Where("id=? AND dialog_id=?", sessionID, chatID).Take(&row).Error; err != nil {
 		return nil, err
 	}
 	return &row, nil

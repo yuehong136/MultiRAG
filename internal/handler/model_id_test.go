@@ -432,11 +432,11 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 		chats := service.NewChatService()
-		chat, code, err := chats.Create("owner", map[string]any{"name": "default-chat", "tenant_llm_id": "102"})
+		chat, code, err := chats.Create(t.Context(), "owner", map[string]any{"name": "default-chat", "tenant_llm_id": "102"})
 		if err != nil || code != common.CodeSuccess || chat["llm_id"] != multiID {
 			t.Fatal("chat default identity", chat, err)
 		}
-		if _, err := chats.PatchChat("owner", chat["id"].(string), map[string]any{"llm_id": byName}); err != nil {
+		if _, err := chats.PatchChat(t.Context(), "owner", chat["id"].(string), map[string]any{"llm_id": byName}); err != nil {
 			t.Fatal("chat named selection", err)
 		}
 		datasets := datasetsvc.NewDatasetService()
@@ -478,7 +478,7 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 		if _, err := svc.GetEmbeddingModelByIDWithContext(t.Context(), "owner", multiID); err == nil {
 			t.Fatal("disabled model accepted")
 		}
-		if _, _, err := chats.Create("owner", map[string]any{"name": "disabled"}); err == nil {
+		if _, _, err := chats.Create(t.Context(), "owner", map[string]any{"name": "disabled"}); err == nil {
 			t.Fatal("disabled chat default accepted")
 		}
 		if _, err := service.NewMemoryService().CreateMemory("owner", &service.CreateMemoryRequest{Name: "disabled", MemoryType: []string{"semantic"}, LLMID: byName, EmbdID: multiID}); err == nil {

@@ -69,9 +69,9 @@ func ownerDisplayName(nickname, tenantID string) string {
 }
 
 // ListChats list chats for a user
-func (s *ChatService) ListChats(userID, status, keywords string, page, pageSize int, orderBy string, desc bool, ownerIDs []string) (*ListChatsResponse, error) {
+func (s *ChatService) ListChats(ctx context.Context, userID, status, keywords string, page, pageSize int, orderBy string, desc bool, ownerIDs []string) (*ListChatsResponse, error) {
 	// Resolve membership in the same SQL scope used by count and pagination.
-	chats, total, err := s.chatDAO.ListByTenantIDs(ownerIDs, userID, page, pageSize, orderBy, desc, keywords)
+	chats, total, err := s.chatDAO.ListByTenantIDs(ctx, dao.DB, ownerIDs, userID, page, pageSize, orderBy, desc, keywords)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +80,7 @@ func (s *ChatService) ListChats(userID, status, keywords string, page, pageSize 
 	chatsWithKBNames := make([]*ChatWithKBNames, 0, len(chats))
 	for _, chat := range chats {
 		chat.Nickname = ownerDisplayName(chat.Nickname, chat.TenantID)
-		kbNames, datasetIDs := s.getDatasetNamesAndIDs(chat.KBIDs)
+		kbNames, datasetIDs := s.getDatasetNamesAndIDs(ctx, chat.KBIDs)
 		chatsWithKBNames = append(chatsWithKBNames, &ChatWithKBNames{
 			ChatListItem: chat,
 			KBNames:      kbNames,
@@ -94,7 +94,7 @@ func (s *ChatService) ListChats(userID, status, keywords string, page, pageSize 
 }
 
 // getDatasetNamesAndIDs gets knowledge base names by IDs
-func (s *ChatService) getDatasetNamesAndIDs(kbIDs entity.JSONSlice) ([]string, []string) {
+func (s *ChatService) getDatasetNamesAndIDs(ctx context.Context, kbIDs entity.JSONSlice) ([]string, []string) {
 	var names = make([]string, 0, len(kbIDs))
 	var ids = make([]string, 0, len(kbIDs))
 	for _, kbID := range kbIDs {
@@ -102,7 +102,7 @@ func (s *ChatService) getDatasetNamesAndIDs(kbIDs entity.JSONSlice) ([]string, [
 		if !ok {
 			continue
 		}
-		kb, err := s.kbDAO.GetByID(kbIDStr)
+		kb, err := s.kbDAO.GetByIDContext(ctx, kbIDStr)
 		if err != nil || kb == nil {
 			continue
 		}
@@ -145,8 +145,8 @@ func (k *ChatTopK) UnmarshalJSON(raw []byte) error {
 
 var ErrNoChatAuthorization = errors.New("no authorization")
 
-func (s *ChatService) getOwnedValidChat(userID, chatID string) (*entity.Chat, error) {
-	chat, err := s.chatDAO.GetByIDAndStatus(chatID, string(entity.StatusValid))
+func (s *ChatService) getOwnedValidChat(ctx context.Context, userID, chatID string) (*entity.Chat, error) {
+	chat, err := s.chatDAO.GetByIDAndStatus(ctx, dao.DB, chatID, string(entity.StatusValid))
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrNoChatAuthorization
 	}
@@ -160,11 +160,11 @@ func (s *ChatService) getOwnedValidChat(userID, chatID string) (*entity.Chat, er
 }
 
 // DeleteChat only counts a transition from valid to invalid, even under a concurrent delete.
-func (s *ChatService) DeleteChat(userID, chatID string) error {
-	if _, err := s.getOwnedValidChat(userID, chatID); err != nil {
+func (s *ChatService) DeleteChat(ctx context.Context, userID, chatID string) error {
+	if _, err := s.getOwnedValidChat(ctx, userID, chatID); err != nil {
 		return err
 	}
-	changed, err := s.chatDAO.SoftDeleteOwned(userID, chatID)
+	changed, err := s.chatDAO.SoftDeleteOwned(ctx, dao.DB, userID, chatID)
 	if err != nil {
 		return err
 	}
@@ -206,13 +206,13 @@ func checkDuplicateChatIDs(ids []string) ([]string, []string) {
 }
 
 // BulkDeleteChats commits each authorized deletion and reports only failed IDs for retries.
-func (s *ChatService) BulkDeleteChats(userID string, req *BulkDeleteChatsRequest) (map[string]interface{}, error) {
+func (s *ChatService) BulkDeleteChats(ctx context.Context, userID string, req *BulkDeleteChatsRequest) (map[string]interface{}, error) {
 	ids := req.IDs
 	if req.DeleteAll {
 		if ids != nil || req.ChatID != "" {
 			return nil, errors.New("ambiguous selection")
 		}
-		chats, err := s.chatDAO.ListByTenantID(userID, string(entity.StatusValid))
+		chats, err := s.chatDAO.ListByTenantID(ctx, dao.DB, userID, string(entity.StatusValid))
 		if err != nil {
 			return nil, errors.New("Failed to list chats")
 		}
@@ -226,7 +226,7 @@ func (s *ChatService) BulkDeleteChats(userID string, req *BulkDeleteChatsRequest
 	}
 	failedIDs := make([]string, 0)
 	for _, id := range uniqueIDs {
-		err := s.DeleteChat(userID, id)
+		err := s.DeleteChat(ctx, userID, id)
 		if err == nil {
 			continue
 		}
@@ -258,15 +258,15 @@ type GetChatResponse struct {
 }
 
 // GetChat gets chat detail by ID with permission check
-func (s *ChatService) GetChat(userID string, chatID string) (*GetChatResponse, error) {
-	chat, err := s.chatDAO.GetVisibleByID(userID, chatID)
+func (s *ChatService) GetChat(ctx context.Context, userID string, chatID string) (*GetChatResponse, error) {
+	chat, err := s.chatDAO.GetVisibleByID(ctx, dao.DB, userID, chatID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrNoChatAuthorization
 	}
 	if err != nil {
 		return nil, errors.New("Failed to get chat.")
 	}
-	kbNames, datasetIDs := s.getDatasetNamesAndIDs(chat.KBIDs)
+	kbNames, datasetIDs := s.getDatasetNamesAndIDs(ctx, chat.KBIDs)
 
 	return &GetChatResponse{
 		Chat:       chat,
@@ -307,8 +307,8 @@ type CreateChatRequest struct {
 	TenantID               *string `json:"tenant_id"`
 }
 
-func (s *ChatService) Create(userID string, req map[string]interface{}) (map[string]interface{}, common.ErrorCode, error) {
-	tenant, err := s.tenantDAO.GetByID(userID)
+func (s *ChatService) Create(ctx context.Context, userID string, req map[string]interface{}) (map[string]interface{}, common.ErrorCode, error) {
+	tenant, err := s.tenantDAO.GetByIDWithContext(ctx, userID)
 	if err != nil {
 		return nil, common.CodeDataError, errors.New("tenant not found")
 	}
@@ -330,7 +330,7 @@ func (s *ChatService) Create(userID string, req map[string]interface{}) (map[str
 		req["language"] = "English"
 	}
 	if datasetIDsValue, ok := req["dataset_ids"]; ok {
-		kbIDs, err := s.validateCreateDatasetIDs(datasetIDsValue, userID)
+		kbIDs, err := s.validateCreateDatasetIDs(ctx, datasetIDsValue, userID)
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
@@ -418,26 +418,26 @@ func (s *ChatService) Create(userID string, req map[string]interface{}) (map[str
 	filterCreateChatPersistedFields(req)
 
 	chat := buildCreateChatEntity(req, userID)
-	if err = s.chatDAO.Create(chat); err != nil {
+	if err = s.chatDAO.Create(ctx, dao.DB, chat); err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return nil, common.CodeDataError, errors.New("Duplicated chat name in creating chat.")
 		}
 		return nil, common.CodeDataError, errors.New("failed to create chat")
 	}
 
-	chat, err = s.chatDAO.GetByID(chat.ID)
+	chat, err = s.chatDAO.GetByID(ctx, dao.DB, chat.ID)
 	if err != nil {
 		return nil, common.CodeDataError, errors.New("failed to retrieve created chat")
 	}
 
-	response, err := s.buildCreateChatResponse(chat)
+	response, err := s.buildCreateChatResponse(ctx, chat)
 	if err != nil {
 		return nil, common.CodeServerError, errors.New("Failed to create chat.")
 	}
 	return response, common.CodeSuccess, nil
 }
 
-func (s *ChatService) validateCreateDatasetIDs(value interface{}, tenantID string) ([]string, error) {
+func (s *ChatService) validateCreateDatasetIDs(ctx context.Context, value interface{}, tenantID string) ([]string, error) {
 	if value == nil {
 		return []string{}, nil
 	}
@@ -457,7 +457,7 @@ func (s *ChatService) validateCreateDatasetIDs(value interface{}, tenantID strin
 	}
 
 	for _, datasetID := range normalizedIDs {
-		kb, err := s.kbDAO.GetReadableByID(context.Background(), datasetID, tenantID)
+		kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, tenantID)
 		if err != nil {
 			return nil, fmt.Errorf("you don't own the dataset %s", datasetID)
 		}
@@ -467,7 +467,7 @@ func (s *ChatService) validateCreateDatasetIDs(value interface{}, tenantID strin
 		kbs = append(kbs, kb)
 	}
 
-	if _, err := ValidateDatasetEmbeddingModels(context.Background(), kbs, NewModelProviderService(), false); err != nil {
+	if _, err := ValidateDatasetEmbeddingModels(ctx, kbs, NewModelProviderService(), false); err != nil {
 		return nil, err
 	}
 	return normalizedIDs, nil
@@ -633,12 +633,12 @@ func buildCreateChatEntity(req map[string]interface{}, tenantID string) *entity.
 	return chat
 }
 
-func (s *ChatService) buildCreateChatResponse(chat *entity.Chat) (map[string]interface{}, error) {
+func (s *ChatService) buildCreateChatResponse(ctx context.Context, chat *entity.Chat) (map[string]interface{}, error) {
 	data, err := structToMap(chat)
 	if err != nil {
 		return nil, err
 	}
-	kbNames, datasetIDs := s.getDatasetNamesAndIDs(chat.KBIDs)
+	kbNames, datasetIDs := s.getDatasetNamesAndIDs(ctx, chat.KBIDs)
 	data["dataset_ids"] = datasetIDs
 	delete(data, "kb_ids")
 	data["kb_names"] = kbNames
@@ -812,21 +812,21 @@ var chatPersistedFields = map[string]struct{}{
 }
 
 // UpdateChat mirrors PUT /api/v1/chats/<chat_id> in the Python REST API.
-func (s *ChatService) UpdateChat(userID, chatID string, req map[string]interface{}) (map[string]interface{}, error) {
-	return s.updateChatREST(userID, chatID, req, false)
+func (s *ChatService) UpdateChat(ctx context.Context, userID, chatID string, req map[string]interface{}) (map[string]interface{}, error) {
+	return s.updateChatREST(ctx, userID, chatID, req, false)
 }
 
 // PatchChat mirrors PATCH /api/v1/chats/<chat_id> in the Python REST API.
-func (s *ChatService) PatchChat(userID, chatID string, req map[string]interface{}) (map[string]interface{}, error) {
-	return s.updateChatREST(userID, chatID, req, true)
+func (s *ChatService) PatchChat(ctx context.Context, userID, chatID string, req map[string]interface{}) (map[string]interface{}, error) {
+	return s.updateChatREST(ctx, userID, chatID, req, true)
 }
 
-func (s *ChatService) updateChatREST(userID, chatID string, req map[string]interface{}, patch bool) (map[string]interface{}, error) {
-	currentChat, err := s.getOwnedValidChat(userID, chatID)
+func (s *ChatService) updateChatREST(ctx context.Context, userID, chatID string, req map[string]interface{}, patch bool) (map[string]interface{}, error) {
+	currentChat, err := s.getOwnedValidChat(ctx, userID, chatID)
 	if err != nil {
 		return nil, err
 	}
-	if _, err = s.tenantDAO.GetByID(userID); err != nil {
+	if _, err = s.tenantDAO.GetByIDWithContext(ctx, userID); err != nil {
 		return nil, errors.New("tenant not found")
 	}
 
@@ -850,7 +850,7 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 		return nil, err
 	}
 	if value, ok := req["dataset_ids"]; ok {
-		kbIDs, err := s.validateRESTDatasetIDs(value, userID)
+		kbIDs, err := s.validateRESTDatasetIDs(ctx, value, userID)
 		if err != nil {
 			return nil, err
 		}
@@ -934,7 +934,7 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 		delete(updates, "name")
 	}
 	if len(updates) > 0 {
-		if err := s.chatDAO.UpdateByID(chatID, userID, updates); err != nil {
+		if err := s.chatDAO.UpdateByID(ctx, dao.DB, chatID, userID, updates); err != nil {
 			if errors.Is(err, gorm.ErrDuplicatedKey) {
 				return nil, errors.New("Duplicated chat name.")
 			}
@@ -945,11 +945,11 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 		}
 	}
 
-	updatedChat, err := s.getOwnedValidChat(userID, chatID)
+	updatedChat, err := s.getOwnedValidChat(ctx, userID, chatID)
 	if err != nil {
 		return nil, errors.New("failed to retrieve updated chat")
 	}
-	return s.buildRESTChatResponse(updatedChat), nil
+	return s.buildRESTChatResponse(ctx, updatedChat), nil
 }
 
 func validateRESTChatName(value interface{}, required bool) (string, bool, error) {
@@ -976,8 +976,8 @@ func validateRESTChatName(value interface{}, required bool) (string, bool, error
 	return name, true, nil
 }
 
-func (s *ChatService) validateRESTDatasetIDs(value interface{}, userID string) (entity.JSONSlice, error) {
-	ids, err := s.validateCreateDatasetIDs(value, userID)
+func (s *ChatService) validateRESTDatasetIDs(ctx context.Context, value interface{}, userID string) (entity.JSONSlice, error) {
+	ids, err := s.validateCreateDatasetIDs(ctx, value, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1010,8 +1010,8 @@ func mergeJSONMap(base entity.JSONMap, patch map[string]interface{}) entity.JSON
 	return merged
 }
 
-func (s *ChatService) buildRESTChatResponse(chat *entity.Chat) map[string]interface{} {
-	kbNames, datasetIDs := s.getDatasetNamesAndIDs(chat.KBIDs)
+func (s *ChatService) buildRESTChatResponse(ctx context.Context, chat *entity.Chat) map[string]interface{} {
+	kbNames, datasetIDs := s.getDatasetNamesAndIDs(ctx, chat.KBIDs)
 	return map[string]interface{}{
 		"id":                       chat.ID,
 		"tenant_id":                chat.TenantID,

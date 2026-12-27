@@ -2,6 +2,7 @@ package dao
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,11 +18,19 @@ import (
 
 // SeedCanvasTemplates updates catalog entries and retires known built-ins.
 // A missing catalogue (for example in a standalone binary) is non-destructive.
-func SeedCanvasTemplates(db *gorm.DB) error {
-	return seedCanvasTemplates(db, filepath.Join(utility.GetProjectRoot(), "agent", "templates"))
+func SeedCanvasTemplates(ctx context.Context, db *gorm.DB) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db = db.WithContext(ctx)
+	return seedCanvasTemplates(ctx, db, filepath.Join(utility.GetProjectRoot(), "agent", "templates"))
 }
 
-func seedCanvasTemplates(db *gorm.DB, dir string) error {
+func seedCanvasTemplates(ctx context.Context, db *gorm.DB, dir string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db = db.WithContext(ctx)
 	files, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil

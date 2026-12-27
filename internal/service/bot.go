@@ -60,7 +60,7 @@ func NewBotService(agentSvc *AgentService, chatSvc *ChatSessionService) *BotServ
 func (s *BotService) ChatbotInfo(ctx context.Context, tenantID, dialogID string) (
 	title, avatar, prologue, llmID string, hasTavilyKey bool, ec common.ErrorCode, err error,
 ) {
-	dialog, err := s.chatDAO.GetBotDialog(ctx, tenantID, dialogID)
+	dialog, err := s.chatDAO.GetBotDialog(ctx, dao.DB, tenantID, dialogID)
 	if err != nil {
 		return "", "", "", "", false, common.CodeDataError, errors.New("No access to this chatbot.")
 	}
@@ -239,7 +239,7 @@ func (s *UserService) GetUserByBotToken(ctx context.Context, authorization, dial
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.HasPrefix(parts[1], "sbd_") || strings.Contains(parts[1], ",") || dialogID != "" && agentID != "" {
 		return nil, common.CodeUnauthorized, denied
 	}
-	tokens, err := dao.NewAPITokenDAO().GetByBeta(ctx, parts[1])
+	tokens, err := dao.NewAPITokenDAO().GetByBeta(ctx, dao.DB, parts[1])
 	if err != nil || len(tokens) != 1 {
 		return nil, common.CodeUnauthorized, denied
 	}

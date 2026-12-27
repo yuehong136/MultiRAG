@@ -461,7 +461,7 @@ func (h *Handler) ListUserAPITokens(c *gin.Context) {
 		return
 	}
 
-	apiTokens, err := h.service.ListUserAPITokens(username)
+	apiTokens, err := h.service.ListUserAPITokens(c.Request.Context(), username)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -478,7 +478,7 @@ func (h *Handler) GenerateUserAPIToken(c *gin.Context) {
 		return
 	}
 
-	apiToken, err := h.service.GenerateUserAPIToken(username)
+	apiToken, err := h.service.GenerateUserAPIToken(c.Request.Context(), username)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -496,7 +496,7 @@ func (h *Handler) DeleteUserAPIToken(c *gin.Context) {
 		return
 	}
 
-	if err := h.service.DeleteUserAPIToken(username, key); err != nil {
+	if err := h.service.DeleteUserAPIToken(c.Request.Context(), username, key); err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, err.Error())
 		return
 	}
