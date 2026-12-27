@@ -744,7 +744,11 @@ func TestIngestionLogProjectionHTTPAndSQL(t *testing.T) {
 	}{
 		{"legacy", "owner", kb, "doc", legacy}, {"empty", "owner", kb, "empty", nil}, {"dataset", "owner", kb, "graph_raptor_x", legacy}, {"other-kb", "owner", "unrelated", "doc", legacy}, {"other-tenant", "foreign", kb, "doc", legacy},
 	} {
-		create(&entity.PipelineOperationLog{ID: r.id, TenantID: r.tenant, KbID: r.dataset, DocumentID: r.doc, DSL: r.dsl, ParserID: "pipeline", DocumentName: "owned.txt", DocumentSuffix: "txt", DocumentType: "txt", SourceFrom: "local", OperationStatus: "3", TaskType: "parse"})
+		status := string(entity.TaskStatusDone)
+		if r.id == "legacy" || r.id == "dataset" || r.tenant != "owner" {
+			status = "done"
+		}
+		create(&entity.PipelineOperationLog{ID: r.id, TenantID: r.tenant, KbID: r.dataset, DocumentID: r.doc, DSL: r.dsl, ParserID: "pipeline", DocumentName: "owned.txt", DocumentSuffix: "txt", DocumentType: "txt", SourceFrom: "local", OperationStatus: status, TaskType: "parse"})
 	}
 	snapshot := func() string {
 		t.Helper()
@@ -803,6 +807,16 @@ func TestIngestionLogProjectionHTTPAndSQL(t *testing.T) {
 		if _, ok := summary["logs"].([]any)[0].(map[string]any)["dsl"]; ok {
 			t.Fatal("dataset summary exposed a DSL")
 		}
+		for _, status := range []string{"3", "DONE", "done"} {
+			selected := get(role, "?log_type=file&page=1&page_size=1&operation_status="+status, true)
+			if selected["total"] != float64(2) || len(selected["logs"].([]any)) != 1 {
+				t.Fatalf("status %s: filter must precede pagination: %v", status, selected)
+			}
+			scoped := get(role, "?log_type=dataset&operation_status="+status, true)
+			if !reflect.DeepEqual(scoped, summary) || scoped["logs"].([]any)[0].(map[string]any)["operation_status"] != "3" {
+				t.Fatalf("dataset status %s: %v", status, scoped)
+			}
+		}
 		list := get(role, "?log_type=file", true)
 		rows := list["logs"].([]any)
 		if list["total"] != float64(2) || len(rows) != 2 {
@@ -814,7 +828,7 @@ func TestIngestionLogProjectionHTTPAndSQL(t *testing.T) {
 			id := row["id"].(string)
 			seen[id] = true
 			dsl, ok := row["dsl"].(map[string]any)
-			if !ok || !reflect.DeepEqual(row, get(role, "/"+id, true)) {
+			if !ok || row["operation_status"] != "3" || !reflect.DeepEqual(row, get(role, "/"+id, true)) {
 				t.Fatal("list/detail mismatch")
 			}
 			if id == "empty" && len(dsl) != 0 {

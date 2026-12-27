@@ -73,7 +73,11 @@ func ingestionTime(t *time.Time) any {
 }
 
 func ingestionLogMap(row *entity.PipelineOperationLog, full bool) map[string]any {
-	result := map[string]any{"id": row.ID, "tenant_id": row.TenantID, "kb_id": row.KbID, "progress": row.Progress, "progress_msg": row.ProgressMsg, "process_begin_at": ingestionTime(row.ProcessBeginAt), "process_duration": row.ProcessDuration, "task_type": row.TaskType, "operation_status": row.OperationStatus, "avatar": row.Avatar, "status": row.Status, "create_time": row.CreateTime, "create_date": ingestionTime(row.CreateDate), "update_time": row.UpdateTime, "update_date": ingestionTime(row.UpdateDate)}
+	status := row.OperationStatus
+	if status == "done" || status == "DONE" {
+		status = string(entity.TaskStatusDone)
+	}
+	result := map[string]any{"id": row.ID, "tenant_id": row.TenantID, "kb_id": row.KbID, "progress": row.Progress, "progress_msg": row.ProgressMsg, "process_begin_at": ingestionTime(row.ProcessBeginAt), "process_duration": row.ProcessDuration, "task_type": row.TaskType, "operation_status": status, "avatar": row.Avatar, "status": row.Status, "create_time": row.CreateTime, "create_date": ingestionTime(row.CreateDate), "update_time": row.UpdateTime, "update_date": ingestionTime(row.UpdateDate)}
 	if full {
 		for key, value := range map[string]any{"document_id": row.DocumentID, "pipeline_id": row.PipelineID, "pipeline_title": row.PipelineTitle, "parser_id": row.ParserID, "document_name": row.DocumentName, "document_suffix": row.DocumentSuffix, "document_type": row.DocumentType, "source_from": row.SourceFrom, "dsl": ingestionDefinition(row.DSL)} {
 			result[key] = value

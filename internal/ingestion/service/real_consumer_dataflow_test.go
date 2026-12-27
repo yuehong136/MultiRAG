@@ -270,8 +270,13 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		t.Fatal("dataset counts", err)
 	}
 	var recorded []entity.PipelineOperationLog
-	if err := db.Where("document_id=?", id).Find(&recorded).Error; err != nil || len(recorded) != 1 || recorded[0].OperationStatus != "done" {
+	if err := db.Where("document_id=?", id).Find(&recorded).Error; err != nil || len(recorded) != 1 {
 		t.Fatal("pipeline log", err)
+	}
+	successStatus := string(entity.TaskStatusDone)
+	history, total, err := dao.NewPipelineOperationLogDAO().List(t.Context(), kb, owner, dao.IngestionQuery{LogType: "file", Status: []string{successStatus}, OrderBy: "id"})
+	if err != nil || total != 1 || len(history) != 1 || history[0].ID != recorded[0].ID || recorded[0].OperationStatus != successStatus {
+		t.Fatalf("worker wrote status %q, successful logs total=%d rows=%d err=%v", recorded[0].OperationStatus, total, len(history), err)
 	}
 	metadata, err := docs.GetDocumentMetadataByID(t.Context(), id, owner)
 	if err != nil || metadata["file_name"] != name || metadata["update_time"] == nil {
