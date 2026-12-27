@@ -212,3 +212,16 @@ func TestHTMLParserKeepsLooseTextInOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestHTMLParserIgnoresHeadAndInvisibleText(t *testing.T) {
+	r := NewHTMLParser().ParseWithResult(t.Context(), "doc.html", []byte(`<!doctype html><html><head><title>secret</title></head><body>Intro<h1>Heading</h1>Middle<div>Body<noscript>Fallback</noscript><script>evil()</script><style>css</style></div>Tail</body></html>`))
+	want := []string{"Intro", "Heading", "Middle", "Body", "Tail"}
+	if r.Err != nil || len(r.JSON) != len(want) {
+		t.Fatalf("%v %#v", r.Err, r.JSON)
+	}
+	for i, s := range want {
+		if r.JSON[i]["text"] != s {
+			t.Errorf("item %d: %#v", i, r.JSON[i])
+		}
+	}
+}

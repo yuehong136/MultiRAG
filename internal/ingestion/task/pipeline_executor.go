@@ -52,7 +52,7 @@ type docService interface {
 }
 
 type chunkCounter interface {
-	IncrementChunkNum(docID, kbID string, chunkNum, tokenConsumption int, duration float64) error
+	IncrementChunkNum(ctx context.Context, docID, kbID string, chunkNum, tokenConsumption int, duration float64) error
 }
 
 type defaultDocService struct {
@@ -70,11 +70,11 @@ func (d *defaultDocService) GetDocumentMetadataByID(id string) (map[string]any, 
 func (d *defaultDocService) SetDocumentMetadata(id string, meta map[string]any) error {
 	return docsvc.NewDocumentService().SetDocumentMetadata(d.ctx, id, d.userID, meta)
 }
-func (d *defaultChunkCounter) IncrementChunkNum(docID, kbID string, chunkNum, tokenConsumption int, duration float64) error {
+func (d *defaultChunkCounter) IncrementChunkNum(ctx context.Context, docID, kbID string, chunkNum, tokenConsumption int, duration float64) error {
 	if d.tx == nil || d.doc == nil || d.doc.ID != docID || d.doc.KbID != kbID {
 		return fmt.Errorf("missing ingestion transaction")
 	}
-	return docsvc.NewDocumentService().ApplyDocumentCounts(d.tx, d.doc, int64(chunkNum), int64(tokenConsumption), duration)
+	return docsvc.NewDocumentService().ApplyDocumentCounts(ctx, d.tx, d.doc, int64(chunkNum), int64(tokenConsumption), duration)
 }
 
 type PipelineExecutor struct {
@@ -361,7 +361,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 	s.progress(0.82, "[DOC Engine]:\nStart to index...")
 	indexStart := time.Now()
 	persist := func(total int, markIndexing func()) error {
-		if err := s.incrementChunkNum(s.Doc().ID, s.KB().ID, total, tokenCount, time.Since(start).Seconds()); err != nil {
+		if err := s.incrementChunkNum(ctx, s.Doc().ID, s.KB().ID, total, tokenCount, time.Since(start).Seconds()); err != nil {
 			return err
 		}
 		if s.pipelineDSL != "" {
@@ -590,11 +590,11 @@ func (s *PipelineExecutor) recordPipelineLog(docID, dsl, status string) error {
 	return s.logCreateFunc(log)
 }
 
-func (s *PipelineExecutor) incrementChunkNum(docID, kbID string, chunkNum, tokenConsumption int, duration float64) error {
+func (s *PipelineExecutor) incrementChunkNum(ctx context.Context, docID, kbID string, chunkNum, tokenConsumption int, duration float64) error {
 	if s.chunkCounter == nil {
 		return fmt.Errorf("pipeline executor: chunk counter is nil")
 	}
-	return s.chunkCounter.IncrementChunkNum(docID, kbID, chunkNum, tokenConsumption, duration)
+	return s.chunkCounter.IncrementChunkNum(ctx, docID, kbID, chunkNum, tokenConsumption, duration)
 }
 
 func (s *PipelineExecutor) progress(prog float64, msg string) {

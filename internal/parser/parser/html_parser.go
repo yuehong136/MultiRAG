@@ -25,7 +25,45 @@ import (
 	"golang.org/x/net/html"
 )
 
-type HTMLParser struct{}
+type HTMLParser struct {
+	RemoveHeaderFooter bool
+	RemoveTOC          bool
+}
+
+func (p *HTMLParser) ConfigureFromSetup(setup map[string]any) {
+	p.RemoveHeaderFooter, _ = setup["remove_header_footer"].(bool)
+	p.RemoveTOC, _ = setup["remove_toc"].(bool)
+}
+
+func isHTMLHeaderFooter(n *html.Node) bool {
+	if n.Data == "header" || n.Data == "footer" {
+		return true
+	}
+	for _, attr := range n.Attr {
+		if attr.Key == "role" {
+			for _, role := range strings.Fields(attr.Val) {
+				if strings.EqualFold(role, "banner") || strings.EqualFold(role, "contentinfo") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func removeHTMLHeaderFooter(root *html.Node) {
+	for child := root.FirstChild; child != nil; {
+		next := child.NextSibling
+		if child.Type == html.ElementNode {
+			if isHTMLHeaderFooter(child) {
+				root.RemoveChild(child)
+			} else {
+				removeHTMLHeaderFooter(child)
+			}
+		}
+		child = next
+	}
+}
 
 func NewHTMLParser() *HTMLParser {
 	return &HTMLParser{}
@@ -58,8 +96,14 @@ func (p *HTMLParser) ParseWithResult(ctx context.Context, filename string, data 
 		return ParseResult{Err: fmt.Errorf("html parse: %w", err)}
 	}
 	var items []map[string]any
+	if p.RemoveHeaderFooter {
+		removeHTMLHeaderFooter(doc)
+	}
 	walkHTMLBlocks(doc, &items)
-	if items == nil {
+	if p.RemoveTOC {
+		items = removeContentsTable(items)
+	}
+	if len(items) == 0 {
 		items = []map[string]any{{"text": "", "doc_type_kwd": "text"}}
 	}
 	return ParseResult{
@@ -90,10 +134,10 @@ func walkHTMLBlocks(root *html.Node, out *[]map[string]any) {
 		}
 		tag := child.Data
 		switch tag {
-		case "script", "style", "noscript":
+		case "head", "script", "style", "noscript":
 			// Skip executable / stylistic blocks entirely.
 			continue
-		case "html", "head", "body":
+		case "html", "body":
 			// Wrapper elements: descend into their children.
 			walkHTMLBlocks(child, out)
 			continue

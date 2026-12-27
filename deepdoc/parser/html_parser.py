@@ -18,6 +18,8 @@ import html
 import logging
 import re
 import uuid
+from collections.abc import Callable
+from os import PathLike
 from typing import Any
 
 import chardet
@@ -36,30 +38,30 @@ BLOCK_TAGS = ["h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "article", "sectio
 TITLE_TAGS = {"h1": "#", "h2": "##", "h3": "###", "h4": "####", "h5": "#####", "h6": "######"}
 
 
+TOCFilter = Callable[[list[str]], tuple[list[str], list[int]]]
+
+
 class RAGFlowHtmlParser:
-    def __call__(self, fnm, binary=None, chunk_token_num=512):
+    def __call__(self, fnm: str | PathLike[str] | None, binary: bytes | bytearray | None = None, chunk_token_num: int = 512, *, toc_filter: TOCFilter | None = None) -> list[str]:
         if binary:
             encoding = find_codec(binary)
             txt = binary.decode(encoding, errors="ignore")
         else:
+            if fnm is None:
+                raise ValueError("Missing HTML source")
             with open(fnm, encoding=get_encoding(fnm)) as f:
                 txt = f.read()
-        return self.parser_txt(txt, chunk_token_num)
+        return self.parser_txt(txt, chunk_token_num, toc_filter=toc_filter)
 
     @classmethod
-    def parser_txt(cls, txt: str, chunk_token_num: int) -> list[str]:
+    def parser_txt(cls, txt: str, chunk_token_num: int, *, toc_filter: TOCFilter | None = None) -> list[str]:
         if not isinstance(txt, str):
             raise TypeError("txt type should be string!")
 
         temp_sections = []
         soup = BeautifulSoup(txt, "html5lib")
-        # delete <style> tag
-        for style_tag in soup.find_all(["style", "script"]):
-            style_tag.decompose()
-        # delete <script> tag in <div>
-        for div_tag in soup.find_all("div"):
-            for script_tag in div_tag.find_all("script"):
-                script_tag.decompose()
+        for hidden in soup.find_all(["style", "script", "noscript"]):
+            hidden.decompose()
         # delete inline style
         for tag in soup.find_all(True):
             if "style" in tag.attrs:
@@ -70,6 +72,12 @@ class RAGFlowHtmlParser:
 
         cls.read_text_recursively(soup.body or soup, temp_sections, chunk_token_num=chunk_token_num)
         block_txt_list, table_list = cls.merge_block_text(temp_sections)
+        if toc_filter is not None:
+            # Match titles before chunking joins the contents list to its body.
+            # Keep the original heading markup for any retained blocks.
+            titles = [re.sub(r"^#{1,6} ", "", block) for block in block_txt_list]
+            _, kept = toc_filter(titles)
+            block_txt_list = [block_txt_list[i] for i in kept]
         sections = cls.chunk_block(block_txt_list, chunk_token_num=chunk_token_num)
         for table in table_list:
             sections.append(table.get("content", ""))

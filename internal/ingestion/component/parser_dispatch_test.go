@@ -893,3 +893,36 @@ func TestDispatchMediaFamilySettings(t *testing.T) {
 		})
 	}
 }
+
+func TestDispatchHTMLAndMarkdownParserSettings(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		for _, family := range []string{"html", "markdown"} {
+			name, source := "doc.html", `<html><head><title>hidden</title></head><body><div role="banner">Logo</div><h1>目录</h1><p>第一章简介</p><p>第二章大纲</p><h1>第一章简介</h1>正文<footer>Copyright</footer></body></html>`
+			if family == "markdown" {
+				name, source = "doc.md", "| Key | Value |\n| --- | --- |\n| alpha | beta |\n\n![x](data:image/png;base64,YWJj)"
+			}
+			c, err := NewParserComponent(map[string]any{family: map[string]any{"remove_header_footer": on, "remove_toc": on, "flatten_media_to_text": on, "output_format": "json"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := c.Invoke(t.Context(), map[string]any{"name": name, "binary": []byte(source)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			items := out["json"].([]map[string]any)
+			if family == "html" {
+				if on && (len(items) != 2 || items[0]["ck_type"] != "heading" || items[0]["text"] != "第一章简介" || items[1]["text"] != "正文") || !on && (len(items) != 7 || items[0]["text"] != "Logo" || items[6]["text"] != "Copyright") {
+					t.Errorf("html on=%v: %#v", on, items)
+				}
+			} else {
+				table, image := "table", "image"
+				if on {
+					table, image = "text", "text"
+				}
+				if len(items) != 2 || items[0]["doc_type_kwd"] != table || items[1]["doc_type_kwd"] != image || items[1]["image"] != "YWJj" {
+					t.Errorf("markdown on=%v: %#v", on, items)
+				}
+			}
+		}
+	}
+}

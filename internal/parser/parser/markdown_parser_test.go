@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -226,5 +227,38 @@ func TestMarkdownFencedExampleDoesNotFetchImage(t *testing.T) {
 	result := p.ParseWithResult(t.Context(), "doc.md", []byte(src))
 	if result.Err != nil || len(result.JSON) != 3 || result.JSON[1]["ck_type"] != "code" || calls != 0 {
 		t.Fatalf("got %#v calls=%d", result, calls)
+	}
+}
+
+func TestMarkdownFlattenKeepsPayloadAndDoesNotRefetch(t *testing.T) {
+	prev := ssrfAllowLoopback
+	ssrfAllowLoopback = true
+	defer func() { ssrfAllowLoopback = prev }()
+	var calls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("image bytes"))
+	}))
+	defer ts.Close()
+	sample := []byte("![photo](" + ts.URL + "/file)\n\n| A | B |\n| --- | --- |\n| table | here |\n\n```md\n![example](" + ts.URL + "/skip)\n```")
+	p, _ := NewMarkdownParser(GoMarkdown)
+	for _, flag := range []bool{true, false} {
+		p.ConfigureFromSetup(map[string]any{"flatten_media_to_text": flag})
+		r := p.ParseWithResult(t.Context(), "doc.md", sample)
+		if r.Err != nil || len(r.JSON) != 3 || r.JSON[0]["image"] != base64.StdEncoding.EncodeToString([]byte("image bytes")) || !strings.Contains(itemText(r.JSON[1]), "<td>here</td>") || r.JSON[2]["ck_type"] != "code" {
+			t.Fatalf("%t: %#v", flag, r)
+		}
+		for i, kind := range []string{"image", "table", "text"} {
+			if flag {
+				kind = "text"
+			}
+			if r.JSON[i]["doc_type_kwd"] != kind {
+				t.Errorf("flag %t: %#v", flag, r.JSON[i])
+			}
+		}
+	}
+	if calls.Load() != 2 {
+		t.Errorf("image fetched %d times", calls.Load())
 	}
 }

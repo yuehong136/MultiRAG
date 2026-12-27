@@ -78,8 +78,8 @@ type ProgressEvent struct {
 // (internal/ingestion/service). A nil sink is valid: events are dropped and
 // the pipeline stays DB-independent (unit tests, headless runs).
 type ProgressSink interface {
-	OnComponentTotal(taskID string, total int)
-	OnComponentProgress(ev ProgressEvent)
+	OnComponentTotal(ctx context.Context, taskID string, total int)
+	OnComponentProgress(ctx context.Context, ev ProgressEvent)
 }
 
 // WithProgressSink injects a sink that receives component progress events
@@ -428,7 +428,7 @@ func (p *Pipeline) Run(ctx context.Context, inputs, overrideParams map[string]an
 	// progress percentage. Best-effort: a DB failure (or headless run
 	// with no DB) must not abort the pipeline — progress is observability.
 	if p.sink != nil {
-		p.sink.OnComponentTotal(p.taskID, len(p.canvas.Components))
+		p.sink.OnComponentTotal(ctx, p.taskID, len(p.canvas.Components))
 	}
 	runState := canvas.NewCanvasState("", p.runID())
 	runCtx := canvas.WithState(ctx, runState)
@@ -440,7 +440,7 @@ func (p *Pipeline) Run(ctx context.Context, inputs, overrideParams map[string]an
 	// is nil when the DB is not initialized (unit tests, headless
 	// runs), in which case TrackProgress is a no-op — progress is an
 	// observability concern, not a data dependency.
-	runCtx = runtime.WithProgressCallback(runCtx, p.componentProgressCallback())
+	runCtx = runtime.WithProgressCallback(runCtx, p.componentProgressCallback(ctx))
 
 	current := cloneMapOrEmpty(inputs)
 
@@ -628,7 +628,7 @@ func (p *Pipeline) componentIndexMap() map[string]int {
 }
 
 // componentProgressCallback translates canvas events for the task owner.
-func (p *Pipeline) componentProgressCallback() runtime.ProgressCallback {
+func (p *Pipeline) componentProgressCallback(ctx context.Context) runtime.ProgressCallback {
 	if p.sink == nil {
 		return nil
 	}
@@ -643,6 +643,6 @@ func (p *Pipeline) componentProgressCallback() runtime.ProgressCallback {
 		case runtime.PhaseError:
 			msg = ev.Component + " Error" // Keep provider data out of document responses.
 		}
-		p.sink.OnComponentProgress(ProgressEvent{TaskID: p.taskID, DocumentID: p.documentID, ComponentIndex: indexMap[ev.Component], Component: ev.Component, Message: msg, Phase: int(ev.Phase)})
+		p.sink.OnComponentProgress(ctx, ProgressEvent{TaskID: p.taskID, DocumentID: p.documentID, ComponentIndex: indexMap[ev.Component], Component: ev.Component, Message: msg, Phase: int(ev.Phase)})
 	}
 }

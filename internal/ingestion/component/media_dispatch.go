@@ -60,6 +60,9 @@ func maybeDispatchVideo(ctx context.Context,
 	if fileType != utility.FileTypeVIDEO {
 		return parserDispatchResult{}, false, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return parserDispatchResult{}, true, err
+	}
 	if err := modelModule.ValidateMediaBytes(binary); err != nil {
 		return parserDispatchResult{}, true, err
 	}
@@ -95,6 +98,9 @@ func maybeDispatchVideo(ctx context.Context,
 			map[string]any{"type": "video_url", "video_url": map[string]any{"url": dataURI}},
 		},
 	}}
+	if err := ctx.Err(); err != nil {
+		return parserDispatchResult{}, true, err
+	}
 	vision := true
 	resp, err := driver.ChatWithMessages(ctx, modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision}, nil)
 	if err != nil {
@@ -137,6 +143,9 @@ func maybeDispatchImage(ctx context.Context,
 ) (parserDispatchResult, bool, error) {
 	if fileType != utility.FileTypeVISUAL {
 		return parserDispatchResult{}, false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return parserDispatchResult{}, true, err
 	}
 	if err := modelModule.ValidateMediaBytes(binary); err != nil {
 		return parserDispatchResult{}, true, err
@@ -218,7 +227,7 @@ func maybeDispatchImage(ctx context.Context,
 	dataURI := "data:" + mimeType + ";base64," + imageB64
 
 	prompt := "Describe this image in detail."
-	if v, ok := setup["prompt"].(string); ok && v != "" {
+	if v, ok := setup["system_prompt"].(string); ok && v != "" {
 		prompt = v
 	}
 	messages := []modelModule.Message{{
@@ -228,6 +237,9 @@ func maybeDispatchImage(ctx context.Context,
 			map[string]any{"type": "image_url", "image_url": map[string]any{"url": dataURI}},
 		},
 	}}
+	if err := ctx.Err(); err != nil {
+		return parserDispatchResult{}, true, err
+	}
 	vision := true
 	resp, err := driver.ChatWithMessages(ctx, modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision}, nil)
 	if err != nil {
