@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from core.nlp.search import Dealer
 
 
@@ -60,3 +62,24 @@ def test_empty_query_search_defaults_include_chunk_order_sorting():
         ("top_int", 0),
         ("create_timestamp_flt", 1),
     ]
+
+
+async def test_document_chunk_list_excludes_infinity_compilation_before_paging(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from api.apps.restful_apis import chunk_api
+
+    db = AsyncMock(spec=AsyncSession)
+    db.run_sync.return_value = ({"tenant_id": "tenant", "name": "kb"}, {"id": "doc"})
+    store = _FakeDataStore()
+    dealer = Dealer.__new__(Dealer)
+    dealer.dataStore = store
+    monkeypatch.setattr(chunk_api.settings, "retriever", dealer)
+    monkeypatch.setattr(chunk_api.settings, "docStoreConn", SimpleNamespace(index_exist=lambda *_: True, db_type=store.db_type))
+    await chunk_api.list_chunks("kb", "doc", page=2, page_size=3, keywords=None, id=None, available=None, chunk_ids=None, db=db, user_id="user")
+    assert store.search_call["filters"] == {"doc_id": ["doc"], "must_not": {"exists": "compile_kwd"}}
+    assert store.search_call["offset"] == 3
+    assert store.search_call["limit"] == 3

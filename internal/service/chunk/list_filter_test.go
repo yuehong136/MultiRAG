@@ -148,10 +148,7 @@ func TestChunkListExactIDAndPagination(t *testing.T) {
 			t.Fatal(result, err)
 		}
 		filtered := store.searches[len(store.searches)-1]
-		wantFilter := map[string]any{"doc_id": "doc", "available_int": 1}
-		if kind == engine.EngineElasticsearch {
-			wantFilter["must_not"] = map[string]any{"exists": "compile_kwd"}
-		}
+		wantFilter := map[string]any{"doc_id": "doc", "available_int": 1, "must_not": map[string]any{"exists": "compile_kwd"}}
 		if filtered.Offset != 8 || filtered.Limit != 1 || !reflect.DeepEqual(filtered.Filter, wantFilter) || len(filtered.MatchExprs) != 1 {
 			t.Fatal(filtered)
 		}
@@ -277,5 +274,55 @@ func TestChunkListKeywordWindowAndWeightedText(t *testing.T) {
 		if _, err := svc.List(t.Context(), &blank, "actor"); err != nil || len(store.searches[len(store.searches)-1].MatchExprs) != 0 {
 			t.Fatal("whitespace query must retain normal pagination", err)
 		}
+	}
+}
+
+func TestChunkListSortsDocumentPositionsOnlyWithoutKeywords(t *testing.T) {
+	for _, kind := range []engine.EngineType{engine.EngineElasticsearch, engine.EngineInfinity} {
+		t.Run(string(kind), func(t *testing.T) {
+			svc, store := setupChunkList(t)
+			store.kind = kind
+			store.page = &types.SearchResult{Total: 8, Chunks: []map[string]any{listedRow("last")}}
+			order := []types.OrderByField{
+				{Field: "chunk_order_int", Type: types.SortAsc},
+				{Field: "page_num_int", Type: types.SortAsc},
+				{Field: "top_int", Type: types.SortAsc},
+				{Field: "create_timestamp_flt", Type: types.SortDesc},
+			}
+			var keywordOrder *types.OrderByExpr
+			if kind == engine.EngineInfinity {
+				order = append(order, types.OrderByField{Field: "id", Type: types.SortAsc})
+				keywordOrder = (&types.OrderByExpr{}).Asc("id")
+			}
+			size := 5
+			for _, page := range []int{1, 2} {
+				for _, query := range []string{"", " \t\n", "  title  "} {
+					req := &service.ListChunksRequest{DatasetID: listDatasetID, DocID: "doc", Page: &page, Size: &size, Keywords: query}
+					if _, err := svc.List(t.Context(), req, "actor"); err != nil {
+						t.Fatal(err)
+					}
+					got := store.searches[len(store.searches)-1]
+					if got.Limit != size || got.Offset != size*(page-1) {
+						t.Fatalf("page %d, query %q: unexpected window %+v", page, query, got)
+					}
+					want := &types.OrderByExpr{Fields: order}
+					if query == "  title  " {
+						want = keywordOrder
+						if len(got.MatchExprs) != 1 {
+							t.Fatalf("missing keyword match: %+v", got)
+						}
+						match, ok := got.MatchExprs[0].(*types.MatchTextExpr)
+						if !ok || match.MatchingText != "title" || match.TopN != page*size || (match.ExtraOptions["filter_only"] == true) != (kind == engine.EngineInfinity) {
+							t.Fatalf("invalid keyword pagination: %+v", match)
+						}
+					} else if len(got.MatchExprs) != 0 {
+						t.Fatalf("unexpected keyword match: %+v", got.MatchExprs)
+					}
+					if !reflect.DeepEqual(got.OrderBy, want) {
+						t.Fatalf("page %d, query %q: got order %+v, want %+v", page, query, got.OrderBy, want)
+					}
+				}
+			}
+		})
 	}
 }

@@ -143,3 +143,49 @@ def test_mixed_schema_does_not_drop_a_compilation_predicate(compilation_store: t
     assert legacy.output(["source_doc_ids"]).filter("id='old'").to_df()[0].at[0, "source_doc_ids"] == "B###C"
     assert store.delete({"source_doc_ids": "C"}, BASE, "old") == 1
     assert set(_search(store, ["new", "old"], ["A", "AA"])) == {"new", "prefix"}
+
+
+def test_exact_navigation_scope_and_legacy_document_lists(compilation_store: tuple[Any, Any]) -> None:
+    from api.apps.restful_apis.chunk_api import _chunk_in_scope
+
+    store, db = compilation_store
+    common = {k: {"type": "varchar", "default": ""} for k in ("id", "kb_id", "doc_id", "parent_kwd")}
+    legacy = db.create_table(BASE + "_legacy", common)
+    legacy.insert([{"id": "old", "doc_id": "doc", "kb_id": "legacy"}, {"id": "elsewhere", "doc_id": "other", "kb_id": "legacy"}])
+    rows = [
+        {**_row("source", "nav", []), "available_int": 0},
+        {**_row("foreign", "nav", []), "doc_id": "other"},
+    ]
+    for key, kind, group, parent in [
+        ("cluster", "nav_cluster", "dataset_nav", "root"),
+        ("sibling", "nav_cluster", "dataset_nav", "root-1"),
+        ("child", "nav_doc", "dataset_nav", "O'Reilly"),
+        ("other", "nav_cluster", "dataset_nav-extra", "root"),
+    ]:
+        rows.append({**_row(key, "nav", ["source"]), "type_kwd": kind, "compile_kwd": group, "parent_kwd": parent, "tag_kwd": ["test"]})
+    assert store.insert(rows, BASE, "nav") == []
+
+    def keys(scope: list[str], condition: dict[str, Any]) -> set[str]:
+        result = store.search(["id"], [], condition, [], OrderByExpr(), 0, 20, BASE, scope)
+        ids = store.get_doc_ids(result)
+        assert len(ids) == store.get_total(result)
+        return set(ids)
+
+    listing = {"doc_id": ["doc"], "must_not": {"exists": "compile_kwd"}}
+    assert keys(["legacy", "nav"], listing) == keys(["nav", "legacy"], listing) == {"old", "source"}
+    assert listing["must_not"] == {"exists": "compile_kwd"}
+    assert _chunk_in_scope(store.get("source", BASE, ["nav"]), "nav", "doc", "source")
+    assert not _chunk_in_scope(store.get("cluster", BASE, ["nav"]), "nav", "doc", "cluster")
+    assert _chunk_in_scope(store.get("old", BASE, ["legacy"]), "legacy", "doc", "old")
+    scope: dict[str, Any] = {"compile_kwd": "dataset_nav", "type_kwd": ["nav_cluster"], "parent_kwd": "root"}
+    assert keys(["nav"], scope) == {"cluster"}
+    assert keys(["nav"], {**scope, "type_kwd": "nav_doc", "parent_kwd": ["O'Reilly"]}) == {"child"}
+    assert keys(["nav"], {**scope, "parent_kwd": []}) == set()
+    patch = {"source_doc_ids": [], "tag_kwd": [], "q_8_vec": []}
+    assert store.update(scope, patch, BASE, "nav")
+    assert patch == {"source_doc_ids": [], "tag_kwd": [], "q_8_vec": []}
+    check = store.get("cluster", BASE, ["nav"])
+    assert check["source_doc_ids"] == check["tag_kwd"] == [] and list(check["q_8_vec"]) == VECTOR
+    assert store.get("sibling", BASE, ["nav"])["source_doc_ids"] == ["source"]
+    assert store.delete(scope, BASE, "nav") == 1
+    assert keys(["nav"], {"compile_kwd": "dataset_nav"}) == {"child", "sibling"}
