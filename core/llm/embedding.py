@@ -42,6 +42,7 @@ from common.exceptions import ModelException
 from common.token_utils import num_tokens_from_string, total_token_count_from_response, truncate
 from common.url_utils import append_path_segment, ensure_api_version
 from common.volc_auth import decode_volc_key
+from core.llm import HUNYUAN_URLS
 from core.llm.async_stream import iterate_owned_stream
 from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.dashscope_transport import native_http_api_url
@@ -264,6 +265,53 @@ class BuiltinEmbed(Base):
 
     def encode_queries(self, text: str):
         return self._model.encode_queries(text)
+
+
+class HunyuanEmbed(Base):
+    """Kinfra multimodal inputs form one vector per request, even for text."""
+
+    _FACTORY_NAME = "Tencent Hunyuan"
+    _TEXT = {"kinfra-text-embedding-0.6b": 1024, "kinfra-text-embedding-4b": 2560}
+    _MULTIMODAL = {"kinfra-vl-embedding-2b": 2048, "kinfra-vl-embedding-8b": 4096}
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None) -> None:
+        if not key.strip():
+            raise ValueError("Hunyuan requires an API key")
+        self.api_key = key.strip()
+        self.model_name = model_name
+        self.base_url = (base_url or HUNYUAN_URLS["default"]).rstrip("/")
+
+    def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
+        multimodal = self.model_name in self._MULTIMODAL
+        dimension = self._MULTIMODAL.get(self.model_name) or self._TEXT.get(self.model_name)
+        if self.model_name in self._TEXT and any(len(text) > 2000 for text in texts):
+            raise ModelException("Hunyuan embedding text exceeds 2000 characters")
+        endpoint = self.base_url + "/embeddings" + ("/multimodal" if multimodal else "")
+        complete = True
+
+        def request(batch: list[str]) -> tuple[list[Any], int]:
+            nonlocal complete
+            payload = {"model": self.model_name, "input": [{"type": "text", "text": batch[0]}] if multimodal else batch}
+            with _post_embedding(endpoint, headers={"Authorization": f"Bearer {self.api_key}"}, json=payload, allow_redirects=False) as response:
+                data = response.json()
+            if data.get("error") is not None or data.get("code") not in {None, 0, "0"}:
+                raise ModelException("Invalid Hunyuan embedding response")
+            rows = _ordered_embedding_entries(data.get("data"), len(batch))
+            vectors = [row["embedding"] for row in rows]
+            if dimension and any(len(vector) != dimension for vector in vectors):
+                raise ModelException("Invalid Hunyuan embedding dimension")
+            total = (data.get("usage") or {}).get("total_tokens")
+            if total is None:
+                complete = False
+                total = 0
+            return vectors, total
+
+        vectors, tokens = self._batched_encode(texts, request, batch_size=1 if multimodal else 32)
+        return vectors, tokens if complete else 0
+
+    def encode_queries(self, text: str) -> tuple[np.ndarray, int]:
+        vectors, tokens = self.encode([text])
+        return vectors[0], tokens
 
 
 class OpenAIEmbed(Base):

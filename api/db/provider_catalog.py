@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from common import kling, settings
+from core.llm import HUNYUAN_URLS
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.vertex_auth import vertex_credentials
 
@@ -18,6 +19,8 @@ TONGYI_URLS = {"cn": "https://dashscope.aliyuncs.com/compatible-mode/v1", "intl"
 
 def provider_urls(name: str) -> dict[str, str]:
     """Publish official regional endpoints without changing stored custom URLs."""
+    if name == "Tencent Hunyuan":
+        return dict(HUNYUAN_URLS)
     if name == "HuaweiCloud":
         return dict(HUAWEI_URLS)
     if name == "Tongyi-Qianwen":
@@ -52,6 +55,8 @@ def model_ranks() -> dict[tuple[str, str], int]:
 
 
 def regional_provider(provider: str, region: str) -> str:
+    if provider == "Tencent Hunyuan" and region and region not in HUNYUAN_URLS:
+        raise ValueError("Unsupported Hunyuan region")
     if provider == "HuaweiCloud" and region not in {"", "default", *HUAWEI_URLS}:
         raise ValueError("Unsupported HuaweiCloud region")
     if provider == "Tongyi-Qianwen" and region not in {"", "default", "cn", "intl"}:
@@ -125,6 +130,14 @@ def provider_transport(provider: str, key: str, base_url: str, region: str, *, s
         except (ValueError, TypeError, KeyError):
             region = ""
         return key, base_url, region
+    if provider == "Tencent Hunyuan":
+        regional_provider(provider, region)
+        endpoint = HUNYUAN_URLS[region or "default"]
+        if base_url:
+            host = urlsplit(base_url).hostname
+            if any(host == urlsplit(url).hostname and url != endpoint for url in HUNYUAN_URLS.values()):
+                raise ValueError("Hunyuan base URL conflicts with region")
+        return key, base_url or endpoint, region
     if provider == "HuaweiCloud":
         regional_provider(provider, region)
         endpoint = HUAWEI_URLS.get(region, HUAWEI_URLS["cn-southwest-2"])
@@ -165,7 +178,7 @@ def normalize_model_transport(config: dict[str, Any]) -> dict[str, Any]:
     config = dict(config)
     if config.get("llm_factory") == "VLLM":
         config["api_key"] = _normalize_provider_api_key("VLLM", config.get("api_key") or "")
-    if config.get("llm_factory") in {"Tongyi-Qianwen", "HuaweiCloud"}:
+    if config.get("llm_factory") in {"Tongyi-Qianwen", "HuaweiCloud", "Tencent Hunyuan"}:
         key, base, region = provider_transport(config["llm_factory"], config.get("api_key") or "", config.get("api_base") or "", config.get("region") or "", stored=True)
         config.update(api_key=key, api_base=base, region=region)
     if config.get("llm_factory") == "OpenRouter":

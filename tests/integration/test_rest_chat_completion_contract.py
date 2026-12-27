@@ -823,3 +823,72 @@ def test_empty_search_returns_one_answer_across_completion_protocols(rest_chat_c
     response = ctx.request("POST", "/chat/completions", credential=credential, json={"chat_id": no_fallback["id"], "question": question, "stream": False})
     assert response.json()["data"]["answer"] == "Controlled answer"
     assert len(ctx.provider["calls"]) == 1
+
+
+def test_user_attachments_provide_context_without_retrieved_passages(rest_chat_contract: RestChatContract, monkeypatch: pytest.MonkeyPatch) -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    from api.db.db_models import Knowledgebase
+    from common import settings
+
+    ctx = rest_chat_contract
+    kb = ctx.datasets["parsed"]
+    with Session(ctx.runtime["engine"]) as db:
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(embd_id=""))
+        db.commit()
+    queries: list[str] = []
+
+    async def no_passages(query: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        assert kwargs["kb_ids"] == [kb]
+        queries.append(query)
+        return {"total": 0, "chunks": [], "doc_aggs": []}
+
+    monkeypatch.setattr(settings.retriever, "retrieval", no_passages)
+    literal = "literal notes {knowledge} and {topic}"
+    png = BytesIO()
+    Image.new("RGB", (4, 3), "blue").save(png, format="PNG")
+    files = ctx.request("POST", "/documents/upload", files=[("file", ("notes.txt", literal.encode(), "text/plain")), ("file", ("photo.png", png.getvalue(), "image/png"))]).json()
+    assert files["code"] == 0, files
+    text, image = files["data"]
+    config = {"system": "Answer from {knowledge}", "parameters": [{"key": "knowledge"}], "empty_response": "No matches", "refine_multiturn": False}
+    chat = ctx.create_chat(dataset_ids=[kb], prompt_config=config)
+    question = "Read the attachment"
+    base = {"chat_id": chat["id"], "question": question}
+    for selected in ([], [text], [image], [text, image]):
+        for stream in (False, True):
+            before = len(ctx.provider["calls"])
+            payload = [{k: d[k] for k in ("id", "created_by", "name", "mime_type")} for d in selected]
+            response = ctx.request("POST", "/chat/completions", json={**base, "files": payload, "stream": stream})
+            assert response.status_code == 200
+            if stream:
+                frames = sse_frames(response)
+                assert frames[-1]["data"] is True and all(frame["code"] == 0 for frame in frames), frames
+                answer = "".join(frame["data"]["answer"] for frame in frames[:-2])
+                data = frames[-2]["data"]
+                assert data["final"] is True
+            else:
+                parsed = response.json()
+                assert parsed["code"] == 0, parsed
+                data = parsed["data"]
+                answer = data["answer"]
+            assert answer == ("Controlled answer" if selected else "No matches")
+            assert not data["reference"]["chunks"]
+            saved = ctx.read_session(data["session_id"])
+            assert saved and saved["message"][-1]["content"] == answer
+            assert saved["message"][-2]["content"] == question
+            assert len(ctx.provider["calls"]) == before + bool(selected)
+            if selected:
+                assert saved["message"][-2]["files"] == selected
+                wire = ctx.provider["calls"][-1]
+                assert (literal in wire["system"]) == (text in selected)
+                assert ("data:image/png" in str(wire["history"][-1]["content"])) == (image in selected)
+    assert queries == [question] * 8
+    sid = ctx.request("POST", f"/chats/{chat['id']}/sessions", json={}).json()["data"]["id"]
+    prior = ctx.read_session(sid)
+    ctx.provider["failure"] = True
+    failed = ctx.request("POST", "/chat/completions", json={**base, "files": [text], "session_id": sid, "stream": True})
+    frames = sse_frames(failed)
+    assert frames[-1]["code"] != 0 and not any(frame.get("data") is True for frame in frames)
+    assert ctx.read_session(sid) == prior

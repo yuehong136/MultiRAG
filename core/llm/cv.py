@@ -35,6 +35,7 @@ from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string, total_token_count_from_response
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
 from common.volc_auth import decode_volc_key
+from core.llm import HUNYUAN_URLS
 from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.dashscope_transport import native_http_api_url
 from core.llm.model_policies import apply_claude_sampling_policy
@@ -622,10 +623,8 @@ class QWenCV(GptV4):
 class HunyuanCV(GptV4):
     _FACTORY_NAME = "Tencent Hunyuan"
 
-    def __init__(self, key, model_name, lang="Chinese", base_url=None, **kwargs):
-        if not base_url:
-            base_url = "https://api.hunyuan.cloud.tencent.com/v1"
-        super().__init__(key, model_name, lang=lang, base_url=base_url, **kwargs)
+    def __init__(self, key: str, model_name: str, lang: str = "Chinese", base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, lang=lang, base_url=base_url or HUNYUAN_URLS["default"], **kwargs)
 
 
 class BaiduYiyanCV(GptV4):

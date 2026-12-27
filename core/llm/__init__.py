@@ -48,6 +48,13 @@ class SupportedLiteLLMProvider(StrEnum):
     FuturMix = "FuturMix"
 
 
+HUNYUAN_URLS = {
+    "default": "https://tokenhub.tencentmaas.com/v1",
+    "default-backup": "https://tokenhub.tencentmaas.cn/v1",
+    "intl": "https://tokenhub-intl.tencentmaas.com/v1",
+    "intl-backup": "https://tokenhub-intl.tencentmaas.cn/v1",
+}
+
 FACTORY_DEFAULT_BASE_URL = {
     SupportedLiteLLMProvider.Tongyi_Qianwen: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     SupportedLiteLLMProvider.Dashscope: "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -74,7 +81,7 @@ FACTORY_DEFAULT_BASE_URL = {
     SupportedLiteLLMProvider.OpenAI: "https://api.openai.com/v1",
     SupportedLiteLLMProvider.BaiduYiyan: "https://qianfan.baidubce.com/v2",
     SupportedLiteLLMProvider.n1n: "https://api.n1n.ai/v1",
-    SupportedLiteLLMProvider.HunYuan: "https://api.hunyuan.cloud.tencent.com/v1",
+    SupportedLiteLLMProvider.HunYuan: HUNYUAN_URLS["default"],
     SupportedLiteLLMProvider.Avian: "https://api.avian.io/v1",
     SupportedLiteLLMProvider.Astraflow: "https://api-us-ca.umodelverse.ai/v1",
     SupportedLiteLLMProvider.Astraflow_CN: "https://api.modelverse.cn/v1",
