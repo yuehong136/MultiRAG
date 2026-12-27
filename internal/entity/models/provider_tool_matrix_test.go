@@ -34,7 +34,7 @@ func TestHostedToolBindings(t *testing.T) {
 		{"Mistral", "codestral-latest"},
 		{"n1n", "claude-sonnet-4-6"},
 		{"NovitaAI", "deepseek/deepseek-v4-pro"},
-		{"NVIDIA", "abacusai/dracarys-llama-3.1-70b-instruct"},
+		{"NVIDIA", "deepseek-ai/deepseek-v4-flash"},
 		{"OpenRouter", "google/gemma-4-31b-it"},
 		{"OrcaRouter", "orcarouter/auto"},
 		{"PPIO", "01-ai/yi-1.5-34b-chat"},

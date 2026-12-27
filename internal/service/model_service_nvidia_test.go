@@ -18,7 +18,7 @@ func TestNVIDIAConfiguredInstancesHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	provider := manager.FindProvider("NVIDIA")
-	if provider == nil || provider.ModelDriver.Name() != "nvidia" || provider.URL["default"] != "https://integrate.api.nvidia.com/v1" {
+	if provider == nil || provider.ModelDriver.Name() != "NVIDIA" || provider.URL["default"] != "https://integrate.api.nvidia.com/v1" {
 		t.Fatal("NVIDIA config/factory")
 	}
 	// All target catalog models remain available as provider metadata, not driver capability promises.

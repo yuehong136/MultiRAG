@@ -278,7 +278,7 @@ def test_flash_choice_respects_turns_and_explicit_tool_policy() -> None:
         pytest.param("Mistral", "codestral-latest", id="Mistral"),
         pytest.param("n1n", "claude-sonnet-4-6", id="n1n"),
         pytest.param("NovitaAI", "deepseek/deepseek-v4-pro", id="NovitaAI"),
-        pytest.param("NVIDIA", "abacusai/dracarys-llama-3.1-70b-instruct", id="NVIDIA"),
+        pytest.param("NVIDIA", "deepseek-ai/deepseek-v4-flash", id="NVIDIA"),
         pytest.param("OpenRouter", "google/gemma-4-31b-it", id="OpenRouter"),
         pytest.param("OrcaRouter", "orcarouter/auto", id="OrcaRouter"),
         pytest.param("PPIO", "01-ai/yi-1.5-34b-chat", id="PPIO"),
