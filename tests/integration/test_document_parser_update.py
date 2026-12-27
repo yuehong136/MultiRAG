@@ -2127,6 +2127,10 @@ def test_document_pdf_page_selection_roundtrip(parser_api: dict[str, Any]) -> No
     before = snapshot(env)
     for invalid in ([[1, 2], [3, 0]], [[2, 1]], [[True, 2]], "1-2"):
         assert patch(env, config(invalid), status=400)["code"] == "DOCUMENT_UPDATE_INVALID"
+    for method in ("docs@MinerU", "OCR@PaddleOCR", "alias@SoMark", "test@rev@OpenDataLoader"):
+        request = config([[1, 2]])
+        request["parser_config"]["Parser"]["pdf"].update(parse_method=method, lang="English")
+        assert patch(env, request, status=400)["code"] == "DOCUMENT_UPDATE_INVALID"
     assert snapshot(env) == before
     check(patch(env, config([[2, 3], [3, 6]])), [[2, 6]])
     check(patch(env, config([])), [])
