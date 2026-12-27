@@ -15,6 +15,7 @@ import (
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+	"gorm.io/gorm"
 	"multirag/internal/agent/component"
 	"multirag/internal/agent/runtime"
 	"multirag/internal/entity"
@@ -39,7 +40,7 @@ func TestAgentExecutionIntegrationChatInstanceReference(t *testing.T) {
 	}
 	s := f.service()
 	calls := 0
-	s.modelResolver = func(ctx context.Context, owner, ref string) (model.ToolCallingChatModel, error) {
+	s.modelResolver = func(ctx context.Context, _ *gorm.DB, owner, ref string) (model.ToolCallingChatModel, error) {
 		calls++
 		if owner != f.owner || ref != primary {
 			t.Errorf("invalid resolved model identity")
@@ -176,7 +177,7 @@ func exerciseAgentDelegation(t *testing.T, f *agentExecutionFixture, primary, in
 		t.Helper()
 		child["llm_id"] = ref
 		count := 0
-		service.modelResolver = func(ctx context.Context, tenant, id string) (model.ToolCallingChatModel, error) {
+		service.modelResolver = func(ctx context.Context, _ *gorm.DB, tenant, id string) (model.ToolCallingChatModel, error) {
 			count++
 			if tenant != f.owner || id != primary {
 				return nil, errors.New("wrong tenant or binding")
@@ -326,4 +327,107 @@ func TestAgentExecutionIntegrationRegisteredLLM(t *testing.T) {
 		t.Fatal(active, err)
 	}
 	f.journal.Event("registered-llm-readback", map[string]any{"active": active, "calls": calls.Load()})
+}
+
+func TestAgentExecutionIntegrationTransactionModels(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	service := NewAgentService()
+	if err := f.db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+		t.Fatal(err)
+	}
+	provider, instance, modelID := agentTestID(), agentTestID(), agentTestID()
+	f.journal.Event("reserve-agent-transaction-models", map[string]any{"provider": provider, "instance": instance, "model_id": modelID})
+	var calls atomic.Int32
+	host := registeredModelServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body struct {
+			Model  string
+			Stream bool
+		}
+		if r.Header.Get("Authorization") != "Bearer private-transaction" || r.URL.Path != "/private/v1/chat/completions" || json.NewDecoder(r.Body).Decode(&body) != nil || body.Model != "custom@chat" {
+			t.Error("unexpected transaction binding")
+			http.Error(w, "denied", http.StatusForbidden)
+			return
+		}
+		if body.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"selected\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"selected"},"finish_reason":"stop"}]}`)
+	}))
+	defer host.Close()
+	extra, err := EncodeProviderInstanceExtra("default", host.URL+"/private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := f.db.WithContext(t.Context()).Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	defer tx.Rollback()
+	for _, row := range []any{
+		&entity.TenantModelProvider{ID: provider, TenantID: f.owner, ProviderName: "OpenAI-API-Compatible"},
+		&entity.TenantModelInstance{ID: instance, ProviderID: provider, InstanceName: "chosen", APIKey: "private-transaction", Extra: extra},
+		&entity.TenantModel{ID: modelID, InstanceID: instance, ProviderID: provider, ModelName: "custom@chat", ModelType: int(entity.ModelTypeChat)},
+	} {
+		if err = tx.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"LLM", "Categorize", "Agent"} {
+		t.Run(name, func(t *testing.T) {
+			params := map[string]any{"llm_id": modelID, "user_prompt": "question", "max_retries": 0}
+			if name == "Categorize" {
+				params = map[string]any{"model_id": modelID, "query": "question", "categories": []any{"wrong", "selected"}}
+			}
+			node, err := component.New(name, params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := calls.Load()
+			if _, err = node.Invoke(service.WithAgentModels(t.Context(), f.owner), f.db, nil); err == nil || calls.Load() != before {
+				t.Fatal("another connection saw uncommitted credentials")
+			}
+			if _, err = node.Invoke(service.WithAgentModels(t.Context(), f.team), tx, nil); err == nil || calls.Load() != before {
+				t.Fatal("foreign actor resolved model")
+			}
+			out, err := node.Invoke(service.WithAgentModels(t.Context(), f.owner), tx, map[string]any{"query": "question"})
+			if err != nil || calls.Load() != before+1 || out["content"] != "selected" && out["category"] != "selected" {
+				t.Fatalf("transaction model invocation failed: %v (%T)", err, out)
+			}
+		})
+	}
+	binding, err := resolveAgentBrowserModel(t.Context(), tx, f.owner, "model:"+modelID)
+	if err != nil || binding.TenantID != f.owner || binding.APIKey != "private-transaction" || binding.ModelName != "custom@chat" || binding.BaseURL != host.URL+"/private/v1" {
+		t.Fatalf("browser transaction lookup failed (%v)", err)
+	}
+	rejected := func(ctx context.Context, db *gorm.DB, owner, ref string) {
+		t.Helper()
+		if _, err := resolveAgentBrowserModel(ctx, db, owner, ref); err == nil || strings.Contains(err.Error(), "private-transaction") || strings.Contains(err.Error(), host.URL) {
+			t.Fatal("unauthorized browser model or disclosed credentials")
+		}
+	}
+	rejected(t.Context(), f.db, f.owner, modelID)
+	rejected(t.Context(), tx, f.team, modelID)
+	rejected(t.Context(), tx, f.owner, "custom@chat@OpenAI-API-Compatible")
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	rejected(cancelled, tx, f.owner, modelID)
+	if err = tx.Exec("UPDATE t_ai_tenants SET status='0' WHERE id=?", f.owner).Error; err != nil {
+		t.Fatal(err)
+	}
+	rejected(t.Context(), tx, f.owner, modelID)
+	if err = tx.Rollback().Error; err != nil {
+		t.Fatal(err)
+	}
+	node, err := component.New("LLM", map[string]any{"llm_id": modelID, "user_prompt": "question", "max_retries": 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := calls.Load()
+	if _, err = node.Invoke(service.WithAgentModels(t.Context(), f.owner), f.db, nil); err == nil || calls.Load() != before {
+		t.Fatal("model survived rollback")
+	}
 }

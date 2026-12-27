@@ -23,6 +23,11 @@ func (m *ChatModel) OpenAIChatBaseURL() (string, error) {
 			return "", unavailable
 		}
 		urls, suffix = d.BaseURL, d.URLSuffix.Chat
+	case *OpenAIAPICompatibleModel:
+		if driver == nil || driver.VLLMModel == nil || driver.DummyModel == nil {
+			return "", unavailable
+		}
+		urls, suffix = driver.BaseURL, driver.URLSuffix.Chat
 	case *DeepSeekModel:
 		urls, suffix = driver.BaseURL, driver.URLSuffix.Chat
 	case *SiliconFlowModel:
