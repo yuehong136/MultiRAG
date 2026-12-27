@@ -165,3 +165,22 @@ def test_legacy_keyword_arrays_preserve_branch_identity_and_revision(compiled_na
     assert request(env, "DELETE", route, params={"revision": legacy["revision"]}).json()["data"] == {"deleted": 3}
     assert {r["id"] for r in _visible(env)} == {root["id"], sibling["id"], other["id"]}
     assert _snapshot(env)["doc_ids_kwd"] == [other["doc_id"]]
+
+
+def test_navigation_deleting_last_leaf_removes_only_empty_ancestors(compiled_navigation: Data) -> None:
+    env = compiled_navigation
+    root, branch, a, b, sibling, c = env["tree"]
+    for target, count, survivors in [(sibling, 2, [root, branch, a, b]), (a, 1, [root, branch, b]), (b, 3, [])]:
+        revision = _snapshot(env)["revision"]
+        response = request(env, "DELETE", "/navigation/" + target["id"], params={"revision": revision})
+        assert response.status_code == 200 and response.json()["data"] == {"deleted": count}
+        remaining = _visible(env)
+        assert {row["id"] for row in remaining} == {row["id"] for row in survivors}
+        if remaining:
+            actual = {row["id"]: row for row in env["index"].read(remaining)}
+            for cluster in (root, branch):
+                assert set(actual[cluster["id"]]["doc_ids_kwd"]) == {row["doc_id"] for row in survivors[2:]}
+            assert search_dataset_nav(env["index"], remaining, "Pear")
+            assert not search_dataset_nav(env["index"], remaining, "Atlantic")
+            assert c["doc_id"] not in _snapshot(env)["doc_ids_kwd"]
+    assert _snapshot(env)["doc_count_int"] == 0 and not navigation_parts(env)
