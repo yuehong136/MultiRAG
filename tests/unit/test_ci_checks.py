@@ -1,12 +1,15 @@
 """CI must retain complete coverage and reject partial/cancelled evidence."""
 
 import json
+import re
 import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from scripts.ci_checks import CORE_SHARDS, ROOT, RUNTIME_JOBS, audit_core, audit_go, changed_scope, core_partition, required_gate, requires_runtime
 from tests.support.integration_suites import PARALLEL_TESTS, required_services, suite_paths
@@ -247,6 +250,49 @@ def test_allowed_opt_ins_do_not_hide_failed_or_unfinished_packages(tmp_path: Pat
         audit_go(path)
 
 
+def test_go_document_reports_use_the_package_that_owns_the_test(tmp_path: Path) -> None:
+    path = tmp_path / "go.jsonl"
+    name = "TestDocumentDeleteLiveMinioStorage"
+    for package in ("multirag/internal/service/document", "multirag/internal/service"):
+        rows = [
+            {"Action": "start", "Package": package},
+            {"Action": "pass", "Package": package, "Test": "TestUnit"},
+            {"Action": "skip", "Package": package, "Test": name},
+            {"Action": "pass", "Package": package},
+        ]
+        path.write_text("\n".join(map(json.dumps, rows)))
+        if package.endswith("/document"):
+            assert audit_go(path)["unverified_live_opt_ins"] == [f"{package}::{name}"]
+        else:
+            with pytest.raises(ValueError, match="Unexpected Go skip"):
+                audit_go(path)
+
+
+def test_go_sql_regressions_run_once_with_their_required_fixtures() -> None:
+    from scripts.ci_checks import GO_REQUIRED_TESTS
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    race = next(step for step in workflow["jobs"]["go"]["steps"] if "SQL_CONFIG_TESTS" in step.get("env", {}))
+    sql = re.compile(race["env"]["SQL_CONFIG_TESTS"])
+    ingestion = re.compile(subprocess.check_output([sys.executable, "-B", "scripts/run_go_ingestion_ci.py", "--test-pattern"], cwd=ROOT, text=True).strip())
+    for package, names, group in (
+        (
+            "dao",
+            ("TestConnectorCursorMigration", "TestConnectorImmediateSchedule", "TestKnowledgebaseNameMigration", "TestTenantLLMPrimaryKeyAndCredentialMigration", "TestTenantLLMStartupMigration"),
+            ingestion,
+        ),
+        ("handler", ("TestBuiltinDefaultHTTPAndSQL", "TestChatAudioLiveHTTPAndSQL"), ingestion),
+        (
+            "handler",
+            ("TestDatasetUpdateExplicitParserConfig", "TestListDatasetsParsingStatus", "TestModelInventoryFromEnvironment", "TestProviderSelectorLifecycle", "TestTenantAndUserRegistrationDefaults"),
+            sql,
+        ),
+    ):
+        for name in names:
+            assert f"multirag/internal/{package}::{name}" in GO_REQUIRED_TESTS
+            assert [pattern for pattern in (sql, ingestion) if pattern.fullmatch(name)] == [group]
+
+
 @pytest.mark.parametrize(
     "identity",
     [
@@ -257,6 +303,11 @@ def test_allowed_opt_ins_do_not_hide_failed_or_unfinished_packages(tmp_path: Pat
         "multirag/internal/service::TestExpandedCatalogDiscoveryConsumersHTTPAndSQL",
         "multirag/internal/router::TestIngestionLogProjectionHTTPAndSQL",
         "multirag/internal/service::TestChatChannelServiceOnPythonSchema",
+        "multirag/internal/dao::TestConnectorCursorMigration",
+        "multirag/internal/handler::TestChatAudioLiveHTTPAndSQL",
+        "multirag/internal/handler::TestTenantAndUserRegistrationDefaults",
+        "multirag/internal/service/document::TestDocumentDeleteLiveIngestionTasks",
+        "multirag/internal/service/document::TestDocumentStopLiveSQLFailureCompensatesOnlyOwnNonce/cancel_flag",
     ],
 )
 def test_ci_go_requires_service_tests(tmp_path: Path, identity: str, monkeypatch: pytest.MonkeyPatch) -> None:

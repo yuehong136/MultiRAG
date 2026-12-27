@@ -100,6 +100,11 @@ PR 后续更新取消尚未结束的旧运行；已有同一提交的适用通�
 - consumer 使用 [consumer-web.json](../.github/consumer-web.json) 的仓库与完整 SHA，安装真实 npm 依赖并执行现有 Web helper/浏览器合同。调整消费者版本需明确更新该文件，不跟随移动的 master；必须先发布所固定的 Web commit。若固定提交尚未推送，发布依赖后此 job 才能远程 checkout；不能用 skip 或旧客户端代替。
 - Go job 显式准备与 `go.mod` 同系列的 Go patch、CMake 4、编译器、PCRE2/SIMDe、真实 native 静态库，以及固定提交的 `infiniflow/resource` 字典。准备独立 MinIO 后，再跑 build/vet、四个独立 cmd 和默认 race 套件。需要真实外部服务的 Go opt-in 由 `scripts/ci_checks.py` 明确列出；JSON 审计拒绝其他 skip、失败、空报告或未完成的包，不将这些 opt-in skip 称为已验收。
 - Go job 的 legacy Skill embedding SQL 回归使用 job 独占的 PostgreSQL 服务，动态发布端口并以 tmpfs 保存数据；DSN 只供该步，服务随 job 清理。该测试实际运行，不通过增加 skip 例外绕过；其他显式 live opt-in 仍按各自私有配置运行。
+- Go CI 在私有 PostgreSQL 上运行连接器游标、即时调度、知识库重名和租户模型迁移测试。
+  内置模型绑定与聊天音频分别使用专用数据库，音频请求发送到测试进程内的 HTTP 服务。
+  文档删除与停止测试按 `service/document` 核验，删除运行中摄取任务的回归复用独占 PostgreSQL 和 Redis。
+  知识库解析配置、解析状态、环境模型注册、供应商选择和用户默认模型复用模型 ID 测试的建库入口，
+  每个用例单独建库并检查删除结果。这些用例必须返回通过，缺失或跳过均会导致 Go 审计失败。
 - Go job 同时为 DeepSeek 目录发现回归生成私有 `MULTIRAG_DEEPSEEK_CONFIG`（`admin_dsn`、
   同一 loopback `pg_endpoint`），测试在登记后创建并清理独占 scratch DB，实际跑 service、handler
   和 CLI client。该测试属于必需通过项，缺配置的本地 skip 不计验收，也不加入 CI skip 豁免。
