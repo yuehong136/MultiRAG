@@ -127,27 +127,37 @@ func TestDispatch_PDFVisionRegisteredBinding(t *testing.T) {
 			t.Fatal("missing page or coordinates")
 		}
 	}
-	for _, sql := range []string{
-		"UPDATE tenant_model SET model_type='chat',extra='{}'",
-		"UPDATE tenant_model SET model_type='image2text',status='inactive'",
-		"UPDATE tenant_model SET status='active'",
-		"UPDATE t_ai_user_tenants SET status='0'",
+	// Set every guard independently. A text value in the integer model_type
+	// column fails before authorization on PostgreSQL and can hide a broken
+	// ownership or membership check behind a scan error on SQLite.
+	id := fmt.Sprintf("%032x", 1)
+	for _, tc := range []struct {
+		name                               string
+		capability                         entity.ModelType
+		status, providerTenant, membership string
+	}{
+		{"wrong capability", entity.ModelTypeChat, "active", "tenant", "1"},
+		{"inactive model", entity.ModelTypeImage2Text, "inactive", "tenant", "1"},
+		{"foreign provider", entity.ModelTypeImage2Text, "active", "other", "1"},
+		{"revoked membership", entity.ModelTypeImage2Text, "active", "tenant", "0"},
 	} {
-		if err := db.Exec(sql).Error; err != nil {
-			t.Fatal(err)
-		}
-		if strings.HasPrefix(sql, "UPDATE t_ai_user_tenants") {
-			if err := db.Model(&entity.TenantModelProvider{}).Where("id=?", "provider").Update("tenant_id", "tenant").Error; err != nil {
-				t.Fatal(err)
+		t.Run(tc.name, func(t *testing.T) {
+			extra := `{"max_tokens":100,"model_types":["image2text"]}`
+			if tc.capability == entity.ModelTypeChat {
+				extra = `{"max_tokens":100,"model_types":["chat"]}`
 			}
-		}
-		if sql == "UPDATE tenant_model SET status='active'" {
-			if err := db.Model(&entity.TenantModelProvider{}).Where("id=?", "provider").Update("tenant_id", "other").Error; err != nil {
-				t.Fatal(err)
+			for _, update := range []*gorm.DB{
+				db.Exec("UPDATE tenant_model SET model_type=?, extra=?, status=? WHERE id=?", int(tc.capability), extra, tc.status, id),
+				db.Exec("UPDATE tenant_model_provider SET tenant_id=? WHERE id=?", tc.providerTenant, "provider"),
+				db.Exec("UPDATE t_ai_user_tenants SET status=? WHERE user_id=?", tc.membership, "reader"),
+			} {
+				if update.Error != nil || update.RowsAffected != 1 {
+					t.Fatalf("updating binding fixture affected %d rows: %v", update.RowsAffected, update.Error)
+				}
 			}
-		}
-		if out, err := invoke(fmt.Sprintf("%032x", 1)); err == nil || out != nil || int(calls.Load()) != len(names) {
-			t.Fatal("unauthorized document or model accepted", sql)
-		}
+			if out, err := invoke(id); err == nil || out != nil || int(calls.Load()) != len(names) {
+				t.Fatal("unauthorized document or model accepted")
+			}
+		})
 	}
 }
