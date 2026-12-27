@@ -354,7 +354,7 @@ DEPENDENCIES:
     - go (see go.mod and the pinned CI toolchain)
     - clang++ with C++23 support (or set CXX)
     - libpcre2-dev
-    - prepare Stagehand and Linux amd64 archives: python3 ragflow_deps/download_go_deps.py
+    - prepare Stagehand and Linux amd64 archives with uv run python ragflow_deps/download_go_deps.py
     - optional static pdf_native: PDFIUM_STATIC_PREFIX and PDF_OXIDE_PREFIX
     - optional office_oxide 0.1.8: MULTIRAG_GO_BUILD_TAGS=office_oxide and OFFICE_OXIDE_PREFIX
 EOF

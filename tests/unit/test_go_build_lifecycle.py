@@ -12,6 +12,13 @@ from tests.support.resource_journal import ResourceJournal
 SERVICES = ("admin", "ingestor", "api")
 
 
+def test_build_help_points_to_go_only_download() -> None:
+    root = Path(__file__).resolve().parents[2]
+    result = subprocess.run(["bash", "build.sh", "--help"], cwd=root, capture_output=True, text=True, timeout=10, check=True)
+    assert "uv run python ragflow_deps/download_go_deps.py" in result.stdout
+    assert (root / "ragflow_deps" / "download_go_deps.py").is_file()
+
+
 @pytest.mark.parametrize("first", SERVICES)
 def test_go_launcher_returns_child_failure_and_stops_sibling(tmp_path: Path, first: str) -> None:
     journal = ResourceJournal("go-build-launcher")

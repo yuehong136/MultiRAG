@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Prepare Linux Stagehand binaries and native archives without loading Python models."""
+"""Prepare Linux Stagehand binaries and native archives without loading Python models.
+
+Run from the project root with ``uv run python ragflow_deps/download_go_deps.py``.
+"""
 
 import argparse
 import sys
