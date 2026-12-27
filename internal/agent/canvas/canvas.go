@@ -15,8 +15,8 @@ var legacyNoOpNames = map[string]bool{
 
 type CanvasState = runtime.CanvasState
 
-func NewCanvasState(runID, taskID string) *CanvasState {
-	return runtime.NewCanvasState(runID, taskID)
+func NewCanvasState(runID, sessionID string) *CanvasState {
+	return runtime.NewCanvasState(runID, sessionID)
 }
 
 type Canvas struct {

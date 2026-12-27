@@ -301,8 +301,9 @@ func (m *MessageComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[st
 			}
 		}
 		query, _ := state.GetSys("query").(string)
+		agentID, _ := state.GetSys("agent_id").(string)
 		if err := saveMemory(ctx, MemorySaveRequest{
-			MemoryIDs: slices.Clone(memoryIDs), UserID: userID, AgentID: state.TaskID, SessionID: state.RunID,
+			MemoryIDs: slices.Clone(memoryIDs), UserID: userID, AgentID: agentID, SessionID: state.SessionID,
 			UserInput: query, AgentResponse: rendered,
 		}); err != nil {
 			common.Error("Message: memory_save failed", nil, zap.String("error_type", fmt.Sprintf("%T", err)))

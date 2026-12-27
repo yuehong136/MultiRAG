@@ -24,7 +24,9 @@ func (f messageSynthesizer) Synthesize(ctx context.Context, req audio.Synthesize
 }
 
 func TestMessage_PersistenceAudioAndSafeDownloads(t *testing.T) {
-	state := runtime.NewCanvasState("run", "canvas")
+	state := runtime.NewCanvasState("run", "session")
+	state.SetSys("agent_id", "canvas")
+	state.SetSys("agent_id", "untrusted")
 	state.SetSys("user_id", "actor")
 	state.SetSys("query", "question")
 	ctx := runtime.WithState(context.Background(), state)
@@ -57,7 +59,7 @@ func TestMessage_PersistenceAudioAndSafeDownloads(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := out["content"].(string)
-	want := []MemorySaveRequest{{MemoryIDs: []string{"store"}, UserID: "actor", AgentID: "canvas", SessionID: "run", UserInput: "question", AgentResponse: content}}
+	want := []MemorySaveRequest{{MemoryIDs: []string{"store"}, UserID: "actor", AgentID: "canvas", SessionID: "session", UserInput: "question", AgentResponse: content}}
 	if !reflect.DeepEqual(saved, want) || !strings.Contains(content, "&lt;heading&gt;") || strings.Contains(content, "unsafe") {
 		t.Fatalf("content=%s saved=%+v", content, saved)
 	}
@@ -109,7 +111,9 @@ func TestMessage_RuntimeContentAndDownloadDescriptors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := runtime.NewCanvasState("run", "canvas")
+	state := runtime.NewCanvasState("run", "session")
+	state.SetSys("agent_id", "canvas")
+	state.SetSys("agent_id", "untrusted")
 	ctx := runtime.WithState(context.Background(), state)
 	for _, value := range []any{"from upstream", []string{"from upstream"}, []any{"from upstream"}} {
 		out, err := node.Invoke(ctx, nil, map[string]any{"content": value})
@@ -141,7 +145,9 @@ func TestMessage_RuntimeContentAndDownloadDescriptors(t *testing.T) {
 }
 
 func TestMessageForwardedContentRespectsSavedTemplate(t *testing.T) {
-	state := runtime.NewCanvasState("run", "canvas")
+	state := runtime.NewCanvasState("run", "session")
+	state.SetSys("agent_id", "canvas")
+	state.SetSys("agent_id", "untrusted")
 	state.SetVar("source", "content", "answer")
 	ctx := runtime.WithState(t.Context(), state)
 	for text, want := range map[string]string{"": "answer", "prefix: {source@content}": "prefix: answer"} {
@@ -177,7 +183,9 @@ func TestMessageMemorySelection(t *testing.T) {
 		{"invalid override", map[string]any{"memory_ids": []string{"first"}, "memory_save": true}, map[string]any{"memory_ids": "wrong"}, "actor", "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			state := runtime.NewCanvasState("run", "canvas")
+			state := runtime.NewCanvasState("run", "session")
+			state.SetSys("agent_id", "canvas")
+			state.SetSys("agent_id", "untrusted")
 			state.SetSys("user_id", tc.actor)
 			state.SetSys("query", "question")
 			state.SetVar("begin", "user_id", "resolved")
@@ -205,7 +213,7 @@ func TestMessageMemorySelection(t *testing.T) {
 			}
 			var want []MemorySaveRequest
 			if tc.want != nil {
-				want = []MemorySaveRequest{{MemoryIDs: tc.want, UserID: tc.user, AgentID: "canvas", SessionID: "run", UserInput: "question", AgentResponse: "answer"}}
+				want = []MemorySaveRequest{{MemoryIDs: tc.want, UserID: tc.user, AgentID: "canvas", SessionID: "session", UserInput: "question", AgentResponse: "answer"}}
 			}
 			if !reflect.DeepEqual(saved, want) {
 				t.Fatalf("saves = %+v, want %+v", saved, want)

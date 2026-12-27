@@ -24,5 +24,4 @@ func RegisterAgentExecutionRoutes(v1 *gin.RouterGroup, h *handler.AgentHandler) 
 	v1.DELETE("/agents/:agent_id/versions/:version_id", h.DeleteAgentVersion)
 	v1.POST("/agents/:agent_id/reset", h.ResetAgent)
 	v1.POST("/agents/:agent_id/run", h.RunAgent)
-	v1.DELETE("/agents/:agent_id/run", h.CancelAgent)
 }

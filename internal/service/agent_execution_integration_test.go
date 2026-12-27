@@ -198,6 +198,7 @@ func newAgentExecutionFixture(t *testing.T) *agentExecutionFixture {
 			t.Fatal(err)
 		}
 	}
+	f.exec(t, `CREATE TABLE usr_ai.t_ai_tasks(id varchar(32) PRIMARY KEY,doc_id varchar(32))`)
 	options := &redis.Options{Addr: net.JoinHostPort(redisHost, fmt.Sprint(redisPort)), Password: cfg.GetString("redis.password"), DB: cfg.GetInt("redis.db")}
 	f.redis = redis.NewClient(options)
 	f.redisRead = redis.NewClient(options)
@@ -651,13 +652,19 @@ func TestAgentExecutionIntegrationCancelAndSecurityOrdering(t *testing.T) {
 	events := f.run(t, s, f.owner, row.ID, &AgentRunRequest{Query: "wait"})
 	pause := agentEvent(t, events, "waiting_for_user")
 	interruptID := pause.Data["interrupt_id"].(string)
-	code, err := s.CancelAgent(t.Context(), f.team, row.ID, runID)
-	assertAgentDenied(t, code, err)
+	if pause.SessionID == "" || pause.TaskID != pause.SessionID || pause.TaskID == runID {
+		t.Fatal("missing independent session")
+	}
+	tasks := NewTaskService(f.db, f.redis)
+	if err := tasks.Cancel(t.Context(), pause.TaskID, f.team); !errors.Is(err, ErrTaskForbidden) {
+		t.Fatal("foreign cancel", err)
+	}
 	if count, err := f.redisRead.Exists(t.Context(), agentRecordKey(runID)+":cancel").Result(); err != nil || count != 0 {
 		t.Fatal("foreign cancellation created side effects")
 	}
-	code, err = s.CancelAgent(t.Context(), f.owner, row.ID, runID)
-	assertAgentSuccess(t, code, err)
+	if err := NewTaskService(f.db, f.redis).Cancel(t.Context(), f.record(t, runID).SessionID, f.owner); err != nil {
+		t.Fatal(err)
+	}
 	record := f.record(t, runID)
 	if record.Status != "cancelled" || len(record.InterruptIDs) != 0 {
 		t.Fatal("waiting cancellation was not final")
@@ -848,12 +855,17 @@ func TestAgentExecutionIntegrationCancelFinalizationRaces(t *testing.T) {
 				record.Status = "waiting"
 				record.InterruptIDs = []string{"barrier-persisted-interrupt"}
 				f.journal.Event("inject-owned-waiting-record-with-held-lease", map[string]any{"run_id": runID, "key": agentRecordKey(runID)})
-				if err := saveAgentExecution(t.Context(), f.redisRead, runID, record); err != nil {
+				raw, err := json.Marshal(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.redisRead.Set(t.Context(), agentRecordKey(runID), raw, agentExecutionTTL).Err(); err != nil {
 					t.Fatal(err)
 				}
 			}
-			code, err = s.CancelAgent(t.Context(), f.owner, row.ID, runID)
-			assertAgentSuccess(t, code, err)
+			if err := NewTaskService(f.db, f.redis).Cancel(t.Context(), f.record(t, runID).SessionID, f.owner); err != nil {
+				t.Fatal(err)
+			}
 			expected := "running"
 			if waiting {
 				expected = "waiting"
@@ -913,8 +925,9 @@ func TestAgentExecutionIntegrationCancelActiveModel(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("controlled model was never invoked")
 	}
-	code, err = s.CancelAgent(t.Context(), f.owner, row.ID, runID)
-	assertAgentSuccess(t, code, err)
+	if err := NewTaskService(f.db, f.redis).Cancel(t.Context(), f.record(t, runID).SessionID, f.owner); err != nil {
+		t.Fatal(err)
+	}
 	received := collectAgentIntegrationEvents(t, ctx, events)
 	assertAgentCancelledRecord(t, f, runID, received)
 }
@@ -1756,8 +1769,8 @@ func runAgentStreamingModel(t *testing.T, kind, action, template, want string) [
 			}
 			switch action {
 			case "cancel":
-				if code, err := svc.CancelAgent(t.Context(), f.owner, row.ID, runID); err != nil || code != common.CodeSuccess {
-					t.Fatal(code, err)
+				if err := NewTaskService(f.db, f.redis).Cancel(t.Context(), session, f.owner); err != nil {
+					t.Fatal(err)
 				}
 			case "disconnect":
 				cancel()

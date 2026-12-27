@@ -318,7 +318,7 @@ func cloneCanvasState(src *CanvasState) (*CanvasState, error) {
 	if err != nil {
 		return nil, err
 	}
-	dst := NewCanvasState(src.RunID, src.TaskID)
+	dst := NewCanvasState(src.RunID, src.SessionID)
 	if err := json.Unmarshal(raw, dst); err != nil {
 		return nil, err
 	}

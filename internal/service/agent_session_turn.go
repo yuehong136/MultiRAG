@@ -162,7 +162,7 @@ func appendAgentTurn(session *entity.API4Conversation, question, messageID strin
 // cancellation won. A failed or cancelled run must leave no assistant turn.
 func finalizeAgentTurn(ctx context.Context, client *redis.Client, runID, token string, record *agentExecutionRecord, req *AgentRunRequest, messageID string, messages []map[string]any, ref map[string]any) (string, error) {
 	finalize := func() (string, error) { return finalizeAgentExecution(ctx, client, runID, token, record) }
-	if record.SessionID == "" || (record.Status != "succeeded" && record.Status != "waiting") {
+	if record.Direct || record.SessionID == "" || (record.Status != "succeeded" && record.Status != "waiting") {
 		return finalize()
 	}
 	var status string
@@ -315,7 +315,7 @@ func prepareAgentTurn(state *canvas.CanvasState, graph *canvas.Canvas, record *a
 	// values from an editable or previously saved graph.
 	state.SetSys("files", []any{})
 	state.SetSys("file_refs", []any{})
-	if record.SessionID == "" && req.Resume != nil {
+	if record.Direct && req.Resume != nil {
 		// The explicit Run API resumes the original checkpoint, without
 		// starting another conversation turn.
 		return
