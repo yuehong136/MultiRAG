@@ -1,18 +1,25 @@
 import asyncio
+import json
 import logging
 import re
 import secrets
 import string
 from base64 import b64decode
-from datetime import datetime
+from collections.abc import Callable, Coroutine
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from time import perf_counter
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, BeforeValidator, Field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.apps import create_session_token
 from api.apps.auth import get_auth_client
@@ -155,7 +162,67 @@ def get_login_channels():
         return get_json_result(data=[], retmsg=f"Load channels failure, error: {e!s}", retcode=RetCode.EXCEPTION_ERROR)
 
 
-@router.post("/auth/login", summary="登录")
+# Preserve the business code even for HTTP 200. Do not inspect the request
+# body or the response envelope, both of which can contain credentials.
+_auth_result: ContextVar[tuple[int, str] | None] = ContextVar("auth_result", default=None)
+_auth_logger = logging.getLogger("multirag.auth")
+
+
+def _auth_code(code: RetCode, user_id: str = "") -> RetCode:
+    if _auth_result.get() is not None:
+        _auth_result.set((code, user_id))
+    return code
+
+
+class _AuthOperationRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+        operation = self.path.rsplit("/", 1)[-1]
+
+        async def handle(request: Request) -> Response:
+            started = perf_counter()
+            event_time = datetime.now(UTC)
+            token = _auth_result.set((RetCode.SERVER_ERROR, ""))
+            status = 500
+            try:
+                response = await handler(request)
+                status = response.status_code
+                return response
+            except RequestValidationError:
+                status = 422
+                raise
+            except StarletteHTTPException as exc:
+                status = exc.status_code
+                raise
+            finally:
+                code, user_id = _auth_result.get() or (RetCode.SERVER_ERROR, "")
+                _auth_result.reset(token)
+                if status >= 400:
+                    code = status
+                event = {
+                    "event_time": event_time.isoformat(),
+                    "operation": operation,
+                    "api_path": request.scope["path"],
+                    "http_method": request.method,
+                    "ip_address": request.client.host if request.client else "",
+                    "user_id": user_id,
+                    "error_code": code,
+                    "http_status": status,
+                    "outcome": "error" if code >= 500 else "denied" if code else "success",
+                    "duration_ms": int((perf_counter() - started) * 1000),
+                }
+                try:
+                    _auth_logger.info("auth_operation %s", json.dumps(event))
+                except Exception as exc:
+                    logging.warning("Auth audit unavailable (%s)", type(exc).__name__)
+
+        return handle
+
+
+_auth_router = APIRouter(route_class=_AuthOperationRoute)
+
+
+@_auth_router.post("/auth/login", summary="登录")
 async def login(request: LoginRequest, db: AsyncSession = Depends(get_async_db)) -> Response:
     """
     登录
@@ -172,24 +239,24 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_async_db))
     - 失败时返回错误信息
     """
     if settings.DISABLE_PASSWORD_LOGIN:
-        return get_json_result(data=False, retcode=RetCode.FORBIDDEN, retmsg="Password login is disabled")
+        return get_json_result(data=False, retcode=_auth_code(RetCode.FORBIDDEN), retmsg="Password login is disabled")
     email = request.username
     users = await db.run_sync(lambda s: UserService.query(s, email=email))  # TODO(async-phase4)
     if not users:
-        return get_json_result(data=False, retcode=RetCode.AUTHENTICATION_ERROR, retmsg=f"Email: {email} is not registered!")
+        return get_json_result(data=False, retcode=_auth_code(RetCode.AUTHENTICATION_ERROR), retmsg=f"Email: {email} is not registered!")
 
     password = request.password
     try:
         password = b64decode(decrypt(password)).decode("utf-8")
     except Exception:
-        return get_json_result(data=False, retcode=RetCode.SERVER_ERROR, retmsg="Fail to crypt password")
+        return get_json_result(data=False, retcode=_auth_code(RetCode.SERVER_ERROR), retmsg="Fail to crypt password")
 
     user = await db.run_sync(lambda s: UserService.query_user(s, email, password, lock=True))  # TODO(async-phase4)
 
     if user and hasattr(user, "is_active") and not user.is_active:
         return get_json_result(
             data=False,
-            retcode=RetCode.FORBIDDEN,
+            retcode=_auth_code(RetCode.FORBIDDEN),
             retmsg="This account has been disabled, please contact the administrator!",
         )
     elif user:
@@ -206,28 +273,33 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_async_db))
             await db.commit()
             msg = "Welcome back!"
             jwt_token = create_session_token(user.id, marker=marker)
-            return construct_response(data=response_data, auth=jwt_token, retmsg=msg)
-        except Exception as e:
+            return construct_response(data=response_data, auth=jwt_token, retmsg=msg, retcode=_auth_code(RetCode.SUCCESS, user.id))
+        except Exception as exc:
             await db.rollback()
-            raise HTTPException(status_code=500, detail=f"Login error: {e!s}")
+            logging.error("Login failed to persist session: %s", type(exc).__name__)
+            raise HTTPException(status_code=500, detail="Failed to start session") from None
     else:
-        return get_json_result(data=False, retcode=RetCode.AUTHENTICATION_ERROR, retmsg="Email and password do not match!")
+        return get_json_result(data=False, retcode=_auth_code(RetCode.AUTHENTICATION_ERROR), retmsg="Email and password do not match!")
 
 
-@router.post("/auth/logout", summary="退出登录")
+@_auth_router.post("/auth/logout", summary="退出登录")
 async def log_out(db: AsyncSession = Depends(get_async_db), session: tuple[Principal, str | None] = Depends(async_authenticated_session)) -> JSONResponse:
     """注销当前登录。并发登录若已轮换凭证，旧会话视为已经注销。"""
     user, marker = session
+    _auth_code(RetCode.SERVER_ERROR, user.id)
     try:
         result = await db.scalar(update(User).where(User.id == user.id, User.access_token == marker).values(access_token=f"INVALID_{secrets.token_hex(16)}").returning(User.id))
         if result is None and await db.scalar(select(User.id).where(User.id == user.id)) is None:
-            return get_data_error_result(retmsg="User not found!")
+            return get_data_error_result(retmsg="User not found!", retcode=_auth_code(RetCode.DATA_ERROR, user.id))
         await db.commit()
-        return get_json_result(data=True)
+        return get_json_result(data=True, retcode=_auth_code(RetCode.SUCCESS, user.id))
     except Exception as exc:
         await db.rollback()
         logging.error("Logout failed to persist invalidation: %s", type(exc).__name__)
         raise HTTPException(status_code=500, detail="Failed to invalidate access token") from None
+
+
+router.include_router(_auth_router)
 
 
 @router.get("/auth/login/{channel}", summary="OAuth登录入口")
