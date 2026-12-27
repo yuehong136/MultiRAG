@@ -7,6 +7,7 @@
 import json
 import sys
 import types
+from typing import Any
 
 import pytest
 
@@ -178,3 +179,21 @@ def test_chat_service_sse_setup_failure_keeps_sse_error_contract(client, llm_stu
     assert frames[0]["retcode"] == 500
     assert "no-such-model" in frames[0]["retmsg"]
     assert frames[-1]["data"] is True
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "factories"),
+        ("GET", "my_llms"),
+        ("GET", "list"),
+        ("POST", "set_api_key"),
+        ("POST", "add_llm"),
+        ("POST", "delete_llm"),
+        ("POST", "enable_llm"),
+        ("POST", "delete_factory"),
+    ],
+)
+def test_model_management_routes_are_absent_from_home_chat(client: Any, method: str, path: str) -> None:
+    url = f"/v1/llm/{path}"
+    assert client.request(method, url).status_code == 404

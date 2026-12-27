@@ -3503,3 +3503,71 @@ def test_remote_probe_uses_one_supported_model_and_leaves_no_inventory(http: tup
         assert calls == expected[:1]
         with Session(engine) as db:
             assert db.scalar(select(TenantModelInstance)) is None and db.scalar(select(TenantModel)) is None
+
+
+def test_supported_nvidia_models_are_current_owned_and_read_only(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.utils.api_utils import async_current_user
+    from common.app_config import get_factory_llm_infos
+
+    client, _, engine, _ = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    calls: list[tuple[str, bool]] = []
+    rotate = False
+    unavailable = False
+
+    class Vendor(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            calls.append((self.path, self.headers.get("Authorization") == "Bearer nim-fixture"))
+            if rotate:
+                with engine.begin() as db:
+                    db.execute(update(TenantModelInstance).where(TenantModelInstance.id == instance_id).values(api_key="replacement-fixture"))
+            if unavailable:
+                self.send_error(401, "private-vendor-body")
+                return
+            payload = json.dumps({"object": "list", "data": [{"id": "meta/llama-3.1-8b-instruct"}, {"id": "private/nim-embed"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    with registered_provider(Vendor, "nvidia-owned-list") as base:
+        prefix = "/api/v1/providers/NVIDIA/instances"
+        created = client.post(prefix, json={"instance_name": "hosted", "api_key": "nim-fixture", "base_url": base + "/v1"})
+        assert created.status_code == 200, created.text
+        instance_id = created.json()["data"]["id"]
+        url = f"{prefix}/{instance_id}/models"
+        saved = client.get(url).json()["data"]
+        assert saved["total"] == 51
+        inventory = select(TenantModel.id, TenantModel.model_name).where(TenantModel.instance_id == instance_id).order_by(TenantModel.id)
+        with Session(engine) as db:
+            before = db.execute(inventory).all()
+            assert len(before) == saved["total"] and "private/nim-embed" not in dict(before).values()
+        assert client.get(url + "?supported=true&page=0").status_code == 422
+        with monkeypatch.context() as override:
+            override.setitem(client.app.dependency_overrides, async_current_user, lambda: SimpleNamespace(id=uuid4().hex))
+            assert client.get(url + "?supported=true").status_code == 404
+        assert client.get(url + "?supported=true&base_url=https://override.invalid").status_code == 422
+        assert not calls
+        for path in (url, prefix + "/hosted/models"):
+            response = client.get(path + "?supported=true")
+            assert response.status_code == 200 and response.headers["cache-control"] == "no-store", response.text
+            assert "nim-fixture" not in response.text
+            body = response.json()["data"]
+            assert {x["model_name"] for x in body["items"]} == {"meta/llama-3.1-8b-instruct", "private/nim-embed"}
+            assert body["total"] == 2 and all(isinstance(row["rank"], int) for row in body["items"])
+        assert client.get(url + "?supported=true&page=2&page_size=1").json()["data"]["items"] == body["items"][1:]
+        assert calls == [("/v1/models", True)] * 3
+        unavailable = True
+        failed = client.get(url + "?supported=true")
+        assert failed.status_code == 502 and "private-vendor-body" not in failed.text and "nim-fixture" not in failed.text
+        unavailable = False
+        rotate = True
+        assert client.get(url + "?supported=true").status_code == 409
+        assert client.get(url).json()["data"] == saved
+        with Session(engine) as db:
+            assert db.execute(inventory).all() == before
+            assert db.get(TenantModelInstance, instance_id).api_key == "replacement-fixture"
