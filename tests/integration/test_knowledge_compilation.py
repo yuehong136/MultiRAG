@@ -438,7 +438,7 @@ async def test_session_essence_replaces_only_its_document_in_milvus(raptor_stora
             db.commit()
         with Session(env["engine"]) as reader:
             live = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
-            assert {r["compile_kwd"] for r in live} == {"knowledge_graph", "essence"}
+            assert {r["compile_kwd"] for r in live} == {"hypergraph", "essence"}
             assert all("content_with_weight" not in r and "q_2_vec" not in r for r in live)
         index = CompilationIndex(tenant, kb, name)
         assert not index.rank(old, [0.0, 1.0], 1)
@@ -862,7 +862,7 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
             chunk, text = uuid4().hex, "A precedes B."
             selected = []
             if pipeline:
-                params = {"llm_id": model, "compilation_template_group_ids": [group_id], "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
+                params = {"llm_id": model, "compilation_template_group_ids": group_id, "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
                 node = {"obj": {"component_name": "Compiler", "params": params}, "upstream": [], "downstream": []}
                 canvas = flow.Pipeline({"components": {"Compiler:events": node}}, tenant_id=owner, doc_id=doc, language="en")
                 component = canvas.get_component_obj("Compiler:events")
@@ -886,10 +886,14 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
             await publish()
             manifests, physical = snapshot()
             assert physical == {chunk, *(part for item in manifests for part in item["parts"])}
-            assert {r["compile_kwd"] for r in manifests} == set(kinds)
-            entities = [r for r in index.read(manifests) if r["knowledge_graph_kwd"] == "entity"]
+            assert {r["compile_kwd"] for r in manifests} == {"hypergraph", "timeline", "page_index", "dataset_nav"}
+            nav = (await client.get(f"/api/v1/datasets/{kb}/navigation")).json()["data"]
+            assert nav["doc_count_int"] == 1
+            assert nav["documents"][0]["md_with_weight"] == "isolated: A precedes B."
+            assert nav["documents"][0]["name"] == "events.txt"
+            entities = [r for r in index.read(manifests) if r["knowledge_graph_kwd"] == "entity" and r["compile_kwd"] != "dataset_nav"]
             assert sorted((r["compile_kwd"], json.loads(r["content_with_weight"])["name"]) for r in entities) == [
-                ("knowledge_graph", "isolated"),
+                ("hypergraph", "isolated"),
                 ("page_index", "isolated"),
                 ("timeline", "A"),
                 ("timeline", "B"),

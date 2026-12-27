@@ -22,8 +22,10 @@ from api.db.services.dataset_structure_service import structure_kind, visible_gr
 from api.db.services.file_commit_service import CommitError
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
 from api.utils.api_utils import async_current_tenant_id
+from common import settings
 from common.constants import TaskStatus
 from common.misc_utils import thread_pool_exec
+from core.advanced_rag.knowlege_compile.structure import is_page_index, order_page_index
 from core.advanced_rag.knowlege_compile.wiki import WIKI_PAGE_COMPILE_KWD
 from core.utils.compilation_index import CompilationIndex
 
@@ -404,6 +406,14 @@ async def structure(db: DB, kb: Read, document_id: str) -> Data:
         match = or_(match, and_(Row.domain == "structure", Row.payload["knowledge_graph_kwd"].astext == "graph"))
     query = select(Row.payload).where(*_scope(kb), Row.doc_id == document_id, match).order_by(Row.domain == "raptor", Row.payload["template_order"].as_integer(), Row.id)
     structures = await _read(kb, list(await db.scalars(query)))
+    # Older graphs predate the per-chunk publication ordering. Resolve only
+    # their authorized document, once for all of its PageIndex templates.
+    legacy_order = []
+    if any(is_page_index(r.get("compilation_template_kind_kwd")) and not r.get("page_index_ordered") for r in structures):
+        fields = ["doc_id", "available_int", "knowledge_graph_kwd", "raptor_kwd", "toc_kwd", "compile_kwd"]
+        chunks = await thread_pool_exec(settings.retriever.chunk_list, document_id, kb.tenant_id, [kb.id], fields=fields, sort_by_position=True, retrieve_all=True)
+        legacy_order = [c["id"] for c in chunks if c.get("doc_id") == document_id and c.get("available_int", 1) == 1 and not any(c.get(key) for key in fields[2:])]
+        await _document(db, kb, document_id)
     template_ids = {row["compilation_template_ids"][0] for row in structures if row["compile_kwd"] != "raptor_graph"}
     names = await saved_template_names(db, kb.tenant_id, template_ids)
     templates = []
@@ -413,6 +423,8 @@ async def structure(db: DB, kb: Read, document_id: str) -> Data:
             templates.append({**graph, "template_id": "raptor", "template_name": "RAPTOR Summary", "kind": "raptor"})
         else:
             key = row["compilation_template_ids"][0]
+            if legacy_order and is_page_index(row.get("compilation_template_kind_kwd")) and not row.get("page_index_ordered"):
+                order_page_index(graph, legacy_order)
             label = names.get(key) or row.get("template_name") or key
             templates.append({**graph, "template_id": key, "template_name": label, "kind": row["compilation_template_kind_kwd"]})
     return success({"templates": templates})

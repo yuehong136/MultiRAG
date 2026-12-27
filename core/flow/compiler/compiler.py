@@ -20,6 +20,8 @@ class CompilerParam(ProcessParamBase, LLMParam):
     def check(self) -> None:
         super().check()
         groups = self.compilation_template_group_ids
+        if isinstance(groups, str):
+            groups = [groups]
         if not isinstance(groups, list) or not groups or any(not isinstance(group, str) or not group.strip() for group in groups):
             raise ValueError("Expected nonempty compilation template group IDs")
         self.compilation_template_group_ids = list(dict.fromkeys(group.strip() for group in groups))

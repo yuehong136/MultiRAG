@@ -205,6 +205,7 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
             jobs.append(StructureInput(template, chunks, chat, template.get("pipeline_language") or task["language"]))
 
     await run_structure_compile_over_batches(jobs, embedding, store.tenant_id, store.kb_id, source["id"], lambda: has_canceled(task["id"]), progress)
+    page_summaries: list[tuple[str, str]] = []
     for order, template in enumerate(source["templates"]):
         if template["kind"] == "artifacts":
             continue
@@ -215,6 +216,15 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
         for row in store.rows.values():
             if row.get("compilation_template_ids") == [key]:
                 row.update(template_name=template["name"], template_order=order, compilation_template_kind_kwd=template["kind"])
+                if row.get("knowledge_graph_kwd") == "graph" and structure.is_page_index(template["kind"]):
+                    graph = json.loads(row["content_with_weight"])
+                    structure.order_page_index(graph, [chunk["id"] for chunk in source["chunks"]])
+                    row.update(content_with_weight=json.dumps(graph, ensure_ascii=False), page_index_ordered=True)
+                    if summary := dataset_nav.page_index_summary(graph):
+                        page_summaries.append((key, summary))
+    if page_summaries:
+        source["navigation"] = (page_summaries[0][0], "\n\n".join(text for _, text in page_summaries))
+        source["navigation_templates"] = [key for key, _ in page_summaries]
 
 
 WIKI_PAGE_TOPIC_COMPILE_KWD = "artifact_page_topic"
@@ -413,7 +423,7 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
         with nav.activate():
             await dataset_nav.upsert_dataset_nav_doc(tenant, kb_id, source["id"], summary, embedding, bundles[key])
             leaf = nav.rows[dataset_nav._nav_doc_id(source["id"])]
-            nav.rows[leaf["id"]] = {**leaf, "compilation_template_ids": [key]}
+            nav.rows[leaf["id"]] = {**leaf, "compilation_template_ids": source.get("navigation_templates", [key])}
             changed = {k for k in previous_rows.keys() | nav.rows.keys() if previous_rows.get(k) != nav.rows.get(k)}
             source["nav_changed"] = sorted(changed)
             delta = [r for k, r in nav.rows.items() if k in changed or r["doc_id"] == source["id"]]

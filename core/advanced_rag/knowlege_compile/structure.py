@@ -155,6 +155,26 @@ def _struct_normalize_kind(kind: Any) -> str:
     return kind.strip().lower().replace("-", "_")
 
 
+def _storage_type(value: Any) -> str:
+    kind = _struct_normalize_kind(value)
+    return "hypergraph" if kind in {"graph", "knowledge_graph"} else kind
+
+
+def is_page_index(value: Any) -> bool:
+    return _struct_normalize_kind(value) in {"page_index", "pageindex"}
+
+
+def order_page_index(graph: dict[str, Any], chunk_ids: list[str]) -> None:
+    """Order by the first known source. Stable ties retain extraction order."""
+    positions = {key: index for index, key in enumerate(dict.fromkeys(chunk_ids)) if key}
+
+    def position(entity: dict[str, Any]) -> int:
+        ids = entity.get("source_chunk_ids") or []
+        return min((positions[cid] for cid in ids if isinstance(cid, str) and cid in positions), default=len(chunk_ids))
+
+    graph["entities"] = sorted(graph.get("entities") or [], key=position)
+
+
 def _struct_localize(value: Any, language: str = "en") -> str:
     """Render multilingual values to a single string (mirrors loader._localize_data)."""
     if value is None:
@@ -190,11 +210,11 @@ def _struct_get(cfg: dict, *keys: Any, default: Any = None) -> Any:
 
 def _struct_infer_type(parser_config: dict) -> str:
     explicit = _struct_get(parser_config, "compile_type")
-    normalized_explicit = _struct_normalize_kind(explicit)
+    normalized_explicit = _storage_type(explicit)
     if normalized_explicit in _STRUCT_TYPES:
         return normalized_explicit
     kind = _struct_get(parser_config, "kind")
-    normalized_kind = _struct_normalize_kind(kind)
+    normalized_kind = _storage_type(kind)
     if normalized_kind:
         return normalized_kind
     output = _struct_get(parser_config, "output", default={}) or {}
@@ -207,7 +227,7 @@ def _struct_supported_type(parser_config: dict, autotype: str) -> bool:
     if autotype in _STRUCT_TYPES:
         return True
     kind = _struct_get(parser_config, "kind")
-    return _struct_normalize_kind(kind) == autotype
+    return _storage_type(kind) == autotype
 
 
 def _struct_render_fields(fields: list, language: str) -> tuple[str, str]:
@@ -428,7 +448,7 @@ def _struct_load_payload(doc: dict) -> dict:
 def _struct_graph_entity(payload: dict, source_chunk_ids: list | None = None) -> dict | None:
     name = payload.get("name") or payload.get("text") or payload.get("term") or payload.get("title")
     name = str(name).strip() if name is not None else ""
-    if not name:
+    if not name or name == "-1":
         return None
     typ = payload.get("type") or "other"
     typ = str(typ).strip() if typ is not None else "other"
@@ -457,7 +477,7 @@ def _struct_graph_relation(payload: dict) -> dict | None:
     tgt = payload.get("target") or payload.get("tgt") or payload.get("to")
     src = str(src).strip() if src is not None else ""
     tgt = str(tgt).strip() if tgt is not None else ""
-    if not src or not tgt:
+    if not src or not tgt or "-1" in (src, tgt):
         return None
     typ = payload.get("type") or "related"
     return {
@@ -524,7 +544,7 @@ def _struct_relation_member_fields(parser_config: dict) -> tuple:
     return None, None
 
 
-def _struct_to_es_doc(
+def _structure_row(
     payload: dict,
     compile_kwd: str,
     doc_id: str,
@@ -651,7 +671,7 @@ async def _struct_process_batch(
         embeddings = await _struct_embed(embd_mdl, embed_inputs)
 
         docs = [
-            _struct_to_es_doc(
+            _structure_row(
                 payload,
                 autotype,
                 doc_id,
@@ -701,12 +721,12 @@ async def compile_structure_from_text(
             the raw JSON string from the database.
         chat_mdl: LLMBundle for chat (used via ``gen_json``).
         embd_mdl: LLMBundle for embeddings (used via ``encode``).
-        doc_id: source document id, embedded into every ES doc.
+        doc_id: source document id, embedded into every compilation row.
         language: language code for resolving multilingual config strings.
         callback: optional progress callback ``(prog: float, msg: str)``.
 
     Returns:
-        List of ES-ready dicts shaped as::
+        List of storage rows shaped as::
 
             {
                 "content_with_weight": <json>,
@@ -747,6 +767,7 @@ async def compile_structure_from_text(
         chunks,
         chat_mdl,
         prompt_overhead_tokens=prompt_overhead,
+        batch_size_cap=1 if is_page_index(template_kind) else None,
     )
     if not packed_batches:
         return []
@@ -924,14 +945,14 @@ def _struct_apply_merge_invariants(existing: dict, merged_payload: dict) -> dict
     return merged_payload
 
 
-def _struct_rebuild_es_doc(
+def _rebuild_structure_row(
     payload: dict,
     base_doc: dict,
     vec: Any,
     chunk_ids: list,
     preserve_id: bool = True,
 ) -> dict:
-    """Rebuild an ES doc from a merged payload using _struct_to_es_doc, then
+    """Rebuild a compilation row from a merged payload using _structure_row, then
     overlay identity fields (id, from_entity_kwd, to_entity_kwd) from base_doc.
     """
     kind = base_doc.get("knowledge_graph_kwd") or "entity"
@@ -946,7 +967,7 @@ def _struct_rebuild_es_doc(
         except Exception:
             pass
 
-    new_doc = _struct_to_es_doc(
+    new_doc = _structure_row(
         payload=payload,
         compile_kwd=base_doc.get("compile_kwd"),
         doc_id=base_doc.get("doc_id"),
@@ -1028,7 +1049,7 @@ async def _rewrite_relations(rows: list[Row], aliases: dict[str, str], embedding
         batch = changes[start : start + _ES_DEDUP_EMBED_BATCH_SIZE]
         vectors = await _struct_embed(embedding, [_struct_payload_description(p) for _, _, p in batch])
         for (index, base, payload), vector in zip(batch, vectors, strict=True):
-            result[index] = _struct_rebuild_es_doc(payload, base, vector, _struct_union_chunk_ids(base.get("source_chunk_ids")))
+            result[index] = _rebuild_structure_row(payload, base, vector, _struct_union_chunk_ids(base.get("source_chunk_ids")))
     return result
 
 
@@ -1106,7 +1127,7 @@ async def _dedup_component(group: list[Row], chat: Any, embedding: Any, threshol
             _record_aliases(aliases, merged, [existing, incoming])
         chunk_ids = _struct_union_chunk_ids(existing.get("source_chunk_ids"), incoming.get("source_chunk_ids"))
         vectors = await _struct_embed(embedding, [_struct_payload_description(merged)])
-        kept[best] = _struct_rebuild_es_doc(merged, existing, vectors[0], chunk_ids)
+        kept[best] = _rebuild_structure_row(merged, existing, vectors[0], chunk_ids)
     return kept, aliases
 
 
@@ -1319,7 +1340,7 @@ async def _merge_index_groups(rows: list[Row], chat: Any, embedding: Any, kb: st
         vectors = await _struct_embed(embedding, [_struct_payload_description(reembed[key]) for key in keys])
         for key, vector in zip(keys, vectors, strict=True):
             old = survivors[key]
-            changes[key] = _struct_rebuild_es_doc(reembed[key], old, vector, old["source_chunk_ids"])
+            changes[key] = _rebuild_structure_row(reembed[key], old, vector, old["source_chunk_ids"])
     writes = [row for row in rows if row["id"] in separate]
     writes.extend(changes.values())
     return writes, len(changes), aliases
