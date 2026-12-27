@@ -84,6 +84,9 @@ func normalizeDatasetUpdateParserConfig(parserConfig map[string]interface{}) map
 func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, userID string, req coresvc.UpdateDatasetRequest, store engine.DocEngine) (map[string]any, common.ErrorCode, error) {
 	datasetID = strings.TrimSpace(datasetID)
 	req, err := coresvc.NormalizeDatasetUpdateExt(req)
+	if err == nil && req.ParseType == nil && req.ParserID != nil && req.PipelineID != nil {
+		return nil, common.CodeDataError, errors.New("mutually exclusive")
+	}
 	if err == nil {
 		req.ParserID, req.PipelineID, err = coresvc.SelectDatasetParser(req.ParseType, req.ParserID, req.PipelineID)
 	}
@@ -106,7 +109,7 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, userID st
 		tenantID = kb.TenantID
 		if req.Permission != nil && !access.owner {
 			code = common.CodeDataError
-			return errors.New("Only dataset owner can change permission")
+			return errors.New("only dataset owner can change permission")
 		}
 		updates, err := s.datasetUpdateFields(ctx, req, kb)
 		if err != nil {
@@ -126,18 +129,18 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, userID st
 			}
 			if n > 0 {
 				code = common.CodeDataError
-				return fmt.Errorf("Dataset name '%s' already exists", updates["name"])
+				return fmt.Errorf("dataset name '%s' already exists", updates["name"])
 			}
 		}
 		if len(updates) == 0 && req.Connectors == nil && req.ParserConfig == nil && !req.ParserConfigProvided {
 			code = common.CodeDataError
-			return errors.New("No properties were modified")
+			return errors.New("no properties were modified")
 		}
 		if len(updates) > 0 {
 			if err := tx.Model(&entity.Knowledgebase{}).Where("id=?", kb.ID).Updates(updates).Error; err != nil {
 				if name, ok := updates["name"].(string); ok && dao.IsDuplicateKeyErr(err) {
 					code = common.CodeDataError
-					return fmt.Errorf("Dataset name '%s' already exists", name)
+					return fmt.Errorf("dataset name '%s' already exists", name)
 				}
 				return err
 			}
@@ -152,9 +155,9 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, userID st
 				}
 				links = append(links, dao.DatasetConnectorLink{ID: id, AutoParse: c.AutoParse})
 			}
-			connectors, err = s.connectorDAO.LinkDatasetConnectors(tx, kb.ID, tenantID, links)
+			connectors, err = s.connectorDAO.LinkDatasetConnectors(ctx, tx, kb.ID, tenantID, links)
 		} else {
-			connectors, err = s.connectorDAO.ListByDatasetIDInTx(tx, kb.ID, tenantID)
+			connectors, err = s.connectorDAO.ListByDatasetID(ctx, tx, kb.ID, tenantID)
 		}
 		if err != nil {
 			return err
@@ -195,7 +198,7 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, userID st
 			}
 		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, common.CodeDataError, errors.New("Dataset not found")
+			return nil, common.CodeDataError, errors.New("dataset not found")
 		}
 		if errors.Is(err, dao.ErrInvalidDatasetConnector) {
 			return nil, common.CodeDataError, err
@@ -225,7 +228,7 @@ func (s *DatasetService) datasetUpdateFields(ctx context.Context, req coresvc.Up
 	if req.Name != nil {
 		name := strings.TrimSpace(*req.Name)
 		if name == "" {
-			return nil, errors.New("`name` is required.")
+			return nil, errors.New("`name` is required")
 		}
 		if utf8.RuneCountInString(name) > 128 {
 			return nil, errors.New("Dataset name must have 1 to 128 characters")

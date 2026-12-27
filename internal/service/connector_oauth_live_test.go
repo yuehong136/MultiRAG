@@ -37,6 +37,7 @@ import (
 // it, and retains a complete cleanup list even if the caller is cancelled.
 type connectorOAuthRegisteredStore struct {
 	store     service.ConnectorOAuthStore
+	endpoint  string
 	journal   *testsupport.CaseJournal
 	mu        sync.Mutex
 	keys      map[string]bool
@@ -45,19 +46,19 @@ type connectorOAuthRegisteredStore struct {
 
 func (s *connectorOAuthRegisteredStore) SetNX(ctx context.Context, key, value string, ttl time.Duration) (bool, error) {
 	s.mu.Lock()
-	s.journal.Event("reserve-redis-key-before-write", map[string]any{"endpoint": "127.0.0.1:6379", "database": 1, "key": key, "ttl_seconds": ttl.Seconds()})
+	s.journal.Event("reserve-redis-key-before-write", map[string]any{"endpoint": s.endpoint, "database": 1, "key": key, "ttl_seconds": ttl.Seconds()})
 	s.keys[key] = true
 	s.mu.Unlock()
 	return s.store.SetNX(ctx, key, value, ttl)
 }
 
 func (s *connectorOAuthRegisteredStore) Take(ctx context.Context, key string) (string, error) {
-	s.journal.Event("reserve-redis-consume", map[string]any{"endpoint": "127.0.0.1:6379", "database": 1, "key": key})
+	s.journal.Event("reserve-redis-consume", map[string]any{"endpoint": s.endpoint, "database": 1, "key": key})
 	return s.store.Take(ctx, key)
 }
 
 func (s *connectorOAuthRegisteredStore) PeekOwned(ctx context.Context, key, userID, source, connectorID string) (string, error) {
-	s.journal.Event("reserve-owner-redis-peek", map[string]any{"endpoint": "127.0.0.1:6379", "database": 1, "key": key, "user": userID, "source": source, "connector": connectorID})
+	s.journal.Event("reserve-owner-redis-peek", map[string]any{"endpoint": s.endpoint, "database": 1, "key": key, "user": userID, "source": source, "connector": connectorID})
 	raw, err := s.store.PeekOwned(ctx, key, userID, source, connectorID)
 	s.mu.Lock()
 	hook := s.afterPeek
@@ -69,7 +70,7 @@ func (s *connectorOAuthRegisteredStore) PeekOwned(ctx context.Context, key, user
 }
 
 func (s *connectorOAuthRegisteredStore) ConsumeOwned(ctx context.Context, key, rawExpected, userID, source, connectorID string) (bool, error) {
-	s.journal.Event("reserve-owner-redis-cas-consume", map[string]any{"endpoint": "127.0.0.1:6379", "database": 1, "key": key, "user": userID, "source": source, "connector": connectorID})
+	s.journal.Event("reserve-owner-redis-cas-consume", map[string]any{"endpoint": s.endpoint, "database": 1, "key": key, "user": userID, "source": source, "connector": connectorID})
 	return s.store.ConsumeOwned(ctx, key, rawExpected, userID, source, connectorID)
 }
 
@@ -119,12 +120,20 @@ func TestConnectorOAuthLiveSQLRedisAndTLS(t *testing.T) {
 		}
 		cfg.Redis.Host, cfg.Redis.Port = host, parsedPort
 	}
-	if cfg.Database.Host != "127.0.0.1" || cfg.Database.Port != 5432 || cfg.Database.Database != "multirag_batch_g_afterff_20261028" || cfg.Database.Schema != "usr_ai" || cfg.Redis.Host != "127.0.0.1" || cfg.Redis.Port != 6379 || cfg.Redis.DB != 1 {
+	// CI uses fixed services. A local registered run instead owns a unique
+	// database and loopback ports published by its disposable containers.
+	runID := os.Getenv("MULTIRAG_RUN_ID")
+	ciTarget := cfg.Database.Database == "multirag_batch_g_afterff_20261028" && cfg.Database.Port == 5432 && cfg.Redis.Port == 6379
+	runTarget := len(runID) == 32 && strings.Trim(runID, "0123456789abcdef") == "" &&
+		cfg.Database.Database == "multirag_batch_g_afterff_"+runID &&
+		cfg.Database.Port > 0 && cfg.Database.Port <= 65535 && cfg.Database.Port != 5432 &&
+		cfg.Redis.Port > 0 && cfg.Redis.Port <= 65535 && cfg.Redis.Port != 6379
+	if !(ciTarget || runTarget) || cfg.Database.Host != "127.0.0.1" || cfg.Database.Schema != "usr_ai" || cfg.Redis.Host != "127.0.0.1" || cfg.Redis.DB != 1 {
 		t.Fatal("explicit owned OAuth SQL/Redis endpoints required")
 	}
 	j := testsupport.NewCase(t)
 	ctx := context.Background()
-	j.Event("reserve-sql-fixtures", map[string]any{"endpoint": "127.0.0.1:5432", "database": cfg.Database.Database, "schema": cfg.Database.Schema, "tables": []string{"t_ai_users", "t_ai_user_tenants", "t_ai_connectors"}, "users": []string{"oauth19-owner", "oauth19-member", "oauth19-foreign"}, "memberships": []string{"oauth19-member"}, "connectors": []string{"oauth19-drive", "oauth19-gmail", "oauth19-foreign"}})
+	j.Event("reserve-sql-fixtures", map[string]any{"endpoint": net.JoinHostPort(cfg.Database.Host, strconv.Itoa(cfg.Database.Port)), "database": cfg.Database.Database, "schema": cfg.Database.Schema, "tables": []string{"t_ai_users", "t_ai_user_tenants", "t_ai_connectors"}, "users": []string{"oauth19-owner", "oauth19-member", "oauth19-foreign"}, "memberships": []string{"oauth19-member"}, "connectors": []string{"oauth19-drive", "oauth19-gmail", "oauth19-foreign"}})
 	dsn, err := dao.PostgresDSN(cfg.Database)
 	if err != nil {
 		t.Fatal("invalid scratch SQL configuration")
@@ -235,7 +244,7 @@ func TestConnectorOAuthLiveSQLRedisAndTLS(t *testing.T) {
 	if err := redisClient.Ping(ctx).Err(); err != nil {
 		t.Fatal("scratch Redis unavailable")
 	}
-	registered := &connectorOAuthRegisteredStore{store: service.NewConnectorOAuthRedisStore(redisClient), journal: j, keys: map[string]bool{}}
+	registered := &connectorOAuthRegisteredStore{store: service.NewConnectorOAuthRedisStore(redisClient), journal: j, keys: map[string]bool{}, endpoint: redisOptions.Addr}
 	t.Cleanup(func() {
 		registered.mu.Lock()
 		defer registered.mu.Unlock()

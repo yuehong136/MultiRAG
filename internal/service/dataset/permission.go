@@ -34,7 +34,7 @@ import (
 func (s *DatasetService) GetKnowledgebaseByID(ctx context.Context, datasetID string) (*entity.Knowledgebase, error) {
 	datasetID = strings.TrimSpace(datasetID)
 	if datasetID == "" {
-		return nil, errors.New("Lack of \"Dataset ID\"")
+		return nil, errors.New("lack of \"Dataset ID\"")
 	}
 	normalizedID, err := coresvc.NormalizeDatasetID(datasetID)
 	if err != nil {

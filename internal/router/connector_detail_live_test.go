@@ -313,7 +313,7 @@ func TestConnectorDetailHTTPJWTAndSQL(t *testing.T) {
 					t.Fatalf("metadata=%s want=%s", got, want)
 				}
 			} else if tc.code == common.CodeAuthenticationError {
-				if body["data"] != nil || body["message"] != "No authorization." {
+				if body["data"] != nil || body["message"] != "no authorization" {
 					t.Fatalf("denial leaked: %s", raw)
 				}
 				if deniedBody == "" {

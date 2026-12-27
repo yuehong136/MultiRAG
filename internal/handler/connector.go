@@ -58,7 +58,7 @@ func (h *ConnectorHandler) ListConnectors(c *gin.Context) {
 	userID := user.ID
 
 	// List connectors
-	result, err := h.connectorService.ListConnectors(userID)
+	result, err := h.connectorService.ListConnectors(c.Request.Context(), userID)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
