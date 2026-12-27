@@ -351,44 +351,34 @@ func decodeMetadataJSON(raw []byte) (map[string]interface{}, error) {
 
 // The pinned SDK leaves JSON columns as one length-prefixed byte vector. Split
 // it by row before consumers validate identities; never merge neighboring rows.
-func decodeMetadataColumn(values []interface{}, count int) ([]interface{}, error) {
+func splitJSONColumn(values []any, count int) ([]any, error) {
 	if len(values) == 1 {
-		if raw, ok := values[0].([]byte); ok {
-			if json.Valid(raw) {
-				if count != 1 {
-					return nil, fmt.Errorf("incomplete metadata column")
-				}
-				object, err := decodeMetadataFields(raw)
-				if err != nil {
-					return nil, err
-				}
-				return []interface{}{object}, nil
-			}
-			decoded := make([]interface{}, 0, count)
+		if raw, ok := values[0].([]byte); ok && !json.Valid(raw) {
+			values = nil
 			for len(raw) > 0 {
 				if len(raw) < 4 {
-					return nil, fmt.Errorf("truncated metadata length prefix")
+					return nil, fmt.Errorf("truncated JSON length prefix")
 				}
 				length := uint64(binary.LittleEndian.Uint32(raw[:4]))
 				raw = raw[4:]
 				if length == 0 || length > uint64(len(raw)) {
-					return nil, fmt.Errorf("invalid metadata length prefix")
+					return nil, fmt.Errorf("invalid JSON length prefix")
 				}
-				object, err := decodeMetadataFields(raw[:int(length)])
-				if err != nil {
-					return nil, err
-				}
-				decoded = append(decoded, object)
+				values = append(values, raw[:int(length)])
 				raw = raw[int(length):]
 			}
-			if len(decoded) != count {
-				return nil, fmt.Errorf("metadata row count mismatch")
-			}
-			return decoded, nil
 		}
 	}
-	if len(values) != count {
-		return nil, fmt.Errorf("incomplete metadata column")
+	if count >= 0 && len(values) != count {
+		return nil, fmt.Errorf("JSON row count mismatch")
+	}
+	return values, nil
+}
+
+func decodeMetadataColumn(values []interface{}, count int) ([]interface{}, error) {
+	values, err := splitJSONColumn(values, count)
+	if err != nil {
+		return nil, err
 	}
 	decoded := make([]interface{}, count)
 	for i, value := range values {

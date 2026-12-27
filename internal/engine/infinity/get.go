@@ -93,6 +93,9 @@ func (e *infinityEngine) GetChunk(ctx context.Context, tableName, chunkID string
 			continue
 		}
 
+		if err := splitCompilationColumns(qr.Data); err != nil {
+			return nil, err
+		}
 		// Convert to chunk format
 		chunks := make([]map[string]interface{}, 0)
 		for colName, colData := range qr.Data {
@@ -129,6 +132,7 @@ func (e *infinityEngine) GetChunk(ctx context.Context, tableName, chunkID string
 
 	common.Debug("infinity get chunk", zap.String("chunkID", chunkID), zap.Any("tables", tableNames))
 
+	decodeCompilationFields(chunk)
 	// Apply field mappings (same as in GetFields)
 	// docnm -> docnm_kwd, title_tks, title_sm_tks
 	if val, ok := chunk["docnm"].(string); ok {
@@ -197,6 +201,7 @@ func GetFields(chunks []map[string]interface{}, fields []string) map[string]map[
 	}
 
 	for _, chunk := range chunks {
+		decodeCompilationFields(chunk)
 		// Apply field mappings
 		// docnm -> docnm_kwd, title_tks, title_sm_tks
 		if val, ok := chunk["docnm"].(string); ok {
