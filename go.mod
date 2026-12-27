@@ -48,7 +48,7 @@ require (
 	github.com/spf13/viper v1.18.2
 	github.com/xuri/excelize/v2 v2.11.0
 	github.com/xwb1989/sqlparser v0.0.0-20180606152119-120387863bf2
-	github.com/yfedoseev/office_oxide/go v0.1.2
+	github.com/yfedoseev/office_oxide/go v0.1.8
 	github.com/yfedoseev/pdf_oxide/go v0.3.67
 	github.com/zeebo/xxh3 v1.0.2
 	go.opentelemetry.io/otel v1.44.0

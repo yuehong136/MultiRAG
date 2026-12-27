@@ -155,3 +155,61 @@ func TestMessageForwardedContentRespectsSavedTemplate(t *testing.T) {
 		}
 	}
 }
+
+func TestMessageMemorySelection(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		params, inputs map[string]any
+		actor, user    string
+		want           []string
+	}{
+		{"configured", map[string]any{"memory_ids": []any{"first", "second"}, "user_id": "forged"}, nil, "actor", "actor", []string{"first", "second"}},
+		{"literal", map[string]any{"memory_ids": []string{"first"}, "user_id": "external"}, nil, "", "external", []string{"first"}},
+		{"variable", map[string]any{"memory_ids": []any{"first"}, "user_id": "{begin@user_id}"}, nil, "", "resolved", []string{"first"}},
+		{"override", map[string]any{"memory_ids": []string{"first"}}, map[string]any{"memory_ids": []any{"second"}}, "actor", "actor", []string{"second"}},
+		{"disable", map[string]any{"memory_ids": []string{"first"}, "memory_save": false}, nil, "actor", "", nil},
+		{"clear", map[string]any{"memory_ids": []string{"first"}, "memory_save": true}, map[string]any{"memory_ids": []string{}}, "actor", "", nil},
+		{"absent", nil, nil, "actor", "", nil},
+		{"forwarded", nil, map[string]any{"__cpn_id__": "prev", "memory_ids": []any{"injected"}, "memory_save": true}, "actor", "", nil},
+		{"forwarded can't redirect", map[string]any{"memory_ids": []string{"first"}}, map[string]any{"__cpn_id__": "prev", "memory_ids": []string{"other"}, "user_id": "spoof"}, "actor", "actor", []string{"first"}},
+		{"invalid", map[string]any{"memory_ids": []any{"first", 5}, "memory_save": true}, nil, "actor", "", nil},
+		{"empty id", map[string]any{"memory_ids": []string{"first", " "}, "memory_save": true}, nil, "actor", "", nil},
+		{"invalid override", map[string]any{"memory_ids": []string{"first"}, "memory_save": true}, map[string]any{"memory_ids": "wrong"}, "actor", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := runtime.NewCanvasState("run", "canvas")
+			state.SetSys("user_id", tc.actor)
+			state.SetSys("query", "question")
+			state.SetVar("begin", "user_id", "resolved")
+			ctx := runtime.WithState(t.Context(), state)
+			var saved []MemorySaveRequest
+			ctx = WithMemorySaver(ctx, memorySaverFunc(func(_ context.Context, req MemorySaveRequest) error {
+				saved = append(saved, req)
+				return nil
+			}))
+			if tc.params == nil {
+				tc.params = map[string]any{}
+			}
+			tc.params["text"] = "answer"
+			node, err := NewMessageComponent(tc.params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frames, err := node.Stream(ctx, tc.inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame := <-frames
+			if _, more := <-frames; more || frame["content"] != "answer" {
+				t.Fatalf("unexpected frame: %v", frame)
+			}
+			var want []MemorySaveRequest
+			if tc.want != nil {
+				want = []MemorySaveRequest{{MemoryIDs: tc.want, UserID: tc.user, AgentID: "canvas", SessionID: "run", UserInput: "question", AgentResponse: "answer"}}
+			}
+			if !reflect.DeepEqual(saved, want) {
+				t.Fatalf("saves = %+v, want %+v", saved, want)
+			}
+		})
+	}
+}

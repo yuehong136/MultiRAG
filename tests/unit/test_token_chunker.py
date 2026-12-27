@@ -84,3 +84,20 @@ async def test_token_delimiter_respects_non_text(graph: Graph) -> None:
     out = await TokenChunker(graph, "token", settings).invoke(name="note.pdf", output_format="json", json=rows)
     assert "_ERROR" not in out
     assert [(row["text"], row["doc_type_kwd"]) for row in out["chunks"]] == [("a|", "text"), ("b", "text"), ("<td>a|b</td>", "table")]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("alpha section\n666\nbeta section", ["alpha section\n666", "\nbeta section"]),
+        ("666甲666666乙666", ["甲666", "乙666"]),
+        ("unchanged", ["unchanged"]),
+    ],
+)
+async def test_custom_delimiter_stays_with_previous_text(graph: Graph, text: str, expected: list[str]) -> None:
+    settings = TokenChunkerParam()
+    settings.delimiter_mode = "delimiter"
+    settings.delimiters = ["`666`"]
+    result = await TokenChunker(graph, "token", settings).invoke(name="doc.txt", output_format="text", text=text)
+    assert "_ERROR" not in result
+    assert [row["text"] for row in result["chunks"]] == expected

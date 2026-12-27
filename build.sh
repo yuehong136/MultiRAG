@@ -137,12 +137,23 @@ setup_cgo_env() {
         *) echo "office_oxide is not supported on this platform" >&2; return 1 ;;
     esac
     if [ -z "$prefix" ] || [ ! -f "$prefix/include/office_oxide_c/office_oxide.h" ] || [ ! -f "$prefix/lib/$library" ]; then
-        echo "Set OFFICE_OXIDE_PREFIX to a prepared office_oxide 0.1.2 installation for the office_oxide build tag. See ./build.sh --help for native archives." >&2
+        echo "Set OFFICE_OXIDE_PREFIX to a prepared office_oxide 0.1.8 installation for the office_oxide build tag. See ./build.sh --help for native archives." >&2
         return 1
     fi
-    export CGO_CFLAGS="${CGO_CFLAGS:+$CGO_CFLAGS }-I$prefix/include/office_oxide_c"
+    local version found
+    version=$(awk '$1 == "github.com/yfedoseev/office_oxide/go" { sub(/^v/, "", $2); print $2 }' "$PROJECT_ROOT/go.mod") || return 1
+    # Read the whole file so pipefail cannot mistake a short reader for a
+    # failed version check. Official archives contain a single version string.
+    found=$(set -o pipefail; LC_ALL=C strings -a "$prefix/lib/$library" |
+        LC_ALL=C awk '/^[0-9]+[.][0-9]+[.][0-9]+$/ && !seen[$0]++') || found=""
+    if [[ ! "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || [[ "$found" != "$version" ]]; then
+        echo "Expected office_oxide $version in $prefix/lib/$library. Prepare the matching native archive and set OFFICE_OXIDE_PREFIX." >&2
+        return 1
+    fi
+    # Stamp the cgo cache key without writing into the user's library prefix.
+    export CGO_CFLAGS="${CGO_CFLAGS:+$CGO_CFLAGS }-I$prefix/include/office_oxide_c -DMULTIRAG_OFFICE_OXIDE_v${version//./_}=1"
     if [ "$(uname -s)" = "Darwin" ]; then
-        # The 0.1.2 dylib records its release runner's absolute install_name.
+        # Prefer a static archive over an absolute install name from a build host.
         export CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }$prefix/lib/$library -framework Security -framework CoreFoundation -liconv -lpthread -lm"
     elif [ "$library" = "liboffice_oxide.a" ]; then
         export CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }$prefix/lib/$library -lm -lpthread -ldl -lrt -lutil"
@@ -345,7 +356,7 @@ DEPENDENCIES:
     - libpcre2-dev
     - prepare Stagehand and Linux amd64 archives: python3 ragflow_deps/download_go_deps.py
     - optional static pdf_native: PDFIUM_STATIC_PREFIX and PDF_OXIDE_PREFIX
-    - optional office_oxide 0.1.2: MULTIRAG_GO_BUILD_TAGS=office_oxide and OFFICE_OXIDE_PREFIX
+    - optional office_oxide 0.1.8: MULTIRAG_GO_BUILD_TAGS=office_oxide and OFFICE_OXIDE_PREFIX
 EOF
 }
 

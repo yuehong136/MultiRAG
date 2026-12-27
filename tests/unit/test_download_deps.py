@@ -158,3 +158,16 @@ def test_go_only_downloader_verifies_mirror_and_installs_once(tmp_path: Path, mo
     assert len(calls) == 4 and all(url.startswith("https://gh-proxy.com/") for url in calls[1:])
     assert (tmp_path / "multirag-native-libs/pdfium-static/lib/libpdfium.a").read_bytes() == binary.read_bytes()
     assert (root / original[0][1]).read_bytes() == binary.read_bytes()
+
+
+def test_office_archive_matches_go_binding() -> None:
+    from ragflow_deps import download_go_deps
+
+    url, digest, _ = download_deps.GO_NATIVE_LINUX_AMD64["office_oxide"]
+    module = (Path(__file__).resolve().parents[2] / "go.mod").read_text(encoding="utf-8")
+    assert "github.com/yfedoseev/office_oxide/go v0.1.8\n" in module
+    assert url.endswith("/office_oxide/releases/download/v0.1.8/native-linux-x86_64.tar.gz")
+    assert digest == "88b8a2d966805fd6000a8590aebd8c9c4f5c5ed640c1b9eef6de80383f07fe62"
+    for mirror in [False, True]:
+        prefix = "https://gh-proxy.com/" if mirror else ""
+        assert (prefix + url, "office_oxide-linux-x86_64.tar.gz", digest) in download_go_deps.get_urls(mirror)
