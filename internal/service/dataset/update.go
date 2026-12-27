@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
@@ -119,7 +120,8 @@ func datasetBoolValue(value interface{}) bool {
 	}
 }
 
-func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, tenantID string, req coresvc.UpdateDatasetRequest, store engine.DocEngine) (map[string]any, common.ErrorCode, error) {
+func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, userID string, req coresvc.UpdateDatasetRequest, store engine.DocEngine) (map[string]any, common.ErrorCode, error) {
+	datasetID = strings.TrimSpace(datasetID)
 	req, err := coresvc.NormalizeDatasetUpdateExt(req)
 	if err == nil {
 		req.ParserID, req.PipelineID, err = coresvc.SelectDatasetParser(req.ParseType, req.ParserID, req.PipelineID)
@@ -129,23 +131,28 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, tenantID 
 	}
 	var result map[string]any
 	code := common.CodeServerError
+	var tenantID string
 	var rankWriteAttempted bool
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// A tenant lock serializes colliding renames across different datasets.
-		var tenant entity.Tenant
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "llm_id", "tenant_llm_id").Where("id=? AND status=?", tenantID, "1").Take(&tenant).Error; err != nil {
+		access, err := datasetForSettings(tx, datasetID, userID, true)
+		if err != nil {
 			return err
 		}
-		var kb entity.Knowledgebase
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND tenant_id=? AND status=?", datasetID, tenantID, "1").Take(&kb).Error; err != nil {
-			return err
+		if !access.canEditSettings() {
+			return gorm.ErrRecordNotFound
 		}
-		updates, err := s.datasetUpdateFields(ctx, req, &kb)
+		kb := &access.kb
+		tenantID = kb.TenantID
+		if req.Permission != nil && !access.owner {
+			code = common.CodeDataError
+			return errors.New("Only dataset owner can change permission")
+		}
+		updates, err := s.datasetUpdateFields(ctx, req, kb)
 		if err != nil {
 			code = common.CodeDataError
 			return err
 		}
-		if err := updateDatasetParser(tx, &tenant, &kb, req, updates); err != nil {
+		if err := updateDatasetParser(tx, access, req, updates); err != nil {
 			if errors.Is(err, docsvc.ErrPipelineUnavailable) || errors.Is(err, errDatasetParserConfig) {
 				code = common.CodeDataError
 			}
@@ -241,6 +248,8 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, tenantID 
 }
 
 func updateDatasetPagerank(ctx context.Context, store engine.DocEngine, tenantID, datasetID string, rank int64) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	filter := map[string]any{"kb_id": datasetID}
 	fields := map[string]any{common.PAGERANK_FLD: rank}
 	if rank == 0 {
@@ -348,7 +357,8 @@ func (s *DatasetService) datasetUpdateFields(ctx context.Context, req coresvc.Up
 	return updates, nil
 }
 
-func updateDatasetParser(tx *gorm.DB, tenant *entity.Tenant, kb *entity.Knowledgebase, req coresvc.UpdateDatasetRequest, updates map[string]any) error {
+func updateDatasetParser(tx *gorm.DB, access *datasetSettingsAccess, req coresvc.UpdateDatasetRequest, updates map[string]any) error {
+	tenant, kb := &access.tenant, &access.kb
 	if req.AutoMetadataConfig != nil {
 		req.ParserConfig = applyAutoMetadataConfig(req.ParserConfig, req.AutoMetadataConfig)
 	}
@@ -378,6 +388,17 @@ func updateDatasetParser(tx *gorm.DB, tenant *entity.Tenant, kb *entity.Knowledg
 				updates["parser_config"] = cfg
 			}
 			return nil
+		}
+		if !access.owner {
+			var canvas entity.UserCanvas
+			err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
+				Where("id = ? AND user_id = ? AND permission = ?", selected, kb.TenantID, "team").Take(&canvas).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return docsvc.ErrPipelineUnavailable
+			}
+			if err != nil {
+				return err
+			}
 		}
 		defaults, err := datasetPipelineDefaults(tx, kb.TenantID, selected, req.ParserConfig)
 		if err != nil {

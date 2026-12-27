@@ -281,7 +281,16 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, actor := range []string{"member", "invite", "revoked", "foreign", "foreign-key"} {
+	// A member can edit the team template, but must lose access before
+	// any document lookup if the owner makes the dataset private.
+	if err = db.Model(&entity.Knowledgebase{}).Where("id=?", kb).Update("permission", "me").Error; err != nil {
+		t.Fatal(err)
+	}
+	request("PUT", metadata, "member", `{"metadata":[]}`, common.CodeForbidden)
+	if err = db.Model(&entity.Knowledgebase{}).Where("id=?", kb).Update("permission", "team").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []string{"invite", "revoked", "foreign", "foreign-key"} {
 		request("PUT", metadata, actor, `{"metadata":[]}`, common.CodeForbidden)
 	}
 	if deniedDocumentReads.Load() != 0 {
@@ -484,6 +493,11 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 		if !strings.Contains(config, value) {
 			t.Fatal("lost parser field or number", config)
 		}
+	}
+	request("PUT", metadata, "member", `{"metadata":[{"key":"topic","type":"string"}]}`, common.CodeSuccess)
+	var memberKey string
+	if err = read.QueryRow("SELECT parser_config->'metadata'->0->>'key' FROM t_ai_documents WHERE id='doc'").Scan(&memberKey); err != nil || memberKey != "topic" {
+		t.Fatal("team member's edit was not persisted", memberKey, err)
 	}
 	// Active admin may manage the template, including complete [] replacement.
 	result = request("PUT", metadata, "manager", `{"metadata":[{"key":"count","type":"number","enum":[0,9007199254740993],"restrict_values":false}]}`, common.CodeSuccess)
