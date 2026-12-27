@@ -13,6 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from common.asyncio_utils import finish_owned_work
+from common.url_utils import ensure_api_version
 from common.video_protocol import VIDEO_MODELS
 from common.volc_auth import decode_volc_credentials
 from core.llm.openrouter_auth import decode_openrouter_key
@@ -272,7 +273,14 @@ class OpenAIAPICompatible(Base):
 
     def _metadata(self, model: dict[str, Any]) -> ModelMetadata | None:
         name = identifier(model.get("id"))
-        types = [value for value in self._infer_model_types(name) if value in self._SUPPORTED]
+        inferred = self._infer_model_types(name)
+        supported = self._SUPPORTED
+        if self._FACTORY_NAME == "OpenAI-API-Compatible":
+            # OCR is an inventory hint, not a callable compatible chat model.
+            if "ocr" in name.lower() and inferred[0] == "chat":
+                return None
+            supported = supported | {"speech2text", "tts"}
+        types = [value for value in inferred if value in supported]
         context = context_length(*(model.get(key) for key in ("max_tokens", "max_completion_tokens", "context_length", "max_model_len")))
         return ModelMetadata(name, types, context, [], name) if types else None
 
@@ -285,7 +293,8 @@ class OpenAIAPICompatible(Base):
             headers["Authorization"] = "Bearer x"
         try:
             async with asyncio.timeout(DISCOVERY_SECONDS), self._session() as client:
-                raw = await self._request(client, "GET", base + "/v1/models", headers=headers)
+                target = ensure_api_version(self.base_url) if self._FACTORY_NAME == "OpenAI-API-Compatible" else base + "/v1"
+                raw = await self._request(client, "GET", target + "/models", headers=headers)
                 return [metadata for model in inventory(raw, limit=MAX_INVENTORY_MODELS) if (metadata := self._metadata(model)) is not None]
         except TimeoutError:
             raise DiscoveryError("Model discovery timed out") from None

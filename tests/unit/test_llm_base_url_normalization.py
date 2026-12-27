@@ -310,7 +310,7 @@ def test_proxy_version_preserves_query_and_fragment_slashes() -> None:
     assert append_path_segment(versioned, "audio/speech") == "https://gw.invalid/a/b/v1/audio/speech?destination=/v2/#channel/"
 
 
-@pytest.mark.parametrize("provider", ["Xinference", "GPUStack"])
+@pytest.mark.parametrize("provider", ["Xinference", "GPUStack", "OpenAI-API-Compatible"])
 @pytest.mark.parametrize(("proxy", "expected"), [("/mount", "/mount/v1"), ("/api/v2/", "/api/v2"), ("/v1/openai", "/v1/openai")])
 def test_audio_models_use_one_versioned_root(provider: str, proxy: str, expected: str) -> None:
     from core.llm import Seq2txtModel, TTSModel
@@ -319,7 +319,7 @@ def test_audio_models_use_one_versioned_root(provider: str, proxy: str, expected
     root = "https://gw.invalid" + expected
     speech = Seq2txtModel[provider](key="fixture", model_name="whisper", base_url=raw)
     assert speech.base_url == root
-    if provider == "GPUStack":
+    if provider in {"GPUStack", "OpenAI-API-Compatible"}:
         with speech.client:
             assert str(speech.client.base_url) == root + "/"
     assert TTSModel[provider](key="fixture", model_name="voice", base_url=raw).base_url == root

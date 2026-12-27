@@ -102,7 +102,7 @@ def supported_capabilities(provider_name: str) -> set[str]:
         capabilities.update(CAPABILITIES)
     if provider_name == "FunASR":
         capabilities.add("speech2text")
-    if provider_name == "RAGcon":
+    if provider_name in {"RAGcon", "OpenAI-API-Compatible"}:
         capabilities.update({"chat", "image2text", "embedding", "rerank", "speech2text", "tts"})
     if provider_name in {"MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"}:
         capabilities.add("ocr")
@@ -141,6 +141,8 @@ def _static_discoveries(provider_name: str, factory: dict[str, Any]) -> dict[str
 
 async def discover_models(provider_name: str, request: DiscoveryInput, *, preserve_presets: bool = False) -> list[DiscoveredModel]:
     """Discover declarations only; no SQL, registration, inference or credential cache."""
+    if provider_name == "OpenAI-API-Compatible" and request.region not in {"", "default"}:
+        raise ValueError("Unsupported compatible endpoint region")
     factory = _catalog_factory(provider_name, request.region)
     merged = _static_discoveries(provider_name, factory)
     from core.llm import ModelMeta

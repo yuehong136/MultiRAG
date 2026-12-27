@@ -104,41 +104,49 @@ class GPTSeq2txt(Base):
         return False
 
 
-class FunASRSeq2txt(GPTSeq2txt):
-    _FACTORY_NAME = "FunASR"
+class OpenAICompatibleSeq2txt(GPTSeq2txt):
+    _FACTORY_NAME = "OpenAI-API-Compatible"
 
-    def __init__(self, key: str | None, model_name: str = "sensevoice", base_url: str | None = None, **kwargs: Any) -> None:
+    def __init__(self, key: str | None, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        from core.llm.model_meta import access_token, endpoint
+
+        if not base_url:
+            raise ValueError("An explicit transcription endpoint is required")
+        self.base_url = ensure_api_version(base_url)
+        if self._FACTORY_NAME == "OpenAI-API-Compatible":
+            endpoint(base_url)
+            key = access_token(key or "")
         self.model_name = model_name.strip()
         if not self.model_name:
-            raise ValueError("FunASR model is required")
+            raise ValueError(f"{self._FACTORY_NAME} model is required")
         token = (key or "").strip()
         self._anonymous = not token
         # The SDK requires a key when constructing the client. Explicitly omit
         # the header on anonymous requests, including when OPENAI_API_KEY is set.
         self.client = OpenAI(
-            api_key=token or "funasr",
-            base_url=ensure_api_version(base_url or "http://localhost:8000/v1"),
+            api_key=token or self._FACTORY_NAME.lower(),
+            base_url=self.base_url,
             http_client=DefaultHttpxClient(follow_redirects=False),
         )
 
     def transcription(self, audio_path: Any, **kwargs: Any) -> tuple[str, int]:
         params = kwargs.pop("params", {})
         if not isinstance(params, dict):
-            raise ValueError("Invalid FunASR parameters")
+            raise ValueError(f"Invalid {self._FACTORY_NAME} parameters")
         fields: dict[str, str] = {}
         for name, value in {**params, **kwargs}.items():
             if not isinstance(name, str) or not name or len(name) > 128 or not name.isprintable() or '"' in name or "\\" in name:
-                raise ValueError("Invalid FunASR field")
+                raise ValueError(f"Invalid {self._FACTORY_NAME} field")
             if name.lower() in {"model", "file", "text", "input", "stream", "audio", "api_key", "authorization", "base_url", "url", "region"}:
-                raise ValueError("Reserved FunASR field")
+                raise ValueError(f"Reserved {self._FACTORY_NAME} field")
             if not isinstance(value, str | bool | int | float):
-                raise ValueError("Invalid FunASR value")
+                raise ValueError(f"Invalid {self._FACTORY_NAME} value")
             fields[name] = value if isinstance(value, str) else json.dumps(value, allow_nan=False)
         if len(json.dumps(fields).encode()) > 65536:
-            raise ValueError("FunASR parameters are too large")
+            raise ValueError(f"{self._FACTORY_NAME} parameters are too large")
         with open(audio_path, "rb") as recording:
             if not 0 < os.fstat(recording.fileno()).st_size <= 20 * 1024 * 1024:
-                raise ValueError("Invalid FunASR recording size")
+                raise ValueError(f"Invalid {self._FACTORY_NAME} recording size")
             result = self.client.audio.transcriptions.create(
                 model=self.model_name,
                 file=recording,
@@ -146,9 +154,16 @@ class FunASRSeq2txt(GPTSeq2txt):
                 extra_headers={"Authorization": omit} if self._anonymous else None,
             )
         if not isinstance(getattr(result, "text", None), str) or getattr(result, "error", None) or getattr(result, "code", 0) not in {None, 0}:
-            raise ValueError("Invalid FunASR transcript")
+            raise ValueError(f"Invalid {self._FACTORY_NAME} transcript")
         text = result.text.strip()
         return text, num_tokens_from_string(text)
+
+
+class FunASRSeq2txt(OpenAICompatibleSeq2txt):
+    _FACTORY_NAME = "FunASR"
+
+    def __init__(self, key: str | None, model_name: str = "sensevoice", base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, base_url or "http://localhost:8000/v1", **kwargs)
 
 
 class NewAPISeq2txt(GPTSeq2txt):

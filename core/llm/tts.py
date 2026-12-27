@@ -304,6 +304,45 @@ class OpenAITTS(HTTPBasedTTS):
         yield int((reading.usage or {}).get("total_tokens") or 0)
 
 
+class OpenAICompatibleTTS(HTTPBasedTTS):
+    _FACTORY_NAME = "OpenAI-API-Compatible"
+
+    def __init__(self, key: str | None, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        from core.llm.model_meta import access_token, endpoint
+
+        if not base_url or not model_name.strip():
+            raise ValueError("A speech endpoint and model are required")
+        endpoint(base_url)
+        token = access_token(key or "")
+        super().__init__(token, model_name, base_url)
+        if token:
+            self.headers["Authorization"] = "Bearer " + token
+
+    def _default_voice(self) -> str:
+        name = self.model_name.lower()
+        if "cosyvoice" in name:
+            return self.model_name + ":anna"
+        if any(part in name for part in ("fishaudio", "fish-speech", "chattts", "gpt-sovits", "bert-vits2")):
+            return "alex"
+        return "alloy"
+
+    def tts(self, text: str, voice: str | None = None) -> Iterator[bytes]:
+        if not text.strip() or (voice is not None and not voice.strip()):
+            raise ValueError("A non-empty speech request is required")
+        payload = {**self._build_payload(text, voice or self._default_voice()), "response_format": "mp3", "stream": False}
+        with httpx.Client(timeout=60, follow_redirects=False, trust_env=False) as client, client.stream("POST", self.base_url + "/audio/speech", json=payload, headers=self.headers) as response:
+            if response.status_code != 200 or not response.headers.get("content-type", "").lower().startswith(("audio/", "application/octet-stream")):
+                raise ValueError("Invalid compatible speech response")
+            audio = bytearray()
+            for chunk in response.iter_bytes():
+                if len(audio) + len(chunk) > 20 * 1024 * 1024:
+                    raise ValueError("Compatible speech response too large")
+                audio.extend(chunk)
+        if not audio:
+            raise ValueError("Empty compatible speech response")
+        yield bytes(audio)
+
+
 class NewAPITTS(OpenAITTS):
     _FACTORY_NAME = "New API"
 
