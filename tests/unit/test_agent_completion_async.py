@@ -717,7 +717,13 @@ def test_agentbot_nonstream_aggregates_answer_and_keeps_pause(agent_route_stubs:
     assert body["code"] == 0 and body["data"]["event"] == terminal and body["data"]["session_id"] == "session"
     assert body["data"]["data"]["content"] == "hello"
     assert body["data"]["data"]["reference"] == {"chunks": [1], "doc_aggs": [2]}
-    assert body["data"]["data"]["tips"] == "Fill answer" and body["data"]["data"]["inputs"] == {"answer": {"type": "string"}}
+    if terminal == "user_inputs":
+        assert body["data"]["data"]["tips"] == "Fill answer" and body["data"]["data"]["inputs"] == {"answer": {"type": "string"}}
+    else:
+        # Only a real pause publishes form metadata. A completion may carry
+        # internal inputs in its source event, never in the shared response.
+        assert "tips" not in body["data"]["data"] and "inputs" not in body["data"]["data"]
+        assert "Fill answer" not in response.text
 
 
 @pytest.mark.parametrize("stream", [False, True])
