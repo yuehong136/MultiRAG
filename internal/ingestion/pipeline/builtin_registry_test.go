@@ -148,6 +148,10 @@ func TestLawsAndResumeBuiltinDefaults(t *testing.T) {
 		return dsl["components"].(map[string]any)[id].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
 	}
 	const parser = "Parser:HipSignsRhyme"
+	all := load("naive", parser)["pdf"].(map[string]any)
+	if got, _ := json.Marshal(all["pages"]); string(got) != "[[1,100000]]" {
+		t.Fatalf("default pages=%s", got)
+	}
 	pdf := load("laws", parser)["pdf"].(map[string]any)
 	if pdf["remove_toc"] != true {
 		t.Error("laws PDF must omit its table of contents")

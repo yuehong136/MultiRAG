@@ -93,6 +93,7 @@
                             "vlm": {}
                         },
                         "pdf": {
+                            "pages": [[1, 100000]],
                             "flatten_media_to_text": false,
                             "output_format": "json",
                             "parse_method": "DeepDOC",

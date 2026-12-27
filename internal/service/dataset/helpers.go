@@ -28,6 +28,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
+	"multirag/internal/ingestion/pipeline"
 	coresvc "multirag/internal/service"
 	docsvc "multirag/internal/service/document"
 )
@@ -137,7 +138,6 @@ func datasetPipelineDefaults(tx *gorm.DB, tenantID, id string, patch map[string]
 			}
 		}
 		if node.Obj.ComponentName == "Parser" {
-			parsers[key] = true
 			if setups, present := params["setups"]; present {
 				families, ok := setups.(map[string]any)
 				if !ok || families == nil {
@@ -165,6 +165,9 @@ func datasetPipelineDefaults(tx *gorm.DB, tenantID, id string, patch map[string]
 	// Older Extractor nodes may omit the optional reference. Keep a caller's
 	// selection through parameter filtering even if the canvas had no value.
 	for key, node := range graph.Components {
+		if node.Obj.ComponentName == "Parser" {
+			parsers[key] = true
+		}
 		if node.Obj.ComponentName != "Extractor" {
 			continue
 		}
@@ -184,6 +187,9 @@ func (p datasetPipeline) parserConfig(base, patch map[string]any, seedModel stri
 		patch = coresvc.FilterPipelineParams(p.params, patch)
 	}
 	cfg := common.MergePipelineParameters(base, patch, p.params, p.parsers)
+	if err := pipeline.NormalizeParserConfigPages(cfg, p.parsers); err != nil {
+		return nil, fmt.Errorf("%w: %v", errDatasetParserConfig, err)
+	}
 	common.InjectExtractorLLMID(cfg, seedModel)
 	if err := validateDatasetParserConfigSize(cfg); err != nil {
 		return nil, fmt.Errorf("%w: %v", errDatasetParserConfig, err)
