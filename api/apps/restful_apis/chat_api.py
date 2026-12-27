@@ -404,15 +404,15 @@ def _has_knowledge_placeholder(prompt_config: dict[str, Any] | None) -> bool:
 def _normalize_name(name: Any, *, required: bool) -> tuple[str | None, str | None]:
     if name is None:
         if required:
-            return None, "`name` is required."
+            return None, "`name` is required"
         return None, None
     if not isinstance(name, str):
-        return None, "Chat name must be a string."
+        return None, "chat name must be a string"
     name = name.strip()
     if not name:
-        return None, "`name` is required." if required else "`name` cannot be empty."
+        return None, "`name` is required" if required else "`name` cannot be empty"
     if len(name.encode("utf-8")) > 255:
-        return None, f"Chat name length is {len(name.encode('utf-8'))} which is larger than 255."
+        return None, f"chat name length is {len(name.encode('utf-8'))} which is larger than 255"
     return name, None
 
 
@@ -525,10 +525,10 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     if req.get("meta_data_filter") is None:
         req["meta_data_filter"] = {}
     elif not isinstance(req["meta_data_filter"], dict):
-        return False, "`meta_data_filter` should be an object."
+        return False, "`meta_data_filter` should be an object"
 
     if req.get("tenant_id"):
-        return False, "`tenant_id` must not be provided."
+        return False, "`tenant_id` must not be provided"
 
     name, err = _normalize_name(req.get("name"), required=True)
     if err:
@@ -574,7 +574,7 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
             return False, err
 
     if "prompt_config" in req and not isinstance(req["prompt_config"], dict):
-        return False, "`prompt_config` should be an object."
+        return False, "`prompt_config` should be an object"
     try:
         resolve_reference_metadata_preferences(None, req.get("prompt_config"))
     except ValueError as exc:
@@ -582,7 +582,7 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     _apply_prompt_defaults(req)
 
     if DialogService.name_conflicts(db, tenant_id, req["name"]):
-        return False, "Duplicated chat name in creating chat."
+        return False, "duplicated chat name in creating chat"
 
     req = ensure_tenant_model_id_for_params(db, tenant_id, req)
     req = _filter_persisted(req)
@@ -603,7 +603,7 @@ def _prepare_update_payload(
         return False, err
 
     if not merge_nested and req.get("tenant_id"):
-        return False, "`tenant_id` must not be provided."
+        return False, "`tenant_id` must not be provided"
 
     current_chat = DialogService.get_by_id(db, chat_id)
     if not current_chat:
@@ -612,7 +612,7 @@ def _prepare_update_payload(
     if req.get("meta_data_filter", current.get("meta_data_filter")) is None:
         req["meta_data_filter"] = {}
     elif "meta_data_filter" in req and not isinstance(req["meta_data_filter"], dict):
-        return False, "`meta_data_filter` should be an object."
+        return False, "`meta_data_filter` should be an object"
     if err := _normalize_chat_retrieval_fields(req):
         return False, err
     if "top_k" in req and not valid_chat_top_k(req["top_k"]):
@@ -662,7 +662,7 @@ def _prepare_update_payload(
 
     if "prompt_config" in req:
         if not isinstance(req["prompt_config"], dict):
-            return False, "`prompt_config` should be an object."
+            return False, "`prompt_config` should be an object"
         try:
             resolve_reference_metadata_preferences(None, req["prompt_config"])
         except ValueError as exc:
@@ -678,7 +678,7 @@ def _prepare_update_payload(
         req["llm_setting"] = llm_setting
 
     if "name" in req and req["name"] != current.get("name") and DialogService.name_conflicts(db, tenant_id, req["name"], exclude_id=chat_id):
-        return False, "Duplicated chat name."
+        return False, "duplicated chat name"
 
     req = ensure_tenant_model_id_for_params(db, tenant_id, req)
     return True, _filter_persisted(req)

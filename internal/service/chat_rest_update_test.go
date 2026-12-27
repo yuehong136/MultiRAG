@@ -117,7 +117,7 @@ func TestChatServiceUpdateChatRejectsTenantID(t *testing.T) {
 	_, err := svc.UpdateChat(t.Context(), "user-1", "chat-1", map[string]interface{}{
 		"tenant_id": "tenant-2",
 	})
-	if err == nil || err.Error() != "`tenant_id` must not be provided." {
+	if err == nil || err.Error() != "`tenant_id` must not be provided" {
 		t.Fatalf("expected tenant_id error, got %v", err)
 	}
 }
@@ -264,7 +264,7 @@ func TestChatServiceCreateRejectsInvalidMetaDataFilter(t *testing.T) {
 		"name":             "created chat",
 		"meta_data_filter": []interface{}{"invalid"},
 	})
-	if err == nil || err.Error() != "`meta_data_filter` should be an object." {
+	if err == nil || err.Error() != "`meta_data_filter` should be an object" {
 		t.Fatalf("expected meta_data_filter error, got %v", err)
 	}
 	if code != common.CodeDataError {
@@ -359,16 +359,16 @@ func TestChatRESTNamesAndNumericSettings(t *testing.T) {
 		fields map[string]any
 		want   string
 	}{
-		{map[string]any{"name": " "}, "`name` is required."},
-		{map[string]any{"name": 123}, "Chat name must be a string."},
-		{map[string]any{"name": strings.Repeat("名", 86)}, "Chat name length is 258 which is larger than 255."},
-		{map[string]any{"name": "CHAT-ONE"}, "Duplicated chat name in creating chat."},
+		{map[string]any{"name": " "}, "`name` is required"},
+		{map[string]any{"name": 123}, "chat name must be a string"},
+		{map[string]any{"name": strings.Repeat("名", 86)}, "chat name length is 258 which is larger than 255"},
+		{map[string]any{"name": "CHAT-ONE"}, "duplicated chat name in creating chat"},
 		{map[string]any{"name": "typed", "top_n": -1}, "Invalid top_n"},
 		{map[string]any{"name": "typed", "top_n": 0.1}, "Invalid top_n"},
 		{map[string]any{"name": "typed", "top_n": 1 << 31}, "Invalid top_n"},
 		{map[string]any{"name": "typed", "do_refer": []any{false}}, "Invalid do_refer"},
-		{map[string]any{"name": "typed", "tenant_id": "user-2"}, "`tenant_id` must not be provided."},
-		{map[string]any{"name": "typed", "prompt_config": nil}, "`prompt_config` should be an object."},
+		{map[string]any{"name": "typed", "tenant_id": "user-2"}, "`tenant_id` must not be provided"},
+		{map[string]any{"name": "typed", "prompt_config": nil}, "`prompt_config` should be an object"},
 	} {
 		_, code, err := svc.Create(t.Context(), "user-1", tc.fields)
 		if code != common.CodeDataError || err == nil || err.Error() != tc.want {
@@ -379,18 +379,18 @@ func TestChatRESTNamesAndNumericSettings(t *testing.T) {
 		fields map[string]any
 		want   string
 	}{
-		{map[string]any{"name": " CHAT-ONE "}, "Duplicated chat name."},
-		{map[string]any{"name": " "}, "`name` cannot be empty."},
-		{map[string]any{"name": 12}, "Chat name must be a string."},
-		{map[string]any{"name": strings.Repeat("x", 256)}, "Chat name length is 256 which is larger than 255."},
-		{map[string]any{"meta_data_filter": "not an object"}, "`meta_data_filter` should be an object."},
-		{map[string]any{"prompt_config": []any{false}}, "`prompt_config` should be an object."},
+		{map[string]any{"name": " CHAT-ONE "}, "duplicated chat name"},
+		{map[string]any{"name": " "}, "`name` cannot be empty"},
+		{map[string]any{"name": 12}, "chat name must be a string"},
+		{map[string]any{"name": strings.Repeat("x", 256)}, "chat name length is 256 which is larger than 255"},
+		{map[string]any{"meta_data_filter": "not an object"}, "`meta_data_filter` should be an object"},
+		{map[string]any{"prompt_config": []any{false}}, "`prompt_config` should be an object"},
 	} {
 		if _, err := svc.PatchChat(t.Context(), "user-1", "two", tc.fields); err == nil || err.Error() != tc.want {
 			t.Fatalf("patch expected %q got %v", tc.want, err)
 		}
 	}
-	if _, err := svc.UpdateChat(t.Context(), "user-1", "two", map[string]any{"name": "  "}); err == nil || err.Error() != "`name` is required." {
+	if _, err := svc.UpdateChat(t.Context(), "user-1", "two", map[string]any{"name": "  "}); err == nil || err.Error() != "`name` is required" {
 		t.Fatal(err)
 	}
 	if row, err := svc.chatDAO.GetByID(t.Context(), dao.DB, "two"); err != nil || row.Name == nil || *row.Name != "chat-two" {
@@ -419,7 +419,7 @@ func TestChatRESTConcurrentNameReservation(t *testing.T) {
 	if a == nil {
 		a, b = b, a
 	}
-	if a == nil || b != nil || (a.Error() != "Duplicated chat name." && a.Error() != "Duplicated chat name in creating chat.") {
+	if a == nil || b != nil || (a.Error() != "duplicated chat name" && a.Error() != "duplicated chat name in creating chat") {
 		t.Fatalf("create/rename errors: %v, %v", a, b)
 	}
 	var count int64
