@@ -127,7 +127,7 @@ dependencies = [
     "ormsgpack>=1.6.0",
     "passlib[bcrypt]>=1.7.4",
     "paramiko>=5.0.0,<6",
-    "pdfplumber==0.10.4",
+    "pdfplumber==0.11.10",
     "pillow>=13.0.0,<14.0.0",
     "psd-tools>=1.28.0",
     # Browser nodes use Playwright AI snapshots and native element references.
