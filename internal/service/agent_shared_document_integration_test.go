@@ -10,6 +10,7 @@ import (
 
 	"multirag/internal/entity"
 	"multirag/internal/storage"
+	"multirag/internal/utility"
 )
 
 func TestAgentExecutionIntegrationSharedDocument(t *testing.T) {
@@ -45,11 +46,25 @@ func TestAgentExecutionIntegrationSharedDocument(t *testing.T) {
 	if !ok || len(files) != 1 || files[0]["shared"] != nil {
 		t.Fatal("unexpected message download metadata")
 	}
+	if files[0]["filename"] != "report.txt" || files[0]["mime_type"] == nil || files[0]["size"] == nil {
+		t.Fatal("incomplete file descriptor")
+	}
+	for key := range files[0] {
+		switch key {
+		case "doc_id", "filename", "mime_type", "size", "url", "preview_url":
+		default:
+			t.Fatalf("unexpected message download field %q", key)
+		}
+	}
 	var doc string
 	var shared bool
 	err := f.read.QueryRowContext(t.Context(), `SELECT message->1->'downloads'->0->>'doc_id',(message->1->'downloads'->0->>'shared')::bool FROM t_ai_api4conversations WHERE id=$1 AND dialog_id=$2 AND user_id=$3 AND source='agent'`, sessionID, row.ID, f.owner).Scan(&doc, &shared)
 	if err != nil || !shared || doc == "" || files[0]["doc_id"] != doc {
 		t.Fatalf("missing trusted generated download: %v", err)
+	}
+	mime, ok := files[0]["mime_type"].(string)
+	if !ok || !strings.HasPrefix(mime, "text/plain") || files[0]["url"] != utility.AgentAttachmentDownloadPath(doc, "txt", mime, "report.txt") || files[0]["preview_url"] != utility.AgentAttachmentPreviewPath(doc, "txt", mime) {
+		t.Fatal("download or preview did not resolve to the generated file")
 	}
 	reader := NewAttachmentService()
 	data, err := reader.DownloadSharedAttachment(t.Context(), f.owner, row.ID, sessionID, doc)
