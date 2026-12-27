@@ -352,10 +352,10 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	//     this even when no setups entry exists so a misconfigured
 	//     DSL surfaces as _ERROR instead of a silent fallback.
 	if _, hasSetup := c.Setups[fileTypeFam]; hasSetup {
-		if _, scoped := ctx.Value(taskDocumentKey{}).(taskDocument); scoped && fileTypeFam == "spreadsheet" {
+		if _, scoped := ctx.Value(taskDocumentKey{}).(taskDocument); scoped && (fileTypeFam == "spreadsheet" || fileTypeFam == "slides") {
 			for _, key := range []string{"tcadp_apiserver", "tcadp_api_key"} {
 				if value, _ := c.Setups[fileTypeFam][key].(string); value != "" {
-					return nil, fmt.Errorf("Parser: scoped spreadsheet tasks cannot override %s", key)
+					return nil, fmt.Errorf("Parser: scoped %s tasks cannot override %s", fileTypeFam, key)
 				}
 			}
 		}

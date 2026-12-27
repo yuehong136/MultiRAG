@@ -11,18 +11,11 @@ import (
 )
 
 type PPTXParser struct {
-	officeParser
+	slideParser
 }
 
 func NewPPTXParser() *PPTXParser {
-	return &PPTXParser{officeParser{format: utility.FileTypePPTX, libType: DefaultOfficeBackend, builtin: parsePPTX}}
-}
-
-func (p *PPTXParser) ConfigureFromSetup(setup map[string]any) {
-	if setup["output_format"] == "json" {
-		// Preserve actual slide boundaries for PresentationChunker.
-		p.libType = Builtin
-	}
+	return &PPTXParser{slideParser{officeParser: officeParser{format: utility.FileTypePPTX, libType: DefaultOfficeBackend, builtin: parsePPTX}}}
 }
 
 type relationship struct {

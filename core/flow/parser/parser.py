@@ -98,6 +98,23 @@ def _decode_email_part(part: EmailMessage) -> str:
     return payload.decode("latin1")
 
 
+def _tcadp_rows(sections: list[tuple[str, ...]]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for section in sections:
+        text, *labels, tag = section
+        kind = labels[0] if labels else "text"
+        if not text:
+            continue
+        row: dict[str, Any] = {"text": text, "doc_type_kwd": kind if kind in {"image", "table"} else "text"}
+        if match := re.fullmatch(r"@@([0-9-]+)\t([0-9.]+)\t([0-9.]+)\t([0-9.]+)\t([0-9.]+)##", tag or ""):
+            page = int(match[1].split("-")[0])
+            if page > 0:
+                row["page_number"] = page
+                row["positions"] = [[page, *(float(x) for x in match.groups()[1:])]]
+        rows.append(row)
+    return rows
+
+
 def _pdf_method(conf: dict[str, Any]) -> str:
     layout = conf.get("layout_recognizer")
     if layout is not None and not isinstance(layout, str):
@@ -703,28 +720,11 @@ class Parser(ProcessBase):
                 file_type="PDF",
                 file_start_page=1,
                 file_end_page=1000,
+                parse_method="pipeline",
             )
-            bboxes = []
-            for section, position_tag in sections:
-                if position_tag:
-                    match = re.match(r"@@([0-9-]+)\t([0-9.]+)\t([0-9.]+)\t([0-9.]+)\t([0-9.]+)##", position_tag)
-                    if match:
-                        pn, x0, x1, top, bott = match.groups()
-                        bboxes.append(
-                            {
-                                "page_number": int(pn.split("-")[0]),
-                                "x0": float(x0),
-                                "x1": float(x1),
-                                "top": float(top),
-                                "bottom": float(bott),
-                                "text": section,
-                                "layout_type": "text",
-                            }
-                        )
-                    else:
-                        bboxes.append({"text": section, "layout_type": "text"})
-                else:
-                    bboxes.append({"text": section, "layout_type": "text"})
+            bboxes = _tcadp_rows(sections)
+            for box in bboxes:
+                box["layout_type"] = box["doc_type_kwd"]
 
         elif parse_method.lower() in ("somark", "mistral ocr"):
             if parse_method.lower() == "mistral ocr":
@@ -1241,23 +1241,10 @@ class Parser(ProcessBase):
 
             self.callback(0.2, f"Using TCADP parser for {file_type} file.")
 
-            sections, tables = tcadp_parser.parse_pdf(filepath=name, binary=blob, callback=self.callback, file_type=file_type, file_start_page=1, file_end_page=1000)
-
-            # Process TCADP parser output - PPT only supports json format
-            output_format = conf.get("output_format", "json")
-            if output_format == "json":
-                # For JSON output, create a list of text items
-                result = []
-                # Add sections as text
-                for section, position_tag in sections:
-                    if section:
-                        result.append({"text": section, "doc_type_kwd": "text"})
-                # Add tables as text
-                for table in tables:
-                    if table:
-                        result.append({"text": table, "doc_type_kwd": "table"})
-
-                self.set_output("json", result)
+            sections, tables = tcadp_parser.parse_pdf(filepath=name, binary=blob, callback=self.callback, file_type=file_type, file_start_page=1, file_end_page=1000, parse_method="pipeline")
+            result = _tcadp_rows(sections)
+            result.extend({"text": table, "doc_type_kwd": "table"} for table in tables if table)
+            self.set_output("json", result)
         else:
             # Default DeepDOC parser (supports .pptx format)
             from deepdoc.parser.ppt_parser import RAGFlowPptParser as ppt_parser
