@@ -25,6 +25,39 @@ func NewMinerUModel(urls map[string]string, suffix URLSuffix) *MinerUModel {
 
 func (m *MinerUModel) Name() string { return "mineru" }
 
+// CheckConnection probes the configured collection without creating a task.
+// MinerU returns 404 for a valid key without a task identifier.
+func (m *MinerUModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	if api == nil || api.APIKey == nil || strings.TrimSpace(*api.APIKey) == "" {
+		return fmt.Errorf("MinerU API key required")
+	}
+	base, err := resolveModelBaseURL(m.BaseURL, api.Region)
+	if err != nil || ValidateOCRURL(base) != nil || strings.Contains(base, "?") || m.URLSuffix.DocumentParse == "" {
+		return fmt.Errorf("invalid MinerU endpoint")
+	}
+	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, joinModelURL(base, m.URLSuffix.DocumentParse), nil)
+	if err != nil {
+		return fmt.Errorf("invalid MinerU endpoint")
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(*api.APIKey))
+	client := *m.httpClient
+	client.CheckRedirect = rejectModelRedirect
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("MinerU connection failed")
+	}
+	defer resp.Body.Close()
+	if (resp.StatusCode < 200 || resp.StatusCode >= 300) && resp.StatusCode != http.StatusNotFound {
+		return fmt.Errorf("MinerU connection failed (HTTP %d)", resp.StatusCode)
+	}
+	return ctx.Err()
+}
+
 type mineruTaskSubmitResponse struct {
 	Code  *int            `json:"code"`
 	Error json.RawMessage `json:"error"`

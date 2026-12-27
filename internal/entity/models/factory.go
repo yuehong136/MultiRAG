@@ -103,6 +103,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewNovitaModel(baseURL, urlSuffix), nil
 	case "longcat":
 		return NewLongCatModel(baseURL, urlSuffix), nil
+	case "mistral ocr", "mistral_ocr":
+		return NewMistralOCRModel(baseURL, urlSuffix), nil
 	case "mistral":
 		return NewMistralModel(baseURL, urlSuffix), nil
 	case "jina":
