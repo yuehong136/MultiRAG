@@ -31,13 +31,13 @@ func NewTenantModelInstanceDAO() *TenantModelInstanceDAO {
 	return &TenantModelInstanceDAO{}
 }
 
-func (dao *TenantModelInstanceDAO) Create(instance *entity.TenantModelInstance) error {
-	return DB.Create(instance).Error
+func (dao *TenantModelInstanceDAO) Create(ctx context.Context, db *gorm.DB, instance *entity.TenantModelInstance) error {
+	return db.WithContext(ctx).Create(instance).Error
 }
 
-func (dao *TenantModelInstanceDAO) GetAllInstancesByProviderID(providerID string) ([]*entity.TenantModelInstance, error) {
+func (dao *TenantModelInstanceDAO) GetAllInstancesByProviderID(ctx context.Context, db *gorm.DB, providerID string) ([]*entity.TenantModelInstance, error) {
 	var instances []*entity.TenantModelInstance
-	err := DB.Where("provider_id = ?", providerID).Order("create_time DESC NULLS LAST, instance_name, id").Find(&instances).Error
+	err := db.WithContext(ctx).Where("provider_id = ?", providerID).Order("create_time DESC NULLS LAST, instance_name, id").Find(&instances).Error
 	if err != nil {
 		return nil, err
 	}
@@ -54,30 +54,30 @@ func LookupModelInstance(tx *gorm.DB, providerID, selector string, row *entity.T
 	return err
 }
 
-func (dao *TenantModelInstanceDAO) GetByProviderSelector(providerID, selector string) (*entity.TenantModelInstance, error) {
+func (dao *TenantModelInstanceDAO) GetByProviderSelector(ctx context.Context, db *gorm.DB, providerID, selector string) (*entity.TenantModelInstance, error) {
 	var instance entity.TenantModelInstance
-	if err := LookupModelInstance(DB, providerID, selector, &instance); err != nil {
+	if err := LookupModelInstance(db.WithContext(ctx), providerID, selector, &instance); err != nil {
 		return nil, err
 	}
 	return &instance, nil
 }
 
 // GetByID get tenant model instance by primary key (id)
-func (dao *TenantModelInstanceDAO) GetByID(id string) (*entity.TenantModelInstance, error) {
+func (dao *TenantModelInstanceDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.TenantModelInstance, error) {
 	var instance entity.TenantModelInstance
-	err := DB.Where("id = ?", id).First(&instance).Error
+	err := db.WithContext(ctx).Where("id = ?", id).First(&instance).Error
 	if err != nil {
 		return nil, err
 	}
 	return &instance, nil
 }
 
-func (d *TenantModelInstanceDAO) GetByProviderIDsWithContext(ctx context.Context, ids []string, activeOnly bool) ([]*entity.TenantModelInstance, error) {
+func (d *TenantModelInstanceDAO) GetByProviderIDs(ctx context.Context, db *gorm.DB, ids []string, activeOnly bool) ([]*entity.TenantModelInstance, error) {
 	rows := []*entity.TenantModelInstance{}
 	if len(ids) == 0 {
 		return rows, nil
 	}
-	query := DB.WithContext(ctx).Where("provider_id IN ?", ids)
+	query := db.WithContext(ctx).Where("provider_id IN ?", ids)
 	if activeOnly {
 		query = query.Where("status = ?", "active")
 	}

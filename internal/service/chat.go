@@ -309,7 +309,7 @@ type CreateChatRequest struct {
 }
 
 func (s *ChatService) Create(ctx context.Context, userID string, req map[string]interface{}) (map[string]interface{}, common.ErrorCode, error) {
-	tenant, err := s.tenantDAO.GetByIDWithContext(ctx, userID)
+	tenant, err := s.tenantDAO.GetByID(ctx, dao.DB, userID)
 	if err != nil {
 		return nil, common.CodeDataError, errors.New("tenant not found")
 	}
@@ -355,14 +355,14 @@ func (s *ChatService) Create(ctx context.Context, userID string, req map[string]
 	// silently rebind it to a same-named provider registration.
 	if req["tenant_llm_id"] == nil {
 		llmSetting, _ := mapFromValue(req["llm_setting"])
-		id, err := resolveCreateLLMID(llmID, userID, llmSetting)
+		id, err := resolveCreateLLMID(ctx, llmID, userID, llmSetting)
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
 		req["tenant_llm_id"] = id
 	}
 	if rerankIDValue, ok := req["rerank_id"]; ok {
-		id, err := resolveCreateRerankID(stringFromValue(rerankIDValue), userID)
+		id, err := resolveCreateRerankID(ctx, stringFromValue(rerankIDValue), userID)
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
@@ -474,7 +474,7 @@ func (s *ChatService) validateCreateDatasetIDs(ctx context.Context, value interf
 	return normalizedIDs, nil
 }
 
-func resolveCreateLLMID(llmID, tenantID string, llmSetting map[string]interface{}) (*string, error) {
+func resolveCreateLLMID(ctx context.Context, llmID, tenantID string, llmSetting map[string]interface{}) (*string, error) {
 	if llmID == "" {
 		return nil, nil
 	}
@@ -499,7 +499,7 @@ func resolveCreateLLMID(llmID, tenantID string, llmSetting map[string]interface{
 			}
 		}
 	}
-	_, _, config, err := NewModelProviderService().getModelConfig(tenantID, llmID, modelType)
+	_, _, config, err := NewModelProviderService().getModelConfig(ctx, dao.DB, tenantID, llmID, modelType)
 	if err != nil {
 		return nil, fmt.Errorf("`llm_id` %s doesn't exist", llmID)
 	}
@@ -510,7 +510,7 @@ func resolveCreateLLMID(llmID, tenantID string, llmSetting map[string]interface{
 	return &id, nil
 }
 
-func resolveCreateRerankID(rerankID, tenantID string) (*string, error) {
+func resolveCreateRerankID(ctx context.Context, rerankID, tenantID string) (*string, error) {
 	if rerankID == "" {
 		return nil, nil
 	}
@@ -518,7 +518,7 @@ func resolveCreateRerankID(rerankID, tenantID string) (*string, error) {
 	if _, ok := DefaultRerankModels[llmName]; ok && llmName == rerankID {
 		return nil, nil
 	}
-	_, _, config, err := NewModelProviderService().getModelConfig(tenantID, rerankID, entity.ModelTypeRerank)
+	_, _, config, err := NewModelProviderService().getModelConfig(ctx, dao.DB, tenantID, rerankID, entity.ModelTypeRerank)
 	if err != nil {
 		return nil, fmt.Errorf("`rerank_id` %s doesn't exist", rerankID)
 	}
@@ -836,7 +836,7 @@ func (s *ChatService) updateChatREST(ctx context.Context, userID, chatID string,
 	if err != nil {
 		return nil, err
 	}
-	if _, err = s.tenantDAO.GetByIDWithContext(ctx, userID); err != nil {
+	if _, err = s.tenantDAO.GetByID(ctx, dao.DB, userID); err != nil {
 		return nil, errors.New("tenant not found")
 	}
 
@@ -882,7 +882,7 @@ func (s *ChatService) updateChatREST(ctx context.Context, userID, chatID string,
 	if value, ok := req["llm_id"]; ok {
 		llmID := stringFromValue(value)
 		req["llm_id"] = llmID
-		id, err := resolveCreateLLMID(llmID, userID, llmSetting)
+		id, err := resolveCreateLLMID(ctx, llmID, userID, llmSetting)
 		if err != nil {
 			return nil, err
 		}
@@ -895,7 +895,7 @@ func (s *ChatService) updateChatREST(ctx context.Context, userID, chatID string,
 	if value, ok := req["rerank_id"]; ok {
 		rerankID := stringFromValue(value)
 		req["rerank_id"] = rerankID
-		id, err := resolveCreateRerankID(rerankID, userID)
+		id, err := resolveCreateRerankID(ctx, rerankID, userID)
 		if err != nil {
 			return nil, err
 		}

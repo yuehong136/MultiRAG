@@ -151,7 +151,7 @@ func (s *ChatPipelineService) attachSpeech(ctx context.Context, dialog *entity.C
 	if !enabled || frame.Answer == "" {
 		return frame, ctx.Err()
 	}
-	driver, name, api, err := s.modelProviderService.getModelConfigWithContext(ctx, dialog.TenantID, "", entity.ModelTypeTTS)
+	driver, name, api, err := s.modelProviderService.getModelConfig(ctx, dao.DB, dialog.TenantID, "", entity.ModelTypeTTS)
 	if err != nil {
 		return frame, ctx.Err()
 	}

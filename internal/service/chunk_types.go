@@ -477,7 +477,7 @@ func retrievalModelSelector(ctx context.Context, tenantID string, modelType enti
 	query := dao.DB.WithContext(ctx).Where("tenant_id = ? AND status = ?", tenantID, "1")
 	if reference != nil {
 		if id, ok := RegisteredSelector(*reference); ok {
-			if _, _, _, err := getModelInstanceAndProviderByID(dao.DB.WithContext(ctx), tenantID, id, modelType); err != nil {
+			if _, _, _, err := getModelInstanceAndProviderByID(ctx, dao.DB, tenantID, id, modelType); err != nil {
 				return "", err
 			}
 			return "model:" + id, nil

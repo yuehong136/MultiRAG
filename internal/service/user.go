@@ -591,7 +591,7 @@ func (s *UserService) SetTenantInfo(ctx context.Context, userID string, req *Set
 				continue
 			}
 			if id, ok := RegisteredSelector(value); ok {
-				model, instance, provider, err := getModelInstanceAndProviderByID(tx.Clauses(clause.Locking{Strength: "SHARE"}), tenantID, id, entity.ModelTypeFromString(f.kind))
+				model, instance, provider, err := getModelInstanceAndProviderByID(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), tenantID, id, entity.ModelTypeFromString(f.kind))
 				if err != nil {
 					return fmt.Errorf("model is unavailable for this tenant and capability")
 				}
@@ -773,7 +773,7 @@ func (s *UserService) GetUserByBetaAPIToken(ctx context.Context, authorization, 
 	} else if token.Beta == nil || *token.Beta != key || (source != "" && source != "none" && source != "search") || (source == "search" && boundID == "") {
 		return nil, common.CodeUnauthorized, invalid
 	}
-	if _, err = dao.NewTenantDAO().GetByIDWithContext(ctx, token.TenantID); err != nil {
+	if _, err = dao.NewTenantDAO().GetByID(ctx, dao.DB, token.TenantID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, common.CodeUnauthorized, invalid
 		}

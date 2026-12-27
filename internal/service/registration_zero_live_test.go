@@ -219,7 +219,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if err := read.QueryRow("SELECT count(*) FROM tenant_model m JOIN tenant_model_provider p ON p.id=m.provider_id WHERE p.tenant_id=$1", user.ID).Scan(&overrides); err != nil || overrides != 0 {
 				t.Fatal("catalog zero created a custom/disabled override", overrides, err)
 			}
-			driver, resolvedName, api, err := coresvc.ResolveModelForTest(resolver, user.ID, "", entity.ModelTypeSpeech2Text)
+			driver, resolvedName, api, err := coresvc.ResolveModelForTest(resolver, t.Context(), dao.DB, user.ID, "", entity.ModelTypeSpeech2Text)
 			if err != nil || resolvedName != name {
 				t.Fatal("default zero resolver failed", err)
 			}
@@ -238,7 +238,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				t.Fatal(err)
 			}
 			beforeCalls := calls.Load()
-			if _, _, _, err := coresvc.ResolveModelForTest(resolver, user.ID, "", entity.ModelTypeSpeech2Text); !errors.Is(err, coresvc.ErrModelDisabledForTest) {
+			if _, _, _, err := coresvc.ResolveModelForTest(resolver, t.Context(), dao.DB, user.ID, "", entity.ModelTypeSpeech2Text); !errors.Is(err, coresvc.ErrModelDisabledForTest) {
 				t.Fatal("catalog disable marker bypassed", err)
 			}
 			if calls.Load() != beforeCalls {
@@ -247,7 +247,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if _, code, err := resolver.AlterModel("Groq", "default-asr", name, user.ID, "", map[string]any{"status": "active"}); err != nil || code != 0 {
 				t.Fatal(err)
 			}
-			if _, _, _, err := coresvc.ResolveModelForTest(resolver, user.ID, "", entity.ModelTypeSpeech2Text); err != nil {
+			if _, _, _, err := coresvc.ResolveModelForTest(resolver, t.Context(), dao.DB, user.ID, "", entity.ModelTypeSpeech2Text); err != nil {
 				t.Fatal("catalog re-enable failed", err)
 			}
 			if index == 0 {
@@ -273,7 +273,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				if err := json.Unmarshal([]byte(storedExtra), &values); err != nil || values["max_tokens"] != float64(0) || storedType != int(entity.ModelTypeSpeech2Text) {
 					t.Fatal("explicit zero or normalized capability changed", err)
 				}
-				customDriver, customName, customAPI, err := coresvc.ResolveModelForTest(resolver, user.ID, request.ModelName+"@default-asr@Groq", entity.ModelTypeSpeech2Text)
+				customDriver, customName, customAPI, err := coresvc.ResolveModelForTest(resolver, t.Context(), dao.DB, user.ID, request.ModelName+"@default-asr@Groq", entity.ModelTypeSpeech2Text)
 				if err != nil || customName != request.ModelName {
 					t.Fatal("explicit zero custom resolver failed", err)
 				}

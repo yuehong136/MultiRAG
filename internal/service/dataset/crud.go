@@ -178,7 +178,7 @@ func (s *DatasetService) CreateDataset(ctx context.Context, req *coresvc.CreateD
 		return nil, common.CodeDataError, fmt.Errorf("Dataset name length is %d which is large than %d", len(name), entity.DatasetNameLimit)
 	}
 
-	tenant, err := s.tenantDAO.GetByIDWithContext(ctx, tenantID)
+	tenant, err := s.tenantDAO.GetByID(ctx, dao.DB, tenantID)
 	if err != nil || tenant == nil {
 		return nil, common.CodeDataError, errors.New("Tenant not found.")
 	}
@@ -353,7 +353,7 @@ func (s *DatasetService) CreateDataset(ctx context.Context, req *coresvc.CreateD
 		}
 	}
 	if embeddingModel != "" {
-		registeredID, err := coresvc.NewModelProviderService().DatasetEmbeddingID(tenantID, embeddingModel)
+		registeredID, err := coresvc.NewModelProviderService().DatasetEmbeddingID(ctx, tenantID, embeddingModel)
 		if err != nil {
 			return nil, common.CodeDataError, fmt.Errorf("Unauthorized model: <%s>", embeddingModel)
 		}

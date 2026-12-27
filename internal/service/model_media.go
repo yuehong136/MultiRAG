@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"multirag/internal/common"
+	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	"slices"
@@ -21,7 +22,7 @@ func (m *ModelProviderService) DefaultAudioModel(ctx context.Context, userID str
 	if err != nil {
 		return nil, "", nil, err
 	}
-	return m.getModelConfigWithContext(ctx, tenantID, "", typ)
+	return m.getModelConfig(ctx, dao.DB, tenantID, "", typ)
 }
 
 func mediaContext(api *models.APIConfig) context.Context {

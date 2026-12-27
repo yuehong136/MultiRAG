@@ -417,11 +417,11 @@ func (s *MemoryService) CreateMemory(ctx context.Context, tenantID string, req *
 	// usable binding for this consumer.
 	var createdMemory *entity.Memory
 	if err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		llmID, err := memoryTenantModelID(tx, tenantID, req.LLMID, req.TenantLLMID, entity.ModelTypeChat)
+		llmID, err := memoryTenantModelID(ctx, tx, tenantID, req.LLMID, req.TenantLLMID, entity.ModelTypeChat)
 		if err != nil {
 			return err
 		}
-		embdID, err := memoryTenantModelID(tx, tenantID, req.EmbdID, req.TenantEmbdID, entity.ModelTypeEmbedding)
+		embdID, err := memoryTenantModelID(ctx, tx, tenantID, req.EmbdID, req.TenantEmbdID, entity.ModelTypeEmbedding)
 		if err != nil {
 			return err
 		}
@@ -450,7 +450,7 @@ func (s *MemoryService) CreateMemory(ctx context.Context, tenantID string, req *
 // memoryTenantModelID resolves registered models within the tenant before
 // checking the separate legacy inventory. Only an authorized shared TEI
 // default has no tenant model row. A missing explicit ID always fails.
-func memoryTenantModelID(tx *gorm.DB, tenantID, selector string, explicitID *string, modelType entity.ModelType) (string, error) {
+func memoryTenantModelID(ctx context.Context, tx *gorm.DB, tenantID, selector string, explicitID *string, modelType entity.ModelType) (string, error) {
 	if selector == "" || selector != strings.TrimSpace(selector) || len(selector) > 128 {
 		return "", errMemoryModelUnavailable
 	}
@@ -508,7 +508,7 @@ func memoryTenantModelID(tx *gorm.DB, tenantID, selector string, explicitID *str
 		if explicitID != nil && id != *explicitID {
 			return "", errMemoryModelUnavailable
 		}
-		model, instance, provider, err := getModelInstanceAndProviderByID(tx.Clauses(clause.Locking{Strength: "SHARE"}), tenantID, id, modelType)
+		model, instance, provider, err := getModelInstanceAndProviderByID(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), tenantID, id, modelType)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return "", errMemoryModelUnavailable
@@ -775,7 +775,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, userID string, memoryI
 				value := strings.TrimSpace(*model.binding)
 				explicit = &value
 			}
-			resolved, err := memoryTenantModelID(tx, ownerID, selector, explicit, model.kind)
+			resolved, err := memoryTenantModelID(ctx, tx, ownerID, selector, explicit, model.kind)
 			if err != nil {
 				if userID != ownerID && errors.Is(err, errMemoryModelUnavailable) {
 					return ErrMemoryAccessDenied

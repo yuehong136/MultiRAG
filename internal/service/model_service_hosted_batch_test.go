@@ -154,7 +154,7 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 							want = want || modelTypeMatches(raw, typ)
 						}
 						before := calls.Load()
-						_, _, _, e := svc.getModelConfig("batch-b-owner", composite, typ)
+						_, _, _, e := svc.getModelConfig(t.Context(), dao.DB, "batch-b-owner", composite, typ)
 						if (e == nil) != want || calls.Load() != before {
 							t.Fatalf("catalog capability %s %s: %v", composite, typ, e)
 						}
@@ -232,7 +232,7 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 		t.Fatal("vision chat rejected", e)
 	}
 	for _, typ := range []entity.ModelType{entity.ModelTypeChat, entity.ModelTypeEmbedding} {
-		if _, _, _, e := svc.getModelConfig("batch-b-owner", "multi@0@Mistral", typ); e != nil {
+		if _, _, _, e := svc.getModelConfig(t.Context(), dao.DB, "batch-b-owner", "multi@0@Mistral", typ); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -266,7 +266,7 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 		{"batch-b-owner", "vision@0@Mistral", entity.ModelTypeSpeech2Text},
 		{"batch-b-owner", "vision@0@Mistral", entity.ModelTypeEmbedding}, {"batch-b-legacy", "mistral-embed@Mistral", entity.ModelTypeChat},
 	} {
-		if _, _, _, e := svc.getModelConfig(test.tenant, test.name, test.typ); e == nil {
+		if _, _, _, e := svc.getModelConfig(t.Context(), dao.DB, test.tenant, test.name, test.typ); e == nil {
 			t.Fatal("invalid capability authorized", test)
 		}
 	}

@@ -859,13 +859,13 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 			factory := fmt.Sprintf("vendor-%d", id)
 			create(&entity.TenantLLM{ID: id, TenantID: owner, LLMFactory: factory, LLMName: &name, ModelType: &test.stored, Status: active})
 			bindings := &dao.TenantLLMDAO{}
-			if row, err := bindings.GetByTenantNameAndType(owner, name, test.typ); err != nil || row.ID != id {
+			if row, err := bindings.GetByTenantNameAndType(t.Context(), dao.DB, owner, name, test.typ); err != nil || row.ID != id {
 				t.Fatal("missing numeric binding by name", test, err)
 			}
-			if row, err := bindings.GetByTenantAndFactory(owner, test.typ, factory); err != nil || row.ID != id {
+			if row, err := bindings.GetByTenantAndFactory(t.Context(), dao.DB, owner, test.typ, factory); err != nil || row.ID != id {
 				t.Fatal("missing numeric binding by provider", test, err)
 			}
-			if row, err := bindings.GetByTenantAndType(owner, test.typ); err != nil || row.ModelType == nil || entity.ModelTypeFromString(*row.ModelType) != test.typ {
+			if row, err := bindings.GetByTenantAndType(t.Context(), dao.DB, owner, test.typ); err != nil || row.ModelType == nil || entity.ModelTypeFromString(*row.ModelType) != test.typ {
 				t.Fatal("missing typed binding", test, err)
 			}
 			status, raw := call(t, owner, http.MethodPatch, "/api/v1/models/default", map[string]any{"model_id": id, "model_type": test.selector})

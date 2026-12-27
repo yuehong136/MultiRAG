@@ -359,7 +359,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "Qwen/custom@"+instance+"@vllm"); err == nil {
 			t.Fatal("disabled custom model resolved")
 		}
-		if _, _, name, enabled, err := service.NewTenantService().GetModelInfo("owner-tenant", "Qwen/custom@"+instance+"@vllm", "chat"); err != nil || enabled || name == nil || *name != "Qwen/custom" {
+		if _, _, name, enabled, err := service.NewTenantService().GetModelInfo(t.Context(), "owner-tenant", "Qwen/custom@"+instance+"@vllm", "chat"); err != nil || enabled || name == nil || *name != "Qwen/custom" {
 			t.Fatalf("disabled default display: name=%v enabled=%v err=%v", name, enabled, err)
 		}
 		_, result = request("GET", path, "owner", nil)
@@ -437,14 +437,14 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		t.Fatalf("default custom model %v %v", defaultModel, err)
 	}
 	tenantSvc := service.NewTenantService()
-	if err := tenantSvc.SetTenantDefaultModels("owner", "vllm", "local-1", "Qwen/custom", "chat", ""); err != nil {
+	if err := tenantSvc.SetTenantDefaultModels(t.Context(), "owner", "vllm", "local-1", "Qwen/custom", "chat", ""); err != nil {
 		t.Fatal(err)
 	}
-	saved, err := tenantSvc.GetDefaultModelName("owner-tenant", entity.ModelTypeChat)
+	saved, err := tenantSvc.GetDefaultModelName(t.Context(), "owner-tenant", entity.ModelTypeChat)
 	if err != nil || saved != "Qwen/custom@local-1@VLLM" {
 		t.Fatalf("saved default %q %v", saved, err)
 	}
-	if _, _, _, enabled, err := tenantSvc.GetModelInfo("owner-tenant", saved, "chat"); err != nil || !enabled {
+	if _, _, _, enabled, err := tenantSvc.GetModelInfo(t.Context(), "owner-tenant", saved, "chat"); err != nil || !enabled {
 		t.Fatalf("custom default not available: %v", err)
 	}
 	if code, err := svc.AddModelProvider("OpenAI", "owner"); code != common.CodeSuccess || err != nil {
@@ -495,11 +495,11 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if code, err := svc.DropProviderInstances("OpenAI", "owner", []string{"empty"}); code != common.CodeSuccess || err != nil {
 		t.Fatalf("remove isolated catalog fixture: %v %v", code, err)
 	}
-	if tts, err := tenantSvc.GetDefaultModelName("owner-tenant", entity.ModelTypeTTS); err != nil || tts != "" {
+	if tts, err := tenantSvc.GetDefaultModelName(t.Context(), "owner-tenant", entity.ModelTypeTTS); err != nil || tts != "" {
 		t.Fatal("nil TTS failed", err)
 	}
 
-	instances, code, err := svc.ListProviderInstances("vllm", "owner")
+	instances, code, err := svc.ListProviderInstances(t.Context(), "vllm", "owner")
 	if code != common.CodeSuccess || err != nil || len(instances) != 2 || instances[0]["extra"] == nil || instances[0]["region"] != "private" {
 		t.Fatalf("instance extras %v %v", instances, err)
 	}
@@ -529,7 +529,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if err := readback.QueryRow("SELECT tenant_llm_id FROM t_ai_tenants WHERE id='owner-tenant'").Scan(&bound); err != nil || !models.IsRegisteredModelID(bound) {
 		t.Fatal("case-insensitive provider selection lost the registered ID", err)
 	}
-	if err := tenantSvc.SetTenantDefaultModels("owner", "", "", "", "chat", ""); err != nil {
+	if err := tenantSvc.SetTenantDefaultModels(t.Context(), "owner", "", "", "", "chat", ""); err != nil {
 		t.Fatal(err)
 	}
 	var cleared bool

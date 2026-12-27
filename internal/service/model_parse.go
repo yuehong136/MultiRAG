@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"multirag/internal/common"
+	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	"strings"
@@ -56,11 +57,11 @@ func (m *ModelProviderService) userTaskReader(ctx context.Context, provider, ins
 	if len(tenants) == 0 {
 		return nil, nil, common.CodeNotFound, fmt.Errorf("user has no tenants")
 	}
-	p, err := m.modelProviderDAO.GetByTenantSelector(tenants[0].TenantID, provider)
+	p, err := m.modelProviderDAO.GetByTenantSelector(ctx, dao.DB, tenants[0].TenantID, provider)
 	if err != nil {
 		return nil, nil, common.CodeNotFound, fmt.Errorf("provider instance not found")
 	}
-	i, err := m.modelInstanceDAO.GetByProviderSelector(p.ID, instance)
+	i, err := m.modelInstanceDAO.GetByProviderSelector(ctx, dao.DB, p.ID, instance)
 	if err != nil {
 		return nil, nil, common.CodeNotFound, fmt.Errorf("provider instance not found")
 	}
