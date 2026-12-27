@@ -13,6 +13,7 @@ import (
 
 func (p *PDFParser) parseDeepDoc(ctx context.Context, filename string, data []byte) ParseResult {
 	cfg := deepdoctype.DefaultParserConfig()
+	cfg.Pages = p.Pages
 
 	res := parsePDFWithDeepDocOptions(ctx, filename, data, pdfPostProcessOptions{
 		outputFormat:       p.OutputFormat,

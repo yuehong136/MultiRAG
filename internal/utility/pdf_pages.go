@@ -72,3 +72,31 @@ func pdfPageNumber(raw any) int {
 	}
 	return 0
 }
+
+// PDFPageIndexes intersects one-based inclusive ranges with the zero-based
+// inclusive slice of a document assigned to this task. It never expands an
+// unbounded request beyond the physical pages in that slice.
+func PDFPageIndexes(ranges [][]int, first, last int) ([]int, error) {
+	selected, err := NormalizePDFPages(ranges)
+	if err != nil {
+		return nil, err
+	}
+	if first < 0 || last < first {
+		return nil, nil
+	}
+	if len(selected) == 0 {
+		pages := make([]int, last-first+1)
+		for i := range pages {
+			pages[i] = first + i
+		}
+		return pages, nil
+	}
+	var pages []int
+	for _, pair := range selected {
+		end := min(pair[1]-1, last)
+		for pg := max(pair[0]-1, first); pg <= end; pg++ {
+			pages = append(pages, pg)
+		}
+	}
+	return pages, nil
+}

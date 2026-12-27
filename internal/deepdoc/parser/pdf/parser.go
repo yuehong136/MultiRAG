@@ -117,14 +117,6 @@ func (p *Parser) ParseRaw(ctx context.Context, engine pdf.PDFEngine, docAnalyzer
 
 // ── ParseRaw helper functions ───────────────────────────────────────────────
 
-func documentPages(pageCount int) []int {
-	pages := make([]int, pageCount)
-	for pg := range pages {
-		pages[pg] = pg
-	}
-	return pages
-}
-
 // extractOutlines extracts the PDF outlines, returning nil on error.
 func (p *Parser) extractOutlines(engine pdf.PDFEngine) []pdf.Outline {
 	outlines, outlineErr := engine.Outlines()
@@ -510,16 +502,20 @@ func (p *Parser) processPages(ctx context.Context, engine pdf.PDFEngine, docAnal
 	if err != nil {
 		return nil, fmt.Errorf("page count: %w", err)
 	}
-	if pageCount == 0 {
+	pages, err := utility.PDFPageIndexes(p.Config.Pages, first, last)
+	if err != nil {
+		return nil, err
+	}
+	if pageCount == 0 || len(pages) == 0 {
 		return &pdf.ParseResult{
-			Engine:     engine,
-			PageHeight: make(map[int]float64),
-			PageWidth:  make(map[int]float64),
+			EmptySelection: len(p.Config.Pages) > 0,
+			Engine:         engine,
+			PageHeight:     make(map[int]float64),
+			PageWidth:      make(map[int]float64),
 		}, nil
 	}
 
 	tb := p.tableBuilderFor(docAnalyzer)
-	pages := documentPages(pageCount)[first : last+1]
 
 	pageResults, pageErr := p.runPageWorkers(ctx, engine, pages, docAnalyzer, tb)
 	if pageErr != nil {
@@ -543,6 +539,7 @@ func (p *Parser) processPages(ctx context.Context, engine pdf.PDFEngine, docAnal
 	result.Engine = engine
 	return result, nil
 }
+
 func (p *Parser) normalizePageRange(engine pdf.PDFEngine) (pageCount, fromPage, toPage int, err error) {
 	pageCount, err = engine.PageCount()
 	if err != nil {
