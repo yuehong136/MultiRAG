@@ -69,7 +69,7 @@ def test_dataset_pipeline_settings_round_trip(management_api: dict[str, Any], mo
             view = WebAcceptance(client, report, base, lambda: None)
             for theme, locale, summary, count, question_label, toc_label in [
                 ("light", "en-US", "Pipeline parameters", 0, "Auto question extraction", "PDF · Remove table of contents"),
-                ("dark", "zh-CN", "管线参数", 3, "自动问题提取", "PDF · 去除目录"),
+                ("dark", "zh-CN", "数据管道参数", 3, "自动问题提取", "PDF · 去除目录"),
             ]:
                 errors: list[str] = []
                 with view._context(browser, theme, (1440, 1000), errors) as context:
@@ -116,26 +116,60 @@ def test_dataset_pipeline_settings_round_trip(management_api: dict[str, Any], mo
                     dialog.get_by_role("button", name="Confirm" if locale == "en-US" else "确认", exact=True).click()
                     expect(dialog).to_be_hidden()
                     expect(number).to_have_value(str(count))
+                    parser_edit = panel.locator(f'button[aria-label$=" {parser}"]')
+                    parser_edit.click()
+                    ranges = dialog.locator("input[data-pdf-page]")
+                    submit = dialog.get_by_role("button", name="Confirm" if locale == "en-US" else "确认", exact=True)
+                    start = dialog.locator('input[data-pdf-page="from"]')
+                    end = dialog.locator('input[data-pdf-page="to"]')
+                    if locale == "en-US":
+                        expect(end.first).to_have_value("100000")
+                        end.first.fill("2")
+                        dialog.get_by_role("button", name="Add page range", exact=True).click()
+                        start.nth(1).fill("4")
+                        end.nth(1).fill("3")
+                        submit.click()
+                        expect(dialog).to_be_visible()
+                        expect(dialog).to_contain_text("Enter positive whole numbers")
+                        end.nth(1).fill("4")
+                        selection = [[1, 2], [4, 4]]
+                    else:
+                        expect(start.nth(1)).to_have_value("4")
+                        dialog.get_by_role("button", name="移除页码范围 2", exact=True).click()
+                        dialog.get_by_role("button", name="移除页码范围 1", exact=True).click()
+                        expect(ranges).to_have_count(0)
+                        selection = []
+                    dialog.get_by_role("button", name="Add page range" if locale == "en-US" else "添加页码范围", exact=True).scroll_into_view_if_needed()
+                    view._screenshot(page, "pipeline-pages", theme, (520, 900) if imported else (1440, 1000), status=locale + " PDF selection")
+                    submit.click()
+                    expect(dialog).to_be_hidden()
                     if imported:
                         page.set_viewport_size({"width": 1440, "height": 1000})
                     flag.click()
                     with page.expect_response(lambda reply: reply.request.method == "PUT" and urlsplit(reply.url).path == f"/api/v1/datasets/{dataset}") as saved:
                         page.locator('button[type="submit"][form="kb-settings-form"]').click()
                     patch = saved.value.request.post_data_json["parser_config"]
-                    assert patch == {extractor: {"auto_questions": count}, parser: {"pdf": {"remove_toc": count == 0}}}
-                    assert saved.value.request.post_data_json["embedding_model"] == model_id
+                    assert patch == {extractor: {"auto_questions": count}, parser: {"pdf": {"remove_toc": count == 0, "pages": selection}}}
+                    # Saving unrelated parameters must not re-bind an unchanged embedding model.
+                    assert "embedding_model" not in saved.value.request.post_data_json
                     assert saved.value.ok, saved.value.json()
                     result = response_data(saved.value.json(), label="Pipeline settings save", http_status=saved.value.status)
                     with Session(engine) as db:
                         row = db.get(Knowledgebase, dataset)
                         assert row.pipeline_id == canvas_id and row.parser_config == result["parser_config"]
+                        assert row.embd_id == row.tenant_embd_id == model_id
                         assert row.parser_config[extractor]["auto_questions"] == count
-                        assert row.parser_config[parser]["pdf"] == {**initial["parser_config"][parser]["pdf"], "remove_toc": count == 0}
+                        assert row.parser_config[parser]["pdf"] == {**initial["parser_config"][parser]["pdf"], "remove_toc": count == 0, "pages": selection}
                         assert db.get(UserCanvas, canvas_id).dsl == dsl
                     page.reload(wait_until="networkidle")
                     panel.locator("summary").click()
                     expect(number).to_have_value(str(count))
                     expect(flag).to_have_attribute("aria-checked", "true" if not count else "false")
+                    parser_edit.click()
+                    expect(dialog).to_be_visible()
+                    expect(ranges).to_have_count(len(selection) * 2)
+                    assert ranges.evaluate_all("inputs=>inputs.map(input=>Number(input.value))") == [n for pair in selection for n in pair]
+                    dialog.get_by_role("button", name="Cancel" if locale == "en-US" else "取消", exact=True).click()
                     number.scroll_into_view_if_needed()
                     view._screenshot(page, "pipeline-parameters", theme, (1440, 1000), status=locale + " saved and reloaded")
                     assert not errors, errors
