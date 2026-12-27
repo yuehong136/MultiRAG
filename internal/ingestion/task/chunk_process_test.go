@@ -364,3 +364,14 @@ func TestProcessChunkPositionsPreservesPDFPages(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyFlatPositionsRemainZeroBasedAtReader(t *testing.T) {
+	for _, key := range []string{"positions", "_pdf_positions"} {
+		values := []float64{0, 1, 2, 3, 4, 1, 1, 2, 3, 4, 3, 1, 2, 3, 4}
+		row := map[string]any{key: values}
+		processChunkPositions(row)
+		if !reflect.DeepEqual(row["page_num_int"], []int{1, 2, 4}) || values[0] != 0 || values[10] != 3 {
+			t.Fatalf("legacy: %#v input: %v", row, values)
+		}
+	}
+}

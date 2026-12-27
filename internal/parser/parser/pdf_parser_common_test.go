@@ -85,14 +85,14 @@ func TestPDFParseResultToJSON_NormalizesCoreFields(t *testing.T) {
 	if got, want := res.JSON[1]["doc_type_kwd"], "image"; got != want {
 		t.Fatalf("JSON[1].doc_type_kwd = %v, want %v", got, want)
 	}
-	if got, want := res.JSON[1]["page_number"], 1; got != want {
+	if got, want := res.JSON[1]["page_number"], 2; got != want {
 		t.Fatalf("JSON[1].page_number = %v, want %v", got, want)
 	}
 	secondPDFPositions, ok := res.JSON[1]["_pdf_positions"].([][]any)
 	if !ok {
 		t.Fatalf("JSON[1]._pdf_positions type = %T, want [][]any", res.JSON[1]["_pdf_positions"])
 	}
-	if len(secondPDFPositions) != 1 || secondPDFPositions[0][0] != 1 {
+	if len(secondPDFPositions) != 1 || secondPDFPositions[0][0] != 2 {
 		t.Fatalf("JSON[1]._pdf_positions = %+v, want canonical 1-based positions", secondPDFPositions)
 	}
 	if got, want := res.JSON[1]["image"], "data:image/png;base64,aGVsbG8="; got != want {
@@ -100,7 +100,7 @@ func TestPDFParseResultToJSON_NormalizesCoreFields(t *testing.T) {
 	}
 }
 
-func TestPDFParseResultToJSON_PreservesPositivePageNumbers(t *testing.T) {
+func TestPDFParseResultToJSON_ConvertsNativePageNumbersOnce(t *testing.T) {
 	parsed := &deepdoctype.ParseResult{
 		Sections: []deepdoctype.Section{
 			{
@@ -119,8 +119,8 @@ func TestPDFParseResultToJSON_PreservesPositivePageNumbers(t *testing.T) {
 		},
 	}
 
-	res := pdfParseResultToJSON("one-based.pdf", parsed)
-	if got, want := res.JSON[0]["page_number"], 3; got != want {
+	res := pdfParseResultToJSON("zero-based.pdf", parsed)
+	if got, want := res.JSON[0]["page_number"], 4; got != want {
 		t.Fatalf("JSON[1].page_number = %v, want %v", got, want)
 	}
 	if got, want := res.JSON[0]["doc_type_kwd"], "table"; got != want {
@@ -213,7 +213,7 @@ func TestPDFParseResultToJSONWithOptions_RemovesTOCByOutline(t *testing.T) {
 				Text:       "Contents",
 				LayoutType: "text",
 				Positions: []deepdoctype.Position{{
-					PageNumbers: []int{1},
+					PageNumbers: []int{0},
 					Left:        10,
 					Right:       20,
 					Top:         30,
@@ -224,7 +224,7 @@ func TestPDFParseResultToJSONWithOptions_RemovesTOCByOutline(t *testing.T) {
 				Text:       "Body",
 				LayoutType: "text",
 				Positions: []deepdoctype.Position{{
-					PageNumbers: []int{3},
+					PageNumbers: []int{2},
 					Left:        10,
 					Right:       20,
 					Top:         30,
@@ -239,6 +239,10 @@ func TestPDFParseResultToJSONWithOptions_RemovesTOCByOutline(t *testing.T) {
 	}
 
 	res := pdfParseResultToJSONWithOptions("toc.pdf", parsed, pdfPostProcessOptions{removeTOC: true})
+	md := pdfParseResultToMarkdownWithOptions("toc.pdf", parsed, pdfPostProcessOptions{removeTOC: true})
+	if md.Err != nil || strings.Contains(md.Markdown, "Contents") || !strings.Contains(md.Markdown, "Body") || parsed.Sections[0].Positions[0].PageNumbers[0] != 0 {
+		t.Fatalf("Markdown TOC output: %q, %v", md.Markdown, md.Err)
+	}
 	if res.Err != nil {
 		t.Fatalf("pdfParseResultToJSONWithOptions: %v", res.Err)
 	}
@@ -343,5 +347,30 @@ func TestPDFParser_ValidateParseMethod(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "IMAGE2TEXT") {
 		t.Fatalf("validateParseMethod error = %q, want IMAGE2TEXT/VLM guidance", err.Error())
+	}
+}
+
+func TestPDFSourcePositionsRemainNativeAcrossJSONExport(t *testing.T) {
+	parsed := &deepdoctype.ParseResult{Sections: []deepdoctype.Section{
+		makePDFSection("p4", "text", 3, 1, 2, 3, 4),
+		makePDFSection("p1", "text", 0, 1, 2, 3, 4),
+		makePDFSection("p2", "text", 1, 1, 2, 3, 4),
+	}}
+	for range 2 {
+		result := pdfParseResultToJSON("sample.pdf", parsed)
+		if result.Err != nil || len(result.JSON) != 3 {
+			t.Fatalf("result: %v", result)
+		}
+		for i, want := range []int{1, 2, 4} {
+			row := result.JSON[i]
+			if row["page_number"] != want || row["positions"].([][]any)[0][0] != want || row["_pdf_positions"].([][]any)[0][0] != want {
+				t.Fatalf("page %d: %v", want, row)
+			}
+		}
+		for i, want := range []int{3, 0, 1} {
+			if firstSectionPage(parsed.Sections[i]) != want {
+				t.Fatalf("source mutated: %v", parsed.Sections)
+			}
+		}
 	}
 }

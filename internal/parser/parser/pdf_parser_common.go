@@ -327,17 +327,36 @@ func pdfParseResultToJSON(filename string, parsed *deepdoctype.ParseResult) Pars
 	return pdfParseResultToJSONWithOptions(filename, parsed, pdfPostProcessOptions{})
 }
 
-func pdfParseResultToJSONWithOptions(filename string, parsed *deepdoctype.ParseResult, opts pdfPostProcessOptions) ParseResult {
-	if parsed == nil {
-		return ParseResult{Err: fmt.Errorf("parser: nil DeepDOC PDF result for %s", filename)}
-	}
+func preparePDFSections(parsed *deepdoctype.ParseResult, opts pdfPostProcessOptions) deepdoctype.ParseResult {
 	processed := *parsed
 	processed.Sections = append([]deepdoctype.Section(nil), parsed.Sections...)
+	// DeepDOC pages are engine indexes, while the outline and JSON consumers
+	// use page numbers. Convert just this copy, leaving the PDF engine's
+	// positions untouched for a subsequent preview or Markdown render.
+	for i, section := range processed.Sections {
+		positions := append([]deepdoctype.Position(nil), section.Positions...)
+		for j, position := range positions {
+			pages := make([]int, len(position.PageNumbers))
+			for k, n := range position.PageNumbers {
+				pages[k] = n + 1
+			}
+			positions[j].PageNumbers = pages
+		}
+		processed.Sections[i].Positions = positions
+	}
 	processed.Outlines = append([]deepdoctype.Outline(nil), parsed.Outlines...)
 	if opts.enableMultiColumn && opts.pageWidth <= 0 {
 		opts.pageWidth = firstPDFPageWidth(processed.PageWidth)
 	}
 	applyPDFPostProcess(&processed, opts)
+	return processed
+}
+
+func pdfParseResultToJSONWithOptions(filename string, parsed *deepdoctype.ParseResult, opts pdfPostProcessOptions) ParseResult {
+	if parsed == nil {
+		return ParseResult{Err: fmt.Errorf("parser: nil DeepDOC PDF result for %s", filename)}
+	}
+	processed := preparePDFSections(parsed, opts)
 
 	items := pdflayout.SectionsToJSON(processed.Sections)
 	if len(items) == 0 && !processed.EmptySelection {
@@ -377,13 +396,7 @@ func pdfParseResultToMarkdownWithOptions(filename string, parsed *deepdoctype.Pa
 	if parsed == nil {
 		return ParseResult{Err: fmt.Errorf("parser: nil DeepDOC PDF result for %s", filename)}
 	}
-	processed := *parsed
-	processed.Sections = append([]deepdoctype.Section(nil), parsed.Sections...)
-	processed.Outlines = append([]deepdoctype.Outline(nil), parsed.Outlines...)
-	if opts.enableMultiColumn && opts.pageWidth <= 0 {
-		opts.pageWidth = firstPDFPageWidth(processed.PageWidth)
-	}
-	applyPDFPostProcess(&processed, opts)
+	processed := preparePDFSections(parsed, opts)
 	// Markdown embeds figure images inline, so crop figures here while
 	// the engine is still alive. The chunker path crops image/table
 	// chunks on demand instead.
@@ -513,8 +526,12 @@ func cropMarkdownFigures(result *deepdoctype.ParseResult) {
 		// entries and to bound the window.
 		minPage := -1
 		pages := make(map[int]struct{})
+		// The renderer and DLA regions use native zero-based indexes. Only
+		// the private positions of this Markdown figure are converted back.
 		for _, pos := range sec.Positions {
-			for _, pn := range pos.PageNumbers {
+			for i := range pos.PageNumbers {
+				pos.PageNumbers[i]--
+				pn := pos.PageNumbers[i]
 				pages[pn] = struct{}{}
 				if pn < minPage || minPage < 0 {
 					minPage = pn
@@ -595,14 +612,11 @@ func normalizePDFPositions(raw any) [][]any {
 func normalizePDFPageNumber(raw any) (int, bool) {
 	switch v := raw.(type) {
 	case int:
-		if v <= 0 {
-			return v + 1, true
-		}
-		return v, true
+		return v, v > 0
 	case int64:
 		return normalizePDFPageNumber(int(v))
 	case float64:
-		return normalizePDFPageNumber(int(v))
+		return int(v), v > 0 && float64(int(v)) == v
 	case []any:
 		if len(v) == 0 {
 			return 0, false
@@ -684,18 +698,6 @@ func parsePDFWithDeepDocOptions(ctx context.Context, filename string, data []byt
 	var res ParseResult
 	switch strings.ToLower(strings.TrimSpace(opts.outputFormat)) {
 	case "", "json":
-		// Native DeepDOC uses zero-based pages for rendering and cropping.
-		// Only its JSON consumer expects one-based positions. Markdown crops
-		// must keep the original engine indexes.
-		if parsed != nil {
-			for _, section := range parsed.Sections {
-				for _, position := range section.Positions {
-					for i := range position.PageNumbers {
-						position.PageNumbers[i]++
-					}
-				}
-			}
-		}
 		res = pdfParseResultToJSONWithOptions(filename, parsed, opts)
 	case "markdown":
 		res = pdfParseResultToMarkdownWithOptions(filename, parsed, opts)

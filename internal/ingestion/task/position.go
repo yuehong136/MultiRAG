@@ -16,16 +16,8 @@
 
 package task
 
-// AddPositions adds position fields to a chunk map.
-// Input positions is a flat []float64 grouped as [pn, left, right, top, bottom]
-// every 5 elements. pn is 0-indexed; output is 1-indexed.
-//
-// Mirrors Python: rag.nlp.add_positions()
-//
-//	for pn, left, right, top, bottom in poss:
-//	    page_num_int.append(int(pn + 1))
-//	    top_int.append(int(top))
-//	    position_int.append((int(pn + 1), int(left), int(right), int(top), int(bottom)))
+// AddPositions writes canonical, one-based [page, left, right, top, bottom]
+// groups. Parsers and legacy readers convert their page bases at the boundary.
 func AddPositions(chunk map[string]any, positions []float64) {
 	if len(positions) == 0 || len(positions)%5 != 0 {
 		return
@@ -36,7 +28,10 @@ func AddPositions(chunk map[string]any, positions []float64) {
 	positionInt := make([][]int, 0, n)
 
 	for i := 0; i < len(positions); i += 5 {
-		pn := int(positions[i]) + 1 // 0-indexed → 1-indexed
+		pn := int(positions[i])
+		if pn < 1 || float64(pn) != positions[i] {
+			continue
+		}
 		left := int(positions[i+1])
 		right := int(positions[i+2])
 		top := int(positions[i+3])
@@ -47,6 +42,9 @@ func AddPositions(chunk map[string]any, positions []float64) {
 		positionInt = append(positionInt, []int{pn, left, right, top, bottom})
 	}
 
+	if len(pageNumInt) == 0 {
+		return
+	}
 	chunk["page_num_int"] = pageNumInt
 	chunk["top_int"] = topInt
 	chunk["position_int"] = positionInt
