@@ -26,3 +26,19 @@ func TestDocumentListItemStatusTimesAndJSON(t *testing.T) {
 	}
 }
 func docListString(value string) *string { return &value }
+
+func TestDocumentListChunkMethodMatchesParserID(t *testing.T) {
+	for _, id := range []string{"naive", "book", ""} {
+		doc := entity.Document{ParserID: id}
+		if id == "" {
+			doc.PipelineID = docListString("custom-pipeline")
+		}
+		row := MapDocumentListItem(&entity.DocumentListItem{Document: doc})
+		if row["parser_id"] != id || row["chunk_method"] != id {
+			t.Fatalf("parser %q mapped to parser_id=%#v chunk_method=%#v", id, row["parser_id"], row["chunk_method"])
+		}
+		if id == "" && row["pipeline_id"] != "custom-pipeline" {
+			t.Fatalf("pipeline lost: %#v", row)
+		}
+	}
+}

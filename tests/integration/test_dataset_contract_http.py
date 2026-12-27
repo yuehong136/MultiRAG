@@ -650,7 +650,7 @@ def test_status_aliases_both_paths_match_independent_sql(contracts: dict[str, An
     env["save_record"]()
     with Session(env["engine"]) as db:
         for index, identifier in enumerate(docs):
-            db.add(Document(id=identifier, kb_id=dataset, created_by=owner, name=f"status_{index}.txt", parser_id="naive", type="txt", suffix="txt", run=str(index)))
+            db.add(Document(id=identifier, kb_id=dataset, created_by=owner, name=f"status_{index}.txt", parser_id="naive" if index % 2 else "book", type="txt", suffix="txt", run=str(index)))
         db.commit()
     attach_files(env, docs)
     before = sql_state(env)
@@ -659,10 +659,10 @@ def test_status_aliases_both_paths_match_independent_sql(contracts: dict[str, An
         for value, statuses in [(" done ", ["3"]), (" 0 ", ["0"]), ("", [str(i) for i in range(5)]), ("  ", [str(i) for i in range(5)])]:
             params = [(alias, value), ("keywords", "status_")]
             with env["engine"].connect() as db:
-                expected = set(db.scalars(sa.select(Document.id).where(Document.id.in_(docs), Document.run.in_(statuses))))
+                expected = dict(db.execute(sa.select(Document.id, Document.parser_id).where(Document.id.in_(docs), Document.run.in_(statuses))).tuples().all())
             listed = api(env, "GET", path, params=params)["data"]
             aggregated = api(env, "GET", path, params=params + [("type", "filter")])["data"]
-            assert {row["id"] for row in listed["docs"]} == expected
+            assert {row["id"]: row["chunk_method"] for row in listed["docs"]} == expected
             assert listed["total"] == aggregated["total"] == len(expected)
             assert set(aggregated["filter"]["run_status"]) == set(statuses)
         for mode in [[], [("type", "filter")]]:
