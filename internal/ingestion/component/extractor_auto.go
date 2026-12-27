@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strings"
 
+	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
 
 	"multirag/internal/tokenizer"
@@ -69,43 +70,61 @@ func (c *ExtractorComponent) enrich(ctx context.Context, db *gorm.DB, in extract
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	for _, task := range []struct {
+	tasks := []struct {
 		key, tokens, prompt, sep string
 		count                    int
 		split                    func(string) []string
 	}{
 		{"important_kwd", "important_tks", autoKeywordPrompt, " ", c.Param.AutoKeywords, utility.SplitKeywords},
 		{"question_kwd", "question_tks", autoQuestionPrompt, "\n", c.Param.AutoQuestions, utility.SplitQuestions},
-	} {
+	}
+	type result struct {
+		terms  []string
+		tokens string
+	}
+	results := make([]result, len(tasks))
+	group, work := errgroup.WithContext(ctx)
+	for i, task := range tasks {
 		if _, ok := chunk[task.key]; ok || task.count == 0 {
 			continue
 		}
+		if err := in.bind(ctx, db); err != nil {
+			return err
+		}
 		request := in
-		request.prompt, request.fieldName = "Output: ", ""
+		request.automatic, request.prompt = true, "Output: "
 		request.systemPrompt = fmt.Sprintf(task.prompt, task.count, text)
-		answer, err := c.call(ctx, db, request, "")
-		if err != nil {
-			return fmt.Errorf("%s: %w", task.key, err)
+		group.Go(func() error {
+			answer, err := c.call(work, db, request, "")
+			if err != nil {
+				return fmt.Errorf("%s: %w", task.key, err)
+			}
+			raw, _ := answer.(string)
+			if strings.Contains(raw, "**ERROR**") {
+				return nil
+			}
+			terms := task.split(raw)
+			if len(terms) == 0 {
+				return nil
+			}
+			terms = terms[:min(len(terms), task.count)]
+			tokens, err := tokenizer.New(request.lang).Tokenize(strings.Join(terms, task.sep))
+			if err != nil {
+				return fmt.Errorf("tokenize %s: %w", task.key, err)
+			}
+			results[i] = result{terms, tokens}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return err
+	}
+	// Keep the original chunk intact on either failure. Only the caller writes
+	// to the shared map after both workers have stopped.
+	for i, res := range results {
+		if len(res.terms) > 0 {
+			chunk[tasks[i].key], chunk[tasks[i].tokens] = res.terms, res.tokens
 		}
-		raw, _ := answer.(string)
-		if pos := strings.LastIndex(raw, "</think>"); pos >= 0 {
-			raw = raw[pos+len("</think>"):]
-		}
-		if strings.Contains(raw, "**ERROR**") {
-			continue
-		}
-		terms := task.split(raw)
-		if len(terms) == 0 {
-			continue
-		}
-		if len(terms) > task.count {
-			terms = terms[:task.count]
-		}
-		tokens, err := tokenizer.New(in.lang).Tokenize(strings.Join(terms, task.sep))
-		if err != nil {
-			return fmt.Errorf("tokenize %s: %w", task.key, err)
-		}
-		chunk[task.key], chunk[task.tokens] = terms, tokens
 	}
 	return nil
 }

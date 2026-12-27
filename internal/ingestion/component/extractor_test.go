@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	eschema "github.com/cloudwego/eino/schema"
@@ -52,6 +53,7 @@ type stubExtractorChatInvoker struct {
 // stubResponse couples a Content value and an Err. tests populate
 // either field — Err takes precedence over Content when non-nil.
 type stubResponse struct {
+	Prompt  string
 	Content string
 	Err     error
 }
@@ -62,9 +64,12 @@ func (s *stubExtractorChatInvoker) Chat(ctx context.Context, req extractorChatRe
 	s.lastReq = req
 	s.deadline, _ = ctx.Deadline()
 	var resp stubResponse
-	if len(s.responses) > 0 {
-		resp = s.responses[0]
-		s.responses = s.responses[1:]
+	for i, candidate := range s.responses {
+		if candidate.Prompt == "" || strings.Contains(req.Messages[0].Content, candidate.Prompt) {
+			resp = candidate
+			s.responses = append(s.responses[:i], s.responses[i+1:]...)
+			break
+		}
 	}
 	s.mu.Unlock()
 	if resp.Err != nil {
@@ -162,8 +167,9 @@ func TestExtractorComponent_Invoke_HappyPath(t *testing.T) {
 // error is surfaced through Invoke with the component-name prefix
 // so the upstream pipeline can attribute failures.
 func TestExtractorComponent_Invoke_LLMError(t *testing.T) {
+	failure := errors.New("HTTP 401 upstream llm unavailable")
 	withStubChatInvoker(t,
-		stubResponse{Err: errors.New("upstream llm unavailable")},
+		stubResponse{Err: failure},
 	)
 
 	c := &ExtractorComponent{Param: schema.ExtractorParam{
@@ -179,7 +185,7 @@ func TestExtractorComponent_Invoke_LLMError(t *testing.T) {
 	if !strings.HasPrefix(err.Error(), "extractor:") {
 		t.Errorf("error should be wrapped with 'extractor:' prefix, got %v", err)
 	}
-	if !strings.Contains(err.Error(), "upstream llm unavailable") {
+	if !errors.Is(err, failure) || strings.Contains(err.Error(), "upstream llm unavailable") {
 		t.Errorf("error should chain underlying error, got %v", err)
 	}
 }
@@ -407,9 +413,10 @@ func TestExtractorComponent_Invoke_CompositeLLMID(t *testing.T) {
 // pipeline run surfaces which input document triggered the LLM
 // failure (mirrors python's per-chunk progress call at line 105).
 func TestExtractorComponent_Invoke_ChunkIndexInError(t *testing.T) {
+	failure := errors.New("HTTP 422 chunk-1-boom")
 	withStubChatInvoker(t,
 		stubResponse{Content: "ok for chunk 0"},
-		stubResponse{Err: errors.New("chunk-1-boom")},
+		stubResponse{Err: failure},
 	)
 	c := &ExtractorComponent{Param: schema.ExtractorParam{
 		FieldName: "out",
@@ -426,7 +433,7 @@ func TestExtractorComponent_Invoke_ChunkIndexInError(t *testing.T) {
 	if !strings.Contains(err.Error(), "chunk 1") {
 		t.Errorf("error should mention chunk 1 (zero-indexed): %v", err)
 	}
-	if !strings.Contains(err.Error(), "chunk-1-boom") {
+	if !errors.Is(err, failure) || strings.Contains(err.Error(), "chunk-1-boom") {
 		t.Errorf("error should chain underlying error: %v", err)
 	}
 }
@@ -723,4 +730,47 @@ func TestNewExtractorComponent_PromptsString_PromptWins(t *testing.T) {
 	if ec.Param.Prompt != "Direct prompt wins." {
 		t.Errorf("Prompt = %q, want %q", ec.Param.Prompt, "Direct prompt wins.")
 	}
+}
+
+func TestChunkFieldTemplatesAndVisibleAnswer(t *testing.T) {
+	inv := withStubChatInvoker(t, stubResponse{Content: "front<think>secret</think> end"}, stubResponse{Content: "<think>unfinished"})
+	node, err := NewExtractorComponent(map[string]any{"field_name": "out", "sys_prompt": "read {chunks}", "prompt": "{name}/{n}/{missing}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []map[string]any{{"text": "{name}", "name": "{n}", "n": 0}}
+	got, err := node.Invoke(t.Context(), nil, map[string]any{"chunks": rows})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := inv.lastReq.Messages
+	if len(msg) != 2 || msg[0].Content != "read {name}" || msg[1].Content != "{n}/0/{missing}" || got["chunks"].([]map[string]any)[0]["out"] != "front end" {
+		t.Errorf("%v %v", msg, got)
+	}
+	if _, err = node.Invoke(t.Context(), nil, map[string]any{"prompt": "empty {text} {chunks}"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(inv.lastReq.Messages[1].Content) != "empty" {
+		t.Error(inv.lastReq.Messages)
+	}
+}
+
+func TestExtractorRetryPolicy(t *testing.T) {
+	for _, err := range []error{context.Canceled, context.DeadlineExceeded, errors.New("HTTP 400"), errors.New("HTTP 405"), errors.New("HTTP 404"), errors.New("invalid API key"), errors.New("no driver")} {
+		if retryExtractorError(err) {
+			t.Error("retried", err)
+		}
+	}
+	if got := visibleExtractorAnswer("<think>a</think>mid<think>b</think>final output"); got != "final output" {
+		t.Fatal(got)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		last := errors.New("503 private error")
+		inv := withStubChatInvoker(t, stubResponse{Err: errors.New("after 400ms")}, stubResponse{Err: errors.New("HTTP 429")}, stubResponse{Err: errors.New("503")}, stubResponse{Err: last})
+		start := time.Now()
+		_, err := new(ExtractorComponent).call(t.Context(), nil, extractorInputs{}, "")
+		if time.Since(start) != 14*time.Second || inv.Calls() != 4 || !errors.Is(err, last) || strings.Contains(err.Error(), "private") {
+			t.Fatal(err, time.Since(start), inv.Calls())
+		}
+	})
 }

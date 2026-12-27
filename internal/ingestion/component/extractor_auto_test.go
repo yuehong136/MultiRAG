@@ -24,7 +24,7 @@ func TestExtractorDisabled(t *testing.T) {
 
 func TestExtractorAutoTerms(t *testing.T) {
 	requireTokenizerPool(t)
-	inv := withStubChatInvoker(t, stubResponse{Content: "<think>ignore</think>a，b;c"}, stubResponse{Content: "One, two?\n\nSecond?\nThird?"})
+	inv := withStubChatInvoker(t, stubResponse{Prompt: "keywords", Content: "<think>ignore</think>a，b;c"}, stubResponse{Prompt: "questions", Content: "One, two?\n\nSecond?\nThird?"})
 	c, err := NewExtractorComponent(map[string]any{"auto_keywords": 2.0, "auto_questions": 2})
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +65,7 @@ func TestExtractorAutoAndCustom(t *testing.T) {
 
 func TestExtractorAutoFailureLeavesSourceUntouched(t *testing.T) {
 	requireTokenizerPool(t)
-	failure := errors.New("provider offline")
+	failure := errors.New("HTTP 403 provider offline")
 	withStubChatInvoker(t, stubResponse{Content: "a"}, stubResponse{Err: failure})
 	c, err := NewExtractorComponent(map[string]any{"auto_keywords": 1, "auto_questions": 1})
 	if err != nil {

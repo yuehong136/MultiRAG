@@ -337,9 +337,7 @@ func parseTaggerResponse(raw string, vocabulary map[string]float64, topN int) ma
 	if topN <= 0 || strings.Contains(raw, "**ERROR**") {
 		return nil
 	}
-	if i := strings.LastIndex(raw, "</think>"); i >= 0 {
-		raw = raw[i+len("</think>"):]
-	}
+	raw = visibleExtractorAnswer(raw)
 	parsed, ok := tryParseJSONObject(raw)
 	if !ok {
 		start, end := strings.IndexByte(raw, '{'), strings.LastIndexByte(raw, '}')
@@ -380,6 +378,9 @@ func llmTagChunk(ctx context.Context, chat model.ToolCallingChatModel, modelID s
 	defer cancel()
 	key := taggerCacheKey(index.version, modelID, instructions, text)
 	cache := redis.Get().GetClient()
+	if modelID == "" {
+		cache = nil
+	} // A legacy default without a stable ID must not share predictions.
 	if cache != nil {
 		if raw, err := cache.Get(ctx, key).Result(); err == nil {
 			if tags := parseTaggerResponse(raw, index.allTags, topN); len(tags) > 0 {
@@ -450,15 +451,39 @@ func (c *ExtractorComponent) runAutoTags(ctx context.Context, db *gorm.DB, in ex
 		}
 	}
 	scope, ok := ctx.Value(taskDocumentKey{}).(taskDocument)
-	if len(pending) == 0 || strings.TrimSpace(in.llmID) == "" || !ok || scope.resolve == nil {
+	if len(pending) == 0 || !ok || scope.resolve == nil {
 		return ctx.Err()
 	}
 	// Authorize before Redis as well. A cached answer cannot revive a disabled
 	// or foreign model registration.
+
+	if strings.TrimSpace(in.llmID) == "" {
+		tenant, err := dao.NewTenantDAO().GetByID(ctx, db, index.version.Tenant)
+		if err != nil {
+			return ctx.Err()
+		}
+		if tenant.TenantLLMID != nil {
+			in.llmID = strings.TrimSpace(*tenant.TenantLLMID)
+			if in.llmID == "" {
+				return ctx.Err()
+			}
+		} else {
+			in.llmID = strings.TrimSpace(tenant.LLMID)
+			if in.llmID == "" {
+				return ctx.Err()
+			}
+		}
+	}
 	chat, err := scope.resolve(ctx, db, index.version.Tenant, in.llmID)
 	if err != nil || chat == nil {
 		common.Warn("extractor: tag model unavailable")
 		return ctx.Err()
+	}
+	cacheID := in.llmID
+	if registered, ok := chat.(interface{ RegistrationID() string }); ok {
+		cacheID = registered.RegistrationID()
+	} else if strings.Contains(cacheID, "@") {
+		cacheID = ""
 	}
 	instructions := taggerInstructions(index, examples, topN)
 	jobs := make(chan string)
@@ -469,7 +494,7 @@ func (c *ExtractorComponent) runAutoTags(ctx context.Context, db *gorm.DB, in ex
 				if ctx.Err() != nil {
 					return
 				}
-				weights := llmTagChunk(ctx, chat, in.llmID, index, instructions, text, topN)
+				weights := llmTagChunk(ctx, chat, cacheID, index, instructions, text, topN)
 				if len(weights) > 0 {
 					for _, i := range pending[text] {
 						in.chunks[i][common.TAG_FLD] = maps.Clone(weights)

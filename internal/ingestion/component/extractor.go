@@ -22,6 +22,7 @@ package component
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -32,6 +33,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/cloudwego/eino/components/model"
 	eschema "github.com/cloudwego/eino/schema"
 	"go.uber.org/zap"
 
@@ -174,11 +176,12 @@ type extractorChatInvoker interface {
 // "model@provider". APIKey / BaseURL are passed through so the
 // driver can authenticate without re-reading the tenant config.
 type extractorChatRequest struct {
-	Driver    string
-	ModelName string
-	APIKey    string
-	BaseURL   string
-	Messages  []eschema.Message
+	Driver      string
+	ModelName   string
+	APIKey      string
+	BaseURL     string
+	Messages    []eschema.Message
+	Temperature *float32
 }
 
 // extractorChatResponse holds the LLM's text answer. Token /
@@ -269,7 +272,7 @@ func (e *einoExtractorChatInvoker) Chat(ctx context.Context, req extractorChatRe
 	cfg := &models.APIConfig{APIKey: &apiKey}
 	cm := models.NewChatModel(d, &modelName, cfg)
 	wrapper := models.NewEinoChatModel(cm, nil)
-	out, err := wrapper.Generate(ctx, toExtractorEinoMessages(req.Messages))
+	out, err := wrapper.Generate(ctx, toExtractorEinoMessages(req.Messages), extractorOptions(req.Temperature)...)
 	if err != nil {
 		return nil, err
 	}
@@ -321,6 +324,9 @@ type extractorInputs struct {
 	systemPrompt string
 	prompt       string
 	chunks       []map[string]any
+	current      map[string]any
+	automatic    bool
+	chat         model.ToolCallingChatModel
 }
 
 // resolveInputs overlays per-call inputs on top of the
@@ -465,6 +471,7 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 				return fmt.Errorf("chunk %d: %w", i, err)
 			}
 			if in.fieldName != "" {
+				in.current = chunk
 				answer, err := c.call(timeoutCtx, db, in, text)
 				if err != nil {
 					return fmt.Errorf("chunk %d: %w", i, err)
@@ -486,62 +493,123 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	}, nil
 }
 
-// call dispatches one LLM chat call for the supplied chunk text
-// (empty string in the no-chunk fast path). The result is the
-// raw string from the model — JSON parsing happens here so
-// callers can rely on a structured value downstream.
+// Bind once before starting parallel calls. Neither a failed lookup nor an
+// inactive registration may use the standalone driver or a different model.
+func (in *extractorInputs) bind(ctx context.Context, db *gorm.DB) error {
+	scope, ok := ctx.Value(taskDocumentKey{}).(taskDocument)
+	if !ok || in.chat != nil {
+		return nil
+	}
+	if scope.resolve == nil {
+		return errors.New("extractor: no tenant model resolver")
+	}
+	_, kb, err := lookupDocument(ctx, db, scope.documentID)
+	if err != nil {
+		return err
+	}
+	in.chat, err = scope.resolve(ctx, db, kb.TenantID, in.llmID)
+	if err != nil {
+		return err
+	}
+	if in.chat == nil {
+		return errors.New("extractor: tenant chat model unavailable")
+	}
+	return nil
+}
+
+func extractorOptions(temperature *float32) []model.Option {
+	if temperature == nil {
+		return nil
+	}
+	return []model.Option{model.WithTemperature(*temperature)}
+}
+
+// A provider can put credentials and the entire prompt in its error text.
+// Keep the cause for errors.Is, but never publish that text to the task.
+type extractorModelError struct{ cause error }
+
+func (e *extractorModelError) Error() string { return "extractor: model invocation failed" }
+func (e *extractorModelError) Unwrap() error { return e.cause }
+
+var terminalExtractorError = regexp.MustCompile(`(?i)\b(?:400|401|403|404|405|422)\b|invalid api key|unauthorized|authentication failed|forbidden|model not found|bad request|content filter|no driver|model_name is required|resolve driver`)
+
+func retryExtractorError(err error) bool {
+	return err == nil || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !terminalExtractorError.MatchString(err.Error()))
+}
+
 func (c *ExtractorComponent) call(ctx context.Context, db *gorm.DB, in extractorInputs, chunkText string) (any, error) {
-	msgs := buildExtractorMessages(in.systemPrompt, in.prompt, chunkText, in.chunks)
-	var raw string
-	if scope, ok := ctx.Value(taskDocumentKey{}).(taskDocument); ok {
-		_, kb, err := lookupDocument(ctx, db, scope.documentID)
-		if err != nil {
-			return nil, err
-		}
-		if scope.resolve == nil {
-			return nil, fmt.Errorf("extractor: no tenant model resolver")
-		}
-		chat, err := scope.resolve(ctx, db, kb.TenantID, in.llmID)
-		if err != nil {
-			return nil, err
-		}
-		if chat == nil {
-			return nil, fmt.Errorf("extractor: tenant chat model unavailable")
-		}
-		resp, err := chat.Generate(ctx, toExtractorEinoMessages(msgs))
-		if err != nil {
-			return nil, fmt.Errorf("extractor: tenant model invocation failed")
-		}
-		if resp == nil {
-			return nil, fmt.Errorf("extractor: no model response")
-		}
-		raw = strings.TrimSpace(resp.Content)
+	if err := in.bind(ctx, db); err != nil {
+		return nil, err
+	}
+	var req extractorChatRequest
+	if in.automatic {
+		temperature := float32(0.2)
+		req.Temperature = &temperature
+		// Automatic prompts already contain user data, never expand it again.
+		req.Messages = []eschema.Message{{Role: eschema.System, Content: in.systemPrompt}, {Role: eschema.User, Content: in.prompt}}
 	} else {
-		driver, modelName, apiKey, baseURL := resolveExtractorChatTarget(in.llmID)
-		resp, err := getExtractorChatInvoker().Chat(ctx, extractorChatRequest{
-			Driver: driver, ModelName: modelName, APIKey: apiKey, BaseURL: baseURL, Messages: msgs,
-		})
+		req.Messages = buildExtractorMessages(in.systemPrompt, in.prompt, chunkText, in.chunks, in.current)
+	}
+	if in.chat == nil {
+		req.Driver, req.ModelName, req.APIKey, req.BaseURL = resolveExtractorChatTarget(in.llmID)
+	}
+	var raw string
+	err := common.RetryWithBackoff(ctx, common.DefaultRetryMax, common.DefaultRetryDelay, func() error {
+		if in.chat != nil {
+			msg, err := in.chat.Generate(ctx, toExtractorEinoMessages(req.Messages), extractorOptions(req.Temperature)...)
+			if err != nil {
+				return err
+			}
+			if msg == nil {
+				return errors.New("extractor: no model response")
+			}
+			raw = msg.Content
+			return nil
+		}
+		resp, err := getExtractorChatInvoker().Chat(ctx, req)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if resp == nil {
-			return nil, fmt.Errorf("extractor: no model response")
+			return errors.New("extractor: no model response")
 		}
-		raw = strings.TrimSpace(resp.Content)
+		raw = resp.Content
+		return nil
+	}, retryExtractorError)
+	if err != nil {
+		return nil, &extractorModelError{cause: err}
 	}
-	if raw == "" {
-		// No response — emit empty string so downstream code
-		// can distinguish from "LLM errored" via the error
-		// path above.
-		return "", nil
-	}
-	// Best-effort JSON parse: a JSON object response is the
-	// canonical structured-extraction shape. Other shapes are
-	// returned verbatim so the caller can decide.
-	if parsed, ok := tryParseJSONObject(raw); ok {
-		return parsed, nil
+	raw = visibleExtractorAnswer(raw)
+	if !in.automatic {
+		if parsed, ok := tryParseJSONObject(raw); ok {
+			return parsed, nil
+		}
 	}
 	return raw, nil
+}
+
+func visibleExtractorAnswer(raw string) string {
+	raw = strings.TrimSpace(raw)
+	var prefix string
+	for first := true; strings.Contains(raw, "</think>"); first = false {
+		if json.Valid([]byte(raw)) {
+			break
+		}
+		if _, ok := tryParseJSONObject(raw); ok {
+			break
+		}
+		before, after, _ := strings.Cut(raw, "</think>")
+		if first {
+			if front, _, ok := strings.Cut(before, "<think>"); ok {
+				prefix = front
+			}
+		}
+		raw = strings.TrimSpace(after)
+		if prefix != "" {
+			raw = after
+		}
+	}
+	return strings.TrimSpace(prefix + raw)
 }
 
 // resolveExtractorChatTarget handles standalone calls without task credentials.
@@ -562,96 +630,85 @@ func resolveExtractorChatTarget(llmID string) (driver, modelName, apiKey, baseUR
 	return driver, modelName, "", ""
 }
 
-// buildExtractorMessages assembles system + user messages for
-// one extraction call. The user prompt is rendered as
-// "<prompt>\n\n<chunkText>" so the python behavior of
-// substituting the chunk text into the args dict is preserved
-// without invoking a template engine.
-//
-// Prompt placeholders of the form `{ComponentName:ParamName@chunks}`
-// are substituted with the joined text of all upstream chunks
-// when chunks is non-empty. The python rag/flow/extractor/extractor.py
-// build_existing_prompt path performs the same substitution at
-// runtime; the Go port surfaces it as a regex on the prompt
-// template so the resume template's `{TitleChunker:FlatMiceFix@chunks}`
-// reference resolves without invoking a template engine.
-//
-// Substitution is opt-in: when chunks is nil/empty the placeholder
-// is left intact so a misconfigured template surfaces as a
-// clear pattern rather than silently disappearing.
-func buildExtractorMessages(system, prompt, chunkText string, chunks []map[string]any) []eschema.Message {
+// The legacy canvas reference points to all incoming chunks. Bare field
+// names are local to the current row. Expand both only in the original
+// templates, so user content containing braces is never evaluated twice.
+var extractorPlaceholder = regexp.MustCompile(`\{(?:[a-zA-Z_][a-zA-Z_0-9]*|[^{}@\s]+:[^{}@\s]+@(?:chunks|text|markdown))\}`)
+
+func substitutePromptPlaceholders(prompt string, chunks []map[string]any) string {
+	var values []string
+	for _, chunk := range chunks {
+		if text := getChunkText(chunk); text != "" {
+			values = append(values, text)
+		}
+	}
+	if len(values) == 0 {
+		return prompt
+	}
+	joined := strings.Join(values, "\n\n")
+	return extractorPlaceholder.ReplaceAllStringFunc(prompt, func(token string) string {
+		if strings.HasSuffix(token, "@chunks}") {
+			return joined
+		}
+		return token
+	})
+}
+
+func buildExtractorMessages(system, prompt, chunkText string, chunks []map[string]any, current ...map[string]any) []eschema.Message {
+	var row map[string]any
+	if len(current) > 0 {
+		row = current[0]
+	}
+	usedText := false
+	expand := func(token string) string {
+		key := token[1 : len(token)-1]
+		if strings.HasSuffix(key, "@chunks") {
+			result := substitutePromptPlaceholders(token, chunks)
+			if result != token {
+				usedText = true
+			}
+			return result
+		}
+		if strings.Contains(key, "@") {
+			usedText = true
+			return chunkText
+		}
+		v, ok := row[key]
+		if key == "text" || key == "chunks" || key == "content_with_weight" {
+			if !ok {
+				v = chunkText
+			}
+			if text, ok := v.(string); ok && strings.TrimSpace(text) != "" {
+				usedText = true
+			}
+		} else if !ok {
+			return token
+		}
+		if text, ok := v.(string); ok {
+			return text
+		}
+		data, err := json.Marshal(v)
+		if err != nil {
+			return token
+		}
+		return string(data)
+	}
 	out := make([]eschema.Message, 0, 2)
 	if system != "" {
-		out = append(out, eschema.Message{Role: eschema.System, Content: system})
+		out = append(out, eschema.Message{Role: eschema.System, Content: extractorPlaceholder.ReplaceAllStringFunc(system, expand)})
 	}
-	// Expand only the configured template. Chunk text can itself contain a
-	// reference, and @chunks already includes the current row.
-	user := substitutePromptPlaceholders(prompt, chunks)
-	if chunkText != "" && !placeholderRE.MatchString(prompt) {
+	user := extractorPlaceholder.ReplaceAllStringFunc(prompt, expand)
+	if !usedText && chunkText != "" {
 		if user != "" {
 			user += "\n\n"
 		}
 		user += chunkText
 	}
 	if user == "" {
-		// An empty prompt + empty chunk is a degenerate call.
-		// The LLM driver returns an error; we surface that
-		// unchanged.
 		user = " "
 	}
-	out = append(out, eschema.Message{Role: eschema.User, Content: user})
-	return out
+	return append(out, eschema.Message{Role: eschema.User, Content: user})
 }
-
-// substitutePromptPlaceholders replaces `{ComponentName:ParamName@chunks}`
-// patterns in the user prompt with the joined text of all upstream
-// chunks. The python rag/flow/extractor/extractor.py:build_existing_prompt
-// path performs the same substitution at runtime using a Jinja
-// template; the Go port keeps the regex form because the LLM
-// driver does not require Jinja and the surface is small enough to
-// avoid pulling in a template engine.
-//
-// Pattern grammar:
-//
-//	{CmpName:ParamName@chunks}
-//
-// The CmpName and ParamName are both matched but ignored — the
-// substitute is always "the joined chunk text" today, because the
-// only @chunks reference in production templates is the resume
-// template's `{TitleChunker:FlatMiceFix@chunks}` pattern. The
-// CmpName/ParamName parsing exists so a future per-component
-// substitution can extend the function without breaking the
-// existing call sites.
-func substitutePromptPlaceholders(prompt string, chunks []map[string]any) string {
-	if prompt == "" || len(chunks) == 0 {
-		return prompt
-	}
-	// Build the substitution payload once. Each chunk's text is
-	// joined with a blank line so a downstream LLM sees clear
-	// chunk boundaries.
-	var b strings.Builder
-	for _, ck := range chunks {
-		t := getChunkText(ck)
-		if t == "" {
-			continue
-		}
-		if b.Len() > 0 {
-			b.WriteString("\n\n")
-		}
-		b.WriteString(t)
-	}
-	repl := b.String()
-	if repl == "" {
-		return prompt
-	}
-	return placeholderRE.ReplaceAllStringFunc(prompt, func(string) string { return repl })
-}
-
-// placeholderRE matches `{CmpName:ParamName@chunks}` patterns in
-// Extractor user prompts. The CMP / Param groups are ignored for
-// the @chunks variant but kept so the regex rejects arbitrary
-// placeholders (a future per-component substitution extends here).
-var placeholderRE = regexp.MustCompile(`\{[A-Za-z0-9_]+:[A-Za-z0-9_]+@chunks\}`)
 
 // tryParseJSONObject tries to parse s as a JSON object. Returns
 // (parsed, true) on success; (nil, false) on parse error or when
