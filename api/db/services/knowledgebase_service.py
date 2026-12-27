@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, tuple_, update
+from sqlalchemy import Select, and_, func, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -104,7 +104,7 @@ class KnowledgebaseService(CommonService):
         )
 
     @classmethod
-    def _visibility_and_status_filter(cls, user_id: str, tenant_ids: Sequence[str] | None = None) -> ColumnElement[bool]:
+    def _visibility_and_status_filter(cls, user_id: str, tenant_ids: Sequence[str] | Select[str] | None = None) -> ColumnElement[bool]:
         """Caller-supplied tenant lists only narrow visibility, never grant access."""
         membership = select(UserTenant.id).where(cls._visible_membership(user_id))
         if tenant_ids is not None:
@@ -681,6 +681,22 @@ class KnowledgebaseService(CommonService):
         return True, payload
 
     @classmethod
+    async def get_owner_filter(cls, db: AsyncSession, user_id: str) -> list[dict[str, Any]]:
+        """Group by tenant ID even if two owners share a nickname or one profile is missing."""
+        # The membership predicate already checks the actor and role. Apply the
+        # active tenant condition from get_joined_tenants_by_user_id in SQL.
+        active_tenants = select(Tenant.id).where(Tenant.status == StatusEnum.VALID.value)
+        count = func.count(cls.model.id)
+        statement = (
+            select(cls.model.tenant_id.label("id"), func.coalesce(User.nickname, "").label("label"), count.label("count"))
+            .outerjoin(User, User.id == cls.model.tenant_id)
+            .where(cls._visibility_and_status_filter(user_id, active_tenants))
+            .group_by(cls.model.tenant_id, User.nickname)
+            .order_by(count.desc(), cls.model.tenant_id.asc())
+        )
+        return [dict(row) for row in (await db.execute(statement)).mappings()]
+
+    @classmethod
     def get_list(
         cls,
         db: Session,
@@ -694,6 +710,7 @@ class KnowledgebaseService(CommonService):
         name: str | None,
         keywords: str | None = None,
         parser_id: str | None = None,
+        owner_ids: Sequence[str] | None = None,
     ) -> tuple[list[dict], int]:
         """
         # Get list of datasets with filtering and pagination
@@ -708,11 +725,15 @@ class KnowledgebaseService(CommonService):
         #     name: Optional name filter
         #     keywords: Optional fuzzy match on dataset name
         #     parser_id: Optional chunk method (parser_id) filter
+        #     owner_ids: Limit the authorized rows to these tenants before pagination
         # Returns:
         #     Tuple of (List of datasets, Total count of datasets)
         """
         # 构建基础查询条件
         query = db.query(cls.model).filter(cls._visibility_and_status_filter(user_id, joined_tenant_ids))
+
+        if owner_ids:
+            query = query.filter(cls.model.tenant_id.in_(owner_ids))
 
         # 根据ID和名称进行进一步过滤（如果有提供）
         if id:

@@ -535,6 +535,12 @@ async def update_dataset_async(tenant_id: str, dataset_id: str, req: dict) -> tu
     return await asyncio.to_thread(_run)
 
 
+async def list_dataset_filters(db: AsyncSession, tenant_id: str) -> dict[str, Any]:
+    """Count every visible dataset, independently of the current list window."""
+    owners = await KnowledgebaseService.get_owner_filter(db, tenant_id)
+    return {"filter": {"owner": owners}, "total": sum(owner["count"] for owner in owners)}
+
+
 def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
     """获取数据集列表，返回 {"data": [...], "total": int}。"""
     kb_id = args.get("id")
@@ -557,12 +563,8 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
     if name and not KnowledgebaseService.get_kb_by_name(db, name, tenant_id):
         return False, f"User '{tenant_id}' lacks permission for dataset '{name}'"
 
-    # owner_ids 承接：指定时按其过滤；get_list 内部仍强制 TEAM 可见或本人，安全
-    if owner_ids:
-        tenant_ids = owner_ids
-    else:
-        tenants = TenantService.get_joined_tenants_by_user_id(db, tenant_id)
-        tenant_ids = [m.tenant_id for m in tenants]
+    tenants = TenantService.get_joined_tenants_by_user_id(db, tenant_id)
+    tenant_ids = [m.tenant_id for m in tenants]
 
     kbs, total = KnowledgebaseService.get_list(
         db,
@@ -576,6 +578,7 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
         name,
         keywords,
         parser_id,
+        owner_ids=owner_ids,
     )
 
     # 补 nickname / tenant_avatar（对标 ragflow）

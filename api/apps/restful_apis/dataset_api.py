@@ -298,7 +298,8 @@ async def list_datasets(
     desc: bool = Query(True, description="是否降序"),
     keywords: str | None = Query(None, description="按名称模糊搜索"),
     parser_id: str | None = Query(None, description="按 chunk_method(parser_id) 过滤"),
-    owner_ids: list[str] | None = Query(None, description="按所属租户过滤（承接旧 web owner_ids）"),
+    owner_ids: list[str] | None = Query(None, description="按所属租户过滤，可重复传入"),
+    request_type: str | None = Query(None, alias="type", description="filter 返回当前用户可见的拥有者及知识库数量"),
     include_parsing_status: bool = Query(False, description="是否包含文档解析状态计数"),
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
@@ -323,6 +324,8 @@ async def list_datasets(
     if orderby not in Knowledgebase.__table__.columns:
         return get_error_data_result(retmsg="Invalid dataset ordering field")
     try:
+        if request_type == "filter":
+            return get_result(data=await dataset_api_service.list_dataset_filters(db, tenant_id))
         success, result = await db.run_sync(lambda s: dataset_api_service.list_datasets(s, tenant_id, args))  # TODO(async-phase4)
         if success:
             return get_result(data=result["data"], total=result["total"])
