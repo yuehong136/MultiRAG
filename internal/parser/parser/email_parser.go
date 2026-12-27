@@ -18,15 +18,18 @@ package parser
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"maps"
 	"mime"
 	"mime/multipart"
+	"mime/quotedprintable"
 	"net/mail"
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -181,24 +184,17 @@ func parseEML(r io.Reader, fields []string) map[string]any {
 		content["metadata"] = meta
 	}
 
-	// Body and attachments — readMailBody walks all multipart parts
-	// and collects text/html bodies alongside attachment parts whose
-	// Content-Disposition starts with "attachment".
-	needAttachments := target["attachments"]
-	if target["body"] {
-		contentType := msg.Header.Get("Content-Type")
-		bodyText, bodyHTML, attachments := readMailBody(msg.Body, contentType, needAttachments)
-		if bodyText != "" {
-			content["text"] = bodyText
+	if target["body"] || target["attachments"] {
+		text, html, attachments := readMailBody(msg.Body, msg.Header.Get("Content-Type"), msg.Header.Get("Content-Transfer-Encoding"), target["attachments"])
+		if target["body"] && text != "" {
+			content["text"] = text
 		}
-		if bodyHTML != "" {
-			content["text_html"] = bodyHTML
+		if target["body"] && html != "" {
+			content["text_html"] = html
 		}
-		if needAttachments {
+		if target["attachments"] {
 			content["attachments"] = attachments
 		}
-	} else if needAttachments {
-		content["attachments"] = []map[string]any{}
 	}
 
 	return content
@@ -207,9 +203,8 @@ func parseEML(r io.Reader, fields []string) map[string]any {
 // readMailBody reads the body of an email message, handling
 // multipart/alternative, multipart/mixed, and single-part content
 // types. Returns (textBody, htmlBody, attachments).
-// When collectAttachments is true, non-text parts with Content-Disposition
-// starting with "attachment" are collected.
-func readMailBody(body io.Reader, contentType string, collectAttachments bool) (string, string, []map[string]any) {
+// Attachments are never part of the searchable body, even when omitted.
+func readMailBody(body io.Reader, contentType, transferEncoding string, collectAttachments bool) (string, string, []map[string]any) {
 	var attachments []map[string]any
 
 	mediaType, params, err := mime.ParseMediaType(contentType)
@@ -217,25 +212,21 @@ func readMailBody(body io.Reader, contentType string, collectAttachments bool) (
 		mediaType = "text/plain"
 	}
 
-	if !strings.HasPrefix(mediaType, "multipart/") {
+	if !strings.HasPrefix(mediaType, "multipart/") || params["boundary"] == "" {
 		raw, _ := io.ReadAll(body)
-		decoded := decodeMailPayload(raw, params["charset"])
+		decoded := decodeMailPayload(decodeTransferEncoding(raw, transferEncoding), params["charset"])
 		if mediaType == "text/html" {
 			return "", decoded, attachments
 		}
 		return decoded, "", attachments
 	}
 
-	boundary := params["boundary"]
-	if boundary == "" {
-		raw, _ := io.ReadAll(body)
-		return decodeMailPayload(raw, ""), "", attachments
-	}
-
-	mr := multipart.NewReader(body, boundary)
+	mr := multipart.NewReader(body, params["boundary"])
 	var textParts, htmlParts []string
 	for {
-		part, err := mr.NextPart()
+		// NextPart decodes quoted-printable implicitly. Decode each leaf
+		// exactly once, before converting its declared charset.
+		part, err := mr.NextRawPart()
 		if err == io.EOF {
 			break
 		}
@@ -245,8 +236,13 @@ func readMailBody(body io.Reader, contentType string, collectAttachments bool) (
 		partCT := part.Header.Get("Content-Type")
 		partMedia, partParams, _ := mime.ParseMediaType(partCT)
 
-		if strings.HasPrefix(partMedia, "multipart/") {
-			t, h, nestedAttachments := readMailBody(part, partCT, collectAttachments)
+		isAttachment := isAttachmentPart(part)
+		if isAttachment && !collectAttachments {
+			continue
+		}
+		cte := part.Header.Get("Content-Transfer-Encoding")
+		if !isAttachment && strings.HasPrefix(partMedia, "multipart/") {
+			t, h, nestedAttachments := readMailBody(part, partCT, cte, collectAttachments)
 			if t != "" {
 				textParts = append(textParts, t)
 			}
@@ -257,27 +253,40 @@ func readMailBody(body io.Reader, contentType string, collectAttachments bool) (
 			continue
 		}
 
-		// Check if this part is an attachment.
-		if collectAttachments && isAttachmentPart(part) {
-			raw, _ := io.ReadAll(part)
-			attachments = append(attachments, map[string]any{
-				"filename": attachmentFilename(part),
-				"payload":  decodeMailPayload(raw, partParams["charset"]),
-			})
+		if !isAttachment && partMedia != "" && partMedia != "text/plain" && partMedia != "text/html" {
 			continue
 		}
-
 		raw, _ := io.ReadAll(part)
-		decoded := decodeMailPayload(raw, partParams["charset"])
-
-		switch partMedia {
-		case "text/plain":
-			textParts = append(textParts, decoded)
-		case "text/html":
+		decoded := decodeMailPayload(decodeTransferEncoding(raw, cte), partParams["charset"])
+		switch {
+		case isAttachment:
+			attachments = append(attachments, map[string]any{"filename": attachmentFilename(part), "payload": decoded})
+		case partMedia == "text/html":
 			htmlParts = append(htmlParts, decoded)
+		default:
+			textParts = append(textParts, decoded)
 		}
 	}
 	return strings.Join(textParts, "\n"), strings.Join(htmlParts, "\n"), attachments
+}
+
+// Keep the entire original part on malformed input instead of indexing
+// a partially decoded prefix.
+func decodeTransferEncoding(raw []byte, encoding string) []byte {
+	switch strings.ToLower(strings.TrimSpace(encoding)) {
+	case "base64":
+		// StdEncoding already tolerates MIME line breaks.
+		compact := bytes.ReplaceAll(raw, []byte(" "), nil)
+		compact = bytes.ReplaceAll(compact, []byte("\t"), nil)
+		if decoded, err := base64.StdEncoding.AppendDecode(nil, compact); err == nil {
+			return decoded
+		}
+	case "quoted-printable":
+		if decoded, err := io.ReadAll(quotedprintable.NewReader(bytes.NewReader(raw))); err == nil {
+			return decoded
+		}
+	}
+	return raw
 }
 
 // isAttachmentPart checks whether a multipart part should be treated as
@@ -345,9 +354,8 @@ func decodeWithCharset(payload []byte, charset string) (string, error) {
 	charset = strings.ToLower(strings.TrimSpace(charset))
 	switch charset {
 	case "utf-8", "utf8", "":
-		s := string(payload)
-		if !strings.ContainsRune(s, '\ufffd') {
-			return s, nil
+		if utf8.Valid(payload) {
+			return string(payload), nil
 		}
 		return "", fmt.Errorf("invalid utf-8")
 	case "latin1", "iso-8859-1", "iso8859-1":
@@ -356,19 +364,14 @@ func decodeWithCharset(payload []byte, charset string) (string, error) {
 			runes[i] = rune(b)
 		}
 		return string(runes), nil
-	case "gb2312":
+	case "hz-gb-2312":
 		return decodeTransform(payload, simplifiedchinese.HZGB2312.NewDecoder())
-	case "gbk":
+	case "gb2312", "gbk":
 		return decodeTransform(payload, simplifiedchinese.GBK.NewDecoder())
 	case "gb18030":
 		return decodeTransform(payload, simplifiedchinese.GB18030.NewDecoder())
 	}
-	// Unknown charset: treat as latin-1.
-	runes := make([]rune, len(payload))
-	for i, b := range payload {
-		runes[i] = rune(b)
-	}
-	return string(runes), nil
+	return "", fmt.Errorf("unknown mail charset")
 }
 
 func decodeTransform(payload []byte, decoder *encoding.Decoder) (string, error) {
