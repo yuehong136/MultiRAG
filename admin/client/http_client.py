@@ -5,7 +5,19 @@ from typing import Any
 
 import requests
 
-# from requests.sessions import HTTPAdapter
+
+def response_object(response: requests.Response, *, extra_status: int | None = None) -> dict[str, Any]:
+    """Read an API object only for HTTP outcomes defined by the command."""
+    status = response.status_code
+    if status != 200 and status != extra_status:
+        raise ValueError(f"HTTP {status}")
+    try:
+        body = response.json()
+    except ValueError:
+        raise ValueError(f"HTTP {status} returned invalid JSON") from None
+    if not isinstance(body, dict):
+        raise ValueError(f"HTTP {status} returned an invalid response object")
+    return body
 
 
 class HttpClient:
@@ -137,10 +149,7 @@ class HttpClient:
             params=params,
             stream=stream,
         )
-        try:
-            return response.json()
-        except Exception as exc:
-            raise ValueError(f"Non-JSON response from {path}: {exc}") from exc
+        return response_object(response)
 
     @staticmethod
     def parse_json_bytes(raw: bytes) -> dict[str, Any]:

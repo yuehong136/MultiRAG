@@ -21,6 +21,9 @@ import (
 	"errors"
 	"strings"
 
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	coresvc "multirag/internal/service"
@@ -43,4 +46,50 @@ func (s *DatasetService) GetKnowledgebaseByID(ctx context.Context, datasetID str
 // CheckKBTeamPermission mirrors Python check_kb_team_permission.
 func (s *DatasetService) CheckKBTeamPermission(ctx context.Context, kb *entity.Knowledgebase, userID string) bool {
 	return coresvc.HasKBTeamPermission(dao.DB.WithContext(ctx), kb, userID) == nil
+}
+
+type datasetSettingsAccess struct {
+	kb     entity.Knowledgebase
+	tenant entity.Tenant
+	owner  bool
+}
+
+// Private dataset settings are owner-only. The separate per-document
+// template endpoint also allows the tenant's administrators.
+func (a *datasetSettingsAccess) canEditSettings() bool {
+	return a.owner || a.kb.Permission == string(entity.TenantPermissionTeam)
+}
+
+// Resolve the actor separately from the resource tenant. Lock membership before
+// tenant and dataset so a concurrent revocation cannot slip past the check.
+func datasetForSettings(tx *gorm.DB, id, actor string, write bool) (*datasetSettingsAccess, error) {
+	actor = strings.TrimSpace(actor)
+	if id == "" || actor == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var member entity.UserTenant
+	var access datasetSettingsAccess
+	query := func(strength string) *gorm.DB {
+		if write {
+			return tx.Clauses(clause.Locking{Strength: strength})
+		}
+		return tx
+	}
+	if err := query("SHARE").Select("tenant_id", "role").
+		Where("user_id = ? AND status = ? AND role IN ? AND tenant_id = (SELECT tenant_id FROM t_ai_knowledgebases WHERE id = ?)", actor, "1", []string{"owner", "admin", "normal"}, id).Take(&member).Error; err != nil {
+		return nil, err
+	}
+	// Serialize competing renames in the owning namespace.
+	if err := query("UPDATE").Select("id", "llm_id", "tenant_llm_id").Where("id = ? AND status = ?", member.TenantID, "1").Take(&access.tenant).Error; err != nil {
+		return nil, err
+	}
+	kb := query("UPDATE").Where("id = ? AND tenant_id = ? AND status = ? AND permission IN ?", id, member.TenantID, "1", []string{"me", "team"})
+	if member.Role == "normal" {
+		kb = kb.Where("created_by = ? OR permission = ?", actor, string(entity.TenantPermissionTeam))
+	}
+	if err := kb.Take(&access.kb).Error; err != nil {
+		return nil, err
+	}
+	access.owner = member.Role == "owner" || (member.TenantID == actor && access.kb.CreatedBy == actor)
+	return &access, nil
 }

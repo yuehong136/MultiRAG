@@ -948,6 +948,12 @@ func (s *Service) ShowUsersPlanQuota(quota int) (map[string]any, error) {
 	return nil, errors.New("user plan quota is not supported")
 }
 
+// UpdateServer records the heartbeat before returning the edition-specific response.
+func UpdateServer(serverName string, status *common.BaseMessage) (common.ErrorCode, string) {
+	GlobalServerStore.UpdateServerInfo(serverName, status)
+	return CheckLicense()
+}
+
 // CheckLicense preserves the community heartbeat response. It does not
 // grant access to enterprise features or verify an enterprise license.
 func CheckLicense() (common.ErrorCode, string) { return common.CodeLicenseValid, "" }

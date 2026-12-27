@@ -10,7 +10,7 @@ from common.metadata_utils import turn2jsonschema
 
 def test_config_roundtrip_preserves_extraction_fields(db: Session, monkeypatch: Any) -> None:
     kb = Knowledgebase(id="kb", tenant_id="tenant", parser_config={"chunk_token_num": 128})
-    monkeypatch.setattr(KnowledgebaseService, "get_or_none", lambda *args, **kwargs: kb)
+    monkeypatch.setattr(KnowledgebaseService, "get_for_settings", lambda *args, **kwargs: (kb, True))
 
     def update(session: Session, kb_id: str, values: dict[str, Any]) -> bool:
         kb.parser_config = values["parser_config"]

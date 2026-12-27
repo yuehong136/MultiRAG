@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from api.apps.services import dataset_api_service
 from api.db.db_models import Connector, Connector2Kb, SyncLogs
+from api.db.services.connector_service import ConnectorService
 from common import settings
 from tests.support.dataset_management_http import management_api as management_api
 from tests.support.dataset_management_http import request_api, sql_state
@@ -53,6 +54,23 @@ def test_dataset_connectors_and_tag_ownership(management_api: dict[str, Any], mo
         check([])
         link = {"id": connector_id, "auto_parse": "0"}
         projected = [dict(link, name="Source", source="s3", status=dataset_api_service.TaskStatus.SCHEDULE.value)]
+        # A scheduler failure must retire neither the existing values nor the
+        # updated name, even after SQL has staged a binding and its first job.
+        before = sql_state(env)
+        schedule = ConnectorService.schedule_initial_tasks
+
+        def fail_after_job(db: Session, connector: Connector, kb_id: str) -> None:
+            schedule(db, connector, kb_id)
+            raise RuntimeError("controlled schedule failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ConnectorService, "schedule_initial_tasks", staticmethod(fail_after_job))
+            failed = request_api(env, "PUT", path, credential=owner, payload={"name": "rolled back", "description": "bad", "connectors": [link]})
+            assert failed.status_code == 200 and failed.json()["code"] != 0
+        assert sql_state(env) == before
+        check([])
+        with env["engine"].connect() as reader:
+            assert reader.execute(select(SyncLogs.id).where(SyncLogs.connector_id == connector_id)).all() == []
         check(projected, connectors=[link])
         check(projected, description="saved")
         before = sql_state(env)

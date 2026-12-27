@@ -16,7 +16,7 @@
 
 // Cross-domain smoke test for runtime.DefaultRegistry.
 //
-// This file lives in internal/registry/ — a dedicated package
+// This file lives in internal/ingestion/registry/ — a dedicated package
 // that imports BOTH internal/agent/component AND
 // internal/ingestion/component, triggering their init() side
 // effects, then verifies that runtime.DefaultRegistry.Lookup

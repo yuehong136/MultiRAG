@@ -794,80 +794,52 @@ class Connector2KbService(CommonService):
     model = Connector2Kb
 
     @classmethod
-    def link_connectors(cls, db: Session, kb_id: str, connectors: list[dict], tenant_id: str) -> str:
-        """
-        关联连接器到知识库
-
-        Args:
-            db: 数据库会话
-            kb_id: 知识库ID
-            connectors: 连接器列表，每个元素包含 id 和可选的 auto_parse 字段
-            tenant_id: 租户ID
-
-        Returns:
-            错误信息（如果有）
-        """
-        # 获取现有关联
-        old_conn_ids = [a.connector_id for a in cls.query(db, kb_id=kb_id)]
-
-        # 添加或更新传入的关联
-        connector_ids = []
-        for conn in connectors:
-            conn_id = conn["id"]
-            connector_ids.append(conn_id)
-            cls.link_connector(db, kb_id, conn_id, conn.get("auto_parse", "1"))
-
-        # 删除不再需要的关联
-        for conn_id in old_conn_ids:
-            if conn_id in connector_ids:
-                continue
-            cls.unlink_connector(db, kb_id, conn_id)
-
-        return ""
+    def link_connectors(cls, db: Session, kb_id: str, connectors: list[dict[str, Any]], tenant_id: str) -> None:
+        """Replace the binding set in the caller's locked dataset transaction."""
+        previous = set(db.scalars(select(cls.model.connector_id).where(cls.model.kb_id == kb_id).with_for_update()))
+        for item in connectors:
+            connector_id = item["id"]
+            connector = ConnectorService.lock(db, connector_id)
+            if connector is None or connector.tenant_id != tenant_id:
+                raise ConnectorAuthorizationError("Invalid dataset connector")
+            cls._bind(db, kb_id, connector, item.get("auto_parse", "1"))
+            previous.discard(connector_id)
+        for connector_id in sorted(previous):
+            cls._unbind(db, kb_id, connector_id)
 
     @classmethod
-    def link_connector(cls, db: Session, kb_id: str, connector_id: str, auto_parse: str = "1") -> None:
-        """关联单个连接器到知识库；已关联时只更新 auto_parse（幂等）。
-
-        Args:
-            db: 数据库会话
-            kb_id: 知识库ID
-            connector_id: 连接器ID
-            auto_parse: 是否自动解析（"0" / "1"）
-        """
-        connector = ConnectorService.lock(db, connector_id)
-        if connector is None:
-            raise RuntimeError("Connector is unavailable")
-        scope = (cls.model.connector_id == connector_id, cls.model.kb_id == kb_id)
+    def _bind(cls, db: Session, kb_id: str, connector: Connector, auto_parse: str) -> None:
+        scope = (cls.model.connector_id == connector.id, cls.model.kb_id == kb_id)
         if db.scalar(select(cls.model.id).where(*scope).with_for_update()):
             db.execute(update(cls.model).where(*scope).values(auto_parse=auto_parse))
         else:
-            db.add(cls.model(id=get_uuid(), connector_id=connector_id, kb_id=kb_id, auto_parse=auto_parse))
+            db.add(cls.model(id=get_uuid(), connector_id=connector.id, kb_id=kb_id, auto_parse=auto_parse))
             db.flush()
             ConnectorService.schedule_initial_tasks(db, connector, kb_id)
+
+    @classmethod
+    def link_connector(cls, db: Session, kb_id: str, connector_id: str, auto_parse: str = "1") -> None:
+        """关联单个连接器到知识库，已关联时只更新 auto_parse。"""
+        connector = ConnectorService.lock(db, connector_id)
+        if connector is None:
+            raise RuntimeError("Connector is unavailable")
+        cls._bind(db, kb_id, connector, auto_parse)
         db.commit()
 
     @classmethod
-    def unlink_connector(cls, db: Session, kb_id: str, connector_id: str) -> None:
-        """解除单个连接器与知识库的关联。
-
-        取消调度中/运行中的同步任务，但不删除已同步入库的文档。
-
-        Args:
-            db: 数据库会话
-            kb_id: 知识库ID
-            connector_id: 连接器ID
-        """
-        cls.filter_delete(db, [cls.model.kb_id == kb_id, cls.model.connector_id == connector_id])
-
-        if not ConnectorService.get_by_id(db, connector_id):
-            return
-
-        SyncLogsService.filter_update(
-            db,
-            [SyncLogs.connector_id == connector_id, SyncLogs.kb_id == kb_id, SyncLogs.status.in_([TaskStatus.SCHEDULE, TaskStatus.RUNNING])],
-            {"status": TaskStatus.CANCEL},
+    def _unbind(cls, db: Session, kb_id: str, connector_id: str) -> None:
+        db.execute(delete(cls.model).where(cls.model.kb_id == kb_id, cls.model.connector_id == connector_id))
+        db.execute(
+            update(SyncLogs)
+            .where(SyncLogs.connector_id == connector_id, SyncLogs.kb_id == kb_id, SyncLogs.status.in_([TaskStatus.SCHEDULE, TaskStatus.RUNNING]))
+            .values(status=TaskStatus.CANCEL, update_time=cls.current_timestamp(), update_date=cls.current_datetime())
         )
+
+    @classmethod
+    def unlink_connector(cls, db: Session, kb_id: str, connector_id: str) -> None:
+        """解除关联并取消待执行或运行中的任务，保留已同步文档。"""
+        cls._unbind(db, kb_id, connector_id)
+        db.commit()
 
     @classmethod
     def list_connectors(cls, db: Session, kb_id: str) -> list[dict]:

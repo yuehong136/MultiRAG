@@ -6,7 +6,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from http_client import HttpClient
+from http_client import HttpClient, response_object
 from lark import Tree
 from requests import RequestException, Response
 from user import encrypt_password
@@ -26,6 +26,32 @@ _MODEL_CAPABILITIES = {
 }
 
 
+def _command_result(response: Response, *, allow_conflict: bool = False) -> dict[str, Any]:
+    """Present transport failures to command-specific error handlers without printing a response body."""
+    try:
+        payload = response_object(response, extra_status=409 if allow_conflict else None)
+    except ValueError as exc:
+        return {"code": -1, "message": str(exc)}
+    if response.status_code == 409:
+        # Provider registration uses a documented conflict to resume instance creation.
+        message = payload.get("message")
+        return {"code": 409, "message": message if isinstance(message, str) else "HTTP 409"}
+    codes = [payload[key] for key in ("code", "retcode") if key in payload]
+    if not codes or any(type(code) is not int or code != codes[0] for code in codes):
+        return {"code": -1, "message": "Invalid response code"}
+    return payload
+
+
+def _acknowledged(result: dict[str, Any]) -> bool:
+    return result.get("code", result.get("retcode")) == 0
+
+
+def _failure_details(result: dict[str, Any]) -> str:
+    code = result.get("code", result.get("retcode"))
+    message = result.get("message") or result.get("retmsg") or "Unknown error"
+    return f"code: {code}, message: {message}"
+
+
 def _variable_text(value: Any) -> str:
     while isinstance(value, Tree):
         if len(value.children) != 1:
@@ -38,7 +64,7 @@ def _variable_text(value: Any) -> str:
 
 
 def _variable_response(response: Any) -> dict[str, Any]:
-    data = response.json()
+    data = _command_result(response)
     if response.status_code != 200 or not isinstance(data, dict):
         raise RuntimeError("Variable request failed")
     codes = [data[key] for key in ("code", "retcode") if key in data]
@@ -243,7 +269,7 @@ class MultiRAGClient:
             return
         print("Listing all services")
         response = self.http_client.request("GET", "admin/services", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code == 200:
             if res_json.get("code") == 0:
                 data = res_json.get("data")
@@ -254,7 +280,7 @@ class MultiRAGClient:
             else:
                 print(f"Failed to get services: {res_json.get('message')}")
         else:
-            print(f"Fail to get all services, code: {res_json.get('code')}, message: {res_json.get('message')}")
+            print(f"Fail to get all services, {_failure_details(res_json)}")
 
     def show_service(self, command: dict):
         if self.server_type != "admin":
@@ -263,10 +289,10 @@ class MultiRAGClient:
         service_id: int = command["number"]
         print(f"Showing service details for ID: {service_id}")
         response = self.http_client.request("GET", f"admin/services/{service_id}", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json):
             res_data = res_json.get("data")
-            if not res_data:
+            if not isinstance(res_data, dict) or not res_data:
                 print("Failed to get service details: no data returned")
                 return
 
@@ -289,7 +315,7 @@ class MultiRAGClient:
                 if "extra" in res_data and "message" in res_data["extra"]:
                     print(f"Message: {res_data['extra']['message']}")
         else:
-            print(f"Fail to show service, code: {res_json.get('code')}, message: {res_json.get('message')}")
+            print(f"Fail to show service, {_failure_details(res_json)}")
 
     def restart_service(self, command: dict):
         if self.server_type != "admin":
@@ -299,7 +325,7 @@ class MultiRAGClient:
         print(f"Restarting service {service_id}...")
         response = self.http_client.request("PUT", f"admin/services/{service_id}", use_api_base=True, auth_kind="admin")
         if response.status_code == 200:
-            res_json = response.json()
+            res_json = _command_result(response)
             if res_json.get("code") == 0:
                 print(f"Service {service_id} restarted successfully")
             else:
@@ -315,7 +341,7 @@ class MultiRAGClient:
         print(f"Shutting down service {service_id}...")
         response = self.http_client.request("DELETE", f"admin/services/{service_id}", use_api_base=True, auth_kind="admin")
         if response.status_code == 200:
-            res_json = response.json()
+            res_json = _command_result(response)
             if res_json.get("code") == 0:
                 print(f"Service {service_id} shut down successfully")
             else:
@@ -336,7 +362,9 @@ class MultiRAGClient:
             raise RuntimeError("This command requires an admin login")
         body = {"tasks": command["tasks"]} if "tasks" in command else None
         response = self.http_client.request(command["method"], "admin/ingestion/tasks", auth_kind="admin", json_body=body)
-        payload = response.json()
+        if response.status_code == 409:
+            raise RuntimeError("Operation conflicts with the current ingestion task state (HTTP 409)")
+        payload = _command_result(response)
         if response.status_code != 200 or payload.get("code") != 0 or not isinstance(payload.get("data"), list):
             raise RuntimeError(payload.get("message") or "Ingestion task operation failed")
         print(json.dumps(payload["data"], ensure_ascii=False))
@@ -348,7 +376,7 @@ class MultiRAGClient:
         print("Listing all users")
         response = self.http_client.request("GET", "admin/users", use_api_base=True, auth_kind="admin")
         if response.status_code == 200:
-            res_json = response.json()
+            res_json = _command_result(response)
             if res_json.get("code") == 0:
                 data = res_json.get("data")
                 if data is not None:
@@ -368,7 +396,7 @@ class MultiRAGClient:
         user_name: str = username_tree.children[0].strip("'\"")
         print(f"Showing user details for: {user_name}")
         response = self.http_client.request("GET", f"admin/users/{user_name}", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code == 200:
             if res_json.get("code") == 0:
                 data = res_json.get("data")
@@ -390,7 +418,7 @@ class MultiRAGClient:
         user_name: str = username_tree.children[0].strip("'\"")
         print(f"Dropping user: {user_name}")
         response = self.http_client.request("DELETE", f"admin/users/{user_name}", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code == 200:
             if res_json.get("code") == 0:
                 print(res_json.get("message", "User dropped successfully"))
@@ -411,7 +439,7 @@ class MultiRAGClient:
         from user import encrypt_password as encrypt
 
         response = self.http_client.request("PUT", f"admin/users/{user_name}/password", json_body={"new_password": encrypt(password)}, use_api_base=True, auth_kind="admin")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code == 200:
             if res_json.get("code") == 0:
                 print(res_json.get("message", "Password changed successfully"))
@@ -433,7 +461,7 @@ class MultiRAGClient:
         from user import encrypt_password as encrypt
 
         response = self.http_client.request("POST", "admin/users", json_body={"user_name": user_name, "password": encrypt(password), "role": role}, use_api_base=True, auth_kind="admin")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code == 200:
             if res_json.get("code") == 0:
                 data = res_json.get("data")
@@ -457,7 +485,7 @@ class MultiRAGClient:
         if activate_status.lower() in ["on", "off"]:
             print(f"Alter user {user_name} activate status, turn {activate_status.lower()}.")
             response = self.http_client.request("PUT", f"admin/users/{user_name}/activate", json_body={"activate_status": activate_status}, use_api_base=True, auth_kind="admin")
-            res_json = response.json()
+            res_json = _command_result(response)
             if response.status_code == 200:
                 if res_json.get("code") == 0:
                     print(res_json.get("message", "Activate status changed successfully"))
@@ -475,12 +503,12 @@ class MultiRAGClient:
         user_name_tree: Tree = command["user_name"]
         user_name: str = user_name_tree.children[0].strip("'\"")
         response = self.http_client.request("PUT", f"admin/users/{user_name}/admin", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code == 200:
             if res_json.get("code") == 0:
                 print(res_json.get("message", "Grant successfully!"))
             else:
-                print(f"Fail to grant {user_name} admin authorization, code: {res_json.get('code')}, message: {res_json.get('message')}")
+                print(f"Fail to grant {user_name} admin authorization, {_failure_details(res_json)}")
         else:
             print(f"HTTP error, status: {response.status_code}")
 
@@ -491,12 +519,12 @@ class MultiRAGClient:
         user_name_tree: Tree = command["user_name"]
         user_name: str = user_name_tree.children[0].strip("'\"")
         response = self.http_client.request("DELETE", f"admin/users/{user_name}/admin", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code == 200:
             if res_json.get("code") == 0:
                 print(res_json.get("message", "Revoke successfully!"))
             else:
-                print(f"Fail to revoke {user_name} admin authorization, code: {res_json.get('code')}, message: {res_json.get('message')}")
+                print(f"Fail to revoke {user_name} admin authorization, {_failure_details(res_json)}")
         else:
             print(f"HTTP error, status: {response.status_code}")
 
@@ -508,7 +536,7 @@ class MultiRAGClient:
         user_name: str = user_name_tree.children[0].strip("'\"")
         print(f"Listing all datasets of user: {user_name}")
         response = self.http_client.request("GET", f"admin/users/{user_name}/datasets", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code == 200:
             if res_json.get("code") == 0:
                 data = res_json.get("data")
@@ -531,7 +559,7 @@ class MultiRAGClient:
         user_name: str = user_name_tree.children[0].strip("'\"")
         print(f"Listing all agents of user: {user_name}")
         response = self.http_client.request("GET", f"admin/users/{user_name}/agents", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code == 200:
             if res_json.get("code") == 0:
                 data = res_json.get("data")
@@ -542,7 +570,7 @@ class MultiRAGClient:
                 else:
                     print(f"No agents available for user {user_name}")
             else:
-                print(f"Fail to get all agents of {user_name}, code: {res_json['code']}, message: {res_json['message']}")
+                print(f"Fail to get all agents of {user_name}, {_failure_details(res_json)}")
         else:
             print(f"HTTP error, status: {response.status_code}")
 
@@ -558,11 +586,11 @@ class MultiRAGClient:
             desc_str = desc_tree.children[0].strip("'\"")
         print(f"create role name: {role_name}, description: {desc_str}")
         response = self.http_client.request("POST", "admin/roles", json_body={"role_name": role_name, "description": desc_str}, use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             self._print_table_simple(res_json["data"])
         else:
-            print(f"Fail to create role {role_name}, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Fail to create role {role_name}, {_failure_details(res_json)}")
 
     def drop_role(self, command: dict):
         if self.server_type != "admin":
@@ -572,11 +600,11 @@ class MultiRAGClient:
         role_name: str = role_name_tree.children[0].strip("'\"")
         print(f"drop role name: {role_name}")
         response = self.http_client.request("DELETE", f"admin/roles/{role_name}", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             self._print_table_simple(res_json["data"])
         else:
-            print(f"Fail to drop role {role_name}, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Fail to drop role {role_name}, {_failure_details(res_json)}")
 
     def alter_role(self, command: dict):
         if self.server_type != "admin":
@@ -588,11 +616,11 @@ class MultiRAGClient:
         desc_str: str = desc_tree.children[0].strip("'\"")
         print(f"alter role name: {role_name}, description: {desc_str}")
         response = self.http_client.request("PUT", f"admin/roles/{role_name}", json_body={"description": desc_str}, use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             self._print_table_simple(res_json["data"])
         else:
-            print(f"Fail to update role {role_name} with description: {desc_str}, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Fail to update role {role_name} with description: {desc_str}, {_failure_details(res_json)}")
 
     def list_roles(self, command: dict):
         if self.server_type != "admin":
@@ -600,11 +628,11 @@ class MultiRAGClient:
             return
         print("Listing all roles")
         response = self.http_client.request("GET", "admin/roles", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             self._print_table_simple(res_json["data"])
         else:
-            print(f"Fail to list roles, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Fail to list roles, {_failure_details(res_json)}")
 
     def show_role(self, command: dict):
         if self.server_type != "admin":
@@ -614,11 +642,11 @@ class MultiRAGClient:
         role_name: str = role_name_tree.children[0].strip("'\"")
         print(f"show role: {role_name}")
         response = self.http_client.request("GET", f"admin/roles/{role_name}/permission", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             self._print_table_simple(res_json["data"])
         else:
-            print(f"Fail to list roles, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Fail to list roles, {_failure_details(res_json)}")
 
     def grant_permission(self, command: dict):
         if self.server_type != "admin":
@@ -635,11 +663,11 @@ class MultiRAGClient:
             actions.append(action_str)
         print(f"grant role_name: {role_name_str}, resource: {resource_str}, actions: {actions}")
         response = self.http_client.request("POST", f"admin/roles/{role_name_str}/permission", json_body={"actions": actions, "resource": resource_str}, use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             self._print_table_simple(res_json["data"])
         else:
-            print(f"Fail to grant role {role_name_str} with {actions} on {resource_str}, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Fail to grant role {role_name_str} with {actions} on {resource_str}, {_failure_details(res_json)}")
 
     def revoke_permission(self, command: dict):
         if self.server_type != "admin":
@@ -656,11 +684,11 @@ class MultiRAGClient:
             actions.append(action_str)
         print(f"revoke role_name: {role_name_str}, resource: {resource_str}, actions: {actions}")
         response = self.http_client.request("DELETE", f"admin/roles/{role_name_str}/permission", json_body={"actions": actions, "resource": resource_str}, use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             self._print_table_simple(res_json["data"])
         else:
-            print(f"Fail to revoke role {role_name_str} with {actions} on {resource_str}, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Fail to revoke role {role_name_str} with {actions} on {resource_str}, {_failure_details(res_json)}")
 
     def alter_user_role(self, command: dict):
         if self.server_type != "admin":
@@ -672,11 +700,11 @@ class MultiRAGClient:
         user_name_str: str = user_name_tree.children[0].strip("'\"")
         print(f"alter_user_role user_name: {user_name_str}, role_name: {role_name_str}")
         response = self.http_client.request("PUT", f"admin/users/{user_name_str}/role", json_body={"role_name": role_name_str}, use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             self._print_table_simple(res_json["data"])
         else:
-            print(f"Fail to alter user: {user_name_str} to role {role_name_str}, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Fail to alter user: {user_name_str} to role {role_name_str}, {_failure_details(res_json)}")
 
     def show_user_permission(self, command: dict):
         if self.server_type != "admin":
@@ -686,11 +714,11 @@ class MultiRAGClient:
         user_name_str: str = user_name_tree.children[0].strip("'\"")
         print(f"show_user_permission user_name: {user_name_str}")
         response = self.http_client.request("GET", f"admin/users/{user_name_str}/permission", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             self._print_table_simple(res_json["data"])
         else:
-            print(f"Fail to show user: {user_name_str} permission, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Fail to show user: {user_name_str} permission, {_failure_details(res_json)}")
 
     def show_version(self, command: dict):
         if self.server_type == "admin":
@@ -698,14 +726,14 @@ class MultiRAGClient:
         else:
             response = self.http_client.request("GET", "system/version", use_api_base=True, auth_kind="web")
 
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             if self.server_type == "admin":
                 self._print_table_simple(res_json["data"])
             else:
                 self._print_table_simple({"version": res_json.get("data")})
         else:
-            print(f"Fail to show version, code: {res_json.get('code')}, message: {res_json.get('message')}")
+            print(f"Fail to show version, {_failure_details(res_json)}")
 
     def set_variable(self, command: dict[str, Any]) -> None:
         if self.server_type != "admin":
@@ -735,33 +763,33 @@ class MultiRAGClient:
             print("This command is only allowed in ADMIN mode")
             return
         response = self.http_client.request("GET", "admin/configs", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code == 200 and res_json.get("code") == 0:
             self._print_table_simple(res_json.get("data"))
         else:
-            print(f"Fail to list configs, code: {res_json.get('code')}, message: {res_json.get('message')}")
+            print(f"Fail to list configs, {_failure_details(res_json)}")
 
     def list_environments(self, command: dict):
         if self.server_type != "admin":
             print("This command is only allowed in ADMIN mode")
             return
         response = self.http_client.request("GET", "admin/environments", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code == 200 and res_json.get("code") == 0:
             self._print_table_simple(res_json.get("data"))
         else:
-            print(f"Fail to list environments, code: {res_json.get('code')}, message: {res_json.get('message')}")
+            print(f"Fail to list environments, {_failure_details(res_json)}")
 
     def show_fingerprint(self, command: dict):
         if self.server_type != "admin":
             print("This command is only allowed in ADMIN mode")
             return
         response = self.http_client.request("GET", "admin/fingerprint", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             self._print_table_simple(res_json["data"])
         else:
-            print(f"Fail to show fingerprint, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Fail to show fingerprint, {_failure_details(res_json)}")
 
     def set_license(self, command: dict):
         if self.server_type != "admin":
@@ -769,11 +797,11 @@ class MultiRAGClient:
             return
         license = command["license"]
         response = self.http_client.request("POST", "admin/license", json_body={"license": license}, use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json):
             print("Set license successfully")
         else:
-            print(f"Fail to set license, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Fail to set license, {_failure_details(res_json)}")
 
     def set_license_config(self, command: dict):
         if self.server_type != "admin":
@@ -782,33 +810,33 @@ class MultiRAGClient:
         value1 = command["value1"]
         value2 = command["value2"]
         response = self.http_client.request("POST", "admin/license/config", json_body={"value1": value1, "value2": value2}, use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json):
             print("Set license config successfully")
         else:
-            print(f"Fail to set license config, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Fail to set license config, {_failure_details(res_json)}")
 
     def show_license(self, command: dict):
         if self.server_type != "admin":
             print("This command is only allowed in ADMIN mode")
             return
         response = self.http_client.request("GET", "admin/license", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             self._print_table_simple(res_json["data"])
         else:
-            print(f"Fail to show license, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Fail to show license, {_failure_details(res_json)}")
 
     def check_license(self, command: dict):
         if self.server_type != "admin":
             print("This command is only allowed in ADMIN mode")
             return
         response = self.http_client.request("GET", "admin/license?check=true", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             print(res_json["data"])
         else:
-            print(f"Fail to check license, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Fail to check license, {_failure_details(res_json)}")
 
     def generate_key(self, command: dict[str, Any]) -> None:
         if self.server_type != "admin":
@@ -818,11 +846,11 @@ class MultiRAGClient:
         user_name: str = username_tree.children[0].strip("'\"")
         print(f"Generating API key for user: {user_name}")
         response = self.http_client.request("POST", f"admin/users/{user_name}/keys", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             self._print_table_simple(res_json["data"])
         else:
-            print(f"Failed to generate key for user {user_name}, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Failed to generate key for user {user_name}, {_failure_details(res_json)}")
 
     def list_keys(self, command: dict[str, Any]) -> None:
         if self.server_type != "admin":
@@ -832,11 +860,11 @@ class MultiRAGClient:
         user_name: str = username_tree.children[0].strip("'\"")
         print(f"Listing API keys for user: {user_name}")
         response = self.http_client.request("GET", f"admin/users/{user_name}/keys", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             self._print_table_simple(res_json["data"])
         else:
-            print(f"Failed to list keys for user {user_name}, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Failed to list keys for user {user_name}, {_failure_details(res_json)}")
 
     def drop_key(self, command: dict[str, Any]) -> None:
         if self.server_type != "admin":
@@ -849,11 +877,11 @@ class MultiRAGClient:
         print(f"Dropping API key for user: {user_name}")
         encoded_key: str = urllib.parse.quote(key, safe="")
         response = self.http_client.request("DELETE", f"admin/users/{user_name}/keys/{encoded_key}", use_api_base=True, auth_kind="admin")
-        res_json = response.json()
-        if response.status_code == 200:
-            print(res_json["message"])
+        res_json = _command_result(response)
+        if _acknowledged(res_json):
+            print(res_json.get("message") or "Key dropped successfully")
         else:
-            print(f"Failed to drop key for user {user_name}, code: {res_json['code']}, message: {res_json['message']}")
+            print(f"Failed to drop key for user {user_name}, {_failure_details(res_json)}")
 
     def create_token(self, command: dict[str, Any]) -> None:
         """USER 模式：为当前登录用户创建一个 API token。对接主 API POST /api/v1/system/tokens。"""
@@ -863,11 +891,11 @@ class MultiRAGClient:
         name_tree: Tree = command["name"]
         name: str = name_tree.children[0].strip("'\"")
         response = self.http_client.request("POST", "system/tokens", use_api_base=True, auth_kind="web", json_body={"name": name})
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             self._print_table_simple(res_json["data"])
         else:
-            print(f"Failed to create token, code: {res_json.get('code', res_json.get('retcode'))}, message: {res_json.get('message', res_json.get('retmsg'))}")
+            print(f"Failed to create token, {_failure_details(res_json)}")
 
     def list_tokens(self, command: dict[str, Any]) -> None:
         """USER 模式：列出当前登录用户的所有 API token。对接主 API GET /api/v1/system/tokens。"""
@@ -875,11 +903,11 @@ class MultiRAGClient:
             print("This command is only allowed in USER mode")
             return
         response = self.http_client.request("GET", "system/tokens", use_api_base=True, auth_kind="web")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json) and "data" in res_json:
             self._print_table_simple(res_json["data"])
         else:
-            print(f"Failed to list tokens, code: {res_json.get('code', res_json.get('retcode'))}, message: {res_json.get('message', res_json.get('retmsg'))}")
+            print(f"Failed to list tokens, {_failure_details(res_json)}")
 
     def drop_token(self, command: dict[str, Any]) -> None:
         """USER 模式：删除当前登录用户的某个 API token。对接主 API DELETE /api/v1/system/tokens/{token}。"""
@@ -890,11 +918,11 @@ class MultiRAGClient:
         token: str = token_tree.children[0].strip("'\"")
         encoded_token: str = urllib.parse.quote(token, safe="")
         response = self.http_client.request("DELETE", f"system/tokens/{encoded_token}", use_api_base=True, auth_kind="web")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json):
             print("Token dropped successfully")
         else:
-            print(f"Failed to drop token, code: {res_json.get('code', res_json.get('retcode'))}, message: {res_json.get('message', res_json.get('retmsg'))}")
+            print(f"Failed to drop token, {_failure_details(res_json)}")
 
     def _print_key_value(self, data: dict) -> None:
         """Print data as key-value pairs (one per line)."""
@@ -912,11 +940,11 @@ class MultiRAGClient:
         chunk_id_tree: Tree = command["chunk_id"]
         chunk_id: str = chunk_id_tree.children[0].strip("'\"")
         response = self.http_client.request("GET", f"chunk/get?chunk_id={chunk_id}", use_api_base=False, auth_kind="web")
-        res_json = response.json()
-        if response.status_code == 200 and res_json.get("code") == 0:
+        res_json = _command_result(response)
+        if response.status_code == 200 and res_json.get("code") == 0 and isinstance(res_json.get("data"), dict):
             self._print_key_value(res_json["data"])
         else:
-            print(f"Fail to get chunk, code: {res_json.get('code', res_json.get('retcode'))}, message: {res_json.get('message', res_json.get('retmsg'))}")
+            print(f"Fail to get chunk, {_failure_details(res_json)}")
 
     def list_chunks(self, command: dict[str, Any]) -> None:
         """USER 模式：列出某文档的所有 chunk。对接 Go server POST /v1/chunk/list。"""
@@ -934,8 +962,8 @@ class MultiRAGClient:
         if "available_int" in command:
             payload["available_int"] = command["available_int"]
         response = self.http_client.request("POST", "chunk/list", use_api_base=False, auth_kind="web", json_body=payload)
-        res_json = response.json()
-        if response.status_code == 200 and res_json.get("code") == 0:
+        res_json = _command_result(response)
+        if response.status_code == 200 and res_json.get("code") == 0 and isinstance(res_json.get("data"), dict) and isinstance(res_json["data"].get("chunks"), list):
             chunks = res_json["data"]["chunks"]
             if chunks:
                 for i, chunk in enumerate(chunks):
@@ -945,7 +973,7 @@ class MultiRAGClient:
             else:
                 print("No chunks found")
         else:
-            print(f"Fail to list chunks, code: {res_json.get('code', res_json.get('retcode'))}, message: {res_json.get('message', res_json.get('retmsg'))}")
+            print(f"Fail to list chunks, {_failure_details(res_json)}")
 
     def list_user_datasets(self, command: dict) -> None:
         if self.server_type != "user":
@@ -957,7 +985,7 @@ class MultiRAGClient:
         expected_total: int | None = None
         while True:
             response = self.http_client.request("GET", f"datasets?page={page}&page_size=100", use_api_base=True, auth_kind="web")
-            payload = response.json()
+            payload = _command_result(response)
             if response.status_code != 200 or payload.get("code", payload.get("retcode")) != 0:
                 print(f"Fail to list datasets, code: {payload.get('code', payload.get('retcode'))}, message: {payload.get('message', payload.get('retmsg'))}")
                 return
@@ -995,23 +1023,23 @@ class MultiRAGClient:
             print("This command is only allowed in USER mode")
             return
         response = self.http_client.request("GET", "canvas/list", use_api_base=False, auth_kind="web")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json):
             self._print_table_simple(res_json.get("data", []))
         else:
-            print(f"Fail to list agents, code: {res_json.get('retcode')}, message: {res_json.get('retmsg')}")
+            print(f"Fail to list agents, {_failure_details(res_json)}")
 
     def list_user_chats(self, command: dict):
         if self.server_type != "user":
             print("This command is only allowed in USER mode")
             return
         response = self.http_client.request("GET", "chats", use_api_base=True, auth_kind="web")
-        res_json = response.json()
-        if response.status_code == 200:
+        res_json = _command_result(response)
+        if _acknowledged(res_json):
             data = res_json.get("data", {})
             self._print_table_simple(data.get("chats", []) if isinstance(data, dict) else data)
         else:
-            print(f"Fail to list chats, code: {res_json.get('code', res_json.get('retcode'))}, message: {res_json.get('message', res_json.get('retmsg'))}")
+            print(f"Fail to list chats, {_failure_details(res_json)}")
 
     def list_user_model_providers(self, command: dict[str, Any]) -> None:
         if self.server_type != "user":
@@ -1021,7 +1049,7 @@ class MultiRAGClient:
         rows: list[dict[str, Any]] = []
         while True:
             response = self.http_client.request("GET", "models", params={"page": page_number, "page_size": 100}, use_api_base=True, auth_kind="web")
-            result = response.json()
+            result = _command_result(response)
             if response.status_code != 200 or result.get("code") != 0:
                 print(f"Could not list model providers. {result.get('message', '')}")
                 return
@@ -1056,9 +1084,10 @@ class MultiRAGClient:
 
     def _get_default_models(self) -> list[dict[str, Any]] | None:
         response = self.http_client.request("GET", "models/default", use_api_base=True, auth_kind="web")
-        result = response.json()
-        if response.status_code == 200 and result.get("code") == 0:
-            return result["data"]["models"]
+        result = _command_result(response)
+        data = result.get("data")
+        if result.get("code") == 0 and isinstance(data, dict) and isinstance(data.get("models"), list):
+            return data["models"]
         print(f"Could not list default models. {result.get('message', '')}")
         return None
 
@@ -1068,7 +1097,7 @@ class MultiRAGClient:
         if self.server_type == "user":
             return response.content == b"pong"
         try:
-            result = response.json()
+            result = response_object(response)
         except ValueError:
             return False
         return isinstance(result, dict) and result.get("code") == 0 and result.get("message") == "pong"
@@ -1115,7 +1144,9 @@ class MultiRAGClient:
         if "iterations" in command:
             return self.http_client.request("GET", path, use_api_base=True, auth_kind="admin", iterations=command["iterations"])
         response = self.http_client.request("GET", path, use_api_base=True, auth_kind="admin")
-        payload = response.json()
+        if response.status_code == 503:
+            raise RuntimeError("Admin service unavailable (HTTP 503)")
+        payload = _command_result(response)
         data = payload.get("data")
         if response.status_code != 200 or payload.get("code") != 0:
             raise RuntimeError(payload.get("message") or "Admin request failed")
@@ -1136,12 +1167,23 @@ class MultiRAGClient:
         if "iterations" in command:
             return self.http_client.request("GET", path, use_api_base=None, auth_kind=None, iterations=command["iterations"])
         response = self.http_client.request("GET", path, use_api_base=None, auth_kind=None)
-        payload = response.json()
+        if path == "healthz" and response.status_code == 500:
+            # The health contract includes public component states on failure.
+            try:
+                states = response_object(response, extra_status=500).get("data")
+            except ValueError:
+                states = None
+            if isinstance(states, dict):
+                public = {key: states[key] for key in ("db", "redis", "message_queue", "doc_engine", "storage", "status") if states.get(key) in ("ok", "nok")}
+                if public:
+                    print(json.dumps(public, sort_keys=True))
+            raise RuntimeError("Admin server unavailable (HTTP 500)")
+        payload = _command_result(response)
         data = payload.get("data")
-        if path == "healthz" and isinstance(data, dict):
-            print(json.dumps(data, sort_keys=True))
         if response.status_code != 200 or payload.get("code") != 0:
             raise RuntimeError(payload.get("message") or "Admin server unavailable")
+        if path == "healthz" and isinstance(data, dict):
+            print(json.dumps(data, sort_keys=True))
         if path == "live":
             print("Server is alive")
         elif not isinstance(data, dict) or data.get("status") != "ok":
@@ -1190,8 +1232,10 @@ class MultiRAGClient:
         quota = command.get("quota")
         path = "admin/users/plan/summary" if quota is None else "admin/users/plan"
         response = self.http_client.request("GET", path, auth_kind="admin", params={"quota": quota} if quota is not None else None)
-        payload = response.json()
-        if response.status_code != 200 or payload.get("code") != 0:
+        if response.status_code == 501:
+            raise RuntimeError("User plans are not supported (HTTP 501)")
+        payload = _command_result(response)
+        if response.status_code != 200 or payload.get("code") != 0 or "data" not in payload:
             raise RuntimeError(payload.get("message") or "User plan unavailable")
         print(json.dumps(payload["data"], ensure_ascii=False))
 
@@ -1213,7 +1257,7 @@ class MultiRAGClient:
         print(f"Register user: {nickname}, email: {user_name}, password: ******")
         payload = {"email": user_name, "nickname": nickname, "password": encrypt_password(password)}
         response = self.http_client.request("POST", "users", json_body=payload, use_api_base=True, auth_kind=None)
-        res_json = response.json()
+        res_json = _command_result(response)
         code = res_json.get("code", res_json.get("retcode", -1))
         if response.status_code == 200 and code == 0:
             print(f"Success to register user: {user_name}")
@@ -1226,7 +1270,7 @@ class MultiRAGClient:
             print("This command is only allowed in USER mode")
             return
         response = self.http_client.request("GET", "users/me", use_api_base=True, auth_kind="web")
-        res_json = response.json()
+        res_json = _command_result(response)
         code = res_json.get("code", res_json.get("retcode", -1))
         if response.status_code == 200 and code == 0:
             data = res_json.get("data", {})
@@ -1247,8 +1291,8 @@ class MultiRAGClient:
         api_key: str = command["provider_key"]
         provider = urllib.parse.quote(llm_factory, safe="")
         response = self.http_client.request("PUT", "providers", json_body={"provider_name": llm_factory}, use_api_base=True, auth_kind="web")
-        result = response.json()
-        duplicate = result.get("message", "").lower()
+        result = _command_result(response, allow_conflict=True)
+        duplicate = str(result.get("message", "")).lower()
         if not (response.status_code == 200 and result.get("code") == 0) and not (
             response.status_code in (200, 409) and ("provider already exists" in duplicate or "duplicated key" in duplicate or "duplicate key" in duplicate)
         ):
@@ -1256,10 +1300,10 @@ class MultiRAGClient:
             return
         payload = {"api_key": api_key, "instance_name": "default", "region": "default", "base_url": ""}
         response = self.http_client.request("POST", f"providers/{provider}/instances", json_body=payload, use_api_base=True, auth_kind="web")
-        result = response.json()
+        result = _command_result(response, allow_conflict=True)
         if response.status_code == 200 and result.get("code") == 0:
             print(f"Success to add model provider {llm_factory}")
-        elif response.status_code in (200, 409) and "instance already exists" in result.get("message", "").lower():
+        elif response.status_code in (200, 409) and "instance already exists" in str(result.get("message", "")).lower():
             print(f"Provider {llm_factory} already has a default instance.")
         else:
             print(f"Provider {llm_factory} is registered. Could not add its default instance. {result.get('message', '')}")
@@ -1271,7 +1315,7 @@ class MultiRAGClient:
         llm_factory: str = command["provider_name"]
         provider = urllib.parse.quote(llm_factory, safe="")
         response = self.http_client.request("DELETE", f"providers/{provider}", use_api_base=True, auth_kind="web")
-        result = response.json()
+        result = _command_result(response)
         if response.status_code == 200 and result.get("code") == 0:
             print(f"Success to drop model provider {llm_factory}")
         else:
@@ -1310,7 +1354,7 @@ class MultiRAGClient:
             # CreateDatasetRequest 暂无 pipeline_id 字段，经 ext 透传（ext 会并入 create_with_name）
             payload["ext"] = {"pipeline_id": command["pipeline"]}
         response = self.http_client.request("POST", "datasets", json_body=payload, use_api_base=True, auth_kind="web")
-        res_json = response.json()
+        res_json = _command_result(response)
         code = res_json.get("code", res_json.get("retcode", -1))
         if response.status_code == 200 and code == 0:
             self._print_table_simple(res_json.get("data", {}))
@@ -1329,7 +1373,7 @@ class MultiRAGClient:
         # 迁移至 RESTful：DELETE /api/v1/datasets（入参由 {kb_id} 改为 {ids:[...]}）
         payload = {"ids": [dataset_id]}
         response = self.http_client.request("DELETE", "datasets", json_body=payload, use_api_base=True, auth_kind="web")
-        res_json = response.json()
+        res_json = _command_result(response)
         code = res_json.get("code", res_json.get("retcode", -1))
         if response.status_code == 200 and code == 0:
             print(f"Drop dataset {dataset_name} successfully")
@@ -1397,7 +1441,7 @@ class MultiRAGClient:
 
         kb_ids = ",".join(dataset_ids)
         response = self.http_client.request("GET", f"kb/get_meta?kb_ids={kb_ids}", use_api_base=False, auth_kind="web")
-        res_json = response.json()
+        res_json = _command_result(response)
         code = res_json.get("code", res_json.get("retcode", -1))
         if response.status_code != 200 or code != 0:
             msg = res_json.get("message", res_json.get("retmsg", ""))
@@ -1437,7 +1481,7 @@ class MultiRAGClient:
             params["doc_ids"] = ",".join(doc_ids)
 
         response = self.http_client.request("GET", f"datasets/{dataset_id}/metadata/summary", params=params or None, use_api_base=True, auth_kind="web")
-        res_json = response.json()
+        res_json = _command_result(response)
         code = res_json.get("code", res_json.get("retcode", -1))
         if response.status_code != 200 or code != 0:
             msg = res_json.get("message", res_json.get("retmsg", ""))
@@ -1506,7 +1550,7 @@ class MultiRAGClient:
                 elif model.get("model_name") and model.get("model_instance") and model.get("model_provider"):
                     payload[field] = "@".join(model[key] for key in ("model_name", "model_instance", "model_provider"))
         response = self.http_client.request("POST", "chats", json_body=payload, use_api_base=True, auth_kind="web")
-        res_json = response.json()
+        res_json = _command_result(response)
         code = res_json.get("code", res_json.get("retcode", -1))
         if response.status_code == 200 and code == 0:
             print(f"Success to create chat: {chat_name}")
@@ -1528,7 +1572,7 @@ class MultiRAGClient:
             return
         payload = {"ids": to_drop_ids}
         response = self.http_client.request("DELETE", "chats", json_body=payload, use_api_base=True, auth_kind="web")
-        res_json = response.json()
+        res_json = _command_result(response)
         code = res_json.get("code", res_json.get("retcode", -1))
         if response.status_code == 200 and code == 0:
             print(f"Success to drop chat: {chat_name}")
@@ -1552,9 +1596,9 @@ class MultiRAGClient:
 
         # Get doc_id from chunk_id via GET chunk/get
         response = self.http_client.request("GET", f"chunk/get?chunk_id={chunk_id}", use_api_base=False, auth_kind="web")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code != 200:
-            print(f"Fail to get chunk info, code: {res_json.get('code')}, message: {res_json.get('message')}")
+            print(f"Fail to get chunk info, {_failure_details(res_json)}")
             return
 
         doc_id = None
@@ -1579,12 +1623,12 @@ class MultiRAGClient:
 
         # Call POST /v1/chunk/update
         response = self.http_client.request("POST", "chunk/update", json_body=payload, use_api_base=False, auth_kind="web")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code == 200:
             if res_json.get("code") == 0:
                 print(f"Success to update chunk: {chunk_id}")
             else:
-                print(f"Fail to update chunk, code: {res_json.get('code')}, message: {res_json.get('message')}")
+                print(f"Fail to update chunk, {_failure_details(res_json)}")
         else:
             print(f"Fail to update chunk, HTTP {response.status_code}")
 
@@ -1594,14 +1638,14 @@ class MultiRAGClient:
         if response.status_code != 200:
             return f"Fail to get document info, HTTP {response.status_code}", None
 
-        res_json = response.json()
+        res_json = _command_result(response)
         code = res_json.get("code", res_json.get("retcode", -1))
         if code != 0:
             msg = res_json.get("message", res_json.get("retmsg", ""))
             return f"Fail to get document info: {msg}", None
 
         docs = res_json.get("data", [])
-        if not docs:
+        if not isinstance(docs, list) or not docs or not all(isinstance(doc, dict) for doc in docs):
             return f"Document not found: {ids}", None
 
         return None, docs
@@ -1626,8 +1670,8 @@ class MultiRAGClient:
             print(doc_error_msg)
             return
 
-        dataset_id = docs[0].get("kb_id")
-        if not dataset_id:
+        dataset_id = docs[0].get("dataset_id") or docs[0].get("kb_id")
+        if not isinstance(dataset_id, str) or not dataset_id.strip():
             print(f"Dataset ID not found for document: {doc_id}")
             return
 
@@ -1636,12 +1680,12 @@ class MultiRAGClient:
         }
 
         response = self.http_client.request("PATCH", f"datasets/{dataset_id}/documents/{doc_id}", json_body=payload, use_api_base=True, auth_kind="web")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code == 200:
             if res_json.get("code") == 0:
                 print(f"Success to set metadata for document: {doc_id}")
             else:
-                print(f"Fail to set metadata, code: {res_json.get('code')}, message: {res_json.get('message')}")
+                print(f"Fail to set metadata, {_failure_details(res_json)}")
         else:
             print(f"Fail to set metadata, HTTP {response.status_code}: {res_json.get('message', 'no message')}")
 
@@ -1663,12 +1707,12 @@ class MultiRAGClient:
         }
 
         response = self.http_client.request("POST", f"kb/{dataset_id}/rm_tags", json_body=payload, use_api_base=False, auth_kind="web")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code == 200:
             if res_json.get("code") == 0:
                 print(f"Success to remove tags from dataset: {dataset_name}")
             else:
-                print(f"Fail to remove tags, code: {res_json.get('code')}, message: {res_json.get('message')}")
+                print(f"Fail to remove tags, {_failure_details(res_json)}")
         else:
             print(f"Fail to remove tags, HTTP {response.status_code}")
 
@@ -1686,13 +1730,13 @@ class MultiRAGClient:
             payload["chunk_ids"] = command_dict["chunk_ids"]
 
         response = self.http_client.request("POST", "chunk/rm", json_body=payload, use_api_base=False, auth_kind="web")
-        res_json = response.json()
+        res_json = _command_result(response)
         if response.status_code == 200:
             if res_json.get("code") == 0:
                 deleted_count = res_json.get("data", 0)
                 print(f"Success to remove chunks from document {doc_id}: {deleted_count} chunks deleted")
             else:
-                print(f"Fail to remove chunks, code: {res_json.get('code')}, message: {res_json.get('message')}")
+                print(f"Fail to remove chunks, {_failure_details(res_json)}")
         else:
             print(f"Fail to remove chunks, HTTP {response.status_code}")
 
@@ -1712,7 +1756,7 @@ class MultiRAGClient:
             use_api_base=True,
             auth_kind="web",
         )
-        res_json = response.json()
+        res_json = _command_result(response)
         code = res_json.get("code", res_json.get("retcode", -1))
         if response.status_code == 200 and code == 0:
             print(f"Success to create chat session for chat: {chat_name}")
@@ -1747,7 +1791,7 @@ class MultiRAGClient:
             use_api_base=True,
             auth_kind="web",
         )
-        res_json = response.json()
+        res_json = _command_result(response)
         code = res_json.get("code", res_json.get("retcode", -1))
         if response.status_code == 200 and code == 0:
             print(f"Success to drop chat session '{session_id}' from chat: {chat_name}")
@@ -1853,13 +1897,13 @@ class MultiRAGClient:
             response = self.http_client.request(
                 "POST", f"datasets/{dataset_id}/documents", headers=headers, data=encoder, json_body=None, params={"return_raw_files": "true"}, use_api_base=True, auth_kind="web"
             )
-            res_json = response.json()
+            res_json = _command_result(response)
             code = res_json.get("code", res_json.get("retcode", -1))
-            if code == 0:
+            if response.status_code == 200 and code == 0:
                 print(f"Success to import documents into dataset {dataset_name}")
             else:
                 msg = res_json.get("message", res_json.get("retmsg", ""))
-                print(f"Fail to import documents: {msg}")
+                print(f"Fail to import documents, code: {code}, message: {msg}")
         except Exception as exc:
             print(f"Fail to import documents into dataset {dataset_name}: {exc}")
         finally:
@@ -1889,7 +1933,7 @@ class MultiRAGClient:
         if "iterations" in command:
             return self.http_client.request("POST", "retrieval", json_body=payload, use_api_base=True, auth_kind="web", iterations=command["iterations"])
         response = self.http_client.request("POST", "retrieval", json_body=payload, use_api_base=True, auth_kind="web")
-        res_json = response.json()
+        res_json = _command_result(response)
         code = res_json.get("code", res_json.get("retcode", -1))
         if response.status_code == 200 and code == 0:
             self._print_table_simple(res_json.get("data", {}).get("chunks", []))
@@ -1901,7 +1945,7 @@ class MultiRAGClient:
         """Only a complete, confirmed ingest response acknowledges submission."""
         try:
             response = self.http_client.request("POST", "documents/ingest", json_body={"doc_ids": document_ids, "run": 1}, use_api_base=True, auth_kind="web")
-            result = response.json()
+            result = _command_result(response)
         except Exception:
             print("Fail to submit parsing: response could not be confirmed")
             return False
@@ -1971,8 +2015,8 @@ class MultiRAGClient:
         # 用服务端 name 精确过滤而非"列全部再循环"，与数据集总数无关，避免分页漏查、也无需魔法上限。
         encoded_name = urllib.parse.quote(dataset_name, safe="")
         response = self.http_client.request("GET", f"datasets?name={encoded_name}", use_api_base=True, auth_kind="web")
-        res_json = response.json()
-        if response.status_code != 200:
+        res_json = _command_result(response)
+        if not _acknowledged(res_json):
             msg = res_json.get("message", res_json.get("retmsg", ""))
             print(f"Fail to list datasets: {msg}")
             return None
@@ -1980,6 +2024,9 @@ class MultiRAGClient:
         # data 可能是 list，也可能是 {"kbs": [...]}（兼容旧形态）
         if isinstance(data, dict):
             data = data.get("kbs", [])
+        if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+            print("Fail to list datasets: invalid response")
+            return None
         for dataset in data:
             if dataset.get("name") == dataset_name:
                 return dataset.get("id")
@@ -1997,7 +2044,7 @@ class MultiRAGClient:
                 params["ids"] = document_ids
             try:
                 response = self.http_client.request("GET", f"datasets/{dataset_id}/documents", params=params, use_api_base=True, auth_kind="web")
-                result = response.json()
+                result = _command_result(response)
                 if response.status_code != 200 or not isinstance(result, dict) or type(result.get("code")) is not int or result["code"] != 0:
                     raise ValueError("Document list was not acknowledged.")
                 data = result.get("data")
@@ -2038,7 +2085,7 @@ class MultiRAGClient:
         while True:
             try:
                 response = self.http_client.request("GET", f"chats/{dialog_id}/sessions", params={"page": page, "page_size": 100, "orderby": "id", "desc": False}, use_api_base=True, auth_kind="web")
-                result = response.json()
+                result = _command_result(response)
                 if response.status_code != 200 or not isinstance(result, dict) or type(result.get("code")) is not int or result["code"] != 0:
                     raise ValueError("Session list was not acknowledged.")
                 rows = result.get("data")
@@ -2058,7 +2105,7 @@ class MultiRAGClient:
 
     def _list_chats(self) -> list | None:
         response = self.http_client.request("GET", "chats", use_api_base=True, auth_kind="web")
-        res_json = response.json()
+        res_json = _command_result(response)
         code = res_json.get("code", res_json.get("retcode", -1))
         if response.status_code == 200 and code == 0:
             data = res_json.get("data", {})
@@ -2085,7 +2132,7 @@ class MultiRAGClient:
                     return
                 payload.update(model_name=parts[0], model_instance=parts[1] if len(parts) == 3 else "default", model_provider=parts[-1])
         response = self.http_client.request("PATCH", "models/default", json_body=payload, use_api_base=True, auth_kind="web")
-        result = response.json()
+        result = _command_result(response)
         if response.status_code == 200 and result.get("code") == 0:
             print(f"Success to set {model_type} to '{model_id}'")
         else:
@@ -2317,16 +2364,13 @@ def _run_benchmark(client: MultiRAGClient, command_dict: dict[str, Any]) -> None
     def _count_success(response_list: list[Response]) -> int:
         count = 0
         for resp in response_list:
-            try:
-                if command_type == "ping_server":
-                    if client._ping_ok(resp):
-                        count += 1
-                else:
-                    rj = resp.json()
-                    if resp.status_code == 200 and rj.get("code", rj.get("retcode", -1)) == 0:
-                        count += 1
-            except Exception:
-                pass
+            if command_type == "ping_server":
+                ok = client._ping_ok(resp)
+            else:
+                result = _command_result(resp)
+                ok = result.get("code", result.get("retcode")) == 0
+            if ok:
+                count += 1
         return count
 
     if concurrency == 1:

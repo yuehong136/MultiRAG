@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -66,21 +65,17 @@ func (s *DatasetService) GetMetadataConfig(ctx context.Context, id, userID strin
 	if err != nil {
 		return nil, common.CodeArgumentError, errors.New("Invalid dataset ID.")
 	}
-	kb, err := s.kbDAO.GetReadableByID(ctx, id, userID)
+	access, err := datasetForSettings(dao.DB.WithContext(ctx), id, userID, false)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeForbidden, coresvc.ErrDatasetAccessDenied
 	}
 	if err != nil {
 		return nil, common.CodeServerError, errors.New("Unable to read metadata configuration.")
 	}
-	var active int64
-	if err := dao.DB.WithContext(ctx).Model(&entity.Tenant{}).Where("id = ? AND status = ?", kb.TenantID, "1").Count(&active).Error; err != nil {
-		return nil, common.CodeServerError, errors.New("Unable to read metadata configuration.")
-	}
-	if active != 1 {
+	if !access.canEditSettings() {
 		return nil, common.CodeForbidden, coresvc.ErrDatasetAccessDenied
 	}
-	config, err := readMetadataParserConfig(dao.DB.WithContext(ctx), kb.ID)
+	config, err := readMetadataParserConfig(dao.DB.WithContext(ctx), access.kb.ID)
 	if err != nil {
 		return nil, common.CodeServerError, errors.New("Unable to read metadata configuration.")
 	}
@@ -107,14 +102,14 @@ func (s *DatasetService) UpdateMetadataConfig(ctx context.Context, id, userID st
 	}
 	var result map[string]any
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var kb entity.Knowledgebase
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status = ?", id, "1").
-			Where("EXISTS (SELECT 1 FROM t_ai_user_tenants m WHERE m.tenant_id = t_ai_knowledgebases.tenant_id AND m.user_id = ? AND m.status = ? AND m.role IN ('owner','admin','normal'))", userID, "1").
-			Where("EXISTS (SELECT 1 FROM t_ai_tenants t WHERE t.id = t_ai_knowledgebases.tenant_id AND t.status = ?)", "1").
-			Where("created_by = ? OR EXISTS (SELECT 1 FROM t_ai_user_tenants m WHERE m.tenant_id = t_ai_knowledgebases.tenant_id AND m.user_id = ? AND m.status = ? AND m.role IN ('owner','admin'))", userID, userID, "1").Take(&kb).Error
+		access, err := datasetForSettings(tx, id, userID, true)
 		if err != nil {
 			return err
 		}
+		if !access.canEditSettings() {
+			return gorm.ErrRecordNotFound
+		}
+		kb := &access.kb
 		kb.ParserConfig, err = readMetadataParserConfig(tx, kb.ID)
 		if err != nil {
 			return err
@@ -123,7 +118,7 @@ func (s *DatasetService) UpdateMetadataConfig(ctx context.Context, id, userID st
 			kb.ParserConfig[key] = value
 		}
 		if len(updates) > 0 {
-			if err := tx.Model(&kb).Update("parser_config", kb.ParserConfig).Error; err != nil {
+			if err := tx.Model(kb).Update("parser_config", kb.ParserConfig).Error; err != nil {
 				return err
 			}
 		}

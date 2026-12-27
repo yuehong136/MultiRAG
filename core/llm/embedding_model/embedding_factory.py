@@ -4,7 +4,6 @@ from core.llm.embedding_model.default_embedding import DefaultEmbedding
 # from llm.embedding_model.openai_embedding import OpenAIEmbed
 # from llm.embedding_model.baichuan_embedding import BaiChuanEmbed
 # from llm.embedding_model.qwen_embedding import QWenEmbed
-# from llm.embedding_model.zhipu_embedding import ZhipuEmbed
 # from llm.embedding_model.ollama_embedding import OllamaEmbed
 # from llm.embedding_model.xinference_embedding import XinferenceEmbed
 from core.llm.embedding_model.youdao_embedding import YoudaoEmbed
@@ -27,8 +26,6 @@ class EmbeddingFactory:
         #     return BaiChuanEmbed(self.key, self.model_name, self.base_url)
         # elif self.model_name == "qwen":
         #     return QWenEmbed(self.key, self.model_name)
-        # elif self.model_name == "zhipu":
-        #     return ZhipuEmbed(self.key, self.model_name)
         # elif self.model_name == "ollama":
         #     return OllamaEmbed(self.key, self.model_name, base_url=self.base_url)
         # elif self.model_name == "xinference":

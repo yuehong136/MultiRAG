@@ -41,7 +41,7 @@ from api.utils.builtin_pipelines import builtin_parser_error, canonical_parser_i
 from api.utils.document_pipeline_validation import pipeline_defaults, pipeline_definition, pipeline_node_parameters, pipeline_with_parameters, validate_document_pipeline
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
 from common import settings
-from common.constants import PAGERANK_FLD, FileSource, StatusEnum, TaskStatus
+from common.constants import PAGERANK_FLD, FileSource, TaskStatus
 from common.metadata_config import apply_metadata_config, metadata_config_view
 from core.graphrag.persistence import GRAPH_KINDS, GraphRAGControlLease, GraphRAGLease, delete_rows, graph_rows, settled_io, writer_active
 from core.graphrag.phase_markers import clear_phase_markers
@@ -391,15 +391,15 @@ def _update_dataset_parser(db: Session, tenant_id: str, req: dict[str, Any], *, 
     req["parser_config"] = config
 
 
-def _locked_dataset(db: Session, tenant_id: str, dataset_id: str) -> Knowledgebase | None:
-    # The request writes the whole JSON column. Read the latest committed
-    # configuration after any concurrent editor releases this row.
-    return db.scalar(
-        select(Knowledgebase)
-        .where(Knowledgebase.id == dataset_id, Knowledgebase.tenant_id == tenant_id, Knowledgebase.status == StatusEnum.VALID.value)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
+def _sync_dataset_pagerank(tenant_id: str, dataset_id: str, rank: int) -> None:
+    where: dict[str, str] = {"kb_id": dataset_id}
+    if rank:
+        fields: dict[str, int | str] = {PAGERANK_FLD: rank}
+    else:
+        where["exists"] = PAGERANK_FLD
+        fields = {"remove": PAGERANK_FLD}
+    if not settings.docStoreConn.update(where, fields, search.index_name(tenant_id), dataset_id):
+        raise RuntimeError("Unable to update dataset pagerank")
 
 
 def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, Any]) -> tuple[bool, Any]:
@@ -427,9 +427,38 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
     if not req:
         return False, "No properties were modified"
 
-    kb = _locked_dataset(db, tenant_id, dataset_id)
-    if kb is None:
-        return False, f"User '{tenant_id}' lacks permission for dataset '{dataset_id}'"
+    actor_id = tenant_id.strip()
+    dataset_id = dataset_id.strip()
+    access = KnowledgebaseService.get_for_settings(db, dataset_id, actor_id, lock=True)
+    if access is None:
+        return False, f"User '{actor_id}' lacks permission for dataset '{dataset_id}'"
+    kb, owner = access
+    tenant_id = kb.tenant_id
+    if not owner:
+        if "permission" in req:
+            return False, "Only dataset owner can change permission"
+        # The extension must not make counters, tenant model IDs or identity mutable.
+        if req.keys() - {
+            "name",
+            "description",
+            "avatar",
+            "language",
+            "pagerank",
+            "parser_id",
+            "chunk_method",
+            "parser_config",
+            "pipeline_id",
+            "embd_id",
+            "connectors",
+            "similarity_threshold",
+            "vector_similarity_weight",
+        }:
+            return False, "Invalid dataset properties"
+        pipeline_id = req.get("pipeline_id", kb.pipeline_id)
+        if pipeline_id and ({"parser_id", "chunk_method", "pipeline_id"} & req.keys() or (req.get("parser_config") or {}).keys() - _DATASET_SETTINGS):
+            # A shared dataset alone does not authorize editing an owner's private canvas.
+            if not db.scalar(select(UserCanvas.id).where(UserCanvas.id == pipeline_id, UserCanvas.user_id == tenant_id, UserCanvas.permission == "team").with_for_update(read=True)):
+                return False, "Dataset pipeline is unavailable."
 
     if "chunk_method" in req:
         req["parser_id"] = req.pop("chunk_method")
@@ -443,11 +472,12 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
     # 抽出 connectors，不写入 KB 表（仅在显式传入时绑定，避免误清空已有关联）
     connectors_provided = "connectors" in req
     connectors = req.pop("connectors", [])
-    if not isinstance(connectors, list) or any(not isinstance(c, dict) or not isinstance(c.get("id"), str) or not c["id"] for c in connectors):
+    if not isinstance(connectors, list) or any(not isinstance(c, dict) or not isinstance(c.get("id"), str) or not c["id"].strip() or c.get("auto_parse", "1") not in ("0", "1") for c in connectors):
         return False, "Invalid connectors"
     if connectors:
+        connectors = [{**c, "id": c["id"].strip()} for c in connectors]
         ids = {c["id"] for c in connectors}
-        owned = db.scalars(select(Connector.id).where(Connector.id.in_(ids), Connector.tenant_id == tenant_id))
+        owned = db.scalars(select(Connector.id).where(Connector.id.in_(ids), Connector.tenant_id == tenant_id).order_by(Connector.id).with_for_update())
         if len(ids) != len(connectors) or ids != set(owned):
             return False, "Invalid connectors"
 
@@ -498,29 +528,33 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
             .values(name=kb.name, update_time=FileService.current_timestamp(), update_date=FileService.current_datetime())
         )
 
-    if change_rank:
-        if req["pagerank"] > 0:
-            settings.docStoreConn.update({"kb_id": kb.id}, {PAGERANK_FLD: req["pagerank"]}, search.index_name(kb.tenant_id), kb.id)
-        else:
-            # Elasticsearch requires PAGERANK_FLD be non-zero!
-            settings.docStoreConn.update({"kb_id": kb.id, "exists": PAGERANK_FLD}, {"remove": PAGERANK_FLD}, search.index_name(kb.tenant_id), kb.id)
-
-    if not KnowledgebaseService.update_by_id(db, kb.id, req):
-        return False, "Update dataset error.(Database error)"
-
-    # 绑定 connectors（不写入 KB 表；仅在显式传入时操作）
-    if connectors_provided:
-        errors = Connector2KbService.link_connectors(db, kb.id, list(connectors), tenant_id)
-        if errors:
-            logger.error("Link KB connectors errors: %s", errors)
-            return False, "Link dataset connectors failed"
-
-    k = KnowledgebaseService.get_by_id(db, kb.id)
-    if not k:
-        return False, "Dataset updated failed"
-
-    response_data = remap_dictionary_keys(k.to_dict())
-    response_data["connectors"] = [dict(row) for row in db.execute(_dataset_connectors(kb.id, tenant_id)).mappings()]
+    # Linking, scheduling, renaming and the final projection are one transaction.
+    rank_written = False
+    try:
+        req["update_time"] = KnowledgebaseService.current_timestamp()
+        req["update_date"] = KnowledgebaseService.current_datetime()
+        db.execute(update(Knowledgebase).where(Knowledgebase.id == dataset_id).values(req))
+        if connectors_provided:
+            Connector2KbService.link_connectors(db, dataset_id, connectors, tenant_id)
+        db.refresh(kb)
+        response_data = remap_dictionary_keys(kb.to_dict())
+        response_data["connectors"] = [dict(row) for row in db.execute(_dataset_connectors(dataset_id, tenant_id)).mappings()]
+        if change_rank:
+            rank_written = True
+            _sync_dataset_pagerank(tenant_id, dataset_id, req["pagerank"])
+        db.commit()
+    except Exception:
+        db.rollback()
+        if rank_written:
+            # A lost acknowledgement may have applied either write. Restore the
+            # currently committed rank, not a stale value from before a concurrent edit.
+            try:
+                rank = db.scalar(select(Knowledgebase.pagerank).where(Knowledgebase.id == dataset_id, Knowledgebase.tenant_id == tenant_id).with_for_update())
+                if rank is not None:
+                    _sync_dataset_pagerank(tenant_id, dataset_id, rank)
+            finally:
+                db.rollback()
+        raise
     return True, response_data
 
 
@@ -604,9 +638,10 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
 
 def get_auto_metadata(db: Session, tenant_id: str, dataset_id: str) -> tuple[bool, Any]:
     """获取数据集的自动元数据配置。"""
-    kb = KnowledgebaseService.get_or_none(db, id=dataset_id, tenant_id=tenant_id)
-    if kb is None:
+    access = KnowledgebaseService.get_for_settings(db, dataset_id.strip(), tenant_id.strip(), lock=False)
+    if access is None:
         return False, f"User '{tenant_id}' lacks permission for dataset '{dataset_id}'"
+    kb, _ = access
 
     parser_cfg = kb.parser_config or {}
     return True, {**metadata_config_view(parser_cfg), "enabled": parser_cfg.get("enable_metadata", False)}
@@ -614,9 +649,10 @@ def get_auto_metadata(db: Session, tenant_id: str, dataset_id: str) -> tuple[boo
 
 def update_auto_metadata(db: Session, tenant_id: str, dataset_id: str, cfg: dict) -> tuple[bool, Any]:
     """更新数据集的自动元数据配置。"""
-    kb = KnowledgebaseService.get_or_none(db, id=dataset_id, tenant_id=tenant_id)
-    if kb is None:
+    access = KnowledgebaseService.get_for_settings(db, dataset_id.strip(), tenant_id.strip(), lock=True)
+    if access is None:
         return False, f"User '{tenant_id}' lacks permission for dataset '{dataset_id}'"
+    kb, _ = access
 
     parser_cfg = apply_metadata_config(kb.parser_config or {}, cfg)
     if not KnowledgebaseService.update_by_id(db, kb.id, {"parser_config": parser_cfg}):
