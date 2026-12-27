@@ -32,7 +32,7 @@ import (
 )
 
 // UploadFile uploads files to a folder
-func (s *FileService) UploadFile(tenantID, parentID string, files []*multipart.FileHeader) ([]map[string]interface{}, error) {
+func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string, files []*multipart.FileHeader) ([]map[string]interface{}, error) {
 	release, lockErr := coresvc.LockCoreFileMutation(context.Background(), tenantID, parentID)
 	if lockErr != nil {
 		return nil, lockErr
@@ -42,14 +42,14 @@ func (s *FileService) UploadFile(tenantID, parentID string, files []*multipart.F
 		return nil, err
 	}
 	if parentID == "" {
-		rootFolder, err := s.fileDAO.GetRootFolder(tenantID)
+		rootFolder, err := s.fileDAO.GetRootFolder(ctx, dao.DB, tenantID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get root folder: %w", err)
 		}
 		parentID = rootFolder.ID
 	}
 
-	parent, err := s.fileDAO.GetByID(parentID)
+	parent, err := s.fileDAO.GetByID(ctx, dao.DB, parentID)
 	if err != nil || parent.TenantID != tenantID {
 		return nil, fmt.Errorf("folder not found")
 	}
@@ -71,7 +71,7 @@ func (s *FileService) UploadFile(tenantID, parentID string, files []*multipart.F
 		if maxFileNumPerUser != "" {
 			var maxNum int64
 			if _, err := fmt.Sscanf(maxFileNumPerUser, "%d", &maxNum); err == nil && maxNum > 0 {
-				docCount, err := s.GetDocCount(tenantID)
+				docCount, err := s.GetDocCount(ctx, tenantID)
 				if err != nil {
 					return nil, fmt.Errorf("failed to get document count: %w", err)
 				}
@@ -87,7 +87,7 @@ func (s *FileService) UploadFile(tenantID, parentID string, files []*multipart.F
 		fileObjNames := s.parseFilePath(filename)
 		fileLen := len(fileObjNames)
 
-		idList, err := s.fileDAO.GetIDListByID(parentID, tenantID, fileObjNames, 1, []string{parentID})
+		idList, err := s.fileDAO.GetIDListByID(ctx, dao.DB, parentID, tenantID, fileObjNames, 1, []string{parentID})
 		if err != nil {
 			return nil, fmt.Errorf("failed to get file ID list: %w", err)
 		}
@@ -95,20 +95,20 @@ func (s *FileService) UploadFile(tenantID, parentID string, files []*multipart.F
 
 		var lastFolder *entity.File
 		if fileLen != lenIDList {
-			folder, err := s.fileDAO.GetByID(idList[lenIDList-1])
+			folder, err := s.fileDAO.GetByID(ctx, dao.DB, idList[lenIDList-1])
 			if err != nil {
 				return nil, fmt.Errorf("Folder not found!")
 			}
-			lastFolder, err = s.createFolder(folder, idList[lenIDList-1], fileObjNames, lenIDList, tenantID)
+			lastFolder, err = s.createFolder(ctx, folder, idList[lenIDList-1], fileObjNames, lenIDList, tenantID)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create folder: %w", err)
 			}
 		} else {
-			folder, err := s.fileDAO.GetByID(idList[lenIDList-2])
+			folder, err := s.fileDAO.GetByID(ctx, dao.DB, idList[lenIDList-2])
 			if err != nil {
 				return nil, fmt.Errorf("Folder not found!")
 			}
-			lastFolder, err = s.createFolder(folder, idList[lenIDList-2], fileObjNames, lenIDList, tenantID)
+			lastFolder, err = s.createFolder(ctx, folder, idList[lenIDList-2], fileObjNames, lenIDList, tenantID)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create folder: %w", err)
 			}
@@ -155,7 +155,7 @@ func (s *FileService) UploadFile(tenantID, parentID string, files []*multipart.F
 			return nil, fmt.Errorf("failed to store file: %w", err)
 		}
 
-		uniqueName := s.getUniqueFilename(fileObjNames[fileLen-1], lastFolder.ID, tenantID)
+		uniqueName := s.getUniqueFilename(ctx, fileObjNames[fileLen-1], lastFolder.ID, tenantID)
 
 		fileRecord := &entity.File{
 			ID:         utility.GenerateToken(),
@@ -169,7 +169,7 @@ func (s *FileService) UploadFile(tenantID, parentID string, files []*multipart.F
 			SourceType: "",
 		}
 
-		if err := s.fileDAO.Insert(fileRecord); err != nil {
+		if err := s.fileDAO.Insert(ctx, dao.DB, fileRecord); err != nil {
 			if coreSpaceID != "" {
 				return nil, fmt.Errorf("UPLOAD_METADATA_FAILED")
 			}

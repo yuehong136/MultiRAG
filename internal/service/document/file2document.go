@@ -422,7 +422,7 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 					}
 				}
 				if reserved[kbID] == nil {
-					names, err := dao.NewDocumentDAO().ListNamesByKbID(tx, kbID)
+					names, err := dao.NewDocumentDAO().ListNamesByKbID(ctx, tx, kbID)
 					if err != nil {
 						return err
 					}

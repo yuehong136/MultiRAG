@@ -460,7 +460,7 @@ func TestIncrementChunkNum(t *testing.T) {
 	counter := &stubChunkCounter{}
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).
 		WithChunkCounter(counter)
-	err := svc.incrementChunkNum("doc-1", "kb-1", 10, 100, 0)
+	err := svc.incrementChunkNum(t.Context(), "doc-1", "kb-1", 10, 100, 0)
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
@@ -482,7 +482,7 @@ func TestIncrementChunkNum_ProcessDuration(t *testing.T) {
 	counter := &stubChunkCounter{}
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).
 		WithChunkCounter(counter)
-	err := svc.incrementChunkNum("doc-1", "kb-1", 5, 50, 12.5)
+	err := svc.incrementChunkNum(t.Context(), "doc-1", "kb-1", 5, 50, 12.5)
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
@@ -824,7 +824,7 @@ func (s *stubDocService) SetDocumentMetadata(docID string, meta map[string]any) 
 	return s.err
 }
 
-func (s *stubChunkCounter) IncrementChunkNum(docID, kbID string, chunkNum, tokenConsumption int, duration float64) error {
+func (s *stubChunkCounter) IncrementChunkNum(ctx context.Context, docID, kbID string, chunkNum, tokenConsumption int, duration float64) error {
 	s.lastDocID = docID
 	s.lastKbID = kbID
 	s.lastChunkNum = chunkNum

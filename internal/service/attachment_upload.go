@@ -57,7 +57,7 @@ func (s *AttachmentService) UploadInfos(ctx context.Context, userID string, file
 			return nil, errors.New("Failed to read uploaded file.")
 		}
 		name, media, data := NormalizeUploadInfoContent(file.Filename, file.Header.Get("Content-Type"), data)
-		if err := s.checkUploadInfoHealth(userID, name); err != nil {
+		if err := s.checkUploadInfoHealth(ctx, userID, name); err != nil {
 			return nil, err
 		}
 		prepared = append(prepared, preparedAgentUpload{content: data, descriptor: s.toUploadInfoResponse(userID, name, media, data)})

@@ -73,7 +73,7 @@ func TestRetrievalScratchPostgresInfinity(t *testing.T) {
 		}
 	}
 	docs := dao.NewDocumentDAO()
-	if got, err := docs.GetByIDs(context.Background(), nil); err != nil || len(got) != 0 {
+	if got, err := docs.GetByIDs(context.Background(), dao.DB, nil); err != nil || len(got) != 0 {
 		t.Fatalf("empty lookup: %v %v", got, err)
 	}
 	// Independent native SQL read confirms the disabled row exists and is not deleted.
@@ -81,13 +81,13 @@ func TestRetrievalScratchPostgresInfinity(t *testing.T) {
 	if err := pool.QueryRow(`SELECT status FROM t_ai_documents WHERE id='disabled'`).Scan(&status); err != nil || status != "0" {
 		t.Fatalf("disabled row: %q %v", status, err)
 	}
-	rows, err := docs.GetByIDs(context.Background(), []string{"live", "live", "disabled", "missing"})
+	rows, err := docs.GetByIDs(context.Background(), dao.DB, []string{"live", "live", "disabled", "missing"})
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("document existence: %v %v", rows, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := docs.GetByIDs(ctx, []string{"live"}); !errors.Is(err, context.Canceled) {
+	if _, err := docs.GetByIDs(ctx, dao.DB, []string{"live"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("SQL cancellation lost: %v", err)
 	}
 	t.Chdir(utility.GetProjectRoot())

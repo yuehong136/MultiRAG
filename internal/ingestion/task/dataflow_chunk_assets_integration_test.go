@@ -159,7 +159,7 @@ func TestDataflowDistinctRowsScratch(t *testing.T) {
 				return err
 			}
 			return svc.PersistIngestion(ctx, &dataset, &d, 4, keys, func(total int, mark func()) error {
-				if err := svc.ApplyDocumentCounts(tx, &d, int64(total), tokens, 1); err != nil {
+				if err := svc.ApplyDocumentCounts(t.Context(), tx, &d, int64(total), tokens, 1); err != nil {
 					return err
 				}
 				mark()

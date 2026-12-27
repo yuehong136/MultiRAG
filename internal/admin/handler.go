@@ -329,7 +329,7 @@ func (h *Handler) DeleteUser(c *gin.Context) {
 		return
 	}
 
-	result, err := h.service.DeleteUser(username)
+	result, err := h.service.DeleteUser(c.Request.Context(), username)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -1056,7 +1056,7 @@ func (h *Handler) ListIngestionTasks(c *gin.Context) {
 	err := decodeIngestionRequest(c, &req)
 	switch {
 	case errors.Is(err, io.EOF) && c.Request.ContentLength == 0:
-		tasks, err = h.service.ListIngestionTasks()
+		tasks, err = h.service.ListIngestionTasks(c.Request.Context())
 	case err != nil || (req.Email.value == nil && req.Status.value == nil):
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "invalid ingestion task filter")
 		return

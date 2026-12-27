@@ -170,13 +170,13 @@ func (dao *IngestionTaskDAO) Delete(taskID string, userID *string) (*TaskInfo, e
 	}
 	return &info, nil
 }
-func (dao *IngestionTaskDAO) GetAllTasks(page, pageSize int) ([]*entity.IngestionTask, error) {
+func (dao *IngestionTaskDAO) GetAllTasks(ctx context.Context, db *gorm.DB, page, pageSize int) ([]*entity.IngestionTask, error) {
 	var tasks []*entity.IngestionTask
 	var err error
 	if pageSize == 0 {
-		err = DB.Find(&tasks).Error
+		err = db.WithContext(ctx).Find(&tasks).Error
 	} else {
-		err = DB.Order("create_time DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&tasks).Error
+		err = db.WithContext(ctx).Order("create_time DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&tasks).Error
 	}
 	return tasks, err
 }
@@ -217,8 +217,8 @@ func (dao *IngestionTaskLogDAO) LatestLogByTaskID(taskID, attemptID string) (*en
 	return task, err
 }
 
-func (dao *IngestionTaskLogDAO) Create(log *entity.IngestionTaskLog) error {
-	return DB.Create(log).Error
+func (dao *IngestionTaskLogDAO) Create(ctx context.Context, db *gorm.DB, log *entity.IngestionTaskLog) error {
+	return db.WithContext(ctx).Create(log).Error
 }
 
 func (dao *IngestionTaskLogDAO) Update(log *entity.IngestionTaskLog) error {
@@ -227,8 +227,8 @@ func (dao *IngestionTaskLogDAO) Update(log *entity.IngestionTaskLog) error {
 
 // UpdateComponentTotal records the number of components in the task's DSL
 // graph. It is the authoritative denominator for progress percentage.
-func (dao *IngestionTaskDAO) UpdateComponentTotal(taskID, attemptID string, total int) error {
-	return DB.Model(&entity.IngestionTask{}).Where("id = ? AND attempt_id=?", taskID, attemptID).Update("component_total", total).Error
+func (dao *IngestionTaskDAO) UpdateComponentTotal(ctx context.Context, db *gorm.DB, taskID, attemptID string, total int) error {
+	return db.WithContext(ctx).Model(&entity.IngestionTask{}).Where("id = ? AND attempt_id=?", taskID, attemptID).Update("component_total", total).Error
 }
 
 // TaskProgress summarizes the latest event for each component.
@@ -251,9 +251,9 @@ type TaskProgress struct {
 // `total` is the authoritative denominator from ingestion_task.component_total.
 // The classification is forward-compatible with the §5.1 ProgressPhase
 // renumbering (exit=1 stays; error moves -1 -> 2).
-func (dao *IngestionTaskLogDAO) AggregateProgress(taskID, attemptID string, total int) (*TaskProgress, error) {
+func (dao *IngestionTaskLogDAO) AggregateProgress(ctx context.Context, db *gorm.DB, taskID, attemptID string, total int) (*TaskProgress, error) {
 	// Latest row id per component for this task.
-	latestIDs := DB.Model(&entity.IngestionTaskLog{}).
+	latestIDs := db.WithContext(ctx).Model(&entity.IngestionTaskLog{}).
 		Select("MAX(id)").
 		Where("task_id = ? AND attempt_id=? AND component <> ''", taskID, attemptID).
 		Group("component")
@@ -262,7 +262,7 @@ func (dao *IngestionTaskLogDAO) AggregateProgress(taskID, attemptID string, tota
 		Phase int
 	}
 	var rows []phaseRow
-	err := DB.Model(&entity.IngestionTaskLog{}).
+	err := db.WithContext(ctx).Model(&entity.IngestionTaskLog{}).
 		Select("phase").
 		Where("id IN (?)", latestIDs).
 		Scan(&rows).Error
@@ -289,13 +289,13 @@ func (dao *IngestionTaskLogDAO) AggregateProgress(taskID, attemptID string, tota
 
 // MirrorProgress only updates a running document owned by this running
 // task. Committing the indexed chunks owns the final 100% and run state.
-func (dao *IngestionTaskLogDAO) MirrorProgress(taskID, documentID, attemptID string, total int, message string) error {
-	progress, err := dao.AggregateProgress(taskID, attemptID, total)
+func (dao *IngestionTaskLogDAO) MirrorProgress(ctx context.Context, db *gorm.DB, taskID, documentID, attemptID string, total int, message string) error {
+	progress, err := dao.AggregateProgress(ctx, db, taskID, attemptID, total)
 	if err != nil {
 		return err
 	}
-	active := DB.Model(&entity.IngestionTask{}).Select("dataset_id").Where("id=? AND document_id=? AND status=? AND attempt_id=?", taskID, documentID, common.IngestionTaskRunning, attemptID)
-	return DB.Model(&entity.Document{}).
+	active := db.WithContext(ctx).Model(&entity.IngestionTask{}).Select("dataset_id").Where("id=? AND document_id=? AND status=? AND attempt_id=?", taskID, documentID, common.IngestionTaskRunning, attemptID)
+	return db.WithContext(ctx).Model(&entity.Document{}).
 		Where("id=? AND status=? AND run=? AND kb_id IN (?)", documentID, "1", entity.TaskStatusRunning, active).
 		Updates(map[string]any{"progress": min(0.99, progress.Percent/100), "progress_msg": message}).Error
 }

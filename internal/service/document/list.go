@@ -62,7 +62,7 @@ func (s *DocumentService) ListDocumentsByDatasetIDWithOptions(ctx context.Contex
 	opts.KbID, opts.Offset, opts.Limit = id, (page-1)*pageSize, pageSize
 	var metadata map[string]map[string]any
 	if opts.ForFilter || len(opts.Metadata) > 0 || opts.EmptyMetadata {
-		candidates, err := s.documentDAO.ListIDsByKBIDWithOptions(s.db.WithContext(ctx), opts, s.docEngine == nil)
+		candidates, err := s.documentDAO.ListIDsByKBIDWithOptions(ctx, s.db, opts, s.docEngine == nil)
 		if err != nil {
 			return nil, common.CodeServerError, fmt.Errorf("failed to get documents")
 		}
@@ -71,7 +71,7 @@ func (s *DocumentService) ListDocumentsByDatasetIDWithOptions(ctx context.Contex
 			return nil, common.CodeServerError, err
 		}
 		if opts.ForFilter {
-			return s.GetDocumentFiltersByDatasetID(matches, fields), common.CodeSuccess, nil
+			return s.GetDocumentFiltersByDatasetID(ctx, matches, fields), common.CodeSuccess, nil
 		}
 		opts.DocIDFilterApplied = true
 		opts.DocIDs = make([]string, len(matches))
@@ -80,7 +80,7 @@ func (s *DocumentService) ListDocumentsByDatasetIDWithOptions(ctx context.Contex
 		}
 		metadata = fields
 	}
-	rows, total, err := s.documentDAO.ListByKBIDWithOptions(s.db.WithContext(ctx), kb.TenantID, opts)
+	rows, total, err := s.documentDAO.ListByKBIDWithOptions(ctx, s.db, kb.TenantID, opts)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("document list failed")
 	}
@@ -164,8 +164,8 @@ func documentMetadataLabels(value any) map[string]bool {
 }
 
 // GetDocumentFiltersByDatasetID counts each metadata value once per document.
-func (s *DocumentService) GetDocumentFiltersByDatasetID(documents []entity.Document, metadata map[string]map[string]any) *DatasetDocuments {
-	filter := s.documentDAO.GetFilterByKBID(documents)
+func (s *DocumentService) GetDocumentFiltersByDatasetID(ctx context.Context, documents []entity.Document, metadata map[string]map[string]any) *DatasetDocuments {
+	filter := s.documentDAO.GetFilterByKBID(ctx, dao.DB, documents)
 	counts := map[string]map[string]int64{"empty_metadata": {"true": 0}}
 	for _, doc := range documents {
 		fields := metadata[doc.ID]
@@ -234,14 +234,14 @@ func (s *DocumentService) datasetDocumentMetadata(ctx context.Context, kb *entit
 
 // ApplyDocumentCounts adds only the change since the last committed run.
 // The caller must hold the document and dataset locks for this transaction.
-func (s *DocumentService) ApplyDocumentCounts(tx *gorm.DB, doc *entity.Document, chunks, tokens int64, duration float64) error {
+func (s *DocumentService) ApplyDocumentCounts(ctx context.Context, tx *gorm.DB, doc *entity.Document, chunks, tokens int64, duration float64) error {
 	if chunks < 0 || tokens < 0 || doc.ChunkNum < 0 || doc.TokenNum < 0 {
 		return fmt.Errorf("invalid document counts")
 	}
-	if err := s.documentDAO.SetIngestionCounts(tx, doc, chunks, tokens, duration); err != nil {
+	if err := s.documentDAO.SetIngestionCounts(ctx, tx, doc, chunks, tokens, duration); err != nil {
 		return err
 	}
-	result := tx.Model(&entity.Knowledgebase{}).Where("id=? AND status=?", doc.KbID, "1").Updates(map[string]any{
+	result := tx.WithContext(ctx).Model(&entity.Knowledgebase{}).Where("id=? AND status=?", doc.KbID, "1").Updates(map[string]any{
 		"chunk_num": gorm.Expr("GREATEST(COALESCE(chunk_num,0)+?,0)", chunks-doc.ChunkNum),
 		"token_num": gorm.Expr("GREATEST(COALESCE(token_num,0)+?,0)", tokens-doc.TokenNum),
 	})

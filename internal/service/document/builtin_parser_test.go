@@ -26,7 +26,7 @@ func TestBuiltinParserContract(t *testing.T) {
 			t.Errorf("parser %s: %v", id, err)
 		}
 		for _, key := range []string{"chunk_method", "parser_id"} {
-			_, err := (&DocumentService{}).validateDatasetDocumentUpdate(nil, &entity.Document{}, &UpdateDatasetDocumentRequest{ParseType: new(1), ParserID: &id}, map[string]bool{key: true})
+			_, err := (&DocumentService{}).validateDatasetDocumentUpdate(t.Context(), nil, &entity.Document{}, &UpdateDatasetDocumentRequest{ParseType: new(1), ParserID: &id}, map[string]bool{key: true})
 			if err == nil {
 				t.Errorf("accepted %s %s", key, id)
 			}
@@ -81,14 +81,14 @@ func TestBuiltinParserContractRejectsConflictsAndHonorsMedia(t *testing.T) {
 	}
 	service := &DocumentService{}
 	for _, fields := range []map[string]bool{{"chunk_method": true, "parser_id": true}, {"pipeline_id": true, "chunk_method": true}} {
-		if _, err := service.validateDatasetDocumentUpdate(nil, &entity.Document{}, &UpdateDatasetDocumentRequest{ParserID: &basic, PipelineID: &flow}, fields); err == nil {
+		if _, err := service.validateDatasetDocumentUpdate(t.Context(), nil, &entity.Document{}, &UpdateDatasetDocumentRequest{ParserID: &basic, PipelineID: &flow}, fields); err == nil {
 			t.Fatal("ambiguous document parser")
 		}
 	}
 	for file, id := range map[string]string{"talk.MP3": "audio", "slides.PPTX": "presentation", "image.png": "picture", "scan.aViF": "picture", "scan.HEIC": "picture", "a.apng": "picture", "video.mp4": "picture", "msg.eml": "email"} {
 		for _, key := range []string{"chunk_method", "parser_id"} {
 			for _, candidate := range []string{id, basic} {
-				_, err := service.validateDatasetDocumentUpdate(nil, &entity.Document{Name: &file}, &UpdateDatasetDocumentRequest{ParseType: new(1), ParserID: &candidate}, map[string]bool{key: true})
+				_, err := service.validateDatasetDocumentUpdate(t.Context(), nil, &entity.Document{Name: &file}, &UpdateDatasetDocumentRequest{ParseType: new(1), ParserID: &candidate}, map[string]bool{key: true})
 				if (err == nil) != (key == "parser_id" && candidate == id) {
 					t.Fatalf("%s %s %s: %v", file, key, candidate, err)
 				}

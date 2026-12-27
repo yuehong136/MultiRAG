@@ -44,7 +44,7 @@ func (s *AttachmentService) UploadFromURL(ctx context.Context, userID, rawURL st
 	media := headers.Get("Content-Type")
 	name := normalizeRemoteUploadFilename(finalURL, media, data)
 	name, media, data = NormalizeUploadInfoContent(name, media, data)
-	if err := s.checkUploadInfoHealth(userID, name); err != nil {
+	if err := s.checkUploadInfoHealth(ctx, userID, name); err != nil {
 		return nil, err
 	}
 	result, err := s.storeUploadInfoBlob(ctx, userID, []preparedAgentUpload{{content: data, descriptor: s.toUploadInfoResponse(userID, name, media, data)}})
@@ -121,7 +121,7 @@ func FetchRemoteFileSafely(ctx context.Context, rawURL string, maxSize int64) ([
 	return nil, nil, "", fmt.Errorf("stopped after too many redirects")
 }
 
-func (s *AttachmentService) checkUploadInfoHealth(userID, filename string) error {
+func (s *AttachmentService) checkUploadInfoHealth(ctx context.Context, userID, filename string) error {
 	if strings.TrimSpace(userID) == "" || strings.TrimSpace(filename) == "" || len(filename) > agentUploadFilenameLimit || !utf8.ValidString(filename) {
 		return errors.New("Invalid upload filename or owner.")
 	}
@@ -131,7 +131,7 @@ func (s *AttachmentService) checkUploadInfoHealth(userID, filename string) error
 			return errors.New("Invalid upload quota configuration.")
 		}
 		if limit > 0 {
-			count, err := s.GetDocCount(userID)
+			count, err := s.GetDocCount(ctx, userID)
 			if err != nil {
 				return errors.New("Unable to check upload quota.")
 			}

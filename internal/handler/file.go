@@ -153,7 +153,7 @@ func (h *FileHandler) ListFiles(c *gin.Context) {
 		desc = descStr != "false"
 	}
 
-	result, err := h.fileService.ListFiles(userID, parentID, page, pageSize, orderby, desc, keywords)
+	result, err := h.fileService.ListFiles(c.Request.Context(), userID, parentID, page, pageSize, orderby, desc, keywords)
 	if err != nil {
 		if errors.Is(err, dao.ErrSkillManagedFile) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "Not found")
@@ -183,7 +183,7 @@ func (h *FileHandler) GetRootFolder(c *gin.Context) {
 	userID := user.ID
 
 	// Get root folder
-	rootFolder, err := h.fileService.GetRootFolder(userID)
+	rootFolder, err := h.fileService.GetRootFolder(c.Request.Context(), userID)
 	if err != nil {
 		jsonInternalError(c, err)
 		return
@@ -236,7 +236,7 @@ func (h *FileHandler) GetParentFolder(c *gin.Context) {
 	}
 
 	// Get parent folder with permission check
-	parentFolder, err := h.fileService.GetParentFolder(userID, fileID)
+	parentFolder, err := h.fileService.GetParentFolder(c.Request.Context(), userID, fileID)
 	if err != nil {
 		respondFileAncestryError(c, err)
 		return
@@ -270,7 +270,7 @@ func (h *FileHandler) GetAllParentFolders(c *gin.Context) {
 	}
 
 	// Get all parent folders with permission check
-	parentFolders, err := h.fileService.GetAllParentFolders(userID, fileID)
+	parentFolders, err := h.fileService.GetAllParentFolders(c.Request.Context(), userID, fileID)
 	if err != nil {
 		respondFileAncestryError(c, err)
 		return
@@ -303,7 +303,7 @@ func (h *FileHandler) GetFileAncestors(c *gin.Context) {
 	}
 
 	// Get all parent folders with permission check
-	parentFolders, err := h.fileService.GetAllParentFolders(userID, fileID)
+	parentFolders, err := h.fileService.GetAllParentFolders(c.Request.Context(), userID, fileID)
 	if err != nil {
 		respondFileAncestryError(c, err)
 		return
@@ -353,7 +353,7 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 		}
 		parentID := c.PostForm("parent_id")
 		if parentID == "" {
-			rootFolder, err := h.fileService.GetRootFolder(userID)
+			rootFolder, err := h.fileService.GetRootFolder(c.Request.Context(), userID)
 			if err != nil {
 				jsonInternalError(c, err)
 				return
@@ -383,7 +383,7 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 			}
 		}
 
-		result, err := h.fileService.UploadFile(userID, parentID, files)
+		result, err := h.fileService.UploadFile(c.Request.Context(), userID, parentID, files)
 		if err != nil {
 			if errors.Is(err, dao.ErrSkillManagedFile) {
 				common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "Not found")
@@ -406,7 +406,7 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 
 		parentID := req.ParentID
 		if parentID == "" {
-			rootFolder, err := h.fileService.GetRootFolder(userID)
+			rootFolder, err := h.fileService.GetRootFolder(c.Request.Context(), userID)
 			if err != nil {
 				jsonInternalError(c, err)
 				return
@@ -414,7 +414,7 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 			parentID = rootFolder["id"].(string)
 		}
 
-		result, err := h.fileService.CreateFolder(userID, req.Name, parentID, req.Type)
+		result, err := h.fileService.CreateFolder(c.Request.Context(), userID, req.Name, parentID, req.Type)
 		if err != nil {
 			if errors.Is(err, dao.ErrSkillManagedFile) {
 				common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "Not found")
@@ -523,7 +523,7 @@ func (h *FileHandler) MoveFiles(c *gin.Context) {
 		return
 	}
 
-	success, message := h.fileService.MoveFiles(user.ID, req.SrcFileIDs, req.DestFileID, req.NewName)
+	success, message := h.fileService.MoveFiles(c.Request.Context(), user.ID, req.SrcFileIDs, req.DestFileID, req.NewName)
 	if !success {
 		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, message)
 		return
@@ -556,7 +556,7 @@ func (h *FileHandler) Download(c *gin.Context) {
 	}
 
 	// Get file metadata and check permission
-	file, err := h.fileService.GetFileContent(userID, fileID)
+	file, err := h.fileService.GetFileContent(c.Request.Context(), userID, fileID)
 	if err != nil {
 		if errors.Is(err, dao.ErrSkillManagedFile) {
 			common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "Not found")
@@ -591,7 +591,7 @@ func (h *FileHandler) Download(c *gin.Context) {
 
 	// If blob is empty, try fallback via file2document
 	if len(blob) == 0 {
-		storageAddr, err := h.fileService.GetStorageAddress(fileID)
+		storageAddr, err := h.fileService.GetStorageAddress(c.Request.Context(), fileID)
 		if err != nil {
 			if errors.Is(err, dao.ErrSkillManagedFile) {
 				common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, "Not found")

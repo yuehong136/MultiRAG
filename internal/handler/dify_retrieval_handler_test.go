@@ -105,7 +105,7 @@ func (d *difyTestDependencies) Retrieval(_ context.Context, request *nlp.Retriev
 	d.request = request
 	return &nlp.RetrievalResult{Chunks: d.chunks}, d.searchErr
 }
-func (d *difyTestDependencies) GetByIDs(_ context.Context, ids []string) ([]*entity.Document, error) {
+func (d *difyTestDependencies) GetByIDs(_ context.Context, _ *gorm.DB, ids []string) ([]*entity.Document, error) {
 	d.calls = append(d.calls, "documents")
 	return d.documents, d.docError
 }

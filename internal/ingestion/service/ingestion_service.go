@@ -271,7 +271,7 @@ func (e *Ingestor) pollCancel(ctx context.Context, task *entity.IngestionTask, c
 }
 
 func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, record *entity.IngestionTask) error {
-	task, err := taskpkg.LoadFromIngestionTask(record)
+	task, err := taskpkg.LoadFromIngestionTask(ctx, record)
 	if err != nil {
 		return err
 	}

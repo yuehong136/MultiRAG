@@ -91,12 +91,12 @@ func NewTaskContextForScheduling(ctx context.Context, task *entity.IngestionTask
 
 // LoadFromIngestionTask loads the full task context from an IngestionTask.
 // It follows the FK chain: ingestion task → document → knowledgebase → tenant.
-func LoadFromIngestionTask(ingestionTask *entity.IngestionTask) (*TaskContext, error) {
+func LoadFromIngestionTask(ctx context.Context, ingestionTask *entity.IngestionTask) (*TaskContext, error) {
 
 	if ingestionTask == nil || ingestionTask.ID == "" || ingestionTask.DatasetID == "" || ingestionTask.UserID == "" || ingestionTask.DocumentID == "" || ingestionTask.DocumentID == CanvasDebugDocID {
 		return nil, fmt.Errorf("missing task document scope")
 	}
-	doc, err := dao.NewDocumentDAO().GetByID(ingestionTask.DocumentID)
+	doc, err := dao.NewDocumentDAO().GetByID(ctx, dao.DB, ingestionTask.DocumentID)
 	if err != nil || doc == nil || doc.KbID != ingestionTask.DatasetID || doc.Status == nil || *doc.Status != "1" {
 		return nil, fmt.Errorf("task document unavailable")
 	}
@@ -104,7 +104,7 @@ func LoadFromIngestionTask(ingestionTask *entity.IngestionTask) (*TaskContext, e
 	if err != nil {
 		return nil, err
 	}
-	tenant, err := dao.NewTenantDAO().GetByID(kb.TenantID)
+	tenant, err := dao.NewTenantDAO().GetByIDWithContext(ctx, kb.TenantID)
 	if err != nil || tenant == nil || tenant.Status == nil || *tenant.Status != "1" {
 		return nil, fmt.Errorf("task tenant unavailable")
 	}
@@ -146,18 +146,18 @@ func LoadFromIngestionTask(ingestionTask *entity.IngestionTask) (*TaskContext, e
 
 // Load loads the full task context following the FK chain: document → knowledgebase → tenant.
 // Kept for backward compatibility.
-func Load(docID string) (*TaskContext, error) {
-	doc, err := dao.NewDocumentDAO().GetByID(docID)
+func Load(ctx context.Context, docID string) (*TaskContext, error) {
+	doc, err := dao.NewDocumentDAO().GetByID(ctx, dao.DB, docID)
 	if err != nil || doc == nil {
 		return nil, fmt.Errorf("error when load document %s : %w", docID, err)
 	}
 
-	kb, err := dao.NewKnowledgebaseDAO().GetByID(doc.KbID)
+	kb, err := dao.NewKnowledgebaseDAO().GetByIDContext(ctx, doc.KbID)
 	if err != nil || kb == nil {
 		return nil, fmt.Errorf("error when load knowledgebase %s: %w", doc.KbID, err)
 	}
 
-	tenant, err := dao.NewTenantDAO().GetByID(kb.TenantID)
+	tenant, err := dao.NewTenantDAO().GetByIDWithContext(ctx, kb.TenantID)
 	if err != nil || tenant == nil {
 		return nil, fmt.Errorf("error when load tenant %s: %w", kb.TenantID, err)
 	}
@@ -175,23 +175,23 @@ func Load(docID string) (*TaskContext, error) {
 
 // LoadTaskContext loads the full task context following the FK chain: task → document → knowledgebase → tenant.
 // Kept for backward compatibility.
-func LoadTaskContext(taskID string) (*TaskContext, error) {
+func LoadTaskContext(ctx context.Context, taskID string) (*TaskContext, error) {
 	task, err := dao.NewTaskDAO().GetByID(taskID)
 	if err != nil {
 		return nil, fmt.Errorf("task %s: %w", taskID, err)
 	}
 
-	doc, err := dao.NewDocumentDAO().GetByID(task.DocID)
+	doc, err := dao.NewDocumentDAO().GetByID(ctx, dao.DB, task.DocID)
 	if err != nil || doc == nil {
 		return nil, fmt.Errorf("document %s for task %s: %w", task.DocID, taskID, err)
 	}
 
-	kb, err := dao.NewKnowledgebaseDAO().GetByID(doc.KbID)
+	kb, err := dao.NewKnowledgebaseDAO().GetByIDContext(ctx, doc.KbID)
 	if err != nil || kb == nil {
 		return nil, fmt.Errorf("knowledgebase %s for doc %s: %w", doc.KbID, doc.ID, err)
 	}
 
-	tenant, err := dao.NewTenantDAO().GetByID(kb.TenantID)
+	tenant, err := dao.NewTenantDAO().GetByIDWithContext(ctx, kb.TenantID)
 	if err != nil || tenant == nil {
 		return nil, fmt.Errorf("tenant %s for kb %s: %w", kb.TenantID, kb.ID, err)
 	}

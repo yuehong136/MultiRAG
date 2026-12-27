@@ -19,6 +19,7 @@ package nlp
 import (
 	"context"
 	"fmt"
+	"gorm.io/gorm"
 	"math"
 	"slices"
 	"sort"
@@ -44,7 +45,7 @@ type RetrievalService struct {
 }
 
 type documentReader interface {
-	GetByIDs(context.Context, []string) ([]*entity.Document, error)
+	GetByIDs(context.Context, *gorm.DB, []string) ([]*entity.Document, error)
 }
 
 type knowledgebaseReader interface {
@@ -922,7 +923,7 @@ func (s *RetrievalService) pruneDeletedChunks(ctx context.Context, result *Retri
 		if s.documentDAO == nil {
 			return nil, fmt.Errorf("document reader is not initialized")
 		}
-		docs, err := s.documentDAO.GetByIDs(ctx, docIDs)
+		docs, err := s.documentDAO.GetByIDs(ctx, dao.DB, docIDs)
 		if err != nil {
 			return nil, fmt.Errorf("document existence lookup: %w", err)
 		}

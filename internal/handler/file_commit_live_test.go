@@ -251,7 +251,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 	}
 	working := *ordinary.Location
 	files := filesvc.NewFileService()
-	if ok, message := files.MoveFiles(cfg.Tenant, []string{ordinaryID}, live.ParentID, ""); !ok {
+	if ok, message := files.MoveFiles(t.Context(), cfg.Tenant, []string{ordinaryID}, live.ParentID, ""); !ok {
 		t.Fatal(message)
 	}
 	if ok, message := files.DeleteFiles(ctx, cfg.Tenant, []string{ordinaryID}); !ok {

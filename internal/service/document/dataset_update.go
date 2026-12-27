@@ -88,7 +88,7 @@ type UpdateDatasetDocumentResponse struct {
 	UpdateDate      *time.Time             `json:"update_date,omitempty"`
 }
 
-func (s *DocumentService) validateDatasetDocumentUpdate(tx *gorm.DB, doc *entity.Document, req *UpdateDatasetDocumentRequest, present map[string]bool) (common.ErrorCode, error) {
+func (s *DocumentService) validateDatasetDocumentUpdate(ctx context.Context, tx *gorm.DB, doc *entity.Document, req *UpdateDatasetDocumentRequest, present map[string]bool) (common.ErrorCode, error) {
 	if req == nil {
 		return common.CodeDataError, errors.New("Invalid request payload")
 	}
@@ -157,7 +157,7 @@ func (s *DocumentService) validateDatasetDocumentUpdate(tx *gorm.DB, doc *entity
 		}
 	}
 	if present["name"] && req.Name != nil {
-		if err := s.validateDocumentName(tx, doc, *req.Name); err != nil {
+		if err := s.validateDocumentName(ctx, tx, doc, *req.Name); err != nil {
 			return common.CodeDataError, err
 		}
 	}
@@ -171,7 +171,7 @@ func (s *DocumentService) validateDatasetDocumentUpdate(tx *gorm.DB, doc *entity
 	return common.CodeSuccess, nil
 }
 
-func (s *DocumentService) validateDocumentName(tx *gorm.DB, doc *entity.Document, newName string) error {
+func (s *DocumentService) validateDocumentName(ctx context.Context, tx *gorm.DB, doc *entity.Document, newName string) error {
 	if strings.TrimSpace(newName) == "" {
 		return errors.New("File name can't be empty.")
 	}
@@ -188,7 +188,7 @@ func (s *DocumentService) validateDocumentName(tx *gorm.DB, doc *entity.Document
 		return errors.New("The extension of file can't be changed")
 	}
 
-	docs, err := s.documentDAO.GetByNameAndKBID(tx, newName, doc.KbID)
+	docs, err := s.documentDAO.GetByNameAndKBID(ctx, tx, newName, doc.KbID)
 	if err != nil {
 		return err
 	}
@@ -314,7 +314,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 		if err != nil {
 			return err
 		}
-		doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(tx, documentID, datasetID)
+		doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(ctx, tx, documentID, datasetID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			code = common.CodeDataError
 			return errors.New("The dataset doesn't own the document.")
@@ -322,7 +322,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 		if err != nil {
 			return err
 		}
-		if validationCode, err := s.validateDatasetDocumentUpdate(tx, doc, req, present); err != nil {
+		if validationCode, err := s.validateDatasetDocumentUpdate(ctx, tx, doc, req, present); err != nil {
 			code = validationCode
 			return err
 		}
@@ -416,7 +416,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 				return err
 			}
 		}
-		updatedDoc, err := s.documentDAO.GetByDocumentIDAndDatasetID(tx, doc.ID, kb.ID)
+		updatedDoc, err := s.documentDAO.GetByDocumentIDAndDatasetID(ctx, tx, doc.ID, kb.ID)
 		if err != nil {
 			return err
 		}

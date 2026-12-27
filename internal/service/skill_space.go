@@ -71,12 +71,12 @@ type UpdateSpaceRequest struct {
 }
 
 // EnsureSkillsFolder gets or creates the skills folder for a tenant
-func (s *SkillSpaceService) EnsureSkillsFolder(tenantID string) (string, error) {
-	root, err := s.fileDAO.GetRootFolder(tenantID)
+func (s *SkillSpaceService) EnsureSkillsFolder(ctx context.Context, tenantID string) (string, error) {
+	root, err := s.fileDAO.GetRootFolder(ctx, dao.DB, tenantID)
 	if err != nil {
 		return "", err
 	}
-	folder, err := s.fileDAO.InitSkillsFolder(root.ID, tenantID)
+	folder, err := s.fileDAO.InitSkillsFolder(ctx, dao.DB, root.ID, tenantID)
 	if err != nil {
 		return "", err
 	}
@@ -84,7 +84,7 @@ func (s *SkillSpaceService) EnsureSkillsFolder(tenantID string) (string, error) 
 }
 
 // CreateSpace creates a new skills space with associated folder
-func (s *SkillSpaceService) CreateSpace(req *CreateSpaceRequest) (map[string]interface{}, common.ErrorCode, error) {
+func (s *SkillSpaceService) CreateSpace(ctx context.Context, req *CreateSpaceRequest) (map[string]interface{}, common.ErrorCode, error) {
 	// Validate name
 	if req.Name == "" {
 		return nil, common.CodeDataError, fmt.Errorf("space name is required")
@@ -122,14 +122,14 @@ func (s *SkillSpaceService) CreateSpace(req *CreateSpaceRequest) (map[string]int
 	}
 
 	// Get skills folder ID
-	skillsFolderID, err := s.EnsureSkillsFolder(req.TenantID)
+	skillsFolderID, err := s.EnsureSkillsFolder(ctx, req.TenantID)
 	if err != nil {
 		common.Error("Failed to get skills folder ID", err)
 		return nil, common.CodeOperatingError, err
 	}
 
 	// Never destroy a pre-existing folder while creating a space.
-	for _, f := range s.fileDAO.Query(req.Name, skillsFolderID, req.TenantID) {
+	for _, f := range s.fileDAO.Query(ctx, dao.DB, req.Name, skillsFolderID, req.TenantID) {
 		if f.TenantID == req.TenantID && f.Name == req.Name {
 			return nil, common.CodeDataError, fmt.Errorf("space folder already exists")
 		}
@@ -151,7 +151,7 @@ func (s *SkillSpaceService) CreateSpace(req *CreateSpaceRequest) (map[string]int
 		SourceType: "skill_space_core",
 	}
 
-	if err := s.fileDAO.Create(folder); err != nil {
+	if err := s.fileDAO.Create(ctx, dao.DB, folder); err != nil {
 		common.Error("Failed to create space folder", err)
 		return nil, common.CodeOperatingError, fmt.Errorf("failed to create space folder: %w", err)
 	}
@@ -172,14 +172,14 @@ func (s *SkillSpaceService) CreateSpace(req *CreateSpaceRequest) (map[string]int
 	if err := s.spaceDAO.Create(space); err != nil {
 		// Rollback: delete the created folder
 		common.Error("Failed to create space in database", err)
-		s.fileDAO.DeleteByIDs([]string{folderID})
+		s.fileDAO.DeleteByIDs(ctx, dao.DB, []string{folderID})
 		return nil, common.CodeOperatingError, fmt.Errorf("failed to create space: %w", err)
 	}
 
 	// Create default search config for this space
 	defaultEmbdID := req.EmbdID
 	if defaultEmbdID == "" {
-		tenant, err := s.tenantDAO.GetByID(req.TenantID)
+		tenant, err := s.tenantDAO.GetByIDWithContext(ctx, req.TenantID)
 		if err == nil && tenant != nil && tenant.EmbdID != "" {
 			defaultEmbdID = tenant.EmbdID
 			common.Info("Using tenant default embedding model", zap.String("tenantID", req.TenantID), zap.String("embdID", defaultEmbdID))
@@ -240,7 +240,7 @@ func (s *SkillSpaceService) GetSpace(spaceID, tenantID string) (map[string]inter
 }
 
 // UpdateSpace updates a skills space
-func (s *SkillSpaceService) UpdateSpace(spaceID string, tenantID string, req *UpdateSpaceRequest) (map[string]interface{}, common.ErrorCode, error) {
+func (s *SkillSpaceService) UpdateSpace(ctx context.Context, spaceID string, tenantID string, req *UpdateSpaceRequest) (map[string]interface{}, common.ErrorCode, error) {
 	space, err := s.spaceDAO.GetByID(spaceID)
 	if err != nil {
 		return nil, common.CodeDataError, fmt.Errorf("space not found")
@@ -270,7 +270,7 @@ func (s *SkillSpaceService) UpdateSpace(spaceID string, tenantID string, req *Up
 		}
 
 		// Update folder name as well - if this fails, rollback space name
-		if err := s.fileDAO.UpdateByID(space.FolderID, map[string]interface{}{"name": req.Name}); err != nil {
+		if err := s.fileDAO.UpdateByID(ctx, dao.DB, space.FolderID, map[string]interface{}{"name": req.Name}); err != nil {
 			common.Error("Failed to update folder name, rolling back space name", err)
 			// Rollback space name
 			if rollbackErr := s.spaceDAO.UpdateByID(spaceID, map[string]interface{}{"name": originalName}); rollbackErr != nil {
@@ -400,9 +400,9 @@ func (s *SkillSpaceService) asyncDeleteSpace(spaceID, folderID, tenantID string,
 }
 
 // deleteFolderRecursive recursively deletes a folder and all its contents
-func (s *SkillSpaceService) deleteFolderRecursive(folderID string) error {
+func (s *SkillSpaceService) deleteFolderRecursive(ctx context.Context, folderID string) error {
 	// Get all children
-	children, err := s.fileDAO.ListByParentID(folderID)
+	children, err := s.fileDAO.ListByParentID(ctx, dao.DB, folderID)
 	if err != nil {
 		common.Error(fmt.Sprintf("Failed to list children for folder %s", folderID), err)
 		return err
@@ -415,7 +415,7 @@ func (s *SkillSpaceService) deleteFolderRecursive(folderID string) error {
 	for _, child := range children {
 		if child.Type == "folder" {
 			common.Debug("Recursively deleting child folder", zap.String("folder_id", child.ID), zap.String("folder_name", child.Name))
-			if err := s.deleteFolderRecursive(child.ID); err != nil {
+			if err := s.deleteFolderRecursive(ctx, child.ID); err != nil {
 				common.Warn("Failed to delete child folder", zap.String("folder_id", child.ID), zap.Error(err))
 			}
 		} else {
@@ -428,7 +428,7 @@ func (s *SkillSpaceService) deleteFolderRecursive(folderID string) error {
 	// Delete all non-folder files in batch
 	if len(fileIDs) > 0 {
 		common.Info("Deleting files in folder", zap.String("folder_id", folderID), zap.Int("file_count", len(fileIDs)))
-		if _, err := s.fileDAO.DeleteByIDs(fileIDs); err != nil {
+		if _, err := s.fileDAO.DeleteByIDs(ctx, dao.DB, fileIDs); err != nil {
 			common.Warn("Failed to delete files in folder", zap.String("folder_id", folderID), zap.Strings("file_ids", fileIDs), zap.Error(err))
 			// Continue to delete folder even if file deletion fails
 		}
@@ -436,7 +436,7 @@ func (s *SkillSpaceService) deleteFolderRecursive(folderID string) error {
 
 	// Delete the folder itself
 	common.Info("Deleting folder", zap.String("folder_id", folderID))
-	_, err = s.fileDAO.DeleteByIDs([]string{folderID})
+	_, err = s.fileDAO.DeleteByIDs(ctx, dao.DB, []string{folderID})
 	if err != nil {
 		common.Error(fmt.Sprintf("Failed to delete folder %s", folderID), err)
 	}

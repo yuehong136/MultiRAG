@@ -27,7 +27,7 @@ func (s *DatasetService) GetIngestionSummary(ctx context.Context, datasetID, use
 	if err != nil {
 		return nil, err
 	}
-	status, err := s.documentDAO.GetParsingStatusByKBIDs(ctx, []string{datasetID})
+	status, err := s.documentDAO.GetParsingStatusByKBIDs(ctx, dao.DB, []string{datasetID})
 	if err != nil {
 		return nil, err
 	}

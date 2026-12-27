@@ -198,19 +198,19 @@ func (s *IngestionTaskService) RemoveMany(ctx context.Context, tasks []string, o
 	return deletedTasks, nil
 }
 
-func (s *IngestionTaskService) ListAllForAdmin() ([]map[string]interface{}, error) {
-	tasks, err := s.ingestionTaskDAO.GetAllTasks(0, 0)
+func (s *IngestionTaskService) ListAllForAdmin(ctx context.Context) ([]map[string]interface{}, error) {
+	tasks, err := s.ingestionTaskDAO.GetAllTasks(ctx, dao.DB, 0, 0)
 	if err != nil {
 		return nil, err
 	}
 	rows := make([]map[string]interface{}, 0, len(tasks))
 	for _, task := range tasks {
-		user, err := s.userDAO.GetByTenantID(task.UserID)
+		user, err := s.userDAO.GetByTenantIDWithContext(ctx, task.UserID)
 		if err != nil {
 			return nil, err
 		}
 		row := map[string]any{"id": task.ID, "user_id": task.UserID, "user": user.Email, "document_id": task.DocumentID, "status": task.Status}
-		count, step, err := taskCounters(dao.DB, task)
+		count, step, err := taskCounters(dao.DB.WithContext(ctx), task)
 		if err != nil {
 			return nil, err
 		}
@@ -222,7 +222,7 @@ func (s *IngestionTaskService) ListAllForAdmin() ([]map[string]interface{}, erro
 		}
 		row["component_total"] = task.ComponentTotal
 		if task.ComponentTotal > 0 {
-			agg, err := s.ingestionTaskLogDAO.AggregateProgress(task.ID, task.AttemptID, task.ComponentTotal)
+			agg, err := s.ingestionTaskLogDAO.AggregateProgress(ctx, dao.DB, task.ID, task.AttemptID, task.ComponentTotal)
 			if err != nil {
 				return nil, err
 			}
@@ -445,11 +445,11 @@ func (s *IngestionTaskService) enqueueTask(taskID, datasetID, attemptID string) 
 	})
 }
 
-func (s *IngestionTaskService) UpdateComponentTotal(taskID, attemptID string, total int) error {
-	return s.ingestionTaskDAO.UpdateComponentTotal(taskID, attemptID, total)
+func (s *IngestionTaskService) UpdateComponentTotal(ctx context.Context, taskID, attemptID string, total int) error {
+	return s.ingestionTaskDAO.UpdateComponentTotal(ctx, dao.DB, taskID, attemptID, total)
 }
-func (s *IngestionTaskService) RecordComponentProgress(taskID, docID, attemptID string, total, index int, component string, phase int, msg string) error {
-	if err := s.ingestionTaskLogDAO.Create(&entity.IngestionTaskLog{
+func (s *IngestionTaskService) RecordComponentProgress(ctx context.Context, taskID, docID, attemptID string, total, index int, component string, phase int, msg string) error {
+	if err := s.ingestionTaskLogDAO.Create(ctx, dao.DB, &entity.IngestionTaskLog{
 		TaskID: taskID, AttemptID: attemptID, Checkpoint: entity.JSONMap{}, ComponentIndex: index, Phase: phase, Component: component, Message: msg,
 	}); err != nil {
 		return err
@@ -457,7 +457,7 @@ func (s *IngestionTaskService) RecordComponentProgress(taskID, docID, attemptID 
 	if docID == "" || total <= 0 {
 		return nil
 	}
-	return s.ingestionTaskLogDAO.MirrorProgress(taskID, docID, attemptID, total, msg)
+	return s.ingestionTaskLogDAO.MirrorProgress(ctx, dao.DB, taskID, docID, attemptID, total, msg)
 }
 
 // CancelRequested only observes the original attempt. A replacement or

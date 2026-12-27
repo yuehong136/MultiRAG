@@ -3,6 +3,7 @@ package nlp
 import (
 	"context"
 	"errors"
+	"gorm.io/gorm"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -21,7 +22,7 @@ type retrievalDocumentReader struct {
 	calls [][]string
 }
 
-func (r *retrievalDocumentReader) GetByIDs(ctx context.Context, ids []string) ([]*entity.Document, error) {
+func (r *retrievalDocumentReader) GetByIDs(ctx context.Context, _ *gorm.DB, ids []string) ([]*entity.Document, error) {
 	r.calls = append(r.calls, append([]string(nil), ids...))
 	if err := ctx.Err(); err != nil {
 		return nil, err
