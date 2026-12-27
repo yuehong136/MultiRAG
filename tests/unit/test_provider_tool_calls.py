@@ -152,3 +152,23 @@ async def test_spark_uses_x2_only_for_default_tool_requests(name: str, base: str
         model.client.close()
     with pytest.raises(ValueError, match="Spark"):
         ChatModel["XunFei Spark"](json.dumps({"spark_api_secret": "private"}), name, base)
+
+
+@pytest.mark.parametrize(
+    ("base", "expected"),
+    [
+        (None, "https://api.mistral.ai/v1"),
+        ("", "https://api.mistral.ai/v1"),
+        ("http://127.0.0.1:1/private", "http://127.0.0.1:1/private/v1"),
+        ("http://127.0.0.1:1/private/v1/", "http://127.0.0.1:1/private/v1"),
+    ],
+)
+async def test_mistral_routes_tools_and_native_chat_to_selected_endpoint(monkeypatch: pytest.MonkeyPatch, base: str | None, expected: str) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://unrelated.invalid/v1")
+    model = ChatModel["Mistral"]("fixture", "codestral-latest", base)
+    try:
+        assert str(model._tool_client().base_url).rstrip("/") == expected
+        assert model.client._endpoint.rstrip("/") + "/v1" == expected
+    finally:
+        await model.async_client.close()
+        model.client._client.close()
