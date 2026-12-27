@@ -2331,7 +2331,8 @@
                     "llm_name": "nvidia/nemotron-mini-4b-instruct",
                     "tags": "LLM,CHAT,8K",
                     "max_tokens": 8192,
-                    "mdl_type": "chat"
+                    "mdl_type": "chat",
+                    "is_tools": true
                 },
                 {
                     "llm_name": "nvidia/nemotron-nano-12b-v2-vl",
@@ -3178,7 +3179,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "hy3-preview",
@@ -3186,7 +3187,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "kimi-k3",
@@ -3194,7 +3195,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "kimi-k2.7-code-highspeed",
@@ -3202,7 +3203,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "kimi-k2.7-code",
@@ -3210,7 +3211,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "glm-5.2",
@@ -3218,7 +3219,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "minimax-m3",
@@ -3226,7 +3227,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "deepseek-v4-flash-202605",
@@ -3234,7 +3235,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "deepseek-v4-pro-202606",
@@ -3242,7 +3243,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "deepseek-v4-pro",
@@ -3250,7 +3251,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "deepseek-v4-flash",
@@ -3258,7 +3259,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "hy-mt2-pro",
@@ -3266,7 +3267,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "hy-mt2-plus",
@@ -3274,7 +3275,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "hy-mt2-lite",
@@ -3282,7 +3283,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "hy-role",
@@ -3290,7 +3291,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "hunyuan-role-latest",
@@ -3298,7 +3299,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "qwen3.5-flash",
@@ -3306,7 +3307,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "qwen3.5-plus",
@@ -3314,7 +3315,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "glm-5.1",
@@ -3322,7 +3323,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "glm-5",
@@ -3330,7 +3331,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "glm-5-turbo",
@@ -3338,7 +3339,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "kimi-k2.6",
@@ -3346,7 +3347,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "kimi-k2.5",
@@ -3354,7 +3355,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "minimax-m2.7",
@@ -3362,7 +3363,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "minimax-m2.5",
@@ -3370,7 +3371,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "deepseek-v3.2",
@@ -3378,7 +3379,7 @@
                     "mdl_type": [
                         "chat"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "glm-5v-turbo",
@@ -3387,7 +3388,7 @@
                         "chat",
                         "image2text"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "hy-vision-2.0-instruct",
@@ -3396,7 +3397,7 @@
                         "chat",
                         "image2text"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "youtu-vita",
@@ -3405,7 +3406,7 @@
                         "chat",
                         "image2text"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "hunyuan-t1-vision-20250916",
@@ -3414,7 +3415,7 @@
                         "chat",
                         "image2text"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "hunyuan-turbos-vision-video-20250728",
@@ -3423,7 +3424,7 @@
                         "chat",
                         "image2text"
                     ],
-                    "is_tools": false
+                    "is_tools": true
                 },
                 {
                     "llm_name": "kinfra-text-embedding-0.6b",
@@ -3507,6 +3508,12 @@
                     "max_tokens": 131072,
                     "mdl_type": "chat",
                     "is_tools": false
+                },
+                {
+                    "llm_name": "spark-x",
+                    "max_tokens": 134144,
+                    "mdl_type": "chat",
+                    "is_tools": true
                 }
             ]
         },
@@ -5165,6 +5172,72 @@
                     "llm_name": "qwen3-30b-a3b-instruct-2507",
                     "tags": "LLM,CHAT",
                     "max_tokens": 0,
+                    "mdl_type": "chat",
+                    "is_tools": true
+                }
+            ]
+        },
+        {
+            "name": "OrcaRouter",
+            "logo": "",
+            "tags": "LLM,CHAT",
+            "status": "1",
+            "url": "https://api.orcarouter.ai/v1",
+            "llm": [
+                {
+                    "llm_name": "orcarouter/auto",
+                    "max_tokens": 128000,
+                    "mdl_type": "chat",
+                    "is_tools": true
+                }
+            ]
+        },
+        {
+            "name": "TokenHub",
+            "logo": "",
+            "tags": "LLM,CHAT",
+            "status": "1",
+            "url": "https://aitok.cc/v1",
+            "llm": [
+                {
+                    "llm_name": "gpt-4o-mini",
+                    "max_tokens": 128000,
+                    "mdl_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "gpt-4o",
+                    "max_tokens": 128000,
+                    "mdl_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "gpt-4",
+                    "max_tokens": 8191,
+                    "mdl_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "gpt-4-turbo",
+                    "max_tokens": 8191,
+                    "mdl_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "claude-3-5-sonnet",
+                    "max_tokens": 8192,
+                    "mdl_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "gemini-1.5-pro",
+                    "max_tokens": 1048576,
+                    "mdl_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "gemini-1.5-flash",
+                    "max_tokens": 1048576,
                     "mdl_type": "chat",
                     "is_tools": true
                 }

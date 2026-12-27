@@ -850,6 +850,9 @@ class Base(_AsyncToolChat):
         logging.error("Model request failed code=%s", error_code)
         return msg
 
+    def _tool_client(self) -> AsyncOpenAI:
+        return self.async_client
+
     @asynccontextmanager
     async def _tool_response(self, history: list[dict[str, Any]], conf: dict[str, Any], *, stream: bool, allow_tools: bool, chat_template_kwargs: dict[str, Any] | None) -> AsyncIterator[Any]:
         options = _chat_template_request_options({**conf, "chat_template_kwargs": chat_template_kwargs})
@@ -857,7 +860,7 @@ class Base(_AsyncToolChat):
             options["stream"] = True
         if allow_tools:
             options.update(tools=self.tools, tool_choice="auto")
-        response = await self.async_client.chat.completions.create(model=self.model_name, messages=history, **options)
+        response = await self._tool_client().chat.completions.create(model=self.model_name, messages=history, **options)
         if stream:
             async with response:
                 yield response
@@ -1425,9 +1428,24 @@ class ReplicateChat(Base):
 class SparkChat(Base):
     _FACTORY_NAME = "XunFei Spark"
 
-    def __init__(self, key, model_name, base_url="https://spark-api-open.xf-yun.com/v1", **kwargs):
-        if not base_url:
-            base_url = "https://spark-api-open.xf-yun.com/v1"
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        if key.lstrip().startswith("{"):
+            try:
+                payload = json.loads(key)
+            except ValueError:
+                raise ValueError("Invalid Spark credential bundle") from None
+            key = payload.get("spark_api_password") if isinstance(payload, dict) else None
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("Spark requires an API password")
+        key = key.strip()
+        default = "https://spark-api-open.xf-yun.com/v1"
+        base_url = (base_url or default).rstrip("/")
+        self._use_x2_for_tools = model_name == "spark-x" and base_url == default
+        if model_name == "spark-x":
+            if base_url == default:
+                base_url = "https://spark-api-open.xf-yun.com/v2"
+            super().__init__(key, model_name, base_url, **kwargs)
+            return
         model2version = {
             "Spark-Max": "generalv3.5",
             "Spark-Max-32K": "max-32k",
@@ -1443,6 +1461,13 @@ class SparkChat(Base):
         else:
             model_version = model_name
         super().__init__(key, model_version, base_url, **kwargs)
+
+    def _tool_client(self) -> AsyncOpenAI:
+        # X1.5 and X2 share the same model name. Keep explicitly configured
+        # endpoints and non-tool calls on the exact transport the user selected.
+        if self._use_x2_for_tools:
+            return self.async_client.with_options(base_url="https://spark-api-open.xf-yun.com/x2")
+        return self.async_client
 
 
 class GoogleChat(Base):
@@ -1812,6 +1837,8 @@ class LiteLLMBase(_AsyncToolChat):
         "CometAPI",
         "SILICONFLOW",
         "OpenRouter",
+        "OrcaRouter",
+        "TokenHub",
         "StepFun",
         "PPIO",
         "PerfXCloud",
@@ -2017,6 +2044,12 @@ class LiteLLMBase(_AsyncToolChat):
     @asynccontextmanager
     async def _tool_response(self, history: list[dict[str, Any]], conf: dict[str, Any], *, stream: bool, allow_tools: bool, chat_template_kwargs: dict[str, Any] | None) -> AsyncIterator[Any]:
         options = self._construct_completion_args(history=history, stream=stream, tools=allow_tools, **{**conf, "chat_template_kwargs": chat_template_kwargs})
+        if stream and self.provider == SupportedLiteLLMProvider.Cohere and not self.model_name.startswith("cohere_chat/v1/"):
+            from core.llm.cohere_tools import stream_tools
+
+            async with stream_tools(options, self.timeout) as response:
+                yield response
+            return
         async with self._completion(options) as response:
             yield response
 
@@ -2047,7 +2080,21 @@ class LiteLLMBase(_AsyncToolChat):
             if self.provider in {SupportedLiteLLMProvider.Tongyi_Qianwen, SupportedLiteLLMProvider.Dashscope}:
                 choice = _aliyun_tool_choice(self.model_name, history, kwargs.get("tool_choice"))
             completion_args.update(tools=self.tools, tool_choice=choice)
-        if self.provider in FACTORY_DEFAULT_BASE_URL:
+        # Native LiteLLM integrations do not need a default override. Never
+        # discard a selected instance's endpoint when replaying its tool turn.
+        if self.provider in FACTORY_DEFAULT_BASE_URL or (
+            self.base_url
+            and self.provider
+            in {
+                SupportedLiteLLMProvider.DeepInfra,
+                SupportedLiteLLMProvider.Groq,
+                SupportedLiteLLMProvider.Nvidia,
+                SupportedLiteLLMProvider.TogetherAI,
+                SupportedLiteLLMProvider.xAI,
+                SupportedLiteLLMProvider.Cohere,
+                SupportedLiteLLMProvider.Gemini,
+            }
+        ):
             completion_args.update({"api_base": self.base_url})
         elif self.provider == SupportedLiteLLMProvider.Bedrock:
             import boto3

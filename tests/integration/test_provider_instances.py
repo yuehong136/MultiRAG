@@ -3286,3 +3286,79 @@ def test_hunyuan_probes_use_the_selected_instance_without_inventory(http: tuple[
             assert saved.status_code == 200 and saved.json()["data"]["verified"] is True, saved.text
             assert calls[-2:] == [("/edge/v1" + route, name)] * 2 and not failures
         assert len(calls) == 5
+
+
+@pytest.mark.parametrize(("provider", "name"), [("TokenHub", "gpt-4o-mini"), ("OrcaRouter", "orcarouter/auto"), ("XunFei Spark", "spark-x"), ("Tencent Hunyuan", "hy3")])
+def test_tool_provider_instances_keep_endpoint_and_model_identity(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, provider: str, name: str) -> None:
+    from urllib.parse import quote
+
+    from api.utils.api_utils import async_current_user
+    from common.app_config import get_factory_llm_infos
+
+    client, owner, engine, _ = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    use_owned_provider_probe(monkeypatch, ResourceJournal("tool-model-probe"))
+    calls: list[tuple[str, str, bool]] = []
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((self.path, payload["model"], self.headers.get("Authorization") == "Bearer fixture-model" and not payload.get("tools")))
+            reply = {
+                "id": "probe",
+                "object": "chat.completion",
+                "created": 1,
+                "model": name,
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+            }
+            data = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    other = uuid4().hex
+    with Session(engine) as db:
+        db.add(tenant(other))
+        db.commit()
+    endpoint = f"/api/v1/providers/{quote(provider)}/instances"
+    with registered_provider(Provider, "chat-tool-identity") as base:
+        ids: list[str] = []
+        for instance_name in ("primary", "secondary"):
+            url = f"{base}/{instance_name}/v1"
+            credential = json.dumps({"spark_api_password": "fixture-model", "spark_api_secret": "not-for-chat"}) if provider == "XunFei Spark" else "fixture-model"
+            payload = {"api_key": credential, "base_url": url, "instance_name": instance_name, "model_ids": [name]}
+            created = client.post(endpoint, json=payload)
+            assert created.status_code == 200 and "fixture-model" not in created.text and "not-for-chat" not in created.text, created.text
+            path = f"{endpoint}/{instance_name}"
+            listing = client.get(path + "/models")
+            assert listing.status_code == 200 and "fixture-model" not in listing.text
+            (model,) = listing.json()["data"]["items"]
+            assert model["name"] == name and model["is_tools"] is True
+            ref = model["id"]
+            assert ref not in ids
+            ids.append(ref)
+            with Session(engine) as db:
+                config = get_model_config_by_id(db, ref, tenant_id=owner, model_type="chat")
+                assert config["is_tools"] is True and config["llm_name"] == name and config["llm_factory"] == provider and config["api_base"] == url
+                saved = db.get(TenantModel, ref)
+                assert saved is not None and saved.extra["verify"] == "success"
+                instance = db.get(TenantModelInstance, saved.instance_id)
+                assert instance is not None and instance.base_url == url and instance.instance_name == instance_name
+                with pytest.raises(LookupError):
+                    get_model_config_by_id(db, ref, tenant_id=other, model_type="chat")
+            with monkeypatch.context() as denied:
+                denied.setitem(client.app.dependency_overrides, async_current_user, lambda: SimpleNamespace(id=other))
+                assert client.get(path + "/connection", params={"model_id": ref}).status_code == 404
+            assert len(calls) == len(ids) * 2 - 1
+            result = client.get(path + "/connection", params={"model_id": ref})
+            assert result.status_code == 200 and result.json()["data"]["verified"] is True, result.text
+            assert calls[-2:] == [(f"/{instance_name}/v1/chat/completions", name, True)] * 2
+        assert len(calls) == 4
+        assert client.get(endpoint + "/primary/connection", params={"model_id": ids[1]}).status_code >= 400
+        assert len(calls) == 4
