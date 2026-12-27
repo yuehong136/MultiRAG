@@ -1689,23 +1689,37 @@ func configuredBuiltinEmbedding(name, instance string, modelType entity.ModelTyp
 	return driver, endpoint, err
 }
 
-// A configured tenant default need not have a legacy enrollment. A disabled
-// or conflicting enrollment is still authoritative, even for that default.
 func checkBuiltinEnrollment(db *gorm.DB, tenantID, name string, allowUnregistered bool) error {
+	_, err := builtinEnrollment(db, tenantID, name, allowUnregistered)
+	return err
+}
+
+// The tenant's configured default can use a shared TEI endpoint without a
+// numeric registration. A disabled or conflicting enrollment remains binding.
+func builtinEnrollment(db *gorm.DB, tenantID, name string, allowUnregistered bool) (*entity.TenantLLM, error) {
 	var bindings []entity.TenantLLM
-	if err := db.Select("status", "mdl_type").Where("tenant_id = ? AND llm_factory = ? AND llm_name = ?", tenantID, "Builtin", name).Limit(2).Find(&bindings).Error; err != nil {
-		return err
+	if err := db.Select("id", "status", "mdl_type").Where("tenant_id = ? AND llm_factory = ? AND llm_name = ?", tenantID, "Builtin", name).Limit(2).Find(&bindings).Error; err != nil {
+		return nil, err
 	}
 	if len(bindings) == 0 && allowUnregistered {
-		return nil
+		return nil, nil
 	}
 	if len(bindings) != 1 || bindings[0].ModelType == nil || *bindings[0].ModelType != entity.ModelTypeEmbedding.String() {
-		return gorm.ErrRecordNotFound
+		return nil, gorm.ErrRecordNotFound
 	}
 	if bindings[0].Status != "1" {
-		return errModelDisabled
+		return nil, errModelDisabled
 	}
-	return nil
+	return &bindings[0], nil
+}
+
+func tenantBuiltinEmbedding(db *gorm.DB, tenantID, name string) (*entity.TenantLLM, error) {
+	var tenant entity.Tenant
+	if err := db.Session(&gorm.Session{}).Where("id = ? AND status = ?", tenantID, "1").First(&tenant).Error; err != nil {
+		return nil, err
+	}
+	defaultName, configured := builtinEmbeddingName(tenant.EmbdID)
+	return builtinEnrollment(db, tenantID, name, tenant.TenantEmbdID == nil && configured && name == defaultName)
 }
 
 func (m *ModelProviderService) getBuiltinModelConfig(ctx context.Context, tenantID, name, instance string, modelType entity.ModelType, identity *EmbeddingModelIdentity) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
@@ -1713,13 +1727,7 @@ func (m *ModelProviderService) getBuiltinModelConfig(ctx context.Context, tenant
 	if err != nil {
 		return nil, "", nil, err
 	}
-	db := dao.DB.WithContext(ctx)
-	var tenant entity.Tenant
-	if err := db.Where("id = ? AND status = ?", tenantID, "1").First(&tenant).Error; err != nil {
-		return nil, "", nil, err
-	}
-	defaultName, configured := builtinEmbeddingName(tenant.EmbdID)
-	if err := checkBuiltinEnrollment(db, tenantID, name, tenant.TenantEmbdID == nil && configured && name == defaultName); err != nil {
+	if _, err := tenantBuiltinEmbedding(dao.DB.WithContext(ctx), tenantID, name); err != nil {
 		return nil, "", nil, err
 	}
 	if identity != nil {

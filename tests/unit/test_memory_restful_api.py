@@ -9,7 +9,6 @@
 add_message 已于 11.11 转换（tests 见 test_memory_add_message_route.py）。
 """
 
-import sys
 import threading
 from typing import Any
 
@@ -37,10 +36,6 @@ def _assert_sync_facade(records, *, off_loop=None):
             assert r["off_loop"] is off_loop
 
 
-def _route_module():
-    return sys.modules["api.apps.restful_apis.memory"]
-
-
 _CREATE_BODY = {"name": "mem-1", "memory_type": ["raw"], "embd_id": "e" * 32, "llm_id": "f" * 32}
 
 
@@ -58,7 +53,7 @@ def test_memory_create_uses_sync_facade(client, monkeypatch):
         assert strict is True
         return dict(params, tenant_llm_id="f" * 32)
 
-    monkeypatch.setattr(_route_module(), "ensure_tenant_model_id_for_params", _ensure)
+    monkeypatch.setattr(memory_api_service, "ensure_tenant_model_id_for_params", _ensure)
 
     def _create(s, tenant_id, memory_info):
         _record(records, s)
@@ -76,7 +71,7 @@ def test_memory_create_uses_sync_facade(client, monkeypatch):
 
 
 def test_memory_create_argument_error_envelope(client, monkeypatch):
-    monkeypatch.setattr(_route_module(), "ensure_tenant_model_id_for_params", lambda s, t, p, **kwargs: p)
+    monkeypatch.setattr(memory_api_service, "ensure_tenant_model_id_for_params", lambda s, t, p, **kwargs: p)
 
     def _create(s, tenant_id, memory_info):
         raise ArgumentException("Memory name cannot be empty or whitespace.")
@@ -98,7 +93,7 @@ def test_memory_create_rejects_unresolved_chat_model(client, monkeypatch):
     def _create(*_args):
         raise AssertionError("create_memory must not run")
 
-    monkeypatch.setattr(_route_module(), "ensure_tenant_model_id_for_params", _ensure)
+    monkeypatch.setattr(memory_api_service, "ensure_tenant_model_id_for_params", _ensure)
     monkeypatch.setattr(memory_api_service, "create_memory", _create)
 
     body = client.post("/api/v1/memories", json=_CREATE_BODY).json()

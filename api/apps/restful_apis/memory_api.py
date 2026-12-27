@@ -9,11 +9,11 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.apps.services import memory_api_service, memory_context_service
@@ -24,7 +24,7 @@ from api.db.model_contract import ModelID
 from api.identity.principal import AuthenticationSource
 from api.utils.api_utils import Principal, async_current_user, get_error_argument_result, get_json_result
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_page_size, validate_rest_api_pagination
-from api.utils.tenant_utils import ensure_tenant_model_id_for_params
+from common import settings
 from common.constants import RetCode
 from common.exceptions import ArgumentException, NotFoundException
 from memory.revisions.domain import RevisionConflict
@@ -37,6 +37,15 @@ logger = logging.getLogger(__name__)
 # ==================== Pydantic Models (V2 风格) ====================
 
 
+def _configured_embedding(value: str) -> str:
+    if not settings.builtin_embedding_name(value):
+        raise ValueError("A registered embedding model ID or configured Builtin reference is required.")
+    return value
+
+
+MemoryEmbedding = ModelID | Annotated[StrictStr, Field(max_length=128), AfterValidator(_configured_embedding)]
+
+
 class CreateMemoryRequest(BaseModel):
     """创建Memory请求模型"""
 
@@ -44,7 +53,7 @@ class CreateMemoryRequest(BaseModel):
 
     name: str = Field(..., min_length=1, max_length=MEMORY_NAME_LIMIT, description="Memory名称")
     memory_type: list[str] = Field(..., min_length=1, description="Memory类型列表，如['raw', 'semantic']")
-    embd_id: ModelID = Field(..., description="嵌入模型ID")
+    embd_id: MemoryEmbedding = Field(..., description="嵌入模型ID")
     llm_id: ModelID = Field(..., description="LLM模型ID")
 
 
@@ -56,7 +65,7 @@ class UpdateMemoryRequest(BaseModel):
     name: str | None = Field(None, max_length=MEMORY_NAME_LIMIT, description="Memory名称")
     avatar: str | None = Field(None, description="头像base64字符串")
     description: str | None = Field(None, description="描述")
-    embd_id: ModelID | None = Field(None, description="嵌入模型ID")
+    embd_id: MemoryEmbedding | None = Field(None, description="嵌入模型ID")
     memory_type: list[str] | None = Field(None, min_length=1, description="Memory类型列表")
     llm_id: ModelID | None = Field(None, description="LLM模型ID")
     permissions: str | None = Field(None, description="权限范围：me|team")
@@ -81,7 +90,7 @@ async def create_memory(request_body: CreateMemoryRequest, db: AsyncSession = De
         "llm_id": request_body.llm_id,
     }
     try:
-        memory_info = await db.run_sync(lambda s: ensure_tenant_model_id_for_params(s, user.id, memory_info, strict=True))  # TODO(async-phase4)
+        memory_info = await db.run_sync(lambda s: memory_api_service.resolve_memory_models(s, user.id, memory_info))  # TODO(async-phase4)
         success, result = await db.run_sync(lambda s: memory_api_service.create_memory(s, user.id, memory_info))  # TODO(async-phase4)
         if success:
             return get_json_result(data=result)

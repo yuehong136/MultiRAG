@@ -30,6 +30,7 @@ from memory.services.messages import MessageService, index_name
 from tests.support.agent_update_release import release_api as release_api
 from tests.support.memory_authorization import FixedEmbedding, insert_read_messages
 from tests.support.memory_authorization import memory_api as memory_api
+from tests.support.registered_model import register_model
 from tests.support.web_consumer import pinned_web_checkout, tsx_runner
 
 
@@ -228,6 +229,22 @@ def test_query_context_storage_schema_failure_returns_500_without_writes(memory_
     assert snapshot(env) == before
 
 
+def test_blank_memory_names_are_argument_errors_without_writes(memory_api: dict[str, Any]) -> None:
+    env = memory_api
+    blank = {"name": " \t\u3000"}
+    initial = snapshot(env)
+    create = dict(blank, memory_type=["raw"], embd_id=env["model_ids"]["member-embedding"], llm_id=env["model_ids"]["member-chat"])
+    # Creation requires a non-empty name in the request schema. The partial
+    # update accepts a string and reports a domain error after trimming.
+    response = env["client"].post(env["base"] + "/api/v1/memories", headers={"Authorization": f"Bearer {env['jwts'][1]}"}, json=create, timeout=30)
+    assert response.status_code == 422
+    assert snapshot(env) == initial
+    result = request(env, "PUT", f"/memories/{env['memories']['personal']}", json=blank)
+    assert result["retcode"] == RetCode.ARGUMENT_ERROR
+    assert "cannot be empty" in result["retmsg"]
+    assert snapshot(env) == initial
+
+
 def test_memory_list_orders_creation_before_pagination(memory_api: dict[str, Any]) -> None:
     env, mids = memory_api, memory_api["memories"]
     first, second = sorted((mids["team"], mids["personal"]))
@@ -242,6 +259,16 @@ def test_memory_list_orders_creation_before_pagination(memory_api: dict[str, Any
         assert pages[2]["memory_list"] == []
         with Session(env["engine"]) as reader:
             assert reader.scalar(sa.select(Memory.create_time).where(Memory.id == second)) == second_created
+        older = expected[-1]
+        change = {"name": f"renamed-{second_created}", "description": f"edited-{second_created}"}
+        result = request(env, "PUT", f"/memories/{older}", json=change)
+        assert result["retcode"] == 0
+        with Session(env["engine"]) as reader:
+            saved = reader.get(Memory, older)
+            assert saved is not None and saved.name == change["name"] and saved.description == change["description"]
+            assert saved.update_time > stamp + 1
+        refreshed = [request(env, "GET", f"/memories?page_size=1&page={page}")["data"] for page in (1, 2)]
+        assert [page["memory_list"][0]["id"] for page in refreshed] == expected
 
 
 def test_visible_count_filters_and_pages(memory_api: dict[str, Any]) -> None:
@@ -461,6 +488,65 @@ def test_create_binds_actor_and_config_models_bind_owner(memory_api: dict[str, A
     assert request(env, "PUT", f"/memories/{team}", json={"llm_id": env["model_ids"]["owner-chat"], "tenant_llm_id": env["model_ids"]["foreign-chat"]})["retcode"] == 0
     with Session(env["engine"]) as db:
         assert db.get(Memory, team).tenant_llm_id == env["model_ids"]["owner-chat"]
+
+
+def test_memory_model_change_rebinds_to_owning_tenant(memory_api: dict[str, Any]) -> None:
+    env = memory_api
+    owner = env["owners"][0]
+    team = env["memories"]["team"]
+    with Session(env["engine"]) as writer, writer.begin():
+        model = register_model(writer, tenant_id=owner, provider_name="controlled", model_name="updated-chat", instance_name="second")
+        env["model_ids"]["updated-chat"] = model.id
+    new_chat = env["model_ids"]["updated-chat"]
+    result = request(env, "PUT", f"/memories/{team}", json={"llm_id": new_chat})
+    assert result["retcode"] == 0
+    with Session(env["engine"]) as reader:
+        saved = reader.get(Memory, team)
+        assert saved is not None and saved.tenant_id == owner
+        assert saved.llm_id == saved.tenant_llm_id == new_chat
+        assert saved.tenant_embd_id == env["model_ids"]["owner-embedding"]
+    stable = snapshot(env)
+    assert request(env, "PUT", f"/memories/{team}", json={"llm_id": new_chat})["retcode"] == 0
+    assert snapshot(env) == stable
+    for rejected in ("member-chat", "foreign-chat", "owner-embedding"):
+        result = request(env, "PUT", f"/memories/{team}", json={"llm_id": env["model_ids"][rejected]})
+        assert result["retcode"] == RetCode.ARGUMENT_ERROR
+        assert snapshot(env) == stable
+
+
+def test_shared_memory_embedding_requires_the_owners_default(memory_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = memory_api
+    monkeypatch.setenv("COMPOSE_PROFILES", "postgres,tei-cpu")
+    monkeypatch.setenv("TEI_MODEL", "shared@v2")
+    monkeypatch.setattr(settings, "EMBEDDING_CFG", {"base_url": "http://127.0.0.1:9999", "api_key": "", "max_tokens": 128})
+    reference = "shared@v2@Builtin"
+    owner, member, _ = env["owners"]
+    args = {"name": "Shared", "memory_type": ["raw"], "embd_id": reference, "llm_id": env["model_ids"]["member-chat"]}
+    with env["engine"].begin() as db:
+        db.execute(sa.update(Tenant).where(Tenant.id == owner).values(embd_id=reference, tenant_embd_id=None))
+    before = snapshot(env)
+    denied = request(env, "POST", "/memories", json=args)
+    assert denied["retcode"] == RetCode.ARGUMENT_ERROR
+    assert snapshot(env) == before
+    with env["engine"].begin() as db:
+        db.execute(sa.update(Tenant).where(Tenant.id == member).values(embd_id=reference, tenant_embd_id=None))
+    created = request(env, "POST", "/memories", json=args)
+    assert created["retcode"] == 0
+    mid = created["data"]["id"]
+    env["created"].append(mid)
+    registered = env["model_ids"]["member-embedding"]
+    for selected, expected in [(reference, None), (registered, registered), (reference, None)]:
+        result = request(env, "PUT", f"/memories/{mid}", json={"embd_id": selected})
+        assert result["retcode"] == 0
+        with Session(env["engine"]) as reader:
+            saved = reader.get(Memory, mid)
+            assert saved is not None and saved.tenant_id == member
+            assert saved.embd_id == selected and saved.tenant_embd_id == expected
+            assert saved.tenant_llm_id == args["llm_id"]
+    before = snapshot(env)
+    monkeypatch.setattr(settings, "EMBEDDING_CFG", {"base_url": ""})
+    assert request(env, "POST", "/memories", json=args)["retcode"] == RetCode.ARGUMENT_ERROR
+    assert snapshot(env) == before
 
 
 def test_stale_foreign_model_reference_denied_by_sql(memory_api: dict[str, Any]) -> None:

@@ -100,8 +100,8 @@ func (h *MemoryHandler) CreateMemory(c *gin.Context) {
 	}
 
 	// Validate required field: name
-	if req.Name == "" {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "name is required")
+	if strings.TrimSpace(req.Name) == "" {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "name cannot be empty or whitespace")
 		return
 	}
 
@@ -722,6 +722,8 @@ func isArgumentError(msg string) bool {
 	// Define list of argument error prefixes
 	// Matches Python ArgumentException error messages
 	argumentErrorPrefixes := []string{
+		"name cannot be empty",
+		"name length is ",
 		"memory name cannot be empty",  // Memory name cannot be empty
 		"memory name exceeds limit",    // Memory name exceeds limit
 		"memory type must be a list",   // memory_type must be a list
@@ -729,7 +731,7 @@ func isArgumentError(msg string) bool {
 	}
 	// Check if error message starts with any prefix
 	for _, prefix := range argumentErrorPrefixes {
-		if len(msg) >= len(prefix) && msg[:len(prefix)] == prefix {
+		if strings.HasPrefix(msg, prefix) {
 			return true
 		}
 	}
