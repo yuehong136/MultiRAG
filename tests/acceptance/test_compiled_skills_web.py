@@ -10,7 +10,7 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session, sessionmaker
 
 from api import apps
-from api.db.db_models import Knowledgebase, Task
+from api.db.db_models import CompilationTemplateGroup, Knowledgebase, Task
 from scripts.acceptance.api import ProductAPI
 from scripts.acceptance.browser import WebAcceptance
 from scripts.acceptance.evidence import Evidence
@@ -40,6 +40,8 @@ def _narrow(page: Page, view: WebAcceptance, env: dict[str, Any]) -> None:
     item.press("Enter")
     expect(item).to_have_attribute("aria-current", "page")
     expect(page.locator("article")).to_contain_text("unrelated-name preview")
+    expect(page.locator("article").get_by_role("heading", name="Overview", exact=True)).to_be_visible(timeout=15000)
+    expect(page.locator("article")).not_to_contain_text("num_documents:")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     view._screenshot(page, "filtered", "dark", (390, 844), status="Running build, matching path and selected leaf")
     _progress(env, 1)
@@ -65,6 +67,12 @@ def _delete(page: Page, view: WebAcceptance, env: dict[str, Any], errors: list[s
     leaf = page.get_by_role("button", name="unrelated-name", exact=True)
     leaf.click()
     expect(page.locator("article")).to_contain_text("unrelated-name preview")
+    expect(page.locator("article").get_by_role("heading", name="Overview", exact=True)).to_be_visible(timeout=15000)
+    expect(page.locator("article")).not_to_contain_text("num_documents:")
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Download Markdown").click()
+    assert download.value.suggested_filename == "unrelated-name.md"
+    assert download.value.path().read_text(encoding="utf-8-sig").startswith("---\nname: unrelated-name\n")
     split = page.get_by_role("separator", name="Resize the page list")
     expect(split).to_be_visible()
     start = split.get_attribute("aria-valuenow")
@@ -117,6 +125,69 @@ def _delete(page: Page, view: WebAcceptance, env: dict[str, Any], errors: list[s
         assert dataset and dataset.skill_task_id is None and dataset.skill_task_finish_at is None
 
 
+def _template_group(page: Page, view: WebAcceptance, env: dict[str, Any]) -> None:
+    # This editor shares a route with the two published result panes.
+    page.get_by_role("button", name="New template group", exact=True).click()
+    form = page.locator('form:has(ol[aria-label="Template setup"])')
+    submit = form.locator('button[type="submit"]')
+    name = "Maps " + env["dataset"][:8]
+    form.get_by_label("Group name", exact=True).fill(name)
+    submit.click()
+    form.get_by_role("checkbox", name="Knowledge graph", exact=True).click()
+    panel = form.locator("details").filter(has=page.get_by_text("Entity fields", exact=False))
+    summary = panel.locator("summary")
+    summary.click()
+    panel.get_by_role("button", name="Add field").click()
+    custom = panel.locator("fieldset").last
+    field = custom.get_by_role("textbox", name="Type", exact=True)
+    field.fill(" person ")
+    custom.get_by_role("textbox", name="Description", exact=True).fill("Roadside settlement")
+    summary.click()
+    submit.click()
+    expect(field).to_be_focused()
+    field.fill("Village")
+    assert field.evaluate("(node) => getComputedStyle(node).resize") == "vertical"
+    field.scroll_into_view_if_needed()
+    view._screenshot(page, "custom-field", "light", (1400, 960), status="Reopened invalid field corrected to a custom type")
+    endpoint = "/compilation_template_groups"
+    with page.expect_response(lambda r: r.request.method == "POST" and urlsplit(r.url).path.endswith(endpoint)) as created:
+        submit.click()
+    assert created.value.status == 200
+    saved = created.value.json()["data"]
+    group_id = saved["id"]
+    env["journal"].event("owned-template-group", group=group_id)
+    try:
+        child_id = saved["templates"][0]["id"]
+        assert child_id != "knowledge_graph"
+        edit = page.locator("details").filter(has_text=name).get_by_role("button", name="Edit", exact=True)
+        for change in ("Discarded", "Maps updated"):
+            page.get_by_text("Manage knowledge compilation templates", exact=True).click()
+            edit.click()
+            group_name = form.get_by_label("Group name", exact=True)
+            expect(group_name).to_have_value(name)
+            group_name.fill(change)
+            submit.click()
+            summary.click()
+            expect(field).to_have_value("Village")
+            if change == "Discarded":
+                form.get_by_role("button", name="Cancel", exact=True).click()
+                continue
+            with page.expect_response(lambda r: r.request.method == "PUT" and urlsplit(r.url).path.endswith(endpoint + "/" + group_id)) as changed:
+                submit.click()
+            assert changed.value.status == 200 and changed.value.json()["code"] == 0
+        expect(page.get_by_role("button", name="New template group", exact=True)).to_be_visible()
+        with Session(env["engine"]) as db:
+            row = db.get(CompilationTemplateGroup, group_id)
+            assert row and row.name == "Maps updated" and row.scope == "file"
+            assert row.templates[0]["id"] == child_id
+            assert row.templates[0]["config"]["entity"]["fields"][-1]["type"] == "Village"
+    finally:
+        view.api.request("DELETE", endpoint + "/" + group_id)
+        with Session(env["engine"]) as db:
+            assert db.get(CompilationTemplateGroup, group_id) is None
+        env["journal"].event("template-group-sql-absent", group=group_id)
+
+
 def test_browse_and_delete_compiled_skills(compiled_skills: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     env = compiled_skills
     monkeypatch.setattr(apps, "SessionLocal", sessionmaker(env["engine"], expire_on_commit=False))
@@ -142,6 +213,7 @@ def test_browse_and_delete_compiled_skills(compiled_skills: dict[str, Any], monk
                         assert not deletes
                     else:
                         _delete(page, view, env, errors)
+                        _template_group(page, view, env)
         endpoint = f"/api/v1/datasets/{env['dataset']}/skills"
         assert deletes == [endpoint + "/root/北 #1", endpoint + "/root/北 #1", endpoint]
         report.metadata.update(delete_paths=deletes)
