@@ -21,6 +21,7 @@
 package component
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -302,8 +303,12 @@ func (m *MessageComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[st
 		}
 		query, _ := state.GetSys("query").(string)
 		agentID, _ := state.GetSys("agent_id").(string)
+		canvasID, _ := state.GetSys("canvas_id").(string)
+		sessionID, _ := state.GetSys("session_id").(string)
 		if err := saveMemory(ctx, MemorySaveRequest{
-			MemoryIDs: slices.Clone(memoryIDs), UserID: userID, AgentID: agentID, SessionID: state.SessionID,
+			MemoryIDs: slices.Clone(memoryIDs), UserID: userID,
+			AgentID:   cmp.Or(strings.TrimSpace(agentID), strings.TrimSpace(canvasID)),
+			SessionID: cmp.Or(strings.TrimSpace(sessionID), strings.TrimSpace(state.SessionID), state.RunID),
 			UserInput: query, AgentResponse: rendered,
 		}); err != nil {
 			common.Error("Message: memory_save failed", nil, zap.String("error_type", fmt.Sprintf("%T", err)))
