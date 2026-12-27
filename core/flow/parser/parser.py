@@ -98,10 +98,16 @@ def _decode_email_part(part: EmailMessage) -> str:
 
 
 def _pdf_method(conf: dict[str, Any]) -> str:
-    layout = (conf.get("layout_recognizer") or "").strip()
+    layout = conf.get("layout_recognizer")
+    if layout is not None and not isinstance(layout, str):
+        raise ValueError("Parse method abnormal. Expected a string.")
+    layout = (layout or "").strip()
     if layout.casefold().startswith("mineru") or "@mineru" in layout.casefold():
         return "mineru"
-    raw = (conf.get("parse_method") or layout).strip()
+    method = conf.get("parse_method")
+    if method is not None and not isinstance(method, str):
+        raise ValueError("Parse method abnormal. Expected a string.")
+    raw = (method or layout).strip()
     return {"plaintext": "plain_text", "plain text": "plain_text", "tcadp": "tcadp parser", "tcadp_parser": "tcadp parser"}.get(raw.lower(), raw)
 
 
@@ -349,7 +355,8 @@ class ParserParam(ProcessParamBase):
             self.check_empty(pdf_parse_method, "Parse method abnormal.")
 
             if pdf_parse_method.lower() not in ["deepdoc", "plain_text", "mineru", "docling", "opendataloader", "tcadp parser", "paddleocr", "somark"]:
-                self.check_empty(pdf_config.get("lang", ""), "PDF VLM language")
+                language = pdf_config.get("lang")
+                self.check_empty(isinstance(language, str) and language.strip(), "PDF VLM language")
 
             pdf_output_format = pdf_config.get("output_format", "")
             self.check_valid_value(pdf_output_format, "PDF output format abnormal.", self.allowed_output_format["pdf"])
@@ -378,7 +385,8 @@ class ParserParam(ProcessParamBase):
         if image_config:
             image_parse_method = image_config.get("parse_method", "")
             if image_parse_method not in ["ocr"]:
-                self.check_empty(image_config.get("lang", ""), "Image VLM language")
+                language = image_config.get("lang")
+                self.check_empty(isinstance(language, str) and language.strip(), "Image VLM language")
 
         text_config = self.setups.get("markdown", "")
         if text_config:
