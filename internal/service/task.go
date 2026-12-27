@@ -16,6 +16,7 @@ import (
 )
 
 var ErrTaskForbidden = errors.New("no authorization to cancel this task")
+var ErrInvalidTaskID = errors.New("invalid task id")
 
 const TaskRuntimePrefix = "task-runtime:v1:"
 const TaskRuntimeTTL = 24 * time.Hour
@@ -26,6 +27,7 @@ const CancelRuntimeScript = `
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 local binding = cjson.decode(ARGV[1])
 if binding.state ~= 'active' then return 0 end
+if binding.session_key and redis.call('GET', binding.session_key) ~= ARGV[4] then return 0 end
 binding.state = 'cancel_requested'
 binding.cancel_token = ARGV[2]
 redis.call('SET', KEYS[1], cjson.encode(binding), 'EX', ARGV[3])
@@ -46,6 +48,7 @@ redis.call('DEL', KEYS[1])
 return 1`
 
 type TaskBinding struct {
+	SessionKey  string `json:"session_key,omitempty"`
 	Version     int    `json:"version"`
 	PrincipalID string `json:"principal_id"`
 	TenantID    string `json:"tenant_id"`
@@ -95,6 +98,9 @@ func requireTaskMembership(tx *gorm.DB, tenantID, userID string) error {
 }
 
 func authorizeTaskBinding(tx *gorm.DB, binding *TaskBinding, userID string) error {
+	if binding.SessionKey != "" && binding.PrincipalID != userID {
+		return ErrTaskForbidden
+	}
 	var canvas struct {
 		UserID     string
 		Permission string
@@ -115,6 +121,41 @@ func authorizeTaskBinding(tx *gorm.DB, binding *TaskBinding, userID string) erro
 	return requireTaskMembership(tx, binding.TenantID, userID)
 }
 
+// resolveAgentSession never interprets an arbitrary client-provided ID as a
+// Redis key. Both runtimes claim this alias before exposing any run events.
+func (s *TaskService) resolveAgentSession(ctx context.Context, sessionID string) (string, error) {
+	runID, err := s.redis.Get(ctx, activeAgentSessionKey(sessionID)).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !agentRunIDPattern.MatchString(runID) {
+		return "", errors.New("invalid Agent session binding")
+	}
+	return runID, nil
+}
+
+// CancelAgentSession accepts only a previously bound session. Unlike /tasks
+// SQL identifiers, existing Agent sessions may contain opaque external IDs.
+func (s *TaskService) CancelAgentSession(ctx context.Context, sessionID, userID string) error {
+	if s.db == nil || s.redis == nil {
+		return errors.New("task cancellation storage is unavailable")
+	}
+	if sessionID == "" || len(sessionID) > 256 {
+		return ErrInvalidTaskID
+	}
+	runID, err := s.resolveAgentSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if runID == "" {
+		return ErrInvalidTaskID
+	}
+	return s.cancelAgentTurn(ctx, userID, sessionID, runID)
+}
+
 // Cancel commits a cancellation request. It does not prove worker termination.
 func (s *TaskService) Cancel(ctx context.Context, taskID, userID string) error {
 	if s.db == nil || s.redis == nil {
@@ -123,6 +164,7 @@ func (s *TaskService) Cancel(ctx context.Context, taskID, userID string) error {
 	token := uuid.NewString()
 	flagWritten := false
 	previousBinding := ""
+	var nativeRun string
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Document workers and deletion lock Document -> Task. Read the target
 		// without a lock first, then lock the document before the task row.
@@ -156,7 +198,25 @@ func (s *TaskService) Cancel(ctx context.Context, taskID, userID string) error {
 		docID := ""
 		if !hasTask {
 			if binding == nil {
-				return nil
+				// SQL and ordinary runtime tasks retain priority. A session
+				// targets either a Python binding or a Go execution record,
+				// both subject to the same alias CAS at cancellation time.
+				runID, lookupErr := s.resolveAgentSession(ctx, taskID)
+				if lookupErr != nil || runID == "" {
+					return lookupErr
+				}
+				raw, binding, err = s.ReadBinding(ctx, runID)
+				if err != nil {
+					return err
+				}
+				if binding == nil {
+					nativeRun = runID
+					return nil
+				}
+				if binding.Kind != "agent" || binding.SessionKey != activeAgentSessionKey(taskID) {
+					return ErrTaskForbidden
+				}
+				taskID = runID
 			}
 			if err := authorizeTaskBinding(tx, binding, userID); err != nil {
 				return err
@@ -200,7 +260,7 @@ func (s *TaskService) Cancel(ctx context.Context, taskID, userID string) error {
 		}
 		if binding != nil {
 			previousBinding = raw
-			written, err := s.redis.Eval(ctx, CancelRuntimeScript, []string{TaskRuntimePrefix + taskID, taskID + "-cancel"}, raw, token, int(TaskRuntimeTTL.Seconds())).Int()
+			written, err := s.redis.Eval(ctx, CancelRuntimeScript, []string{TaskRuntimePrefix + taskID, taskID + "-cancel"}, raw, token, int(TaskRuntimeTTL.Seconds()), taskID).Int()
 			if err != nil {
 				return err
 			}
@@ -243,6 +303,9 @@ func (s *TaskService) Cancel(ctx context.Context, taskID, userID string) error {
 		}
 		return nil
 	})
+	if err == nil && nativeRun != "" {
+		return s.cancelAgentTurn(ctx, userID, taskID, nativeRun)
+	}
 	if err != nil && flagWritten {
 		// The HTTP context may be cancelled; compensation gets its own deadline.
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

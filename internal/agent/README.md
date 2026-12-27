@@ -15,7 +15,8 @@ Go 服务在既有 Agent 读取、标签、版本、会话和上传接口之外�
 | DELETE | `/api/v1/agents/{agent_id}/versions/{version_id}` | 删除该 Agent 的指定快照 |
 | POST | `/api/v1/agents/{agent_id}/reset` | 重置草稿运行状态，保留节点、连线和已发布快照 |
 | POST | `/api/v1/agents/chat/completions` | 按调用者、Agent 和会话执行或恢复；支持原生事件和 OpenAI 格式 |
-| POST/DELETE | `/api/v1/agents/{agent_id}/run` | 执行、恢复或请求取消指定 run |
+| POST | `/api/v1/agents/{agent_id}/run` | 执行或恢复指定运行 |
+| POST | `/api/v1/tasks/{task_id}/cancel` | 取消该会话正在执行或等待输入的任务 |
 
 创建要求 `title`、对象形态的 `dsl`；创建和更新接受 `description`、`permission`
 （`me` 或 `team`）、`canvas_type`。调用者身份与 ID 不从请求体读取。
@@ -61,7 +62,7 @@ Agent 聊天请求的顶层 `files` 接受一维描述符列表和二维列表�
 
 恢复仅接受这些字段。认证 actor、路径 Agent 和中断 ID 必须同时匹配；不能用共享
 Canvas 的权限接管另一 actor 的 run。恢复使用首次执行保存的 DSL 和输入，不重读新 draft。
-取消请求为 `DELETE .../run`，body 为 `{"run_id":"32-hex-id"}`。
+取消时，请向 `/api/v1/tasks/{task_id}/cancel` 发起 POST 请求。执行帧中的 `task_id` 与 `session_id` 相同，首次执行未指定会话时由服务器生成。`run_id` 用于恢复中断，保留该次执行独立的检查点。只有发起执行且仍能访问画布的用户可以取消。
 
 ## 状态、取消与依赖
 

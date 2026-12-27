@@ -50,12 +50,19 @@ func (h *TaskHandler) cancel(c *gin.Context) {
 		return
 	}
 	taskID := c.Param("task_id")
-	if !taskIDPattern.MatchString(taskID) {
-		common.ResponseWithCodeData(c, common.CodeParamError, nil, "invalid task id")
-		return
+	var err error
+	switch {
+	case taskIDPattern.MatchString(taskID):
+		err = h.service.Cancel(c.Request.Context(), taskID, user.ID)
+	case c.Request.Method == "POST" && len(taskID) <= 256:
+		err = h.service.CancelAgentSession(c.Request.Context(), taskID, user.ID)
+	default:
+		err = service.ErrInvalidTaskID
 	}
-	if err := h.service.Cancel(c.Request.Context(), taskID, user.ID); err != nil {
-		if errors.Is(err, service.ErrTaskForbidden) {
+	if err != nil {
+		if errors.Is(err, service.ErrInvalidTaskID) {
+			common.ResponseWithCodeData(c, common.CodeParamError, nil, "invalid task id")
+		} else if errors.Is(err, service.ErrTaskForbidden) {
 			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, err.Error())
 		} else {
 			common.ResponseWithCodeData(c, common.CodeExceptionError, false, "Failed to submit task cancellation.")

@@ -79,9 +79,6 @@ def go_task_api(cancel_api: dict[str, Any], tmp_path: Any) -> Iterator[str]:
             config_path.unlink()
             assert result == 0, output_path.read_text()
             print(output_path.read_text())
-            # No credentials are retained; the transcript contains only pool,
-            # listener and assertion status, not connection parameters.
-            shutil.copyfile(output_path, "/tmp/multirag-488-go-live.log")
 
 
 def test_go_http_cancels_python_document_and_dataflow(cancel_api: dict[str, Any], go_task_api: str) -> None:
