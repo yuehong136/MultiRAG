@@ -2000,10 +2000,22 @@
         {
             "name": "Mistral",
             "logo": "",
-            "tags": "LLM,TEXT EMBEDDING,MODERATION",
+            "tags": "LLM,TEXT EMBEDDING,MODERATION,SPEECH2TEXT,TTS",
             "status": "1",
             "url": "https://api.mistral.ai/v1",
             "llm": [
+                {
+                    "llm_name": "voxtral-mini-latest",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "mdl_type": "speech2text"
+                },
+                {
+                    "llm_name": "voxtral-mini-tts-2603",
+                    "tags": "TTS",
+                    "max_tokens": 0,
+                    "mdl_type": "tts"
+                },
                 {
                     "llm_name": "mistral-large-latest",
                     "tags": "LLM,CHAT,256K",

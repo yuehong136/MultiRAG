@@ -736,10 +736,15 @@ class JinaMultiVecEmbed(Base):
 class MistralEmbed(Base):
     _FACTORY_NAME = "Mistral"
 
-    def __init__(self, key, model_name="mistral-embed", base_url=None):
+    def __init__(self, key: str, model_name: str = "mistral-embed", base_url: str | None = None) -> None:
         from mistralai.client import MistralClient
 
-        self.client = MistralClient(api_key=key)
+        from common.url_utils import strip_trailing_segment
+        from core.llm.mistral_auth import mistral_credentials
+
+        token, _ = mistral_credentials(key)
+        endpoint = ensure_api_version(base_url) or "https://api.mistral.ai/v1"
+        self.client = MistralClient(api_key=token, endpoint=strip_trailing_segment(endpoint, "v1"))
         self.model_name = model_name
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:

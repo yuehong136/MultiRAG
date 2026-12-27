@@ -1279,6 +1279,10 @@ class MistralChat(Base):
     def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
         from mistralai.client import MistralClient
 
+        from core.llm.mistral_auth import mistral_credentials
+
+        key, _ = mistral_credentials(key)
+
         # The native SDK appends v1 itself. Async tools use the versioned OpenAI-compatible endpoint.
         endpoint = ensure_api_version(base_url) or "https://api.mistral.ai/v1"
         super().__init__(key, model_name, base_url=endpoint, **kwargs)
