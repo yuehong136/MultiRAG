@@ -359,6 +359,12 @@ MCP 与其他工具的行、子 Agent 的工具调用。
 uv run --no-sync pytest tests/unit/test_qwen_rerank_contract.py -q
 ```
 
+## Mistral 视觉与 PDF
+
+图像描述选择 Mistral 的视觉模型。扫描文档使用独立的 Mistral OCR 实例和 `mistral-ocr-latest`。旧实例中的同名图像模型不会自动改绑或转移密钥。连接验证调用该实例的 `GET /models`，不会上传测试文档。
+
+环境导入要求 `MISTRAL_OCR_API_KEY` 非空。可用 `MISTRAL_OCR_BASE_URL` 指定服务地址，用 `MISTRAL_OCR_TABLE_FORMAT` 选择 `html` 或 `markdown`，以 `MISTRAL_OCR_KEEP_HEADER_FOOTER=1` 保留页眉页脚。租户已有的有效 OCR 注册优先于环境导入。文档内容只发往选定的解析实例，超过 20 MiB 的 PDF 上传后用临时链接解析，随后请求清理。
+
 ## Bedrock 图像描述
 
 `CvModel["Bedrock"]` 注册 [`cv.py`](./cv.py) 的 `BedrockCV`，供租户模型服务、

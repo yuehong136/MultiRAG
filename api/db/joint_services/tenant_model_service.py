@@ -41,6 +41,7 @@ def get_ocr_model_reference(db: Session, tenant_id: str, provider_name: str) -> 
     ensure = {
         "SoMark": TenantLLMService.ensure_somark_from_env,
         "MinerU": TenantLLMService.ensure_mineru_from_env,
+        "Mistral OCR": TenantLLMService.ensure_mistral_ocr_from_env,
         "PaddleOCR": TenantLLMService.ensure_paddleocr_from_env,
         "OpenDataLoader": TenantLLMService.ensure_opendataloader_from_env,
     }.get(provider_name)
@@ -236,7 +237,7 @@ def resolve_parser_reference(db: Session, tenant_id: str, reference: str) -> tup
         return reference, None
     config = get_model_config_by_type_and_name(db, tenant_id, "ocr", reference)
     factory = config["llm_factory"]
-    if factory not in {"MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"}:
+    if factory not in {"MinerU", "PaddleOCR", "OpenDataLoader", "SoMark", "Mistral OCR"}:
         raise LookupError("This OCR provider does not have a PDF parser adapter")
     return factory, reference
 
