@@ -1114,12 +1114,93 @@ class HuaweiCloudChat(Base):
     def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
         super().__init__(*huawei_chat_settings(key, model_name, base_url), **kwargs)
 
+    def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
+        options = super()._clean_conf(gen_conf)
+        # ModelArts uses a native switch even for Qwen, not vLLM's template options.
+        options.pop("extra_body", None)
+        mode = thinking_type_from_config(gen_conf)
+        model = self.model_name.lower()
+        supported = ("deepseek-v4-pro", "deepseek-v4-flash", "deepseek-v3.1", "deepseek-v3.2", "qwen3-235b-a22b", "qwen3-32b", "qwen3-30b-a3b", "glm-5", "kimi-k2.6")
+        if not mode or not any(token in model for token in supported):
+            return options
+        body: dict[str, Any] = {}
+        if mode == "enabled" and ("deepseek-v4-pro" in model or "deepseek-v4-flash" in model):
+            effort = str(gen_conf.get("reasoning_effort") or "high").lower()
+            if effort in {"none", "low", "medium"}:
+                mode = "disabled"
+            else:
+                body["reasoning_effort"] = "max" if effort == "max" else "high"
+        body["thinking"] = {"type": mode}
+        return {**options, "extra_body": body}
+
 
 class QiniuChat(Base):
     _FACTORY_NAME = "Qiniu"
+    # Qiniu exposes two different wire formats on the same chat endpoint.
+    _BOOLEAN_THINKING = {
+        "qwen3-next-80b-a3b-thinking",
+        "qwen3-235b-a22b-thinking-2507",
+        "qwen3-max-2026-01-23",
+        "qwen-turbo",
+        "qwen3-32b",
+        "qwen3-30b-a3b",
+        "qwen3-30b-a3b-thinking-2507",
+        "qwen3.5-397b-a17b",
+        "qwen/qwen3.6-plus",
+        "qwen/qwen3.7-max",
+        "qwen/qwen3.6-27b",
+        "qwen3.5-35b-a3b",
+        "qwen3-vl-30b-a3b-thinking",
+    }
+    _TYPED_THINKING = {
+        "deepseek/deepseek-v4-flash",
+        "deepseek/deepseek-v4-pro",
+        "moonshotai/kimi-k2.6",
+        "z-ai/glm-5.1",
+        "z-ai/glm-5",
+        "minimax/minimax-m2.7",
+        "minimax/minimax-m2.5",
+        "minimax/minimax-m2.5-highspeed",
+        "kimi-k2-thinking",
+        "z-ai/glm-4.6",
+        "deepseek/deepseek-v3.2-251201",
+        "deepseek/deepseek-v3.2-exp-thinking",
+        "deepseek/deepseek-v3.1-terminus-thinking",
+        "deepseek-r1-0528",
+        "deepseek-r1",
+        "doubao-seed-1.6-flash",
+        "doubao-seed-1.6",
+        "doubao-seed-2.0-pro",
+        "doubao-seed-2.0-lite",
+        "doubao-seed-2.0-mini",
+        "doubao-seed-2.0-code",
+        "minimax-m1",
+        "glm-4.5",
+        "glm-4.5-air",
+        "tencent/hy3-preview",
+    }
 
     def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
         super().__init__(key, model_name, base_url or "https://api.qnaigc.com/v1", **kwargs)
+
+    def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
+        options = super()._clean_conf(gen_conf)
+        options.pop("extra_body", None)
+        mode = thinking_type_from_config(gen_conf)
+        if not mode:
+            return options
+        model = self.model_name.lower()
+        effort = str(gen_conf.get("reasoning_effort") or "high").lower()
+        if effort == "none":
+            mode = "disabled"
+        if model in self._BOOLEAN_THINKING:
+            return {**options, "extra_body": {"enable_thinking": mode == "enabled"}}
+        if model in self._TYPED_THINKING:
+            body: dict[str, Any] = {"thinking": {"type": mode}}
+            if mode == "enabled":
+                body["reasoning_effort"] = "high" if effort in {"default", "max"} else effort
+            options["extra_body"] = body
+        return options
 
 
 class JinaChat(Base):
