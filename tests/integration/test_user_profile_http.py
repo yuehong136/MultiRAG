@@ -181,7 +181,8 @@ def test_cli_uses_model_registry_over_authenticated_http(runtime_upload_api: dic
         if api_key == "rejected-fixture-key":
             raise ValueError("Connection verification failed")
         assert (provider, api_key, declaration.model_name) == ("OpenAI", "fixture-key", "controlled-chat")
-        return {"success": True}
+        assert "chat" in declaration.model_types
+        return {"verified": True, "model_name": declaration.model_name, "model_type": "chat"}
 
     monkeypatch.setattr(provider_verification, "verify_model", probe)
     try:
@@ -195,6 +196,9 @@ def test_cli_uses_model_registry_over_authenticated_http(runtime_upload_api: dic
         assert len(tables[-1]) == 1
         model_id = tables[-1][0]["model_id"]
         assert parse_model_id(model_id) == model_id
+        with Session(env["engine"]) as reader:
+            registered = reader.get(TenantModel, model_id)
+            assert registered is not None and registered.extra["verify"] == "success"
         cli.set_default_model({"model_type": "llm_id", "model_id": "controlled-chat@OpenAI"})
         cli.list_user_default_models({})
         assert tables[-1][0]["model_id"] == model_id
