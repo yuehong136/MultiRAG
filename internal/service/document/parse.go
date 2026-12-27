@@ -666,6 +666,11 @@ func BuiltinDocumentDSL(doc *entity.Document) (map[string]any, error) {
 			params = common.DeepMergeMaps(params, patch)
 			obj["params"] = params
 		}
+		if common.CanonicalParserID(doc.ParserID) == "general" && obj["component_name"] == "TokenChunker" {
+			if delimiters, ok := builtinChildDelimiters(doc.ParserConfig); ok {
+				params["children_delimiters"] = delimiters
+			}
+		}
 		for key, target := range coresvc.BuiltinParserKeys(id, obj["component_name"]) {
 			if v, ok := doc.ParserConfig[key]; ok {
 				params[target] = v
@@ -674,6 +679,41 @@ func BuiltinDocumentDSL(doc *entity.Document) (map[string]any, error) {
 	}
 
 	return dsl, nil
+}
+
+var childDelimiterPattern = regexp.MustCompile("(?s)`([^`]+)`|.")
+var childDelimiterEscapes = strings.NewReplacer("\\\\", "\\", "\\n", "\n", "\\t", "\t", "\\r", "\r")
+
+// Leave node-level overrides intact when no built-in control was specified.
+// Historical documents may store only a delimiter or only the nested form.
+func builtinChildDelimiters(cfg map[string]any) ([]string, bool) {
+	nested, _ := cfg["parent_child"].(map[string]any)
+	enabled, hasFlag := nested["use_parent_child"].(bool)
+	if !hasFlag {
+		enabled, hasFlag = cfg["enable_children"].(bool)
+	}
+	delimiter, hasDelimiter := nested["children_delimiter"].(string)
+	if !hasDelimiter {
+		delimiter, hasDelimiter = cfg["children_delimiter"].(string)
+	}
+	if !hasFlag && !hasDelimiter {
+		return nil, false
+	}
+	if hasFlag && !enabled {
+		return []string{}, true
+	}
+	if !hasDelimiter && enabled {
+		delimiter = "\n"
+	}
+	var parts []string
+	for _, match := range childDelimiterPattern.FindAllStringSubmatch(childDelimiterEscapes.Replace(delimiter), -1) {
+		if match[1] != "" {
+			parts = append(parts, match[1])
+		} else {
+			parts = append(parts, match[0])
+		}
+	}
+	return parts, true
 }
 
 func (p *parsePublication) prepare(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, parseChunks bool) error {
