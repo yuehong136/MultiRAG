@@ -163,3 +163,47 @@ func TestUserEmailMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestKnowledgebaseNameMigration(t *testing.T) {
+	db := migrationTestDB(t)
+	const index = "idx_kb_tenant_name_ci"
+	exec := func(stmt string) {
+		t.Helper()
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := migrateKnowledgebaseNameUnique(db); err != nil {
+		t.Fatal("absent table", err)
+	}
+	exec("CREATE TABLE t_ai_knowledgebases (id INT PRIMARY KEY, tenant_id VARCHAR(32) NOT NULL, name VARCHAR(128) NOT NULL, status VARCHAR(1))")
+	exec("INSERT INTO t_ai_knowledgebases VALUES (1,'a','Sales','1'), (2,'b','sales','1'), (3,'a','SALES','1')")
+	if err := migrateKnowledgebaseNameUnique(db); err == nil || !strings.Contains(err.Error(), "1 duplicate active dataset name") {
+		t.Fatal("historic duplicates were not reported", err)
+	}
+	var n int64
+	if err := db.Table("t_ai_knowledgebases").Where("status = '1'").Count(&n).Error; err != nil || n != 3 {
+		t.Fatal("historic rows were changed", n, err)
+	}
+	exec("UPDATE t_ai_knowledgebases SET status = '0' WHERE id = 3")
+	exec("CREATE INDEX idx_kb_tenant_name_ci ON t_ai_knowledgebases (name)")
+	if err := migrateKnowledgebaseNameUnique(db); err == nil || !strings.Contains(err.Error(), "does not enforce") {
+		t.Fatal("wrong index was accepted", err)
+	}
+	if err := db.Migrator().DropIndex(&entity.Knowledgebase{}, index); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := migrateKnowledgebaseNameUnique(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Exec("UPDATE t_ai_knowledgebases SET status = '1' WHERE id = 3").Error; !IsDuplicateKeyErr(err) {
+		t.Fatal("conflicting restoration", err)
+	}
+	exec("UPDATE t_ai_knowledgebases SET status = '0' WHERE id = 1")
+	exec("UPDATE t_ai_knowledgebases SET status = '1' WHERE id = 3")
+	if err := db.Table("t_ai_knowledgebases").Where("status = '1' AND lower(name) = 'sales'").Count(&n).Error; err != nil || n != 2 {
+		t.Fatal("tenant isolation or name reuse", n, err)
+	}
+}

@@ -258,6 +258,9 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	f.request(t, "PATCH", path, "", "{}", 401, 401)
 	f.request(t, "PATCH", path, f.otherKey, `{"name":"wrong.pdf"}`, 200, common.CodeDataError)
 	f.request(t, "PATCH", "/api/v1/datasets/"+foreignKB+"/documents/"+doc, f.otherKey, "{}", 200, common.CodeDataError)
+	if got := patch(`{"progress":1.05}`, common.CodeDataError)["message"]; got != "Field: <progress> - Message: <Input should be less than or equal to 1> - Value: <1.05>" {
+		t.Fatalf("unexpected progress boundary error: %v", got)
+	}
 	for _, body := range []string{`{"name":"used.pdf"}`, `{"name":"bad.txt"}`, `{"enabled":null}`, `{"chunk_count":0}`, `{"token_count":11}`, `{"progress":0}`, `{"chunk_method":""}`, `{"meta_fields":{"bad":{"nested":true}}}`, "null", "[]"} {
 		patch(body, common.CodeDataError)
 	}

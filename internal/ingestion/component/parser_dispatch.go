@@ -64,6 +64,11 @@ type parserSetupConfigurer interface {
 // A spreadsheet hint cannot distinguish CSV/TSV from an OOXML workbook.
 // Resolve it before setup validation so task-scoped restrictions still apply.
 func resolveParserFileType(inputs map[string]any, filename string, setups map[string]schema.ParserSetup) utility.FileType {
+	// A family hint does not select a container. Preserve the legacy OLE
+	// extension without overriding an explicit ppt or pptx hint.
+	if hint, _ := inputs["file_type"].(string); strings.EqualFold(hint, "slides") && utility.GetFileType(filename) == utility.FileTypePPT {
+		return utility.FileTypePPT
+	}
 	if parser.StructuredTable(setups["spreadsheet"]) {
 		switch utility.GetFileExtension(filename) {
 		case "csv", "tsv":

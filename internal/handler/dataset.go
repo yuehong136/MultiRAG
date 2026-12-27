@@ -182,6 +182,9 @@ func bindDatasetWrite(c *gin.Context, req any) error {
 	if _, retired := keys["chunk_method"]; retired {
 		return fmt.Errorf("Use parser_id for builtin parsers")
 	}
+	if update, ok := req.(*service.UpdateDatasetRequest); ok {
+		_, update.ParserConfigProvided = keys["parser_config"]
+	}
 	return c.ShouldBindBodyWithJSON(req)
 }
 

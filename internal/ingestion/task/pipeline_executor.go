@@ -274,7 +274,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 		if key != "" && s.spreadsheet != nil {
 			text = "\x00table:" + key + "\x00" + text
 		}
-		chunk["id"] = ChunkID(text, s.Doc().ID)
+		chunk["id"] = common.ChunkID(s.Doc().ID, text)
 		delete(chunk, "content_with_weight")
 		if err := images.collect(chunk, s.KB().ID); err != nil {
 			return err

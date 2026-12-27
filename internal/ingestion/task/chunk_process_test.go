@@ -154,8 +154,8 @@ func TestProcessChunksForPipeline_GeneratesID(t *testing.T) {
 	chunks := []map[string]any{{"text": "hello"}}
 	_ = mustProcessChunks(t, chunks, "doc-1", "kb-1", "test-doc.pdf", time.Now())
 	id, ok := chunks[0]["id"].(string)
-	if !ok || id == "" {
-		t.Errorf("id should be non-empty string, got %v", chunks[0]["id"])
+	if !ok || id != "c78ed26986eb46b1" {
+		t.Errorf("chunk ID for hello + doc-1 should match Python, got %v", chunks[0]["id"])
 	}
 }
 

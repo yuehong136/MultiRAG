@@ -3,11 +3,13 @@
 package parser
 
 import (
-	"multirag/internal/testsupport"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"multirag/internal/testsupport"
+	"multirag/internal/utility"
 )
 
 func TestOfficeNativeExtraction(t *testing.T) {
@@ -21,10 +23,19 @@ func TestOfficeNativeExtraction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := extractOfficeFixture(name, data)
+		kind := utility.GetFileType(name)
+		p, err := GetParser(kind)
 		if err != nil {
-			t.Errorf("%s extraction failed: %v", name, err)
+			t.Fatal(err)
+		}
+		parsed := p.ParseWithResult(name, data)
+		if parsed.Err != nil || parsed.Office == nil {
+			t.Errorf("%s extraction failed: %v", name, parsed.Err)
 			continue
+		}
+		result := parsed.Office
+		if result.Format != string(kind) || parsed.File["format"] != string(kind) || parsed.File["name"] != name {
+			t.Errorf("%s: native format %q, file metadata %v", name, result.Format, parsed.File)
 		}
 		if strings.TrimSpace(result.Text) == "" || strings.TrimSpace(result.Markdown) == "" || result.Backend != OfficeOxide {
 			t.Errorf("%s empty native output: %#v", name, result)

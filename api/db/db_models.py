@@ -3702,7 +3702,10 @@ class CompilationVersion(Base):
 
 class Knowledgebase(BaseModel):
     __tablename__ = "t_ai_knowledgebases"
-    __table_args__ = {"schema": "usr_ai"}
+    __table_args__ = (
+        sa.Index("idx_kb_tenant_name_ci", "tenant_id", text("lower(name)"), unique=True, postgresql_where=text("status = '1'")),
+        {"schema": "usr_ai"},
+    )
     id: Mapped[str] = mapped_column(String(32), primary_key=True, index=False, nullable=False)
     avatar: Mapped[str | None] = mapped_column(Text, index=False, nullable=True, doc="avatar base64 string")
     tenant_id: Mapped[str] = mapped_column(String(32), index=True, nullable=False)

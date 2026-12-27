@@ -58,6 +58,19 @@ admin、同步服务和 worker 启动。API 进程会再次检查结构并初始
 
 ## 升级前的只读核对
 
+升级到 `7b4012ed637a` 前，按租户检查有效知识库是否存在忽略大小写的同名记录。
+
+```sql
+SELECT tenant_id, lower(name), count(*)
+FROM usr_ai.t_ai_knowledgebases
+WHERE status = '1'
+GROUP BY tenant_id, lower(name)
+HAVING count(*) > 1;
+```
+
+有结果时，先由业务负责人核对各库引用，确认并逐一改名。迁移报告冲突组数后停止，
+不会自动重命名或删除记录。退回上一版本只移除唯一索引，不会撤销业务改名。
+
 先确认源版本、目标版本、数据库主机/库名/角色、当前 schema、实际存储后端和所有写入者，
 记录脱敏结果。不要打印数据库 URL、密码、API key 或密钥。
 

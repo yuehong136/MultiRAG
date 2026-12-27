@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	"multirag/internal/storage"
@@ -41,7 +42,7 @@ func TestRunDataflowImagesAndPositions(t *testing.T) {
 	old := factory.GetStorage()
 	factory.SetStorage(mem)
 	defer factory.SetStorage(old)
-	first, second := ChunkID("a", "doc-1"), ChunkID("b", "doc-1")
+	first, second := common.ChunkID("doc-1", "a"), common.ChunkID("doc-1", "b")
 	if err := mem.Put("kb-1", first, []byte("first")); err != nil {
 		t.Fatal(err)
 	}

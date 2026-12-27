@@ -212,6 +212,25 @@ func TestFileTypeFromInputs_ResolutionOrder(t *testing.T) {
 	}
 }
 
+func TestResolveSlidesContainer(t *testing.T) {
+	for _, tc := range []struct {
+		hint, name string
+		want       utility.FileType
+	}{
+		{"slides", "legacy.PPT", utility.FileTypePPT},
+		{"SLIDES", "slides.pptx", utility.FileTypePPTX},
+		{"slides", "untitled", utility.FileTypePPTX},
+		{"slides", "wrong.docx", utility.FileTypePPTX},
+		{"pptx", "legacy.ppt", utility.FileTypePPTX},
+		{"ppt", "new.pptx", utility.FileTypePPT},
+	} {
+		in := map[string]any{"file_type": tc.hint, "file": map[string]any{"name": tc.name}}
+		if got := resolveParserFileType(in, parserInputName(in, ""), defaultSetups()); got != tc.want {
+			t.Errorf("hint %q filename %q: got %q, want %q", tc.hint, tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestResolveOutputFormat_DefaultsAndWhitelist pins the two-layer
 // behavior of resolveOutputFormat: it returns the setup's
 // output_format when present (or "text" when absent), and

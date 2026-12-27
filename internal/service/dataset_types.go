@@ -73,9 +73,11 @@ type UpdateDatasetRequest struct {
 	ParseType              *int                       `json:"parse_type,omitempty"`
 	Pagerank               *int64                     `json:"pagerank,omitempty"`
 	ParserConfig           map[string]interface{}     `json:"parser_config,omitempty"`
-	PipelineID             *string                    `json:"pipeline_id,omitempty"`
-	AutoMetadataConfig     *AutoMetadataConfig        `json:"auto_metadata_config,omitempty"`
-	Ext                    map[string]interface{}     `json:"ext,omitempty"`
+	// Both null and an empty object are intentional no-ops on a partial update.
+	ParserConfigProvided bool                   `json:"-"`
+	PipelineID           *string                `json:"pipeline_id,omitempty"`
+	AutoMetadataConfig   *AutoMetadataConfig    `json:"auto_metadata_config,omitempty"`
+	Ext                  map[string]interface{} `json:"ext,omitempty"`
 }
 
 type CheckEmbeddingRequest struct {

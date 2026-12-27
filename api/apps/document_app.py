@@ -216,10 +216,6 @@ class ChangeAuthRequest(BaseModel):
     doc_id: str = Field(..., description="文档ID")
 
 
-class RemoveRequest(BaseModel):
-    doc_id: list[str] = Field(..., description="文档ID列表")
-
-
 class RenameRequest(BaseModel):
     doc_id: str = Field(..., description="文档ID")
     name: str = Field(..., description="新的文件名")
@@ -1644,32 +1640,6 @@ def change_auth(
         return construct_json_result(data=True)
     except Exception as e:
         return construct_json_result(code=RetCode.ARGUMENT_ERROR, message=str(e))
-
-
-# ---------------------------------------------------------------------------
-# [Deprecated] 文档删除已收编到 DELETE /api/v1/datasets/{dataset_id}/documents，
-# 该 RESTful 端点是 web 会话与 API token 的统一入口。本路由仅为前端等既有消费方
-# 保留，待其全部迁移后移除。
-# ---------------------------------------------------------------------------
-@router.post("/rm", summary="[Deprecated] 删除文档（请改用 DELETE /api/v1/datasets/{dataset_id}/documents）", response_description="成功删除文档", deprecated=True)
-def rm(request_body: RemoveRequest, db: Session = Depends(get_db), user: Any = Depends(manager)) -> Response:
-    """兼容 Web 删除：接受非 UUID 文档 ID，重复项只处理一次。
-
-    全批文档必须存在，且用户有权访问各文档所属的有效 dataset，才调用删除服务。
-    此入口无 dataset 参数，允许跨有权限的 dataset 删除；需要固定 dataset 范围时
-    使用 REST 入口。预检失败返回 retcode=109；后续跨存储清理不保证原子性。
-    """
-    doc_ids = list(dict.fromkeys(request_body.doc_id))
-
-    for doc_id in doc_ids:
-        if not DocumentService.accessible4deletion(db, doc_id, user.id):
-            return get_json_result(data=False, retmsg="No authorization.", retcode=RetCode.AUTHENTICATION_ERROR)
-    errors = FileService.delete_docs(db, doc_ids, user.id)
-
-    if errors:
-        return construct_json_result(data=False, message=errors, code=RetCode.SERVER_ERROR)
-
-    return construct_json_result(data=True)
 
 
 @router.post("/rename", summary="[Deprecated] 重命名文档", response_description="成功重命名文档", deprecated=True)

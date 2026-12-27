@@ -347,18 +347,17 @@ func (s *DatasetService) CreateDataset(req *coresvc.CreateDatasetRequest, tenant
 	kbID := utility.GenerateToken()
 
 	status := string(entity.StatusValid)
-	// Deduplicate name within tenant
-	duplicateName, err := common.DuplicateName(func(n, tid string) bool {
-		existing, err := s.kbDAO.GetByName(n, tid)
-		return err == nil && existing != nil
-	}, name, tenantID)
-	if err != nil {
-		return nil, common.CodeDataError, err
+	existing, err := s.kbDAO.GetByName(name, tenantID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, common.CodeServerError, errors.New("Database operation failed")
+	}
+	if existing != nil {
+		return nil, common.CodeDataError, fmt.Errorf("Dataset name '%s' already exists", name)
 	}
 
 	kb := &entity.Knowledgebase{
 		ID:           kbID,
-		Name:         duplicateName,
+		Name:         name,
 		TenantID:     tenantID,
 		CreatedBy:    tenantID,
 		ParserID:     parserID,
@@ -400,6 +399,13 @@ func (s *DatasetService) CreateDataset(req *coresvc.CreateDatasetRequest, tenant
 		return nil, common.CodeDataError, err
 	}
 	if err != nil {
+		// GORM can discard the constraint name. Don't label an unrelated
+		// unique violation (e.g. the primary key) as a duplicate name.
+		if dao.IsDuplicateKeyErr(err) {
+			if conflict, lookupErr := s.kbDAO.GetByName(name, tenantID); lookupErr == nil && conflict != nil {
+				return nil, common.CodeDataError, fmt.Errorf("Dataset name '%s' already exists", name)
+			}
+		}
 		return nil, common.CodeServerError, errors.New("Failed to save dataset")
 	}
 
