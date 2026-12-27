@@ -186,8 +186,8 @@ def admin_login(request: LoginRequest, db: Session = Depends(get_db)):
         return error_response(str(e), 500)
 
 
-@admin_router.get("/logout", summary="管理员登出", description="管理员登出，使当前 token 失效")
-def admin_logout(user=Depends(admin_manager), db: Session = Depends(get_db)):
+@admin_router.post("/logout", summary="管理员登出", description="管理员登出，使当前 token 失效")
+def admin_logout(user: User = Depends(admin_manager), db: Session = Depends(get_db)) -> APIResponse[bool]:
     """管理员登出"""
     try:
         logout_admin(db, user)
@@ -801,7 +801,7 @@ def show_version(user: User = Depends(admin_manager)) -> APIResponse[dict]:
 class SandboxConfigSet(BaseModel):
     """设置沙箱 provider 配置请求"""
 
-    provider_type: str = Field(..., description="provider 标识，如 self_managed / local / ssh / aliyun_codeinterpreter / e2b")
+    provider_type: str = Field(..., description="provider 标识，如 self_managed / local / ssh / aliyun_codeinterpreter / e2b / tenki")
     config: dict[str, Any] = Field(default_factory=dict, description="provider 配置；省略密钥保留，显式空字符串清除")
     set_active: StrictBool = Field(default=True, description="为 True 时同时切换激活 provider")
 

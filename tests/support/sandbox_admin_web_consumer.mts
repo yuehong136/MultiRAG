@@ -19,12 +19,12 @@ const paths: string[] = []
 globalThis.fetch = (input, options) => {
   const url = new URL(String(input), 'http://owned.invalid')
   const path = url.pathname.replace(/^\/admin-api/, '/api/v1/admin')
-  assert.ok(path.startsWith('/api/v1/admin/sandbox/'))
+  assert.ok(path.startsWith('/api/v1/admin/sandbox/') || ['/api/v1/admin/logout', '/api/v1/admin/verify'].includes(path))
   paths.push(`${options?.method ?? 'GET'} ${path}`)
   return originalFetch(`${base}${path}${url.search}`, options)
 }
 try {
-  const { adminAPI, setAdminToken } = await import(pathToFileURL(`${root}/src/api/admin.ts`).href)
+  const { adminAPI, getAdminToken, setAdminToken } = await import(pathToFileURL(`${root}/src/api/admin.ts`).href)
   setAdminToken(token)
   const providers = await adminAPI.listSandboxProviders()
   assert.ok(providers.some((item: { id: string; available: boolean }) => item.id === 'local' && item.available))
@@ -42,5 +42,14 @@ try {
   setAdminToken(normal)
   await assert.rejects(adminAPI.getSandboxConfig())
   await assert.rejects(adminAPI.testSandboxConnection('local', config))
-  console.log(JSON.stringify({ passed: true, requests: paths.length, paths, actualLocalProbe: true, ordinaryUserDenied: true, strictBooleanRejected: true }))
+  await assert.rejects(adminAPI.logout())
+  assert.equal(getAdminToken(), null)
+  setAdminToken(token)
+  await adminAPI.verify()
+  await adminAPI.logout()
+  assert.equal(paths.at(-1), 'POST /api/v1/admin/logout')
+  assert.equal(getAdminToken(), null)
+  setAdminToken(token)
+  await assert.rejects(adminAPI.verify())
+  console.log(JSON.stringify({ passed: true, logoutRevoked: true, requests: paths.length, paths, actualLocalProbe: true, ordinaryUserDenied: true, strictBooleanRejected: true }))
 } finally { globalThis.fetch = originalFetch }
