@@ -589,3 +589,22 @@ func TestExtractorComponent_ConcurrentInvoke(t *testing.T) {
 // (it currently isn't, but pinning the import keeps test-side
 // imports honest if helpers move around in future revisions).
 var _ = eschema.Message{}
+
+func TestExtractorTagParameters(t *testing.T) {
+	for _, bad := range []any{-1, 1.5, true, "2", nil} {
+		if _, err := NewExtractorComponent(map[string]any{"auto_tags": bad}); err == nil {
+			t.Fatalf("invalid auto_tags %v", bad)
+		}
+	}
+	if _, err := NewExtractorComponent(map[string]any{"tag_file_id": 1}); err == nil {
+		t.Fatal("numeric file id accepted")
+	}
+	node, err := NewExtractorComponent(map[string]any{"auto_tags": float64(3), "tag_file_id": " example "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := node.(*ExtractorComponent).Param
+	if p.AutoTags != 3 || p.TagFileID != "example" {
+		t.Fatal(p)
+	}
+}

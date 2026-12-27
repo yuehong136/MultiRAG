@@ -200,14 +200,23 @@ def test_pipeline_templates_keep_editor_and_executable_edges_in_sync() -> None:
         if auto in nodes:
             params = nodes[auto]["obj"]["params"]
             assert params["field_name"] == params["llm_id"] == ""
-            assert params["auto_keywords"] == params["auto_questions"] == 0
+            assert params["auto_keywords"] == params["auto_questions"] == params["auto_tags"] == 0
             (before,) = nodes[auto]["upstream"]
             (after,) = nodes[auto]["downstream"]
             assert nodes[before]["downstream"] == [auto] and nodes[after]["upstream"] == [auto]
             assert nodes[after]["obj"]["component_name"] == "Tokenizer"
         if path.stem == "ingestion_pipeline_resume":
             params = nodes["Extractor:ThreeDrinksAct"]["obj"]["params"]
-            assert params["field_name"] and params["auto_keywords"] == params["auto_questions"] == 0
+            assert params["field_name"] and params["auto_keywords"] == params["auto_questions"] == params["auto_tags"] == 0
+        for node in graph["nodes"]:
+            if node["id"].startswith("Extractor:"):
+                form = node["data"]["form"]
+                executable = nodes[node["id"]]["obj"]["params"]
+                if path.stem.startswith("ingestion_pipeline_"):
+                    assert form["auto_tags"] == executable["auto_tags"] == 0
+                else:
+                    # Older saved custom graphs omit the new, disabled option.
+                    assert "auto_tags" not in form and "auto_tags" not in executable
         runtime = Pipeline(raw["dsl"], tenant_id="owner")
         assert set(runtime.components) == set(nodes)
 

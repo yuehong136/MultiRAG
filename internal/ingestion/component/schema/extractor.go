@@ -16,6 +16,19 @@
 
 package schema
 
+// TagLabel is an example from the dataset's tag definition file.
+type TagLabel struct {
+	Content string   `json:"content"`
+	Tags    []string `json:"tags"`
+}
+
+// TaggedChunk contains a matched example for the model fallback.
+type TaggedChunk struct {
+	Content    string         `json:"content"`
+	Tags       []string       `json:"tags"`
+	TagWeights map[string]int `json:"tag_weights,omitempty"`
+}
+
 // ExtractorFromUpstream is the upstream payload consumed by the
 // Extractor component.
 //
@@ -64,7 +77,7 @@ func (ExtractorFromUpstream) Validate() error { return nil }
 // the Extractor-specific field plus a pointer to the LLM config so
 // the wiring is explicit.
 type ExtractorParam struct {
-	// FieldName controls custom extraction independently of the two automatic tasks.
+	// FieldName controls custom extraction independently of automatic enrichment.
 	FieldName string `json:"field_name"`
 
 	// LLMID identifies the LLM model used for extraction. This is the
@@ -79,12 +92,17 @@ type ExtractorParam struct {
 	Prompt        string `json:"prompt,omitempty"`
 	AutoKeywords  int    `json:"auto_keywords,omitempty"`
 	AutoQuestions int    `json:"auto_questions,omitempty"`
+	AutoTags      int    `json:"auto_tags"`
+	TagFileID     string `json:"tag_file_id,omitempty"`
 }
 
-// With no destination and both counts at zero, chunks pass through unchanged.
+// With no destination and all counts at zero, chunks pass through unchanged.
 func (ExtractorParam) Defaults() ExtractorParam { return ExtractorParam{} }
 
 func (p *ExtractorParam) Validate() error {
+	if p.AutoTags < 0 {
+		return errInvalidValue{Field: "auto_tags", Value: "negative count"}
+	}
 	if p.AutoKeywords < 0 {
 		return errInvalidValue{Field: "auto_keywords", Value: "negative count"}
 	}

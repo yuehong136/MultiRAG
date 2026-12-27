@@ -65,7 +65,7 @@ type ExtractorComponent struct {
 // map. A blank field disables the custom prompt, independent of automatic terms.
 func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
 	p := schema.ExtractorParam{}.Defaults()
-	for key, value := range map[string]*int{"auto_keywords": &p.AutoKeywords, "auto_questions": &p.AutoQuestions} {
+	for key, value := range map[string]*int{"auto_keywords": &p.AutoKeywords, "auto_questions": &p.AutoQuestions, "auto_tags": &p.AutoTags} {
 		if raw, exists := params[key]; exists {
 			data, err := json.Marshal(raw)
 			if err != nil || raw == nil || json.Unmarshal(data, value) != nil {
@@ -74,6 +74,13 @@ func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
 		}
 	}
 	if params != nil {
+		if raw, exists := params["tag_file_id"]; exists {
+			id, ok := raw.(string)
+			if !ok {
+				return nil, fmt.Errorf("extractor: tag_file_id must be a string")
+			}
+			p.TagFileID = strings.TrimSpace(id)
+		}
 		if raw, exists := params["field_name"]; exists {
 			v, ok := raw.(string)
 			if !ok {

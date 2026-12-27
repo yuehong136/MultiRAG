@@ -35,6 +35,8 @@ class ExtractorParam(ProcessParamBase, LLMParam):
         self.field_name = ""
         self.auto_keywords = 0
         self.auto_questions = 0
+        self.auto_tags = 0
+        self.tag_file_id = ""
         self.knowledge_compilation: dict[str, Any] = {}
 
     def check(self) -> None:
@@ -42,7 +44,9 @@ class ExtractorParam(ProcessParamBase, LLMParam):
             raise ValueError("Result destination must be a string")
         if self.field_name:
             super().check(require_model=False)
-        for name in ("auto_keywords", "auto_questions"):
+        if not isinstance(self.tag_file_id, str):
+            raise ValueError("tag_file_id must be a string")
+        for name in ("auto_keywords", "auto_questions", "auto_tags"):
             value = getattr(self, name)
             if type(value) is not int or value < 0:
                 raise ValueError(f"{name} must be a nonnegative integer")
