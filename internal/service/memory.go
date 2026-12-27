@@ -859,35 +859,14 @@ func memoryModelIDs(memories []*entity.MemoryListItem, userID string) []string {
 		if m.TenantID != userID {
 			continue
 		}
-		for _, binding := range []*string{m.TenantLLMID, m.TenantEmbdID} {
-			if binding != nil {
-				if id, ok := RegisteredSelector(strings.TrimSpace(*binding)); ok {
-					ids = append(ids, id)
-				}
-			}
+		if id, ok := ModelLabelID(m.TenantLLMID, m.LLMID); ok {
+			ids = append(ids, id)
+		}
+		if id, ok := ModelLabelID(m.TenantEmbdID, m.EmbdID); ok {
+			ids = append(ids, id)
 		}
 	}
 	return ids
-}
-
-func resolveTenantModelDisplayName(binding *string, raw string, capability entity.ModelType, labels map[string]dao.MemoryModelLabel) string {
-	fallback := strings.TrimSpace(raw)
-	if binding == nil {
-		return fallback
-	}
-	id, ok := RegisteredSelector(strings.TrimSpace(*binding))
-	if !ok {
-		return fallback
-	}
-	m, found := labels[id]
-	if !found || m.ModelType&int(capability) == 0 {
-		return fallback
-	}
-	model, instance, provider := strings.TrimSpace(m.ModelName), strings.TrimSpace(m.InstanceName), strings.TrimSpace(m.ProviderName)
-	if model == "" || instance == "" || provider == "" {
-		return fallback
-	}
-	return model + "@" + instance + "@" + provider
 }
 
 // ListMemories restricts tenant filters to active, accessible legacy memories.
@@ -901,7 +880,7 @@ func (s *MemoryService) ListMemories(ctx context.Context, userID string, tenantI
 		return nil, err
 	}
 
-	labels, err := s.memoryDAO.ModelLabels(ctx, dao.DB, userID, memoryModelIDs(memories, userID))
+	labels, err := dao.NewTenantModelDAO().ModelLabels(ctx, dao.DB, userID, memoryModelIDs(memories, userID))
 	if err != nil {
 		return nil, err
 	}
@@ -917,8 +896,8 @@ func (s *MemoryService) ListMemories(ctx context.Context, userID string, tenantI
 			visible = nil
 		}
 		memoryMap := map[string]interface{}{
-			"llm_id":          resolveTenantModelDisplayName(m.TenantLLMID, m.LLMID, entity.ModelTypeChat, visible),
-			"embd_id":         resolveTenantModelDisplayName(m.TenantEmbdID, m.EmbdID, entity.ModelTypeEmbedding, visible),
+			"llm_id":          ResolveTenantModelDisplayName(m.TenantLLMID, m.LLMID, entity.ModelTypeChat, visible),
+			"embd_id":         ResolveTenantModelDisplayName(m.TenantEmbdID, m.EmbdID, entity.ModelTypeEmbedding, visible),
 			"embedding_space": fmt.Sprintf("%x", sha256.Sum256([]byte(memorySearchEmbeddingKey(&m.Memory)))),
 			"id":              resp.ID,
 			"name":            resp.Name,

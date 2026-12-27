@@ -13,6 +13,49 @@ from common import settings
 from common.constants import canonical_model_type
 
 
+def populate_model_labels(db: Session, user_id: str, rows: list[dict[str, Any]]) -> None:
+    """Decorate a response page with labels for the viewer's own active model registrations."""
+    fields = {"llm_id": MODEL_TYPE_BITS["chat"], "embd_id": MODEL_TYPE_BITS["embedding"]}
+    bindings: list[tuple[dict[str, Any], str, str]] = []
+    for row in rows:
+        if row.get("tenant_id") != user_id:
+            continue
+        for field in fields:
+            if field not in row:
+                continue
+            # A stale explicit binding must never resolve to a different registration.
+            binding = row.get(f"tenant_{field}")
+            reference = binding if binding not in (None, "") else row[field]
+            if model_id := parse_model_id(reference):
+                bindings.append((row, field, model_id))
+    if not bindings:
+        return
+    ids = {model_id for _, _, model_id in bindings}
+    query = (
+        select(TenantModel.id, TenantModel.model_type, TenantModel.model_name, TenantModelInstance.instance_name, TenantModelProvider.provider_name)
+        .select_from(TenantModel)
+        .join(TenantModelInstance, (TenantModelInstance.id == TenantModel.instance_id) & (TenantModelInstance.provider_id == TenantModel.provider_id))
+        .join(TenantModelProvider, TenantModelProvider.id == TenantModel.provider_id)
+        .where(
+            TenantModel.id.in_(ids),
+            TenantModelProvider.tenant_id == user_id,
+            TenantModel.status == "active",
+            TenantModelInstance.status == "active",
+            TenantModelProvider.status == "active",
+        )
+    )
+    labels = {
+        key: (mask, f"{model.strip()}@{instance.strip()}@{provider.strip()}")
+        for key, mask, model, instance, provider in db.execute(query)
+        if all(part and part.strip() for part in (model, instance, provider))
+    }
+    for row, field, model_id in bindings:
+        label = labels.get(model_id)
+        if label and label[0] & fields[field]:
+            row[field] = label[1]
+            row[f"tenant_{field}"] = model_id
+
+
 def _lookup_factory_llm_info(provider_name: str, pure_model_name: str, extra_fields: dict[str, Any]) -> dict[str, Any] | None:
     target = regional_provider(provider_name, extra_fields.get("region") or "")
     for factory in settings.FACTORY_LLM_INFOS:

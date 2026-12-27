@@ -81,7 +81,7 @@ func TestMemoryTransactionContext(t *testing.T) {
 	if _, err := m.GetByID(canceled, s.DB, id); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled lookup: %v", err)
 	}
-	if _, err := m.ModelLabels(canceled, s.DB, owner, []string{id}); !errors.Is(err, context.Canceled) {
+	if _, err := dao.NewTenantModelDAO().ModelLabels(canceled, s.DB, owner, []string{id}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled labels: %v", err)
 	}
 	checkOutside()

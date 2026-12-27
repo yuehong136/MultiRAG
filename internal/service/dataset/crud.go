@@ -116,6 +116,19 @@ func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 		return nil, 0, common.CodeServerError, errors.New("Database operation failed")
 	}
 
+	modelIDs := make([]string, 0, len(kbs))
+	for _, kb := range kbs {
+		if kb != nil && kb.TenantID == userID {
+			if key, ok := coresvc.ModelLabelID(kb.TenantEmbdID, kb.EmbdID); ok {
+				modelIDs = append(modelIDs, key)
+			}
+		}
+	}
+	labels, err := dao.NewTenantModelDAO().ModelLabels(ctx, dao.DB, userID, modelIDs)
+	if err != nil {
+		return nil, 0, common.CodeServerError, errors.New("Database operation failed")
+	}
+
 	var statusByKB map[string]map[string]int64
 	if includeParsingStatus && len(kbs) > 0 {
 		ids := make([]string, 0, len(kbs))
@@ -135,6 +148,13 @@ func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 			continue
 		}
 		item := datasetListItemToMap(kb)
+		if kb.TenantID == userID {
+			display := coresvc.ResolveTenantModelDisplayName(kb.TenantEmbdID, kb.EmbdID, entity.ModelTypeEmbedding, labels)
+			item["embedding_model"] = display
+			if binding, ok := coresvc.ModelLabelID(kb.TenantEmbdID, kb.EmbdID); ok && (kb.TenantEmbdID != nil || display != kb.EmbdID) {
+				item["tenant_embd_id"] = binding
+			}
+		}
 		for key, count := range statusByKB[kb.ID] {
 			item[key] = count
 		}

@@ -33,6 +33,7 @@ from api.db.services.document_service import DocumentService, queue_raptor_o_gra
 from api.db.services.file_service import FileService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.pipeline_operation_log_service import PipelineOperationLogService
+from api.db.services.provider_model_resolution import populate_model_labels
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, TaskService
 from api.db.services.user_service import TenantService, UserService
 from api.utils.api_utils import deep_merge, flatten_parent_child_config, get_parser_config, remap_dictionary_keys, verify_embedding_availability
@@ -580,6 +581,8 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
         parser_id,
         owner_ids=owner_ids,
     )
+
+    populate_model_labels(db, tenant_id, kbs)
 
     # 补 nickname / tenant_avatar（对标 ragflow）
     user_map = {}

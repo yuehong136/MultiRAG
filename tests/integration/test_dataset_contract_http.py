@@ -757,6 +757,55 @@ def test_status_aliases_both_paths_match_independent_sql(contracts: dict[str, An
     assert sql_state(env) == before
 
 
+def test_dataset_embedding_labels_keep_registered_ids_private_to_owner(contracts: dict[str, Any]) -> None:
+    env = contracts
+    owner, foreign, member = env["users"]
+    dataset = env["datasets"][0]
+    keys = [uuid4().hex for _ in range(5)]
+    env["contract_record"]["models"].extend(keys)
+    env["save_record"]()
+    with Session(env["engine"]) as db:
+        for index, key in enumerate(keys):
+            register_model(
+                db,
+                tenant_id=foreign if index == 2 else owner,
+                provider_name="Ollama",
+                instance_name=f"node-{index}",
+                model_name="same-name",
+                model_types=("chat",) if index == 3 else ("embedding",),
+                status="inactive" if index == 4 else "active",
+                identifier=key,
+            )
+        db.execute(sa.update(UserTenant).where(UserTenant.tenant_id == owner, UserTenant.user_id == member).values(role="normal"))
+        db.commit()
+
+    def listed(credential: str) -> dict[str, Any]:
+        response = request_api(env, "GET", "/datasets", credential=credential, params={"id": dataset})
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+        rows = response.json()["data"]
+        assert len(rows) == 1 and rows[0]["id"] == dataset
+        return rows[0]
+
+    for explicit, expected in (
+        (keys[1], "same-name@node-1@Ollama"),
+        (None, "same-name@node-0@Ollama"),
+        (keys[2], keys[0]),
+        (keys[3], keys[0]),
+        (keys[4], keys[0]),
+        (uuid4().hex, keys[0]),
+    ):
+        with env["engine"].begin() as db:
+            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(permission="team", embd_id=keys[0], tenant_embd_id=explicit))
+        before = sql_state(env)
+        own = listed(env["keys"][0])
+        assert own["embedding_model"] == expected
+        assert own["tenant_embd_id"] == (explicit or keys[0])
+        shared = listed(env["jwt"][2])
+        assert shared["embedding_model"] == keys[0]
+        assert "node-" not in json.dumps(shared)
+        assert sql_state(env) == before
+
+
 def test_embedding_authorization_and_indexed_switch_real_sql(contracts: dict[str, Any]) -> None:
     env = contracts
     factory = "Ollama"

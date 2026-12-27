@@ -28,6 +28,7 @@ from api.db.joint_services.tenant_model_service import get_model_config_by_type_
 from api.db.services.canvas_service import UserCanvasService
 from api.db.services.knowledgebase_service import resolve_embedding_spaces
 from api.db.services.memory_service import MemoryService
+from api.db.services.provider_model_resolution import populate_model_labels
 from api.db.services.task_service import TaskService
 from api.utils.memory_utils import format_ret_data_from_memory, get_memory_type_human
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
@@ -299,7 +300,7 @@ def list_memory(db: Session, user_id: str, filter_params: dict, keywords: str, p
         memory["memory_type"] = get_memory_type_human(memory["memory_type"])
         memory["embedding_space"] = hashlib.sha256(json.dumps(space, separators=(",", ":")).encode()).hexdigest()
 
-    MemoryService.populate_model_labels(db, user_id, memory_list)
+    populate_model_labels(db, user_id, memory_list)
     return {"memory_list": memory_list, "total_count": count}
 
 
