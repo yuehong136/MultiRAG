@@ -311,3 +311,11 @@ def test_vision_page_selection_restricts_render_and_model_calls(monkeypatch: pyt
     parser._pdf("vision.pdf", make_pdf(5))
     assert not parser.output("json")
     assert rendered == [1, 2, 4] and vision.describe_with_prompt.call_count == 3
+
+
+@pytest.mark.parametrize("method", ["docs@MinerU", "OCR@PaddleOCR", "alias@SoMark", "test@rev@OpenDataLoader"])
+def test_named_remote_method_rejects_subset_during_validation(method: str) -> None:
+    with pytest.raises(ValueError, match="pages"):
+        pipeline_parser(method, lang="English", pages=[[1, 2], [4, 4]])
+    pipeline_parser(method, lang="English", pages=[[1, 100000]])
+    pipeline_parser(method, lang="English", pages=[])
