@@ -291,7 +291,16 @@ func TestBatchGoAPI(t *testing.T) {
 		execSQL("ALTER TABLE t_ai_knowledgebases DROP CONSTRAINT g_reject_metadata")
 	})
 	t.Run("ConnectorsExistingContract", func(t *testing.T) {
-		value := check("POST", "/api/v1/connectors", "g-owner", `{"name":"owned connector","source":"rest_api","config":{"credentials":{"key":"source-secret"}},"refresh_freq":0,"prune_freq":0}`, 0)
+		kb := entity.Knowledgebase{ID: "g-kb-rebuild", TenantID: "g-owner", CreatedBy: "g-owner", Name: "rebuild", Permission: "team", Status: &active}
+		if err := dao.DB.Create(&kb).Error; err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := dao.DB.Delete(&kb).Error; err != nil {
+				t.Error(err)
+			}
+		})
+		value := check("POST", "/api/v1/connectors", "g-owner", `{"name":"owned connector","source":"rest_api","config":{"credentials":{"key":"source-secret"},"sync_deleted_files":true},"refresh_freq":0,"prune_freq":0}`, 0)
 		id := value["data"].(map[string]any)["id"].(string)
 		_, _, raw := request("GET", "/api/v1/connectors/"+id, "g-member", "")
 		if strings.Contains(raw, "source-secret") || strings.Contains(raw, "credentials") {
@@ -304,17 +313,20 @@ func TestBatchGoAPI(t *testing.T) {
 		}
 		before := snapshot("t_ai_connectors")
 		check("DELETE", "/api/v1/connectors/"+id, "g-other", "", common.CodeAuthenticationError)
-		check("POST", "/api/v1/connectors/"+id+"/rebuild", "g-invite", `{"kb_id":"g-kb-team"}`, common.CodeAuthenticationError)
+		check("POST", "/api/v1/connectors/"+id+"/rebuild", "g-invite", `{"kb_id":"g-kb-rebuild"}`, common.CodeAuthenticationError)
 		if before != snapshot("t_ai_connectors") {
 			t.Fatal("denial changed connectors")
 		}
-		if err := dao.DB.Create(&entity.Connector2Kb{ID: "g-binding", ConnectorID: id, KbID: "g-kb-team"}).Error; err != nil {
+		if err := dao.DB.Create(&entity.Connector2Kb{ID: "g-binding", ConnectorID: id, KbID: "g-kb-rebuild"}).Error; err != nil {
 			t.Fatal(err)
 		}
-		check("POST", "/api/v1/connectors/"+id+"/rebuild", "g-owner", `{"kb_id":"g-kb-team"}`, 0)
+		check("POST", "/api/v1/connectors/"+id+"/rebuild", "g-owner", `{"kb_id":"g-kb-rebuild"}`, 0)
 		var n int
 		if err := read.QueryRow("SELECT count(*) FROM t_ai_sync_logs WHERE connector_id=$1 AND status='5'", id).Scan(&n); err != nil || n != 1 {
 			t.Fatal("rebuild schedule", n, err)
+		}
+		if err := read.QueryRow("SELECT count(*) FROM t_ai_sync_logs WHERE connector_id=$1 AND task_type='sync' AND from_beginning='1' AND update_date=to_timestamp(0) AND update_time>0", id).Scan(&n); err != nil || n != 1 {
+			t.Fatal("rebuild must dispatch immediately", n, err)
 		}
 		check("DELETE", "/api/v1/connectors/"+id, "g-owner", "", 0)
 		if err := read.QueryRow("SELECT count(*) FROM t_ai_connectors WHERE id=$1", id).Scan(&n); err != nil || n != 0 {
