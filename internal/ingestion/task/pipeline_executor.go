@@ -608,11 +608,14 @@ func (s *PipelineExecutor) progress(prog float64, msg string) {
 }
 
 func (s *PipelineExecutor) getEmbeddingModel(ctx context.Context, tenantID, embdID string) (*models.EmbeddingModel, error) {
-	db := runtime.ComponentDB(ctx)
-	if db == nil {
-		db = dao.DB
+	return s.getEmbeddingModelFunc(ctx, pipelineDB(ctx), tenantID, embdID)
+}
+
+func pipelineDB(ctx context.Context) *gorm.DB {
+	if db := runtime.ComponentDB(ctx); db != nil {
+		return db
 	}
-	return s.getEmbeddingModelFunc(ctx, db, tenantID, embdID)
+	return dao.DB
 }
 
 var matchQVec = regexp.MustCompile(`^q_\d+_vec$`)
@@ -679,8 +682,8 @@ func (s *PipelineExecutor) loadDSLFromCanvas(ctx context.Context, dataflowID str
 		}
 	}
 	if s.taskCtx.TaskType != "replay" && s.taskCtx.TaskType != "dataflow_rerun" {
-		var canvas entity.UserCanvas
-		err := dao.DB.WithContext(ctx).Where("id=? AND user_id=? AND canvas_category=?", dataflowID, s.Tenant().ID, "dataflow_canvas").Take(&canvas).Error
+		scope := pipelineDB(ctx).Where("user_id=? AND canvas_category=?", s.Tenant().ID, "dataflow_canvas")
+		canvas, err := dao.NewUserCanvasDAO().GetByID(ctx, scope, dataflowID)
 		if err != nil {
 			return "", "", fmt.Errorf("load dataflow canvas %s: %w", dataflowID, err)
 		}
@@ -699,7 +702,7 @@ func (s *PipelineExecutor) loadDSLFromCanvas(ctx context.Context, dataflowID str
 		return string(raw), dataflowID, nil
 	}
 	var pipelineLog entity.PipelineOperationLog
-	if err := dao.DB.WithContext(ctx).Where("id=? AND tenant_id=? AND kb_id=? AND document_id=?", dataflowID, s.Tenant().ID, s.KB().ID, s.Doc().ID).First(&pipelineLog).Error; err != nil {
+	if err := pipelineDB(ctx).WithContext(ctx).Where("id=? AND tenant_id=? AND kb_id=? AND document_id=?", dataflowID, s.Tenant().ID, s.KB().ID, s.Doc().ID).First(&pipelineLog).Error; err != nil {
 		return "", "", fmt.Errorf("load pipeline log %s: %w", dataflowID, err)
 	}
 	raw, err := json.Marshal(pipelineLog.DSL)
