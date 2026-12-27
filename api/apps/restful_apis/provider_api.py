@@ -68,7 +68,9 @@ class ModelRoute(APIRoute):
                     response = JSONResponse(status_code=error.status_code, content=error.detail)
                 else:
                     raise
-            if request.url.path.endswith(("/models/discovery", "/connection", "/tasks", "/model-catalog", "/model-imports")):
+            if request.url.path.endswith(("/models/discovery", "/connection", "/tasks", "/model-catalog", "/model-imports")) or (
+                request.url.path.endswith("/models") and "supported" in request.query_params
+            ):
                 response.headers["Cache-Control"] = "no-store"
             return response
 
@@ -387,17 +389,10 @@ async def delete_instances(provider_name: str, body: DropInstancesInput, db: Asy
     return await write(db, lambda: service.delete_instances(db, user.id, provider_name, body.instances))
 
 
-@router.get("/providers/{provider_name}/instances/{instance_id}/model-catalog")
-@router.post("/providers/{provider_name}/instances/{instance_id}/model-catalog")
-async def instance_catalog(
-    provider_name: str, instance_id: ModelID, request: Request, body: ModelInput | None = None, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)
-) -> dict[str, Any]:
-    """GET checks presets only. POST explicitly includes discovery with saved credentials."""
-    if request.query_params:
-        raise failure(422, "Unexpected catalog parameter")
+async def _read_instance_catalog(db: AsyncSession, owner: str, provider: str, instance_id: str, *, remote: bool) -> instance_model_catalog.Catalog:
     try:
-        catalog, _, _ = await instance_model_catalog.read_catalog(db, user.id, provider_name, instance_id, remote=request.method == "POST")
-        return result(catalog.public())
+        catalog, _, _ = await instance_model_catalog.read_catalog(db, owner, provider, instance_id, remote=remote)
+        return catalog
     except service.ModelConflict as error:
         raise failure(409, str(error)) from None
     except LookupError:
@@ -406,6 +401,18 @@ async def instance_catalog(
         raise failure(502, "Remote model discovery failed") from None
     except ValueError:
         raise failure(400, "Invalid or unavailable model catalog") from None
+
+
+@router.get("/providers/{provider_name}/instances/{instance_id}/model-catalog")
+@router.post("/providers/{provider_name}/instances/{instance_id}/model-catalog")
+async def instance_catalog(
+    provider_name: str, instance_id: ModelID, request: Request, body: ModelInput | None = None, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)
+) -> dict[str, Any]:
+    """GET checks presets only. POST explicitly includes discovery with saved credentials."""
+    if request.query_params:
+        raise failure(422, "Unexpected catalog parameter")
+    catalog = await _read_instance_catalog(db, user.id, provider_name, instance_id, remote=request.method == "POST")
+    return result(catalog.public())
 
 
 @router.post("/providers/{provider_name}/instances/{instance_id}/model-imports")
@@ -426,6 +433,14 @@ async def instance_models(provider_name: str, instance_name: str, request: Reque
     if flag(request, "supported"):
         region = service.instance_projection(instance, _provider)["region"]
         label = service.catalog_label(_provider.provider_name)
+        if label == "NVIDIA":
+            if request.query_params.keys() - {"supported", "page", "page_size"}:
+                raise failure(422, "Unexpected catalog parameter")
+            # Reject invalid pagination before an external call. Discovery
+            # releases the transaction and rechecks IDs and revision on return.
+            page([], request)
+            catalog = await _read_instance_catalog(db, user.id, _provider.id, instance.id, remote=True)
+            return catalog_page(regional_provider(label, region), catalog.items, request)
         return catalog_page(regional_provider(label, region), service.catalog(label, region), request)
     ranks = model_ranks()
     owner_name = await model_owner_name(db, user.id, user.id)
