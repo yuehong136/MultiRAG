@@ -132,12 +132,17 @@ func TestMemoryUpdateHTTPAndSQL(t *testing.T) {
 		}
 		return raw
 	}
+	maximum := strings.Repeat("x", service.MemoryNameLimit)
+	if err := db.Create(&entity.Memory{ID: "max", Name: maximum, TenantID: "memory-owner", MemoryType: dao.CalculateMemoryType([]string{"raw"}), EmbdID: "embd", LLMID: "llm", Permissions: "me", ForgettingPolicy: "FIFO", SystemPrompt: &prompt}).Error; err != nil {
+		t.Fatal(err)
+	}
 	before := snapshot()
 	for _, id := range []string{"", "filled"} {
 		for _, tc := range []struct{ name, message string }{
 			{" \t　", "cannot be empty"},
 			{strings.Repeat("界", common.AppNameLimit/3+1), "name length is"},
 			{strings.Repeat("a", service.MemoryNameLimit+1), "memory name exceeds limit"},
+			{maximum, "memory name exceeds limit"}, // automatic suffix would overflow the column
 		} {
 			body, err := json.Marshal(map[string]any{"name": tc.name, "llm_id": "llm", "embd_id": "embd", "memory_type": []string{"raw"}})
 			if err != nil {

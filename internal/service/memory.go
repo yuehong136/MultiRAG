@@ -314,6 +314,40 @@ func validateMemoryName(name string) error {
 	return nil
 }
 
+// uniqueName applies the storage limit to both the input and its final suffix.
+func (s *MemoryService) uniqueName(name, tenantID, exceptID string) (string, error) {
+	name = strings.TrimSpace(name)
+	if err := validateMemoryName(name); err != nil {
+		return "", err
+	}
+	var lookupErr error
+	unique, err := common.DuplicateName(func(candidate, owner string) bool {
+		rows, err := s.memoryDAO.GetByNameAndTenant(candidate, owner)
+		if err != nil {
+			lookupErr = err
+			return false
+		}
+		for _, row := range rows {
+			if row.ID != exceptID {
+				return true
+			}
+		}
+		return false
+	}, name, tenantID)
+	if lookupErr != nil {
+		return "", fmt.Errorf("failed to check memory name: %w", lookupErr)
+	}
+	if err != nil {
+		return "", err
+	}
+	if unique != name {
+		if err := validateMemoryName(unique); err != nil {
+			return "", err
+		}
+	}
+	return unique, nil
+}
+
 // CreateMemory creates a new memory with the given parameters
 // It validates the request, generates a unique name if needed, and creates the memory record
 //
@@ -335,8 +369,8 @@ func (s *MemoryService) CreateMemory(tenantID string, req *CreateMemoryRequest) 
 		return nil, errors.New("memory model storage is unavailable")
 	}
 
-	memoryName := strings.TrimSpace(req.Name)
-	if err := validateMemoryName(memoryName); err != nil {
+	memoryName, err := s.uniqueName(req.Name, tenantID, "")
+	if err != nil {
 		return nil, err
 	}
 
@@ -355,14 +389,6 @@ func (s *MemoryService) CreateMemory(tenantID string, req *CreateMemoryRequest) 
 	uniqueMemoryTypes := make([]string, 0, len(memoryTypeSet))
 	for mt := range memoryTypeSet {
 		uniqueMemoryTypes = append(uniqueMemoryTypes, mt)
-	}
-
-	memoryName, err := common.DuplicateName(func(name string, tid string) bool {
-		existing, _ := s.memoryDAO.GetByNameAndTenant(name, tid)
-		return len(existing) > 0
-	}, memoryName, tenantID)
-	if err != nil {
-		return nil, err
 	}
 
 	memoryTypeInt := dao.CalculateMemoryType(uniqueMemoryTypes)
@@ -580,27 +606,8 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, userID string, memoryI
 
 	if req.Name != nil {
 		memoryName := strings.TrimSpace(*req.Name)
-		if err := validateMemoryName(memoryName); err != nil {
-			return nil, err
-		}
-		if memoryName != strings.TrimSpace(currentMemory.Name) {
-			var lookupErr error
-			memoryName, err = common.DuplicateName(func(name, tid string) bool {
-				existing, queryErr := s.memoryDAO.GetByNameAndTenant(name, tid)
-				if queryErr != nil {
-					lookupErr = queryErr
-					return false
-				}
-				for _, memory := range existing {
-					if memory.ID != memoryID {
-						return true
-					}
-				}
-				return false
-			}, memoryName, ownerID)
-			if lookupErr != nil {
-				return nil, errors.New("failed to check memory name")
-			}
+		if memoryName != strings.TrimSpace(currentMemory.Name) || memoryName == "" {
+			memoryName, err = s.uniqueName(memoryName, ownerID, memoryID)
 			if err != nil {
 				return nil, err
 			}
