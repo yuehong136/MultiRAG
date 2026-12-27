@@ -109,6 +109,7 @@ REDIS_TESTS = frozenset({"test_shared_auth_secret.py", "test_synonym_redis.py"})
 INFINITY_TESTS = frozenset(
     {
         "test_infinity_available_filter.py",
+        "test_infinity_compilation_lists.py",
         "test_infinity_connection_pool.py",
         "test_infinity_metadata_contention.py",
         "test_infinity_stable_release.py",

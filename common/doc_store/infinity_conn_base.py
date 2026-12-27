@@ -36,6 +36,42 @@ from common.doc_store.infinity_pool import InfinityPoolTimeout
 from common.file_utils import get_project_base_directory
 from core.nlp import is_english
 
+COMPILATION_LIST_FIELDS = frozenset(
+    {
+        "source_chunk_ids",
+        "source_doc_ids",
+        "compilation_template_ids",
+        "doc_ids_kwd",
+        "entity_names_kwd",
+        "outlinks_kwd",
+        "related_kb_pages_kwd",
+        "rechunked_from_chunk_ids",
+    }
+)
+
+
+def _compilation_filter(field: str, value: Any, column_type: str) -> str:
+    """Match whole elements, including on old ###-joined varchar columns."""
+    items = value if isinstance(value, list | tuple) else [value]
+    clauses = []
+    for item in items:
+        if not isinstance(item, str) or not item:
+            raise ValueError(f"Expected a nonempty string for {field}")
+        if column_type.lower() == "json":
+            literal = json.dumps(item, ensure_ascii=False).replace("'", "''")
+            clauses.append(f"json_contains({field}, '{literal}')")
+        elif column_type.lower() == "varchar":
+            if "###" in item:
+                raise ValueError(f"Ambiguous legacy separator in {field}")
+            literal = item.replace("'", "''")
+            pattern = literal.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            clauses.append(f"{field}='{literal}'")
+            for token in (f"{pattern}###%", f"%###{pattern}###%", f"%###{pattern}"):
+                clauses.append(f"{field} LIKE '{token}' ESCAPE '!'")
+        else:
+            raise ValueError(f"Unknown compilation column {field}")
+    return "(" + " OR ".join(clauses) + ")" if clauses else "1=0"
+
 
 class InfinityConnectionBase(DocStoreConnection):
     def __init__(self, mapping_file_name: str = "infinity_mapping.json", logger_name: str = "multirag.infinity_conn", table_name_prefix: str = "multirag_") -> None:
@@ -99,10 +135,14 @@ class InfinityConnectionBase(DocStoreConnection):
             if "q_vec_idx" not in index_names:
                 # Skip tables not created by me
                 continue
-            column_names = inf_table.show_columns()["name"]
-            column_names = set(column_names)
+            table_columns = inf_table.show_columns()
+            column_names = set(table_columns["name"])
             for field_name, field_info in schema.items():
                 is_new_column = field_name not in column_names
+                if not is_new_column and field_name in COMPILATION_LIST_FIELDS:
+                    # Existing varchar tables keep their original encoding and indexes.
+                    if dict(zip(table_columns["name"], table_columns["type"], strict=True))[field_name].lower() != "json":
+                        continue
                 if is_new_column:
                     res = inf_table.add_columns({field_name: field_info})
                     assert res.error_code == infinity.ErrorCode.OK
@@ -202,6 +242,9 @@ class InfinityConnectionBase(DocStoreConnection):
         cond = []
         for k, v in condition.items():
             if not isinstance(k, str):
+                continue
+            if k in COMPILATION_LIST_FIELDS:
+                cond.append(_compilation_filter(k, v, columns.get(k, ("", None))[0]))
                 continue
             if k == "available_int" and v == 0:
                 cond.append("available_int=0")
@@ -518,6 +561,8 @@ class InfinityConnectionBase(DocStoreConnection):
                 self.logger.warning(f"Skipped deleting from table {table_name} since the table doesn't exist.")
                 return 0
             filter = self.equivalent_condition_to_str(condition, table_instance)
+            if condition and (not filter or filter == "1=1"):
+                raise ValueError("Refusing an unconstrained Infinity delete")
             self.logger.debug(f"INFINITY delete table {table_name}, filter {filter}.")
             res = table_instance.delete(filter)
             return res.deleted_rows
