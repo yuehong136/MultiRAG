@@ -95,7 +95,7 @@ class GreenPTSeq2txt(Base):
                     data=audio,
                     params=params,
                     headers={"Authorization": "Token " + self.api_key, "Content-Type": content_type},
-                    timeout=300,
+                    timeout=120,
                     allow_redirects=False,
                 ) as response:
                     if response.status_code != 200:

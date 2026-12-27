@@ -315,7 +315,6 @@ class MistralTTS(HTTPBasedTTS):
         token, self.voice_id = mistral_credentials(key)
         super().__init__(token, model_name, base_url or "https://api.mistral.ai/v1", **kwargs)
         self.headers["Authorization"] = f"Bearer {token}"
-        self.timeout = 60
 
     @staticmethod
     def _decode(data: bytes) -> bytes:
@@ -348,7 +347,7 @@ class MistralTTS(HTTPBasedTTS):
             raise ValueError("Mistral speech requires a model and text")
         payload = {"model": self.model_name.strip(), "input": text, "voice_id": voice, "response_format": "mp3", "stream": False}
         try:
-            with requests.post(append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload, timeout=self.timeout, stream=True, allow_redirects=False) as response:
+            with requests.post(append_path_segment(self.base_url, "audio/speech"), headers=self.headers, json=payload, timeout=60, stream=True, allow_redirects=False) as response:
                 if response.status_code != 200:
                     raise ValueError("Mistral speech request failed")
                 data = bytearray()
