@@ -49,6 +49,66 @@ def pipeline_defaults(dsl: dict[str, Any]) -> dict[str, Any]:
     return defaults
 
 
+def merge_pipeline_parameters(dsl: dict[str, Any], patch: dict[str, Any], previous: dict[str, Any] | None) -> dict[str, Any]:
+    """A partial edit starts with the same top-level values the worker would use."""
+    from api.utils.api_utils import deep_merge
+
+    base = pipeline_defaults(dsl) if previous is None else dict(previous)
+    changes = copy.deepcopy(patch)
+    for key, values in patch.items():
+        node = dsl["components"].get(key)
+        if node is None:
+            if ":" in key:
+                raise ValueError("Unknown dataset pipeline component.")
+            continue
+        if not isinstance(values, dict):
+            raise ValueError("Invalid dataset pipeline component parameters.")
+        obj = node["obj"]
+        component = obj["component_name"]
+        if component == "Extractor" and "llm_id" in values and not isinstance(values["llm_id"], str):
+            raise ValueError("Invalid extractor model reference.")
+        changes[key] = pipeline_node_parameters(component, changes[key])
+        if previous is None:
+            continue
+        stored = base.get(key, {})
+        if not isinstance(stored, dict):
+            raise ValueError("Invalid stored dataset pipeline component parameters.")
+        saved = pipeline_node_parameters(component, stored)
+        # Older datasets may not have captured this option. A present value,
+        # even an empty object, already replaces its entire canvas counterpart.
+        defaults = pipeline_node_parameters(component, obj["params"])
+        for field in changes[key]:
+            if field not in saved and field in defaults:
+                saved[field] = defaults[field]
+        base[key] = saved
+    return deep_merge(base, changes)
+
+
+def validate_document_node_patch(dsl: dict[str, Any], patch: dict[str, Any]) -> None:
+    """Only component inputs exposed by the parser editor can be changed here."""
+    from agent.component import component_class
+    from core.flow.base import ProcessParamBase
+
+    reserved = vars(ProcessParamBase()).keys()
+    for key, values in patch.items():
+        node = dsl["components"].get(key)
+        if node is None or key in global_parser_keys() or not isinstance(values, dict) or not values:
+            raise ValueError("Unknown or reserved pipeline component.")
+        name = node["obj"]["component_name"]
+        if name not in {"Parser", "TokenChunker", "TitleChunker", "Extractor", "Tokenizer"}:
+            raise ValueError("Unsupported pipeline component.")
+        param = component_class(name + "Param")()
+        params = pipeline_node_parameters(name, values)
+        if name == "Parser":
+            editable = set(param.setups)
+        else:
+            editable = vars(param).keys() - reserved
+            if name == "Extractor":
+                editable.update({"system_prompt", "prompt", "maxTokensEnabled", "temperatureEnabled", "topPEnabled", "presencePenaltyEnabled", "frequencyPenaltyEnabled"})
+        if not params or params.keys() - editable or any(field.startswith("_") for field in params):
+            raise ValueError("Unknown or reserved pipeline parameter.")
+
+
 def pipeline_with_parameters(dsl: dict[str, Any], config: dict[str, Any] | None) -> dict[str, Any]:
     """Overlay the document snapshot before constructing any components.
 

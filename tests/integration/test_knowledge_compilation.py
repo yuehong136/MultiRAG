@@ -731,6 +731,10 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
         return chat
 
     async def extract(text: str, config: dict[str, Any], *_: Any) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+        if config.get("kind") == "page_index":
+            prompt, _ = structure._struct_hypergraph_prompts(config, "en")
+            assert "no direct body" in prompt and "50–100 English words" in prompt and "80–180 Chinese characters" in prompt
+            return [{"name": "isolated", "description": "A precedes B."}], []
         if config["global_rules"] == "Events":
             return [{"name": n} for n in ("A", "B", "isolated")], [{"source": "A", "target": "B", "type": "before"}]
         return [{"name": "isolated"}], []
@@ -780,6 +784,9 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
 
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            builtins = (await client.get("/api/v1/compilation_templates/builtins")).json()["data"]
+            children[2]["config"] = next(item["config"] for item in builtins if item["id"] == "page_index")
+            assert "source-grounded" in children[2]["config"]["entity"]["description"]
             created = (await client.post(groups, json={"name": "Publication", "templates": children})).json()["data"]
             group_id = created["id"]
             keys = [row["id"] for row in created["templates"]]
@@ -847,6 +854,8 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
             assert [g["kind"] for g in graphs] == kinds
             assert {node["name"] for node in graphs[0]["entities"]} == {"A", "B"}
             assert graphs[0]["relations"] == [{"from": "A", "to": "B", "type": "before"}]
+            assert graphs[2]["entities"][0]["discription"] == "A precedes B."
+            assert graphs[2]["entities"][0]["source_chunk_ids"] == [chunk]
             assert graphs[3]["entities"] == graphs[3]["relations"] == []
             assert (await client.get(path.replace(doc, foreign))).json()["code"] != 0
             actor[0] = foreign

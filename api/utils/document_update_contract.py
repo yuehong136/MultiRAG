@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictStr, field_validator, model_validator
 
 from api.utils.document_parser_config import DocumentParserConfigPatch
 
@@ -13,13 +13,20 @@ def _reject_null(value: Any) -> Any:
     return value
 
 
+class DocumentPipelineConfigPatch(DocumentParserConfigPatch):
+    """Additional keys can only be parameter maps for the selected, authorized canvas."""
+
+    model_config = ConfigDict(extra="allow")
+    __pydantic_extra__: dict[str, dict[str, JsonValue]] = Field(init=False)
+
+
 class DocumentUpdatePatch(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
     name: Annotated[StrictStr | None, Field(min_length=1)] = None
     chunk_method: StrictStr | None = None
     pipeline_id: StrictStr | None = None
-    parser_config: DocumentParserConfigPatch | None = None
+    parser_config: DocumentPipelineConfigPatch | None = None
     enabled: StrictBool | Annotated[int, Field(strict=True, ge=0, le=1)] | None = None
     meta_fields: dict[str, Any] | None = None
     chunk_count: Annotated[int | None, Field(strict=True, ge=0)] = None
@@ -29,7 +36,18 @@ class DocumentUpdatePatch(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def reject_explicit_null(cls, value: Any) -> Any:
-        return _reject_null(value)
+        value = _reject_null(value)
+        config = value.get("parser_config") if isinstance(value, dict) else None
+        if isinstance(config, dict):
+            from api.utils.document_pipeline_validation import global_parser_keys
+
+            for key in config.keys() - DocumentParserConfigPatch.model_fields.keys():
+                params = config[key]
+                if not key or key in global_parser_keys() or key in {"File", "ext", "__proto__", "constructor", "prototype"}:
+                    raise ValueError("Reserved document pipeline key.")
+                if not isinstance(params, dict) or not params or "outputs" in params:
+                    raise ValueError("Expected editable pipeline parameters.")
+        return value
 
     @field_validator("meta_fields")
     @classmethod

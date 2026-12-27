@@ -759,7 +759,9 @@ def test_pipeline_switch_uses_only_selected_node_parameters(parser_api: dict[str
 
     assert patch(env, {"pipeline_id": original})["data"]["parser_config"] == {**retained, **old}
     before = snapshot(env)
-    assert patch(env, {"pipeline_id": replacement, "parser_config": old}, status=422)["code"] == "DOCUMENT_UPDATE_VALIDATION"
+    assert patch(env, {"pipeline_id": replacement, "parser_config": {**old, "File": {"name": "foreign"}}}, status=422)["code"] == "DOCUMENT_UPDATE_VALIDATION"
+    for invalid in [{"missing": {"enabled": True}}, {"Parser": {"setups": {"outputs": {}}}}, {"TokenChunker": {"chunk_token_size": 0}}]:
+        assert patch(env, {"pipeline_id": replacement, "parser_config": invalid}, status=400)["code"] == "DOCUMENT_UPDATE_INVALID"
     assert snapshot(env) == before
     switched = patch(env, {"pipeline_id": replacement, "parser_config": {"chunk_token_num": 768}})["data"]
     expected = {**retained, "chunk_token_num": 768}
@@ -774,6 +776,11 @@ def test_pipeline_switch_uses_only_selected_node_parameters(parser_api: dict[str
     restored = patch(env, {"pipeline_id": original, "parser_config": {"delimiter": "|"}})["data"]
     expected = {**expected, **current, "delimiter": "|"}
     assert restored["parser_config"] == _read_metadata_document(env)["parser_config"] == expected
+    updated = patch(env, {"parser_config": {"TokenChunker": {"chunk_token_size": 64, "children_delimiters": []}, "Parser": {"text&code": {"output_format": "json"}}, "raptor": {"do_raptor": False}}})[
+        "data"
+    ]
+    expected.update({"TokenChunker": {"chunk_token_size": 64, "children_delimiters": []}, "Parser": old["Parser"], "raptor": {**expected["raptor"], "do_raptor": False}})
+    assert updated["parser_config"] == _read_metadata_document(env)["parser_config"] == expected
     with Session(env["engine"]) as db:
         doc = db.get_one(Document, doc_id)
         assert doc.pipeline_id == original and doc.parser_config == expected
@@ -939,7 +946,12 @@ def test_actual_canvas_lookup_window_revalidation_preserves_other_state(parser_a
         return original(*args)
 
     monkeypatch.setattr(parser_service, "save_document_update", window)
-    patch(env, {"pipeline_id": env["canvas"], "enabled": True, "name": "new.txt", "meta_fields": {"score": 1}}, role="admin", status=400 if change in {"category", "dsl"} else 404)
+    patch(
+        env,
+        {"pipeline_id": env["canvas"], "parser_config": {"TokenChunker": {"chunk_token_size": 170}}, "enabled": True, "name": "new.txt", "meta_fields": {"score": 1}},
+        role="admin",
+        status=400 if change in {"category", "dsl"} else 404,
+    )
     assert snapshot(env) == expected
 
 
@@ -1105,6 +1117,8 @@ def test_saved_pipeline_and_builtin_reenter_real_ingest_source_and_worker_chain(
     async def run(canvas: Pipeline, *args: Any, **kwargs: Any) -> Any:
         assert canvas._tenant_id == env["ids"]["owner"] and canvas._source_document_id == env["docs"]["a"]
         try:
+            assert canvas.get_component_obj("TokenChunker")._param.chunk_token_size == 137
+            assert canvas.get_component_obj("Parser")._param.setups["text&code"]["suffix"] == ["txt"]
             result = await original_run(canvas, *args, **kwargs)
             seen.append({"path": list(canvas.path), "output": copy.deepcopy(result)})
             return result
@@ -1120,7 +1134,12 @@ def test_saved_pipeline_and_builtin_reenter_real_ingest_source_and_worker_chain(
 
     monkeypatch.setattr(Pipeline, "run", run)
     monkeypatch.setattr(Tokenizer, "_embedding", embedding)
-    assert patch(env, {"pipeline_id": env["canvas"]})["data"]["state"] == "UNSTART"
+    changes = {"TokenChunker": {"chunk_token_size": 137}, "Parser": {"text&code": {"output_format": "text"}}}
+    selected = patch(env, {"pipeline_id": env["canvas"], "parser_config": changes})["data"]
+    assert selected["state"] == "UNSTART"
+    assert selected["parser_config"] == _read_metadata_document(env)["parser_config"]
+    assert selected["parser_config"]["TokenChunker"] == changes["TokenChunker"]
+    assert selected["parser_config"]["Parser"] == {"text&code": {"output_format": "text", "suffix": ["txt"]}}
 
     def submit() -> dict[str, Any]:
         response = requests.post(env["base"] + "/api/v1/documents/ingest", json={"doc_ids": [env["docs"]["a"]], "run": 1}, headers={"Authorization": "Bearer " + env["tokens"]["owner"]}, timeout=30)

@@ -19,7 +19,14 @@ from api.db.services.document_update_effects import prepare_update_effects
 from api.utils.builtin_pipelines import parser_unavailable_reason
 from api.utils.document_parser_config import merge_document_parser_config
 from api.utils.document_parser_mode import UNSET, resolve_parser_mode, resolve_pipeline_id
-from api.utils.document_pipeline_validation import global_parser_keys, validate_document_pipeline
+from api.utils.document_pipeline_validation import (
+    global_parser_keys,
+    merge_pipeline_parameters,
+    pipeline_definition,
+    pipeline_with_parameters,
+    validate_document_node_patch,
+    validate_document_pipeline,
+)
 from api.utils.document_update_contract import DocumentUpdateError, DocumentUpdatePatch
 from common.constants import FileSource
 
@@ -61,7 +68,7 @@ def _canvas(db: Session, identifier: str, kb: Knowledgebase, principal_id: str, 
         raise DocumentUpdateError("A document DataFlow is required.")
     try:
         validate_document_pipeline(canvas.dsl)
-        return canvas.dsl.get("dsl", canvas.dsl)["components"]
+        return pipeline_definition(canvas.dsl)
     except Exception:
         raise DocumentUpdateError("Document pipeline definition is invalid.") from None
 
@@ -103,6 +110,7 @@ def prepare_document_update(db: Session, doc: Document, kb: Knowledgebase, reque
     current_flow = doc.pipeline_id
     if "pipeline_id" in provided or "chunk_method" in provided or "parser_config" in provided:
         current_flow = resolve_pipeline_id(doc.pipeline_id, getattr(kb, "pipeline_id", None))
+    node_patch: dict[str, Any] = {}
     try:
         plan = resolve_parser_mode(
             doc.parser_id, current_flow, chunk_method=provided.get("chunk_method", UNSET), pipeline_id=provided.get("pipeline_id", UNSET), file_type=file_type, filename=filename
@@ -114,19 +122,34 @@ def prepare_document_update(db: Session, doc: Document, kb: Knowledgebase, reque
                 raise ValueError("Stored document parser configuration requires repair.")
             if request.parser_config is None:
                 raise ValueError("Document parser configuration is required.")
-            values["parser_config"] = merge_document_parser_config(doc.parser_config, request.parser_config)
+            node_patch = request.parser_config.model_extra or {}
+            if node_patch and not plan.pipeline_id:
+                raise ValueError("Document node parameters require a pipeline.")
+            settings = request.parser_config.model_dump(exclude_unset=True, exclude=set(node_patch))
+            values["parser_config"] = merge_document_parser_config(doc.parser_config, settings)
             if GROUP_FIELD in provided["parser_config"]:
                 resolve_templates(db, kb.tenant_id, values["parser_config"], lock=lock)
     except ValueError:
         raise DocumentUpdateError("Document parser selection or configuration is invalid.") from None
     if plan.pipeline_id:
-        components = _canvas(db, plan.pipeline_id, kb, principal_id, lock=lock)
+        dsl = _canvas(db, plan.pipeline_id, kb, principal_id, lock=lock)
+        components = dsl["components"]
+        if components.keys() & global_parser_keys() & provided.get("parser_config", {}).keys():
+            raise DocumentUpdateError("Document pipeline component conflicts with a parser setting.")
         if plan.pipeline_id != current_flow:
             config = values.get("parser_config", doc.parser_config)
             inherited = kb.parser_config if plan.pipeline_id == kb.pipeline_id else {}
             if not isinstance(config, dict) or not isinstance(inherited, dict):
                 raise DocumentUpdateError("Document parser selection or configuration is invalid.")
             values["parser_config"] = _switch_pipeline_config(components, config, inherited)
+        if node_patch:
+            try:
+                validate_document_node_patch(dsl, node_patch)
+                merged = merge_pipeline_parameters(dsl, node_patch, values["parser_config"])
+                validate_document_pipeline(pipeline_with_parameters(dsl, merged))
+            except Exception:
+                raise DocumentUpdateError("Document pipeline parameters are invalid.") from None
+            values["parser_config"] = merged
     if "chunk_method" in provided:
         values["parser_id"] = plan.parser_id
     if "pipeline_id" in provided or ("chunk_method" in provided and current_flow):

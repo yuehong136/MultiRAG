@@ -36,6 +36,7 @@ import (
 	"multirag/internal/common"
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/entity"
+	"multirag/internal/ingestion/component/schema"
 	coresvc "multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/tokenizer"
@@ -408,7 +409,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 				}
 				updates["parser_config"] = cfg
 			} else {
-				updates["parser_config"] = s.updateDocumentParserConfig(doc, config)
+				updates["parser_config"] = common.DeepMergeMaps(doc.ParserConfig, config)
 			}
 		}
 		statusChanged := present["enabled"] && req.Enabled != nil && (doc.Status == nil || *doc.Status != strconv.Itoa(*req.Enabled))
@@ -588,6 +589,13 @@ func documentPipelineSwitch(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.D
 	components, _ := dsl["components"].(map[string]any)
 	base := common.DeepMergeMaps(doc.ParserConfig, nil)
 	inherit := target == ResolveIngestionPipelineID(nil, kb)
+	defaults := common.ExtractPipelineDefaults(dsl)
+	parsers := make(map[string]bool)
+	for id := range req.ParserConfig {
+		if _, known := components[id]; !known && !common.IsDocumentParserSetting(id) {
+			return nil, errDocumentPipelineConfig
+		}
+	}
 	for id, raw := range components {
 		_, stored := base[id]
 		saved, hasSaved := kb.ParserConfig[id]
@@ -606,28 +614,81 @@ func documentPipelineSwitch(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.D
 			}
 			base[id] = saved
 		}
-		if explicit && !validDocumentNodeParams(obj, incoming) {
+		if !explicit {
+			continue
+		}
+		if !validDocumentNodeParams(obj, incoming) {
 			return nil, errDocumentPipelineConfig
 		}
+		kind, _ := obj["component_name"].(string)
+		parsers[id] = kind == "Parser"
+		fields, _ := defaults[id].(map[string]any)
+		params := common.DeepMergeMaps(nil, incoming.(map[string]any))
+		if parsers[id] {
+			common.FlattenParserSetups(params)
+		}
+		for key := range params {
+			if _, declared := fields[key]; !declared && !optionalDocumentParameter(kind, key) {
+				return nil, errDocumentPipelineConfig
+			}
+		}
 	}
-	// Preserve the sparse snapshot on an edit. Only declared component
-	// parameters may enter it, even when the client omits pipeline_id.
-	params := coresvc.FilterPipelineParams(common.ExtractPipelineDefaults(dsl), req.ParserConfig)
-	return common.DeepMergeMaps(base, params), nil
+	// Runtime replaces a complete file family. Seed a missing family from the
+	// selected canvas only. A saved partial (even empty) family wins as a unit.
+	return common.MergePipelineParameters(base, req.ParserConfig, defaults, parsers), nil
 }
 
 func validDocumentNodeParams(obj map[string]any, value any) bool {
 	params, ok := value.(map[string]any)
 	_, outputs := params["outputs"]
-	return ok && params != nil && !outputs && obj["component_name"] != "File"
+	kind, _ := obj["component_name"].(string)
+	if !ok || params == nil || outputs || kind == "" || kind == "File" || kind == "Begin" {
+		return false
+	}
+	if raw, exists := params["setups"]; exists && kind == "Parser" {
+		families, ok := raw.(map[string]any)
+		_, outputs := families["outputs"]
+		if !ok || families == nil || outputs {
+			return false
+		}
+	}
+	if raw, exists := params["llm_id"]; exists && kind == "Extractor" {
+		_, ok := raw.(string)
+		return ok
+	}
+	return true
 }
 
-func (s *DocumentService) updateDocumentParserConfig(doc *entity.Document, config map[string]any) entity.JSONMap {
-	merged := common.DeepMergeMaps(doc.ParserConfig, config)
-	if _, ok := config["raptor"]; !ok {
-		delete(merged, "raptor")
+// Imported canvases may omit options with a runtime default. Use the same
+// names as the component decoder instead of guessing from a node ID prefix.
+func optionalDocumentParameter(kind, key string) bool {
+	var param any
+	switch kind {
+	case "Parser":
+		_, allowed := schema.ParserParam{}.Defaults().AllowedOutputFormat[key]
+		return allowed
+	case "TokenChunker":
+		param = schema.TokenChunkerParam{}
+	case "TitleChunker":
+		param = schema.TitleChunkerParam{}
+	case "Extractor":
+		if key == "sys_prompt" || key == "prompts" {
+			return true
+		}
+		param = schema.ExtractorParam{}
+	case "Tokenizer":
+		param = schema.TokenizerParam{}
+	default:
+		return false
 	}
-	return merged
+	typ := reflect.TypeOf(param)
+	for i := range typ.NumField() {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		if name == key && name != "" && name != "-" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *DocumentService) decrementDocumentAndKBCountersForReparse(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, updates map[string]any) error {
