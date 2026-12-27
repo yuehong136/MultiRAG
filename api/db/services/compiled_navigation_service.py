@@ -19,6 +19,7 @@ from api.db.services.compiled_output_service import drain_retired, replace_outpu
 from api.db.services.file_commit_service import CommitError
 from common.misc_utils import thread_pool_exec
 from core.advanced_rag.knowlege_compile._common import tokenize_for_search
+from core.advanced_rag.knowlege_compile.dataset_nav import normalize_navigation_row
 from core.utils.compilation_index import CompilationIndex
 
 Data = dict[str, Any]
@@ -34,6 +35,13 @@ def revision_of(manifests: list[Data]) -> str:
     """Part keys change even when a new publication reuses stable logical node ids."""
     encoded = json.dumps({item["id"]: item for item in manifests}, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def navigation_item(row: Data) -> Data:
+    try:
+        return normalize_navigation_row(row)
+    except ValueError as error:
+        raise CommitError(409, "Inconsistent navigation tree") from error
 
 
 def _members(row: Data) -> list[str]:
@@ -69,6 +77,7 @@ def _rebuild(cluster: Data, children: list[Data]) -> Data:
 
 def _prune(rows: list[Data], target: str) -> tuple[set[str], list[Data]]:
     """Follow direct parent links. A detached sibling can be a new root after a source reset."""
+    rows = [navigation_item(row) for row in rows]
     by_id = {r["id"]: r for r in rows}
     if target not in by_id:
         raise CommitError(404, "Navigation node not found")

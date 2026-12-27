@@ -143,3 +143,25 @@ def test_navigation_concurrent_read_and_mutually_exclusive_confirmations(compile
             resume.set()
         assert fetch.result(timeout=10).status_code == 409
     assert len(_visible(env)) == 5 and _snapshot(env)["doc_count_int"] == 2
+
+
+def test_legacy_keyword_arrays_preserve_branch_identity_and_revision(compiled_navigation: Data) -> None:
+    env = compiled_navigation
+    initial = _snapshot(env)
+    assert request(env, "DELETE", "/navigation", params={"revision": initial["revision"]}).status_code == 200
+    root, branch, _, _, sibling, other = env["tree"]
+    for row in env["tree"]:
+        row["type_kwd"] = [row["type_kwd"]]
+    sibling["type_kwd"] = []
+    other.pop("type_kwd")
+    publish_navigation(env)
+    legacy = _snapshot(env)
+    assert legacy["revision"] != initial["revision"]
+    assert {item["id"] for item in legacy["clusters"]} == {root["id"], branch["id"], sibling["id"]}
+    assert len(legacy["documents"]) == 3
+    assert search_dataset_nav(env["index"], _visible(env), "Pear")
+    route = "/navigation/" + branch["id"]
+    assert request(env, "DELETE", route, params={"revision": initial["revision"]}).status_code == 409
+    assert request(env, "DELETE", route, params={"revision": legacy["revision"]}).json()["data"] == {"deleted": 3}
+    assert {r["id"] for r in _visible(env)} == {root["id"], sibling["id"], other["id"]}
+    assert _snapshot(env)["doc_ids_kwd"] == [other["doc_id"]]

@@ -435,7 +435,7 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
             continue
         source["nav_snapshot"] = {m["id"]: m for m in manifests}
         previous_rows = {r["id"]: r for r in old}
-        nav = CompilationStore(tenant, kb_id, [], old, index=nav_index)
+        nav = CompilationStore(tenant, kb_id, [], [dataset_nav.normalize_navigation_row(r) for r in old], index=nav_index)
         with nav.activate():
             await dataset_nav.upsert_dataset_nav_doc(tenant, kb_id, source["id"], summary, embedding, bundles[key])
             leaf = nav.rows[dataset_nav._nav_doc_id(source["id"])]
