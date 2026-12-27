@@ -55,8 +55,8 @@ GO_NATIVE_LINUX_AMD64 = {
         ("lib/linux_amd64/libpdf_oxide.a",),
     ),
     "office_oxide": (
-        "https://github.com/yfedoseev/office_oxide/releases/download/v0.1.2/native-linux-x86_64.tar.gz",
-        "43d2c392a95fc02e0980c4d96532ad48123fe6d14b7f3b2108aba8376537629a",
+        "https://github.com/yfedoseev/office_oxide/releases/download/v0.1.8/native-linux-x86_64.tar.gz",
+        "88b8a2d966805fd6000a8590aebd8c9c4f5c5ed640c1b9eef6de80383f07fe62",
         ("lib/liboffice_oxide.a", "include/office_oxide_c/office_oxide.h"),
     ),
 }

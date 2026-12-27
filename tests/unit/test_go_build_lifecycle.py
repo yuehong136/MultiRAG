@@ -56,7 +56,7 @@ def test_optional_office_build_uses_prepared_platform_library(tmp_path: Path, pl
     (prefix / "include/office_oxide_c").mkdir(parents=True)
     (prefix / "lib").mkdir()
     (prefix / "include/office_oxide_c/office_oxide.h").touch()
-    (prefix / "lib" / library).touch()
+    (prefix / "lib" / library).write_bytes(b"\x000.1.8\x00")
     build = Path(__file__).resolve().parents[2] / "build.sh"
     command = [
         "bash",
@@ -65,6 +65,7 @@ def test_optional_office_build_uses_prepared_platform_library(tmp_path: Path, pl
     ]
     result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=True, timeout=5)
     assert f"-I{prefix}/include/office_oxide_c" in result.stdout
+    assert "-DMULTIRAG_OFFICE_OXIDE_v0_1_8=1" in result.stdout
     if platform == "Darwin":
         assert str(prefix / "lib" / library) in result.stdout
         assert "-framework Security -framework CoreFoundation -liconv" in result.stdout
@@ -109,6 +110,7 @@ def test_combined_native_tags_prefer_static_archives(tmp_path: Path) -> None:
         path = tmp_path / name
         path.parent.mkdir(exist_ok=True, parents=True)
         path.touch()
+    (tmp_path / "lib/liboffice_oxide.a").write_bytes(b"\x000.1.8\x00")
     script = f"""
 source {shlex.quote(str(build))}
 uname() {{ echo Linux; }}
@@ -129,3 +131,17 @@ echo "$CGO_LDFLAGS"
     for name in ["liboffice_oxide.a", "libpdfium.a", "linux_amd64/libpdf_oxide.a", "libc++.a", "libc++abi.a", "-fuse-ld=lld"]:
         assert name in ready.stdout
     assert "-loffice_oxide" not in ready.stdout
+
+
+@pytest.mark.parametrize("version", [b"0.1.2", b"0.1.80", b"unknown", b"0.1.2\x000.1.8"])
+def test_office_build_rejects_stale_or_ambiguous_native_version(tmp_path: Path, version: bytes) -> None:
+    (tmp_path / "include/office_oxide_c").mkdir(parents=True)
+    (tmp_path / "include/office_oxide_c/office_oxide.h").touch()
+    (tmp_path / "lib").mkdir()
+    archive = tmp_path / "lib/liboffice_oxide.a"
+    archive.write_bytes(b"\x00" + version + b"\x00")
+    build = Path(__file__).resolve().parents[2] / "build.sh"
+    command = f"set -o pipefail\nsource {shlex.quote(str(build))}\nMULTIRAG_GO_BUILD_TAGS=office_oxide\nOFFICE_OXIDE_PREFIX=$PWD\nsetup_cgo_env"
+    result = subprocess.run(["bash", "-c", command], cwd=tmp_path, capture_output=True, text=True, timeout=5)
+    assert result.returncode != 0 and "0.1.8" in result.stderr and "office_oxide" in result.stderr
+    assert archive.read_bytes() == b"\x00" + version + b"\x00"

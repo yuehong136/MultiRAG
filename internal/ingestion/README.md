@@ -93,11 +93,13 @@ the DeepDoc adapter when built with native PDF support.
 
 Native verification requires a registered fixture directory containing
 `sample.doc`, `sample.docx`, `sample.xls`, `sample.xlsx`, `sample.ppt` and
-`sample.pptx`, passed as `MULTIRAG_OFFICE_FIXTURES`. Run
+`sample.pptx`, passed as `MULTIRAG_OFFICE_FIXTURES`. In `sample.ppt.txt`, put a
+short UTF-8 phrase from a slide body that is absent from the document properties.
+The native test checks that both plain text and Markdown include it. Run
 `go test -tags office_oxide ./internal/parser/parser` with the selected
 header/static-library flags. Those files are test inputs, not production data.
-On macOS, use the release static archive. The tested v0.1.2 dynamic library
-contains an absolute build-machine install name. The build entry point selects
+On macOS, use the release static archive. This avoids depending on a dynamic library
+with an absolute build-machine install name. The build entry point selects
 the prepared static archive without rewriting the library or global caches.
 
 Native extraction performs allocations inside the external library before Go can
