@@ -295,3 +295,18 @@ func TestNovitaThinkUnicodeSerializedSegments(t *testing.T) {
 		})
 	}
 }
+
+func TestLongCatDefaultCatalog(t *testing.T) {
+	pm, err := NewProviderManager("../../../configs/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := pm.FindProvider("LongCat")
+	if provider == nil || len(provider.Models) != 1 {
+		t.Fatal("only the stable LongCat model should be offered")
+	}
+	model := provider.Models[0]
+	if model.Name != "LongCat-2.0" || model.MaxTokens != 131072 || !reflect.DeepEqual(model.ModelTypes, []string{"chat"}) || model.Tools == nil || !model.Tools.Support {
+		t.Fatalf("unexpected LongCat entry: %+v", model)
+	}
+}
