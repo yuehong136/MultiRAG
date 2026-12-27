@@ -53,7 +53,7 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 		t.Fatal("private config unavailable")
 	}
 	u, err := url.Parse(cfg.AdminDSN)
-	if err != nil || u.Host != "127.0.0.1:5432" || cfg.PGEndpoint != u.Host || !strings.HasPrefix(cfg.Listen, "127.0.0.1:") {
+	if err != nil || !agentSessionsLocalPostgres(u.Host) || cfg.PGEndpoint != u.Host || !strings.HasPrefix(cfg.Listen, "127.0.0.1:") {
 		t.Fatal("explicit TCP endpoints required")
 	}
 	admin, err := sql.Open("pgx", cfg.AdminDSN)
@@ -339,7 +339,7 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 	// unshared ones. The list, count and tag facets must agree.
 	journal.Event("reserve-pipeline-rows", map[string]any{"table": "t_ai_user_canvases", "ids": []string{"pipe", "secret"}})
 	for _, item := range []struct{ id, permission string }{{"pipe", "team"}, {"secret", "me"}} {
-		if err = db.Create(&entity.UserCanvas{ID: item.id, UserID: "foreign", CanvasCategory: "dataflow_canvas", Permission: item.permission, Tags: "ingestion"}).Error; err != nil {
+		if err = db.Create(&entity.UserCanvas{ID: item.id, UserID: "foreign", CanvasCategory: "dataflow_canvas", Permission: item.permission, Tags: "ingestion,ingestion,a"}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -367,6 +367,18 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 	if raw, _ := json.Marshal(tagsByType["data"]); !strings.Contains(string(raw), `{"count":1,"tag":"ingestion"}`) {
 		t.Fatalf("pipeline tag missing %s", raw)
 	}
+	if raw, _ := json.Marshal(tagsByType["data"]); !strings.Contains(string(raw), `{"count":2,"tag":"a"}`) {
+		t.Fatalf("cross-category tag count missing %s", raw)
+	}
+	checkPipelineCounts := func(want string) {
+		t.Helper()
+		got := request("GET", base+"/tags?canvas_category=dataflow_canvas", "", "owner")
+		assertCode(got, common.CodeSuccess)
+		if raw, _ := json.Marshal(got["data"]); string(raw) != want {
+			t.Fatalf("pipeline tags got %s, want %s", raw, want)
+		}
+	}
+	checkPipelineCounts(`[{"count":1,"tag":"a"},{"count":1,"tag":"ingestion"}]`)
 	for category, want := range map[string]int{"": 4, "agent_canvas": 2, "dataflow_canvas": 2} {
 		result, err := dao.NewUserCanvasDAO().GetList("foreign", 0, 0, "id", true, "", "", category, "")
 		if err != nil || len(result) != want {
@@ -377,6 +389,7 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkCounts("owner", `[{"count":1,"tag":"a"},{"count":1,"tag":"b"},{"count":1,"tag":"protected"}]`)
+	checkPipelineCounts("[]")
 	afterRevoke := request("GET", base+"?tags=ingestion", "", "owner")
 	assertCode(afterRevoke, common.CodeSuccess)
 	if afterRevoke["data"].(map[string]any)["total"] != float64(0) {
