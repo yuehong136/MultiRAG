@@ -178,7 +178,14 @@ func (m *MistralOCRModel) CheckConnection(ctx context.Context, api *APIConfig) e
 	}
 	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
 	defer cancel()
-	return m.request(ctx, cfg, http.MethodGet, m.URLSuffix.Models, "", nil, nil)
+	var catalog map[string]any
+	if err := m.request(ctx, cfg, http.MethodGet, m.URLSuffix.Models, "", nil, &catalog); err != nil {
+		return err
+	}
+	if catalog == nil {
+		return errors.New("invalid Mistral OCR catalog response")
+	}
+	return nil
 }
 
 var mistralFileID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,256}$`)

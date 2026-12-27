@@ -135,6 +135,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	router.POST("/api/v1/providers/:provider_name/connection", h.CheckConnection)
 	router.GET("/api/v1/providers/:provider_name/instances/:instance_name/connection", h.CheckInstanceConnection)
 	router.POST("/api/v1/providers/:provider_name/instances", h.CreateProviderInstance)
+	router.PUT("/api/v1/providers/:provider_name/instances/:instance_name", h.AlterProviderInstance)
 	router.POST("/api/v1/providers/:provider_name/instances/:instance_name/models", h.AddModel)
 	router.PATCH("/api/v1/providers/:provider_name/instances/:instance_name/models/*model_name", h.AlterModel)
 	router.GET("/api/v1/providers/:provider_name/instances/:instance_name/models", h.ListInstanceModels)
