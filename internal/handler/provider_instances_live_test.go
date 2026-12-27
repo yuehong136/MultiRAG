@@ -563,6 +563,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	}
 	exerciseAIMLAPIProvider(t, svc, readback, request)
 	exerciseGreenPTProvider(t, svc, readback, request)
+	exerciseNVIDIAProvider(t, svc, readback, request)
 	exerciseProviderVerification(t, svc, readback, request)
 	exerciseModelDeletion(t, svc, readback, request)
 	exerciseCatalogDeletionRace(t, svc, readback)
