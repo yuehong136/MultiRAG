@@ -37,7 +37,7 @@ from api.run_platform.ledger import open_wait
 from api.run_platform.tools import NO_TOOLS, Tools
 from api.utils.web_session import new_session_marker
 from tests.support.canvas_path_reset import dag_dsl
-from tests.support.database import scratch_database
+from tests.support.database import light_process, scratch_database
 from tests.support.run_admission_probe import attach_clock, serve
 
 T = TypeVar("T")
@@ -373,7 +373,7 @@ class Lab:
 
 @contextmanager
 def pair(evidence: Path, tools: Tools = NO_TOOLS, generation: str = GENER) -> Iterator[Lab]:
-    with scratch_database(evidence) as engine:
+    with light_process(), scratch_database(evidence) as engine:
         lab = Lab(engine, evidence, tools, generation)
         with ThreadPoolExecutor(2) as pool:
             a = pool.submit(Replica, lab, "v1")

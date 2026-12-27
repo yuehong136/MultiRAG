@@ -1,5 +1,6 @@
 """Scratch database primitives shared by fixture families."""
 
+import gc
 import json
 import os
 from collections.abc import Iterator
@@ -67,6 +68,21 @@ def _pg_role_can_create_db(url: sa.engine.URL) -> bool:
         return False
     finally:
         engine.dispose()
+
+
+@contextmanager
+def light_process() -> Iterator[None]:
+    """Leave what earlier tests have left behind out of every garbage collection.
+
+    A full collection stops all threads. After a thousand tests in one process it
+    takes longer than the five seconds that a transaction of a Run may rest, and
+    PostgreSQL then ends the transaction. A real host has no such past.
+    """
+    gc.freeze()
+    try:
+        yield
+    finally:
+        gc.unfreeze()
 
 
 @contextmanager
