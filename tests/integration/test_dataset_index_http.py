@@ -66,7 +66,9 @@ def index_api(management_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -
     rows: list[dict[str, Any]] = []
     try:
         with Session(env["engine"]) as db:
-            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id.in_(env["datasets"])).values(name=name))
+            target, sibling, foreign = env["datasets"]
+            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id.in_([target, foreign])).values(name=name))
+            assert db.scalars(sa.select(Knowledgebase.name).where(Knowledgebase.id == sibling)).one() != name
             for i, (identifier, link, doc) in enumerate(zip(file_ids, links, env["documents"], strict=True)):
                 owner = env["users"][0 if i < 2 else 1]
                 db.add(File(id=identifier, parent_id=owner, tenant_id=owner, created_by=owner, name="source.txt", type="txt"))
@@ -81,8 +83,8 @@ def index_api(management_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -
             indexes = reader.prepare_index_params()
             indexes.add_index("vector", index_type="AUTOINDEX", metric_type="COSINE")
             reader.create_collection(collection, schema=schema, index_params=indexes, consistency_level="Strong")
-        # The sibling deliberately shares the owner's physical index. Every
-        # deletion must also restrict kb_id; the foreign dataset has its own index.
+        # Seed sibling rows in the target index even though their SQL names differ.
+        # Deletion must filter by kb_id and leave the other tenant's same-name index intact.
         for dataset, doc in zip(env["datasets"], env["documents"], strict=True):
             for kind in ["graph", "subgraph", "entity", "relation", "community_report", "raptor", "source", "mind_map"]:
                 rows.append(
