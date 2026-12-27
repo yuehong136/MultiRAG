@@ -236,7 +236,7 @@ func (f *agentExecutionFixture) exec(t *testing.T, query string, args ...any) {
 func (f *agentExecutionFixture) service() *AgentService {
 	s := NewAgentService()
 	s.runClient = func() (*redis.Client, error) { return f.redis, nil }
-	s.modelResolver = func(_ context.Context, tenant, id string) (model.ToolCallingChatModel, error) {
+	s.modelResolver = func(_ context.Context, _ *gorm.DB, tenant, id string) (model.ToolCallingChatModel, error) {
 		f.modelCalls.Add(1)
 		if tenant != f.team || id != "9007199254740993" {
 			return nil, fmt.Errorf("unexpected authorized model identity")
@@ -681,7 +681,7 @@ func TestAgentExecutionIntegrationCancelAndSecurityOrdering(t *testing.T) {
 	var redisCalls, modelCalls atomic.Int32
 	guarded := f.service()
 	guarded.runClient = func() (*redis.Client, error) { redisCalls.Add(1); return nil, fmt.Errorf("must authorize SQL first") }
-	guarded.modelResolver = func(context.Context, string, string) (model.ToolCallingChatModel, error) {
+	guarded.modelResolver = func(context.Context, *gorm.DB, string, string) (model.ToolCallingChatModel, error) {
 		modelCalls.Add(1)
 		return nil, fmt.Errorf("unauthorized model call")
 	}
@@ -894,7 +894,7 @@ func TestAgentExecutionIntegrationCancelActiveModel(t *testing.T) {
 	f := newAgentExecutionFixture(t)
 	s := f.service()
 	stalled := &agentStalledModel{entered: make(chan struct{})}
-	s.modelResolver = func(_ context.Context, tenantID, modelID string) (model.ToolCallingChatModel, error) {
+	s.modelResolver = func(_ context.Context, _ *gorm.DB, tenantID, modelID string) (model.ToolCallingChatModel, error) {
 		if tenantID != f.owner || modelID != "9007199254740993" {
 			return nil, fmt.Errorf("unexpected authorized stalled model identity")
 		}
@@ -1530,7 +1530,7 @@ func TestAgentExecutionIntegrationCategorize(t *testing.T) {
 		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Greeting"}}]}`)
 	}))
 	defer server.Close()
-	svc.modelResolver = func(_ context.Context, tenant, id string) (model.ToolCallingChatModel, error) {
+	svc.modelResolver = func(_ context.Context, _ *gorm.DB, tenant, id string) (model.ToolCallingChatModel, error) {
 		if tenant != f.team || id != "9007199254740993" {
 			return nil, errors.New("model unavailable")
 		}
@@ -1683,7 +1683,7 @@ func runAgentStreamingModel(t *testing.T, kind, action, template, want string) [
 			t.Error("model listener survived shutdown")
 		}
 	}()
-	svc.modelResolver = func(_ context.Context, tenant, id string) (model.ToolCallingChatModel, error) {
+	svc.modelResolver = func(_ context.Context, _ *gorm.DB, tenant, id string) (model.ToolCallingChatModel, error) {
 		if tenant != f.owner || id != modelID {
 			return nil, errors.New("unexpected streaming model binding")
 		}
@@ -1990,7 +1990,7 @@ func exerciseAgentException(t *testing.T, f *agentExecutionFixture, primary stri
 		t.Run(tc.name, func(t *testing.T) {
 			s := f.service()
 			var calls atomic.Int32
-			s.modelResolver = func(_ context.Context, tenant, ref string) (model.ToolCallingChatModel, error) {
+			s.modelResolver = func(_ context.Context, _ *gorm.DB, tenant, ref string) (model.ToolCallingChatModel, error) {
 				if tenant != f.owner || ref != primary {
 					return nil, errors.New("invalid model identity")
 				}

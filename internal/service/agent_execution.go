@@ -63,7 +63,7 @@ redis.call('DEL',KEYS[4])
 return 'cancelled'`
 
 type agentRedisProvider func() (*redis.Client, error)
-type agentModelResolver func(context.Context, string, string) (model.ToolCallingChatModel, error)
+type agentModelResolver func(context.Context, *gorm.DB, string, string) (model.ToolCallingChatModel, error)
 
 func agentRedisClient() (*redis.Client, error) {
 	if rc := redisengine.Get(); rc != nil && rc.GetClient() != nil {
@@ -72,17 +72,17 @@ func agentRedisClient() (*redis.Client, error) {
 	return nil, fmt.Errorf("Agent execution requires Redis.")
 }
 
-func authorizedAgentChat(ctx context.Context, tenantID, modelID string) (*models.ChatModel, error) {
+func authorizedAgentChat(ctx context.Context, db *gorm.DB, tenantID, modelID string) (*models.ChatModel, error) {
 	provider := NewModelProviderService()
 	var bound *models.ChatModel
 	var err error
 	if modelID == "" {
-		bound, err = provider.GetChatModel(ctx, tenantID, "")
+		bound, err = provider.getChatModel(ctx, db, tenantID, "")
 	} else {
 		if id, ok := RegisteredSelector(modelID); ok {
 			modelID = id
 		}
-		bound, err = provider.GetChatModelByIDWithContext(ctx, tenantID, modelID)
+		bound, err = provider.getChatModelByID(ctx, db, tenantID, modelID)
 	}
 	if err != nil {
 		common.Debug("llm credentials: tenant model lookup failed", zap.String("error_type", fmt.Sprintf("%T", err)))
@@ -92,16 +92,16 @@ func authorizedAgentChat(ctx context.Context, tenantID, modelID string) (*models
 	return bound, nil
 }
 
-func resolveAgentModel(ctx context.Context, tenantID, modelID string) (model.ToolCallingChatModel, error) {
-	bound, err := authorizedAgentChat(ctx, tenantID, modelID)
+func resolveAgentModel(ctx context.Context, db *gorm.DB, tenantID, modelID string) (model.ToolCallingChatModel, error) {
+	bound, err := authorizedAgentChat(ctx, db, tenantID, modelID)
 	if err != nil {
 		return nil, err
 	}
 	return models.NewEinoChatModel(bound, nil), nil
 }
 
-func resolveAgentBrowserModel(ctx context.Context, tenantID, modelID string) (component.BrowserModel, error) {
-	bound, err := authorizedAgentChat(ctx, tenantID, modelID)
+func resolveAgentBrowserModel(ctx context.Context, db *gorm.DB, tenantID, modelID string) (component.BrowserModel, error) {
+	bound, err := authorizedAgentChat(ctx, db, tenantID, modelID)
 	if err != nil {
 		return component.BrowserModel{}, err
 	}
@@ -254,17 +254,17 @@ func agentChatReference(ctx context.Context, db *gorm.DB, tenantID, ref string) 
 // tenant for both the full workflow and single-component debug.
 func (s *AgentService) WithAgentModels(ctx context.Context, tenantID string) context.Context {
 	ctx = component.WithBrowserModelResolver(ctx, func(callCtx context.Context, db *gorm.DB, id string) (component.BrowserModel, error) {
-		return resolveAgentBrowserModel(callCtx, tenantID, id)
+		return resolveAgentBrowserModel(callCtx, db, tenantID, id)
 	})
 	ctx = component.WithAgentChatResolver(ctx, func(callCtx context.Context, db *gorm.DB, id string) (model.ToolCallingChatModel, error) {
 		resolved, err := agentChatReference(callCtx, db, tenantID, id)
 		if err != nil {
 			return nil, err
 		}
-		return s.modelResolver(callCtx, tenantID, resolved)
+		return s.modelResolver(callCtx, db, tenantID, resolved)
 	})
 	ctx = component.WithModelResolver(ctx, func(callCtx context.Context, db *gorm.DB, id string) (model.ToolCallingChatModel, error) {
-		return s.modelResolver(callCtx, tenantID, id)
+		return s.modelResolver(callCtx, db, tenantID, id)
 	})
 	return ctx
 }
