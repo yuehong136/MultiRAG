@@ -14,6 +14,7 @@
 import sys
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy.orm import Session
 
 from api.apps.services import tenant_api_service
@@ -251,7 +252,7 @@ def test_delete_member_allows_admin_but_protects_owner(client, client_user, monk
 # ---------------------------------------------------------------------------
 
 
-def test_document_accessible_uses_dataset_policy_and_requires_live_document(monkeypatch) -> None:
+def test_document_accessible_uses_dataset_policy_and_requires_live_document(monkeypatch: pytest.MonkeyPatch) -> None:
     from api.db.services.document_service import DocumentService
     from api.db.services.knowledgebase_service import KnowledgebaseService
 
@@ -268,8 +269,7 @@ def test_document_accessible_uses_dataset_policy_and_requires_live_document(monk
 
     monkeypatch.setattr(KnowledgebaseService, "accessible", denied)
     assert DocumentService.accessible(db, "doc-1", "user-1") is False
-    assert DocumentService.accessible4deletion(db, "doc-1", "user-1") is False
-    assert calls == [("kb-1", "user-1"), ("kb-1", "user-1")]
+    assert calls == [("kb-1", "user-1")]
     monkeypatch.setattr(db, "scalar", lambda _statement: None)
     assert DocumentService.accessible(db, "missing", "user-1") is False
-    assert len(calls) == 2
+    assert len(calls) == 1

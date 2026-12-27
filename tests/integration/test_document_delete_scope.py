@@ -22,7 +22,7 @@ from tests.support.document_image_read_service import _snapshot
 from tests.support.document_image_read_service import image_resources as image_resources
 
 
-@pytest.mark.parametrize("entry", ["uuid-delete-all", "connector-web", "connector-api", "connector-legacy", "connector-legacy-single"])
+@pytest.mark.parametrize("entry", ["uuid-delete-all", "connector-web", "connector-api", "connector-retired", "connector-legacy-single"])
 def test_document_delete_scope_has_no_rejected_side_effects(image_http_api: dict[str, Any], entry: str) -> None:
     env, ids = image_http_api, image_http_api["ids"]
     documents = {kb: uuid4().hex if entry == "uuid-delete-all" else f"s3:{kb}:{uuid4().hex[:12]}" for kb in ["kb", "sibling", "foreign", "inactivekb"]}
@@ -65,8 +65,6 @@ def test_document_delete_scope_has_no_rejected_side_effects(image_http_api: dict
     def delete(kb: str, payload: dict[str, Any]) -> requests.Response:
         if entry == "connector-legacy-single":
             return requests.delete(env["base"] + f"/v1/dataset/{ids[kb]}/documents/{quote(payload['ids'][0], safe='')}", headers=headers, timeout=45)
-        if entry == "connector-legacy":
-            return requests.post(env["base"] + "/v1/document/rm", headers=headers, json={"doc_id": payload["ids"]}, timeout=45)
         return requests.delete(env["base"] + f"/api/v1/datasets/{ids[kb]}/documents", headers=headers, json=payload, timeout=45)
 
     before = _snapshot(env)
@@ -81,12 +79,18 @@ def test_document_delete_scope_has_no_rejected_side_effects(image_http_api: dict
         ("inactivekb", {"ids": [documents["inactivekb"]]}),
         ("kb", {"ids": [documents["kb"]], "delete_all": True}),
         ("kb", {"ids": ["missing"], "delete_all": True}),
+        ("kb", {"ids": [], "delete_all": True}),
+        ("kb", {"ids": None, "delete_all": True}),
+        ("kb", {"doc_ids": [documents["kb"]], "delete_all": True}),
         ("foreign", {"delete_all": True}),
         ("kb", {}),
     ]
-    if entry == "connector-legacy":
-        cases = [(kb, payload) for kb, payload in cases if "ids" in payload and "delete_all" not in payload and documents["sibling"] not in payload["ids"]]
-        cases.append(("foreign", {"ids": [documents["foreign"]]}))
+    if entry == "connector-retired":
+        payload = {"doc_id": [documents["kb"], documents["sibling"]]}
+        response = requests.post(env["base"] + "/v1/document/rm", headers=headers, json=payload, timeout=45)
+        assert response.status_code == 404, response.text
+        assert _snapshot(env) == before
+        responses.append({"request": payload, "status": response.status_code})
     if entry == "connector-legacy-single":
         cases = [("kb", {"ids": [doc_id]}) for doc_id in ["missing", documents["sibling"], documents["foreign"]]]
         cases += [(kb, {"ids": [documents[kb]]}) for kb in ["foreign", "inactivekb"]]
@@ -94,9 +98,12 @@ def test_document_delete_scope_has_no_rejected_side_effects(image_http_api: dict
         response = delete(kb, payload)
         if entry == "connector-legacy-single":
             assert response.status_code == (404 if kb == "kb" else 403), response.text
+        elif "doc_ids" in payload:
+            assert response.status_code == 422, response.text
+            assert response.json()["detail"][0]["type"] == "extra_forbidden"
         else:
             assert response.status_code == 200, response.text
-            assert response.json().get("retcode" if entry == "connector-legacy" else "code") == (109 if entry == "connector-legacy" else 102), response.text
+            assert response.json()["code"] == 102, response.text
         # Includes all SQL columns, relations, tasks, counters, metadata, raw object
         # bytes, complete Milvus payloads/vectors and the owned Redis queue.
         rejected_readback = _snapshot(env)
@@ -106,7 +113,7 @@ def test_document_delete_scope_has_no_rejected_side_effects(image_http_api: dict
         payload = {"delete_all": True} if entry == "uuid-delete-all" else {"ids": [documents["kb"], documents["kb"]]}
         response = delete("kb", payload)
         assert response.status_code == 200 and response.json()["code"] == 0, response.text
-        assert response.json()["data"] == (True if entry.startswith("connector-legacy") else {"deleted": 1}), response.text
+        assert response.json()["data"] == (True if entry == "connector-legacy-single" else {"deleted": 1}), response.text
         after = _snapshot(env)
         with Session(env["engine"]) as db:
             assert db.get(Document, documents["kb"]) is None

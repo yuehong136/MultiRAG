@@ -2589,10 +2589,6 @@ class DocumentService(CommonService):
         return kb_id is not None and KnowledgebaseService.accessible(db, kb_id, user_id)
 
     @classmethod
-    def accessible4deletion(cls, db: Session, doc_id: str, user_id: str) -> bool:
-        return cls.accessible(db, doc_id, user_id)
-
-    @classmethod
     def get_embd_id(cls, db: Session, doc_id: str) -> str | None:
         stmt = (
             select(Knowledgebase.embd_id)

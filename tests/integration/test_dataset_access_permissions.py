@@ -29,7 +29,6 @@ async def test_permission_policy_is_shared_by_sync_async_documents_and_lookups(
             assert KnowledgebaseService.accessible(db, ids[key], user) is allowed
             assert bool(KnowledgebaseService.get_kb_by_id(db, ids[key], user)) is allowed
         assert DocumentService.accessible(db, ids["doc"], user) is private_allowed
-        assert DocumentService.accessible4deletion(db, ids["doc"], user) is private_allowed
         assert DocumentService.accessible(db, ids["dead_doc"], user) is False
         assert DocumentService.accessible(db, uuid4().hex, user) is False
         assert check_kb_team_permission(db, {"id": ids["private"]}, user) is private_allowed

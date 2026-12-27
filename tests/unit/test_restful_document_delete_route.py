@@ -1,7 +1,6 @@
 """document RESTful 删除路由契约测试。
 
-DELETE /api/v1/datasets/{dataset_id}/documents 是 web 会话与 API token 的统一删除
-入口（原 /v1/document/rm 标 deprecated、原 sdk 同路径版已收编于此）。
+DELETE /api/v1/datasets/{dataset_id}/documents 是 Web 会话与 API token 的统一删除入口。
 
 三条钉板值得单独说明：
 - **归属校验**：只能删属于本数据集的文档，防止拿任一自有数据集越权删他人文档；
@@ -83,34 +82,39 @@ def test_delete_all_removes_every_document_in_dataset(client, monkeypatch):
     _assert_sync_facade(sessions)
 
 
-def test_delete_rejects_documents_of_another_dataset(client, monkeypatch):
+@pytest.mark.parametrize("invalid", ["missing", "foreign-tenant"])
+@pytest.mark.parametrize("invalid_first", [False, True])
+def test_delete_rejects_documents_of_another_dataset(client: TestClient, monkeypatch: pytest.MonkeyPatch, invalid: str, invalid_first: bool) -> None:
     """归属校验：数据集里没有的文档 ID 一律拒绝，且不触达删除逻辑。"""
     sessions: list[object] = []
-    delete_calls = _stub_chain(monkeypatch, sessions)
-
-    resp = client.request("DELETE", _PATH, json={"ids": ["doc1", "someone-else"]})
+    valid = "s3:bucket/file.txt"
+    delete_calls = _stub_chain(monkeypatch, sessions, doc_ids=(valid,))
+    ids = [valid, invalid]
+    resp = client.request("DELETE", _PATH, json={"ids": ids[::-1] if invalid_first else ids})
 
     assert resp.status_code == 200
     body = resp.json()
     assert body["code"] == int(RetCode.DATA_ERROR)
     assert "do not belong to dataset kb1" in body["message"]
-    assert "someone-else" in body["message"]
+    assert invalid in body["message"]
     assert delete_calls == []
     _assert_sync_facade(sessions)
 
 
-def test_delete_deduplicates_ids(client, monkeypatch):
+def test_delete_deduplicates_ids(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """重复 ID 只下发一次，避免第二次删除报 not found 把整批判失败。"""
     sessions: list[object] = []
-    delete_calls = _stub_chain(monkeypatch, sessions)
+    doc = "s3:bucket/file.txt"
+    delete_calls = _stub_chain(monkeypatch, sessions, doc_ids=(doc, "doc2"))
 
-    resp = client.request("DELETE", _PATH, json={"ids": ["doc1", "doc1", "doc2"]})
+    resp = client.request("DELETE", _PATH, json={"ids": [doc, doc, "doc2"]})
 
     assert resp.status_code == 200
     body = resp.json()
     assert body["code"] == 0
     assert body["data"] == {"deleted": 2}
-    assert sorted(delete_calls[0]["ids"]) == ["doc1", "doc2"]
+    assert len(delete_calls) == 1
+    assert sorted(delete_calls[0]["ids"]) == ["doc2", doc]
     _assert_sync_facade(sessions)
 
 
@@ -137,11 +141,21 @@ def test_delete_requires_ids_or_delete_all(client, monkeypatch):
     assert delete_calls == []
 
 
-def test_delete_rejects_ids_together_with_delete_all(client, monkeypatch):
+def test_delete_rejects_unknown_fields_before_any_side_effect(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    sessions: list[object] = []
+    calls = _stub_chain(monkeypatch, sessions)
+    response = client.request("DELETE", _PATH, json={"doc_ids": ["doc1"], "delete_all": True})
+    assert response.status_code == 422
+    assert [(error["loc"], error["type"]) for error in response.json()["detail"]] == [(["body", "doc_ids"], "extra_forbidden")]
+    assert calls == [] and sessions == []
+
+
+@pytest.mark.parametrize("ids", [["doc1"], [], None])
+def test_delete_rejects_ids_together_with_delete_all(client: TestClient, monkeypatch: pytest.MonkeyPatch, ids: list[str] | None) -> None:
     sessions: list[object] = []
     delete_calls = _stub_chain(monkeypatch, sessions)
 
-    resp = client.request("DELETE", _PATH, json={"ids": ["doc1"], "delete_all": True})
+    resp = client.request("DELETE", _PATH, json={"ids": ids, "delete_all": True})
 
     assert resp.status_code == 200
     body = resp.json()
