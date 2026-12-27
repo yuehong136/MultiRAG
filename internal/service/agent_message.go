@@ -138,12 +138,42 @@ func (m *agentMessage) finish(rendered string, state *canvas.CanvasState) error 
 }
 
 type agentDelivery struct {
+	// Serialize delivery without holding the state lock during external callbacks.
+	sendMu      sync.Mutex
 	mu          sync.Mutex
 	closed      bool
 	targets     map[string]*agentMessage
 	repeated    map[string]bool
 	occurrences []*agentMessage
 	outputs     []map[string]any
+}
+
+// deliver commits each set of related deltas atomically before publishing it.
+// A reader can inspect the current state even while a slow client is receiving.
+func (d *agentDelivery) deliver(ctx context.Context, emit func(string, map[string]any), stage func() ([]map[string]any, error)) error {
+	d.sendMu.Lock()
+	defer d.sendMu.Unlock()
+	frames, err := func() ([]map[string]any, error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.closed {
+			return nil, context.Canceled
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return stage()
+	}()
+	if err != nil {
+		return err
+	}
+	for _, frame := range frames {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		emit("message", frame)
+	}
+	return ctx.Err()
 }
 
 // Select only a single-use, direct source of a terminal Message. A model
@@ -154,31 +184,24 @@ func newAgentDelivery(ctx context.Context, graph *canvas.Canvas, live bool, emit
 	sinks := make(map[string]runtime.CanvasMessageEmitter, len(d.repeated))
 	for id := range d.repeated {
 		sinks[id] = func(message map[string]any) error {
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			if d.closed {
-				return context.Canceled
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			// One target per invocation. Equal consecutive answers are intentional.
-			target := &agentMessage{id: id}
-			rendered, _ := message["content"].(string)
-			if err := target.finish(rendered, nil); err != nil {
-				return err
-			}
-			message["component_id"] = id
-			message["content"] = target.history.String()
-			d.occurrences = append(d.occurrences, target)
-			d.outputs = append(d.outputs, message)
-			if live {
-				for _, frame := range target.tail {
-					emit("message", frame)
+			return d.deliver(ctx, emit, func() ([]map[string]any, error) {
+				// One target per invocation. Equal consecutive answers are intentional.
+				target := &agentMessage{id: id}
+				rendered, _ := message["content"].(string)
+				if err := target.finish(rendered, nil); err != nil {
+					return nil, err
 				}
+				message["component_id"] = id
+				message["content"] = target.history.String()
+				d.occurrences = append(d.occurrences, target)
+				d.outputs = append(d.outputs, message)
+				if !live {
+					return nil, nil
+				}
+				frames := target.tail
 				target.tail = nil
-			}
-			return ctx.Err()
+				return frames, nil
+			})
 		}
 	}
 	ctx = canvas.WithCanvasMessageEmitters(ctx, sinks)
@@ -202,18 +225,17 @@ func newAgentDelivery(ctx context.Context, graph *canvas.Canvas, live bool, emit
 		target := &agentMessage{id: id, source: source, prefix: prefix}
 		d.targets[id] = target
 		if live && index == 0 {
-			target.emit = emit
+			var pending []map[string]any
+			target.emit = func(_ string, frame map[string]any) {
+				pending = append(pending, frame)
+			}
 			sink := func(content, reasoning string) error {
-				d.mu.Lock()
-				defer d.mu.Unlock()
-				if d.closed {
-					return context.Canceled
-				}
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				target.delta(content, reasoning)
-				return ctx.Err()
+				return d.deliver(ctx, emit, func() ([]map[string]any, error) {
+					target.delta(content, reasoning)
+					frames := pending
+					pending = nil
+					return frames, nil
+				})
 			}
 			ctx = canvas.WithMessageEmitters(ctx, map[string]runtime.MessageEmitter{source: sink})
 		}

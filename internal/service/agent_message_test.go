@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -133,5 +134,76 @@ func TestAgentMessagePreservesLeadingSpaceBeforeLiveContent(t *testing.T) {
 	}
 	if err := m.finish(" \nhello!", nil); err != nil || m.history.String() != " \nhello!" {
 		t.Fatal(m.history.String(), err)
+	}
+}
+
+func TestAgentDeliveryCallbackObservesCommittedMessageWithoutStateLock(t *testing.T) {
+	graph := &canvas.Canvas{Version: 1, Components: map[string]canvas.CanvasComponent{
+		"begin": {Obj: canvas.CanvasComponentObj{ComponentName: "Begin", Params: map[string]any{}}, Downstream: []string{"first"}},
+		"first": {Obj: canvas.CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "same"}}, Upstream: []string{"begin"}, Downstream: []string{"last"}},
+		"last":  {Obj: canvas.CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "same"}}, Upstream: []string{"first"}},
+	}}
+	defer graph.Close()
+	ctx := canvas.WithState(t.Context(), canvas.NewCanvasState("run", "task"))
+	comp, err := canvas.Compile(ctx, graph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d *agentDelivery
+	var visible []string
+	ctx, d = newAgentDelivery(ctx, graph, true, func(name string, data map[string]any) {
+		if !d.mu.TryLock() {
+			t.Error("callback cannot read delivery state while publishing")
+			return
+		}
+		defer d.mu.Unlock()
+		if d.closed || len(d.outputs) != 1 || d.outputs[0]["content"] != "same" {
+			t.Errorf("inconsistent delivery state: %+v", d.outputs)
+		}
+		visible = append(visible, AgentMessageText(data))
+	})
+	if _, err := comp.Workflow.Invoke(ctx, map[string]any{"query": "go"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(visible) != 1 || visible[0] != "same" {
+		t.Fatalf("expected one live message, got %v", visible)
+	}
+	result := canvas.RunResult{Status: "succeeded", Messages: []map[string]any{{"component_id": "last", "content": "same"}}}
+	if err := d.complete(&result, nil); err != nil {
+		t.Fatal(err)
+	}
+	var endings int
+	d.publish(result.Messages, nil, func(event string, data map[string]any) {
+		if event == "message" {
+			visible = append(visible, AgentMessageText(data))
+		} else if event == "message_end" {
+			endings++
+		}
+	})
+	if len(visible) != 2 || visible[1] != "same" || endings != 2 {
+		t.Fatalf("identical intentional messages were not delivered once each: %v, endings=%d", visible, endings)
+	}
+}
+
+func TestAgentDeliveryCancelledCallbackStopsLaterFrames(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	d := agentDelivery{}
+	var seen int
+	emit := func(_ string, _ map[string]any) {
+		seen++
+		cancel()
+	}
+	batch := func() ([]map[string]any, error) {
+		return []map[string]any{{"start_to_think": true}, {"content": "never"}}, nil
+	}
+	if err := d.deliver(ctx, emit, batch); err != context.Canceled || seen != 1 {
+		t.Fatalf("delivery after cancellation: seen=%d err=%v", seen, err)
+	}
+	if err := d.complete(&canvas.RunResult{Status: "cancelled"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.deliver(t.Context(), emit, batch); err != context.Canceled || seen != 1 {
+		t.Fatalf("late callback accepted: seen=%d err=%v", seen, err)
 	}
 }
