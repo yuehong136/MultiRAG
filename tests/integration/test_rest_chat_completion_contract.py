@@ -916,3 +916,62 @@ def test_chat_date_from_server_preserves_question_and_stored_template(rest_chat_
     assert start <= datetime.strptime(left, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC) <= datetime.now(UTC)
     assert wire["history"][-1]["content"] == "Ask {date}"
     assert ctx.read_chat(chat["id"]) == before
+
+
+@pytest.mark.parametrize("credential", ["jwt", "api_key"])
+def test_comparison_uses_the_selected_instance_of_a_shared_model_name(rest_chat_contract: RestChatContract, credential: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    import core.llm as providers
+    from api.db.db_models import TenantModelInstance
+    from tests.support.registered_model import register_model
+
+    ctx = rest_chat_contract
+    original = ctx.model_id("chat", credential=credential)
+    owner = ctx.runtime["owners"][credential == "api_key"]
+    selected: list[str] = []
+
+    class InstanceChat:
+        def __init__(self, key: str, model: str, **kwargs: Any) -> None:
+            assert model == "chat"
+            self.label = {"controlled": "first", "controlled-alternate": "other"}[key]
+
+        async def async_chat(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
+            selected.append(self.label)
+            return self.label, 0
+
+        async def async_chat_streamly(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[str | int]:
+            selected.append(self.label)
+            yield self.label
+            yield 0
+
+    monkeypatch.setitem(providers.ChatModel, ctx.factory, InstanceChat)
+    chat = ctx.create_chat(credential=credential, llm_id=original, prompt_config={"system": "Compare", "parameters": [], "refine_multiturn": False})
+    ctx.runtime["journal"].event("reserve-chat-models", owner=owner, factory=ctx.factory, names=["chat"], instance="other")
+    with Session(ctx.runtime["engine"]) as db:
+        row = register_model(db, tenant_id=owner, provider_name=ctx.factory, model_name="chat", instance_name="other", api_key="controlled-alternate")
+        alternate, instance = row.id, row.instance_id
+        db.commit()
+    assert original != alternate
+    before = ctx.snapshot()
+    body = {"chat_id": chat["id"], "pass_all_history_messages": True, "store_history_messages": False, "messages": [{"role": "user", "content": "Which instance?"}]}
+    for stream, reference, expected in [(True, alternate, "other"), (False, original, "first"), (False, alternate, "other"), (True, original, "first")]:
+        response = ctx.request("POST", "/chat/completions", credential=credential, json={**body, "stream": stream, "llm_id": reference})
+        if stream:
+            frames = sse_frames(response)
+            assert frames[-1]["data"] is True and all(frame["code"] == 0 for frame in frames)
+            assert all(not frame["data"]["session_id"] for frame in frames[:-1])
+            answer = frames[-2]["data"]
+            assert answer["final"] is True and answer["answer"] == ""
+            assert "".join(frame["data"]["answer"] for frame in frames[:-2]) == expected
+        else:
+            assert response.json()["code"] == 0
+            answer = response.json()["data"]
+            assert answer["answer"] == expected and not answer["session_id"]
+        assert selected[-1] == expected
+        assert ctx.snapshot() == before
+    with Session(ctx.runtime["engine"]) as db:
+        db.execute(sa.update(TenantModelInstance).where(TenantModelInstance.id == instance).values(status="inactive"))
+        db.commit()
+    denied = ctx.request("POST", "/chat/completions", credential=credential, json={**body, "stream": False, "llm_id": alternate})
+    assert denied.json()["code"] != 0
+    assert selected == ["other", "first", "other", "first"]
+    assert ctx.snapshot() == before
