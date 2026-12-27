@@ -33,6 +33,8 @@ import (
 	"context"
 	"fmt"
 	"sync"
+
+	"gorm.io/gorm"
 )
 
 // Component is the minimal interface the canvas builder needs at
@@ -40,7 +42,21 @@ import (
 // Component type has more methods (Name / Stream / Inputs / Outputs);
 // it satisfies this smaller interface by Go's structural typing.
 type Component interface {
-	Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error)
+	Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error)
+}
+
+type componentDBKey struct{}
+
+// WithComponentDB carries the caller's connection across Eino's fixed node
+// callback signature. It is scoped to one invocation, never to a saved graph.
+func WithComponentDB(ctx context.Context, db *gorm.DB) context.Context {
+	return context.WithValue(ctx, componentDBKey{}, db)
+}
+
+// ComponentDB returns the bound connection, or nil for a standalone pure graph.
+func ComponentDB(ctx context.Context) *gorm.DB {
+	db, _ := ctx.Value(componentDBKey{}).(*gorm.DB)
+	return db
 }
 
 // ComponentFactory builds a Component from a DSL name + params map.

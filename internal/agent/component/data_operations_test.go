@@ -55,15 +55,15 @@ func TestDataOperations_GetInputForm(t *testing.T) {
 	state := canvas.NewCanvasState("run", "task")
 	ctx := canvas.WithState(t.Context(), state)
 	// An absent optional input contributes no rows, just as in the Python node.
-	if empty, err := c.Invoke(ctx, nil); err != nil || !reflect.DeepEqual(empty["result"], []any{}) {
+	if empty, err := c.Invoke(ctx, nil, nil); err != nil || !reflect.DeepEqual(empty["result"], []any{}) {
 		t.Fatalf("missing input created rows: %v, %v", empty, err)
 	}
-	if _, err := c.Invoke(ctx, map[string]any{"CodeExec:Run@result": "{"}); err == nil {
+	if _, err := c.Invoke(ctx, nil, map[string]any{"CodeExec:Run@result": "{"}); err == nil {
 		t.Fatal("invalid debug object accepted")
 	}
 	state.SetSys("query", map[string]any{"count": 0})
 	state.SetVar("CodeExec:Run", "result", map[string]any{"count": false})
-	out, err := c.Invoke(ctx, nil)
+	out, err := c.Invoke(ctx, nil, nil)
 	if err != nil || !reflect.DeepEqual(out["result"], []any{map[string]any{"count": 0}, map[string]any{"count": false}, map[string]any{"count": 0}}) {
 		t.Fatal(out, err)
 	}
@@ -85,7 +85,7 @@ func TestDataOperations_SelectKeys(t *testing.T) {
 	}}
 	ctx := canvas.WithState(context.Background(), state)
 
-	out, err := c.Invoke(ctx, nil)
+	out, err := c.Invoke(ctx, nil, nil)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestDataOperations_Combine(t *testing.T) {
 	state.Outputs["cpn_1"] = map[string]any{"d2": map[string]any{"k": []any{2, 3}}}
 	ctx := canvas.WithState(context.Background(), state)
 
-	out, err := c.Invoke(ctx, nil)
+	out, err := c.Invoke(ctx, nil, nil)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestDataOperations_RemoveKeys(t *testing.T) {
 	}}
 	ctx := canvas.WithState(context.Background(), state)
 
-	out, err := c.Invoke(ctx, nil)
+	out, err := c.Invoke(ctx, nil, nil)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestDataOperations_LiteralEval(t *testing.T) {
 	}}
 	ctx := canvas.WithState(context.Background(), state)
 
-	out, err := c.Invoke(ctx, nil)
+	out, err := c.Invoke(ctx, nil, nil)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestDataOperations_FilterValues(t *testing.T) {
 	}}
 	ctx := canvas.WithState(context.Background(), state)
 
-	out, err := c.Invoke(ctx, nil)
+	out, err := c.Invoke(ctx, nil, nil)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -254,7 +254,7 @@ func TestDataOperations_AppendOrUpdate(t *testing.T) {
 	}}
 	ctx := canvas.WithState(context.Background(), state)
 
-	out, err := c.Invoke(ctx, nil)
+	out, err := c.Invoke(ctx, nil, nil)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -281,7 +281,7 @@ func TestDataOperations_RenameKeys(t *testing.T) {
 	}}
 	ctx := canvas.WithState(context.Background(), state)
 
-	out, err := c.Invoke(ctx, nil)
+	out, err := c.Invoke(ctx, nil, nil)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}

@@ -21,6 +21,8 @@ package component
 import (
 	"context"
 	"fmt"
+
+	"gorm.io/gorm"
 )
 
 const componentNameGenerate = "Generate"
@@ -41,11 +43,11 @@ func NewGenerateComponent(params map[string]any) (Component, error) {
 	return &GenerateComponent{inner: NewLLMComponent(p)}, nil
 }
 func (g *GenerateComponent) Name() string { return componentNameGenerate }
-func (g *GenerateComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
-	return g.inner.Invoke(ctx, inputs)
+func (g *GenerateComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
+	return g.inner.Invoke(ctx, db, inputs)
 }
-func (g *GenerateComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
-	return g.inner.Stream(ctx, inputs)
+func (g *GenerateComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
+	return g.inner.Stream(ctx, db, inputs)
 }
 func (g *GenerateComponent) Inputs() map[string]string {
 	return map[string]string{"llm_id": "Authorized tenant model ID", "prompt": "User prompt", "temperature": "Sampling temperature", "max_tokens": "Output token limit"}

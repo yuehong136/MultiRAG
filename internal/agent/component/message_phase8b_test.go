@@ -52,7 +52,7 @@ func TestMessage_PersistenceAudioAndSafeDownloads(t *testing.T) {
 		"good": map[string]any{"doc_id": "doc", "filename": "note.txt", "mime_type": "text/plain", "url": "/api/v1/documents/doc", "content": "private bytes"},
 		"bad":  map[string]any{"doc_id": "bad", "filename": "unsafe.txt", "mime_type": "text/plain", "url": "javascript:unsafe"},
 	}
-	out, err := node.Invoke(ctx, downloads)
+	out, err := node.Invoke(ctx, nil, downloads)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,11 +66,11 @@ func TestMessage_PersistenceAudioAndSafeDownloads(t *testing.T) {
 	if len(meta) != 1 || meta[0]["doc_id"] != "doc" || meta[0]["content"] != nil || audioOut["media_type"] != "audio/mpeg" || string(audioOut["data_b64"].([]byte)) != "sample" {
 		t.Fatalf("outputs=%v", out)
 	}
-	silent, err := node.Invoke(WithoutMessageAudio(ctx), map[string]any{"output_format": "plain", "auto_play": true})
+	silent, err := node.Invoke(WithoutMessageAudio(ctx), nil, map[string]any{"output_format": "plain", "auto_play": true})
 	if err != nil || silent["content"] != "<heading>" || silent["audio"] != nil || silent["audio_error"] != nil || calls != 1 || len(saved) != 2 {
 		t.Fatalf("text-only output=%v calls=%d saves=%d err=%v", silent, calls, len(saved), err)
 	}
-	out, err = node.Invoke(ctx, map[string]any{"output_format": "plain", "memory_save": false})
+	out, err = node.Invoke(ctx, nil, map[string]any{"output_format": "plain", "memory_save": false})
 	if err != nil || out["content"] != "<heading>" || out["audio"] == nil || calls != 2 || len(saved) != 2 {
 		t.Fatalf("override output=%v err=%v", out, err)
 	}
@@ -82,7 +82,7 @@ func TestMessage_StreamDoesNotSimulatePartialSentences(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := runtime.WithState(context.Background(), runtime.NewCanvasState("run", "canvas"))
-	frames, err := node.Stream(ctx, nil)
+	frames, err := node.Stream(ctx, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestMessage_StreamDoesNotSimulatePartialSentences(t *testing.T) {
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	stopped, err := node.Stream(cancelled, nil)
+	stopped, err := node.Stream(cancelled, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestMessage_RuntimeContentAndDownloadDescriptors(t *testing.T) {
 	state := runtime.NewCanvasState("run", "canvas")
 	ctx := runtime.WithState(context.Background(), state)
 	for _, value := range []any{"from upstream", []string{"from upstream"}, []any{"from upstream"}} {
-		out, err := node.Invoke(ctx, map[string]any{"content": value})
+		out, err := node.Invoke(ctx, nil, map[string]any{"content": value})
 		if err != nil || out["content"] != "from upstream" {
 			t.Fatalf("content: %v, %v", out, err)
 		}
@@ -125,7 +125,7 @@ func TestMessage_RuntimeContentAndDownloadDescriptors(t *testing.T) {
 	state.SetVar("writer", "download", string(raw))
 	state.SetVar("writer", "download_info", info)
 	for _, value := range []any{string(raw), "[" + string(raw) + "]", "{{writer@download}}", "{writer@download_info}"} {
-		out, err := node.Invoke(ctx, map[string]any{
+		out, err := node.Invoke(ctx, nil, map[string]any{
 			"text":  value,
 			"files": map[string]any{"nested": []any{map[string]string{"doc_id": "doc", "filename": "alternate", "mime_type": "text/plain", "url": "/api/alternate"}}},
 		})
@@ -134,7 +134,7 @@ func TestMessage_RuntimeContentAndDownloadDescriptors(t *testing.T) {
 			t.Fatalf("input=%v output=%v err=%v", value, out, err)
 		}
 	}
-	out, err := node.Invoke(ctx, map[string]any{"content": "Ready {writer@download}now", "files": []any{string(raw)}})
+	out, err := node.Invoke(ctx, nil, map[string]any{"content": "Ready {writer@download}now", "files": []any{string(raw)}})
 	if err != nil || out["content"] != "Ready now" || len(out["downloads"].([]map[string]any)) != 1 {
 		t.Fatalf("%v %v", out, err)
 	}
@@ -149,7 +149,7 @@ func TestMessageForwardedContentRespectsSavedTemplate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := node.Invoke(ctx, map[string]any{"__cpn_id__": "source", "content": "answer"})
+		out, err := node.Invoke(ctx, nil, map[string]any{"__cpn_id__": "source", "content": "answer"})
 		if err != nil || out["content"] != want {
 			t.Fatalf("%q: %v %v", text, out, err)
 		}
@@ -195,7 +195,7 @@ func TestMessageMemorySelection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			frames, err := node.Stream(ctx, tc.inputs)
+			frames, err := node.Stream(ctx, nil, tc.inputs)
 			if err != nil {
 				t.Fatal(err)
 			}

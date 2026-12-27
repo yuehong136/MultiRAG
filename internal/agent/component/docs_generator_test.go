@@ -55,7 +55,7 @@ func TestDocsGenerator_Invoke_HappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(DocsGenerator): %v", err)
 	}
-	out, err := c.Invoke(context.Background(), nil)
+	out, err := c.Invoke(context.Background(), nil, nil)
 	if err != nil || out["filename"] != "test.txt" || !strings.Contains(string(out["bytes"].([]byte)), "Hello world") || out["stored"] != false || out["download_info"] != nil {
 		t.Fatalf("unexpected document: %v, %v", out, err)
 	}
@@ -83,13 +83,13 @@ func TestDocGenerator_TemplateAndOverrides(t *testing.T) {
 		{map[string]any{"query": "unused"}, "Summary visible"},
 		{map[string]any{"content": "other {{writer@content}}"}, "other visible"},
 	} {
-		out, err := node.Invoke(ctx, tc.inputs)
+		out, err := node.Invoke(ctx, nil, tc.inputs)
 		if err != nil || string(out["bytes"].([]byte)) != "Header\n\n"+tc.want+"\nEnd" {
 			t.Fatalf("output=%v err=%v", out, err)
 		}
 	}
 	for _, input := range []string{"{missing@content}", "<think>private", "<think>secret</think>"} {
-		if out, err := node.Invoke(ctx, map[string]any{"content": input}); err == nil || out != nil {
+		if out, err := node.Invoke(ctx, nil, map[string]any{"content": input}); err == nil || out != nil {
 			t.Fatalf("unexpected success %v", out)
 		}
 	}
@@ -101,12 +101,12 @@ func TestDocGenerator_RuntimeFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"content", "query", "output", "text"} {
-		out, err := node.Invoke(context.Background(), map[string]any{key: "report"})
+		out, err := node.Invoke(context.Background(), nil, map[string]any{key: "report"})
 		if err != nil || string(out["bytes"].([]byte)) != "\nreport" {
 			t.Fatalf("%s: output=%v err=%v", key, out, err)
 		}
 	}
-	if out, err := node.Invoke(context.Background(), map[string]any{"content": "  "}); err == nil || out != nil {
+	if out, err := node.Invoke(context.Background(), nil, map[string]any{"content": "  "}); err == nil || out != nil {
 		t.Fatalf("empty content generated %v", out)
 	}
 }

@@ -26,6 +26,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 const componentNameBrowser = "Browser"
@@ -164,9 +166,9 @@ func (b *BrowserComponent) Name() string { return b.name }
 type BrowserModel struct{ TenantID, ModelName, BaseURL, APIKey string }
 
 type browserResolverKey struct{}
-type browserModelResolver func(context.Context, string) (BrowserModel, error)
+type browserModelResolver func(context.Context, *gorm.DB, string) (BrowserModel, error)
 
-func WithBrowserModelResolver(ctx context.Context, resolve func(context.Context, string) (BrowserModel, error)) context.Context {
+func WithBrowserModelResolver(ctx context.Context, resolve func(context.Context, *gorm.DB, string) (BrowserModel, error)) context.Context {
 	return context.WithValue(ctx, browserResolverKey{}, browserModelResolver(resolve))
 }
 
@@ -195,7 +197,7 @@ func resolveBrowserTemplate(text string, state *runtime.CanvasState) (string, er
 	return out, resolveErr
 }
 
-func (b *BrowserComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (b *BrowserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	if err := rejectBrowserCredentials(inputs); err != nil {
 		return nil, err
 	}
@@ -221,7 +223,7 @@ func (b *BrowserComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	model, err := resolve(ctx, b.param.LLMID)
+	model, err := resolve(ctx, db, b.param.LLMID)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -277,8 +279,8 @@ func (b *BrowserComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 	return map[string]any{"content": *content, "downloaded_files": []map[string]any{}, "url": target, "status": status, "size": len(*content), "model_id": b.param.LLMID, "prompt": template}, nil
 }
 
-func (b *BrowserComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
-	out, err := b.Invoke(ctx, inputs)
+func (b *BrowserComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
+	out, err := b.Invoke(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}

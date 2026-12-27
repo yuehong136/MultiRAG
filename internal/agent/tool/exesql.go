@@ -324,7 +324,7 @@ func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _
 		defer cancel()
 	}
 
-	if err := db.PingContext(ctx); err != nil {
+	if err = db.PingContext(ctx); err != nil {
 		return exesqlErrorResult(fmt.Errorf("exesql: ping: %w", err)),
 			fmt.Errorf("exesql: ping: %w", err)
 	}

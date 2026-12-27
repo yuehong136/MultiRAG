@@ -217,7 +217,7 @@ func TestTranslateChunk_MissingAllScores(t *testing.T) {
 // error, not a panic.
 func TestNewNLPRetrievalAdapter_NilService(t *testing.T) {
 	a := NewNLPRetrievalAdapter(nil)
-	_, err := a.Search(context.TODO(), RetrievalRequest{Query: "hi"})
+	_, err := a.Search(context.TODO(), nil, RetrievalRequest{Query: "hi"})
 	if err == nil {
 		t.Fatal("expected error from nil-service adapter")
 	}
@@ -254,9 +254,7 @@ func TestNLPRetrievalAdapterScopesReadableDatasets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldDB := dao.DB
-	dao.DB = handle
-	t.Cleanup(func() { dao.DB = oldDB })
+
 	if err := nlp.InitQueryBuilder(filepath.Join("..", "..", "..", "resource", "wordnet")); err != nil {
 		t.Fatal(err)
 	}
@@ -272,11 +270,21 @@ func TestNLPRetrievalAdapterScopesReadableDatasets(t *testing.T) {
 	denied.SetSys("user_id", "actor-b")
 	const body = `{"query":"budget plan","dataset_ids":["kb-1"]}`
 	const query = `SELECT .*FROM "t_ai_knowledgebases".*membership.user_id.*owner_tenant.id`
+
+	t.Run("missing connection does not fall back to process database", func(t *testing.T) {
+		oldDB := dao.DB
+		dao.DB = handle
+		t.Cleanup(func() { dao.DB = oldDB })
+		ctx := runtime.WithState(t.Context(), allowed)
+		if _, err := adapter.Search(ctx, nil, RetrievalRequest{Query: "budget", DatasetIDs: []string{"kb-1"}}); !errors.Is(err, ErrRetrievalServiceMissing) || len(service.requests) != 0 {
+			t.Fatalf("unbound search = %v", err)
+		}
+	})
 	mock.ExpectQuery(query).WithArgs("1", "actor-a", "team", "actor-a", "1", "1", "kb-1", 1).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id"}).AddRow("kb-1", "tenant-a"))
 	mock.ExpectQuery(`SELECT .*FROM "t_ai_documents".*id IN`).WithArgs("doc-1").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "kb_id"}).AddRow("doc-1", "kb-1"))
-	actual, err := NewRetrievalTool().InvokableRun(runtime.WithState(context.Background(), allowed), body)
+	actual, err := NewRetrievalTool().InvokableRun(runtime.WithComponentDB(runtime.WithState(context.Background(), allowed), handle), body)
 	var out retrievalResult
 	if err != nil || json.Unmarshal([]byte(actual), &out) != nil || len(out.Chunks) != 1 || out.Chunks[0].Content != "budget plan" {
 		t.Fatalf("authorized retrieval = %q, %v", actual, err)
@@ -287,12 +295,12 @@ func TestNLPRetrievalAdapterScopesReadableDatasets(t *testing.T) {
 	}
 	mock.ExpectQuery(query).WithArgs("1", "actor-b", "team", "actor-b", "1", "1", "kb-1", 1).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id"}))
-	if actual, err := NewRetrievalTool().InvokableRun(runtime.WithState(context.Background(), denied), body); err == nil || strings.Contains(actual, "budget plan") || len(service.requests) != 1 {
+	if actual, err := NewRetrievalTool().InvokableRun(runtime.WithComponentDB(runtime.WithState(context.Background(), denied), handle), body); err == nil || strings.Contains(actual, "budget plan") || len(service.requests) != 1 {
 		t.Fatalf("foreign actor = %q, %v", actual, err)
 	}
 	ctx, cancel := context.WithCancel(runtime.WithState(context.Background(), allowed))
 	cancel()
-	if got, err := adapter.Search(ctx, RetrievalRequest{Query: "budget", DatasetIDs: []string{"kb-1"}}); got != nil || !errors.Is(err, context.Canceled) {
+	if got, err := adapter.Search(ctx, handle, RetrievalRequest{Query: "budget", DatasetIDs: []string{"kb-1"}}); got != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled retrieval = %#v, %v", got, err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {

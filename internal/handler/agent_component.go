@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"multirag/internal/dao"
 
 	"gorm.io/gorm"
 	"multirag/internal/agent/canvas"
@@ -201,7 +202,11 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 		invokeCtx = h.agentService.WithAgentModels(invokeCtx, user.ID)
 	}
 
-	outputs, err := runtime.TrackElapsed(name, func() (map[string]any, error) { return comp.Invoke(invokeCtx, inputs) })
+	db := runtime.ComponentDB(invokeCtx)
+	if db == nil {
+		db = dao.DB
+	}
+	outputs, err := runtime.TrackElapsed(name, func() (map[string]any, error) { return comp.Invoke(invokeCtx, db, inputs) })
 	if err != nil {
 		jsonInternalError(c, err)
 		return

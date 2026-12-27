@@ -169,7 +169,7 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 	// ErrRetrievalServiceMissing; once a real impl is installed
 	// via SetRetrievalService, the chunks flow through normally.
 	svc := GetRetrievalService()
-	chunks, err := svc.Search(ctx, RetrievalRequest{
+	chunks, err := svc.Search(ctx, runtime.ComponentDB(ctx), RetrievalRequest{
 		Query:      args.Query,
 		DatasetIDs: args.DatasetIDs,
 		TopN:       args.TopN,

@@ -68,7 +68,7 @@ func TestGitHub_InvokeMatchesPythonOutputsAndReferences(t *testing.T) {
 	state := runtime.NewCanvasState("run-github", "task-github")
 	ctx := runtime.WithState(context.Background(), state)
 
-	out, err := c.Invoke(ctx, map[string]any{"query": "ragflow"})
+	out, err := c.Invoke(ctx, nil, map[string]any{"query": "ragflow"})
 	if err != nil {
 		t.Fatalf("Invoke errored: %v", err)
 	}
@@ -115,7 +115,7 @@ func TestGitHub_InvokeMatchesPythonOutputsAndReferences(t *testing.T) {
 func TestGitHub_InvokeEmptyQueryMatchesPython(t *testing.T) {
 	fake := &fakeGitHubInvoker{}
 	c := fixtureToolComponent("GitHub", fake, nil)
-	out, err := c.Invoke(context.Background(), map[string]any{"query": ""})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{"query": ""})
 	if err != nil {
 		t.Fatalf("Invoke errored: %v", err)
 	}

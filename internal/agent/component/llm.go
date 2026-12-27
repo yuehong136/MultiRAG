@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/cloudwego/eino/components/model"
+	"gorm.io/gorm"
 
 	"github.com/cloudwego/eino/schema"
 
@@ -105,7 +106,7 @@ type LLMOutput struct {
 // chat model. The default implementation lives in this file; tests can
 // override the package-level defaultChatInvoker to inject a stub.
 type ChatInvoker interface {
-	Invoke(ctx context.Context, req ChatInvokeRequest) (*ChatInvokeResponse, error)
+	Invoke(ctx context.Context, db *gorm.DB, req ChatInvokeRequest) (*ChatInvokeResponse, error)
 }
 
 // ChatInvokeRequest is the minimal surface the LLM component needs to
@@ -163,7 +164,7 @@ func getDefaultChatInvoker() ChatInvoker {
 
 // ModelResolver resolves an already authorized tenant model in the request context.
 // DSL parameters never supply credentials or a provider endpoint.
-type ModelResolver func(context.Context, string) (model.ToolCallingChatModel, error)
+type ModelResolver func(context.Context, *gorm.DB, string) (model.ToolCallingChatModel, error)
 type modelResolverContextKey struct{}
 type chatInvokerContextKey struct{}
 
@@ -182,7 +183,7 @@ func chatInvokerFor(ctx context.Context) ChatInvoker {
 	return getDefaultChatInvoker()
 }
 
-func resolveChatModel(ctx context.Context, modelID string) (model.ToolCallingChatModel, error) {
+func resolveChatModel(ctx context.Context, db *gorm.DB, modelID string) (model.ToolCallingChatModel, error) {
 	resolve, ok := ctx.Value(modelResolverContextKey{}).(ModelResolver)
 	if !ok || resolve == nil {
 		return nil, fmt.Errorf("authorized model resolver: %w", ErrNotImplemented)
@@ -194,7 +195,7 @@ func resolveChatModel(ctx context.Context, modelID string) (model.ToolCallingCha
 	if modelID == "" {
 		return nil, &ParamError{Field: "model_id", Reason: "required"}
 	}
-	resolved, err := resolve(ctx, modelID)
+	resolved, err := resolve(ctx, db, modelID)
 	if err != nil {
 		return nil, err
 	}
@@ -209,11 +210,11 @@ func resolveChatModel(ctx context.Context, modelID string) (model.ToolCallingCha
 
 type einoChatInvoker struct{}
 
-func (e *einoChatInvoker) Invoke(ctx context.Context, req ChatInvokeRequest) (*ChatInvokeResponse, error) {
+func (e *einoChatInvoker) Invoke(ctx context.Context, db *gorm.DB, req ChatInvokeRequest) (*ChatInvokeResponse, error) {
 	if req.Driver != "" || req.APIKey != "" || req.BaseURL != "" {
 		return nil, fmt.Errorf("component: DSL provider credentials and endpoints are not accepted")
 	}
-	chatModel, err := resolveChatModel(ctx, req.ModelName)
+	chatModel, err := resolveChatModel(ctx, db, req.ModelName)
 	if err != nil {
 		return nil, err
 	}
@@ -396,7 +397,7 @@ func NewLLMComponent(p LLMParam) *LLMComponent {
 func (c *LLMComponent) Name() string { return "LLM" }
 
 // Invoke runs the LLM and returns the output map.
-func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *LLMComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	if err := validateLLMOptions(inputs); err != nil {
 		return nil, err
 	}
@@ -468,7 +469,7 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 	if !p.JSONOutput && p.OutputStructure == nil {
 		request.emit = runtime.MessageEmitterFromContext(ctx)
 	}
-	resp, err := inv.Invoke(ctx, request)
+	resp, err := inv.Invoke(ctx, db, request)
 	if err != nil {
 		return nil, fmt.Errorf("component: LLM.Invoke: %w", err)
 	}
@@ -486,7 +487,7 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 		structured, matched = matchOutputStructure(content, p.OutputStructure)
 		if !matched {
 			request.Messages = buildStructuredRetryMessages(msgs, p.OutputStructure, content)
-			retry, retryErr := inv.Invoke(ctx, request)
+			retry, retryErr := inv.Invoke(ctx, db, request)
 			if retryErr != nil {
 				return nil, fmt.Errorf("LLM structured output retry: %w", retryErr)
 			}
@@ -518,14 +519,14 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 }
 
 // Stream frames one complete response followed by a completion marker.
-func (c *LLMComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
+func (c *LLMComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
 	out := make(chan map[string]any, 2)
 	go func() {
 		defer close(out)
 		if ctx.Err() != nil {
 			return
 		}
-		result, err := c.Invoke(ctx, inputs)
+		result, err := c.Invoke(ctx, db, inputs)
 		if ctx.Err() != nil {
 			return
 		}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+	"gorm.io/gorm"
 )
 
 // Keep the real ReAct orchestration and tool registry. Missing credentials
@@ -62,7 +63,7 @@ func TestAgentTavilyRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, err := node.Invoke(t.Context(), tc.input)
+			out, err := node.Invoke(t.Context(), nil, tc.input)
 			if failure, ok := out["_ERROR"].(string); err != nil || !ok || !strings.Contains(failure, "api_key") {
 				t.Fatal("the standalone component lost its failure", out, err)
 			}
@@ -72,8 +73,8 @@ func TestAgentTavilyRecovery(t *testing.T) {
 				if stop {
 					llm.cancel = cancel
 				}
-				ctx = WithAgentChatResolver(ctx, func(context.Context, string) (model.ToolCallingChatModel, error) { return llm, nil })
-				reply, artifacts, err := runEinoReActAgent(ctx, AgentParam{ModelID: "local", UserPrompt: "find news", Tools: []string{tc.name}, MaxRounds: 1})
+				ctx = WithAgentChatResolver(ctx, func(context.Context, *gorm.DB, string) (model.ToolCallingChatModel, error) { return llm, nil })
+				reply, artifacts, err := runEinoReActAgent(ctx, nil, AgentParam{ModelID: "local", UserPrompt: "find news", Tools: []string{tc.name}, MaxRounds: 1})
 				cancel()
 				if stop {
 					if err == nil || llm.calls != 1 {

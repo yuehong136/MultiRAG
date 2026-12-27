@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"golang.org/x/net/html"
+	"gorm.io/gorm"
 	"multirag/internal/agent/runtime"
 
 	agenttool "multirag/internal/agent/tool"
@@ -183,7 +184,7 @@ func NewInvokeComponent(params map[string]any) (Component, error) {
 	return &InvokeComponent{name: componentNameInvoke, defaults: defaults}, nil
 }
 func (i *InvokeComponent) Name() string { return i.name }
-func (i *InvokeComponent) Invoke(ctx context.Context, inputs map[string]any) (output map[string]any, invokeErr error) {
+func (i *InvokeComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (output map[string]any, invokeErr error) {
 	startedAt := time.Now()
 	defer func() {
 		if output == nil {
@@ -348,8 +349,8 @@ func invokeHeaders(raw any) (map[string]any, error) {
 	}
 	return headers, nil
 }
-func (i *InvokeComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
-	out, err := i.Invoke(ctx, inputs)
+func (i *InvokeComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
+	out, err := i.Invoke(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}

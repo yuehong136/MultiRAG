@@ -69,7 +69,7 @@ func TestSwitch_AndMatches(t *testing.T) {
 		},
 		"default": "fallback",
 	}
-	out, err := s.Invoke(ctx, inputs)
+	out, err := s.Invoke(ctx, nil, inputs)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestSwitch_OrMatches(t *testing.T) {
 		},
 		"default": "fallback",
 	}
-	out, err := s.Invoke(ctx, inputs)
+	out, err := s.Invoke(ctx, nil, inputs)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestSwitch_DefaultFallback(t *testing.T) {
 		},
 		"default": "fallback_0",
 	}
-	out, err := s.Invoke(ctx, inputs)
+	out, err := s.Invoke(ctx, nil, inputs)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestSwitch_LegacyEndCpnIDsFallback(t *testing.T) {
 		},
 		"end_cpn_ids": []any{"legacy_fallback"},
 	}
-	out, err := s.Invoke(ctx, inputs)
+	out, err := s.Invoke(ctx, nil, inputs)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestSwitch_ContainsAndEmpty(t *testing.T) {
 		},
 		"default": "x",
 	}
-	out, err := s.Invoke(ctx, inputs)
+	out, err := s.Invoke(ctx, nil, inputs)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestSwitch_LegacyConditionsAndArrayTo(t *testing.T) {
 	state.SetVar("UserFillUp:Menu", "demo", "loop")
 	ctx := withStateForTest(context.Background(), state)
 
-	out, err := s.Invoke(ctx, nil)
+	out, err := s.Invoke(ctx, nil, nil)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -268,7 +268,7 @@ func TestSwitch_MultiTargetTo(t *testing.T) {
 		},
 		"default": "Message:Help",
 	}
-	out, err := s.Invoke(ctx, inputs)
+	out, err := s.Invoke(ctx, nil, inputs)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -318,11 +318,11 @@ func TestSwitchEmptyGroupFallsThrough(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := sw.Invoke(ctx, nil)
+		out, err := sw.Invoke(ctx, nil, nil)
 		if err != nil || out["_next"] != "valid" {
 			t.Fatalf("group %v should reach later match: %v, %v", group, out, err)
 		}
-		out, err = sw.Invoke(ctx, map[string]any{"conditions": []any{group}})
+		out, err = sw.Invoke(ctx, nil, map[string]any{"conditions": []any{group}})
 		if err != nil || out["_next"] != "fallback" {
 			t.Fatalf("group %v should reach default: %v, %v", group, out, err)
 		}

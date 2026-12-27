@@ -53,7 +53,7 @@ func TestAgentExecutionIntegrationChatInstanceReference(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		outputs, err := node.Invoke(s.WithAgentModels(t.Context(), owner), nil)
+		outputs, err := node.Invoke(s.WithAgentModels(t.Context(), owner), f.db, nil)
 		if allowed {
 			if err != nil || outputs["content"] != "controlled model output" || calls != prior+1 {
 				t.Fatal(outputs, err, calls)
@@ -62,6 +62,28 @@ func TestAgentExecutionIntegrationChatInstanceReference(t *testing.T) {
 			t.Fatalf("denied reference reached the model or exposed configuration: %v", err)
 		}
 	}
+
+	t.Run("instance authorization uses caller transaction", func(t *testing.T) {
+		tx := f.db.WithContext(t.Context()).Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
+		}
+		defer tx.Rollback()
+		if err := tx.Exec("UPDATE tenant_model_instance SET status = ? WHERE id = ?", "inactive", instance).Error; err != nil {
+			t.Fatal(err)
+		}
+		if id, err := agentChatReference(t.Context(), tx, f.owner, instance); err == nil || id != "" {
+			t.Fatalf("transaction disabled instance accepted: %q", id)
+		}
+		if id, err := agentChatReference(t.Context(), f.db, f.owner, instance); err != nil || id != primary {
+			t.Fatalf("outside transaction: %q, %v", id, err)
+		}
+		cancelled, cancel := context.WithCancel(t.Context())
+		cancel()
+		if id, err := agentChatReference(cancelled, f.db, f.owner, instance); err == nil || id != "" {
+			t.Fatalf("cancelled request returned %q", id)
+		}
+	})
 	exerciseAgentDelegation(t, f, primary, instance)
 	exerciseAgentException(t, f, primary)
 	invoke(f.owner, primary, true)
@@ -165,7 +187,7 @@ func exerciseAgentDelegation(t *testing.T, f *agentExecutionFixture, primary, in
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := node.Invoke(service.WithAgentModels(ctx, f.owner), nil)
+		result, err := node.Invoke(service.WithAgentModels(ctx, f.owner), f.db, nil)
 		if count != want {
 			t.Fatalf("resolved %d models, expected %d (%v)", count, want, err)
 		}
@@ -265,7 +287,7 @@ func TestAgentExecutionIntegrationRegisteredLLM(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := calls.Load()
-		out, err := node.Invoke(s.WithAgentModels(ctx, owner), inputs)
+		out, err := node.Invoke(s.WithAgentModels(ctx, owner), f.db, inputs)
 		if ok {
 			if err != nil || out["content"] != "selected" || calls.Load() != before+1 {
 				t.Fatalf("debug failed: %v", err)

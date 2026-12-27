@@ -7,6 +7,7 @@ import (
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+	"gorm.io/gorm"
 )
 
 func TestAgentAndLLMTemperatureAtModelBoundary(t *testing.T) {
@@ -19,14 +20,14 @@ func TestAgentAndLLMTemperatureAtModelBoundary(t *testing.T) {
 					t.Fatal(err)
 				}
 				var seen []*float32
-				ctx := WithModelResolver(t.Context(), func(context.Context, string) (model.ToolCallingChatModel, error) {
+				ctx := WithModelResolver(t.Context(), func(context.Context, *gorm.DB, string) (model.ToolCallingChatModel, error) {
 					return &capturingChatModel{generate: func(messages []*schema.Message, opts ...model.Option) (*schema.Message, error) {
 						seen = append(seen, model.GetCommonOptions(nil, opts...).Temperature)
 						return schema.AssistantMessage("ok", nil), nil
 					}}, nil
 				})
 				for _, input := range []map[string]any{nil, {"temperatureEnabled": false}, nil} {
-					if _, err := node.Invoke(ctx, input); err != nil {
+					if _, err := node.Invoke(ctx, nil, input); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -35,7 +36,7 @@ func TestAgentAndLLMTemperatureAtModelBoundary(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := disabled.Invoke(ctx, nil); err != nil {
+				if _, err := disabled.Invoke(ctx, nil, nil); err != nil {
 					t.Fatal(err)
 				}
 				if len(seen) != 4 || seen[0] == nil || *seen[0] != 0 || seen[1] != nil || seen[2] == nil || *seen[2] != 0 || seen[3] != nil {

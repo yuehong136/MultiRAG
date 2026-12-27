@@ -122,22 +122,22 @@ func (c *retrievalComponent) Outputs() map[string]string {
 	}
 }
 
-func (c *retrievalComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *retrievalComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	merged := c.applyDefaults(inputs)
-	normalizeLegacyRetrievalInputs(ctx, merged)
+	normalizeLegacyRetrievalInputs(ctx, db, merged)
 	argsJSON, err := json.Marshal(toolInputs(merged))
 	if err != nil {
 		return nil, err
 	}
-	out, err := c.inner.InvokableRun(ctx, string(argsJSON))
+	out, err := c.inner.InvokableRun(runtime.WithComponentDB(ctx, db), string(argsJSON))
 	if err != nil {
 		return nil, fmt.Errorf("canvas: Retrieval: %w", err)
 	}
 	return parseToolEnvelope(out)
 }
 
-func (c *retrievalComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
-	out, err := c.Invoke(ctx, inputs)
+func (c *retrievalComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
+	out, err := c.Invoke(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +348,7 @@ func (c *codeExecComponent) Outputs() map[string]string {
 	}
 }
 
-func (c *codeExecComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *codeExecComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	call := make(map[string]any)
 	for _, key := range []string{"lang", "language", "script", "code", "timeout"} {
 		if v, ok := c.params[key]; ok {
@@ -396,8 +396,8 @@ func (c *codeExecComponent) Invoke(ctx context.Context, inputs map[string]any) (
 	}
 	return decoded, nil
 }
-func (c *codeExecComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
-	value, err := c.Invoke(ctx, inputs)
+func (c *codeExecComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
+	value, err := c.Invoke(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -506,8 +506,8 @@ func resolveCodeExecArgument(value any, state *runtime.CanvasState) any {
 
 var legacyRetrievalQueryPattern = regexp.MustCompile(`(?s)^\s*UserFillUp:\s*(.*?)\s+Input\s+(.*?)\s*$`)
 
-func normalizeLegacyRetrievalInputs(ctx context.Context, out map[string]any) {
-	if normalizeStructuredRetrievalInputs(ctx, out) {
+func normalizeLegacyRetrievalInputs(ctx context.Context, db *gorm.DB, out map[string]any) {
+	if normalizeStructuredRetrievalInputs(ctx, db, out) {
 		return
 	}
 	rawQuery, _ := out["query"].(string)
@@ -530,12 +530,12 @@ func normalizeLegacyRetrievalInputs(ctx context.Context, out map[string]any) {
 	if kbName == "" {
 		return
 	}
-	if datasetID := resolveRetrievalDatasetID(ctx, kbName); datasetID != "" {
+	if datasetID := resolveRetrievalDatasetID(ctx, db, kbName); datasetID != "" {
 		out["dataset_ids"] = []string{datasetID}
 	}
 }
 
-func normalizeStructuredRetrievalInputs(ctx context.Context, out map[string]any) bool {
+func normalizeStructuredRetrievalInputs(ctx context.Context, db *gorm.DB, out map[string]any) bool {
 	_, hasDatasetIDs := out["dataset_ids"]
 	candidateMaps := []map[string]any{}
 	if stateMap, ok := out["state"].(map[string]any); ok {
@@ -560,7 +560,7 @@ func normalizeStructuredRetrievalInputs(ctx context.Context, out map[string]any)
 			out["query"] = queryText
 		}
 		if kbName != "" && !hasDatasetIDs {
-			if datasetID := resolveRetrievalDatasetID(ctx, strings.TrimSpace(kbName)); datasetID != "" {
+			if datasetID := resolveRetrievalDatasetID(ctx, db, strings.TrimSpace(kbName)); datasetID != "" {
 				out["dataset_ids"] = []string{datasetID}
 			}
 		}
@@ -574,8 +574,8 @@ func normalizeStructuredRetrievalInputs(ctx context.Context, out map[string]any)
 	return consumed
 }
 
-func resolveRetrievalDatasetID(ctx context.Context, name string) string {
-	if name == "" || dao.DB == nil {
+func resolveRetrievalDatasetID(ctx context.Context, db *gorm.DB, name string) string {
+	if name == "" || db == nil {
 		return ""
 	}
 	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
@@ -587,12 +587,12 @@ func resolveRetrievalDatasetID(ctx context.Context, name string) string {
 		return ""
 	}
 	kbDAO := dao.NewKnowledgebaseDAO()
-	if kb, err := kbDAO.GetReadableByID(ctx, name, actor); err == nil {
+	if kb, err := kbDAO.GetReadableByID(ctx, db, name, actor); err == nil {
 		return kb.ID
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return ""
 	}
-	id, err := kbDAO.ReadableIDByName(ctx, name, actor)
+	id, err := kbDAO.ReadableIDByName(ctx, db, name, actor)
 	if err != nil {
 		return ""
 	}

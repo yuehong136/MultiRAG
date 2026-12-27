@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/cloudwego/eino/compose"
+	"gorm.io/gorm"
 
 	"multirag/internal/agent/runtime"
 )
@@ -91,12 +92,12 @@ type agentWithHandler struct {
 	fallback string
 }
 
-func (a agentWithHandler) Invoke(ctx context.Context, input map[string]any) (map[string]any, error) {
+func (a agentWithHandler) Invoke(ctx context.Context, db *gorm.DB, input map[string]any) (map[string]any, error) {
 	if a.method == "goto" || a.method == "comment" {
 		// Wait for the result before showing a possibly discarded answer.
 		ctx = runtime.WithMessageEmitter(ctx, nil)
 	}
-	result, err := a.Component.Invoke(ctx, input)
+	result, err := a.Component.Invoke(ctx, db, input)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +135,7 @@ func realComponentBody(cpnID, componentClass string, comp runtime.Component) nod
 		var out map[string]any
 		err := runtime.TrackProgress(cpnID, runtime.ProgressCallbackFromContext(ctx), func() error {
 			var invokeErr error
-			out, invokeErr = comp.Invoke(callCtx, in)
+			out, invokeErr = comp.Invoke(callCtx, runtime.ComponentDB(callCtx), in)
 			if invokeErr != nil {
 				return invokeErr
 			}

@@ -248,7 +248,7 @@ func TestToolBackedComponentInvokeOrdersReferencesBeforeRendering(t *testing.T) 
 	fake := &fakeToolAdapter{out: `{"results":[{"title":"RAGFlow","content":"RAG engine"}],"tool_metadata":{"request_id":"request-1"}}`}
 	c := &ToolBackedComponent{name: "Search", tool: fake, spec: fake.ComponentSpec()}
 	state := runtime.NewCanvasState("run", "task")
-	out, err := c.Invoke(runtime.WithState(context.Background(), state), map[string]any{
+	out, err := c.Invoke(runtime.WithState(context.Background(), state), nil, map[string]any{
 		"query":   "ragflow",
 		"top_n":   float64(10),
 		"outputs": map[string]any{"json": map[string]any{}},
@@ -289,7 +289,7 @@ func TestToolBackedComponentReturnsErrorEnvelopeWithoutReferences(t *testing.T) 
 	}
 	c := &ToolBackedComponent{name: "Search", tool: fake, spec: fake.ComponentSpec()}
 	state := runtime.NewCanvasState("run-error", "task-error")
-	out, err := c.Invoke(runtime.WithState(context.Background(), state), map[string]any{"query": "ragflow"})
+	out, err := c.Invoke(runtime.WithState(context.Background(), state), nil, map[string]any{"query": "ragflow"})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -360,12 +360,12 @@ func TestToolBackedComponentRejectsMalformedAndCancelledEnvelopes(t *testing.T) 
 		c := newToolBackedComponent("Search", tool, nil)
 		state := runtime.NewCanvasState("run", "task")
 		ctx := runtime.WithState(t.Context(), state)
-		if out, err := c.Invoke(ctx, map[string]any{"query": "test"}); err == nil || out != nil || len(state.GetRetrievalChunks()) != 0 || len(tool.events) != 0 {
+		if out, err := c.Invoke(ctx, nil, map[string]any{"query": "test"}); err == nil || out != nil || len(state.GetRetrievalChunks()) != 0 || len(tool.events) != 0 {
 			t.Fatal("invalid envelope changed state", raw, out, err, tool.events)
 		}
 		ctx, cancel := context.WithCancel(ctx)
 		cancel()
-		if _, err := c.Invoke(ctx, map[string]any{"query": "test"}); !errors.Is(err, context.Canceled) || tool.calls != 1 {
+		if _, err := c.Invoke(ctx, nil, map[string]any{"query": "test"}); !errors.Is(err, context.Canceled) || tool.calls != 1 {
 			t.Fatal("cancelled tool ran", err)
 		}
 	}

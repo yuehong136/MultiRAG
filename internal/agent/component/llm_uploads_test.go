@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/cloudwego/eino/components/model"
+	"gorm.io/gorm"
 
 	"multirag/internal/agent/runtime"
 	"multirag/internal/entity/models"
@@ -53,7 +54,7 @@ func TestLLMUploadAndReasoningProviderRequest(t *testing.T) {
 	files := []any{"first {sys.query}", image, nil, map[string]any{"id": "ignore"}, "second", image}
 	state.SetSys("query", "review")
 	state.SetSys("files", files)
-	ctx := WithModelResolver(runtime.WithState(t.Context(), state), func(_ context.Context, id string) (model.ToolCallingChatModel, error) {
+	ctx := WithModelResolver(runtime.WithState(t.Context(), state), func(_ context.Context, _ *gorm.DB, id string) (model.ToolCallingChatModel, error) {
 		if id != name {
 			return nil, errors.New("unknown model")
 		}
@@ -77,7 +78,7 @@ func TestLLMUploadAndReasoningProviderRequest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := node.Invoke(ctx, nil)
+			result, err := node.Invoke(ctx, nil, nil)
 			if err != nil || result["content"] != "answer" {
 				t.Fatalf("result=%v error=%v", result, err)
 			}
@@ -125,7 +126,7 @@ func TestLLMStructuredRetryRetainsThinking(t *testing.T) {
 		return &ChatInvokeResponse{Content: "<think>private</think>\n```json\n" + `{"answer":true}` + "\n```"}, nil
 	}))
 	node := NewLLMComponent(LLMParam{ModelID: "fixture", UserPrompt: "review", OutputStructure: map[string]any{"answer": "boolean"}})
-	if out, err := node.Invoke(ctx, map[string]any{"thinking": "disabled"}); err != nil || attempts != 2 || out["content"] != `{"answer":true}` {
+	if out, err := node.Invoke(ctx, nil, map[string]any{"thinking": "disabled"}); err != nil || attempts != 2 || out["content"] != `{"answer":true}` {
 		t.Fatalf("attempts=%d err=%v", attempts, err)
 	}
 }

@@ -56,7 +56,7 @@ func TestNumericAssignerJSONExactArithmetic(t *testing.T) {
 				if runtimeOverride {
 					inputs = params
 				}
-				out, err := component.Invoke(canvas.WithState(context.Background(), state), inputs)
+				out, err := component.Invoke(canvas.WithState(context.Background(), state), nil, inputs)
 				if err != nil || out["errors"] != nil || state.GetSys("n") != json.Number(tc.want) {
 					t.Fatalf("override=%v value=%#v out=%v err=%v", runtimeOverride, state.GetSys("n"), out, err)
 				}
@@ -83,7 +83,7 @@ func TestNumericAssignerRejectsLossWithoutMutation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, err := component.Invoke(canvas.WithState(context.Background(), state), nil)
+			out, err := component.Invoke(canvas.WithState(context.Background(), state), nil, nil)
 			if err != nil || !strings.Contains(fmt.Sprint(out["errors"]), tc.marker) || state.GetSys("n") != initial || len(out["assignments"].([]string)) != 0 {
 				t.Fatalf("value=%#v out=%v err=%v", state.GetSys("n"), out, err)
 			}
@@ -96,7 +96,7 @@ func TestNumericAssignerRejectsLossWithoutMutation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := component.Invoke(canvas.WithState(context.Background(), state), nil)
+		out, err := component.Invoke(canvas.WithState(context.Background(), state), nil, nil)
 		if err != nil || !strings.Contains(fmt.Sprint(out["errors"]), "INVALID_NUMBER") || state.GetSys("n") != json.Number("1") {
 			t.Fatalf("invalid=%v out=%v err=%v", invalid, out, err)
 		}
@@ -122,7 +122,7 @@ func TestNumericListJSONIndexSortFilterAndDedup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, err := component.Invoke(canvas.WithState(context.Background(), state), nil)
+			out, err := component.Invoke(canvas.WithState(context.Background(), state), nil, nil)
 			if err != nil || !reflect.DeepEqual(out["result"], numericJSON(t, `{"items":`+tc.want+`}`)["items"]) {
 				t.Fatalf("out=%v err=%v", out, err)
 			}
@@ -139,7 +139,7 @@ func TestNumericListJSONIndexSortFilterAndDedup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := component.Invoke(canvas.WithState(context.Background(), state), nil); err == nil {
+	if _, err := component.Invoke(canvas.WithState(context.Background(), state), nil, nil); err == nil {
 		t.Fatal("invalid number fell back to lexical sorting")
 	}
 }
@@ -154,12 +154,12 @@ func TestNumericAggregatorJSONZeroAndInvalid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := component.Invoke(canvas.WithState(context.Background(), state), nil)
+	out, err := component.Invoke(canvas.WithState(context.Background(), state), nil, nil)
 	if err != nil || out["chosen"] != json.Number("9007199254740993") {
 		t.Fatalf("out=%v err=%v", out, err)
 	}
 	state.SetSys("zero", json.Number("NaN"))
-	if _, err := component.Invoke(canvas.WithState(context.Background(), state), nil); err == nil {
+	if _, err := component.Invoke(canvas.WithState(context.Background(), state), nil, nil); err == nil {
 		t.Fatal("invalid number was treated as a truthy value or skipped")
 	}
 }
@@ -171,7 +171,7 @@ func TestNumericExcelJSONWritesNumericCells(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, inputs := range []map[string]any{nil, params} {
-		out, err := component.Invoke(canvas.WithState(context.Background(), canvas.NewCanvasState("numeric", "numeric")), inputs)
+		out, err := component.Invoke(canvas.WithState(context.Background(), canvas.NewCanvasState("numeric", "numeric")), nil, inputs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -237,7 +237,7 @@ func TestNumericExcelRejectsLossAndNonFinite(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if out, err := component.Invoke(canvas.WithState(context.Background(), canvas.NewCanvasState("numeric", "numeric")), nil); err == nil || out != nil {
+		if out, err := component.Invoke(canvas.WithState(context.Background(), canvas.NewCanvasState("numeric", "numeric")), nil, nil); err == nil || out != nil {
 			t.Fatalf("accepted lossy spreadsheet number %s: out=%v err=%v", number, out, err)
 		}
 	}

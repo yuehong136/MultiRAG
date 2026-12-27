@@ -68,7 +68,7 @@ func TestTavilySearch_StoresAPIKeyAndInjectsWhenInputOmitsIt(t *testing.T) {
 	}
 
 	inputs := map[string]any{"query": ""}
-	if _, err := tc.Invoke(context.Background(), inputs); err != nil {
+	if _, err := tc.Invoke(context.Background(), nil, inputs); err != nil {
 		t.Fatalf("Invoke with empty query errored: %v", err)
 	}
 	if _, present := inputs["api_key"]; present {
@@ -84,7 +84,7 @@ func TestTavilySearch_DoesNotOverrideCallerAPIKey(t *testing.T) {
 	tc := c.(*ToolBackedComponent)
 
 	inputs := map[string]any{"query": "", "api_key": "tvly-call"}
-	if _, err := tc.Invoke(context.Background(), inputs); err != nil {
+	if _, err := tc.Invoke(context.Background(), nil, inputs); err != nil {
 		t.Fatalf("Invoke with empty query errored: %v", err)
 	}
 	if got := inputs["api_key"]; got != "tvly-call" {
@@ -157,7 +157,7 @@ func TestTavilyAndBGPTCanvasCredentialsAndOutput(t *testing.T) {
 				if override {
 					inputs["api_key"] = "private-call"
 				}
-				ch, err := component.Stream(t.Context(), inputs)
+				ch, err := component.Stream(t.Context(), nil, inputs)
 				if err != nil || ch == nil {
 					t.Fatal(err)
 				}

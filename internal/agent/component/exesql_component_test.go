@@ -31,7 +31,7 @@ func TestExeSQLComponentResolvesConfiguredSQL(t *testing.T) {
 	state.SetVar("Agent:SparklyMooseDivide", "content", "SELECT id FROM orders WHERE status = 'Completed'")
 	c := fixtureToolComponent("ExeSQL", stub, map[string]any{"sql": "{Agent:SparklyMooseDivide@content}"})
 
-	out, err := c.Invoke(runtime.WithState(context.Background(), state), map[string]any{
+	out, err := c.Invoke(runtime.WithState(context.Background(), state), nil, map[string]any{
 		"content": "this must not be used as SQL",
 	})
 	if err != nil {
@@ -87,7 +87,7 @@ func TestExeSQLComponentPreservesToolErrorAsCanvasOutput(t *testing.T) {
 	}
 	c := fixtureToolComponent("ExeSQL", stub, map[string]any{"sql": ""})
 
-	out, err := c.Invoke(context.Background(), map[string]any{"sql": ""})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{"sql": ""})
 	if err != nil {
 		t.Fatalf("Invoke returned a hard error: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestExeSQLComponentSavedDefaultsAndRuntimeInput(t *testing.T) {
 		{"{sys.query}", "SELECT 2", "SELECT 2"},
 	} {
 		c.params["sql"] = tc.template
-		out, err := c.Invoke(ctx, map[string]any{"sql": tc.input, "database": "ignored", "password": "ignored", "content": "ignored"})
+		out, err := c.Invoke(ctx, nil, map[string]any{"sql": tc.input, "database": "ignored", "password": "ignored", "content": "ignored"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -138,7 +138,7 @@ func TestExeSQLComponentSavedDefaultsAndRuntimeInput(t *testing.T) {
 func TestExeSQLComponentMixedResultSets(t *testing.T) {
 	stub := &exesqlInvokerStub{result: `{"result_sets":[{"columns":["id"],"count":1},{"columns":["a"],"count":0},{"columns":["name"],"count":1}],"rows":[{"id":9007199254740993},{"name":"last"}]}`}
 	c := fixtureToolComponent("ExeSQL", stub, map[string]any{"sql": "SELECT 1; SELECT 2; SELECT 3"})
-	result, err := c.Invoke(t.Context(), nil)
+	result, err := c.Invoke(t.Context(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestExeSQLComponentMixedResultSets(t *testing.T) {
 		}
 	}
 	stub.result = `{"empty":true,"rows":[{"content":"No record in the database!"}]}`
-	result, err = c.Invoke(t.Context(), nil)
+	result, err = c.Invoke(t.Context(), nil, nil)
 	if err != nil || result["formalized_content"] != "No record in the database!" {
 		t.Fatal(result, err)
 	}
@@ -162,17 +162,17 @@ func TestExeSQLComponentMixedResultSets(t *testing.T) {
 func TestExeSQLComponentRejectsUnresolvedAndInvalidResponses(t *testing.T) {
 	stub := &exesqlInvokerStub{}
 	c := fixtureToolComponent("ExeSQL", stub, map[string]any{"sql": "SELECT {Agent:missing@value}"})
-	if result, err := c.Invoke(t.Context(), nil); err != nil || result["_ERROR"] == nil || stub.arguments != "" {
+	if result, err := c.Invoke(t.Context(), nil, nil); err != nil || result["_ERROR"] == nil || stub.arguments != "" {
 		t.Fatal("missing state must stop before invoking SQL")
 	}
 	ctx := runtime.WithState(t.Context(), runtime.NewCanvasState("run", "task"))
-	result, err := c.Invoke(ctx, nil)
+	result, err := c.Invoke(ctx, nil, nil)
 	if err != nil || result["_ERROR"] == nil || stub.arguments != "" {
 		t.Fatal(result, err)
 	}
 	for _, bad := range []string{"null", "{}", "{}{}", `{"rows":["bad"]}`, `{"rows":[],"result_sets":[{"columns":["id"],"count":1}]}`} {
 		stub.result = bad
-		if _, err = c.Invoke(ctx, map[string]any{"sql": "SELECT 1"}); err == nil {
+		if _, err = c.Invoke(ctx, nil, map[string]any{"sql": "SELECT 1"}); err == nil {
 			t.Fatalf("accepted %s", bad)
 		}
 	}

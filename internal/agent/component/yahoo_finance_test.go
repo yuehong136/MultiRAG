@@ -49,7 +49,7 @@ func TestYahooFinanceCanvasNode(t *testing.T) {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
 	component.tool = agenttool.NewYahooFinanceToolWith(agenttool.NewHTTPHelper().WithClient(client))
-	stream, err := component.Stream(ctx, nil)
+	stream, err := component.Stream(ctx, nil, nil)
 	if err != nil || stream == nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestYahooFinanceCanvasNode(t *testing.T) {
 		t.Fatal(records)
 	}
 	for _, code := range []string{" ", "FAIL"} {
-		result, err := component.Invoke(ctx, map[string]any{"stock_code": code})
+		result, err := component.Invoke(ctx, nil, map[string]any{"stock_code": code})
 		if err != nil || result["report"] != "" || (code == "FAIL") != (result["_ERROR"] != nil) {
 			t.Fatal(result, err)
 		}
@@ -68,7 +68,7 @@ func TestYahooFinanceCanvasNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	alias.(*ToolBackedComponent).tool = component.tool
-	result, err := alias.Invoke(ctx, map[string]any{"query": "Apple", "info": false})
+	result, err := alias.Invoke(ctx, nil, map[string]any{"query": "Apple", "info": false})
 	if err != nil || !strings.Contains(result["report"].(string), "Latest") || strings.Contains(result["report"].(string), "177") {
 		t.Fatal(result, err)
 	}

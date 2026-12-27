@@ -25,6 +25,8 @@ package tool
 import (
 	"context"
 	"sync"
+
+	"gorm.io/gorm"
 )
 
 // RetrievalChunk carries the data needed for both model context and source attribution.
@@ -62,7 +64,7 @@ type RetrievalRequest struct {
 
 // RetrievalService receives authenticated tool requests at runtime.
 type RetrievalService interface {
-	Search(ctx context.Context, req RetrievalRequest) ([]RetrievalChunk, error)
+	Search(ctx context.Context, db *gorm.DB, req RetrievalRequest) ([]RetrievalChunk, error)
 }
 
 var (
@@ -88,6 +90,6 @@ func GetRetrievalService() RetrievalService {
 
 type stubRetrievalService struct{}
 
-func (stubRetrievalService) Search(_ context.Context, _ RetrievalRequest) ([]RetrievalChunk, error) {
+func (stubRetrievalService) Search(_ context.Context, _ *gorm.DB, _ RetrievalRequest) ([]RetrievalChunk, error) {
 	return nil, ErrRetrievalServiceMissing
 }

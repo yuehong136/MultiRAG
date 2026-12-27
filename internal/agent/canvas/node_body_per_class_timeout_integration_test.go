@@ -34,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
 	"multirag/internal/agent/runtime"
 )
 
@@ -51,7 +52,7 @@ type captureCtxComponent struct {
 }
 
 func (c *captureCtxComponent) Name() string { return c.name }
-func (c *captureCtxComponent) Invoke(ctx context.Context, _ map[string]any) (map[string]any, error) {
+func (c *captureCtxComponent) Invoke(ctx context.Context, _ *gorm.DB, _ map[string]any) (map[string]any, error) {
 	if dl, ok := ctx.Deadline(); ok {
 		c.deadline.Store(dl.UnixNano())
 		c.timeoutOK.Store(true)
@@ -64,7 +65,7 @@ func (c *captureCtxComponent) Invoke(ctx context.Context, _ map[string]any) (map
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
-func (c *captureCtxComponent) Stream(_ context.Context, _ map[string]any) (<-chan map[string]any, error) {
+func (c *captureCtxComponent) Stream(_ context.Context, _ *gorm.DB, _ map[string]any) (<-chan map[string]any, error) {
 	return nil, nil
 }
 func (c *captureCtxComponent) Inputs() map[string]string  { return nil }
