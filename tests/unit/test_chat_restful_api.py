@@ -141,10 +141,10 @@ def test_prepare_create_payload_treats_blank_name_as_required(monkeypatch: pytes
     )
 
     assert ok is False
-    assert message == "`name` is required."
+    assert message == "`name` is required"
 
 
-@pytest.mark.parametrize(("body", "message"), [({"name": "   "}, "`name` is required."), ({"name": "星" * 86}, "Chat name length is 258 which is larger than 255.")])
+@pytest.mark.parametrize(("body", "message"), [({"name": "   "}, "`name` is required"), ({"name": "星" * 86}, "chat name length is 258 which is larger than 255")])
 def test_chat_creation_returns_a_single_validation_response(client: Any, monkeypatch: pytest.MonkeyPatch, body: dict[str, str], message: str) -> None:
     monkeypatch.setattr(chat_api.DialogService, "save", lambda *_a, **_kw: pytest.fail("invalid chat persisted"))
     response = client.post("/api/v1/chats", json=body)

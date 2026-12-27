@@ -314,7 +314,7 @@ func (s *ChatService) Create(ctx context.Context, userID string, req map[string]
 	}
 
 	if tenantValue, ok := req["tenant_id"]; ok && isTruthy(tenantValue) {
-		return nil, common.CodeDataError, errors.New("`tenant_id` must not be provided.")
+		return nil, common.CodeDataError, errors.New("`tenant_id` must not be provided")
 	}
 
 	name, _, err := validateRESTChatName(req["name"], true)
@@ -370,13 +370,13 @@ func (s *ChatService) Create(ctx context.Context, userID string, req map[string]
 
 	if promptConfigValue, ok := req["prompt_config"]; ok {
 		if _, ok := mapFromValue(promptConfigValue); !ok {
-			return nil, common.CodeDataError, errors.New("`prompt_config` should be an object.")
+			return nil, common.CodeDataError, errors.New("`prompt_config` should be an object")
 		}
 	}
 
 	if metaDataFilterValue, ok := req["meta_data_filter"]; ok && metaDataFilterValue != nil {
 		if _, ok := mapFromValue(metaDataFilterValue); !ok {
-			return nil, common.CodeDataError, errors.New("`meta_data_filter` should be an object.")
+			return nil, common.CodeDataError, errors.New("`meta_data_filter` should be an object")
 		}
 	}
 
@@ -420,7 +420,7 @@ func (s *ChatService) Create(ctx context.Context, userID string, req map[string]
 	chat := buildCreateChatEntity(req, userID)
 	if err = s.chatDAO.Create(ctx, dao.DB, chat); err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
-			return nil, common.CodeDataError, errors.New("Duplicated chat name in creating chat.")
+			return nil, common.CodeDataError, errors.New("duplicated chat name in creating chat")
 		}
 		return nil, common.CodeDataError, errors.New("failed to create chat")
 	}
@@ -831,7 +831,7 @@ func (s *ChatService) updateChatREST(ctx context.Context, userID, chatID string,
 	}
 
 	if !patch && isTruthy(req["tenant_id"]) {
-		return nil, errors.New("`tenant_id` must not be provided.")
+		return nil, errors.New("`tenant_id` must not be provided")
 	}
 
 	if value, ok := req["name"]; ok {
@@ -898,7 +898,7 @@ func (s *ChatService) updateChatREST(ctx context.Context, userID, chatID string,
 	if value, ok := req["prompt_config"]; ok {
 		promptConfig, ok := mapFromValue(value)
 		if !ok {
-			return nil, errors.New("`prompt_config` should be an object.")
+			return nil, errors.New("`prompt_config` should be an object")
 		}
 		if patch {
 			req["prompt_config"] = mergeJSONMap(currentChat.PromptConfig, promptConfig)
@@ -921,7 +921,7 @@ func (s *ChatService) updateChatREST(ctx context.Context, userID, chatID string,
 		} else {
 			metaDataFilter, ok := mapFromValue(value)
 			if !ok {
-				return nil, errors.New("`meta_data_filter` should be an object.")
+				return nil, errors.New("`meta_data_filter` should be an object")
 			}
 			req["meta_data_filter"] = entity.JSONMap(metaDataFilter)
 		}
@@ -936,7 +936,7 @@ func (s *ChatService) updateChatREST(ctx context.Context, userID, chatID string,
 	if len(updates) > 0 {
 		if err := s.chatDAO.UpdateByID(ctx, dao.DB, chatID, userID, updates); err != nil {
 			if errors.Is(err, gorm.ErrDuplicatedKey) {
-				return nil, errors.New("Duplicated chat name.")
+				return nil, errors.New("duplicated chat name")
 			}
 			if patch {
 				return nil, errors.New("failed to update chat")
@@ -955,23 +955,23 @@ func (s *ChatService) updateChatREST(ctx context.Context, userID, chatID string,
 func validateRESTChatName(value interface{}, required bool) (string, bool, error) {
 	if value == nil {
 		if required {
-			return "", false, errors.New("`name` is required.")
+			return "", false, errors.New("`name` is required")
 		}
 		return "", false, nil
 	}
 	name, ok := value.(string)
 	if !ok {
-		return "", false, errors.New("Chat name must be a string.")
+		return "", false, errors.New("chat name must be a string")
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		if required {
-			return "", false, errors.New("`name` is required.")
+			return "", false, errors.New("`name` is required")
 		}
-		return "", false, errors.New("`name` cannot be empty.")
+		return "", false, errors.New("`name` cannot be empty")
 	}
 	if len([]byte(name)) > 255 {
-		return "", false, fmt.Errorf("Chat name length is %d which is larger than 255.", len([]byte(name)))
+		return "", false, fmt.Errorf("chat name length is %d which is larger than 255", len([]byte(name)))
 	}
 	return name, true, nil
 }

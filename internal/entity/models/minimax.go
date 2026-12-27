@@ -92,8 +92,8 @@ func (m *MinimaxModel) requestChat(body map[string]interface{}, config *APIConfi
 		return nil, fmt.Errorf("minimax: send request: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return nil, fmt.Errorf("minimax: request failed (HTTP %d)", resp.StatusCode)
+		defer resp.Body.Close()
+		return nil, minimaxHTTPError(resp)
 	}
 	return resp, nil
 }
@@ -120,7 +120,7 @@ func (m *MinimaxModel) chat(modelName string, messages []Message, apiConfig *API
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("minimax: decode response: %w", err)
 	}
-	if err := result.minimaxStatus.err(); err != nil {
+	if err := result.minimaxStatus.err(result.Error); err != nil {
 		return nil, err
 	}
 	if len(result.Error) != 0 && string(result.Error) != "null" {
@@ -191,7 +191,7 @@ func (m *MinimaxModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
 			return fmt.Errorf("minimax: decode stream: %w", err)
 		}
-		if err := event.minimaxStatus.err(); err != nil {
+		if err := event.minimaxStatus.err(event.Error); err != nil {
 			return err
 		}
 		if len(event.Error) != 0 && string(event.Error) != "null" {
@@ -259,7 +259,7 @@ func (m *MinimaxModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("minimax: list models failed (HTTP %d)", resp.StatusCode)
+		return nil, minimaxHTTPError(resp)
 	}
 	var result struct {
 		minimaxStatus
@@ -269,7 +269,7 @@ func (m *MinimaxModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("minimax: decode model list: %w", err)
 	}
-	if err := result.minimaxStatus.err(); err != nil {
+	if err := result.minimaxStatus.err(result.Error); err != nil {
 		return nil, err
 	}
 	if len(result.Error) != 0 && string(result.Error) != "null" {
@@ -309,17 +309,60 @@ func (m *MinimaxModel) Rerank(ctx context.Context, modelName *string, query stri
 	return nil, fmt.Errorf("%s: rerank is not supported", m.Name())
 }
 
-// MiniMax reports API failures inside successful HTTP responses as well.
-// Preserve the numeric code without exposing provider messages or request data.
+// MiniMax returns business errors even on HTTP 200. Keep retry signals and
+// numeric codes, never the provider's free-form text or the request body.
 type minimaxStatus struct {
 	BaseResponse *struct {
-		StatusCode int `json:"status_code"`
+		StatusCode int    `json:"status_code"`
+		StatusMsg  string `json:"status_msg"`
 	} `json:"base_resp"`
 }
 
-func (s minimaxStatus) err() error {
-	if s.BaseResponse != nil && s.BaseResponse.StatusCode != 0 {
-		return fmt.Errorf("minimax: provider error (status_code %d)", s.BaseResponse.StatusCode)
+func modelLimitReason(message string) string {
+	value := strings.ToLower(message)
+	switch {
+	case strings.Contains(value, "frequency limit"):
+		return "frequency limit reached (rate limit)"
+	case strings.Contains(value, "rate limit"), strings.Contains(value, "rate_limit"), strings.Contains(value, "too many requests"), strings.TrimSpace(value) == "429":
+		return "rate limit exceeded"
+	}
+	return ""
+}
+
+func (s minimaxStatus) err(raw json.RawMessage) error {
+	if base := s.BaseResponse; base != nil && base.StatusCode != 0 {
+		reason := modelLimitReason(base.StatusMsg)
+		if reason == "" {
+			reason = "provider error"
+		}
+		return fmt.Errorf("minimax: %s (status_code %d)", reason, base.StatusCode)
+	}
+	if modelResponseHasError(raw) {
+		var detail struct {
+			Message string          `json:"message"`
+			Type    string          `json:"type"`
+			Code    json.RawMessage `json:"code"`
+		}
+		if json.Unmarshal(raw, &detail) == nil {
+			for _, value := range []string{detail.Message, detail.Type, strings.Trim(string(detail.Code), `"`)} {
+				if reason := modelLimitReason(value); reason != "" {
+					return fmt.Errorf("provider: %s", reason)
+				}
+			}
+		}
 	}
 	return nil
+}
+
+func minimaxHTTPError(resp *http.Response) error {
+	var body struct {
+		minimaxStatus
+		Error json.RawMessage `json:"error"`
+	}
+	if raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10)); err == nil && json.Unmarshal(raw, &body) == nil {
+		if err := body.minimaxStatus.err(body.Error); err != nil {
+			return fmt.Errorf("minimax HTTP %d: %w", resp.StatusCode, err)
+		}
+	}
+	return fmt.Errorf("minimax: request failed (HTTP %d)", resp.StatusCode)
 }

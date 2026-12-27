@@ -43,6 +43,7 @@ from common.volc_auth import decode_volc_key
 from core.llm import FACTORY_DEFAULT_BASE_URL, LITELLM_PROVIDER_PREFIX, SupportedLiteLLMProvider
 from core.llm.async_stream import iterate_owned_stream
 from core.llm.chat_model.minimax_auth import decode_minimax_key, minimax_request_options
+from core.llm.chat_model.minimax_response import MiniMaxClient, MiniMaxError
 from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
 from core.llm.model_policies import apply_claude_sampling_policy, uses_modern_openai_parameters, without_tool_options
 from core.llm.openrouter_auth import decode_openrouter_key
@@ -289,7 +290,9 @@ class _StreamUsage:
             else:
                 self.estimate += count or num_tokens_from_string(content)
 
-    def total(self) -> ChatTokens:
+    def total(self, error: Exception | None = None) -> ChatTokens:
+        if isinstance(error, MiniMaxError) and error.tokens is not None:
+            return error.tokens
         return self.snapshot if self.snapshot.calls else ChatTokens(self.estimate)
 
 
@@ -679,7 +682,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                     tokens = tokens.plus(usage.total())
                     break
                 except Exception as error:
-                    tokens = tokens.plus(usage.total())
+                    tokens = tokens.plus(usage.total(error))
                     # LiteLLM reports a stream without a finish frame as a
                     # retryable 503, even after a non-resumable tool delta.
                     if interrupted or getattr(error, "emitted_disqualifying_content", False):
@@ -820,7 +823,7 @@ class Base(_AsyncToolChat):
                 yield total_tokens
                 return
             except Exception as error:
-                total_tokens = total_tokens.plus(usage.total())
+                total_tokens = total_tokens.plus(usage.total(error))
                 failure = self._terminal_error(error) if emitted else await self._exceptions_async(error, attempt)
                 if failure:
                     yield ChatStreamFailure(failure, total_tokens)
@@ -1897,7 +1900,8 @@ class LiteLLMBase(_AsyncToolChat):
                 async def apply_query(request: httpx2.Request) -> None:
                     request.url = request.url.copy_merge_params(query)
 
-                http_client = httpx2.AsyncClient(event_hooks={"request": [apply_query]})
+                http_client = MiniMaxClient(event_hooks={"request": [apply_query]})
+                stack.enter_context(http_client.provider_errors())
                 client = AsyncOpenAI(api_key=self.api_key, base_url=options["api_base"], http_client=http_client, timeout=self.timeout, max_retries=0)
                 options["client"] = await stack.enter_async_context(client)
 
@@ -2003,7 +2007,7 @@ class LiteLLMBase(_AsyncToolChat):
                 yield total_tokens.plus(usage.total())
                 return
             except Exception as error:
-                total_tokens = total_tokens.plus(usage.total())
+                total_tokens = total_tokens.plus(usage.total(error))
                 failure = self._terminal_error(error) if emitted else await self._exceptions_async(error, attempt)
                 if failure:
                     yield ChatStreamFailure(failure, total_tokens)
