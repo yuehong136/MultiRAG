@@ -59,10 +59,10 @@ func TestSharedChatTransportClonesStandardPool(t *testing.T) {
 	defer cloned.CloseIdleConnections()
 	provider := providerHTTPTransport()
 	defer provider.CloseIdleConnections()
-	if provider == standard || provider.MaxIdleConns != 100 || provider.MaxIdleConnsPerHost != 10 || provider.ResponseHeaderTimeout != 60*time.Second {
+	if provider == standard || provider.MaxIdleConns != 100 || provider.MaxIdleConnsPerHost != 10 || provider.ResponseHeaderTimeout != 2*time.Minute {
 		t.Fatal("provider pool clone contract lost")
 	}
-	if cloned == standard || standard.MaxIdleConns != 1 || standard.ResponseHeaderTimeout != time.Second || cloned.MaxIdleConns != 100 || cloned.MaxIdleConnsPerHost != 10 || cloned.ResponseHeaderTimeout != 60*time.Second {
+	if cloned == standard || standard.MaxIdleConns != 1 || standard.ResponseHeaderTimeout != time.Second || cloned.MaxIdleConns != 100 || cloned.MaxIdleConnsPerHost != 10 || cloned.ResponseHeaderTimeout != 2*time.Minute {
 		t.Fatal("pool cloning/mutation contract lost")
 	}
 }
@@ -81,7 +81,7 @@ func TestLongCatConstructorCustomDefaultTransport(t *testing.T) {
 		}
 		// Replacing the global default after startup must not reinterpret existing pools.
 		fallback := providerHTTPTransport()
-		if fallback.DialContext == nil || fallback.TLSHandshakeTimeout != 30*time.Second || fallback.ResponseHeaderTimeout != 60*time.Second || fallback.MaxIdleConnsPerHost != 10 {
+		if fallback.DialContext == nil || fallback.TLSHandshakeTimeout != 30*time.Second || fallback.ResponseHeaderTimeout != 2*time.Minute || fallback.MaxIdleConnsPerHost != 10 {
 			t.Fatal("custom-default fallback lost deadlines")
 		}
 		fallback.CloseIdleConnections()
@@ -141,7 +141,7 @@ func TestModelTransportsAllowSlowHandshakeAndPreserveOverrides(t *testing.T) {
 		http.DefaultTransport = standard
 		for _, pool := range []*http.Transport{providerHTTPTransport(), newOpenAIChatTransport().(*http.Transport)} {
 			pool.CloseIdleConnections()
-			if pool.TLSHandshakeTimeout != tc.want*time.Second || standard.TLSHandshakeTimeout != tc.initial*time.Second || pool.ResponseHeaderTimeout != time.Minute {
+			if pool.TLSHandshakeTimeout != tc.want*time.Second || standard.TLSHandshakeTimeout != tc.initial*time.Second || pool.ResponseHeaderTimeout != 2*time.Minute {
 				t.Fatal("wrong model transport timeout", tc, pool.TLSHandshakeTimeout)
 			}
 		}
