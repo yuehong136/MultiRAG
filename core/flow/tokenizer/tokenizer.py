@@ -30,7 +30,7 @@ from common.connection_utils import timeout
 from common.constants import LLMType
 from common.misc_utils import thread_pool_exec
 from common.string_utils import split_and_sanitize_terms, split_questions
-from common.token_utils import embedding_token_count, truncate
+from common.token_utils import embedding_token_count, truncate_for_embedding
 from core.flow.base import ProcessBase, ProcessParamBase
 from core.flow.parser.pdf_chunk_metadata import finalize_pdf_chunk
 from core.flow.tokenizer.schema import TokenizerFromUpstream
@@ -82,12 +82,6 @@ class TokenizerParam(ProcessParamBase):
 
     def get_input_form(self) -> dict[str, dict]:
         return {}
-
-
-def _embedding_budget(limit: int | None) -> int:
-    if limit is None or limit <= 0:
-        limit = 8192
-    return limit - 10 if limit > 10 else limit
 
 
 def _has_content(chunk: dict[str, Any], fields: list[str]) -> bool:
@@ -154,12 +148,11 @@ class Tokenizer(ProcessBase):
         if not texts:
             return chunks, token_count
 
-        budget = _embedding_budget(embedding_model.max_length)
         title = None
         if name.strip():
             async with embed_limiter:
                 async with asyncio.timeout(60):
-                    vts, c = await finish_owned_work(thread_pool_exec(embedding_model.encode, [truncate(name, budget)]))
+                    vts, c = await finish_owned_work(thread_pool_exec(embedding_model.encode, [truncate_for_embedding(name, embedding_model.max_length)]))
             token_count = embedding_token_count(c, token_count)
             title = np.asarray(vts)
             if title.ndim != 2 or title.shape[0] != 1 or not title.size or not np.isfinite(title).all():
@@ -168,7 +161,7 @@ class Tokenizer(ProcessBase):
         @timeout(60)
         def batch_encode(txts: list[str]) -> tuple[np.ndarray, int]:
             nonlocal embedding_model
-            return embedding_model.encode([truncate(c, budget) for c in txts])
+            return embedding_model.encode([truncate_for_embedding(c, embedding_model.max_length) for c in txts])
 
         cnts_batches = []
         for i in range(0, len(texts), settings.EMBEDDING_BATCH_SIZE):

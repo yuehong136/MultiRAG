@@ -73,7 +73,7 @@ from common.metadata_utils import build_metadata_config, turn2jsonschema, update
 from common.misc_utils import thread_pool_exec
 from common.signal_utils import start_tracemalloc_and_snapshot, stop_tracemalloc
 from common.string_utils import split_and_sanitize_terms, truncate_utf8_bytes
-from common.token_utils import embedding_token_count, num_tokens_from_string, truncate
+from common.token_utils import embedding_token_count, num_tokens_from_string, truncate_for_embedding
 from common.versions import get_multirag_version
 from core.app import audio, book, email, laws, manual, naive, one, paper, picture, presentation, qa, resume, table, tag
 from core.flow.parser.pdf_chunk_metadata import finalize_pdf_chunk
@@ -1330,14 +1330,14 @@ async def embedding(docs: list[dict[str, Any]], mdl: Any, parser_config: dict[st
     tk_count = 0
     if len(tts) == len(cnts):
         async with embed_limiter:
-            vts, c = await finish_owned_work(thread_pool_exec(mdl.encode, tts[0:1]))
+            vts, c = await finish_owned_work(thread_pool_exec(mdl.encode, [truncate_for_embedding(tts[0], mdl.max_length)]))
         tts = np.tile(vts[0], (len(cnts), 1))
         tk_count += c
 
     @timeout(60)
     def batch_encode(txts: list[str]) -> tuple[np.ndarray, int]:
         nonlocal mdl
-        return mdl.encode([truncate(c, mdl.max_length - 10) for c in txts])
+        return mdl.encode([truncate_for_embedding(c, mdl.max_length) for c in txts])
 
     cnts_batches = []
     for i in range(0, len(cnts), settings.EMBEDDING_BATCH_SIZE):
@@ -1508,7 +1508,7 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
             @timeout(60)
             def batch_encode(txts: list[str]) -> tuple[np.ndarray, int]:
                 nonlocal embedding_model
-                return embedding_model.encode([truncate(c, embedding_model.max_length - 10) for c in txts])
+                return embedding_model.encode([truncate_for_embedding(c, embedding_model.max_length) for c in txts])
 
             vects_batches = []
             texts = [o.get("questions") or o.get("summary") or o["text"] for o in pending]
