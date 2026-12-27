@@ -521,6 +521,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 }
 
 type openAIToolDelta struct {
+	Type     string `json:"type"`
 	Index    int    `json:"index"`
 	ID       string `json:"id"`
 	Function struct {

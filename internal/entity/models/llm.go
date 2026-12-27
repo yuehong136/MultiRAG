@@ -58,7 +58,7 @@ func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCh
 			if info := m.inner.APIConfig.ModelInfo; info != nil && info.Tools == nil {
 				return nil, fmt.Errorf("%w: model does not declare tool calling", ErrUnsupportedCapability)
 			}
-		case *DeepSeekModel, *OpenAIModel, *MoonshotModel, *BaiduModel, *MinimaxModel, *XiaomiModel:
+		case *DeepSeekModel, *OpenAIModel, *MoonshotModel, *BaiduModel, *MinimaxModel, *XiaomiModel, *GiteeModel, *VolcEngine, *ZhipuAIModel:
 		default:
 			return nil, fmt.Errorf("%w: tool calling", ErrUnsupportedCapability)
 		}

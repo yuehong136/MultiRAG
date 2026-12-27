@@ -154,7 +154,7 @@ func TestVolcEngineLargeStreamDelta(t *testing.T) {
 	if err != nil || got != answer {
 		t.Fatalf("large delta: len=%d error=%v", len(got), err)
 	}
-	if _, err := driver.chat(name, nil, &APIConfig{APIKey: &key}, nil); err == nil {
+	if _, err := driver.ChatWithMessages(name, nil, &APIConfig{APIKey: &key}, nil, nil); err == nil {
 		t.Fatal("empty messages accepted")
 	}
 }
