@@ -130,6 +130,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 			observed.Store(&usage)
 		}
 	})
+	router.PATCH("/api/v1/models/default", handler.NewTenantHandler(service.NewTenantService(), nil).SetModels)
 	router.POST("/api/v1/providers/:provider_name/connection", h.CheckConnection)
 	router.GET("/api/v1/providers/:provider_name/instances/:instance_name/connection", h.CheckInstanceConnection)
 	router.POST("/api/v1/providers/:provider_name/instances", h.CreateProviderInstance)
@@ -428,6 +429,54 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	}
 	if _, _, _, enabled, err := tenantSvc.GetModelInfo("owner-tenant", saved, "chat"); err != nil || !enabled {
 		t.Fatalf("custom default not available: %v", err)
+	}
+	if code, err := svc.AddModelProvider("OpenAI", "owner"); code != common.CodeSuccess || err != nil {
+		t.Fatalf("add static provider: %v %v", code, err)
+	}
+	_, createdEmpty := request("POST", "/api/v1/providers/OpenAI/instances", "owner", map[string]interface{}{
+		"instance_name": "empty", "api_key": "test-key", "base_url": fixtures[0].URL + "/v1", "model_info": []interface{}{},
+	})
+	if createdEmpty["code"] != float64(common.CodeSuccess) {
+		t.Fatalf("create empty instance: %v", createdEmpty)
+	}
+	var registered int
+	if err := readback.QueryRow("SELECT count(*) FROM tenant_model m JOIN tenant_model_instance i ON i.id=m.instance_id WHERE i.instance_name='empty'").Scan(&registered); err != nil || registered != 0 {
+		t.Fatal("empty instance unexpectedly had catalog rows", registered, err)
+	}
+	const defaultPath = "/api/v1/models/default"
+	var selectedID string
+	if err := readback.QueryRow("SELECT tenant_llm_id FROM t_ai_tenants WHERE id='owner-tenant'").Scan(&selectedID); err != nil || !models.IsRegisteredModelID(selectedID) {
+		t.Fatal("custom model default was not bound", err)
+	}
+	_, catalogOnly := request("PATCH", defaultPath, "owner", map[string]interface{}{
+		"model_provider": "OpenAI", "model_instance": "empty", "model_name": "gpt-6.1-sol", "model_type": "chat",
+	})
+	if catalogOnly["code"] != float64(common.CodeDataError) {
+		t.Fatalf("catalog-only model accepted as default: %v", catalogOnly)
+	}
+	for _, mismatch := range []struct {
+		user string
+		body map[string]interface{}
+	}{
+		{"other", map[string]interface{}{"model_id": selectedID, "model_type": "chat"}},
+		{"owner", map[string]interface{}{"model_id": selectedID, "model_instance": "local-0", "model_type": "chat"}},
+		{"owner", map[string]interface{}{"model_provider": "vllm", "model_instance": "local-1", "model_name": "Qwen/custom", "model_type": "rerank"}},
+	} {
+		_, rejected := request("PATCH", defaultPath, mismatch.user, mismatch.body)
+		if rejected["code"] != float64(common.CodeDataError) {
+			t.Fatalf("mismatched model accepted as default: %v", rejected)
+		}
+	}
+	var unchanged bool
+	if err := readback.QueryRow("SELECT tenant_llm_id=$1 AND llm_id=$2 FROM t_ai_tenants WHERE id='owner-tenant'", selectedID, saved).Scan(&unchanged); err != nil || !unchanged {
+		t.Fatal("failed selection changed the saved default", err)
+	}
+	_, accepted := request("PATCH", defaultPath, "owner", map[string]interface{}{"model_id": selectedID, "model_type": "chat"})
+	if accepted["code"] != float64(common.CodeSuccess) {
+		t.Fatalf("registered custom model was rejected: %v", accepted)
+	}
+	if code, err := svc.DropProviderInstances("OpenAI", "owner", []string{"empty"}); code != common.CodeSuccess || err != nil {
+		t.Fatalf("remove isolated catalog fixture: %v %v", code, err)
 	}
 	if tts, err := tenantSvc.GetDefaultModelName("owner-tenant", entity.ModelTypeTTS); err != nil || tts != "" {
 		t.Fatal("nil TTS failed", err)
