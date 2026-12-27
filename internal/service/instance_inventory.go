@@ -12,6 +12,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
 	"multirag/internal/utility"
 )
 
@@ -119,6 +120,35 @@ func rotateMistralOCRKey(previous, next string, keepEndpoint bool) (string, erro
 	return string(raw), nil
 }
 
+func (change InstanceChange) mistralKey(row *entity.TenantModelInstance, create bool) (string, error) {
+	sameEndpoint := false
+	if !create {
+		previous, err := decodeProviderInstanceExtra(row.Extra)
+		if err != nil {
+			return "", errInvalidModelChange
+		}
+		sameEndpoint = (change.BaseURL == nil || strings.TrimRight(*change.BaseURL, "/") == strings.TrimRight(previous.BaseURL, "/")) && (change.Region == nil || *change.Region == previous.Region)
+	}
+	if change.Key == nil || *change.Key == "" {
+		if !sameEndpoint && row.APIKey != "" && !change.Clear {
+			return "", errInvalidModelChange
+		}
+		return row.APIKey, nil
+	}
+	token, voice, err := models.MistralCredentials(*change.Key)
+	if err != nil {
+		return "", errInvalidModelChange
+	}
+	if sameEndpoint && voice == "" {
+		_, voice, _ = models.MistralCredentials(row.APIKey)
+	}
+	if voice == "" {
+		return token, nil
+	}
+	raw, err := json.Marshal(map[string]string{"api_key": token, "voice_id": voice})
+	return string(raw), err
+}
+
 func (change InstanceChange) apply(row *entity.TenantModelInstance, provider string, create bool) error {
 	if change.Name != nil {
 		row.InstanceName = *change.Name
@@ -127,7 +157,13 @@ func (change InstanceChange) apply(row *entity.TenantModelInstance, provider str
 		row.Status = "inactive"
 		return nil
 	}
-	if change.Key != nil && *change.Key != "" {
+	if provider == "Mistral" {
+		key, err := change.mistralKey(row, create)
+		if err != nil {
+			return err
+		}
+		row.APIKey = key
+	} else if change.Key != nil && *change.Key != "" {
 		if !create && provider == "Mistral OCR" {
 			current, err := decodeProviderInstanceExtra(row.Extra)
 			if err != nil {

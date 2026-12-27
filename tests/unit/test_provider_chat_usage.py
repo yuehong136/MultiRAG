@@ -1,0 +1,138 @@
+"""Provider usage at the registered model boundary over a private HTTP endpoint."""
+
+import json
+import os
+import socket
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from core.llm import ChatModel, EmbeddingModel, RerankModel
+
+
+@pytest.fixture
+def usage_provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    lookup = socket.getaddrinfo
+
+    def local(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if host not in ("127.0.0.1", b"127.0.0.1"):
+            raise AssertionError("model escaped loopback")
+        return lookup(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", local)
+    state = SimpleNamespace(requests=[], reply={}, url="", truncated=False)
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            state.requests.append((self.path, self.headers["Authorization"] == "Bearer local-key", payload))
+            if payload.get("stream"):
+                base = {"model": payload["model"], "id": "meter", "created": 1, "object": "chat.completion.chunk"}
+                events = [{"choices": [{"index": 0, "delta": {"role": "assistant", "content": "answer"}, "finish_reason": None}]}]
+                if not state.truncated:
+                    events += [
+                        {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}},
+                        {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8}},
+                    ]
+                body = "".join("data: " + json.dumps({**base, **event}) + "\n\n" for event in events)
+                data = (body + ("" if state.truncated else "data: [DONE]\n\n")).encode()
+            else:
+                data = json.dumps(state.reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream" if payload.get("stream") else "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    evidence = Path(os.environ["B_MODEL_EVIDENCE_DIR"]) / f"{request.node.name}.json" if os.getenv("B_MODEL_EVIDENCE_DIR") else None
+    if evidence:
+        evidence.parent.mkdir(parents=True, exist_ok=True)
+        evidence.write_text(json.dumps({"registered": "127.0.0.1:0", "status": "before-bind"}))
+    with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
+        address = server.server_address
+        thread = threading.Thread(target=server.serve_forever, name="provider-usage")
+        thread.start()
+        try:
+            state.url = f"http://127.0.0.1:{address[1]}/private/v1"
+            yield state
+        finally:
+            server.shutdown()
+            thread.join(5)
+    with socket.socket() as reader:
+        assert reader.connect_ex(address) != 0
+    assert not thread.is_alive()
+    if evidence:
+        evidence.write_text(json.dumps({"bound": address, "closed": True, "requests": len(state.requests)}))
+
+
+@pytest.mark.parametrize("factory", ["Qiniu", "VolcEngine", "HuaweiCloud", "Mistral"])
+async def test_provider_stream_records_last_snapshot(usage_provider: Any, factory: str) -> None:
+    client = ChatModel[factory]("local-key", "chat", usage_provider.url, provider=factory, max_retries=0)
+    conf: dict[str, Any] = {"temperature": 0}
+    if factory == "VolcEngine":
+        conf.update({"thinking": True, "reasoning_effort": "max"})
+    try:
+        parts = [part async for part in client.async_chat_streamly("", [{"role": "user", "content": "usage"}], conf)]
+        assert "".join(parts[:-1]) == "answer"
+        assert parts[-1] == 8 and parts[-1].calls == 1
+        ((path, ok, body),) = usage_provider.requests
+        assert path == "/private/v1/chat/completions" and ok and body["temperature"] == 0
+        if factory in {"Qiniu", "VolcEngine"}:
+            assert body["stream_options"] == {"include_usage": True}
+            async with client._tool_response([{"role": "user", "content": "usage"}], {}, stream=True, allow_tools=False, chat_template_kwargs=None) as response:
+                assert [row async for row in response]
+            assert usage_provider.requests[-1][-1]["stream_options"] == {"include_usage": True}
+        if factory == "VolcEngine":
+            assert body["reasoning_effort"] == "max" and body["thinking"] == {"type": "enabled"}
+            usage_provider.truncated = True
+            parts = [part async for part in client.async_chat_streamly("", [{"role": "user", "content": "usage"}], {})]
+            assert parts[0] == "answer" and "ERROR" in parts[-2]
+    finally:
+        await client.async_client.close()
+        if close := getattr(client.client, "close", None):
+            close()
+
+
+@pytest.mark.parametrize("factory", ["HuaweiCloud", "SILICONFLOW"])
+def test_rerank_usage_validated_after_complete_mapping(usage_provider: Any, factory: str) -> None:
+    client = RerankModel[factory]("local-key", "bge-reranker-v2-m3", usage_provider.url)
+    result = [{"index": 1, "relevance_score": 0.25}, {"index": 0, "relevance_score": 0.75}]
+    meta = {"usage": {"prompt_tokens": 9, "total_tokens": 9}} if factory == "HuaweiCloud" else {"meta": {"tokens": {"input_tokens": 7, "output_tokens": 2}}}
+    usage_provider.reply = {"results": result, **meta}
+    rank, tokens = client.similarity("hi", ["1", "2"])
+    assert rank.tolist() == [0.75, 0.25] and tokens == 9
+    ((path, ok, body),) = usage_provider.requests
+    assert path == "/private/v1/rerank" and ok and body["documents"] == ["1", "2"]
+    if factory == "HuaweiCloud":
+        assert "top_n" not in body and "return_documents" not in body
+        usage_provider.reply["code"] = 400
+        with pytest.raises(ValueError, match="provider returned an error"):
+            client.similarity("hi", ["1", "2"])
+        del usage_provider.reply["code"]
+    result[0]["index"] = 0
+    with pytest.raises(ValueError):
+        client.similarity("hi", ["1", "2"])
+
+
+@pytest.mark.parametrize("factory", ["HuaweiCloud", "SILICONFLOW"])
+def test_embedding_usage_includes_prompt_only_snapshot(usage_provider: Any, factory: str) -> None:
+    client = EmbeddingModel[factory]("local-key", "bge-m3", usage_provider.url)
+    usage_provider.reply = {"data": [{"index": 1, "embedding": [1.0]}, {"index": 0, "embedding": [2.0]}], "usage": {"prompt_tokens": 7}}
+    vectors, tokens = client.encode(["hi", "one"])
+    assert vectors.tolist() == [[2.0], [1.0]] and tokens == 7
+    ((path, ok, body),) = usage_provider.requests
+    assert path == "/private/v1/embeddings" and ok and body["input"] == ["hi", "one"]
+    if factory == "HuaweiCloud":
+        from core.llm.embedding import ModelException
+
+        usage_provider.reply["code"] = 400
+        with pytest.raises(ModelException, match="provider returned an error"):
+            client.encode(["hi", "one"])

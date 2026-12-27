@@ -33,7 +33,7 @@ from huggingface_hub import snapshot_download
 from api.utils.file_utils import get_home_cache_dir
 from common import settings
 from common.log_utils import log_exception
-from common.token_utils import num_tokens_from_string, total_token_count_from_response, truncate
+from common.token_utils import chat_tokens_from_response, num_tokens_from_string, total_token_count_from_response, truncate
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
 from core.llm.dashscope_transport import native_http_api_url
 
@@ -587,6 +587,23 @@ class SILICONFLOWRerank(Base):
             rank,
             total_token_count_from_response(response),
         )
+
+
+class HuaweiCloudRerank(Base):
+    _FACTORY_NAME = "HuaweiCloud"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        root = (base_url or "https://api.modelarts-maas.com").rstrip("/").removesuffix("/rerank")
+        self.base_url = append_path_segment(ensure_api_version(root), "rerank")
+        self.model_name = model_name
+        self.headers = {"Authorization": "Bearer " + key.strip().removeprefix("Bearer ").strip()}
+
+    def _compute_rank(self, query: str, texts: list[str]) -> tuple[np.ndarray, int]:
+        result = _post_json(self.base_url, json={"model": self.model_name, "query": query, "documents": texts}, headers=self.headers)
+        if _field(result, "error") or _field(result, "code") not in (None, 0, "0"):
+            raise ValueError("Rerank provider returned an error")
+        rank = _rank_from_results(_field(result, "results"), len(texts))
+        return rank, int(chat_tokens_from_response(result))
 
 
 class VoyageRerank(Base):

@@ -113,6 +113,12 @@ func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, bod
 	key := ""
 	if config.APIKey != nil {
 		key = strings.TrimSpace(*config.APIKey)
+		if d.provider == "mistral" {
+			key, _, err = MistralCredentials(key)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	var reader io.Reader
 	if body != nil {

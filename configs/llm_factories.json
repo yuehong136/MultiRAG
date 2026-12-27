@@ -4835,10 +4835,22 @@
         {
             "name": "HuaweiCloud",
             "logo": "",
-            "tags": "LLM,IMAGE2TEXT",
+            "tags": "LLM,IMAGE2TEXT,TEXT EMBEDDING,RERANK",
             "status": "1",
             "url": "https://api.modelarts-maas.com",
             "llm": [
+                {
+                    "llm_name": "bge-m3",
+                    "tags": "TEXT EMBEDDING",
+                    "max_tokens": 8000,
+                    "mdl_type": "embedding"
+                },
+                {
+                    "llm_name": "bge-reranker-v2-m3",
+                    "tags": "RERANK",
+                    "max_tokens": 8000,
+                    "mdl_type": "rerank"
+                },
                 {
                     "llm_name": "deepseek-v4-pro",
                     "tags": "LLM,CHAT",
