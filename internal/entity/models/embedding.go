@@ -5,11 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math"
 	"net/http"
 	"strings"
-	"time"
 
 	"multirag/internal/common"
 )
@@ -212,24 +210,4 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 		(&TokenUsage{PromptTokens: total.InputTokens, CompletionTokens: total.OutputTokens, TotalTokens: total.TotalTokens}).report(option.usage)
 	}
 	return embeddingData(embeddings), nil
-}
-
-// OpenAIEmbeddingDriver retains the legacy embedding capability without adding
-// chat support to providers whose Go chat implementation is still unavailable.
-type OpenAIEmbeddingDriver struct {
-	*DummyModel
-	httpClient *http.Client
-}
-
-func NewOpenAIEmbeddingDriver(baseURLs map[string]string, suffix URLSuffix) *OpenAIEmbeddingDriver {
-	if suffix.Embedding == "" {
-		suffix.Embedding = "embeddings"
-	}
-	return &OpenAIEmbeddingDriver{DummyModel: NewDummyModel(maps.Clone(baseURLs), suffix), httpClient: &http.Client{Timeout: 120 * time.Second}}
-}
-func (m *OpenAIEmbeddingDriver) Name() string { return "openai-compatible" }
-func (m *OpenAIEmbeddingDriver) Embed(ctx context.Context, name *string, texts []string, config *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
-	config = config.withContext(ctx)
-
-	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, name, texts, config, embeddingConfig)
 }

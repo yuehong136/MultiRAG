@@ -142,7 +142,7 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 	case "openai":
 		return NewOpenAIModel(baseURL, urlSuffix), nil
 	case "openai-api-compatible":
-		return NewOpenAIEmbeddingDriver(baseURL, urlSuffix), nil
+		return NewOpenAIAPICompatibleModel(baseURL, urlSuffix), nil
 	case "gemini":
 		return NewGoogleModel(baseURL, urlSuffix), nil
 	case "zhipu-ai":
