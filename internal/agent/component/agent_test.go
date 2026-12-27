@@ -253,7 +253,7 @@ func TestAgent_CanCreateReactAgentWithSupportedTools(t *testing.T) {
 		},
 		MaxRounds: 1,
 	}
-	tools, err := buildAgentTools(p)
+	tools, err := buildAgentTools(t.Context(), p)
 	if err != nil {
 		t.Fatalf("buildAgentTools: %v", err)
 	}
@@ -618,7 +618,7 @@ func TestAgentObjectConfigIsolatesChildAndForwardedInputs(t *testing.T) {
 	if len(shadow.Tools) != 3 || shadow.Tools[0] != "GitHub" || shadow.ToolParams["github"]["top_n"] != 3 || shadow.Driver != "" || shadow.APIKey != "" || shadow.BaseURL != "" {
 		t.Fatal("predecessor changed tools or credentials")
 	}
-	built, err := buildAgentTools(shadow)
+	built, err := buildAgentTools(t.Context(), shadow)
 	if err != nil || len(built) != 4 {
 		t.Fatal(err)
 	}
@@ -848,5 +848,119 @@ func TestAgentExecutionFailureKinds(t *testing.T) {
 	tool := &childAgent{node: c}
 	if answered, err := tool.InvokableRun(t.Context(), `{"user_prompt":"hello","reasoning":"why","context":"here"}`); err == nil || answered != "" || strings.Contains(err.Error(), "credential-data") {
 		t.Fatal("child error escaped or became a successful answer")
+	}
+}
+
+func TestAgentChildAliases(t *testing.T) {
+	spec := func(name string) map[string]any {
+		return map[string]any{"component_name": "Agent", "name": name, "params": map[string]any{"llm_id": "kid", "description": "from parameters", "message_history_window_size": 0}}
+	}
+	explicit := spec("展示名")
+	explicit["function_name"] = "web_crawler"
+	explicit["description"] = "explicit"
+	mixed := spec("")
+	mixed["id"] = "Agent:foo"
+	mixed["component_name"] = " agENT "
+	large := spec("")
+	large["function_name"] = strings.Repeat("o", 80)
+	node, err := agentFromDSL(map[string]any{"llm_id": "parent", "tools": []any{"crawler", spec("Agent"), explicit, spec("你好"), spec("世界"), spec("3rd child"), mixed, large, large}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := []string{"web_crawler", "Agent_1", "web_crawler_2", "agent", "agent_2", "agent_3rd_child", "Agent_foo", strings.Repeat("o", 64), strings.Repeat("o", 62) + "_2"}
+	for run := 0; run < 2; run++ {
+		tools, err := buildAgentTools(t.Context(), node.param)
+		if err != nil || len(tools) != len(expected) {
+			t.Fatalf("got %d tools: %v", len(tools), err)
+		}
+		for index, item := range tools {
+			info, err := item.Info(t.Context())
+			if err != nil || info.Name != expected[index] {
+				t.Fatalf("tool %d = %v %v", index, info, err)
+			}
+			if index == 0 {
+				continue
+			}
+			want := "from parameters"
+			if index == 2 {
+				want = "explicit"
+			}
+			if info.Desc != want {
+				t.Fatal(info.Desc)
+			}
+			child := item.(*childAgent)
+			if child.node.param.MessageHistoryWindowSize != 0 || child.node.param.MaxRounds != 5 {
+				t.Fatal("lost explicit zero history or missing rounds default")
+			}
+		}
+		if node.param.children[1].name != "web_crawler" {
+			t.Fatal("mutated stored alias")
+		}
+	}
+	if _, err := buildAgentTools(t.Context(), AgentParam{Tools: []string{"crawler", "web_crawler"}}); err == nil || !strings.Contains(err.Error(), "duplicate agent tool name") {
+		t.Fatal("duplicate exposed static names", err)
+	}
+}
+
+func TestAgentChildOrdersAndLimits(t *testing.T) {
+	var calls int
+	withAgentRunner(t, func(_ context.Context, p AgentParam) (*schema.Message, error) {
+		calls++
+		if p.UserPrompt != "\nREASONING:\nwhy\n\nCONTEXT:\nfacts {sys.query}\n\nQUERY:\nline\n{sys.query}\n" || p.ModelID != "kid" {
+			t.Fatal(p.UserPrompt, p.ModelID)
+		}
+		return schema.AssistantMessage(`{"artifacts":["sample"]}`, nil), nil
+	})
+	params := map[string]any{"llm_id": "kid"}
+	for depth := 1; depth <= 9; depth++ {
+		params = map[string]any{"llm_id": "kid", "tools": []any{map[string]any{"component_name": "Agent", "name": "Agent", "params": params}}}
+		node, err := agentFromDSL(params, 0)
+		if (depth > 8) != (err != nil) {
+			t.Fatalf("depth %d: %v", depth, err)
+		}
+		if depth != 1 {
+			continue
+		}
+		child := node.param.children[0]
+		if child.node.param.MessageHistoryWindowSize != 13 {
+			t.Fatal("missing history default")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err = child.InvokableRun(ctx, `{"user_prompt":"ignored"}`); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		for _, raw := range []string{`{`, `[]`, `{}`, `{"user_prompt":""}`, `{"user_prompt":"This is the order you need to send to the agent."}`, `{"user_prompt":"job","context":null}`, `{"user_prompt":"job","reasoning":42}`, `{"user_prompt":"job","api_key":"override"}`} {
+			if _, err := child.InvokableRun(t.Context(), raw); err == nil {
+				t.Fatalf("accepted invalid order %q", raw)
+			}
+		}
+		raw := `{"user_prompt":"line\n{sys.query}","context":"facts {sys.query}","reasoning":"why"}`
+		state := runtime.NewCanvasState("test", "task")
+		state.SetSys("query", "private query")
+		output, err := child.InvokableRun(runtime.WithState(t.Context(), state), raw)
+		if err != nil || output != `{"content":"{\"artifacts\":[\"sample\"]}"}` {
+			t.Fatalf("child output not isolated: %q: %v", output, err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("model invoked %d times", calls)
+	}
+}
+
+type staticAgentInfo struct {
+	info *schema.ToolInfo
+	err  error
+}
+
+func (s staticAgentInfo) Info(context.Context) (*schema.ToolInfo, error) { return s.info, s.err }
+
+func TestAgentRejectsInvalidToolMetadata(t *testing.T) {
+	cause := errors.New("registry unavailable")
+	for _, tool := range []staticAgentInfo{{}, {info: &schema.ToolInfo{Name: "  "}}, {err: cause}} {
+		_, err := bindAgentChildren(t.Context(), []einotool.BaseTool{tool}, nil)
+		if err == nil || tool.err != nil && !errors.Is(err, cause) {
+			t.Fatal("unchecked metadata", err)
+		}
 	}
 }

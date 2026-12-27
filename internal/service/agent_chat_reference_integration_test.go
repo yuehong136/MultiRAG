@@ -88,12 +88,13 @@ func TestAgentExecutionIntegrationChatInstanceReference(t *testing.T) {
 // The parent returns an actual Eino tool call. Only the model transport is
 // controlled. The child resolves its saved instance against the caller's SQL tenant.
 type agentDelegateModel struct {
+	alias string
 	args  string
 	child bool
 }
 
 func (m *agentDelegateModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
-	if m.child || len(tools) != 1 || tools[0].Name != "Agent_0" {
+	if m.child || len(tools) != 1 || tools[0].Name != m.alias {
 		return nil, errors.New("unexpected inherited tools")
 	}
 	return m, nil
@@ -115,7 +116,7 @@ func (m *agentDelegateModel) Generate(_ context.Context, in []*schema.Message, _
 			return schema.AssistantMessage("delegated", nil), nil
 		}
 	}
-	return schema.AssistantMessage("", []schema.ToolCall{{ID: "delegate", Type: "function", Function: schema.FunctionCall{Name: "Agent_0", Arguments: m.args}}}), nil
+	return schema.AssistantMessage("", []schema.ToolCall{{ID: "delegate", Type: "function", Function: schema.FunctionCall{Name: m.alias, Arguments: m.args}}}), nil
 }
 
 func (m *agentDelegateModel) Stream(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
@@ -140,7 +141,9 @@ func exerciseAgentDelegation(t *testing.T, f *agentExecutionFixture, primary, in
 		t.Fatal(err)
 	}
 	saved["llm_id"] = primary
-	child := saved["tools"].([]any)[0].(map[string]any)["params"].(map[string]any)
+	spec := saved["tools"].([]any)[0].(map[string]any)
+	child := spec["params"].(map[string]any)
+	alias := "Agent_0"
 	state := runtime.NewCanvasState("test-run", "agent-task")
 	state.SetSys("query", "Parent request")
 	ctx := runtime.WithState(t.Context(), state)
@@ -153,7 +156,7 @@ func exerciseAgentDelegation(t *testing.T, f *agentExecutionFixture, primary, in
 			if tenant != f.owner || id != primary {
 				return nil, errors.New("wrong tenant or binding")
 			}
-			return &agentDelegateModel{child: count == 2, args: args}, nil
+			return &agentDelegateModel{child: count == 2, args: args, alias: alias}, nil
 		}
 		node, err := component.New("Agent", saved)
 		if err != nil {
@@ -173,6 +176,15 @@ func exerciseAgentDelegation(t *testing.T, f *agentExecutionFixture, primary, in
 	}
 	args := `{"user_prompt":"Order {sys.query}","reasoning":"summarize","context":"private context"}`
 	invoke(instance, args, 2)
+	spec["name"] = "中文"
+	spec["component_name"] = " agENT "
+	spec["function_name"] = "7th helper"
+	alias = "agent_7th_helper"
+	invoke(instance, args, 2)
+	delete(spec, "function_name")
+	spec["name"] = "Agent"
+	spec["component_name"] = "Agent"
+	alias = "Agent_0"
 	invoke(agentTestID(), args, 1)
 	invoke(instance, `{"user_prompt":"order","llm_id":"override"}`, 1)
 	child["api_key"] = "fixture-key"
