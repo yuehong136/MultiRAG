@@ -90,6 +90,17 @@ try {
     assert.ok(expected.includes(item.chunk_id))
     assert.equal(item.content_with_weight, 'fixture ' + item.chunk_id.slice('batch-'.length))
   }
+  const first = await knowledgeDocumentAPI.listChunks({ ...scope, keywords: 'fixture', page: 1, size: 2 })
+  assert.equal(first.total, 4)
+  assert.equal(first.chunks.length, 2)
+  assert.deepEqual(
+    [...first.chunks, ...matching.chunks].map(item => item.chunk_id).sort(),
+    expected.filter(id => id !== 'chunk-a'),
+  )
+  const multi = await knowledgeDocumentAPI.listChunks({ ...scope, keywords: 'fixture three', page: 1, size: 8 })
+  assert.ok(multi.total > 0 && multi.total <= 4)
+  assert.ok(multi.chunks.some(item => item.chunk_id === 'batch-three'))
+  assert.ok(!multi.chunks.some(item => item.chunk_id === 'chunk-a'))
   const { knowledgeAPI } = await import(pathToFileURL(`${root}/src/api/knowledge.ts`).href)
   const beforeList = responses.length
   const directory = await knowledgeAPI.knowledgeBase.list({ keywords: 'window-fixture', page: 1, page_size: 205 })

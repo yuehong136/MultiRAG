@@ -420,9 +420,15 @@ func (s *ChunkService) listDocumentChunks(ctx context.Context, kb *entity.Knowle
 	if keywords := strings.TrimSpace(req.Keywords); keywords != "" {
 		// Elasticsearch stores content_with_weight without indexing it. Both
 		// engines expose the coarse and fine token fields for text search.
-		searchReq.MatchExprs = []any{&types.MatchTextExpr{
+		match := &types.MatchTextExpr{
 			MatchingText: keywords, Fields: []string{"content_ltks", "content_sm_ltks"}, TopN: page * size,
-		}}
+		}
+		if engine.Type(s.docEngine) == engine.EngineInfinity {
+			// A ranked top-N truncates Infinity's count and changes the set
+			// sorted by id on every page. Filter before sorting this list.
+			match.ExtraOptions = map[string]any{"filter_only": true}
+		}
+		searchReq.MatchExprs = []any{match}
 	}
 	if req.AvailableInt != nil {
 		searchReq.Filter["available_int"] = *req.AvailableInt
