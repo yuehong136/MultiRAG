@@ -29,6 +29,7 @@ def test_document_pipeline_parameters_round_trip(rest_documents: dict[str, Any],
     report.secrets.append(client.token)
     report.metadata.update(embedding="No inference.", limits=["One controlled failure during canvas loading and saving. Real API on retry."])
     graph = definition()
+    graph["components"]["Parser"]["obj"]["params"]["setups"]["pdf"] = {"parse_method": "plain_text", "output_format": "json", "suffix": ["pdf"]}
     replica = CanvasReplicaService._replica_key(pipeline, owner, owner)
     assert not REDIS_CONN.REDIS.exists(replica)
     try:
@@ -84,6 +85,18 @@ def test_document_pipeline_parameters_round_trip(rest_documents: dict[str, Any],
                             panel.get_by_role("button", name="Retry", exact=True).click()
                         expect(size).to_have_value(str(initial))
                         size.fill(str(target))
+                        edit_pdf = panel.locator('button[aria-label$=" Parser"]')
+                        edit_pdf.click()
+                        operator = page.get_by_role("dialog").last
+                        first = operator.locator('input[data-pdf-page="from"]')
+                        last = operator.locator('input[data-pdf-page="to"]')
+                        expect(first).to_have_value("1" if wide else "2")
+                        expect(last).to_have_value("100000" if wide else "5")
+                        selection = [[2, 5]] if wide else [[1, 3]]
+                        first.fill(str(selection[0][0]))
+                        last.fill(str(selection[0][1]))
+                        operator.get_by_role("button", name="Confirm" if wide else "确认", exact=True).click()
+                        expect(edit_pdf).to_be_visible()
                         expect(panel).not_to_contain_text("knowledge.settings.")
                         expect(panel).not_to_contain_text("flow.")
                         size.scroll_into_view_if_needed()
@@ -97,7 +110,7 @@ def test_document_pipeline_parameters_round_trip(rest_documents: dict[str, Any],
                         lookups.clear()
                         with page.expect_response(lambda res: res.request.method == "PATCH" and urlsplit(res.url).path == path + "/" + doc_id) as result:
                             save.click()
-                        expected = {"parser_config": {"TokenChunker": {"chunk_token_size": target}}}
+                        expected = {"parser_config": {"TokenChunker": {"chunk_token_size": target}, "Parser": {"pdf": {"pages": selection}}}}
                         assert sent == [expected] * (2 if wide else 1)
                         saved = response_data(result.value.json(), label="Document PATCH", http_status=result.value.status)
                         expect(save).to_be_hidden()
@@ -108,12 +121,17 @@ def test_document_pipeline_parameters_round_trip(rest_documents: dict[str, Any],
                             doc = db.get_one(Document, doc_id)
                             assert doc.pipeline_id == pipeline and doc.parser_config == readback["parser_config"]
                             assert doc.parser_config["TokenChunker"] == {"chunk_token_size": target, "delimiters": ["."]}
+                            assert doc.parser_config["Parser"]["pdf"] == {**graph["components"]["Parser"]["obj"]["params"]["setups"]["pdf"], "pages": selection}
                             assert db.get_one(Knowledgebase, client.dataset).parser_config == dataset_config
                             assert db.get_one(UserCanvas, pipeline).dsl == graph
                         page.reload(wait_until="networkidle")
                         open_dialog()
                         panel.locator("summary").click()
                         expect(size).to_have_value(str(target))
+                        edit_pdf.click()
+                        expect(first).to_have_value(str(selection[0][0]))
+                        expect(last).to_have_value(str(selection[0][1]))
+                        operator.get_by_role("button", name="Cancel" if wide else "取消", exact=True).click()
                         size.scroll_into_view_if_needed()
                         view._screenshot(page, "reloaded", theme, viewport, status="Saved, reloaded, unchanged canvas")
                         save.click()
