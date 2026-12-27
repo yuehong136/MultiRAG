@@ -187,3 +187,37 @@ def test_gpustack_speech_roundtrip_uses_the_registered_endpoint(http: tuple[Any,
         finally:
             adapter.client.close()
         assert len(recordings) == 3 and b"RIFF-input" in recordings[-1]
+
+
+def test_xinference_transcription_omits_unspecified_temperature(tmp_path: Path) -> None:
+    from core.llm import Seq2txtModel
+
+    fields: list[bytes] = []
+
+    class Supplier(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            assert self.path == "/gateway/v1/audio/transcriptions" and "multipart/form-data" in self.headers["Content-Type"]
+            assert b'name="file"; filename="test.wav"' in data and b"RIFFsample" in data
+            for name, value in [("model", "whisper"), ("prompt", "hint"), ("language", "zh"), ("response_format", "json")]:
+                assert f'name="{name}"\r\n\r\n{value}\r\n'.encode() in data
+            if not fields and b'name="temperature"' in data:
+                self.send_error(422)
+                return
+            fields.append(data)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"text":" recorded "}')
+
+    recording = tmp_path / "test.wav"
+    ResourceJournal("Xinference transcription").event("reserve-file", path=str(recording))
+    recording.write_bytes(b"RIFFsample")
+    with registered_provider(Supplier, "xinference-transcription") as origin:
+        adapter = Seq2txtModel["Xinference"](key=None, model_name="whisper", base_url=origin + "/gateway")
+        assert adapter.transcription(str(recording), prompt="hint")[0] == "recorded"
+        assert adapter.transcription(str(recording), prompt="hint", temperature=0.0)[0] == "recorded"
+        assert len(fields) == 2 and b'name="temperature"' not in fields[0] and b'name="temperature"\r\n\r\n0.0\r\n' in fields[1]
