@@ -21,6 +21,7 @@ from core.utils.compilation_index import CompilationIndex
 
 Data = dict[str, Any]
 GRAPH_FULL_THRESHOLD = 1024
+WIKI_DEFAULT_LIMIT = 512
 GRAPH_TOP_ENTITIES = 256
 GRAPH_EXPANSION_CAP = 4096
 GRAPH_KEYWORD_CANDIDATES = 16
@@ -308,9 +309,9 @@ def _wiki_rank(pages: list[Data], query: str) -> list[Data]:
 
 def wiki_graph(index: CompilationIndex, manifests: list[Data], node: str, keywords: str, limit: str | None) -> Data:
     try:
-        cap = max(1, min(int(limit or "128"), 1024))
+        cap = max(1, min(int(limit or WIKI_DEFAULT_LIMIT), 1024))
     except ValueError:
-        cap = 128
+        cap = WIKI_DEFAULT_LIMIT
     slug = node.strip()
     query = "" if slug else _normal(keywords)
     lookup = {r["slug_kwd"]: r for r in manifests}

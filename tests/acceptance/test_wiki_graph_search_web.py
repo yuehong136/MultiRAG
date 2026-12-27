@@ -27,7 +27,9 @@ def _select(page: Page, label: str, name: str) -> None:
 
 def _wiki(page: Page, env: Data, view: WebAcceptance) -> None:
     view._navigate(page, f"/knowledge/{env['dataset']}/compilation")
-    page.get_by_role("link", name="Topic map", exact=True).click()
+    with page.expect_response(lambda r: "top_n=512" in r.url) as initial:
+        page.get_by_role("link", name="Topic map", exact=True).click()
+    assert parse_qs(urlsplit(initial.value.url).query) == {"top_n": ["512"]}
     assert parse_qs(urlsplit(page.url).query)["view"] == ["graph"]
     search = page.get_by_role("search", name="Search graph")
     search.get_by_role("searchbox").fill("calendar")
