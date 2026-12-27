@@ -100,6 +100,36 @@ async def test_structure_links_source_chunks(monkeypatch: pytest.MonkeyPatch) ->
     assert entity["source_chunk_ids"] == ["c1"] and entity["name"] == "Mars"
 
 
+async def test_page_index_grounds_compact_parent_and_child_summaries(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.graphrag import utils
+
+    monkeypatch.setattr(worker, "has_canceled", lambda _: False)
+    monkeypatch.setattr(utils, "get_llm_cache", lambda *_: None)
+    monkeypatch.setattr(utils, "set_llm_cache", lambda *_: None)
+    doc = source("page_index")
+    doc["templates"][0]["config"] = next(template["config"] for template in builtin_templates() if template["id"] == "page_index")
+    doc["chunks"][0]["content_with_weight"] = "# 1 Market\n## 1.1 Visitors\nIn 2024, 130 visitors arrived in March."
+    nodes = [
+        {"type": "title", "name": "1 Market", "description": "Visitor totals for the market in 2024."},
+        {"type": "title", "name": "1.1 Visitors", "description": "130 visitors arrived in March 2024."},
+    ]
+    edge = {"type": "include", "source": "1 Market", "target": "1.1 Visitors"}
+    chat = SimpleNamespace(llm_name="controlled", max_length=8192, async_chat=AsyncMock(side_effect=[json.dumps({"items": nodes}), json.dumps({"items": [edge]}), json.dumps({"duplicated": False})]))
+    store = CompilationStore("t", "kb", doc["chunks"], [])
+    with store.activate():
+        await worker.compile_structure(store, doc, {"id": "task", "language": "en"}, {"t": chat}, Embedding())
+    assert chat.async_chat.await_count == 3
+    prompt = chat.async_chat.await_args_list[0].args[0]
+    assert all(
+        text in prompt
+        for text in ("exact clean heading text", "50–100 English words", "80–180 Chinese characters", "no direct body", "Do not invent content", '"description":"a compact summary', '"-1"')
+    )
+    assert "130 visitors" in str(chat.async_chat.await_args_list[0].args[1])
+    assert "1.1 Visitors" in chat.async_chat.await_args_list[1].args[0]
+    (graph,) = [json.loads(row["content_with_weight"]) for row in store.rows.values() if row["knowledge_graph_kwd"] == "graph"]
+    assert {entity["name"]: (entity["discription"], entity["source_chunk_ids"]) for entity in graph["entities"]} == {node["name"]: (node["description"], ["c1"]) for node in nodes}
+
+
 def test_wiki_links_follow_source_order_and_keep_custom_labels() -> None:
     raw = (
         "[[entity/new-york]] [solar_system](/artifact/kb/concept/solar_system) "
