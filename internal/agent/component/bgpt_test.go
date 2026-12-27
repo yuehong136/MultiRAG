@@ -25,7 +25,7 @@ func TestBGPTCanvasDispatch(t *testing.T) {
 	}
 	adapter := node.(*ToolBackedComponent)
 	adapter.tool = &testToolInvoker{adapter.tool, bgptTestTool{}}
-	stream, err := node.Stream(t.Context(), map[string]any{"query": "sample", "api_key": "unused"})
+	stream, err := node.Stream(t.Context(), nil, map[string]any{"query": "sample", "api_key": "unused"})
 	if err != nil {
 		t.Fatal(err)
 	}

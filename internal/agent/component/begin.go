@@ -22,6 +22,7 @@ import (
 	"maps"
 	"strings"
 
+	"gorm.io/gorm"
 	"multirag/internal/agent/runtime"
 )
 
@@ -67,7 +68,7 @@ func (b *BeginComponent) Name() string { return b.name }
 
 // Invoke preserves explicit values and only infers fields for the Begin form.
 // A subsequent UserFillUp must still interrupt and request a new answer.
-func (b *BeginComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (b *BeginComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
 	if err != nil {
 		return nil, fmt.Errorf("Begin: %w", err)
@@ -142,8 +143,8 @@ func unwrapBeginInputValue(value any) any {
 // Stream is a synchronous facade over Invoke for P0. SSE streaming of
 // Begin output is not meaningful (Begin has no I/O), so the channel
 // receives a single payload and closes — same shape as Invoke's return.
-func (b *BeginComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
-	out, err := b.Invoke(ctx, inputs)
+func (b *BeginComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
+	out, err := b.Invoke(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}

@@ -39,6 +39,7 @@ import (
 	"sync"
 	"time"
 
+	"gorm.io/gorm"
 	"multirag/internal/agent/runtime"
 	"multirag/internal/storage"
 	"multirag/internal/utility"
@@ -201,7 +202,7 @@ func (d *DocsGenerator) Name() string { return d.name }
 
 // Invoke dispatches to the appropriate writer. Input overrides for
 // content / filename are honored.
-func (d *DocsGenerator) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (d *DocsGenerator) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	param := d.param
 	content, err := resolveDocsGeneratorContent(ctx, param.Content, inputs)
 	if err != nil {
@@ -444,8 +445,8 @@ func storeAgentAttachment(ctx context.Context, docID string, payload []byte) (bo
 }
 
 // Stream mirrors Invoke; DocsGenerator is a single-shot generator.
-func (d *DocsGenerator) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
-	out, err := d.Invoke(ctx, inputs)
+func (d *DocsGenerator) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
+	out, err := d.Invoke(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/flow/agent/react"
 	"github.com/cloudwego/eino/schema"
+	"gorm.io/gorm"
 
 	"github.com/cloudwego/eino/components/model"
 	"multirag/internal/agent/component/prompts"
@@ -113,12 +114,13 @@ func (m *streamingAgentModel) Generate(ctx context.Context, input []*schema.Mess
 
 // runEinoReActAgent creates an eino react agent and runs it against the
 // model built from p.
-func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, []map[string]any, error) {
+func runEinoReActAgent(ctx context.Context, db *gorm.DB, p AgentParam) (*schema.Message, []map[string]any, error) {
+	ctx = runtime.WithComponentDB(ctx, db)
 	tools, err := buildAgentTools(ctx, p)
 	if err != nil {
 		return nil, nil, fmt.Errorf("build tools: %w", err)
 	}
-	chatModel, err := buildAgentChatModel(ctx, p)
+	chatModel, err := buildAgentChatModel(ctx, db, p)
 	if err != nil {
 		return nil, nil, fmt.Errorf("build model: %w", err)
 	}
@@ -311,11 +313,11 @@ func (c *AgentComponent) Reset() {
 
 // Invoke runs the ReAct loop via the configured agentRunner and returns
 // the output map.
-func (c *AgentComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
-	return c.invoke(ctx, inputs, "")
+func (c *AgentComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
+	return c.invoke(ctx, db, inputs, "")
 }
 
-func (c *AgentComponent) invoke(ctx context.Context, inputs map[string]any, order string) (map[string]any, error) {
+func (c *AgentComponent) invoke(ctx context.Context, db *gorm.DB, inputs map[string]any, order string) (map[string]any, error) {
 	if err := validateTemperature(inputs); err != nil {
 		return nil, err
 	}
@@ -379,7 +381,7 @@ func (c *AgentComponent) invoke(ctx context.Context, inputs map[string]any, orde
 		p.UserPrompt = formatAgentRuntimePrompt(inputs, p.UserPrompt)
 	}
 	if p.OptimizeMultiTurn && state != nil {
-		if question := optimizeMultiTurnQuestion(ctx, p, state.PriorHistorySnapshot()); question != "" {
+		if question := optimizeMultiTurnQuestion(ctx, db, p, state.PriorHistorySnapshot()); question != "" {
 			p.UserPrompt = question
 		}
 	}
@@ -390,7 +392,7 @@ func (c *AgentComponent) invoke(ctx context.Context, inputs map[string]any, orde
 	if order != "" || p.Cite {
 		ctx = runtime.WithMessageEmitter(ctx, nil)
 	}
-	msg, artifacts, err := agentRunner(ctx, p)
+	msg, artifacts, err := agentRunner(ctx, db, p)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -414,7 +416,7 @@ func (c *AgentComponent) invoke(ctx context.Context, inputs map[string]any, orde
 	common.Debug("agent.Invoke: msg OK", zap.Int("content_len", len(msg.Content)))
 	calls := extractToolCalls(msg)
 	if state != nil && len(calls) > 0 {
-		if summary := summarizeToolCalls(ctx, p, calls); summary != "" {
+		if summary := summarizeToolCalls(ctx, db, p, calls); summary != "" {
 			state.AppendMemory(memoryPrompt, msg.Content, summary)
 		}
 	}
@@ -425,7 +427,7 @@ func (c *AgentComponent) invoke(ctx context.Context, inputs map[string]any, orde
 		"artifacts":  artifacts,
 	}
 	if p.Cite {
-		content, status := groundAgentAnswer(ctx, p, msg.Content, state.GetRetrievalChunks())
+		content, status := groundAgentAnswer(ctx, db, p, msg.Content, state.GetRetrievalChunks())
 		out["content"] = content
 		if status != "" {
 			out["grounding_status"] = status
@@ -436,7 +438,7 @@ func (c *AgentComponent) invoke(ctx context.Context, inputs map[string]any, orde
 	return out, nil
 }
 
-func groundAgentAnswer(ctx context.Context, p AgentParam, content string, chunks []map[string]any) (string, string) {
+func groundAgentAnswer(ctx context.Context, db *gorm.DB, p AgentParam, content string, chunks []map[string]any) (string, string) {
 	sources := make([]prompts.CitationSource, 0, len(chunks))
 	for _, chunk := range chunks {
 		id, _ := chunk["id"].(string)
@@ -452,7 +454,7 @@ func groundAgentAnswer(ctx context.Context, p AgentParam, content string, chunks
 		return content, ""
 	}
 	system, _ := prompts.CitationPlusPrompt(sources)
-	grounded, err := invokeAgentFollowUp(ctx, p, system, content)
+	grounded, err := invokeAgentFollowUp(ctx, db, p, system, content)
 	if err != nil {
 		return content, "error: citation model unavailable"
 	}
@@ -462,7 +464,7 @@ func groundAgentAnswer(ctx context.Context, p AgentParam, content string, chunks
 	return grounded, "applied"
 }
 
-func optimizeMultiTurnQuestion(ctx context.Context, p AgentParam, history []map[string]any) string {
+func optimizeMultiTurnQuestion(ctx context.Context, db *gorm.DB, p AgentParam, history []map[string]any) string {
 	if len(history) < 2 {
 		return ""
 	}
@@ -481,25 +483,25 @@ func optimizeMultiTurnQuestion(ctx context.Context, p AgentParam, history []map[
 	if previous.Len() == 0 {
 		return ""
 	}
-	question, _ := invokeAgentFollowUp(ctx, p,
+	question, _ := invokeAgentFollowUp(ctx, db, p,
 		"Rewrite the user's latest input as a self-contained question using the conversation history. Output only the rewritten question.",
 		"Conversation history:\n"+previous.String()+"\nUser's latest input:\n"+p.UserPrompt)
 	return question
 }
 
-func summarizeToolCalls(ctx context.Context, p AgentParam, calls []map[string]any) string {
+func summarizeToolCalls(ctx context.Context, db *gorm.DB, p AgentParam, calls []map[string]any) string {
 	var transcript strings.Builder
 	for _, call := range calls {
 		fmt.Fprintf(&transcript, "%s(%v)\n", call["name"], call["arguments"])
 	}
-	summary, _ := invokeAgentFollowUp(ctx, p,
+	summary, _ := invokeAgentFollowUp(ctx, db, p,
 		"Summarize the assistant's tool calls for conversation history. Output only one sentence of at most 30 words.",
 		transcript.String())
 	return summary
 }
 
-func invokeAgentFollowUp(ctx context.Context, p AgentParam, system, user string) (string, error) {
-	response, err := chatInvokerFor(ctx).Invoke(ctx, ChatInvokeRequest{
+func invokeAgentFollowUp(ctx context.Context, db *gorm.DB, p AgentParam, system, user string) (string, error) {
+	response, err := chatInvokerFor(ctx).Invoke(ctx, db, ChatInvokeRequest{
 		ModelName: p.ModelID, Messages: buildMessages(system, user), Temperature: p.Temperature, TopP: p.TopP,
 	})
 	if err != nil {
@@ -513,11 +515,11 @@ func invokeAgentFollowUp(ctx context.Context, p AgentParam, system, user string)
 
 // Stream implements Component.Stream. Mirrors Invoke then pushes the
 // single payload through the channel.
-func (c *AgentComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
+func (c *AgentComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
 	out := make(chan map[string]any, 1)
 	go func() {
 		defer close(out)
-		result, err := c.Invoke(ctx, inputs)
+		result, err := c.Invoke(ctx, db, inputs)
 		if err != nil {
 			out <- map[string]any{"error": err.Error()}
 			return
@@ -567,14 +569,14 @@ func WithAgentChatResolver(ctx context.Context, resolve ModelResolver) context.C
 
 // buildAgentChatModel constructs an EinoChatModel from AgentParam by
 // resolving the driver through the RAGFlow provider manager.
-func buildAgentChatModel(ctx context.Context, p AgentParam) (model.ToolCallingChatModel, error) {
+func buildAgentChatModel(ctx context.Context, db *gorm.DB, p AgentParam) (model.ToolCallingChatModel, error) {
 	if p.Driver != "" || p.APIKey != "" || p.BaseURL != "" {
 		return nil, fmt.Errorf("DSL provider credentials and endpoints are not accepted")
 	}
 	if resolve, ok := ctx.Value(agentChatResolverKey{}).(ModelResolver); ok && resolve != nil {
-		return resolve(ctx, p.ModelID)
+		return resolve(ctx, db, p.ModelID)
 	}
-	return resolveChatModel(ctx, p.ModelID)
+	return resolveChatModel(ctx, db, p.ModelID)
 }
 
 // extractToolCalls converts eino ToolCalls from a message into the

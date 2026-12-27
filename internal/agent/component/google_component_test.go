@@ -55,7 +55,7 @@ func TestGoogleComponent_MissingAPIKeyMatchesToolError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(Google): %v", err)
 	}
-	out, err := c.Invoke(context.Background(), map[string]any{"q": "ragflow"})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{"q": "ragflow"})
 	if err == nil || !strings.Contains(err.Error(), "api_key") || out != nil {
 		t.Fatalf("missing credential must fail: %v %v", err, out)
 	}

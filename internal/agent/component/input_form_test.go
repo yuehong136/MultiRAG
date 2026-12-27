@@ -20,20 +20,20 @@ func TestVariableAssignerFormUsesOnlyDirectOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := "[{\"variable\":\"node_1@x\",\"operator\":\"overwrite\",\"parameter\":\"{{node_2@value}}\"}]"
-	if _, err := node.Invoke(ctx, map[string]any{"items": items}); err != nil {
+	if _, err := node.Invoke(ctx, nil, map[string]any{"items": items}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := state.GetVar("node_1@x"); got != false {
 		t.Fatal(got)
 	}
-	if _, err := node.Invoke(ctx, map[string]any{"items": items, "__cpn_id__": "other"}); err != nil {
+	if _, err := node.Invoke(ctx, nil, map[string]any{"items": items, "__cpn_id__": "other"}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := state.GetVar("node_1@x"); got != 7 {
 		t.Fatal(got)
 	}
 	for _, bad := range []string{"{}", items + " extra", "[0]"} {
-		if _, err := node.Invoke(ctx, map[string]any{"items": bad}); err == nil {
+		if _, err := node.Invoke(ctx, nil, map[string]any{"items": bad}); err == nil {
 			t.Fatal(bad)
 		}
 		if got, _ := state.GetVar("node_1@x"); got != 7 {
@@ -53,7 +53,7 @@ func TestStringTransformFormAndSinglePassValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := node.Invoke(ctx, map[string]any{"named": "{sys.query}"})
+	out, err := node.Invoke(ctx, nil, map[string]any{"named": "{sys.query}"})
 	if err != nil || out["result"] != "{{named}} / original / {sys.query} / false / 0" {
 		t.Fatal(out, err)
 	}
@@ -61,7 +61,7 @@ func TestStringTransformFormAndSinglePassValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err = split.Invoke(ctx, map[string]any{"line": ""})
+	out, err = split.Invoke(ctx, nil, map[string]any{"line": ""})
 	if err != nil || !reflect.DeepEqual(out["result"], []string{""}) {
 		t.Fatal(out, err)
 	}
@@ -77,7 +77,7 @@ func TestDataOperationsFormAcceptsBareAndWrappedSelectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, inputs := range []map[string]any{nil, {"node_1@obj@name": "[{\"count\":9007199254740993}]"}, nil} {
-		out, err := node.Invoke(ctx, inputs)
+		out, err := node.Invoke(ctx, nil, inputs)
 		var want any = 1
 		if inputs != nil {
 			want = json.Number("9007199254740993")
@@ -86,7 +86,7 @@ func TestDataOperationsFormAcceptsBareAndWrappedSelectors(t *testing.T) {
 			t.Fatal(out, err)
 		}
 	}
-	if _, err := node.Invoke(ctx, map[string]any{"env.more": "bad json"}); err == nil {
+	if _, err := node.Invoke(ctx, nil, map[string]any{"env.more": "bad json"}); err == nil {
 		t.Fatal("invalid debug JSON accepted")
 	}
 }

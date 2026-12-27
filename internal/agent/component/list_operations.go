@@ -41,6 +41,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gorm.io/gorm"
 	"multirag/internal/agent/runtime"
 )
 
@@ -253,7 +254,7 @@ func (l *ListOperationsComponent) Name() string { return l.name }
 // the configured operation. The transformed list is returned at
 // outputs["result"], with outputs["first"] / outputs["last"] set to
 // the first / last element of the result (or nil for an empty result).
-func (l *ListOperationsComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (l *ListOperationsComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	raw, supplied := inputs["query"]
 	_, forwarded := inputs["__cpn_id__"]
 	if supplied && !forwarded {
@@ -324,8 +325,8 @@ func (l *ListOperationsComponent) Invoke(ctx context.Context, inputs map[string]
 }
 
 // Stream mirrors Invoke; ListOperations is a single-shot transform.
-func (l *ListOperationsComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
-	out, err := l.Invoke(ctx, inputs)
+func (l *ListOperationsComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
+	out, err := l.Invoke(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}

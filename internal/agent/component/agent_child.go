@@ -10,6 +10,7 @@ import (
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
+	"multirag/internal/agent/runtime"
 )
 
 // A saved graph embeds child Agents recursively in tools[].params.
@@ -151,7 +152,7 @@ func (a *childAgent) InvokableRun(ctx context.Context, raw string, _ ...tool.Opt
 		}
 	}
 	order := formatAgentRuntimePrompt(args, prompt)
-	output, err := a.node.invoke(ctx, nil, order)
+	output, err := a.node.invoke(ctx, runtime.ComponentDB(ctx), nil, order)
 	if err != nil || output["_ERROR"] != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()

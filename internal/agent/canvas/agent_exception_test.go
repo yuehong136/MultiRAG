@@ -5,12 +5,13 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
 	"multirag/internal/agent/runtime"
 )
 
 type agentOutput map[string]any
 
-func (a agentOutput) Invoke(context.Context, map[string]any) (map[string]any, error) {
+func (a agentOutput) Invoke(context.Context, *gorm.DB, map[string]any) (map[string]any, error) {
 	return map[string]any(a), nil
 }
 

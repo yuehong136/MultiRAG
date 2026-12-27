@@ -317,14 +317,14 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 			t.Fatal("stream authorization did not fail before SSE")
 		}
 		body["stream"] = false
-		bound, err := svc.GetChatModel("owner-tenant", "Qwen/custom@"+instance+"@vllm")
+		bound, err := svc.GetChatModel(t.Context(), "owner-tenant", "Qwen/custom@"+instance+"@vllm")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if bound.ModelConfig.Thinking == nil || !*bound.ModelConfig.Thinking {
 			t.Fatal("stored thinking default lost")
 		}
-		if _, err := svc.GetEmbeddingModel("owner-tenant", "Qwen/custom@"+instance+"@vllm"); err == nil {
+		if _, err := svc.GetEmbeddingModel(t.Context(), "owner-tenant", "Qwen/custom@"+instance+"@vllm"); err == nil {
 			t.Fatal("capability mismatch allowed")
 		}
 		answer, err := bound.Chat(t.Context(), "system", []map[string]string{{"role": "assistant", "content": "history"}, {"role": "user", "content": "q"}}, map[string]interface{}{"thinking": false, "max_tokens": 64, "stop": []string{"STOP"}})
@@ -354,7 +354,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 		if result["code"] != float64(0) {
 			t.Fatalf("disable %v", result)
 		}
-		if _, err := svc.GetChatModel("owner-tenant", "Qwen/custom@"+instance+"@vllm"); err == nil {
+		if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "Qwen/custom@"+instance+"@vllm"); err == nil {
 			t.Fatal("disabled custom model resolved")
 		}
 		if _, _, name, enabled, err := service.NewTenantService().GetModelInfo("owner-tenant", "Qwen/custom@"+instance+"@vllm", "chat"); err != nil || enabled || name == nil || *name != "Qwen/custom" {
@@ -430,7 +430,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if err := readback.QueryRow("SELECT count(*) FROM tenant_model_instance WHERE api_key IN ('fixture-key-0','fixture-key-1')").Scan(&savedCount); err != nil || savedCount != 2 {
 		t.Fatalf("saved probe credentials count=%d err=%v", savedCount, err)
 	}
-	defaultModel, err := svc.GetChatModel("owner-tenant", "")
+	defaultModel, err := svc.GetChatModel(t.Context(), "owner-tenant", "")
 	if err != nil || defaultModel.ModelConfig.Thinking == nil || !*defaultModel.ModelConfig.Thinking {
 		t.Fatalf("default custom model %v %v", defaultModel, err)
 	}
@@ -517,10 +517,10 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "vllm", InstanceName: "default", ModelName: "default-model", ModelType: "chat", MaxTokens: 1024}, "owner"); err != nil || code != common.CodeSuccess {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetChatModel("owner-tenant", "default-model@vllm"); err != nil {
+	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "default-model@vllm"); err != nil {
 		t.Fatal("two part default reference failed", err)
 	}
-	if _, err := svc.GetChatModel("owner-tenant", "default-model@default@vllm"); err != nil {
+	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "default-model@default@vllm"); err != nil {
 		t.Fatal(err)
 	}
 	var bound string
@@ -534,13 +534,13 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if err := readback.QueryRow("SELECT tenant_llm_id IS NULL AND llm_id='' FROM t_ai_tenants WHERE id='owner-tenant'").Scan(&cleared); err != nil || !cleared {
 		t.Fatal("default not cleared atomically", err)
 	}
-	if _, err := svc.GetChatModel("owner-tenant", ""); err == nil || !strings.Contains(err.Error(), "no default") {
+	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", ""); err == nil || !strings.Contains(err.Error(), "no default") {
 		t.Fatal("empty default not explicit", err)
 	}
 	if code, err := svc.AlterProviderInstance(t.Context(), "owner", "vllm", "default", "renamed", nil); err != nil || code != common.CodeSuccess {
 		t.Fatal("rename failed", err)
 	}
-	if _, err := svc.GetChatModel("owner-tenant", "default-model@renamed@vllm"); err != nil {
+	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "default-model@renamed@vllm"); err != nil {
 		t.Fatal("renamed model not found", err)
 	}
 	if code, err := svc.AlterProviderInstance(t.Context(), "owner", "vllm", "renamed", "default", nil); err != nil || code != common.CodeSuccess {
@@ -550,7 +550,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "Qwen/custom").Update("extra", "invalid").Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetChatModel("owner-tenant", "Qwen/custom@local-0@vllm"); err == nil {
+	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "Qwen/custom@local-0@vllm"); err == nil {
 		t.Fatal("corrupt model extra accepted")
 	}
 	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "Qwen/custom").Update("extra", `{"max_tokens":131072,"thinking":true}`).Error; err != nil {

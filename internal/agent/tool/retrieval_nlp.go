@@ -63,6 +63,7 @@ import (
 	"fmt"
 	"strings"
 
+	"gorm.io/gorm"
 	"multirag/internal/agent/runtime"
 
 	"multirag/internal/dao"
@@ -101,7 +102,7 @@ func NewNLPRetrievalAdapterFromDeps(docEngine engine.DocEngine) *NLPRetrievalAda
 
 // Search implements RetrievalService. The translation rules live
 // at the top of this file.
-func (a *NLPRetrievalAdapter) Search(ctx context.Context, req RetrievalRequest) ([]RetrievalChunk, error) {
+func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req RetrievalRequest) ([]RetrievalChunk, error) {
 	if a == nil || a.svc == nil {
 		return nil, ErrRetrievalServiceMissing
 	}
@@ -130,14 +131,14 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, req RetrievalRequest) 
 	if len(req.DatasetIDs) == 0 || len(req.DatasetIDs) > 100 {
 		return nil, fmt.Errorf("retrieval: between 1 and 100 dataset IDs are required")
 	}
-	if dao.DB == nil || nlp.GetQueryBuilder() == nil {
+	if db == nil || nlp.GetQueryBuilder() == nil {
 		return nil, ErrRetrievalServiceMissing
 	}
 	tenantIDs := make([]string, 0, len(req.DatasetIDs))
 	kbDAO := dao.NewKnowledgebaseDAO()
 	seen := make(map[string]bool, len(req.DatasetIDs))
 	for _, datasetID := range req.DatasetIDs {
-		kb, err := kbDAO.GetReadableByID(ctx, datasetID, actor)
+		kb, err := kbDAO.GetReadableByID(ctx, db, datasetID, actor)
 		if err != nil || kb == nil || kb.TenantID == "" {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -158,7 +159,7 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, req RetrievalRequest) 
 	}
 
 	nlpReq := nlpRequestFromRetrieval(req, tenantIDs, topN)
-	res, err := a.svc.Retrieval(ctx, nlpReq)
+	res, err := a.svc.WithDB(db).Retrieval(ctx, nlpReq)
 	if err != nil {
 		return nil, err
 	}

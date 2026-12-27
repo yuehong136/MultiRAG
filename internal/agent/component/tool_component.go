@@ -23,6 +23,7 @@ import (
 	"maps"
 	"strings"
 
+	"gorm.io/gorm"
 	"multirag/internal/agent/runtime"
 	agenttool "multirag/internal/agent/tool"
 )
@@ -192,7 +193,7 @@ func (c *ToolBackedComponent) arguments(ctx context.Context, inputs map[string]a
 	return args, nil
 }
 
-func (c *ToolBackedComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *ToolBackedComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -274,8 +275,8 @@ func (c *ToolBackedComponent) Invoke(ctx context.Context, inputs map[string]any)
 	return out, nil
 }
 
-func (c *ToolBackedComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
-	result, err := c.Invoke(ctx, inputs)
+func (c *ToolBackedComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
+	result, err := c.Invoke(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}

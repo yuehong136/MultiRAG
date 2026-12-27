@@ -69,7 +69,7 @@ func TestBGPT_InvokeAdaptsCanvasInputsAndOutputs(t *testing.T) {
 	fake := &fakeBGPTInvoker{}
 	c := fixtureToolComponent("BGPT", fake, nil)
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"query":     "  cancer therapy  ",
 		"api_key":   "key-1",
 		"days_back": float64(30),

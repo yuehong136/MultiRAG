@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 
+	"multirag/internal/agent/runtime"
 	"strings"
 	"time"
 
@@ -76,7 +77,7 @@ func authorizedAgentChat(ctx context.Context, tenantID, modelID string) (*models
 	var bound *models.ChatModel
 	var err error
 	if modelID == "" {
-		bound, err = provider.GetChatModelWithContext(ctx, tenantID, "")
+		bound, err = provider.GetChatModel(ctx, tenantID, "")
 	} else {
 		if id, ok := RegisteredSelector(modelID); ok {
 			modelID = id
@@ -228,12 +229,15 @@ func releaseAgentExecution(ctx context.Context, client *redis.Client, runID, tok
 // Only a bare ID in an Agent node may identify an instance. Resolve to a
 // single active chat model before the regular tenant-bound credential lookup.
 // A model ID takes precedence even when the model is no longer accessible.
-func agentChatReference(ctx context.Context, tenantID, ref string) (string, error) {
+func agentChatReference(ctx context.Context, db *gorm.DB, tenantID, ref string) (string, error) {
 	if !models.IsRegisteredModelID(ref) {
 		return ref, nil
 	}
 	var ids []string
-	err := dao.DB.WithContext(ctx).Model(&entity.TenantModel{}).
+	if db == nil {
+		return "", errors.New("Agent chat database unavailable")
+	}
+	err := db.WithContext(ctx).Model(&entity.TenantModel{}).
 		Joins("JOIN tenant_model_instance i ON i.id = tenant_model.instance_id AND i.provider_id = tenant_model.provider_id").
 		Joins("JOIN tenant_model_provider p ON p.id = i.provider_id").
 		Where("p.tenant_id = ? AND i.status = ? AND tenant_model.status = ?", tenantID, "active", "active").
@@ -249,17 +253,17 @@ func agentChatReference(ctx context.Context, tenantID, ref string) (string, erro
 // WithAgentModels binds model lookup to the already authorized execution
 // tenant for both the full workflow and single-component debug.
 func (s *AgentService) WithAgentModels(ctx context.Context, tenantID string) context.Context {
-	ctx = component.WithBrowserModelResolver(ctx, func(callCtx context.Context, id string) (component.BrowserModel, error) {
+	ctx = component.WithBrowserModelResolver(ctx, func(callCtx context.Context, db *gorm.DB, id string) (component.BrowserModel, error) {
 		return resolveAgentBrowserModel(callCtx, tenantID, id)
 	})
-	ctx = component.WithAgentChatResolver(ctx, func(callCtx context.Context, id string) (model.ToolCallingChatModel, error) {
-		resolved, err := agentChatReference(callCtx, tenantID, id)
+	ctx = component.WithAgentChatResolver(ctx, func(callCtx context.Context, db *gorm.DB, id string) (model.ToolCallingChatModel, error) {
+		resolved, err := agentChatReference(callCtx, db, tenantID, id)
 		if err != nil {
 			return nil, err
 		}
 		return s.modelResolver(callCtx, tenantID, resolved)
 	})
-	ctx = component.WithModelResolver(ctx, func(callCtx context.Context, id string) (model.ToolCallingChatModel, error) {
+	ctx = component.WithModelResolver(ctx, func(callCtx context.Context, db *gorm.DB, id string) (model.ToolCallingChatModel, error) {
 		return s.modelResolver(callCtx, tenantID, id)
 	})
 	return ctx
@@ -377,6 +381,9 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	tenantID := actorID
 	if record.PinnedChat {
 		tenantID = record.TenantID
+	}
+	if runtime.ComponentDB(runCtx) == nil {
+		runCtx = runtime.WithComponentDB(runCtx, dao.DB)
 	}
 	runCtx = s.WithAgentModels(runCtx, tenantID)
 	state := canvas.NewCanvasState(runID, canvasID)

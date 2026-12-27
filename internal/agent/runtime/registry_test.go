@@ -23,6 +23,8 @@ import (
 	"sort"
 	"sync"
 	"testing"
+
+	"gorm.io/gorm"
 )
 
 // stubComponent is a minimal Component impl used as the factory's
@@ -33,7 +35,7 @@ type stubComponent struct {
 	params map[string]any
 }
 
-func (s *stubComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (s *stubComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	return map[string]any{"name": s.name, "params": s.params}, nil
 }
 
@@ -355,3 +357,11 @@ func equalSlices(a, b []string) bool {
 // extraSort helper kept here in case a future test wants sorted
 // comparison without imposing a specific ordering.
 var _ = sort.Strings
+
+func TestComponentDBScopedToInvocation(t *testing.T) {
+	parent, nested := &gorm.DB{}, &gorm.DB{}
+	ctx := WithComponentDB(t.Context(), parent)
+	if ComponentDB(t.Context()) != nil || ComponentDB(WithComponentDB(ctx, nested)) != nested || ComponentDB(ctx) != parent {
+		t.Fatal("component connection escaped its invocation")
+	}
+}

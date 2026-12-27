@@ -90,7 +90,7 @@ func TestSearXNGInvokePreservesRawJSONPromptAndReferences(t *testing.T) {
 	component := fixtureToolComponent("SearXNG", fake, nil)
 	state := runtime.NewCanvasState("run", "task")
 	ctx := runtime.WithState(context.Background(), state)
-	out, err := component.Invoke(ctx, map[string]any{
+	out, err := component.Invoke(ctx, nil, map[string]any{
 		"query":       "  ragflow  ",
 		"searxng_url": "http://localhost:4000",
 	})
@@ -151,7 +151,7 @@ func TestSearXNGInvokeEmptyQuerySkipsTool(t *testing.T) {
 
 	fake := &fakeSearXNGInvoker{}
 	component := fixtureToolComponent("SearXNG", fake, nil)
-	out, err := component.Invoke(context.Background(), map[string]any{"query": "   "})
+	out, err := component.Invoke(context.Background(), nil, map[string]any{"query": "   "})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestSearXNGInvokePreservesErrorEnvelope(t *testing.T) {
 		err: errors.New("upstream down"),
 	}
 	component := fixtureToolComponent("SearXNG", fake, nil)
-	out, err := component.Invoke(context.Background(), map[string]any{"query": "ragflow"})
+	out, err := component.Invoke(context.Background(), nil, map[string]any{"query": "ragflow"})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}

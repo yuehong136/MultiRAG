@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strings"
 
+	"gorm.io/gorm"
 	"multirag/internal/agent/audio"
 	"multirag/internal/agent/runtime"
 
@@ -191,7 +192,7 @@ func (m *MessageComponent) Name() string { return m.name }
 // inputs["text"] takes precedence over the per-instance text so the
 // same node can be reused with different templates at run time when
 // the orchestrator wants to override the DSL-declared value.
-func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (m *MessageComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
 	if err != nil {
 		return nil, fmt.Errorf("Message: %w", err)
@@ -332,14 +333,14 @@ func (m *MessageComponent) outputFormat(inputs map[string]any) OutputFormat {
 
 // Stream resolves the template once. A component cannot signal the end of
 // the entire workflow, which may have other messages or a later error.
-func (m *MessageComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
+func (m *MessageComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
 	ch := make(chan map[string]any, 1)
 	go func() {
 		defer close(ch)
 		if ctx.Err() != nil {
 			return
 		}
-		result, err := m.Invoke(ctx, inputs)
+		result, err := m.Invoke(ctx, db, inputs)
 		if ctx.Err() != nil {
 			return
 		}

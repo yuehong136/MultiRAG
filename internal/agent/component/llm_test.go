@@ -20,6 +20,7 @@ import (
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+	"gorm.io/gorm"
 	"multirag/internal/agent/runtime"
 )
 
@@ -31,7 +32,7 @@ type stubInvoker struct {
 	calls    int
 }
 
-func (s *stubInvoker) Invoke(_ context.Context, req ChatInvokeRequest) (*ChatInvokeResponse, error) {
+func (s *stubInvoker) Invoke(_ context.Context, _ *gorm.DB, req ChatInvokeRequest) (*ChatInvokeResponse, error) {
 	s.calls++
 	cp := req
 	s.captured = &cp
@@ -54,7 +55,7 @@ func TestLLM_Invoke_HappyPath(t *testing.T) {
 	withStubInvoker(t, stub)
 
 	c := NewLLMComponent(LLMParam{ModelID: "echo-model"})
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"user_prompt": "hi",
 	})
 	if err != nil {
@@ -85,7 +86,7 @@ func TestLLM_Invoke_JSONOutput(t *testing.T) {
 	withStubInvoker(t, stub)
 
 	c := NewLLMComponent(LLMParam{ModelID: "echo"})
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"user_prompt": "give me json",
 		"json_output": true,
 	})
@@ -109,7 +110,7 @@ func TestLLM_Invoke_SystemAndUser(t *testing.T) {
 	withStubInvoker(t, stub)
 
 	c := NewLLMComponent(LLMParam{ModelID: "echo"})
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"system_prompt": "you are helpful",
 		"user_prompt":   "say hi",
 	})
@@ -132,7 +133,7 @@ func TestLLM_Stream(t *testing.T) {
 	withStubInvoker(t, stub)
 
 	c := NewLLMComponent(LLMParam{ModelID: "echo"})
-	ch, err := c.Stream(context.Background(), map[string]any{"user_prompt": "go"})
+	ch, err := c.Stream(context.Background(), nil, map[string]any{"user_prompt": "go"})
 	if err != nil {
 		t.Fatalf("Stream: %v", err)
 	}
@@ -156,7 +157,7 @@ func TestLLM_Stream(t *testing.T) {
 func TestLLM_Invoke_MissingModelID(t *testing.T) {
 	withStubInvoker(t, &stubInvoker{resp: &ChatInvokeResponse{Content: "should not be called"}})
 	c := NewLLMComponent(LLMParam{}) // no model_id
-	_, err := c.Invoke(context.Background(), map[string]any{"user_prompt": "x"})
+	_, err := c.Invoke(context.Background(), nil, map[string]any{"user_prompt": "x"})
 	if err == nil {
 		t.Fatal("expected ParamError for missing model_id")
 	}
@@ -170,7 +171,7 @@ func TestLLM_Invoke_InvokerError(t *testing.T) {
 	stub := &stubInvoker{err: errors.New("upstream blew up")}
 	withStubInvoker(t, stub)
 	c := NewLLMComponent(LLMParam{ModelID: "echo"})
-	_, err := c.Invoke(context.Background(), map[string]any{"user_prompt": "x"})
+	_, err := c.Invoke(context.Background(), nil, map[string]any{"user_prompt": "x"})
 	if err == nil {
 		t.Fatal("expected error to propagate")
 	}
@@ -232,11 +233,11 @@ func TestLLM_LiveRetryBeforeFirstDeltaOnly(t *testing.T) {
 			writer.Close()
 			return reader, nil
 		}}
-		ctx := WithModelResolver(t.Context(), func(context.Context, string) (model.ToolCallingChatModel, error) { return scripted, nil })
+		ctx := WithModelResolver(t.Context(), func(context.Context, *gorm.DB, string) (model.ToolCallingChatModel, error) { return scripted, nil })
 		ctx = WithChatInvoker(ctx, newRetryInvoker(&einoChatInvoker{}, 2, 0))
 		var got []string
 		ctx = runtime.WithMessageEmitter(ctx, func(text, reasoning string) error { got = append(got, text+"/"+reasoning); return nil })
-		answer, err := NewLLMComponent(LLMParam{ModelID: "mock", UserPrompt: "hello"}).Invoke(ctx, nil)
+		answer, err := NewLLMComponent(LLMParam{ModelID: "mock", UserPrompt: "hello"}).Invoke(ctx, nil, nil)
 		if early {
 			if err != nil || calls != 2 || !slices.Equal(got, []string{"one/plan", "one/"}) || answer["content"] != "oneone" || answer["thinking"] != "plan" {
 				t.Fatal(got, err, calls, answer)

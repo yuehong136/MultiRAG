@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
 	"multirag/internal/agent/canvas"
 	"multirag/internal/agent/runtime"
 	agenttool "multirag/internal/agent/tool"
@@ -16,7 +17,7 @@ import (
 
 type receiptRetrievalService func(context.Context, agenttool.RetrievalRequest) ([]agenttool.RetrievalChunk, error)
 
-func (f receiptRetrievalService) Search(ctx context.Context, req agenttool.RetrievalRequest) ([]agenttool.RetrievalChunk, error) {
+func (f receiptRetrievalService) Search(ctx context.Context, _ *gorm.DB, req agenttool.RetrievalRequest) ([]agenttool.RetrievalChunk, error) {
 	return f(ctx, req)
 }
 
@@ -35,13 +36,13 @@ func TestRetrieval_AllCanvasAliasesForwardConfiguredScope(t *testing.T) {
 		if err != nil || node.Name() != "Retrieval" {
 			t.Fatalf("factory %q=%v,%v", name, node, err)
 		}
-		out, err := node.Invoke(ctx, map[string]any{"query": "query"})
+		out, err := node.Invoke(ctx, nil, map[string]any{"query": "query"})
 		chunks := state.GetRetrievalChunks()
 		if err != nil || !strings.Contains(out["formalized_content"].(string), "scoped content") || len(chunks) != 1 ||
 			chunks[0]["id"] != "chunk" || !slices.Equal(got.DatasetIDs, []string{"saved-kb"}) || got.TopN != 3 {
 			t.Fatalf("%s input=%+v output=%v chunks=%v err=%v", name, got, out, chunks, err)
 		}
-		if _, err := node.Invoke(ctx, map[string]any{"query": "query", "dataset_ids": []string{"new-kb"}}); err != nil || !slices.Equal(got.DatasetIDs, []string{"new-kb"}) {
+		if _, err := node.Invoke(ctx, nil, map[string]any{"query": "query", "dataset_ids": []string{"new-kb"}}); err != nil || !slices.Equal(got.DatasetIDs, []string{"new-kb"}) {
 			t.Fatalf("%s override input=%+v err=%v", name, got, err)
 		}
 	}
@@ -100,7 +101,7 @@ func TestCodeExecUsesDeclaredProgramAndOutputType(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := node.Invoke(t.Context(), inputs)
+		out, err := node.Invoke(t.Context(), nil, inputs)
 		if kind == "String" && (err != nil || out["answer"] != "fixture" || out["actual_type"] != "String") {
 			t.Fatalf("typed result: %v, %v", out, err)
 		}
@@ -117,12 +118,12 @@ func TestRetrievalInitialInputsRespectConfiguredScope(t *testing.T) {
 		{"query": "合同", "kb": "sample"},
 	} {
 		inputs["dataset_ids"] = []string{"configured"}
-		normalizeLegacyRetrievalInputs(context.Background(), inputs)
+		normalizeLegacyRetrievalInputs(context.Background(), nil, inputs)
 		if inputs["query"] != "合同" || !reflect.DeepEqual(inputs["dataset_ids"], []string{"configured"}) {
 			t.Fatalf("unexpected inputs: %#v", inputs)
 		}
 	}
-	if id := resolveRetrievalDatasetID(context.Background(), "sample"); id != "" {
+	if id := resolveRetrievalDatasetID(context.Background(), nil, "sample"); id != "" {
 		t.Fatalf("unauthenticated lookup exposed %v", id)
 	}
 }
@@ -161,7 +162,7 @@ func TestCodeExecCanvasResolvesNestedSelectorsAndKeepsProgram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := direct.Invoke(ctx, map[string]any{"num": false, "nested": nil, "script": "ignored", "state": "ignored"}); err != nil {
+	if _, err := direct.Invoke(ctx, nil, map[string]any{"num": false, "nested": nil, "script": "ignored", "state": "ignored"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(received) != 2 || received[1].Script != "fixture {sys.query}" || !reflect.DeepEqual(received[1].Arguments, map[string]any{"num": false, "nested": nil}) {

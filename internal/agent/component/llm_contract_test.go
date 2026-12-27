@@ -9,6 +9,7 @@ import (
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+	"gorm.io/gorm"
 
 	"multirag/internal/agent/canvas"
 	"multirag/internal/agent/runtime"
@@ -33,7 +34,7 @@ func TestLLM_FactoryCitationHistorySamplerAndStructuredRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := node.Invoke(ctx, nil)
+	out, err := node.Invoke(ctx, nil, nil)
 	if err != nil || out["content"] != `{"required":7}` || out["thinking"] != "analysis" || len(captured) != 2 {
 		t.Fatalf("out=%v err=%v calls=%d", out, err, len(captured))
 	}
@@ -62,15 +63,15 @@ func TestLLM_RetryBudgetAndTerminalStructuredFailure(t *testing.T) {
 	boot := newRetryInvoker(bare, 2, 0)
 	ctx := WithChatInvoker(context.Background(), boot)
 	node := NewLLMComponent(LLMParam{ModelID: "selected", UserPrompt: "go", MaxRetries: 1, DelayAfterError: time.Nanosecond})
-	if _, err := node.Invoke(ctx, nil); !errors.Is(err, providerErr) || calls != 2 {
+	if _, err := node.Invoke(ctx, nil, nil); !errors.Is(err, providerErr) || calls != 2 {
 		t.Fatalf("override calls=%d err=%v", calls, err)
 	}
 	calls = 0
 	node = NewLLMComponent(LLMParam{ModelID: "selected", UserPrompt: "go"})
-	if _, err := node.Invoke(ctx, nil); !errors.Is(err, providerErr) || calls != 3 {
+	if _, err := node.Invoke(ctx, nil, nil); !errors.Is(err, providerErr) || calls != 3 {
 		t.Fatalf("boot calls=%d err=%v", calls, err)
 	}
-	if _, err := node.Invoke(ctx, map[string]any{"delay_after_error": 0.001}); !errors.Is(err, providerErr) || calls != 4 {
+	if _, err := node.Invoke(ctx, nil, map[string]any{"delay_after_error": 0.001}); !errors.Is(err, providerErr) || calls != 4 {
 		t.Fatalf("delay-only calls=%d err=%v", calls, err)
 	}
 	calls = 0
@@ -78,7 +79,7 @@ func TestLLM_RetryBudgetAndTerminalStructuredFailure(t *testing.T) {
 		calls++
 		return &ChatInvokeResponse{Content: "invalid object"}, nil
 	}))
-	out, err := node.Invoke(ctx, map[string]any{"output_structure": map[string]any{"key": true}})
+	out, err := node.Invoke(ctx, nil, map[string]any{"output_structure": map[string]any{"key": true}})
 	if out != nil || err == nil || calls != 2 {
 		t.Fatalf("structured failure=%v,%v calls=%d", out, err, calls)
 	}
@@ -91,7 +92,7 @@ func TestLLM_InlineImagesReachAuthorizedModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	ctx := WithModelResolver(context.Background(), func(_ context.Context, id string) (model.ToolCallingChatModel, error) {
+	ctx := WithModelResolver(context.Background(), func(_ context.Context, _ *gorm.DB, id string) (model.ToolCallingChatModel, error) {
 		if id != "selected" {
 			t.Fatalf("model=%s", id)
 		}
@@ -107,14 +108,14 @@ func TestLLM_InlineImagesReachAuthorizedModel(t *testing.T) {
 			return &schema.Message{Role: schema.Assistant, Content: "image seen", ReasoningContent: "thinking"}, nil
 		}}, nil
 	})
-	out, err := node.Invoke(ctx, nil)
+	out, err := node.Invoke(ctx, nil, nil)
 	if err != nil || out["content"] != "image seen" || out["thinking"] != "thinking" || calls != 1 {
 		t.Fatalf("out=%v err=%v calls=%d", out, err, calls)
 	}
-	if _, err := node.Invoke(ctx, map[string]any{"visual_files": "https://example.org/remote.png"}); err == nil || calls != 1 {
+	if _, err := node.Invoke(ctx, nil, map[string]any{"visual_files": "https://example.org/remote.png"}); err == nil || calls != 1 {
 		t.Fatalf("remote image err=%v calls=%d", err, calls)
 	}
-	if _, err := node.Invoke(ctx, map[string]any{"chat_template_kwargs": map[string]any{"seed": 1}}); !errors.Is(err, ErrNotImplemented) || calls != 1 {
+	if _, err := node.Invoke(ctx, nil, map[string]any{"chat_template_kwargs": map[string]any{"seed": 1}}); !errors.Is(err, ErrNotImplemented) || calls != 1 {
 		t.Fatalf("kwargs err=%v calls=%d", err, calls)
 	}
 }
@@ -123,7 +124,7 @@ func TestLLM_StreamErrorAndCancellation(t *testing.T) {
 	stub := &stubInvoker{err: errors.New("test provider failed")}
 	node := NewLLMComponent(LLMParam{ModelID: "selected", UserPrompt: "go"})
 	ctx := WithChatInvoker(context.Background(), stub)
-	ch, err := node.Stream(ctx, nil)
+	ch, err := node.Stream(ctx, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +136,7 @@ func TestLLM_StreamErrorAndCancellation(t *testing.T) {
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	ch, err = node.Stream(cancelled, nil)
+	ch, err = node.Stream(cancelled, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +180,7 @@ func TestLLM_PenaltiesReachConfiguredInvoker(t *testing.T) {
 		t.Fatal(err)
 	}
 	stub := &stubInvoker{resp: &ChatInvokeResponse{Content: "ok"}}
-	_, err = node.Invoke(WithChatInvoker(t.Context(), stub), map[string]any{"presence_penalty": 0.0})
+	_, err = node.Invoke(WithChatInvoker(t.Context(), stub), nil, map[string]any{"presence_penalty": 0.0})
 	if err != nil || stub.captured == nil || stub.captured.PresencePenalty == nil || *stub.captured.PresencePenalty != 0 || stub.captured.FrequencyPenalty == nil || *stub.captured.FrequencyPenalty != 0.6 {
 		t.Fatal("sampling settings lost", err)
 	}

@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"gorm.io/gorm"
 )
 
 func TestCategorize_ChosenCategory(t *testing.T) {
@@ -21,7 +23,7 @@ func TestCategorize_ChosenCategory(t *testing.T) {
 		Categories:      []string{"sales", "support", "billing"},
 		DefaultCategory: "support",
 	})
-	out, err := c.Invoke(context.Background(), map[string]any{})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -52,7 +54,7 @@ func TestCategorize_FallbackToDefault(t *testing.T) {
 		Categories:      []string{"a", "b", "c"},
 		DefaultCategory: "b",
 	})
-	out, err := c.Invoke(context.Background(), map[string]any{})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -70,7 +72,7 @@ func TestCategorize_DefaultDefaultsToFirstCategory(t *testing.T) {
 		Categories: []string{"alpha", "beta", "gamma"},
 		// no default_category
 	})
-	out, err := c.Invoke(context.Background(), map[string]any{})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -88,7 +90,7 @@ func TestCategorize_CaseInsensitive(t *testing.T) {
 		Categories:      []string{"sales", "support", "billing"},
 		DefaultCategory: "sales",
 	})
-	out, err := c.Invoke(context.Background(), map[string]any{})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -109,7 +111,7 @@ func TestCategorize_PromptListsCategories(t *testing.T) {
 		DefaultCategory: "x",
 		Items:           []string{"foo", "bar"},
 	})
-	_, err := c.Invoke(context.Background(), map[string]any{})
+	_, err := c.Invoke(context.Background(), nil, map[string]any{})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -150,7 +152,7 @@ func TestCategorize_PromptIncludesRuntimeQuery(t *testing.T) {
 			"English": "this query has english letter",
 		},
 	})
-	_, err := c.Invoke(ctx, map[string]any{})
+	_, err := c.Invoke(ctx, nil, map[string]any{})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -180,7 +182,7 @@ func TestCategorize_PromptUsesInputQueryValue(t *testing.T) {
 		Query:      "sys.query",
 		Categories: []string{"Number", "chinese", "English"},
 	})
-	_, err := c.Invoke(context.Background(), map[string]any{"query": "测试"})
+	_, err := c.Invoke(context.Background(), nil, map[string]any{"query": "测试"})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -216,7 +218,7 @@ func TestCategorize_HistoryWindowRealData(t *testing.T) {
 		Categories:               []string{"Number", "chinese", "English"},
 		MessageHistoryWindowSize: 2,
 	})
-	_, err := c.Invoke(ctx, map[string]any{"query": "current question"})
+	_, err := c.Invoke(ctx, nil, map[string]any{"query": "current question"})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -253,7 +255,7 @@ func TestCategorizeRegistered_DefaultHistoryWindow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(Categorize): %v", err)
 	}
-	_, err = c.Invoke(ctx, map[string]any{"query": "current question"})
+	_, err = c.Invoke(ctx, nil, map[string]any{"query": "current question"})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -277,7 +279,7 @@ func TestCategorize_HistoryWindowRejectsNegative(t *testing.T) {
 		Categories:               []string{"Number", "chinese", "English"},
 		MessageHistoryWindowSize: -1,
 	})
-	_, err := c.Invoke(context.Background(), map[string]any{"query": "current question"})
+	_, err := c.Invoke(context.Background(), nil, map[string]any{"query": "current question"})
 	if err == nil {
 		t.Fatal("expected negative message_history_window_size error")
 	}
@@ -325,7 +327,7 @@ func TestCategorize_RoutesToSelectedCategoryHandle(t *testing.T) {
 		CategoryRoutes:  map[string][]string{"打招呼": {"a111"}, "Retrieval": {"b222"}, "Other": {"c333"}},
 		DefaultCategory: "Other",
 	})
-	out, err := c.Invoke(context.Background(), map[string]any{})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -343,7 +345,7 @@ func TestCategorize_RoutesFromCategoryDescriptionToList(t *testing.T) {
 	withStubInvoker(t, stub)
 
 	c := NewCategorizeComponent(CategorizeParam{ModelID: "stub"})
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"category_description": map[string]any{
 			"打招呼":       map[string]any{"description": "hello", "to": []any{"Message:CateLoop"}},
 			"Retrieval": map[string]any{"description": "rag", "to": []any{"Message:CateRetrieval"}},
@@ -367,7 +369,7 @@ func TestCategorize_ExplicitCategoriesKeepCategoryDescriptionMetadata(t *testing
 	withStubInvoker(t, stub)
 
 	c := NewCategorizeComponent(CategorizeParam{ModelID: "stub"})
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"categories": []any{"Number", "chinese", "English"},
 		"category_description": map[string]any{
 			"Number":  map[string]any{"description": "This query has only a number", "examples": []any{"4321"}, "to": []any{"Message:Number"}},
@@ -415,7 +417,7 @@ func TestCategorizeRegistered_ExplicitCategoriesKeepCategoryDescriptionMetadata(
 	if err != nil {
 		t.Fatalf("New(Categorize): %v", err)
 	}
-	out, err := c.Invoke(context.Background(), map[string]any{"query": "hello"})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{"query": "hello"})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -460,7 +462,7 @@ func TestCategorizeBoundInputsPreserveModelAndRoutes(t *testing.T) {
 	}
 	forwarded := map[string]any{"__cpn_id__": "source", "llm_id": "different", "query": "unselected", "categories": []string{"bad"}, "category_description": map[string]any{"Support": map[string]any{"to": []any{"bad"}}}}
 	for range 2 {
-		out, err := c.Invoke(ctx, forwarded)
+		out, err := c.Invoke(ctx, nil, forwarded)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -486,12 +488,12 @@ func TestCategorizeRejectsInvalidConfig(t *testing.T) {
 	withStubInvoker(t, stub)
 	c := NewCategorizeComponent(CategorizeParam{ModelID: "stub", Categories: []string{"A", "B"}})
 	for _, value := range []any{-1, false, "1", nil, 0.5, json.Number("1.2")} {
-		if _, err := c.Invoke(t.Context(), map[string]any{"message_history_window_size": value}); err == nil {
+		if _, err := c.Invoke(t.Context(), nil, map[string]any{"message_history_window_size": value}); err == nil {
 			t.Fatalf("window %v accepted", value)
 		}
 	}
 	for _, key := range []string{"api_key", "base_url", "driver", "default_category"} {
-		if _, err := c.Invoke(t.Context(), map[string]any{key: "forbidden"}); err == nil {
+		if _, err := c.Invoke(t.Context(), nil, map[string]any{key: "forbidden"}); err == nil {
 			t.Fatalf("%s accepted", key)
 		}
 	}
@@ -500,7 +502,7 @@ func TestCategorizeRejectsInvalidConfig(t *testing.T) {
 	}
 	state := runtime.NewCanvasState("run", "task")
 	state.AppendHistory("assistant", "hidden")
-	out, err := c.Invoke(runtime.WithState(t.Context(), state), map[string]any{"query": "now", "message_history_window_size": 0})
+	out, err := c.Invoke(runtime.WithState(t.Context(), state), nil, map[string]any{"query": "now", "message_history_window_size": 0})
 	if err != nil || out["category"] != "A" || strings.Contains(stub.captured.Messages[1].Content, "hidden") {
 		t.Fatalf("fallback = %v, %v", out, err)
 	}
@@ -509,7 +511,7 @@ func TestCategorizeRejectsInvalidConfig(t *testing.T) {
 func TestCategorizeAuthorizedModelErrors(t *testing.T) {
 	calls := 0
 	denied := errors.New("unavailable model")
-	ctx := WithModelResolver(t.Context(), func(_ context.Context, id string) (model.ToolCallingChatModel, error) {
+	ctx := WithModelResolver(t.Context(), func(_ context.Context, _ *gorm.DB, id string) (model.ToolCallingChatModel, error) {
 		calls++
 		if id == "inactive" {
 			return nil, nil
@@ -517,14 +519,14 @@ func TestCategorizeAuthorizedModelErrors(t *testing.T) {
 		return nil, denied
 	})
 	for _, id := range []string{"", "inactive", "not-mine"} {
-		_, err := resolveChatModel(ctx, id)
+		_, err := resolveChatModel(ctx, nil, id)
 		if err == nil || (id == "not-mine" && !errors.Is(err, denied)) {
 			t.Fatalf("id %q: %v", id, err)
 		}
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := resolveChatModel(canceled, "other"); !errors.Is(err, context.Canceled) || calls != 2 {
+	if _, err := resolveChatModel(canceled, nil, "other"); !errors.Is(err, context.Canceled) || calls != 2 {
 		t.Fatalf("calls=%d, err=%v", calls, err)
 	}
 }

@@ -37,7 +37,7 @@ func TestUserFillUp_RendersTips(t *testing.T) {
 	state := canvas.NewCanvasState("run-1", "task-1")
 	ctx := withStateForTest(context.Background(), state)
 
-	out, err := c.Invoke(ctx, map[string]any{
+	out, err := c.Invoke(ctx, nil, map[string]any{
 		"inputs": map[string]any{
 			"name": map[string]any{"value": "World"},
 		},
@@ -61,7 +61,7 @@ func TestUserFillUp_DisableTips(t *testing.T) {
 	state := canvas.NewCanvasState("run-2", "task-2")
 	ctx := withStateForTest(context.Background(), state)
 
-	out, err := c.Invoke(ctx, map[string]any{
+	out, err := c.Invoke(ctx, nil, map[string]any{
 		"inputs": map[string]any{
 			"name": map[string]any{"value": "World"},
 		},
@@ -87,7 +87,7 @@ func TestUserFillUp_PassesThroughInputs(t *testing.T) {
 	state := canvas.NewCanvasState("run-3", "task-3")
 	ctx := withStateForTest(context.Background(), state)
 
-	out, err := c.Invoke(ctx, map[string]any{
+	out, err := c.Invoke(ctx, nil, map[string]any{
 		"inputs": map[string]any{
 			"q":     map[string]any{"value": "What is RAGFlow?"},
 			"top_k": map[string]any{"value": 5},
@@ -112,7 +112,7 @@ func TestUserFillUp_RejectsFileInput(t *testing.T) {
 	c, _ := New(componentNameUserFillUp, nil)
 	state := canvas.NewCanvasState("run-file", "task-file")
 	ctx := withStateForTest(context.Background(), state)
-	out, err := c.Invoke(ctx, map[string]any{"inputs": map[string]any{"upload": map[string]any{"type": "file", "value": "file-1"}}})
+	out, err := c.Invoke(ctx, nil, map[string]any{"inputs": map[string]any{"upload": map[string]any{"type": "file", "value": "file-1"}}})
 	if !errors.Is(err, ErrNotImplemented) || out != nil {
 		t.Fatalf("file input must not return fake success: %v, %v", out, err)
 	}

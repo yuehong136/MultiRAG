@@ -59,7 +59,7 @@ func TestWikipedia_InvokeEmptyQueryMatchesPython(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(Wikipedia) errored: %v", err)
 	}
-	out, err := c.Invoke(context.Background(), map[string]any{"query": "  "})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{"query": "  "})
 	if err != nil {
 		t.Fatalf("Invoke errored: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestWikipedia_InvokeParamsBakedAtConstruct(t *testing.T) {
 	})
 	inner := agenttool.NewWikipediaToolWithParams(helper, 2, "en")
 	c := fixtureToolComponent("Wikipedia", inner, nil)
-	out, err := c.Invoke(context.Background(), map[string]any{"query": "rag"})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{"query": "rag"})
 	if err != nil {
 		t.Fatalf("Invoke errored: %v", err)
 	}

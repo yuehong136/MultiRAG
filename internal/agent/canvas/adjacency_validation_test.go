@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
 	"multirag/internal/agent/runtime"
 )
 
@@ -119,7 +120,7 @@ func TestBuildWorkflowRejectsAmbiguousAdjacencyBeforeFactories(t *testing.T) {
 
 type adjacencyComponent struct{}
 
-func (adjacencyComponent) Invoke(_ context.Context, input map[string]any) (map[string]any, error) {
+func (adjacencyComponent) Invoke(_ context.Context, _ *gorm.DB, input map[string]any) (map[string]any, error) {
 	return input, nil
 }
 

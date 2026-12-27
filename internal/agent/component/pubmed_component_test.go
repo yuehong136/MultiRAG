@@ -85,7 +85,7 @@ func TestPubMed_InvokeOnlyPassesQuery(t *testing.T) {
 
 	fake := &fakePubMedInvoker{}
 	c := fixtureToolComponent("PubMed", fake, nil)
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"query":  "  retrieval augmented generation  ",
 		"top_n":  float64(8),
 		"email":  "ignored@example.com",
@@ -116,7 +116,7 @@ func TestPubMed_InvokeEmptyQueryReturnsEmptyPayload(t *testing.T) {
 	t.Parallel()
 
 	c := fixtureToolComponent("PubMed", &fakePubMedInvoker{}, nil)
-	out, err := c.Invoke(context.Background(), map[string]any{"query": "   "})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{"query": "   "})
 	if err != nil {
 		t.Fatalf("Invoke errored: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestPubMed_InvokeSurfacesToolErrorEnvelope(t *testing.T) {
 		err: errors.New("boom"),
 	}
 	c := fixtureToolComponent("PubMed", fake, nil)
-	out, err := c.Invoke(context.Background(), map[string]any{"query": "pubmed"})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{"query": "pubmed"})
 	if err != nil {
 		t.Fatalf("Invoke errored: %v", err)
 	}

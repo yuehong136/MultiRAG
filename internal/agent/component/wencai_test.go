@@ -84,7 +84,7 @@ func TestWencai_InvokeReturnsEmptyReportWithoutError(t *testing.T) {
 
 	fake := &fakeWencaiInvoker{}
 	c := fixtureToolComponent("WenCai", fake, nil)
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"query":      "商业航天",
 		"top_n":      20,
 		"query_type": "stock",
@@ -111,7 +111,7 @@ func TestWencai_InvokeEmptyQuerySkipsTool(t *testing.T) {
 
 	fake := &fakeWencaiInvoker{}
 	c := fixtureToolComponent("WenCai", fake, nil)
-	out, err := c.Invoke(context.Background(), map[string]any{"query": ""})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{"query": ""})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestWencai_InvokePreservesErrorEnvelope(t *testing.T) {
 		err: errors.New("upstream failed"),
 	}
 	c := fixtureToolComponent("WenCai", fake, nil)
-	out, err := c.Invoke(context.Background(), map[string]any{"query": "商业航天"})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{"query": "商业航天"})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestWencai_InvokePreservesErrorEnvelopeWithoutGoError(t *testing.T) {
 		out: `{"report":"","_ERROR":"business error"}`,
 	}
 	c := fixtureToolComponent("WenCai", fake, nil)
-	out, err := c.Invoke(context.Background(), map[string]any{"query": "商业航天"})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{"query": "商业航天"})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestWencai_SavedNodeRejectsUnsupportedQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := node.Invoke(context.Background(), map[string]any{"query": "stocks"})
+	out, err := node.Invoke(context.Background(), nil, map[string]any{"query": "stocks"})
 	if err != nil || out["report"] != "" || !strings.Contains(out["_ERROR"].(string), "unavailable") {
 		t.Fatalf("unexpected outcome: %v %v", out, err)
 	}

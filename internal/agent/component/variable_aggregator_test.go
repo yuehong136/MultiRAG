@@ -60,7 +60,7 @@ func TestVariableAggregator_FirstNonEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewVariableAggregatorComponent: %v", err)
 	}
-	out, err := c.Invoke(ctx, nil)
+	out, err := c.Invoke(ctx, nil, nil)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestVariableAggregator_SkipsEmptyString(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewVariableAggregatorComponent: %v", err)
 	}
-	out, err := c.Invoke(ctx, nil)
+	out, err := c.Invoke(ctx, nil, nil)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestVariableAggregator_MultipleGroups(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewVariableAggregatorComponent: %v", err)
 	}
-	out, err := c.Invoke(ctx, nil)
+	out, err := c.Invoke(ctx, nil, nil)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestVariableAggregator_AllEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewVariableAggregatorComponent: %v", err)
 	}
-	out, err := c.Invoke(ctx, nil)
+	out, err := c.Invoke(ctx, nil, nil)
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -226,15 +226,15 @@ func TestVariableAggregatorDebugForm(t *testing.T) {
 	state.Env["saved"] = "saved"
 	ctx := canvas.WithState(t.Context(), state)
 	for _, raw := range []any{"[false,0,{\"nested\":true}]", map[string]any{"sys.query": map[string]any{"nested": true}}} {
-		out, err := c.Invoke(ctx, map[string]any{"variables": raw})
+		out, err := c.Invoke(ctx, nil, map[string]any{"variables": raw})
 		if err != nil || out["result"].(map[string]any)["nested"] != true {
 			t.Fatalf("output %v: %v", out, err)
 		}
 	}
-	if _, err := c.Invoke(ctx, map[string]any{"variables": "false"}); err == nil {
+	if _, err := c.Invoke(ctx, nil, map[string]any{"variables": "false"}); err == nil {
 		t.Fatal("scalar accepted")
 	}
-	out, err := c.Invoke(ctx, nil)
+	out, err := c.Invoke(ctx, nil, nil)
 	if err != nil || out["result"] != "saved" {
 		t.Fatalf("saved variables changed: %v %v", out, err)
 	}
