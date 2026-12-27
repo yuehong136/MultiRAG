@@ -45,8 +45,14 @@ type AuthenticationConfig struct {
 	PasswordRecoveryOrigins []string `mapstructure:"password_recovery_origins"`
 }
 
+// GeneralConfig holds the resolved intervals used by running services.
+type GeneralConfig struct {
+	HeartbeatInterval time.Duration `mapstructure:"-"`
+}
+
 // Config application configuration
 type Config struct {
+	General          GeneralConfig          `mapstructure:"general"`
 	ClickHouse       ClickHouseConfig       `mapstructure:"clickhouse"`
 	OTel             OTelConfig             `mapstructure:"otel"`
 	SMTP             common.SMTPConfig      `mapstructure:"smtp"`
@@ -667,6 +673,7 @@ func FromConfigFile(configPath string) error {
 	v.SetDefault("otel.stdout", false)
 	v.SetDefault("file_syncer.max_concurrent_syncs", 4)
 	v.SetDefault("file_syncer.sync_interval", 3)
+	v.SetDefault("general.heartbeat_interval", 3)
 
 	// Set configuration file path
 	if configPath != "" {
@@ -704,6 +711,14 @@ func FromConfigFile(configPath string) error {
 	if err := v.Unmarshal(&cfg); err != nil {
 		return fmt.Errorf("unmarshal config error: %w", err)
 	}
+
+	// Read integer seconds explicitly. Viper otherwise interprets a numeric
+	// duration as nanoseconds and silently coerces malformed inputs.
+	seconds, err := strconv.ParseInt(strings.TrimSpace(v.GetString("general.heartbeat_interval")), 10, 64)
+	if err != nil || seconds <= 0 || seconds > math.MaxInt64/int64(time.Second) {
+		return fmt.Errorf("general.heartbeat_interval must be a positive number of whole seconds within the supported duration")
+	}
+	cfg.General.HeartbeatInterval = time.Duration(seconds) * time.Second
 
 	if cfg.Ingestor.MQType != "" && cfg.Ingestor.MQType != "nats" {
 		return fmt.Errorf("unsupported ingestor.mq_type, expected nats")
