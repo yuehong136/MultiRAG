@@ -165,7 +165,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 	engine.Use(handler.PasswordRecoveryOriginMiddleware())
 	// Mark even authentication denials before the protected middleware runs.
 	engine.Use(func(c *gin.Context) {
-		if documentBinaryPath(c.Request.URL.Path) {
+		if documentBinaryPath(c.Request.URL.Path) || strings.HasPrefix(c.Request.URL.Path, "/api/v1/llm/aimlapi/authorize/") {
 			c.Header("Cache-Control", "no-store")
 			c.Header("X-Content-Type-Options", "nosniff")
 		}
@@ -418,6 +418,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 				memory.GET("/:memory_id/config", r.memoryHandler.GetMemoryConfig)
 				memory.GET("/:memory_id", r.memoryHandler.GetMemoryMessages)
 			}
+
+			v1.POST("/llm/aimlapi/authorize/start", r.providerHandler.StartAIMLAPIAuthorization)
+			v1.POST("/llm/aimlapi/authorize/poll", r.providerHandler.PollAIMLAPIAuthorization)
 
 			// provider pool route group
 			provider := v1.Group("/providers")
