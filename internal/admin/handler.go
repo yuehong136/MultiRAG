@@ -173,7 +173,7 @@ func (h *Handler) AuthCheck(c *gin.Context) {
 
 // ListTasks returns ingestion task summaries for authenticated administrators.
 func (h *Handler) ListTasks(c *gin.Context) {
-	tasks, err := h.service.ListTasks()
+	tasks, err := h.service.ListTasks(c.Request.Context())
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, common.CodeServerError.Message())
 		return
@@ -613,7 +613,7 @@ func (h *Handler) ListVariables(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid variable list request")
 		return
 	}
-	rows, err := h.service.ListAllVariables()
+	rows, err := h.service.ListAllVariables(c.Request.Context())
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Failed to read variables")
 		return
@@ -628,7 +628,7 @@ func (h *Handler) ShowVariable(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid variable selector")
 		return
 	}
-	rows, err := h.service.GetVariable(name)
+	rows, err := h.service.GetVariable(c.Request.Context(), name)
 	if err != nil {
 		if _, ok := err.(*AdminException); ok {
 			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Variable not found")
@@ -665,7 +665,7 @@ func (h *Handler) SetVariable(c *gin.Context) {
 		return
 	}
 
-	if err := h.service.SetVariable(req.VarName, *req.VarValue); err != nil {
+	if err := h.service.SetVariable(c.Request.Context(), req.VarName, *req.VarValue); err != nil {
 		// Check if it's an AdminException
 		if adminErr, ok := err.(*AdminException); ok {
 			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, adminErr.Message)
