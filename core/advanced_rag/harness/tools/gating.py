@@ -13,7 +13,7 @@ def get_gated_tools(tools: RAGTools, has_evidence: bool, *, has_claim: bool = Fa
             return tools.has_web
         if name in INSPECT:
             return has_evidence
-        if name == "dataset_navigate" and not has_claim:
+        if name == "dataset_navigation_by_tree" and not has_claim:
             return False
         if name in NAVIGATION_KINDS:
             return not kinds.isdisjoint(NAVIGATION_KINDS[name])

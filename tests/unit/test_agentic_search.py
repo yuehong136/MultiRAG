@@ -52,6 +52,9 @@ class Model:
             return '{"question_type":"comparative","requires_decomposition":true}'
         if system.startswith("Plan"):
             return json.dumps({"claims": [{"query": query} for query in self.plans.pop(0)]})
+        if system.startswith("Decide whether these original passages"):
+            assert data["claim"] and data["passages"]
+            return "NO"
         if system.startswith("Check"):
             return json.dumps(self.checks.pop(0))
         assert system.startswith("Collect")
@@ -278,10 +281,10 @@ async def test_deadline_preserves_seed_but_never_masks_provider_timeout(monkeypa
 @pytest.mark.parametrize(
     "kind,name,level",
     [
-        ("dataset_nav", "dataset_navigate", 3),
-        ("tree", "catalog_navigate", 3),
-        ("raptor", "catalog_navigate", 3),
-        ("page_index", "catalog_navigate", 3),
+        ("dataset_nav", "dataset_navigation_by_tree", 3),
+        ("tree", "ontology_navigate", 3),
+        ("raptor", "ontology_navigate", 3),
+        ("page_index", "ontology_navigate", 3),
         ("hypergraph", "graph_explore", 3),
         ("mind_map", "mindmap_navigate", 4),
         ("artifact_page", "wiki_query", 4),
@@ -302,7 +305,7 @@ async def test_navigation_resolves_only_selected_original_sources(monkeypatch: p
     session = ResearchToolSession(tools, ClaimTarget("Where?", "entries"))
     assert name in session.names
     assert "toc_navigate" not in session.names and "page_index_navigate" not in session.names
-    field = "topic" if name in {"catalog_navigate", "mindmap_navigate", "dataset_navigate"} else "query"
+    field = "topic" if name in {"ontology_navigate", "mindmap_navigate", "dataset_navigation_by_tree"} else "query"
     assert "original" in await session.tool_call_async(name, {field: "entries"})
     assert seen[0]["doc_ids"] == ["doc"] and seen[0]["tenant_id"] == ["owner"]
     assert session.result["chunks"][0]["chunk_id"] == "original"
@@ -375,13 +378,13 @@ async def test_catalog_search_is_gated_by_published_structures_and_narrows_origi
     ]
     tools = RAGTools(Model(), {}, partial(retrieve, tenant_id=["owner"], kb_ids=["dataset"], kb_names=["library"]), compilation={"dataset": manifests})
     session = ResearchToolSession(tools)
-    assert session.names.count("catalog_navigate") == 1
-    spec = next(item["function"]["parameters"] for item in session.schemas if item["function"]["name"] == "catalog_navigate")
+    assert session.names.count("ontology_navigate") == 1
+    spec = next(item["function"]["parameters"] for item in session.schemas if item["function"]["name"] == "ontology_navigate")
     assert spec["required"] == ["topic"] and set(spec["properties"]) == {"topic", "keywords"} and not spec["additionalProperties"]
     for invalid in ({"topic": "annual", "doc_scope": ["chapter"]}, {"topic": "annual", "keywords": [1]}, {"keywords": "energy"}):
-        assert "Invalid" in await session.tool_call_async("catalog_navigate", invalid)
+        assert "Invalid" in await session.tool_call_async("ontology_navigate", invalid)
     assert not observed
-    text = await session.tool_call_async("catalog_navigate", {"topic": "annual", "keywords": "other, ENERGY"})
+    text = await session.tool_call_async("ontology_navigate", {"topic": "annual", "keywords": "other, ENERGY"})
     assert "Energy costs" in text and "discard" not in text
     assert observed[0]["question"] == "annual other, ENERGY"
     assert set(observed[0]["doc_ids"]) == {"chapter", "summary"}

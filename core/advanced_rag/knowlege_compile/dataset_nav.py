@@ -170,6 +170,71 @@ def _description(row: Row) -> str:
     return json.loads(row["content_with_weight"])["description"]
 
 
+def _read_navigation_rows(index: CompilationIndex, manifests: list[Row]) -> list[Row]:
+    rows = index.read(manifests)
+    for manifest, row in zip(manifests, rows, strict=True):
+        if row.get("tenant_id", index.tenant_id) != index.tenant_id or any(row.get(key) != manifest.get(key) for key in ("kb_id", "id", "compile_kwd", "type_kwd", "doc_id", "doc_ids_kwd")):
+            raise PermissionError("Invalid dataset navigation binding")
+        if manifest.get("tenant_id", index.tenant_id) != index.tenant_id or manifest.get("kb_id") != index.kb_id or manifest.get("compile_kwd") != _COMPILE_KWD:
+            raise PermissionError("Invalid dataset navigation scope")
+    return rows
+
+
+def navigation_groups(index: CompilationIndex, manifests: list[Row]) -> list[list[str]]:
+    """Resolve published roots to leaves within a single bounded index page.
+
+    Only document IDs leave this function. Even a cluster title may describe
+    material outside the reader's ACL. Never join by a display name across
+    datasets or publications.
+    """
+    if not any(row.get("doc_ids_kwd") for row in manifests):
+        return []
+    page = manifests[:1000]
+    roots: list[Row] = []
+    children: dict[str, list[Row]] = {}
+    for raw in _read_navigation_rows(index, page):
+        row = normalize_navigation_row(raw)
+        parent = row.get("parent_kwd")
+        if not isinstance(parent, str) or not parent:
+            continue
+        if parent == "root" and row.get("type_kwd") == "nav_cluster":
+            roots.append(row)
+        else:
+            children.setdefault(parent, []).append(row)
+    groups: list[list[str]] = []
+    seen: set[str] = set()
+    for root in roots[:500]:
+        group: list[str] = []
+        pending = [root]
+        visited: set[str] = set()
+        for _ in range(6):
+            level, pending = pending, []
+            for node in level:
+                name, members = node.get("name"), node.get("doc_ids_kwd")
+                if not isinstance(name, str) or not name or name == "root" or name in visited or node.get("doc_id") != index.kb_id or not isinstance(members, list):
+                    continue
+                visited.add(name)
+                allowed = {doc for doc in members if isinstance(doc, str) and doc}
+                for child in children.get(name, ()):
+                    if child.get("type_kwd") == "nav_cluster":
+                        refs = child.get("doc_ids_kwd")
+                        if isinstance(refs, list) and refs and all(isinstance(ref, str) and ref in allowed for ref in refs):
+                            pending.append(child)
+                        continue
+                    doc = child.get("doc_id")
+                    if child.get("type_kwd") != "nav_doc" or not isinstance(doc, str) or doc == index.kb_id or doc not in allowed or doc in seen:
+                        continue
+                    group.append(doc)
+                    seen.add(doc)
+                    if len(seen) == 300:
+                        return [*groups, group]
+            if not pending:
+                break
+        if group:
+            groups.append(group)
+    return groups
+
+
 def search_dataset_nav(index: CompilationIndex, manifests: list[Row], query: str, embd_mdl: Any = None, top_k: int = 8) -> list[Row]:
     """Rank the active publication, never the worker's private staging tree."""
     if not manifests or top_k < 1 or not query.strip():
@@ -191,9 +256,7 @@ def search_dataset_nav(index: CompilationIndex, manifests: list[Row], query: str
     terms = set(re.findall(r"\w+", query.casefold()))
     sample = ranked or manifests[: max(top_k * 20, 100)]
     hits: list[Row] = []
-    for manifest, row in zip(sample, index.read(sample), strict=True):
-        if row.get("tenant_id", index.tenant_id) != index.tenant_id or any(row.get(key) != manifest.get(key) for key in ("kb_id", "id", "compile_kwd", "type_kwd", "doc_id", "doc_ids_kwd")):
-            raise PermissionError("Invalid dataset navigation binding")
+    for manifest, row in zip(sample, _read_navigation_rows(index, sample), strict=True):
         try:
             payload = json.loads(row.get("content_with_weight") or "{}")
         except (ValueError, TypeError, RecursionError):

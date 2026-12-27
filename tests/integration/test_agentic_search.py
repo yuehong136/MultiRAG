@@ -23,7 +23,9 @@ from api.db.services.dialog_service import _research_sources, _research_tools
 from api.db.services.raptor_graph_service import build_raptor_graph
 from common import settings
 from core.advanced_rag import RAGTools
-from core.advanced_rag.harness.tools.navigation import catalog_navigate, dataset_navigate
+from core.advanced_rag.harness.agent import ResearchToolSession
+from core.advanced_rag.harness.tools.navigation import dataset_navigation_by_tree, ontology_navigate
+from core.advanced_rag.harness.types import ClaimTarget
 from core.advanced_rag.knowlege_compile.dataset_nav import _make_nav_cluster_row, _make_nav_doc_row, search_dataset_nav
 from core.nlp.search import Dealer
 from core.utils.compilation_index import CompilationIndex
@@ -246,7 +248,7 @@ def test_compiled_refs_recheck_shared_scope_and_load_exact_visible_passages(sear
         def recall(docs: list[str] | None = None, expression: str = "") -> set[str]:
             lookup = partial(dealer.retrieval, tenant_id=owners, kb_ids=datasets, kb_names=names, doc_ids=docs, filter_exp=expression, embd_mdl=None, page=1, page_size=8)
             tools = RAGTools(None, {}, lookup, reader_id=reader, compilation={kb: rows for kb, (_, rows) in snapshot.items()})
-            result = asyncio.run(catalog_navigate(tools, "Currency"))
+            result = asyncio.run(ontology_navigate(tools, "Currency"))
             assert all(c["content_with_weight"] == "availability dataset regression" for c in result["chunks"])
             return {c["chunk_id"] for c in result["chunks"]}
 
@@ -287,7 +289,7 @@ def test_compiled_refs_recheck_shared_scope_and_load_exact_visible_passages(sear
                 dealer.retrieval, tenant_id=owners, kb_ids=datasets, kb_names=names, doc_ids=docs, filter_exp=expression, embd_mdl=Embedding(), page=1, page_size=8, similarity_threshold=0.0
             )
             tools = RAGTools(None, {}, lookup, reader_id=reader, compilation={kb: rows for kb, (_, rows) in nav_snapshot.items()})
-            result = asyncio.run(dataset_navigate(tools, "availability dataset regression"))
+            result = asyncio.run(dataset_navigation_by_tree(tools, "availability dataset regression"))
             assert all(c["content_with_weight"] == "availability dataset regression" for c in result["chunks"])
             return {c["chunk_id"] for c in result["chunks"]}
 
@@ -298,9 +300,26 @@ def test_compiled_refs_recheck_shared_scope_and_load_exact_visible_passages(sear
         tools = _research_tools(chat, [], None, dealer, kbs, None, None, {}, "", None, None, nav_snapshot, False)
 
         def fallback() -> set[str]:
-            result = asyncio.run(dataset_navigate(tools, "regression"))
+            result = asyncio.run(dataset_navigation_by_tree(tools, "regression"))
             return {c["chunk_id"] for c in result["chunks"]}
 
+        class Picker:
+            async def async_chat(self, system: str, messages: list[dict[str, Any]], params: dict[str, Any], *, allow_tools: bool) -> str:
+                assert not allow_tools and system.startswith("Select relevant")
+                choices = json.loads(messages[0]["content"])["choices"]
+                assert choices == [{"index": i, "excerpt": "availability dataset regression"} for i in range(2)]
+                return '{"relevant":[0,1]}'
+
+        routed_tools = RAGTools(
+            Picker(),
+            {},
+            partial(dealer.retrieval, tenant_id=owners, kb_ids=datasets, kb_names=names, filter_exp="", embd_mdl=Embedding(), page=1, page_size=8, similarity_threshold=0.0),
+            reader_id=reader,
+            compilation={kb: rows for kb, (_, rows) in nav_snapshot.items()},
+        )
+        claim = ResearchToolSession(routed_tools, ClaimTarget("availability", "availability dataset regression"))
+        first = asyncio.run(claim.tool_call_async("dataset_navigation_by_tree", {"topic": "availability dataset regression"}))
+        assert {row["chunk_id"] for row in json.loads(first)} == {own, shared}
         assert fallback() == {own, shared}
         assert route() == {own, shared}
         assert route([env["foreign_doc"]]) == {shared}
@@ -314,6 +333,8 @@ def test_compiled_refs_recheck_shared_scope_and_load_exact_visible_passages(sear
         with Session(env["engine"]) as db:
             db.execute(sa.update(UserTenant).where(UserTenant.id == membership).values(status="0"))
             db.commit()
+        follow_up = asyncio.run(claim.tool_call_async("hybrid_search", {"query": "availability dataset regression"}))
+        assert {row["chunk_id"] for row in json.loads(follow_up)} == {own}
         assert recall() == {own}
         assert route() == {own}
         assert fallback() == {own}
