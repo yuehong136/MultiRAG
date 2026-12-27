@@ -49,11 +49,13 @@ from core.utils.redis_conn import REDIS_CONN
 
 logger = logging.getLogger(__name__)
 
-# 统一索引任务（graph/raptor/mindmap）的类型表。graph 对外用 "graph"，
+# 统一索引任务的类型表。graph 对外用 "graph"，
 # 内部任务类型与 KB 列名仍是历史的 "graphrag"。
-VALID_INDEX_TYPES = ("graph", "raptor", "mindmap", "artifact", "skill")
+_STRUCTURE_INDEX_TYPES = ("structure_graph", "structure_mindmap", "timeline", "session_graph", "session_essence", "structure")
+VALID_INDEX_TYPES = ("graph", "raptor", "mindmap", "artifact", "skill", *_STRUCTURE_INDEX_TYPES)
 
 _INDEX_TYPE_TO_TASK_TYPE = {
+    **{key: key for key in _STRUCTURE_INDEX_TYPES},
     "graph": "graphrag",
     "raptor": "raptor",
     "mindmap": "mindmap",
@@ -62,6 +64,7 @@ _INDEX_TYPE_TO_TASK_TYPE = {
 }
 
 _INDEX_TYPE_TO_TASK_ID_FIELD = {
+    **{key: f"{key}_task_id" for key in _STRUCTURE_INDEX_TYPES},
     "graph": "graphrag_task_id",
     "raptor": "raptor_task_id",
     "mindmap": "mindmap_task_id",
@@ -70,6 +73,7 @@ _INDEX_TYPE_TO_TASK_ID_FIELD = {
 }
 
 _INDEX_TYPE_TO_DISPLAY_NAME = {
+    **{key: key.replace("_", " ").title() for key in _STRUCTURE_INDEX_TYPES},
     "graph": "Graph",
     "raptor": "RAPTOR",
     "mindmap": "Mindmap",
@@ -744,7 +748,7 @@ def run_index(db: Session, tenant_id: str, dataset_id: str, index_type: str) -> 
 
 
 def _run_index(db: Session, tenant_id: str, dataset_id: str, index_type: str) -> tuple[bool, Any]:
-    """运行索引任务（graph/raptor/mindmap），三者共用同一套排队与去重逻辑。"""
+    """按数据集权限与索引类型分派任务。"""
     if index_type not in VALID_INDEX_TYPES:
         return False, f"Invalid index type '{index_type}'. Must be one of {sorted(VALID_INDEX_TYPES)}"
     if not dataset_id:
@@ -755,6 +759,11 @@ def _run_index(db: Session, tenant_id: str, dataset_id: str, index_type: str) ->
     kb = KnowledgebaseService.get_by_id(db, dataset_id)
     if not kb:
         return False, "Invalid Dataset ID"
+
+    if index_type in _STRUCTURE_INDEX_TYPES:
+        from api.db.services.dataset_structure_service import queue_structure
+
+        return queue_structure(db, kb, tenant_id, index_type)
 
     if index_type in {"artifact", "skill"}:
         from api.db.services.compilation_task_service import queue_compilation
@@ -864,6 +873,11 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
     kb = KnowledgebaseService.get_by_id(db, dataset_id)
     if not kb:
         return False, "Invalid Dataset ID"
+
+    if index_type in _STRUCTURE_INDEX_TYPES:
+        from api.db.services.dataset_structure_service import clear_structure
+
+        return clear_structure(db, kb, tenant_id, index_type, wipe=wipe, expected_task_id=expected_task_id)
 
     task_id_field = _INDEX_TYPE_TO_TASK_ID_FIELD[index_type]
     if index_type in {"artifact", "skill"} or (index_type == "raptor" and wipe):

@@ -191,3 +191,24 @@ func TestGetParser_RoutesTextAndCode(t *testing.T) {
 		t.Fatal("TextParser does not implement ParseResultProducer")
 	}
 }
+
+func TestHTMLParserKeepsLooseTextInOrder(t *testing.T) {
+	for _, body := range []string{
+		"Preamble<h1>Title</h1>between<p>Body</p>tail",
+		"<span>Preamble</span><h1>Title</h1>between<p>Body</p>tail",
+		"<body>Preamble<h1>Title</h1>between<p>Body</p>tail</body>",
+	} {
+		parse := NewHTMLParser().ParseWithResult(t.Context(), "fragment.html", []byte(body))
+		if parse.Err != nil || len(parse.JSON) != 5 {
+			t.Fatalf("%q: %#v", body, parse)
+		}
+		for i, want := range []string{"Preamble", "Title", "between", "Body", "tail"} {
+			if parse.JSON[i]["text"] != want || parse.JSON[i]["doc_type_kwd"] != "text" {
+				t.Fatalf("block %d: %#v", i, parse.JSON[i])
+			}
+		}
+		if parse.JSON[1]["ck_type"] != "heading" {
+			t.Fatal("heading structure lost")
+		}
+	}
+}

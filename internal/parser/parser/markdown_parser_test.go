@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -117,7 +118,7 @@ func TestMarkdownParser_ConfigureFromSetup_NilSafe(t *testing.T) {
 func TestResolveMarkdownImage_DataURI(t *testing.T) {
 	b64 := base64.StdEncoding.EncodeToString([]byte("fakeimage"))
 	md := "![alt](data:image/png;base64," + b64 + ")"
-	result, found := resolveMarkdownImage("", md)
+	result, found := resolveMarkdownImage(markdownNew().Parse([]byte(md)))
 	if !found {
 		t.Fatal("expected image found for data URI")
 	}
@@ -127,7 +128,7 @@ func TestResolveMarkdownImage_DataURI(t *testing.T) {
 }
 
 func TestResolveMarkdownImage_NoImage(t *testing.T) {
-	_, found := resolveMarkdownImage("", "# Hello\nNo image here")
+	_, found := resolveMarkdownImage(markdownNew().Parse([]byte("# Hello\nNo image here")))
 	if found {
 		t.Fatal("expected no image found")
 	}
@@ -149,7 +150,7 @@ func TestResolveMarkdownImage_HTTPImage(t *testing.T) {
 	defer ts.Close()
 
 	md := "![alt](" + ts.URL + "/image.png)"
-	result, found := resolveMarkdownImage("", md)
+	result, found := resolveMarkdownImage(markdownNew().Parse([]byte(md)))
 	if !found {
 		t.Fatal("expected image found for HTTP URL")
 	}
@@ -175,5 +176,55 @@ func TestFetchImageAsBase64_InvalidURL(t *testing.T) {
 	_, err := fetchImageAsBase64(ts.URL + "/nonexistent.png")
 	if err == nil {
 		t.Fatal("expected error for 404 response")
+	}
+}
+
+func TestMarkdownFencedExamplesRemainCode(t *testing.T) {
+	parser, err := NewMarkdownParser(GoMarkdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipe := "| Name | Value |\n| --- | --- |\n| A | 1 |"
+	html := "<table class=\"sample\">\n<tr><td>Only example</td></tr>\n</table>"
+	example := pipe + "\n" + html + "\n![demo](data:image/png;base64,ZmFrZQ==)"
+	for _, marker := range []string{"\x60\x60\x60", "~~~~"} {
+		for _, close := range []string{marker, marker + marker[:1], ""} {
+			fence := marker + "markdown\n" + example
+			want := 2
+			if close != "" {
+				fence += "\n" + close + "\n\n" + html
+				want++
+			}
+			input := strings.ReplaceAll(pipe+"\n\n"+fence+"\n", "\n", "\r\n")
+			result := parser.ParseWithResult(t.Context(), "guide.md", []byte(input))
+			items := result.JSON
+			if result.Err != nil || len(items) != want || items[0]["doc_type_kwd"] != "table" ||
+				items[1]["ck_type"] != "code" || items[1]["doc_type_kwd"] != "text" ||
+				!strings.Contains(items[1]["text"].(string), example) {
+				t.Fatalf("marker=%q close=%q items=%#v err=%v", marker, close, items, result.Err)
+			}
+			if close != "" && (items[2]["doc_type_kwd"] != "table" || !strings.Contains(items[2]["text"].(string), "Only example")) {
+				t.Fatalf("HTML outside fence = %#v", items[2])
+			}
+			for _, item := range items {
+				if item["image"] != nil {
+					t.Fatal("fenced example was resolved as an image")
+				}
+			}
+		}
+	}
+}
+
+func TestMarkdownFencedExampleDoesNotFetchImage(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }))
+	defer server.Close()
+	ssrfAllowLoopback = true
+	defer func() { ssrfAllowLoopback = false }()
+	p, _ := NewMarkdownParser(GoMarkdown)
+	src := "Before\n\n~~~~\n![demo](" + server.URL + "/sample.png)\n~~~\n| A | B |\n| --- | --- |\n| 1 | 2 |\n~~~~\n\nAfter"
+	result := p.ParseWithResult(t.Context(), "doc.md", []byte(src))
+	if result.Err != nil || len(result.JSON) != 3 || result.JSON[1]["ck_type"] != "code" || calls != 0 {
+		t.Fatalf("got %#v calls=%d", result, calls)
 	}
 }
