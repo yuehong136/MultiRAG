@@ -19,7 +19,8 @@ from tests.support.document_parse_retirement import parse_api as parse_api
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
 
 
-def test_pipeline_counts_distinct_indexed_chunks(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("nullable", [False, True])
+def test_pipeline_counts_distinct_indexed_chunks(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, nullable: bool) -> None:
     from core.flow.pipeline import Pipeline
     from core.svr import task_executor as worker
 
@@ -32,7 +33,11 @@ def test_pipeline_counts_distinct_indexed_chunks(ingest_api: dict[str, Any], mon
     task_id = tasks(env, doc_id)[0]["id"]
 
     async def pipeline_output(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        return {"chunks": [{"text": text, "q_768_vec": [1.0] * 768} for text in ["x", "y", "x", "z", "y"]], "embedding_token_consumption": 17}
+        bodies: list[dict[str, Any]] = [{"text": "x"}, {"text": "y"}, {"text": "x"}, {"text": "z"}, {"text": "y"}]
+        if nullable:
+            bodies[1] = {"text": None, "content_with_weight": "y"}
+            bodies[3] = {"text": "z", "content_with_weight": None}
+        return {"chunks": [{**body, "q_768_vec": [1.0] * 768} for body in bodies], "embedding_token_consumption": 17}
 
     class Encoder:
         max_length = 128
@@ -550,7 +555,7 @@ def test_builtin_pipeline_to_milvus(ingest_api: dict[str, Any], monkeypatch: pyt
     np.testing.assert_allclose(row["q_768_vec"], [1.0] * 768)
 
 
-@pytest.mark.parametrize("fault", ["blank", "non_string", "negative_usage", "provider_usage", "partial_batch"])
+@pytest.mark.parametrize("fault", ["blank", "null", "non_string", "negative_usage", "provider_usage", "partial_batch"])
 def test_invalid_pipeline_output_has_no_index_or_counter_side_effects(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
     import numpy as np
 
@@ -574,7 +579,7 @@ def test_invalid_pipeline_output_has_no_index_or_counter_side_effects(ingest_api
             return np.ones((1 if fault == "partial_batch" else len(texts), 768)), -1 if fault == "provider_usage" else 2
 
     async def output(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        bad_text = {"blank": "   ", "non_string": ["text"]}.get(fault, "second")
+        bad_text = {"blank": "   ", "null": None, "non_string": ["text"]}.get(fault, "second")
         return {"chunks": [{"text": "first"}, {"text": bad_text}], "embedding_token_consumption": -1 if fault == "negative_usage" else 0}
 
     monkeypatch.setattr(Pipeline, "run", output)
