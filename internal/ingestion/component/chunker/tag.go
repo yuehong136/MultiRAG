@@ -125,6 +125,7 @@ func (c *TagChunkerComponent) invoke(ctx context.Context, inputs map[string]any)
 			ContentLtks:       contentLTKS,
 			ContentSmLtks:     contentSMLTKS,
 			TagKwd:            tagfile.Tags(pair.Tags),
+			TopInt:            []int{pair.RowNum},
 		}
 		chunks = append(chunks, chunk)
 	}
@@ -142,7 +143,7 @@ func extractTagTable(htmlStr string) []tagfile.Pair {
 	}
 	rows := htmlTR.FindAllStringSubmatch(htmlStr, -1)
 	pairs := make([]tagfile.Pair, 0, len(rows))
-	for _, row := range rows {
+	for i, row := range rows {
 		cells := htmlTD.FindAllStringSubmatch(row[1], -1)
 		var texts []string
 		for _, cell := range cells {
@@ -153,7 +154,7 @@ func extractTagTable(htmlStr string) []tagfile.Pair {
 			}
 		}
 		if len(texts) >= 2 {
-			pairs = append(pairs, tagfile.Pair{Content: texts[0], Tags: texts[1]})
+			pairs = append(pairs, tagfile.Pair{Content: texts[0], Tags: texts[1], RowNum: i})
 		}
 	}
 	return pairs

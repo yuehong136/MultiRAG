@@ -141,14 +141,17 @@ func emitOneFromItems(items, chunks []schema.ChunkDoc) map[string]any {
 			return emptyOutputs()
 		}
 		out := schema.ChunkDoc{
-			Text:    text,
-			DocType: docType,
-			CKType:  docType,
-			Image:   it.Image,
+			Text:         text,
+			DocType:      docType,
+			CKType:       docType,
+			Image:        it.Image,
+			Positions:    it.Positions,
+			PDFPositions: it.PDFPositions,
 		}
 		return chunkOutputs([]schema.ChunkDoc{out})
 	}
 
+	// Source coordinates do not describe a concatenation of independent items.
 	var parts []string
 	var img string
 	for _, it := range src {
