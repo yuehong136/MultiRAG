@@ -293,6 +293,8 @@ constraint-dependencies = [
     "lxml-html-clean>=0.4.5",
     # Keep transitive tokenizer dependencies above the NLTK 3.10 security floor.
     "nltk>=3.10.0",
+    # Preserve the protobuf floor for transitive gRPC and Google API clients.
+    "protobuf>=5.29.6",
     # Keep pyasn1 at the upstream floor while respecting the pyasn1-modules <0.7.0 bound.
     "pyasn1>=0.6.4",
     # PYSEC-2026-3716: datasets <5.0.1 的 *folder builder 信任 metadata
