@@ -169,3 +169,17 @@ async def test_timeout_and_caller_cancellation_never_leave_predictions_running(i
 def test_label_with_multiline_invalid_record_keeps_raw_text() -> None:
     source = '"first\nitem",tag\n\n"raw\r\nline",extra,column\nnext,a.b'
     assert tags.parse_examples(source.encode(), "labels.csv") == [("first\nitem", ("tag",)), ('"raw\nline",extra,column\nnext', ("a_b",))]
+
+
+async def test_optional_default_model_is_authorized_before_each_cache_read(index: tags.TagIndex, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache: dict[str, str] = {}
+    prepare = AsyncMock(side_effect=[("first", 1024), ("first", 1024), ("other", 1024), LookupError("inactive")])
+    predict = AsyncMock(side_effect=['<think>secret</think>{"fresh":7,"other":"</think>"}', '{"fresh":6}'])
+    monkeypatch.setattr(tags, "resolve_index", lambda *_: index)
+    monkeypatch.setattr(tags, "REDIS_CONN", SimpleNamespace(get=cache.get, set=lambda key, value, ttl: cache.update({key: value})))
+    for score in [7, 7, 6, None]:
+        rows: list[dict[str, Any]] = [{"text": "apple pear"}, {"text": "river"}]
+        await tags.run_auto_tags(rows, "owner", "f", "English", 1, "", prepare, predict)
+        assert rows[0]["tag_feas"] == {"fresh": 1}
+        assert rows[1].get("tag_feas") == ({"fresh": score} if score else None)
+    assert prepare.await_count == 4 and predict.await_count == 2 and len(cache) == 2

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
 from agent.component import llm
-from api.db.db_models import TenantModel, TenantModelInstance
+from api.db.db_models import Tenant, TenantModel, TenantModelInstance
 from api.db.services import tenant_llm_service
 from api.db.services.provider_model_resolution import extractor_model_id
 from core.flow.extractor.extractor import Extractor, ExtractorParam
@@ -273,6 +273,26 @@ async def test_extractor_file_registry_match_and_model_cache(owned_engine: Engin
                 db.commit()
             denied = await node.invoke(chunks=rows)
             assert denied["chunks"][1] == rows[1] and calls == ["orchard"]
+            # The disabled explicit selection must not fall back to another
+            # active instance. Only a missing selector uses the current default.
+            with Session(owned_engine) as db:
+                alternate = register_model(db, tenant_id=owner, provider_name="OpenAI", model_name="tag-predict", api_key=key, base_url=origin + "/v1", instance_name="west")
+                alternate_id = alternate.id
+                db.get(Tenant, owner).tenant_llm_id = alternate_id
+                db.commit()
+            assert (await node.invoke(chunks=rows))["chunks"][1] == rows[1]
+            assert calls == ["orchard"]
+            params.llm_id = ""
+            for _ in range(2):
+                assert (await node.invoke(chunks=rows))["chunks"][1]["tag_feas"] == {"RAG": 7}
+            assert calls == ["orchard"] * 2 and len(keys) == 2
+            with Session(owned_engine) as db:
+                assert db.get(TenantModel, alternate_id).used_tokens == 3
+                db.get(Tenant, owner).tenant_llm_id = identifier
+                db.commit()
+            assert (await node.invoke(chunks=rows))["chunks"][1] == rows[1]
+            assert calls == ["orchard"] * 2
+            params.llm_id = "tag-predict@east@OpenAI"
             replacement = b'"RAGFlow, the guide",replaced'
             storage.put(folder, location, replacement)
             with Session(owned_engine) as db:
@@ -286,7 +306,7 @@ async def test_extractor_file_registry_match_and_model_cache(owned_engine: Engin
             with Session(owned_engine) as db:
                 db.delete(db.get(File, source))
                 db.commit()
-            assert (await node.invoke(chunks=rows))["chunks"] == rows and calls == ["orchard"]
+            assert (await node.invoke(chunks=rows))["chunks"] == rows and calls == ["orchard"] * 2
             with Session(owned_engine) as db:
                 assert db.get(File, source) is None and db.get(TenantModel, identifier).used_tokens == 3
     finally:

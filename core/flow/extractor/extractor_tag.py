@@ -161,10 +161,33 @@ def resolve_index(tenant: str, identity: str, language: str) -> TagIndex | None:
     return _load_index(file) if file.updated else _load_index.__wrapped__(file)
 
 
+def visible_answer(raw: str) -> str:
+    """Remove completed thinking spans without editing literals in JSON output."""
+    if "</think>" not in raw:
+        return raw
+    visible = ""
+    first = True
+    while "</think>" in raw:
+        candidate = raw.strip()
+        if candidate.startswith("```"):
+            candidate = candidate.partition("\n")[2].removesuffix("```")
+        try:
+            json.loads(candidate)
+        except ValueError:
+            pass
+        else:
+            break
+        before, _, raw = raw.partition("</think>")
+        if first and "<think>" in before:
+            visible = before.partition("<think>")[0]
+        first = False
+    return (visible + raw).strip()
+
+
 def parse_response(raw: str, vocabulary: dict[str, float], top_n: int) -> Weights:
     if "**ERROR**" in raw or top_n <= 0:
         return {}
-    plain = raw.rsplit("</think>", 1)[-1]
+    plain = visible_answer(raw)
     try:
         obj = json.loads(plain[plain.index("{") : plain.rindex("}") + 1])
     except ValueError:
@@ -245,11 +268,14 @@ async def run_auto_tags(
                 examples.append({"content": text, "tags": sorted(result), "tag_weights": result})
         else:
             pending.append(text)
-    if not pending or not model_id.strip():
+    if not pending:
         return
     try:
         # Re-resolve the registration even if the response is already in Redis.
         registration, window = await prepare()
+        registration = registration or model_id.strip()
+        if not registration:
+            return
     except Exception:
         _logger.warning("Extractor tag model unavailable")
         return
