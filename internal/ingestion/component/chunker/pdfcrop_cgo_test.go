@@ -15,8 +15,11 @@ import (
 	"strings"
 	"testing"
 
+	"multirag/internal/agent/runtime"
 	deepdoctype "multirag/internal/deepdoc/parser/type"
+	"multirag/internal/ingestion/component"
 	"multirag/internal/ingestion/component/schema"
+	"multirag/internal/storage"
 )
 
 // mockCropEngine returns a fixed solid image for any rendered page. It
@@ -208,5 +211,78 @@ func TestCropImageChunksNativeSelectedPages(t *testing.T) {
 		if err != nil || img.Bounds().Empty() {
 			t.Fatalf("invalid native preview: %v", err)
 		}
+	}
+}
+
+type previewSource struct {
+	storage.Storage
+	binary []byte
+	reads  int
+}
+
+func (s *previewSource) Get(bucket, path string, _ ...string) ([]byte, error) {
+	s.reads++
+	if bucket != "private" || path != "pages.pdf" {
+		return nil, fmt.Errorf("bad source")
+	}
+	return s.binary, nil
+}
+
+func TestTitleChunksRenderSelectedPages(t *testing.T) {
+	old := component.SetStorageFactoryOverride
+	t.Cleanup(func() { component.SetStorageFactoryOverride = old })
+	src := &previewSource{binary: testpdf.Build("one", "two", "three", "four")}
+	component.SetStorageFactoryOverride = func() storage.Storage { return src }
+	for _, tc := range []struct {
+		name, method string
+		new          func(map[string]any) (runtime.Component, error)
+	}{{"title-group", "group", NewTitleChunker}, {"title-hierarchy", "hierarchy", NewTitleChunker}, {"group", "group", NewGroupTitleChunker}, {"hierarchy", "hierarchy", NewHierarchyTitleChunker}} {
+		t.Run(tc.name, func(t *testing.T) {
+			chunker, err := tc.new(map[string]any{"method": tc.method, "hierarchy": 1, "levels": [][]string{{"^# "}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := []map[string]any{
+				{"text": "intro", "doc_type_kwd": "text", "_pdf_positions": [][]float64{{1, 10, 120, 10, 100}}},
+				{"text": "caption", "doc_type_kwd": "image", "img_id": "source", "positions": [][]float64{{2, 10, 100, 10, 80}}},
+				{"text": "chart", "doc_type_kwd": "table", "positions": [][]float64{{4, 10, 100, 10, 70}}},
+				{"text": "prior", "doc_type_kwd": "image", "positions": [][]float64{{2, 10, 100, 10, 80}}, "image": "from-parser"},
+				{"text": "none", "doc_type_kwd": "image"},
+			}
+			inputs := map[string]any{"name": "pages.pdf", "bucket": "private", "path": "pages.pdf", "output_format": "json", "json": rows}
+			reads := src.reads
+			out, err := chunker.Invoke(t.Context(), nil, inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			chunks, _ := out["chunks"].([]map[string]any)
+			if len(chunks) != 5 || src.reads != reads+1 {
+				t.Fatalf("chunks=%d reads=%d", len(chunks), src.reads-reads)
+			}
+			for i, ck := range chunks[:3] {
+				preview, _ := ck["image"].(string)
+				body, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(preview, "data:image/png;base64,"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				decoded, err := png.Decode(bytes.NewReader(body))
+				if err != nil || decoded.Bounds().Empty() || strings.TrimSpace(ck["text"].(string)) != rows[i]["text"] || ck["ck_type"] != nil {
+					t.Fatalf("row %d lost content or preview: %v", i, err)
+				}
+			}
+			if chunks[1]["img_id"] != "source" || chunks[3]["image"] != "from-parser" || chunks[4]["image"] != nil || rows[0]["image"] != nil {
+				t.Fatal("lost identity, overwritten image or modified input")
+			}
+			inputs["json"] = rows[3:]
+			if _, err := chunker.Invoke(t.Context(), nil, inputs); err != nil || src.reads != reads+1 {
+				t.Fatalf("unnecessary fetch, err=%v", err)
+			}
+			inputs["json"] = rows[:3]
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, err := chunker.Invoke(ctx, nil, inputs); err != context.Canceled || src.reads != reads+1 {
+				t.Fatalf("cancelled crop: %v", err)
+			}
+		})
 	}
 }

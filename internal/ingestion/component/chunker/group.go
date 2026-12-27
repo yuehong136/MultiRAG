@@ -28,8 +28,7 @@
 //     are merged up to MIN_GROUP_TOKENS / MAX_GROUP_TOKENS, then
 //     emitted as one chunk per group.
 //
-//   - No PDF-position merge is performed (mirrors TokenChunker SCOPE
-//     notes — those land with the deepdoc/parser port).
+//   - Parser positions are merged per group before optional PDF cropping.
 package chunker
 
 import (
@@ -106,7 +105,7 @@ func buildSectionIDs(levels []int, targetLevel int) []int {
 // supplied inputs. Detected headings + adjacent merges happen in two
 // goroutines (heading detection sequential, then a fan-out over
 // record-buckets for the merge pass).
-func invokeGroup(_ context.Context, inputs map[string]any, p *titleChunkerParam) (map[string]any, error) {
+func invokeGroup(parentCtx context.Context, db *gorm.DB, inputs map[string]any, p *titleChunkerParam) (map[string]any, error) {
 	records := extractLineRecords(inputs)
 	plain := isPlainTextFormat(inputs)
 	if len(records) == 0 {
@@ -130,6 +129,9 @@ func invokeGroup(_ context.Context, inputs map[string]any, p *titleChunkerParam)
 	logTitleChunks("group", levels, len(groups), len(chunks), plain)
 	if len(chunks) == 0 {
 		return emptyOutputs(), nil
+	}
+	if err := restoreTitlePreviews(parentCtx, db, inputs, chunks); err != nil {
+		return nil, err
 	}
 	out := map[string]any{
 		"output_format": "chunks",
@@ -231,6 +233,9 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, p *titleChunkerParam, pl
 			if first.docType != "" {
 				chunk["doc_type_kwd"] = first.docType
 			}
+			if len(g) == 1 && first.image != "" {
+				chunk["image"] = first.image
+			}
 			if first.imgID != nil {
 				chunk["img_id"] = *first.imgID
 			}
@@ -261,6 +266,54 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, p *titleChunkerParam, pl
 		chunks = chunks[1:]
 	}
 	return chunks
+}
+
+// restoreTitlePreviews uses the source of the authorized document, once per
+// invocation. Missing source bytes or an unavailable renderer leave text and
+// positions intact. The original chunk shape is also preserved for tokenizers.
+func restoreTitlePreviews(ctx context.Context, db *gorm.DB, inputs map[string]any, chunks []map[string]any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	needPreview := false
+	for _, chunk := range chunks {
+		if chunk["image"] == nil && (chunk["positions"] != nil || chunk["_pdf_positions"] != nil) {
+			needPreview = true
+			break
+		}
+	}
+	if !needPreview {
+		return nil
+	}
+	var up schema.ChunkerFromUpstream
+	up.DocID, _ = inputs["doc_id"].(string)
+	up.Bucket, _ = inputs["bucket"].(string)
+	up.Path, _ = inputs["path"].(string)
+	engine, err := newPDFEngineFromUpstream(ctx, db, up)
+	if err != nil || engine == nil {
+		return ctx.Err()
+	}
+	defer engine.Close()
+	docs, _, err := schema.ChunkDocsFromAny(chunks)
+	if err != nil {
+		return err
+	}
+	for i := range docs {
+		docs[i].CKType = docs[i].DocType
+		if docs[i].CKType == "" {
+			docs[i].CKType = "text"
+		}
+	}
+	previews := cropImageChunks(ctx, engine, docs)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for i, preview := range previews {
+		if preview.Image != "" {
+			chunks[i]["image"] = preview.Image
+		}
+	}
+	return nil
 }
 
 // posTagRemove matches parser-emitted position tags of the form
@@ -382,6 +435,7 @@ func recordsFromStructured(items []schema.ChunkDoc) []lineRecord {
 			text:         text,
 			docType:      dt,
 			imgID:        imgID,
+			image:        it.Image,
 			layout:       strings.TrimSpace(it.Layout + " " + it.LayoutType + " " + it.LayoutNo),
 			ckType:       it.CKType,
 			pdfPositions: it.PDFPositions,
@@ -436,7 +490,7 @@ func (c *GroupTitleChunkerComponent) Outputs() map[string]string {
 	return ChunkerOutputs
 }
 
-func (c *GroupTitleChunkerComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
+func (c *GroupTitleChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	if inputs == nil {
 		inputs = map[string]any{}
 	}
@@ -451,7 +505,7 @@ func (c *GroupTitleChunkerComponent) Invoke(ctx context.Context, _ *gorm.DB, inp
 			"_ERROR":        "GroupTitleChunker: missing required upstream field \"name\"",
 		}, nil
 	}
-	return invokeGroup(ctx, withName(inputs, name), &c.param)
+	return invokeGroup(ctx, db, withName(inputs, name), &c.param)
 }
 
 // init registers GroupTitleChunker under CategoryIngestion.

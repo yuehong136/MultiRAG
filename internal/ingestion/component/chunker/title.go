@@ -547,6 +547,7 @@ type lineRecord struct {
 	text         string
 	docType      string
 	imgID        *string
+	image        string
 	layout       string
 	ckType       string
 	pdfPositions json.RawMessage
@@ -665,7 +666,7 @@ func (c *TitleChunkerComponent) Inputs() map[string]string { return ChunkerInput
 func (c *TitleChunkerComponent) Outputs() map[string]string { return ChunkerOutputs }
 
 // Invoke delegates to the chosen strategy (group or hierarchy).
-func (c *TitleChunkerComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
+func (c *TitleChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	if inputs == nil {
 		inputs = map[string]any{}
 	}
@@ -682,9 +683,9 @@ func (c *TitleChunkerComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs m
 	}
 	switch c.param.Method {
 	case "hierarchy":
-		return invokeHierarchy(ctx, inputs, &c.param)
+		return invokeHierarchy(ctx, db, inputs, &c.param)
 	case "group":
-		return invokeGroup(ctx, inputs, &c.param)
+		return invokeGroup(ctx, db, inputs, &c.param)
 	default:
 		return map[string]any{
 			"output_format": "chunks",
