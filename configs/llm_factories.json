@@ -1558,7 +1558,7 @@
         {
             "name": "OpenAI-API-Compatible",
             "logo": "",
-            "tags": "LLM,TEXT EMBEDDING,SPEECH2TEXT,MODERATION",
+            "tags": "LLM,TEXT EMBEDDING,IMAGE2TEXT,SPEECH2TEXT,TTS,TEXT RE-RANK",
             "status": "1",
             "rank": "985",
             "llm": []

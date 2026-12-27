@@ -22,7 +22,7 @@ from tests.support.resource_journal import ResourceJournal
 pytestmark = pytest.mark.integration
 
 
-@pytest.mark.parametrize("provider", ["FunASR", "RAGcon"])
+@pytest.mark.parametrize("provider", ["FunASR", "RAGcon", "OpenAI-API-Compatible"])
 def test_remote_discovery_probe_and_persisted_transcription(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, provider: str, tmp_path: Path) -> None:
     client, owner, engine, _ = http
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
@@ -54,7 +54,7 @@ def test_remote_discovery_probe_and_persisted_transcription(http: tuple[Any, ...
             data = self.rfile.read(int(self.headers["Content-Length"]))
             if self.path == "/relay/v1/audio/transcriptions":
                 assert asr_id.encode() in data and b'name="file"' in data and b"RIFF" in data
-                if local and b"RIFFfixture" in data:
+                if provider in {"FunASR", "OpenAI-API-Compatible"} and b"RIFFfixture" in data:
                     for field, value in [("language", "zh"), ("timestamps", "false"), ("offset", "0")]:
                         assert f'name="{field}"\r\n\r\n{value}\r\n'.encode() in data
                 self.reply({"text": "  Recorded  "})
@@ -81,6 +81,8 @@ def test_remote_discovery_probe_and_persisted_transcription(http: tuple[Any, ...
                     self.reply({"object": "list", "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.5]}], "usage": {"total_tokens": 1}})
                 case "/relay/v1/audio/speech":
                     assert payload["model"] == "tts-1" and payload["input"]
+                    if provider == "OpenAI-API-Compatible":
+                        assert payload["voice"] == "alloy" and payload["stream"] is False
                     self.reply(b"ID3fixture")
                 case _:
                     raise AssertionError(self.path)
@@ -113,9 +115,9 @@ def test_remote_discovery_probe_and_persisted_transcription(http: tuple[Any, ...
             recording = tmp_path / "test.wav"
             ResourceJournal("owned-speech-provider").event("reserve-file", path=str(recording))
             recording.write_bytes(b"RIFFfixture")
-            options = {"params": {"language": "zh", "timestamps": False, "offset": 0}} if local else {}
+            options = {"params": {"language": "zh", "timestamps": False, "offset": 0}} if provider in {"OpenAI-API-Compatible", "FunASR"} else {}
             assert adapter.transcription(str(recording), **options)[0] == "Recorded"
-            if local:
+            if provider in {"OpenAI-API-Compatible", "FunASR"}:
                 with pytest.raises(ValueError, match="Reserved"):
                     adapter.transcription(recording, params={"file": "foreign.wav"})
                 recording.write_bytes(b"")
@@ -189,8 +191,10 @@ def test_gpustack_speech_roundtrip_uses_the_registered_endpoint(http: tuple[Any,
         assert len(recordings) == 3 and b"RIFF-input" in recordings[-1]
 
 
-def test_xinference_transcription_omits_unspecified_temperature(tmp_path: Path) -> None:
-    from core.llm import Seq2txtModel
+def test_xinference_transcription_omits_unspecified_temperature(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    client, owner, engine, _ = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    use_owned_provider_probe(monkeypatch, ResourceJournal("owned-xinference-probe"))
 
     fields: list[bytes] = []
 
@@ -201,10 +205,12 @@ def test_xinference_transcription_omits_unspecified_temperature(tmp_path: Path) 
         def do_POST(self) -> None:
             data = self.rfile.read(int(self.headers["Content-Length"]))
             assert self.path == "/gateway/v1/audio/transcriptions" and "multipart/form-data" in self.headers["Content-Type"]
-            assert b'name="file"; filename="test.wav"' in data and b"RIFFsample" in data
-            for name, value in [("model", "whisper"), ("prompt", "hint"), ("language", "zh"), ("response_format", "json")]:
+            assert b'name="file"; filename="' in data and b"RIFF" in data
+            if fields:
+                assert b'name="file"; filename="test.wav"' in data and b"RIFFsample" in data and b'name="prompt"\r\n\r\nhint' in data
+            for name, value in [("model", "whisper"), ("language", "zh"), ("response_format", "json")]:
                 assert f'name="{name}"\r\n\r\n{value}\r\n'.encode() in data
-            if not fields and b'name="temperature"' in data:
+            if len(fields) < 2 and b'name="temperature"' in data:
                 self.send_error(422)
                 return
             fields.append(data)
@@ -217,7 +223,21 @@ def test_xinference_transcription_omits_unspecified_temperature(tmp_path: Path) 
     ResourceJournal("Xinference transcription").event("reserve-file", path=str(recording))
     recording.write_bytes(b"RIFFsample")
     with registered_provider(Supplier, "xinference-transcription") as origin:
-        adapter = Seq2txtModel["Xinference"](key=None, model_name="whisper", base_url=origin + "/gateway")
+        settings_payload = {
+            "api_key": "",
+            "base_url": origin + "/gateway",
+            "model_ids": [],
+            "instance_name": "local-speech",
+            "custom_model": {"model_name": "whisper", "model_types": ["speech2text"], "max_tokens": 0},
+        }
+        saved = client.post("/api/v1/providers/Xinference/instances", json=settings_payload)
+        assert saved.status_code == 200, saved.text
+        with Session(engine) as reader:
+            assert reader.scalars(select(TenantModelInstance.base_url)).one() == origin + "/gateway"
+            model_id = reader.scalars(select(TenantModel.id)).one()
+            config = get_model_config_by_id(reader, model_id, tenant_id=owner, model_type="speech2text")
+            adapter = TenantLLMService.model_instance(reader, owner, config)
+            assert adapter.base_url == origin + "/gateway/v1"
         assert adapter.transcription(str(recording), prompt="hint")[0] == "recorded"
         assert adapter.transcription(str(recording), prompt="hint", temperature=0.0)[0] == "recorded"
-        assert len(fields) == 2 and b'name="temperature"' not in fields[0] and b'name="temperature"\r\n\r\n0.0\r\n' in fields[1]
+        assert len(fields) == 3 and all(b'name="temperature"' not in part for part in fields[:2]) and b'name="temperature"\r\n\r\n0.0\r\n' in fields[2]
