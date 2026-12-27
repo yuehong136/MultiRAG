@@ -179,6 +179,13 @@ class CompilationIndex:
         for keys in batched((k for m in manifests for k in m.get("parts", [])), 256):
             self.store.get_client().delete(self.collection, filter=self._filter(list(keys)), consistency_level="Strong")
 
+    def remove_verified(self, manifests: list[Row]) -> None:
+        self.remove(manifests)
+        for keys in batched((k for m in manifests for k in m.get("parts", [])), 256):
+            result = self.store.get_client().query(self.collection, filter=self._filter(list(keys)), output_fields=["count(*)"], consistency_level="Strong")
+            if result[0]["count(*)"]:
+                raise RuntimeError("Incomplete Milvus compilation cleanup")
+
     def rank(self, manifests: list[Row], vector: list[float | int], limit: int, threshold: float = -1.0) -> list[Row]:
         """Search only heads from the active snapshot, before top-k selection."""
         field = f"q_{len(vector)}_vec"

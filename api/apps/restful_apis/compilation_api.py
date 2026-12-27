@@ -14,7 +14,8 @@ from sqlalchemy.orm import load_only
 from api.apps.restful_apis.file_commit_api import CommitRoute, success
 from api.db.db_models import CompilationRow as Row
 from api.db.db_models import Document, Knowledgebase, Task, get_async_db
-from api.db.services.compilation_service import dataset, document_mark, page_payload, page_version
+from api.db.services.compilation_service import can_write_dataset, dataset, document_mark, page_payload, page_version
+from api.db.services.compiled_skill_service import delete_skills
 from api.db.services.file_commit_service import CommitError
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
 from api.utils.api_utils import async_current_tenant_id
@@ -111,11 +112,33 @@ async def _live_skills(kb: Knowledgebase, user: User, db: DB, root: Data) -> boo
     return current.keys() == ids and (not marks or marks == current)
 
 
+async def _skill_content(db: DB, kb: Knowledgebase, user: User, root: Data, manifest: Data) -> Data | None:
+    try:
+        row = (await _read(kb, [manifest]))[0]
+    except KeyError as error:
+        # A concurrent edit may have retired the selected immutable parts
+        # between reading their SQL manifest and loading the body.
+        if root != await _skill_root(kb, db):
+            return None
+        raise CommitError(503, "Compiled skill data unavailable") from error
+    return row if await _live_skills(kb, user, db, root) else None
+
+
 @router.get("/any_skill")
 async def has_skill(db: DB, kb: Read, user: User, response: Response) -> Data:
     response.headers["Cache-Control"] = "private, no-store"
     root = await _skill_root(kb, db)
     return success({"has": bool(root and await _live_skills(kb, user, db, root))})
+
+
+@router.delete("/skills")
+async def clear_skills(db: DB, kb: Write) -> Data:
+    return success({"deleted": await delete_skills(db, kb, None)})
+
+
+@router.delete("/skills/{skill_kwd:path}")
+async def delete_skill_page(db: DB, kb: Write, skill_kwd: str) -> Data:
+    return success({"deleted": await delete_skills(db, kb, skill_kwd)})
 
 
 @router.get("/skills")
@@ -124,10 +147,10 @@ async def skills(db: DB, kb: Read, user: User, response: Response) -> Data:
     root = await _skill_root(kb, db)
     if not root:
         return success(None)
-    row = (await _read(kb, [root]))[0]
-    if not await _live_skills(kb, user, db, root):
+    row = await _skill_content(db, kb, user, root, root)
+    if not row:
         return success(None)
-    return success({**{k: row[k] for k in ("id", "kb_id", "doc_id", "compile_kwd")}, "skill_with_weight": json.loads(row["skill_with_weight"])})
+    return success({**{k: row[k] for k in ("id", "kb_id", "doc_id", "compile_kwd")}, "skill_with_weight": json.loads(row["skill_with_weight"]), "can_delete": await can_write_dataset(db, kb.id, user)})
 
 
 @router.get("/skills/{skill_kwd:path}")
@@ -137,8 +160,8 @@ async def skill(db: DB, kb: Read, skill_kwd: str, user: User, response: Response
     found = await db.scalar(select(Row.payload).where(*_scope(kb), Row.domain == "skill", Row.kind == "skill", Row.payload["skill_kwd"].astext == skill_kwd))
     if not root or not found:
         return success(None)
-    row = (await _read(kb, [found]))[0]
-    if not await _live_skills(kb, user, db, root):
+    row = await _skill_content(db, kb, user, root, found)
+    if not row:
         return success(None)
     return success({k: row[k] for k in ("id", "kb_id", "doc_id", "compile_kwd", "skill_kwd", "depth_int", "children_kwd", "source_doc_ids", "md_with_weight")})
 

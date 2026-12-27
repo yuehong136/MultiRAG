@@ -1,0 +1,152 @@
+"""Authenticated browser checks for compiled skill navigation and deletion."""
+
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+import pytest
+from playwright.sync_api import Page, expect, sync_playwright
+from sqlalchemy import update
+from sqlalchemy.orm import Session, sessionmaker
+
+from api import apps
+from api.db.db_models import Knowledgebase, Task
+from scripts.acceptance.api import ProductAPI
+from scripts.acceptance.browser import WebAcceptance
+from scripts.acceptance.evidence import Evidence
+from tests.support.compiled_skills import compiled_skills as compiled_skills
+from tests.support.compiled_skills import published_skills, skill_parts
+from tests.support.dataset_search_http import search_api as search_api
+from tests.support.product_acceptance import product_web_server
+from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
+
+
+def _progress(env: dict[str, Any], value: float) -> None:
+    with env["engine"].begin() as db:
+        assert db.execute(update(Task).where(Task.id == env["task"]).values(progress=value)).rowcount == 1
+
+
+def _narrow(page: Page, view: WebAcceptance, env: dict[str, Any]) -> None:
+    _progress(env, 0.5)
+    view._navigate(page, f"/knowledge/{env['dataset']}/compilation")
+    page.get_by_role("button", name="技能", exact=True).click()
+    remove = page.get_by_role("button", name="删除 root/北 #1", exact=True)
+    expect(remove).to_be_disabled()
+    expect(page.get_by_role("button", name="删除全部技能页面")).to_be_disabled()
+    search = page.get_by_role("searchbox", name="查找技能页面")
+    search.fill("UNRELATED")
+    expect(page.get_by_role("button", name="alternate", exact=True)).to_be_hidden()
+    item = page.get_by_role("button", name="unrelated-name", exact=True)
+    item.press("Enter")
+    expect(item).to_have_attribute("aria-current", "page")
+    expect(page.locator("article")).to_contain_text("unrelated-name preview")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    view._screenshot(page, "filtered", "dark", (390, 844), status="Running build, matching path and selected leaf")
+    _progress(env, 1)
+    page.get_by_role("button", name="刷新", exact=True).click()
+    expect(remove).to_be_enabled()
+    remove.click()
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_contain_text("root/北 #1")
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    expect(item).to_have_attribute("aria-current", "page")
+    page.get_by_role("button", name="百科", exact=True).click()
+    expect(page.get_by_role("button", name="Overview", exact=True)).to_be_visible()
+    page.get_by_role("button", name="技能", exact=True).click()
+    expect(search).to_have_value("")
+    expect(page.locator("article")).to_have_count(0)
+
+
+def _delete(page: Page, view: WebAcceptance, env: dict[str, Any], errors: list[str]) -> None:
+    kb_id = env["dataset"]
+    view._navigate(page, f"/knowledge/{kb_id}/compilation")
+    page.get_by_role("button", name="Skills", exact=True).click()
+    leaf = page.get_by_role("button", name="unrelated-name", exact=True)
+    leaf.click()
+    expect(page.locator("article")).to_contain_text("unrelated-name preview")
+    split = page.get_by_role("separator", name="Resize the page list")
+    expect(split).to_be_visible()
+    start = split.get_attribute("aria-valuenow")
+    split.press("ArrowRight")
+    assert start
+    expect(split).not_to_have_attribute("aria-valuenow", start)
+    view._screenshot(page, "reading", "light", (1400, 960), status="Directory and read-only Markdown, keyboard-adjusted width")
+    page.get_by_role("button", name="Delete root/北 #1", exact=True).click()
+    dialog = page.get_by_role("alertdialog")
+    confirm = dialog.get_by_role("button", name="Delete", exact=True)
+    expect(dialog).to_contain_text("nested")
+    # A compiler wins the dataset lock after confirmation was opened.
+    _progress(env, 0.25)
+    with page.expect_response(lambda r: r.request.method == "DELETE") as blocked:
+        confirm.click()
+    assert blocked.value.status == 409
+    assert errors == ["HTTP 409: " + urlsplit(blocked.value.url).path], errors
+    errors.pop()
+    expect(dialog.get_by_role("alert")).to_be_visible()
+    assert len(published_skills(env)) == 6
+    view._screenshot(page, "conflict", "light", (1400, 960), status="Concurrent compile rejected, retry available")
+    _progress(env, 1)
+    with page.expect_response(lambda r: r.request.method == "DELETE") as deleted:
+        confirm.click()
+    assert deleted.value.status == 200 and deleted.value.json()["data"] == {"deleted": 2}
+    expect(dialog).to_be_hidden()
+    expect(page.get_by_role("heading", name="Skill pages (3)")).to_be_focused()
+    expect(leaf).to_have_count(0)
+    expect(page.locator("article")).to_have_count(0)
+    sibling = page.get_by_role("button", name="root/北 #1-more", exact=True)
+    expect(sibling).to_be_visible()
+    current = published_skills(env)
+    assert len(current) == 4 and skill_parts(env) == {part for row in current for part in row["parts"]}
+    # Imported trees may outlive their job ID.
+    with env["engine"].begin() as db:
+        db.execute(update(Knowledgebase).where(Knowledgebase.id == kb_id).values(skill_task_id=None))
+    page.reload(wait_until="networkidle")
+    page.get_by_role("button", name="Skills", exact=True).click()
+    expect(page.get_by_role("button", name="Delete results", exact=True)).to_have_count(0)
+    page.get_by_role("button", name="Delete all skill pages").click()
+    with page.expect_response(lambda r: r.request.method == "DELETE") as cleared:
+        confirm.click()
+    assert cleared.value.status == 200 and cleared.value.json()["data"] == {"deleted": 4}
+    expect(dialog).to_be_hidden()
+    expect(page.get_by_role("heading", name="Skill pages (0)")).to_be_focused()
+    expect(page.get_by_text("No results yet.", exact=True)).to_be_visible()
+    assert not published_skills(env) and not published_skills(env, "skill_retired") and not skill_parts(env)
+    with Session(env["engine"]) as db:
+        dataset = db.get(Knowledgebase, kb_id)
+        assert dataset and dataset.skill_task_id is None and dataset.skill_task_finish_at is None
+
+
+def test_browse_and_delete_compiled_skills(compiled_skills: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = compiled_skills
+    monkeypatch.setattr(apps, "SessionLocal", sessionmaker(env["engine"], expire_on_commit=False))
+    client = ProductAPI(env["base"], env["jwt"], env["dataset"])
+    report = Evidence(Path(env["record_path"]).parent / "compiled-skills", mode="full")
+    report.metadata.update(dataset=env["dataset"], limits=["Published fixture. No inference or compilation worker."])
+    report.secrets.append(env["jwt"])
+    report.save()
+    deletes: list[str] = []
+    try:
+        with product_web_server(env["base"], report) as web, sync_playwright() as playwright, playwright.chromium.launch(headless=True) as browser:
+            view = WebAcceptance(client, report, web, lambda: None)
+            for theme, size, locale in [("dark", (390, 844), "zh-CN"), ("light", (1400, 960), "en-US")]:
+                errors: list[str] = []
+                with view._context(browser, theme, size, errors) as context:
+                    context.add_init_script(f"localStorage.setItem('i18n_language', '{locale}');")
+                    context.route("https://fonts.googleapis.com/**", lambda route: route.fulfill(status=200, content_type="text/css", body=""))
+                    page = context.new_page()
+                    view._observe(page, errors, [])
+                    page.on("request", lambda req: deletes.append(unquote(urlsplit(req.url).path)) if req.method == "DELETE" else None)
+                    if theme == "dark":
+                        _narrow(page, view, env)
+                        assert not deletes
+                    else:
+                        _delete(page, view, env, errors)
+        endpoint = f"/api/v1/datasets/{env['dataset']}/skills"
+        assert deletes == [endpoint + "/root/北 #1", endpoint + "/root/北 #1", endpoint]
+        report.metadata.update(delete_paths=deletes)
+        report.contact_sheets()
+        report.completed = True
+        report.save()
+    finally:
+        client.session.close()
