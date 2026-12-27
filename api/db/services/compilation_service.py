@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from api.db.db_models import CompilationRow, CompilationVersion, Document, Knowledgebase, UserTenant
+from api.db.services import wiki_sources
 from api.db.services.knowledgebase_service import KnowledgebaseService
 
 Row = dict[str, Any]
@@ -82,21 +83,24 @@ def public_version(version: CompilationVersion, *, detail: bool = False) -> Row:
     }
 
 
-def detach_compilation(db: Session, tenant: str, kb_id: str, document_id: str) -> list[Row]:
-    """Invalidate all stages of a derived dataset and only this document's graphs.
+def detach_compilation(db: Session, tenant: str, kb_id: str, document_id: str, *, has_wiki: bool = True) -> list[Row]:
+    """Invalidate dependent builds and remove only the affected Wiki sources.
 
     The source row and its dataset are already locked. Reusing a plan or a
     draft after any of its inputs disappears would reintroduce stale content.
     """
     row = cast(Table, CompilationRow.__table__)
     scope = (row.c.tenant_id == tenant, row.c.kb_id == kb_id)
-    linked = select(row.c.domain).where(*scope, row.c.domain.in_(("artifact", "skill")), or_(row.c.doc_id == document_id, row.c.payload["input_document_ids"].contains([document_id])))
+    linked = select(row.c.domain).where(*scope, row.c.domain == "skill", or_(row.c.doc_id == document_id, row.c.payload["input_document_ids"].contains([document_id])))
     # Retire summaries that include this document with its graph. Unaffected
     # leaves remain readable even when their former parent is retired.
     ancestors = and_(row.c.domain == "structure", row.c.kind == "dataset_nav", row.c.payload["doc_ids_kwd"].contains([document_id]))
     methods = and_(row.c.domain.in_(("method", "structure_kb")), row.c.payload["input_document_ids"].contains([document_id]))
     stmt = delete(row).where(*scope, or_(methods, ancestors, and_(row.c.domain.in_(("structure", "raptor")), row.c.doc_id == document_id), row.c.domain.in_(linked))).returning(row)
-    return [dict(item) for item in db.execute(stmt).mappings().all()]
+    retired = [dict(item) for item in db.execute(stmt).mappings().all()]
+    if has_wiki:
+        retired.extend(wiki_sources.detach(db, tenant, kb_id, document_id))
+    return retired
 
 
 def restore_compilation(db: Session, kb: Knowledgebase, document_id: str, retired: list[Row]) -> None:
@@ -120,6 +124,9 @@ def restore_compilation(db: Session, kb: Knowledgebase, document_id: str, retire
 
         if not all(owned(r) for r in rows):
             raise ValueError("Mismatched compilation recovery scope")
+        if domain == "artifact" and "_after" in rows[0]:
+            wiki_sources.restore(db, kb.tenant_id, kb.id, rows)
+            continue
         query = select(row.c.id).where(row.c.tenant_id == kb.tenant_id, row.c.kb_id == kb.id, row.c.domain == domain)
         if domain in {"method", "structure_kb"}:
             query = query.where(row.c.id.in_([r["id"] for r in rows]))

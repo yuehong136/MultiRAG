@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -202,11 +203,15 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
     index = CompilationIndex(tenant, kb_id, kb.name)
     old_manifests = list(db.scalars(select(CompilationRow.payload).where(*scope)))
     previous = {row["id"]: row for row in index.read([r for r in old_manifests if r["compile_kwd"] == "artifact_page"])}
+    if domain == "artifact":
+        wiki_sources.stamp(rows, ids)
     manifest = index.write(rows)
     try:
         if has_canceled(current.id):
             raise TaskCanceledException("Compilation cancelled during publication")
         db.execute(delete(CompilationRow).where(*scope))
+        if domain == "artifact":
+            wiki_sources.stage(db, tenant, kb_id, old_manifests)
         if domain != "structure":
             # Keep one input receipt per published dataset, even for sources
             # which produced no entities or wiki pages.
@@ -227,4 +232,10 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
         if not visible or visible == old_manifests or not any(entry in visible for entry in manifest):
             index.remove(manifest)
         raise
-    index.remove(old_manifests)
+    if domain == "artifact":
+        try:
+            wiki_sources.drain(db, index)
+        except Exception:
+            logging.warning("Wiki published. Retired parts await cleanup for dataset %s", kb_id, exc_info=True)
+    else:
+        index.remove(old_manifests)

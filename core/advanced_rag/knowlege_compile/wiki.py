@@ -3168,6 +3168,8 @@ async def _wiki_persist_draft(
         "doc_id": str(kb_id),
         "compile_kwd": WIKI_DRAFT_COMPILE_KWD,
         "artifact_slug_kwd": slug,
+        "source_doc_ids": page.get("source_doc_ids", []),
+        "source_chunk_ids": page.get("source_chunk_ids", []),
         "source_id": [str(kb_id)],
         "input_hash_kwd": plan_input_hash,
         "content_with_weight": content_with_weight,
