@@ -11,7 +11,7 @@ from typing import Any, SupportsFloat
 import numpy as np
 
 from api.db.db_models import async_db_connection, db_connection
-from common.constants import PAGERANK_FLD, TAG_FLD
+from common.constants import DEFAULT_FUSION_WEIGHTS, PAGERANK_FLD, TAG_FLD
 from common.doc_store.doc_store_base import (
     EXACT_SCORE_NO_VECTOR,
     DocStoreConnection,
@@ -96,7 +96,7 @@ def _mode_weights(search_mode: dict[str, Any] | None) -> tuple[str, float, float
     if mode == "hybrid":
         sparse, dense = float(params.get("weight_sparse", 0.3)), float(params.get("weight_dense", 0.7))
     elif mode == "fusion":
-        parts = params.get("weights", "0.05,0.95").split(",")
+        parts = params.get("weights", DEFAULT_FUSION_WEIGHTS).split(",")
         if len(parts) != 2:
             raise ValueError("Fusion weights must contain lexical and vector values")
         sparse, dense = (float(part) for part in parts)

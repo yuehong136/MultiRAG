@@ -1,6 +1,9 @@
 import os
 from enum import Enum, IntEnum, StrEnum
 
+# Lexical and dense candidate scores, before the caller-specific reranker.
+DEFAULT_FUSION_WEIGHTS = "0.001,1"
+
 SERVICE_CONF = "service_conf.yaml"
 MULTI_RAG_SERVICE_NAME = "multirag"
 SANDBOX_ARTIFACT_BUCKET = os.environ.get("SANDBOX_ARTIFACT_BUCKET", "sandbox-artifacts")

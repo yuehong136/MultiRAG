@@ -8,6 +8,7 @@ from pydantic import BaseModel, Discriminator, Field, field_validator, model_val
 
 from api.db.model_contract import ModelID
 from api.utils.reference_metadata import ReferenceMetadata
+from common.constants import DEFAULT_FUSION_WEIGHTS
 
 
 class SparseSearchMode(BaseModel):
@@ -36,7 +37,7 @@ class HybridSearchMode(BaseModel):
 
 class FusionSearchMode(BaseModel):
     type: Literal["fusion"] = "fusion"
-    weights: str = Field(default="0.05,0.95", description="Comma-separated sparse,dense weights; finite and nonnegative, with a positive sum. Normalized before retrieval.")
+    weights: str = Field(default=DEFAULT_FUSION_WEIGHTS, description="Comma-separated sparse,dense weights; finite and nonnegative, with a positive sum. Normalized before retrieval.")
 
     @model_validator(mode="after")
     def validate_weights(self) -> "FusionSearchMode":

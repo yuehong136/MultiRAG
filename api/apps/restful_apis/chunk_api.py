@@ -30,7 +30,7 @@ from api.utils.image_utils import read_chunk_image, replace_chunk_image, store_c
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
 from api.utils.reference_metadata import ReferenceMetadata, enrich_reference_metadata, resolve_reference_metadata_preferences
 from common import settings
-from common.constants import LLMType, ParserType, RetCode
+from common.constants import DEFAULT_FUSION_WEIGHTS, LLMType, ParserType, RetCode
 from common.metadata_utils import apply_meta_data_filter, convert_conditions
 from common.string_utils import is_content_empty, remove_redundant_spaces
 from common.tag_feature_utils import validate_tag_features
@@ -645,7 +645,7 @@ class HybridSearchMode(BaseModel):
 
 class FusionSearchMode(BaseModel):
     type: Literal["fusion"] = "fusion"
-    weights: str = Field(default="0.05,0.95")
+    weights: str = Field(default=DEFAULT_FUSION_WEIGHTS)
 
     @model_validator(mode="after")
     def validate_weights_format(self) -> FusionSearchMode:

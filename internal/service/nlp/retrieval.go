@@ -541,7 +541,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 			fusionExpr := &types.FusionExpr{
 				Method:       "weighted_sum",
 				TopN:         topk,
-				FusionParams: map[string]interface{}{"weights": "0.05,0.95"},
+				FusionParams: map[string]interface{}{"weights": "0.001,1"},
 			}
 
 			// Build source with vector column for ES
