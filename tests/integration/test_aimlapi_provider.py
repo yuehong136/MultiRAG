@@ -1,5 +1,6 @@
 """AIMLAPI inventory → selected verification → SQL reload → real SDK requests."""
 
+import asyncio
 import json
 from http.server import BaseHTTPRequestHandler
 from typing import Any
@@ -15,6 +16,7 @@ from api.db.services import provider_verification
 from api.db.services.tenant_llm_service import TenantLLMService
 from common import settings
 from common.app_config import get_factory_llm_infos
+from core.llm import ChatModel, CvModel
 from tests.support.provider_instances import REAL_VERIFY_MODEL, registered_provider
 from tests.support.provider_instances import http as http
 from tests.support.provider_instances import owned_engine as owned_engine
@@ -53,12 +55,16 @@ def test_aimlapi_selected_models_are_tenant_bound_across_pages(http: tuple[Any, 
             self.wfile.write(json.dumps({"error": "private fixture-token"} if denied else value).encode())
 
         def do_GET(self) -> None:
+            assert self.headers.get("X-AIMLAPI-Source") == "agent/team"
+            assert self.headers.get("X-AIMLAPI-Partner-ID") == "fixture-partner"
             requests.append((self.path, "", self.headers.get("Authorization") == "Bearer fixture-token"))
             self.reply({"data": rows})
 
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             name = body["model"]
+            assert self.headers.get("X-AIMLAPI-Source") == "agent/team"
+            assert self.headers.get("X-AIMLAPI-Partner-ID") == "fixture-partner"
             requests.append((self.path, name, self.headers.get("Authorization") == "Bearer fixture-token"))
             if self.path.endswith("/embeddings"):
                 vectors = [{"index": i, "object": "embedding", "embedding": [float(i), 2.0]} for i in reversed(range(len(body["input"])))]
@@ -77,6 +83,9 @@ def test_aimlapi_selected_models_are_tenant_bound_across_pages(http: tuple[Any, 
 
     with registered_provider(Supplier, "aimlapi-model-inventory") as target:
         url = target + "/app/v1"
+        monkeypatch.setenv("AIMLAPI_API_URL", url)
+        monkeypatch.setenv("AIMLAPI_SOURCE", "agent/team")
+        monkeypatch.setenv("AIMLAPI_PARTNER_ID", "fixture-partner")
         payload = {"api_key": "fixture-token", "base_url": url}
         assert client.post(discovery, json={**payload, "api_key": ""}).status_code >= 400
         assert requests == []
@@ -121,6 +130,22 @@ def test_aimlapi_selected_models_are_tenant_bound_across_pages(http: tuple[Any, 
             finally:
                 embedding.client.close()
             assert len(requests) == 7 and requests[-1] == checked[1]
+
+        async def verify_clients() -> None:
+            for registry in (ChatModel, CvModel):
+                driver = registry[provider]("fixture-token", chat, base_url=url)
+                try:
+                    response = await driver.async_client.chat.completions.create(model=chat, messages=[{"role": "user", "content": "test"}])
+                    assert response.choices[0].message.content == "confirmed"
+                    if registry is CvModel:
+                        response = driver.client.chat.completions.create(model=chat, messages=[{"role": "user", "content": "test"}])
+                        assert response.choices[0].message.content == "confirmed"
+                finally:
+                    driver.client.close()
+                    await driver.async_client.close()
+
+        asyncio.run(verify_clients())
+        assert requests[7:] == [checked[0]] * 3
         denied = True
         failure = client.post(discovery, json=payload)
         assert failure.status_code == 502 and "fixture-token" not in failure.text and "private" not in failure.text

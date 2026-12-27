@@ -58,6 +58,8 @@ def test_aimlapi_device_grants_are_tenant_bound_and_single_use(http: tuple[Any, 
         def do_POST(self) -> None:
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             assert "Authorization" not in self.headers
+            assert self.headers.get("X-AIMLAPI-Source") == "agent/team+dev"
+            assert self.headers.get("X-AIMLAPI-Partner-ID") == "fixture-partner"
             sent.append(self.path)
             if mode == "redirect":
                 self.send_response(307)
@@ -94,7 +96,7 @@ def test_aimlapi_device_grants_are_tenant_bound_and_single_use(http: tuple[Any, 
         assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
         assert response.json()["data"] == {
             "request_id": grant,
-            "verification_uri": "https://aimlapi.com/agent/authorize?request=" + grant,
+            "verification_uri": "https://aimlapi.com/agent/authorize?request=" + grant + "&source=agent%2Fteam%2Bdev",
             "interval": 2,
             "expires_in": 120,
             "requested_usd_limit_minor": 1250,
@@ -119,9 +121,11 @@ def test_aimlapi_device_grants_are_tenant_bound_and_single_use(http: tuple[Any, 
                 denied = client.post(path, json=body)
                 assert denied.status_code in (401, 403) and denied.headers["cache-control"] == "no-store"
             assert client.post(start, headers=auth, json={}).json()["data"] == {"status": "disabled"}
+            monkeypatch.setenv("AIMLAPI_SOURCE", "agent/team+dev")
             monkeypatch.setenv("AIMLAPI_PARTNER_ID", "fixture-partner")
             monkeypatch.setenv("AIMLAPI_VERIFICATION_BASE_URL", "  ")
             for env, value in (
+                ("AIMLAPI_SOURCE", "a\ninvalid"),
                 ("AIMLAPI_APP_URL", "/"),
                 ("AIMLAPI_VERIFICATION_BASE_URL", "/"),
                 ("AIMLAPI_APP_URL", "http://untrusted.invalid"),
@@ -138,6 +142,9 @@ def test_aimlapi_device_grants_are_tenant_bound_and_single_use(http: tuple[Any, 
             assert client.post(poll, json={"request_id": grant}, headers=foreign).status_code == 400
             with monkeypatch.context() as patch:
                 patch.setenv("AIMLAPI_PARTNER_ID", "changed")
+                assert client.post(poll, json={"request_id": grant}, headers=auth).status_code == 400
+            with monkeypatch.context() as patch:
+                patch.setenv("AIMLAPI_SOURCE", "changed")
                 assert client.post(poll, json={"request_id": grant}, headers=auth).status_code == 400
             assert len(sent) == 1
             assert client.post(start, json={}, headers=foreign).status_code == 400

@@ -38,6 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
 
 from api.utils.file_utils import get_home_cache_dir
 from common import settings
+from common.aimlapi_utils import model_client_options
 from common.exceptions import ModelException
 from common.token_utils import chat_tokens_from_response, cohere_meta_tokens, num_tokens_from_string, total_token_count_from_response, truncate
 from common.url_utils import append_path_segment, ensure_api_version
@@ -323,7 +324,8 @@ class OpenAIEmbed(Base):
     def __init__(self, key: str | None, model_name: str = "text-embedding-ada-002", base_url: str | None = "https://api.openai.com/v1") -> None:
         if not base_url:
             base_url = "https://api.openai.com/v1"
-        self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url))
+        options = model_client_options(base_url) if self._FACTORY_NAME == "aimlapi.com" else {}
+        self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url), **options)
         self.model_name = model_name
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
