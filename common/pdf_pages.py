@@ -33,3 +33,13 @@ def normalize_pdf_pages(raw: object) -> list[list[int]]:
         else:
             merged.append([start, end])
     return merged
+
+
+def pdf_page_windows(pages: object, first: int, stop: int) -> list[tuple[int, int]]:
+    """Intersect the inclusive selection with a zero-based, half-open worker slice."""
+    ranges = normalize_pdf_pages(pages)
+    if first >= stop:
+        return []
+    if not ranges:
+        return [(first, stop)]
+    return [(max(first, start - 1), min(stop, end)) for start, end in ranges if end > first and start <= stop]

@@ -256,3 +256,22 @@ def test_pipeline_patch_rejects_fields_outside_the_authorized_definition(bad: di
 def test_document_node_keys_do_not_relax_global_schema(config: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         DocumentUpdatePatch.model_validate({"pipeline_id": FLOW, "parser_config": config})
+
+
+def test_page_overrides_normalize_without_mutating_source_or_legacy_task_slices() -> None:
+    from api.utils.document_pipeline_validation import merge_pipeline_parameters, pipeline_defaults
+
+    graph = definition()
+    setups = graph["components"]["Parser"]["obj"]["params"]["setups"]
+    setups["pdf"] = {"pages": [[3, 4], [1, 2]], "output_format": "json"}
+    untouched = copy.deepcopy(graph)
+    previous = pipeline_defaults(graph)
+    assert previous["Parser"]["pdf"]["pages"] == [[1, 4]]
+    patch = {"Parser": {"pdf": {"pages": [[4, 4], [1, 2]]}, "doc": {"pages": [[3, 7], [1, 3]]}}, "pages": [[1, 2], [2, 4]]}
+    config = merge_pipeline_parameters(graph, patch, previous)
+    assert config["pages"] == patch["pages"] and config["Parser"]["doc"]["pages"] == [[1, 7]]
+    assert config["Parser"]["pdf"] == {"pages": [[1, 2], [4, 4]], "output_format": "json"}
+    assert merge_pipeline_parameters(graph, {"Parser": {"pdf": {"pages": []}}}, config)["Parser"]["pdf"]["pages"] == []
+    with pytest.raises(ValueError, match="pages"):
+        merge_pipeline_parameters(graph, {"Parser": {"pdf": {"pages": [[1, 2], [0, 1]]}}}, previous)
+    assert graph == untouched and previous["Parser"]["pdf"]["pages"] == [[1, 4]]

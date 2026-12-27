@@ -5,6 +5,8 @@ import re
 from functools import cache
 from typing import Any
 
+from common.pdf_pages import normalize_pdf_pages
+
 
 @cache
 def global_parser_keys() -> frozenset[str]:
@@ -33,6 +35,10 @@ def pipeline_node_parameters(component: str, params: dict[str, Any]) -> dict[str
         if not isinstance(setups, dict):
             raise ValueError("Parser setups must be an object.")
         current = {**setups, **current}
+    if component == "Parser":
+        for family, setup in current.items():
+            if isinstance(setup, dict) and setup.get("pages") is not None:
+                current[family] = {**setup, "pages": normalize_pdf_pages(setup["pages"])}
     return current
 
 

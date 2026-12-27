@@ -43,6 +43,7 @@ from common import settings
 from common.constants import MAXIMUM_PAGE_NUMBER
 from common.deepdoc_config import get_deepdoc_config
 from common.file_utils import get_project_base_directory
+from common.pdf_pages import pdf_page_windows
 from core.nlp import rag_tokenizer
 from core.prompts.generator import vision_llm_describe_prompt
 from deepdoc.parser.utils import extract_pdf_outlines
@@ -1850,7 +1851,9 @@ class RAGFlowPdfParser:
         tbls = self._extract_table_figure(need_image, zoomin, return_html, False)
         return self.__filterout_scraps(deepcopy(self.boxes), zoomin), tbls
 
-    def parse_into_bboxes(self, fnm: Any, callback: Callable[..., Any] | None = None, zoomin: int | float = 3, from_page: int = 0, to_page: int = MAXIMUM_PAGE_NUMBER) -> list[dict[str, Any]]:
+    def parse_into_bboxes(
+        self, fnm: Any, callback: Callable[..., Any] | None = None, zoomin: int | float = 3, from_page: int = 0, to_page: int = MAXIMUM_PAGE_NUMBER, *, pages: list[list[int]] | None = None
+    ) -> list[dict[str, Any]]:
         """Return global 1-based pages with coordinates cumulative in the selected range.
 
         Page-local positions and ready-to-use crops survive window release. Whole
@@ -1875,16 +1878,18 @@ class RAGFlowPdfParser:
         all_boxes: list[dict[str, Any]] = []
         height_offset = 0.0
         last_progress = 0.0
-        selected_pages = effective_to_page - from_page
+        windows = pdf_page_windows(pages, from_page, effective_to_page)
+        selected_pages = sum(end - start for start, end in windows)
+        batches = ((start, min(start + batch_size, end)) for first, end in windows for start in range(first, end, batch_size))
+        completed = 0
         try:
-            for page_from in range(from_page, effective_to_page, batch_size):
-                page_to = min(page_from + batch_size, effective_to_page)
+            for page_from, page_to in batches:
 
                 def window_callback(progress: int | float, msg: str = "") -> None:
                     nonlocal last_progress
                     if callback is None:
                         return
-                    last_progress = max(last_progress, (page_from - from_page + min(1.0, max(0.0, progress)) * (page_to - page_from)) / selected_pages)
+                    last_progress = max(last_progress, (completed + min(1.0, max(0.0, progress)) * (page_to - page_from)) / selected_pages)
                     callback(last_progress, msg)
 
                 window_callback(0, f"Loading pages {page_from + 1}-{page_to}")
@@ -1898,7 +1903,9 @@ class RAGFlowPdfParser:
                 chunk_boxes = self._parse_loaded_window_into_bboxes(zoomin, callback=window_callback)
                 all_boxes.extend(self._to_global_boxes(chunk_boxes, height_offset))
                 height_offset += float(self.page_cum_height[-1])
-                window_callback(1, f"Structured: {page_to}/{effective_to_page} pages")
+                count = page_to - page_from
+                window_callback(1, f"Structured: {completed + count}/{selected_pages} pages")
+                completed += count
                 self._release_loaded_window()
         finally:
             self._release_loaded_window()
@@ -2204,11 +2211,12 @@ class RAGFlowPdfParser:
 
 
 class PlainParser:
-    def extract_pages(self, filename: str | bytes, from_page: int = 0, to_page: int = MAXIMUM_PAGE_NUMBER) -> list[tuple[int, str]]:
+    def extract_pages(self, filename: str | bytes, from_page: int = 0, to_page: int = MAXIMUM_PAGE_NUMBER, *, pages: list[list[int]] | None = None) -> list[tuple[int, str]]:
         self.pdf = pdf2_read(filename if isinstance(filename, str) else BytesIO(filename))
         self.total_page = len(self.pdf.pages)
         self.outlines = extract_pdf_outlines(filename)
-        return [(number, page.extract_text() or "") for number, page in enumerate(self.pdf.pages[from_page:to_page], start=from_page + 1)]
+        windows = pdf_page_windows(pages, from_page, min(to_page, self.total_page))
+        return [(index + 1, self.pdf.pages[index].extract_text() or "") for start, end in windows for index in range(start, end)]
 
     def __call__(self, filename: str | bytes, from_page: int = 0, to_page: int = MAXIMUM_PAGE_NUMBER, **kwargs: Any) -> tuple[list[tuple[str, str]], list[Any]]:
         pages = self.extract_pages(filename, from_page, to_page)
@@ -2230,13 +2238,17 @@ class VisionParser(RAGFlowPdfParser):
         self.vision_model = vision_model
         self.outlines = []
 
-    def __images__(self, fnm: Any, zoomin: int | float = 3, page_from: int = 0, page_to: int = MAXIMUM_PAGE_NUMBER, callback: Callable[..., Any] | None = None) -> None:
+    def __images__(
+        self, fnm: Any, zoomin: int | float = 3, page_from: int = 0, page_to: int = MAXIMUM_PAGE_NUMBER, callback: Callable[..., Any] | None = None, *, pages: list[list[int]] | None = None
+    ) -> None:
         self.page_from = page_from
         try:
             with sys.modules[LOCK_KEY_pdfplumber]:
                 with pdfplumber.open(fnm) if isinstance(fnm, str) else pdfplumber.open(BytesIO(fnm)) as pdf:
-                    self.page_images = [page.to_image(resolution=72 * zoomin).annotated for page in pdf.pages[page_from:page_to]]
                     self.total_page = len(pdf.pages)
+                    windows = pdf_page_windows(pages, max(page_from, 0), min(page_to, self.total_page))
+                    self.page_indexes = [i for start, end in windows for i in range(start, end)]
+                    self.page_images = [pdf.pages[i].to_image(resolution=72 * zoomin).annotated for i in self.page_indexes]
         except Exception:
             self.page_images = []
             self.total_page = 0
@@ -2245,7 +2257,11 @@ class VisionParser(RAGFlowPdfParser):
     def __call__(self, filename: Any, from_page: int = 0, to_page: int = MAXIMUM_PAGE_NUMBER, **kwargs: Any) -> tuple[list[tuple[str, str]], list[Any]]:
         callback = kwargs.get("callback", lambda prog, msg: None)
         zoomin = kwargs.get("zoomin", 3)
-        self.__images__(fnm=filename, zoomin=zoomin, page_from=from_page, page_to=to_page, callback=callback)
+        pages = kwargs.get("pages")
+        if pages:
+            self.__images__(fnm=filename, zoomin=zoomin, page_from=from_page, page_to=to_page, callback=callback, pages=pages)
+        else:
+            self.__images__(fnm=filename, zoomin=zoomin, page_from=from_page, page_to=to_page, callback=callback)
 
         total_pdf_pages = self.total_page
 
@@ -2264,7 +2280,7 @@ class VisionParser(RAGFlowPdfParser):
             callback(progress, message)
 
         for idx, img_binary in enumerate(self.page_images or []):
-            pdf_page_num = from_page + idx  # 0-based in the original PDF
+            pdf_page_num = self.page_indexes[idx] if pages else from_page + idx  # 0-based in the original PDF
             if pdf_page_num < start_page or pdf_page_num >= end_page:
                 continue
 
