@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"multirag/internal/common"
@@ -847,6 +848,45 @@ func (s *MemoryService) DeleteMemory(ctx context.Context, userID, memoryID strin
 	})
 }
 
+// Only the model owner may resolve private instance names. Shared readers
+// continue to see the reference stored on the memory.
+func memoryModelIDs(memories []*entity.MemoryListItem, userID string) []string {
+	ids := make([]string, 0, len(memories)*2)
+	for _, m := range memories {
+		if m.TenantID != userID {
+			continue
+		}
+		for _, binding := range []*string{m.TenantLLMID, m.TenantEmbdID} {
+			if binding != nil {
+				if id, ok := RegisteredSelector(strings.TrimSpace(*binding)); ok {
+					ids = append(ids, id)
+				}
+			}
+		}
+	}
+	return ids
+}
+
+func resolveTenantModelDisplayName(binding *string, raw string, capability entity.ModelType, labels map[string]dao.MemoryModelLabel) string {
+	fallback := strings.TrimSpace(raw)
+	if binding == nil {
+		return fallback
+	}
+	id, ok := RegisteredSelector(strings.TrimSpace(*binding))
+	if !ok {
+		return fallback
+	}
+	m, found := labels[id]
+	if !found || m.ModelType&int(capability) == 0 {
+		return fallback
+	}
+	model, instance, provider := strings.TrimSpace(m.ModelName), strings.TrimSpace(m.InstanceName), strings.TrimSpace(m.ProviderName)
+	if model == "" || instance == "" || provider == "" {
+		return fallback
+	}
+	return model + "@" + instance + "@" + provider
+}
+
 // ListMemories restricts tenant filters to active, accessible legacy memories.
 func (s *MemoryService) ListMemories(ctx context.Context, userID string, tenantIDs []string, memoryTypes []string, storageType string, keywords string, page int, pageSize int) (*ListMemoryResponse, error) {
 	scope, err := accessibleMemoryQuery(ctx, userID)
@@ -858,6 +898,10 @@ func (s *MemoryService) ListMemories(ctx context.Context, userID string, tenantI
 		return nil, err
 	}
 
+	labels, err := s.memoryDAO.ModelLabels(ctx, userID, memoryModelIDs(memories, userID))
+	if err != nil {
+		return nil, err
+	}
 	memoryList := make([]map[string]interface{}, 0, len(memories))
 	for _, m := range memories {
 		resp := formatRetDataFromMemoryListItem(m)
@@ -865,18 +909,25 @@ func (s *MemoryService) ListMemories(ctx context.Context, userID string, tenantI
 		if resp.CreateTime != nil {
 			createDateStr = formatDateToString(*resp.CreateTime)
 		}
+		visible := labels
+		if m.TenantID != userID {
+			visible = nil
+		}
 		memoryMap := map[string]interface{}{
-			"id":           resp.ID,
-			"name":         resp.Name,
-			"avatar":       resp.Avatar,
-			"tenant_id":    resp.TenantID,
-			"owner_name":   resp.OwnerName,
-			"memory_type":  resp.MemoryType,
-			"storage_type": resp.StorageType,
-			"permissions":  resp.Permissions,
-			"description":  resp.Description,
-			"create_time":  resp.CreateTime,
-			"create_date":  createDateStr,
+			"llm_id":          resolveTenantModelDisplayName(m.TenantLLMID, m.LLMID, entity.ModelTypeChat, visible),
+			"embd_id":         resolveTenantModelDisplayName(m.TenantEmbdID, m.EmbdID, entity.ModelTypeEmbedding, visible),
+			"embedding_space": fmt.Sprintf("%x", sha256.Sum256([]byte(memorySearchEmbeddingKey(&m.Memory)))),
+			"id":              resp.ID,
+			"name":            resp.Name,
+			"avatar":          resp.Avatar,
+			"tenant_id":       resp.TenantID,
+			"owner_name":      resp.OwnerName,
+			"memory_type":     resp.MemoryType,
+			"storage_type":    resp.StorageType,
+			"permissions":     resp.Permissions,
+			"description":     resp.Description,
+			"create_time":     resp.CreateTime,
+			"create_date":     createDateStr,
 		}
 		memoryList = append(memoryList, memoryMap)
 	}

@@ -48,8 +48,8 @@ type SearchDetailRow struct {
 }
 
 // ListByTenantIDs list searches by tenant IDs with pagination and filtering
-func (dao *SearchDAO) ListByTenantIDs(tenantIDs []string, userID string, page, pageSize int, orderby string, desc bool, keywords string) ([]*entity.Search, int64, error) {
-	var searches []*entity.Search
+func (dao *SearchDAO) ListByTenantIDs(tenantIDs []string, userID string, page, pageSize int, orderby string, desc bool, keywords string) ([]*entity.SearchListItem, int64, error) {
+	var searches []*entity.SearchListItem
 	var total int64
 
 	query := DB.Model(&entity.Search{}).
@@ -78,18 +78,14 @@ func (dao *SearchDAO) ListByTenantIDs(tenantIDs []string, userID string, page, p
 		return nil, 0, err
 	}
 
-	// Apply pagination
+	query = query.Select("t_ai_search.*, owner_profile.nickname, owner_profile.avatar AS tenant_avatar").
+		Joins("LEFT JOIN t_ai_users owner_profile ON owner_profile.id = t_ai_search.tenant_id AND owner_profile.status = ?", "1")
 	if page > 0 && pageSize > 0 {
-		offset := (page - 1) * pageSize
-		if err := query.Offset(offset).Limit(pageSize).Find(&searches).Error; err != nil {
-			return nil, 0, err
-		}
-	} else {
-		if err := query.Find(&searches).Error; err != nil {
-			return nil, 0, err
-		}
+		query = query.Offset((page - 1) * pageSize).Limit(pageSize)
 	}
-
+	if err := query.Scan(&searches).Error; err != nil {
+		return nil, 0, err
+	}
 	return searches, total, nil
 }
 

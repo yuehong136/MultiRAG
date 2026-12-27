@@ -69,8 +69,8 @@ func (dao *ChatDAO) GetVisibleByID(userID, chatID string) (*entity.Chat, error) 
 }
 
 // ListByTenantIDs list chats by tenant IDs with pagination and filtering
-func (dao *ChatDAO) ListByTenantIDs(tenantIDs []string, userID string, page, pageSize int, orderby string, desc bool, keywords string) ([]*entity.Chat, int64, error) {
-	var chats []*entity.Chat
+func (dao *ChatDAO) ListByTenantIDs(tenantIDs []string, userID string, page, pageSize int, orderby string, desc bool, keywords string) ([]*entity.ChatListItem, int64, error) {
+	var chats []*entity.ChatListItem
 	var total int64
 
 	query := visibleChats(userID)
@@ -96,58 +96,23 @@ func (dao *ChatDAO) ListByTenantIDs(tenantIDs []string, userID string, page, pag
 		return nil, 0, err
 	}
 
-	// Apply pagination
+	query = query.Select("t_ai_dialogs.*, owner_profile.nickname, owner_profile.avatar AS tenant_avatar").
+		Joins("LEFT JOIN t_ai_users owner_profile ON owner_profile.id = t_ai_dialogs.tenant_id AND owner_profile.status = ?", "1")
 	if page > 0 && pageSize > 0 {
-		offset := (page - 1) * pageSize
-		if err := query.Offset(offset).Limit(pageSize).Find(&chats).Error; err != nil {
-			return nil, 0, err
-		}
-	} else {
-		if err := query.Find(&chats).Error; err != nil {
-			return nil, 0, err
-		}
+		query = query.Offset((page - 1) * pageSize).Limit(pageSize)
 	}
-
+	if err := query.Scan(&chats).Error; err != nil {
+		return nil, 0, err
+	}
 	return chats, total, nil
 }
 
-// ListByOwnerIDs list chats by owner IDs with filtering (manual pagination)
-func (dao *ChatDAO) ListByOwnerIDs(ownerIDs []string, userID string, orderby string, desc bool, keywords string) ([]*entity.Chat, int64, error) {
-	var chats []*entity.Chat
-
-	// Build query with join to user table
-	query := DB.Model(&entity.Chat{}).
-		Select(`
-			t_ai_dialogs.*,
-			t_ai_users.nickname,
-			t_ai_users.avatar as tenant_avatar
-		`).
-		Joins("LEFT JOIN t_ai_users ON t_ai_dialogs.tenant_id = t_ai_users.id").
-		Where("(t_ai_dialogs.tenant_id IN ? OR t_ai_dialogs.tenant_id = ?) AND t_ai_dialogs.status = ?", ownerIDs, userID, "1")
-
-	// Apply keyword filter
-	if keywords != "" {
-		query = query.Where("LOWER(t_ai_dialogs.name) LIKE ?", "%"+strings.ToLower(keywords)+"%")
+// ListByOwnerIDs uses the same membership and ordering rules for an unpaged result.
+func (dao *ChatDAO) ListByOwnerIDs(ownerIDs []string, userID string, orderby string, desc bool, keywords string) ([]*entity.ChatListItem, int64, error) {
+	if len(ownerIDs) == 0 {
+		return []*entity.ChatListItem{}, 0, nil
 	}
-
-	// Filter by owner IDs (additional filter to ensure tenant_id is in ownerIDs)
-	query = query.Where("t_ai_dialogs.tenant_id IN ?", ownerIDs)
-
-	// Apply ordering
-	orderDirection := "ASC"
-	if desc {
-		orderDirection = "DESC"
-	}
-	query = query.Order(orderby + " " + orderDirection)
-
-	// Get all matching records
-	if err := query.Find(&chats).Error; err != nil {
-		return nil, 0, err
-	}
-
-	total := int64(len(chats))
-
-	return chats, total, nil
+	return dao.ListByTenantIDs(ownerIDs, userID, 0, 0, orderby, desc, keywords)
 }
 
 // GetByID gets chat by ID

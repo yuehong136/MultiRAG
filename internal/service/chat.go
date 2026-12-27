@@ -50,7 +50,7 @@ func NewChatService() *ChatService {
 
 // ChatWithKBNames chat with knowledge base names
 type ChatWithKBNames struct {
-	*entity.Chat
+	*entity.ChatListItem
 	KBNames    []string `json:"kb_names"`
 	DatasetIDs []string `json:"dataset_ids"`
 }
@@ -61,10 +61,17 @@ type ListChatsResponse struct {
 	Chats []*ChatWithKBNames `json:"chats"`
 }
 
+func ownerDisplayName(nickname, tenantID string) string {
+	if name := strings.TrimSpace(nickname); name != "" {
+		return name
+	}
+	return tenantID
+}
+
 // ListChats list chats for a user
-func (s *ChatService) ListChats(userID, status, keywords string, page, pageSize int, orderBy string, desc bool) (*ListChatsResponse, error) {
+func (s *ChatService) ListChats(userID, status, keywords string, page, pageSize int, orderBy string, desc bool, ownerIDs []string) (*ListChatsResponse, error) {
 	// Resolve membership in the same SQL scope used by count and pagination.
-	chats, total, err := s.chatDAO.ListByTenantIDs(nil, userID, page, pageSize, orderBy, desc, keywords)
+	chats, total, err := s.chatDAO.ListByTenantIDs(ownerIDs, userID, page, pageSize, orderBy, desc, keywords)
 	if err != nil {
 		return nil, err
 	}
@@ -72,11 +79,12 @@ func (s *ChatService) ListChats(userID, status, keywords string, page, pageSize 
 	// Enrich with knowledge base names
 	chatsWithKBNames := make([]*ChatWithKBNames, 0, len(chats))
 	for _, chat := range chats {
+		chat.Nickname = ownerDisplayName(chat.Nickname, chat.TenantID)
 		kbNames, datasetIDs := s.getDatasetNamesAndIDs(chat.KBIDs)
 		chatsWithKBNames = append(chatsWithKBNames, &ChatWithKBNames{
-			Chat:       chat,
-			KBNames:    kbNames,
-			DatasetIDs: datasetIDs,
+			ChatListItem: chat,
+			KBNames:      kbNames,
+			DatasetIDs:   datasetIDs,
 		})
 	}
 

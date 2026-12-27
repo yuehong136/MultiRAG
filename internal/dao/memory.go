@@ -290,3 +290,35 @@ func (dao *MemoryDAO) GetByFilter(scope *gorm.DB, tenantIDs []string, memoryType
 		Order("m.create_time IS NULL, m.create_time DESC, m.id DESC").Limit(pageSize).Offset((page - 1) * pageSize).Scan(&records).Error
 	return records, total, err
 }
+
+// MemoryModelLabel is an owner-only projection. Do not select instance credentials here.
+type MemoryModelLabel struct {
+	ID           string
+	ModelType    int
+	ModelName    string
+	InstanceName string
+	ProviderName string
+}
+
+// ModelLabels resolves a page of registrations in one query, including both
+// halves of the instance/provider relationship in the tenant boundary.
+func (dao *MemoryDAO) ModelLabels(ctx context.Context, ownerID string, ids []string) (map[string]MemoryModelLabel, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var rows []MemoryModelLabel
+	err := DB.WithContext(ctx).Model(&entity.TenantModel{}).
+		Select("tenant_model.id, tenant_model.model_type, tenant_model.model_name, i.instance_name, p.provider_name").
+		Joins("JOIN tenant_model_instance i ON i.id = tenant_model.instance_id AND i.provider_id = tenant_model.provider_id").
+		Joins("JOIN tenant_model_provider p ON p.id = i.provider_id AND p.tenant_id = ?", ownerID).
+		Where("tenant_model.id IN ? AND tenant_model.status = ? AND i.status = ?", ids, "active", "active").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	labels := make(map[string]MemoryModelLabel, len(rows))
+	for _, row := range rows {
+		labels[row.ID] = row
+	}
+	return labels, nil
+}

@@ -43,7 +43,7 @@ func NewSearchHandler(searchService *service.SearchService, userService *service
 	}
 }
 
-func getSearchOwnerIDs(c *gin.Context) []string {
+func getOwnerIDs(c *gin.Context) []string {
 	values, ok := c.GetQueryArray("owner_ids")
 	if !ok {
 		values, ok = c.GetQueryArray("owner_id")
@@ -109,7 +109,7 @@ func (h *SearchHandler) ListSearches(c *gin.Context) {
 	}
 
 	// Only an omitted query may fall back to the legacy GET body.
-	ownerIDs := getSearchOwnerIDs(c)
+	ownerIDs := getOwnerIDs(c)
 	var req service.ListSearchAppsRequest
 	if ownerIDs == nil && c.Request.ContentLength > 0 {
 		if err := c.ShouldBindJSON(&req); err != nil {

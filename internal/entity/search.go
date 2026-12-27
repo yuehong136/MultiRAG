@@ -33,3 +33,10 @@ type Search struct {
 func (Search) TableName() string {
 	return "t_ai_search"
 }
+
+// SearchListItem includes only the owner profile fields visible in a list.
+type SearchListItem struct {
+	Search
+	Nickname     string  `gorm:"column:nickname" json:"nickname"`
+	TenantAvatar *string `gorm:"column:tenant_avatar" json:"tenant_avatar,omitempty"`
+}
