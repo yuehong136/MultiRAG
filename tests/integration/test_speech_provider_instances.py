@@ -40,7 +40,7 @@ def test_remote_discovery_probe_and_persisted_transcription(http: tuple[Any, ...
             pass
 
         def reply(self, body: dict[str, Any] | bytes) -> None:
-            calls.append((self.path, self.headers.get("Authorization") == f"Bearer {key or 'funasr'}"))
+            calls.append((self.path, self.headers.get("Authorization") == (f"Bearer {key}" if key else None)))
             self.send_response(200)
             self.send_header("Content-Type", "audio/mpeg" if isinstance(body, bytes) else "application/json")
             self.end_headers()
@@ -54,6 +54,9 @@ def test_remote_discovery_probe_and_persisted_transcription(http: tuple[Any, ...
             data = self.rfile.read(int(self.headers["Content-Length"]))
             if self.path == "/relay/v1/audio/transcriptions":
                 assert asr_id.encode() in data and b'name="file"' in data and b"RIFF" in data
+                if local and b"RIFFfixture" in data:
+                    for field, value in [("language", "zh"), ("timestamps", "false"), ("offset", "0")]:
+                        assert f'name="{field}"\r\n\r\n{value}\r\n'.encode() in data
                 self.reply({"text": "  Recorded  "})
                 return
             payload = json.loads(data)
@@ -110,7 +113,14 @@ def test_remote_discovery_probe_and_persisted_transcription(http: tuple[Any, ...
             recording = tmp_path / "test.wav"
             ResourceJournal("owned-speech-provider").event("reserve-file", path=str(recording))
             recording.write_bytes(b"RIFFfixture")
-            assert adapter.transcription(str(recording))[0] == "Recorded"
+            options = {"params": {"language": "zh", "timestamps": False, "offset": 0}} if local else {}
+            assert adapter.transcription(str(recording), **options)[0] == "Recorded"
+            if local:
+                with pytest.raises(ValueError, match="Reserved"):
+                    adapter.transcription(recording, params={"file": "foreign.wav"})
+                recording.write_bytes(b"")
+                with pytest.raises(ValueError, match="size"):
+                    adapter.transcription(recording)
         finally:
             adapter.client.close()
         assert len(calls) == len(identifiers) + 3 and all(ok for _, ok in calls)

@@ -279,10 +279,10 @@ class OpenAIAPICompatible(Base):
     async def get_model_list(self) -> list[ModelMetadata]:
         base = endpoint(self.base_url)
         headers = authorization(self.api_key, base)
-        if self._FACTORY_NAME in {"VLLM", "FunASR"} and not self.api_key:
+        if self._FACTORY_NAME == "VLLM" and not self.api_key:
             # Non-secret placeholder for an unauthenticated self-hosted server.
             # A caller-supplied key still requires HTTPS or literal loopback.
-            headers["Authorization"] = "Bearer funasr" if self._FACTORY_NAME == "FunASR" else "Bearer x"
+            headers["Authorization"] = "Bearer x"
         try:
             async with asyncio.timeout(DISCOVERY_SECONDS), self._session() as client:
                 raw = await self._request(client, "GET", base + "/v1/models", headers=headers)
@@ -293,6 +293,12 @@ class OpenAIAPICompatible(Base):
 
 class FunASR(OpenAIAPICompatible):
     _FACTORY_NAME = "FunASR"
+
+    async def get_model_list(self) -> list[ModelMetadata]:
+        models = await super().get_model_list()
+        if not models:
+            raise DiscoveryError("FunASR returned an empty model list")
+        return models
 
     def _metadata(self, model: dict[str, Any]) -> ModelMetadata:
         # Deployment IDs can be arbitrary, including names without an ASR hint.

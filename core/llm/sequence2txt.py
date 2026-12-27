@@ -23,7 +23,7 @@ from abc import ABC
 from typing import Any
 
 import requests
-from openai import NotFoundError, OpenAI
+from openai import DefaultHttpxClient, NotFoundError, OpenAI, omit
 from openai.lib.azure import AzureOpenAI
 
 from common.token_utils import num_tokens_from_string
@@ -108,7 +108,47 @@ class FunASRSeq2txt(GPTSeq2txt):
     _FACTORY_NAME = "FunASR"
 
     def __init__(self, key: str | None, model_name: str = "sensevoice", base_url: str | None = None, **kwargs: Any) -> None:
-        super().__init__(key or "funasr", model_name, base_url or "http://localhost:8000/v1", **kwargs)
+        self.model_name = model_name.strip()
+        if not self.model_name:
+            raise ValueError("FunASR model is required")
+        token = (key or "").strip()
+        self._anonymous = not token
+        # The SDK requires a key when constructing the client. Explicitly omit
+        # the header on anonymous requests, including when OPENAI_API_KEY is set.
+        self.client = OpenAI(
+            api_key=token or "funasr",
+            base_url=ensure_api_version(base_url or "http://localhost:8000/v1"),
+            http_client=DefaultHttpxClient(follow_redirects=False),
+        )
+
+    def transcription(self, audio_path: Any, **kwargs: Any) -> tuple[str, int]:
+        params = kwargs.pop("params", {})
+        if not isinstance(params, dict):
+            raise ValueError("Invalid FunASR parameters")
+        fields: dict[str, str] = {}
+        for name, value in {**params, **kwargs}.items():
+            if not isinstance(name, str) or not name or len(name) > 128 or not name.isprintable() or '"' in name or "\\" in name:
+                raise ValueError("Invalid FunASR field")
+            if name.lower() in {"model", "file", "text", "input", "stream", "audio", "api_key", "authorization", "base_url", "url", "region"}:
+                raise ValueError("Reserved FunASR field")
+            if not isinstance(value, str | bool | int | float):
+                raise ValueError("Invalid FunASR value")
+            fields[name] = value if isinstance(value, str) else json.dumps(value, allow_nan=False)
+        if len(json.dumps(fields).encode()) > 65536:
+            raise ValueError("FunASR parameters are too large")
+        with open(audio_path, "rb") as recording:
+            if not 0 < os.fstat(recording.fileno()).st_size <= 20 * 1024 * 1024:
+                raise ValueError("Invalid FunASR recording size")
+            result = self.client.audio.transcriptions.create(
+                model=self.model_name,
+                file=recording,
+                extra_body=fields,
+                extra_headers={"Authorization": omit} if self._anonymous else None,
+            )
+        if not isinstance(getattr(result, "text", None), str) or getattr(result, "error", None) or getattr(result, "code", 0) not in {None, 0}:
+            raise ValueError("Invalid FunASR transcript")
+        text = result.text.strip()
+        return text, num_tokens_from_string(text)
 
 
 class NewAPISeq2txt(GPTSeq2txt):

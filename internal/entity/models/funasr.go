@@ -18,33 +18,30 @@ func NewFunASRModel(urls map[string]string, suffix URLSuffix) *FunASRModel {
 	})
 	d.httpClient.CheckRedirect = rejectModelRedirect
 	d.strictDiscovery = true
+	d.optionalDiscoveryKey = true
 	return &FunASRModel{d}
 }
 
-// The non-secret OpenAI client placeholder must never be saved or sent to another provider.
-func funASRConfig(api *APIConfig) *APIConfig {
+func (f *FunASRModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	var local APIConfig
 	if api != nil {
 		local = *api
 	}
-	if local.APIKey == nil || strings.TrimSpace(*local.APIKey) == "" {
-		placeholder := "funasr"
-		local.APIKey = &placeholder
-	}
-	return &local
-}
-
-func (f *FunASRModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local := funASRConfig(api)
 	// A deployment may share a name with a chat model in the global catalog.
 	local.Catalog = nil
-	rows, err := f.openAIChatDriver.ListModels(local)
+	rows, err := f.openAIChatDriver.ListModels(&local)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("FunASR returned an empty model list")
+	}
 	for i := range rows {
 		limit := 8192
 		rows[i].ModelTypes = []string{"speech2text"}
 		rows[i].MaxTokens = &limit
 	}
-	return rows, err
+	return rows, nil
 }
 
 func (f *FunASRModel) CheckConnection(api *APIConfig) error {
@@ -53,5 +50,9 @@ func (f *FunASRModel) CheckConnection(api *APIConfig) error {
 }
 
 func (f *FunASRModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
-	return multipartASR(f.httpClient, f.BaseURL, f.URLSuffix.ASR, name, audio, funASRConfig(api), config)
+	if name == nil || strings.TrimSpace(*name) == "" {
+		return nil, fmt.Errorf("FunASR model required")
+	}
+	model := strings.TrimSpace(*name)
+	return multipartASR(f.httpClient, f.BaseURL, f.URLSuffix.ASR, &model, audio, api, config, mediaHTTPOptions{optionalAPIKey: true})
 }

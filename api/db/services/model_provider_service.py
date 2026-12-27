@@ -149,6 +149,10 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
     if adapter is not None:
         base = request.base_url or factory.get("url", "")
         remote = await adapter(request.api_key, base).get_model_list()
+        # A local FunASR server exposes only the models it actually deployed.
+        # Keep suggestions in the preset view, out of the live inventory.
+        if provider_name == "FunASR":
+            merged.clear()
         for metadata in remote:
             item = DiscoveredModel(
                 model_name=metadata.name,
