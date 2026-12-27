@@ -125,13 +125,18 @@ def test_scope_is_required_for_both_candidate_branches(branch: str, outside: dic
 
 
 @pytest.mark.parametrize("similarity", [0.0, 0.2, 0.8])
-def test_similarity_does_not_replace_branch_weights(similarity: float) -> None:
-    body = _search(_expressions("0.1,0.9", similarity))
+@pytest.mark.parametrize("minimum,expected", [(0.0, "0%"), (0.1, "10%"), (0.3, "30%")])
+def test_similarity_does_not_replace_branch_weights(similarity: float, minimum: float, expected: str) -> None:
+    expressions = _expressions("0.1,0.9", similarity)
+    text = expressions[0]
+    assert isinstance(text, MatchTextExpr)
+    text.extra_options["minimum_should_match"] = minimum
+    body = _search(expressions)
     lexical = _clauses(body["query"], "query_string")
     dense = _clauses(body["query"], "knn")
     assert len(lexical) == len(dense) == 1
     assert lexical[0]["boost"] == 0.1
-    assert lexical[0]["minimum_should_match"] == "30%"
+    assert lexical[0]["minimum_should_match"] == expected
     vector = dense[0]["q_2_vec"]
     assert vector["boost"] == 0.9
     assert vector["k"] == 1 and vector["vector"] == [1.0, 0.0]

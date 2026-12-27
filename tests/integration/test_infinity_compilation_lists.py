@@ -192,3 +192,22 @@ def test_exact_navigation_scope_and_legacy_document_lists(compilation_store: tup
     assert store.get("sibling", BASE, ["nav"])["source_doc_ids"] == ["source"]
     assert store.delete(scope, BASE, "nav") == 1
     assert keys(["nav"], {"compile_kwd": "dataset_nav"}) == {"child", "sibling"}
+
+
+def test_navigation_parent_values_are_scalar_on_every_read_path(compilation_store: tuple[Any, Any]) -> None:
+    store, db = compilation_store
+    # A source containing the legacy list delimiter is still one node ID.
+    parents = {"root": "", "O'Reilly###中文": "root", "leaf": "O'Reilly###中文"}
+    rows = [{**_row(key, "chain", ["source"]), "parent_kwd": value, "compile_kwd": "dataset_nav", "type_kwd": "nav_cluster", "tag_kwd": ["a", "b"]} for key, value in parents.items()]
+    assert store.insert(rows, BASE, "chain") == []
+    raw, _ = db.get_table(BASE + "_chain").output(["id", "parent_kwd"]).to_df()
+    assert dict(zip(raw["id"], raw["parent_kwd"], strict=True)) == parents
+    fields = ["id", "parent_kwd", "tag_kwd"]
+    result = store.search(fields, [], {"compile_kwd": "dataset_nav", "type_kwd": "nav_cluster"}, [], OrderByExpr(), 0, 10, BASE, ["chain"])
+    records = store.get_fields(result, fields)
+    assert {key: value["parent_kwd"] for key, value in records.items()} == parents
+    assert all(value["tag_kwd"] == ["a", "b"] for value in records.values())
+    parent = "leaf"
+    for expected in ("O'Reilly###中文", "root", ""):
+        parent = store.get(parent, BASE, ["chain"])["parent_kwd"]
+        assert parent == expected

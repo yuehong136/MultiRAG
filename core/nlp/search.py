@@ -425,9 +425,17 @@ class Dealer:
         if not configured_mode and emb_mdl is None:
             configured_mode = {"sparse": {}}
         mode, weight_sparse, weight_dense = _mode_weights(configured_mode)
-        match_text, keywords_raw = self.qryr.question(qst, min_match=0.3)
+        # Candidate fusion weights are independent of the requested final
+        # vector similarity weight. Only relax lexical recall in hybrid mode.
+        hybrid = weight_sparse > 0 and weight_dense > 0
+        relaxed = hybrid and req.get("vector_similarity_weight", 0.3) >= 0.8
+        initial_min, retry_min = (0.0, 0.0) if relaxed else (0.3, 0.1)
+        match_text, keywords_raw = self.qryr.question(qst, min_match=initial_min)
         if match_text is not None:
             match_text.topn = topk
+            if hybrid:
+                # English expressions normally omit the optional clause.
+                match_text.extra_options["minimum_should_match"] = initial_min
         elif weight_sparse > 0:
             raise ValueError("Search question does not produce lexical terms")
         match_dense = None
@@ -452,7 +460,8 @@ class Dealer:
         # remain identical. Copy expressions because adapters may rewrite them.
         if match_dense is not None and self.dataStore.get_total(res) == 0:
             if weight_sparse > 0:
-                match_text_low, _ = self.qryr.question(qst, min_match=0.1)
+                match_text_low, _ = self.qryr.question(qst, min_match=retry_min)
+                match_text_low.extra_options["minimum_should_match"] = retry_min
                 match_text_low.topn = topk
                 match_exprs[0] = match_text_low
             match_dense.extra_options["similarity"] = min(float(req.get("similarity", 0.1)), 0.17)
@@ -917,6 +926,7 @@ class Dealer:
             "available_int": 1,
             "filter_exp": filter_exp,
             "search_mode": search_mode,
+            "vector_similarity_weight": vector_similarity_weight,
         }
 
         fallback_scope = None
