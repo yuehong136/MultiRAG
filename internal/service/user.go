@@ -102,12 +102,12 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 		return nil, common.CodeArgumentError, fmt.Errorf("nickname is required")
 	}
 	if cfg.RegisterEnabled == 0 {
-		return nil, common.CodeOperatingError, fmt.Errorf("User registration is disabled!")
+		return nil, common.CodeOperatingError, fmt.Errorf("user registration is disabled")
 	}
 
 	emailRegex := regexp.MustCompile(`^[\w\._-]+@([\w_-]+\.)+[\w-]{2,}$`)
 	if !emailRegex.MatchString(req.Email) {
-		return nil, common.CodeOperatingError, fmt.Errorf("Invalid email address: %s!", req.Email)
+		return nil, common.CodeOperatingError, fmt.Errorf("invalid email address: %s", req.Email)
 	}
 
 	existUser, lookupErr := s.userDAO.GetByEmail(ctx, dao.DB, req.Email)
@@ -115,7 +115,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 		return nil, common.CodeServerError, fmt.Errorf("Unable to check existing user.")
 	}
 	if existUser != nil {
-		return nil, common.CodeOperatingError, fmt.Errorf("Email: %s has already registered!", req.Email)
+		return nil, common.CodeOperatingError, fmt.Errorf("email: %s has already registered", req.Email)
 	}
 
 	decryptedPassword, err := common.DecryptPassword(req.Password)
@@ -266,7 +266,7 @@ func (s *UserService) LoginByEmail(ctx context.Context, req *EmailLoginRequest) 
 	}
 	user, err := s.userDAO.GetByEmail(ctx, dao.DB, req.Email)
 	if err != nil {
-		return nil, common.CodeAuthenticationError, fmt.Errorf("email: %s is not registered!", req.Email)
+		return nil, common.CodeAuthenticationError, fmt.Errorf("email: %s is not registered", req.Email)
 	}
 
 	if user.AccountKind == "external" {
@@ -278,11 +278,11 @@ func (s *UserService) LoginByEmail(ctx context.Context, req *EmailLoginRequest) 
 	}
 
 	if user.Password == nil || !common.VerifyPassword(decryptedPassword, *user.Password) {
-		return nil, common.CodeAuthenticationError, fmt.Errorf("email and password do not match!")
+		return nil, common.CodeAuthenticationError, fmt.Errorf("email and password do not match")
 	}
 
 	if !activeUser(user) {
-		return nil, common.CodeForbidden, fmt.Errorf("This account has been disabled, please contact the administrator!")
+		return nil, common.CodeForbidden, fmt.Errorf("this account has been disabled, please contact the administrator")
 	}
 
 	return s.startSession(ctx, user)

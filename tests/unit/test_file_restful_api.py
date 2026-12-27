@@ -293,12 +293,12 @@ def test_file_download_missing_and_uncertain_reads(client: Any, monkeypatch: pyt
 
 
 def test_file_download_denied(client, monkeypatch):
-    monkeypatch.setattr(file_api_service, "get_file_content", lambda s, uid, fid: (False, "No authorization."))
+    monkeypatch.setattr(file_api_service, "get_file_content", lambda s, uid, fid: (False, "no authorization"))
 
     body = client.get("/api/v1/files/f-1").json()
 
     assert body["code"] == int(RetCode.DATA_ERROR)
-    assert body["message"] == "No authorization."
+    assert body["message"] == "no authorization"
 
 
 # ---------------------------------------------------------------------------
@@ -359,7 +359,7 @@ def test_file_link_to_datasets_rejects_unauthorized_file(client, monkeypatch):
 
     body = client.post("/api/v1/files/link-to-datasets", json={"kb_ids": ["kb-1"], "file_ids": ["file-1"]}).json()
 
-    assert body["message"] == "No authorization."
+    assert body["message"] == "no authorization"
     assert scheduled == []
 
 

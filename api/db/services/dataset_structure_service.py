@@ -140,7 +140,7 @@ def _lock_writable(db: Session, kb: Knowledgebase, user: str) -> bool:
 
 def queue_structure(db: Session, kb: Knowledgebase, user: str, job: str) -> tuple[bool, Any]:
     if job not in STRUCTURE_TASKS or not _lock_writable(db, kb, user):
-        return False, "No authorization."
+        return False, "no authorization"
     if kb.status != "1" or _conflict(db, kb, job, include_self=True):
         return False, "An overlapping structure build is running."
     inputs = source_rows(db, kb, job)
@@ -205,7 +205,7 @@ def drain(db: Session, index: CompilationIndex) -> None:
 
 def clear_structure(db: Session, kb: Knowledgebase, user: str, job: str, *, wipe: bool, expected_task_id: str | None) -> tuple[bool, Any]:
     if job not in STRUCTURE_TASKS or not _lock_writable(db, kb, user):
-        return False, "No authorization."
+        return False, "no authorization"
     task_id = getattr(kb, f"{job}_task_id")
     if kb.status != "1" or (expected_task_id is not None and expected_task_id != task_id):
         return False, "Task binding changed; refresh the trace."

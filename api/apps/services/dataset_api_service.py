@@ -634,9 +634,9 @@ def update_auto_metadata(db: Session, tenant_id: str, dataset_id: str, cfg: dict
 
 
 async def get_knowledge_graph(db: AsyncSession, tenant_id: str, dataset_id: str) -> tuple[bool, Any]:
-    """获取数据集的知识图谱。失败时返回 (False, "No authorization.")。"""
+    """获取数据集的知识图谱。失败时返回 (False, "no authorization")。"""
     if not await db.run_sync(lambda s: KnowledgebaseService.accessible(s, dataset_id, tenant_id)):  # TODO(async-phase4)
-        return False, "No authorization."
+        return False, "no authorization"
 
     kb = await db.run_sync(lambda s: KnowledgebaseService.get_by_id(s, dataset_id))  # TODO(async-phase4)
     req = {"kb_id": [dataset_id], "knowledge_graph_kwd": ["graph"]}
@@ -680,7 +680,7 @@ def wipe_graph(tenant_id: str, dataset_id: str, index_name: str) -> None:
 async def delete_knowledge_graph(db: AsyncSession, tenant_id: str, dataset_id: str) -> tuple[bool, Any]:
     """Wipe through the same writer lease while retaining this request's session."""
     if not await db.run_sync(lambda s: KnowledgebaseService.accessible(s, dataset_id, tenant_id)):  # TODO(async-phase4)
-        return False, "No authorization."
+        return False, "no authorization"
 
     async with GraphRAGControlLease(dataset_id):
 
@@ -756,7 +756,7 @@ def _run_index(db: Session, tenant_id: str, dataset_id: str, index_type: str) ->
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not KnowledgebaseService.accessible(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     kb = KnowledgebaseService.get_by_id(db, dataset_id)
     if not kb:
@@ -836,7 +836,7 @@ async def trace_index(db: AsyncSession, tenant_id: str, dataset_id: str, index_t
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not await KnowledgebaseService.accessible_async(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     kb = await db.get(Knowledgebase, dataset_id)
     if not kb:
@@ -870,7 +870,7 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not KnowledgebaseService.accessible(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     kb = KnowledgebaseService.get_by_id(db, dataset_id)
     if not kb:
@@ -886,7 +886,7 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
         from api.db.services.document_ingest_service import writable_kb
 
         if not writable_kb(db, kb.id, tenant_id, lock=True):
-            return False, "No authorization."
+            return False, "no authorization"
         if index_type != "raptor":
             db.refresh(kb, with_for_update=True)
     task_finish_at_field = task_id_field.replace("_task_id", "_task_finish_at")
@@ -1057,7 +1057,7 @@ async def list_ingestion_logs(
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not await KnowledgebaseService.accessible_async(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     if log_type not in {"file", "dataset"}:
         return False, 'Invalid "log_type", expected "dataset" or "file"'
@@ -1108,7 +1108,7 @@ async def get_ingestion_log(db: AsyncSession, tenant_id: str, dataset_id: str, l
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not await KnowledgebaseService.accessible_async(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     model = PipelineOperationLogService.model
     # Reuse the existing file-log projection, not an unrestricted ORM dump.
@@ -1128,7 +1128,7 @@ def list_tags(db: Session, tenant_id: str, dataset_id: str) -> tuple[bool, Any]:
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not KnowledgebaseService.accessible(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     kb = KnowledgebaseService.get_by_id(db, dataset_id)
     if not kb:
@@ -1186,7 +1186,7 @@ def delete_tags(db: Session, tenant_id: str, dataset_id: str, tags: list[str]) -
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not KnowledgebaseService.accessible(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     kb = KnowledgebaseService.get_by_id(db, dataset_id)
     if not kb:
@@ -1214,7 +1214,7 @@ def rename_tag(db: Session, tenant_id: str, dataset_id: str, from_tag: str, to_t
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not KnowledgebaseService.accessible(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     kb = KnowledgebaseService.get_by_id(db, dataset_id)
     if not kb:

@@ -268,7 +268,7 @@ func (h *SearchbotHandler) SearchbotDetail(c *gin.Context) {
 		switch err.Error() {
 		case "has no permission for this operation":
 			common.ResponseWithCodeData(c, common.CodeOperatingError, nil, "Has no permission for this operation.")
-		case "can't find this Search App!":
+		case "can't find this Search App":
 			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Can't find this Search App!")
 		default:
 			jsonInternalError(c, err)

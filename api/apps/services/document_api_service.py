@@ -206,7 +206,7 @@ def _dataset_for_creation(db: Session, dataset_id: str, tenant_id: str) -> Knowl
     if kb is None:
         raise DocumentCreationError(f"Can't find the dataset with ID {dataset_id}!")
     if not check_kb_team_permission(db, kb, tenant_id):
-        raise DocumentCreationError("No authorization.", RetCode.AUTHENTICATION_ERROR)
+        raise DocumentCreationError("no authorization", RetCode.AUTHENTICATION_ERROR)
     return kb
 
 

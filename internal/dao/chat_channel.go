@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	ErrChannelAccess = errors.New("No authorization.")
+	ErrChannelAccess = errors.New("no authorization")
 	ErrChannelConfig = errors.New("channel config must contain public settings only")
 )
 

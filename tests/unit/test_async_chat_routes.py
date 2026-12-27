@@ -377,7 +377,7 @@ def test_chat_completion_rejects_session_without_chat(client):
     assert resp.status_code == 200
     body = resp.json()
     assert body["code"] != 0
-    assert body["message"] == "`chat_id` is required when `session_id` is provided."
+    assert body["message"] == "`chat_id` is required when `session_id` is provided"
 
 
 def test_chat_completion_openai_like_streams(client: TestClient, monkeypatch: pytest.MonkeyPatch, chat_route_stubs: Any) -> None:

@@ -264,7 +264,7 @@ func (h *SearchHandler) DeleteSearch(c *gin.Context) {
 	if err != nil {
 		// Check if it's an authorization error
 		if err.Error() == "no authorization" {
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "no authorization")
 			return
 		}
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Failed to delete search.")
@@ -320,7 +320,7 @@ func (h *SearchHandler) UpdateSearch(c *gin.Context) {
 		errMsg := err.Error()
 		switch errMsg {
 		case "no authorization":
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "no authorization")
 		case "duplicated search name":
 			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Duplicated search name.")
 		default:
@@ -379,7 +379,7 @@ func (h *SearchHandler) Completion(c *gin.Context) {
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrSearchbotAccessDenied):
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "no authorization")
 		case errors.Is(err, service.ErrRetrievalArgument), errors.Is(err, service.ErrSearchbotArgument):
 			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid search configuration or request")
 		default:

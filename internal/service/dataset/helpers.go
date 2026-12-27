@@ -35,17 +35,17 @@ import (
 
 func validateDatasetAvatar(avatar string) error {
 	if !strings.Contains(avatar, ",") {
-		return errors.New("Missing MIME prefix. Expected format: data:<mime>;base64,<data>")
+		return errors.New("missing MIME prefix. Expected format: data:<mime>;base64,<data>")
 	}
 
 	prefix, _, _ := strings.Cut(avatar, ",")
 	if !strings.HasPrefix(prefix, "data:") {
-		return errors.New("Invalid MIME prefix format. Must start with 'data:'")
+		return errors.New("invalid MIME prefix format. Must start with 'data:'")
 	}
 
 	mimeType, _, _ := strings.Cut(strings.TrimPrefix(prefix, "data:"), ";")
 	if _, ok := datasetSupportedAvatarMIMETypes[mimeType]; !ok {
-		return errors.New("Unsupported MIME type. Allowed: [image/jpeg image/png]")
+		return errors.New("unsupported MIME type. Allowed: [image/jpeg image/png]")
 	}
 
 	return nil
@@ -64,7 +64,7 @@ func validateDatasetEmbeddingModel(embeddingModel string) error {
 		return errors.New("Embedding model identifier must follow <model_name>@<provider> or <model_name>@<instance>@<provider> format")
 	}
 	if strings.TrimSpace(modelName) == "" || strings.TrimSpace(provider) == "" {
-		return errors.New("Both model_name and provider must be non-empty strings")
+		return errors.New("both model_name and provider must be non-empty strings")
 	}
 
 	return nil
@@ -207,7 +207,7 @@ func validateDatasetParserConfigSize(parserConfig map[string]interface{}) error 
 		return errors.New("parser_config must be valid JSON")
 	}
 	if len(data) > 65535 {
-		return fmt.Errorf("Parser config exceeds size limit (max 65,535 characters). Current size: %d", len(data))
+		return fmt.Errorf("parser config exceeds size limit (max 65,535 characters). Current size: %d", len(data))
 	}
 
 	return nil

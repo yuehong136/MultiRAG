@@ -949,7 +949,7 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 		if op.strictStop || op.parseChunks {
 			return common.CodeDataError, errors.New("Documents not found in dataset")
 		}
-		return common.CodeAuthenticationError, errors.New("No authorization.")
+		return common.CodeAuthenticationError, errors.New("no authorization")
 	case errors.As(err, new(*coresvc.InvalidTaskTransitionError)), errors.As(err, new(*coresvc.TaskStatusConflictError)):
 		return common.CodeConflict, errors.New("Document ingestion task state changed")
 	case errors.Is(err, ErrDocumentStopInactive), errors.Is(err, errDocumentAlreadyRunning):

@@ -135,7 +135,7 @@ def test_ingestion_logs_real_errors_scope_and_smoke(management_api: dict[str, An
         assert response.status_code == 200 and response.json() == {"code": 102, "message": "create_date_from must not be later than create_date_to"}
     for suffix, credential in [("/datasets/missing/ingestions", key), (path, env["keys"][1])]:
         response = request_api(env, "GET", suffix, credential=credential)
-        assert response.status_code == 200 and response.json() == {"code": 102, "message": "No authorization."}
+        assert response.status_code == 200 and response.json() == {"code": 102, "message": "no authorization"}
     for params, field in [({"create_date_from": "not-a-date"}, "create_date_from"), ({"page": -1}, "page")]:
         response = request_api(env, "GET", path, credential=key, params=params)
         assert response.status_code == 422 and response.json()["detail"][0]["loc"] == ["query", field]
@@ -178,7 +178,7 @@ def test_ingestion_split_search_fields_and_permissions(management_api: dict[str,
         page = request_api(env, "GET", path, credential=credential, params={**params, "page": 1, "page_size": 1}).json()["data"]
         assert page["total"] == len(positions) and len(page["logs"]) == 1
     denied = request_api(env, "GET", path, credential=env["keys"][1], params=params).json()
-    assert denied == {"code": 102, "message": "No authorization."}
+    assert denied == {"code": 102, "message": "no authorization"}
     if kind == "file":
         for extra, count in [
             ({"types": ["pdf", "txt"], "suffix": ["txt"]}, 1),

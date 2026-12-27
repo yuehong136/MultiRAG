@@ -79,7 +79,7 @@ func (s *FileService) MoveFiles(ctx context.Context, uid string, srcFileIDs []st
 		}
 		// 3. Permission check
 		if !s.CheckFileTeamPermission(ctx, file, uid) {
-			return false, "No authorization."
+			return false, "no authorization"
 		}
 	}
 

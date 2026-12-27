@@ -140,7 +140,7 @@ def test_get_parent_folder_no_permission(monkeypatch, db):
     monkeypatch.setattr(svc, "check_file_team_permission", lambda d, f, uid: False)
     ok, msg = svc.get_parent_folder(db, "f1", user_id="intruder")
     assert ok is False
-    assert msg == "No authorization."
+    assert msg == "no authorization"
 
 
 def test_get_parent_folder_success_with_permission(monkeypatch, db):
@@ -157,7 +157,7 @@ def test_get_all_parent_folders_no_permission(monkeypatch, db):
     monkeypatch.setattr(svc, "check_file_team_permission", lambda d, f, uid: False)
     ok, msg = svc.get_all_parent_folders(db, "f1", user_id="intruder")
     assert ok is False
-    assert msg == "No authorization."
+    assert msg == "no authorization"
 
 
 def test_get_all_parent_folders_success_with_permission(monkeypatch, db):
@@ -229,7 +229,7 @@ def test_move_no_permission(monkeypatch, db):
     monkeypatch.setattr(svc, "check_file_team_permission", lambda d, f, uid: False)
     ok, msg = svc.move_files(db, "t1", ["f1"], dest_file_id="dst")
     assert ok is False
-    assert "No authorization" in msg
+    assert msg == "no authorization"
 
 
 def test_move_rename_extension_change_rejected(monkeypatch, db):
@@ -306,7 +306,7 @@ def test_get_file_content_no_permission(monkeypatch, db):
     monkeypatch.setattr(svc, "check_file_team_permission", lambda d, f, uid: False)
     ok, msg = svc.get_file_content(db, "t1", "f1")
     assert ok is False
-    assert "No authorization" in msg
+    assert msg == "no authorization"
 
 
 def test_get_file_content_success(monkeypatch, db):
@@ -378,7 +378,7 @@ def test_ancestry_rejects_empty_actor(monkeypatch: pytest.MonkeyPatch, db: Sessi
     monkeypatch.setattr(svc.FileService, "get_by_id", lambda d, fid: _file())
     monkeypatch.setattr(svc.FileService, "get_parent_folder", lambda *args: pytest.fail("unauthorized ancestry traversal"))
     monkeypatch.setattr(svc.FileService, "get_all_parent_folders", lambda *args: pytest.fail("unauthorized ancestry traversal"))
-    assert lookup(db, "f1", user_id="") == (False, "No authorization.")
+    assert lookup(db, "f1", user_id="") == (False, "no authorization")
 
 
 @pytest.mark.parametrize(

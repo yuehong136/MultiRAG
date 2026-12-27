@@ -196,7 +196,7 @@ func TestHandlerInternalErrorsSQLHTTP(t *testing.T) {
 	}
 	request(http.MethodPost, "/api/v1/files", "", 401, common.CodeUnauthorized, "Missing Authorization header", `{"name":"unauthorized folder"}`, "application/json")
 	request(http.MethodGet, "/api/v1/files/"+fileID+"/ancestors", outsider, 200, common.CodeDataError, service.ErrFileNoAuthorization.Error())
-	request(http.MethodGet, "/api/v1/files/"+fileID, outsider, 200, common.CodeUnauthorized, "No authorization.")
+	request(http.MethodGet, "/api/v1/files/"+fileID, outsider, 200, common.CodeUnauthorized, "no authorization")
 	request(http.MethodGet, "/api/v1/files/missing", owner, 200, common.CodeUnauthorized, "Document not found!")
 	for _, path := range []string{"/api/v1/files/" + managedID, "/api/v1/files/" + managedID + "/ancestors", "/api/v1/files?parent_id=" + managedID} {
 		request(http.MethodGet, path, owner, 404, common.ErrorCode(404), "Not found")

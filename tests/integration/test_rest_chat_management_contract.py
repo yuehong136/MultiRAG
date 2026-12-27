@@ -143,7 +143,7 @@ def test_list_pagination_sort_and_authorized_owners(rest_chat_contract: RestChat
             db.commit()
         for selector in (foreign["id"], "unknown"):
             rejected = ctx.request("GET", f"/chats/{selector}", credential=credential)
-            assert rejected.status_code == 200 and rejected.json() == {"code": RetCode.AUTHENTICATION_ERROR, "message": "No authorization.", "data": False}
+            assert rejected.status_code == 200 and rejected.json() == {"code": RetCode.AUTHENTICATION_ERROR, "message": "no authorization", "data": False}
         assert ctx.request("GET", "/chats", credential=credential).json()["data"]["total"] == 5
     with Session(ctx.runtime["engine"]) as db:
         db.execute(sa.update(Tenant).where(Tenant.id == other).values(status="1"))
@@ -657,7 +657,7 @@ def test_chat_explicit_zero_name_scope_and_failures(rest_chat_contract: RestChat
         assert failed["code"] == RetCode.DATA_ERROR and failed["message"] == message, failed
     for method in ("GET", "PUT", "PATCH", "DELETE"):
         rejected = ctx.request(method, path, credential="api_key", json={"name": "other"}).json()
-        assert rejected["code"] == RetCode.AUTHENTICATION_ERROR and rejected["message"] == "No authorization." and rejected["data"] is False
+        assert rejected["code"] == RetCode.AUTHENTICATION_ERROR and rejected["message"] == "no authorization" and rejected["data"] is False
     assert ctx.snapshot() == before
 
     response = ctx.request("PUT", path, json={"name": " NEXT ", **zero}).json()

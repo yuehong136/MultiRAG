@@ -243,7 +243,7 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_async_db))
     email = request.username
     users = await db.run_sync(lambda s: UserService.query(s, email=email))  # TODO(async-phase4)
     if not users:
-        return get_json_result(data=False, retcode=_auth_code(RetCode.AUTHENTICATION_ERROR), retmsg=f"Email: {email} is not registered!")
+        return get_json_result(data=False, retcode=_auth_code(RetCode.AUTHENTICATION_ERROR), retmsg=f"email: {email} is not registered")
 
     password = request.password
     try:
@@ -257,7 +257,7 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_async_db))
         return get_json_result(
             data=False,
             retcode=_auth_code(RetCode.FORBIDDEN),
-            retmsg="This account has been disabled, please contact the administrator!",
+            retmsg="this account has been disabled, please contact the administrator",
         )
     elif user:
         response_data = user.to_dict(for_self=True)
@@ -279,7 +279,7 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_async_db))
             logging.error("Login failed to persist session: %s", type(exc).__name__)
             raise HTTPException(status_code=500, detail="Failed to start session") from None
     else:
-        return get_json_result(data=False, retcode=_auth_code(RetCode.AUTHENTICATION_ERROR), retmsg="Email and password do not match!")
+        return get_json_result(data=False, retcode=_auth_code(RetCode.AUTHENTICATION_ERROR), retmsg="email and password do not match")
 
 
 @_auth_router.post("/auth/logout", summary="退出登录")
@@ -530,7 +530,7 @@ async def user_add(request: RegisterRequest, db: AsyncSession = Depends(get_asyn
     if not settings.REGISTER_ENABLED:
         return get_json_result(
             data=False,
-            retmsg="User registration is disabled!",
+            retmsg="user registration is disabled",
             retcode=RetCode.OPERATING_ERROR,
         )
 
@@ -538,11 +538,11 @@ async def user_add(request: RegisterRequest, db: AsyncSession = Depends(get_asyn
     email_address = req["email"]
     # Validate the email address
     if not re.match(r"^[\w\._-]+@([\w_-]+\.)+[\w-]{2,}$", email_address):
-        return get_json_result(data=False, retmsg=f"Invalid email address: {email_address}!", retcode=RetCode.OPERATING_ERROR)
+        return get_json_result(data=False, retmsg=f"invalid email address: {email_address}", retcode=RetCode.OPERATING_ERROR)
 
     # Check if the email address is already used
     if await db.run_sync(lambda s: UserService.query(s, email=email_address)):  # TODO(async-phase4)
-        return get_json_result(data=False, retmsg=f"Email: {email_address} has already registered!", retcode=RetCode.OPERATING_ERROR)
+        return get_json_result(data=False, retmsg=f"email: {email_address} has already registered", retcode=RetCode.OPERATING_ERROR)
 
     # Construct user info data
     nickname = req["nickname"]

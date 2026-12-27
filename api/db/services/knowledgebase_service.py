@@ -654,7 +654,7 @@ class KnowledgebaseService(CommonService):
             return False, get_data_error_result(retmsg="Dataset name must be string.")
         dataset_name = name.strip()
         if len(dataset_name) == 0:
-            return False, get_data_error_result(retmsg="Dataset name can't be empty.")
+            return False, get_data_error_result(retmsg="dataset name can't be empty")
         if len(dataset_name.encode("utf-8")) > DATASET_NAME_LIMIT:
             return False, get_data_error_result(retmsg=f"Dataset name length is {len(dataset_name)} which is larger than {DATASET_NAME_LIMIT}")
 

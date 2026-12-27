@@ -146,6 +146,13 @@ async def test_failed_password_login_leaves_all_login_fields_unchanged(
         expected_code = RetCode.SERVER_ERROR
     else:
         assert response.status_code == 200 and response.json()["retcode"] == expected_code, response.text
+        expected_message = {
+            "password": "email and password do not match",
+            "disabled-account": "this account has been disabled, please contact the administrator",
+            "missing-user": f"email: {username} is not registered",
+        }.get(failure)
+        if expected_message is not None:
+            assert response.json()["retmsg"] == expected_message
     check_audit(caplog, "login", "error" if expected_code == 500 else "denied", "", response.status_code, expected_code, username, password, "controlled failure")
     assert "authorization" not in response.headers
     assert login_state(engine, user_id) == before

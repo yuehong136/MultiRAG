@@ -80,7 +80,7 @@ func TestChatSessionGetAndUpdateScratch(t *testing.T) {
 		if err := dec.Decode(&env); err != nil || w.Code != 200 || env.Code != code || env.Message == "" {
 			t.Fatal(user, method, path, w.Code, env, err)
 		}
-		if (body == "" || body == "{}") && method == "PATCH" && env.Message != "Request body cannot be empty" {
+		if (body == "" || body == "{}") && method == "PATCH" && env.Message != "request body cannot be empty" {
 			t.Fatal(env)
 		}
 		return env.Data
