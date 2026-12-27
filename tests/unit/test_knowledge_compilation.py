@@ -100,7 +100,8 @@ async def test_structure_links_source_chunks(monkeypatch: pytest.MonkeyPatch) ->
     assert entity["source_chunk_ids"] == ["c1"] and entity["name"] == "Mars"
 
 
-async def test_page_index_grounds_compact_parent_and_child_summaries(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("language", ["en", "zh"])
+async def test_page_index_grounds_compact_parent_and_child_summaries(monkeypatch: pytest.MonkeyPatch, language: str) -> None:
     from core.graphrag import utils
 
     monkeypatch.setattr(worker, "has_canceled", lambda _: False)
@@ -113,21 +114,49 @@ async def test_page_index_grounds_compact_parent_and_child_summaries(monkeypatch
         {"type": "title", "name": "1 Market", "description": "Visitor totals for the market in 2024."},
         {"type": "title", "name": "1.1 Visitors", "description": "130 visitors arrived in March 2024."},
     ]
-    edge = {"type": "include", "source": "1 Market", "target": "1.1 Visitors"}
+    if language == "zh":
+        doc["chunks"][0]["content_with_weight"] = "# 第一章 接待情况\n## 第一节 访客\n2024 年 3 月，"
+        doc["chunks"].append({"id": "c2", "doc_id": "document", "content_with_weight": "展馆共接待访客 130 人。\n图注：停车场俯视图。"})
+        nodes = [
+            {"type": "title", "name": "第一章 接待情况", "description": "本章介绍 2024 年展馆的接待规模。"},
+            {"type": "title", "name": "第一节 访客", "description": "2024 年 3 月展馆接待访客 130 人。"},
+        ]
+    edge = {"type": "include", "source": nodes[0]["name"], "target": nodes[1]["name"]}
     chat = SimpleNamespace(llm_name="controlled", max_length=8192, async_chat=AsyncMock(side_effect=[json.dumps({"items": nodes}), json.dumps({"items": [edge]}), json.dumps({"duplicated": False})]))
     store = CompilationStore("t", "kb", doc["chunks"], [])
     with store.activate():
-        await worker.compile_structure(store, doc, {"id": "task", "language": "en"}, {"t": chat}, Embedding())
+        await worker.compile_structure(store, doc, {"id": "task", "language": language}, {"t": chat}, Embedding())
     assert chat.async_chat.await_count == 3
     prompt = chat.async_chat.await_args_list[0].args[0]
     assert all(
         text in prompt
         for text in ("exact clean heading text", "50–100 English words", "80–180 Chinese characters", "no direct body", "Do not invent content", '"description":"a compact summary', '"-1"')
     )
-    assert "130 visitors" in str(chat.async_chat.await_args_list[0].args[1])
-    assert "1.1 Visitors" in chat.async_chat.await_args_list[1].args[0]
+    request = str(chat.async_chat.await_args_list[0].args[1])
+    if language == "zh":
+        assert "第一节 访客" in request and "访客 130 人" in request and "停车场俯视图" in request
+        assert "image captions" in prompt and "Do not copy the child" in prompt
+    else:
+        assert "130 visitors" in request
+    assert nodes[1]["name"] in chat.async_chat.await_args_list[1].args[0]
     (graph,) = [json.loads(row["content_with_weight"]) for row in store.rows.values() if row["knowledge_graph_kwd"] == "graph"]
-    assert {entity["name"]: (entity["discription"], entity["source_chunk_ids"]) for entity in graph["entities"]} == {node["name"]: (node["description"], ["c1"]) for node in nodes}
+    assert {entity["name"]: (entity["discription"], entity["source_chunk_ids"]) for entity in graph["entities"]} == {
+        node["name"]: (node["description"], [chunk["id"] for chunk in doc["chunks"]]) for node in nodes
+    }
+
+
+async def test_page_index_preserves_unheaded_marker_without_hierarchy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.graphrag import utils
+
+    monkeypatch.setattr(utils, "get_llm_cache", lambda *_: None)
+    monkeypatch.setattr(utils, "set_llm_cache", lambda *_: None)
+    config = next(template["config"] for template in builtin_templates() if template["id"] == "page_index")
+    marker = {"type": "title", "name": "-1", "description": ""}
+    chat = SimpleNamespace(llm_name="controlled", max_length=8192, async_chat=AsyncMock(side_effect=[json.dumps({"items": [marker]}), '{"items":[]}']))
+    nodes, edges = await structure._struct_extract_hypergraph("图注：停车场俯视图。", config, chat, "zh")
+    assert (nodes, edges) == ([marker], [])
+    assert "prefer `-1`" in chat.async_chat.await_args_list[0].args[0]
+    assert "is an invalid title" in chat.async_chat.await_args_list[1].args[0]
 
 
 def test_wiki_links_follow_source_order_and_keep_custom_labels() -> None:
