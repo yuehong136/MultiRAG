@@ -72,7 +72,7 @@ class _Outline:
                 if identifier := short_text(node.get("id")):
                     names.add(identifier.casefold())
                 entity["names"] = names
-                text = " ".join([*names, entity["discription"].casefold()])
+                text = " ".join([*names, entity["description"].casefold()])
                 if ranked or mentioned or any(term in text for term in terms):
                     self.seeds.update(names)
                 self.entities.append(entity)

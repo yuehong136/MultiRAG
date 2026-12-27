@@ -36,6 +36,10 @@ _MANIFEST = frozenset(
         "compilation_template_ids",
         "compilation_template_kind_kwd",
         "knowledge_graph_kwd",
+        "name_kwd",
+        "mention_count_int",
+        "from_entity_kwd",
+        "to_entity_kwd",
         "skill_kwd",
         "input_signature",
     }

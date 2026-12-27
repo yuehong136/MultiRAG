@@ -14,6 +14,7 @@ from sqlalchemy.orm import load_only
 from api.apps.restful_apis.file_commit_api import CommitRoute, success
 from api.db.db_models import CompilationRow as Row
 from api.db.db_models import Document, Knowledgebase, Task, get_async_db
+from api.db.services import structure_graph_service as graphs_service
 from api.db.services import wiki_sources
 from api.db.services.compilation_service import can_write_dataset, dataset, document_mark, page_payload, page_version
 from api.db.services.compilation_template_group_service import saved_template_names
@@ -288,7 +289,7 @@ async def dataset_structure(db: DB, kb: Read, user: User, response: Response, ki
     templates = []
     for row in graphs:
         key = row["compilation_template_ids"][0]
-        templates.append({**json.loads(row["content_with_weight"]), "template_id": key, "template_name": names.get(key, key), "kind": resolved})
+        templates.append({**graphs_service.read_graph(row), "template_id": key, "template_name": names.get(key, key), "kind": resolved})
     # Name a citation only through a currently readable document in this
     # dataset. Recheck the published generation after reading all names.
     citations = [source for graph in templates for item in [*graph["entities"], *graph["relations"]] for source in item.get("sources", [])]
@@ -463,7 +464,7 @@ async def structure(db: DB, kb: Read, document_id: str) -> Data:
     names = await saved_template_names(db, kb.tenant_id, template_ids)
     templates = []
     for row in structures:
-        graph = json.loads(row["content_with_weight"])
+        graph = graphs_service.read_graph(row)
         if row["compile_kwd"] == "raptor_graph":
             templates.append({**graph, "template_id": "raptor", "template_name": "RAPTOR Summary", "kind": "raptor"})
         else:

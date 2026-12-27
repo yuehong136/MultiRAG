@@ -77,6 +77,7 @@ def test_compilation_columns_roundtrip_with_empty_updates(compilation_store: tup
         "source_id": ["old", "id"],
         "chunk_data": {"missing": None, "enabled": False},
         "weight_int": 0,
+        "mention_count_int": 17,
         "img_id": None,
         "question_kwd": None,
     }
@@ -89,6 +90,8 @@ def test_compilation_columns_roundtrip_with_empty_updates(compilation_store: tup
     assert {"sec_" + key for key in COMPILATION_LIST_FIELDS} <= set(table.list_indexes().index_names)
     raw, _ = table.output(["source_doc_ids", "tag_kwd", "weight_int", "img_id", "chunk_data"]).filter("id='a'").to_df()
     assert json.loads(raw.at[0, "source_doc_ids"]) == values
+    counts, _ = table.output(["mention_count_int"]).filter("name_kwd='display'").to_df()
+    assert list(counts["mention_count_int"]) == [17]
     assert json.loads(raw.at[0, "chunk_data"]) == {"missing": None, "enabled": False}
     assert (raw.at[0, "tag_kwd"], raw.at[0, "weight_int"], raw.at[0, "img_id"]) == ("one###two", 0, "")
     data = store.get("a", BASE, ["new"])

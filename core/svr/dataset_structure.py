@@ -48,7 +48,7 @@ def merge_graph(rows: list[Data]) -> Data:
         if not isinstance(payload, dict):
             raise ValueError("Invalid published structure")
         if row["knowledge_graph_kwd"] == "relation":
-            link = _struct_graph_relation(payload)
+            link = _struct_graph_relation({**payload, "source": row.get("from_entity_kwd") or payload.get("source"), "target": row.get("to_entity_kwd") or payload.get("target")})
             if link:
                 key = mode, link["from"].casefold(), link["type"].casefold(), link["to"].casefold()
                 _merge_source(edges.setdefault(key, link), row)
@@ -60,10 +60,10 @@ def merge_graph(rows: list[Data]) -> Data:
             labels.setdefault((identity[0], identity[1]), entity["name"])
             current = entities.setdefault(identity, entity)
             if current is not entity:
-                current["mention_count"] += 1
+                current["mention_count"] += entity["mention_count"]
                 current["aliases"] = list(dict.fromkeys([*current["aliases"], *entity["aliases"]]))
-                if len(entity["discription"]) > len(current["discription"]):
-                    current["discription"] = entity["discription"]
+                if len(entity["description"]) > len(current["description"]):
+                    current["description"] = entity["description"]
             _merge_source(current, row)
     relations = []
     for (mode, src, _, dst), edge in edges.items():

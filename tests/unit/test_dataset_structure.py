@@ -37,7 +37,7 @@ def test_merge_entities_edges_and_provenance() -> None:
     )
     assert len(result["entities"]) == 3
     planet = result["entities"][0]
-    assert planet["mention_count"] == 2 and planet["discription"] == "The red planet"
+    assert planet["mention_count"] == 2 and planet["description"] == "The red planet"
     assert planet["aliases"] == ["A", "B"] and planet["source_doc_ids"] == ["a", "b"]
     assert planet["sources"] == [{"document_id": "a", "chunk_ids": ["c1"]}, {"document_id": "b", "chunk_ids": ["c1", "c2"]}]
     edge, reverse = result["relations"]
@@ -74,3 +74,11 @@ def test_only_one_owner_and_known_child_are_eligible() -> None:
 )
 def test_kind(value: str, kind: str | None) -> None:
     assert jobs.structure_kind(value) == kind
+
+
+def test_legacy_graph_spelling_is_read_only_and_canonical_description_wins() -> None:
+    from api.db.services.structure_graph_service import read_graph
+
+    row = {"content_with_weight": json.dumps({"entities": [{"name": "old", "discription": "before"}, {"name": "new", "discription": "before", "description": "after"}]})}
+    assert read_graph(row)["entities"] == [{"name": "old", "description": "before"}, {"name": "new", "description": "after"}]
+    assert "discription" in row["content_with_weight"]
