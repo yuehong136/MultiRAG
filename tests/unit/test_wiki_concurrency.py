@@ -210,7 +210,7 @@ async def test_map_failure_never_enters_reduce(failure: str, monkeypatch: pytest
 
 async def test_refinement_interleaves_cached_and_pending_in_plan_order(monkeypatch: pytest.MonkeyPatch) -> None:
     specs = [{"slug": f"concept/{i}", "priority": i, "title": str(i)} for i in range(30)]
-    cached = {"slug": "concept/1", "content_md_rendered": "Saved page"}
+    cached = {"slug": "concept/1", "content_md_rendered": "Saved page", "content_md": "Saved page", "outlinks": [], "summary": "Saved page"}
     monkeypatch.setattr(wiki, "_wiki_load_plan_resume", AsyncMock(return_value=({"pages": specs[::-1]}, "current")))
     monkeypatch.setattr(wiki, "_wiki_load_refine_resume", AsyncMock(return_value={"concept/1": (cached, "current"), "concept/4": ({"slug": "concept/4"}, "old")}))
     ready = asyncio.Event()
@@ -260,3 +260,28 @@ async def test_incomplete_plan_is_never_published(slugs: list[str], monkeypatch:
     with store.activate(), pytest.raises(ValueError, match="Incomplete"):
         await worker.compile_artifacts(store, [document(0)], {"id": "task", "language": "en"}, {"0": object()}, Embedding(), "book", "")
     assert list(store.rows) == ["prior"] and store.rows["prior"]["content_with_weight"] == "unchanged"
+
+
+async def test_refinement_repairs_cached_links_without_losing_raw_or_rewriting_clean_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    plan = {"pages": [{"slug": "concept/a", "title": "Alpha"}, {"slug": "concept/b", "title": "Beta"}]}
+    raw = "See [[concept/b]] and [[concept/lost|a memory]]."
+    stale = {"slug": "concept/a", "title": "Alpha", "content_md_raw": raw, "outlinks": ["concept/lost"]}
+    second = {"slug": "concept/b", "title": "Beta", "content_md_raw": "Beta", "content_md": "Beta", "content_md_rendered": "Beta", "summary": "Beta", "outlinks": []}
+    monkeypatch.setattr(wiki, "_wiki_load_plan_resume", AsyncMock(return_value=(plan, "same")))
+    monkeypatch.setattr(wiki, "_wiki_load_refine_resume", AsyncMock(side_effect=lambda *_: {"concept/a": (dict(stale), "same"), "concept/b": (dict(second), "same")}))
+    save = AsyncMock(side_effect=RuntimeError("cleanup write failed"))
+    monkeypatch.setattr(wiki, "_wiki_persist_draft", save)
+    model = SimpleNamespace(async_chat=AsyncMock())
+    with pytest.raises(RuntimeError, match="cleanup write failed"):
+        await wiki.wiki_refine_from_plan(model, Embedding(), "t", "kb")
+    save.reset_mock(side_effect=True)
+    page, other = await wiki.wiki_refine_from_plan(model, Embedding(), "t", "kb")
+    assert page["content_md_raw"] == raw
+    assert page["content_md"] == page["content_md_rendered"] == "See [Beta](artifact/kb/concept/b) and a memory."
+    assert page["summary"] == page["content_md"] and page["outlinks"] == ["concept/b"]
+    assert other == second
+    save.assert_awaited_once_with(page, "t", "kb", plan_input_hash="same")
+    stale.update(page)
+    assert await wiki.wiki_refine_from_plan(model, Embedding(), "t", "kb") == [page, other]
+    assert save.await_count == 1
+    model.async_chat.assert_not_awaited()
