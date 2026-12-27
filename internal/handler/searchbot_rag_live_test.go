@@ -273,7 +273,11 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			fmt.Fprint(w, `{"results":[{"index":0,"relevance_score":0.99}],"usage":{"total_tokens":1}}`)
 		case "/chat/completions":
 			chatCalls.Add(1)
-			if r.Header.Get("Authorization") != "Bearer s-chat-key" || body["model"] != "s-chat" {
+			model, temperature := "s-chat", 0.0
+			if current == "compare-b" {
+				model, temperature = "s-chat-b", 0.6
+			}
+			if r.Header.Get("Authorization") != "Bearer s-chat-key" || body["model"] != model {
 				t.Error("chat owner/numeric binding changed")
 				w.WriteHeader(400)
 				return
@@ -313,7 +317,10 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 					t.Error("provider lost multimodal history")
 				}
 			}
-			if body["temperature"] != float64(0) || body["top_p"] != float64(0) {
+			if strings.HasPrefix(current, "compare-") && (len(msgs) != 4 || msgs[2].(map[string]any)["content"] != current) {
+				t.Error("model comparison interleaved histories", current, msgs)
+			}
+			if body["temperature"] != temperature || body["top_p"] != float64(0) {
 				t.Error("explicit zero generation settings lost")
 			}
 			if current == "provider-failure" {
@@ -677,6 +684,79 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			}
 		}
 	})
+	t.Run("temporary-comparison-per-model-history-and-retry", func(t *testing.T) {
+		defer mode.Store("success")
+		const second = int64(9007199254741001)
+		j.Event("reserve-comparison-model", map[string]any{"database": database, "id": second})
+		legacy(second, "s-owner", "OpenAI", "s-chat-b", "chat", "s-chat-key")
+		session(t, "s-original", "s-dialog", "s-owner")
+		snapshot := func() string {
+			var value string
+			if err := reader.QueryRow(`SELECT jsonb_build_array((SELECT count(*) FROM t_ai_conversations), tenant_llm_id, llm_setting)::text FROM t_ai_dialogs WHERE id='s-dialog'`).Scan(&value); err != nil {
+				t.Fatal(err)
+			}
+			return value + readSession(t, "s-original")
+		}
+		before := snapshot()
+		temporary := func(stream bool) map[string]any {
+			body := completionBody("", stream)
+			delete(body, "session_id")
+			body["store_history_messages"] = false
+			return body
+		}
+		for _, bad := range []map[string]any{
+			{"session_id": "s-original"}, {"conversation_id": "s-original"}, {"pass_all_history_messages": false},
+			{"store_history_messages": "false"}, {"store_history_messages": nil}, {"store_history_messages": 0},
+			{"llm_id": fmt.Sprint(otherEmbedID)}, {"files": []any{map[string]any{"id": "unknown"}}},
+		} {
+			body := temporary(false)
+			for key, v := range bad {
+				body[key] = v
+			}
+			calls := chatCalls.Load()
+			_, raw := do(t, "/api/v1/chat/completions", body, "s-owner")
+			if strings.Contains(raw, `"code":0`) || chatCalls.Load() != calls || snapshot() != before {
+				t.Fatal("invalid comparison request was not isolated", bad, raw)
+			}
+		}
+		calls := counts()
+		_, denied := do(t, "/api/v1/chat/completions", temporary(false), "s-foreign")
+		if strings.Contains(denied, `"code":0`) || snapshot() != before {
+			t.Fatal("foreign access", denied)
+		}
+		zeroCalls(t, calls)
+		for _, tc := range []struct {
+			name        string
+			model       int64
+			temperature float64
+			stream      bool
+		}{
+			{"compare-a", chatID, 0, true}, {"compare-b", second, 0.6, false}, {"compare-a", chatID, 0, true},
+		} {
+			mode.Store(tc.name)
+			body := temporary(tc.stream)
+			body["messages"].([]map[string]any)[1]["content"] = tc.name
+			body["llm_id"], body["temperature"] = fmt.Sprint(tc.model), tc.temperature
+			_, raw := do(t, "/api/v1/chat/completions", body, "s-owner")
+			assertAnswer(t, raw)
+			data := finalAnswer(t, raw)
+			if data["session_id"] != "" || data["chat_id"] != "s-dialog" || data["id"] != "message" || snapshot() != before {
+				t.Fatal("temporary comparison became a saved session", raw)
+			}
+		}
+		mode.Store("provider-failure")
+		_, failed := do(t, "/api/v1/chat/completions", temporary(true), "s-owner")
+		if strings.Contains(failed, `"final":true`) || snapshot() != before {
+			t.Fatal("failed comparison changed history", failed)
+		}
+		mode.Store("success")
+		failure := errors.New("comparison aborted")
+		_, err := chat.ChatCompletions(context.Background(), "s-owner", "s-dialog", "", temporary(true)["messages"].([]map[string]any), "", nil, "", nil, true, false, false, func(string) error { return failure })
+		if !errors.Is(err, failure) || snapshot() != before {
+			t.Fatal("aborted comparison", err)
+		}
+		j.Event("comparison-readback", map[string]any{"models": 2, "same_default_and_history": true, "new_sessions": 0, "replay": true, "sender_failure": true, "provider_failure": true})
+	})
 	t.Run("Chat-sync-images-history-and-SQL", func(t *testing.T) {
 		mode.Store("image-history")
 		defer mode.Store("success")
@@ -922,7 +1002,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 			session(t, id, "s-dialog", "s-member")
 			before := readSession(t, id)
 			failure := errors.New("controlled sender failure")
-			_, err := chat.ChatCompletions(context.Background(), "s-member", "s-dialog", id, messages, "", nil, "", nil, false, false, func(frame string) error {
+			_, err := chat.ChatCompletions(context.Background(), "s-member", "s-dialog", id, messages, "", nil, "", nil, false, true, false, func(frame string) error {
 				if terminal {
 					if strings.Contains(frame, `"final":true`) {
 						return failure

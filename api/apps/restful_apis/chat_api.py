@@ -195,6 +195,8 @@ class SessionCompletionRequest(GenerationParameters):
     session_id: str | None = None
     conversation_id: str | None = None
     pass_all_history_messages: StrictBool = False
+    store_history_messages: StrictBool = Field(True, description="Set false for temporary comparisons with complete client history and no saved session.")
+    thinking: StrictBool | None = None
     stream: StrictBool = True
     legacy: bool = Field(False, description="Stream accumulated answer snapshots with inline thinking tags.")
     internet: StrictBool | None = None
@@ -221,6 +223,10 @@ class SessionCompletionRequest(GenerationParameters):
             raise ValueError("`session_id` and `conversation_id` must identify the same session.")
         if "pass_all_history" in (self.model_extra or {}):
             raise ValueError("Use `pass_all_history_messages`.")
+        if "store_history" in (self.model_extra or {}):
+            raise ValueError("Use `store_history_messages`.")
+        if not self.store_history_messages and (self.session_id or self.conversation_id or not self.pass_all_history_messages):
+            raise ValueError("Temporary chats require full history and no session ID.")
         for message in self.messages or []:
             if not isinstance(message.get("role"), str) or message["role"] not in {"system", "user", "assistant"} or not isinstance(message.get("content"), str):
                 raise ValueError("Every message must have a supported role and string content.")
@@ -1512,7 +1518,7 @@ async def session_completion(
     """聊天补全统一入口。
 
     - 无 chat_id:直连 LLM 聊天(临时默认 dialog,不落库);
-    - 有 chat_id 无 session_id:自动创建会话;
+    - 有 chat_id 无 session_id:默认自动创建会话。临时对比需完整传入历史及 store_history_messages=false，不写入会话;
     - 两者齐全:在既有会话上补全;
     - 仅有 session_id:参数错误。
     - 默认追加最新 user 消息;显式 pass_all_history_messages 使用提交的分支历史。
@@ -1539,6 +1545,7 @@ async def session_completion(
     session_id = session_id or req.pop("conversation_id", "") or ""
     req.pop("conversation_id", None)
     pass_all_history_messages = req.pop("pass_all_history_messages", False)
+    store_history = req.pop("store_history_messages", True)
     # Identity is always resolved from the request's authenticated credential.
     req.pop("user_id", None)
     chat_model_id = req.pop("llm_id", "")
@@ -1547,6 +1554,8 @@ async def session_completion(
     text_only = req.pop("audio_output", "configured") == "none"
 
     chat_model_config = pop_generation_config(req)
+    if (thinking := req.pop("thinking", None)) is not None:
+        chat_model_config["thinking"] = "enabled" if thinking else "disabled"
 
     if session_id and not chat_id:
         return _error("`chat_id` is required when `session_id` is provided.")
@@ -1569,7 +1578,7 @@ async def session_completion(
             else:
                 # user_id 一律取认证身份,不收 body(会话归属可被伪造)
                 conv = await db.run_sync(lambda s: _create_session_for_completion(s, chat_id, dialog, tenant_id))  # TODO(async-phase4)
-                session_id = conv.id
+                session_id = conv.id if store_history else ""
             if session_id and not new_session:
                 stored_session = deepcopy(_model_to_dict(conv))
                 stored_session["message"] = _stored_session_messages(stored_session.get("message"))
@@ -1629,7 +1638,7 @@ async def session_completion(
             return formatted
 
         async def persist_answer() -> None:
-            if conv is None:
+            if not store_history or conv is None:
                 return
             payload = conv.to_dict()
             if new_session:

@@ -97,7 +97,7 @@ func (s *ChatSessionService) ListChatSessions(userID string, dialogID string) (*
 // ChatCompletions runs direct, first-turn and continuation requests through
 // one pipeline. A nil sender selects JSON. A stream is successful only after
 // persistence and the final data:true frame.
-func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID, sessionID string, messages []map[string]any, question string, files []any, llmID string, config map[string]any, passAllHistory, legacy bool, sender func(string) error) (map[string]any, error) {
+func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID, sessionID string, messages []map[string]any, question string, files []any, llmID string, config map[string]any, passAllHistory, storeHistory, legacy bool, sender func(string) error) (map[string]any, error) {
 	if ctx == nil || !exactVectorID(userID) {
 		return nil, ErrChatSessionAccessDenied
 	}
@@ -108,7 +108,7 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 	if err != nil {
 		return nil, err
 	}
-	if sessionID != "" && chatID == "" {
+	if (sessionID != "" && chatID == "") || (!storeHistory && (!passAllHistory || sessionID != "")) {
 		return nil, ErrRetrievalArgument
 	}
 	var session *entity.ChatSession
@@ -127,7 +127,7 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 			if dialog.TenantID != userID {
 				return nil, ErrChatSessionAccessDenied
 			}
-			session, err = s.createSessionForCompletion(chatID, dialog, userID)
+			session, err = s.createSessionForCompletion(chatID, dialog, userID, storeHistory)
 			if err != nil {
 				return nil, err
 			}
@@ -280,7 +280,7 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 	if frame.ReasoningContent != "" {
 		result["reasoning_content"] = frame.ReasoningContent
 	}
-	if session != nil {
+	if session != nil && storeHistory {
 		references[len(references)-1] = frame.Reference
 		if err := s.persistCompletion(ctx, userID, session, history, frame.Answer, messageID, createdAt, references, newSession); err != nil {
 			return nil, err
@@ -398,8 +398,13 @@ func (s *ChatSessionService) buildDefaultCompletionDialog(tenantID string) *enti
 }
 
 // createSessionForCompletion mirrors Python _create_session_for_completion.
-func (s *ChatSessionService) createSessionForCompletion(chatID string, dialog *entity.Chat, userID string) (*entity.ChatSession, error) {
-	newID := utility.GenerateUUID()
+func (s *ChatSessionService) createSessionForCompletion(chatID string, dialog *entity.Chat, userID string, storeHistory bool) (*entity.ChatSession, error) {
+	// A comparison only needs a request-local history. Never advertise a
+	// session ID that a second request could try to resume.
+	var newID string
+	if storeHistory {
+		newID = utility.GenerateUUID()
+	}
 	name := "New session"
 
 	prologue := "Hi! I'm your assistant. What can I do for you?"
