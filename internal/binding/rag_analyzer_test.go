@@ -73,3 +73,46 @@ func TestAnalyzerUnknownDictionaryTag(t *testing.T) {
 		})
 	}
 }
+
+func TestAnalyzeFiltersWithoutLosingRawPositions(t *testing.T) {
+	path := os.Getenv("RAG_DICT_PATH")
+	if path == "" {
+		path = "../../resource"
+	}
+	analyzer, err := NewAnalyzer(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(analyzer.Close)
+	if err := analyzer.Load(); err != nil {
+		t.Fatal(err)
+	}
+	for _, fine := range []bool{false, true} {
+		analyzer.SetFineGrained(fine)
+		for _, pos := range []bool{false, true} {
+			analyzer.SetEnablePosition(pos)
+			const text = "你 RAGFlow"
+			raw, err := analyzer.TokenizeWithPosition(text)
+			if err != nil || len(raw) < 2 || raw[0].Text != "你" || raw[0].Offset != 0 || raw[0].EndOffset != 3 {
+				t.Fatalf("raw fine=%t pos=%t: %+v %v", fine, pos, raw, err)
+			}
+			result, err := analyzer.Analyze(text)
+			if err != nil || len(result) != len(raw)-1 {
+				t.Fatalf("analyzed fine=%t pos=%t: %+v vs raw %+v: %v", fine, pos, result, raw, err)
+			}
+			for i, tok := range result {
+				if tok.Text != raw[i+1].Text || pos && (tok.Offset != raw[i+1].Offset || tok.EndOffset != raw[i+1].EndOffset) {
+					t.Fatalf("analyzed %+v vs raw %+v", result, raw)
+				}
+			}
+			empty, err := analyzer.TokenizeWithPosition("")
+			if err != nil || len(empty) != 0 {
+				t.Fatalf("empty raw %+v, %v", empty, err)
+			}
+			stop, err := analyzer.Analyze("你")
+			if err != nil || len(stop) != 0 {
+				t.Fatalf("stopword %+v, %v", stop, err)
+			}
+		}
+	}
+}

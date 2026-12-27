@@ -40,6 +40,9 @@ void RAGAnalyzer_SetFineGrained(RAGAnalyzerHandle handle, bool fine_grained);
 // Set enable position tracking
 void RAGAnalyzer_SetEnablePosition(RAGAnalyzerHandle handle, bool enable_position);
 
+// Set the language for stemming (e.g. "English", "Dutch", "German")
+void RAGAnalyzer_SetLanguage(RAGAnalyzerHandle handle, const char* language);
+
 // Analyze text and call callback for each token
 // Returns: 0 on success, negative value on failure
 int RAGAnalyzer_Analyze(
@@ -70,6 +73,9 @@ typedef struct {
     RAGTokenWithPosition* tokens;  // Array of tokens (must be freed with RAGAnalyzer_FreeTokenList)
     uint32_t count;                // Number of tokens in the list
 } RAGTokenList;
+
+// Return the filtered Analyze result. Release with RAGAnalyzer_FreeTokenList.
+RAGTokenList* RAGAnalyzer_AnalyzeTokens(RAGAnalyzerHandle handle, const char* text);
 
 // Tokenize with position information
 // Caller is responsible for freeing the returned token list with RAGAnalyzer_FreeTokenList

@@ -95,48 +95,38 @@ func (a *Analyzer) SetEnablePosition(enablePosition bool) {
 	C.RAGAnalyzer_SetEnablePosition(a.handle, C.bool(enablePosition))
 }
 
+// SetLanguage configures the Snowball stemmer for the given language (e.g. "English", "Dutch").
+// Falls back to the English Porter stemmer for unmapped languages.
+func (a *Analyzer) SetLanguage(language string) {
+	if a.handle == nil {
+		return
+	}
+	cLang := C.CString(language)
+	defer C.free(unsafe.Pointer(cLang))
+	C.RAGAnalyzer_SetLanguage(a.handle, cLang)
+}
+
 // Analyze analyzes the input text and returns all tokens
 func (a *Analyzer) Analyze(text string) ([]Token, error) {
 	if a.handle == nil {
 		return nil, fmt.Errorf("analyzer is not initialized")
 	}
 
-	// Since the C API now uses TermList instead of callback,
-	// we need a different approach. Let's use Tokenize for now
-	// and return the tokens parsed from the space-separated string.
-	result, err := a.Tokenize(text)
-	if err != nil {
-		return nil, err
+	cText := C.CString(text)
+	defer C.free(unsafe.Pointer(cText))
+	list := C.RAGAnalyzer_AnalyzeTokens(a.handle, cText)
+	if list == nil {
+		return nil, fmt.Errorf("analyze failed")
 	}
-
-	// Parse the space-separated result into tokens
-	// This is a simplified version - for full position support,
-	// we would need to modify the C API to return structured data
-	tokens := parseTokens(result)
+	defer C.RAGAnalyzer_FreeTokenList(list)
+	tokens := make([]Token, list.count)
+	for i, token := range unsafe.Slice(list.tokens, int(list.count)) {
+		tokens[i] = Token{Text: C.GoString(token.text), Offset: uint32(token.offset), EndOffset: uint32(token.end_offset)}
+	}
 	return tokens, nil
 }
 
-// parseTokens splits a space-separated string into tokens
-func parseTokens(result string) []Token {
-	var tokens []Token
-	start := 0
-	for i := 0; i <= len(result); i++ {
-		if i == len(result) || result[i] == ' ' {
-			if start < i {
-				tokens = append(tokens, Token{
-					Text:   result[start:i],
-					Offset: uint32(start),
-					// EndOffset will be approximate without position tracking
-					EndOffset: uint32(i),
-				})
-			}
-			start = i + 1
-		}
-	}
-	return tokens
-}
-
-// Tokenize analyzes text and returns a space-separated string of tokens
+// Tokenize returns space-separated tokens without filtering stopwords.
 func (a *Analyzer) Tokenize(text string) (string, error) {
 	if a.handle == nil {
 		return "", fmt.Errorf("analyzer is not initialized")
@@ -172,22 +162,9 @@ func (a *Analyzer) TokenizeWithPosition(text string) ([]TokenWithPosition, error
 	// Convert C token list to Go slice
 	tokens := make([]TokenWithPosition, cTokenList.count)
 
-	// Iterate through tokens using helper functions
-	for i := 0; i < int(cTokenList.count); i++ {
-		// Calculate pointer to the i-th token
-		cToken := unsafe.Pointer(
-			uintptr(unsafe.Pointer(cTokenList.tokens)) +
-				uintptr(i)*unsafe.Sizeof(C.struct_RAGTokenWithPosition{}),
-		)
-
-		// Use C helper functions to access fields (pass as void*)
-		tokens[i] = TokenWithPosition{
-			Text:      C.GoString(C.RAGToken_GetText(cToken)),
-			Offset:    uint32(C.RAGToken_GetOffset(cToken)),
-			EndOffset: uint32(C.RAGToken_GetEndOffset(cToken)),
-		}
+	for i, token := range unsafe.Slice(cTokenList.tokens, int(cTokenList.count)) {
+		tokens[i] = TokenWithPosition{Text: C.GoString(token.text), Offset: uint32(token.offset), EndOffset: uint32(token.end_offset)}
 	}
-
 	return tokens, nil
 }
 

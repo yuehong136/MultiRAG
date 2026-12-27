@@ -28,6 +28,8 @@
 #include <iostream>
 #include <cmath>
 #include <fstream>
+#include <algorithm>
+#include <unordered_set>
 // import :term;
 // import :stemmer;
 // import :analyzer;
@@ -46,6 +48,31 @@ static const std::string TRIE_PATH = "rag/huqie.trie";
 static const std::string WORDNET_PATH = "wordnet";
 
 static const std::string OPENCC_PATH = "opencc";
+
+// Map language names (lowercase) to Stemmer Language enum.
+// Used by SetLanguage() to configure language-specific stemming.
+static const std::pair<std::string, Language> SNOWBALL_LANGUAGE_MAP[] = {
+    {"english", STEM_LANG_ENGLISH},
+    {"dutch", STEM_LANG_DUTCH},
+    {"nl", STEM_LANG_DUTCH},
+    {"nl-nl", STEM_LANG_DUTCH},
+    {"nederlands", STEM_LANG_DUTCH},
+    {"german", STEM_LANG_GERMAN},
+    {"french", STEM_LANG_FRENCH},
+    {"spanish", STEM_LANG_SPANISH},
+    {"italian", STEM_LANG_ITALIAN},
+    {"portuguese", STEM_LANG_PORTUGUESE},
+    {"portuguese br", STEM_LANG_PORTUGUESE},
+    {"russian", STEM_LANG_RUSSIAN},
+    {"arabic", STEM_LANG_UNKNOWN},
+    {"danish", STEM_LANG_DANISH},
+    {"finnish", STEM_LANG_FINNISH},
+    {"hungarian", STEM_LANG_HUNGARIAN},
+    {"norwegian", STEM_LANG_NORWEGIAN},
+    {"romanian", STEM_LANG_ROMANIAN},
+    {"swedish", STEM_LANG_SWEDISH},
+    {"turkish", STEM_LANG_TURKISH},
+};
 
 static const std::string REGEX_SPLIT_CHAR =
     R"#(([ ,\.<>/?;'\[\]\`!@#$%^&*$$\{\}\|_+=《》，。？、；‘’：“”【】~！￥%……（）——-]+|[a-zA-Z\.-]+|[0-9,\.-]+))#";
@@ -77,11 +104,6 @@ static inline int32_t DecodeFreq(int32_t value) {
         v1 = static_cast<int32_t>(v1);
     }
     return v1;
-}
-
-static inline int32_t DecodePOSIndex(int32_t value) {
-    // POS index is stored in the high 8 bits (bits 24-31)
-    return static_cast<int32_t>(static_cast<uint32_t>(value) >> 24);
 }
 
 void Split(const std::string &input, const std::string &split_pattern, std::vector<std::string> &result, bool keep_delim = false) {
@@ -361,16 +383,15 @@ struct CompiledRegex {
 class NLTKWordTokenizer {
     MacIntyreContractions contractions_;
 
-    // Static singleton instance
-    static std::unique_ptr<NLTKWordTokenizer> instance_;
-    static std::once_flag init_flag_;
-
 public:
-    // Static method to get the singleton instance
+    // Magic Static singleton
     static NLTKWordTokenizer &GetInstance() {
-        std::call_once(init_flag_, []() { instance_ = std::make_unique<NLTKWordTokenizer>(); });
-        return *instance_;
+        static NLTKWordTokenizer instance;
+        return instance;
     }
+
+    NLTKWordTokenizer(const NLTKWordTokenizer &) = delete;
+    NLTKWordTokenizer &operator=(const NLTKWordTokenizer &) = delete;
 
     // Starting quotes.
     std::vector<std::pair<std::string, std::string>> STARTING_QUOTES = {
@@ -615,10 +636,6 @@ private:
     }
 };
 
-// Static member definitions for NLTKWordTokenizer singleton
-std::unique_ptr<NLTKWordTokenizer> NLTKWordTokenizer::instance_ = nullptr;
-std::once_flag NLTKWordTokenizer::init_flag_;
-
 void SentenceSplitter(const std::string &text, std::vector<std::string> &result) {
     int error_code;
     PCRE2_SIZE error_offset;
@@ -666,8 +683,8 @@ RAGAnalyzer::RAGAnalyzer(const std::string &path)
 
 RAGAnalyzer::RAGAnalyzer(const RAGAnalyzer &other)
     : own_dict_(false), trie_(other.trie_), pos_table_(other.pos_table_), wordnet_lemma_(other.wordnet_lemma_), stemmer_(std::make_unique<Stemmer>()),
-      opencc_(other.opencc_), fine_grained_(other.fine_grained_) {
-    InitStemmer(STEM_LANG_ENGLISH);
+      opencc_(other.opencc_), fine_grained_(other.fine_grained_), enable_position_(other.enable_position_) {
+    InitStemmer(other.stemmer_->GetLanguage());
 }
 
 RAGAnalyzer::~RAGAnalyzer() {
@@ -677,6 +694,30 @@ RAGAnalyzer::~RAGAnalyzer() {
         delete wordnet_lemma_;
         delete opencc_;
     }
+}
+
+void RAGAnalyzer::InitStemmer(Language language) {
+    if (stemmer_->Init(language)) {
+        use_lemmatizer_ = (language == STEM_LANG_ENGLISH);
+    }
+}
+
+void RAGAnalyzer::SetLanguage(const std::string &language) {
+    std::string lang_key = language;
+    std::transform(lang_key.begin(), lang_key.end(), lang_key.begin(), [](unsigned char c) { return std::tolower(c); });
+    lang_key.erase(lang_key.find_last_not_of(" \t") + 1);
+    lang_key.erase(0, lang_key.find_first_not_of(" \t"));
+
+    Language stem_lang = STEM_LANG_UNKNOWN;
+    for (const auto &pair : SNOWBALL_LANGUAGE_MAP) {
+        if (pair.first == lang_key) {
+            stem_lang = pair.second;
+            break;
+        }
+    }
+
+    // The next user of a pooled analyzer must never inherit a previous language.
+    InitStemmer(stem_lang == STEM_LANG_UNKNOWN ? STEM_LANG_ENGLISH : stem_lang);
 }
 
 int32_t RAGAnalyzer::Load() {
@@ -867,7 +908,8 @@ std::string RAGAnalyzer::Tag(std::string_view key) const {
     if (encoded_value == -1) {
         return "";
     }
-    int32_t pos_idx = DecodePOSIndex(encoded_value);
+    // POSTable is zero-based. The first tag is valid, including in cached tries.
+    const int32_t pos_idx = static_cast<uint32_t>(encoded_value) >> 24;
     if (pos_table_ == nullptr) {
         return "";
     }
@@ -1396,12 +1438,9 @@ void RAGAnalyzer::EnglishNormalize(const std::vector<std::string> &tokens, std::
     for (auto &t : tokens) {
         if (re2::RE2::PartialMatch(t, pattern1_)) {
             //"[a-zA-Z_-]+$"
-            std::string lemma_term = wordnet_lemma_->Lemmatize(t);
-            std::vector<char> lowercase_buffer(term_string_buffer_limit_);
-            char *lowercase_term = lowercase_buffer.data();
-            ToLower(lemma_term.c_str(), lemma_term.size(), lowercase_term, term_string_buffer_limit_);
+            std::string lowercase_term = ToLowerString(t);
             std::string stem_term;
-            stemmer_->Stem(lowercase_term, stem_term);
+            stemmer_->Stem(use_lemmatizer_ ? wordnet_lemma_->Lemmatize(lowercase_term) : lowercase_term, stem_term);
             res.push_back(stem_term);
         } else {
             res.push_back(t);
@@ -1758,12 +1797,9 @@ std::string RAGAnalyzer::Tokenize(const std::string &line) const {
                 NLTKWordTokenizer::GetInstance().Tokenize(sentence, term_list);
             }
             for (unsigned i = 0; i < term_list.size(); ++i) {
-                std::string t = wordnet_lemma_->Lemmatize(term_list[i]);
-                std::vector<char> lowercase_buffer(term_string_buffer_limit_);
-                char *lowercase_term = lowercase_buffer.data();
-                ToLower(t.c_str(), t.size(), lowercase_term, term_string_buffer_limit_);
+                std::string lowercase_term = ToLowerString(term_list[i]);
                 std::string stem_term;
-                stemmer_->Stem(lowercase_term, stem_term);
+                stemmer_->Stem(use_lemmatizer_ ? wordnet_lemma_->Lemmatize(lowercase_term) : lowercase_term, stem_term);
                 res.push_back(stem_term);
             }
             continue;
@@ -1876,12 +1912,9 @@ std::pair<std::vector<std::string>, std::vector<std::pair<unsigned, unsigned>>> 
                     if (pos_in_sentence != std::string::npos) {
                         unsigned start_pos = sentence_start_pos + static_cast<unsigned>(pos_in_sentence);
                         unsigned end_pos = start_pos + static_cast<unsigned>(term.size());
-                        std::string t = wordnet_lemma_->Lemmatize(term);
-                        std::vector<char> lowercase_buffer(term_string_buffer_limit_);
-                        char *lowercase_term = lowercase_buffer.data();
-                        ToLower(t.c_str(), t.size(), lowercase_term, term_string_buffer_limit_);
+                        std::string lowercase_term = ToLowerString(term);
                         std::string stem_term;
-                        stemmer_->Stem(lowercase_term, stem_term);
+                        stemmer_->Stem(use_lemmatizer_ ? wordnet_lemma_->Lemmatize(lowercase_term) : lowercase_term, stem_term);
 
                         tokens.push_back(stem_term);
 
@@ -2202,12 +2235,9 @@ void RAGAnalyzer::EnglishNormalizeWithPosition(const std::vector<std::string> &t
 
         if (re2::RE2::PartialMatch(token, pattern1_)) {
             //"[a-zA-Z_-]+$"
-            std::string lemma_term = wordnet_lemma_->Lemmatize(token);
-            std::vector<char> lowercase_buffer(term_string_buffer_limit_);
-            char *lowercase_term = lowercase_buffer.data();
-            ToLower(lemma_term.c_str(), lemma_term.size(), lowercase_term, term_string_buffer_limit_);
+            std::string lowercase_term = ToLowerString(token);
             std::string stem_term;
-            stemmer_->Stem(lowercase_term, stem_term);
+            stemmer_->Stem(use_lemmatizer_ ? wordnet_lemma_->Lemmatize(lowercase_term) : lowercase_term, stem_term);
 
             normalize_tokens.push_back(stem_term);
             normalize_positions.emplace_back(start_pos, end_pos);
@@ -2438,7 +2468,7 @@ int RAGAnalyzer::AnalyzeImpl(const Term &input, void *data, bool fine_grained, b
         }
 
         for (size_t i = 0; i < tokens.size(); ++i) {
-            if (tokens[i].empty())
+            if (tokens[i].empty() || IsStopword(tokens[i]))
                 continue;
             const auto &[start_pos, end_pos] = positions[i];
             func(data, tokens[i].c_str(), tokens[i].size(), start_pos, end_pos, false, 0);
@@ -2453,10 +2483,20 @@ int RAGAnalyzer::AnalyzeImpl(const Term &input, void *data, bool fine_grained, b
         }
         unsigned offset = 0;
         for (auto &t : tokens) {
-            if (t.empty())
+            if (t.empty() || IsStopword(t))
                 continue;
             func(data, t.c_str(), t.size(), offset++, 0, false, 0);
         }
     }
     return 0;
+}
+
+bool RAGAnalyzer::IsStopword(const std::string &term) {
+    // Mirrors rag/nlp/term_weight.py Dealer.stop_words in RAGFlow.
+    // Kept hard-coded (not loaded from a resource file) for parity with RAGFlow.
+    static const std::unordered_set<std::string> kStopwords = {
+        "请问", "您", "你", "我", "他", "是", "的", "就", "有", "于",   "及",   "即",   "在",   "为", "最",
+        "从",   "以", "了", "将", "与", "吗", "吧", "中", "#",  "什么", "怎么", "哪个", "哪些", "啥", "相关",
+    };
+    return kStopwords.find(term) != kStopwords.end();
 }
