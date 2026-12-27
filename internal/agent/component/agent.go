@@ -114,7 +114,7 @@ func (m *streamingAgentModel) Generate(ctx context.Context, input []*schema.Mess
 // runEinoReActAgent creates an eino react agent and runs it against the
 // model built from p.
 func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, []map[string]any, error) {
-	tools, err := buildAgentTools(p)
+	tools, err := buildAgentTools(ctx, p)
 	if err != nil {
 		return nil, nil, fmt.Errorf("build tools: %w", err)
 	}
@@ -205,7 +205,7 @@ func buildAgentInputMessages(ctx context.Context, p AgentParam) []*schema.Messag
 	return toEinoMessages(append(messages, current...))
 }
 
-func buildAgentTools(p AgentParam) ([]einotool.BaseTool, error) {
+func buildAgentTools(ctx context.Context, p AgentParam) ([]einotool.BaseTool, error) {
 	for _, name := range p.Tools {
 		switch strings.ToLower(strings.TrimSpace(name)) {
 		case "code_exec", "codeexec":
@@ -222,8 +222,31 @@ func buildAgentTools(p AgentParam) ([]einotool.BaseTool, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, child := range p.children {
-		tools = append(tools, child)
+	return bindAgentChildren(ctx, tools, p.children)
+}
+
+// Resolve aliases against the names actually exposed by the registry. Copies
+// keep a shared graph immutable across simultaneous requests.
+func bindAgentChildren(ctx context.Context, tools []einotool.BaseTool, children []*childAgent) ([]einotool.BaseTool, error) {
+	used := make(map[string]bool, len(tools)+len(children))
+	for _, item := range tools {
+		info, err := item.Info(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("agent tool info: %w", err)
+		}
+		if info == nil || strings.TrimSpace(info.Name) == "" {
+			return nil, errors.New("agent tool info: missing name")
+		}
+		if used[info.Name] {
+			return nil, fmt.Errorf("duplicate agent tool name %q", info.Name)
+		}
+		used[info.Name] = true
+	}
+	for _, child := range children {
+		bound := *child
+		bound.name = uniqueChildAlias(child.name, used)
+		used[bound.name] = true
+		tools = append(tools, &bound)
 	}
 	return tools, nil
 }
@@ -251,7 +274,7 @@ func (c *AgentComponent) GetInputForm() map[string]any {
 			form[ref] = map[string]any{"name": ref, "type": "line", "optional": false}
 		}
 	}
-	tools, err := buildAgentTools(c.param)
+	tools, err := buildAgentTools(context.Background(), c.param)
 	if err != nil {
 		return form
 	}
@@ -275,7 +298,7 @@ func (c *AgentComponent) GetInputForm() map[string]any {
 
 // Reset resets tool instances that expose a reset operation.
 func (c *AgentComponent) Reset() {
-	tools, err := buildAgentTools(c.param)
+	tools, err := buildAgentTools(context.Background(), c.param)
 	if err != nil {
 		return
 	}
@@ -750,7 +773,7 @@ func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]ma
 				out = append(out, strings.TrimSpace(tool))
 			case map[string]any:
 				// Child agents are bound separately by agentFromDSL.
-				if tool["component_name"] == "Agent" {
+				if isChildAgent(tool) {
 					continue
 				}
 				toolName, toolParams, ok := agentToolObject(tool)

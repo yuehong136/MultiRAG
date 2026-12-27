@@ -16,7 +16,48 @@ import (
 // Bound construction before a malformed graph can recurse indefinitely.
 const maxChildAgentDepth = 8
 
-var childAgentName = regexp.MustCompile("^[a-zA-Z0-9_-]{1,54}$")
+var (
+	savedChildName  = regexp.MustCompile("^[a-zA-Z_][a-zA-Z0-9_-]{0,53}$")
+	childSeparators = regexp.MustCompile("[^a-zA-Z0-9_-]+")
+)
+
+func isChildAgent(spec map[string]any) bool {
+	component, _ := stringFrom(spec, "component_name")
+	return strings.EqualFold(strings.TrimSpace(component), "Agent")
+}
+
+func childAlias(spec map[string]any, index int) string {
+	explicit, _ := stringFrom(spec, "function_name")
+	display, _ := stringFrom(spec, "name")
+	name := strings.TrimSpace(explicit)
+	if name == "" {
+		name = strings.TrimSpace(display)
+		// Existing parent histories reference these indexed display names.
+		if saved := strings.ReplaceAll(name, " ", "_"); savedChildName.MatchString(saved) {
+			return fmt.Sprintf("%s_%d", saved, index)
+		}
+		if name == "" {
+			name, _ = stringFrom(spec, "id")
+		}
+	}
+	name = strings.Trim(childSeparators.ReplaceAllString(name, "_"), "_-")
+	if name == "" {
+		return "agent"
+	}
+	if name[0] >= '0' && name[0] <= '9' {
+		name = "agent_" + name
+	}
+	return name[:min(64, len(name))]
+}
+
+func uniqueChildAlias(base string, used map[string]bool) string {
+	alias := base
+	for n := 2; used[alias]; n++ {
+		suffix := fmt.Sprintf("_%d", n)
+		alias = base[:min(64-len(suffix), len(base))] + suffix
+	}
+	return alias
+}
 
 type childAgent struct {
 	name        string
@@ -49,7 +90,7 @@ func agentFromDSL(params map[string]any, depth int) (*AgentComponent, error) {
 	raw, _ := params["tools"].([]any)
 	for i, entry := range raw {
 		object, ok := entry.(map[string]any)
-		if !ok || object["component_name"] != "Agent" {
+		if !ok || !isChildAgent(object) {
 			continue
 		}
 		saved, ok := object["params"].(map[string]any)
@@ -60,16 +101,14 @@ func agentFromDSL(params map[string]any, depth int) (*AgentComponent, error) {
 		if err != nil {
 			return nil, err
 		}
-		name, _ := stringFrom(object, "name")
-		name = strings.ReplaceAll(strings.TrimSpace(name), " ", "_")
-		if !childAgentName.MatchString(name) {
-			name = "Agent"
+		description, _ := stringFrom(object, "description")
+		if strings.TrimSpace(description) == "" {
+			description, _ = stringFrom(saved, "description")
 		}
-		description, _ := stringFrom(saved, "description")
-		if description == "" {
-			description = "Delegate a task to this Agent."
+		if strings.TrimSpace(description) == "" {
+			description = "This is an agent for a specific task."
 		}
-		p.children = append(p.children, &childAgent{name: fmt.Sprintf("%s_%d", name, i), description: description, node: child})
+		p.children = append(p.children, &childAgent{name: childAlias(object, i), description: strings.TrimSpace(description), node: child})
 	}
 	return NewAgentComponent(p), nil
 }
@@ -93,18 +132,25 @@ func (a *childAgent) InvokableRun(ctx context.Context, raw string, _ ...tool.Opt
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	var args map[string]string
-	if json.Unmarshal([]byte(raw), &args) != nil || shouldFallbackToSysQuery(args["user_prompt"]) {
+	var args map[string]any
+	if json.Unmarshal([]byte(raw), &args) != nil {
 		return "", errors.New("invalid child Agent order")
 	}
-	for name := range args {
+	prompt, ok := args["user_prompt"].(string)
+	if !ok || shouldFallbackToSysQuery(prompt) {
+		return "", errors.New("invalid child Agent order")
+	}
+	for name, value := range args {
+		if _, ok := value.(string); !ok {
+			return "", errors.New("invalid child Agent order")
+		}
 		switch name {
 		case "user_prompt", "reasoning", "context":
 		default:
 			return "", errors.New("unexpected child Agent argument")
 		}
 	}
-	order := formatAgentRuntimePrompt(map[string]any{"reasoning": args["reasoning"], "context": args["context"]}, args["user_prompt"])
+	order := formatAgentRuntimePrompt(args, prompt)
 	output, err := a.node.invoke(ctx, nil, order)
 	if err != nil || output["_ERROR"] != nil {
 		if ctx.Err() != nil {

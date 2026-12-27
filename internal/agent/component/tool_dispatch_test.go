@@ -24,7 +24,7 @@ func TestAgent_GoogleToolDSLParamsLoading(t *testing.T) {
 		t.Fatalf("google tool form missing q: %+v", googleForm)
 	}
 
-	if _, err := buildAgentTools(c.param); err != nil {
+	if _, err := buildAgentTools(t.Context(), c.param); err != nil {
 		t.Fatalf("buildAgentTools with google params: %v", err)
 	}
 }
@@ -36,7 +36,7 @@ func TestAgentSearchFormsAndNodeParams(t *testing.T) {
 			"duckduckgo":            {"channel": "news", "top_n": 8},
 			"google_scholar_search": {"patents": false, "year_low": 2020, "year_high": 2021, "top_n": 5, "sort_by": "date"},
 		}})
-	if _, err := buildAgentTools(c.param); err != nil {
+	if _, err := buildAgentTools(t.Context(), c.param); err != nil {
 		t.Fatal(err)
 	}
 	forms := c.GetInputForm()
