@@ -36,7 +36,7 @@ var (
 )
 
 type pdfOCRResolverKey struct{}
-type pdfOCRResolver func(context.Context, string, string) (method, endpoint, key string, err error)
+type pdfOCRResolver func(context.Context, *gorm.DB, string, string) (method, endpoint, key string, err error)
 
 // WithPDFOCRModelResolver injects the worker's tenant-scoped OCR binding.
 func WithPDFOCRModelResolver(ctx context.Context, resolve pdfOCRResolver) context.Context {
@@ -44,7 +44,7 @@ func WithPDFOCRModelResolver(ctx context.Context, resolve pdfOCRResolver) contex
 }
 
 type pdfVisionResolverKey struct{}
-type pdfVisionResolver func(context.Context, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error)
+type pdfVisionResolver func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error)
 
 // WithPDFVisionModelResolver injects the tenant-aware binding at the worker
 // boundary. A pipeline without this binding cannot select a provider itself.
@@ -52,12 +52,12 @@ func WithPDFVisionModelResolver(ctx context.Context, resolve pdfVisionResolver) 
 	return context.WithValue(ctx, pdfVisionResolverKey{}, resolve)
 }
 
-func resolvePDFVisionModel(ctx context.Context, tenantID, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+func resolvePDFVisionModel(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 	resolve, _ := ctx.Value(pdfVisionResolverKey{}).(pdfVisionResolver)
 	if resolve == nil {
 		return nil, "", nil, fmt.Errorf("missing tenant PDF vision model resolver")
 	}
-	return resolve(ctx, tenantID, modelID)
+	return resolve(ctx, db, tenantID, modelID)
 }
 
 func maybeDispatchPDFVision(
@@ -119,7 +119,7 @@ func maybeDispatchPDFVision(
 			`Parser: pdf parse_method %q requires tenant_id to resolve IMAGE2TEXT model`, modelID)
 	}
 	if strings.EqualFold(modelID, "mistral ocr") || strings.HasSuffix(strings.ToLower(modelID), "@mistral ocr") {
-		res, err := dispatchMistralPDF(ctx, filename, binary, tenantID, modelID, setup)
+		res, err := dispatchMistralPDF(ctx, db, filename, binary, tenantID, modelID, setup)
 		return res, true, err
 	}
 	if id := strings.TrimPrefix(modelID, "model:"); modelModule.IsRegisteredModelID(id) {
@@ -127,12 +127,12 @@ func maybeDispatchPDFVision(
 		if resolve == nil {
 			return parserDispatchResult{}, true, fmt.Errorf("missing tenant PDF model resolver")
 		}
-		method, endpoint, key, err := resolve(ctx, tenantID, id)
+		method, endpoint, key, err := resolve(ctx, db, tenantID, id)
 		if err != nil {
 			return parserDispatchResult{}, true, err
 		}
 		if method == "mistral ocr" {
-			res, err := dispatchMistralPDF(ctx, filename, binary, tenantID, modelID, setup)
+			res, err := dispatchMistralPDF(ctx, db, filename, binary, tenantID, modelID, setup)
 			return res, true, err
 		}
 		if method != "" {
@@ -161,7 +161,7 @@ func maybeDispatchPDFVision(
 		}
 		modelID = "model:" + id
 	}
-	res, err := dispatchPDFVision(ctx, filename, binary, tenantID, modelID, setup)
+	res, err := dispatchPDFVision(ctx, db, filename, binary, tenantID, modelID, setup)
 	if err != nil {
 		return parserDispatchResult{}, true, err
 	}
@@ -219,6 +219,7 @@ func isNamedPDFParseMethod(raw string) bool {
 
 func dispatchPDFVision(
 	ctx context.Context,
+	db *gorm.DB,
 	filename string,
 	binary []byte,
 	tenantID string,
@@ -229,7 +230,7 @@ func dispatchPDFVision(
 	if err != nil {
 		return parserDispatchResult{}, fmt.Errorf("Parser: pdf vision: %w", err)
 	}
-	driver, resolvedModelName, apiConfig, err := pdfVisionModelResolver(ctx, tenantID, modelID)
+	driver, resolvedModelName, apiConfig, err := pdfVisionModelResolver(ctx, db, tenantID, modelID)
 	if err != nil {
 		return parserDispatchResult{}, fmt.Errorf("Parser: pdf vision model %q: %w", modelID, err)
 	}

@@ -7,7 +7,9 @@ import (
 	"slices"
 	"testing"
 
+	"gorm.io/gorm"
 	modelModule "multirag/internal/entity/models"
+
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/parser/testpdf"
 )
@@ -19,7 +21,7 @@ func TestSelectedVisionPageCalls(t *testing.T) {
 	})
 	pdfVisionPromptLoader = func(string) (string, error) { return "Page {{ page }}", nil }
 	bindings := 0
-	pdfVisionModelResolver = func(_ context.Context, tenant, model string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	pdfVisionModelResolver = func(_ context.Context, _ *gorm.DB, tenant, model string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 		if tenant != "tenant" || model != "CustomVLM" {
 			t.Fatal(tenant, model)
 		}
@@ -36,7 +38,7 @@ func TestSelectedVisionPageCalls(t *testing.T) {
 	data := testpdf.Build("First alpha", "Second beta", "Skipped gamma", "Fourth delta", "Skipped omega")
 	run := func(pages [][]int) (parserDispatchResult, error) {
 		setup := schema.ParserSetup{"parse_method": "CustomVLM", "pages": pages}
-		return dispatchPDFVision(t.Context(), "private.pdf", data, "tenant", "CustomVLM", setup)
+		return dispatchPDFVision(t.Context(), nil, "private.pdf", data, "tenant", "CustomVLM", setup)
 	}
 	result, err := run([][]int{{4, 4}, {2, 2}, {1, 2}})
 	if err != nil || !slices.Equal(prompts, []string{"Page 1", "Page 2", "Page 4"}) || len(result.JSON) != 3 {

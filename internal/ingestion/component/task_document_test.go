@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/agent/runtime"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/component/globals"
@@ -34,7 +36,10 @@ func TestTaskDocumentAndEmbeddingScope(t *testing.T) {
 	}
 	var calls int
 	stub := newStubEmbedder(3)
-	embed := func(_ context.Context, kb *entity.Knowledgebase) (Embedder, error) {
+	embed := func(_ context.Context, resolved *gorm.DB, kb *entity.Knowledgebase) (Embedder, error) {
+		if resolved != db {
+			t.Fatal("embedding resolver lost the component database")
+		}
 		calls++
 		if kb.TenantID != "tenant" || kb.EmbdID != "dataset-model" {
 			t.Fatalf("wrong model: %s %s", kb.TenantID, kb.EmbdID)
@@ -80,7 +85,10 @@ func TestTaskDocumentAndEmbeddingScope(t *testing.T) {
 	override, err := NewTokenizerComponentWithResolver(map[string]any{
 		"search_method": []string{"embedding"},
 		"setups":        map[string]any{"embedding_model": " selected "},
-	}, func(_ context.Context, kb *entity.Knowledgebase) (Embedder, error) {
+	}, func(_ context.Context, resolved *gorm.DB, kb *entity.Knowledgebase) (Embedder, error) {
+		if resolved != db {
+			t.Fatal("embedding resolver lost the component database")
+		}
 		if kb.TenantID != "tenant" || kb.ID != "kb" || kb.EmbdID != "dataset-model" || kb.TenantEmbdID != nil {
 			t.Fatalf("wrong scoped model: %+v", kb)
 		}

@@ -36,7 +36,9 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
 	modelModule "multirag/internal/entity/models"
+
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/utility"
 )
@@ -367,7 +369,7 @@ func TestDispatch_PDFVisionJSON_UsesTenantAwareModel(t *testing.T) {
 		return "Describe page {{ page }}.", nil
 	}
 	pdfVisionPageRenderer = renderTestVisionPages
-	pdfVisionModelResolver = func(_ context.Context, tenantID string, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	pdfVisionModelResolver = func(_ context.Context, _ *gorm.DB, tenantID string, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 		if tenantID != "tenant-1" || modelID != "CustomVLM" {
 			return nil, "", nil, fmt.Errorf("resolver got tenant/model %q/%q", tenantID, modelID)
 		}
@@ -442,7 +444,7 @@ func TestDispatch_PDFVisionJSON_PreservesEmptyPages(t *testing.T) {
 
 	pdfVisionPromptLoader = func(string) (string, error) { return "Describe page {{ page }}.", nil }
 	pdfVisionPageRenderer = renderTestVisionPages
-	pdfVisionModelResolver = func(context.Context, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	pdfVisionModelResolver = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 		return nil, "resolved-vlm", nil, nil
 	}
 	call := 0
@@ -753,7 +755,7 @@ func TestDispatch_PDFVisionNoPartialOutputOnFailure(t *testing.T) {
 		pdfVisionPageRenderer, pdfVisionModelResolver, pdfVisionChatInvoker = oldRenderer, oldResolver, oldInvoker
 	})
 	pdfVisionPageRenderer = renderTestVisionPages
-	pdfVisionModelResolver = func(context.Context, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	pdfVisionModelResolver = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 		return nil, "vision", nil, nil
 	}
 	calls := 0
@@ -765,7 +767,7 @@ func TestDispatch_PDFVisionNoPartialOutputOnFailure(t *testing.T) {
 		}
 		return &modelModule.ChatResponse{Answer: &text}, nil
 	}
-	result, err := dispatchPDFVision(t.Context(), "sample.pdf", nil, "tenant", "vision", schema.ParserSetup{"output_format": "markdown"})
+	result, err := dispatchPDFVision(t.Context(), nil, "sample.pdf", nil, "tenant", "vision", schema.ParserSetup{"output_format": "markdown"})
 	if err == nil || result.Markdown != "" || result.JSON != nil || calls != 2 {
 		t.Fatalf("partial result after model failure: %v, %v", result, err)
 	}

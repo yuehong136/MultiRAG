@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/entity/models"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/utility"
@@ -43,19 +45,19 @@ func TestMistralPDFPageFilterAndLayout(t *testing.T) {
 	}))
 	defer server.Close()
 	model := models.NewMistralOCRModel(map[string]string{"default": server.URL}, models.URLSuffix{OCR: "ocr", Models: "models"})
-	ctx := WithMistralOCRResolver(t.Context(), func(ctx context.Context, tenant, ref string) (*models.MistralOCRModel, string, *models.APIConfig, error) {
+	ctx := WithMistralOCRResolver(t.Context(), func(ctx context.Context, _ *gorm.DB, tenant, ref string) (*models.MistralOCRModel, string, *models.APIConfig, error) {
 		if tenant != "owner" || ref != "chosen@instance@Mistral OCR" {
 			t.Fatalf("selection %s/%s", tenant, ref)
 		}
 		return model, "selected", &models.APIConfig{APIKey: new("fixture")}, nil
 	})
 	setup := schema.ParserSetup{"pages": [][]int{{4, 4}, {1, 2}}}
-	out, err := dispatchMistralPDF(ctx, "x.pdf", []byte("%PDF-fixture"), "owner", "chosen@instance@Mistral OCR", setup)
+	out, err := dispatchMistralPDF(ctx, nil, "x.pdf", []byte("%PDF-fixture"), "owner", "chosen@instance@Mistral OCR", setup)
 	if err != nil || len(out.JSON) != 3 || out.JSON[0]["text"] != "First" || out.JSON[1]["doc_type_kwd"] != "table" || out.JSON[2]["text"] != "image 1" || fmt.Sprint(out.JSON[2]["_pdf_positions"]) != "[[4 0 90 10 50]]" {
 		t.Fatalf("layout %+v %v", out.JSON, err)
 	}
 	setup["pages"] = [][]int{{8, 9}}
-	if _, err := dispatchMistralPDF(ctx, "x.pdf", []byte("%PDF-fixture"), "owner", "chosen@instance@Mistral OCR", setup); err == nil || calls.Load() != 1 {
+	if _, err := dispatchMistralPDF(ctx, nil, "x.pdf", []byte("%PDF-fixture"), "owner", "chosen@instance@Mistral OCR", setup); err == nil || calls.Load() != 1 {
 		t.Fatal("empty selection dispatched")
 	}
 }

@@ -455,7 +455,7 @@ func (c *ExtractorComponent) runAutoTags(ctx context.Context, db *gorm.DB, in ex
 	}
 	// Authorize before Redis as well. A cached answer cannot revive a disabled
 	// or foreign model registration.
-	chat, err := scope.resolve(ctx, index.version.Tenant, in.llmID)
+	chat, err := scope.resolve(ctx, db, index.version.Tenant, in.llmID)
 	if err != nil || chat == nil {
 		common.Warn("extractor: tag model unavailable")
 		return ctx.Err()

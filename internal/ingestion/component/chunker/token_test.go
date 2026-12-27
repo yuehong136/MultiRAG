@@ -586,3 +586,39 @@ func TestTokenChunkerOverlapPreservesChaptersAndThreshold(t *testing.T) {
 		t.Errorf("threshold: %#v", got)
 	}
 }
+
+// A 130-token prefix remains separate at the zero threshold (128), but
+// would merge if a negative percentage raised that threshold to 134.4.
+func TestTokenChunkerClampsOverlapBeforeMerging(t *testing.T) {
+	prefix := strings.Repeat("word ", 20)
+	for _, tt := range []struct {
+		percent, wantEffective float64
+		wantTail               string
+	}{
+		{-1e300, 0, "body"}, {-5, 0, "body"}, {0, 0, "body"},
+		{90, 90, prefix[10:] + "body"}, {100, 90, prefix + "body"}, {150, 90, prefix + "body"}, {1e300, 90, prefix + "body"},
+	} {
+		// mergeByTokenSizeFromJSON rewrites its input. Give each invocation its own
+		// backing array so no comparison can accidentally read a previous result.
+		merge := func(percent float64) string {
+			docs := [][]schema.ChunkDoc{{{CKType: "text", Text: prefix, TKNums: intPtr(130)}, {CKType: "text", Text: "body", TKNums: intPtr(5)}}}
+			rows := mergeByTokenSizeFromJSON(docs, 128, percent)[0]
+			if len(rows) != 2 || rows[0].Text != prefix {
+				t.Fatalf("percent %g: %#v", percent, rows)
+			}
+			return rows[1].Text
+		}
+		if got := merge(tt.percent); got != tt.wantTail {
+			t.Fatalf("percent %g: %q, want %q", tt.percent, got, tt.wantTail)
+		}
+		c, err := NewTokenChunker(map[string]any{"overlapped_percent": tt.percent, "chunk_token_size": 128})
+		if err != nil {
+			t.Fatal(err)
+		}
+		effective := c.(*TokenChunkerComponent).param.OverlappedPercent
+		want := prefix[100-int(tt.wantEffective):] + "body"
+		if effective != tt.wantEffective || merge(effective) != want {
+			t.Fatalf("public percent %g normalized to %g", tt.percent, effective)
+		}
+	}
+}

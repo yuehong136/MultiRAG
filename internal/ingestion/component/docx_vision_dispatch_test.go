@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
@@ -51,7 +53,7 @@ func bindDOCXTestModel(t *testing.T, driver *docxTestModel) context.Context {
 			t.Error("mutated tenant configuration")
 		}
 	})
-	return WithMediaModelResolver(t.Context(), "tenant", func(_ context.Context, tenant string, kind entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
+	return WithMediaModelResolver(t.Context(), "tenant", func(_ context.Context, _ *gorm.DB, tenant string, kind entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
 		if tenant != "tenant" || kind != entity.ModelTypeImage2Text {
 			t.Fatalf("unexpected tenant or type: %s %s", tenant, kind)
 		}
@@ -69,10 +71,10 @@ func TestDOCXVisionKeepsSectionIdentity(t *testing.T) {
 		{"doc_type_kwd": "image", "text": "caption", "image": "error"},
 		{"doc_type_kwd": "image", "text": "blank", "image": " "},
 	}}
-	if _, handled, err := maybeDispatchDOCXVision(ctx, utility.FileTypeDOCX, result, map[string]any{"tenant_id": "other"}); handled || err != nil || driver.calls.Load() != 0 {
+	if _, handled, err := maybeDispatchDOCXVision(ctx, nil, utility.FileTypeDOCX, result, map[string]any{"tenant_id": "other"}); handled || err != nil || driver.calls.Load() != 0 {
 		t.Fatal("foreign tenant reached model")
 	}
-	got, handled, err := maybeDispatchDOCXVision(ctx, utility.FileTypeDOCX, result, nil)
+	got, handled, err := maybeDispatchDOCXVision(ctx, nil, utility.FileTypeDOCX, result, nil)
 	if err != nil || !handled || driver.calls.Load() != 3 {
 		t.Fatalf("vision %v, %v, calls %d", handled, err, driver.calls.Load())
 	}
@@ -84,7 +86,7 @@ func TestDOCXVisionKeepsSectionIdentity(t *testing.T) {
 	md := parserDispatchResult{OutputFormat: "markdown", Markdown: "Before after", File: map[string]any{
 		"figures": []map[string]any{{"image": "b25l", "marker": "Before", "context_above": "Before"}, {"image": "dHdv", "marker": "Before"}},
 	}}
-	got, handled, err = maybeDispatchDOCXVision(ctx, utility.FileTypeDOCX, md, nil)
+	got, handled, err = maybeDispatchDOCXVision(ctx, nil, utility.FileTypeDOCX, md, nil)
 	if err != nil || !handled || got.Markdown != "Before\n\nFirst\n\nSecond after" {
 		t.Errorf("markdown: %q %v", got.Markdown, err)
 	}
@@ -96,7 +98,7 @@ func TestDOCXVisionCancellationLeavesSectionsIntact(t *testing.T) {
 	defer cancel()
 	driver.cancel = cancel
 	result := parserDispatchResult{OutputFormat: "json", JSON: []map[string]any{{"text": "caption", "doc_type_kwd": "image", "image": "dHdv"}}}
-	got, handled, err := maybeDispatchDOCXVision(ctx, utility.FileTypeDOCX, result, nil)
+	got, handled, err := maybeDispatchDOCXVision(ctx, nil, utility.FileTypeDOCX, result, nil)
 	if handled || !errors.Is(err, context.Canceled) || got.JSON[0]["text"] != "caption" || driver.calls.Load() != 1 {
 		t.Fatalf("cancelled: %+v %v", got, err)
 	}
@@ -106,7 +108,7 @@ func TestMarkdownVisionDescribesOnlyImageBackedTables(t *testing.T) {
 	driver := &docxTestModel{}
 	ctx := bindDOCXTestModel(t, driver)
 	result := parserDispatchResult{OutputFormat: "json", JSON: []map[string]any{{"doc_type_kwd": "table", "text": "<table/>", "image": "dHdv"}, {"doc_type_kwd": "table", "text": "plain"}, {"doc_type_kwd": "text", "text": "raw", "image": "b25l"}}}
-	got, handled, err := maybeDispatchMarkdownVision(ctx, utility.FileTypeMarkdown, result, nil)
+	got, handled, err := maybeDispatchMarkdownVision(ctx, nil, utility.FileTypeMarkdown, result, nil)
 	if err != nil || !handled || driver.calls.Load() != 1 || got.JSON[0]["text"] != "<table/>\n\nSecond" || got.JSON[1]["text"] != "plain" || got.JSON[2]["text"] != "raw" {
 		t.Fatalf("tables: %v %+v", err, got.JSON)
 	}

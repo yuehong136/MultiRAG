@@ -23,6 +23,8 @@ import (
 	"math"
 	"strings"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	componentpkg "multirag/internal/ingestion/component"
@@ -66,15 +68,15 @@ func (e tokenizerEmbedder) Encode(ctx context.Context, texts []string) ([]compon
 // newEmbedderResolver only accepts a dataset authorized by lookupDocument.
 // An unbound dataset has no encoder. An explicit embedding request then
 // fails at the tokenizer, before any calls to a tenant default provider.
-func newEmbedderResolver(getEmbeddingModel func(context.Context, *entity.Knowledgebase) (*models.EmbeddingModel, error)) componentpkg.EmbedderResolver {
-	return func(ctx context.Context, kb *entity.Knowledgebase) (componentpkg.Embedder, error) {
+func newEmbedderResolver(getEmbeddingModel func(context.Context, *gorm.DB, *entity.Knowledgebase) (*models.EmbeddingModel, error)) componentpkg.EmbedderResolver {
+	return func(ctx context.Context, db *gorm.DB, kb *entity.Knowledgebase) (componentpkg.Embedder, error) {
 		if kb == nil || kb.ID == "" || kb.TenantID == "" {
 			return nil, errors.New("task dataset embedding unavailable")
 		}
 		if kb.TenantEmbdID == nil && strings.TrimSpace(kb.EmbdID) == "" {
 			return nil, nil
 		}
-		model, err := getEmbeddingModel(ctx, kb)
+		model, err := getEmbeddingModel(ctx, db, kb)
 		if err != nil {
 			return nil, err
 		}

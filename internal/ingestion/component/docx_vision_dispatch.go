@@ -25,6 +25,8 @@ import (
 	"strings"
 	"sync"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/entity"
 	modelModule "multirag/internal/entity/models"
 	"multirag/internal/utility"
@@ -50,7 +52,7 @@ var (
 
 // maybeDispatchDOCXVision preserves the order of embedded figures. It writes
 // completed descriptions only after all optional vision requests finish.
-func maybeDispatchDOCXVision(ctx context.Context,
+func maybeDispatchDOCXVision(ctx context.Context, db *gorm.DB,
 	fileType utility.FileType,
 	dispatched parserDispatchResult,
 	inputs map[string]any,
@@ -75,7 +77,7 @@ func maybeDispatchDOCXVision(ctx context.Context,
 		return dispatched, false, err
 	}
 	// Resolve the tenant's IMAGE2TEXT model.
-	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, tenantID, entity.ModelTypeImage2Text)
+	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
 	if err != nil || driver == nil || apiConfig == nil {
 		// Vision is optional. Preserve document content without a model.
 		return dispatched, false, ctx.Err()

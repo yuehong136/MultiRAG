@@ -104,7 +104,7 @@ func LoadFromIngestionTask(ctx context.Context, ingestionTask *entity.IngestionT
 	if err != nil {
 		return nil, err
 	}
-	tenant, err := dao.NewTenantDAO().GetByIDWithContext(ctx, kb.TenantID)
+	tenant, err := dao.NewTenantDAO().GetByID(ctx, dao.DB, kb.TenantID)
 	if err != nil || tenant == nil || tenant.Status == nil || *tenant.Status != "1" {
 		return nil, fmt.Errorf("task tenant unavailable")
 	}
@@ -157,7 +157,7 @@ func Load(ctx context.Context, docID string) (*TaskContext, error) {
 		return nil, fmt.Errorf("error when load knowledgebase %s: %w", doc.KbID, err)
 	}
 
-	tenant, err := dao.NewTenantDAO().GetByIDWithContext(ctx, kb.TenantID)
+	tenant, err := dao.NewTenantDAO().GetByID(ctx, dao.DB, kb.TenantID)
 	if err != nil || tenant == nil {
 		return nil, fmt.Errorf("error when load tenant %s: %w", kb.TenantID, err)
 	}
@@ -191,7 +191,7 @@ func LoadTaskContext(ctx context.Context, taskID string) (*TaskContext, error) {
 		return nil, fmt.Errorf("knowledgebase %s for doc %s: %w", doc.KbID, doc.ID, err)
 	}
 
-	tenant, err := dao.NewTenantDAO().GetByIDWithContext(ctx, kb.TenantID)
+	tenant, err := dao.NewTenantDAO().GetByID(ctx, dao.DB, kb.TenantID)
 	if err != nil || tenant == nil {
 		return nil, fmt.Errorf("tenant %s for kb %s: %w", kb.TenantID, kb.ID, err)
 	}

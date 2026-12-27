@@ -200,7 +200,7 @@ func TestExtractorTagsAuthorizedSource(t *testing.T) {
 	}
 	tagger := &tagModel{}
 	var resolutions atomic.Int32
-	ctx := WithTaskDocument(t.Context(), "reader", "kb", "doc", func(_ context.Context, tenant, ref string) (model.ToolCallingChatModel, error) {
+	ctx := WithTaskDocument(t.Context(), "reader", "kb", "doc", func(_ context.Context, _ *gorm.DB, tenant, ref string) (model.ToolCallingChatModel, error) {
 		if tenant != "tenant" || ref != "chosen" {
 			t.Error(tenant, ref)
 		}

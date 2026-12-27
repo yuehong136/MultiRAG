@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/cloudwego/eino/components/model"
+	"gorm.io/gorm"
+
 	"multirag/internal/entity"
 	"multirag/internal/testsupport"
 )
@@ -72,7 +74,10 @@ func TestExtractorCatalogEndpointAndTaskIsolation(t *testing.T) {
 	}
 	denied := errors.New("model unavailable")
 	var resolutions atomic.Int32
-	resolver := func(_ context.Context, tenant, ref string) (model.ToolCallingChatModel, error) {
+	resolver := func(_ context.Context, resolved *gorm.DB, tenant, ref string) (model.ToolCallingChatModel, error) {
+		if resolved != db {
+			t.Fatal("chat resolver lost the component database")
+		}
 		resolutions.Add(1)
 		if tenant != "tenant" || ref != "local-test@west@Ollama" {
 			t.Errorf("wrong binding: %q %q", tenant, ref)

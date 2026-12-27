@@ -88,7 +88,7 @@ func resolveStorage() storage.Storage {
 }
 
 type taskDocumentKey struct{}
-type modelResolver func(context.Context, string, string) (model.ToolCallingChatModel, error)
+type modelResolver func(context.Context, *gorm.DB, string, string) (model.ToolCallingChatModel, error)
 type taskDocument struct {
 	userID, datasetID, documentID string
 	resolve                       modelResolver

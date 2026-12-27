@@ -501,7 +501,7 @@ func (c *ExtractorComponent) call(ctx context.Context, db *gorm.DB, in extractor
 		if scope.resolve == nil {
 			return nil, fmt.Errorf("extractor: no tenant model resolver")
 		}
-		chat, err := scope.resolve(ctx, kb.TenantID, in.llmID)
+		chat, err := scope.resolve(ctx, db, kb.TenantID, in.llmID)
 		if err != nil {
 			return nil, err
 		}

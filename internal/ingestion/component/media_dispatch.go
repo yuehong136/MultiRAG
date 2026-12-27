@@ -39,6 +39,8 @@ import (
 	"sort"
 	"strings"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/common"
 	inference "multirag/internal/deepdoc/parser/pdf/inference"
 	"multirag/internal/entity"
@@ -50,7 +52,7 @@ import (
 
 // Video dispatch: IMAGE2TEXT vision chat ---
 
-func maybeDispatchVideo(ctx context.Context,
+func maybeDispatchVideo(ctx context.Context, db *gorm.DB,
 	fileType utility.FileType,
 	filename string,
 	binary []byte,
@@ -77,7 +79,7 @@ func maybeDispatchVideo(ctx context.Context,
 	}
 
 	// Resolve the tenant's IMAGE2TEXT model.
-	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, tenantID, entity.ModelTypeImage2Text)
+	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
 	if err != nil {
 		return parserDispatchResult{}, true,
 			fmt.Errorf("Parser: video image2text model: %w", err)
@@ -134,7 +136,7 @@ func maybeDispatchVideo(ctx context.Context,
 //      also call IMAGE2TEXT VLM describe()
 //   4. Returns combined text
 
-func maybeDispatchImage(ctx context.Context,
+func maybeDispatchImage(ctx context.Context, db *gorm.DB,
 	fileType utility.FileType,
 	filename string,
 	binary []byte,
@@ -204,7 +206,7 @@ func maybeDispatchImage(ctx context.Context,
 	}
 
 	// Short OCR text (or no text): supplement with VLM describe.
-	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, tenantID, entity.ModelTypeImage2Text)
+	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
 	if err != nil {
 		// If VLM is unavailable but we have OCR text, return it.
 		if ocrText != "" {
@@ -261,7 +263,7 @@ func maybeDispatchImage(ctx context.Context,
 //   - Calls the tenant's SPEECH2TEXT model via TranscribeAudio()
 //   - Returns the transcription as text
 
-func maybeDispatchAudio(ctx context.Context,
+func maybeDispatchAudio(ctx context.Context, db *gorm.DB,
 	fileType utility.FileType,
 	filename string,
 	binary []byte,
@@ -281,7 +283,7 @@ func maybeDispatchAudio(ctx context.Context,
 			fmt.Errorf("Parser: audio requires tenant_id")
 	}
 
-	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, tenantID, entity.ModelTypeSpeech2Text)
+	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeSpeech2Text)
 	if err != nil {
 		return parserDispatchResult{}, true,
 			fmt.Errorf("Parser: audio speech2text model: %w", err)

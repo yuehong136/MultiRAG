@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 
@@ -142,7 +144,7 @@ func (d *errDriver) Embed(ctx context.Context, modelName *string, texts []string
 func TestEmbedderResolverRequiresBoundDataset(t *testing.T) {
 	calls := 0
 	offline := errors.New("dataset encoder offline")
-	resolve := newEmbedderResolver(func(_ context.Context, kb *entity.Knowledgebase) (*models.EmbeddingModel, error) {
+	resolve := newEmbedderResolver(func(_ context.Context, _ *gorm.DB, kb *entity.Knowledgebase) (*models.EmbeddingModel, error) {
 		calls++
 		if kb.ID != "dataset" || kb.TenantID != "tenant" {
 			t.Fatal("unexpected dataset")
@@ -150,12 +152,12 @@ func TestEmbedderResolverRequiresBoundDataset(t *testing.T) {
 		return nil, offline
 	})
 	for _, kb := range []*entity.Knowledgebase{nil, {ID: "dataset"}, {TenantID: "tenant"}} {
-		if enc, err := resolve(t.Context(), kb); err == nil || enc != nil {
+		if enc, err := resolve(t.Context(), nil, kb); err == nil || enc != nil {
 			t.Fatalf("accepted incomplete scope: %v", kb)
 		}
 	}
 	kb := &entity.Knowledgebase{ID: "dataset", TenantID: "tenant", EmbdID: "  "}
-	if enc, err := resolve(t.Context(), kb); err != nil || enc != nil || calls != 0 {
+	if enc, err := resolve(t.Context(), nil, kb); err != nil || enc != nil || calls != 0 {
 		t.Fatalf("unbound dataset: %v %v calls=%d", enc, err, calls)
 	}
 	id := "12345678901234567890123456789012"
@@ -163,7 +165,7 @@ func TestEmbedderResolverRequiresBoundDataset(t *testing.T) {
 		{ID: kb.ID, TenantID: kb.TenantID, EmbdID: "dataset@provider"},
 		{ID: kb.ID, TenantID: kb.TenantID, TenantEmbdID: &id},
 	} {
-		if enc, err := resolve(t.Context(), binding); !errors.Is(err, offline) || enc != nil || calls != i+1 {
+		if enc, err := resolve(t.Context(), nil, binding); !errors.Is(err, offline) || enc != nil || calls != i+1 {
 			t.Fatalf("binding %d: %v %v calls=%d", i, enc, err, calls)
 		}
 	}

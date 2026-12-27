@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
@@ -41,8 +43,9 @@ func TestParserMediaUsesBoundTenant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			driver := &audioDriver{text: tc.text, err: tc.err}
 			calls := 0
-			ctx := component.WithMediaModelResolver(t.Context(), "owner", func(_ context.Context, tenantID string, kind entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
-				if tenantID != "owner" || kind != entity.ModelTypeSpeech2Text {
+			db := &gorm.DB{}
+			ctx := component.WithMediaModelResolver(t.Context(), "owner", func(_ context.Context, selected *gorm.DB, tenantID string, kind entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
+				if selected != db || tenantID != "owner" || kind != entity.ModelTypeSpeech2Text {
 					t.Fatalf("unexpected binding %q %s", tenantID, kind)
 				}
 				calls++
@@ -57,7 +60,7 @@ func TestParserMediaUsesBoundTenant(t *testing.T) {
 				t.Fatal(err)
 			}
 			inputs := map[string]any{"name": "sample.mp3", "binary": []byte("payload")}
-			out, err := parser.Invoke(ctx, nil, inputs)
+			out, err := parser.Invoke(ctx, db, inputs)
 			if calls != 1 || driver.calls != 1 {
 				t.Fatalf("lookups=%d transcriptions=%d", calls, driver.calls)
 			}
@@ -88,7 +91,7 @@ func TestParserMediaUsesBoundTenant(t *testing.T) {
 				t.Fatalf("chunks: %v error %v", result, err)
 			}
 			inputs["tenant_id"] = "other"
-			if _, err := parser.Invoke(ctx, nil, inputs); err == nil || calls != 1 || driver.calls != 1 {
+			if _, err := parser.Invoke(ctx, db, inputs); err == nil || calls != 1 || driver.calls != 1 {
 				t.Fatalf("cross-tenant model access, error %v calls %d", err, calls)
 			}
 		})
@@ -109,7 +112,7 @@ func (v *videoDescriptionDriver) ChatWithMessages(ctx context.Context, _ string,
 func TestParserVideoDescriptionOnce(t *testing.T) {
 	for _, answer := range []string{"A bird lands.\nA wave recedes.", "  "} {
 		driver := &videoDescriptionDriver{answer: answer}
-		ctx := component.WithMediaModelResolver(t.Context(), "owner", func(_ context.Context, tenantID string, kind entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
+		ctx := component.WithMediaModelResolver(t.Context(), "owner", func(_ context.Context, _ *gorm.DB, tenantID string, kind entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
 			if tenantID != "owner" || kind != entity.ModelTypeImage2Text {
 				t.Fatalf("unexpected binding %q %s", tenantID, kind)
 			}

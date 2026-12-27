@@ -8,7 +8,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"gorm.io/gorm"
 	modelModule "multirag/internal/entity/models"
+
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/parser/testpdf"
 )
@@ -26,7 +28,7 @@ func TestDispatch_PDFVisionJSON_RealPDFFixture(t *testing.T) {
 	pdfVisionPromptLoader = func(name string) (string, error) {
 		return "Describe page {{ page }}.", nil
 	}
-	pdfVisionModelResolver = func(_ context.Context, tenantID string, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	pdfVisionModelResolver = func(_ context.Context, _ *gorm.DB, tenantID string, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 		if tenantID != "tenant-vision" || modelID != "CustomVLM" {
 			t.Fatalf("resolver got tenant/model %q/%q", tenantID, modelID)
 		}

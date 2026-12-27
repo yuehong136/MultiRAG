@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
@@ -35,7 +37,7 @@ func TestParserMediaPromptByFamily(t *testing.T) {
 	} {
 		t.Run(tc.family, func(t *testing.T) {
 			driver := new(mediaPromptDriver)
-			ctx := component.WithMediaModelResolver(t.Context(), "owner", func(_ context.Context, tenant string, kind entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
+			ctx := component.WithMediaModelResolver(t.Context(), "owner", func(_ context.Context, _ *gorm.DB, tenant string, kind entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
 				if tenant != "owner" || kind != entity.ModelTypeImage2Text {
 					t.Fatal("unexpected model binding", tenant, kind)
 				}
