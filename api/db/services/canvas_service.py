@@ -666,6 +666,9 @@ async def completion(
             canvas.globals["sys.user_id"] = ""
         if is_new_session:
             canvas.reset()
+        # A shared viewer may run the published graph, but cannot append
+        # memories as its owner, including on subsequent conversation turns.
+        canvas.memory_read_only = share_scope is not None
         return canvas
 
     # 组件 __init__ 各自开连接查模型配置（reset 还打 Redis）——整体入线程池
