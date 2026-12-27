@@ -16,7 +16,10 @@
       "max_tokens": 131072,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "baai/bge-m3",
@@ -30,21 +33,30 @@
       "max_tokens": 32768,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "deepseek-ai/deepseek-v4-flash",
       "max_tokens": 1048576,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "deepseek-ai/deepseek-v4-pro",
       "max_tokens": 1048576,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "deepseek-ai/deepseek-v3.2",
@@ -73,21 +85,30 @@
       "max_tokens": 8192,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "google/gemma-2-2b-it",
       "max_tokens": 8192,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "google/gemma-4-31b-it",
       "max_tokens": 131072,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "google/gemma-7b",
@@ -116,14 +137,20 @@
       "model_types": [
         "chat",
         "vision"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "meta/llama-4-maverick-17b-128e-instruct",
       "max_tokens": 1048576,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "microsoft/phi-4-mini-flash-reasoning",
@@ -148,14 +175,20 @@
       "max_tokens": 204800,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "minimaxai/minimax-m2.7",
       "max_tokens": 204800,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "mistralai/devstral-2-123b-instruct-2512",
@@ -176,14 +209,20 @@
       "max_tokens": 32768,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "mistralai/mistral-large-3-675b-instruct-2512",
       "max_tokens": 131072,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "mistralai/mistral-medium-3.5-128b",
@@ -191,14 +230,20 @@
       "model_types": [
         "chat",
         "vision"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "mistralai/mistral-nemotron",
       "max_tokens": 131072,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "mistralai/mixtral-8x22b-instruct",
@@ -224,14 +269,20 @@
       "model_types": [
         "chat",
         "vision"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "moonshotai/kimi-k2-instruct",
       "max_tokens": 131072,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "moonshotai/kimi-k2-instruct-0905",
@@ -249,6 +300,9 @@
       "thinking": {
         "default_value": true,
         "clear_thinking": true
+      },
+      "tools": {
+        "support": true
       }
     },
     {
@@ -256,35 +310,50 @@
       "max_tokens": 4096,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "nvidia/llama-3.1-nemoguard-8b-content-safety",
       "max_tokens": 131072,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "nvidia/llama-3.1-nemoguard-8b-topic-control",
       "max_tokens": 131072,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "nvidia/llama-3.1-nemotron-nano-8b-v1",
       "max_tokens": 8192,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "nvidia/llama-3.1-nemotron-safety-guard-8b-v3",
       "max_tokens": 131072,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "nvidia/llama-3.1-nemotron-ultra-253b-v1",
@@ -295,6 +364,9 @@
       "thinking": {
         "default_value": true,
         "clear_thinking": true
+      },
+      "tools": {
+        "support": true
       }
     },
     {
@@ -316,7 +388,10 @@
       "max_tokens": 131072,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "nvidia/llama-3.3-nemotron-super-49b-v1.5",
@@ -327,6 +402,9 @@
       "thinking": {
         "default_value": true,
         "clear_thinking": true
+      },
+      "tools": {
+        "support": true
       }
     },
     {
@@ -341,7 +419,10 @@
       "max_tokens": 131072,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
@@ -353,6 +434,9 @@
       "thinking": {
         "default_value": true,
         "clear_thinking": true
+      },
+      "tools": {
+        "support": true
       }
     },
     {
@@ -360,21 +444,30 @@
       "max_tokens": 131072,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "nvidia/nemotron-content-safety-reasoning-4b",
       "max_tokens": 8192,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "nvidia/nemotron-mini-4b-instruct",
       "max_tokens": 4096,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "nvidia/nv-embed-v1",
@@ -416,14 +509,20 @@
       "max_tokens": 131072,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "nvidia/riva-translate-4b-instruct-v1.1",
       "max_tokens": 4096,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "nvidia/usdcode",
@@ -437,7 +536,10 @@
       "max_tokens": 131072,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "qwen/qwen2.5-coder-7b-instruct",
@@ -451,7 +553,10 @@
       "max_tokens": 131072,
       "model_types": [
         "chat"
-      ]
+      ],
+      "tools": {
+        "support": true
+      }
     },
     {
       "name": "qwen/qwen3-235b-a22b",
@@ -473,6 +578,9 @@
       "thinking": {
         "default_value": true,
         "clear_thinking": true
+      },
+      "tools": {
+        "support": true
       }
     },
     {
@@ -491,6 +599,9 @@
       "thinking": {
         "default_value": true,
         "clear_thinking": true
+      },
+      "tools": {
+        "support": true
       }
     },
     {
@@ -502,6 +613,9 @@
       "thinking": {
         "default_value": true,
         "clear_thinking": true
+      },
+      "tools": {
+        "support": true
       }
     },
     {
@@ -513,6 +627,9 @@
       "thinking": {
         "default_value": true,
         "clear_thinking": true
+      },
+      "tools": {
+        "support": true
       }
     }
   ]

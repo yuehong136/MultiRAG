@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -13,6 +14,11 @@ import (
 // The shared probe verifies tool-only generation, replay with a result, indexed SSE
 // fragments, isolation of a later text call and an explicitly disabled binding.
 func TestHostedToolBindings(t *testing.T) {
+	manager, err := NewProviderManager(filepath.Join("..", "..", "..", "configs", "models"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for _, tc := range []struct{ provider, model string }{
 		{"302.AI", "gpt-3.5-turbo"},
 		{"Astraflow", "MiniMax-M2"},
@@ -48,6 +54,16 @@ func TestHostedToolBindings(t *testing.T) {
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			info := &Model{Name: tc.model, Tools: &ModelTools{Support: true}}
+			if tc.model != "local-chat" {
+				entry, err := manager.GetModelByName(tc.provider, tc.model)
+				if err != nil {
+					t.Fatal(err)
+				}
+				info = entry
+				if info == nil || info.Tools == nil || !info.Tools.Support {
+					t.Fatal("enabled catalog entry missing", tc.model)
+				}
+			}
 			reasoningField := "reasoning_content"
 			if tc.provider == "OpenRouter" {
 				reasoningField = "reasoning"
