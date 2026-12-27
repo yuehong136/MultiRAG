@@ -3,9 +3,11 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
-## 2026-12-28 · 第十九批派发
+## 2026-12-28 · 第十九批本地组合验收
 
-从 `6cc862fc0031bda03c6ff1bf9928002ccfbd4b78` 到 `5bfd59f894a6ef6771ca3a076a6a6ec8bee40804` [派发 20 项](batch-after-9bec8d12.md)，拆为 52 个子项。此前连续本地验收到 `9bec8d12bb1266dd6db540acffaea8b46c18c011`。本批另行验收。
+[第十九批](batch-after-9bec8d12.md)从 `6cc862fc0031bda03c6ff1bf9928002ccfbd4b78` 到 `5bfd59f894a6ef6771ca3a076a6a6ec8bee40804`，共 20 项、52 个子项。累计连续本地验收 380 项、847 个子项，269 项核对固定 Web。受验后端 `0e568383064ad11eac2f6ba93350df2ce4fdd18d`，固定 Web `57fcf8b98e6472fe3813f9a04f7856eeabd3aa15`。
+
+共享 Agent 流式展示公开进度并支持等待续填。管道编译可检索树明细，模型列表按实例显示与更新。补齐语音、用量、任务和事务验证。
 
 ## 2026-12-28 · 第十八批本地组合验收
 
