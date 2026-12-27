@@ -41,7 +41,7 @@ from common.misc_utils import thread_pool_exec
 from common.token_utils import ChatStreamFailure, ChatTokens, chat_tokens_from_response, num_tokens_from_string, total_token_count_from_response
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
 from common.volc_auth import decode_volc_key
-from core.llm import FACTORY_DEFAULT_BASE_URL, LITELLM_PROVIDER_PREFIX, SupportedLiteLLMProvider, aimlapi_endpoint
+from core.llm import FACTORY_DEFAULT_BASE_URL, LITELLM_PROVIDER_PREFIX, SupportedLiteLLMProvider, aimlapi_endpoint, greenpt_endpoint
 from core.llm.async_stream import iterate_owned_stream
 from core.llm.chat_model.minimax_auth import decode_minimax_key, minimax_request_options
 from core.llm.chat_model.minimax_response import MiniMaxClient, MiniMaxError
@@ -1850,6 +1850,14 @@ class AstraflowCNChat(Base):
         if not base_url:
             base_url = "https://api.modelverse.cn/v1"
         super().__init__(key, model_name, base_url, **kwargs)
+
+
+class GreenPTChat(Base):
+    _FACTORY_NAME = "GreenPT"
+    _require_finish_reason = True
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, base_url=greenpt_endpoint(base_url), **kwargs)
 
 
 class AIMLAPIChat(Base):

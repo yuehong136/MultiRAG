@@ -16,7 +16,7 @@ from common.asyncio_utils import finish_owned_work
 from common.url_utils import ensure_api_version
 from common.video_protocol import VIDEO_MODELS
 from common.volc_auth import decode_volc_credentials
-from core.llm import aimlapi_endpoint
+from core.llm import aimlapi_endpoint, greenpt_endpoint
 from core.llm.openrouter_auth import decode_openrouter_key
 
 MAX_MODELS = 100
@@ -321,6 +321,35 @@ class OpenAIAPICompatible(Base):
                 return result
         except TimeoutError:
             raise DiscoveryError("Model discovery timed out") from None
+
+
+class GreenPT(OpenAIAPICompatible):
+    _FACTORY_NAME = "GreenPT"
+    _SUPPORTED = {"chat", "embedding", "rerank"}
+
+    def __init__(self, api_key: str, base_url: str = "") -> None:
+        super().__init__(api_key, greenpt_endpoint(base_url))
+
+    async def get_model_list(self, *, probe: bool = False) -> list[ModelMetadata]:
+        if not access_token(self.api_key):
+            raise DiscoveryError("GreenPT requires an API key")
+        return await super().get_model_list(probe=probe)
+
+    def _metadata(self, model: dict[str, Any]) -> ModelMetadata | None:
+        name = identifier(model.get("id"))
+        if name in {"green-s", "green-s-pro"}:
+            return ModelMetadata(name, ["speech2text"], 0, display_name=name)
+        if "ocr" in name.lower():
+            return None
+        item = super()._metadata(model)
+        if item is None:
+            return None
+        if name in {"green-embedding", "qwen3-embedding-8b", "green-rerank"}:
+            item.max_tokens = 32768
+        elif name in {"glm-5.2", "kimi-k2.7-code"}:
+            item.max_tokens = 1_000_000 if name == "glm-5.2" else 262144
+            item.features = ["is_tools"]
+        return item
 
 
 class FunASR(OpenAIAPICompatible):

@@ -1,6 +1,58 @@
 {
     "factory_llm_infos": [
         {
+            "name": "GreenPT",
+            "logo": "",
+            "tags": "LLM,TEXT EMBEDDING,TEXT RE-RANK,SPEECH2TEXT",
+            "status": "1",
+            "rank": "50",
+            "url": "https://api.greenpt.ai/v1",
+            "llm": [
+                {
+                    "llm_name": "glm-5.2",
+                    "tags": "LLM,CHAT,1M",
+                    "max_tokens": 1000000,
+                    "is_tools": true,
+                    "mdl_type": "chat"
+                },
+                {
+                    "llm_name": "kimi-k2.7-code",
+                    "tags": "LLM,CHAT,256K",
+                    "max_tokens": 262144,
+                    "is_tools": true,
+                    "mdl_type": "chat"
+                },
+                {
+                    "llm_name": "green-embedding",
+                    "tags": "TEXT EMBEDDING,32K",
+                    "max_tokens": 32768,
+                    "is_tools": false,
+                    "mdl_type": "embedding"
+                },
+                {
+                    "llm_name": "green-rerank",
+                    "tags": "RE-RANK,32K",
+                    "max_tokens": 32768,
+                    "is_tools": false,
+                    "mdl_type": "rerank"
+                },
+                {
+                    "llm_name": "green-s",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "is_tools": false,
+                    "mdl_type": "speech2text"
+                },
+                {
+                    "llm_name": "green-s-pro",
+                    "tags": "SPEECH2TEXT",
+                    "max_tokens": 0,
+                    "is_tools": false,
+                    "mdl_type": "speech2text"
+                }
+            ]
+        },
+        {
             "name": "aimlapi.com",
             "logo": "",
             "tags": "LLM,TEXT EMBEDDING,IMAGE2TEXT",
