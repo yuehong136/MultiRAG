@@ -22,6 +22,7 @@ from serpapi import GoogleSearch
 
 from agent.tools.base import ToolBase, ToolMeta, ToolParamBase
 from common.connection_utils import timeout
+from common.exceptions import ToolError
 
 
 class GoogleParam(ToolParamBase):
@@ -483,6 +484,7 @@ class Google(ToolBase, ABC):
         if self.check_if_canceled("Google processing"):
             return
 
+        self.set_output("_ERROR", None)
         self.set_output("json", [])
         self.set_output("formalized_content", "")
         query = str(kwargs.get("q", kwargs.get("query")) or "").strip()
@@ -506,6 +508,9 @@ class Google(ToolBase, ABC):
             "start": offset,
             "num": limit,
         }
+        # SerpApi sometimes appends a URL containing credentials. Only the
+        # known, fixed part of the diagnosis may reach a model or a trace.
+        known_errors = ("Invalid API key.", "Your account has run out of searches.", "Google hasn't returned any results for this query.")
         for attempt in range(self._param.max_retries + 1):
             if self.check_if_canceled("Google processing"):
                 return
@@ -513,24 +518,30 @@ class Google(ToolBase, ABC):
                 search = GoogleSearch(dict(params)).get_dict()
                 if self.check_if_canceled("Google processing"):
                     return
-                if search.get("error"):
-                    raise RuntimeError("Google rejected the search request")
-                results = search.get("organic_results", [])
+                if search.get("error") is not None:
+                    error = search["error"]
+                    failure = next((message for message in known_errors if isinstance(error, str) and error.strip().startswith(message)), "Google search failed")
+                    raise ToolError(failure, code="google_search_failed")
+                if not isinstance(search.get("organic_results"), list):
+                    raise ToolError("SerpApi returned no organic_results.", code="google_search_failed")
+                results = search["organic_results"]
                 self._retrieve_chunks(
                     results,
-                    get_title=lambda r: r.get("title", ""),
-                    get_url=lambda r: r.get("link", ""),
-                    get_content=lambda r: r.get("snippet") or r.get("about_this_result", {}).get("source", {}).get("description", ""),
+                    get_title=lambda r: r.get("title") or "",
+                    get_url=lambda r: r.get("link") or "",
+                    get_content=lambda r: r.get("snippet") or ((r.get("about_this_result") or {}).get("source") or {}).get("description", ""),
                 )
                 self.set_output("json", results)
                 return self.output("formalized_content")
-            except Exception:
+            except Exception as exc:
                 if self.check_if_canceled("Google processing"):
                     return
-                if attempt < self._param.max_retries:
-                    time.sleep(self._param.delay_after_error)
-        # Provider errors can contain the full URL including the API key.
-        raise RuntimeError("Google search failed")
+                if attempt == self._param.max_retries:
+                    if isinstance(exc, ToolError):
+                        raise
+                    raise ToolError("Google search failed", code="google_search_failed") from None
+                time.sleep(self._param.delay_after_error)
+        raise RuntimeError("Search retries exhausted")
 
     def thoughts(self) -> str:
         return """

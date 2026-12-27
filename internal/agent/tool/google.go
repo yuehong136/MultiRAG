@@ -187,22 +187,35 @@ func (g *GoogleTool) InvokableRun(ctx context.Context, argsJSON string, _ ...too
 	}
 	defer resp.Body.Close()
 
+	payload, providerError, readErr := readToolObject(resp.Body)
+	if providerError != nil {
+		// SerpApi may append a URL containing credentials. Expose only
+		// recognized diagnoses, including on HTTP 401 and 429.
+		message := "search request rejected"
+		var detail string
+		if json.Unmarshal(providerError, &detail) == nil {
+			for _, known := range []string{"Invalid API key.", "Your account has run out of searches.", "Google hasn't returned any results for this query."} {
+				if strings.HasPrefix(strings.TrimSpace(detail), known) {
+					message = known
+					break
+				}
+			}
+		}
+		err := fmt.Errorf("google: %s", message)
+		return googleErrJSON(err), err
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return googleErrJSON(fmt.Errorf("google: upstream returned %d", resp.StatusCode)),
-			fmt.Errorf("google: upstream returned %d", resp.StatusCode)
+		err := fmt.Errorf("google: upstream returned %d", resp.StatusCode)
+		return googleErrJSON(err), err
 	}
-
 	var raw googleResponse
-	if err := decodeToolJSON(resp.Body, &raw); err != nil {
-		return googleErrJSON(fmt.Errorf("google: decode response: %w", err)),
-			fmt.Errorf("google: decode response: %w", err)
-	}
-	if raw.Error != "" {
-		err := fmt.Errorf("google: search request rejected")
+	if readErr != nil || json.Unmarshal(payload, &raw) != nil || raw.Error != "" {
+		err := fmt.Errorf("google: invalid search response")
 		return googleErrJSON(err), err
 	}
 	if raw.OrganicResults == nil {
-		raw.OrganicResults = []googleResult{}
+		err := fmt.Errorf("google: SerpApi returned no organic_results.")
+		return googleErrJSON(err), err
 	}
 	return googleJSON(googleEnvelope{Results: raw.OrganicResults}), nil
 }
