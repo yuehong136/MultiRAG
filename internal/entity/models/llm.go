@@ -53,7 +53,20 @@ func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCh
 			return nil, fmt.Errorf("%w: missing or conflicting tool binding", ErrUnsupportedCapability)
 		}
 		switch m.inner.ModelDriver.(type) {
-		case *AliyunModel:
+		case *GreenPTModel:
+			if info := m.inner.APIConfig.ModelInfo; info == nil || info.Tools == nil {
+				return nil, fmt.Errorf("%w: GreenPT requires a tool declaration", ErrUnsupportedCapability)
+			}
+		case *AIMLAPIModel:
+			if info := m.inner.APIConfig.ModelInfo; info == nil || info.Tools == nil {
+				return nil, fmt.Errorf("%w: AIMLAPI requires a tool declaration", ErrUnsupportedCapability)
+			}
+		case *AliyunModel, *HuaweiCloudModel, *QiniuModel, *SiliconFlowModel, *JinaModel,
+			*CoHereModel, *GoogleModel, *AI302Model, *AstraflowModel, *AvianModel, *BaichuanModel, *CometAPIModel, *DeepInfraModel,
+			*FuturMixModel, *GPUStackModel, *GroqModel, *HuggingFaceModel, *HunyuanModel, *JieKouAIModel,
+			*LMStudioModel, *LocalAIModel, *LongCatModel, *MistralModel, *ModelScopeModel, *N1NModel,
+			*NovitaModel, *NVIDIAModel, *OpenRouterModel, *OrcaRouterModel, *PPIOModel, *StepFunModel,
+			*TogetherAIModel, *TokenHubModel, *TokenPonyModel, *UpstageModel, *VLLMModel, *XAIModel, *XunFeiModel:
 			// A catalog entry must explicitly opt into tool calling.
 			if info := m.inner.APIConfig.ModelInfo; info != nil && info.Tools == nil {
 				return nil, fmt.Errorf("%w: model does not declare tool calling", ErrUnsupportedCapability)
@@ -110,11 +123,11 @@ func toolCallsToInternal(calls []schema.ToolCall) []map[string]interface{} {
 			"name":      call.Function.Name,
 			"arguments": call.Function.Arguments,
 		}
-		out = append(out, map[string]interface{}{
-			"id":       call.ID,
-			"type":     call.Type,
-			"function": fn,
-		})
+		item := map[string]any{"id": call.ID, "type": call.Type, "function": fn}
+		if sig, ok := call.Extra["thought_signature"].(string); ok && sig != "" {
+			item["thought_signature"] = sig
+		}
+		out = append(out, item)
 	}
 	return out
 }
@@ -143,9 +156,27 @@ func toolCallsFromInternal(calls []map[string]any) ([]schema.ToolCall, error) {
 			return nil, fmt.Errorf("invalid model tool call")
 		}
 		seen[id] = true
-		out = append(out, schema.ToolCall{ID: id, Type: "function", Function: schema.FunctionCall{Name: name, Arguments: args}})
+		parsed := schema.ToolCall{ID: id, Type: "function", Function: schema.FunctionCall{Name: name, Arguments: args}}
+		if sig, ok := call["thought_signature"].(string); ok && sig != "" {
+			parsed.Extra = map[string]any{"thought_signature": sig}
+		}
+		out = append(out, parsed)
 	}
 	return out, nil
+}
+
+func validateBoundToolCalls(calls []map[string]any, tools any) ([]schema.ToolCall, error) {
+	parsed, err := toolCallsFromInternal(calls)
+	if err != nil {
+		return nil, err
+	}
+	bound := boundToolNames(tools)
+	for _, call := range parsed {
+		if !bound[call.Function.Name] {
+			return nil, fmt.Errorf("model requested an unbound tool")
+		}
+	}
+	return parsed, nil
 }
 
 // WithThinking selects the provider's reasoning mode for this invocation.
@@ -274,7 +305,7 @@ func (m *EinoChatModel) Generate(ctx context.Context, msgs []*schema.Message, op
 	if len(m.tools) > 0 {
 		// The ReAct runner owns invocation. The bound text-only helper must
 		// neither dispatch the same call twice nor reject a tool-only reply.
-		response, err = cm.ModelDriver.ChatWithMessages(*cm.ModelName, messages, cm.APIConfig, &cm.ModelConfig, nil)
+		response, err = cm.ModelDriver.ChatWithMessages(ctx, *cm.ModelName, messages, cm.APIConfig, &cm.ModelConfig, nil)
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -285,7 +316,7 @@ func (m *EinoChatModel) Generate(ctx context.Context, msgs []*schema.Message, op
 			recordUsageFromResponse(ctx, response.Usage, 0)
 		}
 	} else {
-		response, err = cm.ChatWithMessages(messages, nil, nil)
+		response, err = cm.ChatWithMessages(ctx, messages, nil, nil)
 	}
 	if err != nil {
 		return nil, err
@@ -377,7 +408,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 		var err error
 		if len(m.tools) > 0 {
 			cfg := &cm.ModelConfig
-			err = cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, messages, cm.APIConfig, cfg, nil, sender)
+			err = cm.ModelDriver.ChatStreamlyWithSender(callCtx, *cm.ModelName, messages, cm.APIConfig, cfg, nil, sender)
 			if err == nil {
 				err = callCtx.Err()
 			}
@@ -397,7 +428,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 				}
 			}
 		} else {
-			err = cm.ChatStreamlyWithSender(messages, nil, nil, sender)
+			err = cm.ChatStreamlyWithSender(callCtx, messages, nil, nil, sender)
 		}
 		if err != nil {
 			select {

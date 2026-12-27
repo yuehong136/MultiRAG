@@ -410,7 +410,7 @@ func TestSiliconFlowFourProCatalogModels(t *testing.T) {
 
 func TestCatalogDriverCanonicalNames(t *testing.T) {
 	manager := newCatalogManager(t)
-	for _, name := range []string{"Tongyi-Qianwen", "Avian", "BaiChuan", "BaiduYiyan", "Cohere", "Fish Audio", "GiteeAI", "Gemini", "Tencent Hunyuan", "Jiekou.AI", "LM-Studio", "LocalAI", "ModelScope", "NovitaAI", "NVIDIA", "Ollama", "SILICONFLOW", "VLLM", "Voyage AI", "Xinference", "XunFei Spark"} {
+	for _, name := range []string{"OpenAI-API-Compatible", "Tongyi-Qianwen", "Avian", "BaiChuan", "BaiduYiyan", "Cohere", "Fish Audio", "GiteeAI", "Gemini", "Tencent Hunyuan", "Jiekou.AI", "LM-Studio", "LocalAI", "ModelScope", "NovitaAI", "NVIDIA", "Ollama", "SILICONFLOW", "VLLM", "Voyage AI", "Xinference", "XunFei Spark"} {
 		provider := manager.FindProvider(name)
 		if provider == nil || provider.Name != name || provider.ModelDriver == nil || provider.ModelDriver.Name() != name {
 			t.Errorf("provider and its driver must both use %q", name)

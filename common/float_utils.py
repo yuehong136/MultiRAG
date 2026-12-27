@@ -1,3 +1,6 @@
+import math
+
+
 def get_float(v):
     """
     Convert a value to float, handling None and exceptions gracefully.
@@ -30,12 +33,16 @@ def get_float(v):
         return float("-inf")
 
 
-def normalize_overlapped_percent(overlapped_percent):
+def normalize_overlapped_percent(overlapped_percent: object) -> int:
+    """Read DSL fractions and percentages, with the same rounding as the editor."""
+    if isinstance(overlapped_percent, bool) or not isinstance(overlapped_percent, (int, float, str)):
+        return 0
     try:
         value = float(overlapped_percent)
-    except (TypeError, ValueError):
+    except (ValueError, OverflowError):
+        return 0
+    if not math.isfinite(value):
         return 0
     if 0 < value < 1:
         value *= 100
-    value = int(value)
-    return max(0, min(value, 90))
+    return math.floor(max(0.0, min(value, 90.0)) + 0.5)

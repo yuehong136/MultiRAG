@@ -21,7 +21,7 @@ import (
 )
 
 // ErrFileNoAuthorization is returned when the actor cannot read a file ancestry.
-var ErrFileNoAuthorization = errors.New("No authorization.")
+var ErrFileNoAuthorization = errors.New("no authorization")
 
 const (
 	FileTypeFolder  = "folder"

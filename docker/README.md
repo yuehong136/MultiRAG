@@ -512,6 +512,14 @@ Go 和 hybrid 分别覆盖 `multirag.conf.golang`、`multirag.conf.hybrid` 同�
 Python 源挂载只影响 Python 模式，不会取代其他模式的内置源。
 macOS Compose 已启用 Python 源挂载；普通 Compose 的覆盖示例默认注释。
 
+### 开发环境单独启动摄取进程
+
+在项目根目录运行 `API_PROXY_SCHEME=go WS=2 bash docker/launch_backend_service.sh ingestor` 启动两个 Go 摄取进程。
+`ingestor` 与 `task_executor` 等价。Go 模式要求已构建的 `bin/multirag_server` 和完整词典，可用 `RAG_DICT_PATH` 指定。单独启动 Go 摄取进程时不会运行 Python 数据库引导。
+默认的 `python` 模式和 `hybrid` 模式仍运行 Python 任务进程。`data_sync` 在所有模式下都使用 Python，启动前检查 Python 数据库结构。
+本脚本的 `--migrate` 仅用于 Python 数据库。Go 模式请先对独立数据库运行 `bin/multirag_server --api --migrate`。
+这些参数只适用于开发启动脚本，容器仍由 `docker/entrypoint.sh` 启动。
+
 ### 端口映射
 
 根据 `configs/service_conf.yaml` 配置：
@@ -1133,6 +1141,12 @@ docker exec tei-gpu nvidia-smi
 脚本先用 `uv run --script ragflow_deps/download_deps.py` 下载资源，再以
 `ragflow_deps/` 为构建上下文生成依赖镜像，最后构建并验证主镜像。
 首次构建或更新依赖时需要执行完整流程。
+
+构建脚本默认从 Gitee 拉取公开的 Infinity 资源。如镜像源需要鉴权，可通过受管环境变量
+`GITEE_TOKEN` 提供只读令牌。脚本仅向主镜像构建传递 BuildKit 密钥，资源下载步骤从
+`/run/secrets/gitee_token` 读取。手动构建时可加
+`--build-arg NEED_MIRROR=1 --secret id=gitee_token,env=GITEE_TOKEN`。
+不要把令牌拼入 URL 或构建参数。未配置时仍可匿名访问，`NEED_MIRROR=0` 走 GitHub。
 
 主镜像使用 `Dockerfile.dockerignore` 收敛构建上下文；日志、运行数据、测试结果和
 本地编译产物不会传入构建器。`bin`、`mirror` 仍是所需输入。

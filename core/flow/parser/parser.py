@@ -29,6 +29,7 @@ from PIL import Image
 
 from api.db.db_models import db_connection
 from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name, get_tenant_default_model_by_type
+from api.db.model_contract import parse_model_id
 from api.db.services.document_status_service import finish_status_write
 from api.db.services.document_task_service import task_image_writer
 from api.db.services.file2document_service import File2DocumentService
@@ -37,7 +38,8 @@ from api.db.services.llm_service import LLMBundle
 from common import settings
 from common.constants import MAXIMUM_PAGE_NUMBER, MAXIMUM_TASK_PAGE_NUMBER, LLMType
 from common.misc_utils import get_uuid, thread_pool_exec
-from core.app.naive import Docx, resolve_pdf_parser
+from common.pdf_pages import normalize_pdf_pages
+from core.app.naive import Docx, by_mistral_ocr, resolve_pdf_parser
 from core.flow.base import ProcessBase, ProcessParamBase
 from core.flow.parser.header_footer import (
     is_header_footer_layout,
@@ -96,12 +98,47 @@ def _decode_email_part(part: EmailMessage) -> str:
     return payload.decode("latin1")
 
 
+def _tcadp_rows(sections: list[tuple[str, ...]]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for section in sections:
+        text, *labels, tag = section
+        kind = labels[0] if labels else "text"
+        if not text:
+            continue
+        row: dict[str, Any] = {"text": text, "doc_type_kwd": kind if kind in {"image", "table"} else "text"}
+        if match := re.fullmatch(r"@@([0-9-]+)\t([0-9.]+)\t([0-9.]+)\t([0-9.]+)\t([0-9.]+)##", tag or ""):
+            page = int(match[1].split("-")[0])
+            if page > 0:
+                row["page_number"] = page
+                row["positions"] = [[page, *(float(x) for x in match.groups()[1:])]]
+        rows.append(row)
+    return rows
+
+
 def _pdf_method(conf: dict[str, Any]) -> str:
-    layout = (conf.get("layout_recognizer") or "").strip()
+    layout = conf.get("layout_recognizer")
+    if layout is not None and not isinstance(layout, str):
+        raise ValueError("Parse method abnormal. Expected a string.")
+    layout = (layout or "").strip()
+    method = conf.get("parse_method")
+    # A stale layout must never turn an explicit registration into a default.
+    if isinstance(method, str) and parse_model_id(method.strip()) is not None:
+        return method.strip()
     if layout.casefold().startswith("mineru") or "@mineru" in layout.casefold():
         return "mineru"
-    raw = (conf.get("parse_method") or layout).strip()
+    if method is not None and not isinstance(method, str):
+        raise ValueError("Parse method abnormal. Expected a string.")
+    raw = (method or layout).strip()
     return {"plaintext": "plain_text", "plain text": "plain_text", "tcadp": "tcadp parser", "tcadp_parser": "tcadp parser"}.get(raw.lower(), raw)
+
+
+def _pdf_selection(method: str, conf: dict[str, Any]) -> list[list[int]]:
+    ranges = normalize_pdf_pages(conf.get("pages"))
+    normalized = method.strip().lower()
+    whole_file = normalized in {"mineru", "docling", "opendataloader", "somark", "paddleocr"} or normalized.endswith(("@mineru", "@opendataloader", "@somark", "@paddleocr")) or is_tcadp_method(method)
+    if ranges and ranges != [[1, MAXIMUM_PAGE_NUMBER]] and whole_file:
+        raise ValueError("This PDF parser cannot restrict pages before uploading the document.")
+    return ranges
 
 
 def _pdf_ocr_options(method: str, driver: Any, conf: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
@@ -182,7 +219,7 @@ class ParserParam(ProcessParamBase):
                 "text",
                 "json",
             ],
-            "audio": ["json"],
+            "audio": ["text", "json"],
             "video": [],
             "epub": [
                 "text",
@@ -284,7 +321,7 @@ class ParserParam(ProcessParamBase):
             },
             "audio": {
                 "suffix": ["da", "wave", "wav", "mp3", "aac", "flac", "ogg", "aiff", "au", "midi", "wma", "realaudio", "vqf", "oggvorbis", "ape"],
-                "output_format": "text",
+                "output_format": "json",
             },
             "video": {
                 "suffix": ["mp4", "avi", "mkv"],
@@ -326,6 +363,8 @@ class ParserParam(ProcessParamBase):
 
     def check(self) -> None:
         for file_type, setup in self.setups.items():
+            if setup.get("pages") is not None:
+                setup["pages"] = normalize_pdf_pages(setup["pages"])
             if file_type in {"pdf", "doc", "docx", "html", "markdown"}:
                 setup["remove_toc"] = parser_flag(setup.get("remove_toc"))
             if file_type in {"pdf", "doc", "docx", "html"}:
@@ -333,10 +372,22 @@ class ParserParam(ProcessParamBase):
         pdf_config = self.setups.get("pdf", {})
         if pdf_config:
             pdf_parse_method = _pdf_method(pdf_config)
+            _pdf_selection(pdf_parse_method, pdf_config)
             self.check_empty(pdf_parse_method, "Parse method abnormal.")
 
-            if pdf_parse_method.lower() not in ["deepdoc", "plain_text", "mineru", "docling", "opendataloader", "tcadp parser", "paddleocr", "somark"]:
-                self.check_empty(pdf_config.get("lang", ""), "PDF VLM language")
+            if pdf_parse_method.lower() not in [
+                "deepdoc",
+                "plain_text",
+                "mineru",
+                "docling",
+                "opendataloader",
+                "tcadp parser",
+                "paddleocr",
+                "somark",
+                "mistral ocr",
+            ] and not pdf_parse_method.casefold().endswith("@mistral ocr"):
+                language = pdf_config.get("lang")
+                self.check_empty(isinstance(language, str) and language.strip(), "PDF VLM language")
 
             pdf_output_format = pdf_config.get("output_format", "")
             self.check_valid_value(pdf_output_format, "PDF output format abnormal.", self.allowed_output_format["pdf"])
@@ -365,7 +416,8 @@ class ParserParam(ProcessParamBase):
         if image_config:
             image_parse_method = image_config.get("parse_method", "")
             if image_parse_method not in ["ocr"]:
-                self.check_empty(image_config.get("lang", ""), "Image VLM language")
+                language = image_config.get("lang")
+                self.check_empty(isinstance(language, str) and language.strip(), "Image VLM language")
 
         text_config = self.setups.get("markdown", "")
         if text_config:
@@ -385,6 +437,8 @@ class ParserParam(ProcessParamBase):
         for kind in ("audio", "video"):
             media = self.setups.get(kind)
             if media:
+                if kind == "audio":
+                    self.check_valid_value(media.get("output_format", "json"), "Audio output format abnormal.", self.allowed_output_format["audio"])
                 vlm = media.get("vlm") or {}
                 if not isinstance(vlm, dict) or not isinstance(vlm.get("llm_id", ""), str):
                     raise ValueError(f"Invalid {kind} model binding")
@@ -494,16 +548,17 @@ class Parser(ProcessBase):
 
         requested_method = _pdf_method(conf)
         parse_method, parser_model_name = resolve_pdf_parser(self._canvas._tenant_id, requested_method)
+        selection = _pdf_selection(parse_method, conf)
 
         if parse_method.lower() == "deepdoc":
             pdf_parser = RAGFlowPdfParser()
-            bboxes = pdf_parser.parse_into_bboxes(blob, callback=self.callback)
+            bboxes = pdf_parser.parse_into_bboxes(blob, callback=self.callback, pages=selection) if selection else pdf_parser.parse_into_bboxes(blob, callback=self.callback)
             if conf.get("enable_multi_column"):
                 bboxes = reorder_multi_column_bboxes(pdf_parser, bboxes)
 
         elif parse_method.lower() == "plain_text":
             pdf_parser = PlainParser()
-            pages = pdf_parser.extract_pages(blob)
+            pages = pdf_parser.extract_pages(blob, pages=selection) if selection else pdf_parser.extract_pages(blob)
             bboxes = [{"text": text, "layout_type": "text", "page_number": number} for number, text in pages]
 
         elif parse_method.lower() == "mineru":
@@ -665,66 +720,61 @@ class Parser(ProcessBase):
                 file_type="PDF",
                 file_start_page=1,
                 file_end_page=1000,
+                parse_method="pipeline",
             )
-            bboxes = []
-            for section, position_tag in sections:
-                if position_tag:
-                    match = re.match(r"@@([0-9-]+)\t([0-9.]+)\t([0-9.]+)\t([0-9.]+)\t([0-9.]+)##", position_tag)
-                    if match:
-                        pn, x0, x1, top, bott = match.groups()
-                        bboxes.append(
-                            {
-                                "page_number": int(pn.split("-")[0]),
-                                "x0": float(x0),
-                                "x1": float(x1),
-                                "top": float(top),
-                                "bottom": float(bott),
-                                "text": section,
-                                "layout_type": "text",
-                            }
-                        )
-                    else:
-                        bboxes.append({"text": section, "layout_type": "text"})
-                else:
-                    bboxes.append({"text": section, "layout_type": "text"})
+            bboxes = _tcadp_rows(sections)
+            for box in bboxes:
+                box["layout_type"] = box["doc_type_kwd"]
 
-        elif parse_method.lower() == "somark":
+        elif parse_method.lower() in ("somark", "mistral ocr"):
+            if parse_method.lower() == "mistral ocr":
+                lines, _, pdf_parser = by_mistral_ocr(
+                    name,
+                    binary=blob,
+                    tenant_id=self._canvas._tenant_id,
+                    parse_method="pipeline",
+                    lang=conf.get("lang") or "Chinese",
+                    mistral_ocr_llm_name=parser_model_name or conf.get("mistral_ocr_llm_name"),
+                    callback=self.callback,
+                    pages=selection,
+                )
+            else:
 
-            def resolve_somark_llm_name() -> str | None:
-                configured = parser_model_name or conf.get("somark_llm_name")
-                if configured:
-                    return configured
+                def resolve_somark_llm_name() -> str | None:
+                    configured = parser_model_name or conf.get("somark_llm_name")
+                    if configured:
+                        return configured
+
+                    tenant_id = self._canvas._tenant_id
+                    if not tenant_id:
+                        return None
+
+                    from api.db.joint_services.tenant_model_service import get_ocr_model_reference
+
+                    with db_connection() as db:
+                        reference = get_ocr_model_reference(db, tenant_id, "SoMark")
+                        db.commit()
+                        return reference
+
+                parser_model_name = resolve_somark_llm_name()
+                if not parser_model_name:
+                    raise RuntimeError("SoMark model not configured. Please add SoMark in Model Providers or set SOMARK_* env.")
 
                 tenant_id = self._canvas._tenant_id
-                if not tenant_id:
-                    return None
-
-                from api.db.joint_services.tenant_model_service import get_ocr_model_reference
-
                 with db_connection() as db:
-                    reference = get_ocr_model_reference(db, tenant_id, "SoMark")
-                    db.commit()
-                    return reference
+                    ocr_config = get_model_config_by_type_and_name(db, tenant_id, LLMType.OCR.value, parser_model_name)
+                    if ocr_config["llm_factory"] != "SoMark":
+                        raise ValueError("Expected a SoMark OCR model")
+                    ocr_model = LLMBundle(db, tenant_id, ocr_config)
+                    pdf_parser, parse_options = _pdf_ocr_options(parse_method.lower(), ocr_model.mdl, conf)
 
-            parser_model_name = resolve_somark_llm_name()
-            if not parser_model_name:
-                raise RuntimeError("SoMark model not configured. Please add SoMark in Model Providers or set SOMARK_* env.")
-
-            tenant_id = self._canvas._tenant_id
-            with db_connection() as db:
-                ocr_config = get_model_config_by_type_and_name(db, tenant_id, LLMType.OCR.value, parser_model_name)
-                if ocr_config["llm_factory"] != "SoMark":
-                    raise ValueError("Expected a SoMark OCR model")
-                ocr_model = LLMBundle(db, tenant_id, ocr_config)
-                pdf_parser, parse_options = _pdf_ocr_options(parse_method.lower(), ocr_model.mdl, conf)
-
-            lines, _ = pdf_parser.parse_pdf(
-                filepath=name,
-                binary=blob,
-                callback=self.callback,
-                parse_method="pipeline",
-                **parse_options,
-            )
+                lines, _ = pdf_parser.parse_pdf(
+                    filepath=name,
+                    binary=blob,
+                    callback=self.callback,
+                    parse_method="pipeline",
+                    **parse_options,
+                )
             bboxes = []
             for line in lines or []:
                 if not isinstance(line, tuple) or len(line) < 3:
@@ -803,7 +853,7 @@ class Parser(ProcessBase):
                     vision_config = get_tenant_default_model_by_type(db, self._canvas._tenant_id, LLMType.IMAGE2TEXT.value)
                 vision_model = LLMBundle(db, self._canvas._tenant_id, vision_config, lang=self._param.setups["pdf"].get("lang"))
             pdf_parser = VisionParser(vision_model=vision_model)
-            lines, _ = pdf_parser(blob, callback=self.callback, preserve_empty_pages=True)
+            lines, _ = pdf_parser(blob, callback=self.callback, preserve_empty_pages=True, pages=selection)
             bboxes = []
             for t, poss in lines:
                 for pn, x0, x1, top, bott in RAGFlowPdfParser.extract_positions(poss):
@@ -935,14 +985,13 @@ class Parser(ProcessBase):
             if abstract_idx is not None:
                 bboxes[abstract_idx]["abstract"] = True
 
-        enhance_media_sections_with_vision(
-            bboxes,
-            self._canvas._tenant_id,
-            conf.get("vlm"),
-            callback=self.callback,
-        )
-
         if conf.get("output_format") == "json":
+            enhance_media_sections_with_vision(
+                bboxes,
+                self._canvas._tenant_id,
+                conf.get("vlm"),
+                callback=self.callback,
+            )
             normalize_pdf_items_metadata(bboxes)
             for box in bboxes:
                 if positions := box.get("_pdf_positions"):
@@ -1192,23 +1241,10 @@ class Parser(ProcessBase):
 
             self.callback(0.2, f"Using TCADP parser for {file_type} file.")
 
-            sections, tables = tcadp_parser.parse_pdf(filepath=name, binary=blob, callback=self.callback, file_type=file_type, file_start_page=1, file_end_page=1000)
-
-            # Process TCADP parser output - PPT only supports json format
-            output_format = conf.get("output_format", "json")
-            if output_format == "json":
-                # For JSON output, create a list of text items
-                result = []
-                # Add sections as text
-                for section, position_tag in sections:
-                    if section:
-                        result.append({"text": section, "doc_type_kwd": "text"})
-                # Add tables as text
-                for table in tables:
-                    if table:
-                        result.append({"text": table, "doc_type_kwd": "table"})
-
-                self.set_output("json", result)
+            sections, tables = tcadp_parser.parse_pdf(filepath=name, binary=blob, callback=self.callback, file_type=file_type, file_start_page=1, file_end_page=1000, parse_method="pipeline")
+            result = _tcadp_rows(sections)
+            result.extend({"text": table, "doc_type_kwd": "table"} for table in tables if table)
+            self.set_output("json", result)
         else:
             # Default DeepDOC parser (supports .pptx format)
             from deepdoc.parser.ppt_parser import RAGFlowPptParser as ppt_parser
@@ -1282,9 +1318,8 @@ class Parser(ProcessBase):
 
         if parser_flag(conf.get("remove_header_footer")):
             blob = remove_header_footer_html_blob(blob)
-        sections = HtmlParser()(name, blob, int(conf.get("chunk_token_num", 512)))
-        if parser_flag(conf.get("remove_toc")):
-            sections, _ = remove_toc(sections)
+        toc_filter = remove_toc if parser_flag(conf.get("remove_toc")) else None
+        sections = HtmlParser()(name, blob, int(conf.get("chunk_token_num", 512)), toc_filter=toc_filter)
         if conf.get("output_format") == "json":
             self.set_output("json", [{"text": section, "doc_type_kwd": "text"} for section in sections if section])
             return
@@ -1360,7 +1395,10 @@ class Parser(ProcessBase):
                 seq2txt_mdl = LLMBundle(db, self._canvas.get_tenant_id(), seq2txt_config)
             txt = seq2txt_mdl.transcription(tmp_path)
 
-            self.set_output("text", txt)
+            if conf["output_format"] == "json":
+                self.set_output("json", [{"text": txt, "doc_type_kwd": "audio"}])
+            else:
+                self.set_output("text", txt)
 
     def _video(self, name, blob, **kwargs):
         self.callback(random.randint(1, 5) / 100.0, "Start to work on an video.")

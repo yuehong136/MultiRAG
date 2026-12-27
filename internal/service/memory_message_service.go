@@ -185,29 +185,32 @@ func buildRawMessage(
 
 func buildTaskRow(rawMessageID int64, memoryID string) map[string]any {
 	return map[string]any{
-		"id":        utility.GenerateUUID(),
-		"doc_id":    memoryID,
-		"task_type": "memory",
-		"progress":  0.0,
-		"begin_at":  time.Now(),
-		"digest":    fmt.Sprintf("%d", rawMessageID),
+		"id":           utility.GenerateUUID(),
+		"doc_id":       memoryID,
+		"task_type":    "memory",
+		"progress":     0.0,
+		"progress_msg": "",
+		"begin_at":     time.Now(),
+		"digest":       fmt.Sprintf("%d", rawMessageID),
 	}
 }
 
 func taskFromRow(row map[string]any) *entity.Task {
 	digest := fmt.Sprint(row["digest"])
+	progressMsg, _ := row["progress_msg"].(string)
 	beginAt, _ := row["begin_at"].(time.Time)
 	if beginAt.IsZero() {
 		now := time.Now()
 		beginAt = now
 	}
 	return &entity.Task{
-		ID:       fmt.Sprint(row["id"]),
-		DocID:    fmt.Sprint(row["doc_id"]),
-		TaskType: fmt.Sprint(row["task_type"]),
-		Progress: 0,
-		BeginAt:  &beginAt,
-		Digest:   &digest,
+		ID:          fmt.Sprint(row["id"]),
+		DocID:       fmt.Sprint(row["doc_id"]),
+		TaskType:    fmt.Sprint(row["task_type"]),
+		Progress:    0,
+		ProgressMsg: &progressMsg,
+		BeginAt:     &beginAt,
+		Digest:      &digest,
 	}
 }
 
@@ -236,7 +239,7 @@ func (s *MemoryMessageService) embedAndSave(ctx context.Context, mem *CreateMemo
 	}
 	// Roll back the task if create-only insertion loses an ID race or fails.
 	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.insertTask(tx, task); err != nil {
+		if err := s.insertTask(ctx, tx, task); err != nil {
 			return err
 		}
 		ids, err := store.InsertMemoryMessage(ctx, index, mem.ID, raw)
@@ -250,8 +253,8 @@ func (s *MemoryMessageService) embedAndSave(ctx context.Context, mem *CreateMemo
 	})
 }
 
-func (s *MemoryMessageService) insertTask(tx *gorm.DB, row map[string]any) error {
-	return s.taskDAO.CreateMany(tx, []*entity.Task{taskFromRow(row)})
+func (s *MemoryMessageService) insertTask(ctx context.Context, tx *gorm.DB, row map[string]any) error {
+	return s.taskDAO.CreateMany(ctx, tx, []*entity.Task{taskFromRow(row)})
 }
 
 func queueMemoryTask(ctx context.Context, queue memoryQueue, memoryID, tenantID string, rawMessageID int64, task map[string]any, msg MemoryMessage) error {

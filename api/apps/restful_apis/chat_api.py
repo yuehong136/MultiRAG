@@ -110,7 +110,7 @@ _DEFAULT_PROMPT_CONFIG = {
         "      The above is the knowledge base."
     ),
     "prologue": "Hi! I'm your assistant. What can I do for you?",
-    "parameters": [{"key": "knowledge", "optional": False}],
+    "parameters": [{"key": "knowledge", "optional": False}, {"key": "date", "optional": True}],
     "empty_response": "Sorry! No relevant content was found in the knowledge base!",
     "quote": True,
     "tts": False,
@@ -275,7 +275,7 @@ def _error(message: str, retcode: RetCode = RetCode.DATA_ERROR):
 
 def _chat_access_denied() -> JSONResponse:
     # Chat management explicitly returns false. Session errors omit data.
-    return JSONResponse(content={"code": RetCode.AUTHENTICATION_ERROR, "message": "No authorization.", "data": False})
+    return JSONResponse(content={"code": RetCode.AUTHENTICATION_ERROR, "message": "no authorization", "data": False})
 
 
 def _model_to_dict(chat: Any) -> dict[str, Any]:
@@ -404,15 +404,15 @@ def _has_knowledge_placeholder(prompt_config: dict[str, Any] | None) -> bool:
 def _normalize_name(name: Any, *, required: bool) -> tuple[str | None, str | None]:
     if name is None:
         if required:
-            return None, "`name` is required."
+            return None, "`name` is required"
         return None, None
     if not isinstance(name, str):
-        return None, "Chat name must be a string."
+        return None, "chat name must be a string"
     name = name.strip()
     if not name:
-        return None, "`name` is required." if required else "`name` cannot be empty."
+        return None, "`name` is required" if required else "`name` cannot be empty"
     if len(name.encode("utf-8")) > 255:
-        return None, f"Chat name length is {len(name.encode('utf-8'))} which is larger than 255."
+        return None, f"chat name length is {len(name.encode('utf-8'))} which is larger than 255"
     return name, None
 
 
@@ -507,6 +507,11 @@ def _apply_prompt_defaults(req: dict[str, Any]) -> None:
 
     if req.get("kb_ids") and not prompt_config.get("parameters") and _has_knowledge_placeholder(prompt_config):
         prompt_config["parameters"] = [{"key": "knowledge", "optional": False}]
+    parameters = prompt_config.get("parameters")
+    if parameters is None:
+        parameters = []
+    if isinstance(parameters, list) and not any(isinstance(param, dict) and param.get("key") == "date" for param in parameters):
+        prompt_config["parameters"] = [*parameters, {"key": "date", "optional": True}]
 
 
 def _filter_persisted(req: dict[str, Any]) -> dict[str, Any]:
@@ -525,10 +530,10 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     if req.get("meta_data_filter") is None:
         req["meta_data_filter"] = {}
     elif not isinstance(req["meta_data_filter"], dict):
-        return False, "`meta_data_filter` should be an object."
+        return False, "`meta_data_filter` should be an object"
 
     if req.get("tenant_id"):
-        return False, "`tenant_id` must not be provided."
+        return False, "`tenant_id` must not be provided"
 
     name, err = _normalize_name(req.get("name"), required=True)
     if err:
@@ -574,7 +579,7 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
             return False, err
 
     if "prompt_config" in req and not isinstance(req["prompt_config"], dict):
-        return False, "`prompt_config` should be an object."
+        return False, "`prompt_config` should be an object"
     try:
         resolve_reference_metadata_preferences(None, req.get("prompt_config"))
     except ValueError as exc:
@@ -582,7 +587,7 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     _apply_prompt_defaults(req)
 
     if DialogService.name_conflicts(db, tenant_id, req["name"]):
-        return False, "Duplicated chat name in creating chat."
+        return False, "duplicated chat name in creating chat"
 
     req = ensure_tenant_model_id_for_params(db, tenant_id, req)
     req = _filter_persisted(req)
@@ -603,7 +608,7 @@ def _prepare_update_payload(
         return False, err
 
     if not merge_nested and req.get("tenant_id"):
-        return False, "`tenant_id` must not be provided."
+        return False, "`tenant_id` must not be provided"
 
     current_chat = DialogService.get_by_id(db, chat_id)
     if not current_chat:
@@ -612,7 +617,7 @@ def _prepare_update_payload(
     if req.get("meta_data_filter", current.get("meta_data_filter")) is None:
         req["meta_data_filter"] = {}
     elif "meta_data_filter" in req and not isinstance(req["meta_data_filter"], dict):
-        return False, "`meta_data_filter` should be an object."
+        return False, "`meta_data_filter` should be an object"
     if err := _normalize_chat_retrieval_fields(req):
         return False, err
     if "top_k" in req and not valid_chat_top_k(req["top_k"]):
@@ -662,7 +667,7 @@ def _prepare_update_payload(
 
     if "prompt_config" in req:
         if not isinstance(req["prompt_config"], dict):
-            return False, "`prompt_config` should be an object."
+            return False, "`prompt_config` should be an object"
         try:
             resolve_reference_metadata_preferences(None, req["prompt_config"])
         except ValueError as exc:
@@ -678,7 +683,7 @@ def _prepare_update_payload(
         req["llm_setting"] = llm_setting
 
     if "name" in req and req["name"] != current.get("name") and DialogService.name_conflicts(db, tenant_id, req["name"], exclude_id=chat_id):
-        return False, "Duplicated chat name."
+        return False, "duplicated chat name"
 
     req = ensure_tenant_model_id_for_params(db, tenant_id, req)
     return True, _filter_persisted(req)
@@ -764,11 +769,12 @@ async def list_chats(
     orderby: str = Query("create_time", description="Sort field"),
     desc: bool = Query(True, description="Sort descending"),
     owner_ids: list[str] | None = Query(None, description="Filter active member tenant IDs; omitted selects all authorized tenants"),
+    owner_id: list[str] | None = Query(None, description="Alias for owner_ids"),
     db: AsyncSession = Depends(get_async_db),
     principal: Principal = Depends(async_current_user),
 ) -> Response:
     try:
-        owners = await resolve_list_owner_ids(db, principal.platform_user_id, owner_ids)
+        owners = await resolve_list_owner_ids(db, principal.platform_user_id, owner_ids if owner_ids is not None else owner_id)
     except PermissionError as exc:
         return _error(str(exc), RetCode.OPERATING_ERROR)
     except Exception as exc:
@@ -1211,7 +1217,7 @@ async def create_session(
 ):
     def _create(s: Session) -> Response:
         if not _owned_chat_exists(s, tenant_id, chat_id):
-            return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
+            return _error("no authorization", RetCode.AUTHENTICATION_ERROR)
 
         try:
             req = request.model_dump(exclude_unset=True)
@@ -1221,7 +1227,7 @@ async def create_session(
 
             name = req.get("name", "New session")
             if not isinstance(name, str) or not name.strip():
-                return _error("`name` can not be empty.")
+                return _error("`name` can not be empty")
             name = name.strip()[:255]
 
             conv = {
@@ -1236,7 +1242,7 @@ async def create_session(
             ConversationService.save(s, **conv)
             saved = ConversationService.get_by_id(s, conv["id"])
             if not saved:
-                return _error("Fail to create a session!")
+                return _error("fail to create a session")
             return get_result(data=build_session_response(saved))
         except Exception as e:
             logger.exception(e)
@@ -1260,7 +1266,7 @@ async def list_sessions(
 ):
     def _list(s: Session) -> Response:
         if not _owned_chat_exists(s, tenant_id, chat_id):
-            return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
+            return _error("no authorization", RetCode.AUTHENTICATION_ERROR)
 
         try:
             items_per_page = int(page_size)
@@ -1284,14 +1290,14 @@ async def get_session(
 ):
     def _get(s: Session) -> Response:
         if not _owned_chat_exists(s, tenant_id, chat_id):
-            return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
+            return _error("no authorization", RetCode.AUTHENTICATION_ERROR)
 
         try:
             conv = ConversationService.get_by_id(s, session_id)
             if not conv:
-                return _error("Session not found!")
+                return _error("session not found")
             if conv.dialog_id != chat_id:
-                return _error("Session does not belong to this chat!")
+                return _error("session does not belong to this chat")
 
             dialog = DialogService.get_by_id(s, chat_id)
             result = build_session_response(conv)
@@ -1319,18 +1325,18 @@ async def update_session(
 ) -> Response:
     def _update(s: Session) -> Response:
         if not _owned_chat_exists(s, tenant_id, chat_id):
-            return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
+            return _error("no authorization", RetCode.AUTHENTICATION_ERROR)
 
         try:
             req = request.model_dump(exclude_unset=True)
             if not req:
-                return _error("Request body cannot be empty", RetCode.ARGUMENT_ERROR)
+                return _error("request body cannot be empty", RetCode.ARGUMENT_ERROR)
             if not ConversationService.query(s, id=session_id, dialog_id=chat_id):
-                return _error("Session not found!")
+                return _error("session not found")
             if "message" in req or "messages" in req:
-                return _error("`messages` cannot be changed.")
+                return _error("`messages` cannot be changed")
             if "reference" in req:
-                return _error("`reference` cannot be changed.")
+                return _error("`reference` cannot be changed")
 
             # Keep the strict unknown-field contract before constructing SQL.
             # Recognized identity fields retain their existing filtering below.
@@ -1341,15 +1347,15 @@ async def update_session(
             name = req.get("name")
             if name is not None:
                 if not isinstance(name, str) or not name.strip():
-                    return _error("`name` can not be empty.")
+                    return _error("`name` can not be empty")
                 req["name"] = name.strip()[:255]
 
             update_fields = {k: v for k, v in req.items() if k not in {"id", "dialog_id", "chat_id", "user_id"}}
             if not ConversationService.update_by_id(s, session_id, update_fields):
-                return _error("Session not found!")
+                return _error("session not found")
             conv = ConversationService.get_by_id(s, session_id)
             if not conv:
-                return _error("Fail to update a session!")
+                return _error("fail to update a session")
             return get_result(data=build_session_response(conv))
         except Exception as e:
             logger.exception(e)
@@ -1368,7 +1374,7 @@ async def delete_sessions(
     user: Principal = Depends(async_current_user),
 ) -> Response:
     if not await db.run_sync(lambda s: _owned_chat_exists(s, tenant_id, chat_id)):  # TODO(async-phase4)
-        return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
+        return _error("no authorization", RetCode.AUTHENTICATION_ERROR)
 
     pairs = json.loads(await raw_request.body(), object_pairs_hook=list)
     if len(pairs) != len(request.model_fields_set):
@@ -1427,12 +1433,12 @@ async def delete_session_message(
 ) -> Response:
     def _delete(s: Session) -> Response:
         if not _owned_chat_exists(s, tenant_id, chat_id):
-            return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
+            return _error("no authorization", RetCode.AUTHENTICATION_ERROR)
 
         try:
             conv = ConversationService.get_for_update(s, chat_id, session_id)
             if not conv or conv.dialog_id != chat_id:
-                return _error("Session not found!")
+                return _error("session not found")
 
             payload = deepcopy(conv.to_dict())
             messages = _stored_session_messages(payload.get("message"))
@@ -1479,10 +1485,10 @@ async def update_message_feedback(
 ) -> Response:
     def _load_payload(s: Session) -> dict[str, Any] | Response:
         if not _owned_chat_exists(s, tenant_id, chat_id):
-            return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
+            return _error("no authorization", RetCode.AUTHENTICATION_ERROR)
         conv = ConversationService.get_for_update(s, chat_id, session_id)
         if not conv or conv.dialog_id != chat_id:
-            return _error("Session not found!")
+            return _error("session not found")
         # JSON attributes may still alias the ORM instance. Only detached data
         # may enter the worker; the request session stays on its greenlet.
         return deepcopy(conv.to_dict())
@@ -1558,23 +1564,23 @@ async def session_completion(
         chat_model_config["thinking"] = "enabled" if thinking else "disabled"
 
     if session_id and not chat_id:
-        return _error("`chat_id` is required when `session_id` is provided.")
+        return _error("`chat_id` is required when `session_id` is provided")
 
     try:
         conv = None
         new_session = bool(chat_id and not session_id)
         if chat_id:
             if not await db.run_sync(lambda s: _owned_chat_exists(s, tenant_id, chat_id)):  # TODO(async-phase4)
-                return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
+                return _error("no authorization", RetCode.AUTHENTICATION_ERROR)
             dialog = await db.run_sync(lambda s: DialogService.get_by_id(s, chat_id))  # TODO(async-phase4)
             if not dialog:
                 return _error("chat not found")
             if session_id:
                 conv = await db.run_sync(lambda s: ConversationService.get_by_id(s, session_id))  # TODO(async-phase4)
                 if not conv:
-                    return _error("Session not found!")
+                    return _error("session not found")
                 if conv.dialog_id != chat_id:
-                    return _error("Session does not belong to this chat!")
+                    return _error("session does not belong to this chat")
             else:
                 # user_id 一律取认证身份,不收 body(会话归属可被伪造)
                 conv = await db.run_sync(lambda s: _create_session_for_completion(s, chat_id, dialog, tenant_id))  # TODO(async-phase4)

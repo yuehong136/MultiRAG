@@ -17,33 +17,34 @@
 package service
 
 import (
+	"context"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 )
 
 // GetDocCount gets document count for a tenant
-func (s *AttachmentService) GetDocCount(tenantID string) (int64, error) {
+func (s *AttachmentService) GetDocCount(ctx context.Context, tenantID string) (int64, error) {
 	documentDAO := dao.NewDocumentDAO()
-	return documentDAO.CountByTenantID(tenantID)
+	return documentDAO.CountByTenantID(ctx, dao.DB, tenantID)
 }
 
 // checkFileTeamPermission checks if user has permission to access the file
 // Matches Python's check_file_team_permission function
-func (s *AttachmentService) CheckFileTeamPermission(file *entity.File, uid string) bool {
+func (s *AttachmentService) CheckFileTeamPermission(ctx context.Context, file *entity.File, uid string) bool {
 	// File's tenant directly authorized
 	if file.TenantID == uid {
 		return true
 	}
 
 	// Check KB permissions
-	datasetIDs, err := s.fileDAO.GetDatasetIDByFileID(file.ID)
+	datasetIDs, err := s.fileDAO.GetDatasetIDByFileID(ctx, dao.DB, file.ID)
 	if err != nil || len(datasetIDs) == 0 {
 		return false
 	}
 
 	kbDAO := dao.NewKnowledgebaseDAO()
 	for _, datasetID := range datasetIDs {
-		ds, err := kbDAO.GetByID(datasetID)
+		ds, err := kbDAO.GetByID(ctx, dao.DB, datasetID)
 		if err != nil || ds == nil {
 			continue
 		}

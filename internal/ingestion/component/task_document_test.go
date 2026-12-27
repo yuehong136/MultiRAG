@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/agent/runtime"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/component/globals"
@@ -34,7 +36,10 @@ func TestTaskDocumentAndEmbeddingScope(t *testing.T) {
 	}
 	var calls int
 	stub := newStubEmbedder(3)
-	embed := func(_ context.Context, kb *entity.Knowledgebase) (Embedder, error) {
+	embed := func(_ context.Context, resolved *gorm.DB, kb *entity.Knowledgebase) (Embedder, error) {
+		if resolved != db {
+			t.Fatal("embedding resolver lost the component database")
+		}
 		calls++
 		if kb.TenantID != "tenant" || kb.EmbdID != "dataset-model" {
 			t.Fatalf("wrong model: %s %s", kb.TenantID, kb.EmbdID)
@@ -44,17 +49,17 @@ func TestTaskDocumentAndEmbeddingScope(t *testing.T) {
 	run := func(user string) context.Context { return WithTaskDocument(t.Context(), user, "kb", "doc", nil) }
 	input := map[string]any{"doc_id": "doc"}
 	for _, bad := range []map[string]any{{"doc_id": "other"}, {"doc_id": "doc", "bucket": "kb", "path": location}, {"doc_id": "doc", "binary": "spoofed"}} {
-		if _, err := readParserBinary(run("reader"), bad); err == nil {
+		if _, err := readParserBinary(run("reader"), db, bad); err == nil {
 			t.Fatalf("accepted substituted document %v", bad)
 		}
 	}
 	for _, user := range []string{"retired", "stranger", ""} {
-		if _, err := readParserBinary(run(user), input); err == nil {
+		if _, err := readParserBinary(run(user), db, input); err == nil {
 			t.Errorf("unreadable dataset allowed for %q", user)
 		}
 	}
 	ctx := run("reader")
-	body, err := readParserBinary(ctx, input)
+	body, err := readParserBinary(ctx, db, input)
 	if err != nil || string(body) != "authorized text" {
 		t.Fatal(string(body), err)
 	}
@@ -63,7 +68,7 @@ func TestTaskDocumentAndEmbeddingScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := map[string]any{"tenant_id": "spoof", "model_id": "spoof", "output_format": "chunks", "chunks": []map[string]any{{"text": string(body)}}}
-	out, err := tok.Invoke(ctx, args)
+	out, err := tok.Invoke(ctx, db, args)
 	if err != nil || calls != 1 || len(stub.callInputs) != 1 || len(stub.callInputs[0]) != 1 || stub.callInputs[0][0] != "authorized text" {
 		t.Fatal(calls, out, err)
 	}
@@ -80,7 +85,10 @@ func TestTaskDocumentAndEmbeddingScope(t *testing.T) {
 	override, err := NewTokenizerComponentWithResolver(map[string]any{
 		"search_method": []string{"embedding"},
 		"setups":        map[string]any{"embedding_model": " selected "},
-	}, func(_ context.Context, kb *entity.Knowledgebase) (Embedder, error) {
+	}, func(_ context.Context, resolved *gorm.DB, kb *entity.Knowledgebase) (Embedder, error) {
+		if resolved != db {
+			t.Fatal("embedding resolver lost the component database")
+		}
 		if kb.TenantID != "tenant" || kb.ID != "kb" || kb.EmbdID != "dataset-model" || kb.TenantEmbdID != nil {
 			t.Fatalf("wrong scoped model: %+v", kb)
 		}
@@ -89,7 +97,7 @@ func TestTaskDocumentAndEmbeddingScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := override.Invoke(withState, args); err != nil {
+	if _, err := override.Invoke(withState, db, args); err != nil {
 		t.Fatal(err)
 	}
 	if len(stub.callInputs) != callsBefore+2 || stub.callInputs[callsBefore][0] != "stored.md" || args["name"] != nil {
@@ -98,7 +106,7 @@ func TestTaskDocumentAndEmbeddingScope(t *testing.T) {
 	if err := db.Exec("UPDATE t_ai_user_tenants SET status='0'").Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tok.Invoke(ctx, args); err == nil || calls != 1 {
+	if _, err := tok.Invoke(ctx, db, args); err == nil || calls != 1 {
 		t.Fatal("revoked membership allowed inference")
 	}
 }

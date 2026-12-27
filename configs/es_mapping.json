@@ -16,6 +16,9 @@
   },
   "mappings": {
     "properties": {
+      "tag_feas": {
+        "type": "rank_features"
+      },
       "lat_lon": {
         "type": "geo_point",
         "store": "true"

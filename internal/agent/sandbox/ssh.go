@@ -381,10 +381,24 @@ func (p *SSHProvider) DestroyInstance(ctx context.Context, inst *SandboxInstance
 	}
 	p.mu.Unlock()
 
-	_, _, status, err := p.runRemoteCommand(ctx, instance.client,
-		fmt.Sprintf("rm -rf %s", shq(instance.remoteWorkDir)),
-		minTimeout(p.timeout, 10), p.maxOutputBytes, nil,
-	)
+	remove := func(client *ssh.Client) (int, error) {
+		_, _, status, err := p.runRemoteCommand(ctx, client,
+			fmt.Sprintf("rm -rf %s", shq(instance.remoteWorkDir)),
+			minTimeout(p.timeout, 10), p.maxOutputBytes, nil)
+		return status, err
+	}
+	status, err := remove(instance.client)
+	// A non-cooperative channel may have forced cancellation to close this
+	// instance's transport. Reconnect only for idempotent cleanup, through
+	// the same authenticated, known_hosts-checked dial path.
+	if ctx.Err() == nil && (errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe)) {
+		replacement, dialErr := p.dial(ctx)
+		if dialErr != nil {
+			return fmt.Errorf("ssh: reconnect for cleanup: %w", dialErr)
+		}
+		defer replacement.Close()
+		status, err = remove(replacement)
+	}
 	if err != nil {
 		return fmt.Errorf("ssh: remove instance directory: %w", err)
 	}
@@ -488,13 +502,19 @@ func (p *SSHProvider) runRemoteCommand(ctx context.Context, client *ssh.Client, 
 	if err := ctx.Err(); err != nil {
 		return "", "", -1, err
 	}
+	// The peer can stall before accepting a new channel. The timeout must
+	// cover that negotiation, not just the remote process.
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+	stopOpen := context.AfterFunc(runCtx, func() { _ = client.Close() })
 	sess, err := client.NewSession()
+	if !stopOpen() {
+		return "", "", -1, runCtx.Err()
+	}
 	if err != nil {
 		return "", "", -1, fmt.Errorf("ssh: open session: %w", err)
 	}
 	defer sess.Close()
-	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
-	defer cancel()
 	output := localOutputBudget{remaining: max(0, outputLimit)}
 	var stdoutBuf, stderrBuf bytes.Buffer
 	sess.Stdout = localOutputWriter{budget: &output, sink: &stdoutBuf}
@@ -505,8 +525,18 @@ func (p *SSHProvider) runRemoteCommand(ctx context.Context, client *ssh.Client, 
 	var runErr error
 	select {
 	case runErr = <-done:
+		if err := runCtx.Err(); err != nil {
+			return "", "", -1, err
+		}
 	case <-runCtx.Done():
+		// Give the peer a chance to release this channel. If it ignores the
+		// signal or blocks the write, interrupt the per-instance transport.
+		// Join Run and its stdout/stderr copies before releasing their buffers.
+		force := time.AfterFunc(500*time.Millisecond, func() { _ = client.Close() })
+		_ = sess.Signal(ssh.SIGKILL)
 		_ = sess.Close()
+		<-done
+		force.Stop()
 		return "", "", -1, runCtx.Err()
 	}
 	if output.exceeded {

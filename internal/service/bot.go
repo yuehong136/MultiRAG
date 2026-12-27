@@ -60,7 +60,7 @@ func NewBotService(agentSvc *AgentService, chatSvc *ChatSessionService) *BotServ
 func (s *BotService) ChatbotInfo(ctx context.Context, tenantID, dialogID string) (
 	title, avatar, prologue, llmID string, hasTavilyKey bool, ec common.ErrorCode, err error,
 ) {
-	dialog, err := s.chatDAO.GetBotDialog(ctx, tenantID, dialogID)
+	dialog, err := s.chatDAO.GetBotDialog(ctx, dao.DB, tenantID, dialogID)
 	if err != nil {
 		return "", "", "", "", false, common.CodeDataError, errors.New("No access to this chatbot.")
 	}
@@ -175,7 +175,7 @@ func (s *BotService) loadCanvas(ctx context.Context, tenantID, agentID string, r
 	if agentID == "" || tenantID == "" {
 		return nil, denied
 	}
-	row, err := s.canvasDAO.LoadAccessibleCanvas(ctx, tenantID, agentID)
+	row, err := s.canvasDAO.LoadAccessibleCanvas(ctx, dao.DB, tenantID, agentID)
 	if err != nil || row == nil || row.UserID != tenantID {
 		return nil, denied
 	}
@@ -233,13 +233,13 @@ func stringFromMap(m entity.JSONMap, key string) string {
 
 // GetUserByBotToken enforces the optional object binding before identity lookup.
 // Unbound legacy account beta tokens still require the target's live ACL.
-func (s *UserService) GetUserByBotToken(authorization, dialogID, agentID string) (*entity.User, common.ErrorCode, error) {
+func (s *UserService) GetUserByBotToken(ctx context.Context, authorization, dialogID, agentID string) (*entity.User, common.ErrorCode, error) {
 	denied := errors.New("Invalid bot credential.")
 	parts := strings.Fields(authorization)
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.HasPrefix(parts[1], "sbd_") || strings.Contains(parts[1], ",") || dialogID != "" && agentID != "" {
 		return nil, common.CodeUnauthorized, denied
 	}
-	tokens, err := dao.NewAPITokenDAO().GetByBeta(parts[1])
+	tokens, err := dao.NewAPITokenDAO().GetByBeta(ctx, dao.DB, parts[1])
 	if err != nil || len(tokens) != 1 {
 		return nil, common.CodeUnauthorized, denied
 	}
@@ -261,16 +261,16 @@ func (s *UserService) GetUserByBotToken(authorization, dialogID, agentID string)
 	default:
 		return nil, common.CodeUnauthorized, denied
 	}
-	if _, err := dao.NewTenantDAO().GetByID(row.TenantID); err != nil {
+	if _, err := dao.NewTenantDAO().GetByID(ctx, dao.DB, row.TenantID); err != nil {
 		return nil, common.CodeUnauthorized, denied
 	}
 	if dialogID == "" && agentID == "" {
 		var owners int64
-		if err := dao.DB.Model(&entity.UserTenant{}).Where("tenant_id=? AND user_id=? AND status='1' AND role='owner'", row.TenantID, row.TenantID).Count(&owners).Error; err != nil || owners != 1 {
+		if err := dao.DB.WithContext(ctx).Model(&entity.UserTenant{}).Where("tenant_id=? AND user_id=? AND status='1' AND role='owner'", row.TenantID, row.TenantID).Count(&owners).Error; err != nil || owners != 1 {
 			return nil, common.CodeUnauthorized, denied
 		}
 	}
-	user, err := s.userDAO.GetByTenantID(row.TenantID)
+	user, err := s.userDAO.GetByTenantID(ctx, dao.DB, row.TenantID)
 	if err != nil || !activeUser(user) || user.AccessToken == nil || *user.AccessToken == "" {
 		return nil, common.CodeUnauthorized, denied
 	}

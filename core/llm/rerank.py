@@ -33,8 +33,9 @@ from huggingface_hub import snapshot_download
 from api.utils.file_utils import get_home_cache_dir
 from common import settings
 from common.log_utils import log_exception
-from common.token_utils import num_tokens_from_string, total_token_count_from_response, truncate
+from common.token_utils import chat_tokens_from_response, cohere_meta_tokens, num_tokens_from_string, total_token_count_from_response, truncate
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
+from core.llm import greenpt_endpoint
 from core.llm.dashscope_transport import native_http_api_url
 
 
@@ -250,6 +251,14 @@ class JinaRerank(Base):
         return rank, total_token_count_from_response(res)
 
 
+class GreenPTRerank(JinaRerank):
+    _FACTORY_NAME = "GreenPT"
+
+    def __init__(self, key: str, model_name: str = "green-rerank", base_url: str | None = None) -> None:
+        root = strip_trailing_segment(base_url, "rerank")
+        super().__init__(key, model_name, append_path_segment(greenpt_endpoint(root), "rerank"))
+
+
 class YoudaoRerank(DefaultRerank):
     _FACTORY_NAME = "Youdao"
     _model = None
@@ -331,20 +340,18 @@ class LocalAIRerank(Base):
 class NvidiaRerank(Base):
     _FACTORY_NAME = "NVIDIA"
 
-    def __init__(self, key, model_name, base_url="https://ai.api.nvidia.com/v1/retrieval/nvidia/"):
-        if not base_url:
-            base_url = "https://ai.api.nvidia.com/v1/retrieval/nvidia/"
+    def __init__(self, key: str, model_name: str, base_url: str | None = None) -> None:
         self.model_name = model_name
-
-        if self.model_name == "nvidia/nv-rerankqa-mistral-4b-v3":
-            self.base_url = append_path_segment(base_url, "nv-rerankqa-mistral-4b-v3/reranking")
-        elif self.model_name == "nvidia/rerank-qa-mistral-4b":
-            self.base_url = append_path_segment(base_url, "reranking")
-            self.model_name = "nv-rerank-qa-mistral-4b:1"
+        root = (base_url or "https://integrate.api.nvidia.com/v1").rstrip("/")
+        if root in {"https://integrate.api.nvidia.com/v1", "https://integrate.api.nvidia.com", "https://ai.api.nvidia.com/v1/retrieval/nvidia"}:
+            root = "https://ai.api.nvidia.com/v1/retrieval/nvidia"
+            if model_name in {"nvidia/llama-3.2-nv-rerankqa-1b-v1", "nvidia/llama-3.2-nv-rerankqa-1b-v2", "nvidia/llama-3.2-nemoretriever-500m-rerank-v2"}:
+                root = append_path_segment(root, model_name.split("/", 1)[1].replace(".", "_"))
+            elif model_name == "nvidia/rerank-qa-mistral-4b":
+                self.model_name = "nv-rerank-qa-mistral-4b:1"
+            self.base_url = append_path_segment(root, "reranking")
         else:
-            # 目录里还有 llama-3.2-nv-rerankqa-1b-v1/v2，两个 if 都不命中时
-            # self.base_url 根本不存在，similarity 里会 AttributeError
-            self.base_url = append_path_segment(base_url, "reranking")
+            self.base_url = root if urlsplit(root).path.endswith(("/ranking", "/reranking")) else append_path_segment(ensure_api_version(root), "ranking")
 
         self.headers = {
             "accept": "application/json",
@@ -449,7 +456,6 @@ class CoHereRerank(Base):
         self.model_name = model_name.split("___")[0]
 
     def _compute_rank(self, query: str, texts: list[str]) -> tuple[np.ndarray, int]:
-        token_count = num_tokens_from_string(query) + sum([num_tokens_from_string(t) for t in texts])
         res = self.client.rerank(
             model=self.model_name,
             query=query,
@@ -458,6 +464,9 @@ class CoHereRerank(Base):
             return_documents=False,
         )
         rank = _rank_from_results(res.results, len(texts))
+        token_count = cohere_meta_tokens(res)
+        if token_count is None:
+            token_count = num_tokens_from_string(query) + sum(num_tokens_from_string(t) for t in texts)
         return rank, token_count
 
 
@@ -589,6 +598,23 @@ class SILICONFLOWRerank(Base):
         )
 
 
+class HuaweiCloudRerank(Base):
+    _FACTORY_NAME = "HuaweiCloud"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        root = (base_url or "https://api.modelarts-maas.com").rstrip("/").removesuffix("/rerank")
+        self.base_url = append_path_segment(ensure_api_version(root), "rerank")
+        self.model_name = model_name
+        self.headers = {"Authorization": "Bearer " + key.strip().removeprefix("Bearer ").strip()}
+
+    def _compute_rank(self, query: str, texts: list[str]) -> tuple[np.ndarray, int]:
+        result = _post_json(self.base_url, json={"model": self.model_name, "query": query, "documents": texts}, headers=self.headers)
+        if _field(result, "error") or _field(result, "code") not in (None, 0, "0"):
+            raise ValueError("Rerank provider returned an error")
+        rank = _rank_from_results(_field(result, "results"), len(texts))
+        return rank, int(chat_tokens_from_response(result))
+
+
 class VoyageRerank(Base):
     _FACTORY_NAME = "Voyage AI"
 
@@ -607,12 +633,10 @@ class VoyageRerank(Base):
 class QWenRerank(Base):
     _FACTORY_NAME = "Tongyi-Qianwen"
 
-    def __init__(self, key: str, model_name: str | None = "gte-rerank", base_url: str | None = None, **kwargs: Any) -> None:
-        import dashscope
-
+    def __init__(self, key: str, model_name: str | None = "gte-rerank-v2", base_url: str | None = None, **kwargs: Any) -> None:
         self.api_key = key
         self._dashscope_http_api_url = native_http_api_url(base_url)
-        self.model_name = dashscope.TextReRank.Models.gte_rerank if model_name is None else model_name
+        self.model_name = model_name or "gte-rerank-v2"
         self.request_timeout = 30.0
 
     def _compute_rank(self, query: str, texts: list[str]) -> tuple[np.ndarray, int]:
@@ -704,12 +728,21 @@ class GPUStackRerank(Base):
         return rank, sum(num_tokens_from_string(t) for t in texts)
 
 
+class PPIORerank(JinaRerank):
+    _FACTORY_NAME = "PPIO"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None) -> None:
+        super().__init__(key, model_name, append_path_segment(base_url or "https://api.ppinfra.com/v3/openai", "rerank"))
+
+
 class NovitaRerank(JinaRerank):
     _FACTORY_NAME = "NovitaAI"
 
-    def __init__(self, key, model_name, base_url="https://api.novita.ai/v3/openai/rerank"):
+    def __init__(self, key: str, model_name: str, base_url: str | None = "https://api.novita.ai/v3/openai/rerank") -> None:
         if not base_url:
             base_url = "https://api.novita.ai/v3/openai/rerank"
+        if urlsplit(base_url).path.rstrip("/").endswith(("/openai", "/v1")):
+            base_url = append_path_segment(base_url, "rerank")
         super().__init__(key, model_name, base_url)
 
 

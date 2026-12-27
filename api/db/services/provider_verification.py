@@ -198,6 +198,37 @@ def _probe_reason(error: Exception) -> str:
     return "failed"
 
 
+async def remote_probe_model(provider: str, key: str, base_url: str) -> ModelRegistration:
+    """Resolve a single runnable model without probing other rows on failure."""
+    from core.llm import ModelMeta
+    from core.llm.model_meta import OpenAIAPICompatible
+
+    adapter = ModelMeta.get(provider)
+    if adapter is not None:
+        try:
+            async with asyncio.timeout(30):
+                meta = adapter(key, base_url)
+                if provider in {"OpenAI-API-Compatible", "VLLM"} and isinstance(meta, OpenAIAPICompatible):
+                    models = await meta.get_model_list(probe=True)
+                else:
+                    models = await meta.get_model_list()
+            registry = importlib.import_module("core.llm")
+            for model in models:
+                name = model.name.strip()
+                if not name or "@" in name or len(name) > 128 or not name.isprintable():
+                    continue
+                for kind in model.model_types:
+                    if kind not in _REGISTRIES or kind == "image_generation" or provider not in getattr(registry, _REGISTRIES[kind]):
+                        continue
+                    return ModelRegistration.model_validate({"model_name": name, "model_types": [kind], "max_tokens": model.max_tokens})
+        except Exception as exc:
+            # Adapter errors may include credentials, raw response bodies or query strings.
+            reason = "timeout" if isinstance(exc, TimeoutError) else "unavailable"
+            logging.warning("Provider inventory lookup failed (%s)", reason)
+            raise ValueError("Provider inventory unavailable for verification") from None
+    raise ValueError("No supported model available for verification")
+
+
 async def verify_models(provider: str, key: str, base_url: str, declarations: list[ModelRegistration]) -> dict[str, Any]:
     """Validate explicit selections with at most four active probes and one shared deadline."""
     if not declarations:
@@ -348,6 +379,11 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
             elif capability == "ocr":
 
                 def recognize() -> bool:
+                    if provider == "Mistral OCR":
+                        # This adapter performs one authenticated models request.
+                        # A synthetic PDF would start a billable document job.
+                        available, _ = model.check_installation()
+                        return bool(available)
                     from PIL import Image, ImageDraw
 
                     data = io.BytesIO()

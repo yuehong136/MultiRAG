@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"multirag/internal/engine"
 	"multirag/internal/entity"
@@ -945,5 +946,82 @@ func TestEmptyRetrievalAnswerStream(t *testing.T) {
 	cancel()
 	if err := sendEmptyRetrievalAnswer(ctx, frame, func(AnswerFrame) error { t.Fatal("sent after cancellation"); return nil }); err != context.Canceled {
 		t.Fatal("cancel dropped")
+	}
+}
+
+func TestChatAttachmentTemplateBoundary(t *testing.T) {
+	service := ChatPipelineService{}
+	dialog := &entity.Chat{PromptConfig: entity.JSONMap{"system": "Use {knowledge} about {topic}", "parameters": []any{map[string]any{"key": "topic"}}}}
+	original := "text {knowledge} {topic}"
+	messages := []map[string]any{{"role": "user", "content": "ask", "files": []any{original}}}
+	got, err := service.completionKnowledge(t.Context(), "owner", dialog, messages, map[string]any{"knowledge": "retrieved", "topic": "budget"}, nil)
+	if err != nil || len(got.history) != 2 || got.history[0].Content != "Use retrieved about budget\n"+original || got.history[1].Content != "ask" {
+		t.Fatal(got, err)
+	}
+	delete(messages[0], "files")
+	next, err := service.completionKnowledge(t.Context(), "owner", dialog, messages, map[string]any{"knowledge": "next", "topic": "travel"}, nil)
+	if err != nil || next.history[0].Content != "Use next about travel" {
+		t.Fatal("attachment leaked across turns", err)
+	}
+}
+
+func TestChatAttachmentImageUsesValidModelContent(t *testing.T) {
+	service := ChatPipelineService{}
+	dialog := &entity.Chat{PromptConfig: entity.JSONMap{"system": "Use {knowledge}"}}
+	const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII="
+	messages := []map[string]any{{"role": "user", "content": "ask", "files": []any{"note {knowledge}", image}}}
+	got, err := service.completionKnowledge(t.Context(), "owner", dialog, messages, map[string]any{"knowledge": "retrieved"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.history) != 2 || got.history[0].Content != "Use retrieved\nnote {knowledge}" || messages[0]["content"] != "ask" {
+		t.Fatal("attachment changed history")
+	}
+	parts, err := models.ContentParts(got.history[1].Content)
+	if err != nil || len(parts) != 2 || parts[0]["text"] != "ask" || parts[1]["image_url"].(map[string]any)["url"] != image {
+		t.Fatal("invalid image content", err)
+	}
+}
+
+func TestPromptDateReservedOnCreate(t *testing.T) {
+	date := map[string]any{"key": "date", "optional": true}
+	topic := map[string]any{"key": "topic", "optional": false}
+	explicit := map[string]any{"key": "date", "optional": false, "label": "Server date"}
+	for _, tc := range []struct{ kb, params, want []any }{
+		{nil, []any{}, []any{date}},
+		{[]any{"dataset"}, []any{}, []any{map[string]any{"key": "knowledge", "optional": false}, date}},
+		{nil, []any{topic}, []any{topic, date}},
+		{nil, []any{topic, explicit}, []any{topic, explicit}},
+	} {
+		req := map[string]any{"kb_ids": tc.kb, "prompt_config": map[string]any{"parameters": tc.params, "system": "{knowledge} / {date}"}}
+		applyCreatePromptDefaults(req)
+		applyCreatePromptDefaults(req)
+		if got := req["prompt_config"].(map[string]any)["parameters"]; !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("date parameter %v; want %v", got, tc.want)
+		}
+	}
+}
+
+func TestPromptDateFromServerOnly(t *testing.T) {
+	service := &ChatPipelineService{}
+	const template = "Now {date} / {date}: {knowledge} {topic}"
+	for _, parameters := range []any{[]any{map[string]any{"key": "topic"}}, []any{map[string]any{"key": "topic"}, map[string]any{"key": "date", "optional": false}}} {
+		dialog := &entity.Chat{PromptConfig: entity.JSONMap{"system": template, "parameters": parameters}}
+		config := map[string]any{"knowledge": "block {date}", "topic": "value {date}", "date": "forged"}
+		messages := []map[string]any{{"role": "user", "content": "Ask {date}"}}
+		before := time.Now().UTC().Truncate(time.Second)
+		result, err := service.completionKnowledge(t.Context(), "owner", dialog, messages, config, nil)
+		if err != nil || len(result.history) != 2 {
+			t.Fatalf("date rendering: %v", err)
+		}
+		rendered := fmt.Sprint(result.history[0].Content)
+		if len(rendered) < 23 {
+			t.Fatalf("missing server date %q", rendered)
+		}
+		stamp := rendered[4:23]
+		when, err := time.Parse(time.DateTime, stamp)
+		if err != nil || when.Before(before) || when.After(time.Now().UTC()) || rendered != "Now "+stamp+" / "+stamp+": block {date} value {date}" || result.history[1].Content != "Ask {date}" || dialog.PromptConfig["system"] != template || config["date"] != "forged" {
+			t.Fatalf("date rendered outside system template: %q", rendered)
+		}
 	}
 }

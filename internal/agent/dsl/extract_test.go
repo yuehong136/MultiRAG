@@ -30,13 +30,11 @@ func happyDSL() map[string]any {
 				"obj": map[string]any{
 					"component_name": "Begin",
 					"params": map[string]any{
-						"mode": "Manual",
+						"mode":   "Manual",
+						"inputs": map[string]any{"query": map[string]any{"type": "string"}},
 					},
-					"input_form": map[string]any{
-						"query": map[string]any{
-							"type": "string",
-						},
-					},
+					"input_form": map[string]any{"stale": "ignored"},
+					"mode":       "stale", "prologue": "stale",
 				},
 			},
 			"answer": map[string]any{
@@ -78,7 +76,7 @@ func TestExtractComponentInputForm_MissingObj(t *testing.T) {
 }
 
 func TestExtractComponentInputForm_MissingInputForm(t *testing.T) {
-	// "answer" has obj but no input_form.
+	// "answer" has obj but no params.inputs.
 	_, err := ExtractComponentInputForm(happyDSL(), "answer")
 	if !errors.Is(err, ErrMissingInputForm) {
 		t.Errorf("err = %v, want ErrMissingInputForm", err)
@@ -217,7 +215,7 @@ func TestFindBeginComponentID_NilDSL(t *testing.T) {
 // TestExtractPrologue_HappyPath pins the prologue lookup path.
 func TestExtractPrologue_HappyPath(t *testing.T) {
 	dsl := happyDSL()
-	dsl["components"].(map[string]any)["begin"].(map[string]any)["obj"].(map[string]any)["prologue"] = "hello"
+	dsl["components"].(map[string]any)["begin"].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)["prologue"] = "hello"
 	got, err := ExtractPrologue(dsl)
 	if err != nil {
 		t.Fatalf("err = %v, want nil", err)
@@ -242,7 +240,7 @@ func TestExtractPrologue_NotFound(t *testing.T) {
 // TestExtractMode_HappyPath pins the mode lookup path.
 func TestExtractMode_HappyPath(t *testing.T) {
 	dsl := happyDSL()
-	dsl["components"].(map[string]any)["begin"].(map[string]any)["obj"].(map[string]any)["mode"] = "Agent"
+	dsl["components"].(map[string]any)["begin"].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)["mode"] = "Agent"
 	got, err := ExtractMode(dsl)
 	if err != nil {
 		t.Fatalf("err = %v, want nil", err)
@@ -260,5 +258,23 @@ func TestExtractMode_NotFound(t *testing.T) {
 	})
 	if !errors.Is(err, ErrComponentNotFound) {
 		t.Errorf("err = %v, want ErrComponentNotFound", err)
+	}
+}
+
+func TestExtractComponentInputFormShape(t *testing.T) {
+	for _, tc := range []struct {
+		params any
+		want   error
+	}{
+		{nil, ErrMissingInputForm}, {map[string]any{}, ErrMissingInputForm},
+		{map[string]any{"inputs": nil}, ErrMissingInputForm},
+		{[]any{}, ErrMalformedDSL}, {map[string]any{"inputs": "broken"}, ErrMalformedDSL},
+	} {
+		dsl := happyDSL()
+		obj := dsl["components"].(map[string]any)["begin"].(map[string]any)["obj"].(map[string]any)
+		obj["params"] = tc.params
+		if _, err := ExtractComponentInputForm(dsl, "begin"); !errors.Is(err, tc.want) {
+			t.Fatalf("%#v: %v", tc.params, err)
+		}
 	}
 }

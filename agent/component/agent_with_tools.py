@@ -35,6 +35,7 @@ from api.identity.mcp_delegation.runtime import resolve_mcp_credential_provider
 from api.identity.mcp_interactions.runtime import resolve_mcp_interaction_handler
 from api.identity.mcp_interactions.tool_gate import maybe_serialize_interaction_tool_calls
 from common.connection_utils import timeout
+from common.exceptions import ToolError
 from common.mcp_tool_call_conn import MCPToolBinding, MCPToolCallSession, mcp_tool_metadata_to_openai_tool
 from core.llm.image_generation import image_mime_type
 from core.prompts.generator import citation_plus, citation_prompt, full_question, kb_prompt, structured_output_prompt
@@ -47,6 +48,31 @@ _ORDER_HINT = "This is the order you need to send to the agent."
 
 def _has_order(value: Any) -> bool:
     return isinstance(value, str) and value.strip() not in ("", _ORDER_HINT)
+
+
+def _child_alias(spec: dict[str, Any], index: int) -> str:
+    def text(key: str) -> str:
+        value = spec.get(key)
+        return value.strip() if isinstance(value, str) else ""
+
+    explicit = text("function_name")
+    display = text("name")
+    saved = display.replace(" ", "_")
+    # Keep the callable names already recorded in a parent's tool history.
+    if not explicit and re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]{0,53}", saved):
+        return f"{saved}_{index}"
+    alias = re.sub(r"[^a-zA-Z0-9_-]+", "_", explicit or display or text("id")).strip("_-") or "agent"
+    return ("agent_" + alias if alias[0].isdigit() else alias)[:64]
+
+
+def _unique_child_alias(base: str, used: set[str]) -> str:
+    name = base
+    count = 1
+    while name in used:
+        count += 1
+        suffix = f"_{count}"
+        name = base[: 64 - len(suffix)] + suffix
+    return name
 
 
 class AgentParam(LLMParam, ToolParamBase):
@@ -113,17 +139,24 @@ class AgentParam(LLMParam, ToolParamBase):
 
 class Agent(LLM, ToolBase):
     component_name = "Agent"
+    _child_lock: asyncio.Lock | None = None
+    _supervisor_order: str | None = None
     # Images MCP tools returned in this run, kept as runtime files and shown like a tool's own artifacts.
     _mcp_images: tuple[dict[str, Any], ...] = ()
 
     def __init__(self, canvas: Any, id: str, param: LLMParam) -> None:
         LLM.__init__(self, canvas, id, param)
         self.tools = {}
-        for idx, cpn in enumerate(self._param.tools):
-            cpn = self._load_tool_obj(cpn)
-            original_name = cpn.get_meta()["function"]["name"]
-            indexed_name = f"{original_name}_{idx}"
-            self.tools[indexed_name] = cpn
+        loaded = [self._load_tool_obj(spec) for spec in self._param.tools]
+        # Reserve all indexed static names first, even when listed after a child.
+        reserved = {f"{cpn.get_meta()['function']['name']}_{idx}" for idx, cpn in enumerate(loaded) if not isinstance(cpn, Agent)}
+        for idx, (spec, cpn) in enumerate(zip(self._param.tools, loaded, strict=True)):
+            if isinstance(cpn, Agent):
+                alias = _unique_child_alias(_child_alias(spec, idx), reserved)
+                reserved.add(alias)
+            else:
+                alias = f"{cpn.get_meta()['function']['name']}_{idx}"
+            self.tools[alias] = cpn
         self.tool_meta = []
         for indexed_name, tool_obj in self.tools.items():
             original_meta = tool_obj.get_meta()
@@ -241,19 +274,36 @@ class Agent(LLM, ToolBase):
         if extra_prompt and msg and msg[0]["role"] == "system":
             msg[0]["content"] += "\n" + extra_prompt
 
-    def _load_tool_obj(self, cpn: dict) -> object:
+    def _load_tool_obj(self, cpn: dict[str, Any]) -> Any:
         from agent.component import component_class
 
         tool_name = cpn["component_name"]
+        is_agent = tool_name.strip().casefold() == "agent"
+        if is_agent:
+            if self._id.count("-->") >= 8:
+                raise ValueError("Agent nesting limit exceeded")
+            tool_name = "Agent"
         param = component_class(tool_name + "Param")()
         param.update(cpn["params"])
+        if is_agent:
+            description = cpn.get("description")
+            if isinstance(description, str) and description.strip():
+                param.description = description.strip()
+            elif not isinstance(param.description, str) or not param.description.strip():
+                param.description = ""
         try:
             param.check()
         except Exception as e:
             self.set_output("_ERROR", cpn["component_name"] + f" configuration error: {e}")
             raise
-        cpn_id = f"{self._id}-->" + cpn.get("name", "").replace(" ", "_")
-        return component_class(cpn["component_name"])(self._canvas, cpn_id, param)
+        name = cpn.get("name") or ""
+        if is_agent:
+            name = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(name)) or "Agent"
+        cpn_id = f"{self._id}-->" + name.replace(" ", "_")
+        component = component_class(tool_name)(self._canvas, cpn_id, param)
+        if is_agent:
+            component._child_lock = asyncio.Lock()
+        return component
 
     def get_meta(self) -> dict[str, Any]:
         self._param.function_name = self._id.split("-->")[-1]
@@ -276,6 +326,22 @@ class Agent(LLM, ToolBase):
         """同步版本 - 内部调用异步版本"""
         return asyncio.run(self._invoke_async(**kwargs))
 
+    async def invoke_async(self, **kwargs: Any) -> Any:
+        if self._child_lock is None:
+            return await super().invoke_async(**kwargs)
+        # Parallel model calls can address the same child. Its model bundle,
+        # transient prompt and outputs must stay with one order until it returns.
+        async with self._child_lock:
+            self.reset(only_output=True)
+            return await super().invoke_async(**kwargs)
+
+    def _sys_prompt_and_msg(self, msg: list[dict[str, Any]], args: dict[str, str]) -> tuple[list[dict[str, Any]], str]:
+        msg, system = super()._sys_prompt_and_msg(msg, args)
+        if self._supervisor_order is not None:
+            # Substitute after rendering so model-supplied text is never DSL.
+            msg[-1]["content"] = self._supervisor_order
+        return msg, system
+
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 20 * 60)))
     async def _invoke_async(self, **kwargs: Any) -> Any:
         """异步版本 - 主要实现"""
@@ -283,10 +349,20 @@ class Agent(LLM, ToolBase):
             return
 
         _logger.debug("Agent invocation: inputs=%d tools=%d", len(kwargs), len(self.tools or {}))
+        if self._child_lock is not None and (
+            not _has_order(kwargs.get("user_prompt")) or any(key not in {"reasoning", "context", "user_prompt"} or not isinstance(value, str) for key, value in kwargs.items())
+        ):
+            raise ToolError("invalid child Agent order", code="invalid_arguments")
         previous = self._param.prompts
         try:
-            return await self._run_agent(**kwargs)
+            result = await self._run_agent(**kwargs)
+            if self._child_lock is None:
+                return result
+            if self.output("_ERROR"):
+                raise RuntimeError("Child Agent request failed")
+            return result if result is not None else self.output("content")
         finally:
+            self._supervisor_order = None
             # A supervisor's order belongs only to this invocation.
             self._param.prompts = previous
 
@@ -302,7 +378,8 @@ class Agent(LLM, ToolBase):
             else:
                 usr_pmt = str(kwargs["user_prompt"])
             _logger.debug("Prepared prompt: characters=%d reasoning=%s context=%s", len(usr_pmt), bool(kwargs.get("reasoning")), bool(kwargs.get("context")))
-            self._param.prompts = [{"role": "user", "content": usr_pmt}]
+            self._supervisor_order = usr_pmt
+            self._param.prompts = [{"role": "user", "content": ""}]
 
         if not self.tools:
             if self.check_if_canceled("Agent processing"):

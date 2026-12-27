@@ -6,7 +6,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from agent.sandbox.providers import AliyunCodeInterpreterProvider, E2BProvider, LocalProvider, SandboxProvider, SelfManagedProvider, SSHProvider
+from agent.sandbox.providers import AliyunCodeInterpreterProvider, E2BProvider, LocalProvider, SandboxProvider, SelfManagedProvider, SSHProvider, TenkiProvider
 from agent.sandbox.providers.local import _env_enabled
 from api.common.exceptions import AdminException
 from api.db.db_models import SystemSettings
@@ -20,12 +20,14 @@ class SandboxMgr:
         "ssh": SSHProvider,
         "aliyun_codeinterpreter": AliyunCodeInterpreterProvider,
         "e2b": E2BProvider,
+        "tenki": TenkiProvider,
     }
     PROVIDER_REGISTRY = {
         "self_managed": {"name": "Self-Managed", "description": "Docker executor manager", "tags": ["self-hosted"]},
         "local": {"name": "Local", "description": "Trusted host process execution; no isolation boundary", "tags": ["host"]},
         "ssh": {"name": "SSH", "description": "Execute as a trusted remote POSIX account", "tags": ["remote", "ssh"]},
         "aliyun_codeinterpreter": {"name": "Aliyun Code Interpreter", "description": "Aliyun cloud execution", "tags": ["cloud"]},
+        "tenki": {"name": "Tenki", "description": "Disposable cloud sandbox for Python and JavaScript", "tags": ["cloud"]},
         "e2b": {"name": "E2B", "description": "E2B cloud execution", "tags": ["cloud"]},
     }
 
@@ -116,6 +118,9 @@ class SandboxMgr:
                 raise AdminException(f"Required field '{key}' is empty.")
             if expected is int and (("min" in field and value < field["min"]) or ("max" in field and value > field["max"])):
                 raise AdminException(f"Field '{key}' is out of range.")
+        if provider_type == "tenki" and "api_key" not in config and stored.get("api_key"):
+            if merged.get("base_url") != stored.get("base_url", schema["base_url"]["default"]):
+                raise AdminException("Enter a new Tenki API key when changing the API URL.")
         valid, error = SandboxMgr.PROVIDER_CLASSES[provider_type]().validate_config(merged)
         if not valid:
             raise AdminException(error or "Invalid provider configuration.")
@@ -184,6 +189,13 @@ def main() -> dict:
                 except Exception:
                     raise AdminException("Sandbox test cleanup failed; inspect the provider before retrying.") from None
         success = result.exit_code == 0 and "TEST_PASSED" in result.stdout
+        if provider_type == "tenki":
+            # Never echo untrusted vendor text in the admin credential probe.
+            return {
+                "success": success,
+                "message": "Test passed" if success else "Test failed",
+                "details": {"exit_code": result.exit_code, "execution_time": result.execution_time, "stdout": "TEST_PASSED" if success else "", "stderr": ""},
+            }
         return {
             "success": success,
             "message": "Test passed" if success else "Test failed",

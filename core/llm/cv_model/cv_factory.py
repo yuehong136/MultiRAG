@@ -6,7 +6,7 @@
 @desc:
 """
 
-from core.llm.cv_model.models.zhipu_4v import Zhipu4V
+from core.llm.cv import Zhipu4V
 
 
 class CVModelFactory:
@@ -44,7 +44,6 @@ class CVModelFactory:
         - 计算机视觉模型实例，具体类型取决于模型名称。
         """
         if model_name.startswith("glm"):
-            # 返回 ResNet 模型实例
             return Zhipu4V(key, model_name, lang, **kwargs)
         # 可以添加更多模型的实例化条件
         else:

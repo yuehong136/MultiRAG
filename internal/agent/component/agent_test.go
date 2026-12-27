@@ -7,8 +7,8 @@
 //     surfaces content with empty tool_calls.
 //  2. ToolCallRound: the runner returns a message with ToolCalls →
 //     component extracts them into the tool_calls output.
-//  3. ExhaustRoundsError: the runner returns an error → component
-//     propagates it.
+//  3. ExhaustRoundsError: the runner reaches the step limit → the
+//     component returns an error output for the canvas handler.
 //  4. MissingModelID: the component rejects before calling the runner.
 package component
 
@@ -27,6 +27,7 @@ import (
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/flow/agent/react"
 	"github.com/cloudwego/eino/schema"
+	"gorm.io/gorm"
 
 	"multirag/internal/agent/runtime"
 	agenttool "multirag/internal/agent/tool"
@@ -37,7 +38,7 @@ import (
 func withAgentRunner(t *testing.T, fn func(context.Context, AgentParam) (*schema.Message, error)) {
 	t.Helper()
 	prev := agentRunner
-	agentRunner = func(ctx context.Context, p AgentParam) (*schema.Message, []map[string]any, error) {
+	agentRunner = func(ctx context.Context, _ *gorm.DB, p AgentParam) (*schema.Message, []map[string]any, error) {
 		msg, err := fn(ctx, p)
 		return msg, []map[string]any{}, err
 	}
@@ -52,7 +53,7 @@ func TestAgent_NoToolsReAct(t *testing.T) {
 	})
 
 	c := NewAgentComponent(AgentParam{ModelID: "stub", MaxRounds: 3})
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"user_prompt": "what is 6*7?",
 	})
 	if err != nil {
@@ -94,7 +95,7 @@ func TestAgent_ToolCallRound(t *testing.T) {
 	})
 
 	c := NewAgentComponent(AgentParam{ModelID: "stub", MaxRounds: 3})
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"user_prompt": "find out about ragflow",
 	})
 	if err != nil {
@@ -118,23 +119,36 @@ func TestAgent_ToolCallRound(t *testing.T) {
 	}
 }
 
+func TestAgent_DefaultAndConfiguredRounds(t *testing.T) {
+	for _, test := range []struct {
+		params map[string]any
+		want   int
+	}{{nil, 5}, {map[string]any{"max_rounds": 1}, 1}, {map[string]any{"max_rounds": 100}, 100}} {
+		cmp, err := New("Agent", test.params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cmp.(*AgentComponent).param.MaxRounds; got != test.want {
+			t.Errorf("rounds = %d, want %d", got, test.want)
+		}
+	}
+}
+
 func TestAgent_ExhaustRoundsError(t *testing.T) {
 	withAgentRunner(t, func(_ context.Context, _ AgentParam) (*schema.Message, error) {
-		return nil, errors.New("agent: exhausted rounds without final answer")
+		return nil, errors.New("[GraphRunError] exceeds max steps")
 	})
 
 	c := NewAgentComponent(AgentParam{ModelID: "stub", MaxRounds: 2})
-	_, err := c.Invoke(context.Background(), map[string]any{
-		"user_prompt": "x",
-	})
-	if err == nil {
-		t.Fatal("expected error when loop exhausts without a final answer")
+	out, err := c.Invoke(t.Context(), nil, map[string]any{"user_prompt": "x"})
+	if err != nil || out["_ERROR"] != "**ERROR**: [GraphRunError] exceeds max steps" {
+		t.Fatalf("round exhaustion: output=%v, err=%v", out, err)
 	}
 }
 
 func TestAgent_MissingModelID(t *testing.T) {
 	c := NewAgentComponent(AgentParam{MaxRounds: 1})
-	_, err := c.Invoke(context.Background(), map[string]any{"user_prompt": "x"})
+	_, err := c.Invoke(context.Background(), nil, map[string]any{"user_prompt": "x"})
 	if err == nil {
 		t.Fatal("expected ParamError for missing model_id")
 	}
@@ -150,7 +164,7 @@ func TestAgent_UnknownToolName(t *testing.T) {
 		MaxRounds: 1,
 		Tools:     []string{"does_not_exist"},
 	})
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"user_prompt": "x",
 	})
 	if err == nil {
@@ -169,7 +183,7 @@ func TestAgent_ToolConfigurationPassesToRunner(t *testing.T) {
 	})
 
 	c := NewAgentComponent(AgentParam{ModelID: "stub", MaxRounds: 1})
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"user_prompt": "x",
 		"tools": []any{
 			"akshare", "arxiv", "crawler", "deepl", "duckduckgo", "email", "github", "google", "google_scholar", "pubmed",
@@ -240,7 +254,7 @@ func TestAgent_CanCreateReactAgentWithSupportedTools(t *testing.T) {
 		},
 		MaxRounds: 1,
 	}
-	tools, err := buildAgentTools(p)
+	tools, err := buildAgentTools(t.Context(), p)
 	if err != nil {
 		t.Fatalf("buildAgentTools: %v", err)
 	}
@@ -406,12 +420,12 @@ func TestAgent_ReActExhaustsSteps(t *testing.T) {
 func TestAgent_UnavailableToolFailsBeforeModel(t *testing.T) {
 	for _, name := range []string{"code_exec", "jin10", "retrieval", "search_my_dateset", "wencai"} {
 		calls := 0
-		ctx := WithModelResolver(context.Background(), func(context.Context, string) (model.ToolCallingChatModel, error) {
+		ctx := WithModelResolver(context.Background(), func(context.Context, *gorm.DB, string) (model.ToolCallingChatModel, error) {
 			calls++
 			return &fakeToolCallingChatModel{}, nil
 		})
 		node := NewAgentComponent(AgentParam{ModelID: "42", UserPrompt: "hello", Tools: []string{name}})
-		out, err := node.Invoke(ctx, nil)
+		out, err := node.Invoke(ctx, nil, nil)
 		if out != nil || !errors.Is(err, agenttool.ErrToolUnavailable) || calls != 0 {
 			t.Fatalf("%s: out=%v err=%v model calls=%d", name, out, err, calls)
 		}
@@ -434,7 +448,7 @@ func TestAgent_ResolvesUserPromptFromCanvasState(t *testing.T) {
 		UserPrompt: "Question: {sys.query}",
 		MaxRounds:  1,
 	})
-	if _, err := c.Invoke(ctx, nil); err != nil {
+	if _, err := c.Invoke(ctx, nil, nil); err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
 	if gotPrompt != "Question: what is marigold" {
@@ -465,7 +479,7 @@ func TestAgent_UsesPromptsListForSysQuery(t *testing.T) {
 	state.SetSys("query", "用户真正的问题")
 	ctx := runtime.WithState(context.Background(), state)
 
-	if _, err := cmp.Invoke(ctx, nil); err != nil {
+	if _, err := cmp.Invoke(ctx, nil, nil); err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
 	if gotPrompt != "用户真正的问题" {
@@ -484,7 +498,7 @@ func TestAgent_FormatsRuntimePromptLikePython(t *testing.T) {
 		ModelID:   "stub",
 		MaxRounds: 1,
 	})
-	if _, err := c.Invoke(context.Background(), map[string]any{
+	if _, err := c.Invoke(context.Background(), nil, map[string]any{
 		"user_prompt": "write answer",
 		"reasoning":   "selected because it can answer",
 		"context":     "known facts",
@@ -513,7 +527,7 @@ func TestAgent_DefaultPromptUsesLiteralSysQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = cmp.Invoke(ctx, nil); err != nil {
+	if _, err = cmp.Invoke(ctx, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -526,7 +540,7 @@ func TestAgent_AcceptsCanvasToolObjects(t *testing.T) {
 	})
 
 	c := NewAgentComponent(AgentParam{ModelID: "stub", MaxRounds: 1})
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"user_prompt": "x",
 		"tools": []any{
 			map[string]any{
@@ -605,7 +619,7 @@ func TestAgentObjectConfigIsolatesChildAndForwardedInputs(t *testing.T) {
 	if len(shadow.Tools) != 3 || shadow.Tools[0] != "GitHub" || shadow.ToolParams["github"]["top_n"] != 3 || shadow.Driver != "" || shadow.APIKey != "" || shadow.BaseURL != "" {
 		t.Fatal("predecessor changed tools or credentials")
 	}
-	built, err := buildAgentTools(shadow)
+	built, err := buildAgentTools(t.Context(), shadow)
 	if err != nil || len(built) != 4 {
 		t.Fatal(err)
 	}
@@ -633,6 +647,12 @@ func (m *liveAgentModel) Stream(ctx context.Context, input []*schema.Message, op
 }
 
 func TestAgent_LiveReActPreservesDeltasAndPrivateChild(t *testing.T) {
+	for _, rounds := range []int{1, 8} {
+		t.Run(fmt.Sprint(rounds), func(t *testing.T) { testDelegationRounds(t, rounds) })
+	}
+}
+
+func testDelegationRounds(t *testing.T, budget int) {
 	parent := &liveAgentModel{}
 	child := &liveAgentModel{stream: func(context.Context, []*schema.Message, []model.Option) (*schema.StreamReader[*schema.Message], error) {
 		return nil, errors.New("a subagent must not emit to its supervisor's public stream")
@@ -658,7 +678,7 @@ func TestAgent_LiveReActPreservesDeltasAndPrivateChild(t *testing.T) {
 			{Content: "a"},
 		}), nil
 	}
-	ctx := WithAgentChatResolver(t.Context(), func(_ context.Context, id string) (model.ToolCallingChatModel, error) {
+	ctx := WithAgentChatResolver(t.Context(), func(_ context.Context, _ *gorm.DB, id string) (model.ToolCallingChatModel, error) {
 		switch id {
 		case "parent":
 			return parent, nil
@@ -668,12 +688,12 @@ func TestAgent_LiveReActPreservesDeltasAndPrivateChild(t *testing.T) {
 			return nil, errors.New("unexpected model")
 		}
 	})
-	agent := NewAgentComponent(AgentParam{ModelID: "parent", UserPrompt: "question", Thinking: "enabled", MaxRounds: 8,
+	agent := NewAgentComponent(AgentParam{ModelID: "parent", UserPrompt: "question", Thinking: "enabled", MaxRounds: budget,
 		children: []*childAgent{{name: "helper", description: "delegate task", node: NewAgentComponent(AgentParam{ModelID: "child"})}},
 	})
 	for i := 0; i < 2; i++ {
 		var got []string
-		output, err := agent.Invoke(runtime.WithMessageEmitter(ctx, func(text, thought string) error { got = append(got, text+"|"+thought); return nil }), nil)
+		output, err := agent.Invoke(runtime.WithMessageEmitter(ctx, func(text, thought string) error { got = append(got, text+"|"+thought); return nil }), nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -730,7 +750,7 @@ func TestAgentExplicitlyEmptyUserPromptUsesCurrentFormAnswer(t *testing.T) {
 				if order != "" {
 					args = map[string]any{"user_prompt": order}
 				}
-				if _, err := c.Invoke(ctx, args); err != nil {
+				if _, err := c.Invoke(ctx, nil, args); err != nil {
 					t.Fatal(err)
 				}
 				got := prompts[len(prompts)-1]
@@ -775,7 +795,7 @@ func TestAgentReActHistoryAtModel(t *testing.T) {
 				state.AppendHistory("assistant", "answer")
 				state.AppendCurrentUser("question")
 				probe := &historyAgentModel{requests: make(chan []*schema.Message, 2)}
-				ctx := WithAgentChatResolver(runtime.WithState(t.Context(), state), func(_ context.Context, id string) (model.ToolCallingChatModel, error) {
+				ctx := WithAgentChatResolver(runtime.WithState(t.Context(), state), func(_ context.Context, _ *gorm.DB, id string) (model.ToolCallingChatModel, error) {
 					if id != "fixture" {
 						return nil, errors.New("wrong model")
 					}
@@ -792,7 +812,7 @@ func TestAgentReActHistoryAtModel(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				out, err := node.Invoke(ctx, map[string]any{})
+				out, err := node.Invoke(ctx, nil, map[string]any{})
 				if err != nil || out["content"] != "ok" {
 					t.Fatal(out, err)
 				}
@@ -804,6 +824,144 @@ func TestAgentReActHistoryAtModel(t *testing.T) {
 					t.Fatal(msgs)
 				}
 			})
+		}
+	}
+}
+
+func TestAgentExecutionFailureKinds(t *testing.T) {
+	for _, cause := range []error{errors.New("agent: exhausted rounds without final answer"), errors.New("build model: [GraphRunError] bad credentials"), fmt.Errorf("[GraphRunError] %w", context.Canceled), fmt.Errorf("[GraphRunError] %w", context.DeadlineExceeded)} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			withAgentRunner(t, func(context.Context, AgentParam) (*schema.Message, error) { return nil, cause })
+			result, err := NewAgentComponent(AgentParam{ModelID: "model", UserPrompt: "hello"}).Invoke(t.Context(), nil, nil)
+			if !errors.Is(err, cause) || result != nil {
+				t.Fatalf("provider or cancellation failure handled as graph output: %v %v", err, result)
+			}
+		})
+	}
+	withAgentRunner(t, func(context.Context, AgentParam) (*schema.Message, error) {
+		return nil, errors.New("[GraphRunError] credential-data")
+	})
+	c := NewAgentComponent(AgentParam{ModelID: "model", UserPrompt: "hello"})
+	result, err := c.Invoke(t.Context(), nil, nil)
+	if err != nil || result["_ERROR"] != "**ERROR**: Agent execution failed." {
+		t.Fatal("graph error was not sanitized")
+	}
+	tool := &childAgent{node: c}
+	if answered, err := tool.InvokableRun(t.Context(), `{"user_prompt":"hello","reasoning":"why","context":"here"}`); err == nil || answered != "" || strings.Contains(err.Error(), "credential-data") {
+		t.Fatal("child error escaped or became a successful answer")
+	}
+}
+
+func TestAgentChildAliases(t *testing.T) {
+	spec := func(name string) map[string]any {
+		return map[string]any{"component_name": "Agent", "name": name, "params": map[string]any{"llm_id": "kid", "description": "from parameters", "message_history_window_size": 0}}
+	}
+	explicit := spec("展示名")
+	explicit["function_name"] = "web_crawler"
+	explicit["description"] = "explicit"
+	mixed := spec("")
+	mixed["id"] = "Agent:foo"
+	mixed["component_name"] = " agENT "
+	large := spec("")
+	large["function_name"] = strings.Repeat("o", 80)
+	node, err := agentFromDSL(map[string]any{"llm_id": "parent", "tools": []any{"crawler", spec("Agent"), explicit, spec("你好"), spec("世界"), spec("3rd child"), mixed, large, large}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := []string{"web_crawler", "Agent_1", "web_crawler_2", "agent", "agent_2", "agent_3rd_child", "Agent_foo", strings.Repeat("o", 64), strings.Repeat("o", 62) + "_2"}
+	for run := 0; run < 2; run++ {
+		tools, err := buildAgentTools(t.Context(), node.param)
+		if err != nil || len(tools) != len(expected) {
+			t.Fatalf("got %d tools: %v", len(tools), err)
+		}
+		for index, item := range tools {
+			info, err := item.Info(t.Context())
+			if err != nil || info.Name != expected[index] {
+				t.Fatalf("tool %d = %v %v", index, info, err)
+			}
+			if index == 0 {
+				continue
+			}
+			want := "from parameters"
+			if index == 2 {
+				want = "explicit"
+			}
+			if info.Desc != want {
+				t.Fatal(info.Desc)
+			}
+			child := item.(*childAgent)
+			if child.node.param.MessageHistoryWindowSize != 0 || child.node.param.MaxRounds != 5 {
+				t.Fatal("lost explicit zero history or missing rounds default")
+			}
+		}
+		if node.param.children[1].name != "web_crawler" {
+			t.Fatal("mutated stored alias")
+		}
+	}
+	if _, err := buildAgentTools(t.Context(), AgentParam{Tools: []string{"crawler", "web_crawler"}}); err == nil || !strings.Contains(err.Error(), "duplicate agent tool name") {
+		t.Fatal("duplicate exposed static names", err)
+	}
+}
+
+func TestAgentChildOrdersAndLimits(t *testing.T) {
+	var calls int
+	withAgentRunner(t, func(_ context.Context, p AgentParam) (*schema.Message, error) {
+		calls++
+		if p.UserPrompt != "\nREASONING:\nwhy\n\nCONTEXT:\nfacts {sys.query}\n\nQUERY:\nline\n{sys.query}\n" || p.ModelID != "kid" {
+			t.Fatal(p.UserPrompt, p.ModelID)
+		}
+		return schema.AssistantMessage(`{"artifacts":["sample"]}`, nil), nil
+	})
+	params := map[string]any{"llm_id": "kid"}
+	for depth := 1; depth <= 9; depth++ {
+		params = map[string]any{"llm_id": "kid", "tools": []any{map[string]any{"component_name": "Agent", "name": "Agent", "params": params}}}
+		node, err := agentFromDSL(params, 0)
+		if (depth > 8) != (err != nil) {
+			t.Fatalf("depth %d: %v", depth, err)
+		}
+		if depth != 1 {
+			continue
+		}
+		child := node.param.children[0]
+		if child.node.param.MessageHistoryWindowSize != 13 {
+			t.Fatal("missing history default")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err = child.InvokableRun(ctx, `{"user_prompt":"ignored"}`); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		for _, raw := range []string{`{`, `[]`, `{}`, `{"user_prompt":""}`, `{"user_prompt":"This is the order you need to send to the agent."}`, `{"user_prompt":"job","context":null}`, `{"user_prompt":"job","reasoning":42}`, `{"user_prompt":"job","api_key":"override"}`} {
+			if _, err := child.InvokableRun(t.Context(), raw); err == nil {
+				t.Fatalf("accepted invalid order %q", raw)
+			}
+		}
+		raw := `{"user_prompt":"line\n{sys.query}","context":"facts {sys.query}","reasoning":"why"}`
+		state := runtime.NewCanvasState("test", "task")
+		state.SetSys("query", "private query")
+		output, err := child.InvokableRun(runtime.WithState(t.Context(), state), raw)
+		if err != nil || output != `{"content":"{\"artifacts\":[\"sample\"]}"}` {
+			t.Fatalf("child output not isolated: %q: %v", output, err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("model invoked %d times", calls)
+	}
+}
+
+type staticAgentInfo struct {
+	info *schema.ToolInfo
+	err  error
+}
+
+func (s staticAgentInfo) Info(context.Context) (*schema.ToolInfo, error) { return s.info, s.err }
+
+func TestAgentRejectsInvalidToolMetadata(t *testing.T) {
+	cause := errors.New("registry unavailable")
+	for _, tool := range []staticAgentInfo{{}, {info: &schema.ToolInfo{Name: "  "}}, {err: cause}} {
+		_, err := bindAgentChildren(t.Context(), []einotool.BaseTool{tool}, nil)
+		if err == nil || tool.err != nil && !errors.Is(err, cause) {
+			t.Fatal("unchecked metadata", err)
 		}
 	}
 }

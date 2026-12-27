@@ -82,14 +82,14 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 					t.Fatal(err)
 				}
 				api := &APIConfig{APIKey: stringPtr("fixture")}
-				got, err := discoveredModelNames(driver.ListModels(api))
+				got, err := discoveredModelNames(driver.ListModels(t.Context(), api))
 				if err != nil || !reflect.DeepEqual(got, want) {
 					t.Fatalf("provider=%s empty=%v: got %#v, %v; want %#v", provider, empty, got, err, want)
 				}
 				beforeCancel := calls.Load()
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
-				if names, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: api.APIKey, Context: ctx})); !errors.Is(err, context.Canceled) || names != nil || calls.Load() != beforeCancel {
+				if names, err := discoveredModelNames(driver.ListModels(ctx, &APIConfig{APIKey: api.APIKey, Context: ctx})); !errors.Is(err, context.Canceled) || names != nil || calls.Load() != beforeCancel {
 					t.Fatal("cancelled discovery published inventory or reached HTTP", names, err)
 				}
 				if provider == "XunFei Spark" && beforeCancel != 0 || provider != "XunFei Spark" && beforeCancel != 1 {

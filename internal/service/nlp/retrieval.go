@@ -19,6 +19,7 @@ package nlp
 import (
 	"context"
 	"fmt"
+	"gorm.io/gorm"
 	"math"
 	"slices"
 	"sort"
@@ -38,22 +39,31 @@ import (
 
 // RetrievalService provides retrieval search functionality
 type RetrievalService struct {
+	db          *gorm.DB
 	docEngine   engine.DocEngine
 	documentDAO documentReader
 	kbDAO       knowledgebaseReader
 }
 
 type documentReader interface {
-	GetByIDs(context.Context, []string) ([]*entity.Document, error)
+	GetByIDs(context.Context, *gorm.DB, []string) ([]*entity.Document, error)
 }
 
 type knowledgebaseReader interface {
-	GetExistingIDs(context.Context, []string) ([]string, error)
+	GetExistingIDs(context.Context, *gorm.DB, []string) ([]string, error)
 }
 
 // NewRetrievalService creates a new RetrievalService with the given doc engine
 func NewRetrievalService(docEngine engine.DocEngine) *RetrievalService {
-	return &RetrievalService{docEngine: docEngine, documentDAO: dao.NewDocumentDAO(), kbDAO: dao.NewKnowledgebaseDAO()}
+	return &RetrievalService{db: dao.DB, docEngine: docEngine, documentDAO: dao.NewDocumentDAO(), kbDAO: dao.NewKnowledgebaseDAO()}
+}
+
+// WithDB scopes both document and dataset existence checks to this call.
+// The shared service retains its original connection for concurrent searches.
+func (s *RetrievalService) WithDB(db *gorm.DB) *RetrievalService {
+	scoped := *s
+	scoped.db = db
+	return &scoped
 }
 
 // RetrievalRequest request for retrieval search
@@ -145,15 +155,16 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 
 	// Execute search via Search()
 	searchReq := &RetrievalSearchRequest{
-		TenantIDs:      req.TenantIDs,
-		Question:       req.Question,
-		KbIDs:          req.KbIDs,
-		DocIDs:         req.DocIDs,
-		Page:           searchPage,
-		PageSize:       rerankLimit,
-		Top:            *req.Top,
-		RankFeature:    *req.RankFeature,
-		EmbeddingModel: req.EmbeddingModel,
+		TenantIDs:              req.TenantIDs,
+		Question:               req.Question,
+		KbIDs:                  req.KbIDs,
+		DocIDs:                 req.DocIDs,
+		Page:                   searchPage,
+		PageSize:               rerankLimit,
+		Top:                    *req.Top,
+		RankFeature:            *req.RankFeature,
+		EmbeddingModel:         req.EmbeddingModel,
+		VectorSimilarityWeight: *req.VectorSimilarityWeight,
 	}
 	searchResult, err := s.Search(ctx, searchReq)
 	if err != nil {
@@ -405,19 +416,20 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 
 // RetrievalSearchRequest is the request struct for RetrievalService.Search()
 type RetrievalSearchRequest struct {
-	Question            string
-	TenantIDs           []string
-	KbIDs               []string
-	DocIDs              []string
-	Top                 int
-	Page                int
-	PageSize            int
-	Sort                bool
-	Highlight           *bool
-	SimilarityThreshold float64
-	RankFeature         map[string]float64
-	Filter              map[string]interface{}
-	EmbeddingModel      *models.EmbeddingModel
+	Question               string
+	TenantIDs              []string
+	KbIDs                  []string
+	DocIDs                 []string
+	Top                    int
+	Page                   int
+	PageSize               int
+	Sort                   bool
+	Highlight              *bool
+	SimilarityThreshold    float64
+	VectorSimilarityWeight float64
+	RankFeature            map[string]float64
+	Filter                 map[string]interface{}
+	EmbeddingModel         *models.EmbeddingModel
 }
 
 type RetrievalSearchResult struct {
@@ -449,10 +461,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 		req.Highlight = func() *bool { v := false; return &v }()
 	}
 	filters := req.GetFilters()
-	pg := req.Page - 1
-	if pg < 0 {
-		pg = 0
-	}
+	pg := max(req.Page-1, 0)
 	topk := req.Top
 	if topk <= 0 {
 		topk = 1024
@@ -508,8 +517,12 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 	} else {
 		// Non-empty question
 
-		// Compute keywords via QueryBuilder
-		matchText, keywords := GetQueryBuilder().Question(req.Question, "", 0.3)
+		// The final similarity weight, not the candidate fusion ratio, controls lexical recall.
+		initialMin, retryMin := 0.3, 0.1
+		if req.EmbeddingModel != nil && req.VectorSimilarityWeight >= 0.8 {
+			initialMin, retryMin = 0, 0
+		}
+		matchText, keywords := GetQueryBuilder().Question(req.Question, "", initialMin)
 		for _, k := range keywords {
 			kwds[k] = struct{}{}
 		}
@@ -532,7 +545,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 			if similarityForGetVector <= 0 {
 				similarityForGetVector = 0.1
 			}
-			matchDense, err := s.GetVector(req.Question, req.EmbeddingModel, topk, similarityForGetVector)
+			matchDense, err := s.GetVector(ctx, req.Question, req.EmbeddingModel, topk, similarityForGetVector)
 			if err != nil {
 				return nil, fmt.Errorf("GetVector failed: %w", err)
 			}
@@ -541,7 +554,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 			fusionExpr := &types.FusionExpr{
 				Method:       "weighted_sum",
 				TopN:         topk,
-				FusionParams: map[string]interface{}{"weights": "0.05,0.95"},
+				FusionParams: map[string]interface{}{"weights": "0.001,1"},
 			}
 
 			// Build source with vector column for ES
@@ -574,7 +587,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 					}
 				} else {
 					// Retry with lower min_match via QueryBuilder
-					matchText, _ := GetQueryBuilder().Question(req.Question, "qa", 0.1)
+					matchText, _ := GetQueryBuilder().Question(req.Question, "qa", retryMin)
 					matchDense.ExtraOptions["similarity"] = 0.17
 					searchRequest.MatchExprs = []interface{}{matchText, matchDense, fusionExpr}
 					searchRequest.RankFeature = req.RankFeature
@@ -641,7 +654,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 }
 
 // GetVector computes query vector and returns MatchDenseExpr for hybrid search
-func (s *RetrievalService) GetVector(txt string, embModel *models.EmbeddingModel, topk int, similarity float64) (*types.MatchDenseExpr, error) {
+func (s *RetrievalService) GetVector(ctx context.Context, txt string, embModel *models.EmbeddingModel, topk int, similarity float64) (*types.MatchDenseExpr, error) {
 	if topk < 0 {
 		return nil, fmt.Errorf("top must be non-negative")
 	}
@@ -655,7 +668,7 @@ func (s *RetrievalService) GetVector(txt string, embModel *models.EmbeddingModel
 		config.Query = true
 	}
 	queryModel.EmbeddingConfig = &config
-	embeddings, err := queryModel.Embed([]string{txt})
+	embeddings, err := queryModel.Embed(ctx, []string{txt})
 	if err != nil {
 		return nil, err
 	}
@@ -922,7 +935,7 @@ func (s *RetrievalService) pruneDeletedChunks(ctx context.Context, result *Retri
 		if s.documentDAO == nil {
 			return nil, fmt.Errorf("document reader is not initialized")
 		}
-		docs, err := s.documentDAO.GetByIDs(ctx, docIDs)
+		docs, err := s.documentDAO.GetByIDs(ctx, s.db, docIDs)
 		if err != nil {
 			return nil, fmt.Errorf("document existence lookup: %w", err)
 		}
@@ -937,7 +950,7 @@ func (s *RetrievalService) pruneDeletedChunks(ctx context.Context, result *Retri
 		if s.kbDAO == nil {
 			return nil, fmt.Errorf("dataset reader is not initialized")
 		}
-		ids, err := s.kbDAO.GetExistingIDs(ctx, summaryKBIDs)
+		ids, err := s.kbDAO.GetExistingIDs(ctx, s.db, summaryKBIDs)
 		if err != nil {
 			return nil, fmt.Errorf("dataset existence lookup: %w", err)
 		}

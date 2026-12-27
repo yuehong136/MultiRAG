@@ -21,7 +21,7 @@ func decodeBalanceHTTP(client *http.Client, baseURLs map[string]string, suffix s
 	if err != nil {
 		return err
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(requestContext(api), api)
 	defer cancel()
 	req, err := http.NewRequestWithContext(requestContext(local), http.MethodGet, joinModelURL(baseURL, suffix), nil)
 	if err != nil {

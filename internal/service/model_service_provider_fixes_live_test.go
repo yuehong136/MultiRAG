@@ -61,7 +61,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 	if cfg := server.GetConfig().Database; !strings.HasPrefix(cfg.Database, "multirag_after0fb_d_") || cfg.Host != "127.0.0.1" || cfg.Schema != "usr_ai" {
 		t.Fatal("unowned database")
 	}
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("owned schema initialization failed", err)
 	}
 	pool, err := dao.DB.DB()
@@ -269,7 +269,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 	type providerCase struct{ name, chat, embed, rerank, ocr, parse string }
 	providers := []providerCase{
 		{name: "TokenHub", chat: "gpt-4o-mini", embed: "text-embedding-3-small"},
-		{name: "LongCat", chat: "LongCat-Flash-Chat"},
+		{name: "LongCat", chat: "LongCat-2.0"},
 		{name: "xAI", chat: "grok-4"},
 		{name: "VolcEngine", chat: "doubao-seed-2-0-pro-260215", embed: "doubao-embedding-vision-250615"},
 		{name: "GiteeAI", chat: "qwen3-8b", embed: "BAAI/bge-m3", rerank: "BAAI/bge-reranker-v2-m3"},
@@ -447,11 +447,11 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 				}
 				if p.embed != "" {
 					runCLI("after0fb-d-owner", fmt.Sprintf(`EMBED TEXT 'a' 'b' WITH %q DIMENSION 2;`, composite(p.embed)), true, "dimension")
-					bound, err := svc.GetEmbeddingModel("after0fb-d-owner-tenant", composite(p.embed))
+					bound, err := svc.GetEmbeddingModel(t.Context(), "after0fb-d-owner-tenant", composite(p.embed))
 					if err != nil {
 						t.Fatal(err)
 					}
-					vectors, err := bound.Embed([]string{"a", "b"})
+					vectors, err := bound.Embed(t.Context(), []string{"a", "b"})
 					if err != nil || len(vectors) != 2 || vectors[0].Embedding[0] != 0 {
 						t.Fatal(vectors, err)
 					}
@@ -463,11 +463,11 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 					if len(data) != 2 || data[1].(map[string]any)["relevance_score"] != float64(0) {
 						t.Fatal("zero/index lost", data)
 					}
-					bound, err := svc.GetRerankModel("after0fb-d-owner-tenant", composite(p.rerank))
+					bound, err := svc.GetRerankModel(t.Context(), "after0fb-d-owner-tenant", composite(p.rerank))
 					if err != nil {
 						t.Fatal(err)
 					}
-					scores, err := bound.Rerank("q", []string{"a", "b"})
+					scores, err := bound.Rerank(t.Context(), "q", []string{"a", "b"})
 					if err != nil || len(scores) != 2 || scores[0] != 0 || scores[1] != 2 {
 						t.Fatal("bound index reconstruction", scores, err)
 					}

@@ -17,10 +17,13 @@
 package component
 
 import (
+	"gorm.io/gorm"
+
 	"multirag/internal/common"
 
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -34,6 +37,7 @@ import (
 	"time"
 
 	"multirag/internal/agent/runtime"
+	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/tokenizer"
 )
@@ -148,7 +152,7 @@ func newStubEmbedder(dim int) *stubEmbedder {
 func withStubEmbedder(t *testing.T, dim int) (*TokenizerComponent, *stubEmbedder) {
 	t.Helper()
 	stub := newStubEmbedder(dim)
-	comp, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *entity.Knowledgebase) (Embedder, error) { return stub, nil })
+	comp, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) { return stub, nil })
 	if err != nil {
 		t.Fatalf("NewTokenizerComponentWithResolver: %v", err)
 	}
@@ -197,7 +201,7 @@ func TestTokenizerComponent_Invoke_HappyPath(t *testing.T) {
 		{"text": "bravo chunk text"},
 		{"text": "charlie chunk text"},
 	}
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"tenant_id":     "t1",
 		"model_id":      "embd-1",
 		"name":          "doc.pdf",
@@ -257,7 +261,7 @@ func TestTokenizerComponent_Invoke_EmptyChunks(t *testing.T) {
 		t.Fatalf("NewTokenizerComponent: %v", err)
 	}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"output_format": "chunks",
 		"chunks":        []map[string]any{},
 	})
@@ -285,7 +289,7 @@ func TestTokenizerComponent_Invoke_EmptyChunks(t *testing.T) {
 func TestTokenizerComponent_Invoke_NilChunks(t *testing.T) {
 	c, stub := withStubEmbedder(t, 4)
 	_ = stub
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"output_format": "chunks",
 	})
 	if err != nil {
@@ -318,7 +322,7 @@ func TestTokenizerComponent_Invoke_Unicode(t *testing.T) {
 		chunks[i] = map[string]any{"text": txt}
 	}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"output_format": "chunks",
 		"chunks":        chunks,
 	})
@@ -347,7 +351,7 @@ func TestTokenizerComponent_Invoke_TextPayload(t *testing.T) {
 	c, _ := NewTokenizerComponent(map[string]any{
 		"search_method": []any{"full_text"},
 	})
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "note.txt",
 		"output_format": "text",
 		"text":          "plain payload",
@@ -373,7 +377,7 @@ func TestTokenizerComponent_Invoke_JSONPayload(t *testing.T) {
 	c, _ := NewTokenizerComponent(map[string]any{
 		"search_method": []any{"full_text"},
 	})
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "note.pdf",
 		"output_format": "json",
 		"json":          []map[string]any{{"text": "row one"}, {"text": "row two"}},
@@ -401,7 +405,7 @@ func TestTokenizerComponent_Invoke_BatchedEmbedding(t *testing.T) {
 		{"text": "two"},
 		{"text": "three"},
 	}
-	if _, err := c.Invoke(context.Background(), map[string]any{
+	if _, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.txt",
 		"output_format": "chunks",
 		"chunks":        chunks,
@@ -422,7 +426,7 @@ func TestTokenizerComponent_Invoke_FullTextOnly(t *testing.T) {
 	c, _ := NewTokenizerComponent(map[string]any{
 		"search_method": []any{"full_text"},
 	})
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha bravo"}},
 	})
@@ -444,13 +448,13 @@ func TestTokenizerComponent_Invoke_FullTextOnly(t *testing.T) {
 func TestTokenizerComponent_Invoke_EmbeddingOnly(t *testing.T) {
 	cIntf, err := NewTokenizerComponentWithResolver(map[string]any{
 		"search_method": []any{"embedding"},
-	}, func(context.Context, *entity.Knowledgebase) (Embedder, error) {
+	}, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) {
 		return newStubEmbedder(4), nil
 	})
 	if err != nil {
 		t.Fatalf("NewTokenizerComponentWithResolver: %v", err)
 	}
-	out, err := cIntf.(*TokenizerComponent).Invoke(context.Background(), map[string]any{
+	out, err := cIntf.(*TokenizerComponent).Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha bravo"}},
@@ -476,7 +480,7 @@ func TestTokenizerComponent_Invoke_EmbeddingOnly(t *testing.T) {
 func TestTokenizerComponent_Invoke_FullTextAndEmbedding(t *testing.T) {
 	requireTokenizerPool(t)
 	c, _ := withStubEmbedder(t, 4)
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha bravo"}},
@@ -506,7 +510,7 @@ func TestTokenizerComponent_Invoke_FullTextAndEmbedding(t *testing.T) {
 func TestTokenizerComponent_Invoke_EmbedNoResolver(t *testing.T) {
 	requireTokenizerPool(t)
 	c, _ := NewTokenizerComponent(nil)
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha"}},
 	})
@@ -525,7 +529,7 @@ func TestTokenizerComponent_Invoke_EmbedderError(t *testing.T) {
 	c, stub := withStubEmbedder(t, 4)
 	stub.err = errors.New("simulated upstream error")
 
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha"}},
 	})
@@ -545,13 +549,13 @@ func TestTokenizerComponent_Invoke_EncoderCountMismatch(t *testing.T) {
 	// Inject an embedder that returns the wrong number of vectors
 	// regardless of input.
 	wrong := &countMismatchedEmbedder{want: 1}
-	cIntf, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *entity.Knowledgebase) (Embedder, error) { return wrong, nil })
+	cIntf, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) { return wrong, nil })
 	if err != nil {
 		t.Fatalf("NewTokenizerComponentWithResolver: %v", err)
 	}
 	c := cIntf.(*TokenizerComponent)
 	_ = stub
-	_, err = c.Invoke(context.Background(), map[string]any{
+	_, err = c.Invoke(context.Background(), nil, map[string]any{
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "a"}, {"text": "b"}, {"text": "c"}},
 	})
@@ -582,7 +586,7 @@ func TestTokenizerComponent_Invoke_HonorsTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 
-	_, err := c.Invoke(ctx, map[string]any{
+	_, err := c.Invoke(ctx, nil, map[string]any{
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha"}},
 	})
@@ -682,7 +686,7 @@ func TestTokenizerComponent_Smoke_EndToEnd(t *testing.T) {
 	}
 
 	start := time.Now()
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"tenant_id":     "tenant-smoke",
 		"model_id":      "embd-smoke",
 		"name":          "smoke.pdf",
@@ -729,7 +733,7 @@ func TestTokenizerComponent_Embedding_MergesTitleAndContentVectors(t *testing.T)
 		{vectors: [][]float64{{10, 20}}, tokenCount: 7},
 		{vectors: [][]float64{{1, 2}, {3, 4}}, tokenCount: 11},
 	}
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha"}, {"text": "beta"}},
@@ -751,7 +755,7 @@ func TestTokenizerComponent_Embedding_MergesTitleAndContentVectors(t *testing.T)
 func TestTokenizerComponent_Embedding_UsesFilenameWeight(t *testing.T) {
 	cIntf, err := NewTokenizerComponentWithResolver(map[string]any{
 		"filename_embd_weight": 0.25,
-	}, func(context.Context, *entity.Knowledgebase) (Embedder, error) {
+	}, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) {
 		stub := newStubEmbedder(2)
 		stub.resultsByCall = []embeddingCallResult{
 			{vectors: [][]float64{{8, 8}}, tokenCount: 3},
@@ -763,7 +767,7 @@ func TestTokenizerComponent_Embedding_UsesFilenameWeight(t *testing.T) {
 		t.Fatalf("NewTokenizerComponentWithResolver: %v", err)
 	}
 	c := cIntf.(*TokenizerComponent)
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha"}},
@@ -792,7 +796,7 @@ func TestTokenizerComponent_Embedding_EmptyNameWarnsAndUsesContentVector(t *test
 		log.SetFlags(prevFlags)
 	})
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "   ",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha"}},
@@ -820,7 +824,7 @@ func TestTokenizerComponent_Embedding_TruncatesByMaxTokensMinus10(t *testing.T) 
 	c, stub := withStubEmbedder(t, 2)
 	stub.maxTokens = 12
 	longText := strings.Repeat("hello world ", 20)
-	if _, err := c.Invoke(context.Background(), map[string]any{
+	if _, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": longText}},
@@ -840,7 +844,7 @@ func TestTokenizerComponent_Embedding_TruncatesByMaxTokensMinus10(t *testing.T) 
 
 func TestTokenizerComponent_Embedding_SkipsEmptyCleanedTextsButReturnsZeroWhenAllSkipped(t *testing.T) {
 	c, stub := withStubEmbedder(t, 2)
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks": []map[string]any{
@@ -869,7 +873,7 @@ func TestTokenizerComponent_Embedding_SetsTokenConsumptionIncludingTitleCall(t *
 	c, stub := withStubEmbedder(t, 2)
 	stub.callTokens = []int{3, 5, 7}
 
-	out, err := c.Invoke(WithEmbeddingBatchSize(t.Context(), 1), map[string]any{
+	out, err := c.Invoke(WithEmbeddingBatchSize(t.Context(), 1), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{{"text": "alpha"}, {"text": "beta"}},
@@ -885,7 +889,7 @@ func TestTokenizerComponent_Embedding_SetsTokenConsumptionIncludingTitleCall(t *
 func TestTokenizerComponent_Embedding_BatchesByConfiguredBatchSize(t *testing.T) {
 	c, stub := withStubEmbedder(t, 2)
 
-	if _, err := c.Invoke(WithEmbeddingBatchSize(t.Context(), 2), map[string]any{
+	if _, err := c.Invoke(WithEmbeddingBatchSize(t.Context(), 2), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks": []map[string]any{
@@ -909,7 +913,7 @@ func TestTokenizerComponent_Embedding_BatchesByConfiguredBatchSize(t *testing.T)
 
 func TestTokenizerComponent_Embedding_ZeroChunksStillEmitsConsumptionZero(t *testing.T) {
 	c, stub := withStubEmbedder(t, 2)
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc.pdf",
 		"output_format": "chunks",
 		"chunks":        []map[string]any{},
@@ -961,7 +965,7 @@ func TestValidateTokenizerOutputs_BothModesFailWhenOneMissing(t *testing.T) {
 
 func TestTokenizerComponent_InstanceResolversDoNotLeakAcrossComponents(t *testing.T) {
 	requireTokenizerPool(t)
-	compAIntf, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *entity.Knowledgebase) (Embedder, error) {
+	compAIntf, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) {
 		stub := newStubEmbedder(2)
 		stub.resultsByCall = []embeddingCallResult{{vectors: [][]float64{{10, 10}}, tokenCount: 1}, {vectors: [][]float64{{1, 1}}, tokenCount: 1}}
 		return stub, nil
@@ -969,7 +973,7 @@ func TestTokenizerComponent_InstanceResolversDoNotLeakAcrossComponents(t *testin
 	if err != nil {
 		t.Fatalf("NewTokenizerComponentWithResolver(A): %v", err)
 	}
-	compBIntf, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *entity.Knowledgebase) (Embedder, error) {
+	compBIntf, err := NewTokenizerComponentWithResolver(nil, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) {
 		stub := newStubEmbedder(2)
 		stub.resultsByCall = []embeddingCallResult{{vectors: [][]float64{{20, 20}}, tokenCount: 1}, {vectors: [][]float64{{2, 2}}, tokenCount: 1}}
 		return stub, nil
@@ -980,11 +984,11 @@ func TestTokenizerComponent_InstanceResolversDoNotLeakAcrossComponents(t *testin
 	compA := compAIntf.(*TokenizerComponent)
 	compB := compBIntf.(*TokenizerComponent)
 
-	outA, err := compA.Invoke(context.Background(), map[string]any{"name": "docA", "output_format": "chunks", "chunks": []map[string]any{{"text": "alpha"}}})
+	outA, err := compA.Invoke(context.Background(), nil, map[string]any{"name": "docA", "output_format": "chunks", "chunks": []map[string]any{{"text": "alpha"}}})
 	if err != nil {
 		t.Fatalf("Invoke A: %v", err)
 	}
-	outB, err := compB.Invoke(context.Background(), map[string]any{"name": "docB", "output_format": "chunks", "chunks": []map[string]any{{"text": "beta"}}})
+	outB, err := compB.Invoke(context.Background(), nil, map[string]any{"name": "docB", "output_format": "chunks", "chunks": []map[string]any{{"text": "beta"}}})
 	if err != nil {
 		t.Fatalf("Invoke B: %v", err)
 	}
@@ -997,11 +1001,11 @@ func TestTokenizerComponent_InstanceResolversDoNotLeakAcrossComponents(t *testin
 
 func TestTokenizerEmbeddingUsesOnlyConfiguredFields(t *testing.T) {
 	stub := newStubEmbedder(2)
-	c, err := NewTokenizerComponentWithResolver(map[string]any{"fields": []any{"summary"}, "search_method": []string{"embedding"}}, func(context.Context, *entity.Knowledgebase) (Embedder, error) { return stub, nil })
+	c, err := NewTokenizerComponentWithResolver(map[string]any{"fields": []any{"summary"}, "search_method": []string{"embedding"}}, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) { return stub, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Invoke(t.Context(), map[string]any{"output_format": "chunks", "chunks": []map[string]any{{"text": "body", "summary": "summary"}}})
+	_, err = c.Invoke(t.Context(), nil, map[string]any{"output_format": "chunks", "chunks": []map[string]any{{"text": "body", "summary": "summary"}}})
 	if err != nil || !reflect.DeepEqual(stub.callInputs, [][]string{{"summary"}}) {
 		t.Fatal("unexpected fields", stub.callInputs, err)
 	}
@@ -1021,11 +1025,11 @@ func TestTokenizerTimeoutFromEnvironment(t *testing.T) {
 func TestTokenizerEmptyWebSetups(t *testing.T) {
 	requireTokenizerPool(t)
 	stub := newStubEmbedder(2)
-	c, err := NewTokenizerComponentWithResolver(map[string]any{"setups": []any{}}, func(context.Context, *entity.Knowledgebase) (Embedder, error) { return stub, nil })
+	c, err := NewTokenizerComponentWithResolver(map[string]any{"setups": []any{}}, func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error) { return stub, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := c.Invoke(t.Context(), map[string]any{"name": "book.md", "output_format": "chunks", "chunks": []map[string]any{{"text": "book section"}}})
+	out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "book.md", "output_format": "chunks", "chunks": []map[string]any{{"text": "book section"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1038,7 +1042,7 @@ func TestTokenizerComponent_Embedding_RejectsInvalidUsageAndWeight(t *testing.T)
 	for _, counts := range [][]int{{-1, 1}, {1, -1}, {math.MaxInt, 1}} {
 		component, stub := withStubEmbedder(t, 2)
 		stub.callTokens = counts
-		if _, err := component.Invoke(t.Context(), map[string]any{"name": "doc.pdf", "output_format": "chunks", "chunks": []map[string]any{{"text": "body"}}}); err == nil {
+		if _, err := component.Invoke(t.Context(), nil, map[string]any{"name": "doc.pdf", "output_format": "chunks", "chunks": []map[string]any{{"text": "body"}}}); err == nil {
 			t.Fatalf("accepted invalid usage %v", counts)
 		}
 	}
@@ -1049,5 +1053,170 @@ func TestTokenizerComponent_Embedding_RejectsInvalidUsageAndWeight(t *testing.T)
 	}
 	if floatSliceClose([]float64{math.NaN()}, []float64{0}) {
 		t.Fatal("non-finite vector accepted")
+	}
+}
+
+func TestTokenizerUsesRunLanguage(t *testing.T) {
+	requireTokenizerPool(t)
+	const sample = "fietsen huizen"
+	want, err := tokenizer.New("Dutch").Tokenize(sample)
+	if err != nil || want == "" {
+		t.Fatal(err, want)
+	}
+	eng, err := tokenizer.Tokenize(sample)
+	if err != nil || eng == want {
+		t.Fatal(err, eng, want)
+	}
+	ctx := runtime.WithState(t.Context(), runtime.NewCanvasState("lang", "task"))
+	globals.SeedIngestionGlobals(ctx, map[string]any{"lang": "Dutch"})
+	node, err := NewTokenizerComponent(map[string]any{"search_method": []any{"full_text"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := node.Invoke(ctx, nil, map[string]any{"name": sample + ".txt", "lang": "English", "output_format": "chunks", "chunks": []map[string]any{
+		{"text": "unused", "summary": sample, "questions": sample, "keywords": sample},
+		{"text": sample}, {"text": "already tokenized", "content_ltks": "existing", "content_sm_ltks": "saved"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := out["chunks"].([]map[string]any)
+	for _, k := range []string{"title_tks", "content_ltks", "question_tks", "important_tks"} {
+		if rows[0][k] != want {
+			t.Fatalf("%s=%v want %q", k, rows[0][k], want)
+		}
+	}
+	if rows[1]["content_ltks"] != want || rows[2]["content_ltks"] != "existing" || rows[2]["content_sm_ltks"] != "saved" {
+		t.Fatal(rows)
+	}
+}
+
+// Python tokenizer.py:95 passes the raw name to embedding without .strip();
+// Go must match — the title embedding must receive the original name, not a
+// TrimSpace'd copy. The empty-name guard still uses TrimSpace (mirroring
+// Python's `.strip()==""` check at tokenizer.py:200), but the value encoded
+// is the raw name.
+func TestTokenizerComponent_Embedding_UsesRawNameNotTrimmed(t *testing.T) {
+	requireTokenizerPool(t)
+	c, stub := withStubEmbedder(t, 2)
+
+	if _, err := c.Invoke(t.Context(), nil, map[string]any{
+		"name":          "  report.pdf  ",
+		"output_format": "chunks",
+		"chunks":        []map[string]any{{"text": "alpha"}},
+	}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if len(stub.callInputs) < 1 {
+		t.Fatalf("callInputs len = %d, want >= 1", len(stub.callInputs))
+	}
+	// First call is the title embedding; it must receive the raw name with
+	// surrounding whitespace preserved, matching Python.
+	if got := stub.callInputs[0][0]; got != "  report.pdf  " {
+		t.Fatalf("title embedding input = %q, want %q (raw, not trimmed)", got, "  report.pdf  ")
+	}
+}
+
+func TestChunkDocsToMaps_PreservesPDFPositions(t *testing.T) {
+	pos := json.RawMessage(`[[1,10,20,30,40],[2,15,25,35,45]]`)
+	chunks := []schema.ChunkDoc{
+		{Text: "PDF paragraph", DocType: "text", CKType: "text",
+			Positions: pos, PDFPositions: pos},
+	}
+	maps := schema.ChunkDocsToMaps(chunks)
+
+	got, ok := maps[0]["positions"].([][]float64)
+	if !ok || len(got) != 2 {
+		t.Fatalf("positions not preserved through tokenizer output mapping: %#v", maps[0]["positions"])
+	}
+	if _, ok := maps[0]["_pdf_positions"].([][]float64); !ok {
+		t.Errorf("_pdf_positions not preserved through tokenizer output mapping: %#v", maps[0]["_pdf_positions"])
+	}
+	// Sanity: page numbers are still raw 1-indexed, i.e. not yet converted
+	// to page_num_int (the executor owns that step).
+	if int(got[0][0]) != 1 {
+		t.Errorf("positions page already converted; want raw 1-indexed page 1, got %v", got[0][0])
+	}
+}
+
+func TestTokenizerRetainsOnlyUsefulRowsInSourceOrder(t *testing.T) {
+	for _, method := range [][]string{{"full_text"}, {"embedding"}, {"full_text", "embedding"}} {
+		for _, format := range []string{"chunks", "json"} {
+			c, stub := withStubEmbedder(t, 2)
+			c.param.SearchMethod = method
+			rows := []map[string]any{{}, {"text": " ", "summary": " "}, {"content_with_weight": "first", "chunk_order_int": 15}, {"image": "photo"}, {"summary": "summary"}, {"img_id": "stored"}, {"text": "last", "summary": " ", "chunk_order_int": 0}}
+			out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "sample.txt", "output_format": format, format: rows})
+			if err != nil {
+				t.Fatal(err)
+			}
+			visible := out["chunks"].([]map[string]any)
+			if len(visible) != 5 || visible[0]["text"] != "first" || visible[1]["image"] != "photo" || visible[2]["summary"] != "summary" || visible[3]["img_id"] != "stored" || visible[4]["text"] != "last" {
+				t.Errorf("%s %v: %#v", format, method, visible)
+				continue
+			}
+			for i, item := range visible {
+				if fmt.Sprint(item["chunk_order_int"]) != fmt.Sprint(i) {
+					t.Fatalf("order %d: %v", i, item)
+				}
+			}
+			if contains(method, "embedding") && !reflect.DeepEqual(stub.callInputs, [][]string{{"sample.txt"}, {"first", "last"}}) {
+				t.Fatalf("called provider with %+v", stub.callInputs)
+			}
+			if rows[2]["chunk_order_int"] != 15 {
+				t.Fatal("caller input order was overwritten")
+			}
+		}
+	}
+}
+
+func TestTokenizerRejectsEmptyWorkBeforeEmbedding(t *testing.T) {
+	c, stub := withStubEmbedder(t, 2)
+	c.param.SearchMethod = []string{"embedding"}
+	result, err := c.Invoke(t.Context(), nil, map[string]any{"name": "sample.txt", "output_format": "chunks", "chunks": []map[string]any{{"text": ""}, {}, {"summary": " "}, {"doc_name": "ignored"}}})
+	if err != nil || len(result["chunks"].([]map[string]any)) != 0 || stub.calls.Load() != 0 || result["embedding_token_consumption"] != 0 {
+		t.Fatalf("phantom rows: %v err=%v calls=%d", result, err, stub.calls.Load())
+	}
+}
+
+func TestTokenizerSmallAndUnknownModelLimits(t *testing.T) {
+	for _, sample := range []struct{ limit, want int }{{-10, 8182}, {0, 8182}, {1, 1}, {2, 2}, {10, 10}, {11, 1}, {24, 14}} {
+		c, stub := withStubEmbedder(t, 2)
+		c.param.SearchMethod = []string{"embedding"}
+		stub.maxTokens = sample.limit
+		text := strings.Repeat("known ", 8300)
+		if _, err := c.Invoke(t.Context(), nil, map[string]any{"name": text, "output_format": "chunks", "chunks": []map[string]any{{"text": text}}}); err != nil {
+			t.Fatal(err)
+		}
+		if len(stub.callInputs) != 2 {
+			t.Fatalf("limit %d: %d calls", sample.limit, len(stub.callInputs))
+		}
+		for _, batch := range stub.callInputs {
+			if len(batch) != 1 || tokenizer.NumTokensFromString(batch[0]) != sample.want || !strings.HasPrefix(text, batch[0]) {
+				t.Fatalf("limit %d expected %d tokens", sample.limit, sample.want)
+			}
+		}
+	}
+}
+
+func TestTokenizerBatchSizePrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		raw      string
+		explicit int
+		want     []int
+	}{{"2", 0, []int{2, 2, 1}}, {"2", 3, []int{3, 2}}, {"invalid", 0, []int{5}}, {"-2", 0, []int{5}}, {"0", 0, []int{5}}} {
+		t.Setenv("TOKENIZER_EMBEDDING_BATCH_SIZE", tc.raw)
+		c, stub := withStubEmbedder(t, 2)
+		c.param.SearchMethod = []string{"embedding"}
+		_, err := c.Invoke(WithEmbeddingBatchSize(t.Context(), tc.explicit), nil, map[string]any{"name": "", "output_format": "chunks", "chunks": []map[string]any{{"text": "a"}, {"text": "b"}, {"text": "c"}, {"text": "d"}, {"text": "e"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int
+		for _, batch := range stub.callInputs {
+			got = append(got, len(batch))
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q / %d: %v expected %v", tc.raw, tc.explicit, got, tc.want)
+		}
 	}
 }

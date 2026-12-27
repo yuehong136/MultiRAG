@@ -42,6 +42,37 @@ clears the unused SSH authentication method when switching modes and clears
 entered credentials after a successful save. Draft credentials remain only in
 component memory and survive background query refreshes.
 
+## Tenki execution
+
+Tenki runs each Python or JavaScript invocation in a disposable cloud session.
+**Test connection** also creates a billable session. Use a trusted account and
+image with Python 3 or Node.js and a writable `/home/tenki` directory. Install
+the optional SDK in the dedicated Admin, API and worker environments that use
+Tenki. For example, with the existing locked `protobuf==5.29.6` environment,
+run `uv pip install --python <dedicated-python> tenki==1.14.1 grpcio==1.73.1`.
+The default install does not require the SDK.
+
+Select **Tenki** in Admin, enter an API key and save with activation enabled.
+Alternatively set `SANDBOX_PROVIDER_TYPE=tenki` and `TENKI_API_KEY`.
+The default endpoint is `https://api.tenki.cloud`. A custom `TENKI_API_URL`
+must be an HTTPS origin. Set it together with the key. Changing the address in
+Admin requires a fresh key. No project ID is needed. Do not pass secrets as
+code arguments. The code, arguments and generated files travel to the provider.
+
+The optional `TENKI_IMAGE` selects an image. Inbound traffic stays disabled.
+`TENKI_ALLOW_OUTBOUND` defaults to false. The execution timeout defaults to
+30 seconds (`TENKI_TIMEOUT`, 1–600) and the maximum session lifetime to
+3,600 seconds (`TENKI_MAX_LIFETIME`, 60–86,400). A shorter call timeout wins.
+Zero uses the image default for `TENKI_CPU_CORES` (1–16),
+`TENKI_MEMORY_MB` (256–65,536) and `TENKI_DISK_SIZE_GB` (5–100).
+
+`TENKI_MAX_OUTPUT_BYTES` defaults to 1 MiB. Truncated output fails the run.
+Use the same artifact formats as local execution. Collection rejects links,
+unsafe paths, special files and incomplete downloads. Defaults allow 20 files
+(`TENKI_MAX_ARTIFACTS`) of up to 10 MiB each (`TENKI_MAX_ARTIFACT_BYTES`),
+with a total limit of 64 MiB. If cleanup fails, check active sessions with
+the provider before retrying.
+
 ## SSH execution
 
 SSH requires a trusted POSIX account, Python 3, and Node.js for JavaScript.

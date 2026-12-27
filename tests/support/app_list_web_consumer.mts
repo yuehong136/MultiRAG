@@ -33,6 +33,10 @@ try {
     assert.equal(chats.chats[0].name, 'Owner App 1')
     assert.equal(searches.total, 2)
     assert.equal(searches.search_apps[0].name, 'Owner App 1')
+    for (const row of [chats.chats[0], searches.search_apps[0]]) {
+      assert.equal(row.tenant_id, owners[0])
+      assert.equal(row.nickname, 'HTTP scratch')
+    }
     for (const call of [
       () => dialogAPI.listChats({ owner_ids: [owners[0], owners[1]] }),
       () => searchAPI.list({ owner_ids: [owners[1]] }),

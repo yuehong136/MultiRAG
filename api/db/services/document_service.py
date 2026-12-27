@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, aliased
 
 from api.constants import FILE_NAME_LEN_LIMIT, IMG_BASE64_PREFIX
 from api.db import CanvasCategory, FileType
-from api.db.db_models import Document, File, File2Document, Knowledgebase, Task, Tenant, User, UserCanvas
+from api.db.db_models import CompilationRow, Document, File, File2Document, Knowledgebase, Task, Tenant, User, UserCanvas
 from api.db.services.common_service import CommonService, retry_transient_tx_conflict
 from api.db.services.doc_metadata_service import DocMetadataService
 from api.db.services.knowledgebase_service import KnowledgebaseService
@@ -69,6 +69,7 @@ class DeleteDocumentSnapshot:
     orphan_file_payloads: tuple[OrphanFilePayload, ...] = ()
     task_ids: tuple[str, ...] = ()
     compiled: tuple[dict[str, Any], ...] = ()
+    wiki_cleanup: bool = False
 
     @property
     def id(self) -> str:
@@ -2137,6 +2138,10 @@ class DocumentService(CommonService):
                         Knowledgebase.id,
                         Knowledgebase.name,
                         Knowledgebase.tenant_id,
+                        select(CompilationRow.id)
+                        .where(CompilationRow.kb_id == Knowledgebase.id, CompilationRow.tenant_id == Knowledgebase.tenant_id, CompilationRow.domain == "artifact")
+                        .exists()
+                        .label("has_wiki"),
                     )
                     .where(Knowledgebase.id == doc_row["kb_id"])
                     .with_for_update()
@@ -2228,9 +2233,11 @@ class DocumentService(CommonService):
                 )
             )
 
+            from api.db.services import wiki_sources
             from api.db.services.compilation_service import detach_compilation
 
-            retired = detach_compilation(db, kb_row["tenant_id"], doc_row["kb_id"], doc_id)
+            retired = detach_compilation(db, kb_row["tenant_id"], doc_row["kb_id"], doc_id, has_wiki=bool(kb_row.get("has_wiki")))
+            wiki_cleanup = wiki_sources.stage(db, kb_row["tenant_id"], doc_row["kb_id"], [item["payload"] for item in retired if item["domain"] == "artifact"])
             return DeleteDocumentSnapshot(
                 doc_id=doc_row["id"],
                 kb_id=doc_row["kb_id"],
@@ -2241,7 +2248,8 @@ class DocumentService(CommonService):
                 candidate_file_ids=candidate_file_ids,
                 orphan_file_payloads=tuple(orphan_file_payloads),
                 task_ids=task_ids,
-                compiled=tuple(item["payload"] for item in retired),
+                compiled=tuple(item["payload"] for item in retired if item["domain"] != "artifact"),
+                wiki_cleanup=wiki_cleanup,
             )
 
     @classmethod
@@ -2280,6 +2288,15 @@ class DocumentService(CommonService):
         except Exception:
             logging.warning("Failed to check chunk index for document %s", doc_id, exc_info=True)
 
+        if snapshot.wiki_cleanup and chunk_index_exists is not False:
+            from api.db.services import wiki_sources
+            from core.utils.compilation_index import CompilationIndex
+
+            try:
+                wiki_sources.drain(db, CompilationIndex(tenant_id, snapshot.kb_id, snapshot.kb_name))
+            except Exception:
+                cleanup_ok = False
+                logging.warning("Pending retired Wiki parts for document %s", doc_id, exc_info=True)
         if snapshot.compiled and chunk_index_exists is not False:
             from core.utils.compilation_index import CompilationIndex
 
@@ -2730,14 +2747,14 @@ class DocumentService(CommonService):
         cls._sync_progress(db, docs)
 
     @classmethod
-    def update_progress_immediately(cls, db: Session, docs: list[dict]):
+    def update_progress_immediately(cls, db: Session, docs: list[dict[str, Any]], *, strict: bool = False) -> None:
         if not docs:
             return
 
-        cls._sync_progress(db, docs)
+        cls._sync_progress(db, docs, strict=strict)
 
     @classmethod
-    def _sync_progress(cls, db: Session, docs: list[dict[str, Any]]) -> None:
+    def _sync_progress(cls, db: Session, docs: list[dict[str, Any]], *, strict: bool = False) -> None:
         from api.db.services.task_service import TASK_LOG_MAX_BYTES, TaskService, trim_header_by_lines
 
         for d in docs:
@@ -2811,6 +2828,8 @@ class DocumentService(CommonService):
                 db.commit()
             except Exception as e:
                 db.rollback()
+                if strict:
+                    raise
                 if str(e).find("'0'") < 0:
                     logging.exception("fetch task exception")
 

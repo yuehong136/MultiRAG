@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 
@@ -18,7 +20,7 @@ type stubDriver struct {
 	capturedTexts []string
 }
 
-func (d *stubDriver) Embed(modelName *string, texts []string, apiConfig *models.APIConfig, embeddingConfig *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
+func (d *stubDriver) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *models.APIConfig, embeddingConfig *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	d.capturedTexts = texts
 	result := make([]models.EmbeddingData, len(texts))
 	for i := range texts {
@@ -49,7 +51,7 @@ func TestEncodeTexts_TruncatesBeforeEmbed(t *testing.T) {
 	model := makeTestEmbeddingModel(stub, 12)
 	// "hello world" is 2 tokens, safeMax = 12-10 = 2, fits
 	texts := []string{"hello world"}
-	_, _, err := encodeTexts(model, texts)
+	_, _, err := encodeTexts(t.Context(), model, texts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -67,7 +69,7 @@ func TestEncodeTexts_TruncatesLongText(t *testing.T) {
 	// safeMax = 12-10 = 2 tokens. Text > 2 tokens should be truncated.
 	longText := strings.Repeat("hello world ", 20) // 40 tokens
 	texts := []string{longText}
-	_, _, err := encodeTexts(model, texts)
+	_, _, err := encodeTexts(t.Context(), model, texts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -85,7 +87,7 @@ func TestEncodeTexts_TokenCountSum(t *testing.T) {
 	stub := &stubDriver{}
 	model := makeTestEmbeddingModel(stub, 100)
 	texts := []string{"hello", "world"}
-	_, totalTokens, err := encodeTexts(model, texts)
+	_, totalTokens, err := encodeTexts(t.Context(), model, texts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -98,7 +100,7 @@ func TestEncodeTexts_ReturnsVectors(t *testing.T) {
 	stub := &stubDriver{}
 	model := makeTestEmbeddingModel(stub, 100)
 	texts := []string{"a", "b", "c"}
-	vecs, _, err := encodeTexts(model, texts)
+	vecs, _, err := encodeTexts(t.Context(), model, texts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -114,7 +116,7 @@ func TestEncodeTexts_ReturnsVectors(t *testing.T) {
 func TestTestEncodeForDim_ReturnsDimension(t *testing.T) {
 	stub := &stubDriver{}
 	model := makeTestEmbeddingModel(stub, 100)
-	dim, err := getEmbeddingDimension(model)
+	dim, err := getEmbeddingDimension(t.Context(), model)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -127,7 +129,7 @@ func TestTestEncodeForDim_ModelError(t *testing.T) {
 	stub := &stubDriver{}
 	model := makeTestEmbeddingModel(stub, 100)
 	model.ModelDriver = &errDriver{}
-	_, err := getEmbeddingDimension(model)
+	_, err := getEmbeddingDimension(t.Context(), model)
 	if err == nil {
 		t.Error("expected error from failing driver")
 	}
@@ -135,14 +137,14 @@ func TestTestEncodeForDim_ModelError(t *testing.T) {
 
 type errDriver struct{ models.ModelDriver }
 
-func (d *errDriver) Embed(modelName *string, texts []string, apiConfig *models.APIConfig, embeddingConfig *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
+func (d *errDriver) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *models.APIConfig, embeddingConfig *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	return nil, errors.New("embed error")
 }
 
 func TestEmbedderResolverRequiresBoundDataset(t *testing.T) {
 	calls := 0
 	offline := errors.New("dataset encoder offline")
-	resolve := newEmbedderResolver(func(_ context.Context, kb *entity.Knowledgebase) (*models.EmbeddingModel, error) {
+	resolve := newEmbedderResolver(func(_ context.Context, _ *gorm.DB, kb *entity.Knowledgebase) (*models.EmbeddingModel, error) {
 		calls++
 		if kb.ID != "dataset" || kb.TenantID != "tenant" {
 			t.Fatal("unexpected dataset")
@@ -150,12 +152,12 @@ func TestEmbedderResolverRequiresBoundDataset(t *testing.T) {
 		return nil, offline
 	})
 	for _, kb := range []*entity.Knowledgebase{nil, {ID: "dataset"}, {TenantID: "tenant"}} {
-		if enc, err := resolve(t.Context(), kb); err == nil || enc != nil {
+		if enc, err := resolve(t.Context(), nil, kb); err == nil || enc != nil {
 			t.Fatalf("accepted incomplete scope: %v", kb)
 		}
 	}
 	kb := &entity.Knowledgebase{ID: "dataset", TenantID: "tenant", EmbdID: "  "}
-	if enc, err := resolve(t.Context(), kb); err != nil || enc != nil || calls != 0 {
+	if enc, err := resolve(t.Context(), nil, kb); err != nil || enc != nil || calls != 0 {
 		t.Fatalf("unbound dataset: %v %v calls=%d", enc, err, calls)
 	}
 	id := "12345678901234567890123456789012"
@@ -163,7 +165,7 @@ func TestEmbedderResolverRequiresBoundDataset(t *testing.T) {
 		{ID: kb.ID, TenantID: kb.TenantID, EmbdID: "dataset@provider"},
 		{ID: kb.ID, TenantID: kb.TenantID, TenantEmbdID: &id},
 	} {
-		if enc, err := resolve(t.Context(), binding); !errors.Is(err, offline) || enc != nil || calls != i+1 {
+		if enc, err := resolve(t.Context(), nil, binding); !errors.Is(err, offline) || enc != nil || calls != i+1 {
 			t.Fatalf("binding %d: %v %v calls=%d", i, enc, err, calls)
 		}
 	}

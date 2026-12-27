@@ -10,37 +10,47 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from sqlalchemy import Update
 from sqlalchemy.orm import Session
 
 import api.apps.services.dataset_api_service as svc
 
 
 def _patch_update_common(monkeypatch: pytest.MonkeyPatch, kb: Any, captured_update: dict[str, Any]) -> None:
-    monkeypatch.setattr(Session, "execute", Mock(return_value=Mock(mappings=lambda: [])))
+    def execute(_db: Session, statement: Any) -> Mock:
+        if isinstance(statement, Update) and statement.table.name == svc.Knowledgebase.__tablename__:
+            captured_update.update(statement.compile().params)
+        return Mock(mappings=lambda: [])
 
-    monkeypatch.setattr(svc, "_locked_dataset", lambda db, tenant_id, dataset_id: kb)
+    def refresh(_db: Session, instance: Any) -> None:
+        assert instance is kb
+        for key, value in captured_update.items():
+            if hasattr(kb, key):
+                setattr(kb, key, value)
+
+    monkeypatch.setattr(Session, "execute", execute)
+    monkeypatch.setattr(Session, "refresh", refresh)
+
+    def fetch_for_settings(db: Session, dataset_id: str, user_id: str, *, lock: bool) -> tuple[Any, bool]:
+        assert dataset_id == "kb1" and user_id == kb.tenant_id and lock
+        return kb, True
+
+    monkeypatch.setattr(svc.KnowledgebaseService, "get_for_settings", fetch_for_settings)
     monkeypatch.setattr(svc.KnowledgebaseService, "name_exists", lambda d, **kw: None)
     monkeypatch.setattr(svc, "ensure_tenant_model_id_for_params", lambda d, tid, p: p)
     monkeypatch.setattr(svc, "remap_dictionary_keys", lambda d: d)
     monkeypatch.setattr(svc, "deep_merge", lambda a, b: {**(a or {}), **(b or {})})
     monkeypatch.setattr(svc, "get_parser_config", lambda pid, pc: {"x": 1})
 
-    def fake_update_by_id(d, kb_id, payload):
-        captured_update.update(payload)
-        return True
-
-    monkeypatch.setattr(svc.KnowledgebaseService, "update_by_id", fake_update_by_id)
-    monkeypatch.setattr(svc.KnowledgebaseService, "get_by_id", lambda d, kb_id: kb)
-
 
 def test_update_no_props(db):
     ok, msg = svc.update_dataset(db, "t1", "kb1", {})
     assert ok is False
-    assert "No properties" in msg
+    assert msg == "no properties were modified"
 
 
 def test_update_permission_error(monkeypatch, db):
-    monkeypatch.setattr(svc, "_locked_dataset", lambda db, tenant_id, dataset_id: None)
+    monkeypatch.setattr(svc.KnowledgebaseService, "get_for_settings", lambda db, dataset_id, user_id, *, lock: None)
     ok, msg = svc.update_dataset(db, "t1", "kb1", {"description": "x"})
     assert ok is False
     assert "lacks permission" in msg
@@ -122,11 +132,21 @@ def test_update_no_connector_link_when_absent(monkeypatch, db, fake_kb):
     assert linked == []
 
 
-def test_update_tag_guard_infinity(monkeypatch, db, fake_kb):
+@pytest.mark.parametrize("infinity", [False, True])
+def test_update_rejects_retired_tag(monkeypatch: pytest.MonkeyPatch, db: Session, fake_kb: Callable[..., Any], infinity: bool) -> None:
     kb = fake_kb()
     cap = {}
     _patch_update_common(monkeypatch, kb, cap)
-    monkeypatch.setattr(svc.settings, "DOC_ENGINE_INFINITY", True)
+    monkeypatch.setattr(svc.settings, "DOC_ENGINE_INFINITY", infinity)
     ok, msg = svc.update_dataset(db, "t1", "kb1", {"chunk_method": "tag"})
     assert ok is False
-    assert "Infinity" in msg
+    assert msg == svc.builtin_parser_error() and "tag" not in msg
+
+
+def test_clearing_pipeline_does_not_reactivate_legacy_tag(monkeypatch: pytest.MonkeyPatch, db: Session, fake_kb: Callable[..., Any]) -> None:
+    kb = fake_kb(parser_id="tag", pipeline_id="b" * 32)
+    captured: dict[str, Any] = {}
+    _patch_update_common(monkeypatch, kb, captured)
+    ok, msg = svc.update_dataset(db, "t1", "kb1", {"ext": {"pipeline_id": ""}})
+    assert ok is False and "supported builtin parser" in msg
+    assert captured == {}

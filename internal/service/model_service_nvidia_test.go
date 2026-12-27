@@ -18,11 +18,11 @@ func TestNVIDIAConfiguredInstancesHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	provider := manager.FindProvider("NVIDIA")
-	if provider == nil || provider.ModelDriver.Name() != "nvidia" || provider.URL["default"] != "https://integrate.api.nvidia.com/v1" {
+	if provider == nil || provider.ModelDriver.Name() != "NVIDIA" || provider.URL["default"] != "https://integrate.api.nvidia.com/v1" {
 		t.Fatal("NVIDIA config/factory")
 	}
 	// All target catalog models remain available as provider metadata, not driver capability promises.
-	if len(provider.Models) != 64 {
+	if len(provider.Models) != 51 {
 		t.Fatalf("catalog models=%d", len(provider.Models))
 	}
 	original := provider.URL["default"]
@@ -60,12 +60,12 @@ func TestNVIDIAConfiguredInstancesHTTP(t *testing.T) {
 			off := false
 			model.ModelConfig.Thinking = &off
 			history := []models.Message{{Role: "system", Content: "rules"}, {Role: "assistant", Content: "previous"}, {Role: "user", Content: "q"}}
-			answer, err := model.ChatWithMessages(history, nil, nil)
+			answer, err := model.ChatWithMessages(t.Context(), history, nil, nil)
 			if err != nil || *answer.Answer != instance {
 				t.Fatal(answer, err)
 			}
 			done, content := 0, ""
-			err = model.ChatStreamlyWithSender(history, nil, nil, func(c, r *string) error {
+			err = model.ChatStreamlyWithSender(t.Context(), history, nil, nil, func(c, r *string) error {
 				if c != nil {
 					if *c == "[DONE]" {
 						done++

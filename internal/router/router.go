@@ -165,7 +165,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 	engine.Use(handler.PasswordRecoveryOriginMiddleware())
 	// Mark even authentication denials before the protected middleware runs.
 	engine.Use(func(c *gin.Context) {
-		if documentBinaryPath(c.Request.URL.Path) {
+		if documentBinaryPath(c.Request.URL.Path) || strings.HasPrefix(c.Request.URL.Path, "/api/v1/llm/aimlapi/authorize/") {
 			c.Header("Cache-Control", "no-store")
 			c.Header("X-Content-Type-Options", "nosniff")
 		}
@@ -419,6 +419,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 				memory.GET("/:memory_id", r.memoryHandler.GetMemoryMessages)
 			}
 
+			v1.POST("/llm/aimlapi/authorize/start", r.providerHandler.StartAIMLAPIAuthorization)
+			v1.POST("/llm/aimlapi/authorize/poll", r.providerHandler.PollAIMLAPIAuthorization)
+
 			// provider pool route group
 			provider := v1.Group("/providers")
 			{
@@ -427,6 +430,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				provider.GET("/:provider_name", r.providerHandler.ShowProvider)
 				provider.DELETE("/:provider_name", r.providerHandler.DeleteProvider)
 				provider.GET("/:provider_name/models", r.providerHandler.ListModels)
+				provider.POST("/:provider_name/models/discovery", r.providerHandler.DiscoverProviderModels)
 				// Gin matches the decoded URL.Path here, including escaped slashes in model IDs.
 				provider.GET("/:provider_name/models/*model_name", r.providerHandler.ShowModel)
 				provider.POST("/:provider_name/instances", r.providerHandler.CreateProviderInstance)
@@ -462,6 +466,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			v1.GET("/agents/:agent_id/versions", r.agentHandler.ListAgentVersions)
 			v1.GET("/agents/:agent_id/versions/:version_id", r.agentHandler.GetAgentVersion)
 			v1.GET("/agents/:agent_id/sessions", r.agentHandler.ListAgentSessions)
+			v1.POST("/agents/:agent_id/sessions", r.agentHandler.CreateAgentSession)
 			v1.DELETE("/agents/:agent_id/sessions", r.agentHandler.DeleteAgentSessions)
 			v1.GET("/agents/:agent_id/sessions/:session_id", r.agentHandler.GetAgentSession)
 			v1.DELETE("/agents/:agent_id/sessions/:session_id", r.agentHandler.DeleteAgentSessionItem)

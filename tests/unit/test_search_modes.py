@@ -37,6 +37,7 @@ def mode_dealer() -> Dealer:
         ({"dense": {}}, [MatchDenseExpr], None),
         ({"sparse": {}}, [MatchTextExpr], None),
         ({"hybrid": {"weight_dense": 0.8, "weight_sparse": 0.2}}, [MatchTextExpr, MatchDenseExpr, FusionExpr], "0.2,0.8"),
+        ({"fusion": {}}, [MatchTextExpr, MatchDenseExpr, FusionExpr], "0.000999001,0.999001"),
         ({"fusion": {"weights": "0.9,0.1"}}, [MatchTextExpr, MatchDenseExpr, FusionExpr], "0.9,0.1"),
     ],
 )
@@ -309,3 +310,24 @@ def test_milvus_table_aggregate_reports_interrupted_iterator() -> None:
         MilvusConnectionBase._query_all(store, client, "table", "", ["doc_id"])
     iterator.close.assert_called_once()
     client.query.assert_not_called()
+
+
+@pytest.mark.parametrize(("fields", "ratio"), [({}, 0.001), ({"weights": "0.05,0.95"}, 0.05 / 0.95), ({"weights": "2,1"}, 2)])
+def test_fusion_candidate_defaults_reach_all_requests(fields: dict[str, str], ratio: float) -> None:
+    from api.apps.dialog_app import DialogRequest
+    from api.apps.restful_apis.chunk_api import RetrievalTestRequest
+    from api.apps.restful_apis.dify_retrieval_api import RetrievalRequest
+
+    args = {"search_mode": {"type": "fusion", **fields}}
+    for request in (
+        DialogRequest.model_validate(args),
+        RetrievalTestRequest.model_validate({**args, "question": "query", "dataset_ids": ["kb"]}),
+        RetrievalRequest.model_validate({**args, "query": "query", "knowledge_id": "kb"}),
+        SearchDatasetRequest.model_validate({**args, "question": "query"}),
+    ):
+        mode, sparse, dense = _mode_weights(request.get_search_mode_dict())
+        assert mode == "fusion" and (sparse, dense) == pytest.approx((ratio / (1 + ratio), 1 / (1 + ratio)))
+        # A small semantic lead wins with the reduced lexical contribution.
+        semantic = dense * 0.46
+        lexical = sparse + dense * 0.45
+        assert (semantic > lexical) is (not fields)

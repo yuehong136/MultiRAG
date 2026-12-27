@@ -2,6 +2,7 @@ package component
 
 import (
 	"errors"
+	"multirag/internal/tokenizer"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,7 +15,7 @@ func TestExtractorDisabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, chunks := range [][]map[string]any{{}, {{"text": "existing"}}} {
-		out, err := c.Invoke(t.Context(), map[string]any{"chunks": chunks})
+		out, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": chunks})
 		if err != nil || !reflect.DeepEqual(out["chunks"], chunks) || inv.Calls() != 0 {
 			t.Fatalf("unexpected output %v: %v", out, err)
 		}
@@ -23,13 +24,13 @@ func TestExtractorDisabled(t *testing.T) {
 
 func TestExtractorAutoTerms(t *testing.T) {
 	requireTokenizerPool(t)
-	inv := withStubChatInvoker(t, stubResponse{Content: "<think>ignore</think>a，b;c"}, stubResponse{Content: "One, two?\n\nSecond?\nThird?"})
+	inv := withStubChatInvoker(t, stubResponse{Prompt: "keywords", Content: "<think>ignore</think>a，b;c"}, stubResponse{Prompt: "questions", Content: "One, two?\n\nSecond?\nThird?"})
 	c, err := NewExtractorComponent(map[string]any{"auto_keywords": 2.0, "auto_questions": 2})
 	if err != nil {
 		t.Fatal(err)
 	}
 	orig := []map[string]any{{"text": "  ", "content_with_weight": "body"}, {"text": "keep", "important_kwd": []string{}, "question_kwd": []string{"saved"}}, {"text": ""}}
-	out, err := c.Invoke(t.Context(), map[string]any{"chunks": orig})
+	out, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": orig})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +53,7 @@ func TestExtractorAutoAndCustom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := c.Invoke(t.Context(), map[string]any{"chunks": []map[string]any{{"content_with_weight": "paragraph"}}})
+	out, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": []map[string]any{{"content_with_weight": "paragraph"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,14 +65,14 @@ func TestExtractorAutoAndCustom(t *testing.T) {
 
 func TestExtractorAutoFailureLeavesSourceUntouched(t *testing.T) {
 	requireTokenizerPool(t)
-	failure := errors.New("provider offline")
+	failure := errors.New("HTTP 403 provider offline")
 	withStubChatInvoker(t, stubResponse{Content: "a"}, stubResponse{Err: failure})
 	c, err := NewExtractorComponent(map[string]any{"auto_keywords": 1, "auto_questions": 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	source := []map[string]any{{"text": "body"}}
-	if _, err := c.Invoke(t.Context(), map[string]any{"chunks": source}); !errors.Is(err, failure) || len(source[0]) != 1 {
+	if _, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": source}); !errors.Is(err, failure) || len(source[0]) != 1 {
 		t.Fatal(err, source)
 	}
 }
@@ -92,8 +93,49 @@ func TestExtractorRejectsMalformedInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, input := range []any{"text", []any{map[string]any{"text": "first"}, false}, []map[string]any{nil}} {
-		if _, err := c.Invoke(t.Context(), map[string]any{"chunks": input, "json": []any{}}); err == nil {
+		if _, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": input, "json": []any{}}); err == nil {
 			t.Fatalf("silently discarded malformed chunks %#v", input)
 		}
+	}
+}
+
+func TestExtractorUsesRequestLanguage(t *testing.T) {
+	requireTokenizerPool(t)
+	const sample = "fietsen huizen"
+	want, err := tokenizer.New("Dutch").Tokenize(sample)
+	if err != nil || want == "" {
+		t.Fatal(want, err)
+	}
+	inv := withStubChatInvoker(t, stubResponse{Content: sample}, stubResponse{Content: sample})
+	c, err := NewExtractorComponent(map[string]any{"auto_keywords": 1, "auto_questions": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := c.Invoke(t.Context(), nil, map[string]any{"lang": "Dutch", "chunks": []map[string]any{{"text": "source"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := out["chunks"].([]map[string]any)[0]
+	if inv.Calls() != 2 || row["important_tks"] != want || row["question_tks"] != want {
+		t.Fatalf("wanted %q in %#v", want, row)
+	}
+}
+
+func TestExtractorContentPriorityAcrossPrompts(t *testing.T) {
+	requireTokenizerPool(t)
+	inv := withStubChatInvoker(t, stubResponse{Content: "topic"}, stubResponse{Content: "summary"})
+	node, err := NewExtractorComponent(map[string]any{"auto_keywords": 1, "field_name": "summary", "prompt": "{Reader:One@chunks}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := []map[string]any{{"content_with_weight": "canonical $1", "text": "wrong"}}
+	got, err := node.Invoke(t.Context(), nil, map[string]any{"chunks": source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := got["chunks"].([]map[string]any)
+	last := inv.lastReq.Messages[len(inv.lastReq.Messages)-1].Content
+	if inv.Calls() != 2 || last != "canonical $1" || rows[0]["summary"] != "summary" || len(source[0]) != 2 {
+		t.Fatal(rows, last, source)
 	}
 }

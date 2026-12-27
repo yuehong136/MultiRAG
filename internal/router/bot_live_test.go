@@ -2,8 +2,11 @@ package router
 
 import (
 	"context"
+	"io"
+
 	"encoding/json"
 	"fmt"
+	"github.com/gin-gonic/gin"
 	redisengine "multirag/internal/engine/redis"
 	"net/http"
 	"strings"
@@ -37,6 +40,13 @@ func TestBotLifecycleScratch(t *testing.T) {
 			return
 		}
 		switch body.Messages[len(body.Messages)-1]["content"] {
+		case "stream-private":
+			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+			for _, delta := range []string{`{"reasoning_content":"private-one"}`, `{"content":"<thi"}`, `{"content":"nk>private-two</think>go"}`, `{"content":"go"}`} {
+				fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":%s}]}\n\n", delta)
+			}
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			return
 		case "fail":
 			http.Error(w, "upstream-private-message", 400)
 			return
@@ -68,7 +78,9 @@ func TestBotLifecycleScratch(t *testing.T) {
 		}
 	}
 	dsl := func(text string) entity.JSONMap {
-		return entity.JSONMap{"components": map[string]any{"hello": map[string]any{"obj": map[string]any{"component_name": "Begin", "input_form": map[string]any{"question": "value"}, "prologue": text, "mode": "Agent"}}}}
+		return entity.JSONMap{"components": map[string]any{"hello": map[string]any{"obj": map[string]any{"component_name": "Begin", "input_form": map[string]any{"question": "stale"}, "prologue": "stale", "mode": "stale",
+			"params": map[string]any{"prologue": text, "mode": "conversational", "inputs": map[string]any{"topic": map[string]any{"type": "line", "name": "Topic"}}},
+		}}}}
 	}
 	if err := f.DB.Create(&entity.UserCanvas{ID: agent, Title: &title, UserID: f.owner, Permission: "me", DSL: dsl("draft")}).Error; err != nil {
 		t.Fatal(err)
@@ -116,7 +128,26 @@ func TestBotLifecycleScratch(t *testing.T) {
 	if err := f.Redis.Set(t.Context(), trace, `[{"component_id":"Step","trace":[{"path":"Agent","tool_name":"lookup","elapsed_time":0.1,"arguments":"hidden","result":"hidden"}]}]`, time.Minute).Err(); err != nil {
 		t.Fatal(err)
 	}
+	bound, sourceAgent, second := utility.GenerateUUID(), "agent", utility.GenerateUUID()
+	if err := f.DB.Create(&entity.APIToken{Token: utility.GenerateUUID(), Beta: &bound, TenantID: f.owner, Source: &sourceAgent, DialogID: &agent}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.DB.Create(&entity.UserCanvas{ID: second, Title: &title, UserID: f.owner, Permission: "me", DSL: dsl("second")}).Error; err != nil {
+		t.Fatal(err)
+	}
+	secondLogs := "agentbots/" + second + "/logs/" + message
+	call("GET", secondLogs, bound, "", false)
+	for _, path := range []string{secondLogs, "agentbots/" + agent + "/logs/" + utility.GenerateUUID()} {
+		if got := call("GET", path, f.beta, "", true); len(got.(map[string]any)) != 0 {
+			t.Fatal("log escaped its canvas or message")
+		}
+	}
+	call("GET", "agentbots/"+agent+"/logs/invalid%20message", bound, "", false)
 	result, _ := json.Marshal(call("GET", logs, f.beta, "", true))
+	scoped, _ := json.Marshal(call("GET", logs, bound, "", true))
+	if string(scoped) != string(result) {
+		t.Fatal("bound log differs")
+	}
 	if strings.Contains(string(result), "hidden") || !strings.Contains(string(result), "lookup") {
 		t.Fatalf("unsafe tool timeline: %s", result)
 	}
@@ -143,7 +174,7 @@ func TestBotLifecycleScratch(t *testing.T) {
 	call("POST", "agentbots/"+agent+"/completions", f.foreign, `{"stream":false}`, false)
 	for _, release := range []bool{true, false} {
 		item := call("GET", fmt.Sprintf("agentbots/%s/inputs?release=%t", agent, release), f.beta, "", true).(map[string]any)
-		if item["prologue"] != map[bool]string{true: "published", false: "draft"}[release] || item["inputs"].(map[string]any)["question"] != "value" {
+		if item["prologue"] != map[bool]string{true: "published", false: "draft"}[release] || item["mode"] != "conversational" || item["inputs"].(map[string]any)["topic"].(map[string]any)["name"] != "Topic" {
 			t.Fatal("wrong release inputs")
 		}
 	}
@@ -193,6 +224,95 @@ func TestBotLifecycleScratch(t *testing.T) {
 			t.Fatal("mismatched public and stored ID")
 		}
 	}
+	t.Run("private reasoning stays out of the stream and history", func(t *testing.T) {
+		app := gin.New()
+		f.router.Setup(app)
+		server := testsupport.NewHTTP(t, app)
+		body := strings.Replace(ask("stream-private"), `"stream":false`, `"stream":true`, 1)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/"+base+"/completions", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+beta)
+		res, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		stream := string(raw)
+		if err != nil || res.StatusCode != 200 || !strings.HasSuffix(stream, "data: [DONE]\n\n") || strings.Count(stream, "[DONE]") != 1 || strings.Contains(stream, "private-") || strings.Contains(stream, "reasoning_content") {
+			t.Fatal("invalid public stream or private reasoning exposed", res.StatusCode)
+		}
+		var answer, mid string
+		starts, ends, finals, done := 0, 0, 0, 0
+		for _, line := range strings.Split(stream, "\n") {
+			if !strings.HasPrefix(line, "data: ") || line == "data: [DONE]" {
+				continue
+			}
+			var frame struct {
+				Code int
+				Data any
+			}
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &frame); err != nil || frame.Code != 0 || done != 0 {
+				t.Fatal("invalid stream envelope", err)
+			}
+			if frame.Data == true {
+				done++
+				continue
+			}
+			d, ok := frame.Data.(map[string]any)
+			if !ok || d["session_id"] != sid || finals != 0 {
+				t.Fatal("unexpected frame")
+			}
+			if mid == "" {
+				mid, _ = d["id"].(string)
+			}
+			if len(mid) != 32 || d["id"] != mid {
+				t.Fatal("message identity lost")
+			}
+			text, ok := d["answer"].(string)
+			if !ok {
+				t.Fatal("missing answer")
+			}
+			switch {
+			case d["final"] == true:
+				finals++
+				if text != "" || d["reference"] == nil {
+					t.Fatal("final frame replays answer or lacks reference")
+				}
+			case d["final"] != false:
+				t.Fatal("missing explicit delta flag")
+			case d["start_to_think"] == true:
+				starts++
+				if text != "" || starts != ends+1 {
+					t.Fatal("invalid thinking start")
+				}
+			case d["end_to_think"] == true:
+				ends++
+				if text != "" || ends != starts {
+					t.Fatal("invalid thinking end")
+				}
+			default:
+				if starts != ends {
+					t.Fatal("reasoning sent as visible text")
+				}
+				answer += text
+			}
+		}
+		if answer != "gogo" || starts == 0 || ends != starts || finals != 1 || done != 1 {
+			t.Fatalf("unexpected deltas, answer length=%d, starts=%d ends=%d finals=%d done=%d", len(answer), starts, ends, finals, done)
+		}
+		var history []byte
+		if err := f.Read.QueryRow("SELECT message FROM t_ai_api4conversations WHERE id=$1 AND dialog_id=$2 AND user_id=$3 AND round=3", sid, id, f.owner).Scan(&history); err != nil {
+			t.Fatal(err)
+		}
+		var turns []map[string]any
+		if json.Unmarshal(history, &turns) != nil || len(turns) != 7 || turns[6]["id"] != mid || turns[6]["content"] != answer || strings.Contains(string(history), "private-") {
+			t.Fatal("incorrect public history")
+		}
+	})
 	for _, src := range []any{"agent", "none", "", nil} {
 		if err := f.DB.Model(&entity.API4Conversation{}).Where("id = ?", sid).Update("source", src).Error; err != nil {
 			t.Fatal(err)

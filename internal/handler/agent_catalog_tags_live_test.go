@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +54,7 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 		t.Fatal("private config unavailable")
 	}
 	u, err := url.Parse(cfg.AdminDSN)
-	if err != nil || u.Host != "127.0.0.1:5432" || cfg.PGEndpoint != u.Host || !strings.HasPrefix(cfg.Listen, "127.0.0.1:") {
+	if err != nil || !agentSessionsLocalPostgres(u.Host) || cfg.PGEndpoint != u.Host || !strings.HasPrefix(cfg.Listen, "127.0.0.1:") {
 		t.Fatal("explicit TCP endpoints required")
 	}
 	admin, err := sql.Open("pgx", cfg.AdminDSN)
@@ -62,7 +63,7 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 	}
 	t.Cleanup(func() { admin.Close() })
 	name := "multirag_after98_a_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
-	journal.Event("reserve-database", map[string]any{"endpoint": u.Host, "database": name, "config_file": path, "tables": []string{"t_ai_user_canvases", "t_ai_canvas_templates", "t_ai_user_canvas_version", "t_ai_users", "t_ai_tenants", "t_ai_user_tenants"}})
+	journal.Event("reserve-database", map[string]any{"endpoint": u.Host, "database": name, "config_file": path, "tables": []string{"t_ai_compilation_template_groups", "t_ai_user_canvases", "t_ai_canvas_templates", "t_ai_user_canvas_version", "t_ai_users", "t_ai_tenants", "t_ai_user_tenants"}})
 	var present bool
 	if err = admin.QueryRow("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname=$1)", name).Scan(&present); err != nil || present {
 		t.Fatal("database absence precondition", err)
@@ -121,13 +122,14 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 			owner = "foreign"
 			permission = "team"
 		}
+		title := "Quarter " + id
 		tags := "protected"
 		kind := "chat"
 		if id == "team" {
 			tags = "protected, 100%_[x],protected"
 			kind = "workflow"
 		}
-		if err = db.Create(&entity.UserCanvas{ID: id, UserID: owner, Permission: permission, Tags: tags, CanvasType: &kind, DSL: entity.JSONMap{"id": id}, Release: true, BaseModel: entity.BaseModel{UpdateTime: &stamp}}).Error; err != nil {
+		if err = db.Create(&entity.UserCanvas{ID: id, UserID: owner, Title: &title, Permission: permission, Tags: tags, CanvasType: &kind, DSL: entity.JSONMap{"id": id}, Release: true, BaseModel: entity.BaseModel{UpdateTime: &stamp}}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -234,6 +236,82 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 			t.Fatalf("business response %+v want %d", body, want)
 		}
 	}
+	t.Run("CompilationGroups", func(t *testing.T) {
+		const category = "compilation_template_group"
+		list := func(query string, total int) []any {
+			t.Helper()
+			body := request("GET", base+query, "", "owner")
+			assertCode(body, common.CodeSuccess)
+			data := body["data"].(map[string]any)
+			if data["total"] != float64(total) {
+				t.Fatalf("wrong count for %s: %+v", query, data)
+			}
+			return data["canvas"].([]any)
+		}
+		list("", 4)
+		assertCode(request("GET", base+"?canvas_category="+category, "", "owner"), common.CodeServerError)
+		if _, err := reader.Exec(`CREATE TABLE t_ai_compilation_template_groups (
+            id varchar(32) PRIMARY KEY,tenant_id varchar(32) NOT NULL,name varchar(128) NOT NULL,
+            description varchar(1024),scope varchar(16),templates jsonb,create_time bigint,update_time bigint
+        )`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reader.Exec(`INSERT INTO t_ai_compilation_template_groups VALUES
+            ('first','owner','A%_ Quarter','Template','file','[{"prompt":"never-inline"}]',0,9999999999999),
+            ('owned','owner','Quarter owned','Template','dataset','[]',10,1),
+            ('private','foreign','Secret','Secret','file','[]',11,9999999999999)`); err != nil {
+			t.Fatal(err)
+		}
+		beforeGroup := snapshot("t_ai_compilation_template_groups", "first")
+		groups := list("?canvas_category="+category, 2)
+		row := groups[0].(map[string]any)
+		if row["name"] != "A%_ Quarter" || row["title"] != row["name"] || row["type"] != category || row["tenant_id"] != "owner" || row["scope"] != "file" || row["template_count"] != float64(1) || row["templates"] != nil || row["dsl"] != nil {
+			t.Fatal(row)
+		}
+		if len(list("?keywords="+url.QueryEscape("%_ q"), 1)) != 1 {
+			t.Fatal("literal text was not matched")
+		}
+		list("?owner_ids=foreign", 1)
+		list("?owner_ids=owner,foreign", 6)
+		list("?owner_ids=foreign&canvas_category="+category, 0)
+		list("?tags=protected", 4)
+		list("?canvas_type=chat", 3)
+		list("?canvas_category=agent_canvas,dataflow_canvas", 4)
+		list("?canvas_category=agent_canvas,"+category, 6)
+		list("?canvas_category="+category+"&tags=protected", 0)
+		assertCode(request("GET", base+"?canvas_category="+category+",bad", "", "owner"), common.CodeArgumentError)
+		assertCode(request("GET", base+"?canvas_category="+category+"&owner_ids=reader", "", "owner"), common.CodeOperatingError)
+		seen := map[string]bool{}
+		for page := 1; page <= 7; page++ {
+			rows := list("?page_size=1&page="+strconv.Itoa(page), 6)
+			if page == 7 {
+				if len(rows) != 0 {
+					t.Fatal("nonempty final page")
+				}
+				break
+			}
+			if len(rows) != 1 {
+				t.Fatal(rows)
+			}
+			item := rows[0].(map[string]any)
+			key := item["type"].(string) + ":" + item["id"].(string)
+			if seen[key] || key == category+":private" || (page == 1 && key != category+":first") {
+				t.Fatal(page, key)
+			}
+			seen[key] = true
+		}
+		if !seen["agent:owned"] || !seen[category+":owned"] || snapshot("t_ai_compilation_template_groups", "first") != beforeGroup {
+			t.Fatal("catalog identity or mutation", seen)
+		}
+		if _, err := reader.Exec("ALTER TABLE t_ai_compilation_template_groups RENAME COLUMN scope TO missing_scope"); err != nil {
+			t.Fatal(err)
+		}
+		assertCode(request("GET", base, "", "owner"), common.CodeServerError)
+		list("?canvas_category=agent_canvas", 4)
+		if _, err := reader.Exec("DROP TABLE t_ai_compilation_template_groups"); err != nil {
+			t.Fatal(err)
+		}
+	})
 	assertCode(request("GET", base+"/templates", "", ""), common.CodeUnauthorized)
 	result := request("GET", base+"/templates", "", "owner")
 	assertCode(result, common.CodeSuccess)
@@ -339,7 +417,7 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 	// unshared ones. The list, count and tag facets must agree.
 	journal.Event("reserve-pipeline-rows", map[string]any{"table": "t_ai_user_canvases", "ids": []string{"pipe", "secret"}})
 	for _, item := range []struct{ id, permission string }{{"pipe", "team"}, {"secret", "me"}} {
-		if err = db.Create(&entity.UserCanvas{ID: item.id, UserID: "foreign", CanvasCategory: "dataflow_canvas", Permission: item.permission, Tags: "ingestion"}).Error; err != nil {
+		if err = db.Create(&entity.UserCanvas{ID: item.id, UserID: "foreign", CanvasCategory: "dataflow_canvas", Permission: item.permission, Tags: "ingestion,ingestion,a"}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -367,16 +445,55 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 	if raw, _ := json.Marshal(tagsByType["data"]); !strings.Contains(string(raw), `{"count":1,"tag":"ingestion"}`) {
 		t.Fatalf("pipeline tag missing %s", raw)
 	}
+	if raw, _ := json.Marshal(tagsByType["data"]); !strings.Contains(string(raw), `{"count":2,"tag":"a"}`) {
+		t.Fatalf("cross-category tag count missing %s", raw)
+	}
+	checkPipelineCounts := func(want string) {
+		t.Helper()
+		got := request("GET", base+"/tags?canvas_category=dataflow_canvas", "", "owner")
+		assertCode(got, common.CodeSuccess)
+		if raw, _ := json.Marshal(got["data"]); string(raw) != want {
+			t.Fatalf("pipeline tags got %s, want %s", raw, want)
+		}
+	}
+	checkPipelineCounts(`[{"count":1,"tag":"a"},{"count":1,"tag":"ingestion"}]`)
 	for category, want := range map[string]int{"": 4, "agent_canvas": 2, "dataflow_canvas": 2} {
-		result, err := dao.NewUserCanvasDAO().GetList("foreign", 0, 0, "id", true, "", "", category, "")
+		result, err := dao.NewUserCanvasDAO().GetList(t.Context(), dao.DB, "foreign", 0, 0, "id", true, "", "", category, "")
 		if err != nil || len(result) != want {
 			t.Fatal(category, result, err)
 		}
 	}
+	// The same title and tag match the current user, a public and a private
+	// canvas on a joined team, and a public canvas on an unrelated team.
+	journal.Event("reserve-rows", map[string]any{"canvases": []string{"unrelated"}})
+	title := "Quarter D"
+	if err = db.Create(&entity.UserCanvas{ID: "unrelated", UserID: "reader", Title: &title, Permission: "team", Tags: "protected"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	filter := base + "?keywords=Quarter&tags=protected&orderby=title&desc=false&page_size=1"
+	checkOwner := func(query string, total int, first string) {
+		t.Helper()
+		got := request("GET", filter+query, "", "owner")
+		assertCode(got, common.CodeSuccess)
+		data := got["data"].(map[string]any)
+		rows := data["canvas"].([]any)
+		if data["total"] != float64(total) || len(rows) != min(total, 1) || len(rows) > 0 && rows[0].(map[string]any)["id"] != first {
+			t.Fatal(query, data)
+		}
+	}
+	checkOwner("&page=1", 2, "other")
+	checkOwner("&page=1&owner_ids=", 0, "")
+	checkOwner("&page=1&owner_ids=foreign", 1, "team")
+	checkOwner("&page=1&owner_ids=owner", 1, "other")
+	checkOwner("&page=2&owner_ids=owner,foreign", 2, "team")
+	assertCode(request("GET", filter+"&page=1&owner_ids=owner,reader", "", "owner"), common.CodeOperatingError)
 	if _, err = reader.Exec("UPDATE t_ai_user_tenants SET status='0' WHERE id='joined'"); err != nil {
 		t.Fatal(err)
 	}
 	checkCounts("owner", `[{"count":1,"tag":"a"},{"count":1,"tag":"b"},{"count":1,"tag":"protected"}]`)
+	checkPipelineCounts("[]")
+	checkOwner("&page=1", 1, "other")
+	assertCode(request("GET", filter+"&page=1&owner_ids=foreign", "", "owner"), common.CodeOperatingError)
 	afterRevoke := request("GET", base+"?tags=ingestion", "", "owner")
 	assertCode(afterRevoke, common.CodeSuccess)
 	if afterRevoke["data"].(map[string]any)["total"] != float64(0) {

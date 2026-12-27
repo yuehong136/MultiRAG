@@ -1,6 +1,5 @@
 """Chunkers used by the saved ingestion templates."""
 
-import csv
 import re
 from collections.abc import Iterator
 from typing import Any
@@ -18,41 +17,61 @@ def _text(item: _Row) -> str:
     return str(item.get("text") or item.get("content_with_weight") or item.get("content") or "")
 
 
-def _pairs(text: str, *, tags: bool) -> Iterator[tuple[str, str]]:
-    if tags:
-        lines = [line for line in text.splitlines() if line.strip()]
-        delimiter = max(("\t", ","), key=lambda char: sum(line.count(char) == 1 for line in lines))
-        prefix: list[str] = []
-        for line in lines:
-            parts = line.split("\t") if delimiter == "\t" else next(csv.reader([line]))
-            if len(parts) != 2:
-                prefix.append(line)
-            else:
-                yield "\n".join([*prefix, parts[0]]).strip(), parts[1]
-                prefix.clear()
-        return
+def tag_rows(text: str) -> Iterator[tuple[str, str]]:
+    """Share complete quoted records with file-backed extractor labels."""
+    for _, content, labels in _tag_records(text):
+        yield content, labels
 
+
+def _tag_records(text: str) -> Iterator[tuple[int, str, str]]:
+    from core.app.qa import qa_csv_delimiter, qa_csv_rows
+
+    lines = text.splitlines()
+    delimiter = qa_csv_delimiter(lines)
+    prefix: list[str] = []
+    start = -1
+    for index, parts, raw in qa_csv_rows(lines, literal_tabs=True, delimiter=delimiter):
+        if len(parts) != 2:
+            if raw.strip():
+                if not prefix:
+                    start = index
+                prefix.append(raw)
+            continue
+        # Plain tabs allow a question to start on an earlier physical line.
+        # CSV coordinates describe the complete, possibly quoted record.
+        source = start if prefix and delimiter == "\t" else index
+        yield source, "\n".join([*prefix, parts[0]]).strip(), parts[1]
+        prefix.clear()
+
+
+def _pairs(text: str, *, tags: bool) -> Iterator[tuple[int, str, str]]:
     from core.app.qa import qa_csv_rows
 
+    if tags:
+        yield from _tag_records(text)
+        return
+
+    start = -1
     question = ""
     answer: list[str] = []
-    for _, parts, raw in qa_csv_rows(text.splitlines()):
+    for index, parts, raw in qa_csv_rows(text.splitlines()):
         if len(parts) != 2:
             if question and raw.strip():
                 answer.append(raw)
             continue
         if question:
-            yield question, "\n".join(answer).strip()
-        question, answer = parts[0].strip(), [parts[1]]
+            yield start, question, "\n".join(answer).strip()
+        start, question, answer = index, parts[0].strip(), [parts[1]]
     if question:
-        yield question, "\n".join(answer).strip()
+        yield start, question, "\n".join(answer).strip()
 
 
-def _markdown_pairs(text: str) -> Iterator[tuple[str, str]]:
+def _markdown_pairs(text: str) -> Iterator[tuple[int, str, str]]:
     path: list[tuple[int, str]] = []
     answer: list[str] = []
     fenced = False
-    for line in text.splitlines():
+    start = -1
+    for index, line in enumerate(text.splitlines()):
         if line.strip().startswith("```"):
             fenced = not fenced
         heading = None if fenced else re.match(r"^(#{1,6})(?!#)[ \t]*(\S.*)", line.rstrip())
@@ -60,29 +79,33 @@ def _markdown_pairs(text: str) -> Iterator[tuple[str, str]]:
             answer.append(line)
             continue
         if path and (content := "\n".join(answer).strip()):
-            yield "\n".join(title for _, title in path), content
+            yield start, "\n".join(title for _, title in path), content
         answer.clear()
+        start = index
         depth = len(heading[1])
         while path and path[-1][0] >= depth:
             path.pop()
         path.append((depth, heading[2]))
     if path and (content := "\n".join(answer).strip()):
-        yield "\n".join(title for _, title in path), content
+        yield start, "\n".join(title for _, title in path), content
 
 
-def _records(data: TokenChunkerFromUpstream, *, tags: bool) -> Iterator[tuple[str, str]]:
+def _records(data: TokenChunkerFromUpstream, *, tags: bool) -> Iterator[tuple[int, str, str, _Row]]:
     if data.output_format == "html":
-        for row in BeautifulSoup(data.html_result or "", "html.parser").find_all("tr"):
+        for index, row in enumerate(BeautifulSoup(data.html_result or "", "html.parser").find_all("tr")):
             fields = [s for cell in row.find_all(["td", "th"]) if (s := cell.get_text().strip())]
             if len(fields) >= 2:
-                yield fields[0], fields[1]
+                yield index, fields[0], fields[1], {}
     elif data.output_format == "markdown" and not tags:
-        yield from _markdown_pairs(data.markdown_result or "")
+        for index, q, a in _markdown_pairs(data.markdown_result or ""):
+            yield index, q, a, {}
     elif data.output_format in ("text", "markdown"):
-        yield from _pairs(data.markdown_result or data.text_result or "", tags=tags)
+        for index, q, a in _pairs(data.markdown_result or data.text_result or "", tags=tags):
+            yield index, q, a, {}
     else:
         for item in data.json_result or data.chunks or []:
-            yield from _pairs(_text(item), tags=tags)
+            for index, q, a in _pairs(_text(item), tags=tags):
+                yield index, q, a, item
 
 
 class _BuiltinParam(ProcessParamBase):
@@ -136,7 +159,12 @@ class OneChunker(_Builtin):
         kind = "text"
         if not flat and len(rows) == 1:
             kind = rows[0].get("doc_type_kwd") or rows[0].get("ck_type") or rows[0].get("type") or "text"
-        return [{"text": body, "ck_type": kind, "doc_type_kwd": kind, **({"image": image} if image else {})}]
+        chunk = {"text": body, "ck_type": kind, "doc_type_kwd": kind, **({"image": image} if image else {})}
+        if not flat and len(rows) == 1:
+            for field in ("positions", "_pdf_positions"):
+                if rows[0].get(field) is not None:
+                    chunk[field] = rows[0][field]
+        return [chunk]
 
 
 class PresentationChunker(_Builtin):
@@ -162,15 +190,19 @@ class QAChunker(_Builtin):
         from core.app.qa import beAdoc, rmPrefix
 
         lang = (self._param.lang or "").strip()
-        english = not lang or lang.casefold() == "english"
+        english = lang.casefold() == "english"
         language = lang or getattr(self._canvas, "_language", None)
         rows = []
-        for question, answer in _records(data, tags=False):
+        for index, question, answer, source in _records(data, tags=False):
             if not question:
                 continue
             if data.output_format == "markdown":
                 answer = markdown(rmPrefix(answer), extensions=["tables", "fenced_code"])
-            rows.append(beAdoc({"doc_type_kwd": "text"}, question, answer, english, language=language))
+            row = beAdoc({"doc_type_kwd": "text"}, question, answer, english, row_num=index, language=language)
+            for field in ("image", "_pdf_positions", "positions"):
+                if source.get(field) is not None:
+                    row[field] = source[field]
+            rows.append(row)
         return rows
 
 
@@ -180,4 +212,4 @@ class TagChunker(_Builtin):
     def split(self, data: TokenChunkerFromUpstream) -> list[_Row]:
         from core.app.tag import beAdoc
 
-        return [beAdoc({"doc_type_kwd": "text"}, q, a, True, language=getattr(self._canvas, "_language", None)) for q, a in _records(data, tags=True) if q]
+        return [beAdoc({"doc_type_kwd": "text"}, q, a, True, row_num=index, language=getattr(self._canvas, "_language", None)) for index, q, a, _ in _records(data, tags=True) if q]

@@ -189,3 +189,42 @@ def test_failure_projection_is_atomic_and_respects_cancel(bootstrapped_engine: s
             for model, key in ((Task, task), (Document, doc), (Knowledgebase, kb), (Tenant, tenant)):
                 db.execute(sa.delete(model).where(model.id == key))
             db.commit()
+
+
+@pytest.mark.parametrize("macos", [False, True])
+def test_first_progress_append_to_nullable_log(bootstrapped_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch, macos: bool) -> None:
+    if macos:
+        monkeypatch.setenv("MACOS", "1")
+    else:
+        monkeypatch.delenv("MACOS", raising=False)
+    task_id = uuid4().hex
+    with Session(bootstrapped_engine) as db:
+        db.add(Task(id=task_id, doc_id=uuid4().hex, progress=0))
+        db.flush()
+        # An existing row may have SQL NULL even when a fresh insert uses a default.
+        db.execute(sa.update(Task).where(Task.id == task_id).values(progress_msg=None))
+        db.commit()
+    try:
+        with Session(bootstrapped_engine) as writer:
+            assert writer.get(Task, task_id).progress_msg is None
+            TaskService.update_progress(writer, task_id, {"progress_msg": "discard", "progress": 0.25})
+            writer.rollback()
+            with Session(bootstrapped_engine) as reader:
+                assert reader.get(Task, task_id).progress_msg is None
+            TaskService.update_progress(writer, task_id, {"progress_msg": "首条", "progress": 0.5})
+            writer.commit()
+        with Session(bootstrapped_engine) as reader:
+            current = reader.get(Task, task_id)
+            assert current.progress_msg.strip() == "首条" and current.progress == 0.5
+            reader.execute(sa.update(Task).where(Task.id == task_id).values(progress_msg=TASK_CANCEL_MARKER, progress=-1))
+            reader.commit()
+        with Session(bootstrapped_engine) as writer:
+            TaskService.update_progress(writer, task_id, {"progress_msg": "late", "progress": 1})
+            writer.commit()
+        with Session(bootstrapped_engine) as reader:
+            current = reader.get(Task, task_id)
+            assert current.progress_msg == TASK_CANCEL_MARKER and current.progress == -1
+    finally:
+        with Session(bootstrapped_engine) as db:
+            db.execute(sa.delete(Task).where(Task.id == task_id))
+            db.commit()

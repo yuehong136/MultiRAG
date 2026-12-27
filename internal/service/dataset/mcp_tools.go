@@ -3,13 +3,14 @@ package dataset
 import (
 	"context"
 	"encoding/json"
+	"multirag/internal/dao"
 
 	"multirag/internal/mcp"
 	coresvc "multirag/internal/service"
 )
 
 func (s *DatasetService) ListMCPDatasets(ctx context.Context, userID string, page, size int) ([]mcp.Entry, error) {
-	rows, err := s.kbDAO.ListMCPDatasets(ctx, userID, page, size)
+	rows, err := s.kbDAO.ListMCPDatasets(ctx, dao.DB, userID, page, size)
 	if err != nil {
 		return nil, err
 	}

@@ -80,8 +80,8 @@ def test_imported_tag_whitespace_matches_counts_and_type_filter(tags_api: dict[s
     keyword = uuid4().hex
     tag = keyword + ".+ [1] %_"
     match = seed_agent(env, tags=f" first,  {tag}  , last ", title=keyword)
-    other = seed_agent(env, tags=f"first,{tag},last", title=keyword)
-    seed_agent(env, tags=tag + "-more", title=keyword)
+    other = seed_agent(env, tags=f"first,{tag},last", title=keyword + " exact")
+    seed_agent(env, tags=tag + "-more", title=keyword + " partial")
     with Session(env["engine"]) as db:
         db.execute(sa.update(UserCanvas).where(UserCanvas.id == match).values(canvas_type="Study"))
         db.commit()
@@ -110,6 +110,8 @@ def test_visible_tag_counts_sort_category_and_inactive_membership(tags_api: dict
     assert rows == [{"tag": a, "count": 3}, {"tag": b, "count": 1}, {"tag": c, "count": 1}]
     rows = [row for row in get(env, "/tags", canvas_category="agent_canvas") if row["tag"].startswith(prefix)]
     assert rows == [{"tag": a, "count": 2}, {"tag": b, "count": 1}, {"tag": c, "count": 1}]
+    rows = [row for row in get(env, "/tags", canvas_category="dataflow_canvas") if row["tag"].startswith(prefix)]
+    assert rows == [{"tag": a, "count": 1}]
     before = read_agent(env, team)
     assert put(env, team, ["denied"]).json()["retcode"] != 0
     assert read_agent(env, team) == before

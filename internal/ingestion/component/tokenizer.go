@@ -34,6 +34,8 @@ import (
 
 	"go.uber.org/zap"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 	"multirag/internal/entity"
@@ -82,7 +84,7 @@ type Embedder interface {
 }
 
 // EmbedderResolver resolves the embedder for one tokenizer invocation.
-type EmbedderResolver func(context.Context, *entity.Knowledgebase) (Embedder, error)
+type EmbedderResolver func(context.Context, *gorm.DB, *entity.Knowledgebase) (Embedder, error)
 
 // DefaultEmbedderResolver is installed at initialization by the task package.
 var DefaultEmbedderResolver EmbedderResolver
@@ -202,7 +204,7 @@ func (c *TokenizerComponent) Outputs() map[string]string {
 	}
 }
 
-func (c *TokenizerComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	name := globals.GlobalOrInput(ctx, inputs, "name", "")
 	if name != "" {
 		inputs = cloneInputs(inputs)
@@ -218,9 +220,21 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, inputs map[string]any) 
 	titleStem := titleExtRE.ReplaceAllString(name, "")
 
 	normalizeChunkTextFallback(chunks)
+	// Discard empty parser rows before either index pass. Keep image handles,
+	// summaries and explicitly selected embedding fields even without body text.
+	kept := chunks[:0]
+	for _, chunk := range chunks {
+		if strings.TrimSpace(chunk.Text) == "" && strings.TrimSpace(chunk.Summary) == "" && strings.TrimSpace(chunk.Image) == "" && strings.TrimSpace(chunk.ImgID) == "" && strings.TrimSpace(concatFields(chunk, c.param.Fields)) == "" {
+			continue
+		}
+		chunk.ChunkOrderInt = intPtr(len(kept))
+		kept = append(kept, chunk)
+	}
+	chunks = kept
 
 	if contains(c.param.SearchMethod, "full_text") {
-		if err := tokenizeChunks(chunks, titleStem); err != nil {
+		language := globals.GlobalOrInput(ctx, inputs, "lang", "English")
+		if err := tokenizeChunks(chunks, titleStem, language); err != nil {
 			return nil, err
 		}
 	}
@@ -232,7 +246,7 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, inputs map[string]any) 
 
 	if contains(c.param.SearchMethod, "embedding") {
 		var tokenCount int
-		chunks, tokenCount, err = c.embedChunks(ctx, name, chunks)
+		chunks, tokenCount, err = c.embedChunks(ctx, db, name, chunks)
 		if err != nil {
 			return nil, err
 		}
@@ -247,7 +261,7 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, inputs map[string]any) 
 	return out, nil
 }
 
-func (c *TokenizerComponent) embedChunks(ctx context.Context, name string, chunks []schema.ChunkDoc) ([]schema.ChunkDoc, int, error) {
+func (c *TokenizerComponent) embedChunks(ctx context.Context, db *gorm.DB, name string, chunks []schema.ChunkDoc) ([]schema.ChunkDoc, int, error) {
 	if len(chunks) == 0 {
 		return chunks, 0, nil
 	}
@@ -262,12 +276,12 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, name string, chunk
 	var kb *entity.Knowledgebase
 	if scope, scoped := ctx.Value(taskDocumentKey{}).(taskDocument); scoped {
 		var err error
-		_, kb, err = lookupDocument(ctx, scope.documentID)
+		_, kb, err = lookupDocument(ctx, db, scope.documentID)
 		if err != nil {
 			return nil, 0, err
 		}
 	}
-	embedder, err := resolver(ctx, kb)
+	embedder, err := resolver(ctx, db, kb)
 	if err != nil {
 		return nil, 0, fmt.Errorf("Tokenizer: resolve embedder: %w", err)
 	}
@@ -300,7 +314,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, name string, chunk
 	if trimmedName == "" {
 		log.Printf("Tokenizer: empty name provided from upstream, embedding will skip title weighting")
 	} else {
-		titleResults, err := encodeWithTimeout(ctx, embedder, []string{truncateForEmbedding(trimmedName, embedder.MaxTokens())})
+		titleResults, err := encodeWithTimeout(ctx, embedder, []string{truncateForEmbedding(name, embedder.MaxTokens())})
 		if err != nil {
 			return nil, 0, fmt.Errorf("Tokenizer: encode title: %w", err)
 		}
@@ -317,6 +331,9 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, name string, chunk
 
 	contentResults := make([]EmbeddingResult, 0, len(texts))
 	batchSize, _ := ctx.Value(embeddingBatchSizeKey{}).(int)
+	if batchSize <= 0 {
+		batchSize, _ = strconv.Atoi(strings.TrimSpace(os.Getenv("TOKENIZER_EMBEDDING_BATCH_SIZE")))
+	}
 	if batchSize <= 0 {
 		batchSize = defaultTokenizerBatchSize
 	}
@@ -377,10 +394,13 @@ func encodeWithTimeout(ctx context.Context, embedder Embedder, texts []string) (
 }
 
 func truncateForEmbedding(text string, maxTokens int) string {
-	if maxTokens <= 10 {
-		return text
+	if maxTokens <= 0 {
+		maxTokens = 8192
 	}
-	return tokenizer.TrimContentToTokenLimit(text, maxTokens-10)
+	if maxTokens > 10 {
+		maxTokens -= 10
+	}
+	return tokenizer.TrimContentToTokenLimit(text, maxTokens)
 }
 
 func mergeEmbeddingVectors(titleVec, contentVec []float64, titleWeight float64) ([]float64, error) {
@@ -503,7 +523,7 @@ func cloneTokenizerChunkDoc(in schema.ChunkDoc) schema.ChunkDoc {
 // contract where the chunker's emitted text is authoritative.
 func normalizeChunkTextFallback(chunks []schema.ChunkDoc) {
 	for i := range chunks {
-		if chunks[i].Text != "" {
+		if strings.TrimSpace(chunks[i].Text) != "" {
 			continue
 		}
 		if chunks[i].ContentWithWeight != "" {
@@ -515,15 +535,15 @@ func normalizeChunkTextFallback(chunks []schema.ChunkDoc) {
 // tokenizeChunks annotates each chunk with title_tks, content_ltks,
 // and (when applicable) question_tks / important_tks / summary fields.
 // Mirrors python tokenizer.py:130-185.
-func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string) error {
+func tokenizeChunks(chunks []schema.ChunkDoc, titleStem, language string) error {
+	tok := tokenizer.New(language)
 	for i := range chunks {
 		ck := &chunks[i]
-		ck.ChunkOrderInt = intPtr(i)
-		titleTk, err := tokenizer.Tokenize(titleStem)
+		titleTk, err := tok.Tokenize(titleStem)
 		if err != nil {
 			return fmt.Errorf("Tokenizer: title tokenize: %w", err)
 		}
-		titleSmTk, err := tokenizer.FineGrainedTokenize(titleTk)
+		titleSmTk, err := tok.FineGrainedTokenize(titleTk)
 		if err != nil {
 			return fmt.Errorf("Tokenizer: title fine-grain: %w", err)
 		}
@@ -536,7 +556,7 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string) error {
 			if err := ck.SetExtraValue("question_kwd", utility.SplitQuestions(q)); err != nil {
 				return fmt.Errorf("Tokenizer: question keywords marshal: %w", err)
 			}
-			qt, err := tokenizer.Tokenize(q)
+			qt, err := tok.Tokenize(q)
 			if err != nil {
 				return fmt.Errorf("Tokenizer: question tokenize: %w", err)
 			}
@@ -549,7 +569,7 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string) error {
 			if err := ck.SetExtraValue("important_kwd", terms); err != nil {
 				return fmt.Errorf("Tokenizer: keyword list marshal: %w", err)
 			}
-			it, err := tokenizer.Tokenize(strings.Join(terms, " "))
+			it, err := tok.Tokenize(strings.Join(terms, " "))
 			if err != nil {
 				return fmt.Errorf("Tokenizer: keyword tokenize: %w", err)
 			}
@@ -558,7 +578,7 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string) error {
 			}
 		}
 		if s := ck.Summary; strings.TrimSpace(s) != "" {
-			st, err := tokenizer.Tokenize(s)
+			st, err := tok.Tokenize(s)
 			if err != nil {
 				return fmt.Errorf("Tokenizer: summary tokenize: %w", err)
 			}
@@ -566,7 +586,7 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string) error {
 				st = s
 			}
 			ck.ContentLtks = st
-			smt, err := tokenizer.FineGrainedTokenize(st)
+			smt, err := tok.FineGrainedTokenize(st)
 			if err != nil {
 				return fmt.Errorf("Tokenizer: summary fine-grain: %w", err)
 			}
@@ -574,8 +594,8 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string) error {
 				smt = st
 			}
 			ck.ContentSmLtks = smt
-		} else if t := ck.Text; strings.TrimSpace(t) != "" {
-			tt, err := tokenizer.Tokenize(t)
+		} else if t := ck.Text; strings.TrimSpace(t) != "" && (ck.ContentLtks == "" || ck.ContentSmLtks == "") {
+			tt, err := tok.Tokenize(t)
 			if err != nil {
 				return fmt.Errorf("Tokenizer: text tokenize: %w", err)
 			}
@@ -583,7 +603,7 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string) error {
 				tt = t
 			}
 			ck.ContentLtks = tt
-			smt, err := tokenizer.FineGrainedTokenize(tt)
+			smt, err := tok.FineGrainedTokenize(tt)
 			if err != nil {
 				return fmt.Errorf("Tokenizer: text fine-grain: %w", err)
 			}

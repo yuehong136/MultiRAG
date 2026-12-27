@@ -2,6 +2,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -10,10 +11,14 @@ import (
 	"multirag/internal/common"
 )
 
-func (z *ZhipuAIModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+func (z *ZhipuAIModel) OCRFile(ctx context.Context, name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+	api = api.withContext(ctx)
+
 	return z.ocr(name, content, "", api)
 }
-func (z *ZhipuAIModel) OCRURL(name *string, fileURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+func (z *ZhipuAIModel) OCRURL(ctx context.Context, name *string, fileURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+	api = api.withContext(ctx)
+
 	return z.ocr(name, nil, fileURL, api)
 }
 func (z *ZhipuAIModel) ocr(name *string, content []byte, fileURL string, api *APIConfig) (*OCRResponse, error) {
@@ -27,7 +32,7 @@ func (z *ZhipuAIModel) ocr(name *string, content []byte, fileURL string, api *AP
 		}
 		fileURL = "data:" + typ + ";base64," + base64.StdEncoding.EncodeToString(content)
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(requestContext(api), api)
 	defer cancel()
 	client := *z.httpClient
 	client.CheckRedirect = rejectModelRedirect

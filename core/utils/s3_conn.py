@@ -4,7 +4,7 @@ from io import BytesIO
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from common import settings
 from common.decorator import singleton
@@ -99,9 +99,19 @@ class MultiRAGS3:
         return exists
 
     def probe(self) -> bool:
-        if self.bucket:
-            return self.bucket_exists(self.bucket)
-        self.conn[0].list_buckets()
+        try:
+            if self.bucket:
+                self.conn[0].head_bucket(Bucket=self.bucket)
+            else:
+                self.conn[0].list_buckets()
+        except ClientError as exc:
+            status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            reason = {401: "access denied", 403: "access denied", 404: "bucket not found"}.get(status, "service unavailable")
+            logging.warning("S3 probe failed: %s", reason)
+            return False
+        except BotoCoreError:
+            logging.warning("S3 probe failed: transport error")
+            return False
         return True
 
     def health(self):

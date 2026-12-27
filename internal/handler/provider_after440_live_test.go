@@ -53,7 +53,7 @@ func TestAfter440ProvidersHTTPCLIAndSQL(t *testing.T) {
 	if server.GetConfig().Database.Database != "multirag_after440_d_20261025" {
 		t.Fatal("unowned database")
 	}
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("initialize scratch", err)
 	}
 	pool, _ := dao.DB.DB()
@@ -151,7 +151,7 @@ func TestAfter440ProvidersHTTPCLIAndSQL(t *testing.T) {
 		{"Moonshot", "kimi-k2.6", "", 0},
 	}
 	for _, p := range providers {
-		if code, err := svc.AddModelProvider(p.name, "d-owner"); err != nil || code != 0 {
+		if code, err := svc.AddModelProvider(t.Context(), p.name, "d-owner"); err != nil || code != 0 {
 			t.Fatal("catalog registration", p.name, code, err)
 		}
 		for _, instance := range []string{"one", "two"} {

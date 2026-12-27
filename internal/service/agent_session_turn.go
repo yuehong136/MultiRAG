@@ -41,6 +41,19 @@ func agentTurnQuestion(req *AgentRunRequest) (string, error) {
 	return string(raw), err
 }
 
+// Session names are shown in the exploration sidebar. Never substitute
+// serialized form inputs, resume payloads or attachment metadata for a query.
+func agentSessionTitle(query string) string {
+	count := 0
+	for offset := range query {
+		if count == 250 {
+			return query[:offset]
+		}
+		count++
+	}
+	return query
+}
+
 func agentTurnContent(messages []map[string]any) (string, []map[string]any) {
 	var content strings.Builder
 	var downloads []component.DownloadInfo
@@ -149,7 +162,7 @@ func appendAgentTurn(session *entity.API4Conversation, question, messageID strin
 // cancellation won. A failed or cancelled run must leave no assistant turn.
 func finalizeAgentTurn(ctx context.Context, client *redis.Client, runID, token string, record *agentExecutionRecord, req *AgentRunRequest, messageID string, messages []map[string]any, ref map[string]any) (string, error) {
 	finalize := func() (string, error) { return finalizeAgentExecution(ctx, client, runID, token, record) }
-	if record.SessionID == "" || (record.Status != "succeeded" && record.Status != "waiting") {
+	if record.Direct || record.SessionID == "" || (record.Status != "succeeded" && record.Status != "waiting") {
 		return finalize()
 	}
 	var status string
@@ -171,9 +184,10 @@ func finalizeAgentTurn(ctx context.Context, client *redis.Client, runID, token s
 			if !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
-			source := "agent"
+			source, name := "agent", agentSessionTitle(req.Query)
 			session = entity.API4Conversation{
-				ID: record.SessionID, DialogID: record.CanvasID, UserID: record.ActorID, Source: &source,
+				ID: record.SessionID, DialogID: record.CanvasID, Name: &name,
+				UserID: record.ActorID, ExpUserID: &record.ActorID, Source: &source,
 				VersionTitle: req.versionTitle, DSL: snapshot, Message: json.RawMessage("[]"), Reference: json.RawMessage("[]"),
 			}
 			err = tx.Create(&session).Error
@@ -301,7 +315,7 @@ func prepareAgentTurn(state *canvas.CanvasState, graph *canvas.Canvas, record *a
 	// values from an editable or previously saved graph.
 	state.SetSys("files", []any{})
 	state.SetSys("file_refs", []any{})
-	if record.SessionID == "" && req.Resume != nil {
+	if record.Direct && req.Resume != nil {
 		// The explicit Run API resumes the original checkpoint, without
 		// starting another conversation turn.
 		return

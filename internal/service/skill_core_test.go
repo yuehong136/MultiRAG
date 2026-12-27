@@ -16,7 +16,7 @@ type skillTestDriver struct {
 	vectors [][]float64
 }
 
-func (d *skillTestDriver) Embed(_ *string, _ []string, _ *models.APIConfig, cfg *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
+func (d *skillTestDriver) Embed(ctx context.Context, _ *string, _ []string, _ *models.APIConfig, cfg *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	d.query = cfg.Query
 	data := make([]models.EmbeddingData, len(d.vectors))
 	for i, v := range d.vectors {

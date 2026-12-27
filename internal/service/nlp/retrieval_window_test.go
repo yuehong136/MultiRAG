@@ -36,7 +36,7 @@ func (e *pagedRetrievalEngine) Search(_ context.Context, req *types.SearchReques
 
 type tiedReranker struct{ models.ModelDriver }
 
-func (*tiedReranker) Rerank(_ *string, _ string, texts []string, _ *models.APIConfig, _ *models.RerankConfig, _ *common.ModelUsage) (*models.RerankResponse, error) {
+func (*tiedReranker) Rerank(ctx context.Context, _ *string, _ string, texts []string, _ *models.APIConfig, _ *models.RerankConfig, _ *common.ModelUsage) (*models.RerankResponse, error) {
 	response := &models.RerankResponse{Data: make([]models.RerankResult, len(texts))}
 	for i := range texts {
 		response.Data[i] = models.RerankResult{Index: i, RelevanceScore: .8}

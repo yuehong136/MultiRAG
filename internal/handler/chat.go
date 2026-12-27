@@ -55,6 +55,7 @@ func NewChatHandler(chatService *service.ChatService, userService *service.UserS
 // @Accept json
 // @Produce json
 // @Param keywords query string false "search keywords"
+// @Param owner_ids query []string false "owner IDs"
 // @Param page query int false "page number"
 // @Param page_size query int false "items per page"
 // @Param orderby query string false "order by field (default: create_time)"
@@ -94,7 +95,7 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 	}
 
 	// List chats - default to valid status "1" (same as Python StatusEnum.VALID.value)
-	result, err := h.chatService.ListChats(userID, "1", keywords, page, pageSize, orderby, desc)
+	result, err := h.chatService.ListChats(c.Request.Context(), userID, "1", keywords, page, pageSize, orderby, desc, getOwnerIDs(c))
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -115,9 +116,9 @@ func (h *ChatHandler) DeleteChat(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "chat_id is required")
 		return
 	}
-	if err := h.chatService.DeleteChat(user.ID, chatID); err != nil {
+	if err := h.chatService.DeleteChat(c.Request.Context(), user.ID, chatID); err != nil {
 		if err == service.ErrNoChatAuthorization {
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "no authorization")
 			return
 		}
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Failed to delete chat")
@@ -169,9 +170,9 @@ func (h *ChatHandler) BulkDeleteChats(c *gin.Context) {
 		return
 	}
 	if id := strings.TrimSpace(req.ChatID); id != "" {
-		if err := h.chatService.DeleteChat(user.ID, id); err != nil {
+		if err := h.chatService.DeleteChat(c.Request.Context(), user.ID, id); err != nil {
 			if err == service.ErrNoChatAuthorization {
-				common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
+				common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "no authorization")
 				return
 			}
 			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Failed to delete chat")
@@ -180,7 +181,7 @@ func (h *ChatHandler) BulkDeleteChats(c *gin.Context) {
 		common.SuccessWithData(c, true, "success")
 		return
 	}
-	result, err := h.chatService.BulkDeleteChats(user.ID, &req)
+	result, err := h.chatService.BulkDeleteChats(c.Request.Context(), user.ID, &req)
 	if err != nil {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
@@ -221,10 +222,10 @@ func (h *ChatHandler) GetChat(c *gin.Context) {
 	}
 
 	// Get chat detail with permission check
-	chat, err := h.chatService.GetChat(userID, chatID)
+	chat, err := h.chatService.GetChat(c.Request.Context(), userID, chatID)
 	if err != nil {
 		if errors.Is(err, service.ErrNoChatAuthorization) {
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "no authorization")
 			return
 		}
 		// Not found error
@@ -294,7 +295,7 @@ func (h *ChatHandler) Create(c *gin.Context) {
 		req = map[string]interface{}{}
 	}
 
-	result, code, err := h.chatService.Create(user.ID, req)
+	result, code, err := h.chatService.Create(c.Request.Context(), user.ID, req)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
 		return
@@ -337,13 +338,13 @@ func (h *ChatHandler) updateChatByMethod(c *gin.Context, patch bool) {
 		err    error
 	)
 	if patch {
-		result, err = h.chatService.PatchChat(user.ID, chatID, req)
+		result, err = h.chatService.PatchChat(c.Request.Context(), user.ID, chatID, req)
 	} else {
-		result, err = h.chatService.UpdateChat(user.ID, chatID, req)
+		result, err = h.chatService.UpdateChat(c.Request.Context(), user.ID, chatID, req)
 	}
 	if err != nil {
 		if errors.Is(err, service.ErrNoChatAuthorization) {
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "no authorization")
 			return
 		}
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())

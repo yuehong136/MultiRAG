@@ -153,7 +153,7 @@ async def saved_template_names(db: AsyncSession, tenant_id: str, template_ids: s
     return {identity: label for identity, label in await db.execute(query) if isinstance(identity, str) and isinstance(label, str) and label.strip()}
 
 
-def resolve_pipeline_templates(db: Session, tenant_id: str, groups: list[str], *, lock: bool = False) -> list[dict[str, Any]]:
+def resolve_pipeline_templates(db: Session, tenant_id: str, groups: str | list[str], *, lock: bool = False) -> list[dict[str, Any]]:
     templates = resolve_templates(db, tenant_id, {GROUP_FIELD: groups}, lock=lock)
     return [t for t in templates if t.get("id") and t.get("kind") and t["kind"] != "artifacts"]
 
@@ -161,7 +161,7 @@ def resolve_pipeline_templates(db: Session, tenant_id: str, groups: list[str], *
 @lru_cache(maxsize=1)
 def builtin_templates() -> list[dict[str, Any]]:
     templates = [{"id": file.stem, "description": "", **yaml.safe_load(file.read_text(encoding="utf-8"))} for file in TEMPLATES_DIR.glob("*.yaml")]
-    return sorted(templates, key=lambda t: (t["kind"] == "empty", t["display_name"]))
+    return sorted(templates, key=lambda t: t["display_name"])
 
 
 def load_wiki_presets_from_files() -> list[dict[str, str]]:
@@ -239,6 +239,8 @@ async def save_group(db: AsyncSession, tenant: str, group: Group, body: GroupPat
                 # Once a client carries IDs, an unbound child is a new item,
                 # even if it takes the position or name of a previous one.
                 key = previous[position] if positional and position < len(previous) else uuid4().hex
+            if child.kind == "empty" and old.get(key, {}).get("kind") != "empty":
+                raise ValueError("An empty template cannot be added")
             if key in seen:
                 raise ValueError("Duplicate template ID")
             seen.add(key)

@@ -19,6 +19,55 @@ from tests.support.document_parse_retirement import parse_api as parse_api
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
 
 
+@pytest.mark.parametrize("nullable", [False, True])
+def test_pipeline_counts_distinct_indexed_chunks(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, nullable: bool) -> None:
+    from core.flow.pipeline import Pipeline
+    from core.svr import task_executor as worker
+
+    env = ingest_api
+    doc_id = env["b"]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(Document).where(Document.id == doc_id).values(pipeline_id=env["canvas"]))
+        db.commit()
+    assert post(env, [doc_id])["code"] == 0
+    task_id = tasks(env, doc_id)[0]["id"]
+
+    async def pipeline_output(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        bodies: list[dict[str, Any]] = [{"text": "x"}, {"text": "y"}, {"text": "x"}, {"text": "z"}, {"text": "y"}]
+        if nullable:
+            bodies[1] = {"text": None, "content_with_weight": "y"}
+            bodies[3] = {"text": "z", "content_with_weight": None}
+        return {"chunks": [{**body, "q_768_vec": [1.0] * 768} for body in bodies], "embedding_token_consumption": 17}
+
+    class Encoder:
+        max_length = 128
+
+        def encode(self, texts: list[str]) -> tuple[list[list[float]], int]:
+            assert texts == ["ok"]
+            return [[1.0] * 768], 0
+
+    monkeypatch.setattr(worker, "get_model_config_by_type_and_name", lambda *args: {})
+    monkeypatch.setattr(worker, "LLMBundle", lambda *args, **kwargs: Encoder())
+    monkeypatch.setattr(Pipeline, "run", pipeline_output)
+    monkeypatch.setattr(worker.settings, "DOC_BULK_SIZE", 2)
+    settings.docStoreConn.create_idx(env["collection"], env["kb"], 768)
+    with Session(env["engine"]) as db:
+        task = TaskService.get_task(db, task_id)
+        assert task is not None
+        task.update(task_type="dataflow", dataflow_id=env["canvas"], file=None)
+        asyncio.run(worker.do_handle_task(db, task))
+    rows = index_snapshot(env)
+    assert sorted(row["content_with_weight"] for row in rows) == ["x", "y", "z"]
+    ids = {row["pk"] for row in rows}
+    assert len(ids) == 3 and all(ids)
+    with Session(env["engine"]) as db:
+        doc, kb, task_row = db.get(Document, doc_id), db.get(Knowledgebase, env["kb"]), db.get(Task, task_id)
+        assert doc is not None and kb is not None and task_row is not None
+        assert (doc.chunk_num, doc.token_num, kb.chunk_num, kb.token_num) == (3, 17, 3, 17)
+        assert task_row.progress == 1 and set(task_row.chunk_ids.split()) == ids
+    evidence(env, "distinct-pipeline-chunks", {"chunks": sorted(ids), "tokens": 17})
+
+
 @pytest.mark.parametrize("path", ["classic", "classic_blank", "dataflow"])
 def test_embedding_batches_preserve_stored_vectors_and_token_ledgers(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, path: str) -> None:
     import numpy as np
@@ -430,9 +479,22 @@ def test_document_delivery_claim_survives_commits_and_replays_unconfirmed_result
         assert db.get(Task, task_id).progress == 1
 
 
-@pytest.mark.parametrize(("template", "payload", "expected"), [("one", "alpha beta", "alpha beta"), ("qa", "Q: sun\tA: star", "star"), ("tag", "alpha beta\tsolar", "alpha beta")])
-def test_builtin_pipeline_to_milvus(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, template: str, payload: str, expected: str) -> None:
+def _uploaded_graph(template: str) -> dict[str, Any]:
     from pathlib import Path
+
+    # Saved custom graphs can still contain TagChunker after retiring the catalog entry.
+    name = "qa" if template == "tag" else template
+    raw = (Path(__file__).parents[2] / "agent/templates" / f"ingestion_pipeline_{name}.json").read_text()
+    if template == "tag":
+        raw = raw.replace("QAChunker", "TagChunker")
+    return json.loads(raw)["dsl"]
+
+
+@pytest.mark.parametrize(
+    ("template", "payload", "expected"),
+    [("one", "alpha beta", "alpha beta"), ("qa", "Q: sun\tA: star", "star"), ("tag", "alpha beta\tsolar", "alpha beta"), ("selected_pdf", "", "PAGE4"), ("mistral_pdf", "", "PAGE4")],
+)
+def test_builtin_pipeline_to_milvus(request: pytest.FixtureRequest, ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, template: str, payload: str, expected: str) -> None:
 
     import numpy as np
 
@@ -441,17 +503,86 @@ def test_builtin_pipeline_to_milvus(ingest_api: dict[str, Any], monkeypatch: pyt
 
     env = ingest_api
     tenant, doc, kb = env["owners"][0], env["b"], env["kb"]
-    dsl = json.loads((Path(__file__).parents[2] / "agent/templates" / f"ingestion_pipeline_{template}.json").read_text())["dsl"]
+    dsl = _uploaded_graph("one" if template in {"selected_pdf", "mistral_pdf"} else template)
+    changes = {"pipeline_id": env["canvas"]}
+    data = payload.encode()
+    if template in {"selected_pdf", "mistral_pdf"}:
+        from tests.pdf_bbox_support import make_pdf
+
+        data = make_pdf(5)
+        parser_id = next(k for k, node in dsl["components"].items() if node["obj"]["component_name"] == "Parser")
+        changes.update(name="selected.pdf", parser_config={parser_id: {"pdf": {"suffix": ["pdf"], "output_format": "json", "parse_method": "plain_text", "pages": [[1, 2], [4, 4]]}}})
+    selected: list[list[int]] = []
+    if template == "mistral_pdf":
+        from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider
+        from core.flow.chunker.builtin import PresentationChunker
+        from core.flow.chunker.schema import TokenChunkerFromUpstream
+        from deepdoc.parser.mistral_parser import MistralParser
+        from tests.support.registered_model import register_model
+
+        with Session(env["engine"]) as db:
+            model = register_model(db, tenant_id=tenant, provider_name="Mistral OCR", model_name="mistral-ocr-latest", model_types=("ocr",), api_key="fixture-key")
+            registered, instance, provider = model.id, model.instance_id, model.provider_id
+            db.commit()
+
+        def cleanup() -> None:
+            with Session(env["engine"]) as db:
+                db.execute(sa.delete(TenantModel).where(TenantModel.id == registered))
+                db.execute(sa.delete(TenantModelInstance).where(TenantModelInstance.id == instance))
+                db.execute(sa.delete(TenantModelProvider).where(TenantModelProvider.id == provider))
+                db.commit()
+            with Session(env["engine"]) as db:
+                assert db.get(TenantModel, registered) is None
+
+        request.addfinalizer(cleanup)
+        changes["parser_config"][parser_id]["pdf"]["parse_method"] = registered
+        for node in dsl["components"].values():
+            if node["obj"]["component_name"] == "OneChunker":
+                node["obj"]["component_name"] = "PresentationChunker"
+
+        # Preserve the real page payload while simulating partial upstream chunks.
+        # The embedding-only path must discard empty slots and number actual rows.
+        split = PresentationChunker.split
+
+        def sparse_pages(chunker: PresentationChunker, data: TokenChunkerFromUpstream) -> list[dict[str, Any]]:
+            pages = split(chunker, data)
+            assert len(pages) == 3
+            return [{}, dict(pages[0], chunk_order_int=9), {"text": "  "}, pages[1], pages[2]]
+
+        monkeypatch.setattr(PresentationChunker, "split", sparse_pages)
+        for node in dsl["components"].values():
+            if node["obj"]["component_name"] == "Tokenizer":
+                node["obj"]["params"]["search_method"] = ["embedding"]
+
+        def recognize(parser: MistralParser, method: str, path: str, action: str, **options: Any) -> dict[str, Any]:
+            assert method == "POST" and path == "/ocr" and parser.api_key == "fixture-key"
+            pages = options["json"]["pages"]
+            selected.append(pages)
+            return {
+                "pages": [
+                    {
+                        "index": i,
+                        "dimensions": {"width": 200, "height": 100},
+                        "blocks": [{"type": "text", "content": f"PAGE{i + 1}", "top_left_x": 10, "top_left_y": 20, "bottom_right_x": 80, "bottom_right_y": 60}],
+                    }
+                    for i in pages
+                ]
+            }
+
+        monkeypatch.setattr(MistralParser, "_request", recognize)
     with Session(env["engine"]) as db:
         db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
-        db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=env["canvas"]))
+        db.execute(sa.update(Document).where(Document.id == doc).values(**changes))
         db.commit()
-    env["storage_adapter"].put(kb, "b.txt", payload.encode())
+    env["storage_adapter"].put(kb, "b.txt", data)
+
+    calls: list[list[str]] = []
 
     class Encoder:
         max_length = 512
 
         def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
+            calls.append(texts)
             return np.array([[1.0] * 768 for _ in texts], dtype=np.float32), len(texts)
 
     def resolve(db: Session, owner: str, kind: str, ref: str) -> dict[str, Any]:
@@ -478,12 +609,27 @@ def test_builtin_pipeline_to_milvus(ingest_api: dict[str, Any], monkeypatch: pyt
     with Session(env["engine"]) as db:
         finished = db.get(Task, task_id)
         assert finished.progress == 1, finished.progress_msg
+    if template == "mistral_pdf":
+        assert selected == [[0, 1, 3]]
+        rows = sorted(index_snapshot(env), key=lambda row: row["content_with_weight"])
+        assert [row["content_with_weight"] for row in rows] == ["PAGE1", "PAGE2", "PAGE4"]
+        assert [row["page_num_int"] for row in rows] == [[1], [2], [4]]
+        assert [row["chunk_order_int"] for row in rows] == [0, 1, 2]
+        assert [text for batch in calls for text in batch if text.startswith("PAGE")] == ["PAGE1", "PAGE2", "PAGE4"]
+        assert all(text.strip() for batch in calls for text in batch)
+        for row in rows:
+            assert "_pdf_positions" not in row and "positions" not in row
+            np.testing.assert_allclose(row["q_768_vec"], [1.0] * 768)
+        return
     (row,) = index_snapshot(env)
     assert expected in row["content_with_weight"]
+    if template == "selected_pdf":
+        text = row["content_with_weight"]
+        assert [i for i in range(1, 6) if f"PAGE{i}" in text] == [1, 2, 4]
     np.testing.assert_allclose(row["q_768_vec"], [1.0] * 768)
 
 
-@pytest.mark.parametrize("fault", ["blank", "non_string", "negative_usage", "provider_usage", "partial_batch"])
+@pytest.mark.parametrize("fault", ["blank", "null", "non_string", "negative_usage", "provider_usage", "partial_batch"])
 def test_invalid_pipeline_output_has_no_index_or_counter_side_effects(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
     import numpy as np
 
@@ -507,7 +653,7 @@ def test_invalid_pipeline_output_has_no_index_or_counter_side_effects(ingest_api
             return np.ones((1 if fault == "partial_batch" else len(texts), 768)), -1 if fault == "provider_usage" else 2
 
     async def output(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        bad_text = {"blank": "   ", "non_string": ["text"]}.get(fault, "second")
+        bad_text = {"blank": "   ", "null": None, "non_string": ["text"]}.get(fault, "second")
         return {"chunks": [{"text": "first"}, {"text": bad_text}], "embedding_token_consumption": -1 if fault == "negative_usage" else 0}
 
     monkeypatch.setattr(Pipeline, "run", output)
@@ -526,3 +672,210 @@ def test_invalid_pipeline_output_has_no_index_or_counter_side_effects(ingest_api
         assert failed.progress == -1
         assert (doc.chunk_num, doc.token_num, kb.chunk_num, kb.token_num) == (0, 0, 0, 0)
     evidence(env, "invalid-pipeline-output", {"fault": fault, "calls": calls, "task": task_id, "stored": 0})
+
+
+@pytest.mark.parametrize(
+    ("template", "payload"),
+    [
+        ("general", "fietsen huizen"),
+        ("qa", 'fietsen huizen,"first, answer\nsecond ""line"""\nwindmolens,blades'),
+        ("tag", 'prefix\n"fietsen huizen,\nbruggen","RAG,ops.example"\nwindmolens,blades'),
+    ],
+)
+def test_uploaded_dutch_pipeline_preserves_terms_and_tags(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, template: str, payload: str) -> None:
+    """Upload through REST, execute the bound graph, and inspect physical Milvus fields with a fresh client."""
+
+    import requests
+
+    from api.db.db_models import File
+    from api.db.services.document_ingest_recovery import recovery_key
+    from core.flow.tokenizer.tokenizer import Tokenizer
+    from core.nlp import rag_tokenizer
+    from core.svr import task_executor
+
+    env = ingest_api
+    tenant, kb, flow = env["owners"][0], env["kb"], env["canvas"]
+    filename = "fietsen huizen.txt"
+    dsl = _uploaded_graph(template)
+    config: dict[str, Any] = {}
+    manifest = env["ingest_manifest"]
+    manifest["objects"].append(f"{kb}/{filename}")
+    evidence(env, "manifest", manifest)
+    with Session(env["engine"]) as db:
+        if template == "general":
+            extractor = next(name for name in dsl["components"] if name.startswith("Extractor:"))
+            folder, source_id = uuid4().hex, uuid4().hex
+            manifest["file_ids"].extend([folder, source_id])
+            manifest["objects"].append(f"{folder}/examples.csv")
+            evidence(env, "manifest", manifest)
+            examples = b'fietsen huizen,"RAG,ops.example"'
+            db.add(File(id=folder, parent_id=folder, tenant_id=tenant, created_by=tenant, name="Examples", type="folder"))
+            db.add(File(id=source_id, parent_id=folder, tenant_id=tenant, created_by=tenant, name="examples.csv", location="examples.csv", size=len(examples), type="doc"))
+            env["storage_adapter"].put(folder, "examples.csv", examples)
+            config[extractor] = {"auto_tags": 2, "tag_file_id": source_id}
+        db.execute(sa.update(UserCanvas).where(UserCanvas.id == flow).values(dsl=dsl))
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(language="Dutch", pipeline_id=flow, parser_config=config))
+        db.commit()
+
+    headers = {"Authorization": "Bearer " + env["jwt"]}
+    url = env["base"] + f"/api/v1/datasets/{kb}/documents"
+    response = requests.post(url, headers=headers, params={"type": "local"}, files={"file": (filename, payload.encode())}, timeout=30)
+    assert response.status_code == 200 and response.json()["code"] == 0, response.text
+    [document] = response.json()["data"]
+    doc_id = document["id"]
+    manifest["document_ids"].append(doc_id)
+    manifest["redis_keys"].append(recovery_key(doc_id))
+    evidence(env, "manifest", manifest)
+    assert document["pipeline_id"] == flow and document["parser_config"] == config
+    assert env["storage_adapter"].get_bytes(kb, filename) == payload.encode()
+
+    async def embedding(tokenizer: Tokenizer, name: str, chunks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+        assert name == filename
+        for chunk in chunks:
+            chunk["q_768_vec"] = [1.0] * 768
+        return chunks, len(chunks)
+
+    monkeypatch.setattr(Tokenizer, "_embedding", embedding)
+    settings.docStoreConn.create_idx(env["collection"], kb, 768)
+    started = requests.post(url + "/parse", headers=headers, json={"document_ids": [doc_id]}, timeout=30)
+    assert started.status_code == 200 and started.json()["code"] == 0, started.text
+    task_id = tasks(env, doc_id)[0]["id"]
+    manifest["redis_keys"].extend([f"{flow}-{task_id}-logs", f"dataflow:{task_id}:checkpoint"])
+    evidence(env, "manifest", manifest)
+    with Session(env["engine"]) as db:
+        task = TaskService.get_task(db, task_id)
+        assert task is not None and task["language"] == "Dutch" and task["parser_config"] == config
+        task.update(task_type="dataflow", dataflow_id=flow, file=None)
+        asyncio.run(task_executor.run_dataflow(db, task))
+
+    rows = index_snapshot(env)
+    assert tasks(env, doc_id)[0]["progress"] == 1
+    assert len(rows) == (1 if template == "general" else 2)
+    with Session(env["engine"]) as db:
+        assert db.get(Document, doc_id).chunk_num == len(rows)
+        assert db.get(UserCanvas, flow).dsl == dsl
+        log = db.scalar(sa.select(PipelineOperationLog).where(PipelineOperationLog.document_id == doc_id))
+        assert log is not None
+        if template == "general":
+            effective = log.dsl["components"][extractor]["obj"]["params"]
+            assert {key: effective[key] for key in config[extractor]} == config[extractor]
+    title = "fietsen huizen"
+    tokenizer = rag_tokenizer.for_language("Dutch")
+    terms = tokenizer.tokenize(title)
+    assert terms != rag_tokenizer.tokenize(title)
+    assert all(row["title_tks"] == terms and row["q_768_vec"] == [1.0] * 768 for row in rows)
+    [match] = (row for row in rows if title in row["content_with_weight"])
+    content = "prefix\nfietsen huizen,\nbruggen" if template == "tag" else title
+    assert match["content_ltks"] == tokenizer.tokenize(content)
+    assert match["content_sm_ltks"] == tokenizer.fine_grained_tokenize(match["content_ltks"])
+    if template == "qa":
+        assert 'first, answer\nsecond "line"' in match["content_with_weight"]
+    elif template == "tag":
+        assert match["content_with_weight"] == content
+        assert json.loads(match["tag_kwd"]) == ["RAG", "ops_example"]
+    else:
+        assert json.loads(match["tag_feas"]) == {"RAG": 1, "ops_example": 1}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_builtin_child_parameters_reach_index(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    import numpy as np
+
+    from api.utils.api_utils import get_parser_config
+    from core.svr import task_executor as worker
+
+    env, doc_id = ingest_api, ingest_api["b"]
+    text = "第一条。第二条*第三条@@第四条."
+    delimiter = "。*`@@`" if enabled else ""
+    config = get_parser_config("naive", {"enable_children": enabled, "children_delimiter": delimiter, "enable_metadata": False})
+    env["storage_adapter"].put(env["kb"], "b.txt", text.encode())
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == env["kb"]).values(parser_config=config))
+        db.execute(sa.update(Document).where(Document.id == doc_id).values(parser_config=config))
+        db.commit()
+
+    class Encoder:
+        max_length = 512
+
+        def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
+            return np.ones((len(texts), 768), dtype=np.float32), len(texts)
+
+    monkeypatch.setattr(worker, "get_model_config_by_type_and_name", lambda *args: {})
+    monkeypatch.setattr(worker, "LLMBundle", lambda *args, **kwargs: Encoder())
+    settings.docStoreConn.create_idx(env["collection"], env["kb"], 768)
+    assert post(env, [doc_id])["code"] == 0
+    task_id = tasks(env, doc_id)[0]["id"]
+    with Session(env["engine"]) as db:
+        task = TaskService.get_task(db, task_id)
+        assert task is not None
+        assert task["parser_config"]["enable_children"] is enabled
+        assert task["parser_config"]["children_delimiter"] == delimiter
+        task["task_type"] = ""
+        asyncio.run(worker.do_handle_task(db, task))
+    rows = index_snapshot(env)
+    assert {row["doc_id"] for row in rows} == {doc_id}
+    children = sorted((row for row in rows if row["available_int"] == 1), key=lambda row: row["chunk_order_int"])
+    parents = [row for row in rows if row["available_int"] == 0]
+    assert len(rows) == (5 if enabled else 1)
+    assert [row["content_with_weight"].strip() for row in children] == (["第一条。", "第二条*", "第三条@@", "第四条."] if enabled else [text])
+    assert [row["content_with_weight"].strip() for row in parents] == ([text] if enabled else [])
+    if enabled:
+        assert {row["mom_id"] for row in children} == {parents[0]["pk"]}
+    else:
+        assert not children[0].get("mom_id")
+    assert tasks(env, doc_id)[0]["progress"] == 1
+    evidence(env, "child-readback", {"enabled": enabled, "rows": [{k: row.get(k) for k in ("pk", "mom_id", "content_with_weight", "available_int")} for row in rows]})
+
+
+def test_worker_checkpoint_identifies_masked_canvas_edit(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.utils.document_parser_mode import document_pipeline_digest
+    from core.flow.base import ProcessBase
+    from core.flow.pipeline import document_pipeline_dsl
+    from core.svr.task_executor import run_dataflow
+    from tests.support.document_parser_update import definition
+
+    env = ingest_api
+    doc, flow = env["a"], env["canvas"]
+    dsl = definition()
+    params = dsl["components"]["Parser"]["obj"]["params"]
+    params["text&code"] = params.pop("setups")["text&code"]
+    config = {"Parser": {"text&code": {"suffix": ["txt"], "output_format": "text"}}}
+    original_dsl = document_pipeline_dsl(dsl, config, None)
+    with env["engine"].begin() as db:
+        db.execute(sa.update(UserCanvas).where(UserCanvas.id == flow).values(dsl=dsl))
+        db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=flow, parser_config=config))
+    assert post(env, [doc])["code"] == 0
+    task_id = tasks(env, doc)[0]["id"]
+    key = f"dataflow:{task_id}:checkpoint"
+    env["ingest_manifest"]["redis_keys"].extend([key, f"{flow}-{task_id}-logs"])
+    evidence(env, "manifest", env["ingest_manifest"])
+
+    class WorkerLost(BaseException):
+        pass
+
+    calls: list[str] = []
+    original = ProcessBase.invoke
+
+    async def interrupt(component: ProcessBase, **kwargs: Any) -> dict[str, Any]:
+        calls.append(component._id)
+        if component._id == "Parser":
+            raise WorkerLost()
+        return await original(component, **kwargs)
+
+    monkeypatch.setattr(ProcessBase, "invoke", interrupt)
+    for i in range(3):
+        with Session(env["engine"]) as db:
+            if i == 2:
+                params["text&code"]["suffix"] = ["log"]
+                assert document_pipeline_dsl(dsl, config, None) == original_dsl
+                digest = document_pipeline_digest(flow, dsl, config, db.get_one(Document, doc).name)
+                db.execute(sa.update(UserCanvas).where(UserCanvas.id == flow).values(dsl=dsl))
+                db.execute(sa.update(Task).where(Task.id == task_id).values(digest=digest))
+                db.commit()
+            task = TaskService.get_task(db, task_id)
+            assert task
+            with pytest.raises(WorkerLost):
+                asyncio.run(run_dataflow(db, {**task, "dataflow_id": flow, "task_type": "dataflow"}))
+        assert 0 < REDIS_CONN.REDIS.ttl(key) <= 86400
+    assert calls == ["File", "Parser", "Parser", "File", "Parser"]
+    assert not index_snapshot(env)

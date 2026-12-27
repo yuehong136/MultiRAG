@@ -41,7 +41,7 @@ func (h *AgentHandler) CreateAgent(c *gin.Context) {
 		return
 	}
 	var req service.SaveAgentRequest
-	if err := bindAgentRequest(c, &req, nil, "title", "description", "permission", "canvas_type", "dsl"); err != nil {
+	if err := bindAgentRequest(c, &req, nil, "title", "avatar", "canvas_category", "description", "permission", "canvas_type", "dsl"); err != nil {
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid agent request.")
 		return
 	}
@@ -248,26 +248,6 @@ func writeAgentEventStream(c *gin.Context, events <-chan service.AgentRunEvent, 
 		}
 		_ = writeEvent(service.AgentRunEvent{Event: "done"})
 	}
-}
-func (h *AgentHandler) CancelAgent(c *gin.Context) {
-	user, code, message := GetUser(c)
-	if code != common.CodeSuccess {
-		common.ResponseWithCodeData(c, code, nil, message)
-		return
-	}
-	var req struct {
-		RunID string `json:"run_id"`
-	}
-	if err := bindAgentRequest(c, &req, nil, "run_id"); err != nil {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "run_id is required.")
-		return
-	}
-	code, err := h.agentService.CancelAgent(c.Request.Context(), user.ID, c.Param("agent_id"), req.RunID)
-	if err != nil {
-		common.ResponseWithCodeData(c, code, nil, err.Error())
-		return
-	}
-	common.ResponseWithCodeData(c, code, true, "success")
 }
 
 func (h *AgentHandler) ResetAgent(c *gin.Context) {

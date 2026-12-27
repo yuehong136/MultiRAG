@@ -31,14 +31,14 @@ func NewTaskDAO() *TaskDAO {
 }
 
 // Create creates a new task
-func (dao *TaskDAO) Create(task *entity.Task) error {
-	return DB.Create(task).Error
+func (dao *TaskDAO) Create(ctx context.Context, db *gorm.DB, task *entity.Task) error {
+	return db.WithContext(ctx).Create(task).Error
 }
 
 // GetByID gets task by ID
-func (dao *TaskDAO) GetByID(id string) (*entity.Task, error) {
+func (dao *TaskDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.Task, error) {
 	var task entity.Task
-	err := DB.Where("id = ?", id).First(&task).Error
+	err := db.WithContext(ctx).Where("id = ?", id).First(&task).Error
 	if err != nil {
 		return nil, err
 	}
@@ -46,36 +46,36 @@ func (dao *TaskDAO) GetByID(id string) (*entity.Task, error) {
 }
 
 // DeleteByDocIDs deletes tasks by document IDs (hard delete)
-func (dao *TaskDAO) DeleteByDocIDs(docIDs []string) (int64, error) {
+func (dao *TaskDAO) DeleteByDocIDs(ctx context.Context, db *gorm.DB, docIDs []string) (int64, error) {
 	if len(docIDs) == 0 {
 		return 0, nil
 	}
-	result := DB.Unscoped().Where("doc_id IN ?", docIDs).Delete(&entity.Task{})
+	result := db.WithContext(ctx).Unscoped().Where("doc_id IN ?", docIDs).Delete(&entity.Task{})
 	return result.RowsAffected, result.Error
 }
 
 // DeleteByTenantID deletes all tasks by tenant ID (hard delete via document join)
-func (dao *TaskDAO) DeleteByTenantID(tenantID string) (int64, error) {
-	result := DB.Unscoped().Where("doc_id IN (SELECT id FROM t_ai_documents WHERE tenant_id = ?)", tenantID).Delete(&entity.Task{})
+func (dao *TaskDAO) DeleteByTenantID(ctx context.Context, db *gorm.DB, tenantID string) (int64, error) {
+	result := db.WithContext(ctx).Unscoped().Where("doc_id IN (SELECT id FROM t_ai_documents WHERE tenant_id = ?)", tenantID).Delete(&entity.Task{})
 	return result.RowsAffected, result.Error
 }
 
 // GetAllTasks returns ingestion tasks for the administrator task list.
-func (dao *TaskDAO) GetAllTasks() ([]*entity.Task, error) {
+func (dao *TaskDAO) GetAllTasks(ctx context.Context, db *gorm.DB) ([]*entity.Task, error) {
 	tasks := make([]*entity.Task, 0)
-	err := DB.Find(&tasks).Error
+	err := db.WithContext(ctx).Find(&tasks).Error
 	return tasks, err
 }
 
-func (d *TaskDAO) CreateMany(tx *gorm.DB, tasks []*entity.Task) error {
+func (d *TaskDAO) CreateMany(ctx context.Context, tx *gorm.DB, tasks []*entity.Task) error {
 	if len(tasks) == 0 {
 		return nil
 	}
-	return tx.CreateInBatches(tasks, 200).Error
+	return tx.WithContext(ctx).CreateInBatches(tasks, 200).Error
 }
 
-func (d *TaskDAO) GetByDocID(ctx context.Context, id string) ([]*entity.Task, error) {
+func (d *TaskDAO) GetByDocID(ctx context.Context, db *gorm.DB, id string) ([]*entity.Task, error) {
 	var tasks []*entity.Task
-	err := DB.WithContext(ctx).Where("doc_id=?", id).Order("from_page ASC,create_time ASC,id ASC").Find(&tasks).Error
+	err := db.WithContext(ctx).Where("doc_id=?", id).Order("from_page ASC,create_time ASC,id ASC").Find(&tasks).Error
 	return tasks, err
 }

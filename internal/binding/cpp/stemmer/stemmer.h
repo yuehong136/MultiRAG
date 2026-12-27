@@ -47,12 +47,13 @@ public:
 
     bool Init(Language language);
 
+    Language GetLanguage() const { return language_; }
+
     void DeInit();
 
     bool Stem(const std::string& term, std::string& resultWord);
 
 private:
-    // int stemLang_; ///< language for stemming
-
+    Language language_; ///< currently initialized language
     void* stem_function_; ///< stemming function
 };

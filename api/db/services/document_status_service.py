@@ -98,7 +98,7 @@ async def _change_document_status(db: AsyncSession, document_id: str, status: st
         kb = await writable_dataset(db, doc.kb_id, principal_id)
         if kb is None:
             await db.rollback()
-            return "No authorization."
+            return "no authorization"
         operation = status_write(doc, kb)
         index_attempted = await asyncio.to_thread(operation.needs_index)
         if index_attempted:

@@ -163,7 +163,7 @@ func MergePipelineParameters(saved, patch, defaults map[string]any, parserIDs ma
 	return DeepMergeMaps(base, changes)
 }
 
-// InjectExtractorLLMID binds newly selected extractors to the dataset tenant.
+// InjectExtractorLLMID fills unconfigured extractors with the dataset default.
 // Old canvases use an underscore between the operator and its instance ID.
 func InjectExtractorLLMID(config map[string]any, modelID string) bool {
 	if strings.TrimSpace(modelID) == "" {
@@ -176,6 +176,9 @@ func InjectExtractorLLMID(config map[string]any, modelID string) bool {
 			continue
 		}
 		if params, ok := raw.(map[string]any); ok && params != nil {
+			if current, ok := params["llm_id"].(string); ok && strings.TrimSpace(current) != "" {
+				continue
+			}
 			params["llm_id"] = modelID
 			updated = true
 		}

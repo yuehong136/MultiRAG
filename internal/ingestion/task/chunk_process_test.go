@@ -325,3 +325,53 @@ func TestProcessChunksForPipeline_NilChunks(t *testing.T) {
 		t.Errorf("metadata should be empty for nil chunks, got %v", meta)
 	}
 }
+
+func TestProcessChunkPositionsAlwaysDropsPDFCoordinates(t *testing.T) {
+	for _, value := range []any{nil, "bad", []float64{5, 1, 2, 3, 4}} {
+		chunk := map[string]any{"_pdf_positions": []any{[]any{4, 1, 2, 3, 4}}}
+		if value != nil {
+			chunk["positions"] = value
+		}
+		processChunkPositions(chunk)
+		if _, found := chunk["_pdf_positions"]; found {
+			t.Fatalf("left PDF coordinates in %+v", chunk)
+		}
+		if _, found := chunk["positions"]; found {
+			t.Fatalf("left raw positions in %+v", chunk)
+		}
+	}
+}
+
+func TestPipelineRejectsNullCanvasTextBeforeBatchMutation(t *testing.T) {
+	first := map[string]any{"text": "valid", "metadata": map[string]any{"score": 0}}
+	second := map[string]any{"text": nil, "content_with_weight": "canvas alias"}
+	rows := []map[string]any{first, second}
+	if _, err := ProcessChunksForPipeline(rows, "doc", "kb", "file", time.Now()); err == nil {
+		t.Fatal("a canvas must supply text even when a storage alias is present")
+	}
+	if _, ok := first["id"]; ok || first["text"] != "valid" || first["metadata"] == nil {
+		t.Fatal("partial batch mutation", first)
+	}
+}
+
+func TestProcessChunkPositionsPreservesPDFPages(t *testing.T) {
+	for _, key := range []string{"positions", "_pdf_positions"} {
+		row := map[string]any{key: [][]float64{{1, 2, 3, 4, 5}, {4, 3, 4, 5, 6}}}
+		processChunkPositions(row)
+		nums, ok := row["page_num_int"].([]int)
+		if !ok || len(nums) != 2 || nums[0] != 1 || nums[1] != 4 || row[key] != nil {
+			t.Fatalf("%s: %v", key, row)
+		}
+	}
+}
+
+func TestLegacyFlatPositionsRemainZeroBasedAtReader(t *testing.T) {
+	for _, key := range []string{"positions", "_pdf_positions"} {
+		values := []float64{0, 1, 2, 3, 4, 1, 1, 2, 3, 4, 3, 1, 2, 3, 4}
+		row := map[string]any{key: values}
+		processChunkPositions(row)
+		if !reflect.DeepEqual(row["page_num_int"], []int{1, 2, 4}) || values[0] != 0 || values[10] != 3 {
+			t.Fatalf("legacy: %#v input: %v", row, values)
+		}
+	}
+}

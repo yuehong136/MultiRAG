@@ -1,6 +1,7 @@
 package nlp
 
 import (
+	"context"
 	"multirag/internal/entity/models"
 	"sync"
 	"testing"
@@ -14,7 +15,7 @@ type queryConfigDriver struct {
 	original *models.EmbeddingConfig
 }
 
-func (d *queryConfigDriver) Embed(_ *string, _ []string, _ *models.APIConfig, cfg *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
+func (d *queryConfigDriver) Embed(ctx context.Context, _ *string, _ []string, _ *models.APIConfig, cfg *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	if cfg == nil || !cfg.Query || cfg.Dimension != 2 || cfg == d.original {
 		d.t.Error("query configuration is not an isolated copy")
 	}
@@ -27,7 +28,7 @@ func TestRetrievalQueryConfigIsolation(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 16 {
 		wg.Go(func() {
-			if _, err := NewRetrievalService(nil).GetVector("q", model, 5, 0); err != nil {
+			if _, err := NewRetrievalService(nil).GetVector(t.Context(), "q", model, 5, 0); err != nil {
 				t.Error(err)
 			}
 		})

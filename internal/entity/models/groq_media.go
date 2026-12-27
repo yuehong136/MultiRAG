@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -32,8 +33,8 @@ func groqChatBody(name string, messages []Message, config *ChatConfig, stream bo
 	return body, nil
 }
 
-func (g *GroqModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
-	local, cancel := modelLongOpConfig(api)
+func (g *GroqModel) TranscribeAudio(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, format, err := openAIASRRequest(g.httpClient, g.BaseURL, g.URLSuffix.ASR, name, audio, local, config, false)
 	if err != nil {
@@ -43,7 +44,9 @@ func (g *GroqModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, 
 	return decodeAudioTranscription(resp, format, local)
 }
 
-func (g *GroqModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+func (g *GroqModel) AudioSpeech(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+	api = api.withContext(ctx)
+
 	body, format, err := openAISpeechBody(name, text, config, false)
 	if err != nil {
 		return nil, err
@@ -52,7 +55,7 @@ func (g *GroqModel) AudioSpeech(name *string, text string, api *APIConfig, confi
 	if err := requireSpeechVoice(body); err != nil {
 		return nil, err
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(g.httpClient, g.BaseURL, g.URLSuffix.TTS, local, body, "")
 	if err != nil {

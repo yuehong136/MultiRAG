@@ -25,7 +25,7 @@ type einoProbeDriver struct {
 	config  chan ChatConfig
 }
 
-func (d *einoProbeDriver) ChatWithMessages(_ string, messages []Message, api *APIConfig, cfg *ChatConfig, _ *common.ModelUsage) (*ChatResponse, error) {
+func (d *einoProbeDriver) ChatWithMessages(ctx context.Context, _ string, messages []Message, api *APIConfig, cfg *ChatConfig, _ *common.ModelUsage) (*ChatResponse, error) {
 	if err := api.Context.Err(); err != nil {
 		return nil, err
 	}
@@ -36,7 +36,7 @@ func (d *einoProbeDriver) ChatWithMessages(_ string, messages []Message, api *AP
 	answer, reason := "answer", "reason"
 	return &ChatResponse{Answer: &answer, ReasoningContent: &reason}, nil
 }
-func (d *einoProbeDriver) ChatStreamlyWithSender(_ string, _ []Message, api *APIConfig, _ *ChatConfig, _ *common.ModelUsage, send func(*string, *string) error) error {
+func (d *einoProbeDriver) ChatStreamlyWithSender(ctx context.Context, _ string, _ []Message, api *APIConfig, _ *ChatConfig, _ *common.ModelUsage, send func(*string, *string) error) error {
 	close(d.started)
 	defer close(d.stopped)
 	<-api.Context.Done()
@@ -97,7 +97,7 @@ func TestEinoAdapterStreamCloseCancelsStalledProvider(t *testing.T) {
 
 type einoCompletedDriver struct{ DummyModel }
 
-func (d *einoCompletedDriver) ChatStreamlyWithSender(_ string, _ []Message, _ *APIConfig, _ *ChatConfig, _ *common.ModelUsage, send func(*string, *string) error) error {
+func (d *einoCompletedDriver) ChatStreamlyWithSender(ctx context.Context, _ string, _ []Message, _ *APIConfig, _ *ChatConfig, _ *common.ModelUsage, send func(*string, *string) error) error {
 	answer, done := "answer", "[DONE]"
 	if err := send(nil, nil); err != nil {
 		return err
@@ -222,6 +222,11 @@ func TestGiteeVolcEngineZhipuBoundToolsAndHistory(t *testing.T) {
 }
 func checkBoundToolsAndHistory(t *testing.T, name string, infoModel *Model, driver func(string) ModelDriver, options ...model.Option) {
 	t.Helper()
+	checkBoundToolWire(t, name, infoModel, "reasoning_content", driver, options...)
+}
+
+func checkBoundToolWire(t *testing.T, name string, infoModel *Model, reasoningField string, driver func(string) ModelDriver, options ...model.Option) {
+	t.Helper()
 	var requests atomic.Int32
 	srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -251,7 +256,7 @@ func checkBoundToolsAndHistory(t *testing.T, name string, infoModel *Model, driv
 		if body["stream"] == true {
 			msgs := body["messages"].([]any)
 			assistant := msgs[1].(map[string]any)
-			if len(msgs) != 3 || assistant["reasoning_content"] != "thinking" || len(assistant["tool_calls"].([]any)) != 1 || msgs[2].(map[string]any)["tool_call_id"] != "first" {
+			if len(msgs) != 3 || assistant[reasoningField] != "thinking" || len(assistant["tool_calls"].([]any)) != 1 || msgs[2].(map[string]any)["tool_call_id"] != "first" {
 				t.Error("tool call history not preserved")
 			}
 			for _, line := range []string{
@@ -328,12 +333,11 @@ func TestProviderToolDefaultsAndErrors(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		build func(string, []Message, *ChatConfig, bool) (map[string]any, error)
-		temp  any
 	}{
-		{"minimax", minimaxChatBody, 1}, {"moonshot", moonshotChatBody, 0.6}, {"baidu", baiduChatBody, nil},
+		{"minimax", minimaxChatBody}, {"moonshot", moonshotChatBody}, {"baidu", baiduChatBody},
 	} {
 		body, err := test.build("fixture", []Message{{Role: "user", Content: "question"}}, cfg, true)
-		if err != nil || body["tools"] == nil || body["tool_choice"] != "auto" || (test.temp != nil && body["temperature"] != test.temp) {
+		if err != nil || body["tools"] == nil || body["tool_choice"] != "auto" || body["temperature"] != nil {
 			t.Fatal(test.name, err, body)
 		}
 	}

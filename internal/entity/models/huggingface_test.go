@@ -45,7 +45,7 @@ func TestHuggingFaceEmbeddingHTTP(t *testing.T) {
 			driver := NewHuggingFaceModel(urls, URLSuffix{Embedding: "hf-inference/models"})
 			urls["default"] = "http://invalid"
 			key, name := "fixture", "org/model"
-			vectors, err := embeddingVectorsForTest(driver.Embed(&name, []string{"a", "b"}, &APIConfig{APIKey: &key}, nil, nil))
+			vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), &name, []string{"a", "b"}, &APIConfig{APIKey: &key}, nil, nil))
 			if (err == nil) != (body == `[[1,2],[3,4]]` || body == `[[0,2],[3,0]]`) {
 				t.Fatal(vectors, err)
 			}
@@ -63,11 +63,11 @@ func TestHuggingFaceDiscoveryHTTP(t *testing.T) {
 	d := NewHuggingFaceModel(map[string]string{"default": server.URL + "/v1"}, URLSuffix{Models: "models"})
 	key := "fixture"
 	api := &APIConfig{APIKey: &key}
-	names, err := discoveredModelNames(d.ListModels(api))
+	names, err := discoveredModelNames(d.ListModels(t.Context(), api))
 	if err != nil || !reflect.DeepEqual(names, []string{"org/m"}) {
 		t.Fatal(names, err)
 	}
-	if err := d.CheckConnection(api); err != nil {
+	if err := d.CheckConnection(t.Context(), api); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -83,15 +83,15 @@ func TestHuggingFaceEmbeddingCancelHTTP(t *testing.T) {
 	defer server.Close()
 	d := NewHuggingFaceModel(map[string]string{"default": server.URL}, URLSuffix{Embedding: "infer"})
 	key, name := "fixture", "org/m"
-	_, err := embeddingVectorsForTest(d.Embed(&name, []string{"a"}, &APIConfig{APIKey: &key, Context: ctx}, nil, nil))
+	_, err := embeddingVectorsForTest(d.Embed(ctx, &name, []string{"a"}, &APIConfig{APIKey: &key, Context: ctx}, nil, nil))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if v, err := embeddingVectorsForTest(d.Embed(nil, nil, nil, nil, nil)); err != nil || v == nil || len(v) != 0 {
+	if v, err := embeddingVectorsForTest(d.Embed(t.Context(), nil, nil, nil, nil, nil)); err != nil || v == nil || len(v) != 0 {
 		t.Fatal(v, err)
 	}
 	for _, api := range []*APIConfig{nil, {}} {
-		if _, err := embeddingVectorsForTest(d.Embed(&name, []string{"a"}, api, nil, nil)); err == nil {
+		if _, err := embeddingVectorsForTest(d.Embed(t.Context(), &name, []string{"a"}, api, nil, nil)); err == nil {
 			t.Fatal("missing key accepted")
 		}
 	}
@@ -123,14 +123,14 @@ func TestHuggingFaceConfiguredSuffixAndRegionHTTP(t *testing.T) {
 	driver := NewHuggingFaceModel(map[string]string{"default": "http://unused.invalid", "office": server.URL + "/tenant/v1/"}, URLSuffix{Chat: "custom-chat", Embedding: "custom-infer"})
 	api := &APIConfig{APIKey: stringPtr("fixture"), Region: stringPtr("office")}
 	messages := []Message{{Role: "user", Content: "q"}}
-	response, err := driver.ChatWithMessages("m", messages, api, nil, nil)
+	response, err := driver.ChatWithMessages(t.Context(), "m", messages, api, nil, nil)
 	if err != nil || response == nil || *response.Answer != "ok" {
 		t.Fatal(response, err)
 	}
-	if err := driver.ChatStreamlyWithSender("m", messages, api, nil, nil, func(c, r *string) error { return nil }); err != nil {
+	if err := driver.ChatStreamlyWithSender(t.Context(), "m", messages, api, nil, nil, func(c, r *string) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	vectors, err := embeddingVectorsForTest(driver.Embed(stringPtr("org/m"), []string{"a"}, api, nil, nil))
+	vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), stringPtr("org/m"), []string{"a"}, api, nil, nil))
 	if err != nil || !reflect.DeepEqual(vectors, [][]float64{{0, 1}}) {
 		t.Fatal(vectors, err)
 	}
@@ -138,7 +138,7 @@ func TestHuggingFaceConfiguredSuffixAndRegionHTTP(t *testing.T) {
 		t.Fatal(paths)
 	}
 	invalid := &APIConfig{APIKey: stringPtr("fixture"), Region: stringPtr("unknown")}
-	if _, err := driver.Embed(stringPtr("org/m"), []string{"a"}, invalid, nil, nil); err == nil {
+	if _, err := driver.Embed(t.Context(), stringPtr("org/m"), []string{"a"}, invalid, nil, nil); err == nil {
 		t.Fatal("unknown region fell back")
 	}
 	if len(paths) != 3 || api.Context != nil || driver.httpClient.Transport != openAIChatTransport {

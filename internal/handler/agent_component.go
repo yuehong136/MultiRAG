@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"multirag/internal/dao"
 
 	"gorm.io/gorm"
 	"multirag/internal/agent/canvas"
@@ -201,7 +202,11 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 		invokeCtx = h.agentService.WithAgentModels(invokeCtx, user.ID)
 	}
 
-	outputs, err := runtime.TrackElapsed(name, func() (map[string]any, error) { return comp.Invoke(invokeCtx, inputs) })
+	db := runtime.ComponentDB(invokeCtx)
+	if db == nil {
+		db = dao.DB
+	}
+	outputs, err := runtime.TrackElapsed(name, func() (map[string]any, error) { return comp.Invoke(invokeCtx, db, inputs) })
 	if err != nil {
 		jsonInternalError(c, err)
 		return
@@ -220,7 +225,7 @@ func mapDSLError(c *gin.Context, componentID string, err error) {
 	case errors.Is(err, dsl.ErrComponentNotFound):
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, "component not found: "+componentID)
 	case errors.Is(err, dsl.ErrMissingInputForm):
-		common.ResponseWithCodeData(c, common.CodeDataError, nil, "component has no input_form: "+componentID)
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "component has no params.inputs: "+componentID)
 	case errors.Is(err, dsl.ErrMalformedDSL):
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, "malformed dsl: "+err.Error())
 	default:

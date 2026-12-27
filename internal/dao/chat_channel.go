@@ -1,6 +1,7 @@
 package dao
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +14,7 @@ import (
 )
 
 var (
-	ErrChannelAccess = errors.New("No authorization.")
+	ErrChannelAccess = errors.New("no authorization")
 	ErrChannelConfig = errors.New("channel config must contain public settings only")
 )
 
@@ -53,7 +54,7 @@ func NewChatChannel() *ChatChannelDAO {
 	return &ChatChannelDAO{}
 }
 
-func (dao *ChatChannelDAO) Create(channel *entity.ChatChannel) error {
+func (dao *ChatChannelDAO) Create(ctx context.Context, db *gorm.DB, channel *entity.ChatChannel) error {
 	if channel == nil || channel.ID == "" || channel.TenantID == "" {
 		return fmt.Errorf("channel and tenant IDs are required")
 	}
@@ -62,7 +63,7 @@ func (dao *ChatChannelDAO) Create(channel *entity.ChatChannel) error {
 		return err
 	}
 	channel.Config = config
-	return DB.Transaction(func(tx *gorm.DB) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := dao.checkPersonalTenant(tx.Clauses(clause.Locking{Strength: "SHARE"})); err != nil {
 			return err
 		}
@@ -74,32 +75,32 @@ func (dao *ChatChannelDAO) Create(channel *entity.ChatChannel) error {
 }
 
 // GetByIDOnly is for service authorization and insert readback. It is not an access check.
-func (dao *ChatChannelDAO) GetByIDOnly(id string) (*entity.ChatChannel, error) {
-	if err := dao.checkPersonalTenant(DB); err != nil {
+func (dao *ChatChannelDAO) GetByIDOnly(ctx context.Context, db *gorm.DB, id string) (*entity.ChatChannel, error) {
+	if err := dao.checkPersonalTenant(db.WithContext(ctx)); err != nil {
 		return nil, err
 	}
 	var channel entity.ChatChannel
-	if err := DB.Where("id = ?", id).First(&channel).Error; err != nil {
+	if err := db.WithContext(ctx).Where("id = ?", id).First(&channel).Error; err != nil {
 		return nil, err
 	}
-	if err := protectChannel(DB, &channel); err != nil {
+	if err := protectChannel(db.WithContext(ctx), &channel); err != nil {
 		return nil, err
 	}
 	return &channel, nil
 }
 
-func (dao *ChatChannelDAO) GetByID(id string, tenantID string) (*entity.ChatChannel, error) {
+func (dao *ChatChannelDAO) GetByID(ctx context.Context, db *gorm.DB, id string, tenantID string) (*entity.ChatChannel, error) {
 	var channel entity.ChatChannel
-	if err := DB.Where("id = ? AND tenant_id = ?", id, tenantID).First(&channel).Error; err != nil {
+	if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenantID).First(&channel).Error; err != nil {
 		return nil, err
 	}
-	if err := protectChannel(DB, &channel); err != nil {
+	if err := protectChannel(db.WithContext(ctx), &channel); err != nil {
 		return nil, err
 	}
 	return &channel, nil
 }
 
-func (dao *ChatChannelDAO) UpdateByID(id string, tenantID string, updates map[string]any) error {
+func (dao *ChatChannelDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, tenantID string, updates map[string]any) error {
 	if len(updates) == 0 {
 		return nil
 	}
@@ -118,7 +119,7 @@ func (dao *ChatChannelDAO) UpdateByID(id string, tenantID string, updates map[st
 			return fmt.Errorf("invalid channel update field")
 		}
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		scope := tx.Model(&entity.ChatChannel{}).Where("id = ? AND tenant_id = ?", id, tenantID)
 		if err := dao.lockUnmanagedChannel(tx, id, tenantID); err != nil {
 			return err
@@ -141,8 +142,8 @@ func (dao *ChatChannelDAO) UpdateByID(id string, tenantID string, updates map[st
 	})
 }
 
-func (dao *ChatChannelDAO) DeleteByID(id string, tenantID string) error {
-	return DB.Transaction(func(tx *gorm.DB) error {
+func (dao *ChatChannelDAO) DeleteByID(ctx context.Context, db *gorm.DB, id string, tenantID string) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := dao.lockUnmanagedChannel(tx, id, tenantID); err != nil {
 			return err
 		}
@@ -150,12 +151,12 @@ func (dao *ChatChannelDAO) DeleteByID(id string, tenantID string) error {
 	})
 }
 
-func (dao *ChatChannelDAO) ListByTenantID(tenantID string) ([]*entity.ChatChannelListResponse, error) {
-	if err := dao.checkPersonalTenant(DB); err != nil {
+func (dao *ChatChannelDAO) ListByTenantID(ctx context.Context, db *gorm.DB, tenantID string) ([]*entity.ChatChannelListResponse, error) {
+	if err := dao.checkPersonalTenant(db.WithContext(ctx)); err != nil {
 		return nil, err
 	}
 	results := make([]*entity.ChatChannelListResponse, 0)
-	err := DB.Table("t_ai_chat_channels AS channel").
+	err := db.WithContext(ctx).Table("t_ai_chat_channels AS channel").
 		Select("channel.id, channel.name, channel.channel, channel.chat_id, channel.status, dialog.name AS dialog_name").
 		Joins("LEFT JOIN t_ai_dialogs AS dialog ON dialog.id = channel.chat_id AND dialog.tenant_id = channel.tenant_id AND dialog.status = '1'").
 		Where("channel.tenant_id = ?", tenantID).

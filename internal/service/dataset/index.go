@@ -40,7 +40,7 @@ import (
 	"multirag/internal/utility"
 )
 
-func (s *DatasetService) newRaptorOrGraphRagTask(tx *gorm.DB, sampleDoc *entity.Document, taskType string, taskDocID string, queueDocID string, docIDs []string) (*entity.Task, map[string]interface{}, error) {
+func (s *DatasetService) newRaptorOrGraphRagTask(ctx context.Context, tx *gorm.DB, sampleDoc *entity.Document, taskType string, taskDocID string, queueDocID string, docIDs []string) (*entity.Task, map[string]interface{}, error) {
 	if len(docIDs) == 0 {
 		docIDs = make([]string, 0)
 	}
@@ -48,7 +48,7 @@ func (s *DatasetService) newRaptorOrGraphRagTask(tx *gorm.DB, sampleDoc *entity.
 		return nil, nil, errors.New("type should be graphrag, raptor or mindmap")
 	}
 
-	chunkingConfig, err := s.documentDAO.GetChunkingConfig(tx, sampleDoc.ID)
+	chunkingConfig, err := s.documentDAO.GetChunkingConfig(ctx, tx, sampleDoc.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -188,7 +188,7 @@ func (s *DatasetService) RunIndex(ctx context.Context, userID, datasetID, indexT
 				return errors.New("GraphRAG writer is still active")
 			}
 		}
-		docs, _, err := s.documentDAO.GetByKBID(tx, kb.ID)
+		docs, _, err := s.documentDAO.GetByKBID(ctx, tx, kb.ID)
 		if err != nil {
 			return err
 		}
@@ -200,7 +200,7 @@ func (s *DatasetService) RunIndex(ctx context.Context, userID, datasetID, indexT
 		for i, doc := range docs {
 			ids[i] = doc.ID
 		}
-		task, payload, err := s.newRaptorOrGraphRagTask(tx, docs[0], kind, docs[0].ID, graphRaptorQueueDocID, ids)
+		task, payload, err := s.newRaptorOrGraphRagTask(ctx, tx, docs[0], kind, docs[0].ID, graphRaptorQueueDocID, ids)
 		if err != nil {
 			return err
 		}
@@ -238,12 +238,12 @@ func (s *DatasetService) TraceIndex(ctx context.Context, datasetID, userID, inde
 	if _, ok := indexTypeToTaskType[indexType]; !ok {
 		return nil, common.CodeDataError, fmt.Errorf("Invalid index type '%s'. Must be one of [graph raptor mindmap]", indexType)
 	}
-	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeDataError, coresvc.ErrDatasetAccessDenied
 	}
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("Database operation failed")
+		return nil, common.CodeServerError, errors.New("database operation failed")
 	}
 	id := datasetIndexTaskID(kb, indexType)
 	if id == "" {
@@ -257,7 +257,7 @@ func (s *DatasetService) TraceIndex(ctx context.Context, datasetID, userID, inde
 		return nil, common.CodeSuccess, nil
 	}
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("Database operation failed")
+		return nil, common.CodeServerError, errors.New("database operation failed")
 	}
 	return &task, common.CodeSuccess, nil
 }
@@ -300,7 +300,7 @@ func (s *DatasetService) DeleteIndex(ctx context.Context, userID, datasetID, ind
 		}
 		datasetID = strings.ReplaceAll(parsed.String(), "-", "")
 	}
-	authorized, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	authorized, err := s.kbDAO.GetReadableByID(ctx, dao.DB, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return common.CodeForbidden, coresvc.ErrDatasetAccessDenied
 	}

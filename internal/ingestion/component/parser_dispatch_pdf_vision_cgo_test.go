@@ -8,7 +8,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"gorm.io/gorm"
 	modelModule "multirag/internal/entity/models"
+
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/parser/testpdf"
 )
@@ -26,7 +28,7 @@ func TestDispatch_PDFVisionJSON_RealPDFFixture(t *testing.T) {
 	pdfVisionPromptLoader = func(name string) (string, error) {
 		return "Describe page {{ page }}.", nil
 	}
-	pdfVisionModelResolver = func(_ context.Context, tenantID string, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	pdfVisionModelResolver = func(_ context.Context, _ *gorm.DB, tenantID string, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 		if tenantID != "tenant-vision" || modelID != "CustomVLM" {
 			t.Fatalf("resolver got tenant/model %q/%q", tenantID, modelID)
 		}
@@ -34,7 +36,7 @@ func TestDispatch_PDFVisionJSON_RealPDFFixture(t *testing.T) {
 	}
 
 	var callCount atomic.Int32
-	pdfVisionChatInvoker = func(_ modelModule.ModelDriver, modelName string, messages []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
+	pdfVisionChatInvoker = func(_ context.Context, _ modelModule.ModelDriver, modelName string, messages []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
 		if modelName != "fixture-vlm" {
 			t.Fatalf("modelName = %q, want fixture-vlm", modelName)
 		}
@@ -60,7 +62,7 @@ func TestDispatch_PDFVisionJSON_RealPDFFixture(t *testing.T) {
 	setups["pdf"]["output_format"] = "json"
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    data,
 		"file_type": "pdf",
 		"name":      "Doc1.pdf",
@@ -105,7 +107,7 @@ func TestDispatch_PDFMarkdown_UsesConfiguredOutputFormat(t *testing.T) {
 	setups["pdf"]["output_format"] = "markdown"
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    data,
 		"file_type": "pdf",
 		"name":      "Doc1.pdf",
@@ -134,7 +136,7 @@ func TestDispatch_PDFPlainText_UsesConfiguredBackend(t *testing.T) {
 	setups["pdf"]["output_format"] = "json"
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    data,
 		"file_type": "pdf",
 		"name":      "Doc1.pdf",

@@ -76,7 +76,7 @@ func (h *agentWireRedisJournal) ProcessHook(next redis.ProcessHook) redis.Proces
 	return func(ctx context.Context, cmd redis.Cmder) error {
 		if cmd.Name() == "get" && len(cmd.Args()) == 2 {
 			key, _ := cmd.Args()[1].(string)
-			if matched, _ := regexp.MatchString("^agent:chat:[0-9a-f]{64}$", key); matched {
+			if matched, _ := regexp.MatchString("^(agent:chat:|agent-runtime-session:v1:)[0-9a-f]{64}$", key); matched {
 				h.mu.Lock()
 				if !h.keys[key] {
 					count, err := h.read.Exists(ctx, key).Result()
@@ -201,7 +201,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { read.Close() })
-	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.UserCanvas{}, &entity.UserCanvasVersion{}, &entity.API4Conversation{}); err != nil {
+	if err := db.AutoMigrate(&entity.Task{}, &entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.UserCanvas{}, &entity.UserCanvasVersion{}, &entity.API4Conversation{}); err != nil {
 		t.Fatal(err)
 	}
 	before := dao.DB
@@ -259,6 +259,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 	})
 	svc := service.NewAgentService()
 	router.RegisterAgentExecutionRoutes(engine.Group("/api/v1"), handler.NewAgentHandler(svc))
+	engine.POST("/api/v1/tasks/:task_id/cancel", handler.NewTaskHandler(service.NewTaskService(db, redisRead)).Cancel)
 	engine.POST("/api/v1/agentbots/:agent_id/completions", handler.NewBotHandler(service.NewBotService(svc, nil)).AgentbotCompletion)
 	web := testsupport.NewHTTP(t, engine)
 	request := func(method, path, body string) (int, []byte) {
@@ -380,7 +381,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 			}
 		}
 		for keyword, want := range map[string]int64{"中文": 2, "中文😃": 2, "50%_OFF": 1, "%": 1, "_": 1, "没有": 0} {
-			total, records, err := dao.NewChatSessionDAO().ListAgentSessions(t.Context(), dao.ListAgentSessionsParams{AgentID: id, UserID: owner, Page: 1, PageSize: 100, OrderBy: "id", Keywords: keyword})
+			total, records, err := dao.NewChatSessionDAO().ListAgentSessions(t.Context(), dao.DB, dao.ListAgentSessionsParams{AgentID: id, UserID: owner, Page: 1, PageSize: 100, OrderBy: "id", Keywords: keyword})
 			if err != nil || int64(len(records)) != want || total != want {
 				t.Fatalf("keyword %q records=%d total=%d want=%d err=%v", keyword, len(records), total, want, err)
 			}
@@ -893,8 +894,16 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 			t.Fatal("terminal resources", n, err)
 		}
 		stopped := pause(run(map[string]any{}))
-		cancelBody, _ := json.Marshal(map[string]string{"run_id": stopped.RunID})
-		expectOK("DELETE", "/run", string(cancelBody))
+		if stopped.SessionID == "" || stopped.TaskID != stopped.SessionID || stopped.TaskID == stopped.RunID {
+			t.Fatal("invalid cancellation handle")
+		}
+		if status, _ := request("DELETE", "/agents/"+id+"/run", `{"run_id":"`+stopped.RunID+`"}`); status != 404 {
+			t.Fatalf("retired route %d", status)
+		}
+		status, reply := request("POST", "/tasks/"+stopped.TaskID+"/cancel", "")
+		if status != 200 || !bytes.Contains(reply, []byte(`"code":0`)) {
+			t.Fatalf("cancel: %d %s", status, reply)
+		}
 		if size, err := redisRead.Exists(t.Context(), "agent:cp:"+stopped.RunID).Result(); err != nil || size != 0 {
 			t.Fatal("stopped checkpoint", err)
 		}
@@ -931,7 +940,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 				if err := json.Unmarshal([]byte(payload), &event); err != nil {
 					t.Fatal(err)
 				}
-				if event.SessionID != sessionID || event.TaskID != event.RunID || event.MessageID == "" || event.CreatedAt <= 0 || (len(events) > 0 && event.MessageID != events[0].MessageID) {
+				if event.SessionID != sessionID || event.TaskID != sessionID || event.TaskID == event.RunID || event.MessageID == "" || event.CreatedAt <= 0 || (len(events) > 0 && event.MessageID != events[0].MessageID) {
 					t.Fatalf("chat frame identity: %+v", event)
 				}
 				events = append(events, event)

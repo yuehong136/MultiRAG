@@ -44,6 +44,19 @@ var (
 	}
 )
 
+// ListDatasetFilters counts all readable datasets, independent of the active page.
+func (s *DatasetService) ListDatasetFilters(ctx context.Context, userID string) (map[string]any, error) {
+	owners, err := s.kbDAO.GetOwnerFilter(ctx, dao.DB, userID)
+	if err != nil {
+		return nil, err
+	}
+	var total int64
+	for _, owner := range owners {
+		total += owner.Count
+	}
+	return map[string]any{"filter": map[string]any{"owner": owners}, "total": total}, nil
+}
+
 // ListDatasets lists datasets with pagination and filtering.
 func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page, pageSize int, orderby string, desc bool, keywords string, ownerIDs []string, parserID, userID string, includeParsingStatus bool) ([]map[string]interface{}, int64, common.ErrorCode, error) {
 	id = strings.TrimSpace(id)
@@ -54,23 +67,23 @@ func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 		}
 		id = normalizedID
 
-		kbs, err := s.kbDAO.GetKBByIDAndUserID(id, userID)
+		kbs, err := s.kbDAO.GetKBByIDAndUserID(ctx, dao.DB, id, userID)
 		if err != nil {
-			return nil, 0, common.CodeServerError, errors.New("Database operation failed")
+			return nil, 0, common.CodeServerError, errors.New("database operation failed")
 		}
 		if len(kbs) == 0 {
-			return nil, 0, common.CodeDataError, fmt.Errorf("User '%s' lacks permission for dataset '%s'", userID, id)
+			return nil, 0, common.CodeDataError, fmt.Errorf("user '%s' lacks permission for dataset '%s'", userID, id)
 		}
 	}
 
 	name = strings.TrimSpace(name)
 	if name != "" {
-		kbs, err := s.kbDAO.GetKBByNameAndUserID(name, userID)
+		kbs, err := s.kbDAO.GetKBByNameAndUserID(ctx, dao.DB, name, userID)
 		if err != nil {
-			return nil, 0, common.CodeServerError, errors.New("Database operation failed")
+			return nil, 0, common.CodeServerError, errors.New("database operation failed")
 		}
 		if len(kbs) == 0 {
-			return nil, 0, common.CodeDataError, fmt.Errorf("User '%s' lacks permission for dataset '%s'", userID, name)
+			return nil, 0, common.CodeDataError, fmt.Errorf("user '%s' lacks permission for dataset '%s'", userID, name)
 		}
 	}
 
@@ -97,22 +110,23 @@ func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 			tenantIDs = append(tenantIDs, ownerID)
 		}
 	}
-	if len(tenantIDs) == 0 {
-		joinedTenants, err := s.tenantDAO.GetJoinedTenantsByUserID(userID)
-		if err != nil {
-			return nil, 0, common.CodeServerError, errors.New("Database operation failed")
-		}
-		for _, joinedTenant := range joinedTenants {
-			if joinedTenant == nil || joinedTenant.TenantID == "" {
-				continue
-			}
-			tenantIDs = append(tenantIDs, joinedTenant.TenantID)
-		}
+
+	kbs, total, err := s.kbDAO.GetByTenantIDs(ctx, dao.DB, tenantIDs, userID, page, pageSize, orderby, desc, id, name, keywords, parserID)
+	if err != nil {
+		return nil, 0, common.CodeServerError, errors.New("database operation failed")
 	}
 
-	kbs, total, err := s.kbDAO.GetByTenantIDs(ctx, tenantIDs, userID, page, pageSize, orderby, desc, id, name, keywords, parserID)
+	modelIDs := make([]string, 0, len(kbs))
+	for _, kb := range kbs {
+		if kb != nil && kb.TenantID == userID {
+			if key, ok := coresvc.ModelLabelID(kb.TenantEmbdID, kb.EmbdID); ok {
+				modelIDs = append(modelIDs, key)
+			}
+		}
+	}
+	labels, err := dao.NewTenantModelDAO().ModelLabels(ctx, dao.DB, userID, modelIDs)
 	if err != nil {
-		return nil, 0, common.CodeServerError, errors.New("Database operation failed")
+		return nil, 0, common.CodeServerError, errors.New("database operation failed")
 	}
 
 	var statusByKB map[string]map[string]int64
@@ -123,9 +137,9 @@ func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 				ids = append(ids, kb.ID)
 			}
 		}
-		statusByKB, err = s.documentDAO.GetParsingStatusByKBIDs(ctx, ids)
+		statusByKB, err = s.documentDAO.GetParsingStatusByKBIDs(ctx, dao.DB, ids)
 		if err != nil {
-			return nil, 0, common.CodeServerError, errors.New("Database operation failed")
+			return nil, 0, common.CodeServerError, errors.New("database operation failed")
 		}
 	}
 	data := make([]map[string]interface{}, 0, len(kbs))
@@ -134,6 +148,13 @@ func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 			continue
 		}
 		item := datasetListItemToMap(kb)
+		if kb.TenantID == userID {
+			display := coresvc.ResolveTenantModelDisplayName(kb.TenantEmbdID, kb.EmbdID, entity.ModelTypeEmbedding, labels)
+			item["embedding_model"] = display
+			if binding, ok := coresvc.ModelLabelID(kb.TenantEmbdID, kb.EmbdID); ok && (kb.TenantEmbdID != nil || display != kb.EmbdID) {
+				item["tenant_embd_id"] = binding
+			}
+		}
 		for key, count := range statusByKB[kb.ID] {
 			item[key] = count
 		}
@@ -144,20 +165,20 @@ func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 }
 
 // CreateDataset creates a new dataset.
-func (s *DatasetService) CreateDataset(req *coresvc.CreateDatasetRequest, tenantID string) (map[string]interface{}, common.ErrorCode, error) {
+func (s *DatasetService) CreateDataset(ctx context.Context, req *coresvc.CreateDatasetRequest, tenantID string) (map[string]interface{}, common.ErrorCode, error) {
 	if !common.IsValidString(req.Name) {
 		return nil, common.CodeDataError, errors.New("Dataset name must be string.")
 	}
 
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		return nil, common.CodeDataError, errors.New("Dataset name can't be empty.")
+		return nil, common.CodeDataError, errors.New("dataset name can't be empty")
 	}
 	if len(name) > entity.DatasetNameLimit {
 		return nil, common.CodeDataError, fmt.Errorf("Dataset name length is %d which is large than %d", len(name), entity.DatasetNameLimit)
 	}
 
-	tenant, err := s.tenantDAO.GetByID(tenantID)
+	tenant, err := s.tenantDAO.GetByID(ctx, dao.DB, tenantID)
 	if err != nil || tenant == nil {
 		return nil, common.CodeDataError, errors.New("Tenant not found.")
 	}
@@ -211,7 +232,7 @@ func (s *DatasetService) CreateDataset(req *coresvc.CreateDatasetRequest, tenant
 			}
 			nameValue = strings.TrimSpace(nameValue)
 			if nameValue == "" {
-				return nil, common.CodeDataError, errors.New("Dataset name can't be empty.")
+				return nil, common.CodeDataError, errors.New("dataset name can't be empty")
 			}
 			if len(nameValue) > entity.DatasetNameLimit {
 				return nil, common.CodeDataError, fmt.Errorf("Dataset name length is %d which is large than %d", len(nameValue), entity.DatasetNameLimit)
@@ -332,7 +353,7 @@ func (s *DatasetService) CreateDataset(req *coresvc.CreateDatasetRequest, tenant
 		}
 	}
 	if embeddingModel != "" {
-		registeredID, err := coresvc.NewModelProviderService().DatasetEmbeddingID(tenantID, embeddingModel)
+		registeredID, err := coresvc.NewModelProviderService().DatasetEmbeddingID(ctx, tenantID, embeddingModel)
 		if err != nil {
 			return nil, common.CodeDataError, fmt.Errorf("Unauthorized model: <%s>", embeddingModel)
 		}
@@ -347,9 +368,9 @@ func (s *DatasetService) CreateDataset(req *coresvc.CreateDatasetRequest, tenant
 	kbID := utility.GenerateToken()
 
 	status := string(entity.StatusValid)
-	existing, err := s.kbDAO.GetByName(name, tenantID)
+	existing, err := s.kbDAO.GetByName(ctx, dao.DB, name, tenantID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, common.CodeServerError, errors.New("Database operation failed")
+		return nil, common.CodeServerError, errors.New("database operation failed")
 	}
 	if existing != nil {
 		return nil, common.CodeDataError, fmt.Errorf("Dataset name '%s' already exists", name)
@@ -380,7 +401,7 @@ func (s *DatasetService) CreateDataset(req *coresvc.CreateDatasetRequest, tenant
 	}
 
 	if pipelineID != nil {
-		err = dao.DB.Transaction(func(tx *gorm.DB) error {
+		err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			defaults, err := datasetPipelineDefaults(tx, tenantID, *pipelineID, parserConfig)
 			if err != nil {
 				return err
@@ -393,7 +414,7 @@ func (s *DatasetService) CreateDataset(req *coresvc.CreateDatasetRequest, tenant
 			return tx.Create(kb).Error
 		})
 	} else {
-		err = s.kbDAO.Create(kb)
+		err = s.kbDAO.Create(ctx, dao.DB, kb)
 	}
 	if errors.Is(err, docsvc.ErrPipelineUnavailable) || errors.Is(err, errDatasetParserConfig) {
 		return nil, common.CodeDataError, err
@@ -402,14 +423,14 @@ func (s *DatasetService) CreateDataset(req *coresvc.CreateDatasetRequest, tenant
 		// GORM can discard the constraint name. Don't label an unrelated
 		// unique violation (e.g. the primary key) as a duplicate name.
 		if dao.IsDuplicateKeyErr(err) {
-			if conflict, lookupErr := s.kbDAO.GetByName(name, tenantID); lookupErr == nil && conflict != nil {
+			if conflict, lookupErr := s.kbDAO.GetByName(ctx, dao.DB, name, tenantID); lookupErr == nil && conflict != nil {
 				return nil, common.CodeDataError, fmt.Errorf("Dataset name '%s' already exists", name)
 			}
 		}
 		return nil, common.CodeServerError, errors.New("Failed to save dataset")
 	}
 
-	createdKB, err := s.kbDAO.GetByID(kbID)
+	createdKB, err := s.kbDAO.GetByID(ctx, dao.DB, kbID)
 	if err != nil || createdKB == nil {
 		return nil, common.CodeServerError, errors.New("Dataset created failed")
 	}
@@ -418,7 +439,7 @@ func (s *DatasetService) CreateDataset(req *coresvc.CreateDatasetRequest, tenant
 }
 
 // DeleteDatasets deletes multiple datasets.
-func (s *DatasetService) DeleteDatasets(ids []string, deleteAll bool, tenantID string) (map[string]interface{}, common.ErrorCode, error) {
+func (s *DatasetService) DeleteDatasets(ctx context.Context, ids []string, deleteAll bool, tenantID string) (map[string]interface{}, common.ErrorCode, error) {
 	normalizedIDs := make([]string, 0, len(ids))
 	seenIDs := make(map[string]struct{}, len(ids))
 
@@ -440,9 +461,9 @@ func (s *DatasetService) DeleteDatasets(ids []string, deleteAll bool, tenantID s
 			return map[string]interface{}{"success_count": 0}, common.CodeSuccess, nil
 		}
 
-		kbs, err := s.kbDAO.Query(map[string]interface{}{"tenant_id": tenantID})
+		kbs, err := s.kbDAO.Query(ctx, dao.DB, map[string]interface{}{"tenant_id": tenantID})
 		if err != nil {
-			return nil, common.CodeServerError, errors.New("Database operation failed")
+			return nil, common.CodeServerError, errors.New("database operation failed")
 		}
 		for _, kb := range kbs {
 			normalizedIDs = append(normalizedIDs, kb.ID)
@@ -452,7 +473,7 @@ func (s *DatasetService) DeleteDatasets(ids []string, deleteAll bool, tenantID s
 	kbs := make([]*entity.Knowledgebase, 0, len(normalizedIDs))
 	unauthorizedIDs := make([]string, 0)
 	for _, id := range normalizedIDs {
-		kb, err := s.kbDAO.GetByIDAndTenantID(id, tenantID)
+		kb, err := s.kbDAO.GetByIDAndTenantID(ctx, dao.DB, id, tenantID)
 		if err != nil || kb == nil {
 			unauthorizedIDs = append(unauthorizedIDs, id)
 			continue
@@ -466,7 +487,7 @@ func (s *DatasetService) DeleteDatasets(ids []string, deleteAll bool, tenantID s
 	errorsList := make([]string, 0)
 	successCount := 0
 	for _, kb := range kbs {
-		if err := s.deleteDataset(tenantID, kb); err != nil {
+		if err := s.deleteDataset(ctx, tenantID, kb); err != nil {
 			errorsList = append(errorsList, err.Error())
 			continue
 		}
@@ -503,28 +524,28 @@ func (s *DatasetService) GetDataset(ctx context.Context, datasetID, userID strin
 	if err != nil {
 		return nil, common.CodeDataError, err
 	}
-	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeForbidden, coresvc.ErrDatasetAccessDenied
 	}
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("Database operation failed")
+		return nil, common.CodeServerError, errors.New("database operation failed")
 	}
-	size, err := s.documentDAO.SumSizeByDatasetID(ctx, datasetID)
+	size, err := s.documentDAO.SumSizeByDatasetID(ctx, dao.DB, datasetID)
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("Database operation failed")
+		return nil, common.CodeServerError, errors.New("database operation failed")
 	}
-	connectors, err := s.connectorDAO.ListByDatasetID(ctx, datasetID, kb.TenantID)
+	connectors, err := s.connectorDAO.ListByDatasetID(ctx, dao.DB, datasetID, kb.TenantID)
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("Database operation failed")
+		return nil, common.CodeServerError, errors.New("database operation failed")
 	}
 	data := datasetToMap(kb)
 	data["size"], data["connectors"] = size, datasetConnectorsOrEmpty(connectors)
 	return data, common.CodeSuccess, nil
 }
 
-func (s *DatasetService) deleteDataset(tenantID string, kb *entity.Knowledgebase) error {
-	return dao.DB.Transaction(func(tx *gorm.DB) error {
+func (s *DatasetService) deleteDataset(ctx context.Context, tenantID string, kb *entity.Knowledgebase) error {
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, id := range []*string{kb.GraphragTaskID, kb.RaptorTaskID, kb.MindmapTaskID, kb.ArtifactTaskID, kb.SkillTaskID} {
 			if id != nil && *id != "" {
 				// Tasks attached to this dataset's documents are removed below.

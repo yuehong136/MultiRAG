@@ -36,7 +36,10 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
 	modelModule "multirag/internal/entity/models"
+
+	"multirag/internal/entity"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/utility"
 )
@@ -58,7 +61,7 @@ func TestDispatch_OutputFormatValidation_Allowed(t *testing.T) {
 	// Defaults already include markdown → {text, json}.
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("# Title\n\nbody\n"),
 		"doc_id":    "doc.md",
 		"file_type": "md",
@@ -112,7 +115,7 @@ func TestDispatch_OutputFormatValidation_Rejection(t *testing.T) {
 	// returns a FileType whose string form matches the setup key.
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("# Title\n"),
 		"file_type": "md",
 	})
@@ -138,7 +141,7 @@ func TestDispatch_TextPageMode_NoFileType(t *testing.T) {
 	setups := defaultSetups()
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary": []byte("plain content\n"),
 		"doc_id": "unknown",
 	})
@@ -163,7 +166,7 @@ func TestDispatch_SupportedFamilyFailure_HardErrors(t *testing.T) {
 	setups := defaultSetups()
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("PDF payload as bytes (not a real PDF — stub test)\n"),
 		"file_type": "pdf",
 	})
@@ -272,6 +275,9 @@ func TestResolveOutputFormat_DefaultsAndWhitelist(t *testing.T) {
 			want:   "text",
 		},
 		{
+			name: "audio defaults to structured transcription", setups: map[string]schema.ParserSetup{"audio": {}}, family: "audio", want: "json",
+		},
+		{
 			name:    "pdf asking for html (not allowed) → reject",
 			setups:  map[string]schema.ParserSetup{"pdf": {"output_format": "html"}},
 			family:  "pdf",
@@ -305,6 +311,7 @@ func TestResolveOutputFormat_DefaultsAndWhitelist(t *testing.T) {
 
 func TestConfigureParserFromSetups_UsesPythonFamilySetup(t *testing.T) {
 	setups := defaultSetups()
+	setups["pdf"]["pages"] = [][]int{{1, 2}, {4, 4}}
 	got := &captureSetupConfigurer{}
 
 	configureParserFromSetups(got, utility.FileTypePDF, setups)
@@ -321,7 +328,7 @@ func TestDispatch_PDFUnsupportedParseMethod_HardErrors(t *testing.T) {
 	setups["pdf"]["parse_method"] = "CustomVLM"
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "bad.pdf",
@@ -334,7 +341,7 @@ func TestDispatch_PDFUnsupportedParseMethod_HardErrors(t *testing.T) {
 	}
 }
 
-func renderTestVisionPages(_ context.Context, _ []byte, visit func(pdfVisionPage) error) error {
+func renderTestVisionPages(_ context.Context, _ []byte, _ [][]int, visit func(pdfVisionPage) error) error {
 	for _, page := range []pdfVisionPage{
 		{PageNumber: 1, WidthPts: 100, HeightPts: 200, ImageURL: "data:image/png;base64,aaa"},
 		{PageNumber: 2, WidthPts: 120, HeightPts: 240, ImageURL: "data:image/png;base64,bbb"},
@@ -366,13 +373,13 @@ func TestDispatch_PDFVisionJSON_UsesTenantAwareModel(t *testing.T) {
 		return "Describe page {{ page }}.", nil
 	}
 	pdfVisionPageRenderer = renderTestVisionPages
-	pdfVisionModelResolver = func(_ context.Context, tenantID string, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	pdfVisionModelResolver = func(_ context.Context, _ *gorm.DB, tenantID string, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 		if tenantID != "tenant-1" || modelID != "CustomVLM" {
 			return nil, "", nil, fmt.Errorf("resolver got tenant/model %q/%q", tenantID, modelID)
 		}
 		return nil, "resolved-vlm", nil, nil
 	}
-	pdfVisionChatInvoker = func(_ modelModule.ModelDriver, modelName string, messages []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
+	pdfVisionChatInvoker = func(_ context.Context, _ modelModule.ModelDriver, modelName string, messages []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
 		if modelName != "resolved-vlm" {
 			return nil, fmt.Errorf("modelName = %q, want resolved-vlm", modelName)
 		}
@@ -399,7 +406,7 @@ func TestDispatch_PDFVisionJSON_UsesTenantAwareModel(t *testing.T) {
 	setups["pdf"]["output_format"] = "json"
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "vision.pdf",
@@ -441,11 +448,11 @@ func TestDispatch_PDFVisionJSON_PreservesEmptyPages(t *testing.T) {
 
 	pdfVisionPromptLoader = func(string) (string, error) { return "Describe page {{ page }}.", nil }
 	pdfVisionPageRenderer = renderTestVisionPages
-	pdfVisionModelResolver = func(context.Context, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	pdfVisionModelResolver = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 		return nil, "resolved-vlm", nil, nil
 	}
 	call := 0
-	pdfVisionChatInvoker = func(_ modelModule.ModelDriver, _ string, _ []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
+	pdfVisionChatInvoker = func(_ context.Context, _ modelModule.ModelDriver, _ string, _ []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
 		call++
 		answer := ""
 		if call == 1 {
@@ -460,7 +467,7 @@ func TestDispatch_PDFVisionJSON_PreservesEmptyPages(t *testing.T) {
 	setups["pdf"]["output_format"] = "json"
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "vision.pdf",
@@ -500,7 +507,7 @@ func TestDispatch_PDFMinerUMarkdown_UsesConfiguredBackend(t *testing.T) {
 	setups["pdf"]["mineru_apiserver"] = server.URL
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "sample.pdf",
@@ -540,7 +547,7 @@ func TestDispatch_PDFPaddleOCRMarkdown_UsesConfiguredBackend(t *testing.T) {
 	setups["pdf"]["paddleocr_api_key"] = "paddle-secret"
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "sample.pdf",
@@ -589,7 +596,7 @@ func TestDispatch_PDFDoclingMarkdown_UsesConfiguredBackend(t *testing.T) {
 	setups["pdf"]["docling_api_key"] = "doc-secret"
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "sample.pdf",
@@ -627,7 +634,7 @@ func TestDispatch_PDFOpenDataLoaderMarkdown_UsesConfiguredBackend(t *testing.T) 
 	setups["pdf"]["opendataloader_apiserver"] = server.URL
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "sample.pdf",
@@ -661,7 +668,7 @@ func TestDispatch_PDFSoMarkMarkdown_UsesConfiguredBackend(t *testing.T) {
 	setups["pdf"]["somark_base_url"] = server.URL
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "sample.pdf",
@@ -697,7 +704,7 @@ func TestDispatch_PDFTCADPMarkdown_UsesConfiguredBackend(t *testing.T) {
 	setups["pdf"]["tcadp_apiserver"] = server.URL
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "sample.pdf",
@@ -728,7 +735,7 @@ func tcadpZipFixtureForComponent(t *testing.T) []byte {
 func TestDispatch_InvalidBinaryFails(t *testing.T) {
 	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
 	for _, format := range []string{"pdf", "docx", "pptx", "xlsx"} {
-		out, err := c.Invoke(context.Background(), map[string]any{"binary": []byte("invalid file"), "file_type": format})
+		out, err := c.Invoke(context.Background(), nil, map[string]any{"binary": []byte("invalid file"), "file_type": format})
 		if err == nil || out != nil {
 			t.Errorf("%s: invalid data accepted: %#v", format, out)
 		}
@@ -740,7 +747,7 @@ func TestDispatch_PDFScopedCredentialsCannotOverrideWorker(t *testing.T) {
 	for _, key := range []string{"docling_server_url", "somark_api_key", "paddleocr_base_url", "tcadp_apiserver", "opendataloader_api_key", "mineru_apiserver"} {
 		setups := defaultSetups()
 		setups["pdf"][key] = "untrusted"
-		if _, handled, err := maybeDispatchPDFVision(ctx, utility.FileTypePDF, "sample.pdf", nil, nil, setups); err == nil || !handled || strings.Contains(err.Error(), "untrusted") {
+		if _, handled, err := maybeDispatchPDFVision(ctx, nil, utility.FileTypePDF, "sample.pdf", nil, nil, setups); err == nil || !handled || strings.Contains(err.Error(), "untrusted") {
 			t.Fatalf("%s override not rejected cleanly: %v", key, err)
 		}
 	}
@@ -752,11 +759,11 @@ func TestDispatch_PDFVisionNoPartialOutputOnFailure(t *testing.T) {
 		pdfVisionPageRenderer, pdfVisionModelResolver, pdfVisionChatInvoker = oldRenderer, oldResolver, oldInvoker
 	})
 	pdfVisionPageRenderer = renderTestVisionPages
-	pdfVisionModelResolver = func(context.Context, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	pdfVisionModelResolver = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 		return nil, "vision", nil, nil
 	}
 	calls := 0
-	pdfVisionChatInvoker = func(modelModule.ModelDriver, string, []modelModule.Message, *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
+	pdfVisionChatInvoker = func(context.Context, modelModule.ModelDriver, string, []modelModule.Message, *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
 		calls++
 		text := "page one"
 		if calls == 2 {
@@ -764,7 +771,7 @@ func TestDispatch_PDFVisionNoPartialOutputOnFailure(t *testing.T) {
 		}
 		return &modelModule.ChatResponse{Answer: &text}, nil
 	}
-	result, err := dispatchPDFVision(t.Context(), "sample.pdf", nil, "tenant", "vision", schema.ParserSetup{"output_format": "markdown"})
+	result, err := dispatchPDFVision(t.Context(), nil, "sample.pdf", nil, "tenant", "vision", schema.ParserSetup{"output_format": "markdown"})
 	if err == nil || result.Markdown != "" || result.JSON != nil || calls != 2 {
 		t.Fatalf("partial result after model failure: %v, %v", result, err)
 	}
@@ -802,7 +809,7 @@ func TestDispatchDOCXSections(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		return c.Invoke(ctx, inputs)
+		return c.Invoke(ctx, nil, inputs)
 	}
 	out, err := invoke(nil)
 	if err != nil || out["output_format"] != "json" || out["markdown"] != nil {
@@ -832,5 +839,161 @@ func TestDispatchDOCXSections(t *testing.T) {
 	}
 	if out, err = invoke(map[string]any{"docx": map[string]any{"output_format": "html"}}); err == nil || out != nil {
 		t.Error("unsupported output accepted")
+	}
+}
+
+func TestDispatchMediaFamilySettings(t *testing.T) {
+	for _, tc := range []struct {
+		kind                  utility.FileType
+		family, alias, suffix string
+	}{
+		{utility.FileTypeVISUAL, "image", "picture", "apng"},
+		{utility.FileTypeAURAL, "audio", "aural", "opus"},
+		{utility.FileTypeVIDEO, "video", "video", "mov"},
+		{utility.FileTypeEMAIL, "email", "email", "msg"},
+	} {
+		t.Run(tc.family, func(t *testing.T) {
+			params := map[string]any{
+				"image": map[string]any{"lang": "zh"},
+				"audio": map[string]any{"vlm": map[string]any{"llm_id": "speech"}},
+				"email": map[string]any{"fields": []string{"body"}},
+				"video": map[string]any{"prompt": "describe"},
+			}
+			target := params[tc.family].(map[string]any)
+			target["suffix"] = []string{tc.suffix}
+			target["output_format"] = "bad"
+			params["allowed_output_format"] = map[string]any{tc.family: []any{"text", "json"}}
+			instance, err := NewParserComponent(params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parser := instance.(*ParserComponent)
+			if family := pythonFamilyName(string(tc.kind)); family != tc.family {
+				t.Fatalf("unexpected family %q", family)
+			}
+			if _, ok := (schema.ParserParam{}).Defaults().AllowedOutputFormat[tc.family]; !ok {
+				t.Fatal("missing default format policy")
+			}
+			for _, input := range []map[string]any{
+				{"name": "sample." + tc.suffix},
+				{"name": "sample.pdf", "file_type": tc.alias},
+				{"name": "sample.pdf", "file_type": string(tc.kind)},
+				{"name": "sample.txt", "file": map[string]any{"name": "sample." + tc.suffix}},
+			} {
+				ft := resolveParserFileType(input, "", parser.Setups)
+				if ft != tc.kind {
+					t.Fatalf("%v selected %v", input, ft)
+				}
+				var receiver captureSetupConfigurer
+				configureParserFromSetups(&receiver, ft, parser.Setups)
+				for key, value := range target {
+					if !reflect.DeepEqual(receiver.setup[key], value) {
+						t.Fatalf("%s: wrong setup %v", key, receiver.setup)
+					}
+				}
+				input["binary"] = []byte("content")
+				if out, err := parser.Invoke(t.Context(), nil, input); err == nil || out != nil || !strings.Contains(err.Error(), "output_format") || !strings.Contains(err.Error(), tc.family) {
+					t.Fatalf("family policy not applied before dispatch: %v %v", out, err)
+				}
+			}
+		})
+	}
+}
+
+func TestDispatchHTMLAndMarkdownParserSettings(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		for _, family := range []string{"html", "markdown"} {
+			name, source := "doc.html", `<html><head><title>hidden</title></head><body><div role="banner">Logo</div><h1>目录</h1><p>第一章简介</p><p>第二章大纲</p><h1>第一章简介</h1>正文<footer>Copyright</footer></body></html>`
+			if family == "markdown" {
+				name, source = "doc.md", "| Key | Value |\n| --- | --- |\n| alpha | beta |\n\n![x](data:image/png;base64,YWJj)"
+			}
+			c, err := NewParserComponent(map[string]any{family: map[string]any{"remove_header_footer": on, "remove_toc": on, "flatten_media_to_text": on, "output_format": "json"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := c.Invoke(t.Context(), nil, map[string]any{"name": name, "binary": []byte(source)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			items := out["json"].([]map[string]any)
+			if family == "html" {
+				if on && (len(items) != 2 || items[0]["ck_type"] != "heading" || items[0]["text"] != "第一章简介" || items[1]["text"] != "正文") || !on && (len(items) != 7 || items[0]["text"] != "Logo" || items[6]["text"] != "Copyright") {
+					t.Errorf("html on=%v: %#v", on, items)
+				}
+			} else {
+				table, image := "table", "image"
+				if on {
+					table, image = "text", "text"
+				}
+				if len(items) != 2 || items[0]["doc_type_kwd"] != table || items[1]["doc_type_kwd"] != image || items[1]["image"] != "YWJj" {
+					t.Errorf("markdown on=%v: %#v", on, items)
+				}
+			}
+		}
+	}
+}
+
+func TestDispatchSlidesRejectsTaskCredentials(t *testing.T) {
+	t.Setenv("TCADP_APISERVER", "")
+	db := documentComponentDB(t, "")
+	for _, q := range []string{
+		"CREATE TABLE t_ai_knowledgebases(id text, tenant_id text, permission text, created_by text, status text)",
+		"INSERT INTO t_ai_knowledgebases VALUES('kb','tenant','team','owner','1')",
+		"CREATE TABLE t_ai_tenants(id text,status text)",
+		"INSERT INTO t_ai_tenants VALUES('tenant','1')",
+		"CREATE TABLE t_ai_user_tenants(tenant_id text,user_id text,status text,role text)",
+		"INSERT INTO t_ai_user_tenants VALUES('tenant','reader','1','normal')",
+	} {
+		if err := db.Exec(q).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := withMemoryStorage(t)
+	ctx := WithTaskDocument(t.Context(), "reader", "kb", "doc", nil)
+	docID, fallback, status := "doc", "fallback", "1"
+	if err := db.Create(&entity.Document{ID: docID, KbID: "kb", Location: &fallback, Status: &status, ParserConfig: entity.JSONMap{}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put("kb", fallback, []byte("previous")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, field := range []string{"tcadp_apiserver", "tcadp_api_key"} {
+		instance, err := NewParserComponent(map[string]any{"slides": map[string]any{"parse_method": "tcadp parser", field: "untrusted", "output_format": "json"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"deck.ppt", "deck.pptx"} {
+			_, err := instance.Invoke(ctx, db, map[string]any{"doc_id": docID, "name": name})
+			if err == nil || !strings.Contains(err.Error(), "scoped slides") || strings.Contains(err.Error(), "untrusted") {
+				t.Fatalf("%s %s: %v", name, field, err)
+			}
+		}
+	}
+}
+
+func TestDispatchSlidesTCADP(t *testing.T) {
+	body := tcadpZipFixtureForComponent(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			fmt.Fprintf(w, "{\"DocumentRecognizeResultUrl\":\"http://%s/zip\"}", r.Host)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	c, err := NewParserComponent(map[string]any{"slides": map[string]any{"output_format": "json", "parse_method": "tcadp parser", "tcadp_apiserver": server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"deck.ppt", "deck.pptx"} {
+		got, err := c.Invoke(t.Context(), nil, map[string]any{"name": name, "file_type": "slides", "binary": []byte("document")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, _ := got["json"].([]map[string]any)
+		if len(rows) != 1 || rows[0]["text"] != "Hello TCADP" || rows[0]["positions"] != nil {
+			t.Fatalf("%s: %#v", name, got)
+		}
 	}
 }

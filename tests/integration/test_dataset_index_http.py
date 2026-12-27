@@ -158,7 +158,7 @@ def test_legacy_run_trace_matches_canonical_task_and_denies_foreign_before_reads
                     statements.clear()
                     response = request_api(env, method, base + "/" + suffix + legacy_name, credential=foreign)
                     assert response.status_code == 200 and response.json()["code"] != 0, response.text
-                    assert response.json()["message"] == "No authorization." and not response.json().get("data")
+                    assert response.json()["message"] == "no authorization" and not response.json().get("data")
                     assert statements and not any(Task.__tablename__ in sql or Document.__tablename__ in sql for sql in statements), statements
             finally:
                 sa.event.remove(sa.engine.Engine, "before_cursor_execute", capture)
@@ -268,7 +268,7 @@ def test_index_rejections_do_not_write(index_api: dict[str, Any]) -> None:
             response = request_api(env, method, path, credential=credential, params={"type": "GRAPH"})
             assert response.status_code == expected_status
             if expected_status == 200:
-                assert response.json()["code"] != 0 and response.json()["message"] == "No authorization."
+                assert response.json()["code"] != 0 and response.json()["message"] == "no authorization"
     assert sql_state(env) == before_sql and task_state(env) == before_tasks and native_state(env) == before_native
     assert not env["redis"].exists(env["queue"])
 

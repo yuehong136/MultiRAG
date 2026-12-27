@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"github.com/gin-gonic/gin"
@@ -12,23 +13,33 @@ import (
 	"multirag/internal/testsupport/scratch"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
 type inventoryProbe struct {
 	models.ModelDriver
-	calls int
+	calls atomic.Int32
 }
 
 func (p *inventoryProbe) CreateModelDriver(string, map[string]string, models.URLSuffix) (models.ModelDriver, error) {
 	return p, nil
 }
-func (p *inventoryProbe) CheckConnection(api *models.APIConfig) error {
-	p.calls++
-	if *api.APIKey != "private-key" {
-		return errors.New("unexpected key")
+func (p *inventoryProbe) ChatWithMessages(ctx context.Context, name string, _ []models.Message, api *models.APIConfig, chat *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
+	p.calls.Add(1)
+	if *api.APIKey != "private-key" || name != "dual" || chat.Vision == nil || !*chat.Vision {
+		return nil, errors.New("unexpected vision request")
 	}
-	return nil
+	text := "ok"
+	return &models.ChatResponse{Answer: &text}, nil
+}
+
+func (p *inventoryProbe) AudioSpeech(ctx context.Context, name *string, _ string, api *models.APIConfig, _ *models.TTSConfig, _ *common.ModelUsage) (*models.TTSResponse, error) {
+	p.calls.Add(1)
+	if *api.APIKey != "private-key" || *name != "retire" {
+		return nil, errors.New("unexpected speech request")
+	}
+	return &models.TTSResponse{Audio: []byte("fixture"), Format: "mp3"}, nil
 }
 
 func TestInstanceInventoryScratch(t *testing.T) {
@@ -50,6 +61,21 @@ func TestInstanceInventoryScratch(t *testing.T) {
 	}
 	probe := &inventoryProbe{}
 	svc := service.NewModelProviderServiceWithCatalog(&models.ProviderManager{Providers: []models.Provider{{Name: "OpenAI", URL: map[string]string{"default": "https://example.invalid"}}}}, probe)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := svc.ListProvidersOfTenant(canceled, "owner"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled inventory: %v", err)
+	}
+	if _, err := svc.AddModelProvider(canceled, "OpenAI", "owner"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled registration: %v", err)
+	}
+	if _, err := svc.DeleteModelProvider(canceled, "owner", "OpenAI"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled deletion: %v", err)
+	}
+	var retained int
+	if err := f.Read.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM tenant_model_provider WHERE id='provider'").Scan(&retained); err != nil || retained != 1 {
+		t.Fatalf("provider after cancellation: %d, %v", retained, err)
+	}
 	h := NewProviderHandler(nil, svc)
 	app := gin.New()
 	app.Use(func(c *gin.Context) { c.Set("user", &entity.User{ID: c.GetHeader("Actor")}); c.Next() })
@@ -78,14 +104,14 @@ func TestInstanceInventoryScratch(t *testing.T) {
 	if err := f.DB.Take(&instance).Error; err != nil || instance.Status != "inactive" {
 		t.Fatal("draft was active or missing", err)
 	}
-	rows, _, err := svc.ListProvidersOfTenant("owner")
+	rows, _, err := svc.ListProvidersOfTenant(t.Context(), "owner")
 	if err != nil || len(rows) != 1 || rows[0]["has_instance"] != true {
 		t.Fatal("draft presence", err)
 	}
 	const inventory = `"model_info":[{"model_name":"dual","model_type":["vision","asr"],"max_tokens":20,"extra":{"thinking":true}},{"model_name":"retire","model_type":["tts"],"max_tokens":0}]`
 	call("foreign", "/"+instance.ID, `{"api_key":"private-key",`+inventory+"}", false)
 	call("owner", "/"+instance.ID, `{"api_key":"private-key",`+inventory+"}", true)
-	if probe.calls != 1 {
+	if probe.calls.Load() != 2 {
 		t.Fatal("verification was not owner scoped")
 	}
 	var id string
@@ -99,7 +125,7 @@ func TestInstanceInventoryScratch(t *testing.T) {
 		t.Fatal(err)
 	}
 	call("owner", "/saved", `{"instance_name":"danger","model_info":[]}`, false)
-	if _, err := svc.DeleteModelProvider("owner", "OpenAI"); err == nil {
+	if _, err := svc.DeleteModelProvider(t.Context(), "owner", "OpenAI"); err == nil {
 		t.Fatal("deleted a default model")
 	}
 	var count int
@@ -112,7 +138,7 @@ func TestInstanceInventoryScratch(t *testing.T) {
 	if err := f.DB.Model(&entity.Tenant{}).Where("id=?", "owner").Update("tenant_asr_id", nil).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.DeleteModelProvider("owner", "OpenAI"); err != nil {
+	if _, err := svc.DeleteModelProvider(t.Context(), "owner", "OpenAI"); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Read.QueryRow("SELECT (SELECT COUNT(*) FROM tenant_model) + (SELECT COUNT(*) FROM tenant_model_instance) + (SELECT COUNT(*) FROM tenant_model_provider)").Scan(&count); err != nil || count != 0 {

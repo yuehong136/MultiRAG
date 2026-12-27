@@ -13,6 +13,9 @@ ACCEPTANCE = ROOT / "tests" / "acceptance"
 DATABASE_TESTS = frozenset(
     {
         "test_after10bbe_provider_parser.py",
+        "test_aimlapi_provider.py",
+        "test_greenpt_provider.py",
+        "test_nvidia_model_catalog.py",
         "test_after325_model_instance_indexes.py",
         "test_after325_storage_contract.py",
         "test_after5e_agent_history_web.py",
@@ -56,6 +59,7 @@ DATABASE_TESTS = frozenset(
         "test_image_usage.py",
         "test_mcp_interaction_repository.py",
         "test_mcp_interaction_schema.py",
+        "test_mcp_multi_import.py",
         "test_media_migrations.py",
         "test_memory_revision_repository.py",
         "test_memory_compaction_migration.py",
@@ -82,12 +86,14 @@ DATABASE_TESTS = frozenset(
         "test_model_gateway.py",
         "test_model_identity_migration.py",
         "test_provider_instances.py",
+        "test_provider_openrouter_embedding.py",
         "test_speech_provider_instances.py",
         "test_bedrock_rerank.py",
         "test_rdbms_state_sql.py",
         "test_model_default_backfill.py",
         "test_pdf_page_task_defaults.py",
         "test_password_login_time.py",
+        "test_admin_logout.py",
         "test_principal_auth.py",
         "test_retrieval_parent_fallback.py",
         "test_retrieval_rerank_authorization.py",
@@ -105,7 +111,15 @@ DATABASE_TESTS = frozenset(
 )
 REDIS_TESTS = frozenset({"test_shared_auth_secret.py", "test_synonym_redis.py"})
 INFINITY_TESTS = frozenset(
-    {"test_infinity_available_filter.py", "test_infinity_metadata_contention.py", "test_infinity_stable_release.py", "test_infinity_raptor_extra.py", "test_metadata_infinity_pushdown.py"}
+    {
+        "test_infinity_available_filter.py",
+        "test_infinity_compilation_lists.py",
+        "test_infinity_connection_pool.py",
+        "test_infinity_metadata_contention.py",
+        "test_infinity_stable_release.py",
+        "test_infinity_raptor_extra.py",
+        "test_metadata_infinity_pushdown.py",
+    }
 )
 ELASTICSEARCH_TESTS = frozenset({"test_es_conn_keyword_ids.py", "test_raptor_search_storage.py"})
 
@@ -139,6 +153,8 @@ ISOLATED_STORAGE_TESTS = frozenset(
         "test_document_image_http.py",
         "test_document_image_read_service.py",
         "test_document_ingest.py",
+        "test_document_navigation_lifecycle.py",
+        "test_structure_graph_search.py",
         "test_pipeline_vectors.py",
         "test_worker_document_features.py",
         "test_document_parse_retirement.py",
@@ -358,7 +374,7 @@ def required_services(paths: list[Path]) -> set[str]:
         if path.name == "test_after325_native_history.py":
             required.update(("elasticsearch", "infinity"))
             continue
-        if path.name in {"test_tts_cache.py", "test_customer_service_template.py"}:
+        if path.name in {"test_tts_cache.py", "test_customer_service_template.py", "test_aimlapi_authorization.py"}:
             required.update(("postgresql", "redis"))
             continue
         if path.name == "test_worker_index_dimension.py":

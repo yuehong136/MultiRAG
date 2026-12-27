@@ -35,6 +35,20 @@ type afterFFDeleteFixture struct {
 	targetProviders, otherProviders                                                   []string
 }
 
+func requireAfterFFDatabase(t *testing.T, cfg *server.Config) {
+	t.Helper()
+	// Match the document-stop fixture: CI uses the fixed database; registered
+	// local runs own a unique database on a disposable loopback port.
+	runID := os.Getenv("MULTIRAG_RUN_ID")
+	ciTarget := cfg.Database.Database == "multirag_batch_g_afterff_20261028" && cfg.Database.Port == 5432
+	runTarget := len(runID) == 32 && strings.Trim(runID, "0123456789abcdef") == "" &&
+		cfg.Database.Database == "multirag_batch_g_afterff_"+runID &&
+		cfg.Database.Port > 0 && cfg.Database.Port <= 65535 && cfg.Database.Port != 5432
+	if !(ciTarget || runTarget) || cfg.Database.Host != "127.0.0.1" || cfg.Database.Schema != "usr_ai" {
+		t.Fatal("exact owned SQL endpoint required")
+	}
+}
+
 func afterFFDeleteUserFixture(t *testing.T) *afterFFDeleteFixture {
 	t.Helper()
 	journal := testsupport.NewCase(t)
@@ -53,12 +67,10 @@ func afterFFDeleteUserFixture(t *testing.T) *afterFFDeleteFixture {
 		t.Fatal("owned configuration unavailable")
 	}
 	cfg := server.GetConfig()
-	if cfg.Database.Host != "127.0.0.1" || cfg.Database.Port != 5432 || cfg.Database.Database != "multirag_batch_g_afterff_20261028" || cfg.Database.Schema != "usr_ai" {
-		t.Fatal("exact owned SQL endpoint required")
-	}
+	requireAfterFFDatabase(t, cfg)
 	journal.Event("reserve-admin-delete-schema", map[string]any{"database": cfg.Database.Database, "schema": cfg.Database.Schema, "host": cfg.Database.Host, "port": cfg.Database.Port})
 	previousDB := dao.DB
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("owned SQL schema unavailable")
 	}
 	dao.DB = dao.DB.Session(&gorm.Session{Logger: gormlog.Default.LogMode(gormlog.Silent)})
@@ -181,7 +193,7 @@ func afterFFDeleteUserFixture(t *testing.T) *afterFFDeleteFixture {
 		t.Helper()
 		key := "owned-delete-fixture-" + f.prefix + "-" + label
 		cfg.UserDefaultLLM.DefaultModels = server.DefaultModelsConfig{ChatModel: server.ModelConfig{Factory: "Groq", Name: "llama-3.3-70b-versatile", APIKey: key + "-chat", BaseURL: "https://owned.invalid/v1"}, EmbeddingModel: server.ModelConfig{Factory: "SiliconFlow", Name: "Qwen/Qwen3-Embedding-0.6B", APIKey: key + "-embedding", BaseURL: "https://owned.invalid/v1"}, ASRModel: server.ModelConfig{Factory: "Groq", Name: "whisper-large-v3", APIKey: key + "-asr", BaseURL: "https://owned.invalid/v1"}}
-		result, err := f.service.CreateUser(email, encryptedRegistrationPassword(t), "user")
+		result, err := f.service.CreateUser(t.Context(), email, encryptedRegistrationPassword(t), "user")
 		if err != nil || result == nil {
 			t.Fatal("actual admin registration failed", err)
 		}
@@ -205,7 +217,21 @@ func afterFFDeleteUserFixture(t *testing.T) *afterFFDeleteFixture {
 		var count int
 		var numeric bool
 		var chat, embedding, asr string
-		if err := read.QueryRow("SELECT llm_id,embd_id,asr_id,(SELECT count(*) FROM tenant_model_instance i JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.tenant_id=$1),COALESCE(tenant_llm_id,0)>0 AND COALESCE(tenant_embd_id,0)>0 AND COALESCE(tenant_asr_id,0)>0 FROM t_ai_tenants WHERE id=$1", id).Scan(&chat, &embedding, &asr, &count, &numeric); err != nil || chat == "" || embedding == "" || asr == "" || count != 3 || !numeric {
+		// Tenant selectors are strings. Resolve each admin-created numeric
+		// binding to its concrete row in this tenant before exercising deletion.
+		const defaults = `SELECT llm_id, embd_id, asr_id,
+            (SELECT count(*) FROM tenant_model_instance i
+             JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.tenant_id=t.id),
+            (SELECT count(*)=3 FROM t_ai_tenant_llms b
+             WHERE b.tenant_id=t.id AND b.id>0 AND (
+                 (b.mdl_type='chat' AND b.id::text=t.tenant_llm_id::text) OR
+                 (b.mdl_type='embedding' AND b.id::text=t.tenant_embd_id::text) OR
+                 (b.mdl_type='speech2text' AND b.id::text=t.tenant_asr_id::text)))
+            FROM t_ai_tenants t WHERE t.id=$1`
+		if err := read.QueryRow(defaults, id).Scan(&chat, &embedding, &asr, &count, &numeric); err != nil {
+			t.Fatalf("read configured defaults: %v", err)
+		}
+		if chat == "" || embedding == "" || asr == "" || count != 3 || !numeric {
 			t.Fatal("actual configured defaults/credentials missing")
 		}
 	}
@@ -327,22 +353,22 @@ func (f *afterFFDeleteFixture) assertRetired() {
 func TestAfterFFAdminDeleteUserModernCredentialsSQL(t *testing.T) {
 	f := afterFFDeleteUserFixture(t)
 	before, other := f.snapshot(), f.otherSnapshot()
-	if result, err := f.service.DeleteUser(f.targetEmail); err == nil || result != nil {
+	if result, err := f.service.DeleteUser(t.Context(), f.targetEmail); err == nil || result != nil {
 		t.Fatal("active user deletion was accepted")
 	}
 	if f.snapshot() != before {
 		t.Fatal("active deletion denial changed SQL")
 	}
-	if err := f.service.UpdateUserActivateStatus(f.targetEmail, false); err != nil {
+	if err := f.service.UpdateUserActivateStatus(t.Context(), f.targetEmail, false); err != nil {
 		t.Fatal(err)
 	}
-	if code, err := service.NewModelProviderService().AddModelProvider("OpenAI", f.target); code != common.CodeSuccess || err != nil {
+	if code, err := service.NewModelProviderService().AddModelProvider(t.Context(), "OpenAI", f.target); code != common.CodeSuccess || err != nil {
 		t.Fatal("provider-first setup failed")
 	}
 	if err := dao.DB.Model(&entity.TenantModelProvider{}).Where("tenant_id=?", f.target).Order("id").Pluck("id", &f.targetProviders).Error; err != nil {
 		t.Fatal(err)
 	}
-	if result, err := f.service.DeleteUser(f.targetEmail); err != nil || result == nil {
+	if result, err := f.service.DeleteUser(t.Context(), f.targetEmail); err != nil || result == nil {
 		t.Fatal("deactivated account deletion failed", err)
 	}
 	f.assertRetired()
@@ -355,7 +381,7 @@ func TestAfterFFAdminDeleteUserModelFailureRollsBackSQL(t *testing.T) {
 	for _, table := range []string{"tenant_model", "tenant_model_instance", "t_ai_user_tenants"} {
 		t.Run(table, func(t *testing.T) {
 			f := afterFFDeleteUserFixture(t)
-			if err := f.service.UpdateUserActivateStatus(f.targetEmail, false); err != nil {
+			if err := f.service.UpdateUserActivateStatus(t.Context(), f.targetEmail, false); err != nil {
 				t.Fatal(err)
 			}
 			before := f.snapshot()
@@ -384,7 +410,7 @@ func TestAfterFFAdminDeleteUserModelFailureRollsBackSQL(t *testing.T) {
 					t.Error("failure trigger remains")
 				}
 			})
-			result, err := f.service.DeleteUser(f.targetEmail)
+			result, err := f.service.DeleteUser(t.Context(), f.targetEmail)
 			if err == nil || result != nil || strings.Contains(err.Error(), "owned-delete-fixture-") {
 				t.Fatal("modern credential failure was swallowed or exposed credential")
 			}
@@ -402,7 +428,7 @@ func TestAfterFFAdminDeleteUserModelFailureRollsBackSQL(t *testing.T) {
 
 func TestAfterFFAdminDeleteUserFencesLateProviderSQL(t *testing.T) {
 	f := afterFFDeleteUserFixture(t)
-	if err := f.service.UpdateUserActivateStatus(f.targetEmail, false); err != nil {
+	if err := f.service.UpdateUserActivateStatus(t.Context(), f.targetEmail, false); err != nil {
 		t.Fatal(err)
 	}
 	paused, release := make(chan struct{}), make(chan struct{})
@@ -420,7 +446,11 @@ func TestAfterFFAdminDeleteUserFencesLateProviderSQL(t *testing.T) {
 	t.Cleanup(func() { resume(); workers.Wait(); _ = dao.DB.Callback().Delete().Remove(callback) })
 	deleted := make(chan error, 1)
 	workers.Add(1)
-	go func() { defer workers.Done(); _, err := f.service.DeleteUser(f.targetEmail); deleted <- err }()
+	go func() {
+		defer workers.Done()
+		_, err := f.service.DeleteUser(t.Context(), f.targetEmail)
+		deleted <- err
+	}()
 	select {
 	case <-paused:
 	case <-time.After(10 * time.Second):
@@ -434,7 +464,7 @@ func TestAfterFFAdminDeleteUserFencesLateProviderSQL(t *testing.T) {
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
-		code, err := service.NewModelProviderService().AddModelProvider("OpenAI", f.target)
+		code, err := service.NewModelProviderService().AddModelProvider(t.Context(), "OpenAI", f.target)
 		created <- providerResult{code, err}
 	}()
 	waiting := false

@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import BackgroundTasks
@@ -77,7 +77,17 @@ async def test_webhook_survives_request_db_close_and_closes_stream(monkeypatch: 
     started, proceed, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
     dsl = {"components": {"begin": {"obj": {"component_name": "Begin", "params": {"mode": "Webhook", "execution_mode": "Immediately", "security": {"auth_type": "none", "allow_anonymous": True}}}}}}
     canvas_row = UserCanvas(id="agent", user_id="owner", dsl=dsl, canvas_category="agent_canvas")
-    monkeypatch.setattr(Canvas, "__init__", lambda *args, **kwargs: None)
+
+    def initialize(canvas: Canvas, *args: Any, task_id: str, **kwargs: Any) -> None:
+        canvas.task_id = task_id
+        canvas.error = ""
+
+    bind = AsyncMock()
+    finish, cleanup = Mock(), Mock()
+    monkeypatch.setattr(agent_api, "bind_canvas_task", bind)
+    monkeypatch.setattr(agent_api, "require_runtime_finish", finish)
+    monkeypatch.setattr(agent_api, "finish_runtime", cleanup)
+    monkeypatch.setattr(Canvas, "__init__", initialize)
     monkeypatch.setattr(Canvas, "__str__", lambda self: json.dumps({"executed": True}))
 
     async def run(self: Canvas, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -114,7 +124,7 @@ async def test_webhook_survives_request_db_close_and_closes_stream(monkeypatch: 
         monkeypatch.setattr(db, "get", AsyncMock(return_value=canvas_row))
         response = await agent_api.webhook("agent", request, db)
     assert response.status_code == 200 and response.body == b"null", response.body
-    await started.wait()
+    await asyncio.wait_for(started.wait(), 5)
     if exit_kind == "cancel":
         await agent_background_tasks.stop_agent_tasks()
     else:
@@ -125,7 +135,14 @@ async def test_webhook_survives_request_db_close_and_closes_stream(monkeypatch: 
     assert closed.is_set() and not agent_background_tasks._tasks
     assert writes.execute.await_count == int(exit_kind == "success")
     assert writes.commit.await_count == int(exit_kind == "success")
-    assert sessions_closed == ([True] if exit_kind == "success" else [])
+    assert sessions_closed == ([True, True] if exit_kind == "success" else [True])
+    bind.assert_awaited_once()
+    _, run_id, owner_id, canvas_id = bind.await_args.args
+    session_id = bind.await_args.kwargs["session_id"]
+    assert run_id != session_id and len(run_id) == len(session_id) == 32
+    assert (owner_id, canvas_id) == ("owner", "agent")
+    (finish if exit_kind == "success" else cleanup).assert_called_once_with(run_id)
+    (cleanup if exit_kind == "success" else finish).assert_not_called()
 
 
 async def test_app_shutdown_cancels_webhooks_before_workflow_resources(monkeypatch: pytest.MonkeyPatch) -> None:

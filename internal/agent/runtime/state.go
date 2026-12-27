@@ -58,6 +58,7 @@ import (
 //   - Globals     : cross-canvas-instance globals
 //   - CancelFlag  : set when cancel signal received; nodes may poll
 //   - RunID       : unique per-run identifier (used by RunTracker + CheckPointStore)
+//   - SessionID   : authorized conversation to which this attempt belongs
 type CanvasState struct {
 	mu                 sync.RWMutex
 	restoreMu          sync.Mutex
@@ -73,13 +74,13 @@ type CanvasState struct {
 	Globals            map[string]any
 	CancelFlag         *atomic.Bool
 	RunID              string
-	TaskID             string
+	SessionID          string
 }
 
 // NewCanvasState returns a zero-valued CanvasState with all maps allocated.
 // The atomic CancelFlag is allocated eagerly so nodes can safely poll it
 // even before any cancel signal has been wired.
-func NewCanvasState(runID, taskID string) *CanvasState {
+func NewCanvasState(runID, sessionID string) *CanvasState {
 	state := &CanvasState{
 		Outputs:    make(map[string]map[string]any),
 		Sys:        make(map[string]any),
@@ -91,7 +92,7 @@ func NewCanvasState(runID, taskID string) *CanvasState {
 		Globals:    make(map[string]any),
 		CancelFlag: &atomic.Bool{},
 		RunID:      runID,
-		TaskID:     taskID,
+		SessionID:  sessionID,
 	}
 	state.EnsureSysDate()
 	return state
@@ -145,7 +146,7 @@ type canvasStateJSON struct {
 	Globals            map[string]any            `json:"globals,omitempty"`
 	CancelFlag         bool                      `json:"cancel_flag"`
 	RunID              string                    `json:"run_id"`
-	TaskID             string                    `json:"task_id"`
+	SessionID          string                    `json:"session_id"`
 }
 
 // MarshalJSON serialises the CanvasState for eino's StatePre/Post
@@ -179,7 +180,7 @@ func (s *CanvasState) MarshalJSON() ([]byte, error) {
 		Globals:            s.Globals,
 		CancelFlag:         s.CancelFlag != nil && s.CancelFlag.Load(),
 		RunID:              s.RunID,
-		TaskID:             s.TaskID,
+		SessionID:          s.SessionID,
 	}
 	return SafeJSONMarshal(snap)
 }
@@ -204,12 +205,24 @@ func (s *CanvasState) restoreJSON(b []byte, resume bool) error {
 	defer s.mu.Unlock()
 	// A checkpoint restores the engine's progress. The request already
 	// contains the newly submitted turn and the authenticated identity.
-	if resume && s.activeHistoryIndex != nil {
-		snap.History, snap.Memory, snap.ActiveHistoryIndex = s.History, s.Memory, s.activeHistoryIndex
+	if resume {
+		// Older checkpoints identified the canvas as task_id. Neither that
+		// field nor a replayed snapshot can authorize a different session.
+		snap.RunID, snap.SessionID = s.RunID, s.SessionID
 		if snap.Sys == nil {
 			snap.Sys = make(map[string]any)
 		}
-		for _, key := range []string{"query", "user_id", "tenant_id", "history", "conversation_turns", "files", "file_refs", "date"} {
+		for _, key := range []string{"agent_id", "session_id", "user_id", "tenant_id"} {
+			if value, ok := s.Sys[key]; ok {
+				snap.Sys[key] = value
+			} else {
+				delete(snap.Sys, key)
+			}
+		}
+	}
+	if resume && s.activeHistoryIndex != nil {
+		snap.History, snap.Memory, snap.ActiveHistoryIndex = s.History, s.Memory, s.activeHistoryIndex
+		for _, key := range []string{"query", "history", "conversation_turns", "files", "file_refs", "date"} {
 			if value, ok := s.Sys[key]; ok {
 				snap.Sys[key] = value
 			} else {
@@ -244,7 +257,7 @@ func (s *CanvasState) restoreJSON(b []byte, resume bool) error {
 	}
 	s.CancelFlag.Store(snap.CancelFlag)
 	s.RunID = snap.RunID
-	s.TaskID = snap.TaskID
+	s.SessionID = snap.SessionID
 	return nil
 }
 
@@ -877,6 +890,12 @@ func (s *CanvasState) SetSys(key string, value any) {
 	defer s.mu.Unlock()
 	if s.Sys == nil {
 		s.Sys = make(map[string]any)
+	}
+	// Identity is bound by the authorized request before DSL execution.
+	if key == "agent_id" || key == "session_id" {
+		if _, bound := s.Sys[key]; bound {
+			return
+		}
 	}
 	s.Sys[key] = cloneValue(value)
 }

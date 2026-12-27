@@ -11,7 +11,9 @@ def test_qwen_catalog_keeps_private_entries_and_multiple_capabilities(monkeypatc
     monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
     models = {item.model_name: item for item in catalog("Tongyi-Qianwen")}
     assert len(models) == 117
-    assert models["qwen3-vl-plus"].model_types == ["image2text"]
+    vl = models["qwen3-vl-plus"]
+    assert vl.model_types == ["image2text", "chat"]
+    assert vl.max_tokens == 256000 and vl.is_tools
     assert models["qwen-tts-flash"].model_types == ["tts"]
     for name in ("qwen-asr-flash", "fun-asr", "fun-asr-flash-2026-06-15"):
         assert models[name].model_types == ["speech2text"]

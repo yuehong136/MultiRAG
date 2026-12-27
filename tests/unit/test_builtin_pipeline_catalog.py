@@ -16,7 +16,7 @@ def test_public_pipeline_catalog_and_parser_contract(client: Any) -> None:
     assert response.status_code == 200 and response.json()["code"] == 0
     catalog = response.json()["data"]
     assert catalog == client.get("/api/v1/pipelines").json()["data"]
-    expected = sorted("general qa resume manual table paper book laws presentation picture one audio email tag".split())
+    expected = sorted("general qa resume manual table paper book laws presentation picture one audio email".split())
     assert set(catalog) == {"canvas", "total"}
     assert catalog["total"] == len(expected)
     assert [entry["id"] for entry in catalog["canvas"]] == expected
@@ -28,6 +28,15 @@ def test_public_pipeline_catalog_and_parser_contract(client: Any) -> None:
         details = client.get(f"/api/v1/pipelines/{parser_id}")
         assert details.status_code == 200 and details.json()["code"] == 0
         assert details.json()["data"] == {"dsl": template["dsl"]}
+        if parser_id == "audio":
+            dsl = details.json()["data"]["dsl"]
+            [parser] = [item["obj"]["params"] for item in dsl["components"].values() if item["obj"]["component_name"] == "Parser"]
+            assert parser["audio"]["output_format"] == "text"
+        if parser_id == "picture":
+            dsl = details.json()["data"]["dsl"]
+            [parser] = [item["obj"]["params"] for item in dsl["components"].values() if item["obj"]["component_name"] == "Parser"]
+            assert parser["image"]["output_format"] == "json"
+            assert parser["video"]["output_format"] == "text"
         assert set(entry) <= {"title", "filename", "description", "id", "enabled"}
     assert client.get("/api/v1/pipelines?type=user").status_code == 400
     for parser_id in [*expected, "naive"]:
@@ -68,11 +77,12 @@ def test_missing_or_malformed_pipeline_fails_closed(client: Any, tmp_path: Path,
         builtin_pipelines._registry.cache_clear()
 
 
-@pytest.mark.parametrize(("engine", "enabled"), [("milvus", False), ("infinity", False), ("elasticsearch", True)])
-def test_enabled_reflects_engine_without_mutating_catalog(client: Any, monkeypatch: pytest.MonkeyPatch, engine: str, enabled: bool) -> None:
+@pytest.mark.parametrize("engine", ["milvus", "infinity", "elasticsearch"])
+def test_retired_parser_is_absent_on_every_engine(client: Any, monkeypatch: pytest.MonkeyPatch, engine: str) -> None:
     monkeypatch.setenv("DOC_ENGINE", engine)
     rows = client.get("/api/v1/pipelines").json()["data"]["canvas"]
-    assert {item["id"]: item["enabled"] for item in rows} == {item["id"]: enabled if item["id"] == "tag" else True for item in rows}
+    assert len(rows) == 13 and all(item["id"] != "tag" and item["enabled"] is True for item in rows)
+    assert client.get("/api/v1/pipelines/tag").json()["code"] != 0
 
 
 @pytest.mark.parametrize("request_type", [CreateDatasetRequest, UpdateDatasetRequest])
@@ -97,3 +107,42 @@ def test_preview_respects_media_restrictions_for_both_general_aliases(name: str)
     for parser_id in ("naive", "general"):
         with pytest.raises(ValueError, match="Unsupported parser_id"):
             DocumentService._resolve_parser_for_filename(name, parser_id)
+
+
+def test_laws_and_resume_runtime_and_editor_defaults(client: Any) -> None:
+    laws = client.get("/api/v1/pipelines/laws").json()["data"]["dsl"]
+    parser = "Parser:HipSignsRhyme"
+    assert laws["components"][parser]["obj"]["params"]["pdf"]["remove_toc"] is True
+    parser_form = next(node["data"]["form"] for node in laws["graph"]["nodes"] if node["id"] == parser)
+    assert next(item for item in parser_form["setups"] if item["fileFormat"] == "pdf")["remove_toc"] is True
+
+    resume = client.get("/api/v1/pipelines/resume").json()["data"]["dsl"]
+    chunker = "TitleChunker:FlatMiceFix"
+    form = next(node["data"]["form"] for node in resume["graph"]["nodes"] if node["id"] == chunker)
+    for params, depth in [(form, "1"), (resume["components"][chunker]["obj"]["params"], 1)]:
+        assert "root_chunk_as_heading" not in params
+        assert params["hierarchy"] == depth and params["method"] == "hierarchy"
+
+
+async def test_resume_header_appears_once_but_explicit_override_survives(client: Any) -> None:
+    from agent.canvas import Graph
+    from core.flow.chunker.title_chunker import TitleChunker, TitleChunkerParam
+
+    dsl = client.get("/api/v1/pipelines/resume").json()["data"]["dsl"]
+    component = "TitleChunker:FlatMiceFix"
+    config = dsl["components"][component]["obj"]["params"]
+    graph = Graph('{"components": {}}', tenant_id="resume")
+    graph._doc_id = None
+    try:
+        for root in [False, True]:
+            param = TitleChunkerParam().update({**config, **({"root_chunk_as_heading": True} if root else {})})
+            chunker = TitleChunker(graph, component, param)
+            items = [{"text": text} for text in ["张三 " + "简介 " * 120, "教育经历", "大学 " * 120, "工作经历", "工程师 " * 120]]
+            result = await chunker.invoke(name="resume.docx", output_format="json", json=items)
+            assert "_ERROR" not in result
+            text = "".join(item["text"] for item in result["chunks"])
+            assert text.count("张三") == (2 if root else 1)
+            assert text.count("教育经历") == text.count("工作经历") == 1
+            assert text.index("张三") < text.index("教育经历") < text.index("工作经历")
+    finally:
+        graph._thread_pool.shutdown(wait=True)

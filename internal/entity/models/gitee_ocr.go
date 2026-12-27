@@ -2,6 +2,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,26 +13,26 @@ import (
 	"multirag/internal/common"
 )
 
-func (g *GiteeModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+func (g *GiteeModel) OCRFile(ctx context.Context, name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
 	if err := ValidateMediaBytes(content); err != nil {
 		return nil, err
 	}
-	return g.ocrInput(name, content, "", api)
+	return g.ocrInput(ctx, name, content, "", api)
 }
-func (g *GiteeModel) OCRURL(name *string, imageURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+func (g *GiteeModel) OCRURL(ctx context.Context, name *string, imageURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
 	if err := ValidateOCRURL(imageURL); err != nil {
 		return nil, err
 	}
-	return g.ocrInput(name, nil, imageURL, api)
+	return g.ocrInput(ctx, name, nil, imageURL, api)
 }
-func (g *GiteeModel) ocrInput(name *string, content []byte, imageURL string, api *APIConfig) (*OCRResponse, error) {
+func (g *GiteeModel) ocrInput(ctx context.Context, name *string, content []byte, imageURL string, api *APIConfig) (*OCRResponse, error) {
 	if name == nil || strings.TrimSpace(*name) == "" || api == nil || api.APIKey == nil || strings.TrimSpace(*api.APIKey) == "" {
 		return nil, fmt.Errorf("gitee OCR model and API key are required")
 	}
 	if g.URLSuffix.OCR == "" {
 		return nil, fmt.Errorf("gitee OCR endpoint is missing")
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	base, err := resolveModelBaseURL(g.BaseURL, local.Region)
 	if err != nil {

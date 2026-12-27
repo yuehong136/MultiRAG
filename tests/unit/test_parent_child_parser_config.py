@@ -1,15 +1,17 @@
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import Update
 
 import api.apps.services.dataset_api_service as dataset_service
 from api.utils.api_utils import get_parser_config
 from api.utils.validation_utils import CreateDatasetReq
 
 
-def _connectors_session(monkeypatch: pytest.MonkeyPatch) -> tuple[Session, list[tuple[str, str]]]:
+def _connectors_session(monkeypatch: pytest.MonkeyPatch, kb: SimpleNamespace, captured: dict[str, Any]) -> tuple[Session, list[tuple[str, str]]]:
     """update_dataset ends by reading the dataset's linked connectors; answer that one read with none."""
     query = object()
     asked: list[tuple[str, str]] = []
@@ -20,11 +22,24 @@ def _connectors_session(monkeypatch: pytest.MonkeyPatch) -> tuple[Session, list[
 
     class _ConnectorsSession(Session):
         def execute(self, statement: object, *args: object, **kwargs: object) -> SimpleNamespace:
+            if isinstance(statement, Update):
+                params = statement.compile().params
+                assert params["id_1"] == "kb1"
+                captured.update(params)
+                return SimpleNamespace(rowcount=1)
             assert statement is query
             return SimpleNamespace(mappings=lambda: [])
 
     monkeypatch.setattr(dataset_service, "_dataset_connectors", connectors)
-    return _ConnectorsSession(), asked
+
+    def locked(_db: Session, dataset_id: str, actor_id: str, *, lock: bool) -> tuple[SimpleNamespace, bool]:
+        assert (dataset_id, actor_id, lock) == ("kb1", "tenant1", True)
+        return kb, True
+
+    session = _ConnectorsSession()
+    monkeypatch.setattr(dataset_service.KnowledgebaseService, "get_for_settings", locked)
+    monkeypatch.setattr(session, "refresh", lambda instance: setattr(instance, "to_dict", lambda: {**vars(kb), **captured}))
+    return session, asked
 
 
 def test_create_dataset_req_accepts_parent_child_config():
@@ -98,21 +113,10 @@ def test_update_dataset_flattens_parent_child_config(monkeypatch):
     }
     kb = SimpleNamespace(**kb_payload)
 
-    def fake_update_by_id(_db, _kb_id, payload):
-        captured.update(payload)
-        return True
-
-    monkeypatch.setattr(dataset_service, "_locked_dataset", lambda db, tenant_id, dataset_id: kb)
-    monkeypatch.setattr(dataset_service.KnowledgebaseService, "update_by_id", fake_update_by_id)
-    monkeypatch.setattr(
-        dataset_service.KnowledgebaseService,
-        "get_by_id",
-        lambda _db, _kb_id: SimpleNamespace(to_dict=lambda: {**kb_payload, **captured}),
-    )
     monkeypatch.setattr(dataset_service, "ensure_tenant_model_id_for_params", lambda _db, _tenant_id, payload: payload)
     monkeypatch.setattr(dataset_service, "remap_dictionary_keys", lambda payload: payload)
 
-    db, asked = _connectors_session(monkeypatch)
+    db, asked = _connectors_session(monkeypatch, kb, captured)
     ok, data = dataset_service.update_dataset(
         db,
         "tenant1",
@@ -156,21 +160,10 @@ def test_update_dataset_clears_disabled_parent_child_config(monkeypatch):
     }
     kb = SimpleNamespace(**kb_payload)
 
-    def fake_update_by_id(_db, _kb_id, payload):
-        captured.update(payload)
-        return True
-
-    monkeypatch.setattr(dataset_service, "_locked_dataset", lambda db, tenant_id, dataset_id: kb)
-    monkeypatch.setattr(dataset_service.KnowledgebaseService, "update_by_id", fake_update_by_id)
-    monkeypatch.setattr(
-        dataset_service.KnowledgebaseService,
-        "get_by_id",
-        lambda _db, _kb_id: SimpleNamespace(to_dict=lambda: {**kb_payload, **captured}),
-    )
     monkeypatch.setattr(dataset_service, "ensure_tenant_model_id_for_params", lambda _db, _tenant_id, payload: payload)
     monkeypatch.setattr(dataset_service, "remap_dictionary_keys", lambda payload: payload)
 
-    db, asked = _connectors_session(monkeypatch)
+    db, asked = _connectors_session(monkeypatch, kb, captured)
     ok, data = dataset_service.update_dataset(
         db,
         "tenant1",
@@ -191,3 +184,72 @@ def test_update_dataset_clears_disabled_parent_child_config(monkeypatch):
     assert captured["parser_config"]["enable_children"] is False
     assert captured["parser_config"]["children_delimiter"] == ""
     assert captured["parser_config"]["parent_child"] == {}
+
+
+@pytest.mark.parametrize("delimiter", ["。", "\n", "\\n", "?!"])
+def test_flat_and_nested_children_share_execution_and_storage(delimiter: str) -> None:
+    expected = {"use_parent_child": True, "children_delimiter": delimiter}
+    for patch in [
+        {"parent_child": expected},
+        {"enable_children": True, "children_delimiter": delimiter},
+        {"enable_children": True, "children_delimiter": delimiter, "parent_child": expected},
+        {"enable_children": True, "children_delimiter": delimiter, "parent_child": {}},
+    ]:
+        fields = CreateDatasetReq(name="test", parser_config=patch).parser_config
+        assert fields is not None
+        cfg = get_parser_config("naive", fields.model_dump(exclude_unset=True))
+        assert cfg["parent_child"] == expected
+        assert cfg["enable_children"] is True and cfg["children_delimiter"] == delimiter
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"enable_children": True, "children_delimiter": ""},
+        {"enable_children": False, "parent_child": {"use_parent_child": True}},
+        {"children_delimiter": "a", "parent_child": {"children_delimiter": "b"}},
+        {"enable_children": 1},
+        {"children_delimiter": []},
+    ],
+)
+def test_invalid_or_contradictory_child_settings_are_rejected(patch: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        CreateDatasetReq(name="test", parser_config=patch)
+
+
+def test_literal_child_delimiters_and_disable_reach_builtin_reader() -> None:
+    from core.app.naive import chunk
+
+    text = "第一条。第二条*第三条@@第四条."
+    delimiter = "。*`@@`"
+
+    def parse(enabled: bool) -> list[dict[str, Any]]:
+        config = {"chunk_token_num": 512, "delimiter": "\n", "enable_children": enabled, "children_delimiter": delimiter}
+        return chunk("sample.txt", text.encode(), parser_config=config, callback=lambda *a, **kw: None)
+
+    children = parse(True)
+    assert [row["content_with_weight"].strip() for row in children] == ["第一条。", "第二条*", "第三条@@", "第四条."]
+    assert all(row["mom_with_weight"].strip() == text for row in children)
+    original = parse(False)
+    assert [row["content_with_weight"].strip() for row in original] == [text]
+    assert "mom_with_weight" not in original[0]
+
+
+def test_explicit_disable_clears_legacy_flat_and_nested_values() -> None:
+    patch = {"parent_child": {"use_parent_child": False}, "enable_children": False, "children_delimiter": ""}
+    fields = CreateDatasetReq(name="test", parser_config=patch).parser_config
+    assert fields is not None
+    config = get_parser_config("naive", fields.model_dump(exclude_unset=True))
+    assert config["parent_child"] == {}
+    assert config["enable_children"] is False
+    assert config["children_delimiter"] == ""
+
+
+@pytest.mark.parametrize("delimiter", ["\n", r"\n"])
+def test_newline_child_delimiters_split_the_same_text(delimiter: str) -> None:
+    from core.app.naive import chunk
+
+    config = {"chunk_token_num": 512, "delimiter": "。", "enable_children": True, "children_delimiter": delimiter}
+    children = chunk("sample.txt", "第一条\n第二条".encode(), parser_config=config, callback=lambda *a, **kw: None)
+    assert [row["content_with_weight"].strip() for row in children] == ["第一条", "第二条"]
+    assert all(row["mom_with_weight"].strip() == "第一条\n第二条" for row in children)

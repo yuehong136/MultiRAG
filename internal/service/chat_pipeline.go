@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"multirag/internal/dao"
 	"regexp"
 	"sort"
 	"strings"
@@ -103,7 +104,7 @@ func (s *ChatPipelineService) AsyncChat(ctx context.Context, userID string, dial
 				return AnswerFrame{}, err
 			}
 		} else {
-			response, err := model.ChatWithMessages(history, settings, nil)
+			response, err := model.ChatWithMessages(ctx, history, settings, nil)
 			if err != nil {
 				return AnswerFrame{}, err
 			}
@@ -150,7 +151,7 @@ func (s *ChatPipelineService) attachSpeech(ctx context.Context, dialog *entity.C
 	if !enabled || frame.Answer == "" {
 		return frame, ctx.Err()
 	}
-	driver, name, api, err := s.modelProviderService.getModelConfigWithContext(ctx, dialog.TenantID, "", entity.ModelTypeTTS)
+	driver, name, api, err := s.modelProviderService.getModelConfig(ctx, dao.DB, dialog.TenantID, "", entity.ModelTypeTTS)
 	if err != nil {
 		return frame, ctx.Err()
 	}
@@ -168,7 +169,7 @@ func (s *ChatPipelineService) attachSpeech(ctx context.Context, dialog *entity.C
 		local = *api
 	}
 	local.Context = ctx
-	out, err := speech.AudioSpeech(&name, text, &local, &models.TTSConfig{Format: "mp3"}, nil)
+	out, err := speech.AudioSpeech(ctx, &name, text, &local, &models.TTSConfig{Format: "mp3"}, nil)
 	if err != nil {
 		common.Warn("Optional speech synthesis failed", zap.Error(err))
 	} else if out != nil {
@@ -276,7 +277,7 @@ func (s *ChatPipelineService) completionModel(ctx context.Context, dialog *entit
 	if dialog.TenantLLMID != nil {
 		model, err = s.modelProviderService.GetChatModelByIDWithContext(ctx, dialog.TenantID, *dialog.TenantLLMID)
 	} else {
-		model, err = s.modelProviderService.GetChatModelWithContext(ctx, dialog.TenantID, dialog.LLMID)
+		model, err = s.modelProviderService.GetChatModel(ctx, dialog.TenantID, dialog.LLMID)
 	}
 	if err != nil {
 		return nil, err
@@ -298,7 +299,9 @@ func (s *ChatPipelineService) buildSystemPrompt(dialog *entity.Chat) string {
 	}
 
 	system, _ := dialog.PromptConfig["system"].(string)
-	return system
+	// Bind the server clock before interpolating request values or retrieval
+	// results. Those values are data and may themselves contain "{date}".
+	return strings.ReplaceAll(system, "{date}", time.Now().UTC().Format(time.DateTime))
 }
 
 // processMessages processes messages and handles attachments
@@ -417,6 +420,11 @@ func completionRetrievalRequest(dialog *entity.Chat, kbIDs []string, question st
 }
 
 func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor string, dialog *entity.Chat, messages []map[string]interface{}, config map[string]interface{}, sender func(AnswerFrame) error) (*completionKnowledge, error) {
+	// Attachment data is untrusted runtime content. It must never be
+	// interpolated as a prompt template or become the retrieval question.
+	originalContent := messages[len(messages)-1]["content"]
+	attachmentText := ""
+	hasImages := false
 	if files := messages[len(messages)-1]["files"]; files != nil {
 		texts, images := []string{}, []string{}
 		if entries, ok := parseFileDicts(files); ok {
@@ -429,6 +437,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			texts, images = splitFileAttachments(files, false)
 		}
 		if len(images) > 0 {
+			hasImages = true
 			msg, err := common.ConvertLastUserMsgToMultimodal(messages[len(messages)-1], images, "openai")
 			if err != nil {
 				return nil, err
@@ -436,14 +445,8 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			messages = append([]map[string]interface{}(nil), messages...)
 			messages[len(messages)-1] = msg
 		}
-		if len(texts) > 0 {
-			dialogCopy := *dialog
-			dialogCopy.PromptConfig = maps.Clone(dialog.PromptConfig)
-			if dialogCopy.PromptConfig == nil {
-				dialogCopy.PromptConfig = entity.JSONMap{}
-			}
-			dialogCopy.PromptConfig["system"] = s.buildSystemPrompt(dialog) + "\n" + strings.Join(texts, "\n\n")
-			dialog = &dialogCopy
+		if text := strings.Join(texts, "\n\n"); strings.TrimSpace(text) != "" {
+			attachmentText = "\n" + text
 		}
 	}
 	template := s.buildSystemPrompt(dialog)
@@ -463,6 +466,9 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			if key == "" {
 				return nil, ErrRetrievalArgument
 			}
+			if key == "date" {
+				continue
+			}
 			if key == "knowledge" {
 				retrieveKnowledge = true
 				continue
@@ -480,7 +486,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 	}
 	supplied, _ := config["knowledge"].(string)
 	system := strings.ReplaceAll(template, "{knowledge}", supplied)
-	history, err := s.modelMessages(s.processMessages(messages), system)
+	history, err := s.modelMessages(s.processMessages(messages), system+attachmentText)
 	if err != nil {
 		return nil, err
 	}
@@ -499,7 +505,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 		}
 		kbIDs = append(kbIDs, id)
 	}
-	question := completionQuestion(messages[len(messages)-1]["content"])
+	question := completionQuestion(originalContent)
 	if question == "" {
 		return nil, fmt.Errorf("%w: a text question is required for retrieval", ErrRetrievalArgument)
 	}
@@ -522,7 +528,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 	kbs := make([]*entity.Knowledgebase, 0, len(kbIDs))
 	fieldMap := make(map[string]interface{})
 	for _, id := range kbIDs {
-		kb, err := s.chunks.kbDAO.GetReadableByID(ctx, id, actor)
+		kb, err := s.chunks.kbDAO.GetReadableByID(ctx, dao.DB, id, actor)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrDatasetAccessDenied
 		}
@@ -751,7 +757,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 			if !ok {
 				return nil, ErrRetrievalArgument
 			}
-			if text != "" {
+			if text != "" && attachmentText == "" && !hasImages {
 				knowledge.emptyAnswer = &text
 				return knowledge, nil
 			}
@@ -769,7 +775,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 	if knowledge.citations && len(selected) > 0 {
 		system += "\nUse [ID:chunk_id] with actual chunk IDs from the provided knowledge blocks."
 	}
-	knowledge.history, err = s.modelMessages(s.processMessages(messages), system)
+	knowledge.history, err = s.modelMessages(s.processMessages(messages), system+attachmentText)
 	return knowledge, err
 }
 
@@ -1456,7 +1462,7 @@ func chatForSQL(
 		models.Message{Role: "system", Content: sysPrompt},
 		models.Message{Role: "user", Content: userPrompt},
 	}
-	resp, err := chatModel.ModelDriver.ChatWithMessages(
+	resp, err := chatModel.ModelDriver.ChatWithMessages(ctx,
 		modelName, msgs, chatModel.APIConfig, cfg, nil,
 	)
 	if err != nil {

@@ -167,7 +167,7 @@ func (s *DocumentService) changeDocumentStatus(ctx context.Context, datasetID, u
 		err = write(status)
 	}
 	if err == nil {
-		err = s.documentDAO.UpdateStatus(tx, id, datasetID, status)
+		err = s.documentDAO.UpdateStatus(ctx, tx, id, datasetID, status)
 	}
 	if err == nil {
 		err = tx.Commit().Error

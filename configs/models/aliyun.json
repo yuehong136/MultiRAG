@@ -27,8 +27,9 @@
     },
     {
       "name": "qwen3-vl-plus",
-      "max_tokens": 260096,
-      "model_types": ["vision"]
+      "max_tokens": 256000,
+      "model_types": ["vision", "chat"],
+      "tools": { "support": true }
     },
     {
       "name": "qwen-tts-flash",

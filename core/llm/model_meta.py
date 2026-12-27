@@ -1,20 +1,25 @@
 """Read-only model discovery with bounded I/O and explicit failure semantics."""
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from common.aimlapi_utils import model_headers
 from common.asyncio_utils import finish_owned_work
+from common.url_utils import ensure_api_version
 from common.video_protocol import VIDEO_MODELS
 from common.volc_auth import decode_volc_credentials
+from core.llm import aimlapi_endpoint, greenpt_endpoint
 from core.llm.openrouter_auth import decode_openrouter_key
 
 MAX_MODELS = 100
@@ -148,7 +153,7 @@ def _string_list(value: Any) -> list[str]:
     return value
 
 
-def inventory(raw: dict[str, Any], key: str = "data", *, limit: int = MAX_MODELS) -> list[dict[str, Any]]:
+def _complete_rows(raw: dict[str, Any], key: str, limit: int) -> list[dict[str, Any]]:
     models = raw.get(key)
     if not isinstance(models, list) or len(models) > limit or any(not isinstance(item, dict) for item in models):
         raise DiscoveryError("Invalid or excessive model inventory")
@@ -158,6 +163,15 @@ def inventory(raw: dict[str, Any], key: str = "data", *, limit: int = MAX_MODELS
     total = raw.get("total", len(models))
     if type(total) is not int or total != len(models):
         raise DiscoveryError("Inconsistent model inventory total")
+    return models
+
+
+def inventory(raw: dict[str, Any], key: str = "data", *, limit: int = MAX_MODELS, probe: bool = False) -> list[dict[str, Any]]:
+    models = _complete_rows(raw, key, limit)
+    if probe:
+        # A verification candidate is not a catalog import. Ignore nameless
+        # placeholders only here, after enforcing the complete response budget.
+        models = [{**item, "id": name.strip()} for item in models if isinstance((name := item.get("id")), str) and name.strip()]
     names = [identifier(item.get("id" if key == "data" else "name")) for item in models]
     if len(names) != len(set(names)):
         raise DiscoveryError("Duplicate model identity in remote inventory")
@@ -173,7 +187,7 @@ class Base(ABC):
     async def get_model_list(self) -> list[ModelMetadata]:
         raise NotImplementedError
 
-    async def _request(self, client: httpx.AsyncClient, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+    async def _request(self, client: httpx.AsyncClient, method: str, url: str, *, allow_array: bool = False, **kwargs: Any) -> dict[str, Any]:
         try:
             async with client.stream(method, url, **kwargs) as response:
                 if response.status_code != 200:
@@ -184,6 +198,8 @@ class Base(ABC):
                     if len(body) > MAX_BODY_BYTES:
                         raise DiscoveryError("Model discovery response exceeds its size limit")
             value = json.loads(body)
+            if allow_array and isinstance(value, list):
+                return {"data": value}
             if not isinstance(value, dict):
                 raise DiscoveryError("Invalid model discovery response")
             return value
@@ -272,27 +288,179 @@ class OpenAIAPICompatible(Base):
 
     def _metadata(self, model: dict[str, Any]) -> ModelMetadata | None:
         name = identifier(model.get("id"))
-        types = [value for value in self._infer_model_types(name) if value in self._SUPPORTED]
+        inferred = self._infer_model_types(name)
+        supported = self._SUPPORTED
+        if self._FACTORY_NAME == "OpenAI-API-Compatible":
+            # OCR is an inventory hint, not a callable compatible chat model.
+            if "ocr" in name.lower() and inferred[0] == "chat":
+                return None
+            supported = supported | {"speech2text", "tts"}
+        types = [value for value in inferred if value in supported]
         context = context_length(*(model.get(key) for key in ("max_tokens", "max_completion_tokens", "context_length", "max_model_len")))
         return ModelMetadata(name, types, context, [], name) if types else None
 
-    async def get_model_list(self) -> list[ModelMetadata]:
+    async def get_model_list(self, *, probe: bool = False) -> list[ModelMetadata]:
         base = endpoint(self.base_url)
         headers = authorization(self.api_key, base)
-        if self._FACTORY_NAME in {"VLLM", "FunASR"} and not self.api_key:
+        if self._FACTORY_NAME == "VLLM" and not self.api_key:
             # Non-secret placeholder for an unauthenticated self-hosted server.
             # A caller-supplied key still requires HTTPS or literal loopback.
-            headers["Authorization"] = "Bearer funasr" if self._FACTORY_NAME == "FunASR" else "Bearer x"
+            headers["Authorization"] = "Bearer x"
         try:
             async with asyncio.timeout(DISCOVERY_SECONDS), self._session() as client:
-                raw = await self._request(client, "GET", base + "/v1/models", headers=headers)
-                return [metadata for model in inventory(raw, limit=MAX_INVENTORY_MODELS) if (metadata := self._metadata(model)) is not None]
+                target = ensure_api_version(self.base_url) if self._FACTORY_NAME == "OpenAI-API-Compatible" else base + "/v1"
+                raw = await self._request(client, "GET", target + "/models", headers=headers)
+                result = []
+                for model in inventory(raw, limit=MAX_INVENTORY_MODELS, probe=probe):
+                    metadata = self._metadata(model)
+                    if metadata is None:
+                        continue
+                    if probe and (declared := model.get("model_types")):
+                        # A capability advertised as unsupported is not an implicit chat model.
+                        if not isinstance(declared, list) or not all(isinstance(kind, str) for kind in declared):
+                            continue
+                        metadata.model_types = [kind.strip() for kind in declared]
+                    result.append(metadata)
+                return result
         except TimeoutError:
             raise DiscoveryError("Model discovery timed out") from None
 
 
+class NVIDIA(OpenAIAPICompatible):
+    _FACTORY_NAME = "NVIDIA"
+    _CATALOG_URL = "https://api.ngc.nvidia.com/v2/search/catalog/resources/ENDPOINT"
+    _PAGE_SIZE = 500
+
+    @staticmethod
+    def _publisher(value: str) -> str:
+        return value.strip().lower().replace("_", "-")
+
+    @classmethod
+    def _active_endpoint(cls, item: dict[str, Any], today: date) -> tuple[str, str] | None:
+        labels = item.get("labels")
+        attributes = item.get("attributes", [])
+        if not isinstance(labels, list) or not isinstance(attributes, list):
+            return None
+        free = False
+        publisher = ""
+        for label in labels:
+            if not isinstance(label, dict):
+                continue
+            if label.get("key") == "nimType" and isinstance(values := label.get("values"), list):
+                free = "Free Endpoint" in values
+            if label.get("key") == "publisher" and isinstance(values := label.get("unresolvedValues"), list) and values and isinstance(values[0], str):
+                publisher = cls._publisher(values[0])
+        name = item.get("displayName") or item.get("name")
+        if not free or not publisher or not isinstance(name, str) or not name:
+            return None
+        for attr in attributes:
+            if isinstance(attr, dict) and attr.get("key") == "DEPRECATION":
+                try:
+                    if datetime.strptime(attr.get("value"), "%m/%d/%Y").date() <= today:
+                        return None
+                except (TypeError, ValueError):
+                    return None
+        return publisher, name
+
+    async def _active_endpoints(self) -> set[tuple[str, str]]:
+        today = datetime.now(UTC).date()
+        active: set[tuple[str, str]] = set()
+        total = None
+        received = 0
+        seen: set[bytes] = set()
+        # Use a separate client so even cookies from /models cannot reach NGC.
+        async with self._session() as client:
+            while total is None or received < total:
+                query = json.dumps({"page": len(seen), "pageSize": self._PAGE_SIZE}, separators=(",", ":"))
+                payload = await self._request(client, "GET", self._CATALOG_URL, params={"q": query, "group-labels-by-labelset": "true"})
+                groups = payload.get("results")
+                if not isinstance(groups, list):
+                    raise DiscoveryError("Invalid NVIDIA catalog groups")
+                matches = [g for g in groups if isinstance(g, dict) and g.get("groupValue") == "ENDPOINT"]
+                if len(matches) != 1:
+                    raise DiscoveryError("Missing or ambiguous NVIDIA endpoint catalog")
+                rows, count = matches[0].get("resources"), matches[0].get("totalCount")
+                if type(count) is not int or not 0 < count <= MAX_INVENTORY_MODELS or (total is not None and total != count):
+                    raise DiscoveryError("Invalid NVIDIA endpoint count")
+                total = count
+                if not isinstance(rows, list) or len(rows) != min(total - received, self._PAGE_SIZE):
+                    raise DiscoveryError("Incomplete NVIDIA endpoint catalog")
+                fingerprint = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).digest()
+                if fingerprint in seen:
+                    raise DiscoveryError("Repeated NVIDIA endpoint page")
+                seen.add(fingerprint)
+                received += len(rows)
+                for item in rows:
+                    if isinstance(item, dict) and (key := self._active_endpoint(item, today)):
+                        active.add(key)
+        return active
+
+    async def get_model_list(self, *, probe: bool = False) -> list[ModelMetadata]:
+        base = endpoint(self.base_url or "https://integrate.api.nvidia.com/v1")
+        hosted = urlsplit(base).hostname == "integrate.api.nvidia.com"
+        headers = authorization(self.api_key, base)
+        if hosted and not headers:
+            raise DiscoveryError("NVIDIA requires an API key")
+        try:
+            async with asyncio.timeout(DISCOVERY_SECONDS):
+                async with self._session() as client:
+                    raw = await self._request(client, "GET", base + "/v1/models", headers=headers, allow_array=True)
+                rows = _complete_rows(raw, "data", MAX_INVENTORY_MODELS)
+                active = await self._active_endpoints() if hosted else None
+                result: dict[str, ModelMetadata] = {}
+                for row in rows:
+                    raw_id = row.get("id")
+                    if not isinstance(raw_id, str) or not (name := raw_id.strip()) or name in result:
+                        continue
+                    publisher, _, model = name.partition("/")
+                    if active is not None and (self._publisher(publisher), model) not in active:
+                        continue
+                    if metadata := self._metadata({**row, "id": name}):
+                        result[name] = metadata
+                if not result:
+                    raise DiscoveryError("NVIDIA returned no available models")
+                return [result[name] for name in sorted(result)]
+        except TimeoutError:
+            raise DiscoveryError("NVIDIA discovery timed out") from None
+
+
+class GreenPT(OpenAIAPICompatible):
+    _FACTORY_NAME = "GreenPT"
+    _SUPPORTED = {"chat", "embedding", "rerank"}
+
+    def __init__(self, api_key: str, base_url: str = "") -> None:
+        super().__init__(api_key, greenpt_endpoint(base_url))
+
+    async def get_model_list(self, *, probe: bool = False) -> list[ModelMetadata]:
+        if not access_token(self.api_key):
+            raise DiscoveryError("GreenPT requires an API key")
+        return await super().get_model_list(probe=probe)
+
+    def _metadata(self, model: dict[str, Any]) -> ModelMetadata | None:
+        name = identifier(model.get("id"))
+        if name in {"green-s", "green-s-pro"}:
+            return ModelMetadata(name, ["speech2text"], 0, display_name=name)
+        if "ocr" in name.lower():
+            return None
+        item = super()._metadata(model)
+        if item is None:
+            return None
+        if name in {"green-embedding", "qwen3-embedding-8b", "green-rerank"}:
+            item.max_tokens = 32768
+        elif name in {"glm-5.2", "kimi-k2.7-code"}:
+            item.max_tokens = 1_000_000 if name == "glm-5.2" else 262144
+            item.features = ["is_tools"]
+        return item
+
+
 class FunASR(OpenAIAPICompatible):
     _FACTORY_NAME = "FunASR"
+
+    async def get_model_list(self) -> list[ModelMetadata]:
+        models = await super().get_model_list()
+        if not models:
+            raise DiscoveryError("FunASR returned an empty model list")
+        return models
 
     def _metadata(self, model: dict[str, Any]) -> ModelMetadata:
         # Deployment IDs can be arbitrary, including names without an ASR hint.
@@ -378,11 +546,16 @@ class OpenRouter(OpenAIAPICompatible):
             raise DiscoveryError("Invalid OpenRouter model metadata")
         inputs, outputs = _string_list(architecture.get("input_modalities")), _string_list(architecture.get("output_modalities"))
         parameters = _string_list(model.get("supported_parameters", []))
-        # The active OpenRouter registry supports chat and vision only.
         types = [capability for modality, capability in (("text", "chat"), ("image", "image2text")) if modality in inputs and "text" in outputs]
+        if "text" in inputs and "embeddings" in outputs:
+            types.append("embedding")
+        if not types:
+            return None
+        if types == ["embedding"]:
+            return ModelMetadata(name, types, context_length(model.get("context_length"), top.get("context_length")), [], name)
         features = (["is_tools"] if "tools" in parameters else []) + (["thinking"] if {"reasoning", "include_reasoning"} & set(parameters) else [])
         context = context_length(top.get("max_completion_tokens"), model.get("context_length"), top.get("context_length"))
-        return ModelMetadata(name, types, context, features, name) if types else None
+        return ModelMetadata(name, types, context, features, name)
 
     async def get_model_list(self) -> list[ModelMetadata]:
         base = endpoint(self.base_url or "https://openrouter.ai/api/v1")
@@ -555,3 +728,75 @@ class VolcEngine(Base):
                 return [metadata for model in inventory(raw, limit=MAX_INVENTORY_MODELS) if (metadata := self._metadata(model)) is not None]
         except TimeoutError:
             raise DiscoveryError("Model discovery timed out") from None
+
+
+class AIMLAPI(Base):
+    """One model ID can occur under several different AIMLAPI endpoint families."""
+
+    _FACTORY_NAME = "aimlapi.com"
+    _VISION_HINTS = (
+        "gpt-4o",
+        "gpt-4.1",
+        "gpt-4-turbo",
+        "gpt-5",
+        "chatgpt-4o",
+        "claude-3",
+        "claude-opus-4",
+        "claude-sonnet-4",
+        "claude-haiku-4",
+        "gemini",
+        "qwen-vl",
+        "qwen2-vl",
+        "qwen2.5-vl",
+        "qwen3-vl",
+        "internvl",
+        "llava",
+        "pixtral",
+        "minicpm-v",
+        "glm-4v",
+        "glm-4.1v",
+        "llama-3.2",
+        "llama-4",
+        "grok-2-vision",
+        "grok-4",
+        "vision",
+        "-vl",
+    )
+    _CAPABILITIES = {
+        "openai/chat-completions": "chat",
+        "openai/responses/submit": "chat",
+        "anthropic/messages": "chat",
+        "openai/embeddings": "embedding",
+    }
+
+    async def get_model_list(self) -> list[ModelMetadata]:
+        base = ensure_api_version(aimlapi_endpoint(self.base_url))
+        endpoint(base)
+        headers = authorization(self.api_key, base)
+        if not headers:
+            raise DiscoveryError("AIMLAPI requires a key")
+        headers.update(model_headers(base))
+        try:
+            async with asyncio.timeout(DISCOVERY_SECONDS), self._session() as client:
+                raw = await self._request(client, "GET", base + "/models", headers=headers, allow_array=True)
+        except TimeoutError:
+            raise DiscoveryError("Model discovery timed out") from None
+        if raw.get("error") is not None:
+            raise DiscoveryError("AIMLAPI inventory unavailable")
+        merged: dict[str, ModelMetadata] = {}
+        for row in _complete_rows(raw, "data", MAX_INVENTORY_MODELS):
+            kind = row.get("type")
+            capability = self._CAPABILITIES.get(kind) if isinstance(kind, str) else None
+            if not capability or not row.get("id"):
+                continue
+            name = identifier(row["id"])
+            if name not in merged:
+                info = row.get("info")
+                length = context_length(info.get("contextLength") if isinstance(info, dict) else None)
+                merged[name] = ModelMetadata(name, [], length or 8192)
+            types = merged[name].model_types
+            if capability not in types:
+                types.append(capability)
+            if capability == "chat" and "image2text" not in types and any(hint in name.lower() for hint in self._VISION_HINTS):
+                types.append("image2text")
+        return list(merged.values())

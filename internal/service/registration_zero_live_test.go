@@ -61,10 +61,10 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 	}
 	journal := testsupport.NewCase(t)
 	journal.Event("before-schema", map[string]any{"database": cfg.Database.Database})
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
-	templates, err := dao.NewCanvasTemplateDAO().GetAll(t.Context())
+	templates, err := dao.NewCanvasTemplateDAO().GetAll(t.Context(), dao.DB)
 	if err != nil || len(templates) == 0 {
 		t.Fatal("empty seeded template catalogue", err)
 	}
@@ -73,7 +73,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			t.Fatal("incomplete template", row.ID)
 		}
 	}
-	if err := dao.SeedCanvasTemplates(dao.DB); err != nil {
+	if err := dao.SeedCanvasTemplates(t.Context(), dao.DB); err != nil {
 		t.Fatal(err)
 	}
 	pool, _ := dao.DB.DB()
@@ -186,7 +186,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 					t.Fatal(err)
 				}
 				before := snapshot()
-				if _, code, err := us.Register(req); err == nil || code != common.CodeServerError {
+				if _, code, err := us.Register(t.Context(), req); err == nil || code != common.CodeServerError {
 					t.Fatal("late SQL failure accepted")
 				}
 				if snapshot() != before {
@@ -196,13 +196,16 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			user, code, err := us.Register(req)
+			user, code, err := us.Register(t.Context(), req)
 			if err != nil || code != 0 {
 				t.Fatal("legitimate zero catalog registration rejected", code, err)
 			}
 			var parsers string
 			if err := read.QueryRow("SELECT parser_ids FROM t_ai_tenants WHERE id=$1", user.ID).Scan(&parsers); err != nil || !strings.Contains(","+parsers+",", ",resume:Resume,") {
 				t.Fatal("resume parser not registered", parsers, err)
+			}
+			if strings.Contains(","+parsers+",", ",tag:Tag,") {
+				t.Fatal("retired Tag parser included in new tenant", parsers)
 			}
 			var count int
 			if err := read.QueryRow("SELECT count(*) FROM t_ai_canvas_templates").Scan(&count); err != nil || count != len(templates) {
@@ -216,7 +219,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if err := read.QueryRow("SELECT count(*) FROM tenant_model m JOIN tenant_model_provider p ON p.id=m.provider_id WHERE p.tenant_id=$1", user.ID).Scan(&overrides); err != nil || overrides != 0 {
 				t.Fatal("catalog zero created a custom/disabled override", overrides, err)
 			}
-			driver, resolvedName, api, err := coresvc.ResolveModelForTest(resolver, user.ID, "", entity.ModelTypeSpeech2Text)
+			driver, resolvedName, api, err := coresvc.ResolveModelForTest(resolver, t.Context(), dao.DB, user.ID, "", entity.ModelTypeSpeech2Text)
 			if err != nil || resolvedName != name {
 				t.Fatal("default zero resolver failed", err)
 			}
@@ -224,31 +227,31 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 			if !ok {
 				t.Fatal("ASR capability missing")
 			}
-			result, err := capability.TranscribeAudio(&resolvedName, audio, api, nil, nil)
+			result, err := capability.TranscribeAudio(t.Context(), &resolvedName, audio, api, nil, nil)
 			if err != nil || result == nil || result.Text == nil || *result.Text != "catalog zero works" {
 				t.Fatal("controlled default ASR failed", err)
 			}
 			if definition.MaxTokens != 0 {
 				t.Fatal("catalog zero mutated")
 			}
-			if _, code, err := resolver.AlterModel("Groq", "default-asr", name, user.ID, "", map[string]any{"status": "inactive"}); err != nil || code != 0 {
+			if _, code, err := resolver.AlterModel(t.Context(), "Groq", "default-asr", name, user.ID, "", map[string]any{"status": "inactive"}); err != nil || code != 0 {
 				t.Fatal(err)
 			}
 			beforeCalls := calls.Load()
-			if _, _, _, err := coresvc.ResolveModelForTest(resolver, user.ID, "", entity.ModelTypeSpeech2Text); !errors.Is(err, coresvc.ErrModelDisabledForTest) {
+			if _, _, _, err := coresvc.ResolveModelForTest(resolver, t.Context(), dao.DB, user.ID, "", entity.ModelTypeSpeech2Text); !errors.Is(err, coresvc.ErrModelDisabledForTest) {
 				t.Fatal("catalog disable marker bypassed", err)
 			}
 			if calls.Load() != beforeCalls {
 				t.Fatal("disabled model contacted provider")
 			}
-			if _, code, err := resolver.AlterModel("Groq", "default-asr", name, user.ID, "", map[string]any{"status": "active"}); err != nil || code != 0 {
+			if _, code, err := resolver.AlterModel(t.Context(), "Groq", "default-asr", name, user.ID, "", map[string]any{"status": "active"}); err != nil || code != 0 {
 				t.Fatal(err)
 			}
-			if _, _, _, err := coresvc.ResolveModelForTest(resolver, user.ID, "", entity.ModelTypeSpeech2Text); err != nil {
+			if _, _, _, err := coresvc.ResolveModelForTest(resolver, t.Context(), dao.DB, user.ID, "", entity.ModelTypeSpeech2Text); err != nil {
 				t.Fatal("catalog re-enable failed", err)
 			}
 			if index == 0 {
-				dataset, code, err := datasetsvc.NewDatasetService().CreateDataset(&coresvc.CreateDatasetRequest{Name: "Dutch reader", Ext: map[string]any{"language": "Dutch"}}, user.ID)
+				dataset, code, err := datasetsvc.NewDatasetService().CreateDataset(t.Context(), &coresvc.CreateDatasetRequest{Name: "Dutch reader", Ext: map[string]any{"language": "Dutch"}}, user.ID)
 				if err != nil || code != 0 || dataset["language"] != "Dutch" {
 					t.Fatal("dataset language extension", code, err)
 				}
@@ -258,7 +261,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				}
 				journal.Event("reserve-explicit-zero-model", map[string]any{"tenant": user.ID, "provider": "Groq", "instance": "default-asr", "model": "explicit-zero-asr@a@q8_0", "maxTokens": 0})
 				request := &coresvc.ModelRequest{ProviderName: "Groq", InstanceName: "default-asr", ModelName: "explicit-zero-asr@a@q8_0", ModelTypes: []string{"asr"}, MaxTokens: 0}
-				if code, err := resolver.AddCustomModel(request, user.ID); err != nil || code != 0 {
+				if code, err := resolver.AddCustomModel(t.Context(), request, user.ID); err != nil || code != 0 {
 					t.Fatal("explicit zero custom model rejected", code, err)
 				}
 				var storedExtra string
@@ -270,7 +273,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				if err := json.Unmarshal([]byte(storedExtra), &values); err != nil || values["max_tokens"] != float64(0) || storedType != int(entity.ModelTypeSpeech2Text) {
 					t.Fatal("explicit zero or normalized capability changed", err)
 				}
-				customDriver, customName, customAPI, err := coresvc.ResolveModelForTest(resolver, user.ID, request.ModelName+"@default-asr@Groq", entity.ModelTypeSpeech2Text)
+				customDriver, customName, customAPI, err := coresvc.ResolveModelForTest(resolver, t.Context(), dao.DB, user.ID, request.ModelName+"@default-asr@Groq", entity.ModelTypeSpeech2Text)
 				if err != nil || customName != request.ModelName {
 					t.Fatal("explicit zero custom resolver failed", err)
 				}
@@ -278,14 +281,14 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				if !ok {
 					t.Fatal("explicit zero custom ASR capability missing")
 				}
-				customResult, err := customASR.TranscribeAudio(&customName, audio, customAPI, nil, nil)
+				customResult, err := customASR.TranscribeAudio(t.Context(), &customName, audio, customAPI, nil, nil)
 				if err != nil || customResult == nil || customResult.Text == nil || *customResult.Text != "catalog zero works" {
 					t.Fatal("explicit zero controlled ASR failed", err)
 				}
 				before := snapshot()
 				request.ModelName, request.MaxTokens = "invalid-negative-asr", -1
 				beforeCalls := calls.Load()
-				if code, err := resolver.AddCustomModel(request, user.ID); err == nil || code != common.CodeBadRequest || snapshot() != before || calls.Load() != beforeCalls {
+				if code, err := resolver.AddCustomModel(t.Context(), request, user.ID); err == nil || code != common.CodeBadRequest || snapshot() != before || calls.Load() != beforeCalls {
 					t.Fatal("negative custom declaration accepted or caused effects", code, err)
 				}
 				journal.Event("explicit-zero-model-readback", map[string]any{"tenant": user.ID, "maxTokens": 0, "customSQL": true, "controlledMultipart": true, "negativeNoEffects": true})

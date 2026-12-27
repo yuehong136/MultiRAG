@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"math"
 	"multirag/internal/entity"
+	"slices"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // IngestionQuery is a validated, bounded selection of dataset or file logs.
@@ -56,11 +59,11 @@ type PipelineOperationLogDAO struct{}
 
 func NewPipelineOperationLogDAO() *PipelineOperationLogDAO { return &PipelineOperationLogDAO{} }
 
-func (d *PipelineOperationLogDAO) List(ctx context.Context, kbID, tenantID string, q IngestionQuery) ([]entity.PipelineOperationLog, int64, error) {
+func (d *PipelineOperationLogDAO) List(ctx context.Context, db *gorm.DB, kbID, tenantID string, q IngestionQuery) ([]entity.PipelineOperationLog, int64, error) {
 	if err := q.Validate(); err != nil {
 		return nil, 0, err
 	}
-	query := DB.WithContext(ctx).Model(&entity.PipelineOperationLog{}).Where("kb_id = ? AND tenant_id = ?", kbID, tenantID)
+	query := db.WithContext(ctx).Model(&entity.PipelineOperationLog{}).Where("kb_id = ? AND tenant_id = ?", kbID, tenantID)
 	if q.LogType == "dataset" {
 		query = query.Where("document_id = ?", "graph_raptor_x")
 	} else {
@@ -71,7 +74,14 @@ func (d *PipelineOperationLogDAO) List(ctx context.Context, kbID, tenantID strin
 		query = query.Where("LOWER(document_name) LIKE ? ESCAPE E'\\\\'", "%"+escaped+"%")
 	}
 	if q.Status != nil {
-		query = query.Where("operation_status IN ?", q.Status)
+		// Older Go workers wrote "done". Match it before counting and
+		// paging without rewriting the original history or the caller's query.
+		statuses := q.Status
+		done := string(entity.TaskStatusDone)
+		if slices.Contains(statuses, done) || slices.Contains(statuses, "done") || slices.Contains(statuses, "DONE") {
+			statuses = append(slices.Clip(statuses), done, "done", "DONE")
+		}
+		query = query.Where("operation_status IN ?", statuses)
 	}
 	if q.LogType == "file" {
 		if q.Types != nil {
@@ -113,12 +123,12 @@ func (d *PipelineOperationLogDAO) List(ctx context.Context, kbID, tenantID strin
 	}
 	return logs, total, nil
 }
-func (d *PipelineOperationLogDAO) Get(ctx context.Context, kbID, tenantID, id string) (*entity.PipelineOperationLog, error) {
+func (d *PipelineOperationLogDAO) Get(ctx context.Context, db *gorm.DB, kbID, tenantID, id string) (*entity.PipelineOperationLog, error) {
 	var row entity.PipelineOperationLog
-	err := DB.WithContext(ctx).Where("id = ? AND kb_id = ? AND tenant_id = ?", id, kbID, tenantID).First(&row).Error
+	err := db.WithContext(ctx).Where("id = ? AND kb_id = ? AND tenant_id = ?", id, kbID, tenantID).First(&row).Error
 	return &row, err
 }
 
-func (d *PipelineOperationLogDAO) Create(log *entity.PipelineOperationLog) error {
-	return DB.Create(log).Error
+func (d *PipelineOperationLogDAO) Create(ctx context.Context, db *gorm.DB, log *entity.PipelineOperationLog) error {
+	return db.WithContext(ctx).Create(log).Error
 }

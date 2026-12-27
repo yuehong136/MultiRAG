@@ -113,31 +113,32 @@ class TestProviderManager:
 class TestSelfManagedProvider:
     """Test SelfManagedProvider implementation."""
 
-    def test_provider_initialization(self):
+    def test_provider_initialization(self) -> None:
         """Test provider initialization."""
         provider = SelfManagedProvider()
 
-        assert provider.endpoint == "http://localhost:9385"
+        assert provider.endpoint == "http://sandbox-executor-manager:9385"
         assert provider.timeout == 30
-        assert provider.max_retries == 3
-        assert provider.pool_size == 10
+        assert not hasattr(provider, "max_retries")
+        assert provider.pool_size == 3
         assert not provider._initialized
 
     @patch("requests.get")
-    def test_initialize_success(self, mock_get):
+    def test_initialize_success(self, mock_get: Mock, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test successful initialization."""
         mock_response = Mock()
         mock_response.status_code = 200
         mock_get.return_value = mock_response
 
         provider = SelfManagedProvider()
+        monkeypatch.setenv("SANDBOX_EXECUTOR_MANAGER_POOL_SIZE", "17")
         result = provider.initialize({"endpoint": "http://test-endpoint:9385", "timeout": 60, "max_retries": 5, "pool_size": 20})
 
         assert result is True
         assert provider.endpoint == "http://test-endpoint:9385"
         assert provider.timeout == 60
-        assert provider.max_retries == 5
-        assert provider.pool_size == 20
+        assert not hasattr(provider, "max_retries")
+        assert provider.pool_size == 17
         assert provider._initialized
         mock_get.assert_called_once_with("http://test-endpoint:9385/healthz", timeout=5)
 
@@ -152,7 +153,7 @@ class TestSelfManagedProvider:
         assert result is False
         assert not provider._initialized
 
-    def test_initialize_default_config(self):
+    def test_initialize_default_config(self) -> None:
         """Test initialization with default config."""
         with patch("requests.get") as mock_get:
             mock_response = Mock()
@@ -163,10 +164,10 @@ class TestSelfManagedProvider:
             result = provider.initialize({})
 
             assert result is True
-            assert provider.endpoint == "http://localhost:9385"
+            assert provider.endpoint == "http://sandbox-executor-manager:9385"
             assert provider.timeout == 30
 
-    def test_create_instance_python(self):
+    def test_create_instance_python(self) -> None:
         """Test creating a Python instance."""
         provider = SelfManagedProvider()
         provider._initialized = True
@@ -176,7 +177,7 @@ class TestSelfManagedProvider:
         assert instance.provider == "self_managed"
         assert instance.status == "running"
         assert instance.metadata["language"] == "python"
-        assert instance.metadata["endpoint"] == "http://localhost:9385"
+        assert instance.metadata["endpoint"] == "http://sandbox-executor-manager:9385"
         assert len(instance.instance_id) > 0  # Verify instance_id exists
 
     def test_create_instance_nodejs(self):
@@ -288,7 +289,7 @@ class TestSelfManagedProvider:
         assert result is True
 
     @patch("requests.get")
-    def test_health_check_success(self, mock_get):
+    def test_health_check_success(self, mock_get: Mock) -> None:
         """Test successful health check."""
         mock_response = Mock()
         mock_response.status_code = 200
@@ -299,7 +300,7 @@ class TestSelfManagedProvider:
         result = provider.health_check()
 
         assert result is True
-        mock_get.assert_called_once_with("http://localhost:9385/healthz", timeout=5)
+        mock_get.assert_called_once_with("http://sandbox-executor-manager:9385/healthz", timeout=5)
 
     @patch("requests.get")
     def test_health_check_failure(self, mock_get):
@@ -322,24 +323,27 @@ class TestSelfManagedProvider:
         assert "nodejs" in languages
         assert "javascript" in languages
 
-    def test_get_config_schema(self):
+    def test_get_config_schema(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test getting configuration schema."""
+        monkeypatch.setenv("SANDBOX_EXECUTOR_MANAGER_POOL_SIZE", "17")
         schema = SelfManagedProvider.get_config_schema()
 
         assert "endpoint" in schema
         assert schema["endpoint"]["type"] == "string"
         assert schema["endpoint"]["required"] is True
-        assert schema["endpoint"]["default"] == "http://localhost:9385"
+        assert schema["endpoint"]["default"] == "http://sandbox-executor-manager:9385"
 
         assert "timeout" in schema
         assert schema["timeout"]["type"] == "integer"
         assert schema["timeout"]["default"] == 30
 
-        assert "max_retries" in schema
-        assert schema["max_retries"]["type"] == "integer"
-
-        assert "pool_size" in schema
-        assert schema["pool_size"]["type"] == "integer"
+        assert "max_retries" not in schema
+        assert "pool_size" not in schema
+        pool = schema["executor_manager_pool_size"]
+        assert pool["type"] == "integer"
+        assert pool["scope"] == "deployment"
+        assert pool["readonly"] is True
+        assert pool["default"] == 17
 
     def test_normalize_language_python(self):
         """Test normalizing Python language identifier."""

@@ -113,8 +113,8 @@ func NewMemoryDAO() *MemoryDAO {
 //
 // Returns:
 //   - error: Database operation error
-func (dao *MemoryDAO) Create(memory *entity.Memory) error {
-	return DB.Create(memory).Error
+func (dao *MemoryDAO) Create(ctx context.Context, db *gorm.DB, memory *entity.Memory) error {
+	return db.WithContext(ctx).Create(memory).Error
 }
 
 // GetByID retrieves a memory record by ID from database
@@ -125,13 +125,9 @@ func (dao *MemoryDAO) Create(memory *entity.Memory) error {
 // Returns:
 //   - *entity.Memory: Memory model pointer
 //   - error: Database operation error
-func (dao *MemoryDAO) GetByID(id string) (*entity.Memory, error) {
-	return dao.GetByIDWithContext(context.Background(), id)
-}
-
-func (dao *MemoryDAO) GetByIDWithContext(ctx context.Context, id string) (*entity.Memory, error) {
+func (dao *MemoryDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.Memory, error) {
 	var memory entity.Memory
-	err := DB.WithContext(ctx).Where("id = ?", id).First(&memory).Error
+	err := db.WithContext(ctx).Where("id = ?", id).First(&memory).Error
 	if err != nil {
 		return nil, err
 	}
@@ -146,9 +142,9 @@ func (dao *MemoryDAO) GetByIDWithContext(ctx context.Context, id string) (*entit
 // Returns:
 //   - []*entity.Memory: Memory model pointer array
 //   - error: Database operation error
-func (dao *MemoryDAO) GetByTenantID(tenantID string) ([]*entity.Memory, error) {
+func (dao *MemoryDAO) GetByTenantID(ctx context.Context, db *gorm.DB, tenantID string) ([]*entity.Memory, error) {
 	var memories []*entity.Memory
-	err := DB.Where("tenant_id = ?", tenantID).Find(&memories).Error
+	err := db.WithContext(ctx).Where("tenant_id = ?", tenantID).Find(&memories).Error
 	return memories, err
 }
 
@@ -162,9 +158,9 @@ func (dao *MemoryDAO) GetByTenantID(tenantID string) ([]*entity.Memory, error) {
 // Returns:
 //   - []*entity.Memory: Matching memory list (for existence check)
 //   - error: Database operation error
-func (dao *MemoryDAO) GetByNameAndTenant(name string, tenantID string) ([]*entity.Memory, error) {
+func (dao *MemoryDAO) GetByNameAndTenant(ctx context.Context, db *gorm.DB, name string, tenantID string) ([]*entity.Memory, error) {
 	var memories []*entity.Memory
-	err := DB.Where("name = ? AND tenant_id = ?", name, tenantID).Find(&memories).Error
+	err := db.WithContext(ctx).Where("name = ? AND tenant_id = ?", name, tenantID).Find(&memories).Error
 	return memories, err
 }
 
@@ -176,9 +172,9 @@ func (dao *MemoryDAO) GetByNameAndTenant(name string, tenantID string) ([]*entit
 // Returns:
 //   - []*entity.Memory: Memory model pointer array
 //   - error: Database operation error
-func (dao *MemoryDAO) GetByIDs(ids []string) ([]*entity.Memory, error) {
+func (dao *MemoryDAO) GetByIDs(ctx context.Context, db *gorm.DB, ids []string) ([]*entity.Memory, error) {
 	var memories []*entity.Memory
-	err := DB.Where("id IN ?", ids).Find(&memories).Error
+	err := db.WithContext(ctx).Where("id IN ?", ids).Find(&memories).Error
 	return memories, err
 }
 
@@ -202,8 +198,8 @@ func (dao *MemoryDAO) GetByIDs(ids []string) ([]*entity.Memory, error) {
 // Example:
 //
 //	updates := map[string]interface{}{"name": "NewName", "memory_type": []string{"semantic"}}
-//	err := dao.UpdateByID(tx, "memory123", updates)
-func (dao *MemoryDAO) UpdateByID(tx *gorm.DB, id string, updates map[string]interface{}) error {
+//	err := dao.UpdateByID(ctx, tx, "memory123", updates)
+func (dao *MemoryDAO) UpdateByID(ctx context.Context, tx *gorm.DB, id string, updates map[string]interface{}) error {
 	if updates == nil || len(updates) == 0 {
 		return nil
 	}
@@ -223,52 +219,28 @@ func (dao *MemoryDAO) UpdateByID(tx *gorm.DB, id string, updates map[string]inte
 		}
 	}
 
-	return tx.Model(&entity.Memory{}).Where("id = ?", id).Updates(updates).Error
+	return tx.WithContext(ctx).Model(&entity.Memory{}).Where("id = ?", id).Updates(updates).Error
 }
 
-// GetWithOwnerNameByID retrieves a memory with owner name by ID
-// Joins with User table to get owner's nickname
-//
-// Parameters:
-//   - id: Memory ID
-//
-// Returns:
-//   - *entity.MemoryListItem: Memory detail with owner name populated
-//   - error: Database operation error
-//
-// Example:
-//
-//	memory, err := dao.GetWithOwnerNameByID("memory123")
-func (dao *MemoryDAO) GetWithOwnerNameByID(id string) (*entity.MemoryListItem, error) {
-	querySQL := `
-		SELECT m.id, m.name, m.avatar, m.tenant_id, m.memory_type,
-			m.storage_type, m.embd_id, m.tenant_embd_id, m.llm_id, m.tenant_llm_id,
-			m.permissions, m.description, m.memory_size, m.forgetting_policy,
-			m.temperature, m.system_prompt, m.user_prompt, m.create_time, m.create_date,
-			m.update_time, m.update_date,
-			u.nickname as owner_name
-		FROM t_ai_memories m
-		LEFT JOIN t_ai_users u ON m.tenant_id = u.id
-		WHERE m.id = ?
-	`
-
-	var rawResult struct {
-		entity.Memory
-		OwnerName *string `gorm:"column:owner_name"`
+// GetWithOwnerNameByID adds owner details without discarding the caller's
+// authorization joins and legacy storage policy on the memory alias m.
+func (dao *MemoryDAO) GetWithOwnerNameByID(ctx context.Context, scope *gorm.DB, id string) (*entity.MemoryListItem, error) {
+	var item entity.MemoryListItem
+	result := scope.WithContext(ctx).Select("m.*, owner.nickname AS owner_name").
+		Joins("LEFT JOIN t_ai_users owner ON owner.id=m.tenant_id").
+		Where("m.id = ?", id).Limit(1).Scan(&item)
+	if result.Error != nil {
+		return nil, result.Error
 	}
-
-	if err := DB.Raw(querySQL, id).Scan(&rawResult).Error; err != nil {
-		return nil, err
+	if result.RowsAffected == 0 {
+		return nil, gorm.ErrRecordNotFound
 	}
-
-	return &entity.MemoryListItem{
-		Memory:    rawResult.Memory,
-		OwnerName: rawResult.OwnerName,
-	}, nil
+	return &item, nil
 }
 
 // GetByFilter applies the same authorization scope to both count and data.
-func (dao *MemoryDAO) GetByFilter(scope *gorm.DB, tenantIDs []string, memoryTypes []string, storageType string, keywords string, page int, pageSize int) ([]*entity.MemoryListItem, int64, error) {
+func (dao *MemoryDAO) GetByFilter(ctx context.Context, scope *gorm.DB, tenantIDs []string, memoryTypes []string, storageType string, keywords string, page int, pageSize int) ([]*entity.MemoryListItem, int64, error) {
+	scope = scope.WithContext(ctx)
 	if tenantIDs != nil {
 		scope = scope.Where("m.tenant_id IN ?", tenantIDs)
 	}

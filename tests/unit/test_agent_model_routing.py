@@ -87,7 +87,8 @@ def model_env(monkeypatch: pytest.MonkeyPatch, db: Session) -> Iterator[dict[str
     monkeypatch.setattr(llm, "get_model_config_by_type_and_name", configuration)
     monkeypatch.setattr(TenantLLMService, "model_instance", classmethod(provider))
     monkeypatch.setattr(TenantLangfuseService, "filter_by_tenant", classmethod(lambda *_args, **_kwargs: None))
-    monkeypatch.setattr(agent_with_tools.Agent, "_load_tool_obj", lambda *_args: env["tool"])
+    restore_tool = agent_with_tools.Agent._load_tool_obj
+    monkeypatch.setattr(agent_with_tools.Agent, "_load_tool_obj", lambda node, spec: env["tool"] if spec["component_name"] == "Fixture" else restore_tool(node, spec))
     monkeypatch.setattr(Canvas, "is_canceled", lambda _self: False)
     monkeypatch.setattr(Canvas, "tool_use_callback", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(REDIS_CONN, "delete", lambda *_args: None)
@@ -96,7 +97,7 @@ def model_env(monkeypatch: pytest.MonkeyPatch, db: Session) -> Iterator[dict[str
         canvas._thread_pool.shutdown(wait=True)
 
 
-def load(env: dict[str, Any], kind: str) -> tuple[Canvas, llm.LLM]:
+def load(env: dict[str, Any], kind: str, tools: list[dict[str, Any]] | None = None) -> tuple[Canvas, llm.LLM]:
     params: dict[str, Any] = {
         "llm_id": "71",
         "sys_prompt": "system",
@@ -107,7 +108,7 @@ def load(env: dict[str, Any], kind: str) -> tuple[Canvas, llm.LLM]:
         "delay_after_error": 0.25,
     }
     if kind == "Agent":
-        params.update(tools=[{"component_name": "Fixture", "params": {}}], max_rounds=3)
+        params.update(tools=tools if tools is not None else [{"component_name": "Fixture", "params": {}}], max_rounds=3)
     canvas = Canvas(
         json.dumps(
             {
@@ -282,3 +283,101 @@ async def test_tool_binding_failure_closes_new_bundle_and_keeps_previous(model_e
         assert all(not provider.calls for provider in model_env["providers"])
     finally:
         await previous.aclose()
+
+
+def child_tool(name: str = "", **kwargs: Any) -> dict[str, Any]:
+    return {"component_name": "Agent", "params": {"llm_id": "71", "sys_prompt": "Work on one request.", "description": "from parameters", "message_history_window_size": 0}, "name": name, **kwargs}
+
+
+async def test_child_function_aliases_keep_metadata_and_select_the_bound_child(model_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    specs = [
+        {"component_name": "Fixture", "params": {}},
+        child_tool("Agent"),
+        child_tool("展示名", function_name="echo_0", description="explicit"),
+        child_tool("你好"),
+        child_tool("世界"),
+        child_tool("3rd child"),
+        child_tool(id="Agent:foo", component_name=" agENT "),
+        child_tool(function_name="o" * 80),
+        child_tool(function_name="o" * 80),
+    ]
+    configured = json.dumps(specs)
+    canvas, parent = load(model_env, "Agent", specs)
+    assert isinstance(parent, agent_with_tools.Agent)
+    expected = ["echo_0", "Agent_1", "echo_0_2", "agent", "agent_2", "agent_3rd_child", "Agent_foo", "o" * 64, "o" * 62 + "_2"]
+    assert list(parent.tools) == expected and json.dumps(specs) == configured
+    meta = [m["function"] for m in parent.chat_mdl.mdl.metadata]
+    assert [item["name"] for item in meta] == expected
+    assert [item["description"] for item in meta[1:3]] == ["from parameters", "explicit"]
+    assert set(meta[1]["parameters"]["required"]) == {"reasoning", "context", "user_prompt"}
+    assert parent._param.max_rounds == 3
+    for name in expected[1:]:
+        child = parent.tools[name]
+        assert child._param.max_rounds == 5 and child._param.message_history_window_size == 0
+        assert await parent.toolcall_session.tool_call_async(name, {"user_prompt": "only this one"}) == "answer"
+        assert len(child.chat_mdl.mdl.calls) == 1
+    assert not model_env["tool"].calls
+    assert not canvas.error
+
+
+async def test_child_orders_are_literal_isolated_and_bound_to_the_registered_model(model_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    received = []
+
+    async def echo(self: Provider, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
+        text = history[-1]["content"]
+        received.append(text)
+        await asyncio.sleep(0)
+        if text == "cancel":
+            raise asyncio.CancelledError
+        if text == "failure":
+            return "**ERROR**: private diagnostics", 0
+        return text, 0
+
+    monkeypatch.setattr(Provider, "async_chat", echo)
+    canvas, parent = load(model_env, "Agent", [child_tool("Agent")])
+    canvas.globals["sys.query"] = "private query"
+    assert isinstance(parent, agent_with_tools.Agent)
+    child = parent.tools["Agent_0"]
+    before = child._param.prompts
+
+    async def call(**args: Any) -> Any:
+        return await parent.toolcall_session.tool_call_async("Agent_0", args)
+
+    literal = '{"artifacts":["sample"]}'
+    tasks = [call(user_prompt="line\n{sys.query}", context="facts {sys.query}", reasoning="why"), call(user_prompt=literal)]
+    ordered, plain = await asyncio.gather(*tasks)
+    assert ordered.strip() == "REASONING:\nwhy\n\nCONTEXT:\nfacts {sys.query}\n\nQUERY:\nline\n{sys.query}"
+    assert plain == literal and len(received) == 2
+    assert child._param.prompts == before
+    for invalid in (
+        {},
+        {"user_prompt": " "},
+        {"user_prompt": "This is the order you need to send to the agent."},
+        {"user_prompt": "query", "llm_id": "another"},
+        {"user_prompt": "query", "context": None},
+        {"user_prompt": "query", "reasoning": []},
+        {"user_prompt": "query", "api_key": "override"},
+    ):
+        answer = await call(**invalid)
+        assert answer and "invalid child Agent order" in str(answer)
+    assert len(received) == 2
+    failed = await call(user_prompt="failure")
+    assert failed and "private diagnostics" not in str(failed) and literal not in str(failed)
+    assert child.output("content") is None
+    with pytest.raises(asyncio.CancelledError):
+        await call(user_prompt="cancel")
+    assert child._param.prompts == before and await call(user_prompt="after") == "after"
+
+
+def test_agent_nesting_is_bounded_before_recursive_model_dispatch(model_env: dict[str, Any]) -> None:
+    tool = child_tool("Agent")
+    for _ in range(7):
+        parent = child_tool("Agent")
+        parent["params"]["tools"] = [tool]
+        tool = parent
+    load(model_env, "Agent", [tool])
+    another = child_tool("Agent")
+    another["params"]["tools"] = [tool]
+    with pytest.raises(ValueError, match="nesting limit"):
+        load(model_env, "Agent", [another])
+    assert not any(p.calls for p in model_env["providers"])

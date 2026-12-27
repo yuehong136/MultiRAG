@@ -69,6 +69,8 @@ It consists of a server-side Service and a command-line client (CLI), both imple
 
 
 
+常规 JSON 命令先检查 HTTP 状态，再检查响应中的业务码。错误页、空响应、缺失或冲突的业务码都视为失败，命令不会把错误页打印到终端。创建模型供应商时，只有明确的重复注册提示才允许继续添加实例。设置文档元数据时优先使用文档返回的 `dataset_id`，旧记录可使用 `kb_id`。
+
 ## Supported Commands
 
 Commands are case-insensitive and must be terminated with a semicolon (`;`).

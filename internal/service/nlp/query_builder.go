@@ -364,7 +364,8 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64) (*typ
 			MatchingText: query,
 			TopN:         100,
 			ExtraOptions: map[string]interface{}{
-				"original_query": originalQuery,
+				"minimum_should_match": minMatch,
+				"original_query":       originalQuery,
 			},
 		}, keywords
 	}
@@ -610,10 +611,7 @@ func (qb *QueryBuilder) Paragraph(contentTks string, keywords []string, keywords
 	// Calculate minimum_should_match (could be used for extra_options in future)
 	_ = 3
 	if len(allTerms) > 0 {
-		calc := int(float64(len(allTerms)) / 10.0)
-		if calc < 3 {
-			calc = 3
-		}
+		calc := max(int(float64(len(allTerms))/10.0), 3)
 		_ = calc
 	}
 	return &types.MatchTextExpr{

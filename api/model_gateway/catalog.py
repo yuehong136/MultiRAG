@@ -129,6 +129,13 @@ def _rerank_versioned(configured: str) -> str:
     return append_path_segment(ensure_api_version(strip_trailing_segment(configured, "rerank")), "rerank")
 
 
+def _novita_rerank(configured: str) -> str:
+    # Novita accepts both a shared API root and a model-specific private URL.
+    if urlsplit(configured).path.rstrip("/").endswith(("/openai", "/v1")):
+        return _rerank_appended(configured)
+    return configured
+
+
 def _rerank_as_stored(configured: str) -> str:
     # Jina-style drivers post to the stored address itself.
     return configured
@@ -296,8 +303,8 @@ _RELAY_RULES: dict[str, _AddressRule] = {
     "01.AI": _hosted("https://api.lingyiwanwu.com/v1", vision=True),
     "BaiduYiyan": _hosted("https://qianfan.baidubce.com/v2", vision=True),
     "Tencent Hunyuan": _hosted("https://api.hunyuan.cloud.tencent.com/v1", vision=True),
-    "PPIO": _hosted("https://api.ppinfra.com/v3/openai"),
-    "NovitaAI": _hosted("https://api.novita.ai/v3/openai", rerank=_RerankRule(_rerank_as_stored, "https://api.novita.ai/v3/openai/rerank")),
+    "PPIO": _hosted("https://api.ppinfra.com/v3/openai", rerank=_RerankRule(_rerank_appended, "https://api.ppinfra.com/v3/openai")),
+    "NovitaAI": _hosted("https://api.novita.ai/v3/openai", rerank=_RerankRule(_novita_rerank, "https://api.novita.ai/v3/openai/rerank")),
     "GiteeAI": _hosted("https://ai.gitee.com/v1", transcription=True, speech=True, rerank=_RerankRule(_rerank_as_stored, "https://ai.gitee.com/v1/rerank")),
     "302.AI": _hosted("https://api.302.ai/v1", rerank=_RerankRule(_rerank_as_stored, "https://api.302.ai/v1/rerank")),
     "Jiekou.AI": _hosted("https://api.jiekou.ai/openai", rerank=_RerankRule(_rerank_as_stored, "https://api.jiekou.ai/openai/v1/rerank")),

@@ -2,6 +2,7 @@ package nlp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"reflect"
@@ -60,7 +61,7 @@ type capturedReranker struct {
 	cancel context.CancelFunc
 }
 
-func (d *capturedReranker) Rerank(_ *string, _ string, texts []string, _ *models.APIConfig, _ *models.RerankConfig, _ *common.ModelUsage) (*models.RerankResponse, error) {
+func (d *capturedReranker) Rerank(ctx context.Context, _ *string, _ string, texts []string, _ *models.APIConfig, _ *models.RerankConfig, _ *common.ModelUsage) (*models.RerankResponse, error) {
 	d.texts = append([]string(nil), texts...)
 	if d.cancel != nil {
 		d.cancel()
@@ -130,11 +131,27 @@ func TestInfinityFallbackRejectsMissingAndInvalidScores(t *testing.T) {
 
 func TestRetrievalVectorZeroTopUsesExplicitCandidateDefault(t *testing.T) {
 	model := models.NewEmbeddingModel(&retrievalEmbeddingDriver{vectors: [][]float64{{1, 0}}}, nil, nil)
-	expression, err := NewRetrievalService(nil).GetVector("question", model, 0, 0)
+	expression, err := NewRetrievalService(nil).GetVector(t.Context(), "question", model, 0, 0)
 	if err != nil || expression.TopN != 1024 || expression.ExtraOptions["similarity"] != 0.0 {
 		t.Fatal("legal zero top/threshold lost", expression, err)
 	}
-	if expression, err := NewRetrievalService(nil).GetVector("question", model, -1, 0); err == nil || expression != nil {
+	if expression, err := NewRetrievalService(nil).GetVector(t.Context(), "question", model, -1, 0); err == nil || expression != nil {
 		t.Fatal("negative top accepted", expression, err)
+	}
+}
+
+func TestRerankUsesNumericTagObjectsAndLegacyJSON(t *testing.T) {
+	for _, raw := range []any{`{"x":3,"y":4}`, map[string]int{"x": 3, "y": 4}, map[string]float64{"x": 3, "y": 4}, map[string]any{"x": json.Number("3"), "y": 4, "bad": true, "nan": math.NaN()}} {
+		rows := []map[string]any{{"tag_feas": raw, "pagerank_fea": .1}, {"tag_feas": map[string]any{"other": 1}}}
+		got := applyRankFeatureScores(rows, []float64{.2, .2}, map[string]float64{"x": 1})
+		if math.IsNaN(got[0]) || math.Abs(got[0]-6.3) > 1e-12 || got[1] != .2 {
+			t.Fatalf("features %v: %v", raw, got)
+		}
+	}
+	for _, raw := range []any{nil, "", "garbage", map[string]any{"x": "1"}, "[]", map[string]int{"x": 0}, map[string]float64{"x": math.Inf(1)}} {
+		got := applyRankFeatureScores([]map[string]any{{"tag_feas": raw}}, []float64{.2}, map[string]float64{"x": 1})
+		if got[0] != .2 {
+			t.Fatalf("%v changed score: %v", raw, got)
+		}
 	}
 }

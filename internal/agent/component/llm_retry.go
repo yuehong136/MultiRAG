@@ -24,7 +24,11 @@ package component
 import (
 	"context"
 	"fmt"
+	"multirag/internal/common"
+	"sync/atomic"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // retryInvoker decorates a ChatInvoker with exponential-backoff
@@ -60,12 +64,12 @@ func (r *retryInvoker) Unwrap() ChatInvoker {
 // retryInvokerBackoff is the default backoff used when the param
 // leaves DelayAfterError at its zero value. Matches Python's
 // LLM_BASE_DELAY=2.0.
-const retryInvokerBackoff = 2 * time.Second
+const retryInvokerBackoff = common.DefaultRetryDelay
 
 // retryInvokerDefaultRetries matches Python's LLMBundle default of
 // 5, but the Go port uses 3 to keep the test suite fast while still
 // demonstrating the loop. Users override via LLMParam.MaxRetries.
-const retryInvokerDefaultRetries = 3
+const retryInvokerDefaultRetries = common.DefaultRetryMax
 
 // newRetryInvoker wraps inner in a retry loop with the given
 // parameters. maxRetries <= 0 yields a single attempt; initialDelay
@@ -113,49 +117,25 @@ func unwrapChatInvoker(inv ChatInvoker) ChatInvoker {
 // sleeping initialDelay * 2^attempt between failures. The sleep
 // honours ctx cancellation: a cancelled context aborts the backoff
 // and returns ctx.Err() immediately.
-func (r *retryInvoker) Invoke(ctx context.Context, req ChatInvokeRequest) (*ChatInvokeResponse, error) {
+func (r *retryInvoker) Invoke(ctx context.Context, db *gorm.DB, req ChatInvokeRequest) (*ChatInvokeResponse, error) {
 	if r.inner == nil {
 		return nil, fmt.Errorf("component: retryInvoker: nil inner")
 	}
-	started := false
+	var started atomic.Bool
 	if emit := req.emit; emit != nil {
 		req.emit = func(content, reasoning string) error {
-			started = true
+			started.Store(true)
 			return emit(content, reasoning)
 		}
 	}
-	delay := r.initialDelay
-	var lastErr error
-	for attempt := 0; attempt <= r.maxRetries; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		resp, err := r.inner.Invoke(ctx, req)
-		if err == nil {
-			return resp, nil
-		}
-		lastErr = err
-		// A retry after a visible delta would duplicate the first attempt.
-		if started || attempt == r.maxRetries {
-			break
-		}
-		// Honour ctx cancellation during backoff. A short-circuited
-		// sleep avoids hanging on shutdown when a long initialDelay
-		// would otherwise block the goroutine.
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(delay):
-		}
-		// Cap the doubling at a sane upper bound (1 minute). Without
-		// this a misconfigured initialDelay (e.g. 10s) plus 5 retries
-		// would sleep 10+20+40+80+160 = 310s before giving up.
-		if delay > 0 {
-			delay *= 2
-			if delay > time.Minute {
-				delay = time.Minute
-			}
-		}
+	var result *ChatInvokeResponse
+	err := common.RetryWithBackoff(ctx, r.maxRetries, r.initialDelay, func() error {
+		var err error
+		result, err = r.inner.Invoke(ctx, db, req)
+		return err
+	}, func(error) bool { return !started.Load() })
+	if err != nil {
+		return nil, fmt.Errorf("component: LLM: chat failed: %w", err)
 	}
-	return nil, fmt.Errorf("component: LLM: chat failed after %d retries: %w", r.maxRetries, lastErr)
+	return result, nil
 }

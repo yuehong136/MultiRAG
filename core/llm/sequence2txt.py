@@ -23,11 +23,12 @@ from abc import ABC
 from typing import Any
 
 import requests
-from openai import NotFoundError, OpenAI
+from openai import DefaultHttpxClient, NotFoundError, OpenAI, omit
 from openai.lib.azure import AzureOpenAI
 
 from common.token_utils import num_tokens_from_string
 from common.url_utils import append_path_segment, ensure_api_version
+from core.llm import greenpt_endpoint
 from core.llm.dashscope_transport import native_http_api_url
 
 
@@ -50,6 +51,64 @@ class Base(ABC):
         if isinstance(audio, io.BytesIO):
             return base64.b64encode(audio.getvalue()).decode("utf-8")
         raise TypeError("The input audio file should be in binary format.")
+
+
+class GreenPTSeq2txt(Base):
+    """Send the recording as a raw body. The listen API does not use multipart."""
+
+    _FACTORY_NAME = "GreenPT"
+
+    def __init__(self, key: str, model_name: str = "green-s", base_url: str | None = None, **kwargs: Any) -> None:
+        if not key.strip() or not model_name.strip():
+            raise ValueError("GreenPT speech requires an API key and a model")
+        self.api_key = key.strip()
+        self.model_name = model_name
+        self.base_url = greenpt_endpoint(base_url)
+
+    def transcription(self, audio_path: str | os.PathLike[str], **kwargs: Any) -> tuple[str, int]:
+        params = {"model": self.model_name}
+        for name, value in kwargs.items():
+            if name == "language" and isinstance(value, str) and re.fullmatch("[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8}){0,3}", value):
+                params[name] = value
+            elif name in {"detect_language", "punctuate", "smart_format", "diarize", "utterances", "paragraphs"} and isinstance(value, bool):
+                params[name] = str(value).lower()
+            else:
+                raise ValueError("Unsupported GreenPT transcription option")
+        suffix = os.path.splitext(audio_path)[1].lower()
+        content_type = {
+            ".wav": "audio/wav",
+            ".mp3": "audio/mpeg",
+            ".m4a": "audio/mp4",
+            ".opus": "audio/opus",
+            ".flac": "audio/flac",
+            ".ogg": "audio/ogg",
+            ".webm": "audio/webm",
+            ".aac": "audio/aac",
+            ".wma": "audio/wma",
+        }.get(suffix, "application/octet-stream")
+        try:
+            with open(audio_path, "rb") as audio:
+                if os.fstat(audio.fileno()).st_size == 0:
+                    raise ValueError("A non-empty recording is required")
+                with requests.post(
+                    append_path_segment(self.base_url, "listen"),
+                    data=audio,
+                    params=params,
+                    headers={"Authorization": "Token " + self.api_key, "Content-Type": content_type},
+                    timeout=120,
+                    allow_redirects=False,
+                ) as response:
+                    if response.status_code != 200:
+                        raise ValueError("GreenPT transcription request failed")
+                    try:
+                        transcript = response.json()["results"]["channels"][0]["alternatives"][0]["transcript"]
+                    except (IndexError, KeyError, TypeError, ValueError, RecursionError):
+                        raise ValueError("Invalid GreenPT transcription response") from None
+        except (OSError, requests.RequestException):
+            raise ValueError("GreenPT transcription request failed") from None
+        if not isinstance(transcript, str) or not (text := transcript.strip()):
+            raise ValueError("Invalid GreenPT transcription response")
+        return text, num_tokens_from_string(text)
 
 
 class RecordingsNotServed(ValueError):
@@ -104,11 +163,97 @@ class GPTSeq2txt(Base):
         return False
 
 
-class FunASRSeq2txt(GPTSeq2txt):
+class OpenAICompatibleSeq2txt(GPTSeq2txt):
+    _FACTORY_NAME = "OpenAI-API-Compatible"
+
+    def __init__(self, key: str | None, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        from core.llm.model_meta import access_token, endpoint
+
+        if not base_url:
+            raise ValueError("An explicit transcription endpoint is required")
+        self.base_url = ensure_api_version(base_url)
+        if self._FACTORY_NAME == "OpenAI-API-Compatible":
+            endpoint(base_url)
+            key = access_token(key or "")
+        self.model_name = model_name.strip()
+        if not self.model_name:
+            raise ValueError(f"{self._FACTORY_NAME} model is required")
+        token = (key or "").strip()
+        self._anonymous = not token
+        # The SDK requires a key when constructing the client. Explicitly omit
+        # the header on anonymous requests, including when OPENAI_API_KEY is set.
+        self.client = OpenAI(
+            api_key=token or self._FACTORY_NAME.lower(),
+            base_url=self.base_url,
+            http_client=DefaultHttpxClient(follow_redirects=False),
+        )
+
+    def transcription(self, audio_path: Any, **kwargs: Any) -> tuple[str, int]:
+        params = kwargs.pop("params", {})
+        if not isinstance(params, dict):
+            raise ValueError(f"Invalid {self._FACTORY_NAME} parameters")
+        fields: dict[str, str] = {}
+        for name, value in {**params, **kwargs}.items():
+            if not isinstance(name, str) or not name or len(name) > 128 or not name.isprintable() or '"' in name or "\\" in name:
+                raise ValueError(f"Invalid {self._FACTORY_NAME} field")
+            if name.lower() in {"model", "file", "text", "input", "stream", "audio", "api_key", "authorization", "base_url", "url", "region"}:
+                raise ValueError(f"Reserved {self._FACTORY_NAME} field")
+            if not isinstance(value, str | bool | int | float):
+                raise ValueError(f"Invalid {self._FACTORY_NAME} value")
+            fields[name] = value if isinstance(value, str) else json.dumps(value, allow_nan=False)
+        if len(json.dumps(fields).encode()) > 65536:
+            raise ValueError(f"{self._FACTORY_NAME} parameters are too large")
+        with open(audio_path, "rb") as recording:
+            if not 0 < os.fstat(recording.fileno()).st_size <= 20 * 1024 * 1024:
+                raise ValueError(f"Invalid {self._FACTORY_NAME} recording size")
+            result = self.client.audio.transcriptions.create(
+                model=self.model_name,
+                file=recording,
+                extra_body=fields,
+                extra_headers={"Authorization": omit} if self._anonymous else None,
+            )
+        if not isinstance(getattr(result, "text", None), str) or getattr(result, "error", None) or getattr(result, "code", 0) not in {None, 0}:
+            raise ValueError(f"Invalid {self._FACTORY_NAME} transcript")
+        text = result.text.strip()
+        return text, num_tokens_from_string(text)
+
+
+class MistralSeq2txt(OpenAICompatibleSeq2txt):
+    _FACTORY_NAME = "Mistral"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        from core.llm.mistral_auth import mistral_credentials
+
+        if "realtime" in model_name.lower():
+            raise ValueError("A Mistral file transcription model is required")
+        token, _ = mistral_credentials(key)
+        super().__init__(token, model_name, base_url or "https://api.mistral.ai/v1", **kwargs)
+        self.client.timeout = 60
+        self.client.max_retries = 0
+
+    def transcription(self, audio_path: Any, **kwargs: Any) -> tuple[str, int]:
+        from openai import APIError
+
+        params = kwargs.pop("params", {})
+        if not isinstance(params, dict):
+            raise ValueError("Invalid Mistral parameters")
+        fields = {**params, **kwargs}
+        if "file_base64" in fields:
+            raise ValueError("Reserved Mistral field")
+        timestamps = fields.get("timestamp_granularities")
+        if isinstance(timestamps, list) and all(item in ("segment", "word") for item in timestamps):
+            fields["timestamp_granularities"] = json.dumps(timestamps, separators=(",", ":"))
+        try:
+            return super().transcription(audio_path, params=fields)
+        except APIError:
+            raise ValueError("Mistral transcription failed") from None
+
+
+class FunASRSeq2txt(OpenAICompatibleSeq2txt):
     _FACTORY_NAME = "FunASR"
 
     def __init__(self, key: str | None, model_name: str = "sensevoice", base_url: str | None = None, **kwargs: Any) -> None:
-        super().__init__(key or "funasr", model_name, base_url or "http://localhost:8000/v1", **kwargs)
+        super().__init__(key, model_name, base_url or "http://localhost:8000/v1", **kwargs)
 
 
 class NewAPISeq2txt(GPTSeq2txt):
@@ -225,7 +370,7 @@ class XinferenceSeq2txt(Base):
         self.model_name = model_name
         self.key = key
 
-    def transcription(self, audio: Any, language: str = "zh", prompt: str | None = None, response_format: str = "json", temperature: float = 0.7) -> tuple[str, int]:
+    def transcription(self, audio: Any, language: str = "zh", prompt: str | None = None, response_format: str = "json", temperature: float | None = None) -> tuple[str, int]:
         if isinstance(audio, str):
             with open(audio, "rb") as audio_file:
                 audio_data = audio_file.read()
@@ -234,7 +379,9 @@ class XinferenceSeq2txt(Base):
             audio_data = audio
             audio_file_name = "audio.wav"
 
-        payload = {"model": self.model_name, "language": language, "prompt": prompt, "response_format": response_format, "temperature": temperature}
+        payload: dict[str, Any] = {"model": self.model_name, "language": language, "prompt": prompt, "response_format": response_format}
+        if temperature is not None:
+            payload["temperature"] = temperature
 
         files = {"file": (audio_file_name, audio_data, "audio/wav")}
 

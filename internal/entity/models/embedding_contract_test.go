@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -18,7 +19,7 @@ type embeddingContractDriver struct {
 	config  *EmbeddingConfig
 }
 
-func (d *embeddingContractDriver) Embed(_ *string, _ []string, _ *APIConfig, config *EmbeddingConfig, _ *common.ModelUsage) ([]EmbeddingData, error) {
+func (d *embeddingContractDriver) Embed(ctx context.Context, _ *string, _ []string, _ *APIConfig, config *EmbeddingConfig, _ *common.ModelUsage) ([]EmbeddingData, error) {
 	d.config = config
 	return embeddingData(d.vectors), nil
 }
@@ -44,7 +45,7 @@ func TestBoundEmbedValidatesBatchAndForwardsConfig(t *testing.T) {
 			driver := &embeddingContractDriver{vectors: test.vectors}
 			model := NewEmbeddingModel(driver, nil, nil)
 			model.EmbeddingConfig = &EmbeddingConfig{}
-			vectors, err := embeddingVectorsForTest(model.Embed(test.texts))
+			vectors, err := embeddingVectorsForTest(model.Embed(t.Context(), test.texts))
 			if (err == nil) != test.valid || !test.valid && vectors != nil {
 				t.Fatalf("vectors=%v error=%v", vectors, err)
 			}
@@ -95,10 +96,10 @@ func TestEmbeddingProvidersUseCanonicalEmbed(t *testing.T) {
 			}
 			name, key := "resolved-model", "fixture-key"
 			config := &APIConfig{APIKey: &key}
-			if vectors, err := embeddingVectorsForTest(driver.Embed(&name, nil, config, nil, nil)); err != nil || len(vectors) != 0 || requests.Load() != 0 {
+			if vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), &name, nil, config, nil, nil)); err != nil || len(vectors) != 0 || requests.Load() != 0 {
 				t.Fatalf("empty input = %v, %v; requests=%d", vectors, err, requests.Load())
 			}
-			vectors, err := embeddingVectorsForTest(driver.Embed(&name, []string{"first", "second"}, config, &EmbeddingConfig{}, nil))
+			vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), &name, []string{"first", "second"}, config, &EmbeddingConfig{}, nil))
 			if err != nil || !reflect.DeepEqual(vectors, [][]float64{{1, 9}, {2, 9}}) {
 				t.Fatalf("vectors=%v error=%v", vectors, err)
 			}
@@ -111,7 +112,7 @@ func TestEmbeddingProvidersUseCanonicalEmbed(t *testing.T) {
 				t.Fatal(err)
 			}
 			name, key := "model", "fixture-key"
-			if _, err := embeddingVectorsForTest(driver.Embed(&name, []string{"text"}, &APIConfig{APIKey: &key}, nil, nil)); err == nil {
+			if _, err := embeddingVectorsForTest(driver.Embed(t.Context(), &name, []string{"text"}, &APIConfig{APIKey: &key}, nil, nil)); err == nil {
 				t.Fatalf("%s fabricated embedding support", provider)
 			}
 		})
@@ -125,7 +126,7 @@ func TestZhipuEmbedRejectsEmptyAndInconsistentDimensions(t *testing.T) {
 			defer server.Close()
 			driver := NewZhipuAIModel(map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings"})
 			name, key := "model", "fixture-key"
-			if data, err := driver.Embed(&name, []string{"a", "b"}, &APIConfig{APIKey: &key}, nil, nil); err == nil || data != nil {
+			if data, err := driver.Embed(t.Context(), &name, []string{"a", "b"}, &APIConfig{APIKey: &key}, nil, nil); err == nil || data != nil {
 				t.Fatal(data, err)
 			}
 		})
@@ -151,7 +152,7 @@ func TestSiliconFlowEmbedValidatesDimensionsAcrossBatches(t *testing.T) {
 	defer server.Close()
 	driver := NewSiliconFlowModel(map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings"})
 	name, key := "model", "fixture-key"
-	if vectors, err := embeddingVectorsForTest(driver.Embed(&name, make([]string, 33), &APIConfig{APIKey: &key}, nil, nil)); err == nil || vectors != nil {
+	if vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), &name, make([]string, 33), &APIConfig{APIKey: &key}, nil, nil)); err == nil || vectors != nil {
 		t.Fatalf("mixed batch dimensions=%v error=%v", vectors, err)
 	}
 }

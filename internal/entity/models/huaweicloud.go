@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ func NewHuaweiCloudModel(urls map[string]string, suffix URLSuffix) *HuaweiCloudM
 	d := newGatewayChatDriver(urls, suffix, "huaweicloud")
 	d.buildBody = huaweiCloudChatBody
 	d.sseEvents = true
+	d.waitForStreamEOF = true
 	d.streamIdleTimeout = 60 * time.Second
 	d.httpClient.CheckRedirect = rejectModelRedirect
 	return &HuaweiCloudModel{d}
@@ -51,29 +53,38 @@ func (h *HuaweiCloudModel) chatDriver(name string) *openAIChatDriver {
 	}
 	return &d
 }
-func (h *HuaweiCloudModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
-	response, err := h.chatDriver(name).ChatWithMessages(name, messages, huaweiCloudAPI(api), config, modelUsage)
+func (h *HuaweiCloudModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	api = api.withContext(ctx)
+
+	response, err := h.chatDriver(name).ChatWithMessages(ctx, name, messages, huaweiCloudAPI(api), config, modelUsage)
 	if err == nil && response.ReasoningContent != nil {
 		reason := strings.TrimPrefix(*response.ReasoningContent, "\n")
 		response.ReasoningContent = &reason
 	}
 	return response, err
 }
-func (h *HuaweiCloudModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	return h.chatDriver(name).ChatStreamlyWithSender(name, messages, huaweiCloudAPI(api), config, modelUsage, sender)
+func (h *HuaweiCloudModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	return h.chatDriver(name).ChatStreamlyWithSender(ctx, name, messages, huaweiCloudAPI(api), config, modelUsage, sender)
 }
 
-func (h *HuaweiCloudModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	return h.openAIChatDriver.ListModels(huaweiCloudAPI(api))
+func (h *HuaweiCloudModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	return h.openAIChatDriver.ListModels(ctx, huaweiCloudAPI(api))
 }
-func (h *HuaweiCloudModel) CheckConnection(api *APIConfig) error {
-	_, err := h.ListModels(api)
+func (h *HuaweiCloudModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := h.ListModels(ctx, api)
 	return err
 }
-func (h *HuaweiCloudModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
-	return embedHTTPWithConfig(h.httpClient, h.BaseURL, h.URLSuffix.Embedding, name, texts, huaweiCloudAPI(api), config, embeddingHTTPOptions{rejectNonzeroCode: true})
+func (h *HuaweiCloudModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
+	return embedHTTPWithConfig(h.httpClient, h.BaseURL, h.URLSuffix.Embedding, name, texts, huaweiCloudAPI(api), config, embeddingHTTPOptions{rejectNonzeroCode: true, usage: modelUsage})
 }
-func (h *HuaweiCloudModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (h *HuaweiCloudModel) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	api = api.withContext(ctx)
+
+	startUsage(modelUsage, "rerank")
 	if strings.TrimSpace(query) == "" {
 		return nil, fmt.Errorf("query is required")
 	}
@@ -82,7 +93,7 @@ func (h *HuaweiCloudModel) Rerank(name *string, query string, texts []string, ap
 		return nil, err
 	}
 	// Huawei returns all scores; validate the complete mapping before selecting TopN.
-	response, err := rerankHTTP(h.httpClient, h.BaseURL, h.URLSuffix.Rerank, name, query, texts, huaweiCloudAPI(api), nil, map[string]any{"top_n": nil, "return_documents": nil})
+	response, err := rerankHTTP(h.httpClient, h.BaseURL, h.URLSuffix.Rerank, name, query, texts, huaweiCloudAPI(api), nil, map[string]any{"top_n": nil, "return_documents": nil}, rerankHTTPOptions{usage: modelUsage})
 	if err != nil {
 		return nil, err
 	}

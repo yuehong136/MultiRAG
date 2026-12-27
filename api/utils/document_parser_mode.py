@@ -48,6 +48,9 @@ def media_parser(file_type: str, filename: str) -> str | None:
         ".webp",
         ".svg",
         ".ico",
+        ".avif",
+        ".heic",
+        ".apng",
         ".mp4",
         ".mov",
         ".avi",
@@ -98,7 +101,7 @@ def resolve_parser_mode(
     Config-only/non-parser PATCH omit both. Special files permit their automatic
     builtin or pipeline selection; pipeline-only bypasses builtin validation.
     """
-    if not isinstance(current_builtin, str) or (current_builtin != "knowledge_graph" and not is_builtin_parser(current_builtin)):
+    if not isinstance(current_builtin, str) or (current_builtin not in {"knowledge_graph", "tag"} and not is_builtin_parser(current_builtin)):
         raise ValueError("current document has no supported builtin parser")
     if current_pipeline is not None and not isinstance(current_pipeline, str):
         raise ValueError("current pipeline must be a string or None")
@@ -119,6 +122,8 @@ def resolve_parser_mode(
     elif chunk_method is not UNSET:
         pipeline = ""
     if not pipeline and (chunk_method is not UNSET or pipeline_id is not UNSET):
+        if parser == "tag":
+            raise ValueError("Select a supported builtin parser before leaving the pipeline")
         required = media_parser(file_type, filename)
         if required is not None and parser != required:
             raise ValueError(f"this document requires the {required} builtin parser")

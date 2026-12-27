@@ -38,13 +38,16 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
 
 from api.utils.file_utils import get_home_cache_dir
 from common import settings
+from common.aimlapi_utils import model_client_options
 from common.exceptions import ModelException
-from common.token_utils import num_tokens_from_string, total_token_count_from_response, truncate
+from common.token_utils import chat_tokens_from_response, cohere_meta_tokens, num_tokens_from_string, total_token_count_from_response, truncate
 from common.url_utils import append_path_segment, ensure_api_version
 from common.volc_auth import decode_volc_key
+from core.llm import HUNYUAN_URLS, aimlapi_endpoint, greenpt_endpoint
 from core.llm.async_stream import iterate_owned_stream
 from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.dashscope_transport import native_http_api_url
+from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.replicate_auth import normalize_replicate_key, replicate_session
 
 
@@ -164,11 +167,14 @@ class Base(ABC):
         return _validated_embedding_vectors(vectors, len(texts)), tokens
 
     @staticmethod
-    def _openai_http_embeddings(response: requests.Response, count: int) -> tuple[list[Any], int]:
+    def _openai_http_embeddings(response: requests.Response, count: int, *, check_code: bool = False) -> tuple[list[Any], int]:
         try:
             _raise_model_exception_if_failed(response)
             res = response.json()
-            return [item["embedding"] for item in _ordered_embedding_entries(res["data"], count)], total_token_count_from_response(res)
+            if check_code and (res.get("error") or res.get("code") not in (None, 0, "0")):
+                raise ModelException("Embedding provider returned an error")
+            usage = chat_tokens_from_response(res)
+            return [item["embedding"] for item in _ordered_embedding_entries(res["data"], count)], int(usage) if usage.calls else total_token_count_from_response(res)
         except ModelException:
             raise
         except Exception:
@@ -265,13 +271,61 @@ class BuiltinEmbed(Base):
         return self._model.encode_queries(text)
 
 
+class HunyuanEmbed(Base):
+    """Kinfra multimodal inputs form one vector per request, even for text."""
+
+    _FACTORY_NAME = "Tencent Hunyuan"
+    _TEXT = {"kinfra-text-embedding-0.6b": 1024, "kinfra-text-embedding-4b": 2560}
+    _MULTIMODAL = {"kinfra-vl-embedding-2b": 2048, "kinfra-vl-embedding-8b": 4096}
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None) -> None:
+        if not key.strip():
+            raise ValueError("Hunyuan requires an API key")
+        self.api_key = key.strip()
+        self.model_name = model_name
+        self.base_url = (base_url or HUNYUAN_URLS["default"]).rstrip("/")
+
+    def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
+        multimodal = self.model_name in self._MULTIMODAL
+        dimension = self._MULTIMODAL.get(self.model_name) or self._TEXT.get(self.model_name)
+        if self.model_name in self._TEXT and any(len(text) > 2000 for text in texts):
+            raise ModelException("Hunyuan embedding text exceeds 2000 characters")
+        endpoint = self.base_url + "/embeddings" + ("/multimodal" if multimodal else "")
+        complete = True
+
+        def request(batch: list[str]) -> tuple[list[Any], int]:
+            nonlocal complete
+            payload = {"model": self.model_name, "input": [{"type": "text", "text": batch[0]}] if multimodal else batch}
+            with _post_embedding(endpoint, headers={"Authorization": f"Bearer {self.api_key}"}, json=payload, allow_redirects=False) as response:
+                data = response.json()
+            if data.get("error") is not None or data.get("code") not in {None, 0, "0"}:
+                raise ModelException("Invalid Hunyuan embedding response")
+            rows = _ordered_embedding_entries(data.get("data"), len(batch))
+            vectors = [row["embedding"] for row in rows]
+            if dimension and any(len(vector) != dimension for vector in vectors):
+                raise ModelException("Invalid Hunyuan embedding dimension")
+            total = (data.get("usage") or {}).get("total_tokens")
+            if total is None:
+                complete = False
+                total = 0
+            return vectors, total
+
+        vectors, tokens = self._batched_encode(texts, request, batch_size=1 if multimodal else 32)
+        return vectors, tokens if complete else 0
+
+    def encode_queries(self, text: str) -> tuple[np.ndarray, int]:
+        vectors, tokens = self.encode([text])
+        return vectors[0], tokens
+
+
 class OpenAIEmbed(Base):
     _FACTORY_NAME = "OpenAI"
 
     def __init__(self, key: str | None, model_name: str = "text-embedding-ada-002", base_url: str | None = "https://api.openai.com/v1") -> None:
         if not base_url:
             base_url = "https://api.openai.com/v1"
-        self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url))
+        options = model_client_options(base_url) if self._FACTORY_NAME == "aimlapi.com" else {}
+        self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url), **options)
         self.model_name = model_name
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
@@ -295,6 +349,38 @@ class OpenAIEmbed(Base):
             return _validated_embedding_vectors([_ordered_embedding_entries(res.data, 1)[0].embedding], 1)[0], total_token_count_from_response(res)
         except Exception:
             raise ModelException("Invalid embedding provider response") from None
+
+
+class OpenRouterEmbed(Base):
+    """OpenRouter routing applies to both document and query requests."""
+
+    _FACTORY_NAME = "OpenRouter"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        credential = decode_openrouter_key(key)
+        order = credential["provider_order"]
+        providers = order.split(",") if isinstance(order, str) else order
+        self.provider_order = [name.strip() for name in providers if name.strip()]
+        self.model_name = model_name
+        self.base_url = ensure_api_version(base_url or "https://openrouter.ai/api/v1")
+        self.client = OpenAI(api_key=credential["api_key"], base_url=self.base_url, timeout=30)
+
+    def _call(self, batch: list[str]) -> tuple[list[list[float]], int]:
+        body: dict[str, Any] = {"drop_params": True}
+        if self.provider_order:
+            body["provider"] = {"order": self.provider_order, "allow_fallbacks": False}
+        response = self.client.embeddings.create(model=self.model_name, input=batch, encoding_format="float", extra_body=body)
+        if getattr(response, "error", None) is not None:
+            raise ModelException("Invalid embedding provider response")
+        entries = _ordered_embedding_entries(response.data, len(batch))
+        return [entry.embedding for entry in entries], total_token_count_from_response(response)
+
+    def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
+        return self._batched_encode(texts, self._call, batch_size=16, truncate_to=8191)
+
+    def encode_queries(self, text: str) -> tuple[np.ndarray, int]:
+        vectors, tokens = self.encode([text])
+        return vectors[0], tokens
 
 
 class LocalAIEmbed(Base):
@@ -652,10 +738,15 @@ class JinaMultiVecEmbed(Base):
 class MistralEmbed(Base):
     _FACTORY_NAME = "Mistral"
 
-    def __init__(self, key, model_name="mistral-embed", base_url=None):
+    def __init__(self, key: str, model_name: str = "mistral-embed", base_url: str | None = None) -> None:
         from mistralai.client import MistralClient
 
-        self.client = MistralClient(api_key=key)
+        from common.url_utils import strip_trailing_segment
+        from core.llm.mistral_auth import mistral_credentials
+
+        token, _ = mistral_credentials(key)
+        endpoint = ensure_api_version(base_url) or "https://api.mistral.ai/v1"
+        self.client = MistralClient(api_key=token, endpoint=strip_trailing_segment(endpoint, "v1"))
         self.model_name = model_name
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
@@ -822,17 +913,18 @@ class GeminiEmbed(Base):
 class NvidiaEmbed(Base):
     _FACTORY_NAME = "NVIDIA"
 
-    def __init__(self, key: str | None, model_name: str, base_url: str | None = "https://integrate.api.nvidia.com/v1/embeddings") -> None:
-        if not base_url:
-            base_url = "https://integrate.api.nvidia.com/v1/embeddings"
+    def __init__(self, key: str | None, model_name: str, base_url: str | None = None) -> None:
+        base_url = (base_url or "https://integrate.api.nvidia.com/v1").rstrip("/")
         self.api_key = key
-        self.base_url = base_url if urlsplit(base_url).path.rstrip("/").endswith("/embeddings") else append_path_segment(ensure_api_version(base_url), "embeddings")
+        self.base_url = base_url if urlsplit(base_url).path.endswith("/embeddings") else append_path_segment(ensure_api_version(base_url), "embeddings")
         self.headers = {
             "accept": "application/json",
             "Content-Type": "application/json",
             "authorization": f"Bearer {self.api_key}",
         }
         self.model_name = model_name
+        if self.base_url != "https://integrate.api.nvidia.com/v1/embeddings":
+            return
         if model_name == "nvidia/embed-qa-4":
             self.base_url = "https://ai.api.nvidia.com/v1/retrieval/nvidia/embeddings"
             self.model_name = "NV-Embed-QA"
@@ -862,6 +954,20 @@ class LmStudioEmbed(LocalAIEmbed):
         self.model_name = model_name
 
 
+class GreenPTEmbed(OpenAIEmbed):
+    _FACTORY_NAME = "GreenPT"
+
+    def __init__(self, key: str, model_name: str = "green-embedding", base_url: str | None = None) -> None:
+        super().__init__(key, model_name, base_url=greenpt_endpoint(base_url))
+
+
+class AIMLAPIEmbed(OpenAIEmbed):
+    _FACTORY_NAME = "aimlapi.com"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None) -> None:
+        super().__init__(key, model_name, base_url=aimlapi_endpoint(base_url))
+
+
 class OpenAI_APIEmbed(OpenAIEmbed):
     _FACTORY_NAME = ["VLLM", "OpenAI-API-Compatible"]
 
@@ -886,10 +992,17 @@ class NewAPIEmbed(OpenAIEmbed):
 class CoHereEmbed(Base):
     _FACTORY_NAME = "Cohere"
 
-    def __init__(self, key, model_name, base_url=None):
+    def __init__(self, key: str, model_name: str, base_url: str | None = None) -> None:
         from cohere import Client
 
-        self.client = Client(api_key=key)
+        options: dict[str, Any] = {}
+        if base_url and base_url.strip():
+            endpoint = base_url.strip()
+            parsed = urlsplit(endpoint)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment:
+                raise ValueError("Invalid Cohere embedding endpoint")
+            options["base_url"] = endpoint
+        self.client = Client(api_key=key, httpx_client=httpx.Client(timeout=30, follow_redirects=False), **options)
         self.model_name = model_name
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
@@ -900,8 +1013,10 @@ class CoHereEmbed(Base):
         return vectors[0], tokens
 
     def _call(self, batch: list[str], input_type: str = "search_document") -> tuple[Any, int]:
-        res = _model_request(self.client.embed, texts=batch, model=self.model_name, input_type=input_type, embedding_types=["float"], truncate="END")
-        return res.embeddings.float, total_token_count_from_response(res)
+        # Batches are already bounded here. The SDK's second merge drops meta.tokens.
+        res = _model_request(self.client.embed, texts=batch, model=self.model_name, input_type=input_type, embedding_types=["float"], truncate="END", batching=False)
+        count = cohere_meta_tokens(res)
+        return res.embeddings.float, total_token_count_from_response(res) if count is None else count
 
 
 class TogetherAIEmbed(OpenAIEmbed):
@@ -942,7 +1057,7 @@ class SILICONFLOWEmbed(Base):
             "content-type": "application/json",
             "authorization": f"Bearer {key}",
         }
-        self.base_url = base_url
+        self.base_url = append_path_segment(base_url, "embeddings") if base_url.rstrip("/").endswith("/v1") else base_url
         self.model_name = model_name
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
@@ -957,7 +1072,15 @@ class SILICONFLOWEmbed(Base):
         if self.model_name in {"BAAI/bge-large-zh-v1.5", "BAAI/bge-large-en-v1.5"}:
             cleaned = [truncate(text, 256) for text in cleaned]
         response = _post_embedding(self.base_url, headers=self.headers, json={"model": self.model_name, "input": cleaned, "encoding_format": "float"})
-        return self._openai_http_embeddings(response, len(batch))
+        return self._openai_http_embeddings(response, len(batch), check_code=self._FACTORY_NAME == "HuaweiCloud")
+
+
+class HuaweiCloudEmbed(SILICONFLOWEmbed):
+    _FACTORY_NAME = "HuaweiCloud"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        endpoint = ensure_api_version((base_url or "https://api.modelarts-maas.com").rstrip("/").removesuffix("/embeddings"))
+        super().__init__(key.strip().removeprefix("Bearer ").strip(), model_name, append_path_segment(endpoint, "embeddings"))
 
 
 class ReplicateEmbed(Base):
@@ -1311,12 +1434,21 @@ class GPUStackEmbed(OpenAIEmbed):
         self.model_name = model_name
 
 
+class PPIOEmbed(SILICONFLOWEmbed):
+    _FACTORY_NAME = "PPIO"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None) -> None:
+        super().__init__(key, model_name, append_path_segment(base_url or "https://api.ppinfra.com/v3/openai", "embeddings"))
+
+
 class NovitaEmbed(SILICONFLOWEmbed):
     _FACTORY_NAME = "NovitaAI"
 
-    def __init__(self, key, model_name, base_url="https://api.novita.ai/v3/openai/embeddings"):
+    def __init__(self, key: str, model_name: str, base_url: str | None = "https://api.novita.ai/v3/openai/embeddings") -> None:
         if not base_url:
             base_url = "https://api.novita.ai/v3/openai/embeddings"
+        if urlsplit(base_url).path.rstrip("/").endswith(("/openai", "/v1")):
+            base_url = append_path_segment(base_url, "embeddings")
         super().__init__(key, model_name, base_url)
 
 

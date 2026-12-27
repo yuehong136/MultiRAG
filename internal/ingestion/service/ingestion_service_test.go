@@ -71,7 +71,10 @@ func (s *stubIngest) Inputs() map[string]string {
 func (s *stubIngest) Outputs() map[string]string {
 	return map[string]string{"y": "any"}
 }
-func (s *stubIngest) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (s *stubIngest) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
+	if db == nil || runtime.ComponentDB(ctx) != db {
+		return nil, fmt.Errorf("component database was not propagated")
+	}
 	atomic.AddInt32(s.counter, 1)
 	return map[string]any{"y": "stub-output", "chunks": []map[string]any{{"text": "stub-output", "q_2_vec": []float64{1, 2}}}}, nil
 }
@@ -94,7 +97,10 @@ func (s *stubTokenizer) Inputs() map[string]string {
 func (s *stubTokenizer) Outputs() map[string]string {
 	return map[string]string{"tokens": "any"}
 }
-func (s *stubTokenizer) Invoke(_ context.Context, inputs map[string]any) (map[string]any, error) {
+func (s *stubTokenizer) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
+	if db == nil || runtime.ComponentDB(ctx) != db {
+		return nil, fmt.Errorf("component database was not propagated")
+	}
 	atomic.AddInt32(s.counter, 1)
 	return map[string]any{"tokens": inputs["chunks"]}, nil
 }
@@ -635,14 +641,14 @@ type testIndex struct {
 	count int
 }
 
-func (c *testIndex) IncrementChunkNum(docID, kbID string, n, tokens int, duration float64) error {
+func (c *testIndex) IncrementChunkNum(ctx context.Context, docID, kbID string, n, tokens int, duration float64) error {
 	c.count += n
 	return nil
 }
 
 type fixtureEmbedder struct{ models.ModelDriver }
 
-func (fixtureEmbedder) Embed(_ *string, texts []string, _ *models.APIConfig, _ *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
+func (fixtureEmbedder) Embed(ctx context.Context, _ *string, texts []string, _ *models.APIConfig, _ *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	rows := make([]models.EmbeddingData, len(texts))
 	for i := range rows {
 		rows[i] = models.EmbeddingData{Index: i, Embedding: []float64{1, .5}, TokenCount: 7}
@@ -650,7 +656,7 @@ func (fixtureEmbedder) Embed(_ *string, texts []string, _ *models.APIConfig, _ *
 	return rows, nil
 }
 func (c *testIndex) run(ctx context.Context, record *entity.IngestionTask) error {
-	tc, err := taskpkg.LoadFromIngestionTask(record)
+	tc, err := taskpkg.LoadFromIngestionTask(ctx, record)
 	if err != nil {
 		return err
 	}
@@ -668,5 +674,5 @@ func (c *testIndex) run(ctx context.Context, record *entity.IngestionTask) error
 			}
 			c.text, _ = chunks[0]["content_with_weight"].(string)
 			return nil, nil
-		}).WithLogCreateFunc(func(log *entity.PipelineOperationLog) error { return nil }).WithProgressSink(newProgressSink(service.NewIngestionTaskService(), record.AttemptID)).Execute(ctx)
+		}).WithLogCreateFunc(func(_ context.Context, _ *gorm.DB, log *entity.PipelineOperationLog) error { return nil }).WithProgressSink(newProgressSink(service.NewIngestionTaskService(), record.AttemptID)).Execute(ctx)
 }

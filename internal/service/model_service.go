@@ -17,15 +17,24 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"maps"
 	"math"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -33,6 +42,7 @@ import (
 	modelModule "multirag/internal/entity/models"
 	"multirag/internal/utility"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -80,7 +90,7 @@ func normalizeModelRegion(region string) string {
 	return region
 }
 
-func (m *ModelProviderService) AddModelProvider(providerName, userID string) (common.ErrorCode, error) {
+func (m *ModelProviderService) AddModelProvider(ctx context.Context, providerName, userID string) (common.ErrorCode, error) {
 
 	if m.providerManager == nil {
 		return common.CodeServerError, errors.New("provider catalog unavailable")
@@ -91,7 +101,7 @@ func (m *ModelProviderService) AddModelProvider(providerName, userID string) (co
 	}
 	providerName = catalog.Name
 
-	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, userID, "owner")
 	if err != nil {
 		return common.CodeServerError, err
 	}
@@ -109,7 +119,7 @@ func (m *ModelProviderService) AddModelProvider(providerName, userID string) (co
 		ProviderName: providerName,
 		TenantID:     tenantID,
 	}
-	err = dao.DB.Transaction(func(tx *gorm.DB) error {
+	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var tenant entity.Tenant
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status = ?", tenantID, "1").Take(&tenant).Error; err != nil {
 			return err
@@ -142,8 +152,8 @@ func (m *ModelProviderService) AddModelProvider(providerName, userID string) (co
 	return common.CodeSuccess, nil
 }
 
-func (m *ModelProviderService) ListProvidersOfTenant(userID string) ([]map[string]any, common.ErrorCode, error) {
-	return m.ProviderInventory(context.Background(), userID, false, false)
+func (m *ModelProviderService) ListProvidersOfTenant(ctx context.Context, userID string) ([]map[string]any, common.ErrorCode, error) {
+	return m.ProviderInventory(ctx, userID, false, false)
 }
 
 // ProviderInventory joins catalog capabilities with the selected tenant's
@@ -167,7 +177,7 @@ func (m *ModelProviderService) ProviderInventory(ctx context.Context, userID str
 	if err != nil {
 		return nil, common.CodeNotFound, err
 	}
-	providers, err := m.modelProviderDAO.GetByTenantIDWithContext(ctx, tenantID)
+	providers, err := m.modelProviderDAO.GetByTenantID(ctx, dao.DB, tenantID)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -239,6 +249,8 @@ func (m *ModelProviderService) ProviderInventory(ctx context.Context, userID str
 			}
 		}
 		switch strings.ToLower(name) {
+		case "openai-api-compatible":
+			mask |= entity.ModelTypeChat | entity.ModelTypeImage2Text | entity.ModelTypeEmbedding | entity.ModelTypeRerank | entity.ModelTypeSpeech2Text | entity.ModelTypeTTS
 		case "mineru", "paddleocr", "opendataloader", "somark":
 			mask |= entity.ModelTypeOCR
 		}
@@ -254,8 +266,8 @@ func (m *ModelProviderService) ProviderInventory(ctx context.Context, userID str
 	return result, common.CodeSuccess, nil
 }
 
-func (m *ModelProviderService) DeleteModelProvider(userID, providerName string) (common.ErrorCode, error) {
-	return m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+func (m *ModelProviderService) DeleteModelProvider(ctx context.Context, userID, providerName string) (common.ErrorCode, error) {
+	return m.mutateOwnedModelResources(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
 		var instances []entity.TenantModelInstance
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("provider_id = ?", provider.ID).Find(&instances).Error; err != nil {
 			return err
@@ -316,7 +328,7 @@ func (m *ModelProviderService) ListSupportedModels(ctx context.Context, provider
 	}
 	apiConfig.Context = ctx
 	apiConfig.Catalog = m.providerManager
-	modelList, err := driver.ListModels(apiConfig)
+	modelList, err := driver.ListModels(ctx, apiConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -338,19 +350,19 @@ func (m *ModelProviderService) ListSupportedModels(ctx context.Context, provider
 	return result, nil
 }
 
-func (m *ModelProviderService) CreateProviderInstance(providerName, instanceName, apiKey, userID, region string, baseURLs ...string) (common.ErrorCode, error) {
+func (m *ModelProviderService) CreateProviderInstance(ctx context.Context, providerName, instanceName, apiKey, userID, region string, baseURLs ...string) (common.ErrorCode, error) {
 	change := InstanceChange{Name: &instanceName, Key: &apiKey, Region: &region}
 	if len(baseURLs) > 0 {
 		change.BaseURL = &baseURLs[0]
 	}
-	_, code, err := m.SaveInstance(context.Background(), userID, providerName, "", change)
+	_, code, err := m.SaveInstance(ctx, userID, providerName, "", change)
 	return code, err
 }
 
-func (m *ModelProviderService) ListProviderInstances(providerName, userID string) ([]map[string]interface{}, common.ErrorCode, error) {
+func (m *ModelProviderService) ListProviderInstances(ctx context.Context, providerName, userID string) ([]map[string]interface{}, common.ErrorCode, error) {
 
 	// Get tenant ID from user
-	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, userID, "owner")
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -362,13 +374,13 @@ func (m *ModelProviderService) ListProviderInstances(providerName, userID string
 	tenantID := tenants[0].TenantID
 
 	// Check if provider exists
-	provider, err := m.modelProviderDAO.GetByTenantSelector(tenantID, providerName)
+	provider, err := m.modelProviderDAO.GetByTenantSelector(ctx, dao.DB, tenantID, providerName)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
 
 	// Check if provider exists
-	instances, err := m.modelInstanceDAO.GetAllInstancesByProviderID(provider.ID)
+	instances, err := m.modelInstanceDAO.GetAllInstancesByProviderID(ctx, dao.DB, provider.ID)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -403,10 +415,10 @@ func instanceProjection(provider *entity.TenantModelProvider, instance *entity.T
 	}, nil
 }
 
-func (m *ModelProviderService) ShowProviderInstance(providerName, instanceName, userID string) (map[string]interface{}, common.ErrorCode, error) {
+func (m *ModelProviderService) ShowProviderInstance(ctx context.Context, providerName, instanceName, userID string) (map[string]interface{}, common.ErrorCode, error) {
 
 	// Get tenant ID from user
-	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, userID, "owner")
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -418,12 +430,12 @@ func (m *ModelProviderService) ShowProviderInstance(providerName, instanceName, 
 	tenantID := tenants[0].TenantID
 
 	// Check if provider exists
-	provider, err := m.modelProviderDAO.GetByTenantSelector(tenantID, providerName)
+	provider, err := m.modelProviderDAO.GetByTenantSelector(ctx, dao.DB, tenantID, providerName)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
 
-	instance, err := m.modelInstanceDAO.GetByProviderSelector(provider.ID, instanceName)
+	instance, err := m.modelInstanceDAO.GetByProviderSelector(ctx, dao.DB, provider.ID, instanceName)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -440,7 +452,7 @@ func (m *ModelProviderService) ShowInstanceBalance(ctx context.Context, provider
 	}
 
 	// Get tenant ID from user
-	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, userID, "owner")
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -452,12 +464,12 @@ func (m *ModelProviderService) ShowInstanceBalance(ctx context.Context, provider
 	tenantID := tenants[0].TenantID
 
 	// Check if provider exists
-	provider, err := m.modelProviderDAO.GetByTenantSelector(tenantID, providerName)
+	provider, err := m.modelProviderDAO.GetByTenantSelector(ctx, dao.DB, tenantID, providerName)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
 
-	instance, err := m.modelInstanceDAO.GetByProviderSelector(provider.ID, instanceName)
+	instance, err := m.modelInstanceDAO.GetByProviderSelector(ctx, dao.DB, provider.ID, instanceName)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -472,54 +484,461 @@ func (m *ModelProviderService) ShowInstanceBalance(ctx context.Context, provider
 		return nil, common.CodeDataError, err
 	}
 	apiConfig.Context = ctx
-	result, err := driver.Balance(apiConfig)
+	result, err := driver.Balance(ctx, apiConfig)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
 	return result, common.CodeSuccess, nil
 }
 
-func (m *ModelProviderService) CheckProviderConnection(providerName, instanceName, userID string) (common.ErrorCode, error) {
-	return m.CheckProviderConnectionContext(context.Background(), providerName, instanceName, userID)
+// ModelVerification reports only public identity and a bounded failure category.
+type ModelVerification struct {
+	ModelName string `json:"model_name"`
+	ModelType string `json:"model_type"`
+	Verified  bool   `json:"verified"`
+	Attempted bool   `json:"attempted"`
+	Reason    string `json:"reason,omitempty"`
 }
 
-// CheckProviderConnectionContext propagates cancellation from the authenticated request.
-func (m *ModelProviderService) CheckProviderConnectionContext(ctx context.Context, providerName, instanceName, userID string) (common.ErrorCode, error) {
-	if err := ctx.Err(); err != nil {
-		return common.CodeServerError, err
-	}
-	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
-	if err != nil {
-		return common.CodeServerError, err
-	}
-	if len(tenants) == 0 {
-		return common.CodeNotFound, errors.New("user has no tenants")
-	}
+type ProviderVerification struct {
+	ModelVerification
+	Results []ModelVerification `json:"results"`
+}
 
-	provider, err := m.modelProviderDAO.GetByTenantSelector(tenants[0].TenantID, providerName)
+// CheckInstanceConnection never sends a saved credential to a supplied endpoint.
+// Release all read transactions before making a provider call.
+func (m *ModelProviderService) CheckInstanceConnection(ctx context.Context, providerName, instanceName, userID, modelID string, req CheckConnectionRequest) (*ProviderVerification, common.ErrorCode, error) {
+	tenantID, err := activeOwnedModelTenant(ctx, userID)
 	if err != nil {
-		return common.CodeNotFound, err
+		return nil, common.CodeForbidden, errors.New("No authorization.")
 	}
-	instance, err := m.modelInstanceDAO.GetByProviderSelector(provider.ID, instanceName)
+	db := dao.DB.WithContext(ctx)
+	var provider entity.TenantModelProvider
+	var instance entity.TenantModelInstance
+	if dao.LookupTenantProvider(db, tenantID, providerName, &provider) != nil ||
+		dao.LookupModelInstance(db, provider.ID, instanceName, &instance) != nil || instance.Status != "active" ||
+		req.InstanceID != "" && instance.ID != req.InstanceID {
+		return nil, common.CodeNotFound, errors.New("Provider instance not found.")
+	}
+	if m.providerManager == nil {
+		return nil, common.CodeServerError, errors.New("Provider catalog unavailable.")
+	}
+	def := m.providerManager.FindProvider(provider.ProviderName)
+	if def == nil {
+		return nil, common.CodeNotFound, errors.New("Provider not found.")
+	}
+	extra, err := decodeProviderInstanceExtra(instance.Extra)
+	if err != nil || req.APIKey != nil && strings.TrimSpace(*req.APIKey) != instance.APIKey || req.BaseURL != "" && req.BaseURL != extra.BaseURL || req.Region != "" && normalizeModelRegion(req.Region) != normalizeModelRegion(extra.Region) {
+		return nil, common.CodeArgumentError, errInvalidModelChange
+	}
+	driver, config, err := instanceModelDriver(def, &instance, m.driverFactory)
 	if err != nil {
-		return common.CodeNotFound, err
+		return nil, common.CodeDataError, errInvalidModelChange
 	}
-	providerInfo := m.providerManager.FindProvider(provider.ProviderName)
-	if providerInfo == nil {
-		return common.CodeNotFound, fmt.Errorf("provider %s not found", providerName)
+	if req.ConnectionOnly {
+		if modelID != "" || req.ModelIDs != nil || req.ModelInfo != nil || req.CustomModels != nil || req.CustomModel != nil {
+			return nil, common.CodeArgumentError, errInvalidModelChange
+		}
+		code, err := checkWithoutInference(ctx, config, driver)
+		return nil, code, err
 	}
-	driver, apiConfig, err := instanceModelDriver(providerInfo, instance, m.driverFactory)
+	if req.ModelIDs != nil || req.CustomModels != nil || req.CustomModel != nil || req.ModelInfo != nil && (len(req.ModelInfo) == 0 || len(req.ModelInfo) > 100 || modelID != "") {
+		return nil, common.CodeArgumentError, errInvalidModelChange
+	}
+	query := db.Where("provider_id=? AND instance_id=? AND status=?", provider.ID, instance.ID, "active")
+	if modelID != "" {
+		if !modelModule.IsRegisteredModelID(modelID) {
+			return nil, common.CodeArgumentError, errInvalidModelChange
+		}
+		query = query.Where("id=?", modelID)
+	}
+	if len(req.ModelInfo) > 0 {
+		names := make([]string, 0, len(req.ModelInfo))
+		for _, item := range req.ModelInfo {
+			names = append(names, item.Name)
+		}
+		query = query.Where("model_name IN ?", names)
+	} else {
+		query = query.Order("create_time, id").Limit(1)
+	}
+	var saved []entity.TenantModel
+	if err := query.Find(&saved).Error; err != nil || len(saved) == 0 || len(req.ModelInfo) > 0 && len(saved) != len(req.ModelInfo) {
+		return nil, common.CodeNotFound, errors.New("Model not found.")
+	}
+	rows := make(map[string]entity.TenantModel, len(saved))
+	for _, row := range saved {
+		rows[row.ModelName] = row
+	}
+	entries := slices.Clone(req.ModelInfo)
+	if entries == nil {
+		entries = []InstanceModelInfo{{Name: saved[0].ModelName}}
+	}
+	for i, entry := range entries {
+		row, ok := rows[entry.Name]
+		kinds, err := storedModelTypes(&row)
+		if !ok || err != nil {
+			return nil, common.CodeDataError, errInvalidModelChange
+		}
+		if len(entry.Types) > 0 {
+			selected, err := normalizeCustomModelTypes("", entry.Types)
+			if err != nil || !entity.ModelType(row.ModelType).Has(entity.ModelTypeFromStrings(selected)) || int(entity.ModelTypeFromStrings(selected))&^row.ModelType != 0 {
+				return nil, common.CodeArgumentError, errInvalidModelChange
+			}
+			kinds = selected
+		}
+		entries[i] = InstanceModelInfo{Name: row.ModelName, Types: kinds, MaxTokens: new(int)}
+	}
+	report, code, probeErr := verifyProviderModel(ctx, driver, config, def.Name, entries)
+	if err := ctx.Err(); err != nil {
+		return nil, common.CodeServerError, err
+	}
+	if report == nil {
+		return nil, code, probeErr
+	}
+	if err := m.updateModelVerifyResults(ctx, userID, provider, instance, rows, report.Results); err != nil {
+		return nil, common.CodeConflict, errors.New("Model registration changed during verification.")
+	}
+	return report, code, probeErr
+}
+
+func (m *ModelProviderService) updateModelVerifyResults(ctx context.Context, userID string, provider entity.TenantModelProvider, instance entity.TenantModelInstance, rows map[string]entity.TenantModel, results []ModelVerification) error {
+	_, err := m.mutateOwnedModelResources(ctx, provider.ID, userID, func(tx *gorm.DB, current *entity.TenantModelProvider) error {
+		if current.ID != provider.ID || current.TenantID != provider.TenantID || current.ProviderName != provider.ProviderName {
+			return errModelSelectorMismatch
+		}
+		var live entity.TenantModelInstance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND provider_id=? AND status=?", instance.ID, provider.ID, "active").Take(&live).Error; err != nil {
+			return err
+		}
+		if live.InstanceName != instance.InstanceName || live.APIKey != instance.APIKey || live.Extra != instance.Extra {
+			return errModelSelectorMismatch
+		}
+		for _, result := range results {
+			if !result.Attempted {
+				continue
+			}
+			prev, ok := rows[result.ModelName]
+			if !ok {
+				return errModelSelectorMismatch
+			}
+			var model entity.TenantModel
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND provider_id=? AND instance_id=? AND status=?", prev.ID, current.ID, live.ID, "active").Take(&model).Error; err != nil {
+				return err
+			}
+			if model.ModelName != prev.ModelName || model.ModelType != prev.ModelType || model.Extra != prev.Extra {
+				return errModelSelectorMismatch
+			}
+			extra := map[string]json.RawMessage{}
+			if model.Extra != "" && (json.Unmarshal([]byte(model.Extra), &extra) != nil || extra == nil) {
+				return errInvalidModelChange
+			}
+			if extra["max_tokens"] == nil {
+				limit := 0
+				if preset := m.providerManager.FindModel(m.providerManager.FindProvider(provider.ProviderName), model.ModelName); preset != nil {
+					limit = preset.MaxTokens
+				}
+				extra["max_tokens"] = json.RawMessage(strconv.Itoa(limit))
+			}
+			extra["verify"] = json.RawMessage(`"fail"`)
+			if result.Verified {
+				extra["verify"] = json.RawMessage(`"success"`)
+			}
+			raw, err := json.Marshal(extra)
+			if err != nil {
+				return err
+			}
+			if err := tx.Model(&model).Update("extra", string(raw)).Error; err != nil {
+				return err
+			}
+		}
+		return ctx.Err()
+	})
+	return err
+}
+
+// firstProbeModel skips unusable discovery rows before a single implicit probe.
+// Once a request has been sent, its failure is final for this verification.
+func firstProbeModel(provider string, remote []modelModule.ListModelResponse) (InstanceModelInfo, bool) {
+	for _, row := range remote {
+		name := strings.TrimSpace(row.Name)
+		if name == "" || len(name) > 128 || strings.Contains(name, "@") {
+			continue
+		}
+		kinds := row.ModelTypes
+		if len(kinds) == 0 {
+			kinds = modelModule.InferCompatibleModelTypes(name)
+		}
+		for _, kind := range kinds {
+			typ, err := normalizeCustomModelType(strings.TrimSpace(kind))
+			if err != nil || strings.EqualFold(provider, "FunASR") && typ != entity.ModelTypeSpeech2Text {
+				continue
+			}
+			return InstanceModelInfo{Name: name, Types: []string{typ.String()}, MaxTokens: new(int)}, true
+		}
+	}
+	return InstanceModelInfo{}, false
+}
+
+// verifyProviderModel uses at most four workers within one deadline. Every
+// model has its own result, even when its capability has already succeeded.
+func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, api *modelModule.APIConfig, provider string, entries []InstanceModelInfo) (*ProviderVerification, common.ErrorCode, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, common.CodeServerError, err
+	}
+	probe, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	if entries == nil {
+		scoped := *api
+		scoped.Context = probe
+		remote, err := driver.ListModels(probe, &scoped)
+		if err := ctx.Err(); err != nil {
+			return nil, common.CodeServerError, err
+		}
+		if err != nil {
+			// Discovery errors can contain credentials, query strings and raw
+			// provider responses. Only emit a bounded failure classification.
+			kind := "provider"
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				kind = "timeout"
+			case errors.Is(err, context.Canceled):
+				kind = "canceled"
+			}
+			common.Warn("Failed to list remote models", zap.String("reason", kind))
+		}
+		if err != nil || len(remote) == 0 {
+			return nil, common.CodeDataError, errors.New("No available model to verify.")
+		}
+		entry, ok := firstProbeModel(provider, remote)
+		if !ok {
+			return nil, common.CodeDataError, errors.New("No available model to verify.")
+		}
+		entries = []InstanceModelInfo{entry}
+	}
+	if len(entries) == 0 || (&InstanceChange{Models: entries}).validate(false) != nil {
+		return nil, common.CodeArgumentError, errInvalidModelChange
+	}
+	report := &ProviderVerification{Results: make([]ModelVerification, len(entries))}
+	for i, entry := range entries {
+		if strings.EqualFold(provider, "FunASR") && (len(entry.Types) != 1 || entry.Types[0] != "speech2text") {
+			return nil, common.CodeArgumentError, errInvalidModelChange
+		}
+		report.Results[i] = ModelVerification{ModelName: entry.Name, ModelType: entry.Types[0], Reason: "timeout"}
+	}
+	var next atomic.Int32
+	var group sync.WaitGroup
+	for range min(4, len(entries)) {
+		group.Go(func() {
+			for probe.Err() == nil {
+				i := int(next.Add(1)) - 1
+				if i >= len(entries) {
+					return
+				}
+				row := &report.Results[i]
+				row.Attempted = true
+				config := *api
+				config.Context, config.ModelName = probe, row.ModelName
+				err := verifyModelCapability(probe, driver, &config, row.ModelType)
+				if probe.Err() != nil {
+					continue
+				}
+				var transport net.Error
+				switch {
+				case err == nil:
+					row.Verified = true
+					row.Reason = ""
+				case errors.Is(err, modelModule.ErrUnsupportedCapability):
+					row.Reason = "unavailable"
+				case errors.Is(err, context.DeadlineExceeded):
+					row.Reason = "timeout"
+				case errors.As(err, &transport):
+					row.Reason = "network"
+					if transport.Timeout() {
+						row.Reason = "timeout"
+					}
+				case errors.Is(err, errEmptyProbe):
+					row.Reason = "empty"
+				default:
+					row.Reason = "failed"
+				}
+			}
+		})
+	}
+	group.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, common.CodeServerError, err
+	}
+	for _, row := range report.Results {
+		if row.Verified {
+			report.ModelVerification = row
+			return report, common.CodeSuccess, nil
+		}
+	}
+	if probe.Err() != nil {
+		return report, common.CodeDataError, errors.New("Provider connection verification timed out")
+	}
+	return report, common.CodeDataError, errors.New("Provider connection verification failed")
+}
+
+var errEmptyProbe = errors.New("no usable model response")
+
+func verifyModelCapability(ctx context.Context, driver modelModule.ModelDriver, api *modelModule.APIConfig, kind string) error {
+	name := api.ModelName
+	switch kind {
+	case "chat", "image2text":
+		var prompt any = "Hi"
+		vision, thinking, limit := kind == "image2text", false, 16
+		if vision {
+			prompt = []map[string]any{{"type": "text", "text": "Describe this image."}, {"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(minimalPNG())}}}
+		}
+		response, err := driver.ChatWithMessages(ctx, name, []modelModule.Message{{Role: "user", Content: prompt}}, api, &modelModule.ChatConfig{MaxTokens: &limit, Vision: &vision, Thinking: &thinking}, nil)
+		if err != nil {
+			return err
+		}
+		if response == nil || response.Answer == nil || strings.TrimSpace(*response.Answer) == "" || strings.Contains(*response.Answer, "**ERROR**") {
+			return errEmptyProbe
+		}
+	case "embedding":
+		vectors, err := driver.Embed(ctx, &name, []string{"test"}, api, &modelModule.EmbeddingConfig{}, nil)
+		if err != nil {
+			return err
+		}
+		if len(vectors) != 1 || vectors[0].Index != 0 || len(vectors[0].Embedding) == 0 {
+			return errEmptyProbe
+		}
+		for _, v := range vectors[0].Embedding {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return errEmptyProbe
+			}
+		}
+	case "rerank":
+		response, err := driver.Rerank(ctx, &name, "test", []string{"test"}, api, &modelModule.RerankConfig{TopN: 1}, nil)
+		if err != nil {
+			return err
+		}
+		if response == nil || len(response.Data) != 1 || response.Data[0].Index != 0 || math.IsNaN(response.Data[0].RelevanceScore) || math.IsInf(response.Data[0].RelevanceScore, 0) {
+			return errEmptyProbe
+		}
+	case "tts":
+		tts, ok := driver.(modelModule.TTSDriver)
+		if !ok {
+			return modelModule.ErrUnsupportedCapability
+		}
+		input, options := "hello", &modelModule.TTSConfig{}
+		// The OpenAI and Groq drivers require an explicit voice; keep the
+		// provider defaults for all drivers that can choose one themselves.
+		switch driver.(type) {
+		case *modelModule.OpenAIModel:
+			options.Voice = "alloy"
+		case *modelModule.GroqModel:
+			options.Voice, options.Format = "troy", "wav"
+			if name == "canopylabs/orpheus-arabic-saudi" {
+				input, options.Voice = "مرحبا", "noura"
+			}
+		}
+		speech, err := tts.AudioSpeech(ctx, &name, input, api, options, nil)
+		if err != nil {
+			return err
+		}
+		if modelModule.ValidateTTSResponse(speech) != nil {
+			return errEmptyProbe
+		}
+	case "speech2text":
+		return verifyASRModel(ctx, driver, name, api)
+	case "ocr":
+		if _, ok := driver.(*modelModule.MistralOCRModel); ok {
+			return driver.CheckConnection(ctx, api)
+		}
+		return verifyOCRModel(ctx, driver, name, api)
+	case "doc_parse":
+		return driver.CheckConnection(ctx, api)
+	default:
+		return modelModule.ErrUnsupportedCapability
+	}
+	return nil
+}
+
+func verifyASRModel(ctx context.Context, driver modelModule.ModelDriver, name string, api *modelModule.APIConfig) error {
+	asr, ok := driver.(modelModule.ASRDriver)
+	if !ok {
+		return modelModule.ErrUnsupportedCapability
+	}
+	response, err := asr.TranscribeAudio(ctx, &name, generateTestWAV(), api, &modelModule.ASRConfig{Format: "wav"}, nil)
 	if err != nil {
-		return common.CodeDataError, err
+		return err
 	}
-	return probeProviderConnection(ctx, apiConfig, driver.CheckConnection)
+	// A silent recording may legitimately produce an empty string.
+	if modelModule.ValidateASRResponse(response) != nil || strings.Contains(*response.Text, "**ERROR**") {
+		return errEmptyProbe
+	}
+	return nil
+}
+
+func verifyOCRModel(ctx context.Context, driver modelModule.ModelDriver, name string, api *modelModule.APIConfig) error {
+	ocr, ok := driver.(modelModule.OCRDriver)
+	if !ok {
+		return modelModule.ErrUnsupportedCapability
+	}
+	response, err := ocr.OCRFile(ctx, &name, minimalPNG(), api, &modelModule.OCRConfig{}, nil)
+	if err != nil {
+		return err
+	}
+	if modelModule.ValidateOCRResponse(response) != nil || strings.Contains(*response.Text, "**ERROR**") {
+		return errEmptyProbe
+	}
+	return nil
+}
+
+// A one-pixel image needs no file or temporary object.
+func minimalPNG() []byte {
+	var out bytes.Buffer
+	_ = png.Encode(&out, image.NewGray(image.Rect(0, 0, 1, 1)))
+	return out.Bytes()
+}
+
+// generateTestWAV creates a minimal silent WAV (16-bit mono PCM, 0.5 second,
+// 16000 Hz sample rate) as a byte slice. Mirrors Python
+// sequence2txt_model.py's _generate_test_wav: pure stdlib, no dependencies.
+func generateTestWAV() []byte {
+	const (
+		sampleRate      = 16000
+		durationSeconds = 0.5
+		numChannels     = 1
+		bitsPerSample   = 16
+	)
+	numSamples := int(sampleRate * durationSeconds)
+	dataSize := numSamples * numChannels * (bitsPerSample / 8)
+
+	var buf []byte
+
+	// RIFF header
+	buf = append(buf, []byte("RIFF")...)
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(36+dataSize))
+	buf = append(buf, []byte("WAVE")...)
+
+	// fmt sub-chunk
+	buf = append(buf, []byte("fmt ")...)
+	buf = binary.LittleEndian.AppendUint32(buf, 16)                  // sub-chunk size
+	buf = binary.LittleEndian.AppendUint16(buf, 1)                   // PCM
+	buf = binary.LittleEndian.AppendUint16(buf, uint16(numChannels)) // mono
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(sampleRate))
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(sampleRate*numChannels*bitsPerSample/8)) // byte rate
+	buf = binary.LittleEndian.AppendUint16(buf, uint16(numChannels*bitsPerSample/8))            // block align
+	buf = binary.LittleEndian.AppendUint16(buf, uint16(bitsPerSample))
+
+	// data sub-chunk
+	buf = append(buf, []byte("data")...)
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(dataSize))
+	buf = append(buf, make([]byte, dataSize)...) // silence
+
+	return buf
 }
 
 var errDuplicateInstance = errors.New("instance name already exists")
 var errInvalidModelChange = errors.New("invalid model changes")
 
 // A nil key preserves the credential. An explicit empty key is valid for local providers.
-func (m *ModelProviderService) AlterProviderInstance(userID, providerName, instanceName, newInstanceName string, apiKey *string) (common.ErrorCode, error) {
+func (m *ModelProviderService) AlterProviderInstance(ctx context.Context, userID, providerName, instanceName, newInstanceName string, apiKey *string) (common.ErrorCode, error) {
 	if instanceName == "" || (newInstanceName == "" && apiKey == nil) {
 		return common.CodeBadRequest, errInvalidModelChange
 	}
@@ -527,7 +946,7 @@ func (m *ModelProviderService) AlterProviderInstance(userID, providerName, insta
 	if newInstanceName != "" {
 		change.Name = &newInstanceName
 	}
-	_, code, err := m.SaveInstance(context.Background(), userID, providerName, instanceName, change)
+	_, code, err := m.SaveInstance(ctx, userID, providerName, instanceName, change)
 	return code, err
 }
 
@@ -586,7 +1005,7 @@ func instancesForDeletion(tx *gorm.DB, providerID string, selectors []string) ([
 	return slices.DeleteFunc(candidates, func(item entity.TenantModelInstance) bool { return !selected[item.ID] }), nil
 }
 
-func (m *ModelProviderService) DropProviderInstances(providerName, userID string, instances []string) (common.ErrorCode, error) {
+func (m *ModelProviderService) DropProviderInstances(ctx context.Context, providerName, userID string, instances []string) (common.ErrorCode, error) {
 	if len(instances) == 0 {
 		return common.CodeBadRequest, errors.New("instances is required")
 	}
@@ -594,7 +1013,7 @@ func (m *ModelProviderService) DropProviderInstances(providerName, userID string
 	if err != nil {
 		return common.CodeBadRequest, err
 	}
-	return m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+	return m.mutateOwnedModelResources(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
 		instances, err := instancesForDeletion(tx, provider.ID, names)
 		if err != nil {
 			return err
@@ -622,7 +1041,7 @@ func (m *ModelProviderService) DropProviderInstances(providerName, userID string
 	})
 }
 
-func (m *ModelProviderService) DropInstanceModels(providerName, instanceName, userID string, modelIDs, models []string) (common.ErrorCode, error) {
+func (m *ModelProviderService) DropInstanceModels(ctx context.Context, providerName, instanceName, userID string, modelIDs, models []string) (common.ErrorCode, error) {
 	if strings.TrimSpace(instanceName) == "" || len(modelIDs)+len(models) == 0 {
 		return common.CodeBadRequest, errors.New("instance and model_ids or models are required")
 	}
@@ -635,7 +1054,7 @@ func (m *ModelProviderService) DropInstanceModels(providerName, instanceName, us
 			}
 		}
 	}
-	return m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+	return m.mutateOwnedModelResources(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
 		lock := clause.Locking{Strength: "UPDATE"}
 		var instance entity.TenantModelInstance
 		if err := dao.LookupModelInstance(tx.Clauses(lock), provider.ID, instanceName, &instance); err != nil {
@@ -674,7 +1093,7 @@ func (m *ModelProviderService) DropInstanceModels(providerName, instanceName, us
 					return errCatalogModelDeletion
 				}
 			}
-			count, err := m.modelDAO.DeleteByModelIDAndProviderIDAndInstanceID(tx, row.ID, provider.ID, instance.ID)
+			count, err := m.modelDAO.DeleteByModelIDAndProviderIDAndInstanceID(ctx, tx, row.ID, provider.ID, instance.ID)
 			if err != nil {
 				return err
 			}
@@ -686,9 +1105,9 @@ func (m *ModelProviderService) DropInstanceModels(providerName, instanceName, us
 	})
 }
 
-func (m *ModelProviderService) ListInstanceModels(providerName, instanceName, userID string) ([]map[string]interface{}, error) {
+func (m *ModelProviderService) ListInstanceModels(ctx context.Context, providerName, instanceName, userID string) ([]map[string]interface{}, error) {
 	// Get tenant ID from user
-	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, userID, "owner")
 	if err != nil {
 		return nil, err
 	}
@@ -700,26 +1119,26 @@ func (m *ModelProviderService) ListInstanceModels(providerName, instanceName, us
 	tenantID := tenants[0].TenantID
 
 	// Check if provider exists
-	provider, err := m.modelProviderDAO.GetByTenantSelector(tenantID, providerName)
+	provider, err := m.modelProviderDAO.GetByTenantSelector(ctx, dao.DB, tenantID, providerName)
 	if err != nil {
 		return nil, err
 	}
 
 	// Get instance
-	instance, err := m.modelInstanceDAO.GetByProviderSelector(provider.ID, instanceName)
+	instance, err := m.modelInstanceDAO.GetByProviderSelector(ctx, dao.DB, provider.ID, instanceName)
 	if err != nil {
 		return nil, err
 	}
 
 	var tenant entity.Tenant
-	if err := dao.DB.Where("id = ? AND status = ?", tenantID, "1").Take(&tenant).Error; err != nil {
+	if err := dao.DB.WithContext(ctx).Where("id = ? AND status = ?", tenantID, "1").Take(&tenant).Error; err != nil {
 		return nil, err
 	}
 	// A catalog describes supported models, not what a tenant registered.
-	if err := m.repairMissingModelTypes(dao.DB, tenantID, instance.ID, ""); err != nil {
+	if err := m.repairMissingModelTypes(dao.DB.WithContext(ctx), tenantID, instance.ID, ""); err != nil {
 		return nil, err
 	}
-	storedModels, err := m.modelDAO.GetModelsByInstanceID(instance.ID)
+	storedModels, err := m.modelDAO.GetModelsByInstanceID(ctx, dao.DB, instance.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -761,7 +1180,7 @@ func (m *ModelProviderService) ListInstanceModels(providerName, instanceName, us
 	return allModels, nil
 }
 
-func (m *ModelProviderService) AlterModel(providerName, instanceName, modelName, userID, modelID string, updateDict map[string]any) (map[string]any, common.ErrorCode, error) {
+func (m *ModelProviderService) AlterModel(ctx context.Context, providerName, instanceName, modelName, userID, modelID string, updateDict map[string]any) (map[string]any, common.ErrorCode, error) {
 	modelName, modelID = strings.TrimSpace(modelName), strings.TrimSpace(modelID)
 	status, _ := updateDict["status"].(string)
 	if len(updateDict) == 0 {
@@ -782,7 +1201,7 @@ func (m *ModelProviderService) AlterModel(providerName, instanceName, modelName,
 		return nil, common.CodeBadRequest, errors.New("model name or model ID is required")
 	}
 	var result map[string]any
-	code, err := m.mutateOwnedModelResources(providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+	code, err := m.mutateOwnedModelResources(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
 		lock := clause.Locking{Strength: "UPDATE"}
 		var instance entity.TenantModelInstance
 		if err := dao.LookupModelInstance(tx.Clauses(lock), provider.ID, instanceName, &instance); err != nil {
@@ -939,15 +1358,15 @@ func alterModelMetadata(model *entity.TenantModel, fields, changes map[string]an
 	return nil
 }
 
-func (m *ModelProviderService) ChatToModelWithMessages(providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig, modelUsage *common.ModelUsage) (*modelModule.ChatResponse, common.ErrorCode, error) {
+func (m *ModelProviderService) ChatToModelWithMessages(ctx context.Context, providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig, modelUsage *common.ModelUsage) (*modelModule.ChatResponse, common.ErrorCode, error) {
 	if err := modelModule.ValidateMessages(messages); err != nil {
 		return nil, common.CodeBadRequest, err
 	}
-	bound, code, err := m.PrepareUserChatModel(providerName, instanceName, modelName, userID, apiConfig, modelConfig, modelUsage)
+	bound, code, err := m.PrepareUserChatModel(ctx, providerName, instanceName, modelName, userID, apiConfig, modelConfig, modelUsage)
 	if err != nil {
 		return nil, code, err
 	}
-	response, err := bound.ChatWithMessages(messages, nil, modelUsage)
+	response, err := bound.ChatWithMessages(ctx, messages, nil, modelUsage)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -970,71 +1389,67 @@ func applyModelChatDefaults(model *modelModule.Model, config *modelModule.ChatCo
 	}
 }
 
-func (m *ModelProviderService) ChatToModelStreamWithSender(providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (common.ErrorCode, error) {
+func (m *ModelProviderService) ChatToModelStreamWithSender(ctx context.Context, providerName, instanceName, modelName, userID string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, modelConfig *modelModule.ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (common.ErrorCode, error) {
 	if err := modelModule.ValidateMessages(messages); err != nil {
 		return common.CodeBadRequest, err
 	}
-	bound, code, err := m.PrepareUserChatModel(providerName, instanceName, modelName, userID, apiConfig, modelConfig, modelUsage)
+	bound, code, err := m.PrepareUserChatModel(ctx, providerName, instanceName, modelName, userID, apiConfig, modelConfig, modelUsage)
 	if err != nil {
 		return code, err
 	}
-	if err := bound.ChatStreamlyWithSender(messages, nil, modelUsage, sender); err != nil {
+	if err := bound.ChatStreamlyWithSender(ctx, messages, nil, modelUsage, sender); err != nil {
 		return common.CodeServerError, err
 	}
 	return common.CodeSuccess, nil
 }
 
 // GetEmbeddingModel binds the shared driver to tenant credentials.
-func (m *ModelProviderService) GetEmbeddingModel(tenantID, compositeName string) (*modelModule.EmbeddingModel, error) {
-	return m.bindEmbeddingModel(context.Background(), tenantID, compositeName)
+func (m *ModelProviderService) GetEmbeddingModel(ctx context.Context, tenantID, compositeName string) (*modelModule.EmbeddingModel, error) {
+	return m.getEmbeddingModel(ctx, dao.DB, tenantID, compositeName)
 }
 
-func (m *ModelProviderService) GetEmbeddingModelWithContext(ctx context.Context, tenantID, compositeName string) (*modelModule.EmbeddingModel, error) {
-	if err := requireActiveModelTenant(ctx, tenantID); err != nil {
+func (m *ModelProviderService) getEmbeddingModel(ctx context.Context, db *gorm.DB, tenantID, compositeName string) (*modelModule.EmbeddingModel, error) {
+	if err := requireActiveModelTenant(ctx, db, tenantID); err != nil {
 		return nil, err
 	}
-	return m.bindEmbeddingModel(ctx, tenantID, compositeName)
+	return m.bindEmbeddingModel(ctx, db, tenantID, compositeName)
 }
 
-func (m *ModelProviderService) bindEmbeddingModel(ctx context.Context, tenantID, compositeName string) (*modelModule.EmbeddingModel, error) {
-	driver, name, config, err := m.getModelConfigWithContext(ctx, tenantID, compositeName, entity.ModelTypeEmbedding)
+func (m *ModelProviderService) bindEmbeddingModel(ctx context.Context, db *gorm.DB, tenantID, compositeName string) (*modelModule.EmbeddingModel, error) {
+	driver, name, config, err := m.getModelConfig(ctx, db, tenantID, compositeName, entity.ModelTypeEmbedding)
 	if err != nil {
 		return nil, err
 	}
 	return m.newEmbeddingModel(driver, name, config), nil
 }
-func (m *ModelProviderService) GetRerankModel(tenantID, compositeName string) (*modelModule.RerankModel, error) {
-	return m.bindRerankModel(context.Background(), tenantID, compositeName)
-}
-
-func (m *ModelProviderService) GetRerankModelWithContext(ctx context.Context, tenantID, compositeName string) (*modelModule.RerankModel, error) {
-	if err := requireActiveModelTenant(ctx, tenantID); err != nil {
+func (m *ModelProviderService) GetRerankModel(ctx context.Context, tenantID, compositeName string) (*modelModule.RerankModel, error) {
+	if err := requireActiveModelTenant(ctx, dao.DB, tenantID); err != nil {
 		return nil, err
 	}
-	return m.bindRerankModel(ctx, tenantID, compositeName)
+	return m.bindRerankModel(ctx, dao.DB, tenantID, compositeName)
 }
 
-func (m *ModelProviderService) bindRerankModel(ctx context.Context, tenantID, compositeName string) (*modelModule.RerankModel, error) {
-	driver, name, config, err := m.getModelConfigWithContext(ctx, tenantID, compositeName, entity.ModelTypeRerank)
+func (m *ModelProviderService) bindRerankModel(ctx context.Context, db *gorm.DB, tenantID, compositeName string) (*modelModule.RerankModel, error) {
+	driver, name, config, err := m.getModelConfig(ctx, db, tenantID, compositeName, entity.ModelTypeRerank)
 	if err != nil {
 		return nil, err
 	}
 	return modelModule.NewRerankModel(driver, &name, config), nil
 }
-func (m *ModelProviderService) GetChatModel(tenantID, compositeName string) (*modelModule.ChatModel, error) {
-	return m.bindChatModel(context.Background(), tenantID, compositeName)
+func (m *ModelProviderService) GetChatModel(ctx context.Context, tenantID, compositeName string) (*modelModule.ChatModel, error) {
+	return m.getChatModel(ctx, dao.DB, tenantID, compositeName)
 }
 
-func (m *ModelProviderService) GetChatModelWithContext(ctx context.Context, tenantID, compositeName string) (*modelModule.ChatModel, error) {
-	if err := requireActiveModelTenant(ctx, tenantID); err != nil {
+func (m *ModelProviderService) getChatModel(ctx context.Context, db *gorm.DB, tenantID, compositeName string) (*modelModule.ChatModel, error) {
+	if err := requireActiveModelTenant(ctx, db, tenantID); err != nil {
 		return nil, err
 	}
-	return m.bindChatModel(ctx, tenantID, compositeName)
+	return m.bindChatModel(ctx, db, tenantID, compositeName)
 }
 
-func (m *ModelProviderService) bindChatModel(ctx context.Context, tenantID, compositeName string) (*modelModule.ChatModel, error) {
+func (m *ModelProviderService) bindChatModel(ctx context.Context, db *gorm.DB, tenantID, compositeName string) (*modelModule.ChatModel, error) {
 	defaults := modelModule.ChatConfig{}
-	driver, name, config, err := m.getModelConfigWithContext(ctx, tenantID, compositeName, entity.ModelTypeChat, &defaults)
+	driver, name, config, err := m.getModelConfig(ctx, db, tenantID, compositeName, entity.ModelTypeChat, &defaults)
 	if err != nil {
 		return nil, err
 	}
@@ -1079,25 +1494,21 @@ func splitModelInstance(compositeName string) (string, string, string, error) {
 	return name, instance, provider, nil
 }
 
-func (m *ModelProviderService) getModelConfig(tenantID, compositeName string, modelType entity.ModelType, chatDefaults ...*modelModule.ChatConfig) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
-	return m.getModelConfigWithContext(context.Background(), tenantID, compositeName, modelType, chatDefaults...)
+func (m *ModelProviderService) getModelConfig(ctx context.Context, db *gorm.DB, tenantID, compositeName string, modelType entity.ModelType, chatDefaults ...*modelModule.ChatConfig) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	return m.getModelConfigWithIdentity(ctx, db, tenantID, compositeName, modelType, nil, chatDefaults...)
 }
 
-func (m *ModelProviderService) getModelConfigWithContext(ctx context.Context, tenantID, compositeName string, modelType entity.ModelType, chatDefaults ...*modelModule.ChatConfig) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
-	return m.getModelConfigWithIdentity(ctx, tenantID, compositeName, modelType, nil, chatDefaults...)
-}
-
-func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, tenantID, compositeName string, modelType entity.ModelType, identity *EmbeddingModelIdentity, chatDefaults ...*modelModule.ChatConfig) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, db *gorm.DB, tenantID, compositeName string, modelType entity.ModelType, identity *EmbeddingModelIdentity, chatDefaults ...*modelModule.ChatConfig) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", nil, err
 	}
 	if compositeName == "" {
 		var err error
 		var tenant entity.Tenant
-		err = dao.DB.WithContext(ctx).Where("id = ? AND status = ?", tenantID, "1").First(&tenant).Error
+		err = db.WithContext(ctx).Where("id = ? AND status = ?", tenantID, "1").First(&tenant).Error
 		if err == nil {
 			if id := tenantDefaultBindingID(&tenant, modelType); id != nil {
-				return m.getModelConfigByID(ctx, tenantID, *id, modelType, identity, chatDefaults...)
+				return m.getModelConfigByID(ctx, db, tenantID, *id, modelType, identity, chatDefaults...)
 			}
 			compositeName, err = tenantDefaultModelName(&tenant, modelType)
 		}
@@ -1109,11 +1520,11 @@ func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, t
 		}
 	}
 	if id, ok := RegisteredSelector(compositeName); ok {
-		return m.getModelConfigByID(ctx, tenantID, id, modelType, identity, chatDefaults...)
+		return m.getModelConfigByID(ctx, db, tenantID, id, modelType, identity, chatDefaults...)
 	}
 	if modelType == entity.ModelTypeEmbedding {
 		if name, ok := builtinEmbeddingName(compositeName); ok {
-			return m.getBuiltinModelConfig(ctx, tenantID, name, "default", modelType, identity)
+			return m.getBuiltinModelConfig(ctx, db, tenantID, name, "default", modelType, identity)
 		}
 	}
 	name, instanceName, providerName, err := splitModelInstance(compositeName)
@@ -1121,31 +1532,28 @@ func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, t
 		return nil, "", nil, err
 	}
 	if strings.EqualFold(providerName, "Builtin") {
-		return m.getBuiltinModelConfig(ctx, tenantID, name, instanceName, modelType, identity)
+		return m.getBuiltinModelConfig(ctx, db, tenantID, name, instanceName, modelType, identity)
 	}
 	if m.providerManager == nil {
 		return nil, "", nil, fmt.Errorf("model providers are not initialized")
 	}
 	providerInfo := m.providerManager.FindProvider(providerName)
-	if providerInfo == nil && strings.EqualFold(providerName, "OpenAI-API-Compatible") {
-		providerInfo = &modelModule.Provider{Name: providerName, URL: map[string]string{}, URLSuffix: modelModule.URLSuffix{Embedding: "embeddings"}}
-	}
 	if providerInfo == nil {
 		return nil, "", nil, fmt.Errorf("provider %s not found", providerName)
 	}
 	var provider entity.TenantModelProvider
-	err = dao.TenantProviderByName(dao.DB.WithContext(ctx), tenantID, providerName).Take(&provider).Error
+	err = dao.TenantProviderByName(db.WithContext(ctx), tenantID, providerName).Take(&provider).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) && strings.Count(compositeName, "@") == 1 {
-		return m.getLegacyModelConfigWithContext(ctx, tenantID, providerName, name, modelType, providerInfo, identity)
+		return m.getLegacyModelConfig(ctx, db, tenantID, providerName, name, modelType, providerInfo, identity)
 	}
 
 	if err != nil {
 		return nil, "", nil, err
 	}
 	var instance entity.TenantModelInstance
-	err = dao.LookupModelInstance(dao.DB.WithContext(ctx), provider.ID, instanceName, &instance)
+	err = dao.LookupModelInstance(db.WithContext(ctx), provider.ID, instanceName, &instance)
 	if errors.Is(err, gorm.ErrRecordNotFound) && strings.Count(compositeName, "@") == 1 {
-		return m.getLegacyModelConfigWithContext(ctx, tenantID, providerName, name, modelType, providerInfo, identity)
+		return m.getLegacyModelConfig(ctx, db, tenantID, providerName, name, modelType, providerInfo, identity)
 	}
 	if err != nil {
 		return nil, "", nil, err
@@ -1153,7 +1561,7 @@ func (m *ModelProviderService) getModelConfigWithIdentity(ctx context.Context, t
 	if instance.Status != "active" {
 		return nil, "", nil, errModelInstanceDisabled
 	}
-	model, registeredID, err := m.instanceModelDefinitionWithContext(ctx, providerInfo, provider.ID, instance.ID, name)
+	model, registeredID, err := m.instanceModelDefinition(ctx, db, providerInfo, provider.ID, instance.ID, name)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -1185,9 +1593,9 @@ func (m *ModelProviderService) getModelConfigFromProviderInstance(ctx context.Co
 		if extraErr != nil {
 			return nil, "", nil, extraErr
 		}
-		endpoint := extra.BaseURL
-		if endpoint == "" {
-			endpoint = providerInfo.URL[extra.Region]
+		endpoint, endpointErr := extra.endpoint(providerInfo)
+		if endpointErr != nil {
+			return nil, "", nil, endpointErr
 		}
 		*identity, err = resolvedEmbeddingIdentity(driver, providerInfo.Name, name, endpoint, extra.Region, config)
 		if err != nil {
@@ -1204,9 +1612,9 @@ func (m *ModelProviderService) getModelConfigFromProviderInstance(ctx context.Co
 // getLegacyModelConfig keeps old tenant credentials usable while removing the
 // duplicate provider implementation. Only a missing provider/default instance
 // can select this path; database failures and disabled models remain errors.
-func (m *ModelProviderService) getLegacyModelConfigWithContext(ctx context.Context, tenantID, providerName, name string, modelType entity.ModelType, providerInfo *modelModule.Provider, identities ...*EmbeddingModelIdentity) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+func (m *ModelProviderService) getLegacyModelConfig(ctx context.Context, db *gorm.DB, tenantID, providerName, name string, modelType entity.ModelType, providerInfo *modelModule.Provider, identities ...*EmbeddingModelIdentity) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 	var legacy entity.TenantLLM
-	err := dao.DB.WithContext(ctx).Where("tenant_id = ? AND llm_factory = ? AND llm_name = ?", tenantID, providerName, name).First(&legacy).Error
+	err := db.WithContext(ctx).Where("tenant_id = ? AND llm_factory = ? AND llm_name = ?", tenantID, providerName, name).First(&legacy).Error
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -1240,10 +1648,20 @@ func (m *ModelProviderService) bindLegacyModelConfig(ctx context.Context, name s
 		return nil, "", nil, fmt.Errorf("model API key is missing")
 	}
 	urls := providerInfo.URL
-	if legacy.APIBase != nil && *legacy.APIBase != "" {
-		extra, err := decodeProviderInstanceExtra(`{"region":"default","base_url":` + strconv.Quote(*legacy.APIBase) + `}`)
+	if providerInfo.Name == modelModule.AIMLAPIProvider || (legacy.APIBase != nil && *legacy.APIBase != "") {
+		var base string
+		if legacy.APIBase != nil {
+			base = *legacy.APIBase
+		}
+		extra, err := decodeProviderInstanceExtra(`{"region":"default","base_url":` + strconv.Quote(base) + `}`)
 		if err != nil {
 			return nil, "", nil, err
+		}
+		if providerInfo.Name == modelModule.AIMLAPIProvider {
+			extra.BaseURL, err = extra.endpoint(providerInfo)
+			if err != nil {
+				return nil, "", nil, err
+			}
 		}
 		urls = map[string]string{"default": extra.BaseURL}
 	}
@@ -1306,37 +1724,45 @@ func configuredBuiltinEmbedding(name, instance string, modelType entity.ModelTyp
 	return driver, endpoint, err
 }
 
-// A configured tenant default need not have a legacy enrollment. A disabled
-// or conflicting enrollment is still authoritative, even for that default.
 func checkBuiltinEnrollment(db *gorm.DB, tenantID, name string, allowUnregistered bool) error {
-	var bindings []entity.TenantLLM
-	if err := db.Select("status", "mdl_type").Where("tenant_id = ? AND llm_factory = ? AND llm_name = ?", tenantID, "Builtin", name).Limit(2).Find(&bindings).Error; err != nil {
-		return err
-	}
-	if len(bindings) == 0 && allowUnregistered {
-		return nil
-	}
-	if len(bindings) != 1 || bindings[0].ModelType == nil || *bindings[0].ModelType != entity.ModelTypeEmbedding.String() {
-		return gorm.ErrRecordNotFound
-	}
-	if bindings[0].Status != "1" {
-		return errModelDisabled
-	}
-	return nil
+	_, err := builtinEnrollment(db, tenantID, name, allowUnregistered)
+	return err
 }
 
-func (m *ModelProviderService) getBuiltinModelConfig(ctx context.Context, tenantID, name, instance string, modelType entity.ModelType, identity *EmbeddingModelIdentity) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+// The tenant's configured default can use a shared TEI endpoint without a
+// numeric registration. A disabled or conflicting enrollment remains binding.
+func builtinEnrollment(db *gorm.DB, tenantID, name string, allowUnregistered bool) (*entity.TenantLLM, error) {
+	var bindings []entity.TenantLLM
+	if err := db.Select("id", "status", "mdl_type").Where("tenant_id = ? AND llm_factory = ? AND llm_name = ?", tenantID, "Builtin", name).Limit(2).Find(&bindings).Error; err != nil {
+		return nil, err
+	}
+	if len(bindings) == 0 && allowUnregistered {
+		return nil, nil
+	}
+	if len(bindings) != 1 || bindings[0].ModelType == nil || *bindings[0].ModelType != entity.ModelTypeEmbedding.String() {
+		return nil, gorm.ErrRecordNotFound
+	}
+	if bindings[0].Status != "1" {
+		return nil, errModelDisabled
+	}
+	return &bindings[0], nil
+}
+
+func tenantBuiltinEmbedding(db *gorm.DB, tenantID, name string) (*entity.TenantLLM, error) {
+	var tenant entity.Tenant
+	if err := db.Session(&gorm.Session{}).Where("id = ? AND status = ?", tenantID, "1").First(&tenant).Error; err != nil {
+		return nil, err
+	}
+	defaultName, configured := builtinEmbeddingName(tenant.EmbdID)
+	return builtinEnrollment(db, tenantID, name, tenant.TenantEmbdID == nil && configured && name == defaultName)
+}
+
+func (m *ModelProviderService) getBuiltinModelConfig(ctx context.Context, db *gorm.DB, tenantID, name, instance string, modelType entity.ModelType, identity *EmbeddingModelIdentity) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 	driver, endpoint, err := configuredBuiltinEmbedding(name, instance, modelType)
 	if err != nil {
 		return nil, "", nil, err
 	}
-	db := dao.DB.WithContext(ctx)
-	var tenant entity.Tenant
-	if err := db.Where("id = ? AND status = ?", tenantID, "1").First(&tenant).Error; err != nil {
-		return nil, "", nil, err
-	}
-	defaultName, configured := builtinEmbeddingName(tenant.EmbdID)
-	if err := checkBuiltinEnrollment(db, tenantID, name, tenant.TenantEmbdID == nil && configured && name == defaultName); err != nil {
+	if _, err := tenantBuiltinEmbedding(db.WithContext(ctx), tenantID, name); err != nil {
 		return nil, "", nil, err
 	}
 	if identity != nil {
@@ -1359,19 +1785,19 @@ type EmbeddingModelIdentity struct {
 // embedding call, without sending a provider request or exposing its API key.
 func (m *ModelProviderService) ResolvedEmbeddingIdentity(ctx context.Context, tenantID, compositeName string) (EmbeddingModelIdentity, error) {
 	var identity EmbeddingModelIdentity
-	if err := requireActiveModelTenant(ctx, tenantID); err != nil {
+	if err := requireActiveModelTenant(ctx, dao.DB, tenantID); err != nil {
 		return identity, err
 	}
-	_, _, _, err := m.getModelConfigWithIdentity(ctx, tenantID, compositeName, entity.ModelTypeEmbedding, &identity)
+	_, _, _, err := m.getModelConfigWithIdentity(ctx, dao.DB, tenantID, compositeName, entity.ModelTypeEmbedding, &identity)
 	return identity, err
 }
 
-func requireActiveModelTenant(ctx context.Context, tenantID string) error {
+func requireActiveModelTenant(ctx context.Context, db *gorm.DB, tenantID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	var tenant entity.Tenant
-	return dao.DB.WithContext(ctx).Select("id").Where("id = ? AND status = ?", tenantID, "1").First(&tenant).Error
+	return db.WithContext(ctx).Select("id").Where("id = ? AND status = ?", tenantID, "1").First(&tenant).Error
 }
 
 func resolvedEmbeddingIdentity(driver modelModule.ModelDriver, provider, name, endpoint, region string, config *modelModule.APIConfig) (EmbeddingModelIdentity, error) {
@@ -1395,7 +1821,8 @@ func resolvedEmbeddingIdentity(driver modelModule.ModelDriver, provider, name, e
 }
 
 // getModelInstanceAndProviderByID resolves the registered chain inside the caller's DB scope.
-func getModelInstanceAndProviderByID(db *gorm.DB, tenantID, modelID string, typ entity.ModelType) (entity.TenantModel, entity.TenantModelInstance, entity.TenantModelProvider, error) {
+func getModelInstanceAndProviderByID(ctx context.Context, db *gorm.DB, tenantID, modelID string, typ entity.ModelType) (entity.TenantModel, entity.TenantModelInstance, entity.TenantModelProvider, error) {
+	db = db.WithContext(ctx)
 	var model entity.TenantModel
 	var instance entity.TenantModelInstance
 	var provider entity.TenantModelProvider
@@ -1411,15 +1838,15 @@ func getModelInstanceAndProviderByID(db *gorm.DB, tenantID, modelID string, typ 
 	return model, instance, provider, err
 }
 
-func (m *ModelProviderService) getRegisteredModelConfigByID(ctx context.Context, tenantID, modelID string, modelType entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+func (m *ModelProviderService) getRegisteredModelConfigByID(ctx context.Context, db *gorm.DB, tenantID, modelID string, modelType entity.ModelType) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
 	if !modelModule.IsRegisteredModelID(modelID) {
 		return nil, "", nil, fmt.Errorf("invalid registered model ID")
 	}
-	return m.getModelConfigByID(ctx, tenantID, modelID, modelType, nil)
+	return m.getModelConfigByID(ctx, db, tenantID, modelID, modelType, nil)
 }
 
-func (m *ModelProviderService) bindRegisteredModel(ctx context.Context, tenantID, modelID string, modelType entity.ModelType, identity *EmbeddingModelIdentity, defaults ...*modelModule.ChatConfig) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
-	stored, instance, provider, err := getModelInstanceAndProviderByID(dao.DB.WithContext(ctx), tenantID, modelID, modelType)
+func (m *ModelProviderService) bindRegisteredModel(ctx context.Context, db *gorm.DB, tenantID, modelID string, modelType entity.ModelType, identity *EmbeddingModelIdentity, defaults ...*modelModule.ChatConfig) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	stored, instance, provider, err := getModelInstanceAndProviderByID(ctx, db, tenantID, modelID, modelType)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -1442,19 +1869,19 @@ func (m *ModelProviderService) bindRegisteredModel(ctx context.Context, tenantID
 	return driver, name, config, err
 }
 
-func (m *ModelProviderService) getModelConfigByID(ctx context.Context, tenantID, id string, modelType entity.ModelType, identity *EmbeddingModelIdentity, defaults ...*modelModule.ChatConfig) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
-	if err := requireActiveModelTenant(ctx, tenantID); err != nil {
+func (m *ModelProviderService) getModelConfigByID(ctx context.Context, db *gorm.DB, tenantID, id string, modelType entity.ModelType, identity *EmbeddingModelIdentity, defaults ...*modelModule.ChatConfig) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	if err := requireActiveModelTenant(ctx, db, tenantID); err != nil {
 		return nil, "", nil, err
 	}
 	if modelModule.IsRegisteredModelID(id) {
-		return m.bindRegisteredModel(ctx, tenantID, id, modelType, identity, defaults...)
+		return m.bindRegisteredModel(ctx, db, tenantID, id, modelType, identity, defaults...)
 	}
 	numeric, err := legacyBindingID(id)
 	if err != nil {
 		return nil, "", nil, err
 	}
 	var binding entity.TenantLLM
-	if err := dao.DB.WithContext(ctx).Where("id = ? AND tenant_id = ? AND status = ?", numeric, tenantID, "1").First(&binding).Error; err != nil {
+	if err := db.WithContext(ctx).Where("id = ? AND tenant_id = ? AND status = ?", numeric, tenantID, "1").First(&binding).Error; err != nil {
 		return nil, "", nil, err
 	}
 	if binding.LLMName == nil || strings.TrimSpace(*binding.LLMName) == "" || binding.ModelType == nil || !modelTypeMatches(*binding.ModelType, modelType) {
@@ -1462,19 +1889,16 @@ func (m *ModelProviderService) getModelConfigByID(ctx context.Context, tenantID,
 	}
 	name := *binding.LLMName
 	if strings.EqualFold(binding.LLMFactory, "Builtin") {
-		return m.getBuiltinModelConfig(ctx, tenantID, name, "default", modelType, identity)
+		return m.getBuiltinModelConfig(ctx, db, tenantID, name, "default", modelType, identity)
 	}
 	if m.providerManager == nil {
 		return nil, "", nil, fmt.Errorf("model providers are not initialized")
 	}
 	provider := m.providerManager.FindProvider(binding.LLMFactory)
-	if provider == nil && strings.EqualFold(binding.LLMFactory, "OpenAI-API-Compatible") {
-		provider = &modelModule.Provider{Name: binding.LLMFactory, URL: map[string]string{}, URLSuffix: modelModule.URLSuffix{Embedding: "embeddings"}}
-	}
 	if provider == nil {
 		return nil, "", nil, fmt.Errorf("model provider unavailable")
 	}
-	name, err = dao.NumericModelName(ctx, dao.DB, m.providerManager, &binding)
+	name, err = dao.NumericModelName(ctx, db, m.providerManager, &binding)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -1482,21 +1906,29 @@ func (m *ModelProviderService) getModelConfigByID(ctx context.Context, tenantID,
 }
 
 func (m *ModelProviderService) GetEmbeddingModelByIDWithContext(ctx context.Context, tenantID, id string) (*modelModule.EmbeddingModel, error) {
-	driver, name, config, err := m.getModelConfigByID(ctx, tenantID, id, entity.ModelTypeEmbedding, nil)
+	return m.getEmbeddingModelByID(ctx, dao.DB, tenantID, id)
+}
+
+func (m *ModelProviderService) getEmbeddingModelByID(ctx context.Context, db *gorm.DB, tenantID, id string) (*modelModule.EmbeddingModel, error) {
+	driver, name, config, err := m.getModelConfigByID(ctx, db, tenantID, id, entity.ModelTypeEmbedding, nil)
 	if err != nil {
 		return nil, err
 	}
 	return m.newEmbeddingModel(driver, name, config), nil
 }
 func (m *ModelProviderService) GetRerankModelByIDWithContext(ctx context.Context, tenantID, id string) (*modelModule.RerankModel, error) {
-	driver, name, config, err := m.getModelConfigByID(ctx, tenantID, id, entity.ModelTypeRerank, nil)
+	driver, name, config, err := m.getModelConfigByID(ctx, dao.DB, tenantID, id, entity.ModelTypeRerank, nil)
 	if err != nil {
 		return nil, err
 	}
 	return modelModule.NewRerankModel(driver, &name, config), nil
 }
 func (m *ModelProviderService) GetChatModelByIDWithContext(ctx context.Context, tenantID, id string) (*modelModule.ChatModel, error) {
-	driver, name, config, err := m.getModelConfigByID(ctx, tenantID, id, entity.ModelTypeChat, nil)
+	return m.getChatModelByID(ctx, dao.DB, tenantID, id)
+}
+
+func (m *ModelProviderService) getChatModelByID(ctx context.Context, db *gorm.DB, tenantID, id string) (*modelModule.ChatModel, error) {
+	driver, name, config, err := m.getModelConfigByID(ctx, db, tenantID, id, entity.ModelTypeChat, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1505,7 +1937,7 @@ func (m *ModelProviderService) GetChatModelByIDWithContext(ctx context.Context, 
 		applyModelChatDefaults(config.ModelInfo, &result.ModelConfig)
 	} else if m.providerManager != nil {
 		var binding entity.TenantLLM
-		if err := dao.DB.WithContext(ctx).Select("llm_factory").Where("id = ? AND tenant_id = ?", id, tenantID).First(&binding).Error; err != nil {
+		if err := db.WithContext(ctx).Select("llm_factory").Where("id = ? AND tenant_id = ?", id, tenantID).First(&binding).Error; err != nil {
 			return nil, err
 		}
 		if definition, err := m.providerManager.GetModelByName(binding.LLMFactory, name); err == nil {
@@ -1516,7 +1948,7 @@ func (m *ModelProviderService) GetChatModelByIDWithContext(ctx context.Context, 
 }
 func (m *ModelProviderService) ResolvedEmbeddingIdentityByID(ctx context.Context, tenantID, id string) (EmbeddingModelIdentity, error) {
 	var identity EmbeddingModelIdentity
-	_, _, _, err := m.getModelConfigByID(ctx, tenantID, id, entity.ModelTypeEmbedding, &identity)
+	_, _, _, err := m.getModelConfigByID(ctx, dao.DB, tenantID, id, entity.ModelTypeEmbedding, &identity)
 	return identity, err
 }
 
@@ -1646,7 +2078,7 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 		modelsToCreate = append(modelsToCreate, entity.TenantModel{ID: id, ModelName: request.ModelName, ModelType: int(entity.ModelTypeFromStrings(types)), Status: "active", Extra: string(extra)})
 	}
 	rows := make([]map[string]any, 0, len(modelsToCreate))
-	_, err := m.mutateOwnedModelResourcesWithContext(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
+	_, err := m.mutateOwnedModelResources(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
 		var instance entity.TenantModelInstance
 		if err := dao.LookupModelInstance(tx.Clauses(clause.Locking{Strength: "UPDATE"}), provider.ID, instanceName, &instance); err != nil {
 			return err
@@ -1835,8 +2267,8 @@ func (m *ModelProviderService) newEmbeddingModel(driver modelModule.ModelDriver,
 
 // DatasetEmbeddingID validates the tenant binding and returns the stable
 // registered ID when the selected embedding has one.
-func (m *ModelProviderService) DatasetEmbeddingID(tenantID, selector string) (string, error) {
-	_, _, cfg, err := m.getModelConfig(tenantID, selector, entity.ModelTypeEmbedding)
+func (m *ModelProviderService) DatasetEmbeddingID(ctx context.Context, tenantID, selector string) (string, error) {
+	_, _, cfg, err := m.getModelConfig(ctx, dao.DB, tenantID, selector, entity.ModelTypeEmbedding)
 	if err != nil || cfg == nil {
 		return "", err
 	}

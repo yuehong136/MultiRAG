@@ -61,13 +61,14 @@ type retrievalArgs struct {
 	KeywordsSimilarityWeight *float64 `json:"keywords_similarity_weight,omitempty"`
 	UseKG                    bool     `json:"use_kg,omitempty"`
 	SimilarityThreshold      float64  `json:"similarity_threshold,omitempty"`
+	EmptyResponse            string   `json:"empty_response,omitempty"`
 }
 
 // retrievalResult is the JSON shape returned to the model. The `_ERROR`
 // field matches the Python tool's output convention; downstream components
 // can pattern-match on it.
 type retrievalResult struct {
-	FormalizedContent string         `json:"formalized_content,omitempty"`
+	FormalizedContent string         `json:"formalized_content"`
 	Chunks            []chunkPayload `json:"chunks,omitempty"`
 	Stub              bool           `json:"stub,omitempty"`
 	Error             string         `json:"_ERROR,omitempty"`
@@ -155,6 +156,9 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 			}
 		}
 	}
+	if args.Query == "" {
+		return stubJSONWithErr(retrievalResult{FormalizedContent: args.EmptyResponse})
+	}
 	if args.UseKG {
 		// Plan  + §9 Q3: GraphRAG is out of scope for the Go
 		// Canvas. Return the structured error so the model can react.
@@ -169,7 +173,7 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 	// ErrRetrievalServiceMissing; once a real impl is installed
 	// via SetRetrievalService, the chunks flow through normally.
 	svc := GetRetrievalService()
-	chunks, err := svc.Search(ctx, RetrievalRequest{
+	chunks, err := svc.Search(ctx, runtime.ComponentDB(ctx), RetrievalRequest{
 		Query:      args.Query,
 		DatasetIDs: args.DatasetIDs,
 		TopN:       args.TopN,
@@ -197,6 +201,9 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 	out := retrievalResult{
 		FormalizedContent: renderChunks(chunks),
 		Chunks:            payload,
+	}
+	if len(chunks) == 0 {
+		out.FormalizedContent = args.EmptyResponse
 	}
 	result, err := stubJSONWithErr(out)
 	if err != nil {
@@ -262,6 +269,9 @@ func (r *RetrievalTool) mergeDefaults(args retrievalArgs) retrievalArgs {
 	}
 	if args.SimilarityThreshold <= 0 {
 		args.SimilarityThreshold = r.defaults.SimilarityThreshold
+	}
+	if args.EmptyResponse == "" {
+		args.EmptyResponse = r.defaults.EmptyResponse
 	}
 	args.UseKG = args.UseKG || r.defaults.UseKG
 	return args

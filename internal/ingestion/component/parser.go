@@ -32,6 +32,8 @@ import (
 
 	"go.uber.org/zap"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 	"multirag/internal/ingestion/component/globals"
@@ -122,7 +124,38 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 		}
 		p.AllowedOutputFormat = allowed
 	}
-	return &ParserComponent{Param: p, Setups: setups}, nil
+	parser := &ParserComponent{Param: p, Setups: setups}
+	if err := parser.Check(); err != nil {
+		return nil, fmt.Errorf("Parser: %w", err)
+	}
+	return parser, nil
+}
+
+// Check validates the effective settings after defaults and saved families
+// have been merged. Output format validation depends on the actual file type.
+func (c *ParserComponent) Check() error {
+	if pdf, ok := c.Setups["pdf"]; ok {
+		method, methodOK := pdf["parse_method"].(string)
+		layout, layoutOK := pdf["layout_recognizer"].(string)
+		if pdf["parse_method"] != nil && !methodOK || pdf["layout_recognizer"] != nil && !layoutOK {
+			return errors.New("Parse method abnormal. Expected a string.")
+		}
+		if strings.TrimSpace(method) == "" && strings.TrimSpace(layout) == "" {
+			return errors.New("Parse method abnormal. does not support empty value.")
+		}
+		lang, _ := pdf["lang"].(string)
+		if _, vision := resolvePDFVisionModelID(pdf); vision && strings.TrimSpace(lang) == "" {
+			return errors.New("PDF VLM language does not support empty value.")
+		}
+	}
+	if image, ok := c.Setups["image"]; ok {
+		method, _ := image["parse_method"].(string)
+		lang, _ := image["lang"].(string)
+		if method != "ocr" && strings.TrimSpace(lang) == "" {
+			return errors.New("Image VLM language does not support empty value.")
+		}
+	}
+	return nil
 }
 
 func defaultSetups() map[string]schema.ParserSetup {
@@ -193,7 +226,7 @@ func defaultSetups() map[string]schema.ParserSetup {
 				"from", "to", "cc", "bcc", "date", "subject",
 				"body", "attachments", "metadata",
 			},
-			"output_format": "text",
+			"output_format": "json",
 		},
 		"audio": {
 			"suffix": []string{
@@ -201,7 +234,7 @@ func defaultSetups() map[string]schema.ParserSetup {
 				"aiff", "au", "midi", "wma", "realaudio", "vqf",
 				"oggvorbis", "ape",
 			},
-			"output_format": "text",
+			"output_format": "json",
 		},
 		"video": {
 			"suffix":        []string{"mp4", "avi", "mkv"},
@@ -254,6 +287,7 @@ func (c *ParserComponent) Outputs() map[string]string {
 		"pages":         "[]schema.Page: parsed pages sorted by PageNumber.",
 		"name":          "string: the upstream file/document name (or doc_id when no name is available).",
 		"output_format": "string: the active output format (\"text\" when emitting text pages).",
+		"lang":          "string: the language for tokenization (e.g. English, Dutch, Chinese).",
 		"_ERROR":        "string: set on short-circuit errors.",
 	}
 }
@@ -266,6 +300,7 @@ func (c *ParserComponent) Outputs() map[string]string {
 //	  "pages":          []schema.Page (sorted by PageNumber),
 //	  "name":           string (from inputs["doc_id"]),
 //	  "output_format": "text",
+//	  "lang":           string (from inputs["lang"]; e.g. English, Dutch),
 //	  "_created_time":  RFC3339Nano (via TrackElapsed),
 //	  "_elapsed_time":  float64 seconds (via TrackElapsed),
 //	}
@@ -281,9 +316,9 @@ func (c *ParserComponent) Outputs() map[string]string {
 // that downstream Chunker / Tokenizer rely on for stable chunk
 // IDs (chunks that span pages must reference adjacent PageNumbers
 // in input order).
-func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	// 1. Decode the binary input.
-	binary, err := readParserBinary(ctx, inputs)
+	binary, err := readParserBinary(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -317,10 +352,10 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 	//     this even when no setups entry exists so a misconfigured
 	//     DSL surfaces as _ERROR instead of a silent fallback.
 	if _, hasSetup := c.Setups[fileTypeFam]; hasSetup {
-		if _, scoped := ctx.Value(taskDocumentKey{}).(taskDocument); scoped && fileTypeFam == "spreadsheet" {
+		if _, scoped := ctx.Value(taskDocumentKey{}).(taskDocument); scoped && (fileTypeFam == "spreadsheet" || fileTypeFam == "slides") {
 			for _, key := range []string{"tcadp_apiserver", "tcadp_api_key"} {
 				if value, _ := c.Setups[fileTypeFam][key].(string); value != "" {
-					return nil, fmt.Errorf("Parser: scoped spreadsheet tasks cannot override %s", key)
+					return nil, fmt.Errorf("Parser: scoped %s tasks cannot override %s", fileTypeFam, key)
 				}
 			}
 		}
@@ -329,7 +364,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 		}
 	}
 
-	dispatched, handledVision, err := maybeDispatchPDFVision(ctx, fileTypeExt, filename, binary, inputs, c.Setups)
+	dispatched, handledVision, err := maybeDispatchPDFVision(ctx, db, fileTypeExt, filename, binary, inputs, c.Setups)
 	if err != nil {
 		return nil, err
 	}
@@ -337,9 +372,8 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 	var handledMedia bool
 	var visionErr error
 	if !handledVision {
-		// Video dispatch: IMAGE2TEXT vision chat.
-		// Mirrors Python's _video().
-		dispatched, handledMedia, visionErr = maybeDispatchVideo(ctx, fileTypeExt, filename, binary, inputs, c.Setups)
+		// Report unsupported video input before model resolution.
+		dispatched, handledMedia, visionErr = maybeDispatchVideo(ctx, fileTypeExt, binary, c.Setups)
 		if visionErr != nil {
 			return nil, visionErr
 		}
@@ -348,7 +382,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 	if !handledVision && !handledMedia {
 		// Image/Picture dispatch: OCR + IMAGE2TEXT vision describe.
 		// Mirrors Python's rag/app/picture.py:chunk() image branch.
-		dispatched, handledImage, visionErr = maybeDispatchImage(ctx, fileTypeExt, filename, binary, inputs, c.Setups)
+		dispatched, handledImage, visionErr = maybeDispatchImage(ctx, db, fileTypeExt, filename, binary, inputs, c.Setups)
 		if visionErr != nil {
 			return nil, visionErr
 		}
@@ -357,7 +391,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 	if !handledVision && !handledMedia && !handledImage {
 		// Audio dispatch: SPEECH2TEXT transcription.
 		// Mirrors Python's rag/app/audio.py:chunk().
-		dispatched, handledAudio, visionErr = maybeDispatchAudio(ctx, fileTypeExt, filename, binary, inputs, c.Setups)
+		dispatched, handledAudio, visionErr = maybeDispatchAudio(ctx, db, fileTypeExt, filename, binary, inputs, c.Setups)
 		if visionErr != nil {
 			return nil, visionErr
 		}
@@ -368,8 +402,13 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 			return nil, dispatched.Err
 		}
 
+		dispatched, _, visionErr = maybeDispatchPDFVisionEnhancement(ctx, db, fileTypeExt, dispatched, inputs, c.Setups["pdf"])
+		if visionErr != nil {
+			return nil, visionErr
+		}
+
 		// Enrich the matching JSON sections or explicit Markdown output.
-		dispatched, _, visionErr = maybeDispatchDOCXVision(ctx, fileTypeExt, dispatched, inputs)
+		dispatched, _, visionErr = maybeDispatchDOCXVision(ctx, db, fileTypeExt, dispatched, inputs)
 		if visionErr != nil {
 			return nil, visionErr
 		}
@@ -378,7 +417,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 		// markdown JSON items with LLM-generated descriptions of
 		// referenced images (![alt](url)). Mirrors Python's
 		// enhance_media_sections_with_vision in _markdown.
-		dispatched, _, visionErr = maybeDispatchMarkdownVision(ctx, fileTypeExt, dispatched, inputs)
+		dispatched, _, visionErr = maybeDispatchMarkdownVision(ctx, db, fileTypeExt, dispatched, inputs)
 		if visionErr != nil {
 			return nil, visionErr
 		}
@@ -392,7 +431,9 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 		}
 		switch dispatched.OutputFormat {
 		case "json":
-			dispatched.JSON = []map[string]any{{"text": dispatched.Text, "doc_type_kwd": dispatched.DocType}}
+			if len(dispatched.JSON) == 0 {
+				dispatched.JSON = []map[string]any{{"text": dispatched.Text, "doc_type_kwd": dispatched.DocType}}
+			}
 		case "text":
 		default:
 			return nil, fmt.Errorf("Parser: unsupported media output %q", dispatched.OutputFormat)
@@ -453,7 +494,8 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 		return nil, fmt.Errorf("Parser: %w", err)
 	}
 	sortPagesByNumber(parsed)
-	out := buildParserOutputs(parsed, dispatched, filename, fileTypeExt)
+	lang := globals.GlobalOrInput(ctx, inputs, "lang", "")
+	out := buildParserOutputs(parsed, dispatched, filename, fileTypeExt, lang)
 	// Forward the storage references so a downstream chunker can
 	// re-acquire the source PDF and crop section images on demand,
 	// instead of carrying the binary across the component boundary.
@@ -521,7 +563,7 @@ func buildPagesFromBytes(ctx context.Context, pages [][]byte, docType string) ([
 // A non-UTF-8 string is rejected with a clear error so a caller
 // that mistakenly hands a base64 string sees the failure
 // immediately (mirrors pipeline_chunker's "no try-base64" rule).
-func readParserBinary(ctx context.Context, inputs map[string]any) ([]byte, error) {
+func readParserBinary(ctx context.Context, db *gorm.DB, inputs map[string]any) ([]byte, error) {
 	if _, ok := ctx.Value(taskDocumentKey{}).(taskDocument); ok {
 		id, _ := inputs["doc_id"].(string)
 		if inputs["binary"] != nil || inputs["bucket"] != nil || inputs["path"] != nil || id == "" {
@@ -546,14 +588,14 @@ func readParserBinary(ctx context.Context, inputs map[string]any) ([]byte, error
 	bucket, _ := getString(inputs, "bucket")
 	path, _ := getString(inputs, "path")
 	if bucket != "" && path != "" {
-		return FetchBinary(ctx, bucket, path)
+		return FetchBinary(ctx, db, bucket, path)
 	}
 	if docID, ok := getString(inputs, "doc_id"); ok && docID != "" {
-		ref, err := ResolveDocumentStorage(ctx, docID)
+		ref, err := ResolveDocumentStorage(ctx, db, docID)
 		if err != nil {
 			return nil, fmt.Errorf("Parser: resolve doc_id %q: %w", docID, err)
 		}
-		return FetchBinary(ctx, ref.Bucket, ref.Path)
+		return FetchBinary(ctx, db, ref.Bucket, ref.Path)
 	}
 	return nil, nil
 }

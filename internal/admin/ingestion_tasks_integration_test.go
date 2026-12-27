@@ -148,7 +148,7 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	}
 	assertQueue := func(want string) {
 		t.Helper()
-		details, err := (&Service{}).GetServiceDetails(map[string]any{"name": "nats", "service_type": "message_queue"})
+		details, err := (&Service{}).GetServiceDetails(t.Context(), map[string]any{"name": "nats", "service_type": "message_queue"})
 		status, _ := service.GetComponentsHealthz(t.Context())
 		if (status.MessageQueue == "ok") != (want == "CONNECTED") {
 			t.Fatal(status)
@@ -255,10 +255,10 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	}
 	wrong := "other"
 	d := dao.NewIngestionTaskDAO()
-	if _, err = d.Delete("finished", &wrong); err == nil {
+	if _, err = d.Delete(t.Context(), dao.DB, "finished", &wrong); err == nil {
 		t.Fatal("owner check passed")
 	}
-	files, err := d.Delete("finished", nil)
+	files, err := d.Delete(t.Context(), dao.DB, "finished", nil)
 	if err != nil || strings.Join(files.FilesToDelete, ",") != "a,b" {
 		t.Fatal(files, err)
 	}

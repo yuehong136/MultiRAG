@@ -41,6 +41,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gorm.io/gorm"
 	"multirag/internal/agent/runtime"
 )
 
@@ -74,7 +75,7 @@ func (s *SwitchComponent) Name() string { return s.name }
 // scheduler's MultiBranch wiring in canvas/multibranch.go).
 // Unknown / empty inputs are tolerated: an absent "conditions"
 // list yields outputs["_next"] = inputs["default"].
-func (s *SwitchComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (s *SwitchComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	merged := map[string]any{}
 	for key, value := range s.params {
 		merged[key] = value
@@ -129,8 +130,8 @@ func (s *SwitchComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 // Stream is a synchronous facade over Invoke for P0. Switch is a
 // routing decision, not a stream of partial results; the channel
 // receives one payload and closes.
-func (s *SwitchComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
-	out, err := s.Invoke(ctx, inputs)
+func (s *SwitchComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
+	out, err := s.Invoke(ctx, db, inputs)
 	if err != nil {
 		return nil, err
 	}

@@ -185,7 +185,7 @@ def _fence_side_effects(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def _assert_denied(response: requests.Response) -> None:
     assert response.status_code == 200, response.text
-    assert response.json() == {"retcode": RetCode.AUTHENTICATION_ERROR, "retmsg": "No authorization.", "data": False}, response.text
+    assert response.json() == {"retcode": RetCode.AUTHENTICATION_ERROR, "retmsg": "no authorization", "data": False}, response.text
     assert "owned-credential-must-not-leak" not in response.text
 
 
@@ -317,7 +317,7 @@ def test_direct_rebuild_cannot_bypass_resource_authorization(connector_authoriza
         (uuid4().hex, env["kb"], env["owners"][0]),
         (env["auth_connector"], uuid4().hex, env["owners"][0]),
     ]:
-        with Session(env["engine"]) as db, pytest.raises(ConnectorAuthorizationError, match=r"^No authorization\.$"):
+        with Session(env["engine"]) as db, pytest.raises(ConnectorAuthorizationError, match=r"^no authorization$"):
             ConnectorService.rebuild(db, connector_id, kb_id, user_id)
     assert _snapshot(env) == before and touched == []
 

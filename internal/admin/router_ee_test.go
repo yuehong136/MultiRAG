@@ -54,3 +54,16 @@ func TestEnterpriseRouterRegistration(t *testing.T) {
 		}
 	}
 }
+
+func TestCommunityLicenseHandlersReportUnsupported(t *testing.T) {
+	router := gin.New()
+	RegisterEERouter(router.Group("/api/v1/admin"), NewRouter(&Handler{}))
+	for _, endpoint := range []string{"GET /fingerprint", "GET /license", "POST /license", "POST /license/config"} {
+		method, path, _ := strings.Cut(endpoint, " ")
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(method, "/api/v1/admin"+path, nil))
+		if recorder.Code != http.StatusNotImplemented || !strings.Contains(recorder.Body.String(), "method not implemented") {
+			t.Errorf("%s returned %d %s", endpoint, recorder.Code, recorder.Body)
+		}
+	}
+}

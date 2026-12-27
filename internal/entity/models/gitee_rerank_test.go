@@ -41,7 +41,7 @@ func TestGiteeRerankHTTPOrderAndPayload(t *testing.T) {
 	key, name, region := "fixture", "BAAI/bge-reranker-v2-m3", "office"
 	api := &APIConfig{APIKey: &key, Region: &region}
 	bound := NewRerankModel(driver, &name, api)
-	scores, err := bound.Rerank("query", []string{"zero", "one", "two"})
+	scores, err := bound.Rerank(t.Context(), "query", []string{"zero", "one", "two"})
 	if err != nil || !reflect.DeepEqual(scores, []float64{0, 0.2, 0.7}) || calls.Load() != 1 {
 		t.Fatal(scores, err, calls.Load())
 	}
@@ -66,7 +66,7 @@ func TestGiteeRerankInvalidResponsesHTTP(t *testing.T) {
 			defer server.Close()
 			driver := NewGiteeModel(map[string]string{"default": server.URL}, URLSuffix{Rerank: "rerank"})
 			key, name := "fixture", "BAAI/bge-reranker-v2-m3"
-			scores, err := NewRerankModel(driver, &name, &APIConfig{APIKey: &key}).Rerank("q", []string{"one", "two"})
+			scores, err := NewRerankModel(driver, &name, &APIConfig{APIKey: &key}).Rerank(t.Context(), "q", []string{"one", "two"})
 			if err == nil || scores != nil || strings.Contains(err.Error(), "private-body") {
 				t.Fatal("invalid response yielded scores or exposed provider body", scores, err)
 			}
@@ -80,7 +80,7 @@ func TestGiteeRerankEmptyInputAndPreflight(t *testing.T) {
 	defer server.Close()
 	driver := NewGiteeModel(map[string]string{"default": server.URL}, URLSuffix{Rerank: "rerank"})
 	key, name, unknown := "fixture", "BAAI/bge-reranker-v2-m3", "missing"
-	if scores, err := NewRerankModel(driver, nil, nil).Rerank("", nil); err != nil || scores == nil || len(scores) != 0 || calls.Load() != 0 {
+	if scores, err := NewRerankModel(driver, nil, nil).Rerank(t.Context(), "", nil); err != nil || scores == nil || len(scores) != 0 || calls.Load() != 0 {
 		t.Fatal(scores, err, calls.Load())
 	}
 	for _, test := range []struct {
@@ -89,12 +89,12 @@ func TestGiteeRerankEmptyInputAndPreflight(t *testing.T) {
 	}{
 		{nil, &APIConfig{APIKey: &key}}, {stringPtr(" "), &APIConfig{APIKey: &key}}, {&name, nil}, {&name, &APIConfig{}}, {&name, &APIConfig{APIKey: stringPtr(" ")}}, {&name, &APIConfig{APIKey: &key, Region: &unknown}},
 	} {
-		if scores, err := NewRerankModel(driver, test.model, test.api).Rerank("q", []string{"d"}); err == nil || scores != nil {
+		if scores, err := NewRerankModel(driver, test.model, test.api).Rerank(t.Context(), "q", []string{"d"}); err == nil || scores != nil {
 			t.Fatal(scores, err)
 		}
 	}
 	for _, d := range []*GiteeModel{NewGiteeModel(nil, URLSuffix{Rerank: "rerank"}), NewGiteeModel(map[string]string{"default": server.URL}, URLSuffix{})} {
-		if _, err := NewRerankModel(d, &name, &APIConfig{APIKey: &key}).Rerank("q", []string{"d"}); err == nil {
+		if _, err := NewRerankModel(d, &name, &APIConfig{APIKey: &key}).Rerank(t.Context(), "q", []string{"d"}); err == nil {
 			t.Fatal("missing URL/suffix accepted")
 		}
 	}
@@ -132,7 +132,7 @@ func TestGiteeRerankCancelHTTP(t *testing.T) {
 			}
 			driver := NewGiteeModel(map[string]string{"default": server.URL}, URLSuffix{Rerank: "rerank"})
 			key, name := "fixture", "BAAI/bge-reranker-v2-m3"
-			scores, err := NewRerankModel(driver, &name, &APIConfig{APIKey: &key, Context: ctx}).Rerank("q", []string{"d"})
+			scores, err := NewRerankModel(driver, &name, &APIConfig{APIKey: &key, Context: ctx}).Rerank(ctx, "q", []string{"d"})
 			if !errors.Is(err, context.Canceled) || scores != nil {
 				t.Fatal(scores, err)
 			}

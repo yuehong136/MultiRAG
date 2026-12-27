@@ -28,10 +28,8 @@ class Embedding:
 
 def test_group_validation_and_partial_patch() -> None:
     builtins = builtin_templates()
-    assert {item["id"] for item in builtins} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "empty", "wiki", "session_graph", "session_essence"}
+    assert {item["id"] for item in builtins} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "wiki", "session_graph", "session_essence"}
     for item in builtins:
-        if item["kind"] == "empty":
-            continue
         GroupCreate(name="test", templates=[{"name": item["display_name"], "kind": item["kind"], "config": item["config"]}])
     tree = {"name": "Tree", "kind": "tree", "config": {"raptor": {"rechunk": True}}}
     with pytest.raises(ValidationError, match="Only one tree"):
@@ -93,11 +91,95 @@ async def test_structure_links_source_chunks(monkeypatch: pytest.MonkeyPatch) ->
     assert chat.async_chat.await_count == 2 and "Mars" in chat.async_chat.await_args.args[0]
     graphs = [r for r in store.rows.values() if r["knowledge_graph_kwd"] == "graph"]
     assert len(graphs) == 1
-    assert {row["compile_kwd"] for row in store.rows.values()} == {"knowledge_graph"}
+    assert {row["compile_kwd"] for row in store.rows.values()} == {"hypergraph"}
     assert graphs[0]["compilation_template_kind_kwd"] == "knowledge_graph"
     assert graphs[0]["template_name"] == "Template"
     entity = json.loads(graphs[0]["content_with_weight"])["entities"][0]
     assert entity["source_chunk_ids"] == ["c1"] and entity["name"] == "Mars"
+
+
+@pytest.mark.parametrize("language", ["en", "zh"])
+async def test_page_index_grounds_compact_parent_and_child_summaries(monkeypatch: pytest.MonkeyPatch, language: str) -> None:
+    from core.graphrag import utils
+
+    monkeypatch.setattr(worker, "has_canceled", lambda _: False)
+    monkeypatch.setattr(utils, "get_llm_cache", lambda *_: None)
+    monkeypatch.setattr(utils, "set_llm_cache", lambda *_: None)
+    doc = source("page_index")
+    doc["templates"][0]["config"] = next(template["config"] for template in builtin_templates() if template["id"] == "page_index")
+    doc["chunks"][0]["content_with_weight"] = "# 1 Market\n## 1.1 Visitors\nIn 2024, 130 visitors arrived in March."
+    nodes = [
+        {"type": "title", "name": "1 Market", "description": "Visitor totals for the market in 2024."},
+        {"type": "title", "name": "1.1 Visitors", "description": "130 visitors arrived in March 2024."},
+    ]
+    if language == "zh":
+        doc["chunks"][0]["content_with_weight"] = "# 第一章 接待情况\n## 第一节 访客\n2024 年 3 月，展馆共接待访客 130 人。"
+        doc["chunks"].append({"id": "c2", "doc_id": "document", "content_with_weight": "图注：停车场俯视图。"})
+        nodes = [
+            {"type": "title", "name": "第一章 接待情况", "description": "本章介绍 2024 年展馆的接待规模。"},
+            {"type": "title", "name": "第一节 访客", "description": "2024 年 3 月展馆接待访客 130 人。"},
+        ]
+    for item in nodes:
+        item["source_chunk_ids"] = ["c1"]
+    edge = {"type": "include", "source": nodes[0]["name"], "target": nodes[1]["name"], "source_chunk_ids": ["c1"]}
+
+    async def reply(system: str, history: list[dict[str, Any]], **kwargs: Any) -> str:
+        if "duplicat" in system.casefold() and "Source Text" not in str(history):
+            return json.dumps({"duplicated": False})
+        assert "[CHUNK_ID: c1]" in str(history)
+        if language == "zh":
+            assert "[CHUNK_ID: c2]" in str(history) and "停车场俯视图" in str(history)
+        if "Known Entities" in system:
+            return json.dumps({"items": [edge]})
+        return json.dumps({"items": nodes})
+
+    chat = SimpleNamespace(llm_name="controlled", max_length=8192, async_chat=AsyncMock(side_effect=reply))
+    store = CompilationStore("t", "kb", doc["chunks"], [])
+    with store.activate():
+        await worker.compile_structure(store, doc, {"id": "task", "language": language}, {"t": chat}, Embedding())
+    assert chat.async_chat.await_count == 3
+    prompt = chat.async_chat.await_args_list[0].args[0]
+    assert all(
+        text in prompt
+        for text in (
+            "exact clean heading text",
+            "50–100 English words",
+            "80–180 Chinese characters",
+            "no direct body",
+            "Do not invent content",
+            "supported heading in source order",
+            "source_chunk_ids",
+            "`-1`",
+            "title|fact|conclusion",
+        )
+    )
+    request = str(chat.async_chat.await_args_list[0].args[1])
+    if language == "zh":
+        assert "第一节 访客" in request and "访客 130 人" in request
+        assert "停车场俯视图" in request and request.count("[END_CHUNK]") == 3
+        assert "image captions" in prompt and "do not copy the child" in prompt
+    else:
+        assert "130 visitors" in request
+    edge_prompt = chat.async_chat.await_args_list[1].args[0]
+    assert all(node["name"] in edge_prompt for node in nodes)
+    assert "exactly one nearest-title parent" in edge_prompt and "Every `source` and `target`" in edge_prompt
+    assert all(row["source_chunk_ids"] == ["c1"] for row in store.rows.values() if row["knowledge_graph_kwd"] in {"entity", "relation"})
+    (graph,) = [json.loads(row["content_with_weight"]) for row in store.rows.values() if row["knowledge_graph_kwd"] == "graph"]
+    assert {entity["name"]: (entity["description"], entity["source_chunk_ids"]) for entity in graph["entities"]} == {node["name"]: (node["description"], ["c1"]) for node in nodes}
+
+
+async def test_page_index_preserves_unheaded_marker_without_hierarchy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.graphrag import utils
+
+    monkeypatch.setattr(utils, "get_llm_cache", lambda *_: None)
+    monkeypatch.setattr(utils, "set_llm_cache", lambda *_: None)
+    config = next(template["config"] for template in builtin_templates() if template["id"] == "page_index")
+    marker = {"type": "title", "name": "-1", "description": ""}
+    chat = SimpleNamespace(llm_name="controlled", max_length=8192, async_chat=AsyncMock(side_effect=[json.dumps({"items": [marker]}), '{"items":[]}']))
+    nodes, edges = await structure._struct_extract_hypergraph("图注：停车场俯视图。", config, chat, "zh")
+    assert (nodes, edges) == ([marker], [])
+    assert "use `-1` only when no heading is supported" in chat.async_chat.await_args_list[0].args[0]
+    assert "is an invalid title" in chat.async_chat.await_args_list[1].args[0]
 
 
 def test_wiki_links_follow_source_order_and_keep_custom_labels() -> None:
@@ -151,7 +233,7 @@ async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch
     extractor = AsyncMock(
         side_effect=[
             {"entities": [{"name": "Mars", "type": "planet", "source_chunk_id": "C1", "description": "A planet"}]},
-            {"pages": [{"slug": "concept/mars", "page_type": "concept", "title": "Mars", "entity_names": ["Mars"]}]},
+            {"pages": [{"action": "CREATE", "topic": "Mars", "slug": "concept/mars", "page_type": "concept", "title": "Mars", "entity_names": ["Mars"]}]},
         ]
     )
     monkeypatch.setattr(wiki, "gen_json", extractor)
@@ -169,10 +251,10 @@ async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch
     assert pages[0]["topic_kwd"] == "Mars"
     assert [r["slug_kwd"] for r in store.rows.values() if r["compile_kwd"] == "artifact_page_topic"] == ["topic/mars"]
     assert pages[0]["content_with_weight"].endswith(" edited")
-    assert pages[0]["outlinks_kwd"] == ["concept/space", "concept/mars"]
+    assert pages[0]["outlinks_kwd"] == ["concept/mars"]
     assert pages[0]["source_doc_ids"] == ["document"]
     assert pages[0]["source_chunk_ids"] == ["c1"]
-    assert "[Space](artifact/kb/concept/space) [Mars](artifact/kb/concept/mars)" in pages[0]["content_with_weight"]
+    assert "Space [Mars](artifact/kb/concept/mars)" in pages[0]["content_with_weight"]
 
 
 async def test_tree_navigation_and_cluster_vectors_share_the_template_binding(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -193,6 +275,15 @@ async def test_tree_navigation_and_cluster_vectors_share_the_template_binding(mo
     assert json.loads(rows["tree"]["content_with_weight"])["entities"][0]["rechunked_chunk_id"] == merged["id"]
     assert all(row["doc_id"] == "document" and row["compilation_template_ids"] == ["t"] for row in rows.values())
     assert list(store.sources.values()) == doc["chunks"]
+    children = [row for row in store.rows.values() if row.get("knowledge_graph_kwd") == "relation"]
+    assert {(r["from_entity_kwd"], r["to_entity_kwd"]) for r in children} == {("Solar system", "Mars"), ("Solar system", "Orbit")}
+    assert all(json.loads(r["content_with_weight"])["type"] == "child" and r["source_chunk_ids"] == [] for r in children)
+    entities = {r["name_kwd"]: r for r in store.rows.values() if r.get("knowledge_graph_kwd") == "entity"}
+    assert set(entities) == {"solar system", "mars", "orbit"}
+    assert entities["mars"]["source_chunk_ids"] == ["c1"] and entities["orbit"]["source_chunk_ids"] == ["c2"]
+    for item in [*children, *entities.values()]:
+        assert item["compilation_template_ids"] == ["t"] and item["compilation_template_kind_kwd"] == "tree"
+        assert item["q_2_vec"] == [1.0, 0.0]
 
 
 async def test_session_synthesis_is_template_scoped_and_cancellable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -202,13 +293,15 @@ async def test_session_synthesis_is_template_scoped_and_cancellable(monkeypatch:
     chat = SimpleNamespace(max_length=8192, async_chat=AsyncMock(return_value="Mars is a planet."))
     monkeypatch.setattr(worker, "has_canceled", lambda _: False)
     monkeypatch.setattr(structure, "gen_json", AsyncMock(side_effect=[{"items": [{"name": "Mars", "type": "topic"}]}, {"items": []}] * 2))
-    monkeypatch.setattr(wiki, "gen_json", AsyncMock(return_value={"pages": [{"slug": "topic/mars", "title": "Mars", "page_type": "topic", "entity_names": ["Mars"]}]}))
+    monkeypatch.setattr(
+        wiki, "gen_json", AsyncMock(return_value={"pages": [{"action": "CREATE", "topic": "Mars", "slug": "topic/mars", "title": "Mars", "page_type": "topic", "entity_names": ["Mars"]}]})
+    )
     store = CompilationStore("tenant", "kb", doc["chunks"], [])
     task = {"id": "t", "language": "en"}
     with store.activate():
         await worker.compile_structure(store, doc, task, {t["id"]: chat for t in doc["templates"]}, Embedding())
         assert current_store() is store
-        assert {r["compile_kwd"] for r in store.rows.values()} == {"knowledge_graph", "artifact_page", "essence"}
+        assert {r["compile_kwd"] for r in store.rows.values()} == {"hypergraph", "artifact_page", "essence"}
         (article,) = [r for r in store.rows.values() if r["compile_kwd"] == "artifact_page"]
         assert article["slug_kwd"].startswith("topic/mars-") and article["compilation_template_ids"] == ["session_graph"]
         (summary,) = [r for r in store.rows.values() if r["compile_kwd"] == "essence"]
@@ -277,6 +370,7 @@ async def test_runner_bounds_extraction_flushes_and_cancellation(monkeypatch: py
     finish = AsyncMock(side_effect=cleanup)
     monkeypatch.setattr(structure, "cleanup_timeline_isolated_entities", finish)
     correct = AsyncMock(side_effect=lambda rows, *_: rows)
+    monkeypatch.setattr(runner, "num_tokens_from_string", lambda _: 12_500)
     monkeypatch.setattr(runner, "DOC_STRUCTURE_MERGE_MAX_DOCS", 5)
     monkeypatch.setattr(structure, "compile_structure_from_text", extract)
     monkeypatch.setattr(structure, "merge_compiled_structures", merge)
@@ -316,7 +410,7 @@ async def test_runner_limits_completed_backlog_and_serializes_templates(monkeypa
         writes.append(rows[0]["id"])
         return {"graphs": 1, "inserted": 1, "updated": 0, "duplicates_dropped": 0}
 
-    monkeypatch.setattr(runner, "DOC_STRUCTURE_COMPILE_BATCH_CHUNKS", 1)
+    monkeypatch.setattr(runner, "num_tokens_from_string", lambda _: 50_000)
     monkeypatch.setattr(runner, "DOC_STRUCTURE_COMPILE_MAX_IN_FLIGHT", 3)
     monkeypatch.setattr(runner, "DOC_STRUCTURE_MERGE_MAX_DOCS", 1)
     monkeypatch.setattr(runner, "DOC_STRUCTURE_MERGE_MAX_IN_FLIGHT", 2)
@@ -362,7 +456,7 @@ async def test_runner_drains_owned_tasks_while_head_is_stalled(monkeypatch: pyte
         finally:
             running.remove(name)
 
-    monkeypatch.setattr(runner, "DOC_STRUCTURE_COMPILE_BATCH_CHUNKS", 1)
+    monkeypatch.setattr(runner, "num_tokens_from_string", lambda _: 50_000)
     monkeypatch.setattr(runner, "DOC_STRUCTURE_MERGE_MAX_DOCS", 1)
     monkeypatch.setattr(structure, "compile_structure_from_text", extract)
     monkeypatch.setattr(structure, "merge_compiled_structures", AsyncMock(side_effect=RuntimeError("merge failed")))
@@ -414,3 +508,97 @@ async def test_chain_timeout_retains_prepared_rows_and_drains_the_validator(monk
     with CompilationStore("t", "kb", [], []).activate():
         await runner.run_structure_compile_over_batches([item], None, "t", "kb", "doc", lambda: False)
     assert drained.is_set() and merge.await_count == 1 and merge.await_args.args[0] == rows
+
+
+@pytest.mark.parametrize(("groups", "expected"), [("  g  ", ["g"]), (["g", " g ", "h"], ["g", "h"]), ("", None), (["bad", 1], None), ([], None)])
+def test_compiler_group_input(groups: Any, expected: list[str] | None) -> None:
+    from core.flow.compiler.compiler import CompilerParam
+
+    params = CompilerParam()
+    params.update({"compilation_template_group_ids": groups, "llm_id": "controlled"})
+    if expected is None:
+        with pytest.raises(ValueError, match="nonempty compilation"):
+            params.check()
+    else:
+        params.check()
+        assert params.compilation_template_group_ids == expected
+
+
+def test_compiler_model_may_be_omitted_without_skipping_other_validation() -> None:
+    from core.flow.compiler.compiler import CompilerParam
+
+    params = CompilerParam()
+    params.update({"compilation_template_group_ids": ["file"]})
+    params.check()
+    assert params.llm_id == ""
+    for invalid in (" ", False, 123):
+        params.llm_id = invalid
+        with pytest.raises(ValueError, match="model reference"):
+            params.check()
+    params.llm_id = ""
+    params.max_tokens = -1
+    with pytest.raises(ValueError):
+        params.check()
+
+
+def test_entity_projection_preserves_payload_and_relation_identity_after_merging() -> None:
+    payload = {"name": "Mixed Case", "mention_count": "5", "description": "A useful subject"}
+    doc = structure._structure_row(payload, "list", "doc", ["c1"], [1.0, 0.0], "entity", compilation_template_id="key")
+    assert (doc["name_kwd"], doc["mention_count_int"]) == ("mixed case", 5)
+    assert json.loads(doc["content_with_weight"]) == payload
+    updated = structure._rebuild_structure_row({"name": "New", "mention_count": 7}, doc, [1.0, 0.0], ["c1", "c2"])
+    assert (updated["name_kwd"], updated["mention_count_int"]) == ("new", 7)
+    assert updated["compilation_template_ids"] == ["key"] and updated["source_chunk_ids"] == ["c1", "c2"]
+    assert structure._struct_graph_entity({"name": "Old", "discription": "formerly", "mention_count": "bad"}) == {
+        "name": "Old",
+        "description": "formerly",
+        "mention_count": 1,
+        "type": "other",
+        "aliases": [],
+        "source_chunk_ids": [],
+    }
+    edge = structure._structure_row({"from": "A", "to": "B"}, "list", "doc", ["c1"], [1.0, 0.0], "relation")
+    changed = structure._rebuild_structure_row({"source": "X", "target": "Y"}, edge, [0.0, 1.0], ["c1"])
+    assert "name_kwd" not in changed
+    assert (changed["from_entity_kwd"], changed["to_entity_kwd"]) == ("A", "B")
+    assert wiki._wiki_type_rules([{"type": "person", "description": "full name"}]) == "type: person\n  - description: full name"
+
+
+async def test_runner_uses_each_models_context_and_retains_graph_width(monkeypatch: pytest.MonkeyPatch) -> None:
+    lengths = [500, 524, 600, 425, 2050, 50]
+    chunks = [{"id": str(i), "content_with_weight": str(value)} for i, value in enumerate(lengths)]
+    inputs = []
+    batches: dict[str, list[str]] = {}
+    for key, kind, limit in [("A", "page_index", 1024), ("B", "timeline", 4096), ("C", "knowledge_graph", 4096), ("D", "mind_map", None)]:
+        inputs.append(runner.StructureInput({"id": key, "kind": kind, "config": {"kind": kind}}, chunks, SimpleNamespace(max_length=limit), "en"))
+        batches[key] = []
+
+    async def extract(batch: list[Row], *args: Any, **kwargs: Any) -> list[Row]:
+        batches[kwargs["compilation_template_id"]].append("".join(item["id"] for item in batch))
+        return batch
+
+    async def merge(rows: list[Row], *args: Any, **kwargs: Any) -> Row:
+        assert [r["id"] for r in rows] == list("012345")
+        return {"graphs": 1, "inserted": len(rows), "updated": 0, "duplicates_dropped": 0}
+
+    monkeypatch.setattr(runner, "num_tokens_from_string", int)
+    monkeypatch.setattr(structure, "compile_structure_from_text", extract)
+    monkeypatch.setattr(structure, "merge_compiled_structures", merge)
+    monkeypatch.setattr(structure, "validate_and_correct_chain", AsyncMock(side_effect=lambda rows, *_: rows))
+    monkeypatch.setattr(structure, "cleanup_timeline_isolated_entities", AsyncMock())
+    await runner.run_structure_compile_over_batches(inputs, None, "t", "kb", "doc", lambda: False)
+    assert batches == {"A": ["01", "2", "3", "4", "5"], "B": ["012", "3", "4", "5"], "C": ["0123", "45"], "D": ["012345"]}
+    inputs[0].chunks = [{"id": "empty", "content_with_weight": "  "}]
+    with pytest.raises(ValueError, match="No compiled structure"):
+        await runner.run_structure_compile_over_batches(inputs[:1], None, "t", "kb", "doc", lambda: False)
+
+
+def test_wiki_render_limits_only_internal_targets_to_the_actual_publication() -> None:
+    literal = "[other](artifact/elsewhere/entity/gone) [site](https://example.org/x) \x60[[entity/gone]]\x60\n~~~\n[[entity/gone]]\n~~~"
+    raw = "[[entity/red-dwarf]] [[entity/gone|Old]] [More](artifact/kb/entity/gone) [[entity/stars]] [[entity/stars|Night]] " + literal
+    titles = {"entity/red-dwarf": "Red Dwarf", "entity/stars": "Stars"}
+    cleaned = "Red Dwarf Old More [Stars](artifact/kb/entity/stars) [Night](artifact/kb/entity/stars) " + literal
+    assert wiki._wiki_transform_links(raw, "kb", titles, valid_slugs={"entity/stars"}) == (cleaned, ["entity/stars"])
+    assert wiki._wiki_transform_links(cleaned, "kb", titles, valid_slugs={"entity/stars"}) == (cleaned, ["entity/stars"])
+    assert wiki._wiki_transform_links(raw, "kb", titles, valid_slugs=set()) == ("Red Dwarf Old More Stars Night " + literal, [])
+    assert wiki._wiki_transform_links(raw, "kb", titles)[1] == ["entity/red-dwarf", "entity/gone", "entity/stars"]

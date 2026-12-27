@@ -162,7 +162,7 @@ def _update_search(
         return False, "Authorized identity.", RetCode.DATA_ERROR
 
     if not SearchService.accessible4deletion(db, search_id, tenant_id):
-        return False, "No authorization.", RetCode.AUTHENTICATION_ERROR
+        return False, "no authorization", RetCode.AUTHENTICATION_ERROR
 
     search_apps = SearchService.query(db, tenant_id=tenant_id, id=search_id)
     search_app = search_apps[0] if search_apps else None
@@ -200,7 +200,7 @@ def _update_search(
 
 def _delete_search(db: Session, tenant_id: str, search_id: str) -> tuple[bool, Any, RetCode | None]:
     if not SearchService.accessible4deletion(db, search_id, tenant_id):
-        return False, "No authorization.", RetCode.AUTHENTICATION_ERROR
+        return False, "no authorization", RetCode.AUTHENTICATION_ERROR
 
     if not SearchService.delete_by_id(db, search_id):
         return False, f"Failed to delete search App {search_id}", RetCode.DATA_ERROR
@@ -234,10 +234,7 @@ async def list_searches(
     principal: Principal = Depends(async_current_user),
 ) -> Response:
     try:
-        requested = owner_ids if owner_ids is not None else owner_id
-        if requested is not None:
-            requested = [part.strip() for value in requested for part in value.split(",") if part.strip()]
-        owners = await resolve_list_owner_ids(db, principal.platform_user_id, requested)
+        owners = await resolve_list_owner_ids(db, principal.platform_user_id, owner_ids if owner_ids is not None else owner_id)
         success, result, retcode = await db.run_sync(  # TODO(async-phase4)
             lambda s: _list_searches(
                 s,
@@ -312,7 +309,7 @@ async def completions(
     if not request.question.strip():
         return get_error_data_result(retmsg="`question` is required.")
     if not await db.run_sync(lambda s: SearchService.accessible4deletion(s, search_id, tenant_id)):  # TODO(async-phase4)
-        return _respond(False, "No authorization.", RetCode.AUTHENTICATION_ERROR)
+        return _respond(False, "no authorization", RetCode.AUTHENTICATION_ERROR)
 
     search_app = await db.run_sync(lambda s: SearchService.get_detail(s, search_id))  # TODO(async-phase4)
     if not search_app:

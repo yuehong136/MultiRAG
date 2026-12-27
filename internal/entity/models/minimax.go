@@ -3,6 +3,7 @@ package models
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,8 +32,10 @@ func (m *MinimaxModel) Name() string {
 	return "minimax"
 }
 
-func (m *MinimaxModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+func (m *MinimaxModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	apiConfig = apiConfig.withContext(ctx)
+
+	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
 	return m.chat(modelName, messages, apiConfig, modelConfig)
 }
 
@@ -41,33 +44,11 @@ func minimaxChatBody(modelName string, messages []Message, config *ChatConfig, s
 	if modelName == "" {
 		return nil, fmt.Errorf("minimax: model name is required")
 	}
-	if err := ValidateMessages(messages); err != nil {
+	body, err := boundChatBody(modelName, messages, config, stream)
+	if err != nil {
 		return nil, err
 	}
-	apiMessages := messages
-
-	// The entry point determines the response protocol, regardless of config.Stream.
-	body := map[string]interface{}{"model": modelName, "messages": apiMessages, "stream": stream, "temperature": 1}
-	addBoundChatTools(body, config, stream)
-	if config == nil {
-		return body, nil
-	}
-	if config.MaxTokens != nil {
-		body["max_tokens"] = *config.MaxTokens
-	}
-	if config.Temperature != nil {
-		body["temperature"] = *config.Temperature
-	}
-	if config.TopP != nil {
-		body["top_p"] = *config.TopP
-	}
-	if config.DoSample != nil {
-		body["do_sample"] = *config.DoSample
-	}
-	if config.Stop != nil {
-		body["stop"] = *config.Stop
-	}
-	if config.Thinking != nil {
+	if config != nil && config.Thinking != nil {
 		mode := "disabled"
 		if *config.Thinking {
 			mode = "adaptive"
@@ -108,14 +89,14 @@ func (m *MinimaxModel) requestChat(body map[string]interface{}, config *APIConfi
 		return nil, fmt.Errorf("minimax: send request: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return nil, fmt.Errorf("minimax: request failed (HTTP %d)", resp.StatusCode)
+		defer resp.Body.Close()
+		return nil, minimaxHTTPError(resp)
 	}
 	return resp, nil
 }
 
 func (m *MinimaxModel) chat(modelName string, messages []Message, apiConfig *APIConfig, config *ChatConfig) (*ChatResponse, error) {
-	apiConfig, cancelCall := modelCallConfig(apiConfig)
+	apiConfig, cancelCall := modelCallConfig(requestContext(apiConfig), apiConfig)
 	defer cancelCall()
 	body, err := minimaxChatBody(modelName, messages, config, false)
 	if err != nil {
@@ -131,12 +112,13 @@ func (m *MinimaxModel) chat(modelName string, messages []Message, apiConfig *API
 	}
 	var result struct {
 		aliyunChatResponse
+		wireUsage
 		minimaxStatus
 	}
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("minimax: decode response: %w", err)
 	}
-	if err := result.minimaxStatus.err(); err != nil {
+	if err := result.minimaxStatus.err(result.Error); err != nil {
 		return nil, err
 	}
 	if len(result.Error) != 0 && string(result.Error) != "null" {
@@ -151,12 +133,14 @@ func (m *MinimaxModel) chat(modelName string, messages []Message, apiConfig *API
 		reasoning := strings.TrimPrefix(*message.ReasoningContent, "\n")
 		message.ReasoningContent = &reasoning
 	}
-	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent}, nil
+	return &ChatResponse{requestID: result.id(), Answer: message.Content, ReasoningContent: message.ReasoningContent, Usage: extractUsageFromMap(result.Usage)}, nil
 }
 
-func (m *MinimaxModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	apiConfig, cancelCall := modelStreamConfig(apiConfig)
+func (m *MinimaxModel) ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	apiConfig, cancelCall := modelStreamConfig(ctx, apiConfig)
 	defer cancelCall()
+	results := resetToolStream(modelConfig, modelUsage)
+	var usage chatStreamUsage
 	if sender == nil {
 		return fmt.Errorf("stream sender is required")
 	}
@@ -191,9 +175,10 @@ func (m *MinimaxModel) ChatStreamlyWithSender(modelName string, messages []Messa
 			if !receivedAnswer {
 				return fmt.Errorf("minimax: stream returned no text answer")
 			}
-			return sender(&data, nil)
+			return usage.finish(apiConfig, results, modelUsage, sender)
 		}
 		var event struct {
+			wireUsage
 			minimaxStatus
 			Choices []struct {
 				Delta struct {
@@ -207,12 +192,13 @@ func (m *MinimaxModel) ChatStreamlyWithSender(modelName string, messages []Messa
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
 			return fmt.Errorf("minimax: decode stream: %w", err)
 		}
-		if err := event.minimaxStatus.err(); err != nil {
+		if err := event.minimaxStatus.err(event.Error); err != nil {
 			return err
 		}
 		if len(event.Error) != 0 && string(event.Error) != "null" {
 			return fmt.Errorf("minimax: provider stream error")
 		}
+		usage.accept(event.wireUsage)
 		if len(event.Choices) == 0 {
 			continue
 		}
@@ -241,18 +227,17 @@ func (m *MinimaxModel) ChatStreamlyWithSender(modelName string, messages []Messa
 		if err := requestContext(apiConfig).Err(); err != nil {
 			return err
 		}
-		done := "[DONE]"
-		return sender(&done, nil)
+		return usage.finish(apiConfig, results, modelUsage, sender)
 	}
 	return io.ErrUnexpectedEOF
 }
 
-func (m *MinimaxModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (m *MinimaxModel) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return nil, fmt.Errorf("embedding is not implemented for %s", m.Name())
 }
 
-func (m *MinimaxModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, error) {
-	apiConfig, cancelCall := modelCallConfig(apiConfig)
+func (m *MinimaxModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
+	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
 	defer cancelCall()
 	if apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
 		return nil, fmt.Errorf("minimax: API key is required")
@@ -275,7 +260,7 @@ func (m *MinimaxModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, er
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("minimax: list models failed (HTTP %d)", resp.StatusCode)
+		return nil, minimaxHTTPError(resp)
 	}
 	var result struct {
 		minimaxStatus
@@ -285,7 +270,7 @@ func (m *MinimaxModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, er
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("minimax: decode model list: %w", err)
 	}
-	if err := result.minimaxStatus.err(); err != nil {
+	if err := result.minimaxStatus.err(result.Error); err != nil {
 		return nil, err
 	}
 	if len(result.Error) != 0 && string(result.Error) != "null" {
@@ -304,12 +289,14 @@ func (m *MinimaxModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, er
 	return ParseListModel(apiConfig, m.Name(), names, nil)
 }
 
-func (m *MinimaxModel) Balance(apiConfig *APIConfig) (map[string]interface{}, error) {
+func (m *MinimaxModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {
 	return nil, fmt.Errorf("balance query is not implemented for %s", m.Name())
 }
 
-func (m *MinimaxModel) CheckConnection(apiConfig *APIConfig) error {
-	names, err := m.ListModels(apiConfig)
+func (m *MinimaxModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
+	apiConfig = apiConfig.withContext(ctx)
+
+	names, err := m.ListModels(ctx, apiConfig)
 	if err != nil {
 		return err
 	}
@@ -319,21 +306,64 @@ func (m *MinimaxModel) CheckConnection(apiConfig *APIConfig) error {
 	return nil
 }
 
-func (m *MinimaxModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (m *MinimaxModel) Rerank(ctx context.Context, modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("%s: rerank is not supported", m.Name())
 }
 
-// MiniMax reports API failures inside successful HTTP responses as well.
-// Preserve the numeric code without exposing provider messages or request data.
+// MiniMax returns business errors even on HTTP 200. Keep retry signals and
+// numeric codes, never the provider's free-form text or the request body.
 type minimaxStatus struct {
 	BaseResponse *struct {
-		StatusCode int `json:"status_code"`
+		StatusCode int    `json:"status_code"`
+		StatusMsg  string `json:"status_msg"`
 	} `json:"base_resp"`
 }
 
-func (s minimaxStatus) err() error {
-	if s.BaseResponse != nil && s.BaseResponse.StatusCode != 0 {
-		return fmt.Errorf("minimax: provider error (status_code %d)", s.BaseResponse.StatusCode)
+func modelLimitReason(message string) string {
+	value := strings.ToLower(message)
+	switch {
+	case strings.Contains(value, "frequency limit"):
+		return "frequency limit reached (rate limit)"
+	case strings.Contains(value, "rate limit"), strings.Contains(value, "rate_limit"), strings.Contains(value, "too many requests"), strings.TrimSpace(value) == "429":
+		return "rate limit exceeded"
+	}
+	return ""
+}
+
+func (s minimaxStatus) err(raw json.RawMessage) error {
+	if base := s.BaseResponse; base != nil && base.StatusCode != 0 {
+		reason := modelLimitReason(base.StatusMsg)
+		if reason == "" {
+			reason = "provider error"
+		}
+		return fmt.Errorf("minimax: %s (status_code %d)", reason, base.StatusCode)
+	}
+	if modelResponseHasError(raw) {
+		var detail struct {
+			Message string          `json:"message"`
+			Type    string          `json:"type"`
+			Code    json.RawMessage `json:"code"`
+		}
+		if json.Unmarshal(raw, &detail) == nil {
+			for _, value := range []string{detail.Message, detail.Type, strings.Trim(string(detail.Code), `"`)} {
+				if reason := modelLimitReason(value); reason != "" {
+					return fmt.Errorf("provider: %s", reason)
+				}
+			}
+		}
 	}
 	return nil
+}
+
+func minimaxHTTPError(resp *http.Response) error {
+	var body struct {
+		minimaxStatus
+		Error json.RawMessage `json:"error"`
+	}
+	if raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10)); err == nil && json.Unmarshal(raw, &body) == nil {
+		if err := body.minimaxStatus.err(body.Error); err != nil {
+			return fmt.Errorf("minimax HTTP %d: %w", resp.StatusCode, err)
+		}
+	}
+	return fmt.Errorf("minimax: request failed (HTTP %d)", resp.StatusCode)
 }

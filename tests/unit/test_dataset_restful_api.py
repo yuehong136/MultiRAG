@@ -111,13 +111,13 @@ def test_dataset_trace_routes_use_async_session(client, monkeypatch):
     from sqlalchemy.ext.asyncio import AsyncSession
 
     graph_service = AsyncMock(return_value=(True, {"progress": 0.5}))
-    raptor_service = AsyncMock(return_value=(False, "No authorization."))
+    raptor_service = AsyncMock(return_value=(False, "no authorization"))
     monkeypatch.setattr(dataset_api_service, "trace_graphrag", graph_service)
     monkeypatch.setattr(dataset_api_service, "trace_raptor", raptor_service)
     graph = client.get("/api/v1/datasets/kb-1/trace_graphrag").json()
     raptor = client.get("/api/v1/datasets/kb-1/trace_raptor").json()
     assert graph["code"] == 0 and graph["data"] == {"progress": 0.5}
-    assert raptor["code"] == int(RetCode.DATA_ERROR) and raptor["message"] == "No authorization."
+    assert raptor["code"] == int(RetCode.DATA_ERROR) and raptor["message"] == "no authorization"
     assert isinstance(graph_service.call_args.args[0], AsyncSession)
     assert isinstance(raptor_service.call_args.args[0], AsyncSession)
 
@@ -203,19 +203,19 @@ async def test_delete_knowledge_graph_offloads_doc_store_delete(async_db, monkey
 async def test_delete_knowledge_graph_denies_without_access(async_db, monkeypatch):
     monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda cls, s, kb_id, tid: False))
 
-    assert await dataset_api_service.delete_knowledge_graph(async_db, "tenant-unit", "kb1") == (False, "No authorization.")
+    assert await dataset_api_service.delete_knowledge_graph(async_db, "tenant-unit", "kb1") == (False, "no authorization")
 
 
 def test_delete_knowledge_graph_route_denied_shape(client, monkeypatch):
     async def _fake(db, tenant_id, dataset_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     monkeypatch.setattr(dataset_api_service, "delete_knowledge_graph", _fake)
 
     body = client.delete("/api/v1/datasets/kb-1/knowledge_graph").json()
 
     assert body["code"] == int(RetCode.AUTHENTICATION_ERROR)
-    assert body["message"] == "No authorization."
+    assert body["message"] == "no authorization"
 
 
 # ---------------------------------------------------------------------------

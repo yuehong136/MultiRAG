@@ -7,6 +7,7 @@ import (
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+	"gorm.io/gorm"
 	agenttool "multirag/internal/agent/tool"
 )
 
@@ -34,9 +35,11 @@ func TestAgentReActToolArtifacts(t *testing.T) {
 			{"name": "external", "url": "//other.invalid/path"},
 		}}}, nil
 	}))
-	ctx := WithModelResolver(t.Context(), func(context.Context, string) (model.ToolCallingChatModel, error) { return &artifactModel{}, nil })
+	ctx := WithModelResolver(t.Context(), func(context.Context, *gorm.DB, string) (model.ToolCallingChatModel, error) {
+		return &artifactModel{}, nil
+	})
 	a := NewAgentComponent(AgentParam{ModelID: "42", UserPrompt: "plot", Tools: []string{"code_exec"}, MaxRounds: 4})
-	out, err := a.Invoke(ctx, nil)
+	out, err := a.Invoke(ctx, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +47,7 @@ func TestAgentReActToolArtifacts(t *testing.T) {
 	if len(files) != 2 || files[0]["content_b64"] != nil || out["content"] != "done\n\n![chart.png](/artifact/chart.png?run=1)\n\n[Download report](/artifact/report)" {
 		t.Fatal(out)
 	}
-	stream, err := a.Stream(ctx, nil)
+	stream, err := a.Stream(ctx, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

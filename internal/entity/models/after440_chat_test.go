@@ -69,13 +69,13 @@ func TestAfter440ChatPayloadReasoningAndIsolation(t *testing.T) {
 					api := &APIConfig{APIKey: &key}
 					zero := 0.0
 					messages := []Message{{Role: "system", Content: "s"}, {Role: "user", Content: "q"}, {Role: "assistant", Content: "a"}, {Role: "user", Content: "q2"}}
-					response, err := driver.ChatWithMessages("served", messages, api, &ChatConfig{Temperature: &zero, TopP: &zero}, nil)
+					response, err := driver.ChatWithMessages(t.Context(), "served", messages, api, &ChatConfig{Temperature: &zero, TopP: &zero}, nil)
 					if err != nil || response.Answer == nil || *response.Answer != key || response.ReasoningContent == nil || *response.ReasoningContent != "fallback" {
 						t.Error(response, err)
 						return
 					}
 					var frames []string
-					err = driver.ChatStreamlyWithSender("served", messages, api, &ChatConfig{Temperature: &zero, TopP: &zero}, nil, moonshotFrameCollector(&frames))
+					err = driver.ChatStreamlyWithSender(t.Context(), "served", messages, api, &ChatConfig{Temperature: &zero, TopP: &zero}, nil, moonshotFrameCollector(&frames))
 					if err != nil || !reflect.DeepEqual(frames, []string{"reason:reason", key, "[DONE]"}) {
 						t.Error(frames, err)
 					}
@@ -103,11 +103,11 @@ func TestAfter440StrictDiscovery(t *testing.T) {
 				}))
 				defer srv.Close()
 				d, _ := after440ChatDriver(provider, srv.URL)
-				names, err := discoveredModelNames(d.ListModels(&APIConfig{APIKey: stringPtr("key")}))
+				names, err := discoveredModelNames(d.ListModels(t.Context(), &APIConfig{APIKey: stringPtr("key")}))
 				if valid != (err == nil) || valid && names == nil || err != nil && strings.Contains(err.Error(), "private-secret") {
 					t.Fatal(names, err)
 				}
-				if err := d.CheckConnection(&APIConfig{APIKey: stringPtr("key")}); (err == nil) != valid {
+				if err := d.CheckConnection(t.Context(), &APIConfig{APIKey: stringPtr("key")}); (err == nil) != valid {
 					t.Fatal(err)
 				}
 			})
@@ -117,7 +117,7 @@ func TestAfter440StrictDiscovery(t *testing.T) {
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 				defer srv.Close()
 				d, _ := after440ChatDriver(provider, srv.URL)
-				if _, err := discoveredModelNames(d.ListModels(&APIConfig{APIKey: stringPtr("key")})); err == nil {
+				if _, err := discoveredModelNames(d.ListModels(t.Context(), &APIConfig{APIKey: stringPtr("key")})); err == nil {
 					t.Fatal("invalid list accepted")
 				}
 			})
@@ -132,7 +132,7 @@ func TestAfter440ChatFailures(t *testing.T) {
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 				defer srv.Close()
 				d, _ := after440ChatDriver(provider, srv.URL)
-				response, err := d.ChatWithMessages("served", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil)
+				response, err := d.ChatWithMessages(t.Context(), "served", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil)
 				if err == nil || response != nil || strings.Contains(err.Error(), "private-secret") {
 					t.Fatal(response, err)
 				}
@@ -144,7 +144,7 @@ func TestAfter440ChatFailures(t *testing.T) {
 				defer srv.Close()
 				d, _ := after440ChatDriver(provider, srv.URL)
 				done := false
-				err := d.ChatStreamlyWithSender("served", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(c, r *string) error {
+				err := d.ChatStreamlyWithSender(t.Context(), "served", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(c, r *string) error {
 					if c != nil && *c == "[DONE]" {
 						done = true
 					}
@@ -192,7 +192,7 @@ func TestAfter440StreamLifecycle(t *testing.T) {
 				}
 				marker := errors.New("sender stopped")
 				done := false
-				err := d.ChatStreamlyWithSender("served", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil, func(c, r *string) error {
+				err := d.ChatStreamlyWithSender(ctx, "served", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil, func(c, r *string) error {
 					if c != nil && *c == "[DONE]" {
 						done = true
 					}
@@ -251,7 +251,7 @@ func TestAfter440TerminalEventsWithoutDelta(t *testing.T) {
 					defer srv.Close()
 					d, _ := after440ChatDriver(provider, srv.URL)
 					done := false
-					err := d.ChatStreamlyWithSender("served", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(c, r *string) error {
+					err := d.ChatStreamlyWithSender(t.Context(), "served", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(c, r *string) error {
 						if c != nil && *c == "[DONE]" {
 							done = true
 						}

@@ -43,11 +43,15 @@ func TestAfterFFMemoryModelBindingsSQL(t *testing.T) {
 		t.Fatal("owned SQL configuration unavailable")
 	}
 	cfg := server.GetConfig()
-	if cfg.Database.Host != "127.0.0.1" || cfg.Database.Port != 5432 || cfg.Database.Database != "multirag_batch_g_afterff_20261028" || cfg.Database.Schema != "usr_ai" {
+	runID := os.Getenv("MULTIRAG_RUN_ID")
+	ciTarget := cfg.Database.Port == 5432 && cfg.Database.Database == "multirag_batch_g_afterff_20261028"
+	runTarget := len(runID) == 32 && strings.Trim(runID, "0123456789abcdef") == "" &&
+		cfg.Database.Port > 0 && cfg.Database.Port <= 65535 && cfg.Database.Database == "multirag_batch_g_afterff_"+runID
+	if cfg.Database.Host != "127.0.0.1" || cfg.Database.Schema != "usr_ai" || !(ciTarget || runTarget) {
 		t.Fatal("exact owned PostgreSQL target required")
 	}
 	journal.Event("reserve-schema-before-SQL", map[string]any{"host": cfg.Database.Host, "port": cfg.Database.Port, "database": cfg.Database.Database, "schema": cfg.Database.Schema})
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("owned schema initialization failed")
 	}
 	pool, err := dao.DB.DB()
@@ -67,7 +71,7 @@ func TestAfterFFMemoryModelBindingsSQL(t *testing.T) {
 	if err := read.PingContext(context.Background()); err != nil {
 		t.Fatal("independent SQL readback unavailable")
 	}
-	suffix := os.Getenv("MULTIRAG_RUN_ID")
+	suffix := runID
 	if len(suffix) < 12 {
 		suffix = strings.ReplaceAll(uuid.NewString(), "-", "")
 	}
@@ -105,9 +109,9 @@ func TestAfterFFMemoryModelBindingsSQL(t *testing.T) {
 	t.Cleanup(func() { _ = dao.DB.Callback().Create().Remove(callbackName) })
 	// The unique tenant namespaces are reserved before creating any rows. They
 	// include failed INSERT identities even if no serial ID was assigned.
-	journal.Event("reserve-memory-fixture-namespaces", map[string]any{"tenant_ids": []string{owner, foreign}, "tables": []string{"t_ai_tenants", "t_ai_tenant_llms", "t_ai_memories"}})
+	journal.Event("reserve-memory-fixture-namespaces", map[string]any{"tenant_ids": []string{owner, foreign}, "tables": []string{"t_ai_tenants", "t_ai_users", "t_ai_tenant_llms", "t_ai_memories"}})
 	t.Cleanup(func() {
-		for _, entry := range []struct{ table, column string }{{"t_ai_memories", "tenant_id"}, {"t_ai_tenant_llms", "tenant_id"}, {"t_ai_tenants", "id"}} {
+		for _, entry := range []struct{ table, column string }{{"t_ai_memories", "tenant_id"}, {"t_ai_tenant_llms", "tenant_id"}, {"t_ai_users", "id"}, {"t_ai_tenants", "id"}} {
 			if _, err := read.Exec("DELETE FROM "+entry.table+" WHERE "+entry.column+" IN ($1,$2)", owner, foreign); err != nil {
 				t.Error("owned memory fixture cleanup failed")
 			}
@@ -131,6 +135,7 @@ func TestAfterFFMemoryModelBindingsSQL(t *testing.T) {
 		}
 	}
 	active := "1"
+	mustCreate(&entity.User{ID: owner, Email: owner + "@example.invalid", Nickname: owner, Status: &active})
 	mustCreate(&entity.Tenant{ID: owner, Status: &active})
 	mustCreate(&entity.Tenant{ID: foreign, Status: &active})
 	modelRow := func(tenant, name, factory, kind, status string) *entity.TenantLLM {
@@ -151,6 +156,7 @@ func TestAfterFFMemoryModelBindingsSQL(t *testing.T) {
 	factory := "ExistingFactory"
 	chat := modelRow(owner, "memory-chat", factory, "chat", "1")
 	embed := modelRow(owner, "memory-embed", factory, "embedding", "1")
+	alternate := modelRow(owner, "alternate", factory, "chat", "1")
 	foreignChat := modelRow(foreign, "foreign-chat", factory, "chat", "1")
 	foreignEmbed := modelRow(foreign, "foreign-embed", factory, "embedding", "1")
 	inactiveChat := modelRow(owner, "inactive-chat", factory, "chat", "0")
@@ -221,7 +227,7 @@ func TestAfterFFMemoryModelBindingsSQL(t *testing.T) {
 			before := snapshot()
 			writes := memoryWrites
 			requestBefore, _ := json.Marshal(req)
-			result, err := memories.CreateMemory(owner, req)
+			result, err := memories.CreateMemory(t.Context(), owner, req)
 			requestAfter, _ := json.Marshal(req)
 			if err == nil || result != nil || snapshot() != before || memoryWrites != writes || string(requestBefore) != string(requestAfter) {
 				t.Fatal("invalid memory binding reached INSERT, changed request, or modified SQL")
@@ -254,7 +260,7 @@ func TestAfterFFMemoryModelBindingsSQL(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			reqBefore, _ := json.Marshal(test.req)
-			result, err := memories.CreateMemory(owner, test.req)
+			result, err := memories.CreateMemory(t.Context(), owner, test.req)
 			reqAfter, _ := json.Marshal(test.req)
 			if err != nil || result == nil || string(reqBefore) != string(reqAfter) {
 				t.Fatal("owned active model binding no longer creates memory")
@@ -264,11 +270,38 @@ func TestAfterFFMemoryModelBindingsSQL(t *testing.T) {
 			if err := read.QueryRow("SELECT tenant_id,tenant_llm_id,tenant_embd_id,llm_id,embd_id FROM t_ai_memories WHERE id=$1", result.ID).Scan(&storedTenant, &storedChat, &storedEmbed, &storedLLM, &storedEmbd); err != nil || storedTenant != owner || storedChat != chat.ID || storedEmbed != embed.ID || storedLLM != test.req.LLMID || storedEmbd != test.req.EmbdID || storedChat <= 0 || storedEmbed <= 0 {
 				t.Fatal("memory persisted zero, wrong-type, or cross-tenant model bindings")
 			}
+			if test.name != "canonical" {
+				return
+			}
+			before := snapshot()
+			for _, invalid := range []*UpdateMemoryRequest{
+				{LLMID: pointer("foreign-chat@" + factory)},
+				{LLMID: pointer("inactive-chat")},
+				{LLMID: pointer("ambiguous-chat")},
+				{LLMID: pointer(embedSelector)},
+				{LLMID: pointer("  ")},
+				{LLMID: pointer("alternate"), TenantLLMID: pointer(idText(chat.ID))},
+			} {
+				if _, err := memories.UpdateMemory(t.Context(), owner, result.ID, invalid); err == nil || snapshot() != before {
+					t.Fatal("invalid model update altered the memory or was not rejected", invalid)
+				}
+			}
+			for _, change := range []struct {
+				selector string
+				id       int64
+			}{{"alternate", alternate.ID}, {chatSelector, chat.ID}, {idText(alternate.ID), alternate.ID}} {
+				if _, err := memories.UpdateMemory(t.Context(), owner, result.ID, &UpdateMemoryRequest{LLMID: &change.selector}); err != nil {
+					t.Fatal("owner could not update using a valid model selector", err)
+				}
+				if err := read.QueryRow("SELECT llm_id,tenant_llm_id,tenant_embd_id FROM t_ai_memories WHERE id=$1", result.ID).Scan(&storedLLM, &storedChat, &storedEmbed); err != nil || storedLLM != change.selector || storedChat != change.id || storedEmbed != embed.ID {
+					t.Fatal("changed chat selector retained a stale binding", err)
+				}
+			}
 		})
 	}
 	before := snapshot()
 	writes := memoryWrites
-	if result, err := memories.CreateMemory(owner, nil); err == nil || result != nil || snapshot() != before || memoryWrites != writes {
+	if result, err := memories.CreateMemory(t.Context(), owner, nil); err == nil || result != nil || snapshot() != before || memoryWrites != writes {
 		t.Fatal("nil creation request reached SQL INSERT")
 	}
 	journal.Event("memory-model-binding-contract-readback", map[string]any{"tenant_id": owner, "chat_id": chat.ID, "embedding_id": embed.ID, "retained_factory": factory, "successful_memories": 4, "denied_before_memory_INSERT": 28, "positive_numeric_bindings": true, "provider_IO": false, "update_memory_scope": "not changed"})

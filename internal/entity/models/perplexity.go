@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -21,7 +22,7 @@ func NewPerplexityModel(urls map[string]string, suffix URLSuffix) *PerplexityMod
 	for region, endpoint := range base {
 		base[region] = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(endpoint), "/"), "/v1")
 	}
-	d := newOpenAIChatDriver(base, suffix, "perplexity", hostedChatBody)
+	d := newOpenAIChatDriver(base, suffix, "perplexity", perplexityChatBody)
 	d.reasoningAlias, d.strictDiscovery, d.strictStream = true, true, true
 	d.streamIdleTimeout = 60 * time.Second
 	d.rootFinishReason = true
@@ -31,7 +32,20 @@ func NewPerplexityModel(urls map[string]string, suffix URLSuffix) *PerplexityMod
 	return &PerplexityModel{d}
 }
 
-func (p *PerplexityModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func perplexityChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]any, error) {
+	body, err := hostedChatBody(name, messages, config, stream)
+	if err != nil {
+		return nil, err
+	}
+	if config != nil && config.Effort != nil && strings.Contains(strings.ToLower(name), "reasoning") {
+		body["reasoning_effort"] = *config.Effort
+	}
+	return body, nil
+}
+
+func (p *PerplexityModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	if len(texts) == 0 {
 		return []EmbeddingData{}, nil
 	}
@@ -62,7 +76,7 @@ func (p *PerplexityModel) Embed(name *string, texts []string, api *APIConfig, co
 			return nil, fmt.Errorf("perplexity: embedding input must be nonempty")
 		}
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	vectors := make([][]float64, 0, len(texts))
 	for start := 0; start < len(texts); start += 32 {

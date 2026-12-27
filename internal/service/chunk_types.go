@@ -175,7 +175,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 	var tenantIDs []string
 	var kbRecords []*entity.Knowledgebase
 	for _, id := range kbIDs {
-		kb, err := s.kbDAO.GetReadableByID(ctx, id, userID)
+		kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, id, userID)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, ErrDatasetAccessDenied
@@ -245,7 +245,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 		if req.TenantRerankID != nil {
 			rerankModel, err = modelProvider.GetRerankModelByIDWithContext(ctx, rerankTenantID, string(*req.TenantRerankID))
 		} else {
-			rerankModel, err = modelProvider.GetRerankModelWithContext(ctx, rerankTenantID, rerankCompositeName)
+			rerankModel, err = modelProvider.GetRerankModel(ctx, rerankTenantID, rerankCompositeName)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("selected rerank model unavailable: %w", err)
@@ -273,7 +273,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 			if _, found := graphChats[kb.TenantID]; found {
 				continue
 			}
-			bound, err := modelProvider.GetChatModelWithContext(ctx, kb.TenantID, "")
+			bound, err := modelProvider.GetChatModel(ctx, kb.TenantID, "")
 			if err != nil {
 				return nil, fmt.Errorf("knowledge graph model unavailable: %w", err)
 			}
@@ -325,7 +325,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 
 	// Get chat model for cross_languages and keyword_extraction
 	if len(req.CrossLanguages) > 0 || (req.Keyword != nil && *req.Keyword) {
-		chatModel, err = modelProvider.GetChatModelWithContext(ctx, tenantIDs[0], "")
+		chatModel, err = modelProvider.GetChatModel(ctx, tenantIDs[0], "")
 		if err != nil {
 			return nil, fmt.Errorf("default chat model unavailable: %w", err)
 		} else {
@@ -378,7 +378,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 		if kbRecords[0].TenantEmbdID != nil {
 			embeddingModel, err = modelProvider.GetEmbeddingModelByIDWithContext(ctx, tenantIDs[0], *kbRecords[0].TenantEmbdID)
 		} else {
-			embeddingModel, err = modelProvider.GetEmbeddingModelWithContext(ctx, tenantIDs[0], embdID)
+			embeddingModel, err = modelProvider.GetEmbeddingModel(ctx, tenantIDs[0], embdID)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("failed to get embedding model: %w", err)
@@ -477,7 +477,7 @@ func retrievalModelSelector(ctx context.Context, tenantID string, modelType enti
 	query := dao.DB.WithContext(ctx).Where("tenant_id = ? AND status = ?", tenantID, "1")
 	if reference != nil {
 		if id, ok := RegisteredSelector(*reference); ok {
-			if _, _, _, err := getModelInstanceAndProviderByID(dao.DB.WithContext(ctx), tenantID, id, modelType); err != nil {
+			if _, _, _, err := getModelInstanceAndProviderByID(ctx, dao.DB, tenantID, id, modelType); err != nil {
 				return "", err
 			}
 			return "model:" + id, nil

@@ -31,7 +31,15 @@ func ParsePaddleOCRImage(ctx context.Context, data []byte) (string, error) {
 		algo = "PaddleOCR-VL"
 	}
 	driver := models.NewPaddleOCRModel(map[string]string{"default": base}, models.URLSuffix{OCR: "/api/v2/ocr/jobs"})
-	resp, err := driver.OCRFile(&algo, data, &models.APIConfig{APIKey: &token, Context: ctx}, &models.OCRConfig{Algorithm: algo}, nil)
+	return ParseRegisteredPaddleOCRImage(ctx, data, driver, algo, &models.APIConfig{APIKey: &token, Context: ctx})
+}
+
+// ParseRegisteredPaddleOCRImage uses the caller's selected endpoint, algorithm and credentials.
+func ParseRegisteredPaddleOCRImage(ctx context.Context, data []byte, driver *models.PaddleOCRModel, algo string, config *models.APIConfig) (string, error) {
+	if driver == nil || algo == "" || config == nil {
+		return "", errors.New("paddleocr: missing model binding")
+	}
+	resp, err := driver.OCRFile(ctx, &algo, data, config, &models.OCRConfig{Algorithm: algo}, nil)
 	if err != nil {
 		return "", err
 	}

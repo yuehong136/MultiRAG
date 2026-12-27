@@ -30,7 +30,7 @@ from api.utils.image_utils import read_chunk_image, replace_chunk_image, store_c
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
 from api.utils.reference_metadata import ReferenceMetadata, enrich_reference_metadata, resolve_reference_metadata_preferences
 from common import settings
-from common.constants import LLMType, ParserType, RetCode
+from common.constants import DEFAULT_FUSION_WEIGHTS, LLMType, ParserType, RetCode
 from common.metadata_utils import apply_meta_data_filter, convert_conditions
 from common.string_utils import is_content_empty, remove_redundant_spaces
 from common.tag_feature_utils import validate_tag_features
@@ -166,27 +166,27 @@ def _chunk_payload(chunk_id: str, chunk: dict[str, Any]) -> dict[str, Any]:
     return Chunk(**{name: value for name, value in payload.items() if value is not None}).model_dump()
 
 
-def _read_context(db: Session, user_id: str, dataset_id: str, document_id: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    if not KnowledgebaseService.accessible(db, dataset_id, user_id):
-        return None
-    kb = KnowledgebaseService.get_by_id(db, dataset_id)
+def _read_context(db: Session, user_id: str, dataset_id: str, document_id: str) -> tuple[dict[str, Any], dict[str, Any]] | str:
+    kb = KnowledgebaseService.get_by_id(db, dataset_id) if KnowledgebaseService.accessible(db, dataset_id, user_id) else None
+    if not kb:
+        return f"You don't own the dataset or document {dataset_id}/{document_id}."
     docs = DocumentService.query(db, id=document_id, kb_id=dataset_id)
-    if not kb or not docs:
-        return None
+    if not docs:
+        return f"you don't own the document {document_id}"
     return kb.to_dict(), DocumentService.serialize_document(db, docs[0])
 
 
-def _write_context(db: Session, user_id: str, dataset_id: str, document_id: str, *, lock_document: bool = False) -> tuple[Any, Any] | None:
-    if not KnowledgebaseService.accessible(db, dataset_id, user_id):
-        return None
-    kb = KnowledgebaseService.get_by_id(db, dataset_id)
+def _write_context(db: Session, user_id: str, dataset_id: str, document_id: str, *, lock_document: bool = False) -> tuple[Any, Any] | str:
+    kb = KnowledgebaseService.get_by_id(db, dataset_id) if KnowledgebaseService.accessible(db, dataset_id, user_id) else None
+    if not kb:
+        return "You don't own the dataset or document."
     doc = (
         db.scalar(select(Document).where(Document.id == document_id, Document.kb_id == dataset_id).with_for_update().execution_options(populate_existing=True))
         if lock_document
         else next(iter(DocumentService.query(db, id=document_id, kb_id=dataset_id)), None)
     )
-    if not kb or doc is None:
-        return None
+    if doc is None:
+        return f"you don't own the document {document_id}"
     return kb, doc
 
 
@@ -217,8 +217,8 @@ async def list_chunks(
     user_id: str = Depends(async_current_tenant_id),
 ) -> JSONResponse:
     context = await db.run_sync(lambda session: _read_context(session, user_id, dataset_id, document_id))  # TODO(async-phase4)
-    if context is None:
-        return get_error_data_result(retmsg=f"You don't own the dataset or document {dataset_id}/{document_id}.")
+    if isinstance(context, str):
+        return get_error_data_result(retmsg=context)
 
     kb, doc = context
     index_name = search.index_name(str(kb["tenant_id"]), [str(kb["name"])])
@@ -234,13 +234,16 @@ async def list_chunks(
     exists = await asyncio.to_thread(settings.docStoreConn.index_exist, index_name, dataset_id)
     if not exists:
         return get_result(data=result)
+    keywords = (keywords or "").strip()
     query: dict[str, Any] = {
         "doc_ids": [document_id],
         "page": page,
         "size": page_size,
-        "question": keywords or "",
+        "question": keywords,
         "sort": True,
     }
+    if settings.docStoreConn.db_type() == "infinity":
+        query["must_not"] = {"exists": "compile_kwd"}
     if isinstance(chunk_ids, list):
         query["id"] = list(dict.fromkeys(key.strip() for raw in chunk_ids for key in raw.split(",") if key.strip()))
     if available is not None:
@@ -268,8 +271,8 @@ async def get_chunk(
     user_id: str = Depends(async_current_tenant_id),
 ) -> JSONResponse:
     context = await db.run_sync(lambda session: _read_context(session, user_id, dataset_id, document_id))  # TODO(async-phase4)
-    if context is None:
-        return get_error_data_result(retmsg=f"You don't own the dataset or document {dataset_id}/{document_id}.")
+    if isinstance(context, str):
+        return get_error_data_result(retmsg=context)
 
     kb, _ = context
     index_name = search.index_name(str(kb["tenant_id"]), [str(kb["name"])])
@@ -282,8 +285,8 @@ async def get_chunk(
 def _add_chunk(user_id: str, dataset_id: str, document_id: str, request: AddChunkRequest) -> JSONResponse:
     with db_connection() as db:
         context = _write_context(db, user_id, dataset_id, document_id)
-        if context is None:
-            return get_error_data_result(retmsg="You don't own the dataset or document.")
+        if isinstance(context, str):
+            return get_error_data_result(retmsg=context)
         kb, doc = context
         req = request.model_dump()
         if is_content_empty(req["content"]):
@@ -332,8 +335,8 @@ def _add_chunk(user_id: str, dataset_id: str, document_id: str, request: AddChun
         # the document through native upsert and SQL accounting, including
         # concurrent requests that derive the same content-based chunk ID.
         context = _write_context(db, user_id, dataset_id, document_id, lock_document=True)
-        if context is None:
-            return get_error_data_result(retmsg="You don't own the dataset or document.")
+        if isinstance(context, str):
+            return get_error_data_result(retmsg=context)
         kb, doc = context
         index_name = _index_name(kb)
         with image_write_locks(db.get_bind(), [(dataset_id, chunk_id)] if image_binary is not None else []):
@@ -394,8 +397,8 @@ async def add_chunk(
 def _remove_chunks(user_id: str, dataset_id: str, document_id: str, request: DeleteChunksRequest) -> JSONResponse:
     with db_connection() as db:
         context = _write_context(db, user_id, dataset_id, document_id, lock_document=True)
-        if context is None:
-            return get_error_data_result(retmsg="You don't own the dataset or document.")
+        if isinstance(context, str):
+            return get_error_data_result(retmsg=context)
         kb, doc = context
         index_name = _index_name(kb)
         if not request.chunk_ids:
@@ -436,8 +439,8 @@ async def remove_chunks(
 def _update_chunk(user_id: str, dataset_id: str, document_id: str, chunk_id: str, request: UpdateChunkRequest) -> JSONResponse:
     with db_connection() as db:
         context = _write_context(db, user_id, dataset_id, document_id, lock_document=True)
-        if context is None:
-            return get_error_data_result(retmsg="You don't own the dataset or document.")
+        if isinstance(context, str):
+            return get_error_data_result(retmsg=context)
         kb, doc = context
         index_name = _index_name(kb)
         current = settings.docStoreConn.get(chunk_id, index_name, [dataset_id])
@@ -584,8 +587,8 @@ async def update_chunk(
 def _switch_chunks(user_id: str, dataset_id: str, document_id: str, request: SwitchChunksRequest) -> JSONResponse:
     with db_connection() as db:
         context = _write_context(db, user_id, dataset_id, document_id, lock_document=True)
-        if context is None:
-            return get_error_data_result(retmsg="You don't own the dataset or document.")
+        if isinstance(context, str):
+            return get_error_data_result(retmsg=context)
         kb, doc = context
         if not request.chunk_ids:
             return get_error_data_result(retmsg="`chunk_ids` is required.")
@@ -645,7 +648,7 @@ class HybridSearchMode(BaseModel):
 
 class FusionSearchMode(BaseModel):
     type: Literal["fusion"] = "fusion"
-    weights: str = Field(default="0.05,0.95")
+    weights: str = Field(default=DEFAULT_FUSION_WEIGHTS)
 
     @model_validator(mode="after")
     def validate_weights_format(self) -> FusionSearchMode:

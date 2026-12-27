@@ -128,7 +128,7 @@ func TestEmailComponentDebugAndConfig(t *testing.T) {
 	if params := node.(*ToolBackedComponent).params; params["smtp_server"] != nil || params["password"] != nil {
 		t.Fatal("sender config in invocation fields")
 	}
-	stream, err := node.Stream(t.Context(), map[string]any{"smtp_server": "ignored", "to_email": "invalid"})
+	stream, err := node.Stream(t.Context(), nil, map[string]any{"smtp_server": "ignored", "to_email": "invalid"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,7 +16,13 @@
 
 package schema
 
-import "fmt"
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+)
 
 // ChunkerFromUpstream is the shared upstream payload consumed by all four
 // chunker variants (TokenChunker, TitleChunker, GroupTitleChunker,
@@ -182,7 +188,7 @@ type TokenChunkerParam struct {
 	// backticks (e.g., "`\\n`") denote user-defined regex split points.
 	Delimiters []string `json:"delimiters"`
 
-	// OverlappedPercent is the chunk-overlap ratio in [0, 100).
+	// OverlappedPercent stores a percentage in [0, 90]. DSL input may also be a fraction.
 	OverlappedPercent float64 `json:"overlapped_percent"`
 
 	// ChildrenDelimiters is the secondary split applied to text chunks.
@@ -211,9 +217,58 @@ func (TokenChunkerParam) Defaults() TokenChunkerParam {
 	}
 }
 
+// NumericFromAny normalises JSON-decoded ints to float64 so the
+// schema-defaults-vs-Param-Update convention doesn't depend on the
+// encoding source (yaml/toml/json all behave the same).
+func NumericFromAny(v any) (float64, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil
+	case float64:
+		return x, true
+	case float32:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	case int32:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case uint:
+		return float64(x), true
+	case uint32:
+		return float64(x), true
+	case uint64:
+		return float64(x), true
+	}
+	return 0, false
+}
+
+// NormalizeOverlappedPercent accepts a DSL percentage or a legacy fraction.
+// Only overlap accepts numeric strings. Size and hierarchy stay numeric.
+func NormalizeOverlappedPercent(raw any) float64 {
+	v, ok := NumericFromAny(raw)
+	if s, isString := raw.(string); isString {
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+		v, ok = parsed, err == nil
+	}
+	if !ok || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return min(90, max(0, overlapPercent(v)))
+}
+
+func overlapPercent(v float64) float64 {
+	if v > 0 && v < 1 {
+		v *= 100
+	}
+	return math.Round(v)
+}
+
 // Validate enforces the same enum/range checks the runtime component expects
 // at construction time, keeping the schema and component decoder aligned.
-func (p TokenChunkerParam) Validate() error {
+func (p *TokenChunkerParam) Validate() error {
 	switch p.DelimiterMode {
 	case "token_size", "delimiter", "one", "length":
 	default:
@@ -222,9 +277,10 @@ func (p TokenChunkerParam) Validate() error {
 	if p.ChunkTokenSize <= 0 {
 		return errInvalidValue{Field: "chunk_token_size", Value: fmt.Sprintf("%d", p.ChunkTokenSize)}
 	}
-	if p.OverlappedPercent < 0 || p.OverlappedPercent >= 1 {
+	if v := p.OverlappedPercent; math.IsNaN(v) || v < 0 || v > 90 || overlapPercent(v) > 90 {
 		return errInvalidValue{Field: "overlapped_percent", Value: fmt.Sprintf("%v", p.OverlappedPercent)}
 	}
+	p.OverlappedPercent = overlapPercent(p.OverlappedPercent)
 	if p.TableContextSize < 0 {
 		return errInvalidValue{Field: "table_context_size", Value: fmt.Sprintf("%d", p.TableContextSize)}
 	}

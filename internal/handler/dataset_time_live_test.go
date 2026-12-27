@@ -244,7 +244,13 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 		}
 		return time.Now().Truncate(time.Second)
 	}
-	updateBody := map[string]any{"name": "renamed", "parser_id": "naive"}
+	// A partial selector must be rejected before changing timestamps.
+	beforeInvalid := snapshot(kbID)
+	invalid := call("PUT", "/api/v1/datasets/"+kbID, "owner", map[string]any{"name": "invalid", "parser_id": "naive"})
+	if invalid["code"] == float64(common.CodeSuccess) || snapshot(kbID) != beforeInvalid {
+		t.Fatal("incomplete parser selection changed SQL", invalid)
+	}
+	updateBody := map[string]any{"name": "renamed", "parse_type": 1, "parser_id": "naive"}
 	beforeUpdate := resetUpdate()
 	updated := call("PUT", "/api/v1/datasets/"+kbID, "owner", updateBody)
 	if updated["code"] != float64(common.CodeSuccess) {
@@ -263,7 +269,7 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 		}
 	}
 	beforeIncrease := resetUpdate()
-	if err := kbDAO.AtomicIncreaseDocNumByID(kbID); err != nil {
+	if err := kbDAO.AtomicIncreaseDocNumByID(t.Context(), dao.DB, kbID); err != nil {
 		t.Fatal(err)
 	}
 	row = read()
@@ -276,7 +282,7 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 	failures := make(chan error, workers)
 	for i := 0; i < workers; i++ {
 		wait.Add(1)
-		go func() { defer wait.Done(); failures <- kbDAO.AtomicIncreaseDocNumByID(kbID) }()
+		go func() { defer wait.Done(); failures <- kbDAO.AtomicIncreaseDocNumByID(t.Context(), dao.DB, kbID) }()
 	}
 	wait.Wait()
 	close(failures)
@@ -293,7 +299,7 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	beforeDecrease := resetUpdate()
-	if err := kbDAO.DecreaseDocumentNum(kbID, 1+workers, 5, 13); err != nil {
+	if err := kbDAO.DecreaseDocumentNum(t.Context(), dao.DB, kbID, 1+workers, 5, 13); err != nil {
 		t.Fatal(err)
 	}
 	row = read()
@@ -302,7 +308,7 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 		t.Fatal("decrement to legal zero", row)
 	}
 	beforeZero := resetUpdate()
-	if err := kbDAO.DecreaseDocumentNum(kbID, 0, 0, 0); err != nil {
+	if err := kbDAO.DecreaseDocumentNum(t.Context(), dao.DB, kbID, 0, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	row = read()
@@ -388,7 +394,7 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 	if failed["code"] != float64(common.CodeServerError) || snapshot(kbID) != beforeFailure {
 		t.Fatal("failed update changed SQL", failed)
 	}
-	for _, operation := range []func() error{func() error { return kbDAO.AtomicIncreaseDocNumByID(kbID) }, func() error { return kbDAO.DecreaseDocumentNum(kbID, 1, 1, 1) }} {
+	for _, operation := range []func() error{func() error { return kbDAO.AtomicIncreaseDocNumByID(t.Context(), dao.DB, kbID) }, func() error { return kbDAO.DecreaseDocumentNum(t.Context(), dao.DB, kbID, 1, 1, 1) }} {
 		if err := operation(); err == nil || snapshot(kbID) != beforeFailure {
 			t.Fatal("failed counter update changed SQL", err)
 		}

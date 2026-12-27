@@ -3,6 +3,7 @@ package nlp
 import (
 	"context"
 	"errors"
+	"gorm.io/gorm"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -21,7 +22,7 @@ type retrievalDocumentReader struct {
 	calls [][]string
 }
 
-func (r *retrievalDocumentReader) GetByIDs(ctx context.Context, ids []string) ([]*entity.Document, error) {
+func (r *retrievalDocumentReader) GetByIDs(ctx context.Context, _ *gorm.DB, ids []string) ([]*entity.Document, error) {
 	r.calls = append(r.calls, append([]string(nil), ids...))
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -35,7 +36,7 @@ type retrievalKBReader struct {
 	calls [][]string
 }
 
-func (r *retrievalKBReader) GetExistingIDs(_ context.Context, ids []string) ([]string, error) {
+func (r *retrievalKBReader) GetExistingIDs(_ context.Context, _ *gorm.DB, ids []string) ([]string, error) {
 	r.calls = append(r.calls, append([]string(nil), ids...))
 	return r.ids, r.err
 }
@@ -168,7 +169,7 @@ type retrievalRerankDriver struct {
 	calls [][]string
 }
 
-func (d *retrievalRerankDriver) Rerank(_ *string, _ string, texts []string, _ *models.APIConfig, _ *models.RerankConfig, _ *common.ModelUsage) (*models.RerankResponse, error) {
+func (d *retrievalRerankDriver) Rerank(ctx context.Context, _ *string, _ string, texts []string, _ *models.APIConfig, _ *models.RerankConfig, _ *common.ModelUsage) (*models.RerankResponse, error) {
 	d.calls = append(d.calls, append([]string(nil), texts...))
 	response := &models.RerankResponse{Data: make([]models.RerankResult, len(texts))}
 	for i := range response.Data {

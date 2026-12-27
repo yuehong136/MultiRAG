@@ -2,6 +2,7 @@
 package parser
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -96,7 +97,11 @@ func (p *officeParser) parse(data []byte) (*Result, error) {
 	result.Format, result.Backend = string(p.format), p.libType
 	return result, nil
 }
-func (p *officeParser) ParseWithResult(filename string, data []byte) ParseResult {
+func (p *officeParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
+	if err := ctx.Err(); err != nil {
+		return ParseResult{Err: err}
+	}
+
 	result, err := p.parse(data)
 	if err != nil {
 		return ParseResult{Err: err}

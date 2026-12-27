@@ -31,6 +31,8 @@ import (
 	"context"
 	"fmt"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/agent/runtime"
 	"multirag/internal/ingestion/component/schema"
 )
@@ -65,7 +67,7 @@ func (c *TableChunkerComponent) Inputs() map[string]string { return ChunkerInput
 
 func (c *TableChunkerComponent) Outputs() map[string]string { return ChunkerOutputs }
 
-func (c *TableChunkerComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *TableChunkerComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	return c.invoke(ctx, inputs)
 }
 

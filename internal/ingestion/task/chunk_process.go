@@ -121,14 +121,8 @@ func ProcessChunksForPipeline(
 		metadata = mergeChunkMetadata(metadata, ck)
 		RenameTextToContentWithWeight(ck)
 		processChunkPositions(ck)
-		removeInternalChunkFields(ck)
 	}
 	return metadata, nil
-}
-
-func removeInternalChunkFields(ck map[string]any) {
-	delete(ck, "_pdf_positions")
-	delete(ck, "image")
 }
 
 // Keep tokenizer-supplied arrays and linguistic tokens. A raw terminal
@@ -147,6 +141,9 @@ func cleanupConsumedChunkFields(ck map[string]any) {
 	delete(ck, "questions")
 	delete(ck, "keywords")
 	delete(ck, "summary")
+	// The executor has already collected the image. Standalone callers may
+	// still pass its raw bytes, which must never enter the search document.
+	delete(ck, "image")
 }
 
 func mergeChunkMetadata(metadata map[string]any, ck map[string]any) map[string]any {
@@ -162,7 +159,12 @@ func mergeChunkMetadata(metadata map[string]any, ck map[string]any) map[string]a
 }
 
 func processChunkPositions(ck map[string]any) {
+	// The crop pass has consumed these even when no public positions exist.
 	poss, exists := ck["positions"]
+	if !exists {
+		poss, exists = ck["_pdf_positions"]
+	}
+	delete(ck, "_pdf_positions")
 	if !exists {
 		return
 	}
@@ -178,16 +180,24 @@ func processChunkPositions(ck map[string]any) {
 			if json.Unmarshal(data, &groups) != nil {
 				return
 			}
-			positions = nil
+			// Standard parser rows already carry absolute, one-based pages.
+			positions = make([]float64, 0, len(groups)*5)
 			for _, group := range groups {
-				if len(group) != 5 {
-					return
+				if len(group) == 5 {
+					positions = append(positions, group...)
 				}
-				positions = append(positions, group...)
 			}
+			AddPositions(ck, positions)
+			return
 		}
 	}
-	AddPositions(ck, positions)
+	// Historical flat arrays use zero-based pages. Upgrade only that shape,
+	// without mutating a slice that can also be retained by a checkpoint.
+	legacy := append([]float64(nil), positions...)
+	for i := 0; i < len(legacy); i += 5 {
+		legacy[i]++
+	}
+	AddPositions(ck, legacy)
 }
 
 // AggregateTableDocMetadata reads the original scalar cells, not tokenized text.

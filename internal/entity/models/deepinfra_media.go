@@ -1,13 +1,16 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
 	"multirag/internal/common"
 )
 
-func (d *DeepInfraModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+func (d *DeepInfraModel) TranscribeAudio(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+	api = api.withContext(ctx)
+
 	return multipartASR(d.httpClient, d.BaseURL, d.URLSuffix.ASR, name, audio, api, config)
 }
 
@@ -55,7 +58,9 @@ func deepInfraSpeechBody(name *string, text string, config *TTSConfig) (map[stri
 	return body, voice, format, nil
 }
 
-func (d *DeepInfraModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+func (d *DeepInfraModel) AudioSpeech(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+	api = api.withContext(ctx)
+
 	body, voice, format, err := deepInfraSpeechBody(name, text, config)
 	if err != nil {
 		return nil, err
@@ -63,7 +68,7 @@ func (d *DeepInfraModel) AudioSpeech(name *string, text string, api *APIConfig, 
 	if d.URLSuffix.TTS == "" {
 		return nil, fmt.Errorf("deepinfra: speech endpoint is missing")
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(d.httpClient, d.BaseURL, strings.TrimRight(d.URLSuffix.TTS, "/")+"/"+voice, local, body, "")
 	if err != nil {
@@ -80,7 +85,9 @@ func (d *DeepInfraModel) AudioSpeech(name *string, text string, api *APIConfig, 
 	return result, nil
 }
 
-func (d *DeepInfraModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+func (d *DeepInfraModel) AudioSpeechWithSender(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+	api = api.withContext(ctx)
+
 	if send == nil {
 		return fmt.Errorf("deepinfra: speech sender is required")
 	}
@@ -91,7 +98,7 @@ func (d *DeepInfraModel) AudioSpeechWithSender(name *string, text string, api *A
 	if d.URLSuffix.TTS == "" {
 		return fmt.Errorf("deepinfra: speech endpoint is missing")
 	}
-	local, cancel := modelStreamConfig(api)
+	local, cancel := modelStreamConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(d.httpClient, d.BaseURL, strings.TrimRight(d.URLSuffix.TTS, "/")+"/"+voice+"/stream", local, body, "")
 	if err != nil {

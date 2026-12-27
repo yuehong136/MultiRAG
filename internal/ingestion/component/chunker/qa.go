@@ -29,16 +29,21 @@ package chunker
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"html"
 	"regexp"
 	"strings"
 
+	"gorm.io/gorm"
+
 	"github.com/gomarkdown/markdown"
 	"github.com/gomarkdown/markdown/parser"
 
 	"multirag/internal/agent/runtime"
+	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
+	"multirag/internal/ingestion/component/tagfile"
 	"multirag/internal/tokenizer"
 )
 
@@ -78,11 +83,11 @@ func (c *QAChunkerComponent) Inputs() map[string]string { return ChunkerInputs }
 
 func (c *QAChunkerComponent) Outputs() map[string]string { return ChunkerOutputs }
 
-func (c *QAChunkerComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *QAChunkerComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	return c.invoke(ctx, inputs)
 }
 
-func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *QAChunkerComponent) invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
 	if inputs == nil {
 		return emptyOutputs(), nil
 	}
@@ -96,7 +101,7 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 	}
 
 	qPrefix, aPrefix := "问题：", "回答："
-	eng := strings.EqualFold(c.param.Lang, "english") || c.param.Lang == ""
+	eng := strings.EqualFold(c.param.Lang, "english")
 	if eng {
 		qPrefix, aPrefix = "Question: ", "Answer: "
 	}
@@ -115,10 +120,15 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 		qaPairs = extractQAJSON(upstream.JSONResult)
 	}
 
+	lang := c.param.Lang
+	if lang == "" {
+		lang = globals.GlobalOrInput(ctx, inputs, "lang", "")
+	}
+	tok := tokenizer.New(lang)
 	chunks := make([]schema.ChunkDoc, 0, len(qaPairs))
 	for _, pair := range qaPairs {
-		contentLTKS, _ := tokenizer.Tokenize(pair.Question)
-		contentSMLTKS, _ := tokenizer.FineGrainedTokenize(contentLTKS)
+		contentLTKS, _ := tok.Tokenize(pair.Question)
+		contentSMLTKS, _ := tok.FineGrainedTokenize(contentLTKS)
 		answer := rmQAPrefix(pair.Answer)
 		if isMarkdown {
 			answer = renderMarkdown(answer)
@@ -129,6 +139,8 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 			ContentLtks:       contentLTKS,
 			ContentSmLtks:     contentSMLTKS,
 		}
+		chunk.TopInt = []int{pair.RowNum}
+		chunk.Image, chunk.PDFPositions, chunk.Positions = pair.Image, pair.PDFPositions, pair.Positions
 		chunks = append(chunks, chunk)
 	}
 
@@ -141,11 +153,15 @@ func renderMarkdown(s string) string {
 }
 
 type qaPair struct {
-	Question string
-	Answer   string
+	Question     string
+	Answer       string
+	RowNum       int
+	Image        string
+	PDFPositions json.RawMessage
+	Positions    json.RawMessage
 }
 
-var rmQAPrefixRe = regexp.MustCompile(`(?i)^(问题|答案|回答|user|assistant|Q|A|Question|Answer|问|答)[ \t]*(?:[:：]|\t)[ \t]*`)
+var rmQAPrefixRe = regexp.MustCompile(`(?i)^(问题|答案|回答|user|assistant|Q|A|Question|Answer|问|答)[\t:： ]*[:：\t][\t:： ]*`)
 
 func rmQAPrefix(txt string) string {
 	return strings.TrimSpace(rmQAPrefixRe.ReplaceAllString(strings.TrimSpace(txt), ""))
@@ -172,7 +188,7 @@ func extractQATable(htmlStr string) []qaPair {
 	}
 	rows := htmlTR.FindAllStringSubmatch(htmlStr, -1)
 	pairs := make([]qaPair, 0, len(rows))
-	for _, row := range rows {
+	for i, row := range rows {
 		cells := htmlTD.FindAllStringSubmatch(row[1], -1)
 		var texts []string
 		for _, cell := range cells {
@@ -183,7 +199,7 @@ func extractQATable(htmlStr string) []qaPair {
 			}
 		}
 		if len(texts) >= 2 {
-			pairs = append(pairs, qaPair{Question: texts[0], Answer: texts[1]})
+			pairs = append(pairs, qaPair{Question: texts[0], Answer: texts[1], RowNum: i})
 		}
 	}
 	return pairs
@@ -203,17 +219,18 @@ func extractQAMarkdown(md string) []qaPair {
 	var levelStack []int
 	var answer []string
 	codeBlock := false
+	row := -1
 
 	flushAnswer := func() {
 		joined := strings.TrimSpace(strings.Join(answer, "\n"))
 		if joined != "" && len(questionStack) > 0 {
 			sumQ := strings.Join(questionStack, "\n")
-			pairs = append(pairs, qaPair{Question: sumQ, Answer: joined})
+			pairs = append(pairs, qaPair{Question: sumQ, Answer: joined, RowNum: row})
 		}
 		answer = nil
 	}
 
-	for _, line := range lines {
+	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") {
 			codeBlock = !codeBlock
@@ -230,6 +247,7 @@ func extractQAMarkdown(md string) []qaPair {
 		}
 
 		flushAnswer()
+		row = i
 		question := strings.TrimSpace(line[level:])
 
 		for len(levelStack) > 0 && level <= levelStack[len(levelStack)-1] {
@@ -247,21 +265,57 @@ func extractQAMarkdown(md string) []qaPair {
 // Text / delimiter-based QA extraction (txt, csv)
 // ---------------------------------------------------------------------------
 
-var quotedQAField = regexp.MustCompile(`"(?:[^"]|"")*"`)
-
 func extractQAText(text string) []qaPair {
+	text = strings.TrimPrefix(text, "\ufeff")
 	if text == "" {
 		return nil
 	}
-	// Embedded newlines and separators in quoted fields must not influence
-	// the delimiter vote. Read complete records, not individual lines.
-	delimiter := detectDelimiter(strings.Split(quotedQAField.ReplaceAllString(text, ""), "\n"))
+	// A quoted tab-separated file may contain valid multiline answers.
+	// A literal opening quote in plain TSV must not swallow the next pair.
+	delimiter := tagfile.Delimiter(text)
+	if delimiter == "\t" && (!strings.Contains(text, `"`) || strings.Count(text, `"`)%2 != 0) {
+		return extractQATextTab(strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n"))
+	}
+	return extractQATextCSV(text, delimiter)
+}
+
+func extractQATextTab(lines []string) []qaPair {
+	var pairs []qaPair
+	var question, answer string
+	var row int
+
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		if len(parts) != 2 {
+			if question != "" {
+				answer += "\n" + line
+			}
+			continue
+		}
+		if question != "" && answer != "" {
+			pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer), RowNum: row})
+		}
+		row = i
+		question = parts[0]
+		answer = parts[1]
+	}
+	if question != "" {
+		pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer), RowNum: row})
+	}
+	return pairs
+}
+
+func extractQATextCSV(text, delimiter string) []qaPair {
 	reader := csv.NewReader(strings.NewReader(text))
 	reader.Comma = rune(delimiter[0])
 	reader.FieldsPerRecord = -1
 	reader.LazyQuotes = true
 	var pairs []qaPair
 	var question, answer string
+	var row int
 	for {
 		start := reader.InputOffset()
 		parts, err := reader.Read()
@@ -276,48 +330,16 @@ func extractQAText(text string) []qaPair {
 			continue
 		}
 		if question != "" && answer != "" {
-			pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer)})
+			pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer), RowNum: row})
 		}
+		line, _ := reader.FieldPos(0)
+		row = line - 1
 		question, answer = parts[0], parts[1]
 	}
 	if question != "" {
-		pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer)})
+		pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer), RowNum: row})
 	}
 	return pairs
-}
-
-func detectDelimiter(lines []string) string {
-	comma, tab := 0, 0
-	for _, line := range lines {
-		if len(strings.Split(line, ",")) == 2 {
-			comma++
-		}
-		if len(strings.Split(line, "\t")) == 2 {
-			tab++
-		}
-	}
-	if tab >= comma {
-		return "\t"
-	}
-	return ","
-}
-
-func splitQA(line, delimiter string) []string {
-	if delimiter == "\t" {
-		parts := strings.Split(line, "\t")
-		if len(parts) == 2 {
-			return parts
-		}
-		return []string{line}
-	}
-	r := csv.NewReader(strings.NewReader(line))
-	r.Comma = ','
-	r.LazyQuotes = true
-	records, err := r.Read()
-	if err != nil || len(records) != 2 {
-		return []string{line}
-	}
-	return records
 }
 
 // ---------------------------------------------------------------------------
@@ -332,7 +354,10 @@ func extractQAJSON(items []schema.ChunkDoc) []qaPair {
 			continue
 		}
 		tmp := extractQAText(txt)
-		pairs = append(pairs, tmp...)
+		for _, pair := range tmp {
+			pair.Image, pair.PDFPositions, pair.Positions = item.Image, item.PDFPositions, item.Positions
+			pairs = append(pairs, pair)
+		}
 	}
 	return pairs
 }

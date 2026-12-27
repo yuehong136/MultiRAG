@@ -18,6 +18,7 @@ package chunker
 
 import (
 	"context"
+	"fmt"
 	"testing"
 )
 
@@ -28,7 +29,7 @@ func oneChunksOf(t *testing.T, inputs map[string]any) []map[string]any {
 	if err != nil {
 		t.Fatalf("NewOneChunker: %v", err)
 	}
-	out, err := comp.Invoke(context.Background(), inputs)
+	out, err := comp.Invoke(context.Background(), nil, inputs)
 	if err != nil {
 		t.Fatalf("OneChunker.Invoke: %v", err)
 	}
@@ -96,5 +97,25 @@ func TestOneChunker_JSONMultipleMerges(t *testing.T) {
 	}
 	if got := chunks[0]["image"]; got != "data:image/png;base64,BBBB" {
 		t.Errorf("image = %q, want first available media context", got)
+	}
+}
+
+func TestOneChunkerGeometryRequiresSingleSource(t *testing.T) {
+	for _, format := range []string{"json", "chunks"} {
+		source := map[string]any{"text": "slide", "image": "img", "doc_type_kwd": "image", "positions": [][]int{{2, 10, 22, 30, 44}}, "_pdf_positions": [][]int{{1, 10, 22, 30, 44}}}
+		for _, items := range [][]map[string]any{{source}, {source, {"text": "notes", "positions": [][]int{{4, 1, 2, 3, 4}}}}} {
+			rows := oneChunksOf(t, map[string]any{"name": "slides", "output_format": format, format: items})
+			if len(rows) != 1 || rows[0]["image"] != "img" {
+				t.Fatalf("%s: %#v", format, rows)
+			}
+			row := rows[0]
+			if len(items) == 1 {
+				if row["text"] != "slide" || fmt.Sprint(row["positions"]) != "[[2 10 22 30 44]]" || fmt.Sprint(row["_pdf_positions"]) != "[[1 10 22 30 44]]" {
+					t.Fatalf("single %s: %#v", format, row)
+				}
+			} else if row["text"] != "slide\nnotes" || row["positions"] != nil || row["_pdf_positions"] != nil {
+				t.Fatalf("merged %s: %#v", format, row)
+			}
+		}
 	}
 }

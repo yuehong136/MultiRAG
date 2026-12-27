@@ -170,10 +170,10 @@ type xiaomiMediaResult struct {
 // mediaCall keeps streaming synchronous: callback failure immediately closes the
 // response, and an unframed EOF cannot become successful audio/transcription.
 func (x *XiaomiModel) mediaCall(body map[string]any, api *APIConfig, stream bool, consume func(*xiaomiMediaMessage) error) error {
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(requestContext(api), api)
 	if stream {
 		cancel()
-		local, cancel = modelStreamConfig(api)
+		local, cancel = modelStreamConfig(requestContext(api), api)
 	}
 	defer cancel()
 	var active func()
@@ -267,7 +267,9 @@ func (x *XiaomiModel) mediaCall(body map[string]any, api *APIConfig, stream bool
 	return requestContext(local).Err()
 }
 
-func (x *XiaomiModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+func (x *XiaomiModel) TranscribeAudio(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+	api = api.withContext(ctx)
+
 	body, err := x.asrBody(name, audio, config)
 	if err != nil {
 		return nil, err
@@ -285,7 +287,9 @@ func (x *XiaomiModel) TranscribeAudio(name *string, audio []byte, api *APIConfig
 	}
 	return &ASRResponse{Text: text}, nil
 }
-func (x *XiaomiModel) TranscribeAudioWithSender(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage, send func(*ASRResponse) error) error {
+func (x *XiaomiModel) TranscribeAudioWithSender(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage, send func(*ASRResponse) error) error {
+	api = api.withContext(ctx)
+
 	if send == nil {
 		return fmt.Errorf("sender is required")
 	}
@@ -313,7 +317,9 @@ func (x *XiaomiModel) TranscribeAudioWithSender(name *string, audio []byte, api 
 	}
 	return nil
 }
-func (x *XiaomiModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+func (x *XiaomiModel) AudioSpeech(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+	api = api.withContext(ctx)
+
 	body, format, err := x.ttsBody(name, text, config)
 	if err != nil {
 		return nil, err
@@ -332,7 +338,9 @@ func (x *XiaomiModel) AudioSpeech(name *string, text string, api *APIConfig, con
 	}
 	return &TTSResponse{Audio: audio, Format: format}, nil
 }
-func (x *XiaomiModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+func (x *XiaomiModel) AudioSpeechWithSender(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+	api = api.withContext(ctx)
+
 	if send == nil {
 		return fmt.Errorf("sender is required")
 	}

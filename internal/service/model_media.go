@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"multirag/internal/common"
+	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	"slices"
@@ -21,7 +22,7 @@ func (m *ModelProviderService) DefaultAudioModel(ctx context.Context, userID str
 	if err != nil {
 		return nil, "", nil, err
 	}
-	return m.getModelConfigWithContext(ctx, tenantID, "", typ)
+	return m.getModelConfig(ctx, dao.DB, tenantID, "", typ)
 }
 
 func mediaContext(api *models.APIConfig) context.Context {
@@ -38,8 +39,8 @@ func mediaError(err error) (common.ErrorCode, error) {
 }
 
 // mediaModel gives the driver only SQL-selected credentials and a bounded call context.
-func (m *ModelProviderService) mediaModel(provider, instance, name, user string, typ entity.ModelType, api *models.APIConfig) (models.ModelDriver, *models.APIConfig, context.CancelFunc, common.ErrorCode, error) {
-	ctx, cancel := context.WithTimeout(mediaContext(api), 120*time.Second)
+func (m *ModelProviderService) mediaModel(parent context.Context, provider, instance, name, user string, typ entity.ModelType, api *models.APIConfig) (models.ModelDriver, *models.APIConfig, context.CancelFunc, common.ErrorCode, error) {
+	ctx, cancel := context.WithTimeout(parent, 120*time.Second)
 	if err := ctx.Err(); err != nil {
 		cancel()
 		return nil, nil, nil, common.CodeServerError, err
@@ -49,7 +50,7 @@ func (m *ModelProviderService) mediaModel(provider, instance, name, user string,
 		selection.ModelID = api.ModelID
 		selection.RegisteredModelID = api.RegisteredModelID
 	}
-	driver, resolved, code, err := m.userInferenceModel(provider, instance, name, user, typ, &selection)
+	driver, resolved, code, err := m.userInferenceModel(ctx, provider, instance, name, user, typ, &selection)
 	if err != nil {
 		cancel()
 		return nil, nil, nil, code, err
@@ -70,14 +71,14 @@ func copyASRConfig(config *models.ASRConfig) (*models.ASRConfig, error) {
 	}
 	return &result, nil
 }
-func (m *ModelProviderService) TranscribeAudio(provider, instance, name, user string, audio []byte, api *models.APIConfig, config *models.ASRConfig) (*models.ASRResponse, common.ErrorCode, error) {
+func (m *ModelProviderService) TranscribeAudio(ctx context.Context, provider, instance, name, user string, audio []byte, api *models.APIConfig, config *models.ASRConfig) (*models.ASRResponse, common.ErrorCode, error) {
 	if err := models.ValidateMediaBytes(audio); err != nil {
 		return nil, common.CodeBadRequest, err
 	}
 	if err := models.ValidateASRConfig(config); err != nil {
 		return nil, common.CodeBadRequest, err
 	}
-	driver, resolved, cancel, code, err := m.mediaModel(provider, instance, name, user, entity.ModelTypeSpeech2Text, api)
+	driver, resolved, cancel, code, err := m.mediaModel(ctx, provider, instance, name, user, entity.ModelTypeSpeech2Text, api)
 	if err != nil {
 		return nil, code, err
 	}
@@ -93,7 +94,7 @@ func (m *ModelProviderService) TranscribeAudio(provider, instance, name, user st
 	if err != nil {
 		return nil, common.CodeBadRequest, err
 	}
-	result, err := capability.TranscribeAudio(&name, audio, resolved, cfg, nil)
+	result, err := capability.TranscribeAudio(mediaContext(resolved), &name, audio, resolved, cfg, nil)
 	if err == nil {
 		err = mediaContext(resolved).Err()
 	}
@@ -106,14 +107,14 @@ func (m *ModelProviderService) TranscribeAudio(provider, instance, name, user st
 	}
 	return result, common.CodeSuccess, nil
 }
-func (m *ModelProviderService) AudioSpeech(provider, instance, name, user, text string, api *models.APIConfig, config *models.TTSConfig) (*models.TTSResponse, common.ErrorCode, error) {
+func (m *ModelProviderService) AudioSpeech(ctx context.Context, provider, instance, name, user, text string, api *models.APIConfig, config *models.TTSConfig) (*models.TTSResponse, common.ErrorCode, error) {
 	if err := models.ValidateSpeechText(text); err != nil {
 		return nil, common.CodeBadRequest, err
 	}
 	if err := models.ValidateTTSConfig(config); err != nil {
 		return nil, common.CodeBadRequest, err
 	}
-	driver, resolved, cancel, code, err := m.mediaModel(provider, instance, name, user, entity.ModelTypeTTS, api)
+	driver, resolved, cancel, code, err := m.mediaModel(ctx, provider, instance, name, user, entity.ModelTypeTTS, api)
 	if err != nil {
 		return nil, code, err
 	}
@@ -140,7 +141,7 @@ func (m *ModelProviderService) AudioSpeech(provider, instance, name, user, text 
 			return nil, common.CodeBadRequest, err
 		}
 	}
-	result, err := capability.AudioSpeech(&name, text, resolved, &cfg, nil)
+	result, err := capability.AudioSpeech(mediaContext(resolved), &name, text, resolved, &cfg, nil)
 	if err == nil {
 		err = mediaContext(resolved).Err()
 	}
@@ -156,20 +157,20 @@ func (m *ModelProviderService) AudioSpeech(provider, instance, name, user, text 
 	}
 	return result, common.CodeSuccess, nil
 }
-func (m *ModelProviderService) OCRFile(provider, instance, name, user string, content []byte, api *models.APIConfig, config *models.OCRConfig) (*models.OCRResponse, common.ErrorCode, error) {
+func (m *ModelProviderService) OCRFile(ctx context.Context, provider, instance, name, user string, content []byte, api *models.APIConfig, config *models.OCRConfig) (*models.OCRResponse, common.ErrorCode, error) {
 	if err := models.ValidateMediaBytes(content); err != nil {
 		return nil, common.CodeBadRequest, err
 	}
-	return m.ocrInput(provider, instance, name, user, content, "", api, config)
+	return m.ocrInput(ctx, provider, instance, name, user, content, "", api, config)
 }
-func (m *ModelProviderService) OCRURL(provider, instance, name, user, imageURL string, api *models.APIConfig, config *models.OCRConfig) (*models.OCRResponse, common.ErrorCode, error) {
+func (m *ModelProviderService) OCRURL(ctx context.Context, provider, instance, name, user, imageURL string, api *models.APIConfig, config *models.OCRConfig) (*models.OCRResponse, common.ErrorCode, error) {
 	if err := models.ValidateOCRURL(imageURL); err != nil {
 		return nil, common.CodeBadRequest, err
 	}
-	return m.ocrInput(provider, instance, name, user, nil, imageURL, api, config)
+	return m.ocrInput(ctx, provider, instance, name, user, nil, imageURL, api, config)
 }
-func (m *ModelProviderService) ocrInput(provider, instance, name, user string, content []byte, imageURL string, api *models.APIConfig, config *models.OCRConfig) (*models.OCRResponse, common.ErrorCode, error) {
-	driver, resolved, cancel, code, err := m.mediaModel(provider, instance, name, user, entity.ModelTypeOCR, api)
+func (m *ModelProviderService) ocrInput(ctx context.Context, provider, instance, name, user string, content []byte, imageURL string, api *models.APIConfig, config *models.OCRConfig) (*models.OCRResponse, common.ErrorCode, error) {
+	driver, resolved, cancel, code, err := m.mediaModel(ctx, provider, instance, name, user, entity.ModelTypeOCR, api)
 	if err != nil {
 		return nil, code, err
 	}
@@ -189,13 +190,13 @@ func (m *ModelProviderService) ocrInput(provider, instance, name, user string, c
 		if !ok {
 			return nil, common.CodeNotImplemented, fmt.Errorf("%w: OCR URL", models.ErrUnsupportedCapability)
 		}
-		result, err = capability.OCRURL(&name, imageURL, resolved, &cfg, nil)
+		result, err = capability.OCRURL(mediaContext(resolved), &name, imageURL, resolved, &cfg, nil)
 	} else {
 		capability, ok := driver.(models.OCRDriver)
 		if !ok {
 			return nil, common.CodeNotImplemented, fmt.Errorf("%w: OCR", models.ErrUnsupportedCapability)
 		}
-		result, err = capability.OCRFile(&name, content, resolved, &cfg, nil)
+		result, err = capability.OCRFile(mediaContext(resolved), &name, content, resolved, &cfg, nil)
 	}
 	if err == nil {
 		err = mediaContext(resolved).Err()
@@ -209,7 +210,7 @@ func (m *ModelProviderService) ocrInput(provider, instance, name, user string, c
 	}
 	return result, common.CodeSuccess, nil
 }
-func (m *ModelProviderService) TranscribeAudioStream(provider, instance, name, user string, audio []byte, api *models.APIConfig, config *models.ASRConfig, sender func(*models.ASRResponse) error) (common.ErrorCode, error) {
+func (m *ModelProviderService) TranscribeAudioStream(ctx context.Context, provider, instance, name, user string, audio []byte, api *models.APIConfig, config *models.ASRConfig, sender func(*models.ASRResponse) error) (common.ErrorCode, error) {
 	if err := models.ValidateMediaBytes(audio); err != nil {
 		return common.CodeBadRequest, err
 	}
@@ -219,7 +220,7 @@ func (m *ModelProviderService) TranscribeAudioStream(provider, instance, name, u
 	if err := models.ValidateASRConfig(config); err != nil {
 		return common.CodeBadRequest, err
 	}
-	driver, resolved, cancel, code, err := m.mediaModel(provider, instance, name, user, entity.ModelTypeSpeech2Text, api)
+	driver, resolved, cancel, code, err := m.mediaModel(ctx, provider, instance, name, user, entity.ModelTypeSpeech2Text, api)
 	if err != nil {
 		return code, err
 	}
@@ -237,7 +238,7 @@ func (m *ModelProviderService) TranscribeAudioStream(provider, instance, name, u
 	if err != nil {
 		return common.CodeBadRequest, err
 	}
-	err = capability.TranscribeAudioWithSender(&name, audio, resolved, cfg, nil, func(result *models.ASRResponse) error {
+	err = capability.TranscribeAudioWithSender(mediaContext(resolved), &name, audio, resolved, cfg, nil, func(result *models.ASRResponse) error {
 		if sendErr != nil {
 			return sendErr
 		}
@@ -270,7 +271,7 @@ func (m *ModelProviderService) TranscribeAudioStream(provider, instance, name, u
 	}
 	return common.CodeSuccess, nil
 }
-func (m *ModelProviderService) AudioSpeechStream(provider, instance, name, user, text string, api *models.APIConfig, config *models.TTSConfig, sender func(*models.TTSResponse) error) (common.ErrorCode, error) {
+func (m *ModelProviderService) AudioSpeechStream(ctx context.Context, provider, instance, name, user, text string, api *models.APIConfig, config *models.TTSConfig, sender func(*models.TTSResponse) error) (common.ErrorCode, error) {
 	if err := models.ValidateSpeechText(text); err != nil {
 		return common.CodeBadRequest, err
 	}
@@ -280,7 +281,7 @@ func (m *ModelProviderService) AudioSpeechStream(provider, instance, name, user,
 	if err := models.ValidateTTSConfig(config); err != nil {
 		return common.CodeBadRequest, err
 	}
-	driver, resolved, cancel, code, err := m.mediaModel(provider, instance, name, user, entity.ModelTypeTTS, api)
+	driver, resolved, cancel, code, err := m.mediaModel(ctx, provider, instance, name, user, entity.ModelTypeTTS, api)
 	if err != nil {
 		return code, err
 	}
@@ -308,7 +309,7 @@ func (m *ModelProviderService) AudioSpeechStream(provider, instance, name, user,
 		}
 	}
 	var sendErr error
-	err = capability.AudioSpeechWithSender(&name, text, resolved, &cfg, nil, func(result *models.TTSResponse) error {
+	err = capability.AudioSpeechWithSender(mediaContext(resolved), &name, text, resolved, &cfg, nil, func(result *models.TTSResponse) error {
 		if sendErr != nil {
 			return sendErr
 		}

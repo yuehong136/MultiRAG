@@ -78,7 +78,7 @@ func TestMemoryUpdateHTTPAndSQL(t *testing.T) {
 	previousAdmin := local.GetAdminStatus()
 	local.SetAdminStatus(0, "owned memory test")
 	t.Cleanup(func() { local.SetAdminStatus(previousAdmin.Status, previousAdmin.Reason) })
-	if err := db.AutoMigrate(&entity.Tenant{}, &entity.User{}, &entity.APIToken{}, &entity.Memory{}); err != nil {
+	if err := db.AutoMigrate(&entity.Tenant{}, &entity.User{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Memory{}, &entity.TenantLLM{}, &entity.TenantModel{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}); err != nil {
 		t.Fatal(err)
 	}
 	active, access := "1", "active-memory-session"
@@ -108,7 +108,11 @@ func TestMemoryUpdateHTTPAndSQL(t *testing.T) {
 	request := func(id, body, actor string) map[string]any {
 		t.Helper()
 		w := httptest.NewRecorder()
-		req := httptest.NewRequest("PUT", "/api/v1/memories/"+id, strings.NewReader(body))
+		method, path := "PUT", "/api/v1/memories/"+id
+		if id == "" {
+			method, path = "POST", "/api/v1/memories"
+		}
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		if actor != "" {
 			req.Header.Set("Authorization", "Bearer memory-token-"+actor)
@@ -128,7 +132,32 @@ func TestMemoryUpdateHTTPAndSQL(t *testing.T) {
 		}
 		return raw
 	}
+	maximum := strings.Repeat("x", service.MemoryNameLimit)
+	if err := db.Create(&entity.Memory{ID: "max", Name: maximum, TenantID: "memory-owner", MemoryType: dao.CalculateMemoryType([]string{"raw"}), EmbdID: "embd", LLMID: "llm", Permissions: "me", ForgettingPolicy: "FIFO", SystemPrompt: &prompt}).Error; err != nil {
+		t.Fatal(err)
+	}
 	before := snapshot()
+	for _, id := range []string{"", "filled"} {
+		for _, tc := range []struct{ name, message string }{
+			{" \t　", "cannot be empty"},
+			{strings.Repeat("界", common.AppNameLimit/3+1), "name length is"},
+			{strings.Repeat("a", service.MemoryNameLimit+1), "memory name exceeds limit"},
+			{maximum, "memory name exceeds limit"}, // automatic suffix would overflow the column
+		} {
+			body, err := json.Marshal(map[string]any{"name": tc.name, "llm_id": "llm", "embd_id": "embd", "memory_type": []string{"raw"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := request(id, string(body), "memory-owner")
+			message, _ := result["message"].(string)
+			if result["code"] != float64(common.CodeArgumentError) || !strings.Contains(message, tc.message) {
+				t.Errorf("invalid memory name for id %q: expected argument error containing %q, got %v", id, tc.message, result)
+			}
+			if snapshot() != before {
+				t.Fatal("invalid name changed memory rows")
+			}
+		}
+	}
 	for _, body := range []string{`{}`, `{"name":"memory"}`, `{"name":" memory ","permissions":" ME ","forgetting_policy":" fifo ","llm_id":"llm","embd_id":"embd","tenant_llm_id":"0","tenant_embd_id":"20","memory_type":["semantic","RAW","semantic"],"temperature":0.5,"memory_size":100,"description":"before"}`} {
 		out := request("filled", body, "memory-owner")
 		if out["code"] != float64(0) {
@@ -200,4 +229,68 @@ func TestMemoryUpdateHTTPAndSQL(t *testing.T) {
 	if out["code"] != float64(0) || snapshot() != before {
 		t.Fatal("same empty-memory config was not a no-op")
 	}
+
+	t.Run("model instance and shared defaults", func(t *testing.T) {
+		const owner = "memory-owner"
+		chat, embedding := strings.Repeat("a", 32), strings.Repeat("b", 32)
+		for _, row := range []any{
+			&entity.TenantModelProvider{ID: "models", TenantID: owner, ProviderName: "Controlled"},
+			&entity.TenantModelInstance{ID: "instance", ProviderID: "models", InstanceName: "Local"},
+			&entity.TenantModel{ID: chat, ProviderID: "models", InstanceID: "instance", ModelName: "chat", ModelType: int(entity.ModelTypeChat)},
+			&entity.TenantModel{ID: embedding, ProviderID: "models", InstanceID: "instance", ModelName: "vector", ModelType: int(entity.ModelTypeEmbedding)},
+		} {
+			if err := db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		create := request("", `{"name":"bindings","memory_type":["raw"],"llm_id":"chat@Local@Controlled","embd_id":"vector@Local@Controlled"}`, owner)
+		if create["code"] != float64(0) {
+			t.Fatal(create)
+		}
+		check := func(name, selector string, want *string) {
+			t.Helper()
+			var chatID, ref string
+			var bound *string
+			if err := readback.QueryRow("SELECT tenant_llm_id,embd_id,tenant_embd_id FROM t_ai_memories WHERE name=$1 AND tenant_id=$2", name, owner).Scan(&chatID, &ref, &bound); err != nil || chatID != chat || ref != selector || (want == nil) != (bound == nil) || want != nil && *bound != *want {
+				t.Fatalf("incorrect binding for %s: %v, %q, %q, %v", name, err, chatID, ref, bound)
+			}
+		}
+		check("bindings", "vector@Local@Controlled", &embedding)
+		const shared = "shared-vector@Builtin"
+		t.Setenv("TEI_MODEL", "shared-vector")
+		t.Setenv("COMPOSE_PROFILES", "postgres,tei-cpu")
+		t.Setenv("TEI_BASE_URL", "http://127.0.0.1:9999")
+		sharedBody := `{"name":"shared","memory_type":["raw"],"llm_id":"chat@Local@Controlled","embd_id":"shared-vector@Builtin"}`
+		before := snapshot()
+		if got := request("", sharedBody, owner); got["code"] == float64(0) || snapshot() != before {
+			t.Fatal("unassigned shared model accepted", got)
+		}
+		if err := db.Model(&entity.Tenant{}).Where("id = ?", owner).Update("embd_id", shared).Error; err != nil {
+			t.Fatal(err)
+		}
+		if got := request("", sharedBody, owner); got["code"] != float64(0) {
+			t.Fatal("owner's configured shared model unavailable", got)
+		}
+		check("shared", shared, nil)
+		var id string
+		if err := readback.QueryRow("SELECT id FROM t_ai_memories WHERE name='bindings'").Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if got := request(id, `{"embd_id":"shared-vector@Builtin"}`, owner); got["code"] != float64(0) {
+			t.Fatal(got)
+		}
+		check("bindings", shared, nil)
+		if got := request(id, `{"embd_id":"vector@Local@Controlled"}`, owner); got["code"] != float64(0) {
+			t.Fatal(got)
+		}
+		check("bindings", "vector@Local@Controlled", &embedding)
+		kind, name := "embedding", "shared-vector"
+		if err := db.Create(&entity.TenantLLM{TenantID: owner, LLMFactory: "Builtin", LLMName: &name, ModelType: &kind, Status: "0"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		before = snapshot()
+		if got := request(id, `{"embd_id":"shared-vector@Builtin"}`, owner); got["code"] == float64(0) || snapshot() != before {
+			t.Fatal("disabled shared model accepted", got)
+		}
+	})
 }

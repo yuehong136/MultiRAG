@@ -16,11 +16,15 @@ class FlowCheckpoint:
         self.key = checkpoint_key(task_id)
         self.scope = hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
         self.required = required
+        self._read_failed = False
 
     def load(self, chain: list[str]) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         try:
             raw = REDIS_CONN.REDIS.get(self.key)
         except Exception as exc:
+            # Never replace or clear an unknown boundary, even if Redis
+            # reconnects before this delivery reaches the next node.
+            self._read_failed = True
             if self.required:
                 raise ConnectionError("Dataflow checkpoint store unavailable.") from exc
             logging.warning("Dataflow checkpoint unavailable, starting at source.")
@@ -46,6 +50,8 @@ class FlowCheckpoint:
         return [], {}
 
     def save(self, path: list[str], outputs: list[dict[str, Any]], templates: dict[str, dict[str, Any]]) -> None:
+        if self._read_failed:
+            return
         # Binary images and non-JSON objects cannot be safely reconstructed.
         # Keep the last lossless boundary, never pickle a component or DSL.
         payload = {"scope": self.scope, "path": path, "outputs": outputs, "templates": templates}
@@ -60,5 +66,5 @@ class FlowCheckpoint:
         logging.warning("Dataflow checkpoint skipped, retaining previous boundary.")
 
     def clear(self) -> None:
-        if not REDIS_CONN.delete(self.key):
+        if not self._read_failed and not REDIS_CONN.delete(self.key):
             logging.warning("Dataflow checkpoint cleanup pending expiry.")

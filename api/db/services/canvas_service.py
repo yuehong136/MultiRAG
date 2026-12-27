@@ -16,14 +16,14 @@ from uuid import uuid4
 
 import tiktoken
 from anyio import CancelScope
-from sqlalchemy import Select, and_, asc, func, or_, select, update
+from sqlalchemy import Integer, Select, String, and_, asc, func, literal, or_, select, union_all, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import desc as sa_desc
 
 from agent.a2ui import validate_client_a2ui_messages
-from api.db import TenantPermission, UserTenantRole
-from api.db.db_models import AgentExecutionOrigin, API4Conversation, CanvasTemplate, Tenant, User, UserCanvas, UserCanvasVersion, UserTenant, normalize_update_data
+from api.db import VALID_CANVAS_CATEGORIES, TenantPermission, UserTenantRole
+from api.db.db_models import AgentExecutionOrigin, API4Conversation, CanvasTemplate, CompilationTemplateGroup, Tenant, User, UserCanvas, UserCanvasVersion, UserTenant, normalize_update_data
 from api.db.services.agent_execution_service import execution_context, principal_for_resource_tenant, restore_execution_snapshot, save_agent_session, snapshot_digest
 from api.db.services.api_service import API4ConversationService
 from api.db.services.common_service import CommonService
@@ -97,6 +97,7 @@ class DataFlowTemplateService(CommonService):
 
 class UserCanvasService(CommonService):
     model = UserCanvas
+    GROUP_CATEGORY = "compilation_template_group"
 
     def __init__(self):
         super().__init__(UserCanvas)
@@ -207,87 +208,108 @@ class UserCanvasService(CommonService):
         orderby: str,
         desc: bool,
         keywords: str | None,
-        canvas_category: str | None = None,
+        canvas_categories: set[str] | None = None,
         tags: str | None = None,
         canvas_type: str | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
-        """
-        根据租户ID列表获取；支持 keywords（title 模糊）；排序+分页；返回(列表, 总数)
-        """
-        fields = [
-            cls.model.id,
-            cls.model.avatar,
-            cls.model.title,
-            cls.model.description,
-            cls.model.permission,
-            cls.model.user_id.label("tenant_id"),
-            User.nickname,
-            User.avatar.label("tenant_avatar"),
-            cls.model.update_time,
-            cls.model.canvas_category,
-            cls.model.canvas_type,
-            cls.model.tags,
-        ]
-
-        base = (
-            select(*fields)
-            .select_from(cls.model)
-            .join(User, cls.model.user_id == User.id)
-            .where(
-                cls.model.user_id.in_(joined_tenant_ids),
-                or_(cls.model.permission == TenantPermission.TEAM.value, cls.model.user_id == user_id),
-            )
-        )
-
-        if keywords:
-            base = base.where(func.lower(cls.model.title).contains(keywords.lower()))
-
-        if canvas_category:
-            base = base.where(cls.model.canvas_category == canvas_category)
-
-        if canvas_type:
-            base = base.where(cls.model.canvas_type == canvas_type)
-
+        """Order the visible catalog before paging. Template bodies are fetched only by their owner in the editor."""
+        categories = canvas_categories or {*VALID_CANVAS_CATEGORIES, cls.GROUP_CATEGORY}
+        agent_categories = categories - {cls.GROUP_CATEGORY}
         tag_list = [tag.strip() for tag in (tags or "").split(",") if tag.strip()]
-        if tag_list:
-            # Older imports retain whitespace around commas. Match the whole
-            # trimmed token counted by list_tags, including any literal metacharacters.
-            base = base.where(or_(*(cls.model.tags.regexp_match(rf"(^|,)\s*{re.escape(tag)}\s*(,|$)") for tag in tag_list)))
-
-        order_col = getattr(cls.model, orderby)
-        base = base.order_by(sa_desc(order_col) if desc else asc(order_col), sa_desc(cls.model.id) if desc else asc(cls.model.id))
-
-        # total
-        total = db.execute(select(func.count()).select_from(base.subquery())).scalar_one()
-
-        # page
-        if page_number and items_per_page:
-            stmt = base.offset((page_number - 1) * items_per_page).limit(items_per_page)
-        else:
-            stmt = base
-        rows = db.execute(stmt).mappings().all()
-        agents_list = [dict(r) for r in rows]
-
-        # Get latest release time for each canvas
-        if agents_list:
-            canvas_ids = [a["id"] for a in agents_list]
-            release_stmt = (
+        branches: list[Select[Any]] = []
+        if agent_categories:
+            canvases = (
                 select(
-                    UserCanvasVersion.user_canvas_id,
-                    func.max(UserCanvasVersion.create_time).label("release_time"),
+                    cls.model.id,
+                    cls.model.avatar,
+                    cls.model.title,
+                    cls.model.description,
+                    cls.model.permission,
+                    cls.model.user_id.label("tenant_id"),
+                    User.nickname,
+                    User.avatar.label("tenant_avatar"),
+                    cls.model.create_time,
+                    cls.model.update_time,
+                    cls.model.canvas_category,
+                    cls.model.canvas_type,
+                    cls.model.tags,
+                    literal("agent").label("type"),
+                    literal(None, String).label("scope"),
+                    literal(None, Integer).label("template_count"),
                 )
+                .select_from(cls.model)
+                .join(User, cls.model.user_id == User.id)
                 .where(
-                    UserCanvasVersion.user_canvas_id.in_(canvas_ids),
-                    UserCanvasVersion.release == True,
+                    cls.model.user_id.in_(joined_tenant_ids),
+                    or_(cls.model.permission == TenantPermission.TEAM.value, cls.model.user_id == user_id),
+                    cls.model.canvas_category.in_(agent_categories),
                 )
+            )
+            if keywords:
+                canvases = canvases.where(func.lower(cls.model.title).contains(keywords.lower(), autoescape=True))
+            if canvas_type:
+                canvases = canvases.where(cls.model.canvas_type == canvas_type)
+            if tag_list:
+                # Older imports retain whitespace around commas. Match whole trimmed tokens.
+                canvases = canvases.where(or_(*(cls.model.tags.regexp_match(rf"(^|,)\s*{re.escape(tag)}\s*(,|$)") for tag in tag_list)))
+            branches.append(canvases)
+        if cls.GROUP_CATEGORY in categories and user_id in joined_tenant_ids and not canvas_type and not tag_list:
+            group = CompilationTemplateGroup
+            groups = (
+                select(
+                    group.id,
+                    literal(None, String).label("avatar"),
+                    group.name.label("title"),
+                    group.description,
+                    literal(TenantPermission.ME.value).label("permission"),
+                    group.tenant_id,
+                    User.nickname,
+                    User.avatar.label("tenant_avatar"),
+                    group.create_time,
+                    group.update_time,
+                    literal(cls.GROUP_CATEGORY).label("canvas_category"),
+                    literal(None, String).label("canvas_type"),
+                    literal("").label("tags"),
+                    literal(cls.GROUP_CATEGORY).label("type"),
+                    group.scope,
+                    func.jsonb_array_length(group.templates).label("template_count"),
+                )
+                .select_from(group)
+                .join(User, User.id == group.tenant_id)
+                .join(Tenant, Tenant.id == group.tenant_id)
+                .where(group.tenant_id == user_id, Tenant.status == "1", User.status == "1", User.is_active.is_(True))
+            )
+            if keywords:
+                groups = groups.where(func.lower(group.name).contains(keywords.lower(), autoescape=True))
+            branches.append(groups)
+        if not branches:
+            return [], 0
+
+        catalog = union_all(*branches).subquery()
+        total = db.scalar(select(func.count()).select_from(catalog)) or 0
+        direction = sa_desc if desc else asc
+        stmt = select(catalog).order_by(direction(catalog.c[orderby]).nulls_last(), direction(catalog.c.id), catalog.c.type)
+        if page_number and items_per_page:
+            stmt = stmt.offset((page_number - 1) * items_per_page).limit(items_per_page)
+        agents_list = [dict(row) for row in db.execute(stmt).mappings()]
+
+        canvas_ids = [row["id"] for row in agents_list if row["type"] == "agent"]
+        release_time_map: dict[str, int | None] = {}
+        if canvas_ids:
+            release_stmt = (
+                select(UserCanvasVersion.user_canvas_id, func.max(UserCanvasVersion.create_time).label("release_time"))
+                .where(UserCanvasVersion.user_canvas_id.in_(canvas_ids), UserCanvasVersion.release.is_(True))
                 .group_by(UserCanvasVersion.user_canvas_id)
             )
-            release_rows = db.execute(release_stmt).all()
-            release_time_map = {r.user_canvas_id: r.release_time for r in release_rows}
-
-            for agent in agents_list:
-                agent["release_time"] = release_time_map.get(agent["id"])
-
+            release_time_map = {row.user_canvas_id: row.release_time for row in db.execute(release_stmt)}
+        for row in agents_list:
+            row["user_id"] = row["tenant_id"]
+            if row["type"] == "agent":
+                row.pop("scope")
+                row.pop("template_count")
+                row["release_time"] = release_time_map.get(row["id"])
+            else:
+                row["name"] = row["title"]
         return agents_list, total
 
     TAGS_FIELD_MAX = 512
@@ -666,13 +688,20 @@ async def completion(
             canvas.globals["sys.user_id"] = ""
         if is_new_session:
             canvas.reset()
+        # A shared viewer may run the published graph, but cannot append
+        # memories as its owner, including on subsequent conversation turns.
+        canvas.memory_read_only = share_scope is not None
         return canvas
 
     # 组件 __init__ 各自开连接查模型配置（reset 还打 Redis）——整体入线程池
     canvas = await asyncio.to_thread(_build_canvas)
 
     def failure_frame(message: str) -> str:
-        return "data:" + json.dumps({"event": "error", "code": 100, "message": message, "data": {"error": message}, "session_id": session_id}, ensure_ascii=False) + "\n\n"
+        return (
+            "data:"
+            + json.dumps({"event": "error", "code": 100, "message": message, "data": {"error": message}, "session_id": session_id, "task_id": session_id, "run_id": canvas.task_id}, ensure_ascii=False)
+            + "\n\n"
+        )
 
     # A failed attempt is stored with the user's input but without a final
     # assistant message. Its executed suffix is not a queue of pending work.
@@ -688,7 +717,7 @@ async def completion(
     task_principal_id = prepared_run.caller_id if prepared_run is not None else run_context.platform_user_id if run_context is not None and run_context.principal is not None else tenant_id
     task_bound = False
     try:
-        await bind_canvas_task(db, canvas.task_id, task_principal_id, canvas_id)
+        await bind_canvas_task(db, canvas.task_id, task_principal_id, canvas_id, session_id=session_id)
         task_bound = True
         if prepared_run is not None and is_new_session:
             # Invalid Canvas construction must not leave a successful session.
@@ -793,8 +822,8 @@ async def completion(
 
         async with aclosing(canvas.run(**run_kwargs)) as run_events:
             async for ans in run_events:
-                ans["session_id"] = session_id
                 ans = normalize_agent_event(ans)
+                ans.update(session_id=session_id, task_id=session_id, run_id=canvas.task_id)
                 failure = agent_event_error(ans) or (canvas.public_error if canvas.error else None)
                 if failure:
                     await persist_failure(failure)

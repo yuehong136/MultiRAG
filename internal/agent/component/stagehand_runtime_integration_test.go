@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"gorm.io/gorm"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -78,7 +79,7 @@ func TestStagehandRuntime_LocalExtraction(t *testing.T) {
 	old := getDefaultStagehandInvoker()
 	SetDefaultStagehandInvoker(rt)
 	defer SetDefaultStagehandInvoker(old)
-	ctx := WithBrowserModelResolver(browserTestContext(t), func(context.Context, string) (BrowserModel, error) {
+	ctx := WithBrowserModelResolver(browserTestContext(t), func(context.Context, *gorm.DB, string) (BrowserModel, error) {
 		return BrowserModel{TenantID: "fixture-tenant", ModelName: "gpt-4o", APIKey: "fixture-key", BaseURL: model.URL + "/v1"}, nil
 	})
 	ctx = context.WithValue(ctx, httpExecutorKey{}, httpExecutor(func(ctx context.Context, method, target, body, typ string, headers map[string]string) (*http.Response, error) {
@@ -95,7 +96,7 @@ func TestStagehandRuntime_LocalExtraction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := node.Invoke(ctx, nil)
+	out, err := node.Invoke(ctx, nil, nil)
 	if err != nil {
 		t.Fatalf("extraction: %v; local model requests %d", err, calls.Load())
 	}

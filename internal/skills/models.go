@@ -30,7 +30,7 @@ func (m *LegacyModels) bind(ctx context.Context, tenant string, id int64, typ st
 		return row, nil, nil, fault(503, "MODEL_DRIVER_UNAVAILABLE")
 	}
 	p := m.Providers.FindProvider(row.LLMFactory)
-	if p == nil && (strings.EqualFold(row.LLMFactory, "OpenAI-API-Compatible") || strings.EqualFold(row.LLMFactory, "vllm")) {
+	if p == nil && strings.EqualFold(row.LLMFactory, "vllm") {
 		p = &models.Provider{Name: row.LLMFactory, URL: map[string]string{}, URLSuffix: models.URLSuffix{Embedding: "embeddings", Rerank: "rerank"}}
 	}
 	if p == nil {
@@ -67,7 +67,7 @@ func (m *LegacyModels) Embed(ctx context.Context, tenant string, id int64, texts
 	}
 	bound := models.NewEmbeddingModel(driver, &name, c)
 	bound.EmbeddingConfig = &models.EmbeddingConfig{Query: query}
-	data, e := bound.Embed(texts)
+	data, e := bound.Embed(ctx, texts)
 	if e != nil {
 		return nil, fault(503, "EMBEDDING_FAILED")
 	}

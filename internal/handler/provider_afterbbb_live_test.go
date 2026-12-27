@@ -56,7 +56,7 @@ func TestAfterBBBProvidersHTTPCLIAndSQL(t *testing.T) {
 	if server.GetConfig().Database.Database != "multirag_afterbbb_a" {
 		t.Fatal("unowned database")
 	}
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("initialize scratch", err)
 	}
 	pool, _ := dao.DB.DB()
@@ -146,7 +146,7 @@ func TestAfterBBBProvidersHTTPCLIAndSQL(t *testing.T) {
 	})
 	providerNames := []string{"LocalAI", "GiteeAI", "Voyage AI", "ZHIPU-AI"}
 	for pi, provider := range providerNames {
-		if code, err := svc.AddModelProvider(provider, "a-owner"); err != nil || code != 0 {
+		if code, err := svc.AddModelProvider(t.Context(), provider, "a-owner"); err != nil || code != 0 {
 			t.Fatal("register canonical provider", provider, code, err)
 		}
 		instances := []string{"one"}
@@ -381,7 +381,7 @@ func TestAfterBBBProvidersHTTPCLIAndSQL(t *testing.T) {
 	// checks mid-stream cancellation and a real stalled response).
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, code, err := svc.OCRURL("GiteeAI", "one", "HunyuanOCR", "a-owner", "https://example.com/image.png", &models.APIConfig{Context: ctx}, nil); err == nil || code == 0 {
+	if _, code, err := svc.OCRURL(ctx, "GiteeAI", "one", "HunyuanOCR", "a-owner", "https://example.com/image.png", &models.APIConfig{Context: ctx}, nil); err == nil || code == 0 {
 		t.Fatal("cancel ignored")
 	}
 	if err := os.Remove(image); err != nil {

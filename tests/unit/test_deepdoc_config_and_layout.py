@@ -1,10 +1,13 @@
+from io import BytesIO
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from PIL import Image
 
 from common import config_utils, deepdoc_config
 from common.app_config import AppConfig, AppConfigError
+from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 from deepdoc.vision import LayoutRecognizer as ExportedLayoutRecognizer
 from deepdoc.vision import layout_recognizer
 
@@ -119,3 +122,63 @@ def test_local_mode_preserves_model_fallback(monkeypatch: pytest.MonkeyPatch, do
     assert recognizer.client is None
     assert len(initialized) == (2 if download_needed else 1)
     assert downloads == (["InfiniFlow/deepdoc"] if download_needed else [])
+
+
+@pytest.mark.parametrize("recognizer_type", [ExportedLayoutRecognizer, layout_recognizer.AscendLayoutRecognizer])
+def test_mixed_figure_and_equation_crops_keep_their_page_and_region(recognizer_type: Any) -> None:
+    detections = [{"type": label, "score": 0.99, "bbox": [20, top, 100, top + 40]} for label, top in (("equation", 20), ("figure", 100), ("figure", 180), ("equation", 260))]
+    layouts = [detections, detections[:1]]
+    model = recognizer_type.__new__(recognizer_type)
+    model.garbage_layouts = ["footer", "header", "reference"]
+    if recognizer_type is layout_recognizer.AscendLayoutRecognizer:
+        model.preprocess = Mock(return_value=[{"image": i} for i in range(2)])
+        model.session = Mock()
+        model.session.infer.return_value = [None]
+        model.postprocess = Mock(side_effect=layouts)
+    else:
+        model.client = Mock()
+        model.client.predict.return_value = layouts
+    parser = RAGFlowPdfParser.__new__(RAGFlowPdfParser)
+    parser.layouter = model
+    parser.page_from = 0
+    parser.page_images = [Image.new("RGB", (120, 320), "white") for _ in range(2)]
+    parser.page_cum_height = [0, 160, 320]
+    colors = [(200, 0, 0), (0, 200, 0), (0, 0, 200), (200, 200, 0), (0, 200, 200)]
+    for index, detection in enumerate(detections):
+        parser.page_images[0].paste(colors[index], tuple(detection["bbox"]))
+    parser.page_images[1].paste(colors[-1], tuple(detections[0]["bbox"]))
+
+    def line(text: str, top: int, page: int = 1) -> dict[str, Any]:
+        return {"text": text, "x0": 15, "x1": 45, "top": top, "bottom": top + 6, "page_number": page}
+
+    # A caption supplies display text for a region with no OCR tokens inside.
+    parser.boxes = [
+        [line("Fig. 1", 31), line("upper", 51), line("lower", 62), line("Fig. 2", 111), line("a=b", 132)],
+        [line("Fig. 3", 31, 2)],
+    ]
+    parser._layouts_rec(2)
+    figures = [(box["page_number"], box["layoutno"], box["text"]) for box in parser.boxes if box["layout_type"] == "figure"]
+    assert sorted(figures) == [
+        (1, "equation-0", ""),
+        (1, "equation-1", "a=b"),
+        (1, "figure-0", "lower"),
+        (1, "figure-0", "upper"),
+        (1, "figure-1", ""),
+        (2, "equation-0", ""),
+    ]
+    assert [page[0]["page_number"] for page in parser.page_layout] == [0, 1]
+    crops = parser._extract_table_figure(need_image=True, ZM=2, return_html=False, need_position=True)
+    assert len(crops) == 5
+    by_content = {}
+    for (image, text), pos in crops:
+        encoded = BytesIO()
+        image.save(encoded, format="PNG")
+        with Image.open(encoded) as restored:
+            by_content[text[0].strip()] = (restored.getpixel((2, 2)), pos[0][0])
+    assert by_content == {
+        "Fig. 1": (colors[0], 0),
+        "upper\nlower": (colors[1], 0),
+        "Fig. 2": (colors[2], 0),
+        "a=b": (colors[3], 0),
+        "Fig. 3": (colors[4], 1),
+    }

@@ -118,7 +118,7 @@ func TestArXiv_InvokeSendsOnlyQueryAndFormatsPythonFields(t *testing.T) {
 	}), 7, "relevance"), nil)
 
 	state := runtime.NewCanvasState("article", "turn")
-	out, err := component.Invoke(runtime.WithState(t.Context(), state), map[string]any{"query": "  retrieval augmented generation  "})
+	out, err := component.Invoke(runtime.WithState(t.Context(), state), nil, map[string]any{"query": "  retrieval augmented generation  "})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestArXiv_InvokeEmptyQueryReturnsEmptyPayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newArxivComponent: %v", err)
 	}
-	out, err := c.Invoke(context.Background(), map[string]any{"query": "  "})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{"query": "  "})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}

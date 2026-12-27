@@ -303,7 +303,7 @@ func (s *DocumentService) InsertDocument(ctx context.Context, kb *entity.Knowled
 		if err := coresvc.HasKBTeamPermission(tx, &current, doc.CreatedBy); err != nil {
 			return err
 		}
-		names, err := s.documentDAO.ListNamesByKbID(tx, current.ID)
+		names, err := s.documentDAO.ListNamesByKbID(ctx, tx, current.ID)
 		if err != nil {
 			return err
 		}
@@ -364,7 +364,7 @@ func (s *DocumentService) InsertDocument(ctx context.Context, kb *entity.Knowled
 		if err != nil {
 			return err
 		}
-		if err := s.addFileFromKB(tx, doc, folder.ID, current.TenantID); err != nil {
+		if err := s.addFileFromKB(ctx, tx, doc, folder.ID, current.TenantID); err != nil {
 			return err
 		}
 		updated := tx.Model(&entity.Knowledgebase{}).Where("id=?", current.ID).Update("doc_num", gorm.Expr("doc_num + 1"))
@@ -462,12 +462,12 @@ func (s *DocumentService) newAFileFromKB(tx *gorm.DB, tenantID, name, parentID s
 	return &folder, tx.Create(&folder).Error
 }
 
-func (s *DocumentService) addFileFromKB(tx *gorm.DB, doc *entity.Document, kbFolderID, tenantID string) error {
+func (s *DocumentService) addFileFromKB(ctx context.Context, tx *gorm.DB, doc *entity.Document, kbFolderID, tenantID string) error {
 	file := entity.File{ID: utility.GenerateToken(), ParentID: kbFolderID, TenantID: tenantID, CreatedBy: doc.CreatedBy, Name: *doc.Name, Type: doc.Type, Size: doc.Size, Location: doc.Location, SourceType: string(entity.FileSourceKnowledgebase)}
-	if err := tx.Create(&file).Error; err != nil {
+	if err := tx.WithContext(ctx).Create(&file).Error; err != nil {
 		return err
 	}
-	return dao.NewFile2DocumentDAO().CreateInTransaction(tx, &entity.File2Document{ID: utility.GenerateToken(), FileID: &file.ID, DocumentID: &doc.ID})
+	return dao.NewFile2DocumentDAO().CreateInTransaction(ctx, tx, &entity.File2Document{ID: utility.GenerateToken(), FileID: &file.ID, DocumentID: &doc.ID})
 }
 
 // GetThumbnails returns SQL-registered thumbnails after fresh active membership checks.
@@ -480,7 +480,7 @@ func (s *DocumentService) GetThumbnails(ctx context.Context, userID string, ids 
 			return nil, ErrInvalidImage
 		}
 	}
-	documents, err := s.documentDAO.GetByIDsAndTenantIDs(ctx, ids, userID, coresvc.SharedReaderTenant(ctx))
+	documents, err := s.documentDAO.GetByIDsAndTenantIDs(ctx, s.db, ids, userID, coresvc.SharedReaderTenant(ctx))
 	if err != nil {
 		return nil, err
 	}

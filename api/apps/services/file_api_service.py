@@ -208,7 +208,7 @@ def get_parent_folder(db: Session, file_id: str, user_id: str) -> tuple[bool, An
         return False, "Folder not found!"
 
     if not user_id or not check_file_team_permission(db, file, user_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     parent_folder = FileService.get_parent_folder(db, file_id)
     return True, {"parent_folder": parent_folder.to_dict()}
@@ -223,7 +223,7 @@ def get_all_parent_folders(db: Session, file_id: str, user_id: str) -> tuple[boo
         return False, "Folder not found!"
 
     if not user_id or not check_file_team_permission(db, file, user_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     parent_folders = FileService.get_all_parent_folders(db, file_id)
     return True, {"parent_folders": [pf.to_dict() for pf in parent_folders]}
@@ -414,7 +414,7 @@ def move_files(db: Session, uid: str, src_file_ids: list[str], dest_file_id: str
         if not file.tenant_id:
             return False, "Tenant not found!"
         if not check_file_team_permission(db, file, uid):
-            return False, "No authorization."
+            return False, "no authorization"
 
     dest_folder = None
     if dest_file_id:
@@ -551,5 +551,5 @@ def get_file_content(db: Session, uid: str, file_id: str) -> tuple[bool, Any]:
     if not file:
         return False, "Document not found!"
     if not check_file_team_permission(db, file, uid):
-        return False, "No authorization."
+        return False, "no authorization"
     return True, file

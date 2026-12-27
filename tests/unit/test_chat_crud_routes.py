@@ -69,7 +69,7 @@ def test_chat_get_denies_non_member(client: Any, monkeypatch: Any) -> None:
     body = client.get("/api/v1/chats/chat-1").json()
 
     assert body["code"] == int(RetCode.AUTHENTICATION_ERROR)
-    assert body["message"] == "No authorization."
+    assert body["message"] == "no authorization"
     assert body["data"] is False
     _assert_sync_facade(records)
 
@@ -165,12 +165,12 @@ def test_all_chat_routes_have_pure_async_dependency_tree(client: Any, route_depe
 def test_chat_name_errors_and_byte_limit(client: Any) -> None:
     normalize = _route_module()._normalize_name
     assert normalize(None, required=False) == (None, None)
-    assert normalize(None, required=True) == (None, "`name` is required.")
-    assert normalize("  ", required=True) == (None, "`name` is required.")
-    assert normalize("  ", required=False) == (None, "`name` cannot be empty.")
-    assert normalize(3, required=False) == (None, "Chat name must be a string.")
+    assert normalize(None, required=True) == (None, "`name` is required")
+    assert normalize("  ", required=True) == (None, "`name` is required")
+    assert normalize("  ", required=False) == (None, "`name` cannot be empty")
+    assert normalize(3, required=False) == (None, "chat name must be a string")
     assert normalize(" 名" + "名" * 84 + " ", required=True) == ("名" * 85, None)
-    assert normalize("名" * 86, required=True) == (None, "Chat name length is 258 which is larger than 255.")
+    assert normalize("名" * 86, required=True) == (None, "chat name length is 258 which is larger than 255")
 
 
 def test_chat_retrieval_settings_keep_zero_and_reject_ambiguous_types(client: Any) -> None:

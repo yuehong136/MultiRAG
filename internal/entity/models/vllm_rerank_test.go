@@ -40,7 +40,7 @@ func TestVLLMRerankStrictHTTPContract(t *testing.T) {
 				if auth {
 					api.APIKey = &key
 				}
-				r, err := d.Rerank(&name, "query", []string{"one", "two"}, api, config, nil)
+				r, err := d.Rerank(t.Context(), &name, "query", []string{"one", "two"}, api, config, nil)
 				if err != nil || len(r.Data) != top || r.Data[0].Index != 1 {
 					t.Fatal(r, err)
 				}
@@ -53,7 +53,7 @@ func TestVLLMRerankStrictHTTPContract(t *testing.T) {
 	for _, raw := range []string{`{}`, `{"results":[]}`, `{"results":[{"index":0,"relevance_score":1}]}`, `{"results":[{"index":0,"relevance_score":0},{"index":0,"relevance_score":1}]}`, `{"results":[{"index":-1,"relevance_score":0},{"index":1,"relevance_score":1}]}`, `{"results":[{"index":2,"relevance_score":0},{"index":1,"relevance_score":1}]}`, `{"results":[{"index":0,"relevance_score":null},{"index":1,"relevance_score":1}]}`, `{"results":[{"index":null,"relevance_score":0},{"index":1,"relevance_score":1}]}`, `{"results":[{"index":0},{"index":1,"relevance_score":1}]}`, `{"results":[{"index":0,"relevance_score":NaN}]}`, `{"results":[{"index":0,"relevance_score":1e999}]}`, `{"error":"private-body"}`} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, raw) }))
 		d := NewVLLMModel(map[string]string{"default": srv.URL}, URLSuffix{Rerank: "rerank"})
-		if _, err := d.Rerank(&name, "q", []string{"a", "b"}, nil, nil, nil); err == nil || strings.Contains(err.Error(), "private-body") {
+		if _, err := d.Rerank(t.Context(), &name, "q", []string{"a", "b"}, nil, nil, nil); err == nil || strings.Contains(err.Error(), "private-body") {
 			t.Fatal("invalid result accepted/leaked", raw, err)
 		}
 		srv.Close()
@@ -70,24 +70,24 @@ func TestVLLMRerankPreflightAndCancellation(t *testing.T) {
 	}))
 	defer srv.Close()
 	d := NewVLLMModel(map[string]string{"default": srv.URL}, URLSuffix{Rerank: "rerank"})
-	if r, err := d.Rerank(nil, "q", nil, nil, nil, nil); err != nil || len(r.Data) != 0 {
+	if r, err := d.Rerank(t.Context(), nil, "q", nil, nil, nil, nil); err != nil || len(r.Data) != 0 {
 		t.Fatal(r, err)
 	}
-	if _, err := d.Rerank(&name, "q", []string{"a"}, nil, &RerankConfig{TopN: -1}, nil); err == nil {
+	if _, err := d.Rerank(t.Context(), &name, "q", []string{"a"}, nil, &RerankConfig{TopN: -1}, nil); err == nil {
 		t.Fatal("negative TopN accepted")
 	}
-	if _, err := d.Rerank(nil, "q", []string{"a"}, nil, nil, nil); err == nil {
+	if _, err := d.Rerank(t.Context(), nil, "q", []string{"a"}, nil, nil, nil); err == nil {
 		t.Fatal("missing model accepted")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := d.Rerank(&name, "q", []string{"a"}, &APIConfig{Context: ctx}, nil, nil); err == nil {
+	if _, err := d.Rerank(ctx, &name, "q", []string{"a"}, &APIConfig{Context: ctx}, nil, nil); err == nil {
 		t.Fatal("cancellation lost")
 	}
 	if calls != 0 {
 		t.Fatal("preflight called provider")
 	}
-	if _, err := d.Rerank(&name, "q", []string{"a"}, nil, nil, nil); err == nil || strings.Contains(err.Error(), "private-body") {
+	if _, err := d.Rerank(t.Context(), &name, "q", []string{"a"}, nil, nil, nil); err == nil || strings.Contains(err.Error(), "private-body") {
 		t.Fatal("HTTP error lost/leaked", err)
 	}
 }

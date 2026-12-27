@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -12,7 +13,9 @@ import (
 
 // Rerank uses the bge pair-list prediction schema. Scores are raw similarities,
 // not probabilities. Every score retains its original document index.
-func (r *ReplicateModel) Rerank(name *string, query string, documents []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (r *ReplicateModel) Rerank(ctx context.Context, name *string, query string, documents []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	api = api.withContext(ctx)
+
 	top, err := RerankTopN(len(documents), config)
 	if err != nil {
 		return nil, err
@@ -23,7 +26,7 @@ func (r *ReplicateModel) Rerank(name *string, query string, documents []string, 
 	if name == nil {
 		return nil, fmt.Errorf("replicate: rerank model required")
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	endpoint, version, err := r.predictionEndpoint(*name, local)
 	if err != nil {

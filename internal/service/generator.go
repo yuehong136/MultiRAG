@@ -181,7 +181,7 @@ func chatWithContext(ctx context.Context, model *modelModule.ChatModel, messages
 	}
 	api.Context = ctx
 	local.APIConfig = &api
-	return local.ChatWithMessages(messages, nil, nil)
+	return local.ChatWithMessages(ctx, messages, nil, nil)
 }
 
 // fullQuestionTmpl mirrors the Python Jinja2 template
@@ -310,7 +310,7 @@ func FullQuestion(
 		{Role: "system", Content: system},
 		{Role: "user", Content: "Output: "},
 	}
-	resp, err := chatModel.ModelDriver.ChatWithMessages(
+	resp, err := chatModel.ModelDriver.ChatWithMessages(ctx,
 		modelName, msgs, chatModel.APIConfig, nil, nil,
 	)
 	if err != nil {

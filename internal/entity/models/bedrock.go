@@ -308,12 +308,14 @@ func validBedrockStop(reason string) error {
 	}
 	return fmt.Errorf("bedrock: missing, failed or unsupported stop reason")
 }
-func (b *BedrockModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (b *BedrockModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	api = api.withContext(ctx)
+
 	body, err := bedrockChatBody(name, messages, config)
 	if err != nil {
 		return nil, err
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := b.request(local, name, bedrockSuffix(b.URLSuffix.Chat, "converse"), body, false, false)
 	if err != nil {
@@ -363,8 +365,8 @@ func (b *BedrockModel) ChatWithMessages(name string, messages []Message, api *AP
 	}
 	return result, nil
 }
-func (b *BedrockModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(api)
+func (b *BedrockModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := b.request(local, "", bedrockSuffix(b.URLSuffix.Models, "foundation-models"), nil, false, true)
 	if err != nil {
@@ -397,6 +399,10 @@ func (b *BedrockModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 	}
 	return ParseListModel(api, b.Name(), names, nil)
 }
-func (b *BedrockModel) CheckConnection(api *APIConfig) error { _, err := b.ListModels(api); return err }
+func (b *BedrockModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+	_, err := b.ListModels(ctx, api)
+	return err
+}
 
 var _ ModelDriver = (*BedrockModel)(nil)

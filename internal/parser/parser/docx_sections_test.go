@@ -2,6 +2,7 @@ package parser
 
 import (
 	"encoding/base64"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -34,7 +35,7 @@ func TestDOCXSectionsPreserveOrderAndMetadata(t *testing.T) {
  <w:tbl/><w:p><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:r><w:t>Next</w:t></w:r></w:p>
  <w:p><w:r><a:blip r:embed="bad"/><a:blip r:embed="ext"/><a:blip r:embed="miss"/><a:blip r:link="fig"/></w:r></w:p>`)
 	p.ConfigureFromSetup(map[string]any{"output_format": "json"})
-	res := p.ParseWithResult("report.docx", data)
+	res := p.ParseWithResult(t.Context(), "report.docx", data)
 	if res.Err != nil || res.OutputFormat != "json" || res.Markdown != "" || res.Office == nil || res.File["name"] != "report.docx" || res.File["backend"] != Builtin {
 		t.Fatalf("parse result %+v", res)
 	}
@@ -62,7 +63,7 @@ func TestDOCXSectionsPreserveOrderAndMetadata(t *testing.T) {
 		t.Fatalf("figures: %v", figures)
 	}
 	p.ConfigureFromSetup(map[string]any{"output_format": "json", "flatten_media_to_text": true})
-	flat := p.ParseWithResult("report.docx", data)
+	flat := p.ParseWithResult(t.Context(), "report.docx", data)
 	if flat.Err != nil || len(flat.JSON) != len(want) {
 		t.Fatalf("flattened: %+v", flat)
 	}
@@ -72,7 +73,7 @@ func TestDOCXSectionsPreserveOrderAndMetadata(t *testing.T) {
 		}
 	}
 	p.ConfigureFromSetup(map[string]any{"output_format": "markdown"})
-	md := p.ParseWithResult("report.docx", data)
+	md := p.ParseWithResult(t.Context(), "report.docx", data)
 	if md.Err != nil || md.OutputFormat != "markdown" || len(md.JSON) != 0 || !strings.Contains(md.Markdown, "Intro") || len(md.File["figures"].([]map[string]any)) != 3 {
 		t.Fatalf("markdown: %+v", md)
 	}
@@ -82,7 +83,7 @@ func TestDOCXSectionsEmptyInvalidAndLimits(t *testing.T) {
 	p := NewDOCXParser()
 	p.libType = Builtin
 	p.ConfigureFromSetup(map[string]any{"output_format": "JSON"})
-	blank := p.ParseWithResult("empty.docx", docxBodyFixture(t, "<w:p/>"))
+	blank := p.ParseWithResult(t.Context(), "empty.docx", docxBodyFixture(t, "<w:p/>"))
 	if blank.Err != nil || len(blank.JSON) != 1 || blank.JSON[0]["text"] != "" || blank.JSON[0]["doc_type_kwd"] != "text" {
 		t.Fatalf("blank: %+v", blank)
 	}
@@ -91,7 +92,7 @@ func TestDOCXSectionsEmptyInvalidAndLimits(t *testing.T) {
 		officeFixture(t, map[string]string{"word/document.xml": "<document/>"}),
 		officeFixture(t, map[string]string{"word/document.xml": "<document><body/></document>", "word/_rels/document.xml.rels": "<bad>"}),
 	} {
-		got := p.ParseWithResult("broken.docx", data)
+		got := p.ParseWithResult(t.Context(), "broken.docx", data)
 		if got.Err == nil || len(got.JSON) != 0 || got.OutputFormat != "" {
 			t.Errorf("partial invalid document: %+v", got)
 		}
@@ -104,6 +105,55 @@ func TestDOCXSectionsEmptyInvalidAndLimits(t *testing.T) {
 		a.outputRemaining = 3
 		if out, err := p.readBody(a, map[string]string{"fig": "word/media/figure.png"}); err == nil || out != nil {
 			t.Fatalf("exceeded output budget %q: %+v %v", body, out, err)
+		}
+	}
+}
+
+func TestDOCXListParagraphsAndTextBoxInReadingOrder(t *testing.T) {
+	p := NewDOCXParser()
+	p.libType = Builtin
+	p.ConfigureFromSetup(map[string]any{"output_format": "json"})
+	run := func(s string) string { return "<w:r><w:t>" + s + "</w:t></w:r>" }
+	para := func(s string) string { return "<w:p>" + run(s) + "</w:p>" }
+	number := func(s string) string {
+		return "<w:p><w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr>" + run(s) + run(" item") + "</w:p>"
+	}
+	box := func(s string) string {
+		return "<w:txbxContent>" + para(s) + para("  ") + para("Line 2") + "</w:txbxContent>"
+	}
+	data := docxBodyFixture(t, para("Before")+number("First")+number("Second")+number("Third")+
+		"<w:p>"+run("Before box")+"<mc:AlternateContent><mc:Choice>"+box("Line 1")+"</mc:Choice><mc:Fallback>"+box("Duplicate")+"</mc:Fallback></mc:AlternateContent>"+run("After box")+"</w:p>"+para("End"))
+	result := p.ParseWithResult(t.Context(), "list.docx", data)
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	var texts []string
+	for _, item := range result.JSON {
+		texts = append(texts, item["text"].(string))
+	}
+	want := []string{"Before", "First item", "Second item", "Third item", "Before box", "Line 1\nLine 2", "After box", "End"}
+	if !slices.Equal(texts, want) {
+		t.Fatalf("got %q, want %q", texts, want)
+	}
+}
+
+func TestDOCXFigureContextStopsAtAdjacentImages(t *testing.T) {
+	p := NewDOCXParser()
+	p.libType = Builtin
+	before := strings.Repeat("甲", 600)
+	after := strings.Repeat("乙", 600)
+	data := docxBodyFixture(t, `<w:p><w:r><w:t>Previous</w:t></w:r></w:p><w:p><w:r><w:t>`+before+`</w:t></w:r></w:p>
+ <w:p><w:r><a:blip r:embed="fig"/><a:blip r:embed="abs"/></w:r></w:p>
+ <w:p><w:r><w:t>`+after+`</w:t></w:r></w:p>`)
+	for _, format := range []string{"json", "markdown"} {
+		p.ConfigureFromSetup(map[string]any{"output_format": format})
+		r := p.ParseWithResult(t.Context(), "doc.docx", data)
+		if r.Err != nil {
+			t.Fatal(r.Err)
+		}
+		figs := r.File["figures"].([]map[string]any)
+		if len(figs) != 2 || figs[0]["context_above"] != strings.Repeat("甲", 512) || figs[0]["context_below"] != "" || figs[1]["context_above"] != "" || figs[1]["context_below"] != strings.Repeat("乙", 512) || figs[0]["marker"] != before || figs[1]["marker"] != before {
+			t.Errorf("%s: check adjacent boundaries and 512 character captions", format)
 		}
 	}
 }

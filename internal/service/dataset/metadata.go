@@ -98,7 +98,7 @@ func (s *DatasetService) FlattenMetadata(ctx context.Context, ids []string, user
 			return nil, common.CodeDataError, fmt.Errorf("distinct valid dataset IDs are required")
 		}
 		seen[id] = true
-		kb, err := s.kbDAO.GetReadableByID(ctx, id, userID)
+		kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, id, userID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, common.CodeForbidden, coresvc.ErrDatasetAccessDenied
 		}

@@ -83,8 +83,8 @@ type TenantInfoResponse struct {
 }
 
 // GetTenantInfo get tenant information for the current user (owner tenant)
-func (s *TenantService) GetTenantInfo(userID string) (*TenantInfoResponse, error) {
-	tenantInfos, err := s.tenantDAO.GetInfoByUserID(userID)
+func (s *TenantService) GetTenantInfo(ctx context.Context, userID string) (*TenantInfoResponse, error) {
+	tenantInfos, err := s.tenantDAO.GetInfoByUserID(ctx, dao.DB, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -151,16 +151,16 @@ func NewTenantLLMService() *TenantLLMService {
 // Returns:
 //   - *entity.TenantLLM: the tenant LLM record if found, nil otherwise
 //   - error: an error if the query fails, nil otherwise
-func (s *TenantLLMService) GetAPIKey(tenantID, modelName string) (*entity.TenantLLM, error) {
+func (s *TenantLLMService) GetAPIKey(ctx context.Context, tenantID, modelName string) (*entity.TenantLLM, error) {
 	modelName, factory := s.SplitModelNameAndFactory(modelName)
 
 	var tenantLLM *entity.TenantLLM
 	var err error
 
 	if factory == "" {
-		tenantLLM, err = s.tenantLLMDAO.GetByTenantIDAndLLMName(tenantID, modelName)
+		tenantLLM, err = s.tenantLLMDAO.GetByTenantIDAndLLMName(ctx, dao.DB, tenantID, modelName)
 	} else {
-		tenantLLM, err = s.tenantLLMDAO.GetByTenantIDLLMNameAndFactory(tenantID, modelName, factory)
+		tenantLLM, err = s.tenantLLMDAO.GetByTenantIDLLMNameAndFactory(ctx, dao.DB, tenantID, modelName, factory)
 	}
 
 	if err != nil {
@@ -199,7 +199,7 @@ func (s *TenantLLMService) SplitModelNameAndFactory(modelName string) (string, s
 //
 // Returns:
 //   - map[string]interface{}: the updated parameters map (same as input, modified in place)
-func (s *TenantLLMService) EnsureTenantModelIDForParams(tenantID string, params map[string]interface{}) map[string]interface{} {
+func (s *TenantLLMService) EnsureTenantModelIDForParams(ctx context.Context, tenantID string, params map[string]interface{}) map[string]interface{} {
 	paramKeys := []string{"llm_id", "embd_id", "asr_id", "img2txt_id", "rerank_id", "tts_id"}
 
 	for _, key := range paramKeys {
@@ -212,7 +212,7 @@ func (s *TenantLLMService) EnsureTenantModelIDForParams(tenantID string, params 
 					continue
 				}
 
-				tenantLLM, err := s.GetAPIKey(tenantID, modelName)
+				tenantLLM, err := s.GetAPIKey(ctx, tenantID, modelName)
 				if err == nil && tenantLLM != nil {
 					params[tenantKey] = tenantLLM.ID
 				} else {
@@ -226,8 +226,8 @@ func (s *TenantLLMService) EnsureTenantModelIDForParams(tenantID string, params 
 }
 
 // GetTenantList get tenant list for a user
-func (s *TenantService) GetTenantList(userID string) ([]*TenantListItem, error) {
-	tenants, err := s.userTenantDAO.GetTenantsByUserID(userID)
+func (s *TenantService) GetTenantList(ctx context.Context, userID string) ([]*TenantListItem, error) {
+	tenants, err := s.userTenantDAO.GetTenantsByUserID(ctx, dao.DB, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +292,7 @@ func (s *TenantService) InsertMetadataFromFile(ctx context.Context, tenantID str
 		if strings.TrimSpace(kbID) == "" || strings.TrimSpace(docID) == "" {
 			return nil, common.CodeDataError, fmt.Errorf("metadata identities are required")
 		}
-		kb, err := dao.NewKnowledgebaseDAO().GetReadableByID(ctx, kbID, tenantID)
+		kb, err := dao.NewKnowledgebaseDAO().GetReadableByID(ctx, dao.DB, kbID, tenantID)
 		if err != nil || kb.TenantID != tenantID {
 			return nil, common.CodeForbidden, fmt.Errorf("metadata dataset must belong to tenant")
 		}
@@ -323,8 +323,8 @@ type ModelItem struct {
 }
 
 // GetDefaultModelName returns the stored reference unchanged, or empty when unset.
-func (s *TenantService) GetDefaultModelName(tenantID string, modelType entity.ModelType) (string, error) {
-	tenant, err := s.tenantDAO.GetByID(tenantID)
+func (s *TenantService) GetDefaultModelName(ctx context.Context, tenantID string, modelType entity.ModelType) (string, error) {
+	tenant, err := s.tenantDAO.GetByID(ctx, dao.DB, tenantID)
 	if err != nil {
 		return "", err
 	}
@@ -359,7 +359,7 @@ func tenantDefaultModelName(tenant *entity.Tenant, modelType entity.ModelType) (
 }
 
 // GetModelInfo parses and validates a stored tenant default-model identifier.
-func (s *TenantService) GetModelInfo(tenantID, defaultModel, modelType string) (*string, *string, *string, bool, error) {
+func (s *TenantService) GetModelInfo(ctx context.Context, tenantID, defaultModel, modelType string) (*string, *string, *string, bool, error) {
 	typ, err := normalizeCustomModelType(modelType)
 	if err != nil {
 		return nil, nil, nil, false, err
@@ -370,7 +370,7 @@ func (s *TenantService) GetModelInfo(tenantID, defaultModel, modelType string) (
 	} else if err != nil {
 		return nil, nil, nil, false, err
 	}
-	_, _, _, err = s.tenantModels().getModelConfig(tenantID, defaultModel, typ)
+	_, _, _, err = s.tenantModels().getModelConfig(ctx, dao.DB, tenantID, defaultModel, typ)
 	if errors.Is(err, errModelDisabled) || errors.Is(err, errModelInstanceDisabled) {
 		return &provider, &instance, &name, false, nil
 	}
@@ -381,8 +381,8 @@ func (s *TenantService) GetModelInfo(tenantID, defaultModel, modelType string) (
 }
 
 // ListTenantDefaultModels lists the valid default models of the user's owned tenant.
-func (s *TenantService) ListTenantDefaultModels(userID string) ([]ModelItem, error) {
-	tenantInfos, err := s.tenantDAO.GetInfoByUserID(userID)
+func (s *TenantService) ListTenantDefaultModels(ctx context.Context, userID string) ([]ModelItem, error) {
+	tenantInfos, err := s.tenantDAO.GetInfoByUserID(ctx, dao.DB, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -396,7 +396,7 @@ func (s *TenantService) ListTenantDefaultModels(userID string) ([]ModelItem, err
 		if defaultModel == "" {
 			return
 		}
-		provider, instance, name, enabled, modelErr := s.GetModelInfo(ownedTenant.TenantID, defaultModel, lookupType)
+		provider, instance, name, enabled, modelErr := s.GetModelInfo(ctx, ownedTenant.TenantID, defaultModel, lookupType)
 		if modelErr == nil {
 			result = append(result, ModelItem{
 				ModelProvider: provider,
@@ -450,7 +450,7 @@ func (s *TenantService) AvailableBuiltinEmbedding(ctx context.Context, userID st
 }
 
 // SetTenantDefaultModels validates and stores one default model selection.
-func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInstance, modelName, modelType, modelID string) error {
+func (s *TenantService) SetTenantDefaultModels(ctx context.Context, userID, modelProvider, modelInstance, modelName, modelType, modelID string) error {
 	typ, err := normalizeCustomModelType(modelType)
 	if err != nil {
 		return err
@@ -471,7 +471,7 @@ func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInsta
 	if modelID != "" && !models.IsRegisteredModelID(modelID) {
 		return fmt.Errorf("invalid registered model ID")
 	}
-	return dao.DB.Transaction(func(tx *gorm.DB) error {
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		lock := clause.Locking{Strength: "UPDATE"}
 		var owner entity.UserTenant
 		if err := tx.Clauses(lock).Where("user_id = ? AND role = ? AND status = ?", userID, "owner", "1").Take(&owner).Error; err != nil {
@@ -491,19 +491,32 @@ func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInsta
 			return tx.Model(&tenant).Updates(map[string]any{"embd_id": modelName + "@Builtin", "tenant_embd_id": nil}).Error
 		}
 		if modelID == "" && (modelProvider != "" || modelInstance != "" || modelName != "") {
-			_, _, config, err := s.tenantModels().getModelConfig(tenant.ID, modelName+"@"+modelInstance+"@"+modelProvider, typ)
-			if err != nil {
+			// A catalog entry can supply metadata for inference, but does not
+			// authorize a default. Resolve the registration under the owner lock.
+			var provider entity.TenantModelProvider
+			if err := dao.LookupTenantProvider(tx, tenant.ID, modelProvider, &provider); err != nil {
 				return err
 			}
-			if config != nil {
-				modelID = config.RegisteredModelID
+			var instance entity.TenantModelInstance
+			if err := dao.LookupModelInstance(tx, provider.ID, modelInstance, &instance); err != nil {
+				return err
 			}
+			var matches []string
+			if err := tx.Model(&entity.TenantModel{}).Where("provider_id = ? AND instance_id = ? AND model_name = ?", provider.ID, instance.ID, modelName).
+				Limit(2).Pluck("id", &matches).Error; err != nil {
+				return err
+			}
+			if len(matches) != 1 || matches[0] == "" {
+				return fmt.Errorf("model registration unavailable")
+			}
+			modelID = matches[0]
+			modelInstance = instance.InstanceName
 		}
 		if modelID != "" {
 			if err := s.tenantModels().repairMissingModelTypes(tx, tenant.ID, "", modelID); err != nil {
 				return err
 			}
-			stored, instance, provider, err := getModelInstanceAndProviderByID(tx.Clauses(clause.Locking{Strength: "SHARE"}), tenant.ID, modelID, typ)
+			stored, instance, provider, err := getModelInstanceAndProviderByID(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), tenant.ID, modelID, typ)
 			if err != nil {
 				return err
 			}
@@ -550,7 +563,7 @@ func (s *TenantService) SetTenantDefaultModels(userID, modelProvider, modelInsta
 			updates[column] = nil
 		}
 		updates["tenant_"+column] = nil
-		if modelID != "" {
+		if models.IsRegisteredModelID(modelID) {
 			updates["tenant_"+column] = modelID
 		}
 		return tx.Model(&tenant).Updates(updates).Error

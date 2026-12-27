@@ -34,7 +34,7 @@ func TestMessage_ResolveTemplate(t *testing.T) {
 	state.Sys["query"] = "world"
 	ctx := withStateForTest(context.Background(), state)
 
-	out, err := c.Invoke(ctx, map[string]any{
+	out, err := c.Invoke(ctx, nil, map[string]any{
 		"text":   "hello {{sys.query}}",
 		"stream": false,
 	})
@@ -58,7 +58,7 @@ func TestMessage_Stream(t *testing.T) {
 	state.Sys["query"] = "alice"
 	ctx := withStateForTest(context.Background(), state)
 
-	ch, err := c.Stream(ctx, map[string]any{
+	ch, err := c.Stream(ctx, nil, map[string]any{
 		"text":   "hi {{sys.query}}",
 		"stream": true,
 	})
@@ -87,7 +87,7 @@ func TestMessage_NoTemplate(t *testing.T) {
 	state := canvas.NewCanvasState("run-3", "task-3")
 	ctx := withStateForTest(context.Background(), state)
 
-	out, err := c.Invoke(ctx, map[string]any{"text": "no refs here", "stream": false})
+	out, err := c.Invoke(ctx, nil, map[string]any{"text": "no refs here", "stream": false})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestMessage_FormalizedContentFallback(t *testing.T) {
 	state := canvas.NewCanvasState("run-5", "task-5")
 	ctx := withStateForTest(context.Background(), state)
 
-	out, err := c.Invoke(ctx, map[string]any{
+	out, err := c.Invoke(ctx, nil, map[string]any{
 		"formalized_content": "retrieved answer",
 		"_created_time":      "2026-07-15T00:00:00Z",
 		"_elapsed_time":      0.01,
@@ -123,7 +123,7 @@ func TestMessage_SingleStringFallback(t *testing.T) {
 	state := canvas.NewCanvasState("run-6", "task-6")
 	ctx := withStateForTest(context.Background(), state)
 
-	out, err := c.Invoke(ctx, map[string]any{
+	out, err := c.Invoke(ctx, nil, map[string]any{
 		"value":         "single upstream text",
 		"_elapsed_time": 0.01,
 	})
@@ -152,13 +152,13 @@ func TestMessage_FallbackTreatsExcerptsAsLiteralData(t *testing.T) {
 		{map[string]any{"a": "one", "b": "two"}, ""},
 		{map[string]any{"api_key": "ignore", "__cpn_id__": "node"}, ""},
 	} {
-		out, err := c.Invoke(ctx, tc.input)
+		out, err := c.Invoke(ctx, nil, tc.input)
 		if err != nil || out["content"] != tc.want {
 			t.Fatalf("fallback=%v; error=%v", out, err)
 		}
 	}
 	configured, _ := NewMessageComponent(map[string]any{"content": "saved"})
-	out, err := configured.Invoke(ctx, map[string]any{"formalized_content": literal, "__cpn_id__": "search"})
+	out, err := configured.Invoke(ctx, nil, map[string]any{"formalized_content": literal, "__cpn_id__": "search"})
 	if err != nil || out["content"] != "saved" {
 		t.Fatal(out, err)
 	}
@@ -173,7 +173,7 @@ func TestMessageRendersStructuredHistoryAndEmptyDownloads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := node.Invoke(withStateForTest(t.Context(), state), nil)
+	out, err := node.Invoke(withStateForTest(t.Context(), state), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestMessagePrefersScopedCanvasOutput(t *testing.T) {
 		return nil
 	})
 	input := map[string]any{"content": "tick"}
-	if _, err := c.Invoke(ctx, input); err != nil {
+	if _, err := c.Invoke(ctx, nil, input); err != nil {
 		t.Fatal(err)
 	}
 	scoped := runtime.WithCanvasMessageEmitter(ctx, func(message map[string]any) error {
@@ -206,7 +206,7 @@ func TestMessagePrefersScopedCanvasOutput(t *testing.T) {
 		return nil
 	})
 	for range 3 {
-		out, err := c.Invoke(scoped, input)
+		out, err := c.Invoke(scoped, nil, input)
 		if err != nil || out["content"] != "tick" {
 			t.Fatal(out, err)
 		}
@@ -214,7 +214,7 @@ func TestMessagePrefersScopedCanvasOutput(t *testing.T) {
 	if len(rendered) != 3 || len(model) != 1 || model[0] != "tick" {
 		t.Fatal(rendered, model)
 	}
-	if _, err := c.Invoke(runtime.WithCanvasMessageEmitter(ctx, func(map[string]any) error { return context.Canceled }), input); err != context.Canceled {
+	if _, err := c.Invoke(runtime.WithCanvasMessageEmitter(ctx, func(map[string]any) error { return context.Canceled }), nil, input); err != context.Canceled {
 		t.Fatal(err)
 	}
 }

@@ -18,6 +18,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,9 +74,6 @@ func aliyunChatBody(modelName string, messages []Message, config *ChatConfig, st
 	if err != nil {
 		return nil, err
 	}
-	if config == nil || config.Temperature == nil {
-		body["temperature"] = 1
-	}
 	if config != nil {
 		if config.Thinking != nil {
 			body["enable_thinking"] = *config.Thinking
@@ -85,6 +83,14 @@ func aliyunChatBody(modelName string, messages []Message, config *ChatConfig, st
 		}
 	}
 	return body, nil
+}
+
+// DashScope enables Qwen3 reasoning by default. Apply our default only at
+// the DashScope endpoint, since other drivers also build on aliyunChatBody.
+func applyQwen3ThinkingDefault(modelName string, body map[string]any) {
+	if _, set := body["enable_thinking"]; !set && strings.Contains(strings.ToLower(modelName), "qwen3") {
+		body["enable_thinking"] = false
+	}
 }
 
 // A Flash model can otherwise repeat the same tool call until the step limit.
@@ -151,12 +157,13 @@ type aliyunChatResponse struct {
 }
 
 func (m *AliyunModel) chat(modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig) (*ChatResponse, error) {
-	apiConfig, cancelCall := modelCallConfig(apiConfig)
+	apiConfig, cancelCall := modelCallConfig(requestContext(apiConfig), apiConfig)
 	defer cancelCall()
 	body, err := aliyunChatBody(modelName, messages, chatConfig, false)
 	if err != nil {
 		return nil, err
 	}
+	applyQwen3ThinkingDefault(modelName, body)
 	resp, err := m.request(http.MethodPost, m.URLSuffix.Chat, apiConfig, body)
 	if err != nil {
 		return nil, err
@@ -177,21 +184,18 @@ func (m *AliyunModel) chat(modelName string, messages []Message, apiConfig *APIC
 }
 
 // ChatWithMessages sends role-tagged messages through the same chat endpoint.
-func (m *AliyunModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+func (m *AliyunModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	apiConfig = apiConfig.withContext(ctx)
+
+	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
 	return m.chat(modelName, messages, apiConfig, chatConfig)
 }
 
-func (m *AliyunModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	apiConfig, cancelCall := modelStreamConfig(apiConfig)
+func (m *AliyunModel) ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	apiConfig, cancelCall := modelStreamConfig(ctx, apiConfig)
 	defer cancelCall()
 	tools := chatConfig != nil && chatConfig.Tools != nil
-	if tools {
-		chatConfig.UsageResult = nil
-		if chatConfig.ToolCallsResult != nil {
-			*chatConfig.ToolCallsResult = nil
-		}
-	}
+	results := resetToolStream(chatConfig, modelUsage)
 	if sender == nil {
 		return fmt.Errorf("stream sender is required")
 	}
@@ -202,6 +206,8 @@ func (m *AliyunModel) ChatStreamlyWithSender(modelName string, messages []Messag
 	if err != nil {
 		return err
 	}
+	body["stream_options"] = map[string]bool{"include_usage": true}
+	applyQwen3ThinkingDefault(modelName, body)
 	resp, err := m.request(http.MethodPost, m.URLSuffix.Chat, apiConfig, body)
 	if err != nil {
 		return err
@@ -209,20 +215,18 @@ func (m *AliyunModel) ChatStreamlyWithSender(modelName string, messages []Messag
 	defer resp.Body.Close()
 	// Ordinary text requests keep the existing strict [DONE] requirement.
 	// Tool streams can also end with a complete finish_reason event.
-	var results *ChatConfig
-	if tools || chatConfig != nil && chatConfig.collectUsage {
-		results = chatConfig
-	}
 	return readLegacyChatWithTools(resp.Body, apiConfig, !tools, sender, results, modelUsage)
 }
 
-func (m *AliyunModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
-	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig)
+func (m *AliyunModel) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	apiConfig = apiConfig.withContext(ctx)
+
+	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig, embeddingHTTPOptions{usage: modelUsage})
 }
 
 // ListModels checks the configured endpoint and returns model names.
-func (m *AliyunModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, error) {
-	apiConfig, cancelCall := modelCallConfig(apiConfig)
+func (m *AliyunModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
+	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
 	defer cancelCall()
 	resp, err := m.request(http.MethodGet, m.URLSuffix.Models, apiConfig, nil)
 	if err != nil {
@@ -258,16 +262,20 @@ func (m *AliyunModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, err
 	return ParseListModel(apiConfig, m.Name(), names, nil)
 }
 
-func (m *AliyunModel) Balance(apiConfig *APIConfig) (map[string]interface{}, error) {
+func (m *AliyunModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {
 	return nil, errors.New("aliyun: balance is not supported")
 }
 
-func (m *AliyunModel) CheckConnection(apiConfig *APIConfig) error {
-	_, err := m.ListModels(apiConfig)
+func (m *AliyunModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
+	apiConfig = apiConfig.withContext(ctx)
+
+	_, err := m.ListModels(ctx, apiConfig)
 	return err
 }
 
 // Rerank returns validated indexed results, ordered by relevance.
-func (m *AliyunModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
-	return rerankHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Rerank, modelName, query, texts, apiConfig, rerankConfig, nil)
+func (m *AliyunModel) Rerank(ctx context.Context, modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	apiConfig = apiConfig.withContext(ctx)
+
+	return rerankHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Rerank, modelName, query, texts, apiConfig, rerankConfig, nil, rerankHTTPOptions{usage: modelUsage})
 }

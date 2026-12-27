@@ -44,18 +44,18 @@ func TestVolcEngineChatAndDiscovery(t *testing.T) {
 	}
 	key, name, message, region, thinking := `{"ark_api_key":"key","endpoint_id":"ep"}`, "doubao", "question", "fixture", true
 	config := &APIConfig{APIKey: &key, Region: &region}
-	response, err := driver.ChatWithMessages(name, []Message{{Role: "user", Content: message}}, config, &ChatConfig{Thinking: &thinking}, nil)
+	response, err := driver.ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: message}}, config, &ChatConfig{Thinking: &thinking}, nil)
 	if err != nil || response == nil || *response.Answer != "answer" || *response.ReasoningContent != "reason" {
 		t.Fatalf("response = %#v, %v", response, err)
 	}
-	names, err := discoveredModelNames(driver.ListModels(config))
+	names, err := discoveredModelNames(driver.ListModels(t.Context(), config))
 	if err != nil || !reflect.DeepEqual(names, []string{"doubao"}) {
 		t.Fatalf("models = %v, %v", names, err)
 	}
-	if err := driver.CheckConnection(config); err != nil {
+	if err := driver.CheckConnection(t.Context(), config); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := embeddingVectorsForTest(driver.Embed(&name, []string{"q"}, config, nil, nil)); err == nil {
+	if _, err := embeddingVectorsForTest(driver.Embed(t.Context(), &name, []string{"q"}, config, nil, nil)); err == nil {
 		t.Fatal("unsupported embedding succeeded")
 	}
 }
@@ -86,7 +86,7 @@ func TestVolcEngineStreamContracts(t *testing.T) {
 			driver := NewVolcEngine(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat"})
 			key, name, message := "key", "doubao", "question"
 			var frames []string
-			err := driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, nil, func(content, reason *string) error {
+			err := driver.ChatStreamlyWithSender(t.Context(), name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, nil, func(content, reason *string) error {
 				if reason != nil {
 					frames = append(frames, "reason:"+*reason)
 				}
@@ -116,20 +116,20 @@ func TestVolcEngineValidationSenderErrorAndCancellation(t *testing.T) {
 	driver := NewVolcEngine(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat"})
 	key, name, message := "key", "doubao", "question"
 	failure := errors.New("sender failed")
-	err := driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, nil, func(*string, *string) error { return failure })
+	err := driver.ChatStreamlyWithSender(t.Context(), name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, nil, func(*string, *string) error { return failure })
 	if !errors.Is(err, failure) {
 		t.Fatalf("error = %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err = driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key, Context: ctx}, nil, nil, func(*string, *string) error { return nil })
+	err = driver.ChatStreamlyWithSender(ctx, name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key, Context: ctx}, nil, nil, func(*string, *string) error { return nil })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel error = %v", err)
 	}
-	if _, err := driver.ChatWithMessages("", []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, nil); err == nil {
+	if _, err := driver.ChatWithMessages(t.Context(), "", []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, nil); err == nil {
 		t.Fatal("empty model name accepted")
 	}
-	if _, err := driver.ChatWithMessages(name, []Message{{Role: "user", Content: message}}, nil, nil, nil); err == nil {
+	if _, err := driver.ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: message}}, nil, nil, nil); err == nil {
 		t.Fatal("missing key accepted")
 	}
 	if _, err := volcEngineBody(name, []Message{{Role: "user", Content: message}}, &ChatConfig{Thinking: func() *bool { v := true; return &v }(), Effort: func() *string { v := "invalid"; return &v }()}, false); err == nil {
@@ -146,7 +146,7 @@ func TestVolcEngineLargeStreamDelta(t *testing.T) {
 	driver := NewVolcEngine(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat"})
 	key, name, message := "key", "doubao", "q"
 	var got string
-	err := driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, nil, func(content, reason *string) error {
+	err := driver.ChatStreamlyWithSender(t.Context(), name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, nil, func(content, reason *string) error {
 		if content != nil && *content != "[DONE]" {
 			got += *content
 		}
@@ -155,7 +155,7 @@ func TestVolcEngineLargeStreamDelta(t *testing.T) {
 	if err != nil || got != answer {
 		t.Fatalf("large delta: len=%d error=%v", len(got), err)
 	}
-	if _, err := driver.ChatWithMessages(name, nil, &APIConfig{APIKey: &key}, nil, nil); err == nil {
+	if _, err := driver.ChatWithMessages(t.Context(), name, nil, &APIConfig{APIKey: &key}, nil, nil); err == nil {
 		t.Fatal("empty messages accepted")
 	}
 }
@@ -240,20 +240,20 @@ func TestVolcEngineCredentialRoutes(t *testing.T) {
 			d := NewVolcEngine(map[string]string{"beijing": peer.URL + "/regional/"}, URLSuffix{Models: "models", Files: "files", Chat: "chat", Embedding: "embedding"})
 			original := tc.stored
 			api := &APIConfig{APIKey: &tc.stored, Region: stringPtr("beijing")}
-			if err := d.CheckConnection(api); err != nil {
+			if err := d.CheckConnection(t.Context(), api); err != nil {
 				t.Fatal(err)
 			}
-			rows, err := d.ListModels(api)
+			rows, err := d.ListModels(t.Context(), api)
 			if err != nil || len(rows) != 1 || rows[0].Name != "discovered" || !reflect.DeepEqual(rows[0].ModelTypes, []string{"chat"}) {
 				t.Fatal(rows, err)
 			}
 			input := []Message{{Role: "user", Content: "question"}}
-			reply, err := d.ChatWithMessages(rows[0].Name, input, api, nil, nil)
+			reply, err := d.ChatWithMessages(t.Context(), rows[0].Name, input, api, nil, nil)
 			if err != nil || *reply.Answer != "yes" {
 				t.Fatal(reply, err)
 			}
 			var deltas []string
-			err = d.ChatStreamlyWithSender(rows[0].Name, input, api, nil, nil, func(content, reason *string) error {
+			err = d.ChatStreamlyWithSender(t.Context(), rows[0].Name, input, api, nil, nil, func(content, reason *string) error {
 				if content != nil {
 					deltas = append(deltas, *content)
 				}
@@ -262,7 +262,7 @@ func TestVolcEngineCredentialRoutes(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(deltas, []string{"yes", "[DONE]"}) {
 				t.Fatal(deltas, err)
 			}
-			if values, err := d.Embed(stringPtr("embed"), []string{"hello"}, api, nil, nil); err != nil || len(values) != 1 {
+			if values, err := d.Embed(t.Context(), stringPtr("embed"), []string{"hello"}, api, nil, nil); err != nil || len(values) != 1 {
 				t.Fatal(err)
 			}
 			if seen.Load() != 5 || tc.stored != original {
@@ -284,7 +284,7 @@ func TestVolcEngineInvalidEnvelopeDoesNotReachNetwork(t *testing.T) {
 		`{"api_key":"secret"}{ }`, `{"api_key":"secret\nmore"}`,
 	} {
 		api := &APIConfig{APIKey: &raw}
-		if rows, err := d.ListModels(api); err == nil || rows != nil || strings.Contains(err.Error(), "secret") {
+		if rows, err := d.ListModels(t.Context(), api); err == nil || rows != nil || strings.Contains(err.Error(), "secret") {
 			t.Fatalf("invalid or unsafe result %v", err)
 		}
 	}

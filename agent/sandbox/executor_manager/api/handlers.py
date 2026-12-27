@@ -17,11 +17,9 @@ import base64
 
 from core.container import _CONTAINER_EXECUTION_SEMAPHORES
 from core.logger import logger
-from fastapi import Request
 from models.enums import ResultStatus, SupportLanguage
 from models.schemas import CodeExecutionRequest, CodeExecutionResult
 from services.execution import execute_code
-from services.limiter import limiter
 from services.security import analyze_code_security
 
 
@@ -29,8 +27,7 @@ async def healthz_handler():
     return {"status": "ok"}
 
 
-@limiter.limit("5/second")
-async def run_code_handler(req: CodeExecutionRequest, request: Request):
+async def run_code_handler(req: CodeExecutionRequest) -> CodeExecutionResult:
     logger.info("🟢 Received /run request")
 
     async with _CONTAINER_EXECUTION_SEMAPHORES[req.language]:

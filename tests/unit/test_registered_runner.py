@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -66,6 +67,34 @@ class PlatformGateTest(CaseRootTest):
 class RegisteredRunnerTest(CaseRootTest):
     def command(self, program: str) -> list[str]:
         return [sys.executable, str(RUNNER), "--evidence-root", str(self.root), "--label", self.id(), "--input", str(RUNNER), "--", sys.executable, "-c", program]
+
+    def test_input_list_registers_each_file_and_manifest(self) -> None:
+        files = [self.root / name for name in ("first", "second file\n换行")]
+        for file in files:
+            file.write_text(file.name)
+        manifest = self.root / "inputs.json"
+        manifest.write_text(json.dumps([str(file) for file in files]))
+        command = self.command("pass")
+        index = command.index("--")
+        command[index:index] = ["--input-list", str(manifest)]
+        result = subprocess.run(command, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reserve = next(event for event in self.events() if event["event"] == "reserve-run")
+        self.assertEqual(reserve["inputs"], {str(file.resolve()): hashlib.sha256(file.read_bytes()).hexdigest() for file in (RUNNER, manifest, *files)})
+        self.assert_clean(self.events())
+
+    def test_invalid_input_list_refuses_before_launch(self) -> None:
+        manifest = self.root / "inputs.json"
+        command = self.command("raise AssertionError('business executed')")
+        index = command.index("--")
+        command[index:index] = ["--input-list", str(manifest)]
+        for value in ([], "not an array", [""], [123]):
+            with self.subTest(value=value):
+                manifest.write_text(json.dumps(value))
+                result = subprocess.run(command, capture_output=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(b"--input-list requires", result.stderr)
+                self.assertEqual(self.events(), [])
 
     def events(self) -> list[dict[str, object]]:
         return [json.loads(line) for path in self.root.glob("*.jsonl") for line in path.read_text().splitlines()]

@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"maps"
 	"strings"
 
@@ -30,20 +31,20 @@ func xinferenceChatConfig(config *ChatConfig) *ChatConfig {
 	return &local
 }
 
-func (x *XinferenceModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
-	return x.LocalAIModel.ChatWithMessages(name, messages, api, xinferenceChatConfig(config), modelUsage)
+func (x *XinferenceModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	return x.LocalAIModel.ChatWithMessages(ctx, name, messages, api, xinferenceChatConfig(config), modelUsage)
 }
 
-func (x *XinferenceModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	return x.LocalAIModel.ChatStreamlyWithSender(name, messages, api, xinferenceChatConfig(config), modelUsage, sender)
+func (x *XinferenceModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	return x.LocalAIModel.ChatStreamlyWithSender(ctx, name, messages, api, xinferenceChatConfig(config), modelUsage, sender)
 }
 
-func (x *XinferenceModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
-	return x.LocalAIModel.Embed(name, texts, api, config, modelUsage)
+func (x *XinferenceModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	return x.LocalAIModel.Embed(ctx, name, texts, api, config, modelUsage)
 }
 
-func (x *XinferenceModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
-	return x.LocalAIModel.Rerank(name, query, texts, api, config, modelUsage)
+func (x *XinferenceModel) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	return x.LocalAIModel.Rerank(ctx, name, query, texts, api, config, modelUsage)
 }
 
 var _ ModelDriver = (*XinferenceModel)(nil)

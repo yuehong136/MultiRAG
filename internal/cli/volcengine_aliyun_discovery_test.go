@@ -56,7 +56,7 @@ func TestVolcEngineAliyunSupportedModelsCLIHTTP(t *testing.T) {
 				if r.Method != http.MethodGet || r.URL.Path != "/api/v1/providers/"+provider+"/instances/primary/models" || r.URL.Query().Get("supported") != "true" {
 					t.Errorf("unexpected API request: %s %s", r.Method, r.URL)
 				}
-				rows, err := driver.ListModels(&models.APIConfig{APIKey: &key, Catalog: catalog})
+				rows, err := driver.ListModels(r.Context(), &models.APIConfig{APIKey: &key, Catalog: catalog})
 				if err != nil {
 					fmt.Fprint(w, `{"code":100,"message":"Provider model listing failed"}`)
 					return

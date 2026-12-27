@@ -36,7 +36,7 @@ func TestLLMHistoryWindowDoesNotDuplicateActiveQuestion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = c.Invoke(ctx, nil); err != nil {
+		if _, err = c.Invoke(ctx, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(got, test.want) {

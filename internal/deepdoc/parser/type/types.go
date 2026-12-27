@@ -22,9 +22,10 @@ type PipelineMetrics struct {
 
 // ParseResult encapsulates all outputs from a single Parse() call.
 type ParseResult struct {
-	PageErrors error `json:"-"`
-	Sections   []Section
-	Tables     []TableItem
+	EmptySelection bool  `json:"-"` // No requested page exists in this document slice.
+	PageErrors     error `json:"-"`
+	Sections       []Section
+	Tables         []TableItem
 	// PageHeight and PageWidth record the PDF-point dimensions of
 	// each page's winning render. These are computed from the render
 	// image's pixel dimensions divided by the per-page zoom factor,
@@ -222,6 +223,8 @@ type OCRText struct {
 
 // ParserConfig holds parser configuration.
 type ParserConfig struct {
+	// Pages are one-based inclusive file ranges. FromPage/ToPage continue to bound a worker's zero-based slice.
+	Pages              [][]int
 	FromPage           int
 	ToPage             int
 	Zoom               float64

@@ -127,6 +127,9 @@ func resolveOutputFormat(family string, setups map[string]schema.ParserSetup, al
 	format, _ := setup["output_format"].(string)
 	if format == "" {
 		format = "text"
+		if family == "audio" {
+			format = "json"
+		}
 	}
 	allowedList, ok := allowed[family]
 	if !ok || len(allowedList) == 0 {
@@ -175,14 +178,7 @@ func dispatchParse(ctx context.Context, fileType utility.FileType, filename stri
 	}
 
 	configureParserFromSetups(p, fileType, setups)
-	var res parser.ParseResult
-	if contextual, ok := p.(interface {
-		ParseWithResultContext(context.Context, string, []byte) parser.ParseResult
-	}); ok {
-		res = contextual.ParseWithResultContext(ctx, filename, data)
-	} else {
-		res = p.ParseWithResult(filename, data)
-	}
+	res := p.ParseWithResult(ctx, filename, data)
 	if res.Err != nil {
 		return parserDispatchResult{Err: fmt.Errorf("Parser: %q: %w", fileType, res.Err)}
 	}
@@ -416,10 +412,13 @@ func pagesFromDispatch(pages []schema.Page) [][]byte {
 // at rag/flow/parser/parser.py:_invoke — the downstream chunker
 // / tokenizer / extractor components read the matching family
 // key, with "pages" as the universal fallback shape.
-func buildParserOutputs(parsed []schema.Page, dispatched parserDispatchResult, name string, fileType utility.FileType) map[string]any {
+func buildParserOutputs(parsed []schema.Page, dispatched parserDispatchResult, name string, fileType utility.FileType, lang string) map[string]any {
 	out := map[string]any{
 		"pages": toAnyPages(parsed),
 		"name":  name,
+	}
+	if lang != "" {
+		out["lang"] = lang
 	}
 	if dispatched.Err == nil && dispatched.OutputFormat != "" {
 		out["output_format"] = dispatched.OutputFormat

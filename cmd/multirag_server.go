@@ -166,6 +166,8 @@ func main() {
 }
 
 func run(args serverArgs) (err error) {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGUSR2)
+	defer stop()
 	serviceName := args.name
 	if serviceName == "" {
 		serviceName = "multirag-" + args.mode
@@ -207,7 +209,7 @@ func run(args serverArgs) (err error) {
 	}
 	server.SetLogger(common.Logger)
 	if args.mode == "api" || args.mode == "admin" {
-		ctx, cancel := context.WithTimeout(context.Background(), server.DefaultConnectTimeout)
+		ctx, cancel := context.WithTimeout(ctx, server.DefaultConnectTimeout)
 		err = server.StartServer(ctx, serviceName)
 		cancel()
 		if err != nil {
@@ -224,23 +226,23 @@ func run(args serverArgs) (err error) {
 		if cfg.Server.Port < 1 || cfg.Server.Port > 65535 {
 			return errors.New("invalid configured API port")
 		}
-		return runAPI(cfg, args.name, args.migrateDB)
+		return runAPI(ctx, cfg, args.name, args.migrateDB)
 	case "admin":
 		if cfg.Admin.Port < 1 || cfg.Admin.Port > 65535 {
 			return errors.New("invalid configured admin port")
 		}
-		return runAdmin(cfg, args.initSuperuser, args.migrateDB)
+		return runAdmin(ctx, cfg, args.initSuperuser, args.migrateDB)
 	case "ingestor":
-		return runIngestor(cfg, args.name, args.migrateDB)
+		return runIngestor(ctx, cfg, args.name, args.migrateDB)
 	case "syncer":
-		return runSyncer(cfg, args.name)
+		return runSyncer(ctx, cfg, args.name)
 	default:
 		return errors.New("unsupported service")
 	}
 }
 
-func runSyncer(cfg *server.Config, name string) error {
-	if err := dao.ConnectDB(); err != nil {
+func runSyncer(ctx context.Context, cfg *server.Config, name string) error {
+	if err := dao.ConnectDB(ctx); err != nil {
 		return err
 	}
 	db, err := dao.DB.DB()
@@ -248,24 +250,20 @@ func runSyncer(cfg *server.Config, name string) error {
 		return err
 	}
 	defer db.Close()
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGUSR2)
-	defer stop()
 	worker := syncer.NewSyncer(cfg.FileSyncer.MaxConcurrentSyncs, time.Duration(cfg.FileSyncer.SyncInterval)*time.Second)
-	reporter := startHeartbeat(common.ServerTypeFileSyncer, name)
-	if reporter != nil {
-		defer reporter.Stop()
-	}
+	stopHeartbeat := startHeartbeat(ctx, cfg, common.ServerTypeFileSyncer, name, -1)
+	defer stopHeartbeat()
 	common.Info("Syncer observes pending work. Python handles connector execution.")
 	return worker.Run(ctx, dao.DB)
 }
 
-func runAPI(config *server.Config, name string, migrateDB bool) error {
+func runAPI(ctx context.Context, config *server.Config, name string, migrateDB bool) error {
 	common.Info("Server mode", zap.String("mode", config.Server.Mode))
 
 	server.PrintAll()
 
 	// Initialize database
-	if err := dao.InitDB(migrateDB); err != nil {
+	if err := dao.InitDB(ctx, migrateDB); err != nil {
 		return fmt.Errorf("initialize database: %w", err)
 	}
 
@@ -319,10 +317,10 @@ func runAPI(config *server.Config, name string, migrateDB bool) error {
 		defer engine.GetMessageQueueEngine().Close()
 	}
 	defer common.Info("Server exited")
-	return startServer(config, name)
+	return startServer(ctx, config, name)
 }
 
-func startServer(config *server.Config, name string) error {
+func startServer(ctx context.Context, config *server.Config, name string) error {
 
 	// Gin debug redirects print raw URLs. The application level is controlled by zap.
 	gin.SetMode(gin.ReleaseMode)
@@ -392,7 +390,7 @@ func startServer(config *server.Config, name string) error {
 	})
 
 	// Initialize router
-	agentService := service.NewAgentService()
+	agentService := service.NewAgentServiceWithMemory(memoryService)
 	agentHandler := handler.NewAgentHandler(agentService)
 	botHandler := handler.NewBotHandler(service.NewBotService(agentService, chatSessionService))
 	r := router.NewRouter(authHandler, userHandler, tenantHandler, documentHandler, datasetsHandler, systemHandler, statsHandler, chunkStoreHandler, chunkHandler, chatHandler, chatChannelHandler, langfuseHandler, chatSessionHandler, connectorHandler, searchHandler, fileHandler, memoryHandler, providerHandler, taskHandler, openaiChatHandler, agentHandler, botHandler)
@@ -418,7 +416,7 @@ func startServer(config *server.Config, name string) error {
 		coreStore = coreBlobs
 	}
 	return server.WithExtensions(
-		func() error { return serveAPI(config, name, ginEngine) },
+		func() error { return serveAPI(ctx, config, name, ginEngine) },
 		func() (func(), error) {
 			return handler.AttachSkillCore(ginEngine, config, skills.New(dao.DB, nil, nil, nil).Authenticate, func(ctx context.Context, tenant string) (any, error) {
 				return (&skills.LegacyModels{DB: dao.DB, Providers: dao.GetModelProviderManager()}).List(ctx, tenant)
@@ -428,7 +426,7 @@ func startServer(config *server.Config, name string) error {
 	)
 }
 
-func serveAPI(config *server.Config, name string, ginEngine *gin.Engine) error {
+func serveAPI(ctx context.Context, config *server.Config, name string, ginEngine *gin.Engine) error {
 
 	// Create HTTP server
 	addr := net.JoinHostPort(config.Server.Host, strconv.Itoa(config.Server.Port))
@@ -452,58 +450,26 @@ func serveAPI(config *server.Config, name string, ginEngine *gin.Engine) error {
 		listenErr <- srv.ListenAndServe()
 	}()
 
-	// Get local IP address for heartbeat reporting
-	localIP, err := utility.GetLocalIP()
-	if err != nil {
-		common.Warn("Unable to resolve heartbeat IPv4 address; using loopback", zap.Error(err))
-		localIP = "127.0.0.1"
-	}
-
-	// Initialize and start heartbeat reporter to admin server
 	if name == "" {
 		name = fmt.Sprintf("multirag-server-%d", config.Server.Port)
 	}
-	heartbeatService := service.NewHeartbeatSender(
-		common.Logger,
-		common.ServerTypeAPI,
-		name,
-		localIP,
-		config.Server.Port,
-	)
-	if err := heartbeatService.InitHTTPClient(); err != nil {
-		common.Warn("Failed to initialize heartbeat service", zap.Error(err))
-	} else {
-		heartbeatReporter := utility.NewScheduledTask("Heartbeat reporter", 3*time.Second, func() {
-			if err := heartbeatService.SendHeartbeat(); err == nil {
-				local.SetAdminStatus(0, "")
-			} else {
-				local.SetAdminStatus(1, err.Error())
-			}
-		})
-		heartbeatReporter.Start()
-		defer heartbeatReporter.Stop()
-	}
+	stopHeartbeat := startHeartbeat(ctx, config, common.ServerTypeAPI, name, config.Server.Port)
+	defer stopHeartbeat()
 
-	// Wait for interrupt signal to gracefully shutdown
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGUSR2)
-	defer signal.Stop(quit)
-	var sig os.Signal
 	select {
 	case err := <-listenErr:
 		return fmt.Errorf("serve API: %w", err)
-	case sig = <-quit:
+	case <-ctx.Done():
 	}
 
-	common.Info(fmt.Sprintf("Receives %s signal to shutdown server", strings.ToUpper(sig.String())))
 	common.Info("Shutting down server...")
 
 	// Create context with timeout for graceful shutdown
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 
 	// Shutdown server
-	return shutdownServer(ctx, srv)
+	return shutdownServer(shutdownCtx, srv)
 }
 
 // shutdownServer stops accepting HTTP requests and cancels browser sessions
@@ -562,12 +528,12 @@ func setAdminGinMode(mode string) {
 	gin.SetMode(gin.DebugMode)
 }
 
-func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) (err error) {
+func runAdmin(ctx context.Context, cfg *server.Config, initSuperuser, migrateDB bool) (err error) {
 	setAdminGinMode(cfg.Server.Mode)
 	common.Info("Server mode", zap.String("mode", gin.Mode()))
 
 	// Initialize database
-	if err := dao.InitDB(migrateDB); err != nil {
+	if err := dao.InitDB(ctx, migrateDB); err != nil {
 		return fmt.Errorf("initialize admin database: %w", err)
 	}
 
@@ -617,7 +583,7 @@ func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) (err error) {
 	// The admin inventory is the only consumer. A probe can retry a failed
 	// startup connection without making ClickHouse an API dependency.
 	if cfg.ClickHouse.Enabled {
-		if err := clickhouse.Init(&cfg.ClickHouse, context.Background()); err != nil {
+		if err := clickhouse.Init(&cfg.ClickHouse, ctx); err != nil {
 			common.Warn("ClickHouse unavailable at startup")
 		}
 		defer func() { err = errors.Join(err, clickhouse.Close()) }()
@@ -665,26 +631,20 @@ func runAdmin(cfg *server.Config, initSuperuser, migrateDB bool) (err error) {
 		}
 	}()
 
-	// Wait for interrupt signal to gracefully shutdown
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGUSR2)
-	defer signal.Stop(quit)
-	var sig os.Signal
 	select {
 	case err := <-listenErr:
 		return err
-	case sig = <-quit:
+	case <-ctx.Done():
 	}
 
-	common.Info("Received signal", zap.String("signal", sig.String()))
 	common.Info("Shutting down server...")
 
 	// Create context with timeout for graceful shutdown
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 
 	// Shutdown server
-	if err := srv.Shutdown(ctx); err != nil {
+	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shut down admin server: %w", err)
 	}
 
@@ -700,54 +660,53 @@ func loadModelCatalog() error {
 	return dao.GetModelProviderManager().LoadAllModels(path)
 }
 
-func runIngestor(cfg *server.Config, name string, migrateDB bool) (err error) {
+func runIngestor(ctx context.Context, cfg *server.Config, name string, migrateDB bool) (err error) {
 	if err := engine.InitMessageQueueEngine(cfg.Ingestor.MQType); err != nil {
 		return fmt.Errorf("initialize message queue: %w", err)
 	}
 	queue := engine.GetMessageQueueEngine()
-	if err := dao.InitDB(migrateDB); err != nil {
-		return errors.Join(err, queue.Close())
+	defer func() { err = errors.Join(err, queue.Close()) }()
+	if err := dao.InitDB(ctx, migrateDB); err != nil {
+		return err
 	}
 	db, err := dao.DB.DB()
 	if err != nil {
-		return errors.Join(err, queue.Close())
+		return err
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGUSR2)
-	defer stop()
+	defer func() { err = errors.Join(err, db.Close()) }()
+
 	if err := tokenizer.Init(&tokenizer.PoolConfig{}); err != nil {
-		return errors.Join(err, queue.Close(), db.Close())
+		return err
 	}
 	defer tokenizer.Close()
 	if err := storage.InitStorageFactory(); err != nil {
-		return errors.Join(err, queue.Close(), db.Close())
+		return err
 	}
 	defer func() { err = errors.Join(err, storage.CloseStorage()) }()
 	if err := loadModelCatalog(); err != nil {
-		return errors.Join(err, queue.Close(), db.Close())
+		return err
 	}
 	if cfg.DocEngine.Type == server.EngineMilvus {
-		return errors.Join(fmt.Errorf("Go ingestion requires a writable document engine"), queue.Close(), db.Close())
+		return errors.New("Go ingestion requires a writable document engine")
 	}
 	if err := engine.Init(&cfg.DocEngine); err != nil {
-		return errors.Join(err, queue.Close(), db.Close())
+		return err
 	}
 	defer engine.Close()
 	// Configured Redis enables per-attempt checkpoints for the NATS worker.
 	// Absent Redis configuration still permits a checkpoint-free deployment.
 	if cfg.Redis.Host != "" {
 		if err := redisengine.Init(&cfg.Redis); err != nil {
-			return errors.Join(fmt.Errorf("initialize ingestion checkpoints: %w", err), queue.Close(), db.Close())
+			return fmt.Errorf("initialize ingestion checkpoints: %w", err)
 		}
 		defer func() { err = errors.Join(err, redisengine.Close()) }()
 	}
 	// Limit concurrent document pipelines, including CPU-heavy PDF parsing.
 	ingestor := ingestion.NewIngestor(name, 2)
 
-	reporter := startHeartbeat(common.ServerTypeWorker, name)
-	if reporter != nil {
-		defer reporter.Stop()
-	}
+	stopHeartbeat := startHeartbeat(ctx, cfg, common.ServerTypeWorker, name, -1)
+	defer stopHeartbeat()
 	workerErrors := make(chan error, 1)
 	go func() { workerErrors <- ingestor.Start() }()
 	select {
@@ -760,27 +719,56 @@ func runIngestor(cfg *server.Config, name string, migrateDB bool) (err error) {
 		}
 		err = <-workerErrors
 	}
-	return errors.Join(err, queue.Close(), db.Close())
+	return err
 }
 
-func startHeartbeat(kind common.ServerType, name string) *utility.ScheduledTask {
+func startHeartbeat(ctx context.Context, cfg *server.Config, kind common.ServerType, name string, port int) func() {
 	localIP, err := utility.GetLocalIP()
 	if err != nil {
 		common.Warn("Unable to resolve heartbeat IPv4 address; using loopback", zap.Error(err))
 		localIP = "127.0.0.1"
 	}
-	sender := service.NewHeartbeatSender(common.Logger, kind, name, localIP, -1)
+	sender := service.NewHeartbeatSender(common.Logger, kind, name, localIP, port)
 	if err := sender.InitHTTPClient(); err != nil {
 		common.Warn("Failed to initialize heartbeat service", zap.Error(err))
-	} else {
-		reporter := utility.NewScheduledTask("Heartbeat reporter", 3*time.Second, func() {
-			if err := sender.SendHeartbeat(); err != nil {
-				common.Warn("Failed to report worker heartbeat", zap.Error(err))
-			}
-		})
-		reporter.Start()
-		return reporter
+		local.SetAdminStatus(1, err.Error())
+		return func() {}
 	}
+	return scheduleHeartbeat(ctx, cfg.General.HeartbeatInterval, sender.SendHeartbeat)
+}
 
-	return nil
+// scheduleHeartbeat runs one request at a time. Both the service context and
+// an early exit from the caller interrupt an in-flight report.
+func scheduleHeartbeat(parent context.Context, interval time.Duration, report func(context.Context) error) func() {
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if ctx.Err() != nil {
+					return
+				}
+				err := report(ctx)
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					local.SetAdminStatus(1, err.Error())
+					common.Warn("Failed to report heartbeat", zap.Error(err))
+				} else {
+					local.SetAdminStatus(0, "")
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }

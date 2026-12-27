@@ -17,6 +17,8 @@
 package dao
 
 import (
+	"context"
+	"gorm.io/gorm"
 	"multirag/internal/entity"
 )
 
@@ -29,10 +31,10 @@ func NewTenantDAO() *TenantDAO {
 }
 
 // GetJoinedTenantsByUserID get joined tenants by user ID
-func (dao *TenantDAO) GetJoinedTenantsByUserID(userID string) ([]*TenantWithRole, error) {
+func (dao *TenantDAO) GetJoinedTenantsByUserID(ctx context.Context, db *gorm.DB, userID string) ([]*TenantWithRole, error) {
 	var results []*TenantWithRole
 
-	err := DB.Model(&entity.Tenant{}).
+	err := db.WithContext(ctx).Model(&entity.Tenant{}).
 		Select("t_ai_tenants.id as tenant_id, t_ai_tenants.name, t_ai_tenants.llm_id, t_ai_tenants.embd_id, t_ai_tenants.asr_id, t_ai_tenants.img2txt_id, t_ai_user_tenants.role").
 		Joins("INNER JOIN t_ai_user_tenants ON t_ai_user_tenants.tenant_id = t_ai_tenants.id").
 		Where("t_ai_user_tenants.user_id = ? AND t_ai_user_tenants.status = ? AND t_ai_user_tenants.role IN ? AND t_ai_tenants.status = ?", userID, "1", []string{"normal", "admin"}, "1").
@@ -75,10 +77,10 @@ type TenantInfo struct {
 }
 
 // GetInfoByUserID get tenant information for the owner tenant of a user
-func (dao *TenantDAO) GetInfoByUserID(userID string) ([]*TenantInfo, error) {
+func (dao *TenantDAO) GetInfoByUserID(ctx context.Context, db *gorm.DB, userID string) ([]*TenantInfo, error) {
 	var results []*TenantInfo
 
-	err := DB.Model(&entity.Tenant{}).
+	err := db.WithContext(ctx).Model(&entity.Tenant{}).
 		Select("t_ai_tenants.id as tenant_id, t_ai_tenants.name, t_ai_tenants.llm_id, t_ai_tenants.embd_id, t_ai_tenants.rerank_id, t_ai_tenants.asr_id, t_ai_tenants.img2txt_id, t_ai_tenants.tts_id, t_ai_tenants.ocr_id, t_ai_tenants.tenant_llm_id, t_ai_tenants.tenant_embd_id, t_ai_tenants.tenant_rerank_id, t_ai_tenants.tenant_asr_id, t_ai_tenants.tenant_img2txt_id, t_ai_tenants.tenant_tts_id, t_ai_tenants.tenant_ocr_id, t_ai_tenants.parser_ids, t_ai_user_tenants.role").
 		Joins("INNER JOIN t_ai_user_tenants ON t_ai_user_tenants.tenant_id = t_ai_tenants.id").
 		Where("t_ai_user_tenants.user_id = ? AND t_ai_user_tenants.status = ? AND t_ai_user_tenants.role = ? AND t_ai_tenants.status = ?", userID, "1", "owner", "1").
@@ -88,9 +90,9 @@ func (dao *TenantDAO) GetInfoByUserID(userID string) ([]*TenantInfo, error) {
 }
 
 // GetByID gets tenant by ID
-func (dao *TenantDAO) GetByID(id string) (*entity.Tenant, error) {
+func (dao *TenantDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.Tenant, error) {
 	var tenant entity.Tenant
-	err := DB.Where("id = ? AND status = ?", id, "1").First(&tenant).Error
+	err := db.WithContext(ctx).Where("id = ? AND status = ?", id, "1").First(&tenant).Error
 	if err != nil {
 		return nil, err
 	}
@@ -98,21 +100,21 @@ func (dao *TenantDAO) GetByID(id string) (*entity.Tenant, error) {
 }
 
 // Create creates a new tenant
-func (dao *TenantDAO) Create(tenant *entity.Tenant) error {
-	return DB.Create(tenant).Error
+func (dao *TenantDAO) Create(ctx context.Context, db *gorm.DB, tenant *entity.Tenant) error {
+	return db.WithContext(ctx).Create(tenant).Error
 }
 
 // Delete deletes a tenant by ID (soft delete)
-func (dao *TenantDAO) Delete(id string) error {
-	return DB.Model(&entity.Tenant{}).Where("id = ?", id).Update("status", "0").Error
+func (dao *TenantDAO) Delete(ctx context.Context, db *gorm.DB, id string) error {
+	return db.WithContext(ctx).Model(&entity.Tenant{}).Where("id = ?", id).Update("status", "0").Error
 }
 
 // Update updates a tenant by ID
-func (dao *TenantDAO) Update(id string, updates map[string]interface{}) error {
-	return DB.Model(&entity.Tenant{}).Where("id = ?", id).Updates(updates).Error
+func (dao *TenantDAO) Update(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
+	return db.WithContext(ctx).Model(&entity.Tenant{}).Where("id = ?", id).Updates(updates).Error
 }
 
 // HardDelete hard deletes a tenant by ID
-func (dao *TenantDAO) HardDelete(id string) error {
-	return DB.Unscoped().Where("id = ?", id).Delete(&entity.Tenant{}).Error
+func (dao *TenantDAO) HardDelete(ctx context.Context, db *gorm.DB, id string) error {
+	return db.WithContext(ctx).Unscoped().Where("id = ?", id).Delete(&entity.Tenant{}).Error
 }

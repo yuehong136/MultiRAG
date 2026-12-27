@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -108,59 +110,68 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	}
 	svc := NewModelProviderService()
 	svc.providerManager = manager
-	embedding, err := svc.GetEmbeddingModel("tenant", "Qwen/Qwen3-Embedding-0.6B@fixture@SiliconFlow")
-	if err != nil {
-		t.Fatal(err)
-	}
-	vector, err := embeddingVectorsForTest(embedding.Embed([]string{"q"}))
-	if err != nil || !reflect.DeepEqual(vector, [][]float64{{1, 2}}) {
-		t.Fatalf("vector=%v, error=%v", vector, err)
-	}
-	queryVectors, err := embeddingVectorsForTest(embedding.Embed([]string{"question"}))
-	if err != nil || !reflect.DeepEqual(queryVectors, [][]float64{{1, 2}}) {
-		t.Fatalf("bound query=%v error=%v", queryVectors, err)
-	}
-	queryVector := queryVectors[0]
-	expression, err := nlp.NewRetrievalService(nil).GetVector("question", embedding, 7, 0.4)
-	if err != nil || expression.VectorColumnName != "q_2_vec" || !reflect.DeepEqual(expression.EmbeddingData, queryVector) {
-		t.Fatalf("bound retrieval expression=%v error=%v", expression, err)
-	}
-	rerank, err := svc.GetRerankModel("tenant", "BAAI/bge-reranker-v2-m3@fixture@SiliconFlow")
-	if err != nil {
-		t.Fatal(err)
-	}
-	scores, err := rerank.Rerank("q", []string{"doc"})
-	if err != nil || !reflect.DeepEqual(scores, []float64{0.8}) {
-		t.Fatalf("scores=%v, error=%v", scores, err)
+	const reranker = "BAAI/bge-reranker-v2-m3@fixture@SiliconFlow"
+	if _, err := svc.GetRerankModel(t.Context(), "tenant", reranker); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("unregistered tenant reached reranker: %v", err)
 	}
 	name := "doubao-seed-2-0-pro-260215@fixture@VolcEngine"
-	chat, err := svc.GetChatModel("tenant", name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer, err := chat.Chat("system", []map[string]string{{"role": "user", "content": "q"}}, nil)
-	if err != nil || answer != "answer" {
-		t.Fatalf("answer=%q, error=%v", answer, err)
-	}
-	volcEmbedding, err := svc.GetEmbeddingModel("tenant", "doubao-embedding-vision-250615@fixture@VolcEngine")
-	if err != nil {
-		t.Fatal(err)
-	}
-	volcExpression, err := nlp.NewRetrievalService(nil).GetVector("question", volcEmbedding, 7, 0.4)
-	if err != nil || volcExpression.VectorColumnName != "q_2_vec" || !reflect.DeepEqual(volcExpression.EmbeddingData, []float64{1, 2}) {
-		t.Fatalf("VolcEngine bound retrieval expression=%v error=%v", volcExpression, err)
-	}
 	tenantName, tenantStatus := "fixture", "1"
 	if err := db.Create(&entity.Tenant{ID: "tenant", Name: &tenantName, LLMID: name, Status: &tenantStatus}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetChatModel("tenant", ""); err != nil {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := svc.GetRerankModel(canceled, "tenant", reranker); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled reranker: %v", err)
+	}
+	embedding, err := svc.GetEmbeddingModel(t.Context(), "tenant", "Qwen/Qwen3-Embedding-0.6B@fixture@SiliconFlow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vector, err := embeddingVectorsForTest(embedding.Embed(t.Context(), []string{"q"}))
+	if err != nil || !reflect.DeepEqual(vector, [][]float64{{1, 2}}) {
+		t.Fatalf("vector=%v, error=%v", vector, err)
+	}
+	queryVectors, err := embeddingVectorsForTest(embedding.Embed(t.Context(), []string{"question"}))
+	if err != nil || !reflect.DeepEqual(queryVectors, [][]float64{{1, 2}}) {
+		t.Fatalf("bound query=%v error=%v", queryVectors, err)
+	}
+	queryVector := queryVectors[0]
+	expression, err := nlp.NewRetrievalService(nil).GetVector(t.Context(), "question", embedding, 7, 0.4)
+	if err != nil || expression.VectorColumnName != "q_2_vec" || !reflect.DeepEqual(expression.EmbeddingData, queryVector) {
+		t.Fatalf("bound retrieval expression=%v error=%v", expression, err)
+	}
+	rerank, err := svc.GetRerankModel(t.Context(), "tenant", reranker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scores, err := rerank.Rerank(t.Context(), "q", []string{"doc"})
+	if err != nil || !reflect.DeepEqual(scores, []float64{0.8}) {
+		t.Fatalf("scores=%v, error=%v", scores, err)
+	}
+	chat, err := svc.GetChatModel(t.Context(), "tenant", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := chat.Chat(t.Context(), "system", []map[string]string{{"role": "user", "content": "q"}}, nil)
+	if err != nil || answer != "answer" {
+		t.Fatalf("answer=%q, error=%v", answer, err)
+	}
+	volcEmbedding, err := svc.GetEmbeddingModel(t.Context(), "tenant", "doubao-embedding-vision-250615@fixture@VolcEngine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	volcExpression, err := nlp.NewRetrievalService(nil).GetVector(t.Context(), "question", volcEmbedding, 7, 0.4)
+	if err != nil || volcExpression.VectorColumnName != "q_2_vec" || !reflect.DeepEqual(volcExpression.EmbeddingData, []float64{1, 2}) {
+		t.Fatalf("VolcEngine bound retrieval expression=%v error=%v", volcExpression, err)
+	}
+	if _, err := svc.GetChatModel(t.Context(), "tenant", ""); err != nil {
 		t.Fatalf("default model: %v", err)
 	}
-	if _, err := svc.GetEmbeddingModel("tenant", name); err == nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "tenant", name); err == nil {
 		t.Fatal("wrong model type accepted")
 	}
-	if _, err := svc.GetChatModel("other-tenant", name); err == nil {
+	if _, err := svc.GetChatModel(t.Context(), "other-tenant", name); err == nil {
 		t.Fatal("foreign tenant credentials resolved")
 	}
 	blocked := &entity.TenantModel{ID: "disabled", ProviderID: "VolcEngine", InstanceID: "VolcEngine-instance", ModelName: "doubao-seed-2-0-pro-260215", ModelType: int(entity.ModelTypeChat), Status: "disabled"}
@@ -168,54 +179,59 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := len(paths)
-	if _, err := svc.GetChatModel("tenant", name); err == nil {
+	if _, err := svc.GetChatModel(t.Context(), "tenant", name); err == nil {
 		t.Fatal("disabled model resolved")
 	}
 	if len(paths) != before {
 		t.Fatal("disabled model reached provider")
+	}
+	for _, id := range []string{"legacy", "custom"} {
+		if err := db.Create(&entity.Tenant{ID: id, Status: &tenantStatus}).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Legacy credentials and a custom URL remain callable after retiring the old factory.
 	legacyName, key, base, typ := "legacy-embedding", "fixture-key", server.URL+"/legacy", entity.ModelTypeEmbedding.String()
 	if err := db.Create(&entity.TenantLLM{TenantID: "legacy", LLMFactory: "OpenAI", LLMName: &legacyName, APIKey: &key, APIBase: &base, ModelType: &typ, Status: "1"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := svc.GetEmbeddingModel("legacy", legacyName+"@OpenAI")
+	legacy, err := svc.GetEmbeddingModel(t.Context(), "legacy", legacyName+"@OpenAI")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := embeddingVectorsForTest(legacy.Embed([]string{"q"})); err != nil {
+	if _, err := embeddingVectorsForTest(legacy.Embed(t.Context(), []string{"q"})); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&entity.TenantModelProvider{ID: "legacy-openai", TenantID: "legacy", ProviderName: "OpenAI"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	legacy, err = svc.GetEmbeddingModel("legacy", legacyName+"@OpenAI")
+	legacy, err = svc.GetEmbeddingModel(t.Context(), "legacy", legacyName+"@OpenAI")
 	if err != nil {
 		t.Fatalf("missing default instance compatibility: %v", err)
 	}
-	if _, err := embeddingVectorsForTest(legacy.Embed([]string{"q"})); err != nil {
+	if _, err := embeddingVectorsForTest(legacy.Embed(t.Context(), []string{"q"})); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetEmbeddingModel("legacy", legacyName+"@missing@OpenAI"); err == nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "legacy", legacyName+"@missing@OpenAI"); err == nil {
 		t.Fatal("explicit missing instance switched credentials")
 	}
 	if err := db.Model(&entity.TenantLLM{}).Where("tenant_id = ?", "legacy").Update("mdl_type", nil).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetEmbeddingModel("legacy", legacyName+"@OpenAI"); err == nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "legacy", legacyName+"@OpenAI"); err == nil {
 		t.Fatal("unknown nullable legacy capability accepted")
 	}
 	if err := db.Create(&entity.TenantLLM{TenantID: "custom", LLMFactory: "OpenAI-API-Compatible", LLMName: &legacyName, APIKey: &key, Status: "1"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetEmbeddingModel("custom", legacyName+"@OpenAI-API-Compatible"); err == nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "custom", legacyName+"@OpenAI-API-Compatible"); err == nil {
 		t.Fatal("missing custom URL accepted")
 	}
 
 	if err := db.Exec("ALTER TABLE tenant_model RENAME TO hidden_tenant_model").Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetEmbeddingModel("tenant", "Qwen/Qwen3-Embedding-0.6B@fixture@SiliconFlow"); err == nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "tenant", "Qwen/Qwen3-Embedding-0.6B@fixture@SiliconFlow"); err == nil {
 		t.Fatal("SQL failure treated as missing disabled row")
 	}
 	if err := db.Exec("ALTER TABLE hidden_tenant_model RENAME TO tenant_model").Error; err != nil {
@@ -248,7 +264,7 @@ func TestEmbeddingUsesResolvedBoundName(t *testing.T) {
 	key, name := "key", "resolved-name"
 	driver := models.NewSiliconFlowModel(map[string]string{"default": server.URL}, models.URLSuffix{Embedding: "embeddings"})
 	bound := models.NewEmbeddingModel(driver, &name, &models.APIConfig{APIKey: &key})
-	vectors, err := embeddingVectorsForTest(bound.Embed([]string{"q"}))
+	vectors, err := embeddingVectorsForTest(bound.Embed(t.Context(), []string{"q"}))
 	if err != nil || !reflect.DeepEqual(vectors, [][]float64{{1, 2}}) {
 		t.Fatalf("vectors=%v error=%v", vectors, err)
 	}

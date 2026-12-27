@@ -25,7 +25,7 @@ func TestCometAPIQuotaHTTP(t *testing.T) {
 			defer quota.Close()
 			d := NewCometAPIModel(map[string]string{"default": "http://chat.invalid"}, URLSuffix{Balance: quota.URL + "/user/quota?keep=1"})
 			api := &APIConfig{APIKey: stringPtr("private-key +?")}
-			result, err := d.Balance(api)
+			result, err := d.Balance(t.Context(), api)
 			valid := body == `{"total_quota":0}` || body == `{"total_quota":20.5,"total_used_quota":1.25,"request_count":7}`
 			if valid {
 				if err != nil || result == nil {
@@ -34,7 +34,7 @@ func TestCometAPIQuotaHTTP(t *testing.T) {
 			} else if err == nil || result != nil || strings.Contains(err.Error(), "private-") {
 				t.Fatal(result, err)
 			}
-			if err := d.CheckConnection(api); (err == nil) != valid {
+			if err := d.CheckConnection(t.Context(), api); (err == nil) != valid {
 				t.Fatal(err)
 			}
 		})
@@ -50,22 +50,22 @@ func TestCometAPIQuotaFailureRedaction(t *testing.T) {
 	}))
 	defer redirect.Close()
 	d := NewCometAPIModel(nil, URLSuffix{Balance: redirect.URL})
-	if result, err := d.Balance(&APIConfig{APIKey: stringPtr("private-key")}); err == nil || result != nil || strings.Contains(err.Error(), "private-key") || forwarded != 0 {
+	if result, err := d.Balance(t.Context(), &APIConfig{APIKey: stringPtr("private-key")}); err == nil || result != nil || strings.Contains(err.Error(), "private-key") || forwarded != 0 {
 		t.Fatal(result, err, forwarded)
 	}
 	d.httpClient.Transport = lmStudioTransportFunc(func(r *http.Request) (*http.Response, error) { return nil, fmt.Errorf("transport private-key") })
-	if result, err := d.Balance(&APIConfig{APIKey: stringPtr("private-key")}); err == nil || result != nil || strings.Contains(err.Error(), "private-key") {
+	if result, err := d.Balance(t.Context(), &APIConfig{APIKey: stringPtr("private-key")}); err == nil || result != nil || strings.Contains(err.Error(), "private-key") {
 		t.Fatal(result, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	d = NewCometAPIModel(nil, URLSuffix{Balance: redirect.URL})
-	if result, err := d.Balance(&APIConfig{APIKey: stringPtr("private-key"), Context: ctx}); !errors.Is(err, context.Canceled) || result != nil {
+	if result, err := d.Balance(ctx, &APIConfig{APIKey: stringPtr("private-key"), Context: ctx}); !errors.Is(err, context.Canceled) || result != nil {
 		t.Fatal(result, err)
 	}
 	for _, suffix := range []string{"", "https://user:secret@example.com/quota", "http://["} {
 		d = NewCometAPIModel(nil, URLSuffix{Balance: suffix})
-		if result, err := d.Balance(&APIConfig{APIKey: stringPtr("private-key")}); err == nil || result != nil || strings.Contains(err.Error(), "private-key") {
+		if result, err := d.Balance(t.Context(), &APIConfig{APIKey: stringPtr("private-key")}); err == nil || result != nil || strings.Contains(err.Error(), "private-key") {
 			t.Fatal(result, err)
 		}
 	}
@@ -82,7 +82,7 @@ func TestCometAPIDiscoveryHTTP(t *testing.T) {
 			}))
 			defer fixture.Close()
 			d := NewCometAPIModel(map[string]string{"default": fixture.URL}, URLSuffix{Models: "api/models"})
-			result, err := discoveredModelNames(d.ListModels(&APIConfig{APIKey: stringPtr("private-key")}))
+			result, err := discoveredModelNames(d.ListModels(t.Context(), &APIConfig{APIKey: stringPtr("private-key")}))
 			valid := body == `{"data":[]}` || body == `{"data":[{"id":"model"}]}`
 			if valid {
 				if err != nil || result == nil {

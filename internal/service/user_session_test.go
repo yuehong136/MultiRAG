@@ -1,6 +1,8 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -42,7 +44,7 @@ func TestUserSessionRotationAndPasswordChange(t *testing.T) {
 	}
 	login := func() string {
 		t.Helper()
-		current, code, err := service.startSession(&user)
+		current, code, err := service.startSession(t.Context(), &user)
 		if err != nil || code != common.CodeSuccess {
 			t.Fatal("login", err)
 		}
@@ -60,27 +62,27 @@ func TestUserSessionRotationAndPasswordChange(t *testing.T) {
 	first := login()
 	stale := user
 	second := login()
-	if _, err := service.Logout(&stale); err != nil {
+	if _, err := service.Logout(t.Context(), &stale); err != nil {
 		t.Fatal(err)
 	}
 	current, _ := read()
 	if first == second || utility.MatchesUserSession(first, &current) || !utility.MatchesUserSession(second, &current) {
 		t.Fatal("old session survived login")
 	}
-	if _, err := service.ChangePassword(&user, &ChangePasswordRequest{NewPassword: &next}); err == nil {
+	if _, err := service.ChangePassword(t.Context(), &user, &ChangePasswordRequest{NewPassword: &next}); err == nil {
 		t.Fatal("missing current password accepted")
 	}
 	if tok, h := read(); tok != current || h != hash {
 		t.Fatal("failed change mutated account")
 	}
-	if _, err := service.ChangePassword(&user, &ChangePasswordRequest{Password: &old, NewPassword: &next}); err != nil {
+	if _, err := service.ChangePassword(t.Context(), &user, &ChangePasswordRequest{Password: &old, NewPassword: &next}); err != nil {
 		t.Fatal(err)
 	}
 	revoked, stored := read()
 	if !strings.HasPrefix(revoked, "INVALID_") || !common.VerifyPassword(next, stored) {
 		t.Fatal("password and session were not updated together")
 	}
-	if _, _, err := service.startSession(&user); err == nil {
+	if _, _, err := service.startSession(t.Context(), &user); err == nil {
 		t.Fatal("stale credential check overwrote password reset")
 	}
 	if tok, h := read(); tok != revoked || h != stored {
@@ -119,7 +121,7 @@ func TestLogoutOnlyRevokesMatchingSession(t *testing.T) {
 	logout := func(user *entity.User, want int64) {
 		t.Helper()
 		affected = -1
-		if code, err := NewUserService().Logout(user); err != nil || code != common.CodeSuccess {
+		if code, err := NewUserService().Logout(t.Context(), user); err != nil || code != common.CodeSuccess {
 			t.Fatal("logout failed", err)
 		}
 		t.Logf("logout %s affected %d row(s)", user.ID, affected)
@@ -148,5 +150,33 @@ func TestLogoutOnlyRevokesMatchingSession(t *testing.T) {
 	logout(&rows[2], 1)
 	if !strings.HasPrefix(read("legacy"), "INVALID_") {
 		t.Fatal("legacy session still active")
+	}
+}
+
+func TestCanceledUserRequestDoesNotRotateSession(t *testing.T) {
+	f := scratch.New(t)
+	oldDB := dao.DB
+	dao.DB = f.DB
+	t.Cleanup(func() { dao.DB = oldDB })
+	if err := f.DB.AutoMigrate(&entity.User{}); err != nil {
+		t.Fatal(err)
+	}
+	active, secret, token := "1", "password hash", "unchanged"
+	user := entity.User{ID: f.Prefix + "session", Email: f.Prefix + "@example.test", Nickname: "owner", Password: &secret, AccessToken: &token, Status: &active}
+	if err := f.DB.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	svc := NewUserService()
+	if _, _, err := svc.GetUserByID(ctx, 42); !errors.Is(err, context.Canceled) {
+		t.Fatalf("lookup lost cancellation: %v", err)
+	}
+	if _, _, err := svc.startSession(ctx, &user); !errors.Is(err, context.Canceled) {
+		t.Fatalf("write lost cancellation: %v", err)
+	}
+	var current string
+	if err := f.Read.QueryRowContext(t.Context(), "SELECT access_token FROM t_ai_users WHERE id=$1", user.ID).Scan(&current); err != nil || current != "unchanged" || user.AccessToken == nil || *user.AccessToken != "unchanged" {
+		t.Fatalf("session changed after cancellation: %v", err)
 	}
 }

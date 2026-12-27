@@ -17,6 +17,7 @@
 package dao
 
 import (
+	"context"
 	"fmt"
 	"multirag/internal/common"
 	"multirag/internal/entity"
@@ -28,43 +29,50 @@ import (
 
 // RunMigrations runs all manual database migrations
 // These are migrations that cannot be handled by AutoMigrate alone
-func RunMigrations(db *gorm.DB) error {
+func RunMigrations(ctx context.Context, db *gorm.DB) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db = db.WithContext(ctx)
 	// Check if t_ai_tenant_llms table has composite primary key and migrate to ID primary key
-	if err := migrateTenantLLMPrimaryKey(db); err != nil {
+	if err := migrateTenantLLMPrimaryKey(ctx, db); err != nil {
 		return fmt.Errorf("failed to migrate t_ai_tenant_llms primary key: %w", err)
 	}
 
 	// Rename columns (correct typos)
-	if err := renameColumnIfExists(db, "t_ai_tasks", "process_duation", "process_duration"); err != nil {
+	if err := renameColumnIfExists(ctx, db, "t_ai_tasks", "process_duation", "process_duration"); err != nil {
 		return fmt.Errorf("failed to rename t_ai_tasks.process_duation: %w", err)
 	}
-	if err := renameColumnIfExists(db, "t_ai_documents", "process_duation", "process_duration"); err != nil {
+	if err := renameColumnIfExists(ctx, db, "t_ai_documents", "process_duation", "process_duration"); err != nil {
 		return fmt.Errorf("failed to rename t_ai_documents.process_duation: %w", err)
 	}
-	if err := renameColumnIfExists(db, "t_ai_evaluation_cases", "metadata", "case_metadata"); err != nil {
+	if err := renameColumnIfExists(ctx, db, "t_ai_evaluation_cases", "metadata", "case_metadata"); err != nil {
 		return fmt.Errorf("failed to rename t_ai_evaluation_cases.metadata: %w", err)
 	}
-	if err := renameColumnIfExists(db, "t_ai_evaluation_runs", "status", "run_status"); err != nil {
+	if err := renameColumnIfExists(ctx, db, "t_ai_evaluation_runs", "status", "run_status"); err != nil {
 		return fmt.Errorf("failed to rename t_ai_evaluation_runs.status: %w", err)
 	}
 
 	// Add unique index on t_ai_users.email
-	if err := migrateAddUniqueEmail(db); err != nil {
+	if err := migrateAddUniqueEmail(ctx, db); err != nil {
 		return fmt.Errorf("failed to add unique index on t_ai_users.email: %w", err)
 	}
-	if err := migrateModelInstanceCredentials(db); err != nil {
+	if err := migrateModelInstanceCredentials(ctx, db); err != nil {
 		return fmt.Errorf("failed to migrate model instance credentials: %w", err)
 	}
 
-	if err := migrateKnowledgebaseNameUnique(db); err != nil {
+	if err := migrateUserCanvasTitleUnique(ctx, db); err != nil {
+		return fmt.Errorf("canvas title uniqueness: %w", err)
+	}
+	if err := migrateKnowledgebaseNameUnique(ctx, db); err != nil {
 		return fmt.Errorf("knowledgebase name uniqueness: %w", err)
 	}
-	if err := migrateIngestionTaskDocumentIDUnique(db); err != nil {
+	if err := migrateIngestionTaskDocumentIDUnique(ctx, db); err != nil {
 		return fmt.Errorf("ingestion task uniqueness: %w", err)
 	}
 
 	// Modify column types that AutoMigrate may not handle correctly
-	if err := modifyColumnTypes(db); err != nil {
+	if err := modifyColumnTypes(ctx, db); err != nil {
 		return fmt.Errorf("failed to modify column types: %w", err)
 	}
 
@@ -72,9 +80,80 @@ func RunMigrations(db *gorm.DB) error {
 	return nil
 }
 
+// Preserve legacy NULL titles and stop before changing duplicate names.
+func migrateUserCanvasTitleUnique(ctx context.Context, db *gorm.DB) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db = db.WithContext(ctx)
+	model := &entity.UserCanvas{}
+	if !db.Migrator().HasTable(model) {
+		return nil
+	}
+	const index = "idx_user_canvas_user_category_title"
+	validate := func() error {
+		var valid bool
+		var err error
+		switch db.Dialector.Name() {
+		case "postgres":
+			err = db.Raw(`SELECT EXISTS (
+    SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+    WHERE i.indrelid='t_ai_user_canvases'::regclass AND c.relname=?
+     AND i.indisunique AND i.indisvalid AND i.indnkeyatts=3
+     AND i.indpred IS NULL AND i.indexprs IS NULL
+     AND NOT COALESCE((to_jsonb(i)->>'indnullsnotdistinct')::boolean, false)
+     AND pg_get_indexdef(c.oid,1,false)='user_id'
+     AND pg_get_indexdef(c.oid,2,false)='canvas_category'
+     AND pg_get_indexdef(c.oid,3,false)='title'
+   )`, index).Scan(&valid).Error
+		case "mysql":
+			err = db.Raw(`SELECT EXISTS (
+    SELECT 1 FROM information_schema.statistics
+    WHERE table_schema=DATABASE() AND table_name='t_ai_user_canvases' AND index_name=?
+    GROUP BY index_name HAVING COUNT(*)=3 AND MAX(non_unique)=0 AND MAX(sub_part) IS NULL
+     AND GROUP_CONCAT(column_name ORDER BY seq_in_index)='user_id,canvas_category,title'
+   )`, index).Scan(&valid).Error
+		default:
+			return fmt.Errorf("unsupported canvas database %s", db.Dialector.Name())
+		}
+		if err != nil {
+			return err
+		}
+		if !valid {
+			return fmt.Errorf("index %s does not enforce canvas title uniqueness", index)
+		}
+		return nil
+	}
+	if db.Migrator().HasIndex(model, index) {
+		return validate()
+	}
+	var count int64
+	if err := db.Raw(`SELECT COUNT(*) FROM (
+  SELECT user_id, canvas_category, title FROM t_ai_user_canvases
+  WHERE title IS NOT NULL
+  GROUP BY user_id, canvas_category, title HAVING COUNT(*)>1
+ ) AS duplicates`).Scan(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return fmt.Errorf("found %d duplicate (user_id, canvas_category, title) groups in t_ai_user_canvases; resolve these before upgrading", count)
+	}
+	if err := db.Exec("CREATE UNIQUE INDEX " + index + " ON t_ai_user_canvases (user_id, canvas_category, title)").Error; err != nil {
+		// Concurrent initializers may race. Only accept the intended index.
+		if !db.Migrator().HasIndex(model, index) {
+			return err
+		}
+	}
+	return validate()
+}
+
 // Active names must be unique per tenant. Soft-deleted datasets keep their
 // original name, and pre-existing duplicates require operator review.
-func migrateKnowledgebaseNameUnique(db *gorm.DB) error {
+func migrateKnowledgebaseNameUnique(ctx context.Context, db *gorm.DB) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db = db.WithContext(ctx)
 	model := &entity.Knowledgebase{}
 	if !db.Migrator().HasTable(model) {
 		return nil
@@ -150,7 +229,11 @@ func migrateKnowledgebaseNameUnique(db *gorm.DB) error {
 
 // Credentials may be shared across tenants and endpoint instances. Identity is
 // the provider-scoped instance name; install that constraint before retiring keys.
-func migrateModelInstanceCredentials(db *gorm.DB) error {
+func migrateModelInstanceCredentials(ctx context.Context, db *gorm.DB) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db = db.WithContext(ctx)
 	model := &entity.TenantModelInstance{}
 	if !db.Migrator().HasTable(model) {
 		return nil
@@ -180,7 +263,11 @@ func migrateModelInstanceCredentials(db *gorm.DB) error {
 
 // migrateAddUniqueEmail verifies the canonical index or creates it if migration
 // of another user column stopped before GORM reached its indexes.
-func migrateAddUniqueEmail(db *gorm.DB) error {
+func migrateAddUniqueEmail(ctx context.Context, db *gorm.DB) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db = db.WithContext(ctx)
 	const indexName = "idx_user_email_unique"
 	var valid bool
 	if IsPostgres() {
@@ -221,7 +308,11 @@ func migrateAddUniqueEmail(db *gorm.DB) error {
 }
 
 // modifyColumnTypes modifies column types that need explicit ALTER statements
-func modifyColumnTypes(db *gorm.DB) error {
+func modifyColumnTypes(ctx context.Context, db *gorm.DB) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db = db.WithContext(ctx)
 	// Helper function to check if column exists
 	columnExists := func(table, column string) bool {
 		var count int64
@@ -411,7 +502,7 @@ func modifyColumnTypes(db *gorm.DB) error {
 		}
 	}
 
-	if err := migrateTenantModelKey(db); err != nil {
+	if err := migrateTenantModelKey(ctx, db); err != nil {
 		return fmt.Errorf("migrate tenant model key storage: %w", err)
 	}
 
@@ -515,7 +606,11 @@ func modifyColumnTypes(db *gorm.DB) error {
 }
 
 // renameColumnIfExists renames a column if it exists and the new column doesn't exist
-func renameColumnIfExists(db *gorm.DB, tableName, oldName, newName string) error {
+func renameColumnIfExists(ctx context.Context, db *gorm.DB, tableName, oldName, newName string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db = db.WithContext(ctx)
 	if !db.Migrator().HasTable(tableName) {
 		return nil
 	}
@@ -556,7 +651,11 @@ func renameColumnIfExists(db *gorm.DB, tableName, oldName, newName string) error
 }
 
 // addColumnIfNotExists adds a column if it doesn't exist
-func addColumnIfNotExists(db *gorm.DB, tableName, columnName, columnDef string) error {
+func addColumnIfNotExists(ctx context.Context, db *gorm.DB, tableName, columnName, columnDef string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db = db.WithContext(ctx)
 	if !db.Migrator().HasTable(tableName) {
 		return nil
 	}
@@ -583,7 +682,11 @@ func addColumnIfNotExists(db *gorm.DB, tableName, columnName, columnDef string) 
 
 // Do not drop the old non-unique index or discard task history to make an
 // upgrade succeed. Existing duplicate documents require operator review.
-func migrateIngestionTaskDocumentIDUnique(db *gorm.DB) error {
+func migrateIngestionTaskDocumentIDUnique(ctx context.Context, db *gorm.DB) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db = db.WithContext(ctx)
 	model := &entity.IngestionTask{}
 	if !db.Migrator().HasTable(model) {
 		return nil

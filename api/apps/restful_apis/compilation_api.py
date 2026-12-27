@@ -14,14 +14,20 @@ from sqlalchemy.orm import load_only
 from api.apps.restful_apis.file_commit_api import CommitRoute, success
 from api.db.db_models import CompilationRow as Row
 from api.db.db_models import Document, Knowledgebase, Task, get_async_db
+from api.db.services import structure_graph_service as graphs_service
+from api.db.services import wiki_sources
 from api.db.services.compilation_service import can_write_dataset, dataset, document_mark, page_payload, page_version
 from api.db.services.compilation_template_group_service import saved_template_names
+from api.db.services.compiled_navigation_service import delete_navigation, navigation_item, navigation_rows, revision_of
 from api.db.services.compiled_skill_service import delete_skills
+from api.db.services.dataset_structure_service import structure_kind, visible_graph_sources, visible_graphs
 from api.db.services.file_commit_service import CommitError
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
 from api.utils.api_utils import async_current_tenant_id
+from common import settings
 from common.constants import TaskStatus
 from common.misc_utils import thread_pool_exec
+from core.advanced_rag.knowlege_compile.structure import is_page_index, order_page_index
 from core.advanced_rag.knowlege_compile.wiki import WIKI_PAGE_COMPILE_KWD
 from core.utils.compilation_index import CompilationIndex
 
@@ -63,15 +69,22 @@ def _scope(kb: Knowledgebase) -> tuple[Any, ...]:
 
 
 @router.get("/navigation")
-async def navigation(db: DB, kb: Read) -> Data:
-    query = select(Row.payload).where(*_scope(kb), Row.kind == "dataset_nav", Row.domain == "structure").order_by(Row.doc_id, Row.payload["template_order"].as_integer(), Row.id)
-    manifests = list(await db.scalars(query))
+async def navigation(db: DB, kb: Read, user: User, response: Response) -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
+    manifests = [record.payload for record in await navigation_rows(db, kb)]
+    try:
+        contents = await _read(kb, manifests)
+    except KeyError as error:
+        if manifests != [record.payload for record in await navigation_rows(db, kb)]:
+            raise CommitError(409, "Navigation changed. Please refresh.") from error
+        raise CommitError(503, "Navigation data unavailable") from error
     names = dict((await db.execute(select(Document.id, Document.name).where(Document.kb_id == kb.id, Document.status == "1"))).tuples().all())
     clusters = []
     documents: dict[str, Data] = {}
-    for row in await _read(kb, manifests):
+    for value in contents:
+        row = navigation_item(value)
         doc_id = row["doc_id"]
-        item = {"parent_kwd": row.get("parent_kwd", "root"), "depth_int": row.get("depth_int", 0)}
+        item = {"id": row["id"], "parent_kwd": row.get("parent_kwd", "root"), "depth_int": row.get("depth_int", 0)}
         if row.get("type_kwd") == "nav_cluster":
             members = row["doc_ids_kwd"]
             if members and set(members) <= names.keys():
@@ -84,7 +97,32 @@ async def navigation(db: DB, kb: Read) -> Data:
         if node["parent_kwd"] not in parents:
             node.update(parent_kwd="root", depth_int=0)
     markdown = "\n".join(f"- **{key}**: {' '.join(value['md_with_weight'].splitlines())}" for key, value in documents.items())
-    return success({"doc_count_int": len(documents), "doc_ids_kwd": list(documents), "md_with_weight": markdown, "clusters": clusters, "documents": list(documents.values())})
+    if not await dataset(db, kb.id, user) or manifests != [record.payload for record in await navigation_rows(db, kb)]:
+        raise CommitError(409, "Navigation changed. Please refresh.")
+    return success(
+        {
+            "revision": revision_of(manifests),
+            "can_delete": await can_write_dataset(db, kb.id, user),
+            "doc_count_int": len(documents),
+            "doc_ids_kwd": list(documents),
+            "md_with_weight": markdown,
+            "clusters": clusters,
+            "documents": list(documents.values()),
+        }
+    )
+
+
+Revision = Annotated[str, Query(pattern="^[0-9a-f]{64}$")]
+
+
+@router.delete("/navigation")
+async def clear_navigation(db: DB, kb: Write, revision: Revision) -> Data:
+    return success({"deleted": await delete_navigation(db, kb, None, revision)})
+
+
+@router.delete("/navigation/{node_id}")
+async def remove_navigation_node(db: DB, kb: Write, node_id: str, revision: Revision) -> Data:
+    return success({"deleted": await delete_navigation(db, kb, node_id, revision)})
 
 
 @router.get("/any_artifact")
@@ -214,40 +252,86 @@ async def artifacts(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int
     return success({"total": total, "items": [page_payload(row, detail=False) for row in await _read(kb, list(await db.scalars(query)))]})
 
 
+@router.get("/artifacts/alteration")
+async def wiki_alteration(db: DB, kb: Read, user: User, response: Response) -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
+    docs = await db.scalars(select(Document).where(Document.kb_id == kb.id, Document.status == "1", Document.run == TaskStatus.DONE.value))
+    selected = await db.run_sync(wiki_sources.bindings, kb, list(docs), user=user)
+    query = select(Row.payload).where(*_scope(kb), Row.domain == "artifact", Row.kind == WIKI_PAGE_COMPILE_KWD).order_by(Row.id)
+    manifests = list(await db.scalars(query))
+    pages = [item for item in manifests if "source_doc_ids" in item]
+    historical = [item for item in manifests if "source_doc_ids" not in item and "parts" in item]
+    if historical:
+        try:
+            pages.extend(await _read(kb, historical))
+        except (KeyError, ValueError, RuntimeError) as exc:
+            raise CommitError(503, "Wiki source records unavailable") from exc
+    if not await dataset(db, kb.id, user) or (historical and manifests != list(await db.scalars(query))):
+        raise CommitError(409, "Wiki changed. Please refresh.")
+    return success(wiki_sources.alteration(set(selected), pages))
+
+
+@router.get("/artifacts/structure")
+async def dataset_structure(db: DB, kb: Read, user: User, response: Response, kind: str = "", keywords: str = "") -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
+    resolved = structure_kind(kind)
+    if not resolved:
+        raise CommitError(400, "Expected graph, mindmap, timeline, session_graph or session_essence.")
+    manifests, stale, sources = await visible_graph_sources(db, kb, resolved)
+    ids = {row["compilation_template_ids"][0] for row in manifests}
+    names = await saved_template_names(db, kb.tenant_id, ids)
+    try:
+        templates = await graphs_service.display(_index(kb), kb, manifests, sources, names, keywords, aggregate=True)
+    except KeyError as error:
+        raise CommitError(409, "Structure changed. Please refresh.") from error
+    except Exception as error:
+        raise CommitError(503, "Compiled structure data unavailable") from error
+    # Name a citation only through a currently readable document in this
+    # dataset. Recheck the published generation after reading all names.
+    citations = [source for graph in templates for item in [*graph["entities"], *graph["relations"]] for source in item.get("sources", [])]
+    if citations:
+        documents = {source["document_id"] for source in citations}
+        query = select(Document.id, Document.name).where(Document.kb_id == kb.id, Document.status == "1", Document.run == TaskStatus.DONE.value, Document.id.in_(documents))
+        labels = dict((await db.execute(query)).tuples().all())
+        if set(labels) != documents:
+            raise CommitError(409, "Structure sources changed. Please refresh.")
+        for source in citations:
+            source["document_name"] = labels[source["document_id"]]
+    if not await dataset(db, kb.id, user) or (manifests, stale) != await visible_graphs(db, kb, resolved):
+        raise CommitError(409, "Structure changed. Please refresh.")
+    return success({"kind": resolved, "templates": templates, "stale": stale, "can_write": await can_write_dataset(db, kb.id, user)})
+
+
 @router.get("/artifacts/graph")
-async def artifact_graph(db: DB, kb: Read, node: str = "") -> Data:
-    query = select(Row.payload).where(*_scope(kb), Row.kind == WIKI_PAGE_COMPILE_KWD)
-    if node:
-        seed = await db.scalar(query.where(Row.payload["slug_kwd"].astext == node))
-        if not seed:
-            return success({"entities": [], "relations": []})
-        seed = (await _read(kb, [seed]))[0]
-        query = query.where(Row.payload["slug_kwd"].astext.in_([node, *seed.get("outlinks_kwd", [])][:128]))
-    rows = list(await db.scalars(query.order_by(Row.payload["outlinks_int"].as_integer().desc(), Row.id).limit(128)))
-    rows = await _read(kb, rows)
-    slugs = {r["slug_kwd"] for r in rows}
-    return success(
-        {
-            "entities": [
-                {
-                    "slug": r["slug_kwd"],
-                    "name": r["title_kwd"],
-                    "aliases": r.get("entity_names_kwd", []),
-                    "description": r.get("summary_with_weight", ""),
-                    "type": r["page_type_kwd"],
-                    "weight": r.get("outlinks_int", 0),
-                    "source_chunk_ids": r.get("source_chunk_ids", []),
-                }
-                for r in rows
-            ],
-            "relations": [{"from": r["slug_kwd"], "to": target} for r in rows for target in r.get("outlinks_kwd", []) if target in slugs and target != r["slug_kwd"]],
-        }
-    )
+async def artifact_graph(db: DB, kb: Read, user: User, response: Response, node: str = "", keywords: str = "", top_n: str | None = None, topN: str | None = None) -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
+    query = select(Row.payload).where(*_scope(kb), Row.domain == "artifact", Row.kind == WIKI_PAGE_COMPILE_KWD).order_by(Row.payload["outlinks_int"].as_integer().desc().nulls_last(), Row.id)
+    manifests = list(await db.scalars(query))
+    try:
+        graph = await thread_pool_exec(graphs_service.wiki_graph, _index(kb), manifests, node, keywords, top_n or topN)
+    except KeyError as error:
+        raise CommitError(409, "Wiki changed. Please refresh.") from error
+    except Exception as error:
+        raise CommitError(503, "Wiki graph unavailable") from error
+    if not await dataset(db, kb.id, user) or manifests != list(await db.scalars(query)):
+        raise CommitError(409, "Wiki changed. Please refresh.")
+    return success(graph)
 
 
 async def _idle(db: DB, kb: Knowledgebase) -> None:
     if kb.artifact_task_id and await db.scalar(select(Task.id).where(Task.id == kb.artifact_task_id, Task.progress >= 0, Task.progress < 1)):
         raise CommitError(409, "Artifact compilation in progress")
+
+
+async def _drain_wiki(db: DB, index: CompilationIndex) -> None:
+    from api.db.services.compiled_output_service import drain_retired
+
+    try:
+        await drain_retired(db, index, wiki_sources.RETIRED)
+        await db.commit()
+    except Exception as exc:
+        await db.rollback()
+        raise CommitError(503, "Wiki updated. Retired parts await cleanup.") from exc
 
 
 @router.delete("/artifacts")
@@ -259,8 +343,9 @@ async def clear_artifacts(db: DB, kb: Write) -> Data:
     for entry in deleted:
         kind = entry["compile_kwd"]
         counts[kind] = counts.get(kind, 0) + 1
+    await db.run_sync(wiki_sources.stage, kb.tenant_id, kb.id, deleted)
     await db.commit()
-    await thread_pool_exec(index.remove, deleted)
+    await _drain_wiki(db, index)
     return success({"deleted": counts})
 
 
@@ -321,6 +406,7 @@ async def edit_artifact(db: DB, kb: Write, user: User, page_type: str, slug: str
         try:
             if "input_document_ids" in prior:
                 manifests[0]["input_document_ids"] = prior["input_document_ids"]
+            await db.run_sync(wiki_sources.stage, kb.tenant_id, kb.id, [prior])
             row.payload = manifests[0]
             db.add(page_version(kb.tenant_id, kb.id, old, page, user, body.title or "Edit artifact", body.comments or ""))
             await db.commit()
@@ -330,7 +416,7 @@ async def edit_artifact(db: DB, kb: Write, user: User, page_type: str, slug: str
             if not visible or visible.payload != manifests[0]:
                 await thread_pool_exec(index.remove, manifests)
             raise
-        await thread_pool_exec(index.remove, [prior])
+        await _drain_wiki(db, index)
     return success(page_payload(page))
 
 
@@ -340,24 +426,42 @@ async def _document(db: DB, kb: Knowledgebase, document_id: str) -> None:
 
 
 @router.get("/documents/{document_id}/structure/graph")
-async def structure(db: DB, kb: Read, document_id: str) -> Data:
+async def structure(db: DB, kb: Read, document_id: str, user: User, response: Response, keywords: str = "") -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
     match = and_(Row.domain == "raptor", Row.kind == "raptor_graph")
     if document_id != GRAPH_RAPTOR_FAKE_DOC_ID:
         await _document(db, kb, document_id)
-        match = or_(match, and_(Row.domain == "structure", Row.payload["knowledge_graph_kwd"].astext == "graph"))
+        match = or_(match, and_(Row.domain == "structure", Row.kind != "dataset_nav", Row.payload["knowledge_graph_kwd"].astext.in_(("graph", "entity", "relation"))))
     query = select(Row.payload).where(*_scope(kb), Row.doc_id == document_id, match).order_by(Row.domain == "raptor", Row.payload["template_order"].as_integer(), Row.id)
-    structures = await _read(kb, list(await db.scalars(query)))
-    template_ids = {row["compilation_template_ids"][0] for row in structures if row["compile_kwd"] != "raptor_graph"}
-    names = await saved_template_names(db, kb.tenant_id, template_ids)
-    templates = []
-    for row in structures:
-        graph = json.loads(row["content_with_weight"])
-        if row["compile_kwd"] == "raptor_graph":
-            templates.append({**graph, "template_id": "raptor", "template_name": "RAPTOR Summary", "kind": "raptor"})
-        else:
-            key = row["compilation_template_ids"][0]
-            label = names.get(key) or row.get("template_name") or key
-            templates.append({**graph, "template_id": key, "template_name": label, "kind": row["compilation_template_kind_kwd"]})
+    snapshot = list(await db.scalars(query))
+    structures = []
+    sources: dict[str, list[Data]] = {}
+    for row in snapshot:
+        if row.get("doc_id") != document_id or row.get("kb_id", kb.id) != kb.id or row.get("tenant_id", kb.tenant_id) != kb.tenant_id:
+            raise CommitError(409, "Invalid graph scope")
+        if row["compile_kwd"] == "raptor_graph" or row.get("knowledge_graph_kwd") == "graph":
+            structures.append(row)
+        elif row["compile_kwd"] != "dataset_nav":
+            sources.setdefault(graphs_service.template_id(row), []).append(row)
+    names = await saved_template_names(db, kb.tenant_id, {key for r in snapshot for key in r.get("compilation_template_ids", [])})
+    try:
+        templates = await graphs_service.display(_index(kb), kb, structures, sources, names, keywords, aggregate=False)
+    except KeyError as error:
+        raise CommitError(409, "Structure changed. Please refresh.") from error
+    except Exception as error:
+        raise CommitError(503, "Compiled structure data unavailable") from error
+    legacy = {graphs_service.template_id(r) for r in structures if is_page_index(r.get("compilation_template_kind_kwd")) and not r.get("page_index_ordered")}
+    if any(t["template_id"] in legacy for t in templates):
+        fields = ["doc_id", "available_int", "knowledge_graph_kwd", "raptor_kwd", "toc_kwd", "compile_kwd"]
+        chunks = await thread_pool_exec(settings.retriever.chunk_list, document_id, kb.tenant_id, [kb.id], fields=fields, sort_by_position=True, retrieve_all=True)
+        legacy_order = [c["id"] for c in chunks if c.get("doc_id") == document_id and c.get("available_int", 1) == 1 and not any(c.get(key) for key in fields[2:])]
+        for graph in templates:
+            if graph["template_id"] in legacy:
+                order_page_index(graph, legacy_order)
+    if document_id != GRAPH_RAPTOR_FAKE_DOC_ID:
+        await _document(db, kb, document_id)
+    if not await dataset(db, kb.id, user) or snapshot != list(await db.scalars(query)):
+        raise CommitError(409, "Structure changed. Please refresh.")
     return success({"templates": templates})
 
 

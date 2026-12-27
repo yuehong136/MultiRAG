@@ -19,7 +19,7 @@ from api.db.services.tenant_llm_service import TenantLLMService
 from api.db.services.user_service import TenantService, UserTenantService
 from api.utils.api_utils import get_data_error_result, get_json_result, server_error_response
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
-from common.constants import StatusEnum
+from common.constants import DEFAULT_FUSION_WEIGHTS, StatusEnum
 from common.misc_utils import get_uuid
 
 router = APIRouter()
@@ -50,7 +50,7 @@ class HybridSearchMode(BaseModel):
 
 class FusionSearchMode(BaseModel):
     type: Literal["fusion"] = "fusion"
-    weights: str = Field(default="0.05,0.95", description="文本权重,向量权重")
+    weights: str = Field(default=DEFAULT_FUSION_WEIGHTS, description="文本权重,向量权重")
 
     @model_validator(mode="after")
     def validate_weights_format(self) -> "FusionSearchMode":

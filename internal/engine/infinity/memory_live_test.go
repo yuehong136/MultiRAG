@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,25 @@ import (
 	"multirag/internal/server"
 	"multirag/internal/testsupport"
 )
+
+// Independent verifier bypasses the application pool.
+func openMemoryConnection(ctx context.Context, cfg *server.InfinityConfig) (*infinity.InfinityConnection, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if cfg == nil || cfg.DBName == "" {
+		return nil, types.ErrMemoryWriteUnavailable
+	}
+	host, textPort, err := net.SplitHostPort(cfg.URI)
+	if err != nil || host == "" {
+		return nil, fmt.Errorf("invalid Infinity endpoint")
+	}
+	port, err := strconv.Atoi(textPort)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("invalid Infinity port")
+	}
+	return infinity.Connect(infinity.NetworkAddress{IP: host, Port: port})
+}
 
 func infinityScratchConfig(t *testing.T) (server.InfinityConfig, string) {
 	t.Helper()
@@ -132,7 +152,11 @@ func TestMemoryMessageInfinityScratch(t *testing.T) {
 	if _, err := table.Insert(rows); err != nil {
 		t.Fatal("seed actual memory rows", err)
 	}
-	e := &infinityEngine{config: &cfg}
+	e, err := NewEngine(&cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
 	at := time.Date(2026, 10, 31, 12, 34, 56, 987000000, time.UTC)
 	if ok, err := e.ForgetMemoryMessage(t.Context(), tenant, memoryID, 0, at); err != nil || !ok {
 		t.Fatal("actual zero-id write", err)

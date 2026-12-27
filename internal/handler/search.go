@@ -43,7 +43,7 @@ func NewSearchHandler(searchService *service.SearchService, userService *service
 	}
 }
 
-func getSearchOwnerIDs(c *gin.Context) []string {
+func getOwnerIDs(c *gin.Context) []string {
 	values, ok := c.GetQueryArray("owner_ids")
 	if !ok {
 		values, ok = c.GetQueryArray("owner_id")
@@ -109,7 +109,7 @@ func (h *SearchHandler) ListSearches(c *gin.Context) {
 	}
 
 	// Only an omitted query may fall back to the legacy GET body.
-	ownerIDs := getSearchOwnerIDs(c)
+	ownerIDs := getOwnerIDs(c)
 	var req service.ListSearchAppsRequest
 	if ownerIDs == nil && c.Request.ContentLength > 0 {
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -120,7 +120,7 @@ func (h *SearchHandler) ListSearches(c *gin.Context) {
 	}
 
 	// List search apps with filtering
-	result, err := h.searchService.ListSearches(userID, keywords, page, pageSize, orderby, desc, ownerIDs)
+	result, err := h.searchService.ListSearches(c.Request.Context(), userID, keywords, page, pageSize, orderby, desc, ownerIDs)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -166,7 +166,7 @@ func (h *SearchHandler) CreateSearch(c *gin.Context) {
 	}
 
 	// Create search (same as Python SearchService.save within DB.atomic())
-	result, err := h.searchService.CreateSearch(userID, req.Name, req.Description)
+	result, err := h.searchService.CreateSearch(c.Request.Context(), userID, req.Name, req.Description)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Failed to create search.")
 		return
@@ -202,7 +202,7 @@ func (h *SearchHandler) GetSearch(c *gin.Context) {
 	}
 
 	// Get search detail with permission check
-	search, err := h.searchService.GetSearchDetail(userID, searchID)
+	search, err := h.searchService.GetSearchDetail(c.Request.Context(), userID, searchID)
 	if err != nil {
 		// Check if it's a permission error
 		if err.Error() == "has no permission for this operation" {
@@ -260,11 +260,11 @@ func (h *SearchHandler) DeleteSearch(c *gin.Context) {
 	}
 
 	// Delete search with permission check
-	err := h.searchService.DeleteSearch(userID, searchID)
+	err := h.searchService.DeleteSearch(c.Request.Context(), userID, searchID)
 	if err != nil {
 		// Check if it's an authorization error
 		if err.Error() == "no authorization" {
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "no authorization")
 			return
 		}
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Failed to delete search.")
@@ -315,12 +315,12 @@ func (h *SearchHandler) UpdateSearch(c *gin.Context) {
 	}
 
 	// Update search
-	updatedSearch, err := h.searchService.UpdateSearch(userID, searchID, &req)
+	updatedSearch, err := h.searchService.UpdateSearch(c.Request.Context(), userID, searchID, &req)
 	if err != nil {
 		errMsg := err.Error()
 		switch errMsg {
 		case "no authorization":
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "no authorization")
 		case "duplicated search name":
 			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Duplicated search name.")
 		default:
@@ -379,7 +379,7 @@ func (h *SearchHandler) Completion(c *gin.Context) {
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrSearchbotAccessDenied):
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "no authorization")
 		case errors.Is(err, service.ErrRetrievalArgument), errors.Is(err, service.ErrSearchbotArgument):
 			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid search configuration or request")
 		default:

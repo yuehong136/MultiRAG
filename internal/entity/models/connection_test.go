@@ -22,7 +22,7 @@ func TestMinimaxCheckConnectionUsesConfiguredRegionAndBearerToken(t *testing.T) 
 	)
 	apiKey := "secret"
 	region := "global"
-	if err := model.CheckConnection(&APIConfig{APIKey: &apiKey, Region: &region}); err != nil {
+	if err := model.CheckConnection(t.Context(), &APIConfig{APIKey: &apiKey, Region: &region}); err != nil {
 		t.Fatalf("CheckConnection() error = %v", err)
 	}
 	if gotPath != "/v1/models" {
@@ -40,7 +40,7 @@ func TestMinimaxCheckConnectionSurfacesProviderError(t *testing.T) {
 
 	model := NewMinimaxModel(map[string]string{"default": server.URL}, URLSuffix{Models: "models", Files: "files"})
 	apiKey := "bad"
-	err := model.CheckConnection(&APIConfig{APIKey: &apiKey})
+	err := model.CheckConnection(t.Context(), &APIConfig{APIKey: &apiKey})
 	if err == nil || !strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "invalid key") {
 		t.Fatalf("CheckConnection() error = %v", err)
 	}
@@ -48,7 +48,7 @@ func TestMinimaxCheckConnectionSurfacesProviderError(t *testing.T) {
 
 func TestMinimaxCheckConnectionRejectsMissingAPIKey(t *testing.T) {
 	model := NewMinimaxModel(map[string]string{"default": "https://unused.invalid"}, URLSuffix{Models: "models", Files: "files"})
-	if err := model.CheckConnection(nil); err == nil {
+	if err := model.CheckConnection(t.Context(), nil); err == nil {
 		t.Fatal("CheckConnection() error = nil, want missing API key error")
 	}
 }

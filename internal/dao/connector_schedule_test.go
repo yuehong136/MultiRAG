@@ -36,7 +36,7 @@ func TestConnectorCursorMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := autoMigrateSafely(db, &entity.SyncLogs{}); err == nil {
+	if err := autoMigrateSafely(t.Context(), db, &entity.SyncLogs{}); err == nil {
 		t.Fatal("invalid cursor accepted")
 	}
 	var before string
@@ -45,7 +45,7 @@ func TestConnectorCursorMigration(t *testing.T) {
 	}
 	exec("DELETE FROM t_ai_sync_logs WHERE id='bad'")
 	for range 2 {
-		if err := autoMigrateSafely(db, &entity.SyncLogs{}); err != nil {
+		if err := autoMigrateSafely(t.Context(), db, &entity.SyncLogs{}); err != nil {
 			t.Fatal(err)
 		}
 		var start, end time.Time
@@ -102,7 +102,7 @@ func TestConnectorImmediateSchedule(t *testing.T) {
 	}
 	link := func(kb string) error {
 		return db.Transaction(func(tx *gorm.DB) error {
-			_, err := NewConnectorDAO().LinkDatasetConnectors(tx, kb, conn.TenantID, []DatasetConnectorLink{{ID: conn.ID, AutoParse: "1"}})
+			_, err := NewConnectorDAO().LinkDatasetConnectors(t.Context(), tx, kb, conn.TenantID, []DatasetConnectorLink{{ID: conn.ID, AutoParse: "1"}})
 			return err
 		})
 	}

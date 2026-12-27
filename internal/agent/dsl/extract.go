@@ -24,21 +24,17 @@ package dsl
 import "fmt"
 
 func ExtractComponentInputForm(dsl map[string]any, componentID string) (map[string]any, error) {
-	comp, err := navigateToComponent(dsl, componentID)
+	params, err := ExtractComponentParams(dsl, componentID)
 	if err != nil {
 		return nil, err
 	}
-	obj, ok := comp["obj"].(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("%w: component %q has no obj", ErrMalformedDSL, componentID)
-	}
-	rawForm, exists := obj["input_form"]
+	rawForm, exists := params["inputs"]
 	if !exists || rawForm == nil {
-		return nil, fmt.Errorf("%w: component %q has no input_form", ErrMissingInputForm, componentID)
+		return nil, fmt.Errorf("%w: component %q has no params.inputs", ErrMissingInputForm, componentID)
 	}
 	form, ok := rawForm.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("%w: component %q input_form is not a dict", ErrMalformedDSL, componentID)
+		return nil, fmt.Errorf("%w: component %q params.inputs is not a dict", ErrMalformedDSL, componentID)
 	}
 	return form, nil
 }
@@ -133,12 +129,11 @@ func ExtractPrologue(dsl map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	comp, err := navigateToComponent(dsl, id)
+	params, err := ExtractComponentParams(dsl, id)
 	if err != nil {
 		return "", err
 	}
-	obj, _ := comp["obj"].(map[string]any)
-	s, _ := obj["prologue"].(string)
+	s, _ := params["prologue"].(string)
 	return s, nil
 }
 
@@ -147,11 +142,10 @@ func ExtractMode(dsl map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	comp, err := navigateToComponent(dsl, id)
+	params, err := ExtractComponentParams(dsl, id)
 	if err != nil {
 		return "", err
 	}
-	obj, _ := comp["obj"].(map[string]any)
-	s, _ := obj["mode"].(string)
+	s, _ := params["mode"].(string)
 	return s, nil
 }

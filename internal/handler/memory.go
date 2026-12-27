@@ -100,8 +100,8 @@ func (h *MemoryHandler) CreateMemory(c *gin.Context) {
 	}
 
 	// Validate required field: name
-	if req.Name == "" {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "name is required")
+	if strings.TrimSpace(req.Name) == "" {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "name cannot be empty or whitespace")
 		return
 	}
 
@@ -127,7 +127,7 @@ func (h *MemoryHandler) CreateMemory(c *gin.Context) {
 	tParsed := time.Now()
 
 	// Call service layer to create memory
-	result, err := h.memoryService.CreateMemory(userID, &req)
+	result, err := h.memoryService.CreateMemory(c.Request.Context(), userID, &req)
 	if err != nil {
 		// Log error if timing is enabled
 		if timingEnabled != "" {
@@ -339,18 +339,18 @@ func (h *MemoryHandler) GetMemoryConfig(c *gin.Context) {
 		return
 	}
 
-	// Call service layer to get memory configuration
-	result, err := h.memoryService.GetMemoryConfig(memoryID)
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		common.ResponseWithCodeData(c, code, nil, message)
+		return
+	}
+	result, err := h.memoryService.GetMemoryConfig(c.Request.Context(), user.ID, memoryID)
 	if err != nil {
-		errMsg := err.Error()
-		// Check if it's a "not found" error
-		if strings.Contains(errMsg, "not found") {
-			common.ResponseWithCodeData(c, common.CodeNotFound, nil, errMsg)
-			return
+		if errors.Is(err, service.ErrMemoryUnavailable) {
+			common.ResponseWithCodeData(c, common.CodeNotFound, nil, "memory unavailable")
+		} else {
+			common.ResponseWithCodeData(c, common.CodeServerError, nil, "failed to read memory configuration")
 		}
-
-		// Other errors return server error
-		common.ResponseWithCodeData(c, common.CodeServerError, nil, errMsg)
 		return
 	}
 
@@ -722,6 +722,8 @@ func isArgumentError(msg string) bool {
 	// Define list of argument error prefixes
 	// Matches Python ArgumentException error messages
 	argumentErrorPrefixes := []string{
+		"name cannot be empty",
+		"name length is ",
 		"memory name cannot be empty",  // Memory name cannot be empty
 		"memory name exceeds limit",    // Memory name exceeds limit
 		"memory type must be a list",   // memory_type must be a list
@@ -729,7 +731,7 @@ func isArgumentError(msg string) bool {
 	}
 	// Check if error message starts with any prefix
 	for _, prefix := range argumentErrorPrefixes {
-		if len(msg) >= len(prefix) && msg[:len(prefix)] == prefix {
+		if strings.HasPrefix(msg, prefix) {
 			return true
 		}
 	}

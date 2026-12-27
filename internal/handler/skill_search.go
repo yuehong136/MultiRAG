@@ -66,7 +66,7 @@ func (h *SkillSearchHandler) GetConfig(c *gin.Context) {
 	embdID := c.Query("embd_id")
 	spaceID := c.Query("space_id")
 
-	result, code, err := h.searchService.GetConfig(user.ID, spaceID, embdID)
+	result, code, err := h.searchService.GetConfig(c.Request.Context(), user.ID, spaceID, embdID)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
 		return
@@ -100,7 +100,7 @@ func (h *SkillSearchHandler) UpdateConfig(c *gin.Context) {
 
 	req.TenantID = user.ID
 
-	result, code, err := h.searchService.UpdateConfig(&req)
+	result, code, err := h.searchService.UpdateConfig(c.Request.Context(), &req)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
 		return
@@ -182,7 +182,7 @@ func (h *SkillSearchHandler) IndexSkills(c *gin.Context) {
 	// If embd_id not provided, get from skill search config
 	embdID := req.EmbdID
 	if embdID == "" {
-		config, code, err := h.searchService.GetConfig(user.ID, req.SpaceID, "")
+		config, code, err := h.searchService.GetConfig(c.Request.Context(), user.ID, req.SpaceID, "")
 		if err != nil {
 			common.ResponseWithCodeData(c, code, nil, "failed to get skill search config: "+err.Error())
 			return
@@ -257,7 +257,7 @@ func (h *SkillSearchHandler) Reindex(c *gin.Context) {
 	// If embd_id not provided, get from skill search config
 	embdID := req.EmbdID
 	if embdID == "" {
-		config, code, err := h.searchService.GetConfig(user.ID, req.SpaceID, "")
+		config, code, err := h.searchService.GetConfig(c.Request.Context(), user.ID, req.SpaceID, "")
 		if err != nil {
 			common.ResponseWithCodeData(c, code, nil, "failed to get skill search config: "+err.Error())
 			return
@@ -364,7 +364,7 @@ func (h *SkillSearchHandler) ListSpaces(c *gin.Context) {
 		return
 	}
 
-	result, code, err := h.spaceService.ListSpaces(user.ID)
+	result, code, err := h.spaceService.ListSpaces(c.Request.Context(), user.ID)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
 		return
@@ -404,7 +404,7 @@ func (h *SkillSearchHandler) CreateSpace(c *gin.Context) {
 		return
 	}
 
-	result, code, err := h.spaceService.CreateSpace(&service.CreateSpaceRequest{
+	result, code, err := h.spaceService.CreateSpace(c.Request.Context(), &service.CreateSpaceRequest{
 		TenantID:    user.ID,
 		Name:        req.Name,
 		Description: req.Description,
@@ -442,7 +442,7 @@ func (h *SkillSearchHandler) GetSpace(c *gin.Context) {
 		return
 	}
 
-	result, code, err := h.spaceService.GetSpace(spaceID, user.ID)
+	result, code, err := h.spaceService.GetSpace(c.Request.Context(), spaceID, user.ID)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
 		return
@@ -490,7 +490,7 @@ func (h *SkillSearchHandler) UpdateSpace(c *gin.Context) {
 		return
 	}
 
-	result, code, err := h.spaceService.UpdateSpace(spaceID, user.ID, &service.UpdateSpaceRequest{
+	result, code, err := h.spaceService.UpdateSpace(c.Request.Context(), spaceID, user.ID, &service.UpdateSpaceRequest{
 		Name:        req.Name,
 		Description: req.Description,
 		EmbdID:      req.EmbdID,
@@ -528,7 +528,7 @@ func (h *SkillSearchHandler) DeleteSpace(c *gin.Context) {
 		return
 	}
 
-	code, err := h.spaceService.DeleteSpace(spaceID, user.ID, h.docEngine, c.Request.Context())
+	code, err := h.spaceService.DeleteSpace(c.Request.Context(), spaceID, user.ID, h.docEngine)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
 		return
@@ -561,7 +561,7 @@ func (h *SkillSearchHandler) GetSpaceByFolder(c *gin.Context) {
 		return
 	}
 
-	result, code, err := h.spaceService.GetSpaceByFolderID(folderID, user.ID)
+	result, code, err := h.spaceService.GetSpaceByFolderID(c.Request.Context(), folderID, user.ID)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
 		return

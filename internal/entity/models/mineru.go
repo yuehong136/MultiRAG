@@ -2,6 +2,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,6 +24,39 @@ func NewMinerUModel(urls map[string]string, suffix URLSuffix) *MinerUModel {
 }
 
 func (m *MinerUModel) Name() string { return "mineru" }
+
+// CheckConnection probes the configured collection without creating a task.
+// MinerU returns 404 for a valid key without a task identifier.
+func (m *MinerUModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	if api == nil || api.APIKey == nil || strings.TrimSpace(*api.APIKey) == "" {
+		return fmt.Errorf("MinerU API key required")
+	}
+	base, err := resolveModelBaseURL(m.BaseURL, api.Region)
+	if err != nil || ValidateOCRURL(base) != nil || strings.Contains(base, "?") || m.URLSuffix.DocumentParse == "" {
+		return fmt.Errorf("invalid MinerU endpoint")
+	}
+	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, joinModelURL(base, m.URLSuffix.DocumentParse), nil)
+	if err != nil {
+		return fmt.Errorf("invalid MinerU endpoint")
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(*api.APIKey))
+	client := *m.httpClient
+	client.CheckRedirect = rejectModelRedirect
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("MinerU connection failed")
+	}
+	defer resp.Body.Close()
+	if (resp.StatusCode < 200 || resp.StatusCode >= 300) && resp.StatusCode != http.StatusNotFound {
+		return fmt.Errorf("MinerU connection failed (HTTP %d)", resp.StatusCode)
+	}
+	return ctx.Err()
+}
 
 type mineruTaskSubmitResponse struct {
 	Code  *int            `json:"code"`
@@ -101,7 +135,7 @@ func submitMinerUTask(client *http.Client, urls map[string]string, suffix string
 	if len(content) != 0 {
 		return nil, fmt.Errorf("parse API requires a public document URL; direct file upload is unsupported")
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(requestContext(api), api)
 	defer cancel()
 	var response mineruTaskSubmitResponse
 	body := map[string]any{"url": documentURL, "model_version": *name}
@@ -125,7 +159,7 @@ func readMinerUTask(client *http.Client, urls map[string]string, suffix, id stri
 	if suffix == "" {
 		return nil, fmt.Errorf("parse task endpoint is missing")
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(requestContext(api), api)
 	defer cancel()
 	var response mineruTaskQueryResponse
 	if err := parseTaskRequest(client, urls, strings.TrimRight(suffix, "/")+"/"+id, http.MethodGet, local, nil, &response); err != nil {
@@ -159,15 +193,19 @@ func readMinerUTask(client *http.Client, urls map[string]string, suffix, id stri
 	return result, nil
 }
 
-func (m *MinerUModel) ParseFile(name *string, content []byte, documentURL string, api *APIConfig, modelUsage *common.ModelUsage) (*ParseTask, error) {
+func (m *MinerUModel) ParseFile(ctx context.Context, name *string, content []byte, documentURL string, api *APIConfig, modelUsage *common.ModelUsage) (*ParseTask, error) {
+	api = api.withContext(ctx)
+
 	return submitMinerUTask(m.httpClient, m.BaseURL, m.URLSuffix.DocumentParse, name, content, documentURL, api)
 }
 
-func (m *MinerUModel) ListTasks(*APIConfig) ([]ParseTask, error) {
+func (m *MinerUModel) ListTasks(context.Context, *APIConfig) ([]ParseTask, error) {
 	return nil, fmt.Errorf("%w: MinerU task listing", ErrUnsupportedCapability)
 }
 
-func (m *MinerUModel) ShowTask(id string, api *APIConfig) (*ParseTask, error) {
+func (m *MinerUModel) ShowTask(ctx context.Context, id string, api *APIConfig) (*ParseTask, error) {
+	api = api.withContext(ctx)
+
 	return readMinerUTask(m.httpClient, m.BaseURL, m.URLSuffix.DocumentParse, id, api)
 }
 

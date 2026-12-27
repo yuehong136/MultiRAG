@@ -21,11 +21,11 @@ type skillEmbeddingModel struct {
 }
 
 func NewSkillModelProvider() *SkillModelProvider { return &SkillModelProvider{} }
-func (p *SkillModelProvider) GetEmbeddingModel(tenant, ref string) (*skillEmbeddingModel, error) {
+func (p *SkillModelProvider) GetEmbeddingModel(ctx context.Context, tenant, ref string) (*skillEmbeddingModel, error) {
 	if strings.Count(ref, "@") >= 2 {
 		// The existing model service resolves the exact named provider instance;
 		// never strip the instance component or fall back to a same-name legacy row.
-		bound, err := NewModelProviderService().GetEmbeddingModel(tenant, ref)
+		bound, err := NewModelProviderService().GetEmbeddingModel(ctx, tenant, ref)
 		if err != nil {
 			return nil, err
 		}
@@ -61,9 +61,6 @@ func (p *SkillModelProvider) GetEmbeddingModel(tenant, ref string) (*skillEmbedd
 	var provider *models.Provider
 	if manager != nil {
 		provider = manager.FindProvider(row.LLMFactory)
-	}
-	if provider == nil && strings.EqualFold(row.LLMFactory, "OpenAI-API-Compatible") {
-		provider = &models.Provider{Name: row.LLMFactory, URL: map[string]string{}, URLSuffix: models.URLSuffix{Embedding: "embeddings"}}
 	}
 	if provider == nil {
 		return nil, fmt.Errorf("MODEL_DRIVER_UNAVAILABLE")
@@ -108,7 +105,7 @@ func (m *skillEmbeddingModel) Embed(ctx context.Context, texts []string, query b
 	}
 	config.Query = query
 	bound.APIConfig, bound.EmbeddingConfig = &api, &config
-	data, err := bound.Embed(texts)
+	data, err := bound.Embed(ctx, texts)
 	if err != nil {
 		return nil, err
 	}

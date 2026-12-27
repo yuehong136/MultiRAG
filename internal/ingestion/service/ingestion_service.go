@@ -271,7 +271,7 @@ func (e *Ingestor) pollCancel(ctx context.Context, task *entity.IngestionTask, c
 }
 
 func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, record *entity.IngestionTask) error {
-	task, err := taskpkg.LoadFromIngestionTask(record)
+	task, err := taskpkg.LoadFromIngestionTask(ctx, record)
 	if err != nil {
 		return err
 	}
@@ -348,11 +348,11 @@ func (e *Ingestor) finishTask(tc *taskpkg.TaskContext, status string, cause erro
 		}
 		switch status {
 		case common.IngestionTaskCompleted:
-			return e.ingestionTaskService.MarkCompleted(tx, &current)
+			return e.ingestionTaskService.MarkCompleted(ctx, tx, &current)
 		case common.IngestionTaskStopped:
-			return e.ingestionTaskService.MarkStopped(tx, &current)
+			return e.ingestionTaskService.MarkStopped(ctx, tx, &current)
 		default:
-			return e.ingestionTaskService.MarkFailed(tx, &current)
+			return e.ingestionTaskService.MarkFailed(ctx, tx, &current)
 		}
 	})
 	if err != nil {

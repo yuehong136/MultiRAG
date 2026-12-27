@@ -2,8 +2,7 @@
 
 import asyncio
 import json
-import os
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -13,87 +12,17 @@ from uuid import uuid4
 import httpx
 import pytest
 import sqlalchemy as sa
-from fastapi.testclient import TestClient
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import NullPool
 
 from agent.canvas import Canvas
 from api.apps.services import agent_background_tasks
-from api.db.db_models import Document, Task, Tenant, User, UserCanvas, UserTenant, get_async_db, get_db
+from api.db.db_models import Document, Task, UserCanvas, UserCanvasVersion, UserTenant
 from common.constants import TaskStatus
 from core.svr import task_executor
 from core.utils.minio_conn import MultiRAGMinio
 from core.utils.redis_conn import REDIS_CONN
+from tests.support.agent_lifecycle_source import evidence as evidence
+from tests.support.agent_lifecycle_source import source_env as source_env
 from tests.support.agent_update_release import message_dsl
-from tests.support.database import scratch_database
-
-
-@pytest.fixture
-def evidence(tmp_path: Path) -> Path:
-    path = Path(os.environ.get("B_EVIDENCE", str(tmp_path)))
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
-
-@pytest.fixture
-def source_env(evidence: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
-    from api import apps
-    from api.db import db_models
-
-    with scratch_database(evidence / "resources") as engine:
-        sessions = sessionmaker(engine, expire_on_commit=False)
-        async_engine = create_async_engine(engine.url, poolclass=NullPool)
-        async_sessions = async_sessionmaker(async_engine, expire_on_commit=False)
-        identifiers = [uuid4().hex for _ in range(3)]
-        (evidence / "identifiers.json").write_text(json.dumps({"owners": identifiers, "database": engine.url.database, "Redis": [f"*{key}*" for key in identifiers]}))
-        with sessions() as db:
-            for owner in identifiers:
-                db.add(User(id=owner, email=f"{owner}@lifecycle.example.com", nickname="Lifecycle", password="unused", access_token="active"))
-                db.add(Tenant(id=owner, name="Lifecycle", llm_id="", embd_id="", asr_id="", img2txt_id="", parser_ids="naive"))
-                db.add(UserTenant(id=uuid4().hex, user_id=owner, tenant_id=owner, role="owner", invited_by=owner))
-            db.commit()
-
-        closed_sessions: list[bool] = []
-
-        def db_dependency() -> Iterator[Session]:
-            with sessions() as db:
-                try:
-                    yield db
-                finally:
-                    db.expire_all()
-                    closed_sessions.append(True)
-
-        async def async_dependency() -> AsyncIterator[AsyncSession]:
-            async with async_sessions() as db:
-                try:
-                    yield db
-                finally:
-                    db.expire_all()
-                    closed_sessions.append(True)
-
-        monkeypatch.setattr(apps, "SessionLocal", sessions)
-        monkeypatch.setattr(db_models, "SessionLocal", sessions)
-        monkeypatch.setattr(db_models, "async_session_factory", async_sessions)
-        monkeypatch.setitem(apps.app.dependency_overrides, get_db, db_dependency)
-        monkeypatch.setitem(apps.app.dependency_overrides, get_async_db, async_dependency)
-        client = TestClient(apps.app)
-        tokens = [apps.manager.create_access_token(data={"sub": owner}) for owner in identifiers]
-        client.headers["Authorization"] = f"Bearer {tokens[0]}"
-        env = {"engine": engine, "sessions": sessions, "client": client, "owners": identifiers, "tokens": tokens, "canvas_ids": [], "closed_sessions": closed_sessions}
-        try:
-            yield env
-        finally:
-            client.close()
-            asyncio.run(async_engine.dispose())
-            redis = REDIS_CONN.REDIS
-            assert redis is not None
-            for identifier in [*identifiers, *env["canvas_ids"]]:
-                keys = list(redis.scan_iter(match=f"*{identifier}*"))
-                if keys:
-                    redis.delete(*keys)
-                assert not list(redis.scan_iter(match=f"*{identifier}*"))
-            (evidence / "redis-cleanup.json").write_text(json.dumps({"identifiers": [*identifiers, *env["canvas_ids"]], "absent": True}))
 
 
 def test_canvas_label_create_update_omit_clear_and_denials(source_env: dict[str, Any], evidence: Path) -> None:
@@ -133,6 +62,46 @@ def test_canvas_label_create_update_omit_clear_and_denials(source_env: dict[str,
     env["canvas_ids"].append(default_id)
     with env["sessions"]() as db:
         assert db.get(UserCanvas, default_id).canvas_type == ""
+
+
+def test_canvas_settings_write_requires_owner_even_for_shared_agents(source_env: dict[str, Any]) -> None:
+    client = source_env["client"]
+    owner, member, _ = source_env["owners"]
+    with source_env["sessions"]() as db:
+        db.add(UserTenant(id=uuid4().hex, user_id=member, tenant_id=owner, role="normal", invited_by=owner))
+        db.commit()
+
+    created = client.post("/api/v1/agents", json={"title": "Shared", "dsl": message_dsl("original"), "permission": "team", "release": True}).json()
+    assert created["retcode"] == 0
+    canvas_id = created["data"]["id"]
+    source_env["canvas_ids"].append(canvas_id)
+    path = f"/api/v1/agents/{canvas_id}"
+    member_auth, foreign_auth = [{"Authorization": f"Bearer {token}"} for token in source_env["tokens"][1:]]
+    assert client.get(path, headers=member_auth).json()["retcode"] == 0
+    assert client.get(path, headers=foreign_auth).json()["retcode"] != 0
+
+    def state() -> tuple[Any, ...]:
+        with source_env["sessions"]() as db:
+            row = db.get(UserCanvas, canvas_id)
+            assert row is not None
+            versions = db.scalars(sa.select(UserCanvasVersion.id).where(UserCanvasVersion.user_canvas_id == canvas_id).order_by(UserCanvasVersion.id)).all()
+            return row.permission, row.title, row.avatar, row.dsl, row.user_id, row.release, versions
+
+    initial = state()
+    assert initial[:2] == ("team", "Shared") and initial[4:6] == (owner, True)
+    settings = {"permission": "me", "title": "Private", "avatar": "new"}
+    for auth in [member_auth, foreign_auth]:
+        for change in [{"permission": "me"}, {"permission": "team"}, settings, {"title": "Renamed"}, {"dsl": message_dsl("changed")}]:
+            response = client.put(path, headers=auth, json=change)
+            assert response.status_code == 200 and response.json()["retcode"] != 0
+            assert state() == initial
+
+    assert client.put(path, json={"permission": "team"}).json()["retcode"] == 0
+    assert state() == initial
+    assert client.put(path, json=settings).json()["retcode"] == 0
+    assert state() == ("me", "Private", "new", *initial[3:])
+    assert client.get(path, headers=member_auth).json()["retcode"] != 0
+    assert client.get(path).json()["data"]["permission"] == "me"
 
 
 async def test_missing_storage_stops_worker_and_pdf_recovery_with_sql_readback(source_env: dict[str, Any], evidence: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -411,3 +380,21 @@ def test_canvas_type_filters_visible_rows_before_count_and_pagination(source_env
     assert query(canvas_type="Fin") == (0, [])
     assert query(canvas_type="") == (3, ["A", "B", "F"])
     assert client.get("/api/v1/agents", params={"canvas_type": "Finance", "owner_ids": other}).json()["retcode"] != 0
+
+    # A title and tags shared by all four principals must not widen a selection.
+    with source_env["sessions"]() as db:
+        db.execute(sa.update(UserCanvas).where(UserCanvas.id.in_(source_env["canvas_ids"]), UserCanvas.title.in_(list("ABCD"))).values(title="Quarter " + UserCanvas.title))
+        db.commit()
+    common = {"keywords": "Quarter", "tags": "Q4"}
+    assert query(**common) == (2, ["Quarter A", "Quarter B"])
+    assert query(**common, owner_ids=team) == (1, ["Quarter B"])
+    assert query(**common, owner_ids=owner) == (1, ["Quarter A"])
+    # The Python selection view returns the complete selected owners list.
+    assert query(**common, owner_ids=f"{owner},{team}", page=2, page_size=1) == (2, ["Quarter A", "Quarter B"])
+    assert query(**common, owner_ids="", page=2, page_size=1) == (2, ["Quarter B"])
+    assert client.get("/api/v1/agents", params={**common, "owner_ids": f"{owner},{other}"}).json()["retcode"] != 0
+    with source_env["sessions"]() as db:
+        db.execute(sa.update(UserTenant).where(UserTenant.tenant_id == team, UserTenant.user_id == owner).values(status="0"))
+        db.commit()
+    assert query(**common) == (1, ["Quarter A"])
+    assert client.get("/api/v1/agents", params={**common, "owner_ids": team}).json()["retcode"] != 0

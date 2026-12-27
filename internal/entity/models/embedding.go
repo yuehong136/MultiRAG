@@ -5,11 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math"
 	"net/http"
 	"strings"
-	"time"
 
 	"multirag/internal/common"
 )
@@ -47,6 +45,10 @@ func requestContext(config *APIConfig) context.Context {
 }
 
 type embeddingHTTPOptions struct {
+	batchSize         int
+	fixedDimension    int
+	input             func([]string) any
+	usage             *common.ModelUsage
 	optionalAPIKey    bool
 	rejectNonzeroCode bool
 	fallbackRegion    bool
@@ -59,12 +61,13 @@ type embeddingHTTPOptions struct {
 // embedHTTPWithConfig carries optional dimensions and provider parameters through
 // every batch, retaining strict credentials and region selection by default.
 func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix string, name *string, texts []string, config *APIConfig, embeddingConfig *EmbeddingConfig, options ...embeddingHTTPOptions) ([]EmbeddingData, error) {
-	if len(texts) == 0 {
-		return []EmbeddingData{}, nil
-	}
 	option := embeddingHTTPOptions{}
 	if len(options) > 0 {
 		option = options[0]
+	}
+	startUsage(option.usage, "embedding")
+	if len(texts) == 0 {
+		return []EmbeddingData{}, nil
 	}
 	dimension := 0
 	if embeddingConfig != nil {
@@ -72,6 +75,12 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 			return nil, fmt.Errorf("embedding dimension must be non-negative")
 		}
 		dimension = embeddingConfig.Dimension
+	}
+	if option.fixedDimension > 0 {
+		if dimension != 0 && dimension != option.fixedDimension {
+			return nil, fmt.Errorf("embedding dimension does not match the model")
+		}
+		dimension = option.fixedDimension
 	}
 	if name == nil || strings.TrimSpace(*name) == "" {
 		return nil, fmt.Errorf("embedding model name is required")
@@ -86,7 +95,7 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 	if suffix == "" {
 		return nil, fmt.Errorf("embedding endpoint is not configured")
 	}
-	local, cancel := modelCallConfig(config)
+	local, cancel := modelCallConfig(requestContext(config), config)
 	defer cancel()
 	if option.fallbackRegion && local.Region != nil && strings.TrimRight(baseURLs[*local.Region], "/") == "" {
 		local.Region = nil
@@ -100,17 +109,26 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 		endpoint = baseURL
 	}
 	embeddings := make([][]float64, 0, len(texts))
-	for start := 0; start < len(texts); start += 32 {
-		end := min(start+32, len(texts))
+	batchSize := option.batchSize
+	if batchSize <= 0 {
+		batchSize = 32
+	}
+	var total common.ModelUsage
+	completeUsage := option.usage != nil
+	for start := 0; start < len(texts); start += batchSize {
+		end := min(start+batchSize, len(texts))
 		payload := make(map[string]any, len(option.parameters)+3)
 		for field, value := range option.parameters {
 			payload[field] = value
 		}
 		payload["model"], payload["input"] = *name, texts[start:end]
+		if option.input != nil {
+			payload["input"] = option.input(texts[start:end])
+		}
 		if option.omitModel {
 			delete(payload, "model")
 		}
-		if embeddingConfig != nil && embeddingConfig.Dimension > 0 {
+		if option.fixedDimension == 0 && embeddingConfig != nil && embeddingConfig.Dimension > 0 {
 			field := option.dimensionField
 			if field == "" {
 				field = "dimensions"
@@ -143,7 +161,8 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 				Embedding []*float64 `json:"embedding"`
 			} `json:"data"`
 			Error json.RawMessage `json:"error"`
-			Code  json.RawMessage `json:"code"`
+			wireUsage
+			Code json.RawMessage `json:"code"`
 		}
 		decodeErr := decodeBoundedModelJSON(resp.Body, &result)
 		resp.Body.Close()
@@ -189,27 +208,20 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 			batch[*item.Index] = vector
 		}
 		embeddings = append(embeddings, batch...)
+		if completeUsage {
+			counts := extractUsageFromMap(result.Usage)
+			completeUsage = counts != nil
+			counts.addRound(&total)
+			total.RequestID = safeRequestID(result.id(), config)
+		}
 	}
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return embeddingData(embeddings), nil
-}
-
-// OpenAIEmbeddingDriver retains the legacy embedding capability without adding
-// chat support to providers whose Go chat implementation is still unavailable.
-type OpenAIEmbeddingDriver struct {
-	*DummyModel
-	httpClient *http.Client
-}
-
-func NewOpenAIEmbeddingDriver(baseURLs map[string]string, suffix URLSuffix) *OpenAIEmbeddingDriver {
-	if suffix.Embedding == "" {
-		suffix.Embedding = "embeddings"
+	// A partial request or a batch without usage cannot report a total.
+	if completeUsage {
+		option.usage.RequestID = total.RequestID
+		(&TokenUsage{PromptTokens: total.InputTokens, CompletionTokens: total.OutputTokens, TotalTokens: total.TotalTokens}).report(option.usage)
 	}
-	return &OpenAIEmbeddingDriver{DummyModel: NewDummyModel(maps.Clone(baseURLs), suffix), httpClient: &http.Client{Timeout: 120 * time.Second}}
-}
-func (m *OpenAIEmbeddingDriver) Name() string { return "openai-compatible" }
-func (m *OpenAIEmbeddingDriver) Embed(name *string, texts []string, config *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
-	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, name, texts, config, embeddingConfig)
+	return embeddingData(embeddings), nil
 }

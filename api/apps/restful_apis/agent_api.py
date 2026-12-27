@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.convertors import StringConvertor, register_url_convertor
@@ -36,7 +37,7 @@ from api.apps.services.agent_db_probe import DatabaseProbePolicyError, probe_dat
 from api.apps.services.agent_file_auth import read_agent_download, require_agent_file_user, require_agent_upload_owner
 from api.apps.services.canvas_replica_service import CanvasReplicaService
 from api.apps.services.document_file_http import DocumentFileRoute
-from api.db import CanvasCategory
+from api.db import VALID_CANVAS_CATEGORIES, CanvasCategory
 from api.db.db_models import API4Conversation, User, UserCanvas, UserCanvasVersion, async_db_connection, get_async_db, get_db
 from api.db.services.agent_execution_service import execution_context, save_agent_session, save_agent_session_turn
 from api.db.services.canvas_service import (
@@ -178,14 +179,6 @@ class TestDBConnectRequest(BaseModel):
     host: str = Field(..., description="主机地址")
     port: int = Field(..., description="端口号")
     password: str = Field(..., description="密码")
-
-
-class CanvasSettingRequest(BaseModel):
-    id: str = Field(..., description="Canvas ID")
-    title: str = Field(..., description="标题")
-    permission: str = Field(..., description="权限")
-    description: str | None = Field(None, description="描述")
-    avatar: str | None = Field(None, description="头像URL")
 
 
 def _normalize_agent_reference_entry(reference: Any) -> dict[str, Any]:
@@ -347,6 +340,10 @@ async def rm(agent_id: str, db: AsyncSession = Depends(get_async_db), user: Prin
     return get_json_result(data=True)
 
 
+def _agent_title_conflict(error: Exception) -> bool:
+    return isinstance(error, IntegrityError) and getattr(getattr(error.orig, "diag", None), "constraint_name", None) == "idx_user_canvas_user_category_title"
+
+
 def _agent_title_exists(db: Session, owner_id: str, category: str, title: str, exclude_id: str | None = None) -> bool:
     # A new name has no row to lock. Serialize claims on that name through the insert/update commit.
     normalized = title.strip().lower()
@@ -433,8 +430,13 @@ def save(request_body: SaveCanvasRequest, db: Session = Depends(get_db), user: A
     if _agent_title_exists(db, user.id, cate, req["title"]):
         return get_data_error_result(retmsg=f"{req['title']} already exists.")
     req["id"] = get_uuid()
-    if not UserCanvasService.save(db, **req):
-        return get_data_error_result(retmsg="Fail to save canvas.")
+    try:
+        if not UserCanvasService.save(db, **req):
+            return get_data_error_result(retmsg="Fail to save canvas.")
+    except IntegrityError as error:
+        if _agent_title_conflict(error):
+            return get_data_error_result(retmsg=f"{req['title']} already exists.")
+        raise
 
     # 保存版本
     UserCanvasVersionService.save_or_replace_latest(
@@ -505,8 +507,10 @@ def update_agent(
         current.update_time = UserCanvasService.current_timestamp()
         current.update_date = UserCanvasService.current_datetime()
         db.commit()
-    except Exception:
+    except Exception as error:
         db.rollback()
+        if _agent_title_conflict(error):
+            return get_data_error_result(retmsg=f"{title} already exists.")
         logging.exception("Failed to save agent %s", agent_id)
         return get_data_error_result(retmsg="Failed to save agent.")
 
@@ -874,7 +878,7 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
     # setup 产物已全是纯值（无 ORM 对象存活）——结束 autobegin 的读事务，避免连接在
     # 下方分钟级的 SSE 流式期间以 idle-in-transaction 状态钉死
     try:
-        await bind_canvas_task(db, canvas.task_id, tenant_id, req["id"])
+        await bind_canvas_task(db, canvas.task_id, tenant_id, req["id"], session_id=session_id)
         runtime_bound = True
         snapshot = json.loads(str(canvas))
         version_title = await db.scalar(
@@ -919,7 +923,7 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
             async with aclosing(canvas.run(query=query, files=files, inputs=inputs, chat_template_kwargs=req.get("chat_template_kwargs"), audio_output=req["audio_output"])) as run_events:
                 async for raw in run_events:
                     ans = normalize_agent_event(raw)
-                    ans["session_id"] = session_id
+                    ans.update(session_id=session_id, task_id=session_id, run_id=canvas.task_id)
                     failure = agent_event_error(ans) or (canvas.public_error if canvas.error else None)
                     if failure:
                         raise RuntimeError(failure)
@@ -1017,7 +1021,9 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
             return get_json_result(data=aggregate.finish(require_terminal=True))
         except Exception:
             logging.error("Agent runtime completion failed")
-            return JSONResponse(content={"retcode": RetCode.DATA_ERROR, "retmsg": "Agent runtime completion failed.", "data": False, "session_id": session_id})
+            return JSONResponse(
+                content={"retcode": RetCode.DATA_ERROR, "retmsg": "Agent runtime completion failed.", "data": False, "session_id": session_id, "task_id": session_id, "run_id": canvas.task_id}
+            )
 
     async def sse() -> AsyncGenerator[str, None]:
         try:
@@ -1026,7 +1032,11 @@ async def run(request_body: dict[str, Any], db: AsyncSession = Depends(get_async
                     yield "data:" + json.dumps(event, ensure_ascii=False) + "\n\n"
         except Exception as error:
             logging.error("Agent runtime stream failed")
-            yield "data:" + json.dumps({"event": "error", "code": 500, "message": str(error), "data": False, "session_id": session_id}, ensure_ascii=False) + "\n\n"
+            yield (
+                "data:"
+                + json.dumps({"event": "error", "code": 500, "message": str(error), "data": False, "session_id": session_id, "task_id": session_id, "run_id": canvas.task_id}, ensure_ascii=False)
+                + "\n\n"
+            )
             return
         yield "data:[DONE]\n\n"
 
@@ -1115,9 +1125,11 @@ async def exp_agent_completion(
 
     async def generate() -> AsyncGenerator[str, None]:
         trace_items: list[dict[str, Any]] = []
+        runtime_ids: dict[str, str] = {}
         try:
             async for answer in with_first():
                 ans = normalize_agent_event(parse_answer(answer))
+                runtime_ids = {key: ans[key] for key in ("session_id", "task_id", "run_id") if key in ans}
                 failure = agent_event_error(ans)
                 if failure:
                     ans.update(event="error", code=100, message=failure, data={"error": failure})
@@ -1148,7 +1160,7 @@ async def exp_agent_completion(
                     yield "data:" + json.dumps(ans, ensure_ascii=False) + "\n\n"
         except Exception:
             logging.error("Agent stream failed")
-            yield "data:" + json.dumps({"event": "error", "code": 100, "message": "Agent completion failed.", "data": {"error": "Agent completion failed."}}) + "\n\n"
+            yield "data:" + json.dumps({"event": "error", "code": 100, "message": "Agent completion failed.", "data": {"error": "Agent completion failed."}, **runtime_ids}) + "\n\n"
             return
         finally:
             await answers.aclose()
@@ -1158,37 +1170,6 @@ async def exp_agent_completion(
     return AgentStreamingResponse(
         generate(), close_callback=answers.aclose, media_type="text/event-stream", headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"}
     )
-
-
-def cancel(task_id: str, db: Session = Depends(get_db), user: Any = Depends(manager)) -> JSONResponse:
-    """
-    取消正在运行的任务
-
-    概要：设置任务的取消标记，通知任务执行器停止处理。
-
-    参数：
-    - **task_id**: 任务ID
-
-    返回：
-    - dict: 操作结果
-        - data: True 表示取消标记已设置
-
-    功能：
-    1. 在Redis中设置取消标记
-    2. 任务执行器检测到标记后会停止执行
-
-    注意：
-    - 取消操作是异步的，不会立即停止任务
-    - 任务可能需要几秒钟才能完全停止
-    - 已完成的处理不会回滚
-    """
-    try:
-        from core.utils.redis_conn import REDIS_CONN
-
-        REDIS_CONN.set(f"{task_id}-cancel", "x")
-    except Exception as e:
-        logging.exception(e)
-    return get_json_result(data=True)
 
 
 @router.post("/agents/{agent_id}/reset", summary="重置Canvas", response_description="成功重置Canvas")
@@ -1611,7 +1592,7 @@ def list_canvas(
     keywords: str = Query("", description="搜索关键词"),
     page: int = Query(0, description="页码"),
     page_size: int = Query(0, description="每页数量", ge=0, le=REST_API_MAX_PAGE_SIZE),
-    orderby: str = Query("create_time", description="排序字段"),
+    orderby: str = Query("update_time", description="排序字段"),
     desc: bool = Query(True, description="是否降序"),
     canvas_category: str | None = Query(None, description="Canvas类别"),
     canvas_type: str | None = Query(None, max_length=32, description="Canvas 类型标签，精确匹配"),
@@ -1629,16 +1610,16 @@ def list_canvas(
     - **keywords**: 搜索关键词，匹配Canvas标题
     - **page**: 页码，0表示不分页
     - **page_size**: 每页数量，0表示不分页
-    - **orderby**: 排序字段，默认按创建时间
+    - **orderby**: 排序字段，默认按更新时间
     - **desc**: 是否降序排列
-    - **canvas_category**: Canvas类别筛选
+    - **canvas_category**: 逗号分隔的画布类别，可包含 compilation_template_group
     - **canvas_type**: 自定义类型标签，与类别独立
     - **owner_ids**: 所有者ID列表，逗号分隔
     - **tags**: 标签列表，逗号分隔；多个标签为 OR，按完整 token 匹配
 
     返回：
     - dict: 包含以下字段
-        - canvas: Canvas列表
+        - canvas: 带 type 的画布和本人编译模板组摘要
         - total: 总数量
 
     功能：
@@ -1664,82 +1645,21 @@ def list_canvas(
     - owner_ids为空时使用默认权限逻辑
     - 支持跨租户查询（如果在多个租户中）
     """
-    owner_id_list = [owner_id for owner_id in owner_ids.strip().split(",") if owner_id]
+    categories = {value.strip() for value in (canvas_category or "").split(",") if value.strip()}
+    if (canvas_category and not categories) or categories - {*VALID_CANVAS_CATEGORIES, UserCanvasService.GROUP_CATEGORY}:
+        return get_json_result(data=False, retmsg="Invalid canvas_category.", retcode=RetCode.ARGUMENT_ERROR)
+    if orderby not in {"create_time", "update_time", "title", "id"}:
+        return get_json_result(data=False, retmsg="Invalid orderby.", retcode=RetCode.ARGUMENT_ERROR)
+    owner_id_list = [owner_id.strip() for owner_id in owner_ids.strip().split(",") if owner_id.strip()]
     tenants = TenantService.get_joined_tenants_by_user_id(db, user.id)
     authorized_owner_ids = {member.tenant_id for member in tenants}
     authorized_owner_ids.add(user.id)
-
-    if not owner_id_list:
-        # 默认模式：获取用户有权限的所有Canvas
-        canvas, total = UserCanvasService.get_by_tenant_ids(db, list(authorized_owner_ids), user.id, page, page_size, orderby, desc, keywords, canvas_category, tags, canvas_type)
-    else:
-        # 指定所有者模式
-        if set(owner_id_list) - authorized_owner_ids:
-            return get_json_result(data=False, retmsg="Only authorized owner_ids can be queried.", retcode=RetCode.OPERATING_ERROR)
-        canvas, total = UserCanvasService.get_by_tenant_ids(db, owner_id_list, user.id, 0, 0, orderby, desc, keywords, canvas_category, tags, canvas_type)
-
+    if set(owner_id_list) - authorized_owner_ids:
+        return get_json_result(data=False, retmsg="Only authorized owner_ids can be queried.", retcode=RetCode.OPERATING_ERROR)
+    if owner_id_list:
+        page = page_size = 0
+    canvas, total = UserCanvasService.get_by_tenant_ids(db, owner_id_list or list(authorized_owner_ids), user.id, page, page_size, orderby, desc, keywords, categories, tags, canvas_type)
     return get_json_result(data={"canvas": canvas, "total": total})
-
-
-def setting(request_body: CanvasSettingRequest, db: Session = Depends(get_db), user=Depends(manager)):
-    """
-    更新Canvas的基本设置
-
-    概要：修改Canvas的标题、描述、权限和头像等基本信息。
-
-    参数：
-    - **request_body**: 请求体
-        - id: Canvas ID
-        - title: 标题
-        - permission: 权限设置
-        - description: 描述（可选）
-        - avatar: 头像URL（可选）
-
-    返回：
-    - dict: 更新的记录数
-
-    功能：
-    1. 验证用户权限
-    2. 获取当前Canvas信息
-    3. 更新指定字段
-    4. 保存到数据库
-
-    可更新字段：
-    - title: Canvas标题
-    - description: 详细描述
-    - permission: 权限（PRIVATE/TEAM）
-    - avatar: 头像图片URL
-
-    权限要求：
-    - 用户必须是Canvas的所有者
-
-    异常处理：
-    - 如果无权限，返回 OPERATING_ERROR
-    - 如果Canvas不存在，返回 "canvas not found"
-
-    注意：
-    - 只更新提供的字段
-    - 不会影响DSL配置
-    """
-    req = request_body.model_dump()
-    req["user_id"] = user.id
-
-    if not UserCanvasService.accessible(db, req["id"], user.id):
-        return get_json_result(data=False, retmsg="Only owner of canvas authorized for this operation.", retcode=RetCode.OPERATING_ERROR)
-
-    flow = UserCanvasService.get_by_id(db, req["id"])
-    if not flow:
-        return get_data_error_result(retmsg="canvas not found.")
-
-    flow_dict = flow.to_dict()
-    flow_dict["title"] = req["title"]
-
-    for key in ["description", "permission", "avatar"]:
-        if value := req.get(key):
-            flow_dict[key] = value
-
-    num = UserCanvasService.update_by_id(db, req["id"], flow_dict)
-    return get_json_result(data=num)
 
 
 @router.get("/agents/{canvas_id}/logs/{message_id}", summary="追踪Canvas执行日志", response_description="成功获取执行日志")
@@ -2403,6 +2323,8 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
             task_id=uuid4().hex,
             canvas_id=agent_id,
         )
+        session_id = uuid4().hex
+        canvas.artifact_session_id = session_id
     except Exception as e:
         return get_data_error_result(retcode=RetCode.BAD_REQUEST, retmsg=str(e))
 
@@ -2651,9 +2573,75 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
 
         ws = obj["webhooks"].setdefault(str(start_ts), {"start_ts": start_ts, "events": []})
 
-        ws["events"].append({"ts": time.time(), **event})
+        ws["events"].append({"ts": time.time(), **event, "session_id": session_id, "task_id": session_id, "run_id": canvas.task_id})
 
         REDIS_CONN.set_obj(key, obj, ttl)
+
+    async def execute_webhook(*, background: bool) -> dict[str, Any]:
+        bound = False
+        contents: list[str] = []
+        status = 200
+        try:
+            async with asyncio.timeout(300):
+                if background:
+                    # The request session may already be closed. Release the
+                    # fresh read transaction before running model calls.
+                    async with async_db_connection() as task_db:
+                        await bind_canvas_task(task_db, canvas.task_id, owner_id, agent_id, session_id=session_id)
+                        bound = True
+                else:
+                    await bind_canvas_task(db, canvas.task_id, owner_id, agent_id, session_id=session_id)
+                    bound = True
+                    await db.rollback()
+                async with aclosing(canvas.run(query="", user_id=owner_id, webhook_payload=clean_request, audio_output="none")) as events:
+                    async for ans in events:
+                        if agent_event_error(ans) or canvas.error:
+                            raise RuntimeError("Webhook execution failed.")
+                        if is_test:
+                            append_webhook_trace(agent_id, start_ts, ans)
+                        if background:
+                            continue
+                        if ans["event"] == "message":
+                            content = ans["data"]["content"]
+                            if ans["data"].get("start_to_think", False):
+                                content = "<think>"
+                            elif ans["data"].get("end_to_think", False):
+                                content = "</think>"
+                            if content:
+                                contents.append(content)
+                        if ans["event"] == "message_end":
+                            status = int(ans["data"].get("status", status))
+                if canvas.error:
+                    raise RuntimeError("Webhook execution failed.")
+                await asyncio.to_thread(require_runtime_finish, canvas.task_id)
+                bound = False
+                if background:
+                    async with async_db_connection() as task_db:
+                        await task_db.execute(
+                            update(UserCanvas)
+                            .where(UserCanvas.id == agent_id, UserCanvas.user_id == owner_id)
+                            .values(dsl=json.loads(str(canvas)), update_time=UserCanvasService.current_timestamp(), update_date=UserCanvasService.current_datetime())
+                        )
+                        await task_db.commit()
+            if is_test:
+                append_webhook_trace(agent_id, start_ts, {"event": "finished", "elapsed_time": time.time() - start_ts, "success": True})
+            return {"message": "".join(contents), "success": True, "code": status}
+        except Exception:
+            logging.error("Webhook execution failed")
+            if is_test:
+                try:
+                    append_webhook_trace(agent_id, start_ts, {"event": "error", "message": "Webhook execution failed."})
+                    append_webhook_trace(agent_id, start_ts, {"event": "finished", "elapsed_time": time.time() - start_ts, "success": False})
+                except Exception:
+                    logging.error("Failed to append webhook trace")
+            return {"code": 400, "message": "Webhook execution failed.", "success": False}
+        finally:
+            if bound:
+                with CancelScope(shield=True):
+                    try:
+                        await asyncio.to_thread(finish_runtime, canvas.task_id)
+                    except Exception:
+                        logging.error("Failed to finalize webhook runtime")
 
     if execution_mode == "Immediately":
         status = response_cfg.get("status", 200)
@@ -2680,56 +2668,7 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
         body, content_type = parse_body(body_tpl)
 
         async def background_run() -> None:
-            try:
-                async with aclosing(canvas.run(query="", user_id=owner_id, webhook_payload=clean_request, audio_output="none")) as events:
-                    async for ans in events:
-                        if is_test:
-                            append_webhook_trace(agent_id, start_ts, ans)
-
-                # The request Session and ORM object may already be closed. Only
-                # persist runtime DSL, using a task-owned session and owner guard.
-                async with async_db_connection() as task_db:
-                    await task_db.execute(
-                        update(UserCanvas)
-                        .where(UserCanvas.id == agent_id, UserCanvas.user_id == owner_id)
-                        .values(dsl=json.loads(str(canvas)), update_time=UserCanvasService.current_timestamp(), update_date=UserCanvasService.current_datetime())
-                    )
-                    await task_db.commit()
-
-                if is_test:
-                    append_webhook_trace(
-                        agent_id,
-                        start_ts,
-                        {
-                            "event": "finished",
-                            "elapsed_time": time.time() - start_ts,
-                            "success": True,
-                        },
-                    )
-            except Exception as e:
-                logging.exception("Webhook background run failed")
-                if is_test:
-                    try:
-                        append_webhook_trace(
-                            agent_id,
-                            start_ts,
-                            {
-                                "event": "error",
-                                "message": str(e),
-                                "error_type": type(e).__name__,
-                            },
-                        )
-                        append_webhook_trace(
-                            agent_id,
-                            start_ts,
-                            {
-                                "event": "finished",
-                                "elapsed_time": time.time() - start_ts,
-                                "success": False,
-                            },
-                        )
-                    except Exception:
-                        logging.exception("Failed to append webhook trace")
+            await execute_webhook(background=True)
 
         start_agent_task(background_run())
 
@@ -2739,75 +2678,7 @@ async def _webhook_impl(agent_id: str, request: Request, db: AsyncSession, *, te
             return Response(content=body, status_code=status, media_type=content_type)
 
     else:  # Streaming mode
-
-        async def sse() -> AsyncGenerator[str, None]:
-            nonlocal canvas
-            contents: list[str] = []
-            status = 200
-            try:
-                async with aclosing(
-                    canvas.run(
-                        query="",
-                        user_id=owner_id,
-                        webhook_payload=clean_request,
-                        audio_output="none",
-                    )
-                ) as events:
-                    async for ans in events:
-                        if ans["event"] == "message":
-                            content = ans["data"]["content"]
-                            if ans["data"].get("start_to_think", False):
-                                content = "<think>"
-                            elif ans["data"].get("end_to_think", False):
-                                content = "</think>"
-                            if content:
-                                contents.append(content)
-                        if ans["event"] == "message_end":
-                            status = int(ans["data"].get("status", status))
-                        if is_test:
-                            append_webhook_trace(agent_id, start_ts, ans)
-
-                if is_test:
-                    append_webhook_trace(
-                        agent_id,
-                        start_ts,
-                        {
-                            "event": "finished",
-                            "elapsed_time": time.time() - start_ts,
-                            "success": True,
-                        },
-                    )
-
-                final_content = "".join(contents)
-                return {
-                    "message": final_content,
-                    "success": True,
-                    "code": status,
-                }
-
-            except Exception as e:
-                if is_test:
-                    append_webhook_trace(
-                        agent_id,
-                        start_ts,
-                        {
-                            "event": "error",
-                            "message": str(e),
-                            "error_type": type(e).__name__,
-                        },
-                    )
-                    append_webhook_trace(
-                        agent_id,
-                        start_ts,
-                        {
-                            "event": "finished",
-                            "elapsed_time": time.time() - start_ts,
-                            "success": False,
-                        },
-                    )
-                return {"code": 400, "message": str(e), "success": False}
-
-        result = await sse()
+        result = await execute_webhook(background=False)
         return Response(
             json.dumps(result),
             status_code=result["code"],

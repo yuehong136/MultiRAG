@@ -1,6 +1,7 @@
 package dao
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -79,6 +80,15 @@ func TestChatChannelDAOOnPythonSchema(t *testing.T) {
 		(id,tenant_id,name,llm_id,llm_setting,prompt_type,prompt_config,similarity_threshold,vector_similarity_weight,top_n,top_k,do_refer,kb_ids,status)
 		VALUES ('g-dialog-a','g-tenant-a','Owned dialog','owned','{}','simple','{}',0.2,0.3,6,1024,'1','[]','1'),
 		       ('g-dialog-b','g-tenant-b','Foreign dialog','owned','{}','simple','{}',0.2,0.3,6,1024,'1','[]','1')`)
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := NewChatDAO().UpdateByID(stopped, db, "g-dialog-a", "g-tenant-a", map[string]any{"name": "canceled"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled rename: %v", err)
+	}
+	var preserved string
+	if err := read.QueryRowContext(ctx, "SELECT name FROM usr_ai.t_ai_dialogs WHERE id='g-dialog-a'").Scan(&preserved); err != nil || preserved != "Owned dialog" {
+		t.Fatalf("unexpected committed name: %q, %v", preserved, err)
+	}
 	// Simulate preexisting SQL rows including an invalid historical foreign dialog reference.
 	exec(`INSERT INTO usr_ai.t_ai_chat_channels (id,tenant_id,name,channel,chat_id,create_time)
 		VALUES ('g-cross','g-tenant-a','Historical','wecom','g-dialog-b',900),
@@ -89,29 +99,29 @@ func TestChatChannelDAOOnPythonSchema(t *testing.T) {
 	firstCreated, secondCreated := int64(1000), int64(1100)
 	row := &entity.ChatChannel{BaseModel: entity.BaseModel{CreateTime: &firstCreated}, ID: "g-a", TenantID: "g-tenant-a", Name: "Owned", Channel: "wecom", ChatID: &dialogA,
 		Config: entity.JSONMap{"credential": map[string]any{"corp_id": "fixture-id"}}}
-	if err := access.Create(row); err != nil {
+	if err := access.Create(t.Context(), DB, row); err != nil {
 		t.Fatal(err)
 	}
 	b := &entity.ChatChannel{BaseModel: entity.BaseModel{CreateTime: &secondCreated}, ID: "g-b", TenantID: "g-tenant-a", Name: "Later", Channel: "wecom", Status: 1}
-	if err := access.Create(b); err != nil {
+	if err := access.Create(t.Context(), DB, b); err != nil {
 		t.Fatal(err)
 	}
-	if err := access.Create(&entity.ChatChannel{ID: "g-cross-denied", TenantID: row.TenantID, Name: "bad", Channel: "wecom", ChatID: &dialogB}); !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := access.Create(t.Context(), DB, &entity.ChatChannel{ID: "g-cross-denied", TenantID: row.TenantID, Name: "bad", Channel: "wecom", ChatID: &dialogB}); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatal("foreign dialog creation", err)
 	}
-	if err := access.Create(row); !errors.Is(err, gorm.ErrDuplicatedKey) {
+	if err := access.Create(t.Context(), DB, row); !errors.Is(err, gorm.ErrDuplicatedKey) {
 		t.Fatal("duplicate primary key", err)
 	}
-	if _, err := access.GetByID(row.ID, "g-tenant-b"); !errors.Is(err, gorm.ErrRecordNotFound) {
+	if _, err := access.GetByID(t.Context(), DB, row.ID, "g-tenant-b"); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatal("foreign read", err)
 	}
-	if err := access.UpdateByID(row.ID, "g-tenant-b", map[string]any{"name": "foreign update"}); !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := access.UpdateByID(t.Context(), DB, row.ID, "g-tenant-b", map[string]any{"name": "foreign update"}); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatal("foreign update", err)
 	}
-	if err := access.DeleteByID(row.ID, "g-tenant-b"); !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := access.DeleteByID(t.Context(), DB, row.ID, "g-tenant-b"); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatal("foreign delete", err)
 	}
-	if err := access.UpdateByID(row.ID, row.TenantID, map[string]any{"chat_id": dialogB}); !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := access.UpdateByID(t.Context(), DB, row.ID, row.TenantID, map[string]any{"chat_id": dialogB}); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatal("foreign dialog update", err)
 	}
 	for _, fields := range []map[string]any{
@@ -119,14 +129,14 @@ func TestChatChannelDAOOnPythonSchema(t *testing.T) {
 		{"tenant_id": "g-tenant-b"},
 		{"status": 2},
 	} {
-		if err := access.UpdateByID(row.ID, row.TenantID, fields); err == nil {
+		if err := access.UpdateByID(t.Context(), DB, row.ID, row.TenantID, fields); err == nil {
 			t.Fatal("invalid update succeeded")
 		}
 	}
-	if err := access.UpdateByID("g-managed", "g-tenant-b", map[string]any{"name": "bypass"}); err == nil {
+	if err := access.UpdateByID(t.Context(), DB, "g-managed", "g-tenant-b", map[string]any{"name": "bypass"}); err == nil {
 		t.Fatal("managed update succeeded")
 	}
-	if err := access.DeleteByID("g-managed", "g-tenant-b"); err == nil {
+	if err := access.DeleteByID(t.Context(), DB, "g-managed", "g-tenant-b"); err == nil {
 		t.Fatal("managed delete succeeded")
 	}
 	var status, generation int
@@ -138,23 +148,23 @@ func TestChatChannelDAOOnPythonSchema(t *testing.T) {
 		status != 0 || generation != 1 || created <= 0 || updated < created || name != "Owned" || kind != "jsonb" || corpID != "fixture-id" {
 		t.Fatal("disabled, public config, audit or non-mutation readback", err)
 	}
-	items, err := access.ListByTenantID("g-tenant-a")
+	items, err := access.ListByTenantID(t.Context(), DB, "g-tenant-a")
 	if err != nil || len(items) != 3 || items[0].ID != "g-b" || items[0].Status != 1 || items[1].ID != "g-a" ||
 		items[1].DialogName == nil || *items[1].DialogName != "Owned dialog" || items[2].DialogName != nil {
 		t.Fatal("list ownership, projection and order", items, err)
 	}
-	got, err := access.GetByID(row.ID, row.TenantID)
+	got, err := access.GetByID(t.Context(), DB, row.ID, row.TenantID)
 	if err != nil || got.Status != 0 || got.ChatID == nil || *got.ChatID != dialogA {
 		t.Fatal("tenant detail", err)
 	}
-	if err := access.UpdateByID("g-b", row.TenantID, map[string]any{"name": "Disabled", "status": 0, "config": map[string]any{"mode": "paused"}}); err != nil {
+	if err := access.UpdateByID(t.Context(), DB, "g-b", row.TenantID, map[string]any{"name": "Disabled", "status": 0, "config": map[string]any{"mode": "paused"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := read.QueryRowContext(ctx, `SELECT name,status,config->>'mode',create_time,update_time FROM usr_ai.t_ai_chat_channels WHERE id='g-b'`).
 		Scan(&name, &status, &kind, &created, &updated); err != nil || name != "Disabled" || status != 0 || kind != "paused" || updated <= created {
 		t.Fatal("update SQL readback", name, status, kind, created, updated, err)
 	}
-	if err := access.DeleteByID(row.ID, row.TenantID); err != nil {
+	if err := access.DeleteByID(t.Context(), DB, row.ID, row.TenantID); err != nil {
 		t.Fatal(err)
 	}
 	var count int

@@ -2,6 +2,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -57,14 +58,16 @@ func (g *GiteeModel) taskRequest(method, suffix string, api *APIConfig, typ stri
 	return requestContext(api).Err()
 }
 
-func (g *GiteeModel) ParseFile(name *string, content []byte, documentURL string, api *APIConfig, modelUsage *common.ModelUsage) (*ParseTask, error) {
+func (g *GiteeModel) ParseFile(ctx context.Context, name *string, content []byte, documentURL string, api *APIConfig, modelUsage *common.ModelUsage) (*ParseTask, error) {
+	api = api.withContext(ctx)
+
 	if name == nil || strings.TrimSpace(*name) == "" {
 		return nil, fmt.Errorf("parse model required")
 	}
 	if err := ValidateParseInput(content, documentURL); err != nil {
 		return nil, err
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
@@ -103,8 +106,8 @@ func (g *GiteeModel) ParseFile(name *string, content []byte, documentURL string,
 	return &task, nil
 }
 
-func (g *GiteeModel) ListTasks(api *APIConfig) ([]ParseTask, error) {
-	local, cancel := modelCallConfig(api)
+func (g *GiteeModel) ListTasks(ctx context.Context, api *APIConfig) ([]ParseTask, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	var result struct {
 		Items []struct {
@@ -137,8 +140,8 @@ func (g *GiteeModel) ListTasks(api *APIConfig) ([]ParseTask, error) {
 	return tasks, nil
 }
 
-func (g *GiteeModel) ShowTask(id string, api *APIConfig) (*ParseTask, error) {
-	local, cancel := modelCallConfig(api)
+func (g *GiteeModel) ShowTask(ctx context.Context, id string, api *APIConfig) (*ParseTask, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	return g.showTask(id, local)
 }

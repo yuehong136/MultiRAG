@@ -131,7 +131,7 @@ func (s *SearchbotService) chatModel(ctx context.Context, tenantID string, selec
 		}
 		return s.legacyChatModel(ctx, tenantID, id, row)
 	}
-	model, err := s.provider.GetChatModelWithContext(ctx, tenantID, reference)
+	model, err := s.provider.GetChatModel(ctx, tenantID, reference)
 	if err != nil {
 		return nil, err
 	}
@@ -149,9 +149,6 @@ func (s *SearchbotService) legacyChatModel(ctx context.Context, tenantID string,
 		return nil, errors.New("model providers are unavailable")
 	}
 	provider := s.provider.providerManager.FindProvider(row.LLMFactory)
-	if provider == nil && strings.EqualFold(row.LLMFactory, "OpenAI-API-Compatible") {
-		provider = &models.Provider{Name: row.LLMFactory, URLSuffix: models.URLSuffix{Chat: "chat/completions"}}
-	}
 	if provider == nil || row.APIKey == nil || strings.TrimSpace(*row.APIKey) == "" || row.MaxTokens < 0 {
 		return nil, errors.New("selected chat model configuration is unavailable")
 	}

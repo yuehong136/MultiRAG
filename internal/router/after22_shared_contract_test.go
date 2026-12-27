@@ -161,7 +161,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 	vendor := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		providerCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		if req.Method != http.MethodGet || req.URL.Path != "/v1/models" {
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/chat/completions" {
 			t.Error("provider driver used an unexpected method or path")
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"error":{"message":"owned route mismatch"}}`)
@@ -172,7 +172,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 			_, _ = io.WriteString(w, `{"error":{"message":"owned credential rejected"}}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"gpt-4o","object":"model"}]}`)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
 	}))
 	baseURL := vendor.URL + "/v1"
 	create(&entity.TenantLLM{ID: 1001, TenantID: owner, LLMFactory: "OpenAI", LLMName: &modelName, ModelType: &modelType, APIKey: &credential, APIBase: &baseURL, Status: active})
@@ -859,13 +859,13 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 			factory := fmt.Sprintf("vendor-%d", id)
 			create(&entity.TenantLLM{ID: id, TenantID: owner, LLMFactory: factory, LLMName: &name, ModelType: &test.stored, Status: active})
 			bindings := &dao.TenantLLMDAO{}
-			if row, err := bindings.GetByTenantNameAndType(owner, name, test.typ); err != nil || row.ID != id {
+			if row, err := bindings.GetByTenantNameAndType(t.Context(), dao.DB, owner, name, test.typ); err != nil || row.ID != id {
 				t.Fatal("missing numeric binding by name", test, err)
 			}
-			if row, err := bindings.GetByTenantAndFactory(owner, test.typ, factory); err != nil || row.ID != id {
+			if row, err := bindings.GetByTenantAndFactory(t.Context(), dao.DB, owner, test.typ, factory); err != nil || row.ID != id {
 				t.Fatal("missing numeric binding by provider", test, err)
 			}
-			if row, err := bindings.GetByTenantAndType(owner, test.typ); err != nil || row.ModelType == nil || entity.ModelTypeFromString(*row.ModelType) != test.typ {
+			if row, err := bindings.GetByTenantAndType(t.Context(), dao.DB, owner, test.typ); err != nil || row.ModelType == nil || entity.ModelTypeFromString(*row.ModelType) != test.typ {
 				t.Fatal("missing typed binding", test, err)
 			}
 			status, raw := call(t, owner, http.MethodPatch, "/api/v1/models/default", map[string]any{"model_id": id, "model_type": test.selector})

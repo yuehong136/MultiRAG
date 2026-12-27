@@ -1,0 +1,9 @@
+{
+  "name": "Mistral OCR",
+  "url": {"default": "https://api.mistral.ai/v1"},
+  "url_suffix": {"ocr": "ocr", "models": "models"},
+  "class": "mistral_ocr",
+  "models": [
+    {"name": "mistral-ocr-latest", "max_tokens": 8192, "model_types": ["ocr"]}
+  ]
+}

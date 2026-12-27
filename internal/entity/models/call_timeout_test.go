@@ -144,7 +144,7 @@ func TestCallTimeoutChatHTTP(t *testing.T) {
 			client := timeoutTestClient(t, driver)
 			scaledTimeoutClient(t, client, streamCallTimeout)
 			var got []string
-			err = driver.ChatStreamlyWithSender("served", []Message{{Role: "user", Content: "hello"}}, api, nil, nil, func(c, r *string) error {
+			err = driver.ChatStreamlyWithSender(t.Context(), "served", []Message{{Role: "user", Content: "hello"}}, api, nil, nil, func(c, r *string) error {
 				if c != nil {
 					got = append(got, *c)
 				}
@@ -154,7 +154,7 @@ func TestCallTimeoutChatHTTP(t *testing.T) {
 				t.Fatal(got, err)
 			}
 			scaledTimeoutClient(t, client, nonStreamCallTimeout)
-			_, err = driver.ChatWithMessages("served", []Message{{Role: "user", Content: "hello"}}, api, nil, nil)
+			_, err = driver.ChatWithMessages(t.Context(), "served", []Message{{Role: "user", Content: "hello"}}, api, nil, nil)
 			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal("ordinary deadline not enforced", err)
 			}
@@ -184,7 +184,7 @@ func TestCallTimeoutParentAndCleanup(t *testing.T) {
 			defer cancel()
 			terminal := false
 			sentinel := errors.New("sender stopped")
-			err := driver.ChatStreamlyWithSender("model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil, func(c, r *string) error {
+			err := driver.ChatStreamlyWithSender(ctx, "model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil, func(c, r *string) error {
 				if c != nil && *c == "[DONE]" {
 					terminal = true
 				}
@@ -231,7 +231,7 @@ func TestCallTimeoutMinimaxConcurrentInstances(t *testing.T) {
 				key = "two"
 			}
 			api := &APIConfig{APIKey: &key, Region: &key}
-			response, err := driver.ChatWithMessages("model", []Message{{Role: "user", Content: "q"}}, api, nil, nil)
+			response, err := driver.ChatWithMessages(t.Context(), "model", []Message{{Role: "user", Content: "q"}}, api, nil, nil)
 			if err != nil || response == nil || *response.Answer != key {
 				t.Error(response, err)
 			}
@@ -266,7 +266,7 @@ func TestCallTimeoutMinimaxRealLongStream(t *testing.T) {
 	driver := NewMinimaxModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat"})
 	var got []string
 	start := time.Now()
-	err := driver.ChatStreamlyWithSender("model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("fixture")}, nil, nil, func(c, r *string) error {
+	err := driver.ChatStreamlyWithSender(t.Context(), "model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("fixture")}, nil, nil, func(c, r *string) error {
 		if c != nil {
 			got = append(got, *c)
 		}
@@ -319,26 +319,26 @@ func TestCallTimeoutMediaBudgets(t *testing.T) {
 				switch operation {
 				case "tts":
 					if d, ok := driver.(TTSDriver); ok {
-						_, err = d.AudioSpeech(name, "hello", api, &TTSConfig{Voice: "voice", Format: "mp3"}, nil)
+						_, err = d.AudioSpeech(t.Context(), name, "hello", api, &TTSConfig{Voice: "voice", Format: "mp3"}, nil)
 					}
 				case "tts-stream":
 					if d, ok := driver.(TTSStreamDriver); ok {
-						err = d.AudioSpeechWithSender(name, "hello", api, &TTSConfig{Voice: "voice", Format: "mp3"}, nil, func(*TTSResponse) error { return nil })
+						err = d.AudioSpeechWithSender(t.Context(), name, "hello", api, &TTSConfig{Voice: "voice", Format: "mp3"}, nil, func(*TTSResponse) error { return nil })
 					}
 				case "asr":
 					if d, ok := driver.(ASRDriver); ok {
-						_, err = d.TranscribeAudio(name, []byte("audio"), api, nil, nil)
+						_, err = d.TranscribeAudio(t.Context(), name, []byte("audio"), api, nil, nil)
 					}
 				case "ocr":
 					if d, ok := driver.(OCRDriver); ok {
-						_, err = d.OCRFile(name, []byte("image"), api, nil, nil)
+						_, err = d.OCRFile(t.Context(), name, []byte("image"), api, nil, nil)
 					}
 				case "parse":
 					if d, ok := driver.(FileParser); ok {
 						if provider == "MinerU_Local" {
-							_, err = d.ParseFile(name, []byte("document"), "", api, nil)
+							_, err = d.ParseFile(t.Context(), name, []byte("document"), "", api, nil)
 						} else {
-							_, err = d.ParseFile(name, nil, "https://example.com/document.pdf", api, nil)
+							_, err = d.ParseFile(t.Context(), name, nil, "https://example.com/document.pdf", api, nil)
 						}
 					}
 				}
@@ -359,7 +359,7 @@ func TestCallTimeoutCanceledBufferedTerminal(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	terminal := false
-	err := NewMinimaxModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat"}).ChatStreamlyWithSender("model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil, func(c, r *string) error {
+	err := NewMinimaxModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat"}).ChatStreamlyWithSender(ctx, "model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil, func(c, r *string) error {
 		if c != nil && *c == "[DONE]" {
 			terminal = true
 		}
@@ -387,8 +387,43 @@ func TestCallTimeoutGiteeParseScope(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(raw))}, nil
 	})
-	task, err := driver.ParseFile(stringPtr("model"), []byte("document"), "", &APIConfig{APIKey: stringPtr("key")}, nil)
+	task, err := driver.ParseFile(t.Context(), stringPtr("model"), []byte("document"), "", &APIConfig{APIKey: stringPtr("key")}, nil)
 	if err != nil || task == nil || len(task.Segments) != 1 || calls != 3 {
 		t.Fatal(task, err, calls)
+	}
+}
+
+// A reused configuration must not bind the new request to an earlier caller.
+func TestExplicitContextOverridesSharedConfig(t *testing.T) {
+	server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"}}]}")
+	}))
+	driver := NewMinimaxModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat"})
+	old, cancel := context.WithCancel(t.Context())
+	cancel()
+	api := &APIConfig{APIKey: stringPtr("key"), Context: old}
+	var wg sync.WaitGroup
+	for _, ctx := range []context.Context{old, t.Context()} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			reply, err := driver.ChatWithMessages(ctx, "model", []Message{{Role: "user", Content: "question"}}, api, nil, nil)
+			if ctx == old {
+				if !errors.Is(err, context.Canceled) || reply != nil {
+					t.Errorf("canceled request returned %v, %v", reply, err)
+				}
+			} else if err != nil || reply == nil {
+				t.Errorf("stale cancellation leaked across calls: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if api.Context != old {
+		t.Fatal("driver changed shared settings")
 	}
 }

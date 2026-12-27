@@ -14,6 +14,7 @@ from common.token_utils import num_tokens_from_string
 from core.llm import embedding
 
 PROVIDERS = [
+    embedding.OpenRouterEmbed,
     embedding.LocalAIEmbed,
     embedding.XinferenceEmbed,
     embedding.ZhipuEmbed,
@@ -37,6 +38,8 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> Any:
     def build(cls: type, *, fail_at: int = 0, malformed: bool = False) -> tuple[Any, list[dict[str, Any]]]:
         model = cls.__new__(cls)
         model.model_name = "embedding-3" if cls is embedding.ZhipuEmbed else "fixture"
+        if cls is embedding.OpenRouterEmbed:
+            model.provider_order = []
         model.base_url, model.headers = "http://fixture.invalid", {}
         model.is_amazon, model.is_cohere = True, False
         model.keep_alive, model.types = -1, SimpleNamespace(EmbedContentConfig=lambda **kw: kw)
@@ -272,3 +275,105 @@ def test_actual_locked_sdk_transport_failures_are_retryable(sdk: str) -> None:
         embedding._model_request(fail)
     assert caught.value.status_code is None and caught.value.retryable is True
     assert "private" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("model", "dim", "multimodal"),
+    [
+        ("kinfra-text-embedding-0.6b", 1024, False),
+        ("kinfra-text-embedding-4b", 2560, False),
+        ("kinfra-vl-embedding-2b", 2048, True),
+        ("kinfra-vl-embedding-8b", 4096, True),
+        ("private-model", 2, False),
+    ],
+)
+def test_hunyuan_text_and_fused_batches(monkeypatch: pytest.MonkeyPatch, model: str, dim: int, multimodal: bool) -> None:
+    calls: list[int] = []
+
+    def send(**kwargs: Any) -> requests.Response:
+        expected = "http://local.invalid/v1/embeddings" + ("/multimodal" if multimodal else "")
+        assert kwargs["url"] == expected and kwargs["timeout"] > 0 and kwargs["allow_redirects"] is False
+        assert kwargs["headers"]["Authorization"] == "Bearer private-key"
+        body = kwargs["json"]
+        assert set(body) == {"model", "input"} and body["model"] == model
+        batch = body["input"]
+        if multimodal:
+            assert len(batch) == 1 and batch[0]["type"] == "text"
+            batch = [batch[0]["text"]]
+        calls.append(len(batch))
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps(
+            {"usage": {"total_tokens": len(batch)}, "data": [{"index": idx, "embedding": [float(value)] + [1] * (dim - 1)} for idx, value in reversed(list(enumerate(batch)))]}
+        ).encode()
+        return response
+
+    monkeypatch.setattr(requests, "post", send)
+    provider = embedding.HunyuanEmbed("private-key", model, "http://local.invalid/v1/")
+    size = 3 if multimodal else 33
+    vectors, tokens = provider.encode([str(i) for i in range(size)])
+    assert tokens == size and vectors.shape == (size, dim) and vectors[:, 0].tolist() == list(range(size))
+    assert calls == ([1] * 3 if multimodal else [32, 1])
+    query, used = provider.encode_queries("5")
+    assert used == 1 and query.shape == (dim,) and query[0] == 5
+
+
+def test_hunyuan_rejects_incomplete_or_unsafe_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = embedding.HunyuanEmbed("fixture-private", "kinfra-text-embedding-0.6b")
+    calls = 0
+    failure = "duplicate"
+
+    def send(**kwargs: Any) -> requests.Response:
+        nonlocal calls
+        calls += 1
+        assert kwargs["url"] == "https://tokenhub.tencentmaas.com/v1/embeddings"
+        batch = kwargs["json"]["input"]
+        response = requests.Response()
+        response.status_code = 307 if failure == "redirect" else 200
+        rows = [{"index": 0 if failure == "duplicate" else index, "embedding": [1] * (2 if failure == "dimension" else 1024)} for index, _ in enumerate(batch)]
+        data: dict[str, Any] = {"data": rows}
+        if len(batch) > 1:
+            data["usage"] = {"total_tokens": 32}
+        elif failure == "provider":
+            data["error"] = {"message": "fixture-private"}
+        response._content = json.dumps(data).encode()
+        return response
+
+    monkeypatch.setattr(requests, "post", send)
+    with pytest.raises(ModelException):
+        model.encode(["文" * 2001])
+    assert calls == 0
+    for failure in ("duplicate", "dimension", "redirect", "provider"):
+        with pytest.raises(ModelException) as exc:
+            model.encode(["doc"] * 33)
+        assert "fixture-private" not in str(exc.value)
+    failure = "incomplete usage"
+    vectors, tokens = model.encode(["doc"] * 33)
+    assert vectors.shape == (33, 1024) and tokens == 0
+
+
+def test_cohere_embedding_connection_and_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    import cohere
+
+    builds: list[dict[str, Any]] = []
+
+    def build(**options: Any) -> Any:
+        builds.append(options)
+        options["httpx_client"].close()
+        return object()
+
+    monkeypatch.setattr(cohere, "Client", build)
+    for url in (None, "", "  ", "https://private.invalid/v1"):
+        embedding.CoHereEmbed("fixture", "model", url)
+    assert [options.get("base_url") for options in builds] == [None, None, None, "https://private.invalid/v1"]
+    for url in ("bad", "ftp://host", "https://name@host/v1", "https://host/?api_key=bad"):
+        with pytest.raises(ValueError, match="Invalid Cohere"):
+            embedding.CoHereEmbed("fixture", "model", url)
+    assert len(builds) == 4
+
+
+@pytest.mark.parametrize("value", [True, "12", -1, 0.5, float("nan")])
+def test_cohere_rejects_invalid_usage(value: object) -> None:
+    response = SimpleNamespace(meta=SimpleNamespace(tokens=SimpleNamespace(input_tokens=value, output_tokens=2.0)))
+    with pytest.raises(ValueError):
+        embedding.cohere_meta_tokens(response)

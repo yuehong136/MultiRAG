@@ -32,7 +32,7 @@ def test_session_update_foreign_chat_does_not_query_session(client: Any, monkeyp
     monkeypatch.setattr(ConversationService, "query", forbid_read)
     response = client.patch("/api/v1/chats/foreign/sessions/session-1", json={"name": "changed"})
     assert response.status_code == 200
-    assert response.json() == {"code": RetCode.AUTHENTICATION_ERROR, "message": "No authorization."}
+    assert response.json() == {"code": RetCode.AUTHENTICATION_ERROR, "message": "no authorization"}
 
 
 def test_session_update_invalid_body_has_no_write(client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -78,7 +78,7 @@ def test_empty_session_patch_does_not_write(client: Any, monkeypatch: pytest.Mon
     monkeypatch.setattr(ConversationService, "update_by_id", forbid_access)
     response = client.patch("/api/v1/chats/chat-1/sessions/session-1", json={})
     assert response.status_code == 200
-    assert response.json() == {"code": RetCode.ARGUMENT_ERROR, "message": "Request body cannot be empty"}
+    assert response.json() == {"code": RetCode.ARGUMENT_ERROR, "message": "request body cannot be empty"}
 
 
 @pytest.mark.parametrize("wrapped", [False, True])

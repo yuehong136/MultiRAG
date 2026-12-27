@@ -25,17 +25,15 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/gomarkdown/markdown"
 	"github.com/gomarkdown/markdown/ast"
+	"github.com/gomarkdown/markdown/html"
 	"github.com/gomarkdown/markdown/parser"
 )
-
-// mdImagePattern matches markdown inline image syntax: ![alt](url).
-var mdImagePattern = regexp.MustCompile(`!\[[^\]]*\]\(([^)\s]+)\)`)
 
 // dataURIPrefix is the MIME prefix for data URI images.
 const dataURIPrefix = "data:image/"
@@ -49,10 +47,11 @@ const GoMarkdown = "go_markdown"
 var ssrfAllowLoopback bool
 
 type MarkdownParser struct {
-	libType      string
-	ParseMethod  string
-	OutputFormat string
-	VLM          map[string]any
+	libType            string
+	FlattenMediaToText bool
+	ParseMethod        string
+	OutputFormat       string
+	VLM                map[string]any
 }
 
 func NewMarkdownParser(libType string) (*MarkdownParser, error) {
@@ -70,6 +69,7 @@ func (p *MarkdownParser) ConfigureFromSetup(setup map[string]any) {
 	if p == nil || setup == nil {
 		return
 	}
+	p.FlattenMediaToText, _ = setup["flatten_media_to_text"].(bool)
 	if v, ok := setup["parse_method"].(string); ok && v != "" {
 		p.ParseMethod = v
 	}
@@ -89,12 +89,17 @@ func (p *MarkdownParser) ConfigureFromSetup(setup map[string]any) {
 // data is resolved and the item carries `doc_type_kwd: "image"` with
 // the base64-encoded image payload. The legacy debug-print path has
 // been removed; callers consume ParseResult directly.
-func (p *MarkdownParser) ParseWithResult(filename string, data []byte) ParseResult {
-	doc := markdownNew().Parse(data)
-	rawText := string(data)
+func (p *MarkdownParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
+	if err := ctx.Err(); err != nil {
+		return ParseResult{Err: err}
+	}
 
-	var items []map[string]any
-	walkMarkdownBlocksWithImages(doc, rawText, &items)
+	items := markdownItems(parser.NormalizeNewlines(data))
+	if p.FlattenMediaToText {
+		for _, item := range items {
+			item["doc_type_kwd"] = "text"
+		}
+	}
 	if items == nil {
 		items = []map[string]any{{"text": "", "doc_type_kwd": "text"}}
 	}
@@ -118,13 +123,55 @@ func markdownNew() *parser.Parser {
 	return parser.NewWithExtensions(extensions)
 }
 
-// walkMarkdownBlocksWithImages emits one normalized item per
-// top-level block. Headings, paragraphs, lists, and code blocks are
-// emitted with their text. When a block contains a markdown image
-// reference (![alt](src)), the image data is resolved via
-// resolveMarkdownImage and the item carries `doc_type_kwd: "image"`
-// together with the base64-encoded image payload.
-func walkMarkdownBlocksWithImages(doc ast.Node, rawText string, out *[]map[string]any) {
+// Shield fenced examples before table parsing, including an unclosed final
+// fence and closers longer than the opener. Preserve the original code and
+// language marker instead of treating example markup as live images.
+func markdownItems(data []byte) []map[string]any {
+	var items []map[string]any
+	var marker []byte
+	start, end := 0, 0
+	emit := func(stop int) {
+		if stop <= start {
+			return
+		}
+		if marker == nil {
+			walkMarkdownBlocksWithImages(markdownNew().Parse(data[start:stop]), &items)
+		} else {
+			items = append(items, map[string]any{
+				"text": strings.TrimSuffix(string(data[start:stop]), "\n"), "ck_type": "code", "doc_type_kwd": "text",
+			})
+		}
+		start = stop
+	}
+	for line := range bytes.SplitAfterSeq(data, []byte("\n")) {
+		offset := end
+		end += len(line)
+		body := bytes.TrimLeft(line, " \t")
+		if len(line)-len(body) > 3 || len(body) < 3 || (body[0] != '`' && body[0] != '~') {
+			continue
+		}
+		width := 1
+		for width < len(body) && body[width] == body[0] {
+			width++
+		}
+		if width < 3 {
+			continue
+		}
+		if marker != nil {
+			if bytes.HasPrefix(body, marker) && len(bytes.TrimSpace(body[width:])) == 0 {
+				emit(end)
+				marker = nil
+			}
+		} else if body[0] != '`' || !bytes.ContainsRune(body[width:], '`') {
+			emit(offset)
+			marker = body[:width]
+		}
+	}
+	emit(len(data))
+	return items
+}
+
+func walkMarkdownBlocksWithImages(doc ast.Node, out *[]map[string]any) {
 	for _, child := range doc.GetChildren() {
 		var ckType string
 		var docTypeKwd string
@@ -143,8 +190,17 @@ func walkMarkdownBlocksWithImages(doc ast.Node, rawText string, out *[]map[strin
 			txt = leafText(n)
 			ckType = "list"
 			docTypeKwd = "text"
+		case *ast.Table:
+			txt = string(markdown.Render(n, html.NewRenderer(html.RendererOptions{Flags: html.SkipHTML})))
+			ckType, docTypeKwd = "table", "table"
+		case *ast.HTMLBlock:
+			txt = strings.TrimSpace(string(n.Literal))
+			if !strings.HasPrefix(strings.ToLower(txt), "<table") {
+				continue
+			}
+			ckType, docTypeKwd = "table", "table"
 		case *ast.CodeBlock:
-			txt = leafText(n)
+			txt = string(n.Literal)
 			ckType = "code"
 			docTypeKwd = "text"
 		default:
@@ -163,10 +219,7 @@ func walkMarkdownBlocksWithImages(doc ast.Node, rawText string, out *[]map[strin
 			item["ck_type"] = ckType
 		}
 
-		// Detect markdown image references in the raw source text
-		// that corresponds to this block. When found, resolve the
-		// image data so downstream vision enhancement can describe it.
-		if imgData, imgFound := resolveMarkdownImage(txt, rawText); imgFound && imgData != "" {
+		if imgData, imgFound := resolveMarkdownImage(child); imgFound && imgData != "" {
 			item["doc_type_kwd"] = "image"
 			item["image"] = imgData
 		}
@@ -175,26 +228,16 @@ func walkMarkdownBlocksWithImages(doc ast.Node, rawText string, out *[]map[strin
 	}
 }
 
-// resolveMarkdownImage extracts the first markdown image reference
-// from the given text and returns its base64-encoded data. Supports:
-//   - data:image/... URIs → decoded directly
-//   - http:// / https:// URLs → fetched (with basic SSRF filtering)
-//
-// Returns (base64String, true) on success, ("", false) when no image
-// is found or resolution fails.
-func resolveMarkdownImage(leafText, rawFullText string) (string, bool) {
-	// Prefer matching against the raw full text to catch images
-	// whose alt-text was split across markdown rendering.
-	searchIn := rawFullText
-	if strings.TrimSpace(searchIn) == "" {
-		searchIn = leafText
-	}
-	matches := mdImagePattern.FindStringSubmatch(searchIn)
-	if len(matches) < 2 {
-		return "", false
-	}
-	url := matches[1]
-
+// Resolve only a parsed image in this block. Code and escaped source are text.
+func resolveMarkdownImage(block ast.Node) (string, bool) {
+	var url string
+	ast.WalkFunc(block, func(node ast.Node, entering bool) ast.WalkStatus {
+		if image, ok := node.(*ast.Image); ok && entering {
+			url = string(image.Destination)
+			return ast.Terminate
+		}
+		return ast.GoToNext
+	})
 	if strings.HasPrefix(url, dataURIPrefix) {
 		// data:image/png;base64,xxxx
 		idx := strings.Index(url, "base64,")

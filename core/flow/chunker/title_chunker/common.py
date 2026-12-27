@@ -30,7 +30,7 @@ from core.flow.parser.pdf_chunk_metadata import (
     merge_pdf_positions,
     restore_pdf_text_previews,
 )
-from core.nlp import not_bullet, not_title
+from core.nlp import BULLET_PATTERN, not_bullet, not_title
 from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 from deepdoc.parser.utils import extract_pdf_outlines
 
@@ -55,6 +55,13 @@ class TitleChunkerParam(ProcessParamBase):
 
     def get_input_form(self) -> dict[str, dict]:
         return {}
+
+
+def _is_colon_title(text: str) -> bool:
+    if not text.endswith((":", "：")):
+        return False
+    last = max(text.rfind(mark) for mark in "。？！!?;；.")
+    return last >= 0 and len(text[last + 1 : -1].strip()) >= 32
 
 
 class BaseTitleChunker(ABC):
@@ -103,7 +110,8 @@ class BaseTitleChunker(ABC):
                 "doc_type_kwd": str(item.get("doc_type_kwd") or "text"),
                 "img_id": item.get("img_id"),
                 "image": item.get("image"),
-                "layout": "{} {}".format(item.get("layout_type", ""), item.get("layoutno", "")).strip(),
+                "layout": "{} {} {}".format(item.get("layout", ""), item.get("layout_type", ""), item.get("layoutno", "")).strip(),
+                "ck_type": item.get("ck_type"),
                 PDF_POSITIONS_KEY: extract_pdf_positions(item),
             }
             for item in items or []
@@ -193,7 +201,7 @@ class BaseTitleChunker(ABC):
             "source": "outline",
         }
 
-    def resolve_frequency_levels(self, line_records):
+    def resolve_frequency_levels(self, line_records: list[dict[str, Any]]) -> dict[str, Any]:
         level_group = self.select_level_group(
             [record["text"] for record in line_records],
             self.param.levels,
@@ -204,9 +212,16 @@ class BaseTitleChunker(ABC):
             if record["doc_type_kwd"] != "text":
                 levels.append(BODY_LEVEL)
                 continue
+            text = record["text"].partition("@")[0].strip()
+            if len(text) <= 1 or re.fullmatch(r"[0-9]+", text):
+                levels.append(BODY_LEVEL)
+                continue
             level = self.match_regex_level(record["text"], level_group)
             if level is not None:
                 levels.append(level)
+                continue
+            if record.get("ck_type") == "heading" or _is_colon_title(text):
+                levels.append(fallback_level)
                 continue
             levels.append(
                 self.match_layout_level(
@@ -215,6 +230,18 @@ class BaseTitleChunker(ABC):
                     fallback_level,
                 )
             )
+
+        if not level_group or all(level == BODY_LEVEL for level in levels):
+            # Numbered headings only. Markdown is controlled by the user's
+            # levels. The first matching family wins a tie, as in core.nlp.
+            numbered = self.select_level_group(
+                [record["text"] for record in line_records if record["doc_type_kwd"] == "text"],
+                BULLET_PATTERN[:4],
+            )
+            if numbered:
+                for i, record in enumerate(line_records):
+                    if levels[i] == BODY_LEVEL and record["doc_type_kwd"] == "text":
+                        levels[i] = self.match_regex_level(record["text"], numbered) or BODY_LEVEL
 
         most_level = None
         for level, _ in Counter(levels).most_common():

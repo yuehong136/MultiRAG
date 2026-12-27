@@ -120,7 +120,7 @@ func (h *Handler) Login(c *gin.Context) {
 
 	// Use userService.LoginByEmail with adminLogin=true
 	// This allows default admin account to login admin system
-	user, code, err := h.userService.LoginAdmin(&req)
+	user, code, err := h.userService.LoginAdmin(c.Request.Context(), &req)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
 		return
@@ -158,7 +158,7 @@ func (h *Handler) Logout(c *gin.Context) {
 		return
 	}
 
-	if err := h.service.Logout(user); err != nil {
+	if err := h.service.Logout(c.Request.Context(), user); err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
@@ -173,7 +173,7 @@ func (h *Handler) AuthCheck(c *gin.Context) {
 
 // ListTasks returns ingestion task summaries for authenticated administrators.
 func (h *Handler) ListTasks(c *gin.Context) {
-	tasks, err := h.service.ListTasks()
+	tasks, err := h.service.ListTasks(c.Request.Context())
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, common.CodeServerError.Message())
 		return
@@ -291,7 +291,7 @@ func (h *Handler) CreateUser(c *gin.Context) {
 		req.Role = "user"
 	}
 
-	userInfo, err := h.service.CreateUser(req.Username, req.Password, req.Role)
+	userInfo, err := h.service.CreateUser(c.Request.Context(), req.Username, req.Password, req.Role)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -329,7 +329,7 @@ func (h *Handler) DeleteUser(c *gin.Context) {
 		return
 	}
 
-	result, err := h.service.DeleteUser(username)
+	result, err := h.service.DeleteUser(c.Request.Context(), username)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -362,7 +362,7 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 		return
 	}
 
-	if err := h.service.ChangePassword(username, req.NewPassword); err != nil {
+	if err := h.service.ChangePassword(c.Request.Context(), username, req.NewPassword); err != nil {
 		if errors.Is(err, errExternalPasswordReset) {
 			common.ResponseWithHttpCodeData(c, http.StatusConflict, common.CodeConflict, nil, err.Error())
 			return
@@ -399,7 +399,7 @@ func (h *Handler) UpdateUserActivateStatus(c *gin.Context) {
 	}
 
 	isActive := req.ActivateStatus == "on"
-	if err := h.service.UpdateUserActivateStatus(username, isActive); err != nil {
+	if err := h.service.UpdateUserActivateStatus(c.Request.Context(), username, isActive); err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
@@ -422,7 +422,7 @@ func (h *Handler) GrantAdmin(c *gin.Context) {
 		return
 	}
 
-	if err := h.service.GrantAdmin(username); err != nil {
+	if err := h.service.GrantAdmin(c.Request.Context(), username); err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
@@ -445,7 +445,7 @@ func (h *Handler) RevokeAdmin(c *gin.Context) {
 		return
 	}
 
-	if err := h.service.RevokeAdmin(username); err != nil {
+	if err := h.service.RevokeAdmin(c.Request.Context(), username); err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
@@ -461,7 +461,7 @@ func (h *Handler) ListUserAPITokens(c *gin.Context) {
 		return
 	}
 
-	apiTokens, err := h.service.ListUserAPITokens(username)
+	apiTokens, err := h.service.ListUserAPITokens(c.Request.Context(), username)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -478,7 +478,7 @@ func (h *Handler) GenerateUserAPIToken(c *gin.Context) {
 		return
 	}
 
-	apiToken, err := h.service.GenerateUserAPIToken(username)
+	apiToken, err := h.service.GenerateUserAPIToken(c.Request.Context(), username)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -496,7 +496,7 @@ func (h *Handler) DeleteUserAPIToken(c *gin.Context) {
 		return
 	}
 
-	if err := h.service.DeleteUserAPIToken(username, key); err != nil {
+	if err := h.service.DeleteUserAPIToken(c.Request.Context(), username, key); err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusNotFound, common.CodeNotFound, nil, err.Error())
 		return
 	}
@@ -506,7 +506,7 @@ func (h *Handler) DeleteUserAPIToken(c *gin.Context) {
 
 // GetServices handle get all services
 func (h *Handler) GetServices(c *gin.Context) {
-	services, err := h.service.ListServices()
+	services, err := h.service.ListServices(c.Request.Context())
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -523,7 +523,7 @@ func (h *Handler) GetServicesByType(c *gin.Context) {
 		return
 	}
 
-	services, err := h.service.GetServicesByType(serviceType)
+	services, err := h.service.GetServicesByType(c.Request.Context(), serviceType)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
@@ -564,12 +564,15 @@ func (h *Handler) GetService(c *gin.Context) {
 		return
 	}
 
-	serviceStatus, err := h.service.GetServiceDetails(targetService)
+	serviceStatus, err := h.service.GetServiceDetails(c.Request.Context(), targetService)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
 
+	if targetService["service_type"] == "file_store" {
+		serviceStatus["id"] = targetService["id"]
+	}
 	common.SuccessWithData(c, serviceStatus, "")
 }
 
@@ -613,7 +616,7 @@ func (h *Handler) ListVariables(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid variable list request")
 		return
 	}
-	rows, err := h.service.ListAllVariables()
+	rows, err := h.service.ListAllVariables(c.Request.Context())
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Failed to read variables")
 		return
@@ -628,7 +631,7 @@ func (h *Handler) ShowVariable(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid variable selector")
 		return
 	}
-	rows, err := h.service.GetVariable(name)
+	rows, err := h.service.GetVariable(c.Request.Context(), name)
 	if err != nil {
 		if _, ok := err.(*AdminException); ok {
 			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Variable not found")
@@ -665,7 +668,7 @@ func (h *Handler) SetVariable(c *gin.Context) {
 		return
 	}
 
-	if err := h.service.SetVariable(req.VarName, *req.VarValue); err != nil {
+	if err := h.service.SetVariable(c.Request.Context(), req.VarName, *req.VarValue); err != nil {
 		// Check if it's an AdminException
 		if adminErr, ok := err.(*AdminException); ok {
 			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, adminErr.Message)
@@ -716,38 +719,6 @@ func (h *Handler) ListEnvironments(c *gin.Context) {
 func (h *Handler) GetVersion(c *gin.Context) {
 	version, edition := h.service.GetVersion()
 	common.SuccessWithData(c, gin.H{"version": version, "version_type": edition}, "")
-}
-
-// GetFingerprint handle get system fingerprint
-func (h *Handler) GetFingerprint(c *gin.Context) {
-	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeServerError, nil, "method not implemented")
-	return
-}
-
-type SetLicenseHTTPRequest struct {
-	License string `json:"license" binding:"required"`
-}
-
-// SetLicense to set system license
-func (h *Handler) SetLicense(c *gin.Context) {
-	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeServerError, nil, "method not implemented")
-	return
-}
-
-type SetLicenseConfigHTTPRequest struct {
-	TimeRecordSaveInterval int64 `json:"value1" binding:"required"`
-	TimeRecordTaskDuration int64 `json:"value2" binding:"required"`
-}
-
-func (h *Handler) UpdateLicenseConfig(c *gin.Context) {
-	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeServerError, nil, "method not implemented")
-	return
-}
-
-// ShowLicense to get system license
-func (h *Handler) ShowLicense(c *gin.Context) {
-	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeServerError, nil, "method not implemented")
-	return
 }
 
 // ListSandboxProviders handle list sandbox providers
@@ -862,7 +833,7 @@ func (h *Handler) AuthMiddleware() gin.HandlerFunc {
 		}
 
 		// Get user by access token
-		user, code, err := h.userService.GetUserByToken(token)
+		user, code, err := h.userService.GetUserByToken(c.Request.Context(), token)
 		if err != nil {
 			common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, code, nil, "Invalid access token")
 			c.Abort()
@@ -1088,7 +1059,7 @@ func (h *Handler) ListIngestionTasks(c *gin.Context) {
 	err := decodeIngestionRequest(c, &req)
 	switch {
 	case errors.Is(err, io.EOF) && c.Request.ContentLength == 0:
-		tasks, err = h.service.ListIngestionTasks()
+		tasks, err = h.service.ListIngestionTasks(c.Request.Context())
 	case err != nil || (req.Email.value == nil && req.Status.value == nil):
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "invalid ingestion task filter")
 		return
@@ -1125,11 +1096,26 @@ func (h *Handler) PingCache(c *gin.Context) {
 func (h *Handler) PingEngine(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
-	if doc := engine.Get(); doc == nil || doc.Ping(ctx) != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, 503, nil, "document engine health check failed")
+	doc := engine.Get()
+	if doc == nil {
+		respondEngineFailure(c, nil)
+		return
+	}
+	if err := doc.Ping(ctx); err != nil {
+		respondEngineFailure(c, err)
 		return
 	}
 	common.SuccessNoMessage(c, "SUCCESS")
+}
+
+// Expose a stable saturation code, never driver errors or endpoint details.
+func respondEngineFailure(c *gin.Context, err error) {
+	var coded interface{ Code() common.ErrorCode }
+	if errors.As(err, &coded) && coded.Code() == common.CodeConnectionPoolExhausted {
+		common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, coded.Code(), nil, coded.Code().Message())
+		return
+	}
+	common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, 503, nil, "document engine health check failed")
 }
 
 func (h *Handler) ListBucketObjects(c *gin.Context) {

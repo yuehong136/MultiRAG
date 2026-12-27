@@ -1,6 +1,8 @@
 package router
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -83,11 +85,52 @@ func TestMemoryLifecycleScratch(t *testing.T) {
 	list(f.key, "?keywords=owned", 1, 1)
 	list(f.foreign, "", 0, 0)
 	list(f.foreign, "?tenant_id="+f.owner, 0, 0)
+	config := func(actor, kind string, readable bool) {
+		t.Helper()
+		data := call("GET", "memories/"+ids[kind]+"/config", actor, "", readable)
+		if !readable {
+			if data != nil {
+				t.Fatal("denied config leaked a payload")
+			}
+			return
+		}
+		row := data.(map[string]any)
+		var name, nickname string
+		err := f.Read.QueryRow("SELECT m.name,u.nickname FROM t_ai_memories m JOIN t_ai_users u ON u.id=m.tenant_id WHERE m.id=$1", ids[kind]).Scan(&name, &nickname)
+		if err != nil || row["id"] != ids[kind] || row["tenant_id"] != f.owner || row["name"] != name || row["owner_name"] != nickname {
+			t.Fatalf("memory config mismatch for %s: %v", kind, err)
+		}
+	}
+	ids["missing"] = utility.GenerateUUID()
+	config(f.jwt, "owned", true)
+	config(f.key, "team", true)
+	config(f.jwt, "missing", false)
+	config(f.jwt, "managed", false)
+	config(f.foreign, "team", false)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if row, err := service.NewMemoryService().GetMemoryConfig(ctx, f.owner, ids["owned"]); row != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled read: %v", err)
+	}
 	active := "1"
 	if err := f.DB.Create(&entity.UserTenant{Status: &active, ID: utility.GenerateUUID(), UserID: f.Prefix + "other", TenantID: f.owner, Role: "normal"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	list(f.foreign, "?tenant_id="+f.owner, 1, 1)
+	config(f.foreign, "team", true)
+	config(f.foreign, "owned", false)
+	for _, state := range []struct{ status, role string }{{"1", "invite"}, {"0", "normal"}, {"1", "normal"}} {
+		if err := f.DB.Exec("UPDATE t_ai_user_tenants SET status=?, role=? WHERE user_id=? AND tenant_id=?", state.status, state.role, f.Prefix+"other", f.owner).Error; err != nil {
+			t.Fatal(err)
+		}
+		config(f.foreign, "team", state.status == "1" && state.role == "normal")
+	}
+	for _, status := range []string{"0", "1"} {
+		if err := f.DB.Exec("UPDATE t_ai_tenants SET status=? WHERE id=?", status, f.owner).Error; err != nil {
+			t.Fatal(err)
+		}
+		config(f.foreign, "team", status == "1")
+	}
 	for _, actor := range []string{"", f.foreign} {
 		call("DELETE", "memories/"+ids["owned"], actor, "", false)
 		call("DELETE", "memories/"+ids["team"], actor, "", false)

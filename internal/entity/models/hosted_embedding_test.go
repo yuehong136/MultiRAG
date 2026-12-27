@@ -53,8 +53,12 @@ func TestHostedEmbeddingDimensionsHTTP(t *testing.T) {
 					}))
 					defer server.Close()
 					driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings"})
-					vectors, err := embeddingVectorsForTest(driver.Embed(stringPtr("text-embedding"), make([]string, 33), &APIConfig{APIKey: stringPtr("fixture")}, config, nil))
-					if err != nil || len(vectors) != 33 || calls.Load() != 2 || config != nil && config.Dimension == 2 && !config.Query {
+					vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), stringPtr("text-embedding"), make([]string, 33), &APIConfig{APIKey: stringPtr("fixture")}, config, nil))
+					batches := int32(2)
+					if provider == "OpenRouter" {
+						batches = 3
+					}
+					if err != nil || len(vectors) != 33 || calls.Load() != batches || config != nil && config.Dimension == 2 && !config.Query {
 						t.Fatal(vectors, err, calls.Load())
 					}
 				})
@@ -69,7 +73,7 @@ func TestHostedEmbeddingDimensionsHTTP(t *testing.T) {
 				driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings"})
 				api := &APIConfig{APIKey: stringPtr("fixture")}
 				for _, dimension := range []int{-1, 2} {
-					vectors, err := embeddingVectorsForTest(driver.Embed(stringPtr("model"), []string{"a"}, api, &EmbeddingConfig{Dimension: dimension}, nil))
+					vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), stringPtr("model"), []string{"a"}, api, &EmbeddingConfig{Dimension: dimension}, nil))
 					if err == nil || vectors != nil {
 						t.Fatal("invalid dimension yielded vectors", dimension, vectors, err)
 					}
@@ -121,7 +125,7 @@ func testHostedEmbeddingsHTTP(t *testing.T, provider string) {
 				api := &APIConfig{APIKey: &instance, Region: stringPtr("office")}
 				model := NewEmbeddingModel(driver, &instance, api)
 				model.EmbeddingConfig = &EmbeddingConfig{Query: true}
-				if vectors, err := embeddingVectorsForTest(model.Embed(nil)); err != nil || vectors == nil || len(vectors) != 0 || calls.Load() != 0 {
+				if vectors, err := embeddingVectorsForTest(model.Embed(t.Context(), nil)); err != nil || vectors == nil || len(vectors) != 0 || calls.Load() != 0 {
 					t.Fatal(vectors, err, calls.Load())
 				}
 				texts := make([]string, 33)
@@ -129,7 +133,7 @@ func testHostedEmbeddingsHTTP(t *testing.T, provider string) {
 				for i := range texts {
 					texts[i], want[i] = strconv.Itoa(i), []float64{float64(i), 0}
 				}
-				vectors, err := embeddingVectorsForTest(model.Embed(texts))
+				vectors, err := embeddingVectorsForTest(model.Embed(t.Context(), texts))
 				if err != nil || !reflect.DeepEqual(vectors, want) || calls.Load() != 2 || api.Context != nil || !model.EmbeddingConfig.Query {
 					t.Fatal(vectors, err, calls.Load())
 				}
@@ -159,7 +163,7 @@ func testHostedEmbeddingsHTTP(t *testing.T, provider string) {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 				defer server.Close()
 				driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings"})
-				vectors, err := embeddingVectorsForTest(driver.Embed(stringPtr("model"), []string{"a", "b"}, &APIConfig{APIKey: stringPtr("fixture")}, nil, nil))
+				vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), stringPtr("model"), []string{"a", "b"}, &APIConfig{APIKey: stringPtr("fixture")}, nil, nil))
 				if err == nil || vectors != nil || strings.Contains(err.Error(), "private-body") {
 					t.Fatal(vectors, err)
 				}
@@ -170,7 +174,7 @@ func testHostedEmbeddingsHTTP(t *testing.T, provider string) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(429); fmt.Fprint(w, "private-body") }))
 		defer server.Close()
 		driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings"})
-		vectors, err := embeddingVectorsForTest(driver.Embed(stringPtr("model"), []string{"a"}, &APIConfig{APIKey: stringPtr("fixture")}, nil, nil))
+		vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), stringPtr("model"), []string{"a"}, &APIConfig{APIKey: stringPtr("fixture")}, nil, nil))
 		if err == nil || vectors != nil || strings.Contains(err.Error(), "private-body") || !strings.Contains(err.Error(), "429") {
 			t.Fatal(vectors, err)
 		}
@@ -193,7 +197,7 @@ func testHostedEmbeddingsHTTP(t *testing.T, provider string) {
 		}))
 		defer server.Close()
 		driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings"})
-		if vectors, err := embeddingVectorsForTest(driver.Embed(stringPtr("model"), make([]string, 33), &APIConfig{APIKey: stringPtr("fixture")}, nil, nil)); err == nil || vectors != nil || calls.Load() != 2 {
+		if vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), stringPtr("model"), make([]string, 33), &APIConfig{APIKey: stringPtr("fixture")}, nil, nil)); err == nil || vectors != nil || calls.Load() != 2 {
 			t.Fatal(vectors, err, calls.Load())
 		}
 	})
@@ -208,18 +212,18 @@ func testHostedEmbeddingsHTTP(t *testing.T, provider string) {
 		defer server.Close()
 		driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings"})
 		for _, api := range []*APIConfig{nil, {}, {APIKey: stringPtr(" ")}, {APIKey: stringPtr("fixture"), Region: stringPtr("missing")}} {
-			if vectors, err := embeddingVectorsForTest(driver.Embed(stringPtr("model"), []string{"a"}, api, nil, nil)); err == nil || vectors != nil {
+			if vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), stringPtr("model"), []string{"a"}, api, nil, nil)); err == nil || vectors != nil {
 				t.Fatal(vectors, err)
 			}
 		}
-		if vectors, err := embeddingVectorsForTest(driver.Embed(nil, []string{"a"}, &APIConfig{APIKey: stringPtr("fixture")}, nil, nil)); err == nil || vectors != nil {
+		if vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), nil, []string{"a"}, &APIConfig{APIKey: stringPtr("fixture")}, nil, nil)); err == nil || vectors != nil {
 			t.Fatal(vectors, err)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		result := make(chan error, 1)
 		go func() {
-			_, err := embeddingVectorsForTest(driver.Embed(stringPtr("model"), []string{"a"}, &APIConfig{APIKey: stringPtr("fixture"), Context: ctx}, nil, nil))
+			_, err := embeddingVectorsForTest(driver.Embed(ctx, stringPtr("model"), []string{"a"}, &APIConfig{APIKey: stringPtr("fixture"), Context: ctx}, nil, nil))
 			result <- err
 		}()
 		select {

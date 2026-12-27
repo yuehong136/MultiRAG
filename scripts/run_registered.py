@@ -89,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--label", required=True)
     parser.add_argument("--allow-model-download", action="store_true", help="Allow model downloads only into registered cache paths")
     parser.add_argument("--input", action="append", type=Path, required=True, help="Source/config/lock/consumer inputs to hash")
+    parser.add_argument("--input-list", type=Path, help="JSON array of additional input paths, for large consumer trees")
     parser.add_argument("--borrowed", action="append", default=[], help="Non-secret borrowed resource identity; never deleted")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     options = parser.parse_args(argv)
@@ -101,6 +102,13 @@ def main(argv: list[str] | None = None) -> int:
         # Refuse before any journal exists: the gate's guarantees rest on POSIX
         # sessions, signal masks and exec keeping the journaled PID.
         parser.error("POSIX only: Windows has no sessions, signal masks or PID-preserving exec")
+    if options.input_list is not None:
+        # Keep the actual per-file hashes in the journal without exceeding exec's argv limit.
+        paths = json.loads(options.input_list.read_bytes())
+        if not isinstance(paths, list) or not paths or not all(isinstance(path, str) and path for path in paths):
+            parser.error("--input-list requires a nonempty JSON array of paths")
+        options.input.append(options.input_list)
+        options.input.extend(map(Path, paths))
     root = options.evidence_root.resolve(strict=True)
     run_id = uuid.uuid4().hex
     owned = root / run_id

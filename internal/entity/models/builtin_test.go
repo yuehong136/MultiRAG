@@ -63,7 +63,7 @@ func TestBuiltinEmbeddingHTTPBatchesAndDimensions(t *testing.T) {
 			for index := range texts {
 				texts[index] = strconv.Itoa(index)
 			}
-			data, err := model.Embed(stringPtr("owned-model"), texts, &APIConfig{APIKey: stringPtr("must-not-forward"), Context: t.Context()}, &EmbeddingConfig{Dimension: dimension}, nil)
+			data, err := model.Embed(t.Context(), stringPtr("owned-model"), texts, &APIConfig{APIKey: stringPtr("must-not-forward"), Context: t.Context()}, &EmbeddingConfig{Dimension: dimension}, nil)
 			if err != nil || calls.Load() != 3 || len(data) != len(texts) {
 				t.Fatal("batched embedding failed", calls.Load(), len(data), err)
 			}
@@ -89,7 +89,7 @@ func TestBuiltinRejectsMalformedEmbeddingResponses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			data, err := model.Embed(stringPtr("owned-model"), []string{"input"}, nil, &EmbeddingConfig{Dimension: 2}, nil)
+			data, err := model.Embed(t.Context(), stringPtr("owned-model"), []string{"input"}, nil, &EmbeddingConfig{Dimension: 2}, nil)
 			if err == nil || data != nil {
 				t.Fatal("invalid embeddings accepted", len(data), err)
 			}
@@ -116,7 +116,7 @@ func TestBuiltinRejectsCrossBatchDimensionChangesWithoutPartialResults(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := model.Embed(stringPtr("owned-model"), make([]string, 33), nil, &EmbeddingConfig{Dimension: 0}, nil)
+	data, err := model.Embed(t.Context(), stringPtr("owned-model"), make([]string, 33), nil, &EmbeddingConfig{Dimension: 0}, nil)
 	if err == nil || data != nil || calls.Load() != 2 {
 		t.Fatal("cross-batch mismatch returned partial results", len(data), calls.Load(), err)
 	}
@@ -136,7 +136,7 @@ func TestBuiltinHTTPFailureAndRedirectArePrivate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			data, err := model.Embed(stringPtr("owned-model"), []string{"input"}, nil, nil, nil)
+			data, err := model.Embed(t.Context(), stringPtr("owned-model"), []string{"input"}, nil, nil, nil)
 			if data != nil || err == nil || strings.Contains(err.Error(), "private-provider-payload") {
 				t.Fatal("HTTP error lost or leaked", data, err)
 			}
@@ -160,28 +160,28 @@ func TestBuiltinInvalidCallsHaveNoHTTPAndUnsupportedFails(t *testing.T) {
 	}{
 		{nil, nil}, {stringPtr("other-model"), nil}, {stringPtr("owned-model"), &EmbeddingConfig{Dimension: -1}},
 	} {
-		if data, err := model.Embed(tt.name, []string{"input"}, nil, tt.config, nil); err == nil || data != nil {
+		if data, err := model.Embed(t.Context(), tt.name, []string{"input"}, nil, tt.config, nil); err == nil || data != nil {
 			t.Fatal("invalid request accepted", data, err)
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if data, err := model.Embed(stringPtr("owned-model"), []string{"input"}, &APIConfig{Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) || data != nil {
+	if data, err := model.Embed(ctx, stringPtr("owned-model"), []string{"input"}, &APIConfig{Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) || data != nil {
 		t.Fatal("pre-canceled request accepted", data, err)
 	}
-	if data, err := model.Embed(stringPtr("owned-model"), nil, nil, nil, nil); err != nil || data == nil || len(data) != 0 {
+	if data, err := model.Embed(t.Context(), stringPtr("owned-model"), nil, nil, nil, nil); err != nil || data == nil || len(data) != 0 {
 		t.Fatal("empty input contract changed", data, err)
 	}
-	if response, err := model.ChatWithMessages("owned-model", []Message{{Role: "user", Content: "q"}}, nil, nil, nil); response != nil || err == nil {
+	if response, err := model.ChatWithMessages(t.Context(), "owned-model", []Message{{Role: "user", Content: "q"}}, nil, nil, nil); response != nil || err == nil {
 		t.Fatal("unsupported chat succeeded")
 	}
-	if response, err := model.Rerank(stringPtr("owned-model"), "q", []string{"a"}, nil, nil, nil); response != nil || err == nil {
+	if response, err := model.Rerank(t.Context(), stringPtr("owned-model"), "q", []string{"a"}, nil, nil, nil); response != nil || err == nil {
 		t.Fatal("unsupported rerank succeeded")
 	}
-	if err := model.ChatStreamlyWithSender("owned-model", []Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(*string, *string) error { t.Error("unsupported stream emitted output"); return nil }); err == nil {
+	if err := model.ChatStreamlyWithSender(t.Context(), "owned-model", []Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(*string, *string) error { t.Error("unsupported stream emitted output"); return nil }); err == nil {
 		t.Fatal("unsupported stream succeeded")
 	}
-	if _, err := model.Balance(nil); err == nil {
+	if _, err := model.Balance(t.Context(), nil); err == nil {
 		t.Fatal("unsupported balance succeeded")
 	}
 	if calls.Load() != 0 {
@@ -213,16 +213,16 @@ func TestBuiltinConfigurationAndDiscovery(t *testing.T) {
 	if model.Name() != "Builtin" {
 		t.Fatal("wrong provider name", model.Name())
 	}
-	list, err := discoveredModelNames(model.ListModels(nil))
+	list, err := discoveredModelNames(model.ListModels(t.Context(), nil))
 	if err != nil || len(list) != 1 || list[0] != "owned-model" {
 		t.Fatal("model discovery", list, err)
 	}
 	list[0] = "poison"
-	list, _ = discoveredModelNames(model.ListModels(nil))
+	list, _ = discoveredModelNames(model.ListModels(t.Context(), nil))
 	if list[0] != "owned-model" {
 		t.Fatal("discovery leaked mutable model state")
 	}
-	if err := model.CheckConnection(nil); err != nil || calls.Load() != 1 {
+	if err := model.CheckConnection(t.Context(), nil); err != nil || calls.Load() != 1 {
 		t.Fatal("connection did not perform configured TEI embedding", calls.Load(), err)
 	}
 }
@@ -270,7 +270,7 @@ func TestBuiltinCancellationDuringResponseRead(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		data, err := model.Embed(stringPtr("owned-model"), []string{"input"}, &APIConfig{Context: ctx}, nil, nil)
+		data, err := model.Embed(ctx, stringPtr("owned-model"), []string{"input"}, &APIConfig{Context: ctx}, nil, nil)
 		if data != nil {
 			done <- fmt.Errorf("canceled request returned data")
 			return

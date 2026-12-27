@@ -79,6 +79,9 @@ func ingestionQuery(values url.Values) (dao.IngestionQuery, error) {
 		expanded := []string{}
 		names := map[string]string{"UNSTART": "0", "RUNNING": "1", "CANCEL": "2", "DONE": "3", "FAIL": "4"}
 		for _, value := range q.Status {
+			if value == "done" {
+				value = "DONE"
+			}
 			numeric, ok := names[value]
 			if !ok {
 				numeric = value

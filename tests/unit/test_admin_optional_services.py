@@ -177,3 +177,106 @@ def test_cache_queue_and_worker_inventory(admin_inventory: tuple[ModuleType, Mod
     assert services.ServiceMgr.get_services_by_type("cache")[0]["extra"] == {"database": 2}
     assert [row["name"] for row in services.ServiceMgr.get_services_by_type("message_queue")] == ["nats"]
     assert services.ServiceMgr.get_service_details(2)["extra"] == {"message_queue_type": "redis"}
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "host", "port"),
+    [
+        ("", "s3.amazonaws.com", 443),
+        ("https://store.example/s3", "store.example", 443),
+        ("http://storage.local", "storage.local", 80),
+        ("http://[::1]:9876", "::1", 9876),
+        ("http://127.0.0.1:9000", "127.0.0.1", 9000),
+        ("https://[::2]", "::2", 443),
+        ("http://[::1", "-", 0),
+        ("http://host:bad", "-", 0),
+        ("http://host:", "-", 0),
+        ("http://host:65536", "-", 0),
+        ("https://host:0", "-", 0),
+        ("https://user:private@host", "-", 0),
+        ("https://host?token=private", "-", 0),
+        ("https://host#private", "-", 0),
+        ("file:///private", "-", 0),
+    ],
+)
+def test_s3_inventory_only_exposes_a_valid_address(
+    admin_inventory: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, endpoint: str, host: str, port: int
+) -> None:
+    config, services = admin_inventory
+    monkeypatch.setenv("STORAGE_IMPL", "AWS_S3")
+    monkeypatch.setattr(config, "read_config", lambda _: {"s3": {"endpoint_url": endpoint, "access_key": "private", "secret_key": "private", "session_token": "private", "bucket": "private"}})
+    config.SERVICE_CONFIGS.configs = config.load_configurations("unused")
+    (row,) = config.SERVICE_CONFIGS.configs
+    assert row.host == host and row.port == port and row.store_type == "s3"
+    assert "private" not in repr(row) + caplog.text
+
+    def probe() -> dict[str, str]:
+        assert host != "-"
+        return {"status": "alive"}
+
+    monkeypatch.setattr(health_utils, "check_s3_alive", probe)
+    (published,) = services.ServiceMgr.get_all_services()
+    assert published["status"] == ("timeout" if host == "-" else "alive")
+    assert published["extra"] == {"store_type": "s3"}
+    assert "private" not in json.dumps(published)
+
+
+@pytest.mark.parametrize(("storage", "expected"), [("MINIO", "minio"), ("AWS_S3", "s3"), ("aws_s3", "s3"), ("OSS", "")])
+def test_file_store_uses_public_ids_and_probes_only_the_selected_provider(admin_inventory: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch, storage: str, expected: str) -> None:
+    config, services = admin_inventory
+    monkeypatch.setenv("STORAGE_IMPL", storage)
+    monkeypatch.setattr(config, "read_config", lambda _: {"minio": {"host": "unused:9000", "user": "private", "password": "private"}, "s3": {"endpoint_url": "https://s3.example"}})
+    config.SERVICE_CONFIGS.configs = config.load_configurations("unused")
+    observed = []
+
+    def note(name: str) -> dict[str, str]:
+        observed.append(name)
+        return {"status": "alive"}
+
+    monkeypatch.setattr(health_utils, "check_minio_alive", lambda: note("minio"))
+    monkeypatch.setattr(health_utils, "check_s3_alive", lambda: note("s3"))
+    result = services.ServiceMgr.get_all_services()
+    typed = services.ServiceMgr.get_services_by_type("file_store")
+    assert len(result) == len(typed) == int(bool(expected))
+    if expected:
+        detail = services.ServiceMgr.get_service_details(0)
+        assert all(x["name"] == expected and x["id"] == 0 and "private" not in json.dumps(x) for x in [result[0], typed[0], detail])
+    assert observed == ([expected, expected] if expected else [])
+    with pytest.raises(services.AdminException):
+        services.ServiceMgr.get_service_details(len(result))
+
+
+@pytest.mark.parametrize("ok", [True, False])
+def test_s3_health_never_forwards_service_details(monkeypatch: pytest.MonkeyPatch, ok: bool) -> None:
+    monkeypatch.setattr(health_utils, "check_storage", lambda: (ok, {"error": "private", "elapsed": "1.5", "health": {"bucket": "private"}}))
+    result = health_utils.check_s3_alive()
+    assert result["status"] == ("alive" if ok else "timeout")
+    assert result["message"] and "private" not in repr(result)
+
+
+@pytest.mark.parametrize(("status", "reason"), [(404, "bucket not found"), (403, "access denied"), (503, "service unavailable"), (0, "transport error")])
+@pytest.mark.parametrize("bucket", ["private-storage", ""])
+def test_s3_probe_sanitizes_sdk_failures(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, bucket: str, status: int, reason: str) -> None:
+    import inspect
+    from unittest.mock import Mock
+
+    from botocore.exceptions import ClientError, EndpointConnectionError
+
+    from common import settings
+    from core.utils import s3_conn
+
+    adapter = inspect.getclosurevars(s3_conn.MultiRAGS3).nonlocals["cls"]
+    client = Mock()
+    operation = client.head_bucket if bucket else client.list_buckets
+    if status:
+        operation.side_effect = ClientError({"ResponseMetadata": {"HTTPStatusCode": status}, "Error": {"Message": "private diagnostic", "Code": "private"}}, "S3")
+    else:
+        operation.side_effect = EndpointConnectionError(endpoint_url="https://private.example")
+    monkeypatch.setattr(s3_conn.boto3, "client", lambda *args, **kwargs: client)
+    monkeypatch.setattr(settings, "S3", {"bucket": bucket})
+    monkeypatch.setattr(settings, "STORAGE_IMPL", adapter())
+    result = health_utils.check_s3_alive()
+    assert result == {"status": "timeout", "message": "S3 health check failed."}
+    assert reason in caplog.text and "private" not in caplog.text
+    operation.assert_called_once_with(**({"Bucket": bucket} if bucket else {}))
+    assert len(client.mock_calls) == 1

@@ -3,7 +3,7 @@ import os
 import re
 from typing import Any
 
-from config import SERVICE_CONFIGS, BaseConfig, ClickHouseServiceConfig, TracingServiceConfig
+from config import SERVICE_CONFIGS, BaseConfig, ClickHouseServiceConfig, FileStoreConfig, TracingServiceConfig
 from sandbox_service import SandboxMgr as SandboxMgr
 from sqlalchemy.orm import Session
 
@@ -306,7 +306,13 @@ class ServiceMgr:
     @staticmethod
     def _visible() -> list[BaseConfig]:
         engine = os.getenv("DOC_ENGINE", "milvus")
-        return [cfg for cfg in SERVICE_CONFIGS.configs if cfg.service_type != "retrieval" or cfg.to_dict().get("extra", {}).get("retrieval_type") == engine]
+        active_store = os.getenv("STORAGE_IMPL", "MINIO").strip().lower().removeprefix("aws_")
+        return [
+            cfg
+            for cfg in SERVICE_CONFIGS.configs
+            if (cfg.service_type != "retrieval" or cfg.to_dict().get("extra", {}).get("retrieval_type") == engine)
+            and (cfg.service_type != "file_store" or (isinstance(cfg, FileStoreConfig) and cfg.store_type == active_store))
+        ]
 
     @staticmethod
     def _public(config: BaseConfig, service_id: int) -> dict[str, Any]:
@@ -346,7 +352,9 @@ class ServiceMgr:
 
         # 调用健康检查函数获取状态和详细信息
         try:
-            if isinstance(service_config, TracingServiceConfig):
+            if isinstance(service_config, FileStoreConfig) and service_config.store_type == "s3":
+                health_info = health_utils.check_s3_alive() if service_config.host != "-" else {"status": "timeout"}
+            elif isinstance(service_config, TracingServiceConfig):
                 health_info = health_utils.check_tracing_alive(service_config.host, service_config.port, service_config.secure)
             elif isinstance(service_config, ClickHouseServiceConfig):
                 health_info = health_utils.check_olap_alive(service_config.connection)

@@ -763,11 +763,16 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
                 # become current again. Confirmed SQL retirement comes first.
                 retire_task_image_reservations(db, selection.task_ids, document_id=selection.document_id)
                 if compilation_scope is not None:
-                    from core.utils.compilation_index import CompilationIndex
-
                     # Reader visibility was removed in the source transaction.
                     # Delete native keys only after compensation can no longer run.
-                    CompilationIndex(*compilation_scope).remove([entry["payload"] for entry in retired])
+                    from api.db.services import wiki_sources
+                    from core.utils.compilation_index import CompilationIndex
+
+                    index = CompilationIndex(*compilation_scope)
+                    if wiki_sources.stage(db, index.tenant_id, index.kb_id, [entry["payload"] for entry in retired if entry["domain"] == "artifact"]):
+                        db.commit()
+                        wiki_sources.drain(db, index)
+                    index.remove([entry["payload"] for entry in retired if entry["domain"] != "artifact"])
 
 
 def ingest_selected(selected: list[Selection], principal_id: str, run: str, clear: bool, apply_kb: bool) -> bool | dict[str, Any]:

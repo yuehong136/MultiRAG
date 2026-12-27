@@ -76,3 +76,13 @@ def test_embedding_token_count_represents_a_valid_document_ledger() -> None:
     for count in (-1, True, 1.1, float("inf"), float("nan"), "1", None, 2**31 - 1):
         with pytest.raises(ValueError, match="token consumption"):
             embedding_token_count(count, 1)
+
+
+def test_nullable_text_aliases_preserve_weighted_body_and_structured_fields() -> None:
+    ordinary = {"text": "raw", "content_with_weight": "explicit"}
+    chunks = [{"text": None, "content_with_weight": "indexed"}, {"text": "raw", "content_with_weight": None, "chunk_data": {"score": 0}}, ordinary]
+    rows, _ = _normalize_pipeline_output_chunks({"chunks": chunks})
+    assert rows == [{"content_with_weight": "indexed"}, {"text": "raw", "chunk_data": {"score": 0}}, ordinary]
+    assert "text" in chunks[0] and "content_with_weight" in chunks[1]
+    # Invalid chunks must still reach the worker's validation, not turn into a successful empty document.
+    assert _normalize_pipeline_output_chunks({"chunks": [{"text": None}]}) == ([{}], 0)

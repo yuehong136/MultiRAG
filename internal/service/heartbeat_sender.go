@@ -17,6 +17,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -89,7 +90,10 @@ func (h *HeartbeatSender) InitHTTPClient() error {
 }
 
 // SendHeartbeat sends a heartbeat message to the admin server
-func (h *HeartbeatSender) SendHeartbeat() error {
+func (h *HeartbeatSender) SendHeartbeat(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if h == nil {
 		return fmt.Errorf("heartbeat sender is unavailable")
 	}
@@ -131,7 +135,7 @@ func (h *HeartbeatSender) SendHeartbeat() error {
 		return err
 	}
 
-	resp, err := h.client.PostJSON("/api/v1/admin/reports", jsonData)
+	resp, err := h.client.PostJSONContext(ctx, "/api/v1/admin/reports", jsonData)
 	if err != nil {
 		return err
 	}

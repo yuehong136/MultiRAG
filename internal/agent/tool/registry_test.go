@@ -80,6 +80,37 @@ func TestBuildAll_UnknownTool(t *testing.T) {
 	}
 }
 
+func TestBuildByNameTavilyCanvasComponentNames(t *testing.T) {
+	for _, name := range []string{"TavilySearch", " tavilySEARCH ", "tavily"} {
+		built, err := BuildByName(name, nil)
+		if _, ok := built.(*TavilyTool); err != nil || !ok {
+			t.Errorf("BuildByName(%q) = %T, %v; want search", name, built, err)
+		}
+	}
+	for _, name := range []string{"TavilyExtract", " TAVILYextract ", "tavily_extract"} {
+		built, err := BuildByName(name, nil)
+		if _, ok := built.(*TavilyExtractTool); err != nil || !ok {
+			t.Errorf("BuildByName(%q) = %T, %v; want extract", name, built, err)
+		}
+	}
+}
+
+func TestBuildAllTavilyCanvasSettings(t *testing.T) {
+	tools, err := BuildAll([]string{"TavilySearch", "TavilyExtract"}, map[string]map[string]any{
+		"TavilySearch":  {"max_results": 7},
+		"tavilyextract": {"format": "text"},
+	})
+	if err != nil || len(tools) != 2 {
+		t.Fatalf("BuildAll: %d tools, %v", len(tools), err)
+	}
+	if search, ok := tools[0].(*TavilyTool); !ok || search.defaults.MaxResults != 7 {
+		t.Error("search did not receive its canvas settings")
+	}
+	if extract, ok := tools[1].(*TavilyExtractTool); !ok || extract.defaults.Format != "text" {
+		t.Error("extract did not receive its canvas settings")
+	}
+}
+
 func TestBuildAll_AllRegisteredTools(t *testing.T) {
 	// Build the tools that do not require a live service binding.
 	names := []string{

@@ -81,7 +81,7 @@ func (h *ProviderHandler) AddProvider(c *gin.Context) {
 
 	userID := c.GetString("user_id")
 
-	errorCode, err := h.modelProviderService.AddModelProvider(req.ProviderName, userID)
+	errorCode, err := h.modelProviderService.AddModelProvider(c.Request.Context(), req.ProviderName, userID)
 	if err != nil || errorCode != common.CodeSuccess {
 		common.ErrorWithCode(c, errorCode, err.Error())
 		return
@@ -99,7 +99,7 @@ func (h *ProviderHandler) DeleteProvider(c *gin.Context) {
 
 	userID := c.GetString("user_id")
 
-	errorCode, err := h.modelProviderService.DeleteModelProvider(userID, providerName)
+	errorCode, err := h.modelProviderService.DeleteModelProvider(c.Request.Context(), userID, providerName)
 	if err != nil || errorCode != common.CodeSuccess {
 		common.ErrorWithCode(c, errorCode, err.Error())
 		return
@@ -191,7 +191,7 @@ func (h *ProviderHandler) saveInstance(c *gin.Context, selector string) {
 	}
 	for key, value := range fields {
 		switch key {
-		case "instance_name", "api_key", "region", "base_url", "model_info", "clear_api_key", "verify":
+		case "instance_name", "api_key", "region", "base_url", "model_info", "model_ids", "custom_model", "custom_models", "clear_api_key", "verify":
 		default:
 			invalid()
 			return
@@ -234,7 +234,7 @@ func (h *ProviderHandler) ListProviderInstances(c *gin.Context) {
 
 	userID := c.GetString("user_id")
 
-	instances, errorCode, err := h.modelProviderService.ListProviderInstances(providerName, userID)
+	instances, errorCode, err := h.modelProviderService.ListProviderInstances(c.Request.Context(), providerName, userID)
 	if err != nil || errorCode != common.CodeSuccess {
 		common.ErrorWithCode(c, errorCode, err.Error())
 		return
@@ -259,7 +259,7 @@ func (h *ProviderHandler) ShowProviderInstance(c *gin.Context) {
 	userID := c.GetString("user_id")
 
 	// Get tenant ID from user
-	instance, errorCode, err := h.modelProviderService.ShowProviderInstance(providerName, instanceName, userID)
+	instance, errorCode, err := h.modelProviderService.ShowProviderInstance(c.Request.Context(), providerName, instanceName, userID)
 	if err != nil || errorCode != common.CodeSuccess {
 		common.ErrorWithCode(c, errorCode, err.Error())
 		return
@@ -296,6 +296,50 @@ func (h *ProviderHandler) ShowInstanceBalance(c *gin.Context) {
 	common.SuccessWithData(c, balance, "success")
 }
 
+// The CLI checks connectivity only. A model probe can incur usage, so a
+// malformed or conflicting selector must never silently start one.
+func providerProbeOptions(c *gin.Context, instance bool) (bool, string, bool) {
+	q := c.Request.URL.Query()
+	for key, values := range q {
+		if len(values) != 1 || key != "connection_only" && (key != "model_id" || !instance) {
+			return false, "", false
+		}
+	}
+	only := q.Get("connection_only")
+	if q.Has("connection_only") && only != "true" && only != "false" {
+		return false, "", false
+	}
+	id := q.Get("model_id")
+	if q.Has("model_id") && (!models.IsRegisteredModelID(id) || only == "true") {
+		return false, "", false
+	}
+	return only == "true", id, true
+}
+
+func providerProbeResponse(c *gin.Context, report *service.ProviderVerification, code common.ErrorCode, err error) {
+	if err == nil {
+		if report == nil {
+			common.SuccessNoData(c, "success")
+			return
+		}
+		common.SuccessWithData(c, report, "success")
+		return
+	}
+	message := "Provider connection failed"
+	if errors.Is(err, models.ErrUnsupportedCapability) {
+		message = "Provider connection check is unsupported"
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		message = "Provider connection timed out"
+	} else if errors.Is(err, context.Canceled) {
+		message = "Provider connection cancelled"
+	}
+	if report != nil {
+		common.ResponseWithCodeData(c, code, gin.H{"results": report.Results}, err.Error())
+		return
+	}
+	common.ResponseWithCodeData(c, code, nil, message)
+}
+
 // CheckConnection validates submitted credentials without creating an instance.
 func (h *ProviderHandler) CheckConnection(c *gin.Context) {
 	user, code, message := GetUser(c)
@@ -308,12 +352,14 @@ func (h *ProviderHandler) CheckConnection(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid provider check payload.")
 		return
 	}
-	code, err := h.modelProviderService.CheckConnection(c.Request.Context(), c.Param("provider_name"), user.ID, req)
-	if err != nil {
-		common.ResponseWithCodeData(c, code, nil, err.Error())
+	only, _, ok := providerProbeOptions(c, false)
+	if !ok {
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid provider check options")
 		return
 	}
-	common.SuccessNoData(c, "success")
+	req.ConnectionOnly = only
+	report, code, err := h.modelProviderService.CheckConnection(c.Request.Context(), c.Param("provider_name"), user.ID, req)
+	providerProbeResponse(c, report, code, err)
 }
 
 func (h *ProviderHandler) CheckInstanceConnection(c *gin.Context) {
@@ -332,17 +378,13 @@ func (h *ProviderHandler) CheckInstanceConnection(c *gin.Context) {
 		common.ResponseWithCodeData(c, errorCode, nil, errorMessage)
 		return
 	}
-	if errorCode, err := h.modelProviderService.CheckProviderConnectionContext(c.Request.Context(), providerName, instanceName, user.ID); err != nil {
-		message := "Provider connection failed"
-		if errors.Is(err, context.DeadlineExceeded) {
-			message = "Provider connection timed out"
-		} else if errors.Is(err, context.Canceled) {
-			message = "Provider connection cancelled"
-		}
-		common.ResponseWithCodeData(c, errorCode, nil, message)
+	only, modelID, ok := providerProbeOptions(c, true)
+	if !ok {
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid provider check options")
 		return
 	}
-	common.SuccessNoData(c, "success")
+	report, code, err := h.modelProviderService.CheckInstanceConnection(c.Request.Context(), providerName, instanceName, user.ID, modelID, service.CheckConnectionRequest{ConnectionOnly: only})
+	providerProbeResponse(c, report, code, err)
 }
 
 func (h *ProviderHandler) AlterProviderInstance(c *gin.Context) {
@@ -364,7 +406,7 @@ func (h *ProviderHandler) DropProviderInstance(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid instance deletion request")
 		return
 	}
-	code, err := h.modelProviderService.DropProviderInstances(c.Param("provider_name"), user.ID, req.Instances)
+	code, err := h.modelProviderService.DropProviderInstances(c.Request.Context(), c.Param("provider_name"), user.ID, req.Instances)
 	if err != nil {
 		message := err.Error()
 		if code == common.CodeServerError {
@@ -400,7 +442,7 @@ func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
 		page.respond(c, models)
 		return
 	}
-	models, err := h.modelProviderService.ListInstanceModels(providerName, instanceName, c.GetString("user_id"))
+	models, err := h.modelProviderService.ListInstanceModels(c.Request.Context(), providerName, instanceName, c.GetString("user_id"))
 	if modelRepairFailed(c, err) {
 		return
 	}
@@ -465,7 +507,7 @@ func (h *ProviderHandler) AlterModel(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "At least one model update is required")
 		return
 	}
-	model, code, err := h.modelProviderService.AlterModel(c.Param("provider_name"), c.Param("instance_name"), name, user.ID, id, changes)
+	model, code, err := h.modelProviderService.AlterModel(c.Request.Context(), c.Param("provider_name"), c.Param("instance_name"), name, user.ID, id, changes)
 	if err != nil {
 		message = err.Error()
 		if code == common.CodeServerError {
@@ -505,7 +547,7 @@ func (h *ProviderHandler) DropInstanceModels(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "model_ids or models is required")
 		return
 	}
-	code, err := h.modelProviderService.DropInstanceModels(c.Param("provider_name"), c.Param("instance_name"), user.ID, req.ModelIDs, req.Models)
+	code, err := h.modelProviderService.DropInstanceModels(c.Request.Context(), c.Param("provider_name"), c.Param("instance_name"), user.ID, req.ModelIDs, req.Models)
 	if err != nil {
 		message := err.Error()
 		if code == common.CodeServerError {
@@ -564,7 +606,7 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 		usage.Finish(err)
 		c.Set("model_usage", usage)
 	}()
-	bound, errorCode, err := h.modelProviderService.PrepareUserChatModel(req.ProviderName, req.InstanceName, req.ModelName, user.ID, &apiConfig, &chatConfig, &usage)
+	bound, errorCode, err := h.modelProviderService.PrepareUserChatModel(c.Request.Context(), req.ProviderName, req.InstanceName, req.ModelName, user.ID, &apiConfig, &chatConfig, &usage)
 	if err != nil {
 		common.ErrorWithCode(c, errorCode, "Model request failed")
 		return
@@ -612,7 +654,7 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 		}
 
 		// Stream response using sender function (best performance, no channel)
-		err = bound.ChatStreamlyWithSender(messages, nil, &usage, sender)
+		err = bound.ChatStreamlyWithSender(c.Request.Context(), messages, nil, &usage, sender)
 
 		if err != nil {
 			c.SSEvent("error", "Model stream failed")
@@ -622,7 +664,7 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 	}
 
 	// Non-stream response
-	response, err := bound.ChatWithMessages(messages, nil, &usage)
+	response, err := bound.ChatWithMessages(c.Request.Context(), messages, nil, &usage)
 	if err != nil {
 		common.ErrorWithCode(c, common.CodeServerError, "Model request failed")
 		return

@@ -196,7 +196,7 @@ def remove_tenant_member(db: Session, tenant_id: str, user_id: str, actor_id: st
     target_role = membership_role(db, tenant_id, user_id)
     is_self = actor_id == user_id
     if not is_self and not UserTenantService.can_manage_members(actor_role):
-        return False, "No authorization.", RetCode.AUTHENTICATION_ERROR
+        return False, "no authorization", RetCode.AUTHENTICATION_ERROR
     if target_role == UserTenantRole.OWNER and not is_self:
         return False, "Owner cannot be removed by others.", RetCode.AUTHENTICATION_ERROR
 

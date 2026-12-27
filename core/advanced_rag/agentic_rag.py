@@ -95,6 +95,21 @@ class RAGTools:
         self.outcome = "insufficient"
         self.callback: Progress | None = None
 
+    def within_documents(self, kb: str, documents: list[str]) -> RAGTools:
+        """Bind a follow-up to one reader and dataset without changing concurrent claims."""
+        if kb not in self.bindings or self._kb_retrieve is None:
+            raise PermissionError("Dataset outside this chat")
+        tenant, name = self.bindings[kb]
+        docs = [d for d in dict.fromkeys(documents) if self.doc_ids is None or d in self.doc_ids]
+        retrieve = partial(self._kb_retrieve, tenant_id=[tenant], kb_ids=[kb], kb_names=[name], doc_ids=docs)
+        if self.reader_id is not None:
+            retrieve = partial(retrieve, source_reader_id=self.reader_id)
+        # Reapply the manifest filter. Keep lookup caches private so access is
+        # rechecked even if a previous call used the same query and documents.
+        scoped = RAGTools(self.chat_mdl, {}, retrieve, reader_id=self.reader_id, compilation=self.compilation)
+        scoped.mode, scoped.callback = self.mode, self.callback
+        return scoped
+
     async def ask(self, system: str, data: Row, *, native: Any = None) -> str:
         message = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         budget = int((getattr(self.chat_mdl, "max_length", None) or 8192) * 0.75)

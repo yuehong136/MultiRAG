@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 
+	"multirag/internal/agent/runtime"
 	"strings"
 	"time"
 
@@ -40,16 +41,21 @@ const agentExecutionTimeout = 5 * time.Minute
 // Redis linearization point. JSON payloads are encoded in Go with UseNumber;
 // Lua never re-encodes DSL values through cjson's floating-point numbers.
 const agentFinalizeScript = `-- multirag.agent.finalize
-if redis.call('GET',KEYS[3]) ~= ARGV[1] then return redis.error_reply('agent run lease lost') end
+if redis.call('GET',KEYS[3]) ~= ARGV[1] or redis.call('GET',KEYS[5]) ~= ARGV[6] then return redis.error_reply('agent run lease lost') end
 local status = ARGV[4]
 local payload = ARGV[2]
 if redis.call('EXISTS',KEYS[2]) > 0 then status = 'cancelled'; payload = ARGV[3] end
 redis.call('SET',KEYS[1],payload,'PX',ARGV[5])
-if status ~= 'waiting' then redis.call('DEL',KEYS[4]) end
+if status == 'waiting' then
+  redis.call('PEXPIRE',KEYS[5],ARGV[5])
+else
+  redis.call('DEL',KEYS[4],KEYS[5])
+end
 redis.call('DEL',KEYS[3])
 return status`
 
 const agentCancelScript = `-- multirag.agent.cancel
+if redis.call('GET',KEYS[5]) ~= ARGV[5] then return 'missing' end
 local raw = redis.call('GET',KEYS[1])
 if not raw then return 'missing' end
 local record = cjson.decode(raw)
@@ -58,11 +64,11 @@ if record.status ~= 'waiting' and record.status ~= 'running' then return record.
 redis.call('SET',KEYS[2],'1','PX',ARGV[4])
 if redis.call('EXISTS',KEYS[3]) > 0 then return 'active' end
 redis.call('SET',KEYS[1],ARGV[3],'PX',ARGV[4])
-redis.call('DEL',KEYS[4])
+redis.call('DEL',KEYS[4],KEYS[5])
 return 'cancelled'`
 
 type agentRedisProvider func() (*redis.Client, error)
-type agentModelResolver func(context.Context, string, string) (model.ToolCallingChatModel, error)
+type agentModelResolver func(context.Context, *gorm.DB, string, string) (model.ToolCallingChatModel, error)
 
 func agentRedisClient() (*redis.Client, error) {
 	if rc := redisengine.Get(); rc != nil && rc.GetClient() != nil {
@@ -71,17 +77,17 @@ func agentRedisClient() (*redis.Client, error) {
 	return nil, fmt.Errorf("Agent execution requires Redis.")
 }
 
-func authorizedAgentChat(ctx context.Context, tenantID, modelID string) (*models.ChatModel, error) {
+func authorizedAgentChat(ctx context.Context, db *gorm.DB, tenantID, modelID string) (*models.ChatModel, error) {
 	provider := NewModelProviderService()
 	var bound *models.ChatModel
 	var err error
 	if modelID == "" {
-		bound, err = provider.GetChatModelWithContext(ctx, tenantID, "")
+		bound, err = provider.getChatModel(ctx, db, tenantID, "")
 	} else {
 		if id, ok := RegisteredSelector(modelID); ok {
 			modelID = id
 		}
-		bound, err = provider.GetChatModelByIDWithContext(ctx, tenantID, modelID)
+		bound, err = provider.getChatModelByID(ctx, db, tenantID, modelID)
 	}
 	if err != nil {
 		common.Debug("llm credentials: tenant model lookup failed", zap.String("error_type", fmt.Sprintf("%T", err)))
@@ -91,16 +97,16 @@ func authorizedAgentChat(ctx context.Context, tenantID, modelID string) (*models
 	return bound, nil
 }
 
-func resolveAgentModel(ctx context.Context, tenantID, modelID string) (model.ToolCallingChatModel, error) {
-	bound, err := authorizedAgentChat(ctx, tenantID, modelID)
+func resolveAgentModel(ctx context.Context, db *gorm.DB, tenantID, modelID string) (model.ToolCallingChatModel, error) {
+	bound, err := authorizedAgentChat(ctx, db, tenantID, modelID)
 	if err != nil {
 		return nil, err
 	}
 	return models.NewEinoChatModel(bound, nil), nil
 }
 
-func resolveAgentBrowserModel(ctx context.Context, tenantID, modelID string) (component.BrowserModel, error) {
-	bound, err := authorizedAgentChat(ctx, tenantID, modelID)
+func resolveAgentBrowserModel(ctx context.Context, db *gorm.DB, tenantID, modelID string) (component.BrowserModel, error) {
+	bound, err := authorizedAgentChat(ctx, db, tenantID, modelID)
 	if err != nil {
 		return component.BrowserModel{}, err
 	}
@@ -154,6 +160,7 @@ type AgentRunEvent struct {
 }
 
 type agentExecutionRecord struct {
+	Direct           bool `json:"direct,omitempty"`
 	PersistedSession bool `json:"persisted_session,omitempty"`
 	nextDSL          json.RawMessage
 	PinnedChat       bool            `json:"pinned_chat,omitempty"`
@@ -189,16 +196,15 @@ func readAgentExecution(ctx context.Context, client *redis.Client, runID, actorI
 	return &record, nil
 }
 
-func saveAgentExecution(ctx context.Context, client *redis.Client, runID string, record *agentExecutionRecord) error {
-	raw, err := json.Marshal(record)
-	if err != nil {
-		return err
-	}
-	return client.Set(ctx, agentRecordKey(runID), raw, agentExecutionTTL).Err()
+// Public session IDs can be caller-provided. Share a bounded, hashed alias
+// with Python and store only the server-generated execution identifier there.
+func activeAgentSessionKey(sessionID string) string {
+	digest := sha256.Sum256([]byte(sessionID))
+	return "agent-runtime-session:v1:" + hex.EncodeToString(digest[:])
 }
 
-func agentExecutionKeys(runID string) []string {
-	return []string{agentRecordKey(runID), agentRecordKey(runID) + ":cancel", agentRecordKey(runID) + ":lock", "agent:cp:" + runID}
+func agentExecutionKeys(runID, sessionID string) []string {
+	return []string{agentRecordKey(runID), agentRecordKey(runID) + ":cancel", agentRecordKey(runID) + ":lock", "agent:cp:" + runID, activeAgentSessionKey(sessionID)}
 }
 
 func finalizeAgentExecution(ctx context.Context, client *redis.Client, runID, token string, record *agentExecutionRecord) (string, error) {
@@ -218,7 +224,7 @@ func finalizeAgentExecution(ctx context.Context, client *redis.Client, runID, to
 	if err != nil {
 		return "", err
 	}
-	return client.Eval(ctx, agentFinalizeScript, agentExecutionKeys(runID), token, raw, cancelledRaw, record.Status, agentExecutionTTL.Milliseconds()).Text()
+	return client.Eval(ctx, agentFinalizeScript, agentExecutionKeys(runID, record.SessionID), token, raw, cancelledRaw, record.Status, agentExecutionTTL.Milliseconds(), runID).Text()
 }
 
 func releaseAgentExecution(ctx context.Context, client *redis.Client, runID, token string) error {
@@ -228,12 +234,15 @@ func releaseAgentExecution(ctx context.Context, client *redis.Client, runID, tok
 // Only a bare ID in an Agent node may identify an instance. Resolve to a
 // single active chat model before the regular tenant-bound credential lookup.
 // A model ID takes precedence even when the model is no longer accessible.
-func agentChatReference(ctx context.Context, tenantID, ref string) (string, error) {
+func agentChatReference(ctx context.Context, db *gorm.DB, tenantID, ref string) (string, error) {
 	if !models.IsRegisteredModelID(ref) {
 		return ref, nil
 	}
 	var ids []string
-	err := dao.DB.WithContext(ctx).Model(&entity.TenantModel{}).
+	if db == nil {
+		return "", errors.New("Agent chat database unavailable")
+	}
+	err := db.WithContext(ctx).Model(&entity.TenantModel{}).
 		Joins("JOIN tenant_model_instance i ON i.id = tenant_model.instance_id AND i.provider_id = tenant_model.provider_id").
 		Joins("JOIN tenant_model_provider p ON p.id = i.provider_id").
 		Where("p.tenant_id = ? AND i.status = ? AND tenant_model.status = ?", tenantID, "active", "active").
@@ -249,18 +258,18 @@ func agentChatReference(ctx context.Context, tenantID, ref string) (string, erro
 // WithAgentModels binds model lookup to the already authorized execution
 // tenant for both the full workflow and single-component debug.
 func (s *AgentService) WithAgentModels(ctx context.Context, tenantID string) context.Context {
-	ctx = component.WithBrowserModelResolver(ctx, func(callCtx context.Context, id string) (component.BrowserModel, error) {
-		return resolveAgentBrowserModel(callCtx, tenantID, id)
+	ctx = component.WithBrowserModelResolver(ctx, func(callCtx context.Context, db *gorm.DB, id string) (component.BrowserModel, error) {
+		return resolveAgentBrowserModel(callCtx, db, tenantID, id)
 	})
-	ctx = component.WithAgentChatResolver(ctx, func(callCtx context.Context, id string) (model.ToolCallingChatModel, error) {
-		resolved, err := agentChatReference(callCtx, tenantID, id)
+	ctx = component.WithAgentChatResolver(ctx, func(callCtx context.Context, db *gorm.DB, id string) (model.ToolCallingChatModel, error) {
+		resolved, err := agentChatReference(callCtx, db, tenantID, id)
 		if err != nil {
 			return nil, err
 		}
-		return s.modelResolver(callCtx, tenantID, resolved)
+		return s.modelResolver(callCtx, db, tenantID, resolved)
 	})
-	ctx = component.WithModelResolver(ctx, func(callCtx context.Context, id string) (model.ToolCallingChatModel, error) {
-		return s.modelResolver(callCtx, tenantID, id)
+	ctx = component.WithModelResolver(ctx, func(callCtx context.Context, db *gorm.DB, id string) (model.ToolCallingChatModel, error) {
+		return s.modelResolver(callCtx, db, tenantID, id)
 	})
 	return ctx
 }
@@ -328,7 +337,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		}
 		input["query"] = req.Query
 		input["user_id"] = actorID
-		record = &agentExecutionRecord{PersistedSession: req.persistedSession || req.createSession, PinnedChat: req.pinSnapshot, SessionID: req.sessionID, ActorID: actorID, CanvasID: canvasID, TenantID: row.UserID, DSL: rawDSL, Input: input, Status: "running"}
+		record = &agentExecutionRecord{Direct: req.sessionID == "", PersistedSession: req.persistedSession || req.createSession, PinnedChat: req.pinSnapshot, SessionID: req.sessionID, ActorID: actorID, CanvasID: canvasID, TenantID: row.UserID, DSL: rawDSL, Input: input, Status: "running"}
 	} else {
 		if req.InterruptID == "" || req.Resume == nil || req.VersionID != "" || req.Query != "" || len(req.Inputs) > 0 {
 			return nil, common.CodeArgumentError, fmt.Errorf("Resume accepts run_id, interrupt_id and resume data only.")
@@ -340,9 +349,15 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		if err != nil {
 			return nil, common.CodeConnectionError, fmt.Errorf("Unable to read agent run.")
 		}
-		if record.TenantID != row.UserID || record.SessionID != req.sessionID {
+		// Pre-session direct runs have an empty session_id. Never allow an
+		// explicit run_id to bypass a chat's authenticated session binding.
+		if record.TenantID != row.UserID || (record.SessionID != req.sessionID && !(req.sessionID == "" && record.Direct)) {
 			return nil, common.CodeNotFound, fmt.Errorf("Agent run not found.")
 		}
+	}
+	if record.SessionID == "" {
+		record.Direct = true
+		record.SessionID = utility.GenerateToken()
 	}
 	graph, err := decodeExecutableCanvas(record.DSL)
 	if err != nil {
@@ -351,6 +366,15 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	runCtx, cancel := context.WithTimeout(ctx, agentExecutionTimeout)
 	runCtx = tokenizer.WithRunUsage(runCtx)
 	runCtx = component.WithAttachmentOwner(runCtx, actorID)
+	var saver component.MemorySaver
+	// A shared bot authenticates the canvas owner for access, but its visitor
+	// cannot write memories as that owner. Shadow any inherited writer too.
+	if !req.shared {
+		saver = agentMemorySaver{
+			memories: s.memoryService, actorID: actorID, canvasID: canvasID, sessionID: record.SessionID,
+		}
+	}
+	runCtx = component.WithMemorySaver(runCtx, saver)
 	if req.textOnly || req.webhookPayload != nil {
 		runCtx = component.WithoutMessageAudio(runCtx)
 	}
@@ -365,8 +389,13 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	if record.PinnedChat {
 		tenantID = record.TenantID
 	}
+	if runtime.ComponentDB(runCtx) == nil {
+		runCtx = runtime.WithComponentDB(runCtx, dao.DB)
+	}
 	runCtx = s.WithAgentModels(runCtx, tenantID)
-	state := canvas.NewCanvasState(runID, canvasID)
+	state := canvas.NewCanvasState(runID, record.SessionID)
+	state.SetSys("agent_id", canvasID)
+	state.SetSys("session_id", record.SessionID)
 	state.SetSys("tenant_id", tenantID)
 	state.SetSys("user_id", actorID)
 	prepareAgentTurn(state, graph, record, req)
@@ -411,9 +440,14 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		return nil, code, errors.New(message)
 	}
 	if req.RunID != "" {
+		sessionID := record.SessionID
 		record, err = readAgentExecution(ctx, client, runID, actorID, canvasID)
-		if err != nil || record.TenantID != row.UserID || record.SessionID != req.sessionID || record.Status != "waiting" || !slices.Contains(record.InterruptIDs, req.InterruptID) {
+		if err != nil || record.TenantID != row.UserID || (record.SessionID != "" && record.SessionID != sessionID) || record.Status != "waiting" || !slices.Contains(record.InterruptIDs, req.InterruptID) {
 			return fail(common.CodeConflict, "Agent run is not waiting for this interrupt.")
+		}
+		if record.SessionID == "" {
+			record.Direct = true
+			record.SessionID = sessionID
 		}
 		runCtx = compose.ResumeWithData(runCtx, req.InterruptID, req.Resume)
 	}
@@ -422,34 +456,8 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	}
 	record.Status = "running"
 	record.InterruptIDs = nil
-	if req.sessionID != "" {
-		session := agentSessionKey(actorID, canvasID, req.sessionID)
-		raw, encodeErr := json.Marshal(record)
-		if encodeErr != nil {
-			return fail(common.CodeServerError, "Unable to encode agent run.")
-		}
-		// Claim this turn and save the execution together. Two new turns that
-		// saw the same completed run cannot both start work.
-		err = client.Watch(ctx, func(tx *redis.Tx) error {
-			previous, e := tx.Get(ctx, session).Result()
-			if e != nil && !errors.Is(e, redis.Nil) {
-				return e
-			}
-			if previous != req.previousRun {
-				return redis.TxFailedErr
-			}
-			_, e = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-				pipe.Set(ctx, agentRecordKey(runID), raw, agentExecutionTTL)
-				pipe.Set(ctx, session, runID, agentExecutionTTL)
-				return nil
-			})
-			return e
-		}, session)
-		if errors.Is(err, redis.TxFailedErr) {
-			return fail(common.CodeConflict, "Agent session has another active turn.")
-		}
-	} else {
-		err = saveAgentExecution(ctx, client, runID, record)
+	if err = claimAgentTurn(ctx, client, runID, token, record, req); errors.Is(err, redis.TxFailedErr) {
+		return fail(common.CodeConflict, "Agent session has another active turn.")
 	}
 	if err != nil {
 		return fail(common.CodeConnectionError, "Unable to persist agent run.")
@@ -474,7 +482,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 			timer := time.NewTimer(time.Second)
 			defer timer.Stop()
 			select {
-			case out <- AgentRunEvent{Event: event, RunID: runID, Data: data, MessageID: messageID, TaskID: runID, SessionID: record.SessionID, CreatedAt: time.Now().Unix()}:
+			case out <- AgentRunEvent{Event: event, RunID: runID, Data: data, MessageID: messageID, TaskID: record.SessionID, SessionID: record.SessionID, CreatedAt: time.Now().Unix()}:
 			case <-ctx.Done():
 			case <-timer.C:
 				common.Warn("Agent event delivery timed out", zap.String("run", runID), zap.String("event", event))
@@ -512,7 +520,7 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 		if runCtx.Err() != nil && (result.Status == "succeeded" || result.Status == "waiting") {
 			result = canvas.RunResult{Status: "cancelled", Event: "cancelled"}
 		}
-		if record.SessionID != "" && (result.Status == "succeeded" || result.Status == "waiting") {
+		if !record.Direct && (result.Status == "succeeded" || result.Status == "waiting") {
 			// The visible transcript concatenates all emitted segments. A
 			// completed DSL turn records the final component's output, while
 			// an interrupted turn records the partial answer so far.
@@ -557,42 +565,94 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	return out, common.CodeSuccess, nil
 }
 
-func (s *AgentService) CancelAgent(ctx context.Context, actorID, canvasID, runID string) (common.ErrorCode, error) {
-	row, code, err := s.requireCanvasAccess(ctx, actorID, canvasID)
+// claimAgentTurn binds cancellation before the first event. The public
+// alias tracks a live execution only. The scoped session pointer also keeps
+// successful chat history; direct runs never allocate chat rows.
+func claimAgentTurn(ctx context.Context, client *redis.Client, runID, token string, record *agentExecutionRecord, req *AgentRunRequest) error {
+	raw, err := json.Marshal(record)
 	if err != nil {
-		return code, err
+		return err
 	}
-	if !agentRunIDPattern.MatchString(runID) {
-		return common.CodeArgumentError, fmt.Errorf("Invalid run_id.")
+	alias := activeAgentSessionKey(record.SessionID)
+	keys := agentExecutionKeys(runID, record.SessionID)
+	session := agentSessionKey(record.ActorID, record.CanvasID, record.SessionID)
+	if !record.Direct {
+		keys = append(keys, session)
 	}
-	if s.runClient == nil {
-		return common.CodeNotImplemented, fmt.Errorf("Agent execution is not configured.")
-	}
-	client, err := s.runClient()
-	if err != nil || client == nil {
-		return common.CodeConnectionError, fmt.Errorf("Agent execution requires Redis.")
-	}
-	record, err := readAgentExecution(ctx, client, runID, actorID, canvasID)
-	if errors.Is(err, redis.Nil) || (err == nil && record.TenantID != row.UserID) {
-		return common.CodeNotFound, fmt.Errorf("Agent run not found.")
+	return client.Watch(ctx, func(tx *redis.Tx) error {
+		lock, err := tx.Get(ctx, keys[2]).Result()
+		if err != nil && !errors.Is(err, redis.Nil) {
+			return err
+		}
+		if lock != token {
+			return redis.TxFailedErr
+		}
+		if n, err := tx.Exists(ctx, keys[1]).Result(); err != nil {
+			return err
+		} else if n != 0 {
+			return redis.TxFailedErr
+		}
+		active, err := tx.Get(ctx, alias).Result()
+		if err != nil && !errors.Is(err, redis.Nil) {
+			return err
+		}
+		if active != "" && (req.RunID == "" || active != runID) {
+			return redis.TxFailedErr
+		}
+		if !record.Direct {
+			previous, err := tx.Get(ctx, session).Result()
+			if err != nil && !errors.Is(err, redis.Nil) {
+				return err
+			}
+			if previous != req.previousRun {
+				return redis.TxFailedErr
+			}
+		}
+		_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+			pipe.Set(ctx, keys[0], raw, agentExecutionTTL)
+			pipe.Set(ctx, alias, runID, agentExecutionTimeout+time.Minute)
+			if !record.Direct {
+				pipe.Set(ctx, session, runID, agentExecutionTTL)
+			}
+			return nil
+		})
+		return err
+	}, keys...)
+}
+
+// cancelAgentTurn rechecks current ACLs. The Lua comparison prevents a late
+// cancellation from deleting a newer turn's checkpoint or session alias.
+func (s *TaskService) cancelAgentTurn(ctx context.Context, actorID, sessionID, runID string) error {
+	raw, err := s.redis.Get(ctx, agentRecordKey(runID)).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil
 	}
 	if err != nil {
-		return common.CodeConnectionError, fmt.Errorf("Unable to read agent run.")
+		return err
+	}
+	var record agentExecutionRecord
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if err := d.Decode(&record); err != nil {
+		return err
+	}
+	if record.ActorID != actorID || record.SessionID != sessionID {
+		return ErrTaskForbidden
+	}
+	row, err := dao.NewUserCanvasVersionDAO().AccessibleCanvas(ctx, dao.DB, actorID, record.CanvasID)
+	if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && row.UserID != record.TenantID {
+		return ErrTaskForbidden
+	}
+	if err != nil {
+		return err
 	}
 	record.Status = "cancelled"
 	record.InterruptIDs = nil
-	raw, err := json.Marshal(record)
+	cancelled, err := json.Marshal(record)
 	if err != nil {
-		return common.CodeServerError, fmt.Errorf("Unable to encode cancellation.")
+		return err
 	}
-	status, err := client.Eval(ctx, agentCancelScript, agentExecutionKeys(runID), actorID, canvasID, raw, agentExecutionTTL.Milliseconds()).Text()
-	if err != nil {
-		return common.CodeConnectionError, fmt.Errorf("Unable to cancel agent run.")
-	}
-	if status == "missing" {
-		return common.CodeNotFound, fmt.Errorf("Agent run not found.")
-	}
-	return common.CodeSuccess, nil
+	return s.redis.Eval(ctx, agentCancelScript, agentExecutionKeys(runID, sessionID), actorID, record.CanvasID, cancelled, agentExecutionTTL.Milliseconds(), runID).Err()
 }
 
 func agentSessionKey(actorID, canvasID, sessionID string) string {
@@ -719,7 +779,13 @@ func (s *AgentService) RunAgentChat(ctx context.Context, actorID, canvasID strin
 			}
 			switch record.Status {
 			case "running":
-				return nil, common.CodeConflict, errors.New("Agent session has an active run.")
+				// A crashed process cannot outlive its execution lease. A
+				// subsequent claim also compares the scoped pointer and alias.
+				if held, err := client.Exists(ctx, agentRecordKey(previous)+":lock").Result(); err != nil {
+					return nil, common.CodeConnectionError, errors.New("Unable to read agent lease.")
+				} else if held != 0 {
+					return nil, common.CodeConflict, errors.New("Agent session has an active run.")
+				}
 			case "waiting":
 				if len(record.InterruptIDs) == 0 {
 					return nil, common.CodeConflict, errors.New("Agent session has no resumable input.")

@@ -63,7 +63,7 @@ func TestAfter0fbNewModelsHTTPCLIAndSQL(t *testing.T) {
 	if cfg := server.GetConfig().Database; cfg.Database != "multirag_after0fb_b_providers_20261025" || cfg.Host != "127.0.0.1" || cfg.Schema != "usr_ai" {
 		t.Fatal("unowned database")
 	}
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("owned schema initialization failed", err)
 	}
 	pool, err := dao.DB.DB()
@@ -438,14 +438,14 @@ func TestAfter0fbNewModelsHTTPCLIAndSQL(t *testing.T) {
 						t.Fatal("CLI vector indexing", err)
 					}
 					runCLI("after0fb-b-owner", fmt.Sprintf(`EMBED TEXT 'bad' WITH %q DIMENSION 2;`, composite(p.embed)), false, "")
-					scores, code, err := svc.RerankDocument(p.name, instance, p.rerank, "after0fb-b-owner", "q", []string{"a", "b"}, &models.APIConfig{Context: t.Context()}, nil)
+					scores, code, err := svc.RerankDocument(t.Context(), p.name, instance, p.rerank, "after0fb-b-owner", "q", []string{"a", "b"}, &models.APIConfig{Context: t.Context()}, nil)
 					if err != nil || code != common.CodeSuccess || len(scores.Data) != 2 || scores.Data[1].RelevanceScore != 0 {
 						t.Fatal("facade rerank", scores, code, err)
 					}
 				}
 
 				if p.tts != "" {
-					speech, code, err := svc.AudioSpeech(p.name, instance, p.tts, "after0fb-b-owner", "hello", &models.APIConfig{Context: t.Context()}, &models.TTSConfig{Voice: "alloy", Format: "mp3"})
+					speech, code, err := svc.AudioSpeech(t.Context(), p.name, instance, p.tts, "after0fb-b-owner", "hello", &models.APIConfig{Context: t.Context()}, &models.TTSConfig{Voice: "alloy", Format: "mp3"})
 					if err != nil || code != common.CodeSuccess || string(speech.Audio) != "\x00audio-"+instance+"\xff" || speech.Format != "mp3" {
 						t.Fatal("facade speech", speech, code, err)
 					}

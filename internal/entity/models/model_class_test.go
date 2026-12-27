@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,7 +15,7 @@ type modelClassChatDriver struct {
 	class *string
 }
 
-func (d *modelClassChatDriver) ChatWithMessages(_ string, _ []Message, _ *APIConfig, config *ChatConfig, _ *common.ModelUsage) (*ChatResponse, error) {
+func (d *modelClassChatDriver) ChatWithMessages(ctx context.Context, _ string, _ []Message, _ *APIConfig, config *ChatConfig, _ *common.ModelUsage) (*ChatResponse, error) {
 	d.class = config.ModelClass
 	return &ChatResponse{Answer: stringPtr("answer")}, nil
 }
@@ -24,7 +25,7 @@ func TestBoundChatPreservesModelClass(t *testing.T) {
 	name, key, modelClass := "alias", "fixture-key", "qwen3"
 	bound := NewChatModel(driver, &name, &APIConfig{APIKey: &key})
 	bound.ModelConfig.ModelClass = &modelClass
-	answer, err := bound.Chat("system", []map[string]string{{"role": "user", "content": "question"}}, map[string]interface{}{
+	answer, err := bound.Chat(t.Context(), "system", []map[string]string{{"role": "user", "content": "question"}}, map[string]interface{}{
 		"thinking": false, "model_class": "gpt", "model_type": "embedding",
 	})
 	if err != nil || answer != "answer" {
@@ -77,7 +78,7 @@ func TestChatConsumersUseModelClass(t *testing.T) {
 					config.ModelClass = &test.class
 				}
 				key, message := "fixture-key", "question"
-				response, err := driver.ChatWithMessages(test.model, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, config, nil)
+				response, err := driver.ChatWithMessages(t.Context(), test.model, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, config, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

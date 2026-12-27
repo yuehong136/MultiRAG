@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 
 	"regexp"
 	"slices"
@@ -42,14 +43,24 @@ func (e *infinityEngine) CreateChunkStore(ctx context.Context, indexName, datase
 	if vectorSize <= 0 {
 		return fmt.Errorf("positive vector dimension is required")
 	}
-	vecSize := vectorSize
-
-	// Build full table name: {indexName}_{datasetID}
 	if err := validateChunkScope(indexName, datasetID); err != nil {
 		return err
 	}
-	tableName := buildChunkTableName(indexName, datasetID)
+	// Get database
+	db, release, err := e.client.checkoutDatabase(ctx, "CreateChunkStore")
+	if err != nil {
+		return fmt.Errorf("Failed to get database: %w", err)
+	}
+	defer release()
 
+	return e.createChunkStore(ctx, db, buildChunkTableName(indexName, datasetID), vectorSize, parserID)
+}
+
+// The insert path already owns a lease, including first-write provisioning.
+func (e *infinityEngine) createChunkStore(ctx context.Context, db *infinity.Database, tableName string, vecSize int, parserID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// Use configured schema
 	fpMapping, err := utility.FindConfFileInProject(e.mappingFileName)
 	if err != nil {
@@ -66,14 +77,8 @@ func (e *infinityEngine) CreateChunkStore(ctx context.Context, indexName, datase
 		return fmt.Errorf("Failed to parse mapping file: %w", err)
 	}
 
-	// Get database
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
-	if err != nil {
-		return fmt.Errorf("Failed to get database: %w", err)
-	}
-
 	// Check if table already exists
-	exists, err := e.tableExists(ctx, tableName)
+	exists, err := tableExistsIn(db, tableName)
 	if err != nil {
 		return fmt.Errorf("Failed to check if table exists: %w", err)
 	}
@@ -238,10 +243,11 @@ func (e *infinityEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 	tableName := buildChunkTableName(tableNamePrefix, knowledgebaseID)
 	common.Info("InfinityConnection.InsertChunks called", zap.String("tableName", tableName), zap.Int("chunkCount", len(chunks)))
 
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	db, release, err := e.client.checkoutDatabase(ctx, "InsertChunks")
 	if err != nil {
 		return nil, fmt.Errorf("Failed to get database: %w", err)
 	}
+	defer release()
 
 	table, err := db.GetTable(tableName)
 	if err != nil {
@@ -276,7 +282,7 @@ func (e *infinityEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 		}
 
 		// Create table
-		if err := e.CreateChunkStore(ctx, tableNamePrefix, knowledgebaseID, vectorSize, parserID); err != nil {
+		if err := e.createChunkStore(ctx, db, tableName, vectorSize, parserID); err != nil {
 			return nil, fmt.Errorf("Failed to create table: %w", err)
 		}
 
@@ -288,35 +294,47 @@ func (e *infinityEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 
 	// Get embedding columns and their sizes
 	var embeddingCols [][2]interface{}
-	colsResp, err := table.ShowColumns()
+	columns, err := tableColumns(table)
 	if err != nil {
-		return nil, fmt.Errorf("Failed to get columns: %w", err)
+		return nil, err
 	}
-	result, ok := colsResp.(*infinity.QueryResult)
-	if !ok {
-		return nil, fmt.Errorf("unexpected response type: %T", colsResp)
-	}
-
-	// ShowColumns returns a result set where Data contains arrays of column values
 	re := regexp.MustCompile(`Embedding\([a-z]+,(\d+)\)`)
-	if nameArr, ok := result.Data["name"]; ok {
-		if typeArr, ok := result.Data["type"]; ok {
-			for i := 0; i < len(nameArr); i++ {
-				colName, _ := nameArr[i].(string)
-				colType, _ := typeArr[i].(string)
-				matches := re.FindStringSubmatch(colType)
-				if len(matches) >= 2 {
-					size, _ := strconv.Atoi(matches[1])
-					embeddingCols = append(embeddingCols, [2]interface{}{colName, size})
-				}
-			}
+	for name, info := range columns {
+		if matches := re.FindStringSubmatch(info.Type); len(matches) == 2 {
+			size, _ := strconv.Atoi(matches[1])
+			embeddingCols = append(embeddingCols, [2]any{name, size})
 		}
 	}
 
 	// Transform chunks using helper function
 	insertChunks := make([]map[string]interface{}, len(chunks))
 	for i, chunk := range chunks {
-		insertChunks[i] = transformChunkFields(chunk, embeddingCols)
+		row := transformChunkFields(chunk, embeddingCols)
+		if err := encodeCompilationFields(row, columns); err != nil {
+			return nil, err
+		}
+		for key := range row {
+			if strings.HasPrefix(key, "q_") && strings.HasSuffix(key, "_vec") && columns[key].Type == "" {
+				return nil, fmt.Errorf("unknown vector column %s", key)
+			}
+		}
+		for _, column := range embeddingCols {
+			key := column[0].(string)
+			size := column[1].(int)
+			dim := 0
+			switch v := row[key].(type) {
+			case []float64:
+				dim = len(v)
+			case []float32:
+				dim = len(v)
+			case []any:
+				dim = len(v)
+			}
+			if dim != size {
+				return nil, fmt.Errorf("invalid vector dimension for %s", key)
+			}
+		}
+		insertChunks[i] = row
 	}
 
 	// Delete existing rows with matching IDs
@@ -394,45 +412,20 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 	tableName := buildChunkTableName(tableNamePrefix, knowledgebaseID)
 	common.Info("InfinityConnection.UpdateChunks called", zap.String("tableName", tableName), zap.Any("condition", condition))
 
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	db, release, err := e.client.checkoutDatabase(ctx, "updateChunks")
 	if err != nil {
 		return fmt.Errorf("Failed to get database: %w", err)
 	}
+	defer release()
 
 	table, err := db.GetTable(tableName)
 	if err != nil {
 		return fmt.Errorf("Failed to get table %s: %w", tableName, err)
 	}
 
-	// Get table columns
-	clmns := make(map[string]struct {
-		Type    string
-		Default interface{}
-	})
-	colsResp, err := table.ShowColumns()
+	clmns, err := tableColumns(table)
 	if err != nil {
-		return fmt.Errorf("Failed to get columns: %w", err)
-	}
-	result, ok := colsResp.(*infinity.QueryResult)
-	if ok {
-		if nameArr, ok := result.Data["name"]; ok {
-			if typeArr, ok := result.Data["type"]; ok {
-				if defArr, ok := result.Data["default"]; ok {
-					for i := 0; i < len(nameArr); i++ {
-						colName, _ := nameArr[i].(string)
-						colType, _ := typeArr[i].(string)
-						var colDefault interface{}
-						if i < len(defArr) {
-							colDefault = defArr[i]
-						}
-						clmns[colName] = struct {
-							Type    string
-							Default interface{}
-						}{colType, colDefault}
-					}
-				}
-			}
-		}
+		return err
 	}
 
 	// Build filter string from condition
@@ -480,23 +473,23 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 	}
 
 	// Transform new_value fields using helper function (no embeddings needed for update)
-	transformed := transformChunkFields(newValue, nil)
-	for k, v := range transformed {
-		newValue[k] = v
+	newValue = transformChunkFields(newValue, nil)
+	if err := encodeCompilationFields(newValue, clmns); err != nil {
+		return err
 	}
 
-	// Remove original fields that were transformed (they're now in transformed with new names/types)
-	// Also remove intermediate token fields that shouldn't be stored in Infinity
-	// This must match Python's delete list in infinity_conn.py
-	for _, key := range []string{"docnm_kwd", "title_tks", "title_sm_tks", "important_kwd", "important_tks",
-		"content_with_weight", "content_ltks", "content_sm_ltks", "authors_tks", "authors_sm_tks",
-		"question_kwd", "question_tks"} {
-		delete(newValue, key)
-	}
-
-	for field := range newValue {
+	for field, value := range newValue {
 		if _, ok := clmns[field]; !ok {
 			return fmt.Errorf("unknown update column %q", field)
+		}
+		// JSON-list clears are encoded above. Empty keyword slices
+		// clear the value, but a missing vector must not erase it.
+		if v := reflect.ValueOf(value); v.Kind() == reflect.Slice && v.Len() == 0 {
+			if fieldKeyword(field) {
+				newValue[field] = ""
+			} else {
+				delete(newValue, field)
+			}
 		}
 	}
 	for field, value := range removeValue {
@@ -522,6 +515,9 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 		} else {
 			qr, ok := queryResult.(*infinity.QueryResult)
 			if ok && len(qr.Data) > 0 {
+				if err := splitCompilationColumns(qr.Data); err != nil {
+					return err
+				}
 				// Get the id column and columns to remove
 				idCol := qr.Data["id"]
 				removeOpt := make(map[string]map[string][]string) // column -> value -> [ids]
@@ -538,6 +534,9 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 								// Split existing value by ### and remove the target value
 								if existingStr, ok := existingVal.(string); ok {
 									parts := strings.Split(existingStr, "###")
+									if compilationList(colName) {
+										parts = decodeCompilationList(existingStr)
+									}
 									var newParts []string
 									for _, p := range parts {
 										if p != removeStr {
@@ -555,7 +554,15 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 										if removeOpt[colName] == nil {
 											removeOpt[colName] = make(map[string][]string)
 										}
-										removeOpt[colName][strings.Join(newParts, "###")] = append(removeOpt[colName][strings.Join(newParts, "###")], idStr)
+										encoded := strings.Join(newParts, "###")
+										if compilationList(colName) {
+											var err error
+											encoded, err = encodeCompilationList(newParts, clmns[colName].Type)
+											if err != nil {
+												return err
+											}
+										}
+										removeOpt[colName][encoded] = append(removeOpt[colName][encoded], idStr)
 									}
 								}
 							}

@@ -179,7 +179,7 @@ func (h *DocumentHandler) UpdateDocument(c *gin.Context) {
 	if err := h.documentService.UpdateDocument(c.Request.Context(), user.ID, id, &req); err != nil {
 		switch {
 		case errors.Is(err, service.ErrDatasetAccessDenied):
-			common.ResponseWithCodeData(c, common.CodeForbidden, nil, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeForbidden, nil, "no authorization")
 		case errors.Is(err, service.ErrInvalidChunkScope):
 			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "No document changes.")
 		default:
@@ -428,7 +428,7 @@ func (h *DocumentHandler) SetMeta(c *gin.Context) {
 	if err != nil {
 		errMsg := err.Error()
 		if errors.Is(err, service.ErrDatasetAccessDenied) {
-			common.ResponseWithCodeData(c, common.CodeForbidden, nil, "No authorization.")
+			common.ResponseWithCodeData(c, common.CodeForbidden, nil, "no authorization")
 			return
 		}
 		if errors.Is(err, service.ErrChunkNotFound) || strings.Contains(errMsg, "no such document") || strings.Contains(errMsg, "document not found") {
@@ -884,7 +884,7 @@ func (h *DocumentHandler) UploadDocuments(c *gin.Context) {
 		return
 	}
 	if !h.datasetService.CheckKBTeamPermission(c.Request.Context(), kb, tenantID) {
-		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "No authorization.")
+		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "no authorization")
 		return
 	}
 

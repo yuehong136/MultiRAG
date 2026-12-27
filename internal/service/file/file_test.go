@@ -1,8 +1,10 @@
 package file
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"mime/multipart"
 	"reflect"
 	"testing"
 
@@ -53,11 +55,11 @@ func TestMoveFilesRejectsInvalidTargetBeforeAnyWrite(t *testing.T) {
 		{[]string{"a"}, "text", "Destination is not a folder."},
 		{[]string{"a"}, "loop1", "Parent folder not found!"},
 	} {
-		if ok, message := svc.MoveFiles(f.Prefix, test.src, test.dest, ""); ok || message != test.message || fingerprint() != original {
+		if ok, message := svc.MoveFiles(t.Context(), f.Prefix, test.src, test.dest, ""); ok || message != test.message || fingerprint() != original {
 			t.Fatal(test, ok, message)
 		}
 	}
-	if ok, message := svc.MoveFiles(f.Prefix, []string{"sibling"}, "b", ""); !ok {
+	if ok, message := svc.MoveFiles(t.Context(), f.Prefix, []string{"sibling"}, "b", ""); !ok {
 		t.Fatal(message)
 	}
 	var count int
@@ -85,23 +87,23 @@ func TestFileNamesAreTenantScoped(t *testing.T) {
 		}
 	}
 	s := NewFileService()
-	if got := s.getUniqueFilename("note.txt", "root", f.Prefix); got != "note_1.txt" {
+	if got, err := s.getUniqueFilename(t.Context(), "note.txt", "root", f.Prefix); err != nil || got != "note_1.txt" {
 		t.Fatal(got)
 	}
-	if _, err := s.CreateFolder(f.Prefix, "shared", "root", coresvc.FileTypeFolder); err != nil {
+	if _, err := s.CreateFolder(t.Context(), f.Prefix, "shared", "root", coresvc.FileTypeFolder); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateFolder(f.Prefix, "shared", "root", coresvc.FileTypeFolder); err == nil {
+	if _, err := s.CreateFolder(t.Context(), f.Prefix, "shared", "root", coresvc.FileTypeFolder); err == nil {
 		t.Fatal("same-tenant collision accepted")
 	}
-	if _, err := s.CreateFolder(f.Prefix, "invalid", "other", coresvc.FileTypeFolder); err == nil {
+	if _, err := s.CreateFolder(t.Context(), f.Prefix, "invalid", "other", coresvc.FileTypeFolder); err == nil {
 		t.Fatal("foreign parent accepted")
 	}
 	var id string
 	if err := f.Read.QueryRow("SELECT id FROM t_ai_files WHERE tenant_id=$1 AND parent_id='root' AND name='shared'", f.Prefix).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	if ids, err := s.fileDAO.GetIDListByID("root", f.Prefix, []string{"", "shared"}, 1, []string{"root"}); err != nil || !reflect.DeepEqual(ids, []string{"root", id}) {
+	if ids, err := s.fileDAO.GetIDListByID(t.Context(), dao.DB, "root", f.Prefix, []string{"", "shared"}, 1, []string{"root"}); err != nil || !reflect.DeepEqual(ids, []string{"root", id}) {
 		t.Fatal(ids, err)
 	}
 }
@@ -150,7 +152,7 @@ func TestMoveFilesRenamesAllLinkedDocuments(t *testing.T) {
 		f.ReadObject(t, parent, key, []byte("payload"))
 	}
 	svc := NewFileService()
-	if ok, _ := svc.MoveFiles(f.Prefix, []string{leaf}, destination, "renamed.txt"); ok {
+	if ok, _ := svc.MoveFiles(t.Context(), f.Prefix, []string{leaf}, destination, "renamed.txt"); ok {
 		t.Fatal("foreign link accepted")
 	}
 	check(name, source, name)
@@ -160,7 +162,7 @@ func TestMoveFilesRenamesAllLinkedDocuments(t *testing.T) {
 	if err := f.DB.Exec("ALTER TABLE t_ai_documents ADD CONSTRAINT reject_second CHECK(id<>'second' OR name<>'rejected.txt')").Error; err != nil {
 		t.Fatal(err)
 	}
-	if ok, msg := svc.MoveFiles(f.Prefix, []string{leaf}, destination, "rejected.txt"); ok || msg != "Database error (Document rename)!" {
+	if ok, msg := svc.MoveFiles(t.Context(), f.Prefix, []string{leaf}, destination, "rejected.txt"); ok || msg != "Database error (Document rename)!" {
 		t.Fatal(ok, msg)
 	}
 	check(name, source, name)
@@ -176,18 +178,18 @@ func TestMoveFilesRenamesAllLinkedDocuments(t *testing.T) {
 		first: {"doc_id": first, "kb_id": "kb", "docnm_kwd": name}, second: {"doc_id": second, "kb_id": "kb", "docnm_kwd": name},
 	}}}
 	service := docsvc.NewDocumentService(index)
-	if err := renameFile(&entity.File{ID: leaf, TenantID: f.Prefix}, &entity.File{ID: destination}, "lost.txt", service); err == nil {
+	if err := renameFile(t.Context(), &entity.File{ID: leaf, TenantID: f.Prefix}, &entity.File{ID: destination}, "lost.txt", service); err == nil {
 		t.Fatal("lost acknowledgement accepted")
 	}
 	check(name, source, name)
 	if index.writes != 4 || index.Rows[first]["docnm_kwd"] != name || index.Rows[second]["docnm_kwd"] != name {
 		t.Fatal("title rollback failed", index.writes, index.Rows)
 	}
-	if ok, msg := svc.MoveFiles(f.Prefix, []string{leaf}, "", "renamed.txt"); !ok {
+	if ok, msg := svc.MoveFiles(t.Context(), f.Prefix, []string{leaf}, "", "renamed.txt"); !ok {
 		t.Fatal(msg)
 	}
 	check("renamed.txt", source, name)
-	if ok, msg := svc.MoveFiles(f.Prefix, []string{leaf}, destination, "moved.txt"); !ok {
+	if ok, msg := svc.MoveFiles(t.Context(), f.Prefix, []string{leaf}, destination, "moved.txt"); !ok {
 		t.Fatal(msg)
 	}
 	check("moved.txt", destination, "moved.txt")
@@ -212,4 +214,86 @@ func (index *renameIndex) UpdateChunks(ctx context.Context, condition, values ma
 		return errors.New("controlled lost title acknowledgement")
 	}
 	return nil
+}
+
+type cancelAfterStorage struct {
+	storage.Storage
+	cancel context.CancelFunc
+}
+
+func (s cancelAfterStorage) Put(bucket, key string, data []byte, tenant ...string) error {
+	err := s.Storage.Put(bucket, key, data, tenant...)
+	if err == nil {
+		s.cancel()
+	}
+	return err
+}
+
+func (s cancelAfterStorage) Move(from, key, to, name string) bool {
+	ok := s.Storage.Move(from, key, to, name)
+	if ok {
+		s.cancel()
+	}
+	return ok
+}
+
+func TestFileCancelAfterStorageWrite(t *testing.T) {
+	f := scratch.New(t)
+	factory := storage.GetStorageFactory()
+	beforeDB, old := dao.DB, factory.GetStorage()
+	dao.DB = f.DB
+	t.Cleanup(func() { dao.DB = beforeDB; factory.SetStorage(old) })
+	if err := f.DB.AutoMigrate(&entity.File{}, &entity.File2Document{}, &entity.Document{}); err != nil {
+		t.Fatal(err)
+	}
+	src, dst := f.Prefix+"source", f.Prefix+"target"
+	for _, id := range []string{src, dst} {
+		if err := f.DB.Create(&entity.File{ID: id, ParentID: src, TenantID: f.Prefix, CreatedBy: f.Prefix, Name: id, Type: coresvc.FileTypeFolder}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	const name = "cancel.txt"
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write([]byte("content")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	form, err := multipart.NewReader(&body, writer.Boundary()).ReadForm(1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer form.RemoveAll()
+	svc := NewFileService()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	factory.SetStorage(cancelAfterStorage{Storage: f.Store, cancel: cancel})
+	if rows, err := svc.UploadFile(ctx, f.Prefix, src, form.File["file"]); err != nil || len(rows) != 1 || ctx.Err() == nil {
+		t.Fatalf("upload during cancellation: rows=%d error=%v canceled=%v", len(rows), err, ctx.Err())
+	}
+	verify := func(parent string) string {
+		t.Helper()
+		var id string
+		if err := f.Read.QueryRow("SELECT id FROM t_ai_files WHERE tenant_id=$1 AND parent_id=$2 AND name=$3 AND location=$3", f.Prefix, parent, name).Scan(&id); err != nil || id == "" {
+			t.Fatal("file metadata missing after storage write", err)
+		}
+		f.ReadObject(t, parent, name, []byte("content"))
+		return id
+	}
+	id := verify(src)
+	moveCtx, stop := context.WithCancel(t.Context())
+	defer stop()
+	factory.SetStorage(cancelAfterStorage{Storage: f.Store, cancel: stop})
+	if ok, msg := svc.MoveFiles(moveCtx, f.Prefix, []string{id}, dst, ""); !ok || moveCtx.Err() == nil {
+		t.Fatalf("move during cancellation: %s canceled=%v", msg, moveCtx.Err())
+	}
+	if verify(dst) != id || f.Store.ObjExist(src, name) {
+		t.Fatal("move left stale metadata or source object")
+	}
 }

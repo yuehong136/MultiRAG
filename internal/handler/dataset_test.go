@@ -19,11 +19,14 @@ func TestDatasetUpdateExplicitParserConfig(t *testing.T) {
 	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&entity.Tenant{}, &entity.Knowledgebase{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}); err != nil {
+	if err := db.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}); err != nil {
 		t.Fatal(err)
 	}
 	active := "1"
 	if err := db.Create(&entity.Tenant{ID: "tenant", Status: &active}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.UserTenant{ID: "member", TenantID: "tenant", UserID: "tenant", Role: "owner", Status: &active}).Error; err != nil {
 		t.Fatal(err)
 	}
 	const id = "117aacd4a45e487e9e7158c420cf2a54"
@@ -46,6 +49,19 @@ func TestDatasetUpdateExplicitParserConfig(t *testing.T) {
 		body    string
 		success bool
 	}{
+		{`{"parse_type":1}`, false},
+		{`{"parse_type":0,"parser_id":"naive"}`, false},
+		{`{"parse_type":2,"pipeline_id":" "}`, false},
+		{`{"parse_type":2,"pipeline_id":null}`, false},
+		{`{"parse_type":null}`, false},
+		{`{"parser_id":null}`, false},
+		{`{"parser_id":"qa"}`, false},
+		{`{"parser_id":"qa","Parse_Type":1}`, false},
+		{`{"pipeline_id":""}`, false},
+		{`{"parse_type":"1","parser_id":"qa"}`, false},
+		{`{"ext":{"parser_id":"qa"}}`, false},
+		{`{"ext":{"pipeline_id":null}}`, false},
+		{`{"parse_type":1,"parser_id":"tag"}`, false},
 		{`{}`, false},
 		{`{"parser_config":null}`, true},
 		{`{"parser_config":{}}`, true},

@@ -30,6 +30,24 @@ from deepdoc.vision.operators import nms
 from deepdoc.vision.recognizer import Recognizer
 
 
+def _append_unmatched_figures(boxes: list[dict[str, Any]], layouts: list[dict[str, Any]]) -> None:
+    # Count visited regions too, just like the per-type lists used to tag OCR.
+    indices: Counter[str] = Counter()
+    for layout in layouts:
+        kind = layout["type"]
+        if kind not in ("figure", "equation"):
+            continue
+        index = indices[kind]
+        indices[kind] += 1
+        if layout.get("visited"):
+            continue
+        box = deepcopy(layout)
+        del box["type"]
+        # Layouts index pages from zero, but text boxes use one-based pages.
+        box.update(page_number=layout["page_number"] + 1, text="", layout_type="figure", layoutno=f"{kind}-{index}")
+        boxes.append(box)
+
+
 class LayoutRecognizer(Recognizer):
     labels = [
         "_background_",
@@ -142,17 +160,7 @@ class LayoutRecognizer(Recognizer):
             for lt in ["footer", "header", "reference", "figure caption", "table caption", "title", "table", "text", "figure", "equation"]:
                 findLayout(lt)
 
-            # add box to figure layouts which has not text box
-            for i, lt in enumerate([lt for lt in lts if lt["type"] in ["figure", "equation"]]):
-                if lt.get("visited"):
-                    continue
-                lt = deepcopy(lt)
-                del lt["type"]
-                lt["text"] = ""
-                lt["layout_type"] = "figure"
-                lt["layoutno"] = f"figure-{i}"
-                bxs.append(lt)
-
+            _append_unmatched_figures(bxs, lts)
             boxes.extend(bxs)
 
         ocr_res = boxes
@@ -445,17 +453,7 @@ class AscendLayoutRecognizer(Recognizer):
             for ty in ["footer", "header", "reference", "figure caption", "table caption", "title", "table", "text", "figure", "equation"]:
                 _tag_layout(ty)
 
-            figs = [lt for lt in lts if lt["type"] in ["figure", "equation"]]
-            for i, lt in enumerate(figs):
-                if lt.get("visited"):
-                    continue
-                lt = deepcopy(lt)
-                lt.pop("type", None)
-                lt["text"] = ""
-                lt["layout_type"] = "figure"
-                lt["layoutno"] = f"figure-{i}"
-                bxs.append(lt)
-
+            _append_unmatched_figures(bxs, lts)
             boxes_out.extend(bxs)
 
         garbag_set = set()

@@ -19,7 +19,7 @@ func TestCreateDatasetRejectsDuplicateName(t *testing.T) {
 	s := NewDatasetService()
 	create := func(name, tenant string) string {
 		t.Helper()
-		got, code, err := s.CreateDataset(&coresvc.CreateDatasetRequest{Name: name}, tenant)
+		got, code, err := s.CreateDataset(t.Context(), &coresvc.CreateDatasetRequest{Name: name}, tenant)
 		if err != nil || code != common.CodeSuccess || got["name"] != strings.TrimSpace(name) {
 			t.Fatalf("create %q: %v %v %v", name, got, code, err)
 		}
@@ -28,7 +28,7 @@ func TestCreateDatasetRejectsDuplicateName(t *testing.T) {
 	first := create(" Sales ", "owner")
 	create("Sales", "team")
 	for _, name := range []string{"Sales", "sALES", " sales "} {
-		got, code, err := s.CreateDataset(&coresvc.CreateDatasetRequest{Name: name}, "owner")
+		got, code, err := s.CreateDataset(t.Context(), &coresvc.CreateDatasetRequest{Name: name}, "owner")
 		if got != nil || code != common.CodeDataError || err == nil || err.Error() != "Dataset name '"+strings.TrimSpace(name)+"' already exists" {
 			t.Fatalf("duplicate %q: %v %v %v", name, got, code, err)
 		}
@@ -67,7 +67,7 @@ func TestCreateDatasetConcurrentNameConflict(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got, code, err := s.CreateDataset(&coresvc.CreateDatasetRequest{Name: "Sales"}, "owner")
+	got, code, err := s.CreateDataset(t.Context(), &coresvc.CreateDatasetRequest{Name: "Sales"}, "owner")
 	if got != nil || err == nil || code != common.CodeDataError || err.Error() != "Dataset name 'Sales' already exists" {
 		t.Fatal(got, code, err)
 	}

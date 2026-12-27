@@ -59,19 +59,19 @@ func (s *IngestionTaskService) SetTaskPublisher(taskPublisher TaskPublisher) {
 	s.taskPublisher = taskPublisher
 }
 
-func (s *IngestionTaskService) ListByUser(userID string, datasetID *string, page, pageSize int) ([]*entity.IngestionTask, error) {
+func (s *IngestionTaskService) ListByUser(ctx context.Context, userID string, datasetID *string, page, pageSize int) ([]*entity.IngestionTask, error) {
 	if datasetID == nil {
-		return s.ingestionTaskDAO.ListByUserID(userID, page, pageSize)
+		return s.ingestionTaskDAO.ListByUserID(ctx, dao.DB, userID, page, pageSize)
 	}
-	return s.ingestionTaskDAO.ListByUserIDAndDatasetID(userID, *datasetID, page, pageSize)
+	return s.ingestionTaskDAO.ListByUserIDAndDatasetID(ctx, dao.DB, userID, *datasetID, page, pageSize)
 }
 
 // CreateForDocuments participates in the caller's transaction holding locks
 // on the authorized documents and datasets. Publication failures roll back
 // document changes, task creation/retry and the rest of the batch together.
-func (s *IngestionTaskService) CreateForDocuments(tx *gorm.DB, tasks []*entity.IngestionTask) error {
+func (s *IngestionTaskService) CreateForDocuments(ctx context.Context, tx *gorm.DB, tasks []*entity.IngestionTask) error {
 	for _, task := range tasks {
-		if _, err := s.CreateAndEnqueue(tx, task); err != nil {
+		if _, err := s.CreateAndEnqueue(ctx, tx, task); err != nil {
 			return err
 		}
 	}
@@ -81,19 +81,19 @@ func (s *IngestionTaskService) CreateForDocuments(tx *gorm.DB, tasks []*entity.I
 // StopForDocuments runs in the document cancellation transaction. Its caller
 // has locked all selected documents. SQL rollback restores the task states
 // if the subsequent document or Redis cancellation fails.
-func (s *IngestionTaskService) StopForDocuments(tx *gorm.DB, datasetID string, ids []string, activeDocuments map[string]bool) error {
+func (s *IngestionTaskService) StopForDocuments(ctx context.Context, tx *gorm.DB, datasetID string, ids []string, activeDocuments map[string]bool) error {
 	present, err := dao.IngestionTablePresent(tx)
 	if err != nil || !present {
 		return err
 	}
 	var tasks []entity.IngestionTask
 	active := []string{common.IngestionTaskCreated, common.IngestionTaskRunning, common.IngestionTaskStopping}
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=? AND document_id IN ? AND status IN ?", datasetID, ids, active).Order("id").Find(&tasks).Error; err != nil {
+	if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=? AND document_id IN ? AND status IN ?", datasetID, ids, active).Order("id").Find(&tasks).Error; err != nil {
 		return err
 	}
 	for i := range tasks {
 		task := &tasks[i]
-		if err := s.RequestStop(tx, task); err != nil {
+		if err := s.RequestStop(ctx, tx, task); err != nil {
 			return err
 		}
 		// Only the worker can confirm that a running attempt has drained.
@@ -111,7 +111,7 @@ func (s *IngestionTaskService) RequestStopMany(ctx context.Context, ids []string
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Match the document writer's lock order. Recheck permissions and the
 		// attempt after locking so a delayed stop cannot cancel a later retry.
-		before, err := s.ingestionTaskDAO.ListForChange(tx, ids, owner)
+		before, err := s.ingestionTaskDAO.ListForChange(ctx, tx, ids, owner)
 		if err != nil {
 			return err
 		}
@@ -127,7 +127,7 @@ func (s *IngestionTaskService) RequestStopMany(ctx context.Context, ids []string
 				return err
 			}
 		}
-		tasks, err := s.ingestionTaskDAO.ListForChange(tx.Clauses(clause.Locking{Strength: "UPDATE"}), ids, owner)
+		tasks, err := s.ingestionTaskDAO.ListForChange(ctx, tx.Clauses(clause.Locking{Strength: "UPDATE"}), ids, owner)
 		if err != nil {
 			return err
 		}
@@ -140,7 +140,7 @@ func (s *IngestionTaskService) RequestStopMany(ctx context.Context, ids []string
 			if owner != nil && !active && task.Status != common.IngestionTaskStopping && task.Status != common.IngestionTaskStopped {
 				return common.ErrTaskStateConflict
 			}
-			if err := s.RequestStop(tx, task); err != nil {
+			if err := s.RequestStop(ctx, tx, task); err != nil {
 				return err
 			}
 			if active && task.AttemptID != "" {
@@ -178,7 +178,7 @@ func (s *IngestionTaskService) RequestStopMany(ctx context.Context, ids []string
 func (s *IngestionTaskService) RemoveMany(ctx context.Context, tasks []string, ownerUserID *string) ([]map[string]string, error) {
 	deletedTasks := make([]map[string]string, 0, len(tasks))
 	if ownerUserID != nil {
-		if err := s.ingestionTaskDAO.RemoveOwned(ctx, *ownerUserID, tasks); err != nil {
+		if err := s.ingestionTaskDAO.RemoveOwned(ctx, dao.DB, *ownerUserID, tasks); err != nil {
 			return nil, err
 		}
 		for _, id := range tasks {
@@ -188,7 +188,7 @@ func (s *IngestionTaskService) RemoveMany(ctx context.Context, tasks []string, o
 	}
 	for _, taskID := range tasks {
 		taskRecord := map[string]string{"task_id": taskID}
-		if _, err := s.Remove(taskID, ownerUserID); err != nil {
+		if _, err := s.Remove(ctx, taskID, ownerUserID); err != nil {
 			taskRecord["remove"] = fmt.Sprintf("fail: %s", err.Error())
 		} else {
 			taskRecord["remove"] = "success"
@@ -198,19 +198,19 @@ func (s *IngestionTaskService) RemoveMany(ctx context.Context, tasks []string, o
 	return deletedTasks, nil
 }
 
-func (s *IngestionTaskService) ListAllForAdmin() ([]map[string]interface{}, error) {
-	tasks, err := s.ingestionTaskDAO.GetAllTasks(0, 0)
+func (s *IngestionTaskService) ListAllForAdmin(ctx context.Context) ([]map[string]interface{}, error) {
+	tasks, err := s.ingestionTaskDAO.GetAllTasks(ctx, dao.DB, 0, 0)
 	if err != nil {
 		return nil, err
 	}
 	rows := make([]map[string]interface{}, 0, len(tasks))
 	for _, task := range tasks {
-		user, err := s.userDAO.GetByTenantID(task.UserID)
+		user, err := s.userDAO.GetByTenantID(ctx, dao.DB, task.UserID)
 		if err != nil {
 			return nil, err
 		}
 		row := map[string]any{"id": task.ID, "user_id": task.UserID, "user": user.Email, "document_id": task.DocumentID, "status": task.Status}
-		count, step, err := taskCounters(dao.DB, task)
+		count, step, err := taskCounters(dao.DB.WithContext(ctx), task)
 		if err != nil {
 			return nil, err
 		}
@@ -222,7 +222,7 @@ func (s *IngestionTaskService) ListAllForAdmin() ([]map[string]interface{}, erro
 		}
 		row["component_total"] = task.ComponentTotal
 		if task.ComponentTotal > 0 {
-			agg, err := s.ingestionTaskLogDAO.AggregateProgress(task.ID, task.AttemptID, task.ComponentTotal)
+			agg, err := s.ingestionTaskLogDAO.AggregateProgress(ctx, dao.DB, task.ID, task.AttemptID, task.ComponentTotal)
 			if err != nil {
 				return nil, err
 			}
@@ -246,7 +246,7 @@ func (s *IngestionTaskService) StartRunning(ctx context.Context, message common.
 			}
 		}
 		var err error
-		task, err = s.getTask(tx.Clauses(clause.Locking{Strength: "UPDATE"}), message.TaskID)
+		task, err = s.getTask(ctx, tx.Clauses(clause.Locking{Strength: "UPDATE"}), message.TaskID)
 		if err != nil {
 			return err
 		}
@@ -259,9 +259,9 @@ func (s *IngestionTaskService) StartRunning(ctx context.Context, message common.
 		switch task.Status {
 		case common.IngestionTaskCreated:
 			claimed = true
-			return s.transition(tx, task, common.IngestionTaskRunning)
+			return s.transition(ctx, tx, task, common.IngestionTaskRunning)
 		case common.IngestionTaskStopping:
-			return s.transition(tx, task, common.IngestionTaskStopped)
+			return s.transition(ctx, tx, task, common.IngestionTaskStopped)
 		case common.IngestionTaskRunning, common.IngestionTaskCompleted, common.IngestionTaskStopped, common.IngestionTaskFailed:
 			return nil
 		default:
@@ -283,12 +283,12 @@ func (s *IngestionTaskService) StartRunning(ctx context.Context, message common.
 	return task, err
 }
 
-func (s *IngestionTaskService) RequestStop(tx *gorm.DB, task *entity.IngestionTask) error {
+func (s *IngestionTaskService) RequestStop(ctx context.Context, tx *gorm.DB, task *entity.IngestionTask) error {
 	switch task.Status {
 	case common.IngestionTaskCreated:
-		return s.transition(tx, task, common.IngestionTaskStopped)
+		return s.transition(ctx, tx, task, common.IngestionTaskStopped)
 	case common.IngestionTaskRunning:
-		return s.transition(tx, task, common.IngestionTaskStopping)
+		return s.transition(ctx, tx, task, common.IngestionTaskStopping)
 	default:
 		return nil
 	}
@@ -312,38 +312,38 @@ func (s *IngestionTaskService) DeliverySettled(ctx context.Context, task *entity
 	return current.AttemptID != task.AttemptID || IsTerminalIngestionStatus(current.Status), nil
 }
 
-func (s *IngestionTaskService) MarkCompleted(tx *gorm.DB, task *entity.IngestionTask) error {
+func (s *IngestionTaskService) MarkCompleted(ctx context.Context, tx *gorm.DB, task *entity.IngestionTask) error {
 	if IsTerminalIngestionStatus(task.Status) {
 		return nil
 	}
-	return s.transition(tx, task, common.IngestionTaskCompleted)
+	return s.transition(ctx, tx, task, common.IngestionTaskCompleted)
 }
 
-func (s *IngestionTaskService) MarkFailed(tx *gorm.DB, task *entity.IngestionTask) error {
+func (s *IngestionTaskService) MarkFailed(ctx context.Context, tx *gorm.DB, task *entity.IngestionTask) error {
 	if IsTerminalIngestionStatus(task.Status) {
 		return nil
 	}
-	return s.transition(tx, task, common.IngestionTaskFailed)
+	return s.transition(ctx, tx, task, common.IngestionTaskFailed)
 }
 
-func (s *IngestionTaskService) MarkStopped(tx *gorm.DB, task *entity.IngestionTask) error {
+func (s *IngestionTaskService) MarkStopped(ctx context.Context, tx *gorm.DB, task *entity.IngestionTask) error {
 	if IsTerminalIngestionStatus(task.Status) {
 		return nil
 	}
 	if task.Status == common.IngestionTaskRunning {
-		if err := s.RequestStop(tx, task); err != nil {
+		if err := s.RequestStop(ctx, tx, task); err != nil {
 			return err
 		}
 	}
-	return s.transition(tx, task, common.IngestionTaskStopped)
+	return s.transition(ctx, tx, task, common.IngestionTaskStopped)
 }
 
-func (s *IngestionTaskService) Remove(taskID string, userID *string) (*dao.TaskInfo, error) {
-	return s.ingestionTaskDAO.Delete(taskID, userID)
+func (s *IngestionTaskService) Remove(ctx context.Context, taskID string, userID *string) (*dao.TaskInfo, error) {
+	return s.ingestionTaskDAO.Delete(ctx, dao.DB, taskID, userID)
 }
 
-func (s *IngestionTaskService) getTask(tx *gorm.DB, taskID string) (*entity.IngestionTask, error) {
-	task, err := s.ingestionTaskDAO.GetByID(tx, taskID)
+func (s *IngestionTaskService) getTask(ctx context.Context, tx *gorm.DB, taskID string) (*entity.IngestionTask, error) {
+	task, err := s.ingestionTaskDAO.GetByID(ctx, tx, taskID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, common.ErrTaskNotFound
@@ -375,8 +375,8 @@ func validateTransition(from, to string) error {
 	return &InvalidTaskTransitionError{From: from, To: to}
 }
 
-func (s *IngestionTaskService) newTaskStatusConflictError(tx *gorm.DB, taskID, expectedFrom, attemptedTo string) error {
-	current, err := s.getTask(tx, taskID)
+func (s *IngestionTaskService) newTaskStatusConflictError(ctx context.Context, tx *gorm.DB, taskID, expectedFrom, attemptedTo string) error {
+	current, err := s.getTask(ctx, tx, taskID)
 	if err != nil {
 		return err
 	}
@@ -388,16 +388,16 @@ func (s *IngestionTaskService) newTaskStatusConflictError(tx *gorm.DB, taskID, e
 	}
 }
 
-func (s *IngestionTaskService) transition(tx *gorm.DB, task *entity.IngestionTask, to string) error {
+func (s *IngestionTaskService) transition(ctx context.Context, tx *gorm.DB, task *entity.IngestionTask, to string) error {
 	if err := validateTransition(task.Status, to); err != nil {
 		return &InvalidTaskTransitionError{TaskID: task.ID, From: task.Status, To: to}
 	}
-	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(tx.Where("attempt_id=?", task.AttemptID), task.ID, task.Status, to)
+	updated, err := s.ingestionTaskDAO.UpdateStatusIfCurrent(ctx, tx.WithContext(ctx).Where("attempt_id=?", task.AttemptID), task.ID, task.Status, to)
 	if err != nil {
 		return err
 	}
 	if !updated {
-		return s.newTaskStatusConflictError(tx, task.ID, task.Status, to)
+		return s.newTaskStatusConflictError(ctx, tx, task.ID, task.Status, to)
 	}
 	task.Status = to
 	return nil
@@ -405,29 +405,29 @@ func (s *IngestionTaskService) transition(tx *gorm.DB, task *entity.IngestionTas
 
 // Use a savepoint for a single request and the surrounding document
 // transaction for batch rollback. Publication always carries an attempt ID.
-func (s *IngestionTaskService) CreateAndEnqueue(tx *gorm.DB, task *entity.IngestionTask) (*entity.IngestionTask, error) {
+func (s *IngestionTaskService) CreateAndEnqueue(ctx context.Context, tx *gorm.DB, task *entity.IngestionTask) (*entity.IngestionTask, error) {
 	if task == nil || task.UserID == "" || task.DatasetID == "" || task.DocumentID == "" || task.Status != common.IngestionTaskCreated {
 		return nil, errors.New("invalid ingestion task")
 	}
-	err := tx.Transaction(func(tx *gorm.DB) error {
-		existing, err := s.ingestionTaskDAO.GetByDocumentID(tx, task.DocumentID)
+	err := tx.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		existing, err := s.ingestionTaskDAO.GetByDocumentID(ctx, tx, task.DocumentID)
 		if err != nil {
 			return err
 		}
 		task.AttemptID = utility.GenerateUUID()
 		if existing == nil {
-			if _, err = s.ingestionTaskDAO.Create(tx, task); err != nil {
+			if _, err = s.ingestionTaskDAO.Create(ctx, tx, task); err != nil {
 				return err
 			}
 		} else {
 			if existing.DatasetID != task.DatasetID || existing.UserID != task.UserID {
 				return common.ErrTaskNotFound
 			}
-			if err = s.transition(tx, existing, common.IngestionTaskCreated); err != nil {
+			if err = s.transition(ctx, tx, existing, common.IngestionTaskCreated); err != nil {
 				return err
 			}
 			task.ID = existing.ID
-			if err = tx.Model(existing).Updates(map[string]any{"schema": task.Schema, "component_total": 0, "attempt_id": task.AttemptID}).Error; err != nil {
+			if err = tx.WithContext(ctx).Model(existing).Updates(map[string]any{"schema": task.Schema, "component_total": 0, "attempt_id": task.AttemptID}).Error; err != nil {
 				return err
 			}
 		}
@@ -445,19 +445,21 @@ func (s *IngestionTaskService) enqueueTask(taskID, datasetID, attemptID string) 
 	})
 }
 
-func (s *IngestionTaskService) UpdateComponentTotal(taskID, attemptID string, total int) error {
-	return s.ingestionTaskDAO.UpdateComponentTotal(taskID, attemptID, total)
+func (s *IngestionTaskService) UpdateComponentTotal(ctx context.Context, taskID, attemptID string, total int) error {
+	return s.ingestionTaskDAO.UpdateComponentTotal(ctx, dao.DB, taskID, attemptID, total)
 }
-func (s *IngestionTaskService) RecordComponentProgress(taskID, docID, attemptID string, total, index int, component string, phase int, msg string) error {
-	if err := s.ingestionTaskLogDAO.Create(&entity.IngestionTaskLog{
-		TaskID: taskID, AttemptID: attemptID, Checkpoint: entity.JSONMap{}, ComponentIndex: index, Phase: phase, Component: component, Message: msg,
-	}); err != nil {
-		return err
-	}
-	if docID == "" || total <= 0 {
-		return nil
-	}
-	return s.ingestionTaskLogDAO.MirrorProgress(taskID, docID, attemptID, total, msg)
+func (s *IngestionTaskService) RecordComponentProgress(ctx context.Context, taskID, docID, attemptID string, total, index int, component string, phase int, msg string) error {
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.ingestionTaskLogDAO.Create(ctx, tx, &entity.IngestionTaskLog{
+			TaskID: taskID, AttemptID: attemptID, Checkpoint: entity.JSONMap{}, ComponentIndex: index, Phase: phase, Component: component, Message: msg,
+		}); err != nil {
+			return err
+		}
+		if docID == "" || total <= 0 {
+			return nil
+		}
+		return s.ingestionTaskLogDAO.MirrorProgress(ctx, tx, taskID, docID, attemptID, total, msg)
+	})
 }
 
 // CancelRequested only observes the original attempt. A replacement or

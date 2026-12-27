@@ -62,7 +62,7 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 	if db := server.GetConfig().Database; db.Database != "multirag_afterf9_i_20261025" || db.Host != "127.0.0.1" {
 		t.Fatal("unowned database")
 	}
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("scratch database initialization failed", err)
 	}
 	pool, err := dao.DB.DB()
@@ -457,7 +457,7 @@ func TestAfterF9ProvidersHTTPCLIAndSQL(t *testing.T) {
 					// The public diagnostic chat route exposes thinking/stream, not numeric
 					// generation fields. Exercise numeric zeros through its real SQL-bound facade.
 					zero := 0.0
-					_, code, err := svc.ChatToModelWithMessages(p.name, instance, p.chat, "afterf9-i-owner", []models.Message{{Role: "user", Content: "zero-options"}}, &models.APIConfig{Context: t.Context()}, &models.ChatConfig{Temperature: &zero, TopP: &zero}, nil)
+					_, code, err := svc.ChatToModelWithMessages(t.Context(), p.name, instance, p.chat, "afterf9-i-owner", []models.Message{{Role: "user", Content: "zero-options"}}, &models.APIConfig{Context: t.Context()}, &models.ChatConfig{Temperature: &zero, TopP: &zero}, nil)
 					if err != nil || code != common.CodeSuccess {
 						t.Fatal("SQL-bound zero generation failed", err)
 					}

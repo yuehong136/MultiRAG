@@ -552,7 +552,9 @@ OpenAI 的新版 SDK 和 Agents SDK 默认用 Responses API，Codex 只说这个
   | `OpenAI-API-Compatible`、`LocalAI`、`SILICONFLOW`、`FuturMix` | 登记的地址后补 `/rerank`（已以它结尾则不补）；后两家留空时用公开地址 |
   | `Xinference` | 去掉末尾的 `/rerank`、补上版本段，再补 `/rerank` |
   | `VLLM` | 登记的地址后加 `/rerank`：驱动把地址交给 Cohere 客户端，客户端把它当作带版本的根地址（契约测试用本地服务实测得到） |
-  | `NovitaAI`、`GiteeAI`、`302.AI`、`Jiekou.AI` | 登记的地址本身就是请求地址；留空时用该厂商的公开重排序地址 |
+  | `PPIO` | 在登记根地址后补一次 `/rerank`，默认根地址为 `https://api.ppinfra.com/v3/openai` |
+  | `NovitaAI` | 登记地址以 `/openai` 或 `/v1` 结尾时补 `/rerank`，其余地址原样使用。留空时用公开重排序地址 |
+  | `GiteeAI`、`302.AI`、`Jiekou.AI` | 登记的地址本身就是请求地址；留空时用该厂商的公开重排序地址 |
   | `Tongyi-Qianwen` | DashScope 原生的 `…/api/v1/services/rerank/text-rerank/text-rerank`，主机的换算与驱动一致 |
 
   `LM-Studio` 的重排序驱动是空实现，不收录。其余厂商没有重排序驱动。

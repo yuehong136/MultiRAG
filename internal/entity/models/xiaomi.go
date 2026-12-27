@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"strings"
@@ -60,11 +61,11 @@ func xiaomiChatBody(name string, messages []Message, config *ChatConfig, stream 
 
 // This catalog has no model discovery endpoint. A successful chat does not
 // establish support for discovery or other model capabilities.
-func (m *XiaomiModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
+func (m *XiaomiModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
 	return nil, fmt.Errorf("%w: xiaomi model discovery", ErrUnsupportedCapability)
 }
 
-func (m *XiaomiModel) CheckConnection(api *APIConfig) error {
+func (m *XiaomiModel) CheckConnection(ctx context.Context, api *APIConfig) error {
 	return fmt.Errorf("%w: xiaomi connection check", ErrUnsupportedCapability)
 }
 

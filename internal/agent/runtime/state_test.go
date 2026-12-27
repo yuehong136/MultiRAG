@@ -315,3 +315,34 @@ func TestCanvasStateHistoryWithoutMarkerKeepsLastQuestion(t *testing.T) {
 		t.Fatal("mutated shared history")
 	}
 }
+
+func TestResumeRestoresProgressWithoutChangingAgentOrSession(t *testing.T) {
+	for _, raw := range []string{`{"run_id":"older","task_id":"old-canvas","outputs":{"begin":{"input":"saved"}}}`, `{"run_id":"other","session_id":"different","sys":{"agent_id":"not-mine","session_id":"wrong","user_id":"forged"},"outputs":{"begin":{"input":"saved"}}}`} {
+		var saved CanvasState
+		if err := json.Unmarshal([]byte(raw), &saved); err != nil {
+			t.Fatal(err)
+		}
+		state := NewCanvasState("attempt", "session")
+		state.SetSys("agent_id", "canvas")
+		state.SetSys("session_id", "session")
+		state.SetSys("user_id", "actor")
+		if err := state.RestoreCheckpoint(&saved); err != nil {
+			t.Fatal(err)
+		}
+		state.SetSys("session_id", "spoof")
+		if state.SessionID != "session" || state.RunID != "attempt" || state.GetSys("session_id") != "session" || state.GetSys("agent_id") != "canvas" || state.GetSys("user_id") != "actor" {
+			t.Fatal("checkpoint replaced authorized identity")
+		}
+		if got, _ := state.GetVar("begin@input"); got != "saved" {
+			t.Fatal(got)
+		}
+		b, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snapshot map[string]any
+		if err := json.Unmarshal(b, &snapshot); err != nil || snapshot["session_id"] != "session" || snapshot["task_id"] != nil {
+			t.Fatal(string(b), err)
+		}
+	}
+}

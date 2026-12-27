@@ -48,17 +48,17 @@ func TestAstraflowCapabilitiesHTTP(t *testing.T) {
 	name := "text-embedding-3-large"
 	bound := NewEmbeddingModel(driver, &name, api)
 	bound.EmbeddingConfig = &EmbeddingConfig{Dimension: 2}
-	vectors, err := bound.Embed([]string{"one", "two"})
+	vectors, err := bound.Embed(t.Context(), []string{"one", "two"})
 	if err != nil || !reflect.DeepEqual(vectors, []EmbeddingData{{Index: 0, Embedding: []float64{0, 1}}, {Index: 1, Embedding: []float64{2, 3}}}) {
 		t.Fatal(vectors, err)
 	}
 	name = "bge-reranker-v2-m3"
-	scores, err := NewRerankModel(driver, &name, api).Rerank("query", []string{"one", "two"})
+	scores, err := NewRerankModel(driver, &name, api).Rerank(t.Context(), "query", []string{"one", "two"})
 	if err != nil || !reflect.DeepEqual(scores, []float64{0, 0.7}) {
 		t.Fatal(scores, err)
 	}
 	name = "IndexTeam/IndexTTS-2"
-	speech, err := driver.AudioSpeech(&name, "hello", api, &TTSConfig{Format: "wav"}, nil)
+	speech, err := driver.AudioSpeech(t.Context(), &name, "hello", api, &TTSConfig{Format: "wav"}, nil)
 	if err != nil || !reflect.DeepEqual(speech.Audio, []byte{0, 255, 1, 2}) {
 		t.Fatal(speech, err)
 	}

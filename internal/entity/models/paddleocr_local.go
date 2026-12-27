@@ -2,6 +2,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -24,7 +25,9 @@ func NewPaddleOCRLocalModel(urls map[string]string, suffix URLSuffix) *PaddleOCR
 }
 func (p *PaddleOCRLocalModel) Name() string { return "paddleocr_local" }
 
-func (p *PaddleOCRLocalModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+func (p *PaddleOCRLocalModel) OCRFile(ctx context.Context, name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+	api = api.withContext(ctx)
+
 	if err := ocrInputBody(name, content, ""); err != nil {
 		return nil, err
 	}
@@ -32,7 +35,7 @@ func (p *PaddleOCRLocalModel) OCRFile(name *string, content []byte, api *APIConf
 	if bytes.HasPrefix(content, []byte("%PDF")) {
 		typ = 0
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	body := map[string]any{"file": base64.StdEncoding.EncodeToString(content), "fileType": typ}
 	if config != nil && strings.TrimSpace(config.Algorithm) != "" {

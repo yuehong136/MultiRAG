@@ -18,6 +18,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -47,15 +48,30 @@ func (m *SiliconFlowModel) Name() string {
 	return "SILICONFLOW"
 }
 
-func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
-	defer func() { reportReply(modelUsage, reply, callErr) }()
-	apiConfig, cancelCall := modelCallConfig(apiConfig)
+func siliconFlowChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]any, error) {
+	body, err := boundChatBody(name, messages, config, stream)
+	if err != nil {
+		return nil, err
+	}
+	if stream {
+		body["stream_options"] = map[string]bool{"include_usage": true}
+	}
+	if config != nil && config.Thinking != nil {
+		body["enable_thinking"] = *config.Thinking
+	} else if strings.Contains(strings.ToLower(name), "qwen3") {
+		body["enable_thinking"] = false
+	}
+	return body, nil
+}
+
+func (m *SiliconFlowModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	apiConfig = apiConfig.withContext(ctx)
+
+	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
+	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
 	defer cancelCall()
 	if strings.TrimSpace(modelName) == "" {
 		return nil, fmt.Errorf("model is required")
-	}
-	if err := ValidateMessages(messages); err != nil {
-		return nil, err
 	}
 	if apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
 		return nil, fmt.Errorf("API key is nil")
@@ -76,35 +92,10 @@ func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message
 		url = joinModelURL(baseURL, m.URLSuffix.AsyncChat)
 	}
 
-	// Build request body
-	reqBody := map[string]interface{}{
-		"model":    modelName,
-		"messages": messages,
-		"stream":   false,
+	reqBody, err := siliconFlowChatBody(modelName, messages, chatModelConfig, false)
+	if err != nil {
+		return nil, err
 	}
-
-	if chatModelConfig.MaxTokens != nil {
-		reqBody["max_tokens"] = *chatModelConfig.MaxTokens
-	}
-
-	if chatModelConfig.Temperature != nil {
-		reqBody["temperature"] = *chatModelConfig.Temperature
-	}
-
-	if chatModelConfig.TopP != nil {
-		reqBody["top_p"] = *chatModelConfig.TopP
-	}
-
-	if chatModelConfig.Stop != nil {
-		reqBody["stop"] = *chatModelConfig.Stop
-	}
-
-	if chatModelConfig.Thinking != nil {
-		reqBody["enable_thinking"] = *chatModelConfig.Thinking
-	} else if strings.Contains(strings.ToLower(modelName), "qwen3") {
-		reqBody["enable_thinking"] = false
-	}
-
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
@@ -127,7 +118,10 @@ func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
-	response, err := decodeLegacyChatResponse(resp.Body)
+	if chatModelConfig.Tools != nil {
+		return decodeBoundToolResponse(resp.Body, apiConfig)
+	}
+	response, err := decodeLegacyChatWithTools(resp.Body, false)
 	if ctxErr := requestContext(apiConfig).Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -142,22 +136,26 @@ func (m *SiliconFlowModel) ChatWithMessages(modelName string, messages []Message
 	if answer == nil || strings.TrimSpace(*answer) == "" {
 		return nil, fmt.Errorf("model chat response has no text answer")
 	}
-	return &ChatResponse{Answer: answer, ReasoningContent: thinking}, nil
+	response.Answer, response.ReasoningContent = answer, thinking
+	return response, nil
 }
 
-// ChatWithMessages sends multiple messages with roles and returns response
+func (m *SiliconFlowModel) ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (err error) {
+	apiConfig = apiConfig.withContext(ctx)
 
-func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	apiConfig, cancelCall := modelStreamConfig(apiConfig)
+	results := resetToolStream(chatModelConfig, modelUsage)
+	defer func() {
+		if err != nil {
+			resetToolStream(results, modelUsage)
+		}
+	}()
+	apiConfig, cancelCall := modelStreamConfig(ctx, apiConfig)
 	defer cancelCall()
 	if sender == nil || apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
 		return fmt.Errorf("message or API key is nil")
 	}
 	if strings.TrimSpace(modelName) == "" {
 		return fmt.Errorf("model is required")
-	}
-	if err := ValidateMessages(messages); err != nil {
-		return err
 	}
 	chatModelConfig = normalizeChatConfig(chatModelConfig)
 	baseURL, err := resolveModelBaseURL(m.BaseURL, apiConfig.Region)
@@ -169,39 +167,10 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []M
 	}
 	url := joinModelURL(baseURL, m.URLSuffix.Chat)
 
-	// Build request body with streaming enabled
-	reqBody := map[string]interface{}{
-		"model":    modelName,
-		"messages": messages,
-		"stream":   true,
+	reqBody, err := siliconFlowChatBody(modelName, messages, chatModelConfig, true)
+	if err != nil {
+		return err
 	}
-
-	if chatModelConfig.MaxTokens != nil {
-		reqBody["max_tokens"] = *chatModelConfig.MaxTokens
-	}
-
-	if chatModelConfig.Temperature != nil {
-		reqBody["temperature"] = *chatModelConfig.Temperature
-	}
-
-	if chatModelConfig.DoSample != nil {
-		reqBody["do_sample"] = *chatModelConfig.DoSample
-	}
-
-	if chatModelConfig.TopP != nil {
-		reqBody["top_p"] = *chatModelConfig.TopP
-	}
-
-	if chatModelConfig.Stop != nil {
-		reqBody["stop"] = *chatModelConfig.Stop
-	}
-
-	if chatModelConfig.Thinking != nil {
-		reqBody["enable_thinking"] = *chatModelConfig.Thinking
-	} else if strings.Contains(strings.ToLower(modelName), "qwen3") {
-		reqBody["enable_thinking"] = false
-	}
-
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
 		return fmt.Errorf("failed to marshal request: %w", err)
@@ -225,15 +194,19 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(modelName string, messages []M
 		return fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
 
-	return readLegacyChatStream(resp.Body, apiConfig, false, chatModelConfig, modelUsage, sender)
+	return readLegacyChatWithTools(resp.Body, apiConfig, false, sender, results, modelUsage)
 }
 
 // Embed returns indexed embeddings for a list of texts
-func (m *SiliconFlowModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
-	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig)
+func (m *SiliconFlowModel) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	apiConfig = apiConfig.withContext(ctx)
+
+	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig, embeddingHTTPOptions{usage: modelUsage})
 }
 
-func (m *SiliconFlowModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, error) {
+func (m *SiliconFlowModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	if apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
 		return nil, fmt.Errorf("siliconflow: model discovery API key is required")
 	}
@@ -251,7 +224,9 @@ type siliconFlowBalanceResponse struct {
 	Error json.RawMessage `json:"error"`
 }
 
-func (m *SiliconFlowModel) Balance(apiConfig *APIConfig) (map[string]interface{}, error) {
+func (m *SiliconFlowModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	var result siliconFlowBalanceResponse
 	if err := decodeBalanceHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Balance, apiConfig, &result); err != nil {
 		return nil, fmt.Errorf("siliconflow: %w", err)
@@ -270,14 +245,18 @@ func (m *SiliconFlowModel) Balance(apiConfig *APIConfig) (map[string]interface{}
 	return map[string]interface{}{"balance": amount, "currency": "CNY"}, nil
 }
 
-func (m *SiliconFlowModel) CheckConnection(apiConfig *APIConfig) error {
-	_, err := m.ListModels(apiConfig)
+func (m *SiliconFlowModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
+	apiConfig = apiConfig.withContext(ctx)
+
+	_, err := m.ListModels(ctx, apiConfig)
 	if err != nil {
 		return err
 	}
 	return nil
 }
 
-func (m *SiliconFlowModel) Rerank(name *string, query string, texts []string, config *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
-	return rerankHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Rerank, name, query, texts, config, rerankConfig, map[string]any{"max_chunks_per_doc": 1024, "overlap_tokens": 80})
+func (m *SiliconFlowModel) Rerank(ctx context.Context, name *string, query string, texts []string, config *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	config = config.withContext(ctx)
+
+	return rerankHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Rerank, name, query, texts, config, rerankConfig, map[string]any{"max_chunks_per_doc": 1024, "overlap_tokens": 80}, rerankHTTPOptions{usage: modelUsage, metaTokens: true})
 }

@@ -33,7 +33,7 @@ func TestOllamaInstanceLiveHTTPAndSQL(t *testing.T) {
 	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_provider_instances_") {
 		t.Fatal("requires owned scratch")
 	}
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("initialize scratch failed")
 	}
 	pool, err := dao.DB.DB()
@@ -49,7 +49,7 @@ func TestOllamaInstanceLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := service.NewModelProviderService()
-	if code, err := svc.AddModelProvider("ollama", "ollama-owner"); err != nil || code != common.CodeSuccess {
+	if code, err := svc.AddModelProvider(t.Context(), "ollama", "ollama-owner"); err != nil || code != common.CodeSuccess {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
@@ -71,24 +71,24 @@ func TestOllamaInstanceLiveHTTPAndSQL(t *testing.T) {
 		if i == 1 {
 			key = "optional-key"
 		}
-		if code, err := svc.CreateProviderInstance("ollama", instance, key, "ollama-owner", "", fixture.URL); err != nil || code != common.CodeSuccess {
+		if code, err := svc.CreateProviderInstance(t.Context(), "ollama", instance, key, "ollama-owner", "", fixture.URL); err != nil || code != common.CodeSuccess {
 			t.Fatal(err)
 		}
-		if code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "ollama", InstanceName: instance, ModelName: "qwen3", ModelType: "chat", MaxTokens: 2048}, "ollama-owner"); err != nil || code != common.CodeSuccess {
+		if code, err := svc.AddCustomModel(t.Context(), &service.ModelRequest{ProviderName: "ollama", InstanceName: instance, ModelName: "qwen3", ModelType: "chat", MaxTokens: 2048}, "ollama-owner"); err != nil || code != common.CodeSuccess {
 			t.Fatal(err)
 		}
 		if names, err := svc.ListSupportedModels(t.Context(), "ollama", instance, "ollama-owner"); err != nil || (len(names) != 1 || names[0]["name"] != "qwen3") {
 			t.Fatal(names, err)
 		}
-		if _, err := svc.CheckProviderConnection("ollama", instance, "ollama-owner"); err != nil {
+		if _, _, err := svc.CheckInstanceConnection(t.Context(), "ollama", instance, "ollama-owner", "", service.CheckConnectionRequest{ConnectionOnly: true}); err != nil {
 			t.Fatal(err)
 		}
-		response, code, err := svc.ChatToModelWithMessages("ollama", instance, "qwen3", "ollama-owner", []models.Message{{Role: "user", Content: "question"}}, nil, nil, nil)
+		response, code, err := svc.ChatToModelWithMessages(t.Context(), "ollama", instance, "qwen3", "ollama-owner", []models.Message{{Role: "user", Content: "question"}}, nil, nil, nil)
 		if err != nil || code != common.CodeSuccess || *response.Answer != fmt.Sprintf("answer-%d", i) {
 			t.Fatal(response, err)
 		}
 		var frames []string
-		code, err = svc.ChatToModelStreamWithSender("ollama", instance, "qwen3", "ollama-owner", []models.Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(c, r *string) error {
+		code, err = svc.ChatToModelStreamWithSender(t.Context(), "ollama", instance, "qwen3", "ollama-owner", []models.Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(c, r *string) error {
 			if c != nil {
 				frames = append(frames, *c)
 			}

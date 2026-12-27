@@ -8,6 +8,7 @@ facade（``sqlalchemy.orm.Session``），"AsyncSession 直递同步 service" 的
 """
 
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -201,12 +202,15 @@ def test_system_restful_token_list_backfills_missing_beta(client: TestClient, mo
     def _query_tokens(cls: type[APITokenService], s: Session, **kwargs: Any) -> list[Obj]:
         sessions.append(s)
         assert kwargs == {"tenant_id": "tenant-1"}
-        return [Obj(token="tok-1", beta="", name="old", description=None)]
+        return [Obj(token="tok-1", beta=updates[0]["beta"] if updates else "", source=None, name="old", description=None, update_time=200 if updates else 100)]
 
     updates: list[dict] = []
 
     def _filter_update(cls: type[APITokenService], s: Session, filters: list[Any], payload: dict[str, Any]) -> int:
         sessions.append(s)
+        assert filters[0].right.value == "tenant-1"
+        assert filters[1].right.value == "tok-1"
+        assert set(payload) == {"beta"}
         updates.append(dict(payload))
         return 1
 
@@ -220,7 +224,8 @@ def test_system_restful_token_list_backfills_missing_beta(client: TestClient, mo
     assert body["retcode"] == 0
     assert len(body["data"]) == 1
     assert len(body["data"][0]["beta"]) == 32  # 缺失 beta 的旧记录回填
-    assert updates[0]["token"] == "tok-1"
+    assert len(updates) == 1
+    assert body["data"][0]["update_time"] == 200
     assert updates[0]["beta"] == body["data"][0]["beta"]
     _assert_sync_facade(sessions)
 
@@ -234,7 +239,7 @@ def test_system_restful_token_create_allows_empty_body_default_name(client: Test
     def _save(cls: type[APITokenService], s: Session, **kwargs: Any) -> Obj:
         sessions.append(s)
         saved.append(kwargs)
-        return Obj(**kwargs)
+        return Obj(**kwargs, id="internal", create_time=100, create_date=datetime(2026, 1, 1), update_time=200, update_date=datetime(2026, 1, 2))
 
     monkeypatch.setattr(APITokenService, "save", classmethod(_save))
 
@@ -247,6 +252,10 @@ def test_system_restful_token_create_allows_empty_body_default_name(client: Test
     assert body["data"]["tenant_id"] == "tenant-1"
     assert body["data"]["token"].startswith("multirag-")
     assert len(body["data"]["beta"]) == 32
+    assert "id" not in body["data"]
+    assert body["data"]["create_time"] == 100 and body["data"]["update_time"] == 200
+    assert body["data"]["create_date"] == "2026-01-01T00:00:00"
+    assert body["data"]["update_date"] == "2026-01-02T00:00:00"
     assert saved[0]["name"] == "API Token"
     assert saved[0]["description"] is None
     _assert_sync_facade(sessions)
@@ -260,7 +269,7 @@ def test_system_restful_token_create_body_contract(client, monkeypatch):
     def _save(cls, s, **kwargs):
         sessions.append(s)
         saved.append(kwargs)
-        return Obj(**kwargs)
+        return Obj(**kwargs, id="internal", create_time=100, create_date=datetime(2026, 1, 1), update_time=200, update_date=datetime(2026, 1, 2))
 
     monkeypatch.setattr(APITokenService, "save", classmethod(_save))
 

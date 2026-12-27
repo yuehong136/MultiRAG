@@ -16,6 +16,7 @@ from core.utils.task_runtime import (
     TASK_RUNTIME_TTL,
     TaskBinding,
     read_binding,
+    read_session_runtime,
     register_runtime,
     request_runtime_cancel,
     restore_runtime,
@@ -46,16 +47,18 @@ async def require_canvas(db: AsyncSession, resource_id: str, tenant_id: str, pri
         await require_membership(db, tenant_id, principal_id)
 
 
-async def bind_canvas_task(db: AsyncSession, task_id: str, principal_id: str, resource_id: str, kind: Literal["agent", "dataflow"] = "agent") -> None:
+async def bind_canvas_task(db: AsyncSession, task_id: str, principal_id: str, resource_id: str, kind: Literal["agent", "dataflow"] = "agent", *, session_id: str | None = None) -> None:
     # Read the resource owner from SQL, never from DSL/runtime user_id.
     tenant_id = await db.scalar(select(UserCanvas.user_id).where(UserCanvas.id == resource_id))
     if tenant_id is None:
         raise PermissionError("Task resource is unavailable.")
     await require_canvas(db, resource_id, tenant_id, principal_id)
-    await asyncio.to_thread(register_runtime, task_id, principal_id, tenant_id, resource_id, kind)
+    await asyncio.to_thread(register_runtime, task_id, principal_id, tenant_id, resource_id, kind, session_id=session_id)
 
 
 async def authorize_binding(db: AsyncSession, binding: TaskBinding, principal_id: str) -> None:
+    if binding.get("session_key") and binding["principal_id"] != principal_id:
+        raise PermissionError("No authorization to cancel this task.")
     await require_canvas(db, binding["resource_id"], binding["tenant_id"], principal_id)
 
 
@@ -81,8 +84,13 @@ async def cancel_task(db: AsyncSession, task_id: str, principal_id: str) -> None
         document: Document | None = None
         if task is None:
             if runtime is None:
-                await db.rollback()
-                return
+                # SQL tasks and direct runtime bindings take precedence. Resolve
+                # a session alias only to a server-issued execution attempt.
+                resolved = await asyncio.to_thread(read_session_runtime, task_id)
+                if resolved is None:
+                    await db.rollback()
+                    return
+                task_id, runtime = resolved
             await authorize_binding(db, runtime[1], principal_id)
         elif task.doc_id == "dataflow_x":
             if runtime is None or runtime[1]["kind"] != "dataflow":

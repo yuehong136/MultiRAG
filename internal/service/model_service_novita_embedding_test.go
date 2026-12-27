@@ -61,7 +61,7 @@ func TestNovitaCatalogBoundEmbeddingHTTP(t *testing.T) {
 			}
 			bound := models.NewEmbeddingModel(driver, &name, api)
 			bound.EmbeddingConfig = &models.EmbeddingConfig{Dimension: 2}
-			data, err := bound.Embed([]string{"a", "b"})
+			data, err := bound.Embed(t.Context(), []string{"a", "b"})
 			vectors, decodeErr := models.EmbeddingVectors(data, 2)
 			if err != nil || decodeErr != nil || !reflect.DeepEqual(vectors, [][]float64{{0, 1}, {1, 0}}) {
 				t.Fatal(data, err, decodeErr)

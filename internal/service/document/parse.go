@@ -552,7 +552,7 @@ func (s *DocumentService) Ingest(ctx context.Context, userID string, req *Ingest
 	byKB := map[string][]string{}
 	for start := 0; start < len(ids); start += DocumentDeletePageSize {
 		page := ids[start:min(start+DocumentDeletePageSize, len(ids))]
-		docs, err := s.documentDAO.GetByIDs(ctx, page)
+		docs, err := s.documentDAO.GetByIDs(ctx, s.db, page)
 		if err != nil {
 			return common.CodeServerError, errors.New("Document lookup unavailable")
 		}
@@ -666,6 +666,11 @@ func BuiltinDocumentDSL(doc *entity.Document) (map[string]any, error) {
 			params = common.DeepMergeMaps(params, patch)
 			obj["params"] = params
 		}
+		if common.CanonicalParserID(doc.ParserID) == "general" && obj["component_name"] == "TokenChunker" {
+			if delimiters, ok := builtinChildDelimiters(doc.ParserConfig); ok {
+				params["children_delimiters"] = delimiters
+			}
+		}
 		for key, target := range coresvc.BuiltinParserKeys(id, obj["component_name"]) {
 			if v, ok := doc.ParserConfig[key]; ok {
 				params[target] = v
@@ -674,6 +679,41 @@ func BuiltinDocumentDSL(doc *entity.Document) (map[string]any, error) {
 	}
 
 	return dsl, nil
+}
+
+var childDelimiterPattern = regexp.MustCompile("(?s)`([^`]+)`|.")
+var childDelimiterEscapes = strings.NewReplacer("\\\\", "\\", "\\n", "\n", "\\t", "\t", "\\r", "\r")
+
+// Leave node-level overrides intact when no built-in control was specified.
+// Historical documents may store only a delimiter or only the nested form.
+func builtinChildDelimiters(cfg map[string]any) ([]string, bool) {
+	nested, _ := cfg["parent_child"].(map[string]any)
+	enabled, hasFlag := nested["use_parent_child"].(bool)
+	if !hasFlag {
+		enabled, hasFlag = cfg["enable_children"].(bool)
+	}
+	delimiter, hasDelimiter := nested["children_delimiter"].(string)
+	if !hasDelimiter {
+		delimiter, hasDelimiter = cfg["children_delimiter"].(string)
+	}
+	if !hasFlag && !hasDelimiter {
+		return nil, false
+	}
+	if hasFlag && !enabled {
+		return []string{}, true
+	}
+	if !hasDelimiter && enabled {
+		delimiter = "\n"
+	}
+	var parts []string
+	for _, match := range childDelimiterPattern.FindAllStringSubmatch(childDelimiterEscapes.Replace(delimiter), -1) {
+		if match[1] != "" {
+			parts = append(parts, match[1])
+		} else {
+			parts = append(parts, match[0])
+		}
+	}
+	return parts, true
 }
 
 func (p *parsePublication) prepare(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, parseChunks bool) error {
@@ -839,12 +879,12 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 					}
 				}
 			}
-			if err := coresvc.NewIngestionTaskService().CreateForDocuments(tx, publication.ingestion); err != nil {
+			if err := coresvc.NewIngestionTaskService().CreateForDocuments(ctx, tx, publication.ingestion); err != nil {
 				return err
 			}
 		}
 		if len(publication.tasks) > 0 {
-			if err := dao.NewTaskDAO().CreateMany(tx, publication.tasks); err != nil {
+			if err := dao.NewTaskDAO().CreateMany(ctx, tx, publication.tasks); err != nil {
 				return err
 			}
 			// The consumer waits on the dataset commit and rejects missing task IDs.
@@ -909,7 +949,7 @@ func (s *DocumentService) applyDocumentRun(ctx context.Context, userID string, b
 		if op.strictStop || op.parseChunks {
 			return common.CodeDataError, errors.New("Documents not found in dataset")
 		}
-		return common.CodeAuthenticationError, errors.New("No authorization.")
+		return common.CodeAuthenticationError, errors.New("no authorization")
 	case errors.As(err, new(*coresvc.InvalidTaskTransitionError)), errors.As(err, new(*coresvc.TaskStatusConflictError)):
 		return common.CodeConflict, errors.New("Document ingestion task state changed")
 	case errors.Is(err, ErrDocumentStopInactive), errors.Is(err, errDocumentAlreadyRunning):

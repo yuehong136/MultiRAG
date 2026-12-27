@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"multirag/internal/dao"
 	"net/url"
 	"slices"
 	"strings"
@@ -54,6 +55,49 @@ func EncodeProviderInstanceExtra(region, baseURL string) (string, error) {
 	raw, err = json.Marshal(extra)
 	return string(raw), err
 }
+
+// Private proxies are valid overrides, but a known regional endpoint
+// cannot silently transport a key to another of the provider's regions.
+func validHunyuanEndpoint(provider *models.Provider, extra *providerInstanceExtra) bool {
+	if provider == nil || extra == nil {
+		return false
+	}
+	expected := provider.URL[extra.Region]
+	if expected == "" {
+		return false
+	}
+	if extra.BaseURL == "" {
+		return true
+	}
+	target, err := url.Parse(extra.BaseURL)
+	if err != nil {
+		return false
+	}
+	for _, endpoint := range provider.URL {
+		official, err := url.Parse(endpoint)
+		if err == nil && strings.EqualFold(target.Hostname(), official.Hostname()) && endpoint != expected {
+			return false
+		}
+	}
+	return true
+}
+
+// An explicit instance URL, including the official one, takes precedence over
+// operator defaults. Embedding cache identities use the same resolved URL.
+func (extra providerInstanceExtra) endpoint(provider *models.Provider) (string, error) {
+	if provider.Name == models.AIMLAPIProvider {
+		base := models.AIMLAPIEndpoint(extra.BaseURL)
+		if !validDiscoveryURL(base, true) {
+			return "", fmt.Errorf("invalid AIMLAPI endpoint")
+		}
+		return base, nil
+	}
+	if extra.BaseURL != "" {
+		return extra.BaseURL, nil
+	}
+	return provider.URL[extra.Region], nil
+}
+
 func instanceModelDriver(provider *models.Provider, instance *entity.TenantModelInstance, factories ...models.DriverFactory) (models.ModelDriver, *models.APIConfig, error) {
 	if provider == nil || instance == nil {
 		return nil, nil, fmt.Errorf("provider not found")
@@ -65,9 +109,12 @@ func instanceModelDriver(provider *models.Provider, instance *entity.TenantModel
 	if err != nil {
 		return nil, nil, err
 	}
-	baseURL := extra.BaseURL
-	if baseURL == "" {
-		baseURL = provider.URL[extra.Region]
+	if provider.Name == "Tencent Hunyuan" && !validHunyuanEndpoint(provider, extra) {
+		return nil, nil, fmt.Errorf("Hunyuan endpoint conflicts with region")
+	}
+	baseURL, err := extra.endpoint(provider)
+	if err != nil {
+		return nil, nil, err
 	}
 	if strings.TrimSpace(baseURL) == "" && !strings.EqualFold(provider.Name, "Bedrock") {
 		return nil, nil, fmt.Errorf("model base URL is missing")
@@ -123,18 +170,13 @@ func normalizeCustomModelType(raw string) (entity.ModelType, error) {
 var errCustomModelExists = errors.New("model already exists")
 var errProviderInstanceExists = errors.New("provider instance already exists")
 
-// AddCustomModel remains the single-declaration entry used by the CLI consumer.
-func (m *ModelProviderService) AddCustomModel(request *ModelRequest, userID string) (common.ErrorCode, error) {
+// AddCustomModel registers a single model on a provider instance.
+func (m *ModelProviderService) AddCustomModel(ctx context.Context, request *ModelRequest, userID string) (common.ErrorCode, error) {
 	if request == nil {
 		return common.CodeBadRequest, fmt.Errorf("request is required")
 	}
-	_, code, err := m.AddModel(context.Background(), &AddModelRequest{ProviderName: request.ProviderName, InstanceName: request.InstanceName, Models: []ModelRequest{*request}}, userID)
+	_, code, err := m.AddModel(ctx, &AddModelRequest{ProviderName: request.ProviderName, InstanceName: request.InstanceName, Models: []ModelRequest{*request}}, userID)
 	return code, err
-}
-
-func (m *ModelProviderService) instanceModelDefinition(provider *models.Provider, providerID, instanceID, name string) (*models.Model, error) {
-	model, _, err := m.instanceModelDefinitionWithContext(context.Background(), provider, providerID, instanceID, name)
-	return model, err
 }
 
 func (m *ModelProviderService) catalogModelDefinition(provider *models.Provider, name string) (*models.Model, error) {
@@ -151,8 +193,8 @@ func (m *ModelProviderService) catalogModelDefinition(provider *models.Provider,
 	return model, nil
 }
 
-func (m *ModelProviderService) instanceModelDefinitionWithContext(ctx context.Context, provider *models.Provider, providerID, instanceID, name string) (*models.Model, string, error) {
-	stored, err := m.modelDAO.GetModelByProviderIDAndInstanceIDAndModelNameWithContext(ctx, providerID, instanceID, name)
+func (m *ModelProviderService) instanceModelDefinition(ctx context.Context, db *gorm.DB, provider *models.Provider, providerID, instanceID, name string) (*models.Model, string, error) {
+	stored, err := m.modelDAO.GetModelByProviderIDAndInstanceIDAndModelName(ctx, db, providerID, instanceID, name)
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, "", err
@@ -179,9 +221,9 @@ func (m *ModelProviderService) registeredModelDefinition(provider *models.Provid
 	return modelInfoWithTenantExtra(definition, stored)
 }
 
-func (m *ModelProviderService) userInstanceChatModel(providerName, instanceName, modelName, userID string, apiConfig *models.APIConfig, config *models.ChatConfig) (*models.ChatModel, common.ErrorCode, error) {
+func (m *ModelProviderService) userInstanceChatModel(ctx context.Context, providerName, instanceName, modelName, userID string, apiConfig *models.APIConfig, config *models.ChatConfig) (*models.ChatModel, common.ErrorCode, error) {
 	if apiConfig != nil && apiConfig.RegisteredModelID != "" {
-		driver, resolved, code, err := m.userInferenceModel(providerName, instanceName, modelName, userID, entity.ModelTypeChat, apiConfig)
+		driver, resolved, code, err := m.userInferenceModel(ctx, providerName, instanceName, modelName, userID, entity.ModelTypeChat, apiConfig)
 		if err != nil {
 			return nil, code, err
 		}
@@ -197,11 +239,11 @@ func (m *ModelProviderService) userInstanceChatModel(providerName, instanceName,
 		if providerName != "" || instanceName != "" || modelName != "" || *apiConfig.ModelID <= 0 {
 			return nil, common.CodeBadRequest, fmt.Errorf("select a positive model_id exclusively")
 		}
-		tenantID, err := activeOwnedModelTenant(mediaContext(apiConfig), userID)
+		tenantID, err := activeOwnedModelTenant(ctx, userID)
 		if err != nil {
 			return nil, common.CodeNotFound, err
 		}
-		bound, err := m.GetChatModelByIDWithContext(mediaContext(apiConfig), tenantID, fmt.Sprint(*apiConfig.ModelID))
+		bound, err := m.GetChatModelByIDWithContext(ctx, tenantID, fmt.Sprint(*apiConfig.ModelID))
 		if err != nil {
 			return nil, common.CodeNotFound, err
 		}
@@ -220,19 +262,19 @@ func (m *ModelProviderService) userInstanceChatModel(providerName, instanceName,
 			return nil, common.CodeBadRequest, fmt.Errorf("invalid model identifier")
 		}
 	}
-	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRole(ctx, dao.DB, userID, "owner")
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
 	if len(tenants) == 0 {
 		return nil, common.CodeNotFound, fmt.Errorf("user has no tenants")
 	}
-	bound, err := m.GetChatModelWithContext(mediaContext(apiConfig), tenants[0].TenantID, modelName+"@"+instanceName+"@"+providerName)
+	bound, err := m.GetChatModel(ctx, tenants[0].TenantID, modelName+"@"+instanceName+"@"+providerName)
 	if err != nil {
 		return nil, common.CodeDataError, err
 	}
 	if apiConfig != nil {
-		bound.APIConfig.Context = apiConfig.Context
+		bound.APIConfig.Context = ctx
 	}
 	if config != nil {
 		selected := *config
@@ -282,8 +324,8 @@ func normalizeCustomModelTypes(primary string, declared []string) ([]string, err
 }
 
 // PrepareUserChatModel resolves tenant authorization and credentials without provider IO.
-func (m *ModelProviderService) PrepareUserChatModel(provider, instance, name, user string, api *models.APIConfig, config *models.ChatConfig, usage *common.ModelUsage) (*models.ChatModel, common.ErrorCode, error) {
-	bound, code, err := m.userInstanceChatModel(provider, instance, name, user, api, config)
+func (m *ModelProviderService) PrepareUserChatModel(ctx context.Context, provider, instance, name, user string, api *models.APIConfig, config *models.ChatConfig, usage *common.ModelUsage) (*models.ChatModel, common.ErrorCode, error) {
+	bound, code, err := m.userInstanceChatModel(ctx, provider, instance, name, user, api, config)
 	if err == nil && usage != nil {
 		usage.UserID, usage.Type = user, "chat"
 		usage.ModelName = *bound.ModelName

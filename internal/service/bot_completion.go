@@ -24,6 +24,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"multirag/internal/dao"
 	"net/http"
 	"strings"
 	"time"
@@ -142,7 +143,14 @@ func WriteChatbotRunEvent(w http.ResponseWriter, ev AgentRunEvent) error {
 		}
 		// Both chat surfaces recognize cancellation from the public error envelope.
 		// Never expose the provider error or the private workflow data.
-		return writeSSEJSON(w, map[string]any{"event": "error", "session_id": ev.SessionID, "code": 500, "message": message, "data": false})
+		frame := map[string]any{"event": "error", "session_id": ev.SessionID, "code": 500, "message": message, "data": false}
+		if ev.SessionID != "" {
+			frame["task_id"] = ev.SessionID
+		}
+		if ev.RunID != "" {
+			frame["run_id"] = ev.RunID
+		}
+		return writeSSEJSON(w, frame)
 	}
 	if ev.Data == nil {
 		ev.Data = map[string]any{}
@@ -247,7 +255,7 @@ func (s *botStream) receive(frame AnswerFrame) error {
 // Only the final reference frame is published after commit.
 func (s *BotService) ChatbotCompletion(ctx context.Context, tenantID, dialogID string, req ChatbotCompletionRequest, send func(ChatbotSSEFrame) error) (ChatbotSSEFrame, common.ErrorCode, error) {
 	var empty ChatbotSSEFrame
-	dialog, err := s.chatDAO.GetBotDialog(ctx, tenantID, dialogID)
+	dialog, err := s.chatDAO.GetBotDialog(ctx, dao.DB, tenantID, dialogID)
 	if err != nil || dialog == nil || dialog.TenantID != tenantID || tenantID == "" || dialog.Status == nil || *dialog.Status != common.StatusDialogValid {
 		return empty, common.CodeDataError, errors.New("No access to this chatbot.")
 	}
@@ -267,12 +275,12 @@ func (s *BotService) ChatbotCompletion(ctx context.Context, tenantID, dialogID s
 		prologue := stringFromMap(dialog.PromptConfig, "prologue")
 		seed, _ := json.Marshal([]map[string]any{{"role": "assistant", "content": prologue, "created_at": time.Now().Unix()}})
 		session := &entity.API4Conversation{ID: utility.GenerateUUID(), DialogID: dialogID, UserID: tenantID, Source: &source, Message: seed, Reference: json.RawMessage("[]")}
-		if err = s.api4ConversationDAO.Create(ctx, session); err != nil {
+		if err = s.api4ConversationDAO.Create(ctx, dao.DB, session); err != nil {
 			return empty, common.CodeServerError, errors.New("Unable to start chatbot session.")
 		}
 		return ChatbotSSEFrame{Data: prologue, SessionID: session.ID}, common.CodeSuccess, nil
 	}
-	session, err := s.api4ConversationDAO.GetBotSession(ctx, tenantID, dialogID, req.SessionID)
+	session, err := s.api4ConversationDAO.GetBotSession(ctx, dao.DB, tenantID, dialogID, req.SessionID)
 	if err != nil {
 		return empty, common.CodeDataError, errors.New("Session not found.")
 	}
@@ -318,7 +326,7 @@ func (s *BotService) ChatbotCompletion(ctx context.Context, tenantID, dialogID s
 	if visible.state.answer != "" {
 		turn.result.Data = visible.state.answer
 	}
-	if err = s.api4ConversationDAO.AppendBotTurn(ctx, tenantID, dialogID, session.ID, turn.appendTo); err != nil {
+	if err = s.api4ConversationDAO.AppendBotTurn(ctx, dao.DB, tenantID, dialogID, session.ID, turn.appendTo); err != nil {
 		return empty, common.CodeServerError, errors.New("Unable to save chatbot turn.")
 	}
 	if visible.state.answer != "" {

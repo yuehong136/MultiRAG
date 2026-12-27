@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -20,6 +21,69 @@ from tests.support.web_consumer import tsx_runner
 
 def _variable_path(name: str) -> str:
     return "/api/v1/admin/variables/" + quote(base64.b64encode(name.encode()).decode(), safe="")
+
+
+@pytest.fixture
+def settings_seed_engine(bootstrapped_engine: Engine) -> Iterator[Engine]:
+    """Keep this test's complete seed out of other tests' session-scoped tables."""
+    from uuid import uuid4
+
+    from sqlalchemy.schema import CreateSchema, DropSchema
+
+    schema = f"sandbox_seed_{uuid4().hex}"
+    isolated = bootstrapped_engine.execution_options(schema_translate_map={"usr_ai": schema})
+    with isolated.begin() as conn:
+        conn.execute(CreateSchema(schema))
+        SystemSettings.__table__.create(conn)
+    try:
+        yield isolated
+    finally:
+        with isolated.begin() as conn:
+            conn.execute(DropSchema(schema, cascade=True))
+
+
+def test_self_managed_seed_and_runtime_endpoint(settings_seed_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from agent.sandbox.providers.self_managed import SelfManagedProvider
+    from api.db.init_data import init_table
+
+    sessions = sessionmaker(settings_seed_engine, expire_on_commit=False)
+    for name in ("SANDBOX_PROVIDER_TYPE", "SANDBOX_HOST", "SANDBOX_EXECUTOR_MANAGER_PORT", "SANDBOX_EXECUTOR_MANAGER_POOL_SIZE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(client, "SessionLocal", sessions)
+    monkeypatch.setattr(client, "_provider_manager", None)
+    monkeypatch.setattr(client, "_provider_signature", None)
+    checks = Mock(return_value=Mock(status_code=200))
+    monkeypatch.setattr("agent.sandbox.providers.self_managed.requests.get", checks)
+    query = select(SystemSettings).where(SystemSettings.name == "sandbox.self_managed")
+    with sessions.begin() as db:
+        init_table(db)
+    default = "http://sandbox-executor-manager:9385"
+    with sessions() as reader:
+        assert json.loads(reader.scalars(query).one().value)["endpoint"] == default
+    assert SelfManagedProvider.get_config_schema()["endpoint"]["default"] == default
+    provider = client.get_provider_manager().get_provider()
+    assert isinstance(provider, SelfManagedProvider) and provider.endpoint == default
+    checks.assert_called_once_with(default + "/healthz", timeout=5)
+    custom = {"endpoint": "http://owned-manager:9321", "timeout": 9}
+    with sessions.begin() as db:
+        db.scalars(query).one().value = json.dumps(custom)
+    with sessions.begin() as db:
+        init_table(db)
+    with sessions() as reader:
+        assert json.loads(reader.scalars(query).one().value) == custom
+    provider = client.get_provider_manager().get_provider()
+    assert isinstance(provider, SelfManagedProvider) and provider.endpoint == custom["endpoint"] and provider.timeout == 9
+    checks.assert_called_with("http://owned-manager:9321/healthz", timeout=5)
+    monkeypatch.setenv("SANDBOX_HOST", "requested-manager")
+    monkeypatch.setenv("SANDBOX_EXECUTOR_MANAGER_PORT", "9527")
+    provider = client.get_provider_manager().get_provider()
+    assert isinstance(provider, SelfManagedProvider) and provider.endpoint == "http://requested-manager:9527"
+    checks.assert_called_with("http://requested-manager:9527/healthz", timeout=5)
+    assert checks.call_count == 3
+    with sessions() as reader:
+        assert json.loads(reader.scalars(query).one().value) == custom
 
 
 def test_local_provider_uses_committed_settings_with_environment_override(bootstrapped_engine: Engine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -72,7 +136,6 @@ def test_admin_variables_cli_routes_and_committed_sql(bootstrapped_engine: Engin
     import threading
     import time
     import uuid
-    from collections.abc import Iterator
 
     import httpx
     import uvicorn
@@ -354,7 +417,7 @@ def test_admin_sandbox_identity_strict_types_defaults_and_no_denied_effects(
             assert snapshot() == before
             assert not (tmp_path / "forbidden").exists()
     providers = http.get(base + "/providers", headers=headers["admin"]).json()["data"]
-    assert {item["id"] for item in providers} == {"local", "ssh", "self_managed", "aliyun_codeinterpreter", "e2b"}
+    assert {item["id"] for item in providers} == {"local", "ssh", "self_managed", "aliyun_codeinterpreter", "e2b", "tenki"}
     assert next(item for item in providers if item["id"] == "local")["available"] is False
     defaults = http.get(base + "/config", headers=headers["admin"]).json()["data"]
     assert defaults["config"]["endpoint"] == "http://sandbox-executor-manager:9385"
@@ -495,6 +558,85 @@ def test_admin_sandbox_test_failure_always_destroys_and_does_not_write(sandbox_a
         assert list(reader.scalars(select(SystemSettings))) == []
 
 
+def test_tenki_admin_real_login_settings_and_probe(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine], monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from agent.sandbox.providers import tenki
+    from agent.sandbox.result_protocol import RESULT_MARKER_PREFIX
+    from api.db.db_models import User
+    from api.db.services.user_service import UserService
+
+    http, headers, sessions, _ = sandbox_admin_runtime
+    base = "/api/v1/admin/sandbox"
+    for key in os.environ.copy():
+        if key.startswith("TENKI_"):
+            monkeypatch.delenv(key)
+    password = "owned-" + os.urandom(12).hex()
+    with sessions() as writer:
+        user = writer.get(User, "owned-sandbox-admin")
+        user.password = UserService.hash_password(password)
+        email = user.email
+        writer.commit()
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "admin/client"))
+    login = http.post("/api/v1/admin/login", json={"email": email, "password": importlib.import_module("user").encrypt_password(password)})
+    assert login.status_code == 200 and login.json()["code"] == 0
+    admin = {"Authorization": login.headers["Authorization"]}
+
+    def snapshot() -> dict[str, str]:
+        with sessions() as reader:
+            return {row.name: row.value for row in reader.scalars(select(SystemSettings))}
+
+    sdk = MagicMock()
+    monkeypatch.setattr(tenki, "_load_sdk", lambda: sdk)
+    box = sdk.Client.return_value.create.return_value
+    box.fs.list.return_value = []
+    key = "tk_" + os.urandom(10).hex()
+    marker = base64.b64encode(json.dumps({"present": True, "type": "json", "value": {"ok": True}}).encode()).decode()
+    box.exec.return_value = SimpleNamespace(
+        stdout_text="TEST_PASSED\n" + RESULT_MARKER_PREFIX + marker + "\n", stderr_text=key, exit_code=0, timed_out=False, stdout_truncated=False, stderr_truncated=False
+    )
+    payload = {"provider_type": "tenki", "config": {"base_url": "https://testing.invalid", "api_key": key, "allow_outbound": False, "timeout": 8}, "set_active": False}
+    before = snapshot()
+    for denied in ({}, headers["user"]):
+        assert http.get(base + "/providers/tenki/schema", headers=denied).status_code in (401, 403)
+        for action in ("test", "config"):
+            assert http.post(base + "/" + action, headers=denied, json=payload).status_code in (401, 403)
+        assert snapshot() == before
+    sdk.Client.assert_not_called()
+    schema = http.get(base + "/providers/tenki/schema", headers=admin).json()["data"]
+    assert schema["api_key"]["secret"] and schema["allow_outbound"]["default"] is False and "project_id" not in schema
+    response = http.post(base + "/test", headers=admin, json={"provider_type": "tenki", "config": payload["config"]})
+    assert key not in response.text and response.json()["data"]["success"] is True and snapshot() == before
+    assert box.close.call_count == 1 and sdk.Client.call_args.kwargs["base_url"] == "https://testing.invalid"
+    save = http.post(base + "/config", headers=admin, json=payload)
+    assert key not in save.text and save.json()["code"] == 0
+    saved = snapshot()
+    assert saved.get("sandbox.provider_type") == before.get("sandbox.provider_type")
+    stored = json.loads(saved["sandbox.tenki"])
+    assert stored["api_key"] == key and stored["allow_outbound"] is False and stored["timeout"] == 8
+    reopened = http.get(base + "/config?provider_type=tenki", headers=admin)
+    assert key not in reopened.text and reopened.json()["data"]["configured_secrets"] == ["api_key"]
+    for action in ("test", "config"):
+        bad = http.post(base + "/" + action, headers=admin, json={"provider_type": "tenki", "config": {"base_url": "https://changed.invalid"}})
+        assert bad.json()["code"] != 0 and snapshot() == saved
+    assert sdk.Client.call_count == 1
+    updated = {"provider_type": "tenki", "config": {"base_url": stored["base_url"], "timeout": 12}}
+    box.exec.side_effect = ValueError("untrusted " + key)
+    failed = http.post(base + "/test", headers=admin, json=updated)
+    assert failed.json()["code"] != 0 and key not in failed.text and snapshot() == saved and box.close.call_count == 2
+    box.exec.side_effect = None
+    activate = http.post(base + "/config", headers=admin, json=updated)
+    assert activate.json()["code"] == 0 and key not in activate.text
+    actual = snapshot()
+    assert actual["sandbox.provider_type"] == "tenki"
+    assert json.loads(actual["sandbox.tenki"])["api_key"] == key
+    assert client.execute_code("def main(): return True").metadata["result_value"] == {"ok": True}
+    assert box.close.call_count == 3 and sdk.Client.call_args.kwargs["auth_token"] == key
+    assert snapshot() == actual
+
+
 @pytest.mark.external_consumer
 def test_actual_web_sandbox_admin_client(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import socket
@@ -597,3 +739,56 @@ def test_admin_service_list_and_details_share_public_ids(sandbox_admin_runtime: 
             detail = http.get(f"{path}/{row['id']}", headers=headers["admin"])
             assert detail.json()["data"]["name"] == row["name"] and "hidden" not in detail.text
         serving.result()
+
+
+def test_admin_storage_inventory_tracks_active_backend(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.utils import health_utils
+
+    http, headers, _, _ = sandbox_admin_runtime
+    config = sys.modules["config"]
+    inventory = {
+        "minio": {"host": "minio:9000", "user": "hidden", "password": "hidden"},
+        "s3": {"endpoint_url": "https://[::1]:9443", "access_key": "hidden", "bucket": "hidden", "session_token": "hidden"},
+        "redis": {"host": "localhost:6379", "password": "hidden"},
+    }
+    monkeypatch.setattr(config, "read_config", lambda _: inventory)
+    monkeypatch.setattr(config.SERVICE_CONFIGS, "configs", config.load_configurations("scratch"))
+    calls = []
+
+    def observe(tag: str) -> dict[str, str]:
+        calls.append(tag)
+        return {"status": "alive"}
+
+    monkeypatch.setattr(health_utils, "check_minio_alive", lambda: observe("minio"))
+    monkeypatch.setattr(health_utils, "get_redis_info", lambda: {"status": "alive"})
+
+    def read_only() -> tuple[bool, dict[str, str]]:
+        observe("s3")
+        return True, {"elapsed": "2.0", "health": "hidden"}
+
+    monkeypatch.setattr(health_utils, "check_storage", read_only)
+    root = "/api/v1/admin"
+    for denied in ({}, headers["user"]):
+        for url in ("services", "service_types/file_store", "services/0"):
+            assert http.get(f"{root}/{url}", headers=denied).status_code in {401, 403}
+    assert not calls
+    for mode, expected in (("AWS_S3", "s3"), ("MINIO", "minio"), ("OSS", None)):
+        monkeypatch.setenv("STORAGE_IMPL", mode)
+        calls.clear()
+        listing = http.get(root + "/services", headers=headers["admin"])
+        typed = http.get(root + "/service_types/file_store", headers=headers["admin"])
+        rows = listing.json()["data"]
+        assert "hidden" not in listing.text + typed.text
+        assert [(r["id"], r["name"]) for r in rows] == ([(0, expected), (1, "redis")] if expected else [(0, "redis")])
+        assert len(typed.json()["data"]) == int(bool(expected))
+        if expected:
+            (named,) = typed.json()["data"]
+            assert (named["id"], named["name"]) == (0, expected)
+            detail = http.get(root + "/services/0", headers=headers["admin"])
+            assert "hidden" not in detail.text
+            value = detail.json()["data"]
+            assert (value["id"], value["name"], value["status"], value["extra"]["store_type"]) == (0, expected, "alive", expected)
+            if expected == "s3":
+                assert (value["host"], value["port"]) == ("::1", 9443)
+        assert http.get(f"{root}/services/{len(rows)}", headers=headers["admin"]).json()["code"] != 0
+        assert calls == ([expected, expected] if expected else [])

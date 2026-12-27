@@ -85,6 +85,7 @@
                             "vlm": {}
                         },
                         "pdf": {
+                            "remove_toc": true,
                             "flatten_media_to_text": false,
                             "output_format": "json",
                             "parse_method": "DeepDOC",
@@ -207,6 +208,7 @@
                             }
                         },
                         "auto_keywords": 0,
+                        "auto_tags": 0,
                         "auto_questions": 0,
                         "llm_id": ""
                     }
@@ -293,6 +295,7 @@
                             "setups": [
                                 {
                                     "fileFormat": "pdf",
+                                    "remove_toc": true,
                                     "flatten_media_to_text": false,
                                     "output_format": "json",
                                     "parse_method": "DeepDOC",
@@ -485,6 +488,7 @@
                                 }
                             },
                             "auto_keywords": 0,
+                            "auto_tags": 0,
                             "auto_questions": 0,
                             "llm_id": ""
                         }

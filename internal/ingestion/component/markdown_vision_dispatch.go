@@ -22,7 +22,7 @@
 // Unlike the DOCX vision path (which processes a separate figures
 // array), markdown vision iterates over the JSON items produced by
 // MarkdownParser.ParseWithResult and enhances items whose
-// doc_type_kwd == "image" and whose "image" field contains a
+// doc_type_kwd == "image" or "table" and whose "image" field contains a
 // base64-encoded image.
 
 package component
@@ -32,6 +32,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	"gorm.io/gorm"
 
 	"multirag/internal/entity"
 	"multirag/internal/utility"
@@ -51,9 +53,9 @@ var (
 //  2. enhance_media_sections_with_vision (parser.py:1054)
 //
 // The function is called AFTER dispatchParse so the normal parse
-// path produces JSON items with doc_type_kwd == "image" and an
+// path produces JSON items with doc_type_kwd == "image" or "table" and an
 // "image" base64 field. It returns (result, handled, error).
-func maybeDispatchMarkdownVision(ctx context.Context,
+func maybeDispatchMarkdownVision(ctx context.Context, db *gorm.DB,
 	fileType utility.FileType,
 	dispatched parserDispatchResult,
 	inputs map[string]any,
@@ -77,11 +79,11 @@ func maybeDispatchMarkdownVision(ctx context.Context,
 	var images []imgItem
 	for i, item := range dispatched.JSON {
 		kd, _ := item["doc_type_kwd"].(string)
-		if kd != "image" {
+		if kd != "image" && kd != "table" {
 			continue
 		}
 		img, _ := item["image"].(string)
-		if img == "" {
+		if strings.TrimSpace(img) == "" {
 			continue
 		}
 		text, _ := item["text"].(string)
@@ -97,7 +99,7 @@ func maybeDispatchMarkdownVision(ctx context.Context,
 	}
 
 	// Resolve the tenant's IMAGE2TEXT model.
-	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, tenantID, entity.ModelTypeImage2Text)
+	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
 	if err != nil {
 		// Model not available — skip vision enhancement silently,
 		// matching Python's try/except pass behaviour.
@@ -123,7 +125,12 @@ func maybeDispatchMarkdownVision(ctx context.Context,
 			}
 
 			messages := buildVisionMessages(prompt, item.imageB64)
-			resp, err := visionChatInvoker(driver, modelName, messages, apiConfig)
+			if ctx.Err() != nil {
+				return
+			}
+			cfg := *apiConfig
+			cfg.Context = ctx
+			resp, err := visionChatInvoker(ctx, driver, modelName, messages, &cfg)
 			if err != nil {
 				return
 			}
@@ -131,6 +138,9 @@ func maybeDispatchMarkdownVision(ctx context.Context,
 		}(i, img)
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return dispatched, false, err
+	}
 
 	// Append vision descriptions to each image item's text field,
 	// matching Python's `item["text"] = f"{text}\n{parsed_text}"`.

@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"multirag/internal/entity"
+
+	"gorm.io/gorm"
 )
 
 func TestProviderManager_SetGet(t *testing.T) {
@@ -77,7 +79,7 @@ func (s *stubProvider) SupportedLanguages() []string                            
 func TestProviderManager_BuildProvider_KnownTypes(t *testing.T) {
 	t.Parallel()
 
-	for _, ptype := range []ProviderType{ProviderSelfManaged, ProviderAliyun, ProviderE2B, ProviderLocal, ProviderSSH} {
+	for _, ptype := range []ProviderType{ProviderSelfManaged, ProviderAliyun, ProviderE2B, ProviderTenki, ProviderLocal, ProviderSSH} {
 		t.Run(string(ptype), func(t *testing.T) {
 			p, err := buildProvider(ptype)
 			if err != nil {
@@ -389,7 +391,7 @@ type fakeSettingsReader struct {
 	fakeErr error
 }
 
-func (f *fakeSettingsReader) GetByName(name string) ([]entity.SystemSettings, error) {
+func (f *fakeSettingsReader) GetByName(_ context.Context, _ *gorm.DB, name string) ([]entity.SystemSettings, error) {
 	if f.fakeErr != nil {
 		return nil, f.fakeErr
 	}
@@ -430,7 +432,7 @@ func TestLoadFromSettingsWithReader_HappyPath(t *testing.T) {
 		},
 	}
 	m := &ProviderManager{}
-	if err := m.LoadFromSettingsWithReader(context.Background(), r); err != nil {
+	if err := m.LoadFromSettingsWithReader(t.Context(), nil, r); err != nil {
 		t.Fatalf("LoadFromSettingsWithReader: %v", err)
 	}
 	if !m.IsConfigured() {
@@ -475,7 +477,7 @@ func TestLoadFromSettingsWithReader_EmptyFallback(t *testing.T) {
 
 	r := &fakeSettingsReader{rows: map[string][]entity.SystemSettings{}}
 	m := &ProviderManager{}
-	if err := m.LoadFromSettingsWithReader(context.Background(), r); err != nil {
+	if err := m.LoadFromSettingsWithReader(t.Context(), nil, r); err != nil {
 		t.Fatalf("LoadFromSettingsWithReader: %v", err)
 	}
 	if !m.IsConfigured() {
@@ -505,7 +507,7 @@ func TestLoadFromSettingsWithReader_DAOErrorFallback(t *testing.T) {
 
 	r := &fakeSettingsReader{fakeErr: errors.New("db is down")}
 	m := &ProviderManager{}
-	if err := m.LoadFromSettingsWithReader(context.Background(), r); err != nil {
+	if err := m.LoadFromSettingsWithReader(t.Context(), nil, r); err != nil {
 		t.Fatalf("LoadFromSettingsWithReader (DAO error fallback): %v", err)
 	}
 	if got := m.Provider().ProviderType(); got != ProviderSelfManaged {
@@ -537,7 +539,7 @@ func TestLoadFromSettingsWithReader_MalformedJSONFallback(t *testing.T) {
 		},
 	}
 	m := &ProviderManager{}
-	if err := m.LoadFromSettingsWithReader(context.Background(), r); err != nil {
+	if err := m.LoadFromSettingsWithReader(t.Context(), nil, r); err != nil {
 		t.Fatalf("LoadFromSettingsWithReader (malformed JSON fallback): %v", err)
 	}
 	sm, ok := m.Provider().(*SelfManagedProvider)
@@ -576,7 +578,7 @@ func TestLoadFromSettingsWithReader_UnknownProviderType(t *testing.T) {
 		},
 	}
 	m := &ProviderManager{}
-	if err := m.LoadFromSettingsWithReader(context.Background(), r); err != nil {
+	if err := m.LoadFromSettingsWithReader(t.Context(), nil, r); err != nil {
 		t.Fatalf("LoadFromSettingsWithReader (unknown type fallback): %v", err)
 	}
 	// Falls back to env-driven self_managed, NOT the unknown type.
@@ -600,7 +602,7 @@ func TestLoadFromSettingsWithReader_AlreadyLoaded_NoOp(t *testing.T) {
 			"sandbox.provider_type": {{Name: "sandbox.provider_type", Value: "local"}},
 		},
 	}
-	if err := m.LoadFromSettingsWithReader(context.Background(), r); err != nil {
+	if err := m.LoadFromSettingsWithReader(t.Context(), nil, r); err != nil {
 		t.Fatalf("LoadFromSettingsWithReader: %v", err)
 	}
 	if m.Provider() != original {
@@ -634,7 +636,7 @@ func TestReloadFromSettingsWithReader(t *testing.T) {
 		},
 	}
 	m := &ProviderManager{}
-	if err := m.ReloadFromSettingsWithReader(context.Background(), r); err != nil {
+	if err := m.ReloadFromSettingsWithReader(t.Context(), nil, r); err != nil {
 		t.Fatalf("ReloadFromSettingsWithReader: %v", err)
 	}
 	if got := m.Provider().ProviderType(); got != ProviderSelfManaged {
@@ -646,5 +648,89 @@ func TestReloadFromSettingsWithReader(t *testing.T) {
 	sm := m.Provider().(*SelfManagedProvider)
 	if sm.endpoint != srv.URL {
 		t.Errorf("endpoint = %q, want %q (from settings after reload)", sm.endpoint, srv.URL)
+	}
+}
+
+type settingsReadFunc func(context.Context, *gorm.DB, string) ([]entity.SystemSettings, error)
+
+func (read settingsReadFunc) GetByName(ctx context.Context, db *gorm.DB, name string) ([]entity.SystemSettings, error) {
+	return read(ctx, db, name)
+}
+
+func TestLoadSettingsUsesRequestAndDatabase(t *testing.T) {
+	db := &gorm.DB{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var keys []string
+	reader := settingsReadFunc(func(active context.Context, bound *gorm.DB, name string) ([]entity.SystemSettings, error) {
+		if active != ctx || bound != db {
+			t.Fatal("settings read escaped the caller scope")
+		}
+		keys = append(keys, name)
+		switch name {
+		case "sandbox.provider_type":
+			return []entity.SystemSettings{{Value: "self_managed"}}, nil
+		case "sandbox.self_managed":
+			return []entity.SystemSettings{{Value: `{"pool_size":7}`}}, nil
+		default:
+			t.Fatal("unexpected setting")
+			return nil, nil
+		}
+	})
+	ptype, cfg, err := loadSettingsConfig(ctx, db, reader)
+	if err != nil || len(keys) != 2 || ptype != ProviderSelfManaged || cfg["pool_size"] != float64(7) {
+		t.Fatalf("lookup: %v %v %v", ptype, keys, err)
+	}
+	manager := &ProviderManager{}
+	keys = nil
+	err = manager.LoadFromSettingsWithReader(ctx, db, settingsReadFunc(func(active context.Context, bound *gorm.DB, name string) ([]entity.SystemSettings, error) {
+		cancel()
+		return reader.GetByName(active, bound, name)
+	}))
+	if !errors.Is(err, context.Canceled) || len(keys) != 1 || manager.IsConfigured() {
+		t.Fatalf("canceled read bypassed: %v %v", err, keys)
+	}
+	old := &SelfManagedProvider{}
+	manager.SetProvider(old)
+	err = manager.ReloadFromSettingsWithReader(ctx, db, reader)
+	if !errors.Is(err, context.Canceled) || len(keys) != 1 || manager.Provider() != old {
+		t.Fatal("cancelled reload replaced the active provider")
+	}
+	for _, reason := range []error{context.Canceled, context.DeadlineExceeded} {
+		manager.Reset()
+		err = manager.LoadFromSettingsWithReader(t.Context(), db, settingsReadFunc(func(context.Context, *gorm.DB, string) ([]entity.SystemSettings, error) { return nil, reason }))
+		if !errors.Is(err, reason) || manager.IsConfigured() {
+			t.Fatalf("canceled settings fallback: %v", err)
+		}
+	}
+}
+
+func TestTenkiSettingsAndEnvironment(t *testing.T) {
+	reader := &fakeSettingsReader{rows: map[string][]SystemSetting{
+		"sandbox.provider_type": {{Value: "tenki"}},
+		"sandbox.tenki":         {{Value: `{"api_key":"tk_private_test","image":"python-image","allow_outbound":true,"base_url":"https://custom.example","timeout":4,"max_artifacts":0}`}},
+	}}
+	t.Setenv("TENKI_ALLOW_OUTBOUND", "false")
+	manager := new(ProviderManager)
+	if err := manager.LoadFromSettingsWithReader(t.Context(), nil, reader); err != nil {
+		t.Fatal(err)
+	}
+	provider := manager.Provider().(*TenkiProvider)
+	if provider.cfg.allowOutbound || provider.cfg.image != "python-image" || provider.cfg.timeout != 4 || provider.cfg.maxArtifacts != 0 || provider.cfg.endpoint != "https://custom.example" {
+		t.Fatal("wrong saved configuration")
+	}
+	t.Setenv("TENKI_API_URL", "https://other.test")
+	if err := new(ProviderManager).LoadFromSettingsWithReader(t.Context(), nil, reader); err == nil {
+		t.Fatal("saved credential was forwarded to a new endpoint")
+	}
+	t.Setenv("TENKI_API_KEY", "tk_env_test")
+	t.Setenv("TENKI_TIMEOUT", "10")
+	t.Setenv("SANDBOX_PROVIDER_TYPE", "tenki")
+	m := new(ProviderManager)
+	if err := m.InitFromEnv(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if p := m.Provider().(*TenkiProvider); p.cfg.timeout != 10 || p.cfg.endpoint != "https://other.test" || p.cfg.allowOutbound {
+		t.Fatal("environment defaults")
 	}
 }

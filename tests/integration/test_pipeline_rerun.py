@@ -228,3 +228,57 @@ def test_worker_rejects_history_from_another_scope(logs_api: dict[str, Any], key
     with Session(env["engine"]) as db:
         assert db.get(Document, env["doc"]).chunk_num == 0
         assert db.get(PipelineOperationLog, env[key]).dsl == env["legacy"]
+
+
+def test_multi_task_log_waits_for_document_completion(logs_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = logs_api
+    kb, doc = env["kb"], env["doc"]
+    first, last = uuid4().hex, uuid4().hex
+    env["journal"].event("reserve-worker", tasks=[first, last], doc=doc, dataset=kb, case="terminal log")
+    with Session(env["engine"]) as db:
+        db.add_all([Task(id=first, doc_id=doc, progress=1, progress_msg="first"), Task(id=last, doc_id=doc, progress=0.25, progress_msg="last")])
+        db.execute(sa.update(Document).where(Document.id == doc).values(run=TaskStatus.RUNNING, progress=0.5))
+        db.commit()
+
+    def record(task_id: str) -> None:
+        document_task_service.record_task_pipeline(env["engine"], task_id, doc, kb, env["flow_id"], '{"components": {}, "history": ["PRIVATE"]}')
+
+    def read() -> tuple[str, float, int]:
+        with Session(env["engine"]) as reader:
+            row = reader.get(Document, doc)
+            count = reader.scalar(sa.select(sa.func.count()).select_from(PipelineOperationLog).where(PipelineOperationLog.document_id == doc))
+            return row.run, row.progress, count
+
+    before = read()
+    with monkeypatch.context() as guards:
+
+        def fail_refresh(*_args: Any, **_kwargs: Any) -> None:
+            raise RuntimeError("failed task refresh")
+
+        guards.setattr(task_service.TaskService, "query", fail_refresh)
+        with pytest.raises(RuntimeError, match="failed task refresh"):
+            record(first)
+    assert read() == before
+    record(first)
+    assert read() == (TaskStatus.RUNNING, 0.625, before[2])
+
+    with env["engine"].begin() as db:
+        db.execute(sa.update(Task).where(Task.id == last).values(progress=1))
+    # Force a real PostgreSQL length violation after the document refresh.
+    with monkeypatch.context() as guards:
+        guards.setattr("api.db.services.pipeline_operation_log_service.get_uuid", lambda: "x" * 33)
+        with pytest.raises(sa.exc.DataError):
+            record(last)
+    assert read() == (TaskStatus.RUNNING, 0.625, before[2])
+    record(last)
+    assert read() == (TaskStatus.DONE, 1, before[2] + 1)
+    with Session(env["engine"]) as reader:
+        row = reader.scalars(
+            sa.select(PipelineOperationLog).where(PipelineOperationLog.document_id == doc, PipelineOperationLog.id.not_in([env["old"], env["empty"], env["crossed"], env["outside"]]))
+        ).one()
+        assert (row.kb_id, row.tenant_id, row.operation_status, row.progress, row.dsl) == (kb, env["owners"][0], TaskStatus.DONE, 1, {"components": {}})
+
+    with env["engine"].begin() as db:
+        db.execute(sa.update(Document).where(Document.id == doc).values(run=TaskStatus.CANCEL))
+    record(last)
+    assert read() == (TaskStatus.CANCEL, 1, before[2] + 1)

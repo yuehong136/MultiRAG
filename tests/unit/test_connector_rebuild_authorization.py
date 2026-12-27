@@ -34,7 +34,7 @@ def test_rebuild_denies_before_any_destructive_call(db: Session, monkeypatch: py
     for service, method in [(SyncLogsService, "filter_delete"), (SyncLogsService, "schedule"), (DocumentService, "query"), (FileService, "delete_docs")]:
         monkeypatch.setattr(service, method, classmethod(lambda cls, *args, _method=method, **kwargs: touched.append(_method)))
 
-    with pytest.raises(ConnectorAuthorizationError, match=r"^No authorization\.$"):
+    with pytest.raises(ConnectorAuthorizationError, match=r"^no authorization$"):
         ConnectorService.rebuild(db, "connector", "dataset", "caller")
 
     assert touched == []
@@ -52,4 +52,4 @@ def test_rebuild_maps_service_denial_to_generic_auth_envelope(client: TestClient
     response = client.request(method, path, json={"kb_id": "dataset"})
 
     assert response.status_code == 200
-    assert response.json() == {"retcode": RetCode.AUTHENTICATION_ERROR, "retmsg": "No authorization.", "data": False}
+    assert response.json() == {"retcode": RetCode.AUTHENTICATION_ERROR, "retmsg": "no authorization", "data": False}

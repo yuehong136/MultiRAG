@@ -33,7 +33,7 @@ func TestXAIInstanceLiveHTTPAndSQL(t *testing.T) {
 	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_provider_instances_") {
 		t.Fatal("requires owned scratch")
 	}
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("initialize scratch failed")
 	}
 	pool, err := dao.DB.DB()
@@ -49,7 +49,7 @@ func TestXAIInstanceLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := service.NewModelProviderService()
-	if code, err := svc.AddModelProvider("xAI", "xai-owner"); err != nil || code != common.CodeSuccess {
+	if code, err := svc.AddModelProvider(t.Context(), "xAI", "xai-owner"); err != nil || code != common.CodeSuccess {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
@@ -75,24 +75,24 @@ func TestXAIInstanceLiveHTTPAndSQL(t *testing.T) {
 		if i == 1 {
 			key = "xai-key-two"
 		}
-		if code, err := svc.CreateProviderInstance("xAI", instance, key, "xai-owner", "", fixture.URL+"/v1"); err != nil || code != common.CodeSuccess {
+		if code, err := svc.CreateProviderInstance(t.Context(), "xAI", instance, key, "xai-owner", "", fixture.URL+"/v1"); err != nil || code != common.CodeSuccess {
 			t.Fatal(err)
 		}
-		if code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "xAI", InstanceName: instance, ModelName: "grok-test", ModelType: "chat", MaxTokens: 2048}, "xai-owner"); err != nil || code != common.CodeSuccess {
+		if code, err := svc.AddCustomModel(t.Context(), &service.ModelRequest{ProviderName: "xAI", InstanceName: instance, ModelName: "grok-test", ModelType: "chat", MaxTokens: 2048}, "xai-owner"); err != nil || code != common.CodeSuccess {
 			t.Fatal(err)
 		}
 		if names, err := svc.ListSupportedModels(t.Context(), "xAI", instance, "xai-owner"); err != nil || (len(names) != 1 || names[0]["name"] != "grok-test") {
 			t.Fatal(names, err)
 		}
-		if _, err := svc.CheckProviderConnection("xAI", instance, "xai-owner"); err != nil {
+		if _, _, err := svc.CheckInstanceConnection(t.Context(), "xAI", instance, "xai-owner", "", service.CheckConnectionRequest{ConnectionOnly: true}); err != nil {
 			t.Fatal(err)
 		}
-		response, code, err := svc.ChatToModelWithMessages("xAI", instance, "grok-test", "xai-owner", []models.Message{{Role: "user", Content: "question"}}, nil, nil, nil)
+		response, code, err := svc.ChatToModelWithMessages(t.Context(), "xAI", instance, "grok-test", "xai-owner", []models.Message{{Role: "user", Content: "question"}}, nil, nil, nil)
 		if err != nil || code != common.CodeSuccess || *response.Answer != fmt.Sprintf("answer-%d", i) {
 			t.Fatal(response, err)
 		}
 		var frames []string
-		code, err = svc.ChatToModelStreamWithSender("xAI", instance, "grok-test", "xai-owner", []models.Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(c, r *string) error {
+		code, err = svc.ChatToModelStreamWithSender(t.Context(), "xAI", instance, "grok-test", "xai-owner", []models.Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(c, r *string) error {
 			if c != nil {
 				frames = append(frames, *c)
 			}

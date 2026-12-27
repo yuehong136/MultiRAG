@@ -16,6 +16,13 @@ from core.flow.parser.parser import Parser, ParserParam
 from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 
 
+def test_registered_pdf_id_precedes_residual_legacy_layout() -> None:
+    layout = "previous@MinerU"
+    registered_id = "1" * 32
+    assert flow._pdf_method({"parse_method": registered_id, "layout_recognizer": layout}) == registered_id
+    assert flow._pdf_method({"parse_method": "deepdoc", "layout_recognizer": layout}) == "mineru"
+
+
 def pdf_fixture() -> bytes:
     buf = BytesIO()
     pdf = canvas.Canvas(buf, pagesize=(200, 100))
@@ -231,3 +238,114 @@ def test_tcadp_alias_forwards_format_and_positions(monkeypatch: pytest.MonkeyPat
     parser._pdf("sample.pdf", b"pdf")
     constructor.assert_called_once_with(table_result_type="2", markdown_image_response_type="0")
     assert parser.output("json")[0]["_pdf_positions"] == [[2, 0.0, 100.0, 5.0, 20.0]]
+
+
+def test_laws_pipeline_pdf_removes_only_contents_and_respects_override(client: Any) -> None:
+    buf = BytesIO()
+    pdf = canvas.Canvas(buf, pagesize=(200, 100))
+    for name in ("Contents", "Article 1", "Article 2"):
+        pdf.bookmarkPage(name)
+        pdf.addOutlineEntry(name, name, level=0)
+        pdf.drawString(10, 60, name)
+        pdf.showPage()
+    pdf.save()
+
+    # Feed real pages and bookmarks through the default postprocessor without
+    # contacting a DeepDOC server or requiring OCR model weights.
+    for override, expected in [(None, ["Article 1", "Article 2"]), (False, ["Contents", "Article 1", "Article 2"]), (None, ["Article 1", "Article 2"])]:
+        dsl = client.get("/api/v1/pipelines/laws").json()["data"]["dsl"]
+        config = dsl["components"]["Parser:HipSignsRhyme"]["obj"]["params"]["pdf"]
+        assert config.pop("parse_method") == "DeepDOC"
+        if override is not None:
+            config["remove_toc"] = override
+        parser = pipeline_parser("plain_text", **config)
+        parser._pdf("laws.pdf", buf.getvalue())
+        assert [item["text"].strip() for item in parser.output("json")] == expected
+
+
+@pytest.mark.parametrize("method", ["plain_text", "plain text", "plaintext"])
+def test_five_page_selection_keeps_original_numbers(method: str) -> None:
+    from tests.pdf_bbox_support import make_pdf
+
+    parser = pipeline_parser(method, pages=[[4, 4], [2, 2], [1, 2]])
+    parser._pdf("input.pdf", make_pdf(5))
+    output = parser.output("json")
+    assert [row["page_number"] for row in output] == [1, 2, 4]
+    for n, row in zip((1, 2, 4), output, strict=True):
+        assert f"PAGE{n}" in row["text"]
+    assert parser._param.setups["pdf"]["pages"] == [[1, 2], [4, 4]]
+
+
+def test_remote_pdf_selection_is_rejected_before_document_transfer(monkeypatch: pytest.MonkeyPatch) -> None:
+    http = Mock(side_effect=AssertionError("unexpected document transfer"))
+    monkeypatch.setattr(requests.Session, "request", http)
+    with pytest.raises(ValueError, match="pages"):
+        parser = pipeline_parser("Docling", pages=[[2, 3]])
+        parser._pdf("private.pdf", b"document bytes")
+    http.assert_not_called()
+    pipeline_parser("Docling", pages=[[1, 100000]])
+    pipeline_parser("Docling", pages=[])
+    with pytest.raises(ValueError, match="pages"):
+        pipeline_parser("DeepDOC", pages=[[3, 1]])
+
+
+def test_vision_page_selection_restricts_render_and_model_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pdfplumber.page import Page
+
+    from tests.pdf_bbox_support import make_pdf
+
+    rendered: list[int] = []
+    render = Page.to_image
+
+    def read(page: Page, *args: Any, **kwargs: Any) -> Any:
+        rendered.append(page.page_number)
+        return render(page, *args, **kwargs)
+
+    monkeypatch.setattr(Page, "to_image", read)
+    monkeypatch.setattr(flow, "resolve_pdf_parser", lambda _tenant, ref: (ref, None))
+    monkeypatch.setattr(flow, "db_connection", nullcontext)
+    monkeypatch.setattr(flow, "get_model_config_by_type_and_name", Mock(return_value={"llm_factory": "fixture"}))
+    vision = Mock()
+    vision.describe_with_prompt.side_effect = ["First", "", "Fourth"]
+    monkeypatch.setattr(flow, "LLMBundle", Mock(return_value=vision))
+    monkeypatch.setattr(RAGFlowPdfParser, "__init__", lambda _self: None)
+    parser = pipeline_parser("model:" + "a" * 32, pages=[[4, 4], [1, 2], [2, 2]])
+    parser._pdf("vision.pdf", make_pdf(5))
+    assert rendered == [1, 2, 4] and vision.describe_with_prompt.call_count == 3
+    assert [i["page_number"] for i in parser.output("json")] == [1, 2, 4]
+    assert [i["positions"][0][0] for i in parser.output("json")] == [1, 2, 4]
+    parser = pipeline_parser("model:" + "a" * 32, pages=[[6, 8]])
+    parser._pdf("vision.pdf", make_pdf(5))
+    assert not parser.output("json")
+    assert rendered == [1, 2, 4] and vision.describe_with_prompt.call_count == 3
+
+
+@pytest.mark.parametrize("method", ["docs@MinerU", "OCR@PaddleOCR", "alias@SoMark", "test@rev@OpenDataLoader"])
+def test_named_remote_method_rejects_subset_during_validation(method: str) -> None:
+    with pytest.raises(ValueError, match="pages"):
+        pipeline_parser(method, lang="English", pages=[[1, 2], [4, 4]])
+    pipeline_parser(method, lang="English", pages=[[1, 100000]])
+    pipeline_parser(method, lang="English", pages=[])
+
+
+def test_mistral_suffix_preserves_full_reference_without_hijacking_vision() -> None:
+    for value in ("model@instance@Mistral OCR", "model@instance@MISTRAL OCR"):
+        assert flow.resolve_pdf_parser("owner", value) == ("Mistral OCR", value)
+        pipeline_parser(value, pages=[[2, 2]])
+    raw = "pixtral@instance@Mistral"
+    assert flow.resolve_pdf_parser("owner", raw) == (raw, None)
+
+
+def test_pdf_tcadp_pipeline_retains_sparse_page_numbers(monkeypatch: pytest.MonkeyPatch) -> None:
+    remote = Mock(outlines=[], page_images=[])
+    remote.parse_pdf.return_value = ([("intro", "text", "@@1\t0\t0\t0\t0##"), ("data", "table", "@@7\t0\t0\t0\t0##"), ("unplaced", "text", "")], [])
+    monkeypatch.setattr(flow, "TCADPParser", Mock(return_value=remote))
+    parser = pipeline_parser("tcadp")
+    parser._pdf("source.pdf", b"pdf")
+    assert remote.parse_pdf.call_args.kwargs["parse_method"] == "pipeline"
+    rows = parser.output("json")
+    assert [row["doc_type_kwd"] for row in rows] == ["text", "table", "text"]
+    assert [row.get("page_number") for row in rows] == [1, 7, None]
+    assert rows[1]["positions"] == [[7, 0, 0, 0, 0]]
+    assert "positions" not in rows[-1]
+    assert parser.output("file")["page_count"] == 7

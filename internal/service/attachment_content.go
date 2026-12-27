@@ -35,16 +35,16 @@ import (
 
 // GetFileContent gets file metadata and checks permission for download
 // Matches Python's file_api_service.get_file_content function
-func (s *AttachmentService) GetFileContent(uid, fileID string) (*entity.File, error) {
+func (s *AttachmentService) GetFileContent(ctx context.Context, uid, fileID string) (*entity.File, error) {
 	if err := dao.GuardSkillFile(fileID); err != nil {
 		return nil, err
 	}
-	file, err := s.fileDAO.GetByID(fileID)
+	file, err := s.fileDAO.GetByID(ctx, dao.DB, fileID)
 	if err != nil || file == nil {
 		return nil, fmt.Errorf("Document not found!")
 	}
-	if !s.CheckFileTeamPermission(file, uid) {
-		return nil, fmt.Errorf("No authorization.")
+	if !s.CheckFileTeamPermission(ctx, file, uid) {
+		return nil, fmt.Errorf("no authorization")
 	}
 	return file, nil
 }
@@ -57,12 +57,12 @@ type StorageAddress struct {
 
 // GetStorageAddress gets storage address for a file (fallback for when direct blob is empty)
 // Matches Python's File2DocumentService.get_storage_address function
-func (s *AttachmentService) GetStorageAddress(fileID string) (*StorageAddress, error) {
+func (s *AttachmentService) GetStorageAddress(ctx context.Context, fileID string) (*StorageAddress, error) {
 	if err := dao.GuardSkillFile(fileID); err != nil {
 		return nil, err
 	}
 	// Get file2document mapping
-	f2d, err := s.file2DocumentDAO.GetByFileID(fileID)
+	f2d, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
 	if err != nil || len(f2d) == 0 {
 		return nil, fmt.Errorf("file2document mapping not found")
 	}
@@ -71,7 +71,7 @@ func (s *AttachmentService) GetStorageAddress(fileID string) (*StorageAddress, e
 	if f2d[0].FileID == nil {
 		return nil, fmt.Errorf("file_id is nil in file2document mapping")
 	}
-	file, err := s.fileDAO.GetByID(*f2d[0].FileID)
+	file, err := s.fileDAO.GetByID(ctx, dao.DB, *f2d[0].FileID)
 	if err != nil || file == nil {
 		return nil, fmt.Errorf("file not found")
 	}
@@ -93,7 +93,7 @@ func (s *AttachmentService) GetStorageAddress(fileID string) (*StorageAddress, e
 	}
 
 	documentDAO := dao.NewDocumentDAO()
-	doc, err := documentDAO.GetByID(*f2d[0].DocumentID)
+	doc, err := documentDAO.GetByID(ctx, dao.DB, *f2d[0].DocumentID)
 	if err != nil || doc == nil {
 		return nil, fmt.Errorf("document not found")
 	}
@@ -116,7 +116,9 @@ func (s *AttachmentService) GetFileContents(ctx context.Context, actor string, f
 		if !ok || id == "" {
 			return nil, nil, fmt.Errorf("invalid attachment ID")
 		}
-		if _, runtime := item["mime_type"]; runtime && item["created_by"] != nil && item["created_at"] != nil {
+		if _, runtime := item["mime_type"]; runtime {
+			// created_at may be absent. Never treat a partial upload as
+			// permission to read an ordinary file with a matching ID.
 			// An upload descriptor is not an ordinary file-tree ID. Restore it
 			// exclusively from the current actor's downloads namespace.
 			if item["created_by"] != actor || !runtimeUploadID.MatchString(id) {
@@ -125,7 +127,7 @@ func (s *AttachmentService) GetFileContents(ctx context.Context, actor string, f
 			checked = append(checked, nil)
 			continue
 		}
-		f, err := s.GetFileContent(actor, id)
+		f, err := s.GetFileContent(ctx, actor, id)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -167,11 +169,11 @@ func (s *AttachmentService) GetFileContents(ctx context.Context, actor string, f
 		if f.SourceType == "" || entity.FileSource(f.SourceType) == entity.FileSourceLocal {
 			address = StorageAddress{Bucket: f.ParentID, Name: *f.Location}
 		} else {
-			linked, err := s.GetStorageAddress(f.ID)
+			linked, err := s.GetStorageAddress(ctx, f.ID)
 			if err != nil {
 				return nil, nil, err
 			}
-			if _, err := dao.NewKnowledgebaseDAO().GetReadableByID(ctx, linked.Bucket, actor); err != nil {
+			if _, err := dao.NewKnowledgebaseDAO().GetReadableByID(ctx, dao.DB, linked.Bucket, actor); err != nil {
 				return nil, nil, ErrDatasetAccessDenied
 			}
 			address = *linked
@@ -191,7 +193,7 @@ func (s *AttachmentService) GetFileContents(ctx context.Context, actor string, f
 				images = append(images, "data:"+media+";base64,"+base64.StdEncoding.EncodeToString(data))
 			}
 		} else {
-			content, err := parseFileContent(f.Name, data)
+			content, err := parseFileContent(ctx, f.Name, data)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -201,7 +203,7 @@ func (s *AttachmentService) GetFileContents(ctx context.Context, actor string, f
 	return texts, images, nil
 }
 
-func parseFileContent(filename string, data []byte) (string, error) {
+func parseFileContent(ctx context.Context, filename string, data []byte) (string, error) {
 	kind := utility.GetFileType(filename)
 	if kind == utility.FileTypeOTHER && utf8.Valid(data) {
 		return string(data), nil
@@ -210,7 +212,7 @@ func parseFileContent(filename string, data []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return parsedFileContent(fp.ParseWithResult(filename, data))
+	return parsedFileContent(fp.ParseWithResult(ctx, filename, data))
 }
 
 func parsedFileContent(result parser.ParseResult) (string, error) {
@@ -300,7 +302,7 @@ func parseAgentUploadContent(ctx context.Context, name string, data []byte, layo
 		default:
 			return "", parser.ErrUnsupported
 		}
-		text, err := parsedFileContent(pdf.ParseWithResultContext(ctx, name, data))
+		text, err := parsedFileContent(pdf.ParseWithResult(ctx, name, data))
 		if errors.Is(err, parser.ErrPDFEngineUnavailable) {
 			return "", parser.ErrUnsupported
 		}
@@ -319,5 +321,5 @@ func parseAgentUploadContent(ctx context.Context, name string, data []byte, layo
 	if err != nil {
 		return "", err
 	}
-	return parsedFileContent(fp.ParseWithResult(name, data))
+	return parsedFileContent(fp.ParseWithResult(ctx, name, data))
 }

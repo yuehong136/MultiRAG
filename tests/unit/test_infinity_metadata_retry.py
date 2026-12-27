@@ -253,19 +253,15 @@ def test_missing_or_invalid_mapping_releases(store: Any, tmp_path: Path, path: s
 
 @pytest.fixture
 def pool_module(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
-    import infinity.connection_pool
+    import infinity
 
     monkeypatch.setattr(base.settings, "INFINITY", {"uri": "localhost:23817", "db_name": "test_db"})
     name = "common.doc_store.infinity_conn_pool"
     was_loaded = name in sys.modules
-    connection = SimpleNamespace(show_current_node=Mock(return_value=SimpleNamespace(error_code=0, server_status="alive")))
+    connection = SimpleNamespace(disconnect=Mock(), show_current_node=Mock(return_value=SimpleNamespace(error_code=0, server_status="alive")))
     pool = SimpleNamespace(get_conn=Mock(return_value=connection), release_conn=Mock(), destroy=Mock())
 
-    class FakePool:
-        def __new__(cls, *args: Any, **kwargs: Any) -> Any:
-            return pool
-
-    monkeypatch.setattr(infinity.connection_pool, "ConnectionPool", FakePool)
+    monkeypatch.setattr(infinity, "connect", Mock(return_value=connection))
     module = importlib.import_module(name)
     monkeypatch.setattr(module, "INFINITY_CONN", SimpleNamespace(get_conn_pool=Mock(return_value=pool), refresh_conn_pool=Mock(return_value=pool)))
     yield module
@@ -295,13 +291,32 @@ def test_refresh_returns_lease_before_replacing_pool(pool_module: Any, healthy: 
     if not healthy:
         connection.show_current_node.side_effect = RuntimeError("disconnected")
     events: list[str] = []
-    pool = SimpleNamespace(get_conn=Mock(return_value=connection), release_conn=Mock(side_effect=lambda conn: events.append("release")), destroy=Mock(side_effect=lambda: events.append("destroy")))
+    connection.disconnect = Mock(side_effect=lambda: events.append("destroy"))
+    pool = pool_module.BoundedInfinityPool(lambda: connection, 1)
     wrapper.conn_pool = pool
-    wrapper.infinity_uri = None
-    wrapper.pool_max_size = 1
-    wrapper.refresh_conn_pool()
+    release = pool.release_conn
+
+    def record_release(conn: Any) -> None:
+        events.append("release")
+        release(conn)
+
+    pool.release_conn = Mock(side_effect=record_release)
+    assert wrapper.refresh_conn_pool() is pool
     pool.release_conn.assert_called_once_with(connection)
     assert events == (["release"] if healthy else ["release", "destroy"])
+
+
+def test_pool_pressure_is_not_a_failed_health_probe(pool_module: Any) -> None:
+    cls = next(cell.cell_contents for cell in pool_module.InfinityConnectionPool.__closure__ if isinstance(cell.cell_contents, type))
+    wrapper = object.__new__(cls)
+    pool = Mock()
+    pool.get_conn.side_effect = pool_module.InfinityPoolTimeout()
+    wrapper.conn_pool = pool
+    with pytest.raises(pool_module.InfinityPoolTimeout):
+        wrapper.refresh_conn_pool()
+    pool.reset.assert_not_called()
+    pool.release_conn.assert_not_called()
+    pool.destroy.assert_not_called()
 
 
 @pytest.mark.parametrize("path", ["chunks", "metadata", "delete"])

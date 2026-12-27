@@ -15,6 +15,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -46,7 +47,7 @@ func NewChatChannelService() *ChatChannelService {
 	}
 }
 
-func (s *ChatChannelService) Insert(channel *entity.ChatChannel) error {
+func (s *ChatChannelService) Insert(ctx context.Context, channel *entity.ChatChannel) error {
 	if channel == nil {
 		return errors.New("channel is nil")
 	}
@@ -64,24 +65,24 @@ func (s *ChatChannelService) Insert(channel *entity.ChatChannel) error {
 	} else if channel.Status == 0 {
 		channel.Status = 1
 	}
-	return s.chatChannelDAO.ForActor(channel.TenantID).Create(channel)
+	return s.chatChannelDAO.ForActor(channel.TenantID).Create(ctx, dao.DB, channel)
 }
 
-func (s *ChatChannelService) GetByID(id string) (*entity.ChatChannel, error) {
+func (s *ChatChannelService) GetByID(ctx context.Context, id string) (*entity.ChatChannel, error) {
 	if id == "" {
 		return nil, errors.New("id is empty")
 	}
-	return s.chatChannelDAO.GetByIDOnly(id)
+	return s.chatChannelDAO.GetByIDOnly(ctx, dao.DB, id)
 }
 
-func (s *ChatChannelService) List(tenantID string) ([]*entity.ChatChannelListResponse, error) {
+func (s *ChatChannelService) List(ctx context.Context, tenantID string) ([]*entity.ChatChannelListResponse, error) {
 	if tenantID == "" {
 		return nil, dao.ErrChannelAccess
 	}
-	return s.chatChannelDAO.ForActor(tenantID).ListByTenantID(tenantID)
+	return s.chatChannelDAO.ForActor(tenantID).ListByTenantID(ctx, dao.DB, tenantID)
 }
 
-func (s *ChatChannelService) CreateChatChannel(tenantID, name, channelType string, config entity.JSONMap, chatID *string) (*entity.ChatChannel, error) {
+func (s *ChatChannelService) CreateChatChannel(ctx context.Context, tenantID, name, channelType string, config entity.JSONMap, chatID *string) (*entity.ChatChannel, error) {
 	if tenantID == "" {
 		return nil, dao.ErrChannelAccess
 	}
@@ -93,7 +94,7 @@ func (s *ChatChannelService) CreateChatChannel(tenantID, name, channelType strin
 		chatID = nil
 	}
 	if chatID != nil {
-		dialog, err := s.chatDAO.GetByIDAndStatus(*chatID, "1")
+		dialog, err := s.chatDAO.GetByIDAndStatus(ctx, dao.DB, *chatID, "1")
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, ErrInvalidChannel
@@ -114,22 +115,22 @@ func (s *ChatChannelService) CreateChatChannel(tenantID, name, channelType strin
 		Status:   0,
 	}
 
-	if err := s.Insert(row); err != nil {
+	if err := s.Insert(ctx, row); err != nil {
 		return nil, err
 	}
 
-	created, err := s.GetByID(row.ID)
+	created, err := s.GetByID(ctx, row.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load created chat channel: %w", err)
 	}
 	return created, nil
 }
 
-func (s *ChatChannelService) accessible(userID, channelID string) (*entity.ChatChannel, bool, error) {
+func (s *ChatChannelService) accessible(ctx context.Context, userID, channelID string) (*entity.ChatChannel, bool, error) {
 	if userID == "" {
 		return nil, false, nil
 	}
-	channel, err := s.chatChannelDAO.ForActor(userID).GetByIDOnly(channelID)
+	channel, err := s.chatChannelDAO.ForActor(userID).GetByIDOnly(ctx, dao.DB, channelID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, dao.ErrChannelAccess) {
 			return nil, false, nil
@@ -140,7 +141,7 @@ func (s *ChatChannelService) accessible(userID, channelID string) (*entity.ChatC
 	if channel.TenantID == userID {
 		return channel, true, nil
 	}
-	if _, err := s.tenantDAO.GetByID(channel.TenantID); err != nil {
+	if _, err := s.tenantDAO.GetByID(ctx, dao.DB, channel.TenantID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, false, nil
 		}
@@ -150,7 +151,7 @@ func (s *ChatChannelService) accessible(userID, channelID string) (*entity.ChatC
 	if channel.Managed {
 		return nil, false, nil
 	}
-	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(userID)
+	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(ctx, dao.DB, userID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -163,8 +164,8 @@ func (s *ChatChannelService) accessible(userID, channelID string) (*entity.ChatC
 	return nil, false, nil
 }
 
-func (s *ChatChannelService) GetChatChannel(userID, channelID string) (*entity.ChatChannel, common.ErrorCode, error) {
-	channel, ok, err := s.accessible(userID, channelID)
+func (s *ChatChannelService) GetChatChannel(ctx context.Context, userID, channelID string) (*entity.ChatChannel, common.ErrorCode, error) {
+	channel, ok, err := s.accessible(ctx, userID, channelID)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -175,8 +176,8 @@ func (s *ChatChannelService) GetChatChannel(userID, channelID string) (*entity.C
 	return channel, common.CodeSuccess, nil
 }
 
-func (s *ChatChannelService) UpdateChatChannel(userID, channelID string, req map[string]interface{}) (*entity.ChatChannel, common.ErrorCode, error) {
-	channel, ok, err := s.accessible(userID, channelID)
+func (s *ChatChannelService) UpdateChatChannel(ctx context.Context, userID, channelID string, req map[string]interface{}) (*entity.ChatChannel, common.ErrorCode, error) {
+	channel, ok, err := s.accessible(ctx, userID, channelID)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -211,7 +212,7 @@ func (s *ChatChannelService) UpdateChatChannel(userID, channelID string, req map
 			if !ok {
 				return nil, common.CodeDataError, errors.New("chat_id must be string or null")
 			}
-			dialog, err := s.chatDAO.GetByIDAndStatus(chatID, "1")
+			dialog, err := s.chatDAO.GetByIDAndStatus(ctx, dao.DB, chatID, "1")
 			if err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return nil, common.CodeDataError, ErrInvalidChannel
@@ -228,7 +229,7 @@ func (s *ChatChannelService) UpdateChatChannel(userID, channelID string, req map
 	if len(updates) == 0 || len(updates) != len(req) {
 		return nil, common.CodeDataError, ErrInvalidChannel
 	}
-	if err := s.chatChannelDAO.ForActor(userID).UpdateByID(channelID, channel.TenantID, updates); err != nil {
+	if err := s.chatChannelDAO.ForActor(userID).UpdateByID(ctx, dao.DB, channelID, channel.TenantID, updates); err != nil {
 		if errors.Is(err, dao.ErrChannelAccess) {
 			return nil, common.CodeAuthenticationError, err
 		}
@@ -238,18 +239,18 @@ func (s *ChatChannelService) UpdateChatChannel(userID, channelID string, req map
 		return nil, common.CodeServerError, err
 	}
 
-	updated, err := s.chatChannelDAO.GetByID(channelID, channel.TenantID)
+	updated, err := s.chatChannelDAO.GetByID(ctx, dao.DB, channelID, channel.TenantID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, common.CodeDataError, errors.New("Can't find this chat channel!")
+			return nil, common.CodeDataError, errors.New("can't find this chat channel")
 		}
 		return nil, common.CodeServerError, err
 	}
 	return updated, common.CodeSuccess, nil
 }
 
-func (s *ChatChannelService) DeleteChatChannel(userID, channelID string) (bool, common.ErrorCode, error) {
-	channel, ok, err := s.accessible(userID, channelID)
+func (s *ChatChannelService) DeleteChatChannel(ctx context.Context, userID, channelID string) (bool, common.ErrorCode, error) {
+	channel, ok, err := s.accessible(ctx, userID, channelID)
 	if err != nil {
 		return false, common.CodeServerError, err
 	}
@@ -257,7 +258,7 @@ func (s *ChatChannelService) DeleteChatChannel(userID, channelID string) (bool, 
 		return false, common.CodeAuthenticationError, dao.ErrChannelAccess
 	}
 
-	if err := s.chatChannelDAO.ForActor(userID).DeleteByID(channelID, channel.TenantID); err != nil {
+	if err := s.chatChannelDAO.ForActor(userID).DeleteByID(ctx, dao.DB, channelID, channel.TenantID); err != nil {
 		if errors.Is(err, dao.ErrChannelAccess) || errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, common.CodeAuthenticationError, dao.ErrChannelAccess
 		}

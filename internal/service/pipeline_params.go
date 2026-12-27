@@ -27,14 +27,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/pipeline"
-	"multirag/internal/server"
 )
-
-// ParserEnabled mirrors the production document engine restriction on tags.
-func ParserEnabled(id string) bool {
-	cfg := server.GetConfig()
-	return id != "tag" || cfg == nil || (cfg.DocEngine.Type != server.EngineMilvus && cfg.DocEngine.Type != server.EngineInfinity)
-}
 
 func ValidateParserID(id string) error {
 	r, err := pipeline.DefaultRegistry()
@@ -47,9 +40,6 @@ func ValidateParserID(id string) error {
 			return fmt.Errorf("Input should be '%s'", refs[0])
 		}
 		return fmt.Errorf("Input should be '%s' or '%s'", strings.Join(refs[:len(refs)-1], "', '"), refs[len(refs)-1])
-	}
-	if !ParserEnabled(id) {
-		return errors.New("The chunking method Tag is unsupported by this document engine.")
 	}
 	return nil
 }
@@ -125,32 +115,6 @@ func ValidateDatasetEmbeddingModels(ctx context.Context, kbs []*entity.Knowledge
 	return first, nil
 }
 
-// SelectDatasetParser resolves the mode before validating either selector. A
-// form may post both fields when it switches between a builtin and a canvas.
-func SelectDatasetParser(mode *int, parser, canvas *string) (*string, *string, error) {
-	if mode == nil {
-		if parser != nil && canvas != nil {
-			return nil, nil, errors.New("parser_id and pipeline_id are mutually exclusive")
-		}
-		return parser, canvas, nil
-	}
-	switch *mode {
-	case 1:
-		if parser == nil {
-			fallback := "naive"
-			parser = &fallback
-		}
-		return parser, nil, nil
-	case 2:
-		if canvas == nil || strings.TrimSpace(*canvas) == "" {
-			return nil, nil, errors.New("pipeline_id is required for a canvas")
-		}
-		return nil, canvas, nil
-	default:
-		return nil, nil, errors.New("parse_type must be 1 or 2")
-	}
-}
-
 // Filter only the component portion of mixed parser_config. Do not copy
 // wiring, removed node IDs, or undeclared parameters into a new pipeline.
 func FilterPipelineParams(defaults, values map[string]any) map[string]any {
@@ -191,10 +155,17 @@ func BuiltinParserConfig(parserID string, saved, patch map[string]any) (entity.J
 	base := common.GetParserConfig(parserID, common.DeepMergeMaps(defaults, FilterPipelineParams(defaults, saved)))
 	changes := FilterPipelineParams(defaults, patch)
 	config := common.DeepMergeMaps(base, changes)
+	if err := mergeChildSettings(config, changes); err != nil {
+		return nil, err
+	}
 	components, _ := dsl["components"].(map[string]any)
+	parsers := make(map[string]bool)
 	for id, raw := range components {
 		node, _ := raw.(map[string]any)
 		obj, _ := node["obj"].(map[string]any)
+		if obj["component_name"] == "Parser" {
+			parsers[id] = true
+		}
 		params, _ := config[id].(map[string]any)
 		edited, _ := changes[id].(map[string]any)
 		for flat, key := range BuiltinParserKeys(id, obj["component_name"]) {
@@ -205,7 +176,74 @@ func BuiltinParserConfig(parserID string, saved, patch map[string]any) (entity.J
 			}
 		}
 	}
+	if err := pipeline.NormalizeParserConfigPages(config, parsers); err != nil {
+		return nil, err
+	}
 	return config, nil
+}
+
+// Apply explicit fields before inherited ones. Treating a sparse nested
+// patch as a complete config could erase the saved switch or delimiter.
+func mergeChildSettings(config, changes map[string]any) error {
+	raw, hasNested := changes["parent_child"]
+	flag, hasFlag := changes["enable_children"]
+	value, hasValue := changes["children_delimiter"]
+	if !hasNested && !hasFlag && !hasValue {
+		return nil
+	}
+	patch, ok := raw.(map[string]any)
+	if hasNested && !ok {
+		return errors.New("parent_child must be an object")
+	}
+	if next, present := patch["use_parent_child"]; present {
+		if previous, valid := flag.(bool); hasFlag && (!valid || next != previous) {
+			return errors.New("parent_child and enable_children conflict")
+		}
+		flag, hasFlag = next, true
+	}
+	if next, present := patch["children_delimiter"]; present {
+		if previous, valid := value.(string); hasValue && (!valid || next != previous) {
+			return errors.New("nested and flat children_delimiter conflict")
+		}
+		value, hasValue = next, true
+	}
+	nested, _ := config["parent_child"].(map[string]any)
+	enabled, _ := config["enable_children"].(bool)
+	if old, ok := nested["use_parent_child"].(bool); ok {
+		enabled = old
+	}
+	if hasFlag {
+		enabled, ok = flag.(bool)
+		if !ok {
+			return errors.New("enable_children must be boolean")
+		}
+	} else if hasNested && len(patch) == 0 && !hasValue {
+		enabled = false
+	}
+	delimiter, _ := nested["children_delimiter"].(string)
+	if delimiter == "" {
+		delimiter, _ = config["children_delimiter"].(string)
+	}
+	if delimiter == "" {
+		delimiter = "\n"
+	}
+	if hasValue {
+		delimiter, ok = value.(string)
+		if !ok || delimiter == "" && (!hasFlag || enabled) {
+			return errors.New("children_delimiter must be text and can be empty only when disabling children")
+		}
+	}
+	if !enabled {
+		nested = map[string]any{}
+		delimiter = ""
+	} else {
+		if nested == nil {
+			nested = map[string]any{}
+		}
+		nested["use_parent_child"], nested["children_delimiter"] = true, delimiter
+	}
+	config["parent_child"], config["enable_children"], config["children_delimiter"] = nested, enabled, delimiter
+	return nil
 }
 
 func BuiltinParserKeys(id string, kind any) map[string]string {

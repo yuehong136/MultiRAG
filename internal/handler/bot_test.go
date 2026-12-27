@@ -662,21 +662,21 @@ type stubUserTokenResolver struct {
 	getUserByBetaAPITokenFn func(token string) (*entity.User, common.ErrorCode, error)
 }
 
-func (s *stubUserTokenResolver) GetUserByToken(authorization string) (*entity.User, common.ErrorCode, error) {
+func (s *stubUserTokenResolver) GetUserByToken(ctx context.Context, authorization string) (*entity.User, common.ErrorCode, error) {
 	if s.getUserByTokenFn != nil {
 		return s.getUserByTokenFn(authorization)
 	}
 	return nil, common.CodeUnauthorized, errors.New("not stubbed")
 }
 
-func (s *stubUserTokenResolver) GetUserByAPIToken(token string) (*entity.User, common.ErrorCode, error) {
+func (s *stubUserTokenResolver) GetUserByAPIToken(ctx context.Context, token string) (*entity.User, common.ErrorCode, error) {
 	if s.getUserByAPITokenFn != nil {
 		return s.getUserByAPITokenFn(token)
 	}
 	return nil, common.CodeUnauthorized, errors.New("not stubbed")
 }
 
-func (s *stubUserTokenResolver) GetUserByBotToken(token, dialogID, agentID string) (*entity.User, common.ErrorCode, error) {
+func (s *stubUserTokenResolver) GetUserByBotToken(ctx context.Context, token, dialogID, agentID string) (*entity.User, common.ErrorCode, error) {
 	if s.getUserByBetaAPITokenFn != nil {
 		return s.getUserByBetaAPITokenFn(token)
 	}
@@ -1037,5 +1037,105 @@ func TestChatbotCompletion_FailureHasNoDoneOrPrivateError(t *testing.T) {
 		if strings.Contains(body, "true") && (!strings.Contains(raw, "prefix") || !strings.Contains(raw, `"code":500`)) {
 			t.Fatalf("missing public error %s", raw)
 		}
+	}
+}
+
+func TestGetAgentbotLogsRequiresBothPathIDsAfterAuth(t *testing.T) {
+	for _, tc := range []struct {
+		agent, message string
+		beta           bool
+		want           common.ErrorCode
+		text           string
+	}{
+		{" ", "m", false, common.CodeUnauthorized, "Invalid share credentials"},
+		{" ", "m", true, common.CodeArgumentError, "agent_id"},
+		{"a", "", true, common.CodeArgumentError, "message_id"},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		c.Params = gin.Params{{Key: "agent_id", Value: tc.agent}, {Key: "message_id", Value: tc.message}}
+		c.Set("user", &entity.User{ID: "u1"})
+		c.Set("bot_beta", tc.beta)
+		(&BotHandler{botService: &stubBotService{}}).GetAgentbotLogs(c)
+		var reply struct {
+			Code    common.ErrorCode
+			Message string
+		}
+		if json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Code != tc.want || !strings.Contains(reply.Message, tc.text) || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(w.Body.String())
+		}
+	}
+}
+
+func TestAgentbotCompletionPublicCanvasEvents(t *testing.T) {
+	kinds := []string{"workflow_started", "node_started", "tool_call", "tool_result", "node_finished", "message", "message_end", "workflow_finished"}
+	private := map[string]any{"component_id": "LLM:one", "component_name": "Answer", "component_type": "LLM", "inputs": "hidden", "thoughts": "hidden", "elapsed_time": 1.25, "args": "hidden", "error": "hidden", "content": "yes", "tool": "search", "call_id": "c", "duration_ms": 35, "outputs": map[string]any{"structured": false, "secret": "hidden"}}
+	stub := &stubBotService{agentbotCompleteFn: func(ctx context.Context, tenant, agent string, req service.AgentbotCompletionRequest) (<-chan service.AgentRunEvent, common.ErrorCode, error) {
+		events := make(chan service.AgentRunEvent, len(kinds)+3)
+		for _, kind := range append([]string{"node_warning", "private_event"}, append(kinds, "done")...) {
+			events <- service.AgentRunEvent{Event: kind, SessionID: "session", TaskID: "task", MessageID: "answer", CreatedAt: 100, Data: private}
+		}
+		close(events)
+		return events, common.CodeSuccess, nil
+	}}
+	w := doJSON(botTestEngine(stub), http.MethodPost, "/api/v1/agentbots/a1/completions", `{"stream":true}`)
+	frames := parseBotSSEFrames(t, w.Body.Bytes())
+	if len(frames) != len(kinds)+1 || frames[len(kinds)] != "[DONE]" || strings.Contains(w.Body.String(), "hidden") {
+		t.Fatalf("public frames: %s", w.Body.String())
+	}
+	for i, kind := range kinds {
+		var event service.AgentRunEvent
+		if err := json.Unmarshal([]byte(frames[i]), &event); err != nil || event.Event != kind || event.SessionID != "session" || event.TaskID != "task" || event.MessageID != "answer" || event.CreatedAt != 100 || event.Data == nil {
+			t.Fatalf("frame %d: %s %v", i, frames[i], err)
+		}
+		switch kind {
+		case "node_started", "node_finished":
+			if event.Data["component_id"] != "LLM:one" || event.Data["elapsed_time"] != 1.25 {
+				t.Fatal(event)
+			}
+			if kind == "node_finished" {
+				out, ok := event.Data["outputs"].(map[string]any)
+				if !ok || len(out) != 1 || out["structured"] != false {
+					t.Fatal(event)
+				}
+			}
+		case "tool_call", "tool_result":
+			if event.Data["call_id"] != "c" || event.Data["tool"] != "search" {
+				t.Fatal(event)
+			}
+		}
+	}
+	if private["inputs"] != "hidden" || private["thoughts"] != "hidden" {
+		t.Fatal("builder event changed")
+	}
+}
+
+type failedAgentbotWriter struct {
+	*httptest.ResponseRecorder
+	writes int
+}
+
+func (w *failedAgentbotWriter) Write(_ []byte) (int, error) {
+	w.writes++
+	return 0, errors.New("connection closed")
+}
+
+func TestAgentbotProgressWriteFailureCancelsRun(t *testing.T) {
+	var run context.Context
+	stub := &stubBotService{agentbotCompleteFn: func(ctx context.Context, tenant, agent string, req service.AgentbotCompletionRequest) (<-chan service.AgentRunEvent, common.ErrorCode, error) {
+		run = ctx
+		events := make(chan service.AgentRunEvent, 2)
+		events <- service.AgentRunEvent{Event: "workflow_started"}
+		events <- service.AgentRunEvent{Event: "workflow_finished"}
+		close(events)
+		return events, common.CodeSuccess, nil
+	}}
+	w := &failedAgentbotWriter{ResponseRecorder: httptest.NewRecorder()}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/agentbots/a1/completions", strings.NewReader(`{"stream":true}`))
+	r.Header.Set("Content-Type", "application/json")
+	botTestEngine(stub).ServeHTTP(w, r)
+	if w.writes != 1 || run == nil || !errors.Is(run.Err(), context.Canceled) {
+		t.Fatalf("writer calls %d; run %v", w.writes, run)
 	}
 }

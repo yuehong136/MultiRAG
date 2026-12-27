@@ -172,3 +172,19 @@ func TestApplyPDFPostProcessTOCWithoutPageOneOutline(t *testing.T) {
 		})
 	}
 }
+
+func TestPDFStableReadingOrder(t *testing.T) {
+	source := &deepdoctype.ParseResult{Sections: []deepdoctype.Section{
+		makePDFSection("four", "text", 4, 0, 5, 0, 1),
+		makePDFSection("last", "text", 1, 1, 5, 4, 6),
+		makePDFSection("right", "text", 1, 9, 12, 1, 2),
+		makePDFSection("left A", "text", 1, 1, 5, 1, 2),
+		makePDFSection("left B", "text", 1, 1, 5, 1, 2),
+	}}
+	applyPDFPostProcess(source, pdfPostProcessOptions{})
+	for i, name := range []string{"left A", "left B", "right", "last", "four"} {
+		if got := source.Sections[i].Text; got != name {
+			t.Fatalf("index %d = %q, want %q", i, got, name)
+		}
+	}
+}

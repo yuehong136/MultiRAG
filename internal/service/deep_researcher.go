@@ -642,7 +642,7 @@ func (dr *DeepResearcher) chatOnce(
 		modelModule.Message{Role: "system", Content: systemPrompt},
 		modelModule.Message{Role: "user", Content: userPrompt},
 	}
-	resp, err := dr.ChatModel.ModelDriver.ChatWithMessages(
+	resp, err := dr.ChatModel.ModelDriver.ChatWithMessages(ctx,
 		modelName, msgs, dr.ChatModel.APIConfig, cfg, nil,
 	)
 	if err != nil {

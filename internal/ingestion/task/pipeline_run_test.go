@@ -2,9 +2,14 @@ package task
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
+	"multirag/internal/agent/runtime"
+	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 )
@@ -66,7 +71,7 @@ func newNoopPipelineExecutor(ctx *TaskContext, dataflowID string) (*PipelineExec
 		WithInsertChunksFunc(func(ctx context.Context, chunks []map[string]any, baseName, datasetID string) ([]string, error) {
 			return nil, nil
 		}).
-		WithLogCreateFunc(func(log *entity.PipelineOperationLog) error {
+		WithLogCreateFunc(func(_ context.Context, _ *gorm.DB, log *entity.PipelineOperationLog) error {
 			return nil
 		}).
 		WithDocService(&stubDocService{}).
@@ -175,7 +180,7 @@ func TestPipelineRun_Dataflow_ShowsProgressAndPipelineLog(t *testing.T) {
 				t.Logf("mock insertChunks called: %d chunks", len(chunks))
 				return nil, nil
 			}).
-			WithLogCreateFunc(func(log *entity.PipelineOperationLog) error {
+			WithLogCreateFunc(func(_ context.Context, _ *gorm.DB, log *entity.PipelineOperationLog) error {
 				logCreateCalls++
 				if log.PipelineID != nil {
 					t.Logf("mock pipeline log created: pipeline_id=%s", *log.PipelineID)
@@ -229,5 +234,63 @@ func TestPipelineRun_Dataflow_ShowsProgressAndPipelineLog(t *testing.T) {
 
 	if logCreateCalls != 1 {
 		t.Fatalf("logCreateCalls = %d, want 1", logCreateCalls)
+	}
+}
+
+func TestPipelineDSLUsesCallerTransaction(t *testing.T) {
+	defer setupPipelineExecutorTestDB(t)()
+	task := makeTaskCtx()
+	s := mustNewPipelineExecutor(t, task, "scoped", 0, 0)
+	db := dao.DB
+	tx := db.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	defer tx.Rollback()
+	ctx := runtime.WithComponentDB(t.Context(), tx)
+	dsl := entity.JSONMap{"title": "private"}
+	for _, row := range []entity.UserCanvas{
+		{ID: "scoped", UserID: task.Tenant.ID, CanvasCategory: "dataflow_canvas", DSL: dsl},
+		{ID: "wrong-owner", UserID: "other", CanvasCategory: "dataflow_canvas", DSL: dsl},
+		{ID: "wrong-kind", UserID: task.Tenant.ID, CanvasCategory: "agent_canvas", DSL: dsl},
+	} {
+		if err := tx.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Create(&entity.PipelineOperationLog{ID: "log", DocumentID: task.Doc.ID, KbID: task.KB.ID, TenantID: task.Tenant.ID, PipelineID: testStrPtr("scoped"), DSL: dsl, ParserID: "naive", DocumentName: "file.pdf"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"wrong-owner", "wrong-kind"} {
+		if _, _, err := s.loadDSLFunc(ctx, id); !errors.Is(err, gorm.ErrRecordNotFound) {
+			t.Errorf("%s must be hidden: %v", id, err)
+		}
+	}
+	for _, tc := range []struct{ kind, id string }{{"dataflow", "scoped"}, {"replay", "log"}, {"dataflow_rerun", "log"}} {
+		task.TaskType = tc.kind
+		if got, id, err := s.loadDSLFunc(ctx, tc.id); err != nil || id != "scoped" || got != `{"title":"private"}` {
+			t.Errorf("read scoped %s: %s %s %v", tc.kind, id, got, err)
+		}
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, _, err := s.loadDSLFunc(cancelled, tc.id); !errors.Is(err, context.Canceled) {
+			t.Errorf("cancelled %s: %v", tc.kind, err)
+		}
+		if tc.kind != "dataflow" {
+			task.Doc.ID = "other"
+			if _, _, err := s.loadDSLFunc(ctx, tc.id); !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Errorf("wrong document: %v", err)
+			}
+			task.Doc.ID = "doc-1"
+		}
+	}
+	if err := tx.Rollback().Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ kind, id string }{{"dataflow", "scoped"}, {"replay", "log"}} {
+		task.TaskType = tc.kind
+		if _, _, err := s.loadDSLFunc(t.Context(), tc.id); !errors.Is(err, gorm.ErrRecordNotFound) {
+			t.Errorf("rollback leaked %s: %v", tc.id, err)
+		}
 	}
 }

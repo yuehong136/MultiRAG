@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, tuple_, update
+from sqlalchemy import Select, and_, func, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -10,7 +10,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from api.constants import DATASET_NAME_LIMIT
 from api.db import TenantPermission, UserTenantRole
-from api.db.db_models import Document, DocumentMetadata, Knowledgebase, Task, TenantModel, TenantModelInstance, TenantModelProvider, User, UserCanvas, UserTenant
+from api.db.db_models import Document, DocumentMetadata, Knowledgebase, Task, Tenant, TenantModel, TenantModelInstance, TenantModelProvider, User, UserCanvas, UserTenant
 from api.db.model_contract import MODEL_TYPE_BITS, parse_model_id
 from api.db.services.common_service import CommonService
 from api.db.services.table_discovery import TableColumns, active_ranges, task_owners
@@ -89,14 +89,9 @@ class KnowledgebaseService(CommonService):
         return getattr(getattr(error.orig, "diag", None), "constraint_name", None) == "idx_kb_tenant_name_ci"
 
     @classmethod
-    def _visibility_and_status_filter(cls, user_id: str, tenant_ids: Sequence[str] | None = None) -> ColumnElement[bool]:
-        """Use active membership and dataset permission for every read path.
-
-        Tenant IDs are independent of user IDs. Creators retain private access
-        while members of that tenant; owners/admins retain management access.
-        Caller-supplied tenant lists only narrow visibility, never grant access.
-        """
-        membership = select(UserTenant.id).where(
+    def _visible_membership(cls, user_id: str) -> ColumnElement[bool]:
+        """A team member, creator or manager must still hold an active membership."""
+        return and_(
             UserTenant.tenant_id == cls.model.tenant_id,
             UserTenant.user_id == user_id,
             UserTenant.status == StatusEnum.VALID.value,
@@ -107,6 +102,11 @@ class KnowledgebaseService(CommonService):
                 cls.model.permission == TenantPermission.TEAM.value,
             ),
         )
+
+    @classmethod
+    def _visibility_and_status_filter(cls, user_id: str, tenant_ids: Sequence[str] | Select[str] | None = None) -> ColumnElement[bool]:
+        """Caller-supplied tenant lists only narrow visibility, never grant access."""
+        membership = select(UserTenant.id).where(cls._visible_membership(user_id))
         if tenant_ids is not None:
             membership = membership.where(or_(cls.model.tenant_id.in_(tenant_ids), cls.model.created_by == user_id, UserTenant.role == UserTenantRole.OWNER))
         return and_(
@@ -114,6 +114,37 @@ class KnowledgebaseService(CommonService):
             cls.model.permission.in_([TenantPermission.ME.value, TenantPermission.TEAM.value]),
             membership.correlate(cls.model).exists(),
         )
+
+    @classmethod
+    def get_for_settings(cls, db: Session, kb_id: str, user_id: str, *, lock: bool = False, document_metadata: bool = False) -> tuple[Knowledgebase, bool] | None:
+        """Resolve the actor separately from the tenant that owns models, files and connectors."""
+        # The tenant's personal workspace can predate explicit owner roles.
+        owner = or_(UserTenant.role == UserTenantRole.OWNER, and_(cls.model.tenant_id == user_id, cls.model.created_by == user_id))
+        allowed = or_(owner, cls.model.permission == TenantPermission.TEAM.value)
+        if document_metadata:
+            # Private dataset administrators can change individual document templates.
+            allowed = or_(allowed, UserTenant.role == UserTenantRole.ADMIN)
+        stmt = (
+            select(cls.model, owner)
+            .join(Tenant, Tenant.id == cls.model.tenant_id)
+            .join(UserTenant, cls._visible_membership(user_id))
+            .where(
+                cls.model.id == kb_id,
+                cls.model.status == StatusEnum.VALID.value,
+                cls.model.permission.in_([TenantPermission.ME.value, TenantPermission.TEAM.value]),
+                allowed,
+                Tenant.status == StatusEnum.VALID.value,
+            )
+            .execution_options(populate_existing=True)
+        )
+        if lock:
+            # Document writers need a stable membership, but do not edit the dataset.
+            stmt = stmt.with_for_update(read=document_metadata)
+        row = db.execute(stmt).first()
+        if row is None:
+            return None
+        kb, is_owner = row
+        return kb, bool(is_owner)
 
     @classmethod
     async def get_existing_ids_async(cls, db: AsyncSession, kb_ids: list[str]) -> set[str]:
@@ -397,6 +428,18 @@ class KnowledgebaseService(CommonService):
             cls.model.artifact_task_finish_at,
             cls.model.skill_task_id,
             cls.model.skill_task_finish_at,
+            cls.model.structure_graph_task_id,
+            cls.model.structure_graph_task_finish_at,
+            cls.model.structure_mindmap_task_id,
+            cls.model.structure_mindmap_task_finish_at,
+            cls.model.timeline_task_id,
+            cls.model.timeline_task_finish_at,
+            cls.model.session_graph_task_id,
+            cls.model.session_graph_task_finish_at,
+            cls.model.session_essence_task_id,
+            cls.model.session_essence_task_finish_at,
+            cls.model.structure_task_id,
+            cls.model.structure_task_finish_at,
             cls.model.create_time,
             cls.model.update_time,
         ]
@@ -611,7 +654,7 @@ class KnowledgebaseService(CommonService):
             return False, get_data_error_result(retmsg="Dataset name must be string.")
         dataset_name = name.strip()
         if len(dataset_name) == 0:
-            return False, get_data_error_result(retmsg="Dataset name can't be empty.")
+            return False, get_data_error_result(retmsg="dataset name can't be empty")
         if len(dataset_name.encode("utf-8")) > DATASET_NAME_LIMIT:
             return False, get_data_error_result(retmsg=f"Dataset name length is {len(dataset_name)} which is larger than {DATASET_NAME_LIMIT}")
 
@@ -638,6 +681,22 @@ class KnowledgebaseService(CommonService):
         return True, payload
 
     @classmethod
+    async def get_owner_filter(cls, db: AsyncSession, user_id: str) -> list[dict[str, Any]]:
+        """Group by tenant ID even if two owners share a nickname or one profile is missing."""
+        # The membership predicate already checks the actor and role. Apply the
+        # active tenant condition from get_joined_tenants_by_user_id in SQL.
+        active_tenants = select(Tenant.id).where(Tenant.status == StatusEnum.VALID.value)
+        count = func.count(cls.model.id)
+        statement = (
+            select(cls.model.tenant_id.label("id"), func.coalesce(User.nickname, "").label("label"), count.label("count"))
+            .outerjoin(User, User.id == cls.model.tenant_id)
+            .where(cls._visibility_and_status_filter(user_id, active_tenants))
+            .group_by(cls.model.tenant_id, User.nickname)
+            .order_by(count.desc(), cls.model.tenant_id.asc())
+        )
+        return [dict(row) for row in (await db.execute(statement)).mappings()]
+
+    @classmethod
     def get_list(
         cls,
         db: Session,
@@ -651,6 +710,7 @@ class KnowledgebaseService(CommonService):
         name: str | None,
         keywords: str | None = None,
         parser_id: str | None = None,
+        owner_ids: Sequence[str] | None = None,
     ) -> tuple[list[dict], int]:
         """
         # Get list of datasets with filtering and pagination
@@ -665,11 +725,15 @@ class KnowledgebaseService(CommonService):
         #     name: Optional name filter
         #     keywords: Optional fuzzy match on dataset name
         #     parser_id: Optional chunk method (parser_id) filter
+        #     owner_ids: Limit the authorized rows to these tenants before pagination
         # Returns:
         #     Tuple of (List of datasets, Total count of datasets)
         """
         # 构建基础查询条件
         query = db.query(cls.model).filter(cls._visibility_and_status_filter(user_id, joined_tenant_ids))
+
+        if owner_ids:
+            query = query.filter(cls.model.tenant_id.in_(owner_ids))
 
         # 根据ID和名称进行进一步过滤（如果有提供）
         if id:

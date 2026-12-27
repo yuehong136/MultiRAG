@@ -33,6 +33,7 @@ from .aliyun_codeinterpreter import AliyunCodeInterpreterProvider
 from .e2b import E2BProvider
 from .local import LocalProvider
 from .ssh import SSHProvider
+from .tenki import TenkiProvider
 
 __all__ = [
     "AliyunCodeInterpreterProvider",
@@ -46,4 +47,5 @@ __all__ = [
     "SandboxProvider",
     "SelfManagedProvider",
     "SSHProvider",
+    "TenkiProvider",
 ]

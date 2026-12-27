@@ -227,12 +227,12 @@ func TestAfter7ddXiaomiServiceMedia(t *testing.T) {
 	hostileKey, hostileRegion := "caller-key", "caller-region"
 	api := &models.APIConfig{APIKey: &hostileKey, Region: &hostileRegion, Context: t.Context()}
 	asr := &models.ASRConfig{Format: "mp3", Language: []string{"en"}}
-	result, code, err := svc.TranscribeAudio("Xiaomi", instanceName, asrName, owner, []byte("abc"), api, asr)
+	result, code, err := svc.TranscribeAudio(t.Context(), "Xiaomi", instanceName, asrName, owner, []byte("abc"), api, asr)
 	if err != nil || code != common.CodeSuccess || result == nil || result.Text == nil || *result.Text != "transcribed" {
 		t.Fatal("ASR service failed", code, err)
 	}
 	n := 0
-	code, err = svc.TranscribeAudioStream("Xiaomi", instanceName, asrName, owner, []byte("abc"), api, asr, func(result *models.ASRResponse) error {
+	code, err = svc.TranscribeAudioStream(t.Context(), "Xiaomi", instanceName, asrName, owner, []byte("abc"), api, asr, func(result *models.ASRResponse) error {
 		n++
 		if result.Text == nil || *result.Text != "transcribed" {
 			t.Error("streamed ASR changed")
@@ -248,12 +248,12 @@ func TestAfter7ddXiaomiServiceMedia(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		speech, code, e := svc.AudioSpeech("Xiaomi", instanceName, ttsName, owner, "say", api, cfg)
+		speech, code, e := svc.AudioSpeech(t.Context(), "Xiaomi", instanceName, ttsName, owner, "say", api, cfg)
 		if e != nil || code != common.CodeSuccess || speech == nil || string(speech.Audio) != "abc" || speech.Format != format {
 			t.Fatal("TTS service format contract", code, e)
 		}
 		n = 0
-		code, e = svc.AudioSpeechStream("Xiaomi", instanceName, ttsName, owner, "say", api, cfg, func(result *models.TTSResponse) error {
+		code, e = svc.AudioSpeechStream(t.Context(), "Xiaomi", instanceName, ttsName, owner, "say", api, cfg, func(result *models.TTSResponse) error {
 			n++
 			if string(result.Audio) != "abc" || result.Format != format {
 				t.Error("streamed TTS contract changed")
@@ -269,17 +269,17 @@ func TestAfter7ddXiaomiServiceMedia(t *testing.T) {
 	}
 	// Permission/capability denials cannot contact the provider.
 	count := calls.Load()
-	if _, code, err = svc.AudioSpeech("Xiaomi", instanceName, asrName, owner, "say", api, nil); err == nil || code == common.CodeSuccess {
+	if _, code, err = svc.AudioSpeech(t.Context(), "Xiaomi", instanceName, asrName, owner, "say", api, nil); err == nil || code == common.CodeSuccess {
 		t.Fatal("ASR model allowed TTS")
 	}
-	if _, code, err = svc.TranscribeAudio("Xiaomi", instanceName, asrName, "other", []byte("abc"), api, asr); err == nil || code == common.CodeSuccess {
+	if _, code, err = svc.TranscribeAudio(t.Context(), "Xiaomi", instanceName, asrName, "other", []byte("abc"), api, asr); err == nil || code == common.CodeSuccess {
 		t.Fatal("non-owner allowed ASR")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	cancelled := *api
 	cancelled.Context = ctx
-	if _, _, err = svc.AudioSpeech("Xiaomi", instanceName, ttsName, owner, "say", &cancelled, nil); !errors.Is(err, context.Canceled) {
+	if _, _, err = svc.AudioSpeech(ctx, "Xiaomi", instanceName, ttsName, owner, "say", &cancelled, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancelled caller not preserved", err)
 	}
 	if calls.Load() != count || snapshot() != before {
@@ -289,7 +289,7 @@ func TestAfter7ddXiaomiServiceMedia(t *testing.T) {
 	// A rejected finish is an error and must never reach the sender.
 	mode.Store(1)
 	n = 0
-	code, err = svc.AudioSpeechStream("Xiaomi", instanceName, ttsName, owner, "say", api, nil, func(*models.TTSResponse) error { n++; return nil })
+	code, err = svc.AudioSpeechStream(t.Context(), "Xiaomi", instanceName, ttsName, owner, "say", api, nil, func(*models.TTSResponse) error { n++; return nil })
 	if err == nil || code == common.CodeSuccess || n != 0 {
 		t.Fatal("rejected finish delivered success", code, err, n)
 	}
@@ -297,7 +297,7 @@ func TestAfter7ddXiaomiServiceMedia(t *testing.T) {
 	mode.Store(2)
 	sentinel := errors.New("controlled sender stop")
 	n = 0
-	code, err = svc.TranscribeAudioStream("Xiaomi", instanceName, asrName, owner, []byte("abc"), api, asr, func(*models.ASRResponse) error { n++; return sentinel })
+	code, err = svc.TranscribeAudioStream(t.Context(), "Xiaomi", instanceName, asrName, owner, []byte("abc"), api, asr, func(*models.ASRResponse) error { n++; return sentinel })
 	if !errors.Is(err, sentinel) || code == common.CodeSuccess || n != 1 {
 		t.Fatal("sender failure lost", code, err, n)
 	}

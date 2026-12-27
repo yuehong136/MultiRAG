@@ -7,6 +7,7 @@ package models
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -84,7 +85,7 @@ func (v *VLLMModel) request(method, suffix string, config *APIConfig, body inter
 }
 
 func (v *VLLMModel) chat(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig) (*ChatResponse, error) {
-	apiConfig, cancelCall := modelCallConfig(apiConfig)
+	apiConfig, cancelCall := modelCallConfig(requestContext(apiConfig), apiConfig)
 	defer cancelCall()
 	body, err := vllmBody(name, messages, config, false)
 	if err != nil {
@@ -95,6 +96,9 @@ func (v *VLLMModel) chat(name string, messages []Message, apiConfig *APIConfig, 
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if body["tools"] != nil {
+		return decodeIndexedToolResponse(resp.Body, apiConfig, body["tools"])
+	}
 	var result chatReplyWithUsage
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("vllm: decode response: %w", err)
@@ -112,17 +116,21 @@ func (v *VLLMModel) chat(name string, messages []Message, apiConfig *APIConfig, 
 	}
 	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent, Usage: usage}, nil
 }
-func (v *VLLMModel) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+func (v *VLLMModel) ChatWithMessages(ctx context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	defer func() { reportReply(modelUsage, reply, callErr) }()
 	return v.chat(name, messages, apiConfig, config)
 }
 
-func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+func (v *VLLMModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	apiConfig = apiConfig.withContext(ctx)
+
 	(*TokenUsage)(nil).report(modelUsage)
 	if config != nil {
 		config.UsageResult = nil
 	}
-	apiConfig, cancelCall := modelStreamConfig(apiConfig)
+	apiConfig, cancelCall := modelStreamConfig(ctx, apiConfig)
 	defer cancelCall()
 	if sender == nil {
 		return fmt.Errorf("stream sender is required")
@@ -136,6 +144,9 @@ func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiC
 		return err
 	}
 	defer resp.Body.Close()
+	if body["tools"] != nil {
+		return readIndexedToolStream(resp.Body, apiConfig, true, sender, config, modelUsage)
+	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	var usage *TokenUsage
@@ -204,8 +215,8 @@ func (v *VLLMModel) ChatStreamlyWithSender(name string, messages []Message, apiC
 	}
 	return io.ErrUnexpectedEOF
 }
-func (v *VLLMModel) ListModels(config *APIConfig) ([]ListModelResponse, error) {
-	config, cancel := modelCallConfig(config)
+func (v *VLLMModel) ListModels(ctx context.Context, config *APIConfig) ([]ListModelResponse, error) {
+	config, cancel := modelCallConfig(ctx, config)
 	defer cancel()
 	resp, err := v.request(http.MethodGet, v.URLSuffix.Models, config, nil)
 	if err != nil {
@@ -231,8 +242,10 @@ func (v *VLLMModel) ListModels(config *APIConfig) ([]ListModelResponse, error) {
 	}
 	return ParseListModel(config, v.Name(), names, nil)
 }
-func (v *VLLMModel) CheckConnection(config *APIConfig) error {
-	names, err := v.ListModels(config)
+func (v *VLLMModel) CheckConnection(ctx context.Context, config *APIConfig) error {
+	config = config.withContext(ctx)
+
+	names, err := v.ListModels(ctx, config)
 	if err != nil {
 		return err
 	}
@@ -243,6 +256,8 @@ func (v *VLLMModel) CheckConnection(config *APIConfig) error {
 }
 
 // Embed uses the same OpenAI-compatible namespace as vLLM chat and discovery.
-func (v *VLLMModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (v *VLLMModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	return embedHTTPWithConfig(v.httpClient, v.BaseURL, v.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{optionalAPIKey: true, fallbackRegion: true})
 }

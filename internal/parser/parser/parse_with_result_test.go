@@ -45,7 +45,7 @@ import (
 func TestTextParser_ParseWithResult_ParaSplit(t *testing.T) {
 	p := NewTextParser()
 	src := []byte("First paragraph.\n\nSecond paragraph.\n\nThird.")
-	res := p.ParseWithResult("doc.txt", src)
+	res := p.ParseWithResult(t.Context(), "doc.txt", src)
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -72,7 +72,7 @@ func TestTextParser_ParseWithResult_ParaSplit(t *testing.T) {
 // at markdown_parser.go:71-76.
 func TestTextParser_ParseWithResult_Empty(t *testing.T) {
 	p := NewTextParser()
-	res := p.ParseWithResult("empty.txt", []byte{})
+	res := p.ParseWithResult(t.Context(), "empty.txt", []byte{})
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -87,7 +87,7 @@ func TestTextParser_ParseWithResult_Empty(t *testing.T) {
 func TestTextParser_ParseWithResult_LongParagraphSlicing(t *testing.T) {
 	p := NewTextParser()
 	long := strings.Repeat("a", 9000)
-	res := p.ParseWithResult("long.txt", []byte(long))
+	res := p.ParseWithResult(t.Context(), "long.txt", []byte(long))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -107,7 +107,7 @@ func TestTextParser_ParseWithResult_LongParagraphSlicing(t *testing.T) {
 func TestTextParser_ParseWithResult_InvalidUTF8(t *testing.T) {
 	p := NewTextParser()
 	bad := []byte{0xff, 0xfe, 0xfd}
-	res := p.ParseWithResult("bad.txt", bad)
+	res := p.ParseWithResult(t.Context(), "bad.txt", bad)
 	if res.Err == nil {
 		t.Fatal("want error for invalid UTF-8, got nil")
 	}
@@ -123,7 +123,7 @@ func TestHTMLParser_ParseWithResult_BlockSplit(t *testing.T) {
 <p>First paragraph.</p>
 <ul><li>Item one</li></ul>
 </body></html>`)
-	res := p.ParseWithResult("doc.html", src)
+	res := p.ParseWithResult(t.Context(), "doc.html", src)
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -164,7 +164,7 @@ func TestHTMLParser_ParseWithResult_SkipsScriptAndStyle(t *testing.T) {
 <style>body { color: red; }</style>
 <p>Also visible.</p>
 </body></html>`)
-	res := p.ParseWithResult("doc.html", src)
+	res := p.ParseWithResult(t.Context(), "doc.html", src)
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -189,5 +189,39 @@ func TestGetParser_RoutesTextAndCode(t *testing.T) {
 	}
 	if _, ok := p.(ParseResultProducer); !ok {
 		t.Fatal("TextParser does not implement ParseResultProducer")
+	}
+}
+
+func TestHTMLParserKeepsLooseTextInOrder(t *testing.T) {
+	for _, body := range []string{
+		"Preamble<h1>Title</h1>between<p>Body</p>tail",
+		"<span>Preamble</span><h1>Title</h1>between<p>Body</p>tail",
+		"<body>Preamble<h1>Title</h1>between<p>Body</p>tail</body>",
+	} {
+		parse := NewHTMLParser().ParseWithResult(t.Context(), "fragment.html", []byte(body))
+		if parse.Err != nil || len(parse.JSON) != 5 {
+			t.Fatalf("%q: %#v", body, parse)
+		}
+		for i, want := range []string{"Preamble", "Title", "between", "Body", "tail"} {
+			if parse.JSON[i]["text"] != want || parse.JSON[i]["doc_type_kwd"] != "text" {
+				t.Fatalf("block %d: %#v", i, parse.JSON[i])
+			}
+		}
+		if parse.JSON[1]["ck_type"] != "heading" {
+			t.Fatal("heading structure lost")
+		}
+	}
+}
+
+func TestHTMLParserIgnoresHeadAndInvisibleText(t *testing.T) {
+	r := NewHTMLParser().ParseWithResult(t.Context(), "doc.html", []byte(`<!doctype html><html><head><title>secret</title></head><body>Intro<h1>Heading</h1>Middle<div>Body<noscript>Fallback</noscript><script>evil()</script><style>css</style></div>Tail</body></html>`))
+	want := []string{"Intro", "Heading", "Middle", "Body", "Tail"}
+	if r.Err != nil || len(r.JSON) != len(want) {
+		t.Fatalf("%v %#v", r.Err, r.JSON)
+	}
+	for i, s := range want {
+		if r.JSON[i]["text"] != s {
+			t.Errorf("item %d: %#v", i, r.JSON[i])
+		}
 	}
 }

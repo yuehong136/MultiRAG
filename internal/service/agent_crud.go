@@ -77,7 +77,7 @@ func (s *AgentService) loadAgent(ctx context.Context, actorID, canvasID string) 
 	if _, code, err := s.requireCanvasAccess(ctx, actorID, canvasID); err != nil {
 		return nil, code, err
 	}
-	row, err := s.versionDAO.LoadAccessibleCanvas(ctx, actorID, canvasID)
+	row, err := s.versionDAO.LoadAccessibleCanvas(ctx, dao.DB, actorID, canvasID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeOperatingError, fmt.Errorf("Agent not found or no permission.")
 	}
@@ -95,7 +95,10 @@ func (s *AgentService) CreateAgent(ctx context.Context, actorID string, req *Sav
 	if err != nil {
 		return nil, common.CodeArgumentError, err
 	}
-	row := &entity.UserCanvas{ID: utility.GenerateUUID(), UserID: actorID, Title: req.Title, Description: req.Description, CanvasType: req.CanvasType, Permission: "me", CanvasCategory: "agent_canvas", DSL: dsl}
+	row := &entity.UserCanvas{ID: utility.GenerateUUID(), UserID: actorID, Title: req.Title, Description: req.Description, CanvasType: req.CanvasType, Permission: "me", CanvasCategory: "agent_canvas", Avatar: req.Avatar, DSL: dsl}
+	if req.CanvasCategory != nil {
+		row.CanvasCategory = *req.CanvasCategory
+	}
 	if req.Permission != nil {
 		row.Permission = *req.Permission
 	}
@@ -113,7 +116,11 @@ func (s *AgentService) CreateAgent(ctx context.Context, actorID string, req *Sav
 		if duplicates > 0 {
 			return errAgentTitleExists
 		}
-		return tx.Create(row).Error
+		err := tx.Create(row).Error
+		if isAgentTitleConflict(err) {
+			return errAgentTitleExists
+		}
+		return err
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeOperatingError, fmt.Errorf("Active agent owner is required.")
@@ -128,6 +135,12 @@ func (s *AgentService) CreateAgent(ctx context.Context, actorID string, req *Sav
 }
 
 var errAgentTitleExists = errors.New("agent title already exists")
+
+// GORM may translate a duplicate to its generic sentinel. Only check
+// the canvas write, never version inserts or unrelated transaction errors.
+func isAgentTitleConflict(err error) bool {
+	return errors.Is(err, gorm.ErrDuplicatedKey) || (dao.IsDuplicateKeyErr(err) && strings.Contains(err.Error(), "idx_user_canvas_user_category_title"))
+}
 
 // Mutations are owner-only, even when TEAM permission grants read/run access.
 func (s *AgentService) mutateAgent(ctx context.Context, actorID, canvasID string, f func(*gorm.DB, *dao.AgentCanvas) error) (common.ErrorCode, error) {
@@ -177,7 +190,7 @@ func (s *AgentService) PublishAgent(ctx context.Context, actorID, canvasID strin
 		if err != nil {
 			return err
 		}
-		version, err = s.saveOrReplaceVersion(tx, actorID, row.ID, dsl.NormalizeForCanvas(stored), row.Title, row.Description, true)
+		version, err = s.saveOrReplaceVersion(ctx, tx, actorID, row.ID, dsl.NormalizeForCanvas(stored), row.Title, row.Description, true)
 		if err != nil {
 			return err
 		}

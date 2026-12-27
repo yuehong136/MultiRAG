@@ -21,7 +21,8 @@ from core.llm.rerank import QWenRerank
         ("qwen3-rerank-2026-04", "qwen3-rerank-2026-04", None),
         ("gte-rerank-v2", "gte-rerank-v2", False),
         ("gte-rerank", "gte-rerank", False),
-        (None, dashscope.TextReRank.Models.gte_rerank, False),
+        (None, "gte-rerank-v2", False),
+        ("", "gte-rerank-v2", False),
     ],
 )
 def test_registered_qwen_rerank_sdk_contract(
@@ -72,7 +73,7 @@ def test_registered_qwen_rerank_sdk_contract(
 
 def test_qwen_rerank_constructor_keeps_default_and_positional_base_url() -> None:
     provider = RerankModel["Tongyi-Qianwen"]
-    assert provider("unit-test-key").model_name == "gte-rerank"
+    assert provider("unit-test-key").model_name == "gte-rerank-v2"
     model = provider("unit-test-key", "qwen3-rerank", "https://custom.invalid/api/v1")
     assert model.model_name == "qwen3-rerank"
 
@@ -112,3 +113,18 @@ def test_real_sdk_failure_without_text_remains_an_error(monkeypatch: pytest.Monk
     monkeypatch.setattr(BaseApi, "call", classmethod(rejected))
     with pytest.raises(ValueError, match="400 - bad parameter"):
         QWenRerank("unit-test-key").similarity("query", ["document"])
+
+
+def test_qwen_omitted_model_uses_catalog_default_and_validates_indices(monkeypatch: pytest.MonkeyPatch) -> None:
+    from common.app_config import get_factory_llm_infos
+
+    names = {item["llm_name"] for factory in get_factory_llm_infos() if factory["name"] == "Tongyi-Qianwen" for item in factory["llm"]}
+    assert "gte-rerank-v2" in names and "gte-rerank" not in names
+
+    def fake_call(cls: type[BaseApi], **kwargs: Any) -> DashScopeAPIResponse:
+        assert kwargs["model"] == "gte-rerank-v2" and kwargs["return_documents"] is False
+        return DashScopeAPIResponse(status_code=HTTPStatus.OK, output={"results": [{"index": 1, "relevance_score": 0.1}]}, usage={"total_tokens": 1})
+
+    monkeypatch.setattr(BaseApi, "call", classmethod(fake_call))
+    with pytest.raises(ValueError):
+        RerankModel["Tongyi-Qianwen"]("unit-test-key").similarity("query", ["doc"])

@@ -52,7 +52,17 @@ from common import settings
 from common.asyncio_utils import finish_owned_work
 from common.config_utils import show_configs
 from common.connection_utils import timeout
-from common.constants import MAXIMUM_TASK_PAGE_NUMBER, PAGERANK_FLD, PIPELINE_SPECIAL_PROGRESS_FREEZE_TASK_TYPES, SVR_CONSUMER_GROUP_NAME, TAG_FLD, LLMType, ParserType, PipelineTaskType
+from common.constants import (
+    MAXIMUM_TASK_PAGE_NUMBER,
+    PAGERANK_FLD,
+    PIPELINE_SPECIAL_PROGRESS_FREEZE_TASK_TYPES,
+    STRUCTURE_TASKS,
+    SVR_CONSUMER_GROUP_NAME,
+    TAG_FLD,
+    LLMType,
+    ParserType,
+    PipelineTaskType,
+)
 from common.doc_store.doc_store_base import OrderByExpr
 from common.exceptions import TaskCanceledException
 from common.file_utils import get_project_base_directory
@@ -66,8 +76,9 @@ from common.string_utils import split_and_sanitize_terms, truncate_utf8_bytes
 from common.token_utils import embedding_token_count, num_tokens_from_string, truncate
 from common.versions import get_multirag_version
 from core.app import audio, book, email, laws, manual, naive, one, paper, picture, presentation, qa, resume, table, tag
+from core.flow.parser.pdf_chunk_metadata import finalize_pdf_chunk
 from core.graphrag.utils import chat_limiter, get_llm_cache, get_tags_from_cache, set_llm_cache, set_tags_to_cache
-from core.nlp import add_positions, concat_img, rag_tokenizer, search
+from core.nlp import concat_img, rag_tokenizer, search
 from core.prompts.generator import content_tagging, gen_metadata, keyword_extraction, question_proposal, run_toc_from_text
 from core.svr import executor_metrics
 from core.svr.task_executor_limiter import chunk_limiter, embed_limiter, kg_limiter, minio_limiter, task_limiter
@@ -152,7 +163,14 @@ def _normalize_pipeline_output_chunks(output: dict[str, Any]) -> tuple[list[dict
         return [], embedding_token_consumption
     normalized = copy.deepcopy(chunks)
     for chunk in normalized:
-        if isinstance(chunk, dict) and chunk.get("toc_kwd") == "toc" and chunk.get("toc") == chunk.get("content_with_weight"):
+        if not isinstance(chunk, dict):
+            continue
+        # Optional canvas outputs can explicitly contain null. Treat these
+        # aliases as absent, so validation still requires a real text body.
+        for key in ("text", "content_with_weight"):
+            if chunk.get(key) is None:
+                chunk.pop(key, None)
+        if chunk.get("toc_kwd") == "toc" and chunk.get("toc") == chunk.get("content_with_weight"):
             # The extractor exposes `toc` to pipeline consumers. Indexes use `content_with_weight`.
             chunk.pop("toc", None)
     return normalized, embedding_token_consumption
@@ -182,6 +200,7 @@ TASK_TYPE_TO_PIPELINE_TASK_TYPE = {
     "raptor": PipelineTaskType.RAPTOR,
     "graphrag": PipelineTaskType.GRAPH_RAG,
     "mindmap": PipelineTaskType.MINDMAP,
+    **STRUCTURE_TASKS,
     "skill": PipelineTaskType.SKILL,
     "artifact": PipelineTaskType.ARTIFACT,
     "memory": PipelineTaskType.MEMORY,
@@ -372,7 +391,16 @@ async def collect(db: Session, *, claims: _DocumentClaim | None = None) -> tuple
     canceled = False
     task_type = msg.get("task_type", "")
 
-    if task_type in {"skill", "artifact"}:
+    structure_task = None
+    if task_type in STRUCTURE_TASKS:
+        from api.db.services.dataset_structure_service import admit_structure
+
+        structure_task = admit_structure(db, msg)
+        db.commit()
+        if not structure_task:
+            redis_msg.ack()
+            return None, None
+    elif task_type in {"skill", "artifact"}:
         from api.db.services.compilation_task_service import admit_compilation
 
         admitted = admit_compilation(db, msg)
@@ -397,7 +425,7 @@ async def collect(db: Session, *, claims: _DocumentClaim | None = None) -> tuple
     # ownership across all of get_task's and the pipeline's independent
     # commits. PostgreSQL releases the guard if the worker disconnects.
     document_job = task_type in ("", "dataflow", "dataflow_rerun") and msg.get("doc_id") not in (GRAPH_RAPTOR_FAKE_DOC_ID, CANVAS_DEBUG_DOC_ID)
-    if document_job and claims is not None:
+    if (document_job or structure_task) and claims is not None:
         if not claims.acquire(db, msg["id"]):
             # It may be the same stream entry. Never ACK another worker's
             # attempt. Revisit after the active task has committed.
@@ -423,7 +451,9 @@ async def collect(db: Session, *, claims: _DocumentClaim | None = None) -> tuple
             DONE_TASKS += 1
             return None, None
 
-    if msg.get("doc_id", "") in [GRAPH_RAPTOR_FAKE_DOC_ID, CANVAS_DEBUG_DOC_ID]:
+    if structure_task:
+        task = structure_task
+    elif msg.get("doc_id", "") in [GRAPH_RAPTOR_FAKE_DOC_ID, CANVAS_DEBUG_DOC_ID]:
         # Redis消息已包含fake_doc_id和doc_ids，先使用它
         task = msg
 
@@ -1217,6 +1247,10 @@ def convert_data_types(data: dict[str, Any], schema: dict[str, Any]) -> dict[str
                 if not isinstance(result[field_name], list):
                     result[field_name] = list(result[field_name])
             elif field_type == DataType.VARCHAR:
+                # The Milvus adapter encodes tag lists and weights as JSON.
+                # Joining or stringifying them here loses the original types.
+                if (field_name == "tag_kwd" and isinstance(result[field_name], list)) or (field_name == TAG_FLD and isinstance(result[field_name], dict)):
+                    continue
                 if isinstance(result[field_name], list):
                     if field_name in ["question_kwd", "important_kwd", "entities_kwd"]:
                         result[field_name] = "\n".join(map(str, result[field_name]))
@@ -1370,6 +1404,7 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
     doc_id = task["doc_id"]
     task_id = task["id"]
     task_dataset_id = task["kb_id"]
+    checkpoint_binding: str | None = None
 
     if task["task_type"] == "dataflow":
         cvs = UserCanvasService.get_by_id(db, dataflow_id)
@@ -1389,7 +1424,10 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
             ).one_or_none()
             if binding is None or resolve_pipeline_id(binding.pipeline_id, binding.default_flow) != dataflow_id:
                 raise LookupError("Document pipeline binding changed.")
-            if binding.digest and base_task_digest(binding.digest) != document_pipeline_digest(dataflow_id, dsl, binding.parser_config, binding.name):
+            # Bind recovery to the source definition even when a document
+            # override masks the changed default in the effective graph.
+            checkpoint_binding = document_pipeline_digest(dataflow_id, dsl, binding.parser_config, binding.name)
+            if binding.digest and base_task_digest(binding.digest) != checkpoint_binding:
                 raise LookupError("Document pipeline definition changed.")
             dsl = document_pipeline_dsl(dsl, binding.parser_config, task.get("tenant_llm_id") or task.get("llm_id"))
     else:
@@ -1398,7 +1436,7 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
             raise LookupError("Pipeline log not found.")
         dsl = pipeline_log.dsl
         dataflow_id = pipeline_log.pipeline_id
-    pipeline = Pipeline(dsl, tenant_id=task["tenant_id"], doc_id=doc_id, task_id=task_id, flow_id=dataflow_id, language=task.get("language"))
+    pipeline = Pipeline(dsl, tenant_id=task["tenant_id"], doc_id=doc_id, task_id=task_id, flow_id=dataflow_id, language=task.get("language"), checkpoint_binding=checkpoint_binding)
     output = await pipeline.run(file=task["file"]) if task.get("file") else await pipeline.run()
     if doc_id == CANVAS_DEBUG_DOC_ID:
         return
@@ -1532,9 +1570,10 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
         if "content_with_weight" not in ck:
             ck["content_with_weight"] = ck["text"]
         del ck["text"]
-        if "positions" in ck:
-            add_positions(ck, ck["positions"])
-            del ck["positions"]
+        if "positions" in ck or "_pdf_positions" in ck:
+            # Pipeline boxes are already one-based; legacy add_positions expects page indices.
+            finalize_pdf_chunk(ck)
+            ck.pop("positions", None)
 
     built_in = apply_built_in_metadata(task)
     if metadata or built_in:
@@ -3197,6 +3236,15 @@ async def do_handle_task(db: Session, task: Any) -> None:
             return []  # 解析失败时，返回空列表
 
     task_type = task.get("task_type", "")
+
+    if task_type in STRUCTURE_TASKS:
+        # A dataset rebuild uses the published document manifests. It must
+        # never borrow model settings or credentials from a sample document.
+        from core.svr.dataset_structure import build_structure
+
+        db.commit()
+        await finish_status_write(asyncio.to_thread(build_structure, db.get_bind().engine, task))
+        return
 
     if task_type == "memory":
         if supports_coordinated_writes():

@@ -18,13 +18,52 @@ package parser
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"strings"
 
 	"golang.org/x/net/html"
 )
 
-type HTMLParser struct{}
+type HTMLParser struct {
+	RemoveHeaderFooter bool
+	RemoveTOC          bool
+}
+
+func (p *HTMLParser) ConfigureFromSetup(setup map[string]any) {
+	p.RemoveHeaderFooter, _ = setup["remove_header_footer"].(bool)
+	p.RemoveTOC, _ = setup["remove_toc"].(bool)
+}
+
+func isHTMLHeaderFooter(n *html.Node) bool {
+	if n.Data == "header" || n.Data == "footer" {
+		return true
+	}
+	for _, attr := range n.Attr {
+		if attr.Key == "role" {
+			for _, role := range strings.Fields(attr.Val) {
+				if strings.EqualFold(role, "banner") || strings.EqualFold(role, "contentinfo") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func removeHTMLHeaderFooter(root *html.Node) {
+	for child := root.FirstChild; child != nil; {
+		next := child.NextSibling
+		if child.Type == html.ElementNode {
+			if isHTMLHeaderFooter(child) {
+				root.RemoveChild(child)
+			} else {
+				removeHTMLHeaderFooter(child)
+			}
+		}
+		child = next
+	}
+}
 
 func NewHTMLParser() *HTMLParser {
 	return &HTMLParser{}
@@ -47,14 +86,24 @@ func (p *HTMLParser) String() string {
 // (bold / links / images) is intentionally NOT surfaced as a
 // separate ck_type — the python HtmlParser collapses inline
 // formatting into the parent block's text.
-func (p *HTMLParser) ParseWithResult(filename string, data []byte) ParseResult {
+func (p *HTMLParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
+	if err := ctx.Err(); err != nil {
+		return ParseResult{Err: err}
+	}
+
 	doc, err := html.Parse(bytes.NewReader(data))
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("html parse: %w", err)}
 	}
 	var items []map[string]any
+	if p.RemoveHeaderFooter {
+		removeHTMLHeaderFooter(doc)
+	}
 	walkHTMLBlocks(doc, &items)
-	if items == nil {
+	if p.RemoveTOC {
+		items = removeContentsTable(items)
+	}
+	if len(items) == 0 {
 		items = []map[string]any{{"text": "", "doc_type_kwd": "text"}}
 	}
 	return ParseResult{
@@ -74,15 +123,21 @@ func (p *HTMLParser) ParseWithResult(filename string, data []byte) ParseResult {
 // downstream chunker input.
 func walkHTMLBlocks(root *html.Node, out *[]map[string]any) {
 	for child := root.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.TextNode {
+			if text := strings.TrimSpace(child.Data); text != "" {
+				*out = append(*out, map[string]any{"text": text, "doc_type_kwd": "text", "ck_type": "text"})
+			}
+			continue
+		}
 		if child.Type != html.ElementNode {
 			continue
 		}
 		tag := child.Data
 		switch tag {
-		case "script", "style", "noscript":
+		case "head", "script", "style", "noscript":
 			// Skip executable / stylistic blocks entirely.
 			continue
-		case "html", "head", "body":
+		case "html", "body":
 			// Wrapper elements: descend into their children.
 			walkHTMLBlocks(child, out)
 			continue
@@ -138,7 +193,7 @@ func walkHTMLLeaf(n *html.Node, b *strings.Builder) {
 	case html.TextNode:
 		b.WriteString(n.Data)
 	case html.ElementNode:
-		if n.Data == "script" || n.Data == "style" {
+		if n.Data == "script" || n.Data == "style" || n.Data == "noscript" {
 			return
 		}
 		// Add a line break between block children so headings,

@@ -3,6 +3,7 @@
 package models
 
 import (
+	"context"
 	"strings"
 
 	"multirag/internal/common"
@@ -18,7 +19,7 @@ func NewNovitaModel(urls map[string]string, suffix URLSuffix) *NovitaModel {
 	return &NovitaModel{d}
 }
 func novitaChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {
-	body, err := openAIChatBody(name, messages, config, stream)
+	body, err := hostedChatBody(name, messages, config, stream)
 	if err != nil {
 		return nil, err
 	}
@@ -28,12 +29,16 @@ func novitaChatBody(name string, messages []Message, config *ChatConfig, stream 
 	return body, nil
 }
 
-func (n *NovitaModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
-	return embedHTTPWithConfig(n.httpClient, n.BaseURL, n.URLSuffix.Embedding, name, texts, api, config)
+func (n *NovitaModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
+	return embedHTTPWithConfig(n.httpClient, n.BaseURL, n.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{usage: modelUsage})
 }
 
-func (n *NovitaModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
-	return rerankHTTP(n.httpClient, n.BaseURL, n.URLSuffix.Rerank, name, query, texts, api, config, map[string]any{"return_documents": nil})
+func (n *NovitaModel) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	api = api.withContext(ctx)
+
+	return rerankHTTP(n.httpClient, n.BaseURL, n.URLSuffix.Rerank, name, query, texts, api, config, map[string]any{"return_documents": nil}, rerankHTTPOptions{usage: modelUsage})
 }
 
 var _ ModelDriver = (*NovitaModel)(nil)

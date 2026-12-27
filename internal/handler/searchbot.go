@@ -254,7 +254,7 @@ func (h *SearchbotHandler) SearchbotDetail(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "Authentication error: API key is invalid!")
 		return
 	}
-	user, code, err := service.NewUserService().GetUserByBetaAPIToken(headers[0], ids[0])
+	user, code, err := service.NewUserService().GetUserByBetaAPIToken(c.Request.Context(), headers[0], ids[0])
 	if err != nil {
 		if code == common.CodeServerError {
 			jsonInternalError(c, err)
@@ -263,12 +263,12 @@ func (h *SearchbotHandler) SearchbotDetail(c *gin.Context) {
 		common.ResponseWithCodeData(c, code, nil, "Authentication error: API key is invalid!")
 		return
 	}
-	detail, err := h.searchSvc.GetSearchShareDetail(user.ID, ids[0])
+	detail, err := h.searchSvc.GetSearchShareDetail(c.Request.Context(), user.ID, ids[0])
 	if err != nil {
 		switch err.Error() {
 		case "has no permission for this operation":
 			common.ResponseWithCodeData(c, common.CodeOperatingError, nil, "Has no permission for this operation.")
-		case "can't find this Search App!":
+		case "can't find this Search App":
 			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Can't find this Search App!")
 		default:
 			jsonInternalError(c, err)

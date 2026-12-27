@@ -5,6 +5,24 @@
 [`chat_model/base.py`](./chat_model/base.py) 与 `chat_model/models/` 仍提供同步入口。
 排查模型行为时先确认实际注册和调用方，不只按模型文件名定位。
 
+## GreenPT 连接
+
+在模型提供商中选择 [GreenPT](https://greenpt.ai)，填写 API 密钥。默认端点是 `https://api.greenpt.ai/v1`。专有连接可以使用带前缀的根地址或 `/v1` 地址。模型发现只读取目录，展示的六个预设不代表当前账号已有权限。选择要用的模型后再验证和保存，验证会发起真实模型调用，可能产生费用。
+
+`glm-5.2` 与 `kimi-k2.7-code` 支持对话和工具调用。`green-embedding` 和 `green-rerank` 分别用于向量和重排。`green-s` 与 `green-s-pro` 只处理已上传的录音，客户端用 Token 认证向 `/v1/listen` 提交原始音频，不使用聊天接口或实时转写协议。所有调用都使用选中实例的地址和密钥。
+
+## AIMLAPI 连接
+
+在模型提供商中选择 `aimlapi.com`，粘贴自己的密钥或通过 AIMLAPI 页面授权。只有部署方设置了自己的 `AIMLAPI_PARTNER_ID` 才能发起授权。默认合作方显示名为 MultiRAG，`AIMLAPI_PARTNER_NAME` 可修改显示名。`AIMLAPI_REQUESTED_USD_LIMIT_MINOR` 是申请的美元分额度，默认 1000。用户在 AIMLAPI 官方页面核对额度、决定是否批准。设备码只保存在服务端 Redis，成功后只向发起用户当前页面返回一次密钥。授权完成后仍需自行选择、验证并保存模型。
+
+模型默认走 `https://api.aimlapi.com/v1`，私有连接填写完整地址。实例地址优先于底层适配器默认值 `AIMLAPI_API_URL`。更换地址需要重新输入密钥。发现模型只请求目录，按模型名合并对话、图像理解和向量能力。内置九项是可选预设，使用前请验证当前账号是否有权限。只有选择验证或实际调用才会执行推理，可能产生费用。
+
+授权、模型目录、对话、图像理解和向量通过 `X-AIMLAPI-Source` 标注客户端。默认是 `agent/multirag`，部署方可设置 `AIMLAPI_SOURCE`。标识以字母或数字开头，后续还可使用 `._:+/-`，最长 128 个字符。凭据授权链接的 `source` 参数与请求头一致，可由浏览器用户看到，请勿填入密钥。修改来源或合作方后需要重新申请授权。
+
+部署方的来源与可选的 `X-AIMLAPI-Partner-ID` 只发送到授权服务、官方模型 API 和明确配置的 `AIMLAPI_API_URL`。其他自定义代理只收到默认客户端标识。授权和模型请求均拒绝 HTTP 重定向。
+
+授权服务默认访问 `https://app.aimlapi.com`，受信部署可通过 `AIMLAPI_APP_URL` 指定授权 API。浏览器授权和返回页只使用 `https://aimlapi.com`，将 `AIMLAPI_VERIFICATION_BASE_URL` 设为其他地址会停用账户连接。手动密钥仍可使用。
+
 ## 内置目录的取舍
 
 `configs/llm_factories.json` 同时为新建实例和[已有连接的模型刷新](#已有连接的模型刷新)提供候选。
@@ -17,8 +35,18 @@
 - 转售类厂商（NVIDIA、GiteeAI、DeepInfra、Jiekou.AI、NovitaAI、302.AI、CometAPI、n1n、FuturMix）改为上游当前列表。
 - 一个厂商的对话模型全部早于 2026 时，保留上游当前仍列出的那些（TokenPony、Replicate、GiteeAI、DeepInfra）；
   Azure-OpenAI 上游不再内置候选，本地同样清空，由部署名登记。
-- XunFei Spark 的驱动按模型名映射协议版本，Tencent Hunyuan 上游已换接入地址，这两家不引入上游的新名字。
+- XunFei Spark 的历史别名继续走 v1。官方默认连接的 `spark-x` 普通聊天用 v2，工具回合用 [X2](https://www.xfyun.cn/doc/spark/X1http.html)。明确指定的 v2 和自建端点保持原地址。
+- Tencent Hunyuan 按连接所选区域访问，现有 31 个聊天模型支持登记工具能力，4 个嵌入模型保持原接口。
+- OrcaRouter 和 TokenHub 使用各自的 OpenAI 兼容聊天接口。TokenHub 的默认地址是 `https://aitok.cc/v1`，与腾讯混元隔离。这里只登记聊天模型。
+- 工具开关以连接下模型的保存值为准。能力标记用于选择模型，实际可用性仍取决于该账号、模型版本和服务端点。Cohere V2 工具流按[官方事件顺序](https://docs.cohere.com/v2/docs/tool-use-streaming)处理，显式地址使用包含 `/v2/chat` 的完整端点。
 - 上游新增而本地没有驱动的厂商不在此列。
+
+## OpenRouter 文本嵌入
+
+在模型设置中登记 OpenRouter 的文本嵌入模型，或从提供商返回的目录选择支持文本输入和
+嵌入输出的模型。文档和查询使用同一模型及实例配置。每批最多 16 条，每条截断到 8191 个
+cl100k_base 词元。配置提供商顺序后只使用列出的提供商，清空顺序则由 OpenRouter 路由。
+已建库更换向量模型前需确认维数与索引兼容。
 
 ## OpenAI 内置目录
 
@@ -335,7 +363,7 @@ MCP 与其他工具的行、子 Agent 的工具调用。
 后者的多模态接口不属于当前文本接口的验收范围。
 
 构造器保留 `key`、`model_name`、`base_url` 与扩展关键字的兼容入口；Qwen 原生 SDK
-沿用自己的端点配置。显式模型名原样传递，默认及 `None` 仍回退到 `gte-rerank`。
+沿用自己的端点配置。显式模型名原样传递，省略、`None` 和空字符串默认使用 `gte-rerank-v2`。
 成功响应按结果 `index` 写回与输入等长的浮点数组，合法零分保持零；缺失、重复、越界
 索引和缺失、非有限分数均报错，返回值仍为
 `(scores, used_tokens)`，供 `LLMBundle.similarity` 与检索混合排序消费。
@@ -348,6 +376,12 @@ MCP 与其他工具的行、子 Agent 的工具调用。
 ```sh
 uv run --no-sync pytest tests/unit/test_qwen_rerank_contract.py -q
 ```
+
+## Mistral 视觉与 PDF
+
+图像描述选择 Mistral 的视觉模型。扫描文档使用独立的 Mistral OCR 实例和 `mistral-ocr-latest`。旧实例中的同名图像模型不会自动改绑或转移密钥。连接验证调用该实例的 `GET /models`，不会上传测试文档。
+
+环境导入要求 `MISTRAL_OCR_API_KEY` 非空。可用 `MISTRAL_OCR_BASE_URL` 指定服务地址，用 `MISTRAL_OCR_TABLE_FORMAT` 选择 `html` 或 `markdown`，以 `MISTRAL_OCR_KEEP_HEADER_FOOTER=1` 保留页眉页脚。租户已有的有效 OCR 注册优先于环境导入。文档内容只发往选定的解析实例，超过 20 MiB 的 PDF 上传后用临时链接解析，随后请求清理。
 
 ## Bedrock 图像描述
 
@@ -409,7 +443,9 @@ Redis 失败按原路径合成，损坏缓存、空音频、非法音频块及�
 ## 模型发现
 
 FunASR 是自建的 OpenAI 兼容语音服务，默认地址为 `http://localhost:8000/v1`，部署在容器中时需填写后端可达的地址。
-发现返回的每个部署名都登记为 `speech2text`，无密钥的实例只在请求时发送占位值 `funasr`。
+13 个预设仅供选择。发现返回的部署名均按 `speech2text` 处理，空列表表示当前服务没有可用的模型。
+未配置密钥时，发现和转写都不发送 `Authorization` 请求头。已填密钥时使用 Bearer 认证。
+录音通过 `audio/transcriptions` 上传。转写适配器支持通过 `params` 传入字符串、布尔和数值选项，不能覆盖模型、文件或凭据。
 RAGcon 默认使用 `https://connect.ragcon.com/v1`，从远端获取候选，按名称推断对话、视觉、嵌入、重排、转写或合成能力。
 两者都会在实际转写时使用保存的连接地址。
 

@@ -8,7 +8,7 @@ import (
 )
 
 func TestSplitKeywords(t *testing.T) {
-	for input, want := range map[string][]string{"": nil, ",，;；、\r\n": nil, "a,b;c": {"a", "b", "c"}, "a|| b；'c'、 d，a;; \r\ne|f": {"a", "b", "c", "d", "e", "f"}, strings.Repeat("词", 90): {strings.Repeat("词", 85)}} {
+	for input, want := range map[string][]string{"a, ,b": {"a", "b"}, "a，\t,b": {"a", "b"}, " , , ": nil, "kw1,  ,kw2": {"kw1", "kw2"}, "": nil, ",，;；、\r\n": nil, "a,b;c": {"a", "b", "c"}, "a|| b；'c'、 d，a;; \r\ne|f": {"a", "b", "c", "d", "e", "f"}, strings.Repeat("词", 90): {strings.Repeat("词", 85)}} {
 		got := SplitKeywords(input)
 		if !slices.Equal(got, want) || (want == nil && got != nil) {
 			t.Errorf("%q = %q want %q", input, got, want)

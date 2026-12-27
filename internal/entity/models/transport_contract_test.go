@@ -62,11 +62,11 @@ func TestAfterB7TransportRoutingAndIsolation(t *testing.T) {
 			}
 			before := calls.Load()
 			for _, driver := range []ModelDriver{first, second} {
-				if got, err := driver.ChatWithMessages("model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil); err != nil || *got.Answer != "answer" {
+				if got, err := driver.ChatWithMessages(t.Context(), "model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil); err != nil || *got.Answer != "answer" {
 					t.Fatal(got, err)
 				}
 				ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-				_, err := driver.ChatWithMessages("model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil)
+				_, err := driver.ChatWithMessages(ctx, "model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil)
 				cancel()
 				if !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatal("wrapper lost deadline", err)
@@ -96,12 +96,12 @@ func TestAfterB7TransportStandardCloneProxy(t *testing.T) {
 	pool := newOpenAIChatTransport().(*http.Transport)
 	defer pool.CloseIdleConnections()
 	openAIChatTransport = pool
-	if pool == standard || standard.MaxIdleConns != 1 || pool.MaxIdleConns != 100 || pool.MaxIdleConnsPerHost != 10 || pool.ResponseHeaderTimeout != 60*time.Second || pool.TLSHandshakeTimeout != 7*time.Second {
+	if pool == standard || standard.MaxIdleConns != 1 || pool.MaxIdleConns != 100 || pool.MaxIdleConnsPerHost != 10 || pool.ResponseHeaderTimeout != 2*time.Minute || pool.TLSHandshakeTimeout != 7*time.Second {
 		t.Fatal("clone contract")
 	}
 	for _, provider := range []string{"ModelScope", "NovitaAI"} {
 		driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": "http://provider.invalid"}, URLSuffix{Chat: "chat"})
-		if _, err := driver.ChatWithMessages("model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil); err != nil {
+		if _, err := driver.ChatWithMessages(t.Context(), "model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil); err != nil {
 			t.Fatal(provider, err)
 		}
 	}

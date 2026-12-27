@@ -20,7 +20,7 @@ type retrievalEmbeddingDriver struct {
 	vectors [][]float64
 }
 
-func (d *retrievalEmbeddingDriver) Embed(_ *string, _ []string, _ *models.APIConfig, _ *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
+func (d *retrievalEmbeddingDriver) Embed(ctx context.Context, _ *string, _ []string, _ *models.APIConfig, _ *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	data := make([]models.EmbeddingData, len(d.vectors))
 	for i, v := range d.vectors {
 		data[i] = models.EmbeddingData{Index: i, Embedding: v}
@@ -31,7 +31,7 @@ func (d *retrievalEmbeddingDriver) Embed(_ *string, _ []string, _ *models.APICon
 func TestRetrievalVectorRejectsMalformedResults(t *testing.T) {
 	for _, vectors := range [][][]float64{nil, {{}}, {{1}, {2}}, {{math.Inf(1)}}} {
 		model := models.NewEmbeddingModel(&retrievalEmbeddingDriver{vectors: vectors}, nil, nil)
-		if expression, err := NewRetrievalService(nil).GetVector("question", model, 7, 0.4); err == nil || expression != nil {
+		if expression, err := NewRetrievalService(nil).GetVector(t.Context(), "question", model, 7, 0.4); err == nil || expression != nil {
 			t.Fatalf("malformed vector=%v expression=%v error=%v", vectors, expression, err)
 		}
 	}
@@ -49,7 +49,7 @@ func TestRetrievalVectorUsesBoundDriver(t *testing.T) {
 	config := &models.APIConfig{APIKey: &key}
 	driver := models.NewSiliconFlowModel(map[string]string{"default": server.URL}, models.URLSuffix{Embedding: "embeddings"})
 	model := models.NewEmbeddingModel(driver, &name, config)
-	expression, err := NewRetrievalService(nil).GetVector("question", model, 7, 0.4)
+	expression, err := NewRetrievalService(nil).GetVector(t.Context(), "question", model, 7, 0.4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,8 +58,7 @@ func TestRetrievalVectorUsesBoundDriver(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	config.Context = ctx
-	if _, err := NewRetrievalService(nil).GetVector("question", model, 7, 0.4); !errors.Is(err, context.Canceled) {
+	if _, err := NewRetrievalService(nil).GetVector(ctx, "question", model, 7, 0.4); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel error=%v", err)
 	}
 }

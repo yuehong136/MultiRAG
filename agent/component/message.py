@@ -675,6 +675,8 @@ class Message(ComponentBase):
         """Save conversation to memory if memory_ids are configured."""
         if not hasattr(self._param, "memory_ids") or not self._param.memory_ids:
             return True, "No memory selected."
+        if getattr(self._canvas, "memory_read_only", False):
+            return False, "Shared agents cannot write memory."
 
         get_run_context = getattr(self._canvas, "get_run_context", None)
         run_context = get_run_context() if get_run_context is not None else None
@@ -685,7 +687,11 @@ class Message(ComponentBase):
             if user_id and re.match(r"^{.*}$", user_id):
                 user_id = self._canvas.get_variable_value(user_id)
 
-        message_dict = {"user_id": user_id or "", "agent_id": self._canvas._id, "session_id": self._canvas.task_id, "user_input": self._canvas.get_sys_query(), "agent_response": content}
+        # The API binds artifact_session_id after authorizing the conversation.
+        # Standalone canvases only have an execution ID. Do not take either
+        # identifier from the workflow inputs or component parameters.
+        session_id = getattr(self._canvas, "artifact_session_id", None) or self._canvas.task_id
+        message_dict = {"user_id": user_id or "", "agent_id": self._canvas._id, "session_id": session_id, "user_input": self._canvas.get_sys_query(), "agent_response": content}
         structured_memory = getattr(self._param, "structured_memory", False)
         if type(structured_memory) is not bool:
             self.set_output("memory_error", "invalid_structured_memory")

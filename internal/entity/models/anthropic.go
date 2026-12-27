@@ -4,7 +4,9 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -16,20 +18,19 @@ import (
 
 const anthropicVersion = "2023-06-01"
 
-// AnthropicModel uses the native Messages API. Streaming and media operations
-// remain unavailable unless their optional capability is implemented.
+// AnthropicModel uses the native Messages API. Both modes share input validation.
 type AnthropicModel struct {
 	*DummyModel
 	httpClient *http.Client
 }
 
 func NewAnthropicModel(urls map[string]string, suffix URLSuffix) *AnthropicModel {
-	return &AnthropicModel{NewDummyModel(maps.Clone(urls), suffix), &http.Client{Transport: openAIChatTransport}}
+	return &AnthropicModel{NewDummyModel(maps.Clone(urls), suffix), &http.Client{Transport: openAIChatTransport, CheckRedirect: rejectModelRedirect}}
 }
 
 func (a *AnthropicModel) Name() string { return "anthropic" }
 
-func (a *AnthropicModel) request(method, suffix string, api *APIConfig, body any) (*http.Response, error) {
+func (a *AnthropicModel) request(method, suffix string, api *APIConfig, body map[string]any) (*http.Response, error) {
 	if api == nil || api.APIKey == nil || strings.TrimSpace(*api.APIKey) == "" {
 		return nil, fmt.Errorf("anthropic: API key is required")
 	}
@@ -48,12 +49,19 @@ func (a *AnthropicModel) request(method, suffix string, api *APIConfig, body any
 		}
 		reader = bytes.NewReader(raw)
 	}
+	if strings.HasSuffix(base, "/v1") {
+		suffix = strings.TrimPrefix(strings.TrimLeft(suffix, "/"), "v1/")
+	}
 	req, err := http.NewRequestWithContext(requestContext(api), method, joinModelURL(base, suffix), reader)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
+	if body["stream"] == true {
+		req.Header.Set("Accept", "text/event-stream")
+	} else {
+		req.Header.Set("Accept", "application/json")
+	}
 	req.Header.Set("x-api-key", strings.TrimSpace(*api.APIKey))
 	req.Header.Set("anthropic-version", anthropicVersion)
 	resp, err := a.httpClient.Do(req)
@@ -67,7 +75,7 @@ func (a *AnthropicModel) request(method, suffix string, api *APIConfig, body any
 	return resp, nil
 }
 
-func (a *AnthropicModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func anthropicChatBody(name string, messages []Message, config *ChatConfig) (map[string]any, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("anthropic: model name is required")
 	}
@@ -103,7 +111,17 @@ func (a *AnthropicModel) ChatWithMessages(name string, messages []Message, api *
 		}
 	}
 	applyClaudeSamplingPolicy(name, body)
-	local, cancel := modelCallConfig(api)
+	return body, nil
+}
+
+func (a *AnthropicModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	api = api.withContext(ctx)
+
+	body, err := anthropicChatBody(name, messages, config)
+	if err != nil {
+		return nil, err
+	}
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := a.request(http.MethodPost, a.URLSuffix.Chat, local, body)
 	if err != nil {
@@ -151,6 +169,118 @@ func (a *AnthropicModel) ChatWithMessages(name string, messages []Message, api *
 	}
 	text, thought := answer.String(), reasoning.String()
 	return &ChatResponse{Answer: &text, ReasoningContent: &thought}, nil
+}
+
+type anthropicStreamEvent struct {
+	Type    string `json:"type"`
+	Message struct {
+		ID    string      `json:"id"`
+		Usage *replyUsage `json:"usage"`
+	} `json:"message"`
+	Usage *replyUsage `json:"usage"`
+	Delta struct {
+		Type     string  `json:"type"`
+		Text     *string `json:"text"`
+		Thinking *string `json:"thinking"`
+	} `json:"delta"`
+	Error json.RawMessage `json:"error"`
+}
+
+func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	result := resetToolStream(config, modelUsage)
+	if sender == nil {
+		return fmt.Errorf("anthropic: stream sender is required")
+	}
+	body, err := anthropicChatBody(name, messages, config)
+	if err != nil {
+		return err
+	}
+	body["stream"] = true
+	local, cancel := modelStreamConfig(ctx, api)
+	defer cancel()
+	resp, err := a.request(http.MethodPost, a.URLSuffix.Chat, local, body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	// Complete on the provider's terminal event, even on a persistent connection.
+	stop := errors.New("anthropic: message stopped")
+	var counts replyUsage
+	var usage chatStreamUsage
+	var started, hasText bool
+	err = scanMediaSSE(resp, func(kind string, raw []byte) error {
+		if err := requestContext(local).Err(); err != nil {
+			return err
+		}
+		var event anthropicStreamEvent
+		if json.Unmarshal(raw, &event) != nil || event.Type == "" || kind != "" && kind != event.Type {
+			return fmt.Errorf("anthropic: invalid stream event")
+		}
+		if event.Type == "error" || len(event.Error) > 0 && string(event.Error) != "null" {
+			return fmt.Errorf("anthropic: provider stream error")
+		}
+		switch event.Type {
+		case "message_start":
+			if started {
+				return fmt.Errorf("anthropic: duplicate message start")
+			}
+			started = true
+			usage.id = event.Message.ID
+			if u := event.Message.Usage; u != nil {
+				counts.Input = u.Input
+			}
+		case "message_delta":
+			// Counts on message_delta are snapshots, not increments.
+			if event.Usage != nil && event.Usage.Output != nil {
+				if *event.Usage.Output < 0 {
+					return fmt.Errorf("anthropic: invalid token usage")
+				}
+				counts.Output = event.Usage.Output
+			}
+		case "content_block_delta":
+			switch event.Delta.Type {
+			case "text_delta":
+				if event.Delta.Text == nil {
+					return fmt.Errorf("anthropic: missing stream text")
+				}
+				if *event.Delta.Text != "" {
+					hasText = hasText || strings.TrimSpace(*event.Delta.Text) != ""
+					return sender(event.Delta.Text, nil)
+				}
+			case "thinking_delta":
+				if event.Delta.Thinking == nil {
+					return fmt.Errorf("anthropic: missing stream thinking")
+				}
+				if *event.Delta.Thinking != "" {
+					return sender(nil, event.Delta.Thinking)
+				}
+			case "signature_delta", "citations_delta":
+				// Opaque signatures and citation metadata are not answer text.
+			default:
+				return fmt.Errorf("anthropic: unsupported stream delta")
+			}
+		case "message_stop":
+			if !hasText {
+				return fmt.Errorf("anthropic: stream returned no text answer")
+			}
+			return stop
+		case "ping", "content_block_start", "content_block_stop":
+		default:
+			return fmt.Errorf("anthropic: unsupported stream event")
+		}
+		return nil
+	})
+	if err == nil {
+		return fmt.Errorf("anthropic: missing message_stop: %w", io.ErrUnexpectedEOF)
+	}
+	if err != stop {
+		return err
+	}
+	usage.counts, err = counts.counts()
+	if err != nil {
+		return err
+	}
+	return usage.finish(local, result, modelUsage, sender)
 }
 
 func anthropicMessages(messages []Message) ([]map[string]any, string, error) {
@@ -287,8 +417,8 @@ func anthropicImageSource(source map[string]any) (map[string]any, error) {
 	}
 }
 
-func (a *AnthropicModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(api)
+func (a *AnthropicModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := a.request(http.MethodGet, a.URLSuffix.Models, local, nil)
 	if err != nil {
@@ -320,8 +450,10 @@ func (a *AnthropicModel) ListModels(api *APIConfig) ([]ListModelResponse, error)
 	return ParseListModel(api, a.Name(), names, nil)
 }
 
-func (a *AnthropicModel) CheckConnection(api *APIConfig) error {
-	_, err := a.ListModels(api)
+func (a *AnthropicModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := a.ListModels(ctx, api)
 	return err
 }
 

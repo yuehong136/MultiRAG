@@ -75,7 +75,7 @@ func TestExecuteTask_AcksMessageOnCompletion(t *testing.T) {
 	if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
 		t.Fatalf("expected 1 Ack / 0 Nack on completion, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
 	}
-	finalTask, err := dao.NewIngestionTaskDAO().GetByID(dao.DB, taskID)
+	finalTask, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), dao.DB, taskID)
 	if err != nil {
 		t.Fatalf("load final task: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestExecuteTask_AcksMessageOnFailure(t *testing.T) {
 	if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
 		t.Fatalf("expected 1 Ack / 0 Nack on failure, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
 	}
-	finalTask, err := dao.NewIngestionTaskDAO().GetByID(dao.DB, taskID)
+	finalTask, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), dao.DB, taskID)
 	if err != nil {
 		t.Fatalf("load final task: %v", err)
 	}

@@ -21,14 +21,18 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"errors"
+	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 func TestSSH_ProviderTypeAndLanguages(t *testing.T) {
@@ -295,5 +299,115 @@ func TestMinTimeout(t *testing.T) {
 	}
 	if got := minTimeout(0, 5); got != 1 {
 		t.Errorf("minTimeout(0, 5) = %d, want 1 (floor is 1)", got)
+	}
+}
+
+// A stalled peer must not hold the sandbox manager beyond cancellation.
+// Only the authenticated loopback connection is used. No shell is started.
+func TestSSHCancelledHandshakeOpenAndCommand(t *testing.T) {
+	for _, stage := range []string{"handshake", "open", "exec"} {
+		t.Run(stage, func(t *testing.T) {
+			server, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer server.Close()
+			signer := newSSHFixtureSigner(t)
+			cfg := &ssh.ServerConfig{NoClientAuth: true}
+			cfg.AddHostKey(signer)
+			entered, closed := make(chan struct{}), make(chan struct{})
+			peer := make(chan net.Conn, 1)
+			go func() {
+				defer close(closed)
+				raw, err := server.Accept()
+				if err != nil {
+					return
+				}
+				defer raw.Close()
+				peer <- raw
+				if stage == "handshake" {
+					close(entered)
+					_, _ = io.Copy(io.Discard, raw)
+					return
+				}
+				conn, channels, requests, err := ssh.NewServerConn(raw, cfg)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				go ssh.DiscardRequests(requests)
+				channel, ok := <-channels
+				if !ok {
+					return
+				}
+				if stage == "exec" {
+					ch, reqs, err := channel.Accept()
+					if err != nil {
+						return
+					}
+					req, ok := <-reqs
+					if !ok || req.Type != "exec" {
+						return
+					}
+					_ = req.Reply(true, nil)
+					_, _ = ch.Write([]byte("partial"))
+				}
+				// Intentionally ignore channel signal/close to exercise the
+				// connection deadline rather than cooperative remote cleanup.
+				close(entered)
+				_ = conn.Wait()
+			}()
+			defer func() {
+				select {
+				case conn := <-peer:
+					_ = conn.Close()
+				case <-time.After(2 * time.Second):
+					t.Error("loopback was not contacted")
+				}
+				select {
+				case <-closed:
+				case <-time.After(time.Second):
+					t.Error("peer leak")
+				}
+			}()
+			hostFile := filepath.Join(t.TempDir(), "known_hosts")
+			host := server.Addr().String()
+			if err := os.WriteFile(hostFile, []byte(knownhosts.Line([]string{knownhosts.Normalize(host)}, signer.PublicKey())+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			provider := newSSHProviderFromConfig(map[string]any{"HOST": "127.0.0.1", "PORT": server.Addr().(*net.TCPAddr).Port, "USERNAME": "fixture", "PASSWORD": "loopback", "known_hosts": hostFile, "TIMEOUT": 8})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				client, err := provider.dial(ctx)
+				if err == nil {
+					_, _, _, err = provider.runRemoteCommand(ctx, client, "wait", 8, 1024, nil)
+					defer client.Close()
+				}
+				result <- err
+			}()
+			select {
+			case <-entered:
+			case err := <-result:
+				t.Fatal(err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("peer stage not reached")
+			}
+			cancel()
+			select {
+			case got := <-result:
+				if !errors.Is(got, context.Canceled) {
+					t.Fatalf("cancellation: %v", got)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("stalled SSH command did not exit after cancellation")
+			}
+			select {
+			case <-closed:
+			case <-time.After(time.Second):
+				t.Fatal("transport still open")
+			}
+		})
 	}
 }

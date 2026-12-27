@@ -98,7 +98,7 @@ func TestKeenableSearch_InvokeAdaptsCanvasInputsAndOutputs(t *testing.T) {
 	state := runtime.NewCanvasState("run-keenable", "task-keenable")
 	ctx := runtime.WithState(context.Background(), state)
 
-	out, err := c.Invoke(ctx, map[string]any{
+	out, err := c.Invoke(ctx, nil, map[string]any{
 		"query": "  agent search  ",
 		"mode":  "realtime",
 		"top_n": float64(2),
@@ -154,7 +154,7 @@ func TestKeenableSearch_InvokeEmptyQueryReturnsEmptyPayload(t *testing.T) {
 	t.Parallel()
 
 	c := fixtureToolComponent("KeenableSearch", &fakeKeenableInvoker{}, nil)
-	out, err := c.Invoke(context.Background(), map[string]any{"query": "   "})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{"query": "   "})
 	if err != nil {
 		t.Fatalf("Invoke errored: %v", err)
 	}
@@ -189,7 +189,7 @@ func TestKeenableSearchCanvas(t *testing.T) {
 	}
 	state := runtime.NewCanvasState("run", "canvas")
 	state.SetSys("query", "搜索")
-	out, err := node.Invoke(runtime.WithState(t.Context(), state), map[string]any{"api_key": "override", "top_n": 20})
+	out, err := node.Invoke(runtime.WithState(t.Context(), state), nil, map[string]any{"api_key": "override", "top_n": 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,13 +226,13 @@ func TestKeenableSearch_PublicAndMalformed(t *testing.T) {
 	state := runtime.NewCanvasState("run", "canvas")
 	state.SetVar("begin", "site", " example.org ")
 	ctx := runtime.WithState(t.Context(), state)
-	out, err := node.Invoke(ctx, map[string]any{"query": " query ", "api_key": "user", "site": "other.invalid"})
+	out, err := node.Invoke(ctx, nil, map[string]any{"query": " query ", "api_key": "user", "site": "other.invalid"})
 	if err != nil || !strings.Contains(out["formalized_content"].(string), "summary") || state.GetRetrievalReference()["total"] != 1 {
 		t.Fatal(out, err)
 	}
 	second := runtime.NewCanvasState("second", "canvas")
 	second.SetVar("begin", "site", "example.org")
-	if out, err := node.Invoke(runtime.WithState(t.Context(), second), map[string]any{"query": "query"}); err == nil || out != nil || second.GetRetrievalReference() != nil {
+	if out, err := node.Invoke(runtime.WithState(t.Context(), second), nil, map[string]any{"query": "query"}); err == nil || out != nil || second.GetRetrievalReference() != nil {
 		t.Fatalf("invalid output %v err=%v", out, err)
 	}
 }
@@ -250,10 +250,10 @@ func TestKeenableSearchResolvesSavedWebPickerValues(t *testing.T) {
 	} {
 		fake := &fakeKeenableInvoker{}
 		node := fixtureToolComponent("KeenableSearch", fake, map[string]any{"query": tc.saved})
-		if _, err := node.Invoke(ctx, nil); err != nil || fake.args["query"] != tc.want {
+		if _, err := node.Invoke(ctx, nil, nil); err != nil || fake.args["query"] != tc.want {
 			t.Fatal(tc.saved, fake.args, err)
 		}
-		if _, err := node.Invoke(ctx, map[string]any{"query": "sys.query"}); err != nil || fake.args["query"] != "sys.query" {
+		if _, err := node.Invoke(ctx, nil, map[string]any{"query": "sys.query"}); err != nil || fake.args["query"] != "sys.query" {
 			t.Fatal("runtime search text resolved as a reference")
 		}
 	}

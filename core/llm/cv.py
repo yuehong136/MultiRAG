@@ -31,10 +31,12 @@ import requests
 from openai import AsyncOpenAI, OpenAI
 from openai.lib.azure import AsyncAzureOpenAI, AzureOpenAI
 
+from common.aimlapi_utils import model_client_options
 from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string, total_token_count_from_response
-from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
+from common.url_utils import ensure_api_version, strip_trailing_segment
 from common.volc_auth import decode_volc_key
+from core.llm import HUNYUAN_URLS, aimlapi_endpoint
 from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.dashscope_transport import native_http_api_url
 from core.llm.model_policies import apply_claude_sampling_policy
@@ -43,11 +45,6 @@ from core.llm.tool_decorator import resolve_tool_binding
 from core.llm.vertex_auth import vertex_credentials, vertex_request_error
 from core.nlp import is_english
 from core.prompts.generator import vision_llm_describe_prompt
-
-
-def _qwen3_no_think_extra_body(model_name: str) -> dict[str, bool] | None:
-    """Disable reasoning for Qwen3.x extraction, including 3.5 and 3.6."""
-    return {"enable_thinking": False} if "qwen3." in model_name.lower() else None
 
 
 class Base(ABC):
@@ -285,6 +282,9 @@ class Base(ABC):
             raise ValueError("LLM returned empty response")
         return response.choices[0].message.content.strip(), total_token_count_from_response(response)
 
+    def _chat_extra_body(self, gen_conf: dict[str, Any] | None) -> dict[str, Any] | None:
+        return self.extra_body
+
     async def async_chat(
         self,
         system: str | None,
@@ -303,13 +303,13 @@ class Base(ABC):
             response = await self.async_client.chat.completions.create(
                 model=self.model_name,
                 messages=self._form_history(system, history, images),
-                extra_body=self.extra_body,
+                extra_body=self._chat_extra_body(gen_conf),
             )
             return response.choices[0].message.content.strip(), response.usage.total_tokens
         except Exception as e:
             return "**ERROR**: " + str(e), 0
 
-    async def async_chat_streamly(self, system, history, gen_conf, images=None, **kwargs):
+    async def async_chat_streamly(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any], images: Any = None, **kwargs: Any) -> AsyncIterator[str | int]:
         ans = ""
         tk_count = 0
         try:
@@ -317,17 +317,17 @@ class Base(ABC):
                 model=self.model_name,
                 messages=self._form_history(system, history, images),
                 stream=True,
-                extra_body=self.extra_body,
+                extra_body=self._chat_extra_body(gen_conf),
             )
             async with response:
                 async for resp in response:
+                    token_count = total_token_count_from_response(resp)
+                    if token_count:
+                        tk_count = token_count
                     if not resp.choices:
                         continue
                     choice = resp.choices[0]
                     finish_reason = getattr(choice, "finish_reason", "")
-                    token_count = total_token_count_from_response(resp)
-                    if token_count:
-                        tk_count = token_count
                     delta = getattr(choice.delta, "content", "") or ""
                     if not delta:
                         continue
@@ -336,7 +336,7 @@ class Base(ABC):
                         ans += "...\nFor the content length reason, it stopped, continue?" if is_english([ans]) else "······\n由于长度的原因，回答被截断了，要继续吗？"
                     yield ans
         except Exception as e:
-            yield ans + "\n**ERROR**: " + str(e)
+            yield "\n**ERROR**: " + str(e)
 
         yield tk_count
 
@@ -476,8 +476,14 @@ class GptV4(Base):
             base_url = "https://api.openai.com/v1"
         self.api_key = key
         base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key=key, base_url=base_url)
-        self.async_client = AsyncOpenAI(api_key=key, base_url=base_url)
+        attributed = getattr(self, "_FACTORY_NAME", None) == "aimlapi.com"
+        options = model_client_options(base_url) if attributed and base_url else {}
+        async_options = model_client_options(base_url, asynchronous=True) if attributed and base_url else {}
+        if self._FACTORY_NAME == "NVIDIA":
+            options = {"timeout": 60.0, "max_retries": 0}
+            async_options = options
+        self.client = OpenAI(api_key=key, base_url=base_url, **options)
+        self.async_client = AsyncOpenAI(api_key=key, base_url=base_url, **async_options)
         self.model_name = model_name
         self.lang = lang
         super().__init__(**kwargs)
@@ -499,6 +505,25 @@ class GptV4(Base):
         if not res.choices:
             raise ValueError("LLM returned empty response")
         return res.choices[0].message.content.strip(), total_token_count_from_response(res)
+
+
+class MistralCV(GptV4):
+    _FACTORY_NAME = "Mistral"
+
+    def __init__(self, key: str, model_name: str = "pixtral-12b-2409", lang: str = "Chinese", base_url: str | None = None, **kwargs: Any) -> None:
+        if model_name.lower().startswith("mistral-ocr-"):
+            raise ValueError("Select Mistral OCR for document recognition")
+        from core.llm.mistral_auth import mistral_credentials
+
+        token, _ = mistral_credentials(key)
+        super().__init__(token, model_name, lang=lang, base_url=ensure_api_version(base_url) or "https://api.mistral.ai/v1", **kwargs)
+
+
+class AIMLAPICV(GptV4):
+    _FACTORY_NAME = "aimlapi.com"
+
+    def __init__(self, key: str, model_name: str, lang: str = "Chinese", base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, lang=lang, base_url=aimlapi_endpoint(base_url), **kwargs)
 
 
 class FuturMixCV(GptV4):
@@ -529,6 +554,16 @@ class xAICV(GptV4):
         super().__init__(key, model_name, lang=lang, base_url=base_url, **kwargs)
 
 
+class HuaweiCloudCV(GptV4):
+    _FACTORY_NAME = "HuaweiCloud"
+
+    def __init__(self, key: str, model_name: str, lang: str = "Chinese", base_url: str | None = None, **kwargs: Any) -> None:
+        from core.llm.chat import huawei_chat_settings
+
+        token, name, endpoint = huawei_chat_settings(key, model_name, base_url)
+        super().__init__(token, name, lang=lang, base_url=endpoint, **kwargs)
+
+
 class QWenCV(GptV4):
     _FACTORY_NAME = "Tongyi-Qianwen"
 
@@ -536,7 +571,15 @@ class QWenCV(GptV4):
         if not base_url:
             base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
         super().__init__(key, model_name, lang=lang, base_url=base_url, **kwargs)
-        self.extra_body = _qwen3_no_think_extra_body(self.model_name) or self.extra_body
+        if "qwen3" in self.model_name.lower():
+            self.extra_body = {"enable_thinking": False}
+
+    def _chat_extra_body(self, gen_conf: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not self.extra_body or "enable_thinking" not in self.extra_body:
+            return self.extra_body
+        from core.llm.chat import thinking_type_from_config
+
+        return {**self.extra_body, "enable_thinking": thinking_type_from_config(gen_conf or {}) == "enabled"}
 
     async def async_chat(
         self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any], images: Any = None, video_bytes: bytes | None = None, filename: str = "", **kwargs: Any
@@ -606,10 +649,8 @@ class QWenCV(GptV4):
 class HunyuanCV(GptV4):
     _FACTORY_NAME = "Tencent Hunyuan"
 
-    def __init__(self, key, model_name, lang="Chinese", base_url=None, **kwargs):
-        if not base_url:
-            base_url = "https://api.hunyuan.cloud.tencent.com/v1"
-        super().__init__(key, model_name, lang=lang, base_url=base_url, **kwargs)
+    def __init__(self, key: str, model_name: str, lang: str = "Chinese", base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, lang=lang, base_url=base_url or HUNYUAN_URLS["default"], **kwargs)
 
 
 class BaiduYiyanCV(GptV4):
@@ -1270,88 +1311,25 @@ class GeminiCV(Base):
                 tmp_path.unlink()
 
 
-class NvidiaCV(Base):
+class NvidiaCV(GptV4):
     _FACTORY_NAME = "NVIDIA"
 
-    def __init__(self, key, model_name, lang="Chinese", base_url="https://ai.api.nvidia.com/v1/vlm", **kwargs):
-        if not base_url:
-            base_url = "https://ai.api.nvidia.com/v1/vlm"
-        self.lang = lang
-        factory, llm_name = model_name.split("/")
-        if factory != "liuhaotian":
-            self.base_url = append_path_segment(base_url, f"{factory}/{llm_name}")
-        else:
-            self.base_url = append_path_segment(f"{base_url}/community", llm_name.replace("-v1.6", "16"))
-        self.key = key
-        Base.__init__(self, **kwargs)
+    def __init__(self, key: str, model_name: str, lang: str = "Chinese", base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, lang=lang, base_url=base_url or "https://integrate.api.nvidia.com/v1", **kwargs)
 
-    def _image_prompt(self, text, images):
-        if not images:
-            return text
-        htmls = ""
-        for img in images:
-            htmls += ' <img src="{}"/>'.format(f"data:image/jpeg;base64,{img}" if img[:4] != "data" else img)
-        return text + htmls
+    def _form_history(self, system: str | None, history: list[dict[str, Any]], images: Any = None) -> list[Any]:
+        return super()._form_history(system, deepcopy(history), images)
 
-    def describe(self, image: Any) -> tuple[str, int]:
-        b64 = self.image2base64(image)
-        response = requests.post(
-            url=self.base_url,
-            headers={
-                "accept": "application/json",
-                "content-type": "application/json",
-                "Authorization": f"Bearer {self.key}",
-            },
-            json={"messages": self.prompt(b64)},
-            timeout=60,
-        )
-        response = response.json()
-        return (
-            response["choices"][0]["message"]["content"].strip(),
-            total_token_count_from_response(response),
-        )
-
-    def _request(self, msg: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None) -> dict[str, Any]:
-        gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        response = requests.post(
-            url=self.base_url,
-            headers={
-                "accept": "application/json",
-                "content-type": "application/json",
-                "Authorization": f"Bearer {self.key}",
-            },
-            json={"messages": msg, **gen_conf},
-            timeout=60,
-        )
-        return response.json()
-
-    def describe_with_prompt(self, image, prompt=None):
-        b64 = self.image2base64(image)
-        vision_prompt = self.vision_llm_prompt(b64, prompt) if prompt else self.vision_llm_prompt(b64)
-        response = self._request(vision_prompt)
-        return (response["choices"][0]["message"]["content"].strip(), total_token_count_from_response(response))
-
-    async def async_chat(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any], images: Any = None, **kwargs: Any) -> tuple[str, int]:
-        gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        try:
-            response = await thread_pool_exec(self._request, self._form_history(system, history, images), gen_conf)
-            return (response["choices"][0]["message"]["content"].strip(), total_token_count_from_response(response))
-        except Exception as e:
-            return "**ERROR**: " + str(e), 0
-
-    async def async_chat_streamly(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any], images: Any = None, **kwargs: Any) -> AsyncIterator[str | int]:
-        gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        total_tokens = 0
-        try:
-            response = await thread_pool_exec(self._request, self._form_history(system, history, images), gen_conf)
-            cnt = response["choices"][0]["message"]["content"]
-            total_tokens += total_token_count_from_response(response)
-            for resp in cnt:
-                yield resp
-        except Exception as e:
-            yield "\n**ERROR**: " + str(e)
-
-        yield total_tokens
+    def _chat_extra_body(self, gen_conf: dict[str, Any] | None) -> dict[str, Any] | None:
+        # Preserve sampling options without allowing them to replace the model,
+        # conversation or transport selected by this connection.
+        options = deepcopy(gen_conf or {})
+        extensions = options.pop("extra_body", None)
+        if isinstance(extensions, dict):
+            options.update(extensions)
+        for key in ("model", "messages", "stream", "api_key", "base_url", "api_base", "extra_headers"):
+            options.pop(key, None)
+        return options or None
 
 
 class AnthropicCV(Base):

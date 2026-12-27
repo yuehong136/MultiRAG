@@ -58,7 +58,6 @@ const (
 	ParserTypeOne          ParserType = "one"
 	ParserTypeAudio        ParserType = "audio"
 	ParserTypeEmail        ParserType = "email"
-	ParserTypeTag          ParserType = "tag"
 )
 
 // TaskStatus represents the status of a processing task
@@ -252,7 +251,15 @@ type KnowledgebaseListItem struct {
 	ChunkNum     int64   `json:"chunk_num"`
 	ParserID     string  `json:"parser_id"`
 	EmbdID       string  `json:"embd_id"`
+	TenantEmbdID *string `json:"tenant_embd_id,omitempty"`
 	Nickname     string  `json:"nickname"`
 	TenantAvatar *string `json:"tenant_avatar,omitempty"`
 	UpdateTime   *int64  `json:"update_time,omitempty"`
+}
+
+// DatasetOwnerFilter counts the readable datasets belonging to one owner.
+type DatasetOwnerFilter struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Count int64  `json:"count"`
 }

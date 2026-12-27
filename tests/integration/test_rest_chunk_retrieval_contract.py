@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import Document
 from common import settings
+from common.doc_store.doc_store_base import MatchTextExpr
 from tests.support.rest_chunk_retrieval_contract import RestChunkContract
 from tests.support.rest_chunk_retrieval_contract import rest_chunk_contract as rest_chunk_contract
 from tests.support.rest_chunk_retrieval_contract import runtime_upload_api as runtime_upload_api
@@ -36,10 +37,20 @@ def test_auth_and_invalid_targets_have_zero_mutation(rest_chunk_contract: RestCh
             response = ctx.request(method, path, credential=credential, **({"json": payload} if payload is not None else {}))
             assert response.status_code == 401, response.text
             assert ctx.snapshot() == before
-    for path in (ctx.path.replace(ctx.env["dataset"], "missing"), ctx.path.replace(ctx.env["doc"], "missing")):
-        for method, suffix, payload in (("POST", "", {"content": "denied"}), ("GET", "", None), ("PATCH", "/" + chunk["id"], {"content": "denied"}), ("DELETE", "", {"chunk_ids": [chunk["id"]]})):
+    for target in ("dataset", "doc"):
+        path = ctx.path.replace(ctx.env[target], "missing")
+        for method, suffix, payload in (
+            ("POST", "", {"content": "denied"}),
+            ("GET", "", None),
+            ("GET", "/" + chunk["id"], None),
+            ("PATCH", "/" + chunk["id"], {"content": "denied"}),
+            ("DELETE", "", {"chunk_ids": [chunk["id"]]}),
+        ):
             response = ctx.request(method, path + suffix, **({"json": payload} if payload is not None else {}))
-            assert response.status_code == 200 and response.json()["code"] != 0, response.text
+            expected = "you don't own the document missing"
+            if target == "dataset":
+                expected = f"You don't own the dataset or document missing/{ctx.env['doc']}." if method == "GET" else "You don't own the dataset or document."
+            assert response.status_code == 200 and response.json() == {"code": 102, "message": expected}, response.text
             assert ctx.snapshot() == before
 
 
@@ -180,7 +191,7 @@ def test_list_paging_keyword_get_and_concurrent_updates(rest_chunk_contract: Res
     selected = paged[1]["chunks"][0]
     assert selected["dataset_id"] == ctx.env["dataset"] and selected["document_id"] == ctx.env["doc"]
     before = ctx.snapshot()
-    for query in ({}, {"id": ""}):
+    for query in ({}, {"id": ""}, {"keywords": " \t\n　"}):
         result = ctx.request("GET", params=query).json()["data"]
         assert result["total"] == 5
         assert {row["id"] for row in result["chunks"]} == ids
@@ -196,6 +207,11 @@ def test_list_paging_keyword_get_and_concurrent_updates(rest_chunk_contract: Res
     assert ctx.snapshot() == before
     exact = ctx.request("GET", params={"keywords": "marker1"}).json()["data"]
     assert exact["total"] == 1 and exact["chunks"][0]["id"] == chunks[1]["id"]
+    padded = ctx.request("GET", params={"keywords": "  marker1\t"}).json()["data"]
+    assert padded["chunks"] == exact["chunks"]
+    filtered = [ctx.request("GET", params={"keywords": "contract", "page": page, "page_size": 2}).json()["data"] for page in (1, 2, 3)]
+    assert [result["total"] for result in filtered] == [5, 5, 5]
+    assert {item["id"] for result in filtered for item in result["chunks"]} == ids
     assert ctx.request("GET", params={"keywords": "unmatchedword"}).json()["data"]["total"] == 0
     for field, values in (("page", [0, -1, "bad"]), ("page_size", [0, -1, 101, "bad"])):
         before = ctx.snapshot()
@@ -358,3 +374,31 @@ def test_single_and_batch_delete_disappear_from_retrieval_without_dropping_survi
         response = ctx.request("DELETE", json={"chunk_ids": deleted})
         assert response.status_code == 200 and response.json()["code"] == 0, response.text
         assert_visible(survivors)
+
+
+def test_hybrid_weight_relaxes_text_only_for_the_requested_document(rest_chunk_contract: RestChunkContract, monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = rest_chunk_contract
+    enabled = ctx.add("contract risk report")["id"]
+    hidden = ctx.add("contract hidden")["id"]
+    ctx.wait_for_count(2)
+    assert ctx.request("PATCH", ctx.path + "/" + hidden, json={"available": False}).json()["code"] == 0
+    before = ctx.snapshot()
+    store = settings.retriever.dataStore
+    original = store.search
+    seen: list[tuple[dict[str, Any], float]] = []
+
+    def observe(*args: Any, **kwargs: Any) -> Any:
+        for expression in args[3]:
+            if isinstance(expression, MatchTextExpr):
+                seen.append((args[2].copy(), expression.extra_options["minimum_should_match"]))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store, "search", observe)
+    for weight, expected in [(0.79, 0.3), (0.8, 0.0), (1.0, 0.0)]:
+        seen.clear()
+        response = ctx.retrieve(question="contract risk report", search_mode={"type": "hybrid"}, document_ids=[ctx.env["doc"]], vector_similarity_weight=weight)
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+        assert [row["id"] for row in response.json()["data"]["chunks"]] == [enabled]
+        assert len(seen) == 1 and seen[0][1] == expected
+        assert seen[0][0]["doc_id"] == [ctx.env["doc"]] and seen[0][0]["available_int"] == 1
+    assert ctx.snapshot() == {**before, "model_calls": before["model_calls"] + ["bundle", "query"] * 3}

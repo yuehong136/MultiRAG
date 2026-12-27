@@ -32,6 +32,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
@@ -52,7 +53,7 @@ type docService interface {
 }
 
 type chunkCounter interface {
-	IncrementChunkNum(docID, kbID string, chunkNum, tokenConsumption int, duration float64) error
+	IncrementChunkNum(ctx context.Context, docID, kbID string, chunkNum, tokenConsumption int, duration float64) error
 }
 
 type defaultDocService struct {
@@ -70,11 +71,11 @@ func (d *defaultDocService) GetDocumentMetadataByID(id string) (map[string]any, 
 func (d *defaultDocService) SetDocumentMetadata(id string, meta map[string]any) error {
 	return docsvc.NewDocumentService().SetDocumentMetadata(d.ctx, id, d.userID, meta)
 }
-func (d *defaultChunkCounter) IncrementChunkNum(docID, kbID string, chunkNum, tokenConsumption int, duration float64) error {
+func (d *defaultChunkCounter) IncrementChunkNum(ctx context.Context, docID, kbID string, chunkNum, tokenConsumption int, duration float64) error {
 	if d.tx == nil || d.doc == nil || d.doc.ID != docID || d.doc.KbID != kbID {
 		return fmt.Errorf("missing ingestion transaction")
 	}
-	return docsvc.NewDocumentService().ApplyDocumentCounts(d.tx, d.doc, int64(chunkNum), int64(tokenConsumption), duration)
+	return docsvc.NewDocumentService().ApplyDocumentCounts(ctx, d.tx, d.doc, int64(chunkNum), int64(tokenConsumption), duration)
 }
 
 type PipelineExecutor struct {
@@ -91,8 +92,8 @@ type PipelineExecutor struct {
 	docSvc                docService
 	chunkCounter          chunkCounter
 	insertChunksFunc      func(ctx context.Context, chunks []map[string]any, baseName string, datasetID string) ([]string, error)
-	logCreateFunc         func(log *entity.PipelineOperationLog) error
-	getEmbeddingModelFunc func(tenantID, embdID string) (*models.EmbeddingModel, error)
+	logCreateFunc         func(ctx context.Context, db *gorm.DB, log *entity.PipelineOperationLog) error
+	getEmbeddingModelFunc func(context.Context, *gorm.DB, string, string) (*models.EmbeddingModel, error)
 	loadDSLFunc           func(ctx context.Context, dataflowID string) (string, string, error)
 	runPipelineFunc       func(ctx context.Context, dsl string) (map[string]any, string, error)
 }
@@ -160,8 +161,8 @@ func NewPipelineExecutor(
 			return engine.Get().InsertChunks(ctx, chunks, baseName, datasetID)
 		},
 		logCreateFunc: dao.NewPipelineOperationLogDAO().Create,
-		getEmbeddingModelFunc: func(tenantID, embdID string) (*models.EmbeddingModel, error) {
-			return service.IngestionEmbeddingModel(taskCtx.Ctx, &taskCtx.KB)
+		getEmbeddingModelFunc: func(ctx context.Context, db *gorm.DB, _, _ string) (*models.EmbeddingModel, error) {
+			return service.IngestionEmbeddingModel(ctx, db, &taskCtx.KB)
 		},
 	}
 	svc.loadDSLFunc = svc.loadDSLFromCanvas
@@ -179,13 +180,15 @@ func (s *PipelineExecutor) WithInsertChunksFunc(f func(ctx context.Context, chun
 	return s
 }
 
-func (s *PipelineExecutor) WithLogCreateFunc(f func(log *entity.PipelineOperationLog) error) *PipelineExecutor {
+func (s *PipelineExecutor) WithLogCreateFunc(f func(ctx context.Context, db *gorm.DB, log *entity.PipelineOperationLog) error) *PipelineExecutor {
 	s.logCreateFunc = f
 	return s
 }
 
 func (s *PipelineExecutor) WithGetEmbeddingModelFunc(f func(tenantID, embdID string) (*models.EmbeddingModel, error)) *PipelineExecutor {
-	s.getEmbeddingModelFunc = f
+	s.getEmbeddingModelFunc = func(_ context.Context, _ *gorm.DB, tenantID, embdID string) (*models.EmbeddingModel, error) {
+		return f(tenantID, embdID)
+	}
 	return s
 }
 
@@ -360,12 +363,12 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 	}
 	s.progress(0.82, "[DOC Engine]:\nStart to index...")
 	indexStart := time.Now()
-	persist := func(total int, markIndexing func()) error {
-		if err := s.incrementChunkNum(s.Doc().ID, s.KB().ID, total, tokenCount, time.Since(start).Seconds()); err != nil {
+	persist := func(db *gorm.DB, total int, markIndexing func()) error {
+		if err := s.incrementChunkNum(ctx, s.Doc().ID, s.KB().ID, total, tokenCount, time.Since(start).Seconds()); err != nil {
 			return err
 		}
 		if s.pipelineDSL != "" {
-			if err := s.recordPipelineLog(s.Doc().ID, s.pipelineDSL, "done"); err != nil {
+			if err := s.recordPipelineLog(ctx, db, s.Doc().ID, s.pipelineDSL, string(entity.TaskStatusDone)); err != nil {
 				return err
 			}
 		}
@@ -409,8 +412,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 				return context.Canceled
 			}
 			counter.tx, counter.doc = tx, &doc
-			s.logCreateFunc = func(log *entity.PipelineOperationLog) error { return tx.Create(log).Error }
-			if err := service.NewIngestionTaskService().MarkCompleted(tx, &current); err != nil {
+			if err := service.NewIngestionTaskService().MarkCompleted(ctx, tx, &current); err != nil {
 				return err
 			}
 			if err := tx.Model(&doc).Updates(map[string]any{"run": entity.TaskStatusDone, "progress": 1, "progress_msg": "Indexing done"}).Error; err != nil {
@@ -419,13 +421,15 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 			if err := tx.Create(&entity.IngestionTaskLog{TaskID: t.ID, AttemptID: t.AttemptID, Checkpoint: entity.JSONMap{"chunks": len(chunks), "tokens": tokenCount, "status": common.IngestionTaskCompleted}}).Error; err != nil {
 				return err
 			}
-			return store.PersistIngestion(ctx, kb, &doc, dimension, seen, persist)
+			return store.PersistIngestion(ctx, kb, &doc, dimension, seen, func(total int, markIndexing func()) error {
+				return persist(tx, total, markIndexing)
+			})
 		})
 		if err != nil {
 			return err
 		}
 		t.Status = common.IngestionTaskCompleted
-	} else if err := persist(len(chunks), func() {}); err != nil {
+	} else if err := persist(dao.DB, len(chunks), func() {}); err != nil {
 		return err
 	}
 	s.progress(1, fmt.Sprintf("Indexing done (%.2fs). Task done (%.2fs)", time.Since(indexStart).Seconds(), time.Since(start).Seconds()))
@@ -441,7 +445,7 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 		return nil, 0, nil
 	}
 	s.progress(0.82, "\n-------------------------------------\nStart to embedding...")
-	model, err := s.getEmbeddingModel(s.taskCtx.Tenant.ID, s.taskCtx.KB.EmbdID)
+	model, err := s.getEmbeddingModel(ctx, s.taskCtx.Tenant.ID, s.taskCtx.KB.EmbdID)
 	if err != nil {
 		s.progress(-1, fmt.Sprintf("[ERROR]: %v", err))
 		return nil, tokenConsumption, err
@@ -469,7 +473,7 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 				return nil, tokenConsumption, err
 			}
 		}
-		vecs, tc, err := encodeTexts(model, batch)
+		vecs, tc, err := encodeTexts(ctx, model, batch)
 		if err != nil {
 			if lim := s.taskCtx.EmbedLimiter; lim != nil {
 				lim.Release(1)
@@ -562,7 +566,7 @@ func applyBuiltInMetadata(doc *entity.Document) map[string]any {
 	return values
 }
 
-func (s *PipelineExecutor) recordPipelineLog(docID, dsl, status string) error {
+func (s *PipelineExecutor) recordPipelineLog(ctx context.Context, db *gorm.DB, docID, dsl, status string) error {
 	var dslMap entity.JSONMap
 	if err := json.Unmarshal([]byte(dsl), &dslMap); err != nil {
 		return fmt.Errorf("invalid stored pipeline DSL: %w", err)
@@ -587,14 +591,14 @@ func (s *PipelineExecutor) recordPipelineLog(docID, dsl, status string) error {
 	if t := s.taskCtx.IngestionTask; t != nil && t.ID == s.dataflowID {
 		log.PipelineID = nil
 	}
-	return s.logCreateFunc(log)
+	return s.logCreateFunc(ctx, db, log)
 }
 
-func (s *PipelineExecutor) incrementChunkNum(docID, kbID string, chunkNum, tokenConsumption int, duration float64) error {
+func (s *PipelineExecutor) incrementChunkNum(ctx context.Context, docID, kbID string, chunkNum, tokenConsumption int, duration float64) error {
 	if s.chunkCounter == nil {
 		return fmt.Errorf("pipeline executor: chunk counter is nil")
 	}
-	return s.chunkCounter.IncrementChunkNum(docID, kbID, chunkNum, tokenConsumption, duration)
+	return s.chunkCounter.IncrementChunkNum(ctx, docID, kbID, chunkNum, tokenConsumption, duration)
 }
 
 func (s *PipelineExecutor) progress(prog float64, msg string) {
@@ -603,8 +607,15 @@ func (s *PipelineExecutor) progress(prog float64, msg string) {
 	}
 }
 
-func (s *PipelineExecutor) getEmbeddingModel(tenantID, embdID string) (*models.EmbeddingModel, error) {
-	return s.getEmbeddingModelFunc(tenantID, embdID)
+func (s *PipelineExecutor) getEmbeddingModel(ctx context.Context, tenantID, embdID string) (*models.EmbeddingModel, error) {
+	return s.getEmbeddingModelFunc(ctx, pipelineDB(ctx), tenantID, embdID)
+}
+
+func pipelineDB(ctx context.Context) *gorm.DB {
+	if db := runtime.ComponentDB(ctx); db != nil {
+		return db
+	}
+	return dao.DB
 }
 
 var matchQVec = regexp.MustCompile(`^q_\d+_vec$`)
@@ -671,8 +682,8 @@ func (s *PipelineExecutor) loadDSLFromCanvas(ctx context.Context, dataflowID str
 		}
 	}
 	if s.taskCtx.TaskType != "replay" && s.taskCtx.TaskType != "dataflow_rerun" {
-		var canvas entity.UserCanvas
-		err := dao.DB.WithContext(ctx).Where("id=? AND user_id=? AND canvas_category=?", dataflowID, s.Tenant().ID, "dataflow_canvas").Take(&canvas).Error
+		scope := pipelineDB(ctx).Where("user_id=? AND canvas_category=?", s.Tenant().ID, "dataflow_canvas")
+		canvas, err := dao.NewUserCanvasDAO().GetByID(ctx, scope, dataflowID)
 		if err != nil {
 			return "", "", fmt.Errorf("load dataflow canvas %s: %w", dataflowID, err)
 		}
@@ -691,7 +702,7 @@ func (s *PipelineExecutor) loadDSLFromCanvas(ctx context.Context, dataflowID str
 		return string(raw), dataflowID, nil
 	}
 	var pipelineLog entity.PipelineOperationLog
-	if err := dao.DB.WithContext(ctx).Where("id=? AND tenant_id=? AND kb_id=? AND document_id=?", dataflowID, s.Tenant().ID, s.KB().ID, s.Doc().ID).First(&pipelineLog).Error; err != nil {
+	if err := pipelineDB(ctx).WithContext(ctx).Where("id=? AND tenant_id=? AND kb_id=? AND document_id=?", dataflowID, s.Tenant().ID, s.KB().ID, s.Doc().ID).First(&pipelineLog).Error; err != nil {
 		return "", "", fmt.Errorf("load pipeline log %s: %w", dataflowID, err)
 	}
 	raw, err := json.Marshal(pipelineLog.DSL)
@@ -714,6 +725,9 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 		ctx = componentpkg.WithTaskDocument(ctx, t.UserID, t.DatasetID, t.DocumentID, service.ResolveIngestionModel)
 		ctx = componentpkg.WithMediaModelResolver(ctx, s.taskCtx.Tenant.ID, service.ResolveIngestionMediaModel)
 		ctx = componentpkg.WithPDFVisionModelResolver(ctx, service.ResolveIngestionPDFModel)
+		ctx = componentpkg.WithPDFOCRModelResolver(ctx, service.ResolveIngestionPDFOCR)
+		ctx = componentpkg.WithMistralOCRResolver(ctx, service.ResolveIngestionMistralOCR)
+		ctx = componentpkg.WithPaddleOCRResolver(ctx, service.ResolveIngestionPaddleOCR)
 	}
 	// Use doc ID as pipeline ID if available, otherwise a placeholder
 	options := []pipelinepkg.PipelineOption{pipelinepkg.WithProgressSink(s.sink)}
@@ -735,6 +749,9 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 	}
 	inputs["tenant_id"] = s.taskCtx.Tenant.ID
 	inputs["kb_id"] = s.taskCtx.KB.ID
+	if lang := s.taskCtx.KB.Language; lang != nil {
+		inputs["lang"] = *lang
+	}
 	ctx = componentpkg.WithEmbeddingBatchSize(ctx, s.embeddingBatchSize)
 
 	// A replay uses its saved effective definition, not today's document settings.

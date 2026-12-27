@@ -204,7 +204,7 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
         parser = PARSERS.get(name, by_plaintext)
         callback(0.1, "Start to parse.")
 
-        sections, _, _ = parser(
+        sections, _, pdf_parser = parser(
             filename=filename,
             binary=binary,
             from_page=from_page,
@@ -216,13 +216,14 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
             mineru_llm_name=parser_model_name,
             paddleocr_llm_name=parser_model_name,
             somark_llm_name=parser_model_name,
+            mistral_ocr_llm_name=parser_model_name,
             **kwargs,
         )
 
         if not sections:
             return []
 
-        if name in ["tcadp", "docling", "mineru", "paddleocr", "somark"]:
+        if name in ["tcadp", "docling", "mineru", "paddleocr", "somark", "mistral ocr"]:
             parser_config["chunk_token_num"] = 0
 
         callback(0.8, "Finish parsing.")
@@ -230,6 +231,16 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
         for pn, (txt, img) in enumerate(sections):
             d = copy.deepcopy(doc)
             pn += from_page
+            if name == "mistral ocr":
+                # Blocks can share a page. Their tags already refer to the original PDF.
+                tagged = txt + (img or "")
+                img, locations = pdf_parser.crop(tagged, need_position=True)
+                if locations:
+                    page, left, right, top, bottom = locations[0]
+                    d.update(image=img, page_num_int=[page + 1], top_int=[top], position_int=[(page + 1, left, right, top, bottom)])
+                    tokenize(d, pdf_parser.remove_tag(txt), eng, language=lang)
+                    res.append(d)
+                    continue
             if not is_image_like(img):
                 img = None
             else:

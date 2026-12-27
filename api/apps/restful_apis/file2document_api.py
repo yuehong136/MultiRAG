@@ -44,7 +44,7 @@ async def link_to_datasets(
                 if file_id not in files_by_id:
                     return None, get_json_result(retmsg="File not found!", retcode=RetCode.NOT_FOUND)
                 if not check_file_team_permission(session, files_by_id[file_id], tenant_id) or is_skill_managed(session, file_id) or is_python_core(session, file_id):
-                    return None, get_error_data_result(retmsg="No authorization.")
+                    return None, get_error_data_result(retmsg="no authorization")
 
             knowledgebases = {}
             for kb_id in kb_ids:
@@ -60,7 +60,7 @@ async def link_to_datasets(
                     try:
                         expanded_file_ids.extend(FileService.get_all_innermost_file_ids(session, file_id, []))
                     except PermissionError:
-                        return None, get_error_data_result(retmsg="No authorization.")
+                        return None, get_error_data_result(retmsg="no authorization")
                 else:
                     expanded_file_ids.append(file_id)
 
@@ -72,10 +72,10 @@ async def link_to_datasets(
                 if not file:
                     return None, get_json_result(retmsg="File not found!", retcode=RetCode.NOT_FOUND)
                 if not check_file_team_permission(session, file, tenant_id):
-                    return None, get_error_data_result(retmsg="No authorization.")
+                    return None, get_error_data_result(retmsg="no authorization")
             for knowledgebase in knowledgebases.values():
                 if not check_kb_team_permission(session, knowledgebase, tenant_id):
-                    return None, get_error_data_result(retmsg="No authorization.")
+                    return None, get_error_data_result(retmsg="no authorization")
             if mode == "replace":
                 for file_id in expanded_file_ids:
                     for link in File2DocumentService.get_by_file_id(session, file_id):
@@ -83,7 +83,7 @@ async def link_to_datasets(
                         if document is not None and document.kb_id not in knowledgebases:
                             source = KnowledgebaseService.get_by_id(session, document.kb_id)
                             if source is None or not check_kb_team_permission(session, source, tenant_id):
-                                return None, get_error_data_result(retmsg="No authorization.")
+                                return None, get_error_data_result(retmsg="no authorization")
             return expanded_file_ids, None
 
         expanded_file_ids, error = await db.run_sync(_collect)  # TODO(async-phase4)

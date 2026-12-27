@@ -8,13 +8,14 @@ import (
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+	"gorm.io/gorm"
 
 	"multirag/internal/agent/runtime"
 )
 
 type invocationFunc func(context.Context, ChatInvokeRequest) (*ChatInvokeResponse, error)
 
-func (f invocationFunc) Invoke(ctx context.Context, req ChatInvokeRequest) (*ChatInvokeResponse, error) {
+func (f invocationFunc) Invoke(ctx context.Context, _ *gorm.DB, req ChatInvokeRequest) (*ChatInvokeResponse, error) {
 	return f(ctx, req)
 }
 
@@ -49,7 +50,7 @@ func TestAgent_GroundsWithAuthorizedModel(t *testing.T) {
 			state := runtime.NewCanvasState("run", "task")
 			state.SetRetrievalChunks(tc.chunks)
 			calls := 0
-			ctx := WithModelResolver(runtime.WithState(context.Background(), state), func(_ context.Context, id string) (model.ToolCallingChatModel, error) {
+			ctx := WithModelResolver(runtime.WithState(context.Background(), state), func(_ context.Context, _ *gorm.DB, id string) (model.ToolCallingChatModel, error) {
 				if id != "authorized" {
 					t.Fatalf("unexpected model %s", id)
 				}
@@ -77,7 +78,7 @@ func TestAgent_GroundsWithAuthorizedModel(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, err := node.Invoke(ctx, nil)
+			out, err := node.Invoke(ctx, nil, nil)
 			status, _ := out["grounding_status"].(string)
 			want := "answer"
 			if tc.wantStatus == "applied" {
@@ -116,7 +117,7 @@ func TestAgent_ToolCallSummaryAndQuestionRewrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := node.Invoke(ctx, nil)
+	out, err := node.Invoke(ctx, nil, nil)
 	history := state.HistorySnapshot()
 	memory := state.MemorySnapshot()
 	if len(memory) != 1 || memory[0]["user"] != "Standalone question" || memory[0]["assistant"] != "answer" || memory[0]["summary"] != "Looked up an entry." {
@@ -166,7 +167,7 @@ func TestAgentSummaryFailureLeavesMemoryAndHistoryUntouched(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := node.Invoke(ctx, nil)
+	out, err := node.Invoke(ctx, nil, nil)
 	if err != nil || out["content"] != "answer" || len(state.MemorySnapshot()) != 0 || len(state.PriorHistorySnapshot()) != 0 || len(state.HistorySnapshot()) != 1 {
 		t.Fatal(out, err)
 	}

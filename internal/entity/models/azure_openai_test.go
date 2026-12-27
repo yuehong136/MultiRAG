@@ -48,7 +48,7 @@ func TestAzureOpenAIEmbeddingDeploymentProtocol(t *testing.T) {
 	for i := range texts {
 		texts[i] = strings.Repeat("x", i+1)
 	}
-	result, err := driver.Embed(&name, texts, api, &EmbeddingConfig{Query: true, Dimension: 2}, nil)
+	result, err := driver.Embed(t.Context(), &name, texts, api, &EmbeddingConfig{Query: true, Dimension: 2}, nil)
 	if err != nil || len(result) != 33 || requests.Load() != 2 || *api.Region != "region" {
 		t.Fatal(result, err)
 	}
@@ -57,10 +57,10 @@ func TestAzureOpenAIEmbeddingDeploymentProtocol(t *testing.T) {
 			t.Fatal("indexed embedding lost", data)
 		}
 	}
-	if result, err := driver.Embed(nil, nil, nil, nil, nil); err != nil || result == nil || len(result) != 0 || requests.Load() != 2 {
+	if result, err := driver.Embed(t.Context(), nil, nil, nil, nil, nil); err != nil || result == nil || len(result) != 0 || requests.Load() != 2 {
 		t.Fatal("empty input request", result, err)
 	}
-	if _, err := driver.Embed(&name, []string{"q"}, &APIConfig{APIKey: stringPtr("key"), Region: stringPtr("missing")}, nil, nil); err == nil {
+	if _, err := driver.Embed(t.Context(), &name, []string{"q"}, &APIConfig{APIKey: stringPtr("key"), Region: stringPtr("missing")}, nil, nil); err == nil {
 		t.Fatal("unknown region silently used")
 	}
 }
@@ -81,7 +81,7 @@ func TestAzureOpenAIRejectsMalformedEmbeddings(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, raw) }))
 			defer srv.Close()
 			driver := NewAzureOpenAIModel(map[string]string{"default": srv.URL + "/openai"}, URLSuffix{Embedding: "embeddings"})
-			if data, err := driver.Embed(stringPtr("deployment"), []string{"a", "b"}, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: 2}, nil); err == nil || data != nil || strings.Contains(err.Error(), "private-secret") {
+			if data, err := driver.Embed(t.Context(), stringPtr("deployment"), []string{"a", "b"}, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: 2}, nil); err == nil || data != nil || strings.Contains(err.Error(), "private-secret") {
 				t.Fatal(data, err)
 			}
 		})
@@ -118,7 +118,7 @@ func TestAzureOpenAIAnnotationsAndFiltering(t *testing.T) {
 			defer srv.Close()
 			driver := NewAzureOpenAIModel(map[string]string{"default": srv.URL + "/openai"}, URLSuffix{Chat: "chat/completions"})
 			var answer string
-			err := driver.ChatStreamlyWithSender("tenant-deployment", []Message{{Role: "user", Content: "hi"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(c, r *string) error {
+			err := driver.ChatStreamlyWithSender(t.Context(), "tenant-deployment", []Message{{Role: "user", Content: "hi"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(c, r *string) error {
 				if c != nil {
 					answer += *c
 				}
@@ -136,7 +136,7 @@ func TestAzureOpenAIAnnotationsAndFiltering(t *testing.T) {
 			}))
 			defer srv.Close()
 			driver := NewAzureOpenAIModel(map[string]string{"default": srv.URL + "/openai"}, URLSuffix{Chat: "chat/completions"})
-			if result, err := driver.ChatWithMessages("deployment", []Message{{Role: "user", Content: "hi"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil); err == nil || result != nil {
+			if result, err := driver.ChatWithMessages(t.Context(), "deployment", []Message{{Role: "user", Content: "hi"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil); err == nil || result != nil {
 				t.Fatal("filtered response returned success", result, err)
 			}
 		})
@@ -158,15 +158,15 @@ func TestAzureOpenAIRealModelDiscoveryContract(t *testing.T) {
 	}))
 	defer srv.Close()
 	driver := NewAzureOpenAIModel(map[string]string{"default": srv.URL + "/openai"}, URLSuffix{Models: "models"})
-	names, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: stringPtr("key")}))
+	names, err := discoveredModelNames(driver.ListModels(t.Context(), &APIConfig{APIKey: stringPtr("key")}))
 	if err != nil || len(names) != 1 || names[0] != "base-model-id" || obsolete.Load() != 0 {
 		t.Fatal(names, err)
 	}
-	if err := driver.CheckConnection(&APIConfig{APIKey: stringPtr("key")}); err != nil {
+	if err := driver.CheckConnection(t.Context(), &APIConfig{APIKey: stringPtr("key")}); err != nil {
 		t.Fatal(err)
 	}
 	old := NewAzureOpenAIModel(map[string]string{"default": srv.URL + "/openai"}, URLSuffix{Models: "deployments"})
-	if _, err := discoveredModelNames(old.ListModels(&APIConfig{APIKey: stringPtr("key")})); err == nil || obsolete.Load() != 1 {
+	if _, err := discoveredModelNames(old.ListModels(t.Context(), &APIConfig{APIKey: stringPtr("key")})); err == nil || obsolete.Load() != 1 {
 		t.Fatal("obsolete endpoint silently succeeded", err)
 	}
 }

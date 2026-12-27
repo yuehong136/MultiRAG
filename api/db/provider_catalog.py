@@ -6,17 +6,26 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from common import kling, settings
+from core.llm import HUNYUAN_URLS
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.vertex_auth import vertex_credentials
 
+HUAWEI_URLS = {
+    "cn-southwest-2": "https://api.modelarts-maas.com",
+    "ap-southeast-1": "https://api-ap-southeast-1.modelarts-maas.com",
+}
 TONGYI_URLS = {"cn": "https://dashscope.aliyuncs.com/compatible-mode/v1", "intl": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"}
 
 
 def provider_urls(name: str) -> dict[str, str]:
     """Publish official regional endpoints without changing stored custom URLs."""
+    if name == "Tencent Hunyuan":
+        return dict(HUNYUAN_URLS)
+    if name == "HuaweiCloud":
+        return dict(HUAWEI_URLS)
     if name == "Tongyi-Qianwen":
         return dict(TONGYI_URLS)
-    if name not in {"PaddleOCR", "SoMark"}:
+    if name not in {"PaddleOCR", "SoMark", "Mistral OCR"}:
         return {}
     factory: dict[str, Any] = next((item for item in settings.FACTORY_LLM_INFOS if item["name"] == name), {})
     url = factory.get("url")
@@ -46,6 +55,10 @@ def model_ranks() -> dict[tuple[str, str], int]:
 
 
 def regional_provider(provider: str, region: str) -> str:
+    if provider == "Tencent Hunyuan" and region and region not in HUNYUAN_URLS:
+        raise ValueError("Unsupported Hunyuan region")
+    if provider == "HuaweiCloud" and region not in {"", "default", *HUAWEI_URLS}:
+        raise ValueError("Unsupported HuaweiCloud region")
     if provider == "Tongyi-Qianwen" and region not in {"", "default", "cn", "intl"}:
         raise ValueError("Unsupported Tongyi-Qianwen region")
     if provider != "SILICONFLOW":
@@ -61,7 +74,7 @@ def catalog_regions(provider: str) -> tuple[str, ...]:
 
 
 def _openrouter_transport_key(key: str) -> str:
-    """Use one known envelope for the chat and vision runtime adapters."""
+    """Use the same credential envelope for chat, vision and embeddings."""
     return json.dumps(decode_openrouter_key(key), ensure_ascii=False)
 
 
@@ -117,6 +130,22 @@ def provider_transport(provider: str, key: str, base_url: str, region: str, *, s
         except (ValueError, TypeError, KeyError):
             region = ""
         return key, base_url, region
+    if provider == "Tencent Hunyuan":
+        regional_provider(provider, region)
+        endpoint = HUNYUAN_URLS[region or "default"]
+        if base_url:
+            host = urlsplit(base_url).hostname
+            if any(host == urlsplit(url).hostname and url != endpoint for url in HUNYUAN_URLS.values()):
+                raise ValueError("Hunyuan base URL conflicts with region")
+        return key, base_url or endpoint, region
+    if provider == "HuaweiCloud":
+        regional_provider(provider, region)
+        endpoint = HUAWEI_URLS.get(region, HUAWEI_URLS["cn-southwest-2"])
+        if base_url and region in HUAWEI_URLS:
+            host = urlsplit(base_url).hostname
+            if host in {urlsplit(url).hostname for url in HUAWEI_URLS.values()} and host != urlsplit(endpoint).hostname:
+                raise ValueError("HuaweiCloud base URL conflicts with region")
+        return key, base_url or endpoint, region
     if provider == "Tongyi-Qianwen":
         regional_provider(provider, region)
         return key, base_url or TONGYI_URLS["intl" if region == "intl" else "cn"], region
@@ -149,8 +178,8 @@ def normalize_model_transport(config: dict[str, Any]) -> dict[str, Any]:
     config = dict(config)
     if config.get("llm_factory") == "VLLM":
         config["api_key"] = _normalize_provider_api_key("VLLM", config.get("api_key") or "")
-    if config.get("llm_factory") == "Tongyi-Qianwen":
-        key, base, region = provider_transport("Tongyi-Qianwen", config.get("api_key") or "", config.get("api_base") or "", config.get("region") or "", stored=True)
+    if config.get("llm_factory") in {"Tongyi-Qianwen", "HuaweiCloud", "Tencent Hunyuan"}:
+        key, base, region = provider_transport(config["llm_factory"], config.get("api_key") or "", config.get("api_base") or "", config.get("region") or "", stored=True)
         config.update(api_key=key, api_base=base, region=region)
     if config.get("llm_factory") == "OpenRouter":
         config["api_key"] = _openrouter_transport_key(config.get("api_key", ""))

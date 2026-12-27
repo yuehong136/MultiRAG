@@ -719,7 +719,7 @@ class IdentityConfig(_Section):
 # user_default_llm：收编 settings._parse_model_entry / _resolve_per_model_config
 # ---------------------------------------------------------------------------
 
-_DEFAULT_PARSERS = "naive:General,qa:Q&A,resume:Resume,manual:Manual,table:Table,paper:Paper,book:Book,laws:Laws,presentation:Presentation,picture:Picture,one:One,audio:Audio,email:Email,tag:Tag"
+_DEFAULT_PARSERS = "naive:General,qa:Q&A,resume:Resume,manual:Manual,table:Table,paper:Paper,book:Book,laws:Laws,presentation:Presentation,picture:Picture,one:One,audio:Audio,email:Email"
 
 
 def _parse_model_entry(entry: Any) -> dict[str, Any]:

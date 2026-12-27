@@ -23,6 +23,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	eschema "github.com/cloudwego/eino/schema"
 
@@ -43,25 +45,31 @@ type stubExtractorChatInvoker struct {
 
 	// lastReq records the most recent call's request for inspection
 	// (e.g. driver / model name resolved from the llm_id).
-	lastReq extractorChatRequest
-	calls   atomic.Int32
+	lastReq  extractorChatRequest
+	deadline time.Time
+	calls    atomic.Int32
 }
 
 // stubResponse couples a Content value and an Err. tests populate
 // either field — Err takes precedence over Content when non-nil.
 type stubResponse struct {
+	Prompt  string
 	Content string
 	Err     error
 }
 
-func (s *stubExtractorChatInvoker) Chat(_ context.Context, req extractorChatRequest) (*extractorChatResponse, error) {
+func (s *stubExtractorChatInvoker) Chat(ctx context.Context, req extractorChatRequest) (*extractorChatResponse, error) {
 	s.calls.Add(1)
 	s.mu.Lock()
 	s.lastReq = req
+	s.deadline, _ = ctx.Deadline()
 	var resp stubResponse
-	if len(s.responses) > 0 {
-		resp = s.responses[0]
-		s.responses = s.responses[1:]
+	for i, candidate := range s.responses {
+		if candidate.Prompt == "" || strings.Contains(req.Messages[0].Content, candidate.Prompt) {
+			resp = candidate
+			s.responses = append(s.responses[:i], s.responses[i+1:]...)
+			break
+		}
 	}
 	s.mu.Unlock()
 	if resp.Err != nil {
@@ -127,7 +135,7 @@ func TestExtractorComponent_Invoke_HappyPath(t *testing.T) {
 		LLMID:     "gpt-4o-mini",
 		Prompt:    "Summarize:",
 	}}
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"chunks": []map[string]any{
 			{"text": "first text"},
 			{"text": "second text"},
@@ -159,15 +167,16 @@ func TestExtractorComponent_Invoke_HappyPath(t *testing.T) {
 // error is surfaced through Invoke with the component-name prefix
 // so the upstream pipeline can attribute failures.
 func TestExtractorComponent_Invoke_LLMError(t *testing.T) {
+	failure := errors.New("HTTP 401 upstream llm unavailable")
 	withStubChatInvoker(t,
-		stubResponse{Err: errors.New("upstream llm unavailable")},
+		stubResponse{Err: failure},
 	)
 
 	c := &ExtractorComponent{Param: schema.ExtractorParam{
 		FieldName: "summary",
 		LLMID:     "gpt-4o-mini",
 	}}
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"chunks": []map[string]any{{"text": "x"}},
 	})
 	if err == nil {
@@ -176,7 +185,7 @@ func TestExtractorComponent_Invoke_LLMError(t *testing.T) {
 	if !strings.HasPrefix(err.Error(), "extractor:") {
 		t.Errorf("error should be wrapped with 'extractor:' prefix, got %v", err)
 	}
-	if !strings.Contains(err.Error(), "upstream llm unavailable") {
+	if !errors.Is(err, failure) || strings.Contains(err.Error(), "upstream llm unavailable") {
 		t.Errorf("error should chain underlying error, got %v", err)
 	}
 }
@@ -203,7 +212,7 @@ func TestExtractorComponent_Invoke_ParsesJSON(t *testing.T) {
 		FieldName: "extraction",
 		Prompt:    "extract:",
 	}}
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"chunks": []map[string]any{{"text": "doc"}}},
 	)
 	if err != nil {
@@ -235,7 +244,7 @@ func TestExtractorComponent_Invoke_ParsesJSONInFence(t *testing.T) {
 	c := &ExtractorComponent{Param: schema.ExtractorParam{
 		FieldName: "out",
 	}}
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"chunks": []map[string]any{{"text": "x"}}},
 	)
 	if err != nil {
@@ -263,7 +272,7 @@ func TestExtractorComponent_Invoke_HandlesMalformedJSON(t *testing.T) {
 	c := &ExtractorComponent{Param: schema.ExtractorParam{
 		FieldName: "raw",
 	}}
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"chunks": []map[string]any{{"text": "x"}}},
 	)
 	if err != nil {
@@ -283,7 +292,7 @@ func TestExtractorComponent_Invoke_TOCNotPorted(t *testing.T) {
 	c := &ExtractorComponent{Param: schema.ExtractorParam{
 		FieldName: "toc",
 	}}
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"chunks": []map[string]any{{"text": "x"}}},
 	)
 	if err == nil {
@@ -308,7 +317,7 @@ func TestExtractorComponent_Invoke_NoChunksFastPath(t *testing.T) {
 	c := &ExtractorComponent{Param: schema.ExtractorParam{
 		FieldName: "answer",
 	}}
-	out, err := c.Invoke(context.Background(), map[string]any{})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -332,7 +341,7 @@ func TestExtractorComponent_Invoke_JSONListInput(t *testing.T) {
 	c := &ExtractorComponent{Param: schema.ExtractorParam{
 		FieldName: "answer",
 	}}
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"json": []map[string]any{{"text": "json payload chunk"}},
 	})
 	if err != nil {
@@ -360,7 +369,7 @@ func TestExtractorComponent_Invoke_PerCallLLMIDOverride(t *testing.T) {
 		FieldName: "out",
 		LLMID:     "static-llm",
 	}}
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"llm_id": "override-llm",
 	})
 	if err != nil {
@@ -386,7 +395,7 @@ func TestExtractorComponent_Invoke_CompositeLLMID(t *testing.T) {
 		FieldName: "out",
 		LLMID:     "gpt-4o-mini@openai",
 	}}
-	if _, err := c.Invoke(context.Background(), map[string]any{}); err != nil {
+	if _, err := c.Invoke(context.Background(), nil, map[string]any{}); err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
 	stub.mu.Lock()
@@ -404,14 +413,15 @@ func TestExtractorComponent_Invoke_CompositeLLMID(t *testing.T) {
 // pipeline run surfaces which input document triggered the LLM
 // failure (mirrors python's per-chunk progress call at line 105).
 func TestExtractorComponent_Invoke_ChunkIndexInError(t *testing.T) {
+	failure := errors.New("HTTP 422 chunk-1-boom")
 	withStubChatInvoker(t,
 		stubResponse{Content: "ok for chunk 0"},
-		stubResponse{Err: errors.New("chunk-1-boom")},
+		stubResponse{Err: failure},
 	)
 	c := &ExtractorComponent{Param: schema.ExtractorParam{
 		FieldName: "out",
 	}}
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"chunks": []map[string]any{
 			{"text": "first"},
 			{"text": "second"},
@@ -423,7 +433,7 @@ func TestExtractorComponent_Invoke_ChunkIndexInError(t *testing.T) {
 	if !strings.Contains(err.Error(), "chunk 1") {
 		t.Errorf("error should mention chunk 1 (zero-indexed): %v", err)
 	}
-	if !strings.Contains(err.Error(), "chunk-1-boom") {
+	if !errors.Is(err, failure) || strings.Contains(err.Error(), "chunk-1-boom") {
 		t.Errorf("error should chain underlying error: %v", err)
 	}
 }
@@ -450,7 +460,7 @@ func TestExtractorComponent_NewExtractorComponent_Happy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewExtractorComponent: %v", err)
 	}
-	if _, err := c.Invoke(context.Background(), map[string]any{
+	if _, err := c.Invoke(context.Background(), nil, map[string]any{
 		"chunks": []map[string]any{{"text": "x"}}},
 	); err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -569,7 +579,7 @@ func TestExtractorComponent_ConcurrentInvoke(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := c.Invoke(context.Background(), map[string]any{
+			_, err := c.Invoke(context.Background(), nil, map[string]any{
 				"chunks": []map[string]any{ck},
 			})
 			if err != nil {
@@ -589,3 +599,178 @@ func TestExtractorComponent_ConcurrentInvoke(t *testing.T) {
 // (it currently isn't, but pinning the import keeps test-side
 // imports honest if helpers move around in future revisions).
 var _ = eschema.Message{}
+
+func TestExtractorTagParameters(t *testing.T) {
+	for _, bad := range []any{-1, 1.5, true, "2", nil} {
+		if _, err := NewExtractorComponent(map[string]any{"auto_tags": bad}); err == nil {
+			t.Fatalf("invalid auto_tags %v", bad)
+		}
+	}
+	if _, err := NewExtractorComponent(map[string]any{"tag_file_id": 1}); err == nil {
+		t.Fatal("numeric file id accepted")
+	}
+	node, err := NewExtractorComponent(map[string]any{"auto_tags": float64(3), "tag_file_id": " example "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := node.(*ExtractorComponent).Param
+	if p.AutoTags != 3 || p.TagFileID != "example" {
+		t.Fatal(p)
+	}
+}
+
+func TestExtractorPromptAliasesAndCallDeadline(t *testing.T) {
+	stub := withStubChatInvoker(t)
+	c, err := NewExtractorComponent(map[string]any{
+		"field_name": "summary", "llm_id": "test@provider", "sys_prompt": "stored short",
+		"prompts": []any{map[string]any{"content": "First user prompt"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Invoke(t.Context(), nil, map[string]any{"sys_prompt": "run short"}); err != nil {
+		t.Fatal(err)
+	}
+	if msg := stub.lastReq.Messages; len(msg) != 2 || msg[0].Content != "run short" || msg[1].Content != "First user prompt" {
+		t.Errorf("runtime prompt mismatch: %v", msg)
+	}
+	if remain := time.Until(stub.deadline); remain < 9*time.Minute || remain > 10*time.Minute {
+		t.Errorf("call budget %v", remain)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err = c.Invoke(ctx, nil, map[string]any{"sys_prompt": "run short", "system_prompt": "run long", "prompt": "override"}); err != nil {
+		t.Fatal(err)
+	}
+	if msg := stub.lastReq.Messages; len(msg) != 2 || msg[0].Content != "run long" || msg[1].Content != "override" {
+		t.Errorf("runtime priority: %v", msg)
+	}
+	if deadline, _ := ctx.Deadline(); !stub.deadline.Equal(deadline) {
+		t.Fatalf("shorter deadline lost: %v", stub.deadline)
+	}
+	cancel()
+	if _, err = c.Invoke(ctx, nil, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancel lost: %v", err)
+	}
+}
+
+func TestExtractorPromptSelection(t *testing.T) {
+	messages := []any{map[string]any{"role": "assistant", "content": "previous"}, map[string]any{"role": "user", "content": "user text"}}
+	for _, tc := range []struct {
+		params         map[string]any
+		system, prompt string
+	}{
+		{map[string]any{"prompts": messages, "sys_prompt": "short"}, "short", "user text"},
+		{map[string]any{"prompts": "plain", "sys_prompt": "short", "system_prompt": ""}, "", "plain"},
+		{map[string]any{"prompts": messages, "prompt": "", "sys_prompt": "short", "system_prompt": "long"}, "long", ""},
+		{map[string]any{"prompts": []any{messages[0]}}, "", ""},
+	} {
+		tc.params["field_name"] = "summary"
+		c, err := NewExtractorComponent(tc.params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := c.(*ExtractorComponent).Param
+		if p.SystemPrompt != tc.system || p.Prompt != tc.prompt {
+			t.Fatalf("%#v got %q %q", tc.params, p.SystemPrompt, p.Prompt)
+		}
+	}
+}
+
+func TestExtractorSubstitutesOnlyTheTemplate(t *testing.T) {
+	chunks := []map[string]any{{"text": "body {Other:x@chunks}"}, {"text": "second"}}
+	for _, tc := range []struct{ prompt, want string }{
+		{"read {Title:x@chunks}", "read body {Other:x@chunks}\n\nsecond"},
+		{"read", "read\n\nbody {Other:x@chunks}"},
+	} {
+		got := buildExtractorMessages("", tc.prompt, getChunkText(chunks[0]), chunks)
+		if len(got) != 1 || got[0].Content != tc.want {
+			t.Errorf("template was expanded twice: %v", got)
+		}
+	}
+}
+
+// TestNewExtractorComponent_PromptsString verifies that a bare-string
+// "prompts" (the shape emitted by the front-end graph.nodes form and
+// the dsl/testdata templates) is normalized into Param.Prompt, mirroring
+// Python agent/component/llm.py:119-120 which coerces a string prompts
+// into [{"role":"user","content":prompts}]. Without this normalization
+// the string form is silently dropped (the .([]any) assertion fails).
+func TestNewExtractorComponent_PromptsString(t *testing.T) {
+	withStubChatInvoker(t, stubResponse{Content: "ok"})
+	comp, err := NewExtractorComponent(map[string]any{
+		"field_name": "out",
+		"prompts":    "Content: {TitleChunker:FlatMiceFix@chunks}",
+	})
+	if err != nil {
+		t.Fatalf("NewExtractorComponent: %v", err)
+	}
+	ec := comp.(*ExtractorComponent)
+	want := "Content: {TitleChunker:FlatMiceFix@chunks}"
+	if ec.Param.Prompt != want {
+		t.Errorf("Prompt = %q, want %q (string prompts should be normalized)", ec.Param.Prompt, want)
+	}
+}
+
+// TestNewExtractorComponent_PromptsString_PromptWins verifies that
+// "prompt" (string) still takes priority over a string-form "prompts"
+// when both are present, matching the prompt>prompts precedence of
+// the list-form path (TestNewExtractorComponent_PromptsArray_PromptWins).
+func TestNewExtractorComponent_PromptsString_PromptWins(t *testing.T) {
+	withStubChatInvoker(t, stubResponse{Content: "ok"})
+	comp, err := NewExtractorComponent(map[string]any{
+		"field_name": "out",
+		"prompt":     "Direct prompt wins.",
+		"prompts":    "Should be ignored.",
+	})
+	if err != nil {
+		t.Fatalf("NewExtractorComponent: %v", err)
+	}
+	ec := comp.(*ExtractorComponent)
+	if ec.Param.Prompt != "Direct prompt wins." {
+		t.Errorf("Prompt = %q, want %q", ec.Param.Prompt, "Direct prompt wins.")
+	}
+}
+
+func TestChunkFieldTemplatesAndVisibleAnswer(t *testing.T) {
+	inv := withStubChatInvoker(t, stubResponse{Content: "front<think>secret</think> end"}, stubResponse{Content: "<think>unfinished"})
+	node, err := NewExtractorComponent(map[string]any{"field_name": "out", "sys_prompt": "read {chunks}", "prompt": "{name}/{n}/{missing}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []map[string]any{{"text": "{name}", "name": "{n}", "n": 0}}
+	got, err := node.Invoke(t.Context(), nil, map[string]any{"chunks": rows})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := inv.lastReq.Messages
+	if len(msg) != 2 || msg[0].Content != "read {name}" || msg[1].Content != "{n}/0/{missing}" || got["chunks"].([]map[string]any)[0]["out"] != "front end" {
+		t.Errorf("%v %v", msg, got)
+	}
+	if _, err = node.Invoke(t.Context(), nil, map[string]any{"prompt": "empty {text} {chunks}"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(inv.lastReq.Messages[1].Content) != "empty" {
+		t.Error(inv.lastReq.Messages)
+	}
+}
+
+func TestExtractorRetryPolicy(t *testing.T) {
+	for _, err := range []error{context.Canceled, context.DeadlineExceeded, errors.New("HTTP 400"), errors.New("HTTP 405"), errors.New("HTTP 404"), errors.New("invalid API key"), errors.New("no driver")} {
+		if retryExtractorError(err) {
+			t.Error("retried", err)
+		}
+	}
+	if got := visibleExtractorAnswer("<think>a</think>mid<think>b</think>final output"); got != "final output" {
+		t.Fatal(got)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		last := errors.New("503 private error")
+		inv := withStubChatInvoker(t, stubResponse{Err: errors.New("after 400ms")}, stubResponse{Err: errors.New("HTTP 429")}, stubResponse{Err: errors.New("503")}, stubResponse{Err: last})
+		start := time.Now()
+		_, err := new(ExtractorComponent).call(t.Context(), nil, extractorInputs{}, "")
+		if time.Since(start) != 14*time.Second || inv.Calls() != 4 || !errors.Is(err, last) || strings.Contains(err.Error(), "private") {
+			t.Fatal(err, time.Since(start), inv.Calls())
+		}
+	})
+}

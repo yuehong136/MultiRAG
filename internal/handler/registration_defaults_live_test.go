@@ -50,7 +50,7 @@ func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
 	if cfg.Driver != "postgres" || cfg.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database, "multirag_batch_g_") {
 		t.Fatal("unowned database")
 	}
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
 	pool, err := dao.DB.DB()
@@ -166,17 +166,17 @@ func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
 	}
 	tenants := service.NewTenantService()
 	for modelType, want := range map[entity.ModelType]string{entity.ModelTypeTTS: tts, entity.ModelTypeOCR: ocr} {
-		got, err := tenants.GetDefaultModelName(id, modelType)
+		got, err := tenants.GetDefaultModelName(t.Context(), id, modelType)
 		if err != nil || got != want {
 			t.Fatalf("%s default = %q: %v", modelType, got, err)
 		}
 		name := strings.Split(want, "@")[0]
-		_, _, model, active, err := tenants.GetModelInfo(id, want, modelType.String())
+		_, _, model, active, err := tenants.GetModelInfo(t.Context(), id, want, modelType.String())
 		if err != nil || !active || model == nil || *model != name {
 			t.Fatalf("%s configured provider instance did not resolve: %v", modelType, err)
 		}
 	}
-	if got, err := tenants.ListTenantDefaultModels(id); err != nil || len(got) != 2 {
+	if got, err := tenants.ListTenantDefaultModels(t.Context(), id); err != nil || len(got) != 2 {
 		t.Fatalf("default model list returned %d entries: %v", len(got), err)
 	}
 	before := snapshot()
@@ -209,7 +209,7 @@ func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, kind := range []entity.ModelType{entity.ModelTypeTTS, entity.ModelTypeOCR} {
-		if name, err := tenants.GetDefaultModelName(id, kind); name != "" || err != nil {
+		if name, err := tenants.GetDefaultModelName(t.Context(), id, kind); name != "" || err != nil {
 			t.Fatalf("legacy empty default returned %q: %v", name, err)
 		}
 	}

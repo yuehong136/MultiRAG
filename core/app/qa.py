@@ -238,13 +238,25 @@ class Docx(DocxParser):
         return qai_list, tbls
 
 
-def qa_csv_rows(lines: list[str]) -> Iterator[tuple[int, list[str], str]]:
-    """Return the physical start, decoded fields and raw span of each QA record."""
+def qa_csv_delimiter(lines: list[str]) -> str:
     # Quoted commas and tabs are data. Count candidate separators only in
     # complete records, preferring tabs for ties as in the text chunker.
     unquoted = re.sub(r'"(?:[^"]|"")*"', "", "\n".join(lines))
     records = unquoted.split("\n")
-    delimiter = max(("\t", ","), key=lambda sep: sum(row.count(sep) == 1 for row in records))
+    return max(("\t", ","), key=lambda sep: sum(row.count(sep) == 1 for row in records))
+
+
+def qa_csv_rows(lines: list[str], *, literal_tabs: bool = False, delimiter: str | None = None) -> Iterator[tuple[int, list[str], str]]:
+    """Return the physical start, decoded fields and raw span of each QA record."""
+    if lines and lines[0].startswith("\ufeff"):
+        lines = [lines[0].removeprefix("\ufeff"), *lines[1:]]
+    delimiter = delimiter or qa_csv_delimiter(lines)
+    # Quoted TSV answers may span rows. Treat unmatched quotes in plain TSV literally.
+    if delimiter == "\t" and (literal_tabs or sum(line.count('"') for line in lines) % 2):
+        for index, line in enumerate(lines):
+            if line.strip():
+                yield index, line.split("\t"), line
+        return
     reader = csv.reader((line + "\n" for line in lines), delimiter=delimiter)
     start = 0
     for row in reader:
@@ -254,7 +266,7 @@ def qa_csv_rows(lines: list[str]) -> Iterator[tuple[int, list[str], str]]:
 
 
 def rmPrefix(txt: str) -> str:
-    return re.sub(r"^(问题|答案|回答|user|assistant|Q|A|Question|Answer|问|答)[ \t]*(?:[:：]|\t)[ \t]*", "", txt.strip(), flags=re.IGNORECASE)
+    return re.sub(r"^(问题|答案|回答|user|assistant|Q|A|Question|Answer|问|答)[\t:： ]*[:：\t][\t:： ]*", "", txt.strip(), flags=re.IGNORECASE)
 
 
 def beAdocPdf(d: Any, q: Any, a: Any, eng: Any, image: Any, poss: Any, language: str | None = None) -> dict[str, Any]:

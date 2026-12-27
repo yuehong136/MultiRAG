@@ -47,46 +47,39 @@ func NewKnowledgebaseDAO() *KnowledgebaseDAO {
 }
 
 // Create creates a new knowledge base record
-func (dao *KnowledgebaseDAO) Create(kb *entity.Knowledgebase) error {
-	return DB.Create(kb).Error
+func (dao *KnowledgebaseDAO) Create(ctx context.Context, db *gorm.DB, kb *entity.Knowledgebase) error {
+	return db.WithContext(ctx).Create(kb).Error
 }
 
 // Update updates a knowledge base record
-func (dao *KnowledgebaseDAO) Update(kb *entity.Knowledgebase) error {
-	return DB.Save(kb).Error
+func (dao *KnowledgebaseDAO) Update(ctx context.Context, db *gorm.DB, kb *entity.Knowledgebase) error {
+	return db.WithContext(ctx).Save(kb).Error
 }
 
 // UpdateByID updates a knowledge base by ID with the given fields
-func (dao *KnowledgebaseDAO) UpdateByID(id string, updates map[string]interface{}) error {
-	return DB.Model(&entity.Knowledgebase{}).Where("id = ?", id).Updates(updates).Error
+func (dao *KnowledgebaseDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
+	return db.WithContext(ctx).Model(&entity.Knowledgebase{}).Where("id = ?", id).Updates(updates).Error
 }
 
 // Delete soft deletes a knowledge base by setting status to invalid
-func (dao *KnowledgebaseDAO) Delete(id string) error {
-	return DB.Model(&entity.Knowledgebase{}).Where("id = ?", id).Update("status", string(entity.StatusInvalid)).Error
+func (dao *KnowledgebaseDAO) Delete(ctx context.Context, db *gorm.DB, id string) error {
+	return db.WithContext(ctx).Model(&entity.Knowledgebase{}).Where("id = ?", id).Update("status", string(entity.StatusInvalid)).Error
 }
 
 // GetByID retrieves a knowledge base by ID
-func (dao *KnowledgebaseDAO) GetByID(id string) (*entity.Knowledgebase, error) {
+func (dao *KnowledgebaseDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.Knowledgebase, error) {
 	var kb entity.Knowledgebase
-	err := DB.Where("id = ? AND status = ?", id, string(entity.StatusValid)).First(&kb).Error
+	err := db.WithContext(ctx).Where("id = ? AND status = ?", id, string(entity.StatusValid)).First(&kb).Error
 	if err != nil {
 		return nil, err
 	}
 	return &kb, nil
 }
 
-// GetByIDContext preserves request cancellation for store management.
-func (dao *KnowledgebaseDAO) GetByIDContext(ctx context.Context, id string) (*entity.Knowledgebase, error) {
-	var kb entity.Knowledgebase
-	err := DB.WithContext(ctx).Where("id = ? AND status = ?", id, string(entity.StatusValid)).First(&kb).Error
-	return &kb, err
-}
-
 // GetByIDAndTenantID retrieves a knowledge base by ID and tenant ID
-func (dao *KnowledgebaseDAO) GetByIDAndTenantID(id, tenantID string) (*entity.Knowledgebase, error) {
+func (dao *KnowledgebaseDAO) GetByIDAndTenantID(ctx context.Context, db *gorm.DB, id, tenantID string) (*entity.Knowledgebase, error) {
 	var kb entity.Knowledgebase
-	err := DB.Where("id = ? AND tenant_id = ? AND status = ?", id, tenantID, string(entity.StatusValid)).First(&kb).Error
+	err := db.WithContext(ctx).Where("id = ? AND tenant_id = ? AND status = ?", id, tenantID, string(entity.StatusValid)).First(&kb).Error
 	if err != nil {
 		return nil, err
 	}
@@ -94,27 +87,27 @@ func (dao *KnowledgebaseDAO) GetByIDAndTenantID(id, tenantID string) (*entity.Kn
 }
 
 // GetByIDs retrieves multiple knowledge bases by IDs
-func (dao *KnowledgebaseDAO) GetByIDs(ids []string) ([]*entity.Knowledgebase, error) {
+func (dao *KnowledgebaseDAO) GetByIDs(ctx context.Context, db *gorm.DB, ids []string) ([]*entity.Knowledgebase, error) {
 	var kbs []*entity.Knowledgebase
-	err := DB.Where("id IN ? AND status = ?", ids, string(entity.StatusValid)).Find(&kbs).Error
+	err := db.WithContext(ctx).Where("id IN ? AND status = ?", ids, string(entity.StatusValid)).Find(&kbs).Error
 	return kbs, err
 }
 
 // GetExistingIDs checks the SQL lifecycle of dataset-owned retrieval summaries.
-func (dao *KnowledgebaseDAO) GetExistingIDs(ctx context.Context, ids []string) ([]string, error) {
+func (dao *KnowledgebaseDAO) GetExistingIDs(ctx context.Context, db *gorm.DB, ids []string) ([]string, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	var existing []string
-	err := DB.WithContext(ctx).Model(&entity.Knowledgebase{}).
+	err := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Where("id IN ? AND status = ?", ids, string(entity.StatusValid)).Pluck("id", &existing).Error
 	return existing, err
 }
 
 // GetByName retrieves a knowledge base by name and tenant ID
-func (dao *KnowledgebaseDAO) GetByName(name, tenantID string) (*entity.Knowledgebase, error) {
+func (dao *KnowledgebaseDAO) GetByName(ctx context.Context, db *gorm.DB, name, tenantID string) (*entity.Knowledgebase, error) {
 	var kb entity.Knowledgebase
-	err := DB.Where("LOWER(name) = LOWER(?) AND tenant_id = ? AND status = ?", name, tenantID, string(entity.StatusValid)).First(&kb).Error
+	err := db.WithContext(ctx).Where("LOWER(name) = LOWER(?) AND tenant_id = ? AND status = ?", name, tenantID, string(entity.StatusValid)).First(&kb).Error
 	if err != nil {
 		return nil, err
 	}
@@ -122,16 +115,16 @@ func (dao *KnowledgebaseDAO) GetByName(name, tenantID string) (*entity.Knowledge
 }
 
 // GetByCreatedBy retrieves knowledge bases created by a specific user
-func (dao *KnowledgebaseDAO) GetByCreatedBy(createdBy string) ([]*entity.Knowledgebase, error) {
+func (dao *KnowledgebaseDAO) GetByCreatedBy(ctx context.Context, db *gorm.DB, createdBy string) ([]*entity.Knowledgebase, error) {
 	var kbs []*entity.Knowledgebase
-	err := DB.Where("created_by = ? AND status = ?", createdBy, string(entity.StatusValid)).Find(&kbs).Error
+	err := db.WithContext(ctx).Where("created_by = ? AND status = ?", createdBy, string(entity.StatusValid)).Find(&kbs).Error
 	return kbs, err
 }
 
 // Query retrieves knowledge bases with filters
-func (dao *KnowledgebaseDAO) Query(filters map[string]interface{}) ([]*entity.Knowledgebase, error) {
+func (dao *KnowledgebaseDAO) Query(ctx context.Context, db *gorm.DB, filters map[string]interface{}) ([]*entity.Knowledgebase, error) {
 	var kbs []*entity.Knowledgebase
-	query := DB.Where("status = ?", string(entity.StatusValid))
+	query := db.WithContext(ctx).Where("status = ?", string(entity.StatusValid))
 
 	for key, value := range filters {
 		if value != nil && value != "" {
@@ -144,9 +137,9 @@ func (dao *KnowledgebaseDAO) Query(filters map[string]interface{}) ([]*entity.Kn
 }
 
 // QueryOne retrieves a single knowledge base with filters
-func (dao *KnowledgebaseDAO) QueryOne(filters map[string]interface{}) (*entity.Knowledgebase, error) {
+func (dao *KnowledgebaseDAO) QueryOne(ctx context.Context, db *gorm.DB, filters map[string]interface{}) (*entity.Knowledgebase, error) {
 	var kb entity.Knowledgebase
-	query := DB.Where("status = ?", string(entity.StatusValid))
+	query := db.WithContext(ctx).Where("status = ?", string(entity.StatusValid))
 
 	for key, value := range filters {
 		if value != nil && value != "" {
@@ -162,9 +155,9 @@ func (dao *KnowledgebaseDAO) QueryOne(filters map[string]interface{}) (*entity.K
 }
 
 // Count returns the count of knowledge bases matching the filters
-func (dao *KnowledgebaseDAO) Count(filters map[string]interface{}) (int64, error) {
+func (dao *KnowledgebaseDAO) Count(ctx context.Context, db *gorm.DB, filters map[string]interface{}) (int64, error) {
 	var count int64
-	query := DB.Model(&entity.Knowledgebase{}).Where("status = ?", string(entity.StatusValid))
+	query := db.WithContext(ctx).Model(&entity.Knowledgebase{}).Where("status = ?", string(entity.StatusValid))
 
 	for key, value := range filters {
 		if value != nil && value != "" {
@@ -176,21 +169,38 @@ func (dao *KnowledgebaseDAO) Count(filters map[string]interface{}) (int64, error
 	return count, err
 }
 
-// GetByTenantIDs retrieves knowledge bases by tenant IDs with pagination
-// This matches the Python get_by_tenant_ids method
-func (dao *KnowledgebaseDAO) GetByTenantIDs(ctx context.Context, tenantIDs []string, userID string, pageNumber, itemsPerPage int, orderby string, desc bool, id, name, keywords, parserID string) ([]*entity.KnowledgebaseListItem, int64, error) {
+// datasetsWithOwner shares the authorization predicate between results and facets.
+// An owner filter can narrow this scope but cannot grant membership.
+func datasetsWithOwner(ctx context.Context, db *gorm.DB, userID string) *gorm.DB {
+	return db.WithContext(ctx).Model(&entity.Knowledgebase{}).
+		Joins("LEFT JOIN t_ai_users ON t_ai_knowledgebases.tenant_id = t_ai_users.id").
+		Where("t_ai_knowledgebases.id IN (?)", readableKnowledgebases(ctx, db, userID).Select("id"))
+}
+
+func (dao *KnowledgebaseDAO) GetOwnerFilter(ctx context.Context, db *gorm.DB, userID string) ([]entity.DatasetOwnerFilter, error) {
+	owners := []entity.DatasetOwnerFilter{}
+	err := datasetsWithOwner(ctx, db, userID).
+		Select("t_ai_knowledgebases.tenant_id AS id, COALESCE(t_ai_users.nickname, '') AS label, COUNT(*) AS count").
+		Group("t_ai_knowledgebases.tenant_id, t_ai_users.nickname").
+		Order("COUNT(*) DESC, t_ai_knowledgebases.tenant_id ASC").
+		Scan(&owners).Error
+	return owners, err
+}
+
+// GetByTenantIDs limits readable datasets to any explicit owners before pagination.
+func (dao *KnowledgebaseDAO) GetByTenantIDs(ctx context.Context, db *gorm.DB, tenantIDs []string, userID string, pageNumber, itemsPerPage int, orderby string, desc bool, id, name, keywords, parserID string) ([]*entity.KnowledgebaseListItem, int64, error) {
 	var kbs []*entity.KnowledgebaseListItem
 	var total int64
 
-	query := DB.WithContext(ctx).Model(&entity.Knowledgebase{}).
+	query := datasetsWithOwner(ctx, db, userID).
 		Select(`t_ai_knowledgebases.id, t_ai_knowledgebases.avatar, t_ai_knowledgebases.name,
 			t_ai_knowledgebases.language, t_ai_knowledgebases.description, t_ai_knowledgebases.tenant_id,
 			t_ai_knowledgebases.permission, t_ai_knowledgebases.doc_num, t_ai_knowledgebases.token_num,
-			t_ai_knowledgebases.chunk_num, t_ai_knowledgebases.parser_id, t_ai_knowledgebases.embd_id,
-			t_ai_users.nickname, t_ai_users.avatar as tenant_avatar, t_ai_knowledgebases.update_time`).
-		Joins("LEFT JOIN t_ai_users ON t_ai_knowledgebases.tenant_id = t_ai_users.id").
-		Where("t_ai_knowledgebases.id IN (?)", readableKnowledgebases(ctx, userID).Select("id")).
-		Where("t_ai_knowledgebases.tenant_id IN ? OR t_ai_knowledgebases.tenant_id = ?", tenantIDs, userID)
+			t_ai_knowledgebases.chunk_num, t_ai_knowledgebases.parser_id, t_ai_knowledgebases.embd_id, t_ai_knowledgebases.tenant_embd_id,
+			t_ai_users.nickname, t_ai_users.avatar as tenant_avatar, t_ai_knowledgebases.update_time`)
+	if len(tenantIDs) > 0 {
+		query = query.Where("t_ai_knowledgebases.tenant_id IN ?", tenantIDs)
+	}
 
 	if id != "" {
 		query = query.Where("t_ai_knowledgebases.id = ?", id)
@@ -232,10 +242,10 @@ func (dao *KnowledgebaseDAO) GetByTenantIDs(ctx context.Context, tenantIDs []str
 
 // GetAllByTenantIDs retrieves all permitted knowledge bases by tenant IDs
 // This matches the Python get_all_kb_by_tenant_ids method
-func (dao *KnowledgebaseDAO) GetAllByTenantIDs(tenantIDs []string, userID string) ([]*entity.Knowledgebase, error) {
+func (dao *KnowledgebaseDAO) GetAllByTenantIDs(ctx context.Context, db *gorm.DB, tenantIDs []string, userID string) ([]*entity.Knowledgebase, error) {
 	var kbs []*entity.Knowledgebase
 
-	err := DB.Where(
+	err := db.WithContext(ctx).Where(
 		"(tenant_id IN ? AND permission = ?) OR tenant_id = ?",
 		tenantIDs, string(entity.TenantPermissionTeam), userID,
 	).Order("create_time ASC").Find(&kbs).Error
@@ -245,10 +255,10 @@ func (dao *KnowledgebaseDAO) GetAllByTenantIDs(tenantIDs []string, userID string
 
 // GetDetail retrieves detailed knowledge base information with joined pipeline data
 // This matches the Python get_detail method
-func (dao *KnowledgebaseDAO) GetDetail(kbID string) (*entity.KnowledgebaseDetail, error) {
+func (dao *KnowledgebaseDAO) GetDetail(ctx context.Context, db *gorm.DB, kbID string) (*entity.KnowledgebaseDetail, error) {
 	var detail entity.KnowledgebaseDetail
 
-	err := DB.Table("t_ai_knowledgebases").
+	err := db.WithContext(ctx).Table("t_ai_knowledgebases").
 		Select(`t_ai_knowledgebases.id, t_ai_knowledgebases.embd_id, t_ai_knowledgebases.avatar, t_ai_knowledgebases.name,
 			t_ai_knowledgebases.language, t_ai_knowledgebases.description, t_ai_knowledgebases.permission,
 			t_ai_knowledgebases.doc_num, t_ai_knowledgebases.token_num, t_ai_knowledgebases.chunk_num,
@@ -274,16 +284,16 @@ func (dao *KnowledgebaseDAO) GetDetail(kbID string) (*entity.KnowledgebaseDetail
 
 // Accessible checks if a knowledge base is accessible by a user
 // This matches the Python accessible method
-func (dao *KnowledgebaseDAO) Accessible(kbID, userID string) bool {
-	_, err := dao.GetReadableByID(context.Background(), kbID, userID)
+func (dao *KnowledgebaseDAO) Accessible(ctx context.Context, db *gorm.DB, kbID, userID string) bool {
+	_, err := dao.GetReadableByID(ctx, db, kbID, userID)
 	return err == nil
 }
 
 // Accessible4Deletion checks if a knowledge base can be deleted by a user
 // This matches the Python accessible4deletion method
-func (dao *KnowledgebaseDAO) Accessible4Deletion(kbID, userID string) bool {
+func (dao *KnowledgebaseDAO) Accessible4Deletion(ctx context.Context, db *gorm.DB, kbID, userID string) bool {
 	var count int64
-	err := DB.Model(&entity.Knowledgebase{}).
+	err := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Where("id = ? AND created_by = ? AND status = ?", kbID, userID, string(entity.StatusValid)).
 		Count(&count).Error
 
@@ -295,31 +305,31 @@ func (dao *KnowledgebaseDAO) Accessible4Deletion(kbID, userID string) bool {
 
 // AtomicIncreaseDocNumByID atomically increments the document count
 // This matches the Python atomic_increase_doc_num_by_id method
-func (dao *KnowledgebaseDAO) AtomicIncreaseDocNumByID(kbID string) error {
-	return DB.Model(&entity.Knowledgebase{}).
+func (dao *KnowledgebaseDAO) AtomicIncreaseDocNumByID(ctx context.Context, db *gorm.DB, kbID string) error {
+	return db.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Where("id = ?", kbID).
 		Updates(map[string]interface{}{
-			"doc_num": DB.Raw("doc_num + 1"),
+			"doc_num": gorm.Expr("doc_num + 1"),
 		}).Error
 }
 
 // DecreaseDocumentNum decreases document, chunk, and token counts
 // This matches the Python decrease_document_num_in_delete method
-func (dao *KnowledgebaseDAO) DecreaseDocumentNum(kbID string, docNum, chunkNum, tokenNum int64) error {
-	return DB.Model(&entity.Knowledgebase{}).
+func (dao *KnowledgebaseDAO) DecreaseDocumentNum(ctx context.Context, db *gorm.DB, kbID string, docNum, chunkNum, tokenNum int64) error {
+	return db.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Where("id = ?", kbID).
 		Updates(map[string]interface{}{
-			"doc_num":   DB.Raw("doc_num - ?", docNum),
-			"chunk_num": DB.Raw("chunk_num - ?", chunkNum),
-			"token_num": DB.Raw("token_num - ?", tokenNum),
+			"doc_num":   gorm.Expr("doc_num - ?", docNum),
+			"chunk_num": gorm.Expr("chunk_num - ?", chunkNum),
+			"token_num": gorm.Expr("token_num - ?", tokenNum),
 		}).Error
 }
 
 // GetKBIDsByTenantID retrieves all knowledge base IDs for a tenant
 // This matches the Python get_kb_ids method
-func (dao *KnowledgebaseDAO) GetKBIDsByTenantID(tenantID string) ([]string, error) {
+func (dao *KnowledgebaseDAO) GetKBIDsByTenantID(ctx context.Context, db *gorm.DB, tenantID string) ([]string, error) {
 	var kbIDs []string
-	err := DB.Model(&entity.Knowledgebase{}).
+	err := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Where("tenant_id = ? AND status = ?", tenantID, string(entity.StatusValid)).
 		Pluck("id", &kbIDs).Error
 	return kbIDs, err
@@ -327,9 +337,9 @@ func (dao *KnowledgebaseDAO) GetKBIDsByTenantID(tenantID string) ([]string, erro
 
 // GetAllIDs retrieves all knowledge base IDs
 // This matches the Python get_all_ids method
-func (dao *KnowledgebaseDAO) GetAllIDs() ([]string, error) {
+func (dao *KnowledgebaseDAO) GetAllIDs(ctx context.Context, db *gorm.DB) ([]string, error) {
 	var kbIDs []string
-	err := DB.Model(&entity.Knowledgebase{}).
+	err := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Where("status = ?", string(entity.StatusValid)).
 		Pluck("id", &kbIDs).Error
 	return kbIDs, err
@@ -337,29 +347,29 @@ func (dao *KnowledgebaseDAO) GetAllIDs() ([]string, error) {
 
 // UpdateParserConfig updates the parser configuration with deep merge
 // This matches the Python update_parser_config method
-func (dao *KnowledgebaseDAO) UpdateParserConfig(id string, config map[string]interface{}) error {
+func (dao *KnowledgebaseDAO) UpdateParserConfig(ctx context.Context, db *gorm.DB, id string, config map[string]interface{}) error {
 	var kb entity.Knowledgebase
-	if err := DB.Where("id = ? AND status = ?", id, string(entity.StatusValid)).First(&kb).Error; err != nil {
+	if err := db.WithContext(ctx).Where("id = ? AND status = ?", id, string(entity.StatusValid)).First(&kb).Error; err != nil {
 		return err
 	}
 
 	mergedConfig := mergeConfig(kb.ParserConfig, config)
-	return DB.Model(&entity.Knowledgebase{}).
+	return db.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Where("id = ?", id).
 		Update("parser_config", mergedConfig).Error
 }
 
 // DeleteFieldMap removes the field_map from parser_config
 // This matches the Python delete_field_map method
-func (dao *KnowledgebaseDAO) DeleteFieldMap(id string) error {
+func (dao *KnowledgebaseDAO) DeleteFieldMap(ctx context.Context, db *gorm.DB, id string) error {
 	var kb entity.Knowledgebase
-	if err := DB.Where("id = ? AND status = ?", id, string(entity.StatusValid)).First(&kb).Error; err != nil {
+	if err := db.WithContext(ctx).Where("id = ? AND status = ?", id, string(entity.StatusValid)).First(&kb).Error; err != nil {
 		return err
 	}
 
 	if kb.ParserConfig != nil {
 		delete(kb.ParserConfig, "field_map")
-		return DB.Model(&entity.Knowledgebase{}).
+		return db.WithContext(ctx).Model(&entity.Knowledgebase{}).
 			Where("id = ?", id).
 			Update("parser_config", kb.ParserConfig).Error
 	}
@@ -368,9 +378,9 @@ func (dao *KnowledgebaseDAO) DeleteFieldMap(id string) error {
 
 // GetFieldMap retrieves field mappings from multiple knowledge bases
 // This matches the Python get_field_map method
-func (dao *KnowledgebaseDAO) GetFieldMap(ids []string) (map[string]interface{}, error) {
+func (dao *KnowledgebaseDAO) GetFieldMap(ctx context.Context, db *gorm.DB, ids []string) (map[string]interface{}, error) {
 	conf := make(map[string]interface{})
-	kbs, err := dao.GetByIDs(ids)
+	kbs, err := dao.GetByIDs(ctx, db, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -391,9 +401,9 @@ func (dao *KnowledgebaseDAO) GetFieldMap(ids []string) (map[string]interface{}, 
 
 // GetKBByIDAndUserID retrieves a knowledge base by ID and user ID with tenant join
 // This matches the Python get_kb_by_id method
-func (dao *KnowledgebaseDAO) GetKBByIDAndUserID(kbID, userID string) ([]*entity.Knowledgebase, error) {
+func (dao *KnowledgebaseDAO) GetKBByIDAndUserID(ctx context.Context, db *gorm.DB, kbID, userID string) ([]*entity.Knowledgebase, error) {
 	var kbs []*entity.Knowledgebase
-	err := DB.Model(&entity.Knowledgebase{}).
+	err := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Joins("JOIN t_ai_user_tenants ON t_ai_user_tenants.tenant_id = t_ai_knowledgebases.tenant_id").
 		Where("t_ai_user_tenants.status = ? AND t_ai_user_tenants.role IN ?", "1", []string{"owner", "admin", "normal"}).Where("t_ai_knowledgebases.status = ? AND (t_ai_knowledgebases.created_by = ? OR t_ai_knowledgebases.permission = ?)", "1", userID, "team").Where("t_ai_knowledgebases.id = ? AND t_ai_user_tenants.user_id = ?", kbID, userID).
 		Limit(1).
@@ -403,9 +413,9 @@ func (dao *KnowledgebaseDAO) GetKBByIDAndUserID(kbID, userID string) ([]*entity.
 
 // GetKBByNameAndUserID retrieves a knowledge base by name and user ID with tenant join
 // This matches the Python get_kb_by_name method
-func (dao *KnowledgebaseDAO) GetKBByNameAndUserID(kbName, userID string) ([]*entity.Knowledgebase, error) {
+func (dao *KnowledgebaseDAO) GetKBByNameAndUserID(ctx context.Context, db *gorm.DB, kbName, userID string) ([]*entity.Knowledgebase, error) {
 	var kbs []*entity.Knowledgebase
-	err := DB.Model(&entity.Knowledgebase{}).
+	err := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Joins("JOIN t_ai_user_tenants ON t_ai_user_tenants.tenant_id = t_ai_knowledgebases.tenant_id").
 		Where("t_ai_user_tenants.status = ? AND t_ai_user_tenants.role IN ?", "1", []string{"owner", "admin", "normal"}).Where("t_ai_knowledgebases.status = ? AND (t_ai_knowledgebases.created_by = ? OR t_ai_knowledgebases.permission = ?)", "1", userID, "team").Where("t_ai_knowledgebases.name = ? AND t_ai_user_tenants.user_id = ?", kbName, userID).
 		Limit(1).
@@ -415,11 +425,11 @@ func (dao *KnowledgebaseDAO) GetKBByNameAndUserID(kbName, userID string) ([]*ent
 
 // GetList retrieves knowledge bases with filtering by ID and name
 // This matches the Python get_list method
-func (dao *KnowledgebaseDAO) GetList(tenantIDs []string, userID string, pageNumber, itemsPerPage int, orderby string, desc bool, id, name string) ([]*entity.Knowledgebase, int64, error) {
+func (dao *KnowledgebaseDAO) GetList(ctx context.Context, db *gorm.DB, tenantIDs []string, userID string, pageNumber, itemsPerPage int, orderby string, desc bool, id, name string) ([]*entity.Knowledgebase, int64, error) {
 	var kbs []*entity.Knowledgebase
 	var total int64
 
-	query := DB.Model(&entity.Knowledgebase{}).
+	query := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Where("((tenant_id IN ? AND permission = ?) OR tenant_id = ?) AND status = ?",
 			tenantIDs, string(entity.TenantPermissionTeam), userID, string(entity.StatusValid))
 
@@ -492,15 +502,15 @@ func mergeConfig(old, new map[string]interface{}) map[string]interface{} {
 }
 
 // DeleteByTenantID deletes all knowledge bases by tenant ID (hard delete)
-func (dao *KnowledgebaseDAO) DeleteByTenantID(tenantID string) (int64, error) {
-	result := DB.Unscoped().Where("tenant_id = ?", tenantID).Delete(&entity.Knowledgebase{})
+func (dao *KnowledgebaseDAO) DeleteByTenantID(ctx context.Context, db *gorm.DB, tenantID string) (int64, error) {
+	result := db.WithContext(ctx).Unscoped().Where("tenant_id = ?", tenantID).Delete(&entity.Knowledgebase{})
 	return result.RowsAffected, result.Error
 }
 
 // GetKBIDsByTenantID gets all knowledge base IDs by tenant ID
-func (dao *KnowledgebaseDAO) GetKBIDsByTenantIDSimple(tenantID string) ([]string, error) {
+func (dao *KnowledgebaseDAO) GetKBIDsByTenantIDSimple(ctx context.Context, db *gorm.DB, tenantID string) ([]string, error) {
 	var kbIDs []string
-	err := DB.Model(&entity.Knowledgebase{}).
+	err := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Where("tenant_id = ?", tenantID).
 		Pluck("id", &kbIDs).Error
 	return kbIDs, err
@@ -508,14 +518,14 @@ func (dao *KnowledgebaseDAO) GetKBIDsByTenantIDSimple(tenantID string) ([]string
 
 // GetReadableByID binds private/team visibility and active membership in the read.
 // It avoids using a tenant-only lookup for a user-facing dataset operation.
-func (dao *KnowledgebaseDAO) GetReadableByID(ctx context.Context, id, userID string) (*entity.Knowledgebase, error) {
+func (dao *KnowledgebaseDAO) GetReadableByID(ctx context.Context, db *gorm.DB, id, userID string) (*entity.Knowledgebase, error) {
 	var kb entity.Knowledgebase
-	err := readableKnowledgebases(ctx, userID).Where("id = ?", id).First(&kb).Error
+	err := readableKnowledgebases(ctx, db, userID).Where("id = ?", id).First(&kb).Error
 	return &kb, err
 }
 
-func readableKnowledgebases(ctx context.Context, userID string) *gorm.DB {
-	return DB.WithContext(ctx).Model(&entity.Knowledgebase{}).
+func readableKnowledgebases(ctx context.Context, db *gorm.DB, userID string) *gorm.DB {
+	return db.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Where("status = ?", string(entity.StatusValid)).
 		Where("created_by = ? OR permission = ?", userID, string(entity.TenantPermissionTeam)).
 		Where("EXISTS (SELECT 1 FROM t_ai_user_tenants AS membership WHERE membership.tenant_id = t_ai_knowledgebases.tenant_id AND membership.user_id = ? AND membership.status = ? AND membership.role IN ('owner', 'admin', 'normal'))", userID, "1").
@@ -524,9 +534,9 @@ func readableKnowledgebases(ctx context.Context, userID string) *gorm.DB {
 
 // ReadableIDByName resolves only unambiguous names. A private or inactive
 // dataset never participates, even when a shared canvas supplies its name.
-func (dao *KnowledgebaseDAO) ReadableIDByName(ctx context.Context, name, userID string) (string, error) {
+func (dao *KnowledgebaseDAO) ReadableIDByName(ctx context.Context, db *gorm.DB, name, userID string) (string, error) {
 	var ids []string
-	if err := readableKnowledgebases(ctx, userID).Where("name = ?", name).Limit(2).Pluck("id", &ids).Error; err != nil {
+	if err := readableKnowledgebases(ctx, db, userID).Where("name = ?", name).Limit(2).Pluck("id", &ids).Error; err != nil {
 		return "", err
 	}
 	if len(ids) != 1 {
@@ -536,13 +546,13 @@ func (dao *KnowledgebaseDAO) ReadableIDByName(ctx context.Context, name, userID 
 }
 
 // CheckReadableIDs checks the entire saved or supplied selection before a stream starts.
-func (dao *KnowledgebaseDAO) CheckReadableIDs(ctx context.Context, ids []string, actor string) error {
+func (dao *KnowledgebaseDAO) CheckReadableIDs(ctx context.Context, db *gorm.DB, ids []string, actor string) error {
 	unique := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		unique[id] = struct{}{}
 	}
 	var count int64
-	if err := readableKnowledgebases(ctx, actor).Where("id IN ?", ids).Count(&count).Error; err != nil {
+	if err := readableKnowledgebases(ctx, db, actor).Where("id IN ?", ids).Count(&count).Error; err != nil {
 		return err
 	}
 	if count == 0 || count != int64(len(unique)) {

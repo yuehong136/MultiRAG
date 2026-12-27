@@ -58,7 +58,7 @@ func (h *UserHandler) Register(c *gin.Context) {
 		return
 	}
 
-	user, code, err := h.userService.Register(&req)
+	user, code, err := h.userService.Register(c.Request.Context(), &req)
 	if err != nil {
 		common.ResponseWithCodeData(c, code, false, err.Error())
 		return
@@ -77,7 +77,7 @@ func (h *UserHandler) Register(c *gin.Context) {
 	c.Header("Access-Control-Allow-Headers", "*")
 	c.Header("Access-Control-Expose-Headers", "Authorization")
 
-	profile := h.userService.GetUserProfile(user)
+	profile := h.userService.GetUserProfile(c.Request.Context(), user)
 	common.SuccessWithData(c, profile, fmt.Sprintf("%s, welcome aboard!", req.Nickname))
 }
 
@@ -100,7 +100,7 @@ func (h *UserHandler) Login(c *gin.Context) {
 		return
 	}
 
-	user, code, err := h.userService.Login(&req)
+	user, code, err := h.userService.Login(c.Request.Context(), &req)
 	if err != nil {
 		audit.respondFailure(c, code, err)
 		return
@@ -123,7 +123,7 @@ func (h *UserHandler) Login(c *gin.Context) {
 	c.Header("Access-Control-Allow-Headers", "*")
 	c.Header("Access-Control-Expose-Headers", "Authorization")
 
-	profile := h.userService.GetUserProfile(user)
+	profile := h.userService.GetUserProfile(c.Request.Context(), user)
 	audit.code = common.CodeSuccess
 	common.SuccessWithData(c, profile, "Welcome back!")
 }
@@ -154,7 +154,7 @@ func (h *UserHandler) LoginByEmail(c *gin.Context) {
 		return
 	}
 
-	user, code, err := h.userService.LoginByEmail(&req)
+	user, code, err := h.userService.LoginByEmail(c.Request.Context(), &req)
 	if err != nil {
 		audit.respondFailure(c, code, err)
 		return
@@ -174,7 +174,7 @@ func (h *UserHandler) LoginByEmail(c *gin.Context) {
 	c.Header("Access-Control-Allow-Headers", "*")
 	c.Header("Access-Control-Expose-Headers", "Authorization")
 
-	profile := h.userService.GetUserProfile(user)
+	profile := h.userService.GetUserProfile(c.Request.Context(), user)
 	audit.code = common.CodeSuccess
 	common.SuccessWithData(c, profile, "Welcome back!")
 }
@@ -196,7 +196,7 @@ func (h *UserHandler) GetUserByID(c *gin.Context) {
 		return
 	}
 
-	user, code, err := h.userService.GetUserByID(uint(id))
+	user, code, err := h.userService.GetUserByID(c.Request.Context(), uint(id))
 	if err != nil {
 		common.ResponseWithCodeData(c, code, false, err.Error())
 		return
@@ -228,7 +228,7 @@ func (h *UserHandler) Logout(c *gin.Context) {
 	}
 
 	// Get user by access token
-	user, code, err := h.userService.GetUserByToken(token)
+	user, code, err := h.userService.GetUserByToken(c.Request.Context(), token)
 	if err != nil {
 		audit.code = code
 		common.ResponseWithHttpCodeData(c, http.StatusUnauthorized, code, nil, "Invalid access token")
@@ -238,7 +238,7 @@ func (h *UserHandler) Logout(c *gin.Context) {
 
 	audit.userID = user.ID
 	// Logout user
-	code, err = h.userService.Logout(user)
+	code, err = h.userService.Logout(c.Request.Context(), user)
 	if err != nil {
 		audit.respondFailure(c, code, err)
 		return
@@ -265,7 +265,7 @@ func (h *UserHandler) Info(c *gin.Context) {
 	}
 
 	// Get user profile
-	profile := h.userService.GetUserProfile(user)
+	profile := h.userService.GetUserProfile(c.Request.Context(), user)
 
 	common.SuccessWithData(c, profile, "success")
 }
@@ -295,7 +295,7 @@ func (h *UserHandler) Setting(c *gin.Context) {
 	}
 
 	// Update user settings
-	code, err := h.userService.UpdateUserSettings(user, &req)
+	code, err := h.userService.UpdateUserSettings(c.Request.Context(), user, &req)
 	if err != nil {
 		common.ResponseWithCodeData(c, code, false, err.Error())
 		return
@@ -329,7 +329,7 @@ func (h *UserHandler) ChangePassword(c *gin.Context) {
 	}
 
 	// Change password
-	code, err := h.userService.ChangePassword(user, &req)
+	code, err := h.userService.ChangePassword(c.Request.Context(), user, &req)
 	if err != nil {
 		common.ResponseWithCodeData(c, code, false, err.Error())
 		return
@@ -379,7 +379,7 @@ func (h *UserHandler) SetTenantInfo(c *gin.Context) {
 		return
 	}
 
-	err := h.userService.SetTenantInfo(user.ID, &req)
+	err := h.userService.SetTenantInfo(c.Request.Context(), user.ID, &req)
 	if err != nil {
 		common.ResponseWithCodeData(c, common.CodeDataError, false, err.Error())
 		return

@@ -80,7 +80,7 @@ func TestPDFParser_ParseWithResult_MinerUMarkdownIntegration(t *testing.T) {
 		"mineru_backend":   "pipeline",
 	})
 
-	res := pdf.ParseWithResult("sample.pdf", []byte("%PDF-1.4\nmock"))
+	res := pdf.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF-1.4\nmock"))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -120,7 +120,7 @@ func TestPDFParser_ParseWithResult_MinerUJSONIntegration(t *testing.T) {
 		"mineru_apiserver": server.URL,
 	})
 
-	res := pdf.ParseWithResult("sample.pdf", []byte("%PDF-1.4\nmock"))
+	res := pdf.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF-1.4\nmock"))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -140,7 +140,7 @@ func TestPDFParser_ParseWithResult_MinerURequiresAPIServer(t *testing.T) {
 	pdf := NewPDFParser()
 	pdf.ConfigureFromSetup(map[string]any{"parse_method": "MinerU"})
 
-	res := pdf.ParseWithResult("sample.pdf", []byte("%PDF-1.4\nmock"))
+	res := pdf.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF-1.4\nmock"))
 	if res.Err == nil {
 		t.Fatal("ParseWithResult: want error when mineru_apiserver is missing, got nil")
 	}

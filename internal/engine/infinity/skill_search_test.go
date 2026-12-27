@@ -39,7 +39,12 @@ func TestSkillSearchInfinityScratch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
-	db, err := e.client.conn.GetDatabase(cfg.DBName)
+	writer, err := openMemoryConnection(t.Context(), &cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Disconnect()
+	db, err := writer.GetDatabase(cfg.DBName)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -66,7 +66,10 @@ def test_registered_beta_retains_structured_reference_trace_and_terminal(client:
     assert data["reference"] == {"chunks": [1], "doc_aggs": [2]}
     assert data["structured"] == {"Agent:report": {"count": 2}, "Agent:flag": False}
     assert [item["component_id"] for item in data["trace"]] == ["Agent:report", "Agent:flag"]
-    assert data["inputs"] == {"approval": {"type": "boolean"}} and data["tips"] == "Approve"
+    if terminal == "user_inputs":
+        assert data["inputs"] == {"approval": {"type": "boolean"}} and data["tips"] == "Approve"
+    else:
+        assert "inputs" not in data and "tips" not in data
     assert state["closed"] and state["request"]["tenant_id"] == "tenant-unit" and state["request"]["release"] == "true"
 
 
@@ -109,4 +112,44 @@ def test_registered_beta_streaming_preserves_frames_and_closes(client: TestClien
     state = _source(client, monkeypatch, frames)
     response = client.post("/api/v1/agentbots/agent-1/completions", json={"stream": True})
     assert response.headers["content-type"].startswith("text/event-stream")
-    assert response.text == "".join(frames) and state["closed"]
+    assert response.text == "".join(frames) + "data:[DONE]\n\n" and state["closed"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_shared_canvas_progress_filters_compact_and_batched_events(client: TestClient, monkeypatch: pytest.MonkeyPatch, stream: bool) -> None:
+    events = [
+        ("workflow_started", {"inputs": "secret"}),
+        ("node_started", {"component_id": "agent", "thoughts": "secret"}),
+        ("node_warning", {"detail": "secret"}),
+        ("tool_call", {"call_id": "t", "args": {"prompt": "secret"}, "tool": "lookup"}),
+        ("tool_result", {"call_id": "t", "error": "secret", "duration_ms": 9, "status": "failed"}),
+        ("node_finished", {"component_id": "agent", "outputs": {"structured": False, "internal": "secret"}}),
+        ("message", {"content": "answer"}),
+        ("workflow_finished", {"outputs": "secret", "inputs": "secret"}),
+        ("message_end", {"reference": {"chunks": [1]}}),
+    ]
+    batch = "".join("data:" + json.dumps({"event": kind, "session_id": "s", "private": "secret", "data": data}, separators=(",", ":")) + "\n\n" for kind, data in events)
+    state = _source(client, monkeypatch, [batch, "data: [DONE]\n\n", "data:[DONE]\n\n"])
+    response = client.post("/api/v1/agentbots/agent-1/completions", json={"stream": stream, "return_trace": True})
+    assert state["closed"] and "secret" not in response.text
+    if stream:
+        assert response.text.endswith("data:[DONE]\n\n") and response.text.count("[DONE]") == 1
+        public = parse_agent_completion_chunk(response.text)
+        assert [e["event"] for e in public] == [name for name, _ in events if name != "node_warning"]
+        assert public[2]["data"] == {"call_id": "t", "tool": "lookup"}
+        assert public[3]["data"] == {"call_id": "t", "status": "failed", "duration_ms": 9}
+        assert public[4]["data"]["outputs"] == {"structured": False}
+    else:
+        payload = response.json()["data"]["data"]
+        assert payload["structured"] == {"agent": False} and payload["content"] == "answer"
+        assert payload["reference"] == {"chunks": [1]} and len(payload["trace"]) == 1
+
+
+@pytest.mark.parametrize("failure", ["", "data:broken\n\n", _frame({"event": "error", "message": "secret", "session_id": "s"})])
+def test_shared_agent_failure_never_emits_completion_marker(client: TestClient, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    chunks = [_frame({"event": "message", "data": {"content": "partial"}}), failure]
+    state = _source(client, monkeypatch, chunks)
+    response = client.post("/api/v1/agentbots/agent-1/completions", json={"stream": True})
+    assert state["closed"] and "[DONE]" not in response.text and "secret" not in response.text
+    frames = parse_agent_completion_chunk(response.text)
+    assert [row["event"] for row in frames] == ["message", "error"] and frames[-1]["code"] != 0

@@ -42,7 +42,7 @@ func TestVolcEngineMultimodalEmbeddingHTTP(t *testing.T) {
 			driver, _ := NewModelFactory().CreateModelDriver("VolcEngine", map[string]string{"default": server.URL + "/ark/"}, URLSuffix{Embedding: "embeddings/multimodal"})
 			name := "doubao-embedding-vision-250615"
 			api := &APIConfig{APIKey: &instance, Region: stringPtr("")}
-			vectors, err := embeddingVectorsForTest(NewEmbeddingModel(driver, &name, api).Embed([]string{"first", "second"}))
+			vectors, err := embeddingVectorsForTest(NewEmbeddingModel(driver, &name, api).Embed(t.Context(), []string{"first", "second"}))
 			if err != nil || !reflect.DeepEqual(vectors, [][]float64{{1, 0}, {2, 0}}) || !reflect.DeepEqual(inputs, []string{"first", "second"}) {
 				t.Fatal(vectors, inputs, err)
 			}
@@ -73,7 +73,7 @@ func TestVolcEngineEmbeddingMalformedAndPartialFailureHTTP(t *testing.T) {
 			defer server.Close()
 			driver := NewVolcEngine(map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings/multimodal"})
 			name := "m"
-			vectors, err := embeddingVectorsForTest(driver.Embed(&name, []string{"first", "second", "third"}, &APIConfig{APIKey: stringPtr("key")}, nil, nil))
+			vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), &name, []string{"first", "second", "third"}, &APIConfig{APIKey: stringPtr("key")}, nil, nil))
 			if err == nil || vectors != nil || calls.Load() != 2 || strings.Contains(err.Error(), "private-body") {
 				t.Fatal(vectors, err, calls.Load())
 			}
@@ -90,7 +90,7 @@ func TestVolcEngineEmbeddingPreflightAndCancellationHTTP(t *testing.T) {
 	defer server.Close()
 	driver := NewVolcEngine(map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings/multimodal"})
 	name := "m"
-	if vectors, err := embeddingVectorsForTest(driver.Embed(nil, nil, nil, nil, nil)); err != nil || vectors == nil || len(vectors) != 0 {
+	if vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), nil, nil, nil, nil, nil)); err != nil || vectors == nil || len(vectors) != 0 {
 		t.Fatal(vectors, err)
 	}
 	for _, test := range []struct {
@@ -101,7 +101,7 @@ func TestVolcEngineEmbeddingPreflightAndCancellationHTTP(t *testing.T) {
 		{&name, nil}, {&name, &APIConfig{}}, {&name, &APIConfig{APIKey: stringPtr(" ")}},
 		{&name, &APIConfig{APIKey: stringPtr("key"), Region: stringPtr("missing")}},
 	} {
-		if vectors, err := embeddingVectorsForTest(driver.Embed(test.name, []string{"q"}, test.api, nil, nil)); err == nil || vectors != nil {
+		if vectors, err := embeddingVectorsForTest(driver.Embed(t.Context(), test.name, []string{"q"}, test.api, nil, nil)); err == nil || vectors != nil {
 			t.Fatal(vectors, err)
 		}
 	}
@@ -110,7 +110,7 @@ func TestVolcEngineEmbeddingPreflightAndCancellationHTTP(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := embeddingVectorsForTest(driver.Embed(&name, []string{"q"}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil)); !errors.Is(err, context.Canceled) {
+	if _, err := embeddingVectorsForTest(driver.Embed(ctx, &name, []string{"q"}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil)); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	stopped := make(chan struct{})
@@ -128,7 +128,7 @@ func TestVolcEngineEmbeddingPreflightAndCancellationHTTP(t *testing.T) {
 	}))
 	defer blocked.Close()
 	driver = NewVolcEngine(map[string]string{"default": blocked.URL}, URLSuffix{Embedding: "embeddings/multimodal"})
-	if _, err := embeddingVectorsForTest(driver.Embed(&name, []string{"q"}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil)); !errors.Is(err, context.Canceled) {
+	if _, err := embeddingVectorsForTest(driver.Embed(ctx, &name, []string{"q"}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil)); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	select {
@@ -150,17 +150,17 @@ func TestSiliconFlowDiscoveryNilConfigAndEmptyRegionHTTP(t *testing.T) {
 	defer server.Close()
 	driver := NewSiliconFlowModel(map[string]string{"default": server.URL}, URLSuffix{Models: "models"})
 	for _, api := range []*APIConfig{nil, {}, {APIKey: stringPtr("")}} {
-		if _, err := discoveredModelNames(driver.ListModels(api)); err == nil {
+		if _, err := discoveredModelNames(driver.ListModels(t.Context(), api)); err == nil {
 			t.Fatal("missing key accepted")
 		}
-		if err := driver.CheckConnection(api); err == nil {
+		if err := driver.CheckConnection(t.Context(), api); err == nil {
 			t.Fatal("missing key connection succeeded")
 		}
 	}
 	if calls.Load() != 0 {
 		t.Fatal("missing key reached HTTP")
 	}
-	if names, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: stringPtr("key"), Region: stringPtr("")})); err != nil || !reflect.DeepEqual(names, []string{"m"}) {
+	if names, err := discoveredModelNames(driver.ListModels(t.Context(), &APIConfig{APIKey: stringPtr("key"), Region: stringPtr("")})); err != nil || !reflect.DeepEqual(names, []string{"m"}) {
 		t.Fatal(names, err)
 	}
 }

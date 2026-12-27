@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestOptionalServicesInventory(t *testing.T) {
@@ -127,5 +128,103 @@ func TestIngestorUsesOwnQueueAndRedisRemainsCache(t *testing.T) {
 	t.Setenv("MULTIRAG_INGESTOR_MQ_TYPE", "nats")
 	if err := load(""); err != nil || GetConfig().Ingestor.MQType != "nats" {
 		t.Fatalf("environment override lost: %v", err)
+	}
+}
+
+func TestGeneralHeartbeatSeconds(t *testing.T) {
+	oldCfg, oldViper := globalConfig, globalViper
+	t.Cleanup(func() { globalConfig, globalViper = oldCfg, oldViper })
+	t.Setenv("MULTIRAG_GENERAL_HEARTBEAT_INTERVAL", "")
+	path := filepath.Join(t.TempDir(), "heartbeat.yaml")
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", 3 * time.Second},
+		{"1", time.Second},
+		{"179", 179 * time.Second},
+		{"9223372036", 9223372036 * time.Second},
+		{"9223372037", 0},
+		{"18446744073709551616", 0},
+		{"-1", 0}, {"0", 0}, {"1.75", 0}, {"3ns", 0}, {"true", 0},
+	} {
+		body := "{}"
+		if tc.value != "" {
+			body = "general:\n  heartbeat_interval: " + tc.value + "\n"
+		}
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := FromConfigFile(path)
+		if tc.want == 0 {
+			if err == nil {
+				t.Fatalf("accepted invalid heartbeat interval %q", tc.value)
+			}
+		} else if err != nil || globalConfig.General.HeartbeatInterval != tc.want {
+			t.Fatalf("heartbeat interval %q: expected %v, err=%v", tc.value, tc.want, err)
+		}
+	}
+	t.Setenv("MULTIRAG_GENERAL_HEARTBEAT_INTERVAL", "7")
+	if err := FromConfigFile(path); err != nil || globalConfig.General.HeartbeatInterval != 7*time.Second {
+		t.Fatalf("environment override: %v", err)
+	}
+}
+
+func TestS3ServiceAddress(t *testing.T) {
+	for _, tc := range []struct {
+		endpoint, host string
+		port           int
+	}{
+		{"", "s3.amazonaws.com", 443},
+		{"https://store.example/s3", "store.example", 443},
+		{"http://storage.local", "storage.local", 80},
+		{"http://[::1]:9876", "::1", 9876},
+		{"http://127.0.0.1:9000", "127.0.0.1", 9000},
+		{"https://[::2]", "::2", 443},
+		{"http://[::1", "-", 0},
+		{"http://host:bad", "-", 0},
+		{"http://host:", "-", 0},
+		{"http://host:65536", "-", 0},
+		{"https://host:0", "-", 0},
+		{"https://user:secret@host", "-", 0},
+		{"https://host?token=private", "-", 0},
+		{"https://host#token", "-", 0},
+		{"file:///private", "-", 0},
+	} {
+		if host, port := s3ServiceAddress(tc.endpoint); host != tc.host || port != tc.port {
+			t.Errorf("got %s:%d, want %s:%d", host, port, tc.host, tc.port)
+		}
+	}
+}
+func TestActiveS3Inventory(t *testing.T) {
+	oldCfg, oldViper, oldRows := globalConfig, globalViper, allConfigs
+	t.Cleanup(func() { globalConfig, globalViper, allConfigs = oldCfg, oldViper, oldRows })
+	t.Setenv("STORAGE_IMPL", "AWS_S3")
+	path := filepath.Join(t.TempDir(), "storage.yaml")
+	data := "minio:\n  host: minio:9000\ns3:\n  bucket: hidden\n  region_name: us-east-2\n  endpoint_url: https://s3.local:8443/path\n  secret_key: private\n  session_token: token\n  access_key: credential\n"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := Init(path); err != nil {
+			t.Fatal(err)
+		}
+		if globalConfig.StorageEngine.Type != StorageS3 || globalConfig.StorageEngine.S3.Region != "us-east-2" {
+			t.Fatal("wrong S3 configuration")
+		}
+		count := 0
+		for _, row := range GetAllConfigs() {
+			if row["name"] != "s3" {
+				continue
+			}
+			count++
+			extra, ok := row["extra"].(map[string]any)
+			if !ok || len(extra) != 1 || extra["store_type"] != "s3" || len(row) != 6 || row["service_type"] != "file_store" || row["host"] != "s3.local" || row["port"] != 8443 {
+				t.Fatal("unexpected address or exposed private fields")
+			}
+		}
+		if count != 1 {
+			t.Fatal("S3 inventory must be unique")
+		}
 	}
 }

@@ -37,8 +37,10 @@ func (m *MoonshotModel) Name() string {
 	return "moonshot"
 }
 
-func (m *MoonshotModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+func (m *MoonshotModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	apiConfig = apiConfig.withContext(ctx)
+
+	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
 	return m.chat(modelName, messages, apiConfig, modelConfig)
 }
 
@@ -47,38 +49,9 @@ func moonshotChatBody(modelName string, messages []Message, config *ChatConfig, 
 	if modelName == "" {
 		return nil, fmt.Errorf("moonshot: model name is required")
 	}
-	if err := ValidateMessages(messages); err != nil {
+	body, err := thinkingChatBody(modelName, messages, config, stream)
+	if err != nil {
 		return nil, err
-	}
-	apiMessages := messages
-
-	// The entry point determines the response protocol, regardless of config.Stream.
-	body := map[string]interface{}{"model": modelName, "messages": apiMessages, "stream": stream, "temperature": 0.6}
-	addBoundChatTools(body, config, stream)
-	if config == nil {
-		return body, nil
-	}
-	if config.MaxTokens != nil {
-		body["max_tokens"] = *config.MaxTokens
-	}
-	if config.Temperature != nil {
-		body["temperature"] = *config.Temperature
-	}
-	if config.TopP != nil {
-		body["top_p"] = *config.TopP
-	}
-	if config.DoSample != nil {
-		body["do_sample"] = *config.DoSample
-	}
-	if config.Stop != nil {
-		body["stop"] = *config.Stop
-	}
-	if config.Thinking != nil {
-		mode := "disabled"
-		if *config.Thinking {
-			mode = "enabled"
-		}
-		body["thinking"] = map[string]string{"type": mode}
 	}
 	return body, nil
 }
@@ -124,7 +97,7 @@ func (m *MoonshotModel) chat(modelName string, messages []Message, apiConfig *AP
 	if err != nil {
 		return nil, err
 	}
-	local, cancel := modelCallConfig(apiConfig)
+	local, cancel := modelCallConfig(requestContext(apiConfig), apiConfig)
 	defer cancel()
 	resp, err := m.requestChat(body, local)
 	if err != nil {
@@ -134,7 +107,10 @@ func (m *MoonshotModel) chat(modelName string, messages []Message, apiConfig *AP
 	if config != nil && config.Tools != nil {
 		return decodeBoundToolResponse(resp.Body, local)
 	}
-	var result aliyunChatResponse
+	var result struct {
+		aliyunChatResponse
+		wireUsage
+	}
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("moonshot: decode response: %w", err)
 	}
@@ -153,12 +129,14 @@ func (m *MoonshotModel) chat(modelName string, messages []Message, apiConfig *AP
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent}, nil
+	return &ChatResponse{requestID: result.id(), Answer: message.Content, ReasoningContent: message.ReasoningContent, Usage: extractUsageFromMap(result.Usage)}, nil
 }
 
-func (m *MoonshotModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
-	apiConfig, cancelCall := modelStreamConfig(apiConfig)
+func (m *MoonshotModel) ChatStreamlyWithSender(parent context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
+	apiConfig, cancelCall := modelStreamConfig(parent, apiConfig)
 	defer cancelCall()
+	results := resetToolStream(modelConfig, modelUsage)
+	var usage chatStreamUsage
 	if sender == nil {
 		return fmt.Errorf("stream sender is required")
 	}
@@ -182,6 +160,7 @@ func (m *MoonshotModel) ChatStreamlyWithSender(modelName string, messages []Mess
 		timer.Stop()
 		if context.Cause(ctx) == idleError {
 			streamErr = idleError
+			resetToolStream(results, modelUsage)
 		}
 		cancel(nil)
 	}()
@@ -213,9 +192,10 @@ func (m *MoonshotModel) ChatStreamlyWithSender(modelName string, messages []Mess
 			if !receivedAnswer {
 				return fmt.Errorf("moonshot: stream returned no text answer")
 			}
-			return sender(&data, nil)
+			return usage.finish(apiConfig, results, modelUsage, sender)
 		}
 		var event struct {
+			wireUsage
 			Choices []struct {
 				Delta struct {
 					Content          *string `json:"content"`
@@ -230,6 +210,7 @@ func (m *MoonshotModel) ChatStreamlyWithSender(modelName string, messages []Mess
 		if len(event.Error) != 0 && string(event.Error) != "null" {
 			return fmt.Errorf("moonshot: provider stream error")
 		}
+		usage.accept(event.wireUsage)
 		if len(event.Choices) == 0 {
 			continue
 		}
@@ -255,7 +236,9 @@ func (m *MoonshotModel) ChatStreamlyWithSender(modelName string, messages []Mess
 	return io.ErrUnexpectedEOF
 }
 
-func (m *MoonshotModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (m *MoonshotModel) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	suffix := m.URLSuffix.Embedding
 	if suffix == "" {
 		suffix = "embeddings"
@@ -291,8 +274,8 @@ func (m *MoonshotModel) get(suffix string, api *APIConfig) (*http.Response, erro
 	return resp, nil
 }
 
-func (m *MoonshotModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(api)
+func (m *MoonshotModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := m.get(m.URLSuffix.Models, local)
 	if err != nil {
@@ -306,8 +289,8 @@ func (m *MoonshotModel) ListModels(api *APIConfig) ([]ListModelResponse, error) 
 	return ParseListModel(api, m.Name(), names, err)
 }
 
-func (m *MoonshotModel) Balance(api *APIConfig) (map[string]interface{}, error) {
-	local, cancel := modelCallConfig(api)
+func (m *MoonshotModel) Balance(ctx context.Context, api *APIConfig) (map[string]interface{}, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := m.get(m.URLSuffix.Balance, local)
 	if err != nil {
@@ -333,11 +316,13 @@ func (m *MoonshotModel) Balance(api *APIConfig) (map[string]interface{}, error) 
 	return map[string]interface{}{"balance": amount, "currency": "CNY"}, nil
 }
 
-func (m *MoonshotModel) CheckConnection(apiConfig *APIConfig) error {
-	_, err := m.ListModels(apiConfig)
+func (m *MoonshotModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
+	apiConfig = apiConfig.withContext(ctx)
+
+	_, err := m.ListModels(ctx, apiConfig)
 	return err
 }
 
-func (m *MoonshotModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (m *MoonshotModel) Rerank(ctx context.Context, modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("%s: rerank is not supported", m.Name())
 }

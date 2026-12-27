@@ -178,8 +178,9 @@ def record_task_pipeline(bind: Engine | Connection, task_id: str, document_id: s
                 # Commits inside the existing helper release only its savepoint.
                 # The outer transaction holds Doc -> Task through final commit.
                 with Session(bind=owner.connection(), join_transaction_mode="create_savepoint") as writer:
-                    if PipelineOperationLogService.create(writer, document_id=document_id, pipeline_id=pipeline_id, task_type=task_type, task_id=task_id, dsl=dsl) is None:
-                        raise RuntimeError("Pipeline operation log could not be confirmed.")
+                    # A partial aggregate commits the refreshed document progress
+                    # without creating a history entry. Storage errors still raise.
+                    PipelineOperationLogService.create(writer, document_id=document_id, pipeline_id=pipeline_id, task_type=task_type, task_id=task_id, dsl=dsl)
                 owner.commit()
         except SupersededDocumentTask:
             owner.rollback()

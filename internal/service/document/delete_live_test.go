@@ -554,7 +554,7 @@ func TestDocumentDeleteLiveAttachWaitsForFileRetirement(t *testing.T) {
 				return err
 			}
 			started <- pid
-			return dao.NewFile2DocumentDAO().CreateInTransaction(tx, &entity.File2Document{ID: mappingID, FileID: &f.fileA, DocumentID: &survivor})
+			return dao.NewFile2DocumentDAO().CreateInTransaction(t.Context(), tx, &entity.File2Document{ID: mappingID, FileID: &f.fileA, DocumentID: &survivor})
 		})
 	}()
 	var pid int
@@ -619,7 +619,7 @@ func TestDocumentDeleteLiveEarlierAttachProtectsFileAndSource(t *testing.T) {
 	mappingID := f.prefix + "attach"
 	f.journal.Event("reserve-sql-attach", map[string]any{"mapping_id": mappingID, "file_id": f.fileA, "document_id": survivor, "dataset_id": f.kb})
 	if err := f.db.Transaction(func(tx *gorm.DB) error {
-		return dao.NewFile2DocumentDAO().CreateInTransaction(tx, &entity.File2Document{ID: mappingID, FileID: &f.fileA, DocumentID: &survivor})
+		return dao.NewFile2DocumentDAO().CreateInTransaction(t.Context(), tx, &entity.File2Document{ID: mappingID, FileID: &f.fileA, DocumentID: &survivor})
 	}); err != nil {
 		t.Fatal(err)
 	}

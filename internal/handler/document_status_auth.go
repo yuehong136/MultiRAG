@@ -20,9 +20,9 @@ func (h *AuthHandler) DocumentStatusAuthMiddleware() gin.HandlerFunc {
 		var user *entity.User
 		var err error
 		if strings.Count(raw, ".") == 2 {
-			user, _, err = h.userService.GetUserByToken(c.GetHeader("Authorization"))
+			user, _, err = h.userService.GetUserByToken(c.Request.Context(), c.GetHeader("Authorization"))
 		} else {
-			user, _, err = h.userService.GetUserByAPIToken(c.GetHeader("Authorization"))
+			user, _, err = h.userService.GetUserByAPIToken(c.Request.Context(), c.GetHeader("Authorization"))
 		}
 		valid := err == nil && user.CanSignIn()
 		if valid {

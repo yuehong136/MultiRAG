@@ -2,13 +2,14 @@ package dao
 
 import (
 	"context"
+	"gorm.io/gorm"
 	"multirag/internal/entity"
 )
 
 // ListMCPDatasets shares retrieval authorization and a stable pagination order.
-func (d *KnowledgebaseDAO) ListMCPDatasets(ctx context.Context, userID string, page, size int) ([]entity.Knowledgebase, error) {
+func (d *KnowledgebaseDAO) ListMCPDatasets(ctx context.Context, db *gorm.DB, userID string, page, size int) ([]entity.Knowledgebase, error) {
 	var rows []entity.Knowledgebase
-	err := readableKnowledgebases(ctx, userID).Select("id,name,description,embd_id").Order("create_time DESC,id DESC").Offset((page - 1) * size).Limit(size).Find(&rows).Error
+	err := readableKnowledgebases(ctx, db, userID).Select("id,name,description,embd_id").Order("create_time DESC,id DESC").Offset((page - 1) * size).Limit(size).Find(&rows).Error
 	return rows, err
 }
 

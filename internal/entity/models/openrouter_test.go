@@ -58,13 +58,13 @@ func TestOpenRouterChatHTTP(t *testing.T) {
 			api := &APIConfig{APIKey: &key, Region: stringPtr("")}
 			on, off, zero, max := true, false, 0.0, 12
 			config := &ChatConfig{Stream: &on, Thinking: &off, Temperature: &zero, MaxTokens: &max}
-			response, err := driver.ChatWithMessages(instance, history, api, config, nil)
+			response, err := driver.ChatWithMessages(t.Context(), instance, history, api, config, nil)
 			if err != nil || response == nil || *response.Answer != "answer" || *response.ReasoningContent != "reason" {
 				t.Fatal(response, err)
 			}
 			config.Stream = &off
 			var frames []string
-			err = driver.ChatStreamlyWithSender(instance, history, api, config, nil, func(content, reasoning *string) error {
+			err = driver.ChatStreamlyWithSender(t.Context(), instance, history, api, config, nil, func(content, reasoning *string) error {
 				if reasoning != nil {
 					frames = append(frames, *reasoning)
 				}
@@ -76,7 +76,7 @@ func TestOpenRouterChatHTTP(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(frames, []string{"reason", "answer", "[DONE]"}) {
 				t.Fatal(frames, err)
 			}
-			if names, err := discoveredModelNames(driver.ListModels(api)); err != nil || !reflect.DeepEqual(names, []string{instance}) {
+			if names, err := discoveredModelNames(driver.ListModels(t.Context(), api)); err != nil || !reflect.DeepEqual(names, []string{instance}) {
 				t.Fatal(names, err)
 			}
 		})
@@ -131,12 +131,12 @@ func TestOpenRouterReasoningRequests(t *testing.T) {
 			if tc.config != nil {
 				bound.ModelConfig = *tc.config
 			}
-			answer, err := bound.ChatWithMessages(messages, nil, nil)
+			answer, err := bound.ChatWithMessages(t.Context(), messages, nil, nil)
 			if err != nil || answer.Answer == nil || *answer.Answer != "answer" {
 				t.Fatalf("chat = %v, error = %v", answer, err)
 			}
 			var frames []string
-			err = bound.ChatStreamlyWithSender(messages, nil, nil, func(content, reasoning *string) error {
+			err = bound.ChatStreamlyWithSender(t.Context(), messages, nil, nil, func(content, reasoning *string) error {
 				if reasoning != nil {
 					frames = append(frames, *reasoning)
 				}
@@ -170,7 +170,7 @@ func TestOpenRouterDiscoveryFailures(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 			defer server.Close()
 			driver := NewOpenRouterModel(map[string]string{"default": server.URL}, URLSuffix{Models: "models"})
-			if _, err := discoveredModelNames(driver.ListModels(&APIConfig{APIKey: stringPtr("key")})); err == nil || strings.Contains(err.Error(), "private-body") {
+			if _, err := discoveredModelNames(driver.ListModels(t.Context(), &APIConfig{APIKey: stringPtr("key")})); err == nil || strings.Contains(err.Error(), "private-body") {
 				t.Fatal(err)
 			}
 		})
@@ -198,11 +198,11 @@ func TestProviderEmptyRegionChatHTTP(t *testing.T) {
 			driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": server.URL}, URLSuffix{Chat: "chat/completions"})
 			api := &APIConfig{APIKey: stringPtr("key"), Region: stringPtr("")}
 			history := []Message{{Role: "user", Content: "q"}}
-			response, err := driver.ChatWithMessages("model", history, api, nil, nil)
+			response, err := driver.ChatWithMessages(t.Context(), "model", history, api, nil, nil)
 			if err != nil || response == nil || *response.Answer != "answer" {
 				t.Fatal(response, err)
 			}
-			if err := driver.ChatStreamlyWithSender("model", history, api, nil, nil, func(*string, *string) error { return nil }); err != nil {
+			if err := driver.ChatStreamlyWithSender(t.Context(), "model", history, api, nil, nil, func(*string, *string) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 		})

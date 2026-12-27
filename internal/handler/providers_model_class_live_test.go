@@ -40,7 +40,7 @@ func TestModelClassProviderLiveHTTPAndSQL(t *testing.T) {
 	if !strings.HasPrefix(server.GetConfig().Database.Database, "multirag_model_class_") {
 		t.Fatal("requires an owned model-class scratch DB")
 	}
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("initialize scratch DB failed")
 	}
 	pool, err := dao.DB.DB()
@@ -160,11 +160,11 @@ func TestModelClassProviderLiveHTTPAndSQL(t *testing.T) {
 				t.Fatalf("reasoning response = %#v", payload)
 			}
 			compositeName := test.model + "@default@" + test.provider
-			bound, err := svc.GetChatModel("class-tenant", compositeName)
+			bound, err := svc.GetChatModel(t.Context(), "class-tenant", compositeName)
 			if err != nil || bound.ModelConfig.ModelClass == nil || *bound.ModelConfig.ModelClass != test.class {
 				t.Fatalf("bound chat family = %#v, %v", bound, err)
 			}
-			if _, err := svc.GetEmbeddingModel("class-tenant", compositeName); err == nil {
+			if _, err := svc.GetEmbeddingModel(t.Context(), "class-tenant", compositeName); err == nil {
 				t.Fatal("family confused with embedding capability")
 			}
 		})

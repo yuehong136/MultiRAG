@@ -5,6 +5,12 @@ Dataset RESTful service 层单元测试 —— create_dataset
 共享 fixtures（db / fake_kb）见 tests/unit/conftest.py。
 """
 
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from sqlalchemy.orm import Session
+
 import api.apps.services.dataset_api_service as svc
 
 
@@ -60,14 +66,15 @@ def test_create_dataset_ext_passthrough(monkeypatch, db, fake_kb):
     assert captured["kwargs"].get("language") == "Chinese"
 
 
-def test_create_dataset_tag_guard_infinity(monkeypatch, db, fake_kb):
-    """Infinity 引擎下禁用 tag chunk_method（承接旧 web 守卫）。"""
+@pytest.mark.parametrize("infinity", [False, True])
+def test_create_rejects_retired_tag(monkeypatch: pytest.MonkeyPatch, db: Session, fake_kb: Callable[..., Any], infinity: bool) -> None:
+    """引擎配置不能重新开启已退役的内置标签解析器。"""
     _patch_common(monkeypatch, fake_kb)
-    monkeypatch.setattr(svc.settings, "DOC_ENGINE_INFINITY", True)
+    monkeypatch.setattr(svc.settings, "DOC_ENGINE_INFINITY", infinity)
     monkeypatch.setattr(svc.KnowledgebaseService, "name_exists", lambda d, **kw: None)
     ok, msg = svc.create_dataset(db, "t1", {"name": "ds", "chunk_method": "tag", "ext": {}})
     assert ok is False
-    assert "Infinity" in msg
+    assert msg == svc.builtin_parser_error() and "tag" not in msg
 
 
 def test_create_dataset_embedding_unavailable(monkeypatch, db, fake_kb):

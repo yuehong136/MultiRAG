@@ -105,7 +105,7 @@ def test_by_id_routes_reject_foreign_connectors(client, monkeypatch, sessions, m
     resp = client.request(method.upper(), path, json=body)
 
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"retcode": RetCode.AUTHENTICATION_ERROR, "retmsg": "No authorization.", "data": False}, resp.text
+    assert resp.json() == {"retcode": RetCode.AUTHENTICATION_ERROR, "retmsg": "no authorization", "data": False}, resp.text
     assert touched == [], f"拒绝路径上不应触达 service：{touched}"
     _assert_sync_facade(sessions)
 

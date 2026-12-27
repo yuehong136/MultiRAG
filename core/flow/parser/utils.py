@@ -15,6 +15,7 @@
 
 import re
 from io import BytesIO
+from typing import Any
 
 from docx import Document
 
@@ -78,36 +79,41 @@ def remove_toc_pdf(items, outlines):
     return items
 
 
-def remove_toc_word(items, outlines):
+def remove_toc_word(items: list[Any], outlines: list[tuple[str, int, int | None]]) -> list[Any]:
     if not outlines:
-        filtered_items, _ = remove_toc(items)
-        return filtered_items
-    outline_titles = [title.split("@@")[0].strip().lower() for title, _, _ in outlines if title]
-    if outline_titles:
-        indexed = [(_item_text(item), i) for i, item in enumerate(items)]
-        i = 0
-        while i < len(indexed):
-            if not re.match(r"(contents|目录|目次|table of contents|致谢|acknowledge)$", indexed[i][0].split("@@")[0].strip().lower()):
-                i += 1
-                continue
-            indexed.pop(i)
-            while i < len(indexed):
-                text = indexed[i][0]
-                normalized = text.split("@@")[0].strip().lower()
-                if not normalized:
-                    indexed.pop(i)
-                    continue
-                if any(normalized.startswith(title) or title.startswith(normalized) for title in outline_titles):
-                    indexed.pop(i)
-                    continue
-                if re.search(r"(\.{2,}|…{2,}|·{2,}|[ ]{2,})\s*\d+\s*$", text):
-                    indexed.pop(i)
-                    continue
+        return remove_toc(items)[0]
+
+    def title(text: str) -> str:
+        return re.sub(r"^#{1,6}\s+", "", text.split("@@", 1)[0].strip()).casefold()
+
+    def underline(index: int) -> bool:
+        return index < len(items) and isinstance(items[index], str) and re.fullmatch(r"(?:={3,}|-{3,})", items[index].strip()) is not None
+
+    titles = {title(text) for text, _, _ in outlines if text}
+    kept = []
+    i = 0
+    while i < len(items):
+        if title(_item_text(items[i])) not in {"contents", "目录", "目次", "table of contents", "致谢", "acknowledge"}:
+            kept.append(items[i])
+            i += 1
+            continue
+        i += 1
+        if underline(i):
+            i += 1
+        while i < len(items):
+            item = items[i]
+            text = _item_text(item).strip()
+            # Both the real heading and a contents entry may match the same
+            # outline. Preserve the heading itself and adjacent non-text blocks.
+            if isinstance(item, dict) and (item.get("image") is not None or item.get("table") or item.get("style", "").casefold().startswith("heading")):
                 break
-            break
-        items = [items[i] for _, i in indexed]
-    filtered_items, _ = remove_toc(items)
-    return filtered_items
+            if isinstance(item, str) and (underline(i + 1) or re.match(r"^#{1,6}\s+", text)):
+                break
+            name = title(text)
+            if name and not re.search(r"(\.{2,}|…{2,}|·{2,}|[ ]{2,})\s*\d+\s*$", text) and not any(name.startswith(t) or t.startswith(name) for t in titles):
+                break
+            i += 1
+    return kept
 
 
 def _item_text(item):
@@ -126,39 +132,42 @@ def _is_english(indexed):
 
 
 def enhance_media_sections_with_vision(
-    sections,
-    tenant_id,
-    vlm_conf=None,
-    callback=None,
-):
+    sections: list[dict[str, Any]],
+    tenant_id: str | None,
+    vlm_conf: Any = None,
+    callback: Any = None,
+) -> list[dict[str, Any]]:
     if not sections or not tenant_id:
+        return sections
+    if vlm_conf is not None and (not isinstance(vlm_conf, dict) or vlm_conf.get("enabled") is False):
+        return sections
+    model_id = (vlm_conf or {}).get("llm_id", "")
+    if not isinstance(model_id, str):
+        return sections
+    candidates = []
+    for item in sections:
+        if item.get("doc_type_kwd") not in {"image", "table"}:
+            continue
+        image = item.get("image")
+        if image is None or (isinstance(image, (bytes, str)) and not image.strip()):
+            continue
+        candidates.append(item)
+    if not candidates:
         return sections
 
     try:
         with db_connection() as db:
-            try:
-                vision_model_config = get_model_config_by_type_and_name(
-                    db,
-                    tenant_id,
-                    LLMType.IMAGE2TEXT.value,
-                    vlm_conf["llm_id"],
-                )
-            except Exception:
-                vision_model_config = get_tenant_default_model_by_type(
-                    db,
-                    tenant_id,
-                    LLMType.IMAGE2TEXT.value,
-                )
+            # A failed explicit binding must not send the document to another
+            # provider. An optional enhancement can leave the source intact.
+            if model_id.strip():
+                vision_model_config = get_model_config_by_type_and_name(db, tenant_id, LLMType.IMAGE2TEXT.value, model_id.strip())
+            else:
+                vision_model_config = get_tenant_default_model_by_type(db, tenant_id, LLMType.IMAGE2TEXT.value)
             vision_model = LLMBundle(db, tenant_id, vision_model_config)
     except Exception:
         return sections
 
-    for item in sections:
-        if item.get("doc_type_kwd") not in {"image", "table"}:
-            continue
-        if item.get("image") is None:
-            continue
-
+    for item in candidates:
         text = item.get("text") or ""
         try:
             parsed = VisionFigureParser(

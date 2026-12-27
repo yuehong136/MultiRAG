@@ -18,6 +18,7 @@ package chunker
 
 import (
 	"context"
+	"fmt"
 	"testing"
 )
 
@@ -28,7 +29,7 @@ func tagChunksOf(t *testing.T, inputs map[string]any) []map[string]any {
 	if err != nil {
 		t.Fatalf("NewTagChunker: %v", err)
 	}
-	out, err := comp.Invoke(context.Background(), inputs)
+	out, err := comp.Invoke(context.Background(), nil, inputs)
 	if err != nil {
 		t.Fatalf("TagChunker.Invoke: %v", err)
 	}
@@ -131,5 +132,48 @@ func TestTagChunker_HTMLTable(t *testing.T) {
 	tags0 := tagKwdOf(t, chunks[0])
 	if len(tags0) != 2 || tags0[0] != "a1" || tags0[1] != "b1" {
 		t.Errorf("chunk0 tag_kwd = %v, want [a1 b1]", tags0)
+	}
+}
+
+func TestTagChunkerQuotedRecords(t *testing.T) {
+	const source = "\ufeffprefix\r\n\"RAG,\r\n\"\"guide\"\"\",\"RAG,ops.example\"\r\ncontinuation\r\nsecond,tag"
+	for _, name := range []string{"tags.csv", "tags.txt"} {
+		rows := tagChunksOf(t, map[string]any{"name": name, "output_format": "text", "text": source})
+		if len(rows) != 2 || rows[0]["content_with_weight"] != "prefix\nRAG,\n\"guide\"" || rows[1]["content_with_weight"] != "continuation\nsecond" {
+			t.Fatalf("%s records: %+v", name, rows)
+		}
+		if tags := tagKwdOf(t, rows[0]); len(tags) != 2 || tags[0] != "RAG" || tags[1] != "ops_example" {
+			t.Fatalf("tags: %v", tags)
+		}
+	}
+	rows := tagChunksOf(t, map[string]any{"name": "tags.txt", "output_format": "text", "text": "first\t\"literal\nsecond\tcorrect"})
+	if len(rows) != 2 || tagKwdOf(t, rows[0])[0] != "\"literal" || rows[1]["content_with_weight"] != "second" {
+		t.Fatalf("tab records: %+v", rows)
+	}
+}
+
+func TestTagChunkerPhysicalStartLines(t *testing.T) {
+	for _, tc := range []struct {
+		fmt     string
+		source  any
+		indices []int
+	}{
+		{"text", "\nstart\nsecond\nthird\ttag\n\nnext\ta.b", []int{1, 5}},
+		{"markdown", "\ufeff\n\"first\nitem\",tag\n\n\"raw\r\nline\",extra,column\nnext,a.b", []int{1, 6}},
+		{"html", "<table><tr><td>bad</td></tr><tr><td>abc</td><td>a.b</td></tr></table>", []int{1}},
+		{"json", []map[string]any{{"text": "\n\nabc\ta.b"}}, []int{2}},
+	} {
+		rows := tagChunksOf(t, map[string]any{"name": "doc", "output_format": tc.fmt, tc.fmt: tc.source})
+		if len(rows) != len(tc.indices) {
+			t.Fatalf("%s: %v", tc.fmt, rows)
+		}
+		for i, index := range tc.indices {
+			if fmt.Sprint(rows[i]["top_int"]) != fmt.Sprintf("[%d]", index) {
+				t.Errorf("%s %d: %v", tc.fmt, index, rows[i])
+			}
+		}
+		if fmt.Sprint(tagKwdOf(t, rows[len(rows)-1])) != "[a_b]" {
+			t.Errorf("last tags: %v", rows)
+		}
 	}
 }

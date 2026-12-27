@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
 	"multirag/internal/agent/runtime"
 )
 
@@ -24,7 +25,7 @@ func browserTestContext(t *testing.T) context.Context {
 	state := runtime.NewCanvasState("run", "canvas")
 	state.SetSys("query", "title")
 	state.SetSys("user_id", "different-actor")
-	return WithBrowserModelResolver(runtime.WithState(t.Context(), state), func(_ context.Context, id string) (BrowserModel, error) {
+	return WithBrowserModelResolver(runtime.WithState(t.Context(), state), func(_ context.Context, _ *gorm.DB, id string) (BrowserModel, error) {
 		if id != "42" {
 			return BrowserModel{}, errors.New("model unavailable")
 		}
@@ -50,7 +51,7 @@ func TestBrowser_RegisteredExtraction(t *testing.T) {
 	ctx := context.WithValue(browserTestContext(t), httpExecutorKey{}, httpExecutor(func(context.Context, string, string, string, string, map[string]string) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("fixed page"))}, nil
 	}))
-	ch, err := node.Stream(ctx, nil)
+	ch, err := node.Stream(ctx, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +66,7 @@ func TestBrowser_RegisteredExtraction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err = debug.Invoke(ctx, map[string]any{"prompts": "extract {sys.query}", "upload_sources": "https://upload.invalid/source.txt"})
+	out, err = debug.Invoke(ctx, nil, map[string]any{"prompts": "extract {sys.query}", "upload_sources": "https://upload.invalid/source.txt"})
 	if err != nil || out["url"] != "https://upload.invalid/source.txt" || out["prompt"] != "extract {sys.query}" || out["content"] != "fixed answer" {
 		t.Fatal(out, err)
 	}
@@ -80,15 +81,15 @@ func TestBrowser_PermissionAndErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := browserTestContext(t)
-	if _, err = node.Invoke(ctx, nil); !errors.Is(err, fail) {
+	if _, err = node.Invoke(ctx, nil, nil); !errors.Is(err, fail) {
 		t.Fatal(err)
 	}
 	for _, in := range []map[string]any{{"base_url": "untrusted"}, {"url": "http://127.0.0.1/"}, {"upload_sources": "http://127.0.0.1/"}, {"upload_sources": "relative-path"}} {
-		if result, err := node.Invoke(ctx, in); err == nil || errors.Is(err, fail) || result != nil {
+		if result, err := node.Invoke(ctx, nil, in); err == nil || errors.Is(err, fail) || result != nil {
 			t.Fatal(result, err)
 		}
 	}
-	if _, err = node.Invoke(runtime.WithState(t.Context(), runtime.NewCanvasState("run", "canvas")), nil); err == nil {
+	if _, err = node.Invoke(runtime.WithState(t.Context(), runtime.NewCanvasState("run", "canvas")), nil, nil); err == nil {
 		t.Fatal("missing resolver accepted")
 	}
 	for _, bad := range []map[string]any{{}, {"prompts": "x", "api_key": "untrusted"}, {"prompts": "x", "max_steps": -1}, {"prompts": "x", "timeout": -1}} {

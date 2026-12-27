@@ -102,7 +102,7 @@ def supported_capabilities(provider_name: str) -> set[str]:
         capabilities.update(CAPABILITIES)
     if provider_name == "FunASR":
         capabilities.add("speech2text")
-    if provider_name == "RAGcon":
+    if provider_name in {"RAGcon", "OpenAI-API-Compatible"}:
         capabilities.update({"chat", "image2text", "embedding", "rerank", "speech2text", "tts"})
     if provider_name in {"MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"}:
         capabilities.add("ocr")
@@ -141,6 +141,8 @@ def _static_discoveries(provider_name: str, factory: dict[str, Any]) -> dict[str
 
 async def discover_models(provider_name: str, request: DiscoveryInput, *, preserve_presets: bool = False) -> list[DiscoveredModel]:
     """Discover declarations only; no SQL, registration, inference or credential cache."""
+    if provider_name == "OpenAI-API-Compatible" and request.region not in {"", "default"}:
+        raise ValueError("Unsupported compatible endpoint region")
     factory = _catalog_factory(provider_name, request.region)
     merged = _static_discoveries(provider_name, factory)
     from core.llm import ModelMeta
@@ -149,6 +151,14 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
     if adapter is not None:
         base = request.base_url or factory.get("url", "")
         remote = await adapter(request.api_key, base).get_model_list()
+        # A local FunASR server exposes only the models it actually deployed.
+        # Keep suggestions in the preset view, out of the live inventory.
+        if provider_name == "FunASR":
+            merged.clear()
+        if provider_name == "NVIDIA":
+            # Presets describe capabilities but do not grant access to a NIM.
+            # The live ID set is authoritative even for saved connections.
+            merged = {item.name: merged[item.name] for item in remote if item.name in merged}
         for metadata in remote:
             item = DiscoveredModel(
                 model_name=metadata.name,
@@ -162,7 +172,15 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
             # A saved connection can expose only IDs with inferred types and default
             # limits. Preserve curated registrations on a match. The original
             # new-connection discovery contract still prefers the live declaration.
-            if preserve_presets and item.model_name in merged:
+            if provider_name == "aimlapi.com" and (preset := merged.get(item.model_name)):
+                # Live endpoint rows carry modalities but omit the tool declaration.
+                item.model_types = list(dict.fromkeys([*item.model_types, *preset.model_types]))
+                item.features = list(dict.fromkeys([*item.features, *preset.features]))
+                item.is_tools = "is_tools" in item.features
+                item.max_tokens = max(item.max_tokens, preset.max_tokens)
+            elif provider_name == "NVIDIA" and (preset := merged.get(item.model_name)):
+                item = preset.model_copy(update={"source": "remote"})
+            elif preserve_presets and item.model_name in merged:
                 continue
             merged[item.model_name] = item
     return sorted(merged.values(), key=lambda item: item.model_name)
@@ -278,6 +296,8 @@ async def add_provider(db: AsyncSession, tenant_id: str, name: str) -> dict[str,
 
 def validate_video_model(provider: str, name: str, capabilities: Sequence[str]) -> None:
     """Only the supported video IDs have job adapters. Never probe or route them as chat."""
+    if provider == "Mistral" and "speech2text" in capabilities and "realtime" in name.lower():
+        raise ValueError("A Mistral file transcription model is required")
     if provider == "FunASR" and list(capabilities) != ["speech2text"]:
         raise ValueError("FunASR only supports speech transcription")
     if provider == "New API":
@@ -370,6 +390,10 @@ def validate_key(provider_name: str, api_key: str) -> None:
     optional = {"FunASR", "Ollama", "VLLM", "LocalAI", "LM-Studio", "Xinference", "ModelScope", "Builtin", "MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"}
     if not api_key.strip() and provider_name not in optional:
         raise ValueError("API key is required for this provider")
+    if provider_name == "Mistral":
+        from core.llm.mistral_auth import mistral_credentials
+
+        mistral_credentials(api_key)
     if api_key and api_key != api_key.strip():
         raise ValueError("API key must not have surrounding whitespace")
 
@@ -396,8 +420,8 @@ def candidate_models(provider_name: str, request: ConnectionCandidate) -> list[M
             raise ValueError("Custom model duplicates a selected catalog model")
         models = [*custom, *models]
     # A generic endpoint can be registered first and receive models later.
-    # Explicit selections and connection tests must always have a probe target.
-    if not models and not (isinstance(request, InstanceInput) and request.model_ids is None):
+    # Only an implicit verification can consult the remote inventory.
+    if not models and request.model_ids is not None:
         raise ValueError("Select a catalog model or supply a custom model for verification")
     # Validate the entire candidate before any selected model can incur a charge.
     for model in models:
@@ -417,12 +441,56 @@ async def require_available_instance_name(db: AsyncSession, provider_id: str, na
         raise ModelConflict("Instance already exists")
 
 
+async def check_connection_only(db: AsyncSession, tenant_id: str, provider_name: str, *, candidate: ConnectionCandidate | None = None, instance_name: str | None = None) -> None:
+    """The CLI checks connectivity without inference, registration, or verification receipts."""
+    from core.llm import ModelMeta
+
+    if db.new or db.dirty or db.deleted:
+        raise ValueError("Connection verification requires a clean transaction")
+    if (candidate is None) == (instance_name is None):
+        raise ValueError("Supply either an instance or a draft connection")
+    if candidate is not None:
+        if candidate.model_fields_set.intersection({"model_ids", "custom_model", "custom_models"}):
+            raise ValueError("A connection-only check cannot select models")
+        provider = await _find_provider(db, tenant_id, provider_name)
+        name = catalog_label(provider.provider_name if provider is not None else provider_name)
+        key, base, region = candidate.api_key, candidate.base_url, candidate.region
+    else:
+        provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name or "")
+        if instance.status != "active":
+            raise ValueError("Instance is inactive")
+        name = catalog_label(provider.provider_name)
+        key, base, region = instance.api_key, instance.base_url, instance.region
+    owner = await db.get(Tenant, tenant_id)
+    if owner is None or owner.status != "1":
+        raise LookupError("Tenant not found")
+    if provider is not None and provider.status != "active":
+        raise ValueError("Provider is inactive")
+    factory = _catalog_factory(name, region)
+    if name not in {item["name"] for item in public_factories()}:
+        raise LookupError("Provider not found")
+    adapter = ModelMeta.get(name)
+    if adapter is None:
+        raise NotImplementedError
+    validate_key(name, key)
+    await db.rollback()
+    # Never count bundled catalog entries as proof of a working connection.
+    try:
+        async with asyncio.timeout(30):
+            await adapter(key, base or factory.get("url", "")).get_model_list()
+    except NotImplementedError:
+        raise
+    except Exception:
+        raise ValueError("Provider connection failed") from None
+
+
 async def verify_candidate(db: AsyncSession, tenant_id: str, provider_name: str, request: ConnectionCandidate) -> dict[str, Any]:
     if db.new or db.dirty or db.deleted:
         raise ValueError("Connection verification requires a clean transaction")
     provider = await _find_provider(db, tenant_id, provider_name)
     name = catalog_label(provider.provider_name if provider is not None else provider_name)
-    return await _verify_registration(db, tenant_id, provider, name, request, candidate_models(name, request))
+    models = candidate_models(name, request)
+    return await _verify_registration(db, tenant_id, provider, name, request, models)
 
 
 async def _verify_registration(
@@ -433,7 +501,7 @@ async def _verify_registration(
     request: ConnectionCandidate,
     models: list[ModelRegistration],
 ) -> dict[str, Any]:
-    from api.db.services.provider_verification import verify_models
+    from api.db.services.provider_verification import remote_probe_model, verify_models
 
     # An implicit catalog may contain many costly models. Keep the configured
     # single-model probe unless the caller explicitly selected a set.
@@ -447,7 +515,7 @@ async def _verify_registration(
             factory = next(item for item in settings.FACTORY_LLM_INFOS if item["name"] == target)
             preferred = factory.get("default_probe_model")
             selected = models[:1] if preferred is None else [model for model in models if model.model_name == preferred]
-            if not selected:
+            if preferred is not None and not selected:
                 raise ValueError("Default verification model is not in the provider catalog")
     owner = await db.get(Tenant, tenant_id)
     if owner is None or owner.status != "1":
@@ -460,6 +528,9 @@ async def _verify_registration(
     # external I/O; creation rechecks owner/status/uniqueness under its write lock.
     await db.rollback()
     key, base, _region = provider_transport(provider_name, request.api_key, request.base_url, request.region)
+    if not selected and not isinstance(request, InstanceInput) and request.model_ids is None:
+        base = base or _catalog_factory(provider_name, request.region).get("url", "")
+        selected = [await remote_probe_model(provider_name, key, base)]
     return await verify_models(provider_name, key, base, selected)
 
 
@@ -724,6 +795,69 @@ async def _replace_model_inventory(
     await delete_models(db, [(model, instance, provider) for model in existing.values()])
 
 
+def _instance_credential(provider: str, instance: TenantModelInstance, patch: InstancePatch) -> str:
+    if provider == "Mistral OCR" and patch.api_key:
+        return _rotate_mistral_ocr_key(instance, patch)
+    if provider != "Mistral" or patch.clear_api_key:
+        return patch.api_key or instance.api_key
+
+    from core.llm.mistral_auth import mistral_credentials
+
+    same_endpoint = (patch.base_url is None or patch.base_url.rstrip("/") == (instance.base_url or "").rstrip("/")) and patch.region in (None, instance.region)
+    if not patch.api_key:
+        if instance.api_key and not same_endpoint:
+            raise ValueError("Enter a new Mistral API key for a different endpoint")
+        return instance.api_key
+    token, voice = mistral_credentials(patch.api_key)
+    if not voice and same_endpoint and instance.api_key:
+        try:
+            _, voice = mistral_credentials(instance.api_key)
+        except ValueError:
+            # A valid replacement must still repair an invalid legacy envelope.
+            voice = None
+    return json.dumps({"api_key": token, "voice_id": voice}, separators=(",", ":")) if voice else token
+
+
+def _rotate_mistral_ocr_key(instance: TenantModelInstance, patch: InstancePatch) -> str:
+    """Retain only PDF options and an unchanged endpoint when the token rotates."""
+
+    def decode(raw: str) -> dict[str, Any]:
+        if not raw.lstrip().startswith(("{", "[")):
+            return {"api_key": raw}
+        try:
+            fields = json.loads(raw)
+        except ValueError:
+            raise ValueError("Invalid Mistral OCR credential") from None
+        if not isinstance(fields, dict):
+            raise ValueError("Invalid Mistral OCR credential")
+        nested = fields.get("api_key")
+        if isinstance(nested, dict):
+            fields.pop("api_key")
+            fields.update(nested)
+        return fields
+
+    if not patch.api_key:
+        return instance.api_key
+    current = decode(patch.api_key)
+    token = current.get("api_key", current.get("mistral_ocr_api_key", current.get("MISTRAL_OCR_API_KEY")))
+    if not isinstance(token, str) or not token or token != token.strip():
+        raise ValueError("Invalid Mistral OCR credential")
+    try:
+        previous = decode(instance.api_key)
+    except ValueError:
+        # The replacement must also work when a legacy envelope is malformed.
+        previous = {}
+    updated: dict[str, Any] = {"api_key": token}
+    for name in ("mistral_ocr_keep_header_footer", "mistral_ocr_table_format", "mistral_ocr_base_url"):
+        for options in (current, previous):
+            if name in options or name.upper() in options:
+                updated[name] = options.get(name, options.get(name.upper()))
+                break
+            if name == "mistral_ocr_base_url" and patch.base_url not in (None, instance.base_url):
+                break
+    return token if len(updated) == 1 else json.dumps(updated, separators=(",", ":"))
+
+
 async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, request: InstancePatch) -> dict[str, Any]:
     verified: dict[str, bool] = {}
     snapshot = None
@@ -740,7 +874,7 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
             name = provider.provider_name
             key, base, _ = provider_transport(
                 name,
-                request.api_key or instance.api_key,
+                _instance_credential(name, instance, request),
                 request.base_url if request.base_url is not None else instance.base_url,
                 request.region if request.region is not None else instance.region,
                 stored=not bool(request.api_key),
@@ -766,9 +900,10 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
         # The SDK reads the private envelope. A blank replacement keeps the stored service account.
         key, region = google_instance_patch(instance.api_key, region=request.region, api_key=request.api_key or None)
         request = request.model_copy(update={"api_key": key, "region": region})
+    updated_key = _instance_credential(provider.provider_name, instance, request)
     provider_transport(
         provider.provider_name,
-        request.api_key if request.api_key else instance.api_key,
+        updated_key,
         request.base_url if request.base_url is not None else instance.base_url,
         request.region if request.region is not None else instance.region,
         stored=not bool(request.api_key),
@@ -778,7 +913,7 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
         instance.api_key = ""
     elif request.api_key:
         validate_key(provider.provider_name, request.api_key)
-        instance.api_key = request.api_key
+        instance.api_key = updated_key
     for field in ("instance_name", "base_url", "region", "status"):
         if field in request.model_fields_set:
             setattr(instance, field, getattr(request, field))

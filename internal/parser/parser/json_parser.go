@@ -21,7 +21,7 @@
 //   - Single JSON object: emitted as one item.
 //   - JSONL (newline-delimited JSON): each non-empty line is
 //     independently parsed; lines that fail to parse are skipped
-//     with a warning — matching the Python JsonParser behaviour.
+//     matching the Python JsonParser behaviour.
 //
 // For JSON objects, the parser serialises the full object into a
 // `text` field so the downstream chunker receives a readable
@@ -30,8 +30,8 @@
 package parser
 
 import (
-	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -51,23 +51,15 @@ func (p *JSONParser) String() string {
 // ParseWithResult implements ParseResultProducer. It detects the JSON
 // shape (array, single object, or line-delimited) and emits one JSON
 // item per logical record, with {text, doc_type_kwd:"text"}.
-func (p *JSONParser) ParseWithResult(filename string, data []byte) ParseResult {
-	text := string(bytes.TrimSpace(data))
-	if text == "" {
-		return ParseResult{
-			OutputFormat: "json",
-			File: map[string]any{
-				"name":     filename,
-				"size":     len(data),
-				"encoding": "utf-8",
-			},
-			JSON: []map[string]any{{"text": "", "doc_type_kwd": "text"}},
-		}
+func (p *JSONParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
+	if err := ctx.Err(); err != nil {
+		return ParseResult{Err: err}
 	}
 
+	text := string(bytes.TrimSpace(data))
 	items := parseJSONContent(text)
 	if items == nil {
-		items = []map[string]any{{"text": "", "doc_type_kwd": "text"}}
+		items = []map[string]any{}
 	}
 	return ParseResult{
 		OutputFormat: "json",
@@ -80,149 +72,102 @@ func (p *JSONParser) ParseWithResult(filename string, data []byte) ParseResult {
 	}
 }
 
-// parseJSONContent detects the JSON shape and dispatches.
+// parseJSONContent prefers a complete document over a sequence of records.
 func parseJSONContent(text string) []map[string]any {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return nil
 	}
-
-	// 1. Try JSON array: [...]
-	if strings.HasPrefix(trimmed, "[") {
-		return parseJSONArray(trimmed)
+	if json.Valid([]byte(trimmed)) {
+		return parseJSONRecord(trimmed, true)
 	}
-
-	// 2. Try single JSON object: {...}
-	if strings.HasPrefix(trimmed, "{") {
-		// Prefer parsing as a single JSON object first (matches
-		// Python's json.loads(txt) whole-document test). Only fall
-		// back to JSONL when that fails and the content still looks
-		// line-delimited.
-		if err := json.Unmarshal([]byte(trimmed), &map[string]any{}); err == nil {
-			return parseSingleJSONObject(trimmed)
+	if isJSONL(trimmed) {
+		var items []map[string]any
+		for line := range strings.SplitSeq(trimmed, "\n") {
+			line = strings.TrimSpace(line)
+			if json.Valid([]byte(line)) {
+				items = append(items, parseJSONRecord(line, false)...)
+			}
 		}
-		if isJSONL(trimmed) {
-			return parseJSONLines(trimmed)
-		}
-		return []map[string]any{{"text": trimmed, "doc_type_kwd": "text"}}
+		return items
 	}
-
-	// 3. Fallback: treat as text.
-	return []map[string]any{{"text": trimmed, "doc_type_kwd": "text"}}
+	// Retain the text fallback for malformed single documents.
+	return []map[string]any{jsonTextItem(trimmed)}
 }
 
-// isJSONL returns true when the content looks like newline-delimited
-// JSON (multiple lines each starting with '{').
+// Keep object-only logs with occasional invalid rows readable. For mixed
+// records use the same ten-line, 80 percent sample as the Python parser.
 func isJSONL(text string) bool {
-	lines := strings.Split(text, "\n")
-	objCount := 0
-	for _, line := range lines {
-		t := strings.TrimSpace(line)
-		if t == "" {
-			continue
-		}
-		if strings.HasPrefix(t, "{") {
-			objCount++
-			if objCount >= 2 {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// parseJSONArray unmarshals a JSON array and emits one item per element.
-func parseJSONArray(text string) []map[string]any {
-	var arr []any
-	if err := json.Unmarshal([]byte(text), &arr); err != nil {
-		// Fallback: emit as plain text.
-		return []map[string]any{{"text": text, "doc_type_kwd": "text"}}
-	}
-	if len(arr) == 0 {
-		return nil
-	}
-	items := make([]map[string]any, 0, len(arr))
-	for _, elem := range arr {
-		if s, ok := elem.(string); ok {
-			items = append(items, map[string]any{
-				"text":         s,
-				"doc_type_kwd": "text",
-			})
-		} else {
-			// Re-marshal non-string elements.
-			b, err := json.Marshal(elem)
-			if err != nil {
-				items = append(items, map[string]any{
-					"text":         fmt.Sprintf("%v", elem),
-					"doc_type_kwd": "text",
-				})
-			} else {
-				items = append(items, map[string]any{
-					"text":         string(b),
-					"doc_type_kwd": "text",
-				})
-			}
-		}
-	}
-	return items
-}
-
-// parseSingleJSONObject unmarshals a single JSON object and emits one item.
-func parseSingleJSONObject(text string) []map[string]any {
-	var obj map[string]any
-	if err := json.Unmarshal([]byte(text), &obj); err != nil {
-		return []map[string]any{{"text": text, "doc_type_kwd": "text"}}
-	}
-	b, err := json.Marshal(obj)
-	if err != nil {
-		return []map[string]any{{"text": fmt.Sprintf("%v", obj), "doc_type_kwd": "text"}}
-	}
-	return []map[string]any{{"text": string(b), "doc_type_kwd": "text"}}
-}
-
-// parseJSONLines parses line-delimited JSON. Each non-empty line is
-// independently unmarshalled; lines that fail to parse are skipped.
-func parseJSONLines(text string) []map[string]any {
-	var items []map[string]any
-	scanner := bufio.NewScanner(strings.NewReader(text))
-	scanner.Buffer(nil, 10*1024*1024) // 10 MB max line
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	objects, rows, valid := 0, 0, 0
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
-		// Each line should be a JSON object.
-		var obj map[string]any
-		if err := json.Unmarshal([]byte(line), &obj); err != nil {
-			// Also try as a string or other standalone value.
-			var val any
-			if err2 := json.Unmarshal([]byte(line), &val); err2 != nil {
-				// Unparseable line — skip, matching Python behaviour.
-				continue
-			} else {
-				if s, ok := val.(string); ok {
-					items = append(items, map[string]any{
-						"text":         s,
-						"doc_type_kwd": "text",
-					})
-				} else {
-					b, _ := json.Marshal(val)
-					items = append(items, map[string]any{
-						"text":         string(b),
-						"doc_type_kwd": "text",
-					})
-				}
+		if strings.HasPrefix(line, "{") {
+			objects++
+			if objects >= 2 {
+				return true
 			}
-			continue
 		}
-		b, err := json.Marshal(obj)
-		if err != nil {
-			continue
+		if rows < 10 {
+			rows++
+			if json.Valid([]byte(line)) {
+				valid++
+			}
 		}
-		items = append(items, map[string]any{
-			"text":         string(b),
-			"doc_type_kwd": "text",
-		})
 	}
-	return items
+	return rows > 1 && valid*5 >= rows*4
+}
+
+func jsonTextItem(text string) map[string]any {
+	return map[string]any{"text": text, "doc_type_kwd": "text"}
+}
+
+// Record roots can be scalars. Exclude only empty roots, never zero, false
+// or a nested null. UseNumber avoids rounding large integer identifiers.
+func parseJSONRecord(text string, splitArray bool) []map[string]any {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil
+	}
+	switch v := value.(type) {
+	case nil:
+		return nil
+	case string:
+		if v == "" {
+			return nil
+		}
+		return []map[string]any{jsonTextItem(text)}
+	case map[string]any:
+		if len(v) == 0 {
+			return nil
+		}
+	case []any:
+		if len(v) == 0 {
+			return nil
+		}
+		if splitArray {
+			items := make([]map[string]any, 0, len(v))
+			for _, elem := range v {
+				if s, ok := elem.(string); ok {
+					items = append(items, jsonTextItem(s))
+					continue
+				}
+				items = append(items, jsonTextItem(formatJSONValue(elem)))
+			}
+			return items
+		}
+	}
+	return []map[string]any{jsonTextItem(formatJSONValue(value))}
+}
+
+func formatJSONValue(value any) string {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Sprint(value)
+	}
+	return string(raw)
 }

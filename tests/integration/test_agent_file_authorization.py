@@ -623,20 +623,35 @@ def test_shared_documents_require_matching_session_and_generation(agent_files: d
         writer.commit()
     monkeypatch.setattr(DocGenerator, "_default_output_directory", str(tmp_path / "generated"))
 
-    def run(text: str) -> tuple[str, str]:
-        response = requests.post(f"{env['base']}/api/v1/agentbots/{agent}/completions", headers=headers, json={"query": text, "stream": False}, timeout=45)
-        assert response.status_code == 200 and response.json()["code"] == 0, response.text
-        result = response.json()["data"]
+    from tests.support.agent_update_release import sse_events
+
+    def run(text: str, *, stream: bool = False) -> tuple[str, str]:
+        response = requests.post(f"{env['base']}/api/v1/agentbots/{agent}/completions", headers=headers, json={"query": text, "stream": stream}, timeout=45)
+        assert response.status_code == 200
+        if stream:
+            events = sse_events(response.text)
+            assert events[-1]["event"] == "message_end"
+            assert any(event["event"] == "workflow_finished" for event in events)
+            assert all(event["session_id"] == events[0]["session_id"] and event.get("code", 0) == 0 for event in events)
+            result = next(event for event in events if event["event"] == "message_end" and event["data"].get("downloads"))
+        else:
+            assert response.json()["code"] == 0, response.text
+            result = response.json()["data"]
         session = result["session_id"]
-        doc = result["data"]["downloads"][0]["doc_id"]
-        assert "shared" not in result["data"]["downloads"][0]
+        files = result["data"]["downloads"]
+        assert len(files) == 1 and files[0]["filename"].endswith(".txt")
+        assert set(files[0]) <= {"filename", "doc_id", "mime_type", "size", "preview_url"}
+        doc = files[0]["doc_id"]
+        assert "shared" not in files[0]
         with Session(env["engine"]) as reader:
             row = reader.get(API4Conversation, session)
             assert row.dialog_id == agent and row.source == "agent"
             assert row.message[-1]["downloads"][0]["shared"] is True and row.message[-1]["downloads"][0]["doc_id"] == doc
         return session, doc
 
+    streamed, streamed_doc = run("Streamed document", stream=True)
     first, doc = run("First document")
+    assert streamed != first and streamed_doc != doc
     second, other = run("Second document")
     assert first != second and doc != other
     url = f"{env['base']}/api/v1/agents/attachments/{doc}/download"

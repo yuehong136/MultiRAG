@@ -29,7 +29,7 @@ def kg_service_stubs(monkeypatch):
 async def test_get_knowledge_graph_denies_without_access(async_db, monkeypatch):
     monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda cls, s, kb_id, tid: False))
 
-    assert await dataset_api_service.get_knowledge_graph(async_db, "tenant-unit", "kb1") == (False, "No authorization.")
+    assert await dataset_api_service.get_knowledge_graph(async_db, "tenant-unit", "kb1") == (False, "no authorization")
 
 
 async def test_get_knowledge_graph_empty_when_index_missing(async_db, kg_service_stubs, monkeypatch):
@@ -94,7 +94,7 @@ def test_route_success_shape(client, monkeypatch, path):
 @pytest.mark.parametrize("path", ["/api/v1/datasets/kb1/graph/search", "/api/v1/datasets/kb1/knowledge_graph"])
 def test_route_denied_shape(client, monkeypatch, path):
     async def _fake(db, tenant_id, dataset_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     monkeypatch.setattr(dataset_api_service, "get_knowledge_graph", _fake)
 
@@ -103,7 +103,7 @@ def test_route_denied_shape(client, monkeypatch, path):
     assert resp.status_code == 200
     body = resp.json()
     assert body["code"] == int(RetCode.AUTHENTICATION_ERROR)
-    assert body["message"] == "No authorization."
+    assert body["message"] == "no authorization"
 
 
 def test_graph_route_openapi_marks_only_legacy_paths_deprecated(client):

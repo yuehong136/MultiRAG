@@ -52,11 +52,9 @@ func TestAfterFFAdminRegistrationSQL(t *testing.T) {
 		t.Fatal("owned configuration unavailable")
 	}
 	cfg := server.GetConfig()
-	if cfg.Database.Host != "127.0.0.1" || cfg.Database.Port != 5432 || cfg.Database.Database != "multirag_batch_g_afterff_20261028" || cfg.Database.Schema != "usr_ai" {
-		t.Fatal("exact owned PostgreSQL target required")
-	}
+	requireAfterFFDatabase(t, cfg)
 	journal.Event("reserve-schema-before-SQL", map[string]any{"database": cfg.Database.Database, "schema": cfg.Database.Schema, "host": cfg.Database.Host, "port": cfg.Database.Port})
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("owned schema initialization failed")
 	}
 	pool, err := dao.DB.DB()
@@ -213,7 +211,7 @@ func TestAfterFFAdminRegistrationSQL(t *testing.T) {
 	}
 	triggerCreated = true
 	before := snapshot()
-	if result, err := NewService().CreateUser(failedEmail, encryptedRegistrationPassword(t), "user"); err == nil || !strings.Contains(err.Error(), "owned-root-failure") || result != nil {
+	if result, err := NewService().CreateUser(t.Context(), failedEmail, encryptedRegistrationPassword(t), "user"); err == nil || !strings.Contains(err.Error(), "owned-root-failure") || result != nil {
 		t.Fatal("expected injected root-folder registration failure", err)
 	}
 	if snapshot() != before {
@@ -228,7 +226,7 @@ func TestAfterFFAdminRegistrationSQL(t *testing.T) {
 	}
 	triggerCreated = false
 
-	result, err := NewService().CreateUser(successEmail, encryptedRegistrationPassword(t), "user")
+	result, err := NewService().CreateUser(t.Context(), successEmail, encryptedRegistrationPassword(t), "user")
 	if err != nil || result == nil {
 		t.Fatal("admin registration with catalog-backed ASR failed", err)
 	}
@@ -282,15 +280,15 @@ func TestAfterFFAdminRegistrationSQL(t *testing.T) {
 	}
 
 	tenants := service.NewTenantService()
-	resolvedDefault, err := tenants.GetDefaultModelName(userID, entity.ModelTypeSpeech2Text)
+	resolvedDefault, err := tenants.GetDefaultModelName(t.Context(), userID, entity.ModelTypeSpeech2Text)
 	if err != nil || resolvedDefault != selector {
 		t.Fatal("admin ASR default could not be selected")
 	}
-	provider, instance, name, enabled, err := tenants.GetModelInfo(userID, selector, entity.ModelTypeSpeech2Text.String())
+	provider, instance, name, enabled, err := tenants.GetModelInfo(t.Context(), userID, selector, entity.ModelTypeSpeech2Text.String())
 	if err != nil || !enabled || provider == nil || instance == nil || name == nil || *provider != "Groq" || *instance != "default-asr" || *name != "whisper-large-v3" {
 		t.Fatal("catalog-backed zero ASR resolution failed")
 	}
-	listed, err := service.NewModelProviderService().ListInstanceModels("Groq", "default-asr", userID)
+	listed, err := service.NewModelProviderService().ListInstanceModels(t.Context(), "Groq", "default-asr", userID)
 	if err != nil {
 		t.Fatal("initialized ASR inventory could not be read")
 	}

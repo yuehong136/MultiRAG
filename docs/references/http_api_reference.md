@@ -45,6 +45,10 @@ REST 列表的 `page_size` 最大为 100。超限、负数、空值、非整数�
 分页读取完整目录时逐页请求；数据集列表在顶层 `total_datasets` 返回总数。
 MCP 数据集发现与管理 CLI 的用户数据集列表使用每页 100 条并读取全部页。
 
+`GET /api/v1/datasets?type=filter` 按拥有者汇总当前用户可见的全部知识库。返回的 `data.filter.owner` 数组中，每一项包含租户 ID `id`、昵称 `label` 和知识库数量 `count`。同名拥有者按 ID 区分。结果按数量降序、ID 升序排列，`data.total` 是各项数量之和。没有可见知识库时返回空数组和 0。搜索词和当前页不影响汇总。
+
+普通列表可重复传入 `owner_ids`，例如 `GET /api/v1/datasets?owner_ids=a&owner_ids=b&page=1&page_size=20`。服务端先在可见范围内筛选，再计算 `total_datasets` 和分页。
+
 ### 响应格式
 
 多数业务端点使用 JSON 信封。二进制响应和端点专用错误格式以各小节为准。常见成功响应结构：
@@ -1463,6 +1467,15 @@ curl -X POST 'http://{address}/api/v1/datasets/{dataset_id}/documents?type=empty
 GET /datasets/{dataset_id}/documents
 ```
 
+只查一份文档的解析设置和元数据时，传入该知识库下的文档 ID。
+
+```http
+GET /api/v1/datasets/{dataset_id}/documents?id={document_id}
+```
+
+响应仍是列表。在 `data.docs` 中找到对应文档，读取 `chunk_method`、`parser_config`
+和 `meta_fields`。实际的元数据值在 `meta_fields` 中，`parser_config.metadata` 描述提取规则。
+
 状态过滤接受可重复的 `run`、`run_status`、`run[]` 和 `run_status[]`，四者合并使用。
 每项先去除两侧空白，忽略空项；状态名不区分大小写，数字状态 `0` 也有效。
 任一非法非空状态使请求失败，不会丢弃过滤条件后返回全量；`type=filter` 聚合路径使用相同规则。
@@ -1930,7 +1943,15 @@ OpenAI 消息适配使用同一个路径，显式传 `openai-compatible: true`�
 ```
 
 此模式返回 OpenAI `choices` 或 SSE，默认 `stream: false`。普通模式默认
-`stream: true`，返回 [Agent 事件](#agent-草稿-runtime-结果)。首次调用可传
+`stream: true`，返回 [Agent 事件](#agent-草稿-runtime-结果)。
+
+普通对话建议直接调用 `POST /api/v1/agents/chat/completions`。首次请求省略
+`session_id` 时会自动创建会话。从流式事件的 `session_id` 或非流式响应的
+`data.session_id` 取得会话 ID，在下一轮请求中传回。只有在发送第一条消息前就需要
+会话 ID 时，才需要由所有者在 Python 服务中显式调用
+`POST /api/v1/agents/{agent_id}/sessions`。
+
+首次调用可传
 `release: true` 选择最新发布快照，默认使用草稿。两种模式均可传 `session_id` 继续
 会话，并沿用会话首次执行时固定的 DSL。旧 `/agents/{agent_id}/completions` 和
 `/agents_openai/{agent_id}/chat/completions` 均已退出，返回 HTTP 404。

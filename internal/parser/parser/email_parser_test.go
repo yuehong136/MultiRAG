@@ -41,7 +41,7 @@ func TestEmailParser_EmlJSON(t *testing.T) {
 		"fields":        []string{"from", "to", "cc", "date", "subject", "body", "metadata"},
 	})
 
-	result := p.ParseWithResult("test.eml", []byte(raw))
+	result := p.ParseWithResult(t.Context(), "test.eml", []byte(raw))
 	if result.Err != nil {
 		t.Fatalf("unexpected error: %v", result.Err)
 	}
@@ -93,7 +93,7 @@ func TestEmailParser_EmlText(t *testing.T) {
 		"fields":        []string{"from", "to", "subject", "body"},
 	})
 
-	result := p.ParseWithResult("test.eml", []byte(raw))
+	result := p.ParseWithResult(t.Context(), "test.eml", []byte(raw))
 	if result.Err != nil {
 		t.Fatalf("unexpected error: %v", result.Err)
 	}
@@ -110,7 +110,7 @@ func TestEmailParser_EmlText(t *testing.T) {
 
 func TestEmailParser_MsgNotSupported(t *testing.T) {
 	p := NewEmailParser()
-	result := p.ParseWithResult("test.msg", []byte{})
+	result := p.ParseWithResult(t.Context(), "test.msg", []byte{})
 	if result.Err == nil {
 		t.Fatal("expected error for .msg file")
 	}
@@ -144,7 +144,7 @@ func TestEmailParser_Multipart(t *testing.T) {
 		"fields":        []string{"from", "body"},
 	})
 
-	result := p.ParseWithResult("test.eml", []byte(raw))
+	result := p.ParseWithResult(t.Context(), "test.eml", []byte(raw))
 	if result.Err != nil {
 		t.Fatalf("unexpected error: %v", result.Err)
 	}
@@ -177,7 +177,7 @@ func TestEmailTransferEncoding(t *testing.T) {
 	for _, fields := range [][]string{{"body", "attachments"}, {"body"}, {"attachments"}} {
 		p := NewEmailParser()
 		p.ConfigureFromSetup(map[string]any{"fields": fields, "output_format": "json"})
-		result := p.ParseWithResult("test.EML", []byte(raw))
+		result := p.ParseWithResult(t.Context(), "test.EML", []byte(raw))
 		if result.Err != nil || len(result.JSON) != 1 {
 			t.Fatalf("%v: %v", fields, result.Err)
 		}
@@ -211,7 +211,7 @@ func TestEmailSinglePartTransferEncoding(t *testing.T) {
 		{"base64", "bm90ZQ==!", "bm90ZQ==!"},
 	} {
 		raw := "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: " + tc.encoding + "\r\n\r\n" + tc.body
-		result := p.ParseWithResult("body.eml", []byte(raw))
+		result := p.ParseWithResult(t.Context(), "body.eml", []byte(raw))
 		if result.Err != nil || result.Text != "text:"+tc.want+"\n" {
 			t.Errorf("%s: got %q, err %v", tc.encoding, result.Text, result.Err)
 		}

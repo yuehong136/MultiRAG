@@ -29,6 +29,7 @@ from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string
 from core.prompts.generator import gen_json
 
+from ._common import bounded_map, knowledge_compile_gen_conf
 from ._common import (
     build_chunk_batches as _build_chunk_batches,
 )
@@ -60,24 +61,35 @@ _ES_DEDUP_INSERT_BATCH_SIZE = 256
 
 Row = dict[str, Any]
 _T = TypeVar("_T")
-_R = TypeVar("_R")
 
 
 class LLMCallPool:
     """One queue per compilation. Lower priorities run first, FIFO within a priority."""
 
-    def __init__(self, max_concurrency: int) -> None:
+    def __init__(self, max_concurrency: int, max_pending: int | None = None) -> None:
         self.max_concurrency = max(1, max_concurrency)
+        # Structure jobs use the priority queue without an admission cap.
+        self.max_pending = max(self.max_concurrency, max_pending) if max_pending is not None else None
         self._waiting: list[tuple[int, int]] = []
         self._tickets = count()
         self._active = 0
         self._condition = asyncio.Condition()
+
+    @property
+    def active_count(self) -> int:
+        return self._active
+
+    @property
+    def pending_count(self) -> int:
+        return self._active + len(self._waiting)
 
     def wrap(self, chat: Any, *, priority: int) -> "PooledChatModel":
         return PooledChatModel(self, chat, priority)
 
     async def call(self, priority: int, invoke: Callable[[], Awaitable[str]]) -> str:
         async with self._condition:
+            if self.max_pending is not None:
+                await self._condition.wait_for(lambda: self.max_pending is None or self.pending_count < self.max_pending)
             ticket = (priority, next(self._tickets))
             heapq.heappush(self._waiting, ticket)
             try:
@@ -108,28 +120,8 @@ class PooledChatModel:
         return getattr(self.chat_model, name)
 
     async def async_chat(self, system: str, history: list[Row], gen_conf: Row | None = None, **kwargs: Any) -> str:
+        gen_conf = knowledge_compile_gen_conf(self.chat_model, gen_conf)
         return await self.pool.call(self.priority, lambda: self.chat_model.async_chat(system, history, gen_conf=gen_conf, **kwargs))
-
-
-async def _bounded_map(items: list[_T], limit: int, fn: Callable[[_T], Awaitable[_R]]) -> list[_R]:
-    """Keep worker count bounded and drain every sibling before leaving a failed phase."""
-    source = iter(enumerate(items))
-    results: dict[int, _R] = {}
-
-    async def worker() -> None:
-        for index, item in source:
-            results[index] = await fn(item)
-
-    workers = [asyncio.create_task(worker()) for _ in range(min(limit, len(items)))]
-    try:
-        await asyncio.gather(*workers)
-    except BaseException:
-        for task in workers:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*workers, return_exceptions=True)
-        raise
-    return [results[i] for i in range(len(items))]
 
 
 async def _finish_native(work: Awaitable[_T]) -> _T:
@@ -161,6 +153,26 @@ def _struct_normalize_kind(kind: Any) -> str:
     if not isinstance(kind, str):
         return ""
     return kind.strip().lower().replace("-", "_")
+
+
+def _storage_type(value: Any) -> str:
+    kind = _struct_normalize_kind(value)
+    return "hypergraph" if kind in {"graph", "knowledge_graph"} else kind
+
+
+def is_page_index(value: Any) -> bool:
+    return _struct_normalize_kind(value) in {"page_index", "pageindex"}
+
+
+def order_page_index(graph: dict[str, Any], chunk_ids: list[str]) -> None:
+    """Order by the first known source. Stable ties retain extraction order."""
+    positions = {key: index for index, key in enumerate(dict.fromkeys(chunk_ids)) if key}
+
+    def position(entity: dict[str, Any]) -> int:
+        ids = entity.get("source_chunk_ids") or []
+        return min((positions[cid] for cid in ids if isinstance(cid, str) and cid in positions), default=len(chunk_ids))
+
+    graph["entities"] = sorted(graph.get("entities") or [], key=position)
 
 
 def _struct_localize(value: Any, language: str = "en") -> str:
@@ -198,11 +210,11 @@ def _struct_get(cfg: dict, *keys: Any, default: Any = None) -> Any:
 
 def _struct_infer_type(parser_config: dict) -> str:
     explicit = _struct_get(parser_config, "compile_type")
-    normalized_explicit = _struct_normalize_kind(explicit)
+    normalized_explicit = _storage_type(explicit)
     if normalized_explicit in _STRUCT_TYPES:
         return normalized_explicit
     kind = _struct_get(parser_config, "kind")
-    normalized_kind = _struct_normalize_kind(kind)
+    normalized_kind = _storage_type(kind)
     if normalized_kind:
         return normalized_kind
     output = _struct_get(parser_config, "output", default={}) or {}
@@ -215,7 +227,7 @@ def _struct_supported_type(parser_config: dict, autotype: str) -> bool:
     if autotype in _STRUCT_TYPES:
         return True
     kind = _struct_get(parser_config, "kind")
-    return _struct_normalize_kind(kind) == autotype
+    return _storage_type(kind) == autotype
 
 
 def _struct_render_fields(fields: list, language: str) -> tuple[str, str]:
@@ -274,9 +286,17 @@ def _struct_render_type_fields(fields: list, language: str, *, kind: str) -> tup
         lines.append("- type: other")
 
     if kind == "relation":
-        skeleton = '{ "type": "<one of: ' + "|".join(type_values) + '>", "source": "<known entity name>", "target": "<known entity name>", "description": "<evidence or relation description>" }'
+        skeleton = (
+            '{ "type": "<one of: '
+            + "|".join(type_values)
+            + '>", "source": "<known entity name>", "target": "<known entity name>", "description": "<evidence or relation description>", "source_chunk_ids": ["<source chunk id>", ...] }'
+        )
     else:
-        skeleton = '{ "type": "<one of: ' + "|".join(type_values) + '>", "name": "<exact extracted item text>", "description": "<evidence, definition, or detail from the source>" }'
+        skeleton = (
+            '{ "type": "<one of: '
+            + "|".join(type_values)
+            + '>", "name": "<exact extracted item text>", "description": "<evidence, definition, or detail from the source>", "source_chunk_ids": ["<source chunk id>", ...] }'
+        )
     return "\n".join(lines), skeleton
 
 
@@ -379,11 +399,35 @@ def _struct_unwrap_items(res: Any) -> list:
     return []
 
 
+_STRUCT_USER_PROMPT = (
+    "## Source Text:\n"
+    "Each source chunk is enclosed by [CHUNK_ID: ...] and [END_CHUNK]. "
+    "For every entity and relation, return source_chunk_ids containing only "
+    "the IDs of chunks that support that item.\n"
+    "{text}\n\n## Output (JSON only):"
+)
+
+
+def _struct_source_segment(chunk_id: str, text: str) -> str:
+    return f"[CHUNK_ID: {chunk_id}]\n{text}\n[END_CHUNK]"
+
+
+def _struct_payload_chunk_ids(payload: Row, batch_ids: list[str]) -> list[str]:
+    """Ignore references outside this prompt, including other template batches."""
+    raw = payload.get("source_chunk_ids")
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return list(batch_ids)
+    allowed = set(batch_ids)
+    return list(dict.fromkeys(cid for value in raw if isinstance(value, (str, int)) and (cid := str(value).strip()) in allowed)) or list(batch_ids)
+
+
 async def _struct_extract_hypergraph(text: str, parser_config: dict, chat_mdl: Any, language: str) -> tuple[list[dict], list[dict]]:
     node_prompt, edge_prompt_template = _struct_hypergraph_prompts(parser_config, language)
 
-    user_prompt = f"## Source Text:\n{text}\n\n## Output (JSON only):"
-    node_res = await gen_json(node_prompt, user_prompt, chat_mdl, gen_conf={"temperature": 0.1})
+    user_prompt = _STRUCT_USER_PROMPT.format(text=text)
+    node_res = await gen_json(node_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1}))
     nodes = _struct_unwrap_items(node_res)
 
     id_field = _struct_entity_id_field(parser_config)
@@ -401,16 +445,18 @@ async def _struct_extract_hypergraph(text: str, parser_config: dict, chat_mdl: A
         return nodes, []
 
     edge_prompt = edge_prompt_template.replace("{known_nodes}", known_str)
-    edge_res = await gen_json(edge_prompt, user_prompt, chat_mdl, gen_conf={"temperature": 0.1})
+    edge_res = await gen_json(edge_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1}))
     edges = _struct_unwrap_items(edge_res)
 
     return nodes, edges
 
 
 def _struct_payload_description(payload: dict) -> str:
-    """Concat string values of every non-description field (lists flattened)."""
+    """Embed item content, never its source addresses."""
     parts: list[str] = []
     for k, v in payload.items():
+        if k == "source_chunk_ids":
+            continue
         if isinstance(v, (list, tuple)):
             for item in v:
                 if item is None:
@@ -433,10 +479,17 @@ def _struct_load_payload(doc: dict) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
+def _mention_count(payload: dict[str, Any]) -> int:
+    try:
+        return max(1, int(payload.get("mention_count") or 1))
+    except (TypeError, ValueError, OverflowError):
+        return 1
+
+
 def _struct_graph_entity(payload: dict, source_chunk_ids: list | None = None) -> dict | None:
     name = payload.get("name") or payload.get("text") or payload.get("term") or payload.get("title")
     name = str(name).strip() if name is not None else ""
-    if not name:
+    if not name or name == "-1":
         return None
     typ = payload.get("type") or "other"
     typ = str(typ).strip() if typ is not None else "other"
@@ -452,11 +505,11 @@ def _struct_graph_entity(payload: dict, source_chunk_ids: list | None = None) ->
     source_chunk_ids = _struct_union_chunk_ids(source_chunk_ids)
     return {
         "aliases": aliases,
-        "mention_count": 1,
+        "mention_count": _mention_count(payload),
         "name": name,
         "source_chunk_ids": source_chunk_ids,
         "type": typ or "other",
-        "discription": str(description).strip() if description is not None else "",
+        "description": str(description).strip() if description is not None else "",
     }
 
 
@@ -465,7 +518,7 @@ def _struct_graph_relation(payload: dict) -> dict | None:
     tgt = payload.get("target") or payload.get("tgt") or payload.get("to")
     src = str(src).strip() if src is not None else ""
     tgt = str(tgt).strip() if tgt is not None else ""
-    if not src or not tgt:
+    if not src or not tgt or "-1" in (src, tgt):
         return None
     typ = payload.get("type") or "related"
     return {
@@ -490,8 +543,8 @@ def _struct_merge_graph_entities(entities: list[dict]) -> list[dict]:
         for alias in entity.get("aliases") or []:
             if alias not in aliases:
                 aliases.append(alias)
-        if not target.get("discription") and entity.get("discription"):
-            target["discription"] = entity["discription"]
+        if not target.get("description") and entity.get("description"):
+            target["description"] = entity["description"]
         target["source_chunk_ids"] = _struct_union_chunk_ids(
             target.get("source_chunk_ids"),
             entity.get("source_chunk_ids"),
@@ -532,7 +585,7 @@ def _struct_relation_member_fields(parser_config: dict) -> tuple:
     return None, None
 
 
-def _struct_to_es_doc(
+def _structure_row(
     payload: dict,
     compile_kwd: str,
     doc_id: str,
@@ -559,6 +612,9 @@ def _struct_to_es_doc(
             *could* later be claimed by multiple templates during a
             cross-template merge (rare, but the schema is forward-compat).
     """
+    # Only the envelope owns references. Keep identity stable across batches
+    # and prevent a model-proposed ID from reappearing in a merged payload.
+    payload = {k: v for k, v in payload.items() if k != "source_chunk_ids"}
     content_with_weight = json.dumps(payload, ensure_ascii=False)
     if hasattr(vec, "tolist"):
         vec_list = vec.tolist()
@@ -586,13 +642,24 @@ def _struct_to_es_doc(
         "content_sm_ltks": content_sm_ltks,
         f"q_{len(vec_list)}_vec": vec_list,
         "id": row_id,
+        "mention_count_int": _mention_count(payload),
     }
+    # The projection does not participate in the stable payload hash.
+    if kind == "entity" and (name := _entity_name(payload)):
+        doc["name_kwd"] = name.lower()
+        aliases = payload.get("aliases")
+        if isinstance(aliases, str):
+            aliases = [aliases]
+        if isinstance(aliases, list):
+            doc["entity_names_kwd"] = [item.strip() for item in aliases if isinstance(item, str) and item.strip()]
     if template_id_str:
         doc["compilation_template_ids"] = [template_id_str]
     if compilation_template_kind:
         doc["compilation_template_kind_kwd"] = str(compilation_template_kind)
 
     if kind == "relation":
+        if edge := _struct_graph_relation(payload):
+            doc["from_entity_kwd"], doc["to_entity_kwd"] = edge["from"], edge["to"]
         if src_field:
             src_val = payload.get(src_field)
             if src_val is not None and str(src_val).strip():
@@ -624,9 +691,7 @@ async def _struct_process_batch(
 
     ``packed`` is the per-batch shape produced by
     ``_common.build_chunk_batches``: ``[{label, chunk_id, text}, ...]``.
-    The ``label`` field is unused here — structure uses ``---`` separators
-    instead of per-chunk labels — but ``chunk_id`` is collected so every
-    item produced by this batch carries the batch's source chunk ids.
+    Each item may refer to a subset of the IDs in this prompt.
 
     The semaphore (if any) is taken around the entire batch's LLM +
     embedding work to bound peak concurrency.
@@ -634,9 +699,8 @@ async def _struct_process_batch(
     if not packed:
         return []
 
-    batch_ids: list = [e["chunk_id"] for e in packed if e.get("chunk_id")]
-    batch_segments: list[str] = [e["text"] for e in packed if isinstance(e.get("text"), str)]
-    combined_text = "\n\n---\n\n".join(batch_segments)
+    batch_ids = list(dict.fromkeys(entry["chunk_id"] for entry in packed))
+    combined_text = "\n\n".join(_struct_source_segment(entry["chunk_id"], entry["text"]) for entry in packed)
 
     src_field, target_field = _struct_relation_member_fields(parser_config)
 
@@ -659,11 +723,11 @@ async def _struct_process_batch(
         embeddings = await _struct_embed(embd_mdl, embed_inputs)
 
         docs = [
-            _struct_to_es_doc(
+            _structure_row(
                 payload,
                 autotype,
                 doc_id,
-                batch_ids,
+                _struct_payload_chunk_ids(payload, batch_ids),
                 vec,
                 kind,
                 src_field=src_field,
@@ -671,7 +735,7 @@ async def _struct_process_batch(
                 compilation_template_id=compilation_template_id,
                 compilation_template_kind=compilation_template_kind,
             )
-            for payload, vec, kind in zip(payloads, embeddings, kinds)
+            for payload, vec, kind in zip(payloads, embeddings, kinds, strict=True)
         ]
 
         if callback:
@@ -698,9 +762,8 @@ async def compile_structure_from_text(
 ) -> list[dict]:
     """Extract list/set/hypergraph structures from text chunks and prepare ES docs.
 
-    Each chunk is processed independently — cross-chunk merging of entities and
-    relations is deferred to a separate pipeline stage and is intentionally not
-    performed here.
+    Pack adjacent source chunks within the model input budget. Cross-batch
+    merging is deferred to the ordered publication stage.
 
     Args:
         chunks: list of dicts; each must expose ``id`` and ``text`` (a
@@ -709,12 +772,12 @@ async def compile_structure_from_text(
             the raw JSON string from the database.
         chat_mdl: LLMBundle for chat (used via ``gen_json``).
         embd_mdl: LLMBundle for embeddings (used via ``encode``).
-        doc_id: source document id, embedded into every ES doc.
+        doc_id: source document id, embedded into every compilation row.
         language: language code for resolving multilingual config strings.
         callback: optional progress callback ``(prog: float, msg: str)``.
 
     Returns:
-        List of ES-ready dicts shaped as::
+        List of storage rows shaped as::
 
             {
                 "content_with_weight": <json>,
@@ -741,7 +804,7 @@ async def compile_structure_from_text(
         return []
 
     node_prompt, edge_prompt = _struct_hypergraph_prompts(parser_config, language)
-    prompt_overhead = max(num_tokens_from_string(node_prompt), num_tokens_from_string(edge_prompt))
+    prompt_overhead = max(num_tokens_from_string(node_prompt), num_tokens_from_string(edge_prompt)) + num_tokens_from_string(_STRUCT_USER_PROMPT)
 
     # ``kind`` for the row stamp follows the template's ``kind`` field if
     # present (e.g. "timeline", "page_index"); we fall back to the
@@ -755,12 +818,13 @@ async def compile_structure_from_text(
         chunks,
         chat_mdl,
         prompt_overhead_tokens=prompt_overhead,
+        budget_text=_struct_source_segment,
     )
     if not packed_batches:
         return []
 
     async def _process_one(batch: list[dict], bi: int, total: int) -> list[dict]:
-        # The engine's semaphore already bounds concurrency.
+        # The engine already bounds concurrency through its worker queue.
         return await _struct_process_batch(
             packed=batch,
             batch_idx=bi,
@@ -901,7 +965,7 @@ async def _struct_merge_pair(existing: dict, incoming: dict, chat_mdl: Any) -> d
     system_prompt = MERGE_SYSTEM_PROMPT + "\n\n" + MERGE_DECISION_INSTRUCTION
     if num_tokens_from_string(system_prompt + user_prompt) > int(getattr(chat_mdl, "max_length", 8192) * 0.75):
         return None
-    res = await gen_json(system_prompt, user_prompt, chat_mdl, gen_conf={"temperature": 0.0})
+    res = await gen_json(system_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.0}))
     if not isinstance(res, dict):
         return None
     if res.get("duplicated") is not True:
@@ -932,14 +996,14 @@ def _struct_apply_merge_invariants(existing: dict, merged_payload: dict) -> dict
     return merged_payload
 
 
-def _struct_rebuild_es_doc(
+def _rebuild_structure_row(
     payload: dict,
     base_doc: dict,
     vec: Any,
     chunk_ids: list,
     preserve_id: bool = True,
 ) -> dict:
-    """Rebuild an ES doc from a merged payload using _struct_to_es_doc, then
+    """Rebuild a compilation row from a merged payload using _structure_row, then
     overlay identity fields (id, from_entity_kwd, to_entity_kwd) from base_doc.
     """
     kind = base_doc.get("knowledge_graph_kwd") or "entity"
@@ -954,7 +1018,7 @@ def _struct_rebuild_es_doc(
         except Exception:
             pass
 
-    new_doc = _struct_to_es_doc(
+    new_doc = _structure_row(
         payload=payload,
         compile_kwd=base_doc.get("compile_kwd"),
         doc_id=base_doc.get("doc_id"),
@@ -1036,7 +1100,7 @@ async def _rewrite_relations(rows: list[Row], aliases: dict[str, str], embedding
         batch = changes[start : start + _ES_DEDUP_EMBED_BATCH_SIZE]
         vectors = await _struct_embed(embedding, [_struct_payload_description(p) for _, _, p in batch])
         for (index, base, payload), vector in zip(batch, vectors, strict=True):
-            result[index] = _struct_rebuild_es_doc(payload, base, vector, _struct_union_chunk_ids(base.get("source_chunk_ids")))
+            result[index] = _rebuild_structure_row(payload, base, vector, _struct_union_chunk_ids(base.get("source_chunk_ids")))
     return result
 
 
@@ -1114,7 +1178,7 @@ async def _dedup_component(group: list[Row], chat: Any, embedding: Any, threshol
             _record_aliases(aliases, merged, [existing, incoming])
         chunk_ids = _struct_union_chunk_ids(existing.get("source_chunk_ids"), incoming.get("source_chunk_ids"))
         vectors = await _struct_embed(embedding, [_struct_payload_description(merged)])
-        kept[best] = _struct_rebuild_es_doc(merged, existing, vectors[0], chunk_ids)
+        kept[best] = _rebuild_structure_row(merged, existing, vectors[0], chunk_ids)
     return kept, aliases
 
 
@@ -1147,7 +1211,7 @@ async def prepare_structure_merge(docs: list[Row], chat: Any, embedding: Any, th
     for rows in (entities, relations):
         if rows is relations:
             rows = await _rewrite_relations(rows, aliases, embedding)
-        results = await _bounded_map(_candidate_groups(rows, threshold), _LOCAL_DEDUP_GROUP_CONCURRENCY, dedup)
+        results = await bounded_map(_candidate_groups(rows, threshold), _LOCAL_DEDUP_GROUP_CONCURRENCY, dedup)
         for kept, changes in results:
             result.extend(kept)
             aliases.update(changes)
@@ -1235,7 +1299,7 @@ async def _judge_group_batch(groups: list[tuple[Row, list[Row]]], chat: Any) -> 
             return await _judge_group_batch(groups[:middle], chat) + await _judge_group_batch(groups[middle:], chat)
         return [([], None)]
     try:
-        response = await gen_json(system, prompt, chat, gen_conf={"temperature": 0.0})
+        response = await gen_json(system, prompt, chat, gen_conf=knowledge_compile_gen_conf(chat, {"temperature": 0.0}))
     except TaskCanceledException:
         raise
     except Exception:
@@ -1268,7 +1332,7 @@ async def _merge_index_groups(rows: list[Row], chat: Any, embedding: Any, kb: st
         check()
         return await _finish_native(thread_pool_exec(_index_candidate, row, kb, threshold))
 
-    candidates = await _bounded_map(rows, _ES_DEDUP_KNN_CONCURRENCY, lookup)
+    candidates = await bounded_map(rows, _ES_DEDUP_KNN_CONCURRENCY, lookup)
     check()
     groups: dict[str, list[Row]] = {}
     survivors: dict[str, Row] = {}
@@ -1307,7 +1371,7 @@ async def _merge_index_groups(rows: list[Row], chat: Any, embedding: Any, kb: st
                 used = 0
             batches[-1].append((survivors[key], docs))
             used += len(docs)
-        results = await _bounded_map(batches, _ES_DEDUP_LLM_CONCURRENCY, judge)
+        results = await bounded_map(batches, _ES_DEDUP_LLM_CONCURRENCY, judge)
         check()
         for batch, decisions in zip(batches, results, strict=True):
             for (old, docs), (duplicates, merged) in zip(batch, decisions, strict=True):
@@ -1327,7 +1391,7 @@ async def _merge_index_groups(rows: list[Row], chat: Any, embedding: Any, kb: st
         vectors = await _struct_embed(embedding, [_struct_payload_description(reembed[key]) for key in keys])
         for key, vector in zip(keys, vectors, strict=True):
             old = survivors[key]
-            changes[key] = _struct_rebuild_es_doc(reembed[key], old, vector, old["source_chunk_ids"])
+            changes[key] = _rebuild_structure_row(reembed[key], old, vector, old["source_chunk_ids"])
     writes = [row for row in rows if row["id"] in separate]
     writes.extend(changes.values())
     return writes, len(changes), aliases
@@ -1374,7 +1438,7 @@ async def _struct_rebuild_graph_json(
     for row in rows:
         payload = _struct_load_payload(row)
         if row.get("knowledge_graph_kwd") == "relation":
-            relation = _struct_graph_relation(payload)
+            relation = _struct_graph_relation({**payload, "source": row.get("from_entity_kwd") or payload.get("source"), "target": row.get("to_entity_kwd") or payload.get("target")})
             if relation:
                 relations.append(relation)
         else:
@@ -1441,6 +1505,38 @@ async def _struct_upsert_graph_json(
         row["compilation_template_ids"] = [compilation_template_id]
     if store.tenant_id != tenant_id or store.insert([row], index, kb_id) != []:
         raise RuntimeError("Structure graph write failed")
+
+
+async def _struct_upsert_tree_graph_rows(graph: Row, tenant_id: str, kb_id: str, doc_id: str, embedding_model: Any, compilation_template_id: str) -> None:
+    """Stage searchable nodes and child links alongside the tree discovery row."""
+    from core.utils.compilation_store import current_store
+
+    store = current_store()
+    if store.tenant_id != tenant_id or store.kb_id != kb_id:
+        raise PermissionError("Invalid tree workspace")
+    payloads = [(item, "entity") for item in graph["entities"]] + [(item, "relation") for item in graph["relations"]]
+    if not payloads:
+        raise ValueError("Empty tree graph")
+    vectors = await _struct_embed(embedding_model, [_struct_payload_description(payload) for payload, _ in payloads])
+    rows = [
+        _structure_row(
+            payload,
+            "tree",
+            doc_id,
+            payload.get("source_chunk_ids", []) if kind == "entity" else [],
+            vector,
+            kind,
+            src_field="from" if kind == "relation" else None,
+            target_field="to" if kind == "relation" else None,
+            compilation_template_id=compilation_template_id,
+            compilation_template_kind="tree",
+        )
+        for (payload, kind), vector in zip(payloads, vectors, strict=True)
+    ]
+    # Publication replaces this document's previous generation atomically.
+    # Never delete from the live index while the new graph is being built.
+    if store.insert(rows, kb_id, kb_id):
+        raise RuntimeError("Tree graph workspace write failed")
 
 
 async def rebuild_structure_graph_json(
@@ -1724,7 +1820,7 @@ async def validate_and_correct_chain(
             "You correct extracted graph relations to satisfy a strict-chain constraint.",
             prompt,
             chat_mdl,
-            gen_conf={"temperature": 0.0},
+            gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.0}),
         )
     except TaskCanceledException:
         raise

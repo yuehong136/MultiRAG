@@ -25,7 +25,7 @@ func TestLLM_ContextInvokerIsolation(t *testing.T) {
 			invoker := &stubInvoker{resp: &ChatInvokeResponse{Content: answer}}
 			ctx := WithChatInvoker(context.Background(), invoker)
 			node := NewLLMComponent(LLMParam{ModelID: "42", UserPrompt: "hello"})
-			out, err := node.Invoke(ctx, nil)
+			out, err := node.Invoke(ctx, nil, nil)
 			if err != nil || out["content"] != answer {
 				t.Errorf("cross-context result %v,%v", out, err)
 			}
@@ -35,13 +35,13 @@ func TestLLM_ContextInvokerIsolation(t *testing.T) {
 }
 func TestLLM_NoCredentialsOrDummyFallback(t *testing.T) {
 	node := NewLLMComponent(LLMParam{ModelID: "42", UserPrompt: "hello"})
-	if out, err := node.Invoke(context.Background(), nil); out != nil || !errors.Is(err, ErrNotImplemented) {
+	if out, err := node.Invoke(context.Background(), nil, nil); out != nil || !errors.Is(err, ErrNotImplemented) {
 		t.Fatalf("unbound production model succeeded: %v,%v", out, err)
 	}
 	invoker := &stubInvoker{resp: &ChatInvokeResponse{Content: "must not be called"}}
 	ctx := WithChatInvoker(context.Background(), invoker)
 	for _, key := range []string{"driver", "api_key", "base_url"} {
-		if _, err := node.Invoke(ctx, map[string]any{key: "untrusted"}); err == nil {
+		if _, err := node.Invoke(ctx, nil, map[string]any{key: "untrusted"}); err == nil {
 			t.Fatalf("accepted DSL %s", key)
 		}
 	}
@@ -68,7 +68,7 @@ func TestBegin_RejectsIdentityOverride(t *testing.T) {
 	state := canvas.NewCanvasState("run", "task")
 	state.SetSys("user_id", "actor-a")
 	ctx := canvas.WithState(context.Background(), state)
-	if _, err := node.Invoke(ctx, map[string]any{"query": "hello", "user_id": "actor-b"}); err == nil {
+	if _, err := node.Invoke(ctx, nil, map[string]any{"query": "hello", "user_id": "actor-b"}); err == nil {
 		t.Fatal("identity override accepted")
 	}
 	if state.GetSys("user_id") != "actor-a" {
@@ -80,13 +80,13 @@ func TestListOperations_NegativeAndStrictBounds(t *testing.T) {
 	state.SetVar("source", "items", []any{"first", "last"})
 	ctx := canvas.WithState(context.Background(), state)
 	node, _ := NewListOperationsComponent(map[string]any{"query": "source@items", "operations": "nth", "n": -1})
-	out, err := node.Invoke(ctx, nil)
+	out, err := node.Invoke(ctx, nil, nil)
 	if err != nil || !reflect.DeepEqual(out["result"], []any{"last"}) {
 		t.Fatalf("negative nth %v,%v", out, err)
 	}
 	for _, op := range []string{"nth", "head", "tail"} {
 		node, _ := NewListOperationsComponent(map[string]any{"query": "source@items", "operations": op, "n": 3, "strict": true})
-		if out, err := node.Invoke(ctx, nil); err == nil || out != nil {
+		if out, err := node.Invoke(ctx, nil, nil); err == nil || out != nil {
 			t.Fatalf("strict %s accepted %v,%v", op, out, err)
 		}
 	}
@@ -111,7 +111,7 @@ func TestVariableAggregator_TypedSelectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := node.Invoke(ctx, nil)
+	out, err := node.Invoke(ctx, nil, nil)
 	if err != nil || out["result"] != "value" {
 		t.Fatalf("typed selector %v,%v", out, err)
 	}
@@ -122,7 +122,7 @@ func TestStringTransform_MergeWhitespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := canvas.WithState(context.Background(), canvas.NewCanvasState("run", "task"))
-	out, err := node.Invoke(ctx, map[string]any{"name": "Alice"})
+	out, err := node.Invoke(ctx, nil, map[string]any{"name": "Alice"})
 	if err != nil || out["result"] != "Hello Alice" {
 		t.Fatal(out, err)
 	}
@@ -132,7 +132,7 @@ func TestDocsGenerator_RealBytesNoFakeDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := node.Invoke(context.Background(), nil)
+	out, err := node.Invoke(context.Background(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,13 +159,13 @@ func TestInvoke_ImmutableSavedConfiguration(t *testing.T) {
 		}
 		return response(200, "ok"), nil
 	}))
-	if _, err = node.Invoke(ctx, nil); err != nil {
+	if _, err = node.Invoke(ctx, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = node.Invoke(ctx, map[string]any{"method": "GET", "url": "https://public.example/override", "body": "", "headers": map[string]any{"X-Saved": "override"}}); err != nil {
+	if _, err = node.Invoke(ctx, nil, map[string]any{"method": "GET", "url": "https://public.example/override", "body": "", "headers": map[string]any{"X-Saved": "override"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = node.Invoke(ctx, nil); err != nil {
+	if _, err = node.Invoke(ctx, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 3 {
@@ -194,13 +194,13 @@ func TestLLM_ResolvesSupportedPromptReferences(t *testing.T) {
 	invoker := &stubInvoker{resp: &ChatInvokeResponse{Content: "answer"}}
 	ctx = WithChatInvoker(ctx, invoker)
 	node := NewLLMComponent(LLMParam{ModelID: "42", SystemPrompt: `{"format":"JSON"}`, UserPrompt: "Question: {{sys.query}}"})
-	if _, err := node.Invoke(ctx, nil); err != nil {
+	if _, err := node.Invoke(ctx, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if invoker.captured.Messages[0].Content != `{"format":"JSON"}` || invoker.captured.Messages[1].Content != "Question: actual question" {
 		t.Fatalf("prompt refs/literals changed: %+v", invoker.captured.Messages)
 	}
-	if _, err := node.Invoke(ctx, map[string]any{"user_prompt": "{{sys.missing}}"}); err == nil {
+	if _, err := node.Invoke(ctx, nil, map[string]any{"user_prompt": "{{sys.missing}}"}); err == nil {
 		t.Fatal("unresolved reference accepted")
 	}
 	if invoker.calls != 1 {
@@ -221,10 +221,10 @@ func TestAgent_ResolvesSupportedPromptReferences(t *testing.T) {
 		return &schema.Message{Content: "answer"}, nil
 	})
 	node := NewAgentComponent(AgentParam{ModelID: "42", UserPrompt: "{{sys.query}}", SystemPrompt: `{"instructions":"literal"}`})
-	if _, err := node.Invoke(ctx, nil); err != nil {
+	if _, err := node.Invoke(ctx, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := node.Invoke(ctx, map[string]any{"user_prompt": "{{sys.missing}}"}); err == nil {
+	if _, err := node.Invoke(ctx, nil, map[string]any{"user_prompt": "{{sys.missing}}"}); err == nil {
 		t.Fatal("unresolved reference accepted")
 	}
 	if calls != 1 {
@@ -240,11 +240,11 @@ func TestSwitch_RetainsSavedConditions(t *testing.T) {
 	state := canvas.NewCanvasState("run", "task")
 	state.SetSys("score", 42)
 	ctx := canvas.WithState(context.Background(), state)
-	out, err := node.Invoke(ctx, nil)
+	out, err := node.Invoke(ctx, nil, nil)
 	if err != nil || out["_next"] != "selected" {
 		t.Fatalf("saved route ignored: %v,%v", out, err)
 	}
-	out, err = node.Invoke(ctx, map[string]any{"conditions": []any{}, "default": "override"})
+	out, err = node.Invoke(ctx, nil, map[string]any{"conditions": []any{}, "default": "override"})
 	if err != nil || out["_next"] != "override" {
 		t.Fatal(out, err)
 	}
@@ -256,7 +256,7 @@ func TestMessage_ReportsUnavailableMemoryPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := canvas.WithState(context.Background(), canvas.NewCanvasState("run", "task"))
-	out, err := node.Invoke(ctx, nil)
+	out, err := node.Invoke(ctx, nil, nil)
 	if err != nil || out["streamed_chunks"] != nil || out["content"] != "message" || out["memory_error"] != ErrMemoryServiceMissing.Error() {
 		t.Fatal(out, err)
 	}
@@ -277,14 +277,14 @@ func TestDocsGenerator_RejectsUnsupportedFormatOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := node.Invoke(context.Background(), nil)
+	out, err := node.Invoke(context.Background(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := string(out["bytes"].([]byte)); got != "header\n\nbody\nfooter" {
 		t.Fatal(got)
 	}
-	if out, err := node.Invoke(context.Background(), map[string]any{"watermark_text": "DRAFT"}); out != nil || !errors.Is(err, ErrNotImplemented) {
+	if out, err := node.Invoke(context.Background(), nil, map[string]any{"watermark_text": "DRAFT"}); out != nil || !errors.Is(err, ErrNotImplemented) {
 		t.Fatalf("runtime option ignored: %v,%v", out, err)
 	}
 }

@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -18,40 +19,51 @@ func NewFunASRModel(urls map[string]string, suffix URLSuffix) *FunASRModel {
 	})
 	d.httpClient.CheckRedirect = rejectModelRedirect
 	d.strictDiscovery = true
+	d.optionalDiscoveryKey = true
 	return &FunASRModel{d}
 }
 
-// The non-secret OpenAI client placeholder must never be saved or sent to another provider.
-func funASRConfig(api *APIConfig) *APIConfig {
+func (f *FunASRModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	api = api.withContext(ctx)
+
 	var local APIConfig
 	if api != nil {
 		local = *api
 	}
-	if local.APIKey == nil || strings.TrimSpace(*local.APIKey) == "" {
-		placeholder := "funasr"
-		local.APIKey = &placeholder
-	}
-	return &local
-}
-
-func (f *FunASRModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local := funASRConfig(api)
 	// A deployment may share a name with a chat model in the global catalog.
 	local.Catalog = nil
-	rows, err := f.openAIChatDriver.ListModels(local)
+	rows, err := f.openAIChatDriver.ListModels(ctx, &local)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("FunASR returned an empty model list")
+	}
 	for i := range rows {
 		limit := 8192
 		rows[i].ModelTypes = []string{"speech2text"}
 		rows[i].MaxTokens = &limit
 	}
-	return rows, err
+	return rows, nil
 }
 
-func (f *FunASRModel) CheckConnection(api *APIConfig) error {
-	_, err := f.ListModels(api)
+func (f *FunASRModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := f.ListModels(ctx, api)
 	return err
 }
 
-func (f *FunASRModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
-	return multipartASR(f.httpClient, f.BaseURL, f.URLSuffix.ASR, name, audio, funASRConfig(api), config)
+func (f *FunASRModel) TranscribeAudio(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+	api = api.withContext(ctx)
+
+	if name == nil || strings.TrimSpace(*name) == "" {
+		return nil, fmt.Errorf("FunASR model required")
+	}
+	model := strings.TrimSpace(*name)
+	options := mediaHTTPOptions{optionalAPIKey: true}
+	if (config == nil || config.Format == "" || config.Format == "wav") && len(audio) >= 12 && string(audio[:4]) == "RIFF" && string(audio[8:12]) == "WAVE" {
+		options.fileContentType = "audio/wav"
+	}
+	return multipartASR(f.httpClient, f.BaseURL, f.URLSuffix.ASR, &model, audio, api, config, options)
 }

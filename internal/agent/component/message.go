@@ -21,6 +21,7 @@
 package component
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,7 @@ import (
 	"slices"
 	"strings"
 
+	"gorm.io/gorm"
 	"multirag/internal/agent/audio"
 	"multirag/internal/agent/runtime"
 
@@ -57,6 +59,7 @@ type MessageComponent struct {
 	audioConfig audio.SynthesizeRequest
 	memorySave  bool
 	memoryIDs   []string
+	memoryUser  string
 }
 
 // NewMessageComponent constructs a Message component. The params map
@@ -72,14 +75,41 @@ type MessageComponent struct {
 // error would be louder than a missing template).
 func NewMessageComponent(params map[string]any) (Component, error) {
 	format, _ := params["output_format"].(string)
-	save, _ := params["memory_save"].(bool)
-	memoryIDs, _ := sliceFrom(params, "memory_ids")
+	save := true
+	if flag, explicit := params["memory_save"]; explicit {
+		save, _ = flag.(bool)
+	}
+	memoryUser, _ := params["user_id"].(string)
+	memoryIDs := messageMemoryIDs(params["memory_ids"])
 	tpl := extractMessageText(params)
 	return &MessageComponent{
 		name: componentNameMessage, text: tpl, format: OutputFormat(format),
 		audioConfig: extractAudioConfig(params, audio.SynthesizeRequest{}),
-		memorySave:  save, memoryIDs: memoryIDs,
+		memorySave:  save, memoryIDs: memoryIDs, memoryUser: memoryUser,
 	}, nil
+}
+
+// Reject a malformed selection as a whole, before authorizing any writes.
+func messageMemoryIDs(raw any) []string {
+	var ids []string
+	switch values := raw.(type) {
+	case []string:
+		ids = slices.Clone(values)
+	case []any:
+		for _, value := range values {
+			id, ok := value.(string)
+			if !ok {
+				return nil
+			}
+			ids = append(ids, id)
+		}
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" || strings.Contains(id, ",") {
+			return nil
+		}
+	}
+	return ids
 }
 
 // extractMessageText reads text / content from params in the v1 / v2
@@ -163,7 +193,7 @@ func (m *MessageComponent) Name() string { return m.name }
 // inputs["text"] takes precedence over the per-instance text so the
 // same node can be reused with different templates at run time when
 // the orchestrator wants to override the DSL-declared value.
-func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (m *MessageComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
 	if err != nil {
 		return nil, fmt.Errorf("Message: %w", err)
@@ -251,27 +281,40 @@ func (m *MessageComponent) Invoke(ctx context.Context, inputs map[string]any) (m
 			out["audio"] = map[string]any{"media_type": response.MediaType, "data_b64": response.Audio}
 		}
 	}
-	memorySave := m.memorySave
-	if override, present := inputs["memory_save"].(bool); present {
-		memorySave = override
-	}
-	if memorySave {
-		memoryIDs := m.memoryIDs
-		if override, present := sliceFrom(inputs, "memory_ids"); present {
-			memoryIDs = override
+	// Only direct invocations may override the configured destinations.
+	// A predecessor's result can contain arbitrary user-controlled fields.
+	memorySave, memoryIDs := m.memorySave, m.memoryIDs
+	if !forwarded {
+		if flag, explicit := inputs["memory_save"]; explicit {
+			memorySave, _ = flag.(bool)
 		}
-		if len(memoryIDs) > 0 {
-			userID, _ := state.GetSys("user_id").(string)
-			query, _ := state.GetSys("query").(string)
-			if err := saveMemory(ctx, MemorySaveRequest{
-				MemoryIDs: slices.Clone(memoryIDs), UserID: userID, AgentID: state.TaskID, SessionID: state.RunID,
-				UserInput: query, AgentResponse: rendered,
-			}); err != nil {
-				common.Error("Message: memory_save failed", nil, zap.String("error_type", fmt.Sprintf("%T", err)))
-				out["memory_error"] = "Unable to persist the message to memory."
-				if errors.Is(err, ErrMemoryServiceMissing) {
-					out["memory_error"] = ErrMemoryServiceMissing.Error()
-				}
+		if value, present := inputs["memory_ids"]; present {
+			memoryIDs = messageMemoryIDs(value)
+		}
+	}
+	if memorySave && len(memoryIDs) > 0 {
+		userID, _ := state.GetSys("user_id").(string)
+		if userID == "" {
+			userID = m.memoryUser
+			if match := runtime.VarRefPattern.FindStringSubmatch(userID); match != nil && match[0] == userID {
+				value, _ := state.GetVar(match[1])
+				userID, _ = value.(string)
+			}
+		}
+		query, _ := state.GetSys("query").(string)
+		agentID, _ := state.GetSys("agent_id").(string)
+		canvasID, _ := state.GetSys("canvas_id").(string)
+		sessionID, _ := state.GetSys("session_id").(string)
+		if err := saveMemory(ctx, MemorySaveRequest{
+			MemoryIDs: slices.Clone(memoryIDs), UserID: userID,
+			AgentID:   cmp.Or(strings.TrimSpace(agentID), strings.TrimSpace(canvasID)),
+			SessionID: cmp.Or(strings.TrimSpace(sessionID), strings.TrimSpace(state.SessionID), state.RunID),
+			UserInput: query, AgentResponse: rendered,
+		}); err != nil {
+			common.Error("Message: memory_save failed", nil, zap.String("error_type", fmt.Sprintf("%T", err)))
+			out["memory_error"] = "Unable to persist the message to memory."
+			if errors.Is(err, ErrMemoryServiceMissing) {
+				out["memory_error"] = ErrMemoryServiceMissing.Error()
 			}
 		}
 	}
@@ -296,14 +339,14 @@ func (m *MessageComponent) outputFormat(inputs map[string]any) OutputFormat {
 
 // Stream resolves the template once. A component cannot signal the end of
 // the entire workflow, which may have other messages or a later error.
-func (m *MessageComponent) Stream(ctx context.Context, inputs map[string]any) (<-chan map[string]any, error) {
+func (m *MessageComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
 	ch := make(chan map[string]any, 1)
 	go func() {
 		defer close(ch)
 		if ctx.Err() != nil {
 			return
 		}
-		result, err := m.Invoke(ctx, inputs)
+		result, err := m.Invoke(ctx, db, inputs)
 		if ctx.Err() != nil {
 			return
 		}
@@ -323,7 +366,8 @@ func (m *MessageComponent) Inputs() map[string]string {
 	return map[string]string{
 		"content":     "Runtime text or a list of message alternatives.",
 		"text":        "Template string with {{...}} references; resolved against the canvas state.",
-		"memory_save": "Persist the message when the run has an authorized memory writer.",
+		"memory_save": "Set false to disable persistence for the selected memories.",
+		"user_id":     "Message attribution when the run has no platform user.",
 		"memory_ids":  "Memory store IDs selected for persistence.",
 	}
 }

@@ -79,7 +79,7 @@ func parsePDFWithDocling(ctx context.Context, filename string, data []byte, pars
 		}
 		// Some servers silently ignore do_chunking and return a standard
 		// document on the first request. Never resubmit a successful conversion.
-		return parseDoclingResponse(filename, body, parser.OutputFormat)
+		return parseDoclingResponse(ctx, filename, body, parser.OutputFormat)
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("Docling remote convert failed")
@@ -118,7 +118,7 @@ func doclingChunkedPayload(filename string, encoded string, alpha bool) map[stri
 	return payload
 }
 
-func parseDoclingResponse(filename string, body []byte, outputFormat string) ParseResult {
+func parseDoclingResponse(ctx context.Context, filename string, body []byte, outputFormat string) ParseResult {
 	var decoded any
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: malformed Docling response: %w", err)}
@@ -176,7 +176,7 @@ func parseDoclingResponse(filename string, body []byte, outputFormat string) Par
 		return ParseResult{Err: fmt.Errorf("parser: Docling response contained no usable document or chunks")}
 	}
 	if markdown {
-		return parseMinerUMarkdownResult(filename, strings.Join(texts, "\n\n"), outputFormat, len(documents))
+		return parseMinerUMarkdownResult(ctx, filename, strings.Join(texts, "\n\n"), outputFormat, len(documents))
 	}
 	return doclingTextsToResult(filename, texts, outputFormat, len(documents))
 }

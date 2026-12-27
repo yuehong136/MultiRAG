@@ -27,6 +27,13 @@ func ValidateParserExtension(ext map[string]any, mode *int) error {
 	if _, retired := ext["chunk_method"]; retired {
 		return errors.New("Use parser_id for builtin parsers")
 	}
+	if mode == nil {
+		for _, key := range []string{"parser_id", "pipeline_id", "parse_type"} {
+			if _, present := ext[key]; present {
+				return errors.New("parse_type is required when selecting a parser")
+			}
+		}
+	}
 	if v, present := ext["parser_id"]; present {
 		id, ok := v.(string)
 		if !ok {

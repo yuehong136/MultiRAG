@@ -15,6 +15,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -30,11 +31,11 @@ import (
 )
 
 type ChatChannelService interface {
-	CreateChatChannel(tenantID, name, channelType string, config entity.JSONMap, chatID *string) (*entity.ChatChannel, error)
-	List(tenantID string) ([]*entity.ChatChannelListResponse, error)
-	GetChatChannel(userID, channelID string) (*entity.ChatChannel, common.ErrorCode, error)
-	UpdateChatChannel(userID, channelID string, req map[string]interface{}) (*entity.ChatChannel, common.ErrorCode, error)
-	DeleteChatChannel(userID, channelID string) (bool, common.ErrorCode, error)
+	CreateChatChannel(ctx context.Context, tenantID, name, channelType string, config entity.JSONMap, chatID *string) (*entity.ChatChannel, error)
+	List(ctx context.Context, tenantID string) ([]*entity.ChatChannelListResponse, error)
+	GetChatChannel(ctx context.Context, userID, channelID string) (*entity.ChatChannel, common.ErrorCode, error)
+	UpdateChatChannel(ctx context.Context, userID, channelID string, req map[string]interface{}) (*entity.ChatChannel, common.ErrorCode, error)
+	DeleteChatChannel(ctx context.Context, userID, channelID string) (bool, common.ErrorCode, error)
 }
 
 type ChatChannelHandler struct {
@@ -77,7 +78,7 @@ func (h *ChatChannelHandler) CreateChatChannel(c *gin.Context) {
 		return
 	}
 
-	row, err := h.chatChannelService.CreateChatChannel(
+	row, err := h.chatChannelService.CreateChatChannel(c.Request.Context(),
 		user.ID,
 		req.Name,
 		req.Channel,
@@ -110,7 +111,7 @@ func (h *ChatChannelHandler) ListChatChannel(c *gin.Context) {
 		return
 	}
 
-	rows, err := h.chatChannelService.List(user.ID)
+	rows, err := h.chatChannelService.List(c.Request.Context(), user.ID)
 	if err != nil {
 		if errors.Is(err, dao.ErrChannelAccess) {
 			writeChatChannelError(c, common.CodeAuthenticationError, dao.ErrChannelAccess.Error())
@@ -142,7 +143,7 @@ func (h *ChatChannelHandler) GetChatChannel(c *gin.Context) {
 		return
 	}
 
-	channel, code, err := h.chatChannelService.GetChatChannel(userID, channelID)
+	channel, code, err := h.chatChannelService.GetChatChannel(c.Request.Context(), userID, channelID)
 	if code != common.CodeSuccess || err != nil {
 		writeChatChannelError(c, code, chatChannelErrMsg(code, err))
 		return
@@ -178,7 +179,7 @@ func (h *ChatChannelHandler) UpdateChatChannel(c *gin.Context) {
 		return
 	}
 
-	result, code, err := h.chatChannelService.UpdateChatChannel(userID, channelID, unwrapChatChannelPayload(request))
+	result, code, err := h.chatChannelService.UpdateChatChannel(c.Request.Context(), userID, channelID, unwrapChatChannelPayload(request))
 	if code != common.CodeSuccess || err != nil {
 		writeChatChannelError(c, code, chatChannelErrMsg(code, err))
 		return
@@ -207,7 +208,7 @@ func (h *ChatChannelHandler) DeleteChatChannel(c *gin.Context) {
 		return
 	}
 
-	result, code, err := h.chatChannelService.DeleteChatChannel(userID, channelID)
+	result, code, err := h.chatChannelService.DeleteChatChannel(c.Request.Context(), userID, channelID)
 	if code != common.CodeSuccess || err != nil {
 		writeChatChannelError(c, code, chatChannelErrMsg(code, err))
 		return
@@ -224,7 +225,7 @@ func unwrapChatChannelPayload(payload map[string]interface{}) map[string]interfa
 }
 
 func writeChatChannelError(c *gin.Context, code common.ErrorCode, message string) {
-	if code == common.CodeAuthenticationError && message == "No authorization." {
+	if code == common.CodeAuthenticationError && message == "no authorization" {
 		common.ResponseWithCodeData(c, code, false, message)
 		return
 	}

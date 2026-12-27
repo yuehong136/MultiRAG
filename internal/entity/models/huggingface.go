@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,13 +24,6 @@ func huggingFaceChatBody(name string, messages []Message, config *ChatConfig, st
 	if err != nil {
 		return nil, err
 	}
-	if config == nil || config.Temperature == nil {
-		if stream {
-			delete(body, "temperature")
-		} else {
-			body["temperature"] = 0.6
-		}
-	}
 	if config != nil && config.Thinking != nil {
 		mode := "disabled"
 		if *config.Thinking {
@@ -43,7 +37,9 @@ func huggingFaceChatBody(name string, messages []Message, config *ChatConfig, st
 	return body, nil
 }
 
-func (h *HuggingFaceModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (h *HuggingFaceModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	if config != nil && config.Dimension < 0 {
 		return nil, fmt.Errorf("embedding dimension must be non-negative")
 	}
@@ -70,7 +66,7 @@ func (h *HuggingFaceModel) Embed(name *string, texts []string, api *APIConfig, c
 	}
 	// The router's chat API lives under /v1; inference lives beside it.
 	parsed.Path = strings.TrimSuffix(strings.TrimRight(parsed.Path, "/"), "/v1")
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	driver := newOpenAIChatDriver(map[string]string{"default": parsed.String()}, h.URLSuffix, h.Name(), huggingFaceChatBody)
 	driver.httpClient = h.httpClient

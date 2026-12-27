@@ -43,12 +43,12 @@ func TestLocalAIChatAndStreaming(t *testing.T) {
 			max := 42
 			config := &ChatConfig{Effort: &effort, Thinking: &thinking, MaxTokens: &max}
 			messages := []Message{{Role: "system", Content: "rules"}, {Role: "assistant", Content: "history"}, {Role: "user", Content: "x"}}
-			result, err := driver.ChatWithMessages("local", messages, nil, config, nil)
+			result, err := driver.ChatWithMessages(t.Context(), "local", messages, nil, config, nil)
 			if err != nil || *result.Answer != "答案🙂" || result.ReasoningContent == nil || *result.ReasoningContent != "推理🙂" {
 				t.Fatalf("%v %v", result, err)
 			}
 			var got []string
-			err = driver.ChatStreamlyWithSender("local", messages, nil, config, nil, func(c, r *string) error {
+			err = driver.ChatStreamlyWithSender(t.Context(), "local", messages, nil, config, nil, func(c, r *string) error {
 				if c != nil {
 					got = append(got, *c)
 				}
@@ -78,7 +78,7 @@ func TestLocalAIStreamFailureLifecycle(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, test.body) }))
 			defer srv.Close()
 			d := NewLocalAIModel(map[string]string{"default": srv.URL}, URLSuffix{Chat: "chat"})
-			err := d.ChatStreamlyWithSender("model", []Message{{Role: "user", Content: "x"}}, nil, nil, nil, func(*string, *string) error { return nil })
+			err := d.ChatStreamlyWithSender(t.Context(), "model", []Message{{Role: "user", Content: "x"}}, nil, nil, nil, func(*string, *string) error { return nil })
 			if (err != nil) != test.wantErr {
 				t.Fatalf("%v", err)
 			}
@@ -93,17 +93,17 @@ func TestLocalAIStreamFailureLifecycle(t *testing.T) {
 		defer srv.Close()
 		d := NewLocalAIModel(map[string]string{"default": srv.URL}, URLSuffix{Chat: "chat"})
 		d.streamIdleTimeout = 30 * time.Millisecond
-		err := d.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "x"}}, nil, nil, nil, func(*string, *string) error { return nil })
+		err := d.ChatStreamlyWithSender(t.Context(), "m", []Message{{Role: "user", Content: "x"}}, nil, nil, nil, func(*string, *string) error { return nil })
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal("idle", err)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		err = d.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "x"}}, &APIConfig{Context: ctx}, nil, nil, func(*string, *string) error { cancel(); return nil })
+		err = d.ChatStreamlyWithSender(ctx, "m", []Message{{Role: "user", Content: "x"}}, &APIConfig{Context: ctx}, nil, nil, func(*string, *string) error { cancel(); return nil })
 		if !errors.Is(err, context.Canceled) {
 			t.Fatal("caller cancel", err)
 		}
 		sentinel := errors.New("sender failed")
-		err = d.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "x"}}, nil, nil, nil, func(*string, *string) error { return sentinel })
+		err = d.ChatStreamlyWithSender(t.Context(), "m", []Message{{Role: "user", Content: "x"}}, nil, nil, nil, func(*string, *string) error { return sentinel })
 		if !errors.Is(err, sentinel) {
 			t.Fatal("sender", err)
 		}
@@ -142,21 +142,21 @@ func TestLocalAIEmbeddingRerankDiscovery(t *testing.T) {
 	d := NewLocalAIModel(map[string]string{"default": srv.URL}, URLSuffix{Models: "models", Embedding: "embeddings", Rerank: "rerank"})
 	key, name := "fixture", "local"
 	api := &APIConfig{APIKey: &key}
-	vectors, err := d.Embed(&name, []string{"a", "b"}, api, &EmbeddingConfig{Query: true, Dimension: 2}, nil)
+	vectors, err := d.Embed(t.Context(), &name, []string{"a", "b"}, api, &EmbeddingConfig{Query: true, Dimension: 2}, nil)
 	if err != nil || len(vectors) != 2 || vectors[0].Embedding[0] != 0 {
 		t.Fatalf("embed %v %v", vectors, err)
 	}
-	scores, err := d.Rerank(&name, "q", []string{"a", "b"}, api, nil, nil)
+	scores, err := d.Rerank(t.Context(), &name, "q", []string{"a", "b"}, api, nil, nil)
 	if err != nil || len(scores.Data) != 2 || scores.Data[1].RelevanceScore != 0 {
 		t.Fatalf("rerank %v %v", scores, err)
 	}
-	if names, err := discoveredModelNames(d.ListModels(api)); err != nil || !reflect.DeepEqual(names, []string{"local"}) {
+	if names, err := discoveredModelNames(d.ListModels(t.Context(), api)); err != nil || !reflect.DeepEqual(names, []string{"local"}) {
 		t.Fatal(names, err)
 	}
-	if err := d.CheckConnection(api); err != nil {
+	if err := d.CheckConnection(t.Context(), api); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Rerank(&name, "q", []string{"x"}, nil, &RerankConfig{TopN: -1}, nil); err == nil {
+	if _, err := d.Rerank(t.Context(), &name, "q", []string{"x"}, nil, &RerankConfig{TopN: -1}, nil); err == nil {
 		t.Fatal("negative top accepted")
 	}
 	if _, ok := any(d).(OCRDriver); ok {
@@ -165,23 +165,23 @@ func TestLocalAIEmbeddingRerankDiscovery(t *testing.T) {
 	if _, ok := any(d).(OCRURLDriver); ok {
 		t.Fatal("LocalAI declares OCR URL")
 	}
-	if _, err := d.Balance(nil); !errors.Is(err, ErrUnsupportedCapability) {
+	if _, err := d.Balance(t.Context(), nil); !errors.Is(err, ErrUnsupportedCapability) {
 		t.Fatal(err)
 	}
-	if _, err := d.Embed(nil, nil, nil, nil, nil); err != nil {
+	if _, err := d.Embed(t.Context(), nil, nil, nil, nil, nil); err != nil {
 		t.Fatal("empty embeds", err)
 	}
-	if _, err := d.Rerank(nil, "", nil, nil, nil, nil); err != nil {
+	if _, err := d.Rerank(t.Context(), nil, "", nil, nil, nil, nil); err != nil {
 		t.Fatal("empty rerank", err)
 	}
 	missing := NewLocalAIModel(nil, URLSuffix{Models: "models"})
-	if _, err := discoveredModelNames(missing.ListModels(nil)); err == nil {
+	if _, err := discoveredModelNames(missing.ListModels(t.Context(), nil)); err == nil {
 		t.Fatal("missing tenant URL accepted")
 	}
 	for _, bad := range []string{"", "unknown"} {
 		region := bad
 		if bad != "" {
-			if _, err := discoveredModelNames(d.ListModels(&APIConfig{Region: &region})); err == nil {
+			if _, err := discoveredModelNames(d.ListModels(t.Context(), &APIConfig{Region: &region})); err == nil {
 				t.Fatal("unknown region")
 			}
 		}
@@ -215,7 +215,7 @@ func TestLocalAIStrictInferenceResults(t *testing.T) {
 			defer srv.Close()
 			d := NewLocalAIModel(map[string]string{"default": srv.URL}, URLSuffix{Embedding: "embeddings"})
 			name := "m"
-			if _, err := d.Embed(&name, []string{"x"}, nil, &EmbeddingConfig{Dimension: 1}, nil); err == nil {
+			if _, err := d.Embed(t.Context(), &name, []string{"x"}, nil, &EmbeddingConfig{Dimension: 1}, nil); err == nil {
 				t.Fatal("bad embedding accepted")
 			}
 		})
@@ -226,7 +226,7 @@ func TestLocalAIStrictInferenceResults(t *testing.T) {
 			defer srv.Close()
 			d := NewLocalAIModel(map[string]string{"default": srv.URL}, URLSuffix{Rerank: "rerank"})
 			name := "m"
-			if _, err := d.Rerank(&name, "q", []string{"x"}, nil, nil, nil); err == nil {
+			if _, err := d.Rerank(t.Context(), &name, "q", []string{"x"}, nil, nil, nil); err == nil {
 				t.Fatal("bad rerank accepted")
 			}
 		})

@@ -63,7 +63,7 @@ func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 
 	dialogID := c.Param("chat_id")
 	// Call service to list chat sessions
-	result, err := h.chatSessionService.ListChatSessions(userID, dialogID)
+	result, err := h.chatSessionService.ListChatSessions(c.Request.Context(), userID, dialogID)
 	if err != nil {
 		// Check if it's an authorization error
 		if err.Error() == "Only owner of dialog authorized for this operation" {
@@ -279,14 +279,14 @@ func (h *ChatSessionHandler) UpdateSession(c *gin.Context) {
 	req := map[string]any{}
 	if err := bindObjectJSONNullable(c, &req, map[string]bool{"name": true, "message": true, "messages": true, "reference": true, "id": true, "dialog_id": true, "chat_id": true, "user_id": true}); err != nil {
 		if c.Request.ContentLength == 0 {
-			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Request body cannot be empty")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "request body cannot be empty")
 			return
 		}
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid request: "+err.Error())
 		return
 	}
 	if len(req) == 0 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Request body cannot be empty")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "request body cannot be empty")
 		return
 	}
 
@@ -420,14 +420,14 @@ func (h *ChatSessionHandler) UpdateMessageFeedback(c *gin.Context) {
 	req := map[string]interface{}{}
 	if err := bindObjectJSONNullable(c, &req, map[string]bool{"feedback": true}); err != nil {
 		if errors.Is(err, io.EOF) {
-			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Request body cannot be empty")
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "request body cannot be empty")
 			return
 		}
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid request: "+err.Error())
 		return
 	}
 	if len(req) == 0 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Request body cannot be empty")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "request body cannot be empty")
 		return
 	}
 

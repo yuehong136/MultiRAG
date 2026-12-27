@@ -122,3 +122,75 @@ def test_development_launcher_checks_schema_before_starting_workers(tmp_path: Pa
     )
     assert result.returncode == 41, (result.stdout, result.stderr)
     assert result.stdout.strip() == "-m api.db.schema_bootstrap" + (" --migrate" if migrate else "")
+
+
+def _launch_workers(tmp_path: Path, scheme: str, *args: str, fail_first: bool = False) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    script = tmp_path / "docker" / "launch_backend_service.sh"
+    script.parent.mkdir(exist_ok=True)
+    script.write_bytes(ENTRYPOINT.with_name(script.name).read_bytes())
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    calls = tmp_path / "calls"
+    calls.unlink(missing_ok=True)
+    dictionary = tmp_path / "dict"
+    for name in [
+        "rag/huqie.txt",
+        "rag/huqie.trie",
+        "rag/pos-id.def",
+        "opencc/zht2zhs.ini",
+        "opencc/trad_to_simp_characters.ocd",
+        "opencc/trad_to_simp_phrases.ocd",
+        *(f"wordnet/{part}" for pos in ["adj", "adv", "noun", "verb"] for part in [f"data.{pos}", f"index.{pos}", f"{pos}.exc"]),
+    ]:
+        path = dictionary / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text("dict")
+    for name, body in {
+        "uv": 'echo "$BIN/python"',
+        "python": 'echo "py $*" >> "$CALLS"',
+        "bin/multirag_server": 'test -s "$RAG_DICT_PATH/rag/huqie.trie" || exit 50\necho "go $*" >> "$CALLS"\nif [ "$FAIL_FIRST" = 1 ] && [ "$(wc -l < "$CALLS")" -eq 1 ]; then exit 17; fi',
+    }.items():
+        executable = tmp_path / name
+        executable.write_text("#!/bin/sh\n" + body + "\n")
+        executable.chmod(0o700)
+    result = subprocess.run(
+        ["bash", str(script), *args],
+        env={
+            **os.environ,
+            "BIN": str(tmp_path),
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "API_PROXY_SCHEME": scheme,
+            "CALLS": str(calls),
+            "FAIL_FIRST": str(int(fail_first)),
+            "RAG_DICT_PATH": str(dictionary),
+            "WS": "1" if fail_first else "2",
+        },
+        capture_output=True,
+        text=True,
+        timeout=12,
+    )
+    return result, calls.read_text().splitlines() if calls.exists() else []
+
+
+@pytest.mark.parametrize("alias", ["task_executor", "task-executor", "taskexecutor", "ingestor"])
+def test_development_launcher_go_workers_skip_python_schema(tmp_path: Path, alias: str) -> None:
+    result, calls = _launch_workers(tmp_path, "go", alias)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ["go --ingestor"] * 2
+
+
+def test_development_launcher_worker_retry_and_mode_boundary(tmp_path: Path) -> None:
+    result, calls = _launch_workers(tmp_path, "go", "ingestor", fail_first=True)
+    assert result.returncode == 0 and calls == ["go --ingestor"] * 2
+    assert "status 17" in result.stderr
+    for scheme in ("python", "hybrid"):
+        result, calls = _launch_workers(tmp_path, scheme, "ingestor")
+        assert result.returncode == 0 and calls[0] == "py -m api.db.schema_bootstrap"
+        assert sorted(calls[1:]) == ["py -m core.svr.task_executor -i 0", "py -m core.svr.task_executor -i 1"]
+    result, calls = _launch_workers(tmp_path, "go", "ingestor", "data_sync")
+    assert result.returncode == 0 and calls[0] == "py -m api.db.schema_bootstrap"
+    assert sorted(calls[1:]) == ["go --ingestor", "go --ingestor", "py -m core.svr.sync_data_source"]
+    for scheme, args, code in (("go", ["--migrate", "ingestor"], 2), ("other", ["ingestor"], 2), ("go", ["--help"], 0)):
+        result, calls = _launch_workers(tmp_path, scheme, *args)
+        assert result.returncode == code and not calls
+        if not code:
+            assert "ingestor" in result.stdout

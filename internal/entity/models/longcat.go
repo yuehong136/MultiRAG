@@ -14,6 +14,7 @@ func NewLongCatModel(urls map[string]string, suffix URLSuffix) *LongCatModel {
 	suffix.Models = strings.Trim(strings.TrimSpace(suffix.Models), "/")
 	d := newOpenAIChatDriver(urls, suffix, "longcat", longCatChatBody)
 	d.waitForStreamEOF = true
+	d.allowReasoningOnlyReply = true
 	d.streamIdleTimeout = 60 * time.Second
 	d.strictDiscovery = true
 	d.httpClient.CheckRedirect = rejectModelRedirect
@@ -25,6 +26,9 @@ func longCatChatBody(name string, messages []Message, config *ChatConfig, stream
 		return nil, err
 	}
 	delete(body, "stop")
+	if stream {
+		body["stream_options"] = map[string]bool{"include_usage": true}
+	}
 	return body, nil
 }
 

@@ -26,9 +26,29 @@ def test_tongyi_and_local_inventory(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = {model.model_name: model for model in model_provider_service.catalog("Tongyi-Qianwen")}
     for name in ["qwen-asr-flash", "fun-asr", FLASH]:
         assert rows[name].model_types == ["speech2text"] and not rows[name].is_tools
-    assert rows["qwen3-vl-plus"].max_tokens == 260096 and rows["qwen3-vl-plus"].model_types == ["image2text"]
+    vl = rows["qwen3-vl-plus"]
+    assert vl.model_types == ["image2text", "chat"]
+    assert vl.max_tokens == 256000 and vl.is_tools
     assert rows["qwen-tts-flash"].model_types == ["tts"]
     assert model_provider_service.supported_capabilities("FunASR") == {"speech2text"}
+    presets = [model for model, _ in model_provider_service.catalog_entries("FunASR")]
+    assert [row.model_name for row in presets] == [
+        "fun-asr-nano",
+        "Fun-ASR-MLT-Nano",
+        "SenseVoiceSmall",
+        "paraformer",
+        "Paraformer-zh-streaming",
+        "Qwen3-ASR",
+        "GLM-ASR-Nano",
+        "Whisper-large-v3",
+        "Whisper-large-v3-turbo",
+        "ct-punc",
+        "fsmn-vad",
+        "cam++",
+        "emotion2vec+large",
+    ]
+    assert all(row.model_types == ["speech2text"] and not row.is_tools for row in presets)
+    assert model_provider_service.catalog("FunASR") == sorted(presets, key=lambda row: row.model_name)
     assert model_provider_service.supported_capabilities("RAGcon") == {"chat", "image2text", "tts", "rerank", "speech2text", "embedding"}
     adapter = Seq2txtModel["FunASR"]("")
     try:
@@ -48,7 +68,11 @@ async def test_discovery_rejects_malformed_remote_inventories(monkeypatch: pytes
 
     monkeypatch.setattr(Base, "_client", lambda self: httpx.AsyncClient(transport=httpx.MockTransport(serve)))
     meta = ModelMeta[provider]("local-fixture", "https://example.invalid/gateway/v1/")
-    assert await meta.get_model_list() == []
+    if provider == "FunASR":
+        with pytest.raises(DiscoveryError, match="empty"):
+            await meta.get_model_list()
+    else:
+        assert await meta.get_model_list() == []
     for _ in range(2):
         with pytest.raises(DiscoveryError):
             await meta.get_model_list()
@@ -123,3 +147,42 @@ def test_failed_transcription_never_emits_success(monkeypatch: pytest.MonkeyPatc
     assert text.startswith("**ERROR**") and tokens == 0 and "sensitive" not in text
     events = list(model.stream_transcription(source))
     assert [e["event"] for e in events] == ["error"] and "sensitive" not in events[0]["text"]
+
+
+@pytest.mark.parametrize(("key", "authorization"), [("  ", None), ("  local-fixture ", "Bearer local-fixture")])
+def test_funasr_anonymous_and_authenticated_requests(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str, authorization: str | None) -> None:
+    replies = iter([{"text": ""}, {"text": "  voice  "}, {}, {"text": "private", "error": {"message": "private"}}])
+    monkeypatch.setenv("OPENAI_API_KEY", "unrelated-provider")
+    request_count = 0
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        assert request.url.path == "/gateway/v1/audio/transcriptions"
+        assert request.headers.get("Authorization") == authorization
+        assert b'name="model"\r\n\r\nvoice-v2\r\n' in request.content
+        assert b'name="timestamps"\r\n\r\nfalse\r\n' in request.content
+        assert b'name="offset"\r\n\r\n0\r\n' in request.content
+        return httpx.Response(200, json=next(replies))
+
+    monkeypatch.setattr("core.llm.sequence2txt.DefaultHttpxClient", lambda **options: httpx.Client(transport=httpx.MockTransport(serve), **options))
+    path = tmp_path / "voice.wav"
+    ResourceJournal("FunASR transcription").event("reserve-file", path=str(path))
+    path.write_bytes(b"RIFFvoice")
+    adapter = Seq2txtModel["FunASR"](key, " voice-v2 ", "https://example.invalid/gateway/v1")
+    params = {"timestamps": False, "offset": 0}
+    try:
+        assert adapter.transcription(path, params=params)[0] == ""
+        assert adapter.transcription(path, params=params)[0] == "voice"
+        for _ in range(2):
+            with pytest.raises(ValueError, match="Invalid FunASR transcript"):
+                adapter.transcription(path, params=params)
+        for invalid in [{"model": "cross"}, {"file": "wrong"}, {"Authorization": "other"}, {"timestamps": []}, {"rate": float("nan")}]:
+            with pytest.raises(ValueError):
+                adapter.transcription(path, params=invalid)
+        assert request_count == 4
+        assert params == {"timestamps": False, "offset": 0}
+    finally:
+        adapter.client.close()
+    with pytest.raises(ValueError, match="required"):
+        Seq2txtModel["FunASR"](key, "  ")

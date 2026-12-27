@@ -2293,6 +2293,27 @@ async def test_vllm_without_key_discovery_probe_create_and_runtime(http: tuple[A
             await adapter.async_client.close()
             adapter.client.close()
         assert calls == [("/v1/models", True)] + [("/v1/chat/completions", True)] * 5
+        # The CLI may check credentials without spending tokens, including when
+        # the stored model has previously failed an inference check.
+        with Session(engine) as writer:
+            row = writer.get(TenantModel, model_id)
+            assert row is not None
+            row.extra = {**row.extra, "verify": "fail"}
+            writer.commit()
+        connection = base + "/instances/keyless/connection"
+        check = "?connection_only=true"
+        before = calls.copy()
+        for response in (client.get(connection + check), client.post(base + "/connection" + check, json={"base_url": origin})):
+            assert response.status_code == 200 and response.json()["data"] is None
+            assert response.headers["cache-control"] == "no-store"
+        assert client.post("/api/v1/providers/OpenAI/connection" + check, json={"api_key": "test", "base_url": origin}).status_code == 501
+        assert client.post(base + "/connection" + check, json=candidate).status_code == 400
+        for suffix in ("?connection_only=invalid", check + "&connection_only=false"):
+            assert client.get(connection + suffix).status_code == 422
+        assert client.get(connection + check + "&model_id=" + model_id).status_code == 400
+        assert calls == before + [("/v1/models", True)] * 2
+        with Session(engine) as reader:
+            assert reader.scalars(select(TenantModel)).one().extra["verify"] == "fail"
 
 
 def test_provider_case_fallback_preserves_explicit_identity(http: tuple[Any, ...]) -> None:
@@ -2333,7 +2354,22 @@ def test_empty_catalog_registration_is_not_verification(http: tuple[Any, ...], m
     monkeypatch.setattr(provider_verification, "verify_model", reject)
     endpoint = f"/api/v1/providers/{name}"
     payload = {"base_url": "https://provider.invalid/v1", "api_key": "fixture-credential"}
-    assert client.post(endpoint + "/connection", json=payload).status_code == 400
+    reads: list[str] = []
+
+    class EmptyCatalog(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            reads.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"data":[]}')
+
+    with registered_provider(EmptyCatalog, "empty-probe-catalog") as target:
+        assert client.post(endpoint + "/connection", json={**payload, "base_url": target + "/v1"}).status_code == 400
+        assert reads == ["/v1/models"]
     for provider in (name, "OpenAI"):
         assert client.post(f"/api/v1/providers/{provider}/instances", json={**payload, "instance_name": "invalid", "model_ids": []}).status_code == 400
     created = client.post(endpoint + "/instances", json={**payload, "instance_name": "empty"})
@@ -3071,3 +3107,467 @@ def test_selected_probe_results_are_scoped_and_atomic(http: tuple[Any, ...], mon
     assert client.put(path, json={"model_info": inventory[1:]}).status_code == 200
     assert stored() == {"good": "success", "empty": "fail"}
     assert sorted(calls) == sorted(closed) and calls.count("good") == 3
+
+
+def test_instance_edits_keep_tool_and_token_overrides_separate_from_catalog(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.utils.api_utils import async_current_user
+    from common.app_config import get_factory_llm_infos
+
+    client, owner, engine, _module = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    path = "/api/v1/providers/Tongyi-Qianwen"
+    name = "qwen3-vl-plus"
+    records: dict[str, str] = {}
+    for instance, limit, tools in [("a", 8192, False), ("b", 0, True)]:
+        response = client.post(path + "/instances", json={"instance_name": instance, "api_key": "fixture-edit", "model_ids": [name]})
+        assert response.status_code == 200 and "fixture-edit" not in response.text, response.text
+        endpoint = f"{path}/instances/{instance}/models"
+        (model,) = client.get(endpoint).json()["data"]["items"]
+        assert model["name"] == name and model["is_tools"] and model["max_tokens"] == 256000
+        assert set(model["model_types"]) == {"chat", "image2text"}
+        records[instance] = model["id"]
+        with Session(engine) as db:
+            for capability in ("chat", "image2text"):
+                preset = get_model_config_by_id(db, model["id"], tenant_id=owner, model_type=capability)
+                assert preset["is_tools"] is True and preset["max_tokens"] == 256000 and preset["mdl_type"] == capability
+        changes = {"model_id": model["id"], "max_tokens": limit, "model_type": ["chat"], "extra": {"is_tools": tools}}
+        saved = client.patch(f"{endpoint}/{name}", json=changes)
+        assert saved.status_code == 200, saved.text
+        actual = saved.json()["data"]
+        assert actual["id"] == model["id"] and actual["max_tokens"] == limit and actual["is_tools"] is tools and actual["model_types"] == ["chat"]
+    assert records["a"] != records["b"]
+    patch = {"model_id": records["a"], "max_tokens": 12345, "extra": {"is_tools": True}}
+    assert client.patch(path + f"/instances/b/models/{name}", json=patch).status_code == 404
+    assert client.patch(path + "/instances/a/models/wrong", json=patch).status_code == 404
+    other = uuid4().hex
+    with Session(engine) as db:
+        db.add(tenant(other))
+        db.commit()
+    with monkeypatch.context() as denied:
+        denied.setitem(client.app.dependency_overrides, async_current_user, lambda: SimpleNamespace(id=other))
+        assert client.patch(path + f"/instances/a/models/{name}", json=patch).status_code == 404
+        assert client.get(path + "/instances/a/models").status_code == 404
+    for instance, limit, tools in [("a", 8192, False), ("b", 0, True)]:
+        (item,) = client.get(path + f"/instances/{instance}/models?page=1&page_size=1").json()["data"]["items"]
+        assert item["id"] == records[instance] and item["max_tokens"] == limit and item["is_tools"] is tools
+        with Session(engine) as reader:
+            persisted = reader.get(TenantModel, records[instance])
+            assert persisted is not None and persisted.model_types == ["chat"] and persisted.extra["is_tools"] is tools
+            assert persisted.extra["max_tokens"] == limit
+            actual = get_model_config_by_id(reader, records[instance], tenant_id=owner, model_type="chat")
+            assert actual["max_tokens"] == limit and actual["is_tools"] is tools
+            with pytest.raises(LookupError):
+                get_model_config_by_id(reader, records[instance], tenant_id=other, model_type="chat")
+
+
+@pytest.mark.parametrize(
+    ("provider", "name", "region", "version"),
+    [
+        ("HuaweiCloud", "DeepSeek-V3", "cn-southwest-2", "v1"),
+        ("HuaweiCloud", "deepseek-v4-pro", "ap-southeast-1", "v2"),
+        ("Qiniu", "deepseek/deepseek-v4-flash", "", "v1"),
+        ("Jina", "jina-vlm", "", "v1"),
+        ("SILICONFLOW", "qwen/qwen3-8b", "cn", "v1"),
+        ("Tongyi-Qianwen", "qwen3-vl-plus", "intl", "v1"),
+    ],
+)
+async def test_registered_chat_tool_adapter_uses_declaration_and_owned_endpoint(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, provider: str, name: str, region: str, version: str) -> None:
+    import httpx
+
+    from api.db.services.tenant_llm_service import TenantLLMService
+    from common.app_config import get_factory_llm_infos
+    from tests.support.openai_http import finish_test_logging, intercept_chat
+
+    client, owner, engine, _module = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    base = "https://fixture.invalid" + ("" if provider == "HuaweiCloud" else "/v1")
+    path = f"/api/v1/providers/{provider}/instances"
+    response = client.post(path, json={"instance_name": "owned", "region": region, "base_url": base, "api_key": "fixture-registered", "model_ids": [name]})
+    assert response.status_code == 200 and "fixture-registered" not in response.text, response.text
+    (saved,) = client.get(path + "/owned/models").json()["data"]["items"]
+    assert saved["name"] == name and saved["is_tools"] is True and "chat" in saved["model_types"]
+    calls: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == f"https://fixture.invalid/{version}/chat/completions"
+        assert request.headers["authorization"] == "Bearer fixture-registered"
+        body = json.loads(request.content)
+        assert body["model"] == ("deepseek-v3" if name == "DeepSeek-V3" else name)
+        assert "tools" not in body
+        if provider == "Tongyi-Qianwen":
+            assert body["enable_thinking"] is False
+        calls.append(body["model"])
+        return httpx.Response(
+            200,
+            json={
+                "id": "fixture",
+                "object": "chat.completion",
+                "created": 1,
+                "model": body["model"],
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
+            },
+        )
+
+    with Session(engine) as db:
+        stored = db.get(TenantModel, saved["id"])
+        assert stored is not None and stored.extra["is_tools"] is True
+        config = get_model_config_by_id(db, saved["id"], tenant_id=owner, model_type="chat")
+        assert config["region"] == region and config["api_base"] == base and config["is_tools"] is True
+        with pytest.raises(LookupError):
+            get_model_config_by_id(db, saved["id"], tenant_id=uuid4().hex, model_type="chat")
+        intercept_chat(monkeypatch, respond)
+        model = TenantLLMService.model_instance(db, owner, config, max_retries=0)
+        try:
+            answer, tokens = await model.async_chat("", [{"role": "user", "content": "check"}], {})
+            assert answer == "OK" and int(tokens) == 3 and len(calls) == 1
+        finally:
+            if hasattr(model, "client"):
+                model.client.close()
+                await model.async_client.close()
+            await finish_test_logging()
+
+
+def test_hunyuan_probes_use_the_selected_instance_without_inventory(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from common.app_config import get_factory_llm_infos
+
+    client, owner, engine, _module = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    use_owned_provider_probe(monkeypatch, ResourceJournal("hunyuan-model-probe"))
+    calls: list[tuple[str, str]] = []
+    failures: list[str] = []
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            failures.append("unexpected inventory")
+            self.send_error(403)
+
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            name = body["model"]
+            calls.append((self.path, name))
+            if self.headers.get("Authorization") != "Bearer fixture-hunyuan":
+                failures.append("wrong key")
+            if self.path == "/edge/v1/chat/completions" and name == "hy3":
+                reply: dict[str, Any] = {
+                    "id": "probe",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": name,
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+                }
+            elif self.path == "/edge/v1/embeddings/multimodal" and name == "kinfra-vl-embedding-2b":
+                if len(body["input"]) != 1 or body["input"][0]["type"] != "text":
+                    failures.append("invalid embedding input")
+                reply = {"data": [{"index": 0, "embedding": [0.1] * 2048}], "usage": {"total_tokens": 2}}
+            else:
+                failures.append("unknown model or endpoint")
+                self.send_error(400)
+                return
+            encoded = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+    endpoint = "/api/v1/providers/Tencent%20Hunyuan"
+    with registered_provider(Provider, "hunyuan-owned-probe") as base:
+        url = base + "/edge/v1"
+        payload = {"api_key": "fixture-hunyuan", "base_url": url, "region": "intl", "model_ids": ["hy3"]}
+        for path, fields in [("/connection", {}), ("/instances", {"instance_name": "bad"})]:
+            denied = client.post(endpoint + path, json={**payload, **fields, "region": "unknown"})
+            assert 400 <= denied.status_code < 500 and "fixture-hunyuan" not in denied.text
+        assert not calls and not failures
+        drafted = client.post(endpoint + "/connection", json=payload)
+        assert drafted.status_code == 200 and drafted.json()["data"]["verified"] is True, drafted.text
+        assert calls == [("/edge/v1/chat/completions", "hy3")] and not failures
+        with Session(engine) as db:
+            assert db.scalar(select(TenantModelInstance)) is None
+        for name, route in (("hy3", "/chat/completions"), ("kinfra-vl-embedding-2b", "/embeddings/multimodal")):
+            created = client.post(endpoint + "/instances", json={**payload, "instance_name": name, "model_ids": [name]})
+            assert created.status_code == 200 and "fixture-hunyuan" not in created.text, created.text
+            with Session(engine) as db:
+                row = db.scalars(select(TenantModel).where(TenantModel.model_name == name)).one()
+                instance = db.get(TenantModelInstance, row.instance_id)
+                assert instance is not None and instance.base_url == url and instance.region == "intl" and row.extra["verify"] == "success"
+                assert db.get(TenantModelProvider, row.provider_id).tenant_id == owner
+                reference = row.id
+            saved = client.get(endpoint + f"/instances/{name}/connection", params={"model_id": reference})
+            assert saved.status_code == 200 and saved.json()["data"]["verified"] is True, saved.text
+            assert calls[-2:] == [("/edge/v1" + route, name)] * 2 and not failures
+        assert len(calls) == 5
+
+
+@pytest.mark.parametrize(("provider", "name"), [("TokenHub", "gpt-4o-mini"), ("OrcaRouter", "orcarouter/auto"), ("XunFei Spark", "spark-x"), ("Tencent Hunyuan", "hy3")])
+def test_tool_provider_instances_keep_endpoint_and_model_identity(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, provider: str, name: str) -> None:
+    from urllib.parse import quote
+
+    from api.utils.api_utils import async_current_user
+    from common.app_config import get_factory_llm_infos
+
+    client, owner, engine, _ = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    use_owned_provider_probe(monkeypatch, ResourceJournal("tool-model-probe"))
+    calls: list[tuple[str, str, bool]] = []
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((self.path, payload["model"], self.headers.get("Authorization") == "Bearer fixture-model" and not payload.get("tools")))
+            reply = {
+                "id": "probe",
+                "object": "chat.completion",
+                "created": 1,
+                "model": name,
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+            }
+            data = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    other = uuid4().hex
+    with Session(engine) as db:
+        db.add(tenant(other))
+        db.commit()
+    endpoint = f"/api/v1/providers/{quote(provider)}/instances"
+    with registered_provider(Provider, "chat-tool-identity") as base:
+        ids: list[str] = []
+        for instance_name in ("primary", "secondary"):
+            url = f"{base}/{instance_name}/v1"
+            credential = json.dumps({"spark_api_password": "fixture-model", "spark_api_secret": "not-for-chat"}) if provider == "XunFei Spark" else "fixture-model"
+            payload = {"api_key": credential, "base_url": url, "instance_name": instance_name, "model_ids": [name]}
+            created = client.post(endpoint, json=payload)
+            assert created.status_code == 200 and "fixture-model" not in created.text and "not-for-chat" not in created.text, created.text
+            path = f"{endpoint}/{instance_name}"
+            listing = client.get(path + "/models")
+            assert listing.status_code == 200 and "fixture-model" not in listing.text
+            (model,) = listing.json()["data"]["items"]
+            assert model["name"] == name and model["is_tools"] is True
+            ref = model["id"]
+            assert ref not in ids
+            ids.append(ref)
+            with Session(engine) as db:
+                config = get_model_config_by_id(db, ref, tenant_id=owner, model_type="chat")
+                assert config["is_tools"] is True and config["llm_name"] == name and config["llm_factory"] == provider and config["api_base"] == url
+                saved = db.get(TenantModel, ref)
+                assert saved is not None and saved.extra["verify"] == "success"
+                instance = db.get(TenantModelInstance, saved.instance_id)
+                assert instance is not None and instance.base_url == url and instance.instance_name == instance_name
+                with pytest.raises(LookupError):
+                    get_model_config_by_id(db, ref, tenant_id=other, model_type="chat")
+            with monkeypatch.context() as denied:
+                denied.setitem(client.app.dependency_overrides, async_current_user, lambda: SimpleNamespace(id=other))
+                assert client.get(path + "/connection", params={"model_id": ref}).status_code == 404
+            assert len(calls) == len(ids) * 2 - 1
+            result = client.get(path + "/connection", params={"model_id": ref})
+            assert result.status_code == 200 and result.json()["data"]["verified"] is True, result.text
+            assert calls[-2:] == [(f"/{instance_name}/v1/chat/completions", name, True)] * 2
+        assert len(calls) == 4
+        assert client.get(endpoint + "/primary/connection", params={"model_id": ids[1]}).status_code >= 400
+        assert len(calls) == 4
+
+
+def test_mistral_ocr_uses_one_authenticated_check_per_operation(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from common.app_config import get_factory_llm_infos
+
+    client, owner, engine, _module = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    use_owned_provider_probe(monkeypatch, ResourceJournal("mistral-ocr-probe"))
+    calls: list[tuple[str, bool]] = []
+    blocked = False
+    active_token = "fixture-ocr"
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            calls.append(("unexpected billed OCR", False))
+            self.send_error(403)
+
+        def do_GET(self) -> None:
+            calls.append((self.path, self.headers.get("Authorization") == f"Bearer {active_token}"))
+            self.send_response(401 if blocked else 200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"error":"private supplier fixture-ocr"}' if blocked else b'{"data":[]}')
+
+    endpoint = "/api/v1/providers/Mistral%20OCR"
+    model = "mistral-ocr-latest"
+    with registered_provider(Provider, "mistral-ocr-auth") as target:
+        url = target + "/private/v1"
+        monkeypatch.setenv("MISTRAL_OCR_BASE_URL", url)
+        key = json.dumps({"api_key": "fixture-ocr", "mistral_ocr_table_format": "html", "mistral_ocr_keep_header_footer": False})
+        payload = {"api_key": key, "base_url": url, "model_ids": [model]}
+        draft = client.post(endpoint + "/connection", json=payload)
+        assert draft.status_code == 200 and draft.json()["data"]["verified"] is True and "fixture-ocr" not in draft.text
+        assert calls == [("/private/v1/models", True)]
+        with Session(engine) as db:
+            assert db.scalar(select(TenantModelInstance)) is None
+        created = client.post(endpoint + "/instances", json={**payload, "instance_name": "saved"})
+        assert created.status_code == 200 and "fixture-ocr" not in created.text
+        with Session(engine) as db:
+            row = db.scalars(select(TenantModel).where(TenantModel.model_name == model)).one()
+            assert row.model_types == ["ocr"] and row.max_tokens == 8192 and row.extra["verify"] == "success"
+            assert db.get(TenantModelProvider, row.provider_id).tenant_id == owner
+            instance = db.get(TenantModelInstance, row.instance_id)
+            assert instance.base_url == url and json.loads(instance.api_key) == json.loads(key)
+            reference = row.id
+        saved = endpoint + "/instances/saved/connection"
+        for replacement, expected in [
+            ("fixture-ocr-temp", "fixture-ocr-temp"),
+            (json.dumps({"api_key": "fixture-ocr-rotated"}), "fixture-ocr-rotated"),
+            ("", "fixture-ocr-rotated"),
+        ]:
+            rotated = client.put(endpoint + "/instances/saved", json={"api_key": replacement})
+            assert rotated.status_code == 200 and "fixture-ocr" not in rotated.text
+            active_token = expected
+            with Session(engine) as db:
+                updated = db.scalars(select(TenantModelInstance)).one()
+                assert json.loads(updated.api_key) == {**json.loads(key), "api_key": active_token}
+            assert calls == [("/private/v1/models", True)] * 2
+        checked = client.get(saved, params={"model_id": reference})
+        assert checked.status_code == 200 and checked.json()["data"]["verified"] is True
+        assert calls == [("/private/v1/models", True)] * 3
+        blocked = True
+        failed = client.get(saved, params={"model_id": reference})
+        assert failed.status_code == 400 and "fixture-ocr" not in failed.text and "private supplier" not in failed.text
+        assert calls == [("/private/v1/models", True)] * 4
+        with Session(engine) as db:
+            assert db.get(TenantModel, reference).extra["verify"] == "fail"
+
+
+def test_remote_probe_uses_one_supported_model_and_leaves_no_inventory(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _, engine, _ = http
+    provider = "OpenAI-API-Compatible"
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": provider, "llm": []}])
+    use_owned_provider_probe(monkeypatch, ResourceJournal("remote-fallback"))
+    endpoint = "/api/v1/providers/" + provider
+    entries = [{"id": ""}, {"id": "unknown", "model_types": ["unsupported"]}, {"id": " bge-small "}, {"id": "paid-chat"}]
+    calls: list[tuple[str, str, bool]] = []
+    denied = False
+
+    class Remote(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def reply(self, body: dict[str, Any], code: int = 200) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def do_GET(self) -> None:
+            calls.append((self.path, "", self.headers.get("Authorization") == "Bearer fixture-remote"))
+            self.reply({"data": entries})
+
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((self.path, body.get("model", ""), self.headers.get("Authorization") == "Bearer fixture-remote"))
+            if denied or self.path != "/edge/v1/embeddings":
+                self.reply({"error": "fixture-remote provider response"}, 403)
+                return
+            self.reply({"object": "list", "data": [{"embedding": [0.5, 0.6], "index": 0, "object": "embedding"}], "model": "bge-small", "usage": {"prompt_tokens": 1, "total_tokens": 1}})
+
+    with registered_provider(Remote, "probe-fallback") as target:
+        payload = {"base_url": target + "/edge/v1", "api_key": "fixture-remote"}
+        assert client.post(endpoint + "/connection", json={**payload, "model_ids": []}).status_code == 400
+        assert calls == []
+        response = client.post(endpoint + "/connection", json=payload)
+        assert response.status_code == 200
+        assert response.json()["data"]["model_name"] == "bge-small"
+        expected = [("/edge/v1/models", "", True), ("/edge/v1/embeddings", "bge-small", True)]
+        assert calls == expected
+        assert client.post(endpoint + "/connection?connection_only=true", json=payload).status_code == 400
+        assert calls == expected + expected[:1]
+        calls.clear()
+        denied = True
+        failure = client.post(endpoint + "/connection", json=payload)
+        assert failure.status_code == 400 and "fixture-remote" not in failure.text and "provider response" not in failure.text
+        assert calls == expected
+        calls.clear()
+        entries.clear()
+        assert client.post(endpoint + "/connection", json=payload).status_code == 400
+        assert calls == expected[:1]
+        with Session(engine) as db:
+            assert db.scalar(select(TenantModelInstance)) is None and db.scalar(select(TenantModel)) is None
+
+
+def test_supported_nvidia_models_are_current_owned_and_read_only(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.utils.api_utils import async_current_user
+    from common.app_config import get_factory_llm_infos
+
+    client, _, engine, _ = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    calls: list[tuple[str, bool]] = []
+    rotate = False
+    unavailable = False
+
+    class Vendor(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            calls.append((self.path, self.headers.get("Authorization") == "Bearer nim-fixture"))
+            if rotate:
+                with engine.begin() as db:
+                    db.execute(update(TenantModelInstance).where(TenantModelInstance.id == instance_id).values(api_key="replacement-fixture"))
+            if unavailable:
+                self.send_error(401, "private-vendor-body")
+                return
+            payload = json.dumps({"object": "list", "data": [{"id": "meta/llama-3.1-8b-instruct"}, {"id": "private/nim-embed"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    with registered_provider(Vendor, "nvidia-owned-list") as base:
+        prefix = "/api/v1/providers/NVIDIA/instances"
+        created = client.post(prefix, json={"instance_name": "hosted", "api_key": "nim-fixture", "base_url": base + "/v1"})
+        assert created.status_code == 200, created.text
+        instance_id = created.json()["data"]["id"]
+        url = f"{prefix}/{instance_id}/models"
+        saved = client.get(url).json()["data"]
+        assert saved["total"] == 51
+        inventory = select(TenantModel.id, TenantModel.model_name).where(TenantModel.instance_id == instance_id).order_by(TenantModel.id)
+        with Session(engine) as db:
+            before = db.execute(inventory).all()
+            assert len(before) == saved["total"] and "private/nim-embed" not in dict(before).values()
+        assert client.get(url + "?supported=true&page=0").status_code == 422
+        with monkeypatch.context() as override:
+            override.setitem(client.app.dependency_overrides, async_current_user, lambda: SimpleNamespace(id=uuid4().hex))
+            assert client.get(url + "?supported=true").status_code == 404
+        assert client.get(url + "?supported=true&base_url=https://override.invalid").status_code == 422
+        assert not calls
+        for path in (url, prefix + "/hosted/models"):
+            response = client.get(path + "?supported=true")
+            assert response.status_code == 200 and response.headers["cache-control"] == "no-store", response.text
+            assert "nim-fixture" not in response.text
+            body = response.json()["data"]
+            assert {x["model_name"] for x in body["items"]} == {"meta/llama-3.1-8b-instruct", "private/nim-embed"}
+            assert body["total"] == 2 and all(isinstance(row["rank"], int) for row in body["items"])
+        assert client.get(url + "?supported=true&page=2&page_size=1").json()["data"]["items"] == body["items"][1:]
+        assert calls == [("/v1/models", True)] * 3
+        unavailable = True
+        failed = client.get(url + "?supported=true")
+        assert failed.status_code == 502 and "private-vendor-body" not in failed.text and "nim-fixture" not in failed.text
+        unavailable = False
+        rotate = True
+        assert client.get(url + "?supported=true").status_code == 409
+        assert client.get(url).json()["data"] == saved
+        with Session(engine) as db:
+            assert db.execute(inventory).all() == before
+            assert db.get(TenantModelInstance, instance_id).api_key == "replacement-fixture"

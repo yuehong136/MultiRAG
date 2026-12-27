@@ -18,7 +18,7 @@
 //
 //   - WHITELIST mirrors rag/flow/chunker/token_chunker.py:TokenChunkerParam.check
 //     exactly: delimiter_mode ∈ {"token_size","delimiter","length","one"},
-//     chunk_token_size > 0, overlapped_percent ∈ [0, 1), table_context_size ≥ 0,
+//     chunk_token_size > 0, overlapped_percent ∈ [0, 90] (or fraction < 1), table_context_size ≥ 0,
 //     image_context_size ≥ 0. enum/range checks live in param.Check.
 //
 //   - Delimiter and token-size modes use explicit backtick literals
@@ -47,6 +47,9 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"unicode/utf8"
+
+	"gorm.io/gorm"
 
 	"multirag/internal/agent/runtime"
 	deepdoctype "multirag/internal/deepdoc/parser/type"
@@ -67,15 +70,15 @@ func (p *tokenChunkerParam) Update(conf map[string]any) {
 	if v, ok := conf["delimiter_mode"].(string); ok {
 		p.TokenChunkerParam.DelimiterMode = v
 	}
-	if v, ok := numericFromAny(conf["chunk_size"]); ok {
+	if v, ok := schema.NumericFromAny(conf["chunk_size"]); ok {
 		p.ChunkSize = int(v)
 	}
-	if v, ok := numericFromAny(conf["overlap"]); ok {
+	if v, ok := schema.NumericFromAny(conf["overlap"]); ok {
 		p.Overlap = int(v)
 	}
 	p.DropEmpty, _ = conf["drop_empty"].(bool)
 	p.DropDuplicates, _ = conf["drop_duplicates"].(bool)
-	if v, ok := numericFromAny(conf["chunk_token_size"]); ok {
+	if v, ok := schema.NumericFromAny(conf["chunk_token_size"]); ok {
 		p.TokenChunkerParam.ChunkTokenSize = int(v)
 	}
 	if v, ok := conf["delimiters"].([]any); ok {
@@ -83,18 +86,18 @@ func (p *tokenChunkerParam) Update(conf map[string]any) {
 	} else if v, ok := conf["delimiters"].([]string); ok {
 		p.TokenChunkerParam.Delimiters = append([]string(nil), v...)
 	}
-	if v, ok := numericFromAny(conf["overlapped_percent"]); ok {
-		p.TokenChunkerParam.OverlappedPercent = v
+	if v, ok := conf["overlapped_percent"]; ok {
+		p.OverlappedPercent = schema.NormalizeOverlappedPercent(v)
 	}
 	if v, ok := conf["children_delimiters"].([]any); ok {
 		p.TokenChunkerParam.ChildrenDelimiters = stringListFromAny(v)
 	} else if v, ok := conf["children_delimiters"].([]string); ok {
 		p.TokenChunkerParam.ChildrenDelimiters = append([]string(nil), v...)
 	}
-	if v, ok := numericFromAny(conf["table_context_size"]); ok {
+	if v, ok := schema.NumericFromAny(conf["table_context_size"]); ok {
 		p.TokenChunkerParam.TableContextSize = int(v)
 	}
-	if v, ok := numericFromAny(conf["image_context_size"]); ok {
+	if v, ok := schema.NumericFromAny(conf["image_context_size"]); ok {
 		p.TokenChunkerParam.ImageContextSize = int(v)
 	}
 }
@@ -141,9 +144,9 @@ func (c *TokenChunkerComponent) Outputs() map[string]string { return ChunkerOutp
 //
 // Timeout: honours ctx cancellation only — there is no inner @timeout
 // decorator equivalent (plan §8 R1).
-func (c *TokenChunkerComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *TokenChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	return runtime.TrackElapsed(ComponentNameTokenChunker, func() (map[string]any, error) {
-		out, err := c.invoke(ctx, inputs)
+		out, err := c.invoke(ctx, db, inputs)
 		if err != nil || (!c.param.DropDuplicates && !c.param.DropEmpty) {
 			return out, err
 		}
@@ -173,7 +176,7 @@ func (c *TokenChunkerComponent) Invoke(ctx context.Context, inputs map[string]an
 	})
 }
 
-func (c *TokenChunkerComponent) invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *TokenChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	if inputs == nil {
 		return emptyOutputs(), nil
 	}
@@ -230,14 +233,14 @@ func (c *TokenChunkerComponent) invoke(ctx context.Context, inputs map[string]an
 		// refs) so image/table sections are cropped on demand rather
 		// than carried through the wire. Best-effort: a nil engine
 		// simply skips cropping.
-		engine, engErr := newPDFEngineFromUpstream(ctx, upstream)
+		engine, engErr := newPDFEngineFromUpstream(ctx, db, upstream)
 		if engErr != nil {
 			slog.Warn("TokenChunker: could not open PDF for on-demand cropping", "err", engErr)
 		}
 		if engine != nil {
 			defer engine.Close()
 		}
-		return c.invokeJSONPayload(ctx, items, delimPattern, childrenPattern, engine), nil
+		return c.invokeJSONPayload(ctx, items, delimPattern, childrenPattern, engine, upstream.OutputFormat == schema.PayloadFormatJSON), nil
 	}
 }
 
@@ -317,133 +320,73 @@ func (c *TokenChunkerComponent) lengthWindows(text string) ([]string, error) {
 	return windows, nil
 }
 
-// mergeByTokenSize uses the chunk library's split + postprocess-merge
-// to combine the payload into chunks of approximately
-// chunk_token_size runes. Mirrors python's `naive_merge` fallback
-// (token_chunker.py:319-324) at the wire-shape level; the merge
-// strategy is the Go chunk library's "greedy" approximation.
-//
-// This caller uses the typed chunk.Run entry point directly:
-// same operator sequence, no DSL round-trip.
-func (c *TokenChunkerComponent) mergeByTokenSize(text string, childrenPattern *regexp.Regexp) map[string]any {
-	target := c.param.ChunkTokenSize
-	overlapPct := c.param.OverlappedPercent
+// Sentence marks belong to the preceding text. A period followed by a space
+// is deliberately not a boundary: abbreviations and initials contain it too.
+var sentenceDelimiter = regexp.MustCompile("[!?。；！？]+|\\n+")
+var whitespaceSeparator = regexp.MustCompile("\\n[ \\t]+\\n")
 
-	// Split into paragraph-aligned sections.
-	sections := splitIntoSections(text)
-	if len(sections) == 0 {
+func (c *TokenChunkerComponent) mergeByTokenSize(text string, childrenPattern *regexp.Regexp) map[string]any {
+	text = removeTag(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"))
+	text = strings.TrimSpace(text)
+	if text == "" {
 		return emptyOutputs()
 	}
-
-	// Sentence/clause-boundary regex for splitting oversized sections.
-	// Matches Python's default delimiter "\n。；！？" plus English ". " fallback.
-	sentenceDelim := regexp.MustCompile(`(\n|[。；！？]|\.\s)`)
-
-	var cks []string // chunk texts
-	var tkns []int   // token counts per chunk
-
-	// mergeOrNew mirrors Python add_chunk in naive_merge:
-	//   - If the current chunk is empty or would overflow the
-	//     threshold → start a new chunk (with optional overlap prefix).
-	//   - Otherwise → merge into the current chunk.
-	mergeOrNew := func(segment string, tokens int) {
-		threshold := float64(target) * (100 - overlapPct*100) / 100.0
-		if len(cks) == 0 || float64(tkns[len(tkns)-1]) > threshold {
-			seg := segment
-			segTokens := tokens
-			if overlapPct > 0 && len(cks) > 0 {
-				prev := cks[len(cks)-1]
-				// Take the last overlapped_percent of the previous chunk
-				// (in runes, matching Python's len(overlapped) * ratio).
-				prevRunes := []rune(prev)
-				cut := int(float64(len(prevRunes)) * (100 - overlapPct*100) / 100.0)
-				if cut < len(prevRunes) {
-					suffix := string(prevRunes[cut:])
-					seg = suffix + segment
-					segTokens = tokenizeStr(seg)
-				}
-			}
-			cks = append(cks, seg)
-			tkns = append(tkns, segTokens)
-		} else {
-			cks[len(cks)-1] += segment
-			tkns[len(tkns)-1] += tokens
-		}
+	budget := c.param.ChunkTokenSize
+	if budget <= 0 || tokenizeStr(text) <= budget {
+		return chunkOutputs(applyChildrenDelim([]string{text}, childrenPattern))
 	}
 
-	for _, sec := range sections {
-		sec = strings.TrimSpace(sec)
-		if sec == "" {
-			continue
+	// Keep a plain run of line breaks with the next sentence. The historical
+	// space-only paragraph separator still contributes one newline on overlap.
+	text = whitespaceSeparator.ReplaceAllString(text, "\n")
+	share := (100 - c.param.OverlappedPercent) / 100
+	threshold := float64(budget) * share
+	var chunks []string
+	var current strings.Builder
+	// The leading newline is part of the overlap calculation, as in naive_merge.
+	current.WriteByte('\n')
+	tokens := 0
+	appendPart := func(part string) {
+		if part == "" {
+			return
 		}
-		t := "\n" + sec
-		tn := tokenizeStr(t)
-
-		if tn < 8 {
-			// Tiny section — always merge into the previous chunk.
-			if len(cks) > 0 {
-				cks[len(cks)-1] += t
-				tkns[len(tkns)-1] += tn
-			} else {
-				cks = append(cks, t)
-				tkns = append(tkns, tn)
+		if float64(tokens) > threshold {
+			previous := current.String()
+			chunks = append(chunks, strings.TrimSpace(previous))
+			current.Reset()
+			tokens = 0
+			if share < 1 {
+				runes := []rune(previous)
+				current.WriteString(string(runes[int(float64(len(runes))*share):]))
 			}
-			continue
 		}
-
-		if tn <= target {
-			mergeOrNew(t, tn)
-			continue
+		if tokens == 0 {
+			current.WriteString(part)
+			tokens = tokenizeStr(current.String())
+			return
 		}
-
-		// Oversized section: split on sentence delimiters, then merge.
-		parts := sentenceDelim.Split(sec, -1)
-		for _, part := range parts {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
-			}
-			p := "\n" + part
-			pn := tokenizeStr(p)
-			if pn < 8 {
-				if len(cks) > 0 {
-					cks[len(cks)-1] += p
-					tkns[len(tkns)-1] += pn
-				} else {
-					cks = append(cks, p)
-					tkns = append(tkns, pn)
-				}
-				continue
-			}
-			mergeOrNew(p, pn)
-		}
+		current.WriteString(part)
+		tokens += tokenizeStr(part)
 	}
-
-	trimmed := cks[:0]
-	for _, ch := range cks {
-		if ch = strings.TrimSpace(ch); ch != "" {
-			trimmed = append(trimmed, ch)
+	start := 0
+	for _, match := range sentenceDelimiter.FindAllStringIndex(text, -1) {
+		end := match[1]
+		if text[match[0]] == '\n' {
+			end = match[0]
 		}
+		appendPart(text[start:end])
+		start = end
 	}
-	return chunkOutputs(applyChildrenDelim(trimmed, childrenPattern))
-}
-
-// splitIntoSections partitions text into paragraph-level sections by
-// splitting on double-newline boundaries. This mirrors the caller side
-// in Python's naive_merge where sections are pre-split before merging.
-func splitIntoSections(text string) []string {
-	if text == "" {
-		return nil
+	appendPart(text[start:])
+	if tail := strings.TrimSpace(current.String()); tail != "" {
+		chunks = append(chunks, tail)
 	}
-	// Split on consecutive newlines (paragraph boundaries).
-	re := regexp.MustCompile(`\n\s*\n`)
-	parts := re.Split(text, -1)
-	return parts
+	return chunkOutputs(applyChildrenDelim(chunks, childrenPattern))
 }
 
 // invokeJSONPayload handles structured upstream input. Items fan
 // across 4 goroutines; merge is by input index.
-func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []schema.ChunkDoc, delimPattern, childrenPattern *regexp.Regexp, engine deepdoctype.PDFEngine) map[string]any {
+func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []schema.ChunkDoc, delimPattern, childrenPattern *regexp.Regexp, engine deepdoctype.PDFEngine, rawJSON bool) map[string]any {
 	if len(items) == 0 {
 		return emptyOutputs()
 	}
@@ -520,6 +463,11 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 
 	// Explicit delimiters and length windows already define the boundaries.
 	if mode != "length" && delimPattern == nil {
+		// Fan-out partitions raw parser rows for parallel work. They are not
+		// chapter boundaries. Keep explicit upstream chunks independent.
+		if rawJSON && mode == "token_size" && c.param.OverlappedPercent > 0 {
+			attached = [][]schema.ChunkDoc{flatten(attached)}
+		}
 		attached = mergeByTokenSizeFromJSON(attached, c.param.ChunkTokenSize, c.param.OverlappedPercent)
 	}
 
@@ -551,9 +499,12 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 // chunkFromItem mirrors _build_json_chunks for a single item.
 func chunkFromItem(it schema.ChunkDoc, delimPattern *regexp.Regexp) []schema.ChunkDoc {
 	ckType := itemDocType(it)
-	txt := itemTextOrFallback(it)
+	txt := removeTag(itemTextOrFallback(it))
 	if ckType != "text" {
 		return []schema.ChunkDoc{buildChunkDoc(it, ckType, txt, "", "")}
+	}
+	if strings.TrimSpace(txt) == "" && it.Image == "" && it.ImgID == "" {
+		return nil
 	}
 	if delimPattern == nil {
 		return []schema.ChunkDoc{buildChunkDoc(it, "text", txt, "", "")}
@@ -711,29 +662,41 @@ func collectContext(chunks []schema.ChunkDoc, i, ctxTokens int, above bool) stri
 	return strings.Join(parts, "")
 }
 
-// takeFromEnd returns the last approx `tokens` worth of text (1 token
-// ≈ 4 bytes is the best-effort approximation used here; python uses
-// the actual tokenizer).
+// Walk complete Unicode characters until the same tokenizer used by the
+// merger has counted the requested context, without slicing a UTF-8 sequence.
 func takeFromEnd(text string, tokens int) string {
-	bytes := tokens * 4
-	if bytes >= len(text) {
-		return text
+	if tokens <= 0 {
+		return ""
 	}
-	return text[len(text)-bytes:]
+	for i := len(text); i > 0; {
+		_, n := utf8.DecodeLastRuneInString(text[:i])
+		i -= n
+		if tokenizeStr(text[i:]) >= tokens {
+			return text[i:]
+		}
+	}
+	return text
 }
 
 func takeFromStart(text string, tokens int) string {
-	bytes := tokens * 4
-	if bytes >= len(text) {
-		return text
+	if tokens <= 0 {
+		return ""
 	}
-	return text[:bytes]
+	for i := 0; i < len(text); {
+		_, n := utf8.DecodeRuneInString(text[i:])
+		i += n
+		if tokenizeStr(text[:i]) >= tokens {
+			return text[:i]
+		}
+	}
+	return text
 }
 
 // mergeByTokenSizeFromJSON mirrors `naive_merge` at
 // rag/nlp/__init__.py:1156.
 func mergeByTokenSizeFromJSON(perItem [][]schema.ChunkDoc, chunkTokens int, overlappedPct float64) [][]schema.ChunkDoc {
-	threshold := float64(chunkTokens) * (100 - overlappedPct*100) / 100.0
+	overlappedPct = min(100, max(0, overlappedPct))
+	threshold := float64(chunkTokens) * (100 - overlappedPct) / 100.0
 	for idx := range perItem {
 		chunks := perItem[idx]
 		if len(chunks) == 0 {
@@ -759,9 +722,9 @@ func mergeByTokenSizeFromJSON(perItem [][]schema.ChunkDoc, chunkTokens int, over
 				//   t = overlapped[overlap_cut:] + t
 				//   tnum = num_tokens_from_string(t)
 				if len(merged) > 0 && merged[len(merged)-1].CKType == "text" && overlappedPct > 0 {
-					if prevText := merged[len(merged)-1].Text; prevText != "" {
+					if prevText := removeTag(merged[len(merged)-1].Text); prevText != "" {
 						runes := []rune(prevText)
-						cut := int(float64(len(runes)) * (100 - overlappedPct*100) / 100.0)
+						cut := int(float64(len(runes)) * (100 - overlappedPct) / 100.0)
 						if cut < len(runes) {
 							cp.Text = string(runes[cut:]) + cp.Text
 							cp.TKNums = intPtr(tokenizeStr(cp.Text))
@@ -774,9 +737,12 @@ func mergeByTokenSizeFromJSON(perItem [][]schema.ChunkDoc, chunkTokens int, over
 			// Merge into the accumulated text chunk.
 			prev := &merged[len(merged)-1]
 			if prev.Text != "" {
-				prev.Text = prev.Text + "\n" + ck.Text
-				prev.TKNums = intPtr(intValue(prev.TKNums) + tk)
+				prev.Text += "\n"
 			}
+			prev.Text += ck.Text
+			prev.TKNums = intPtr(intValue(prev.TKNums) + tk)
+			prev.PDFPositions = extendRawJSONArray(prev.PDFPositions, ck.PDFPositions)
+			prev.Positions = extendRawJSONArray(prev.Positions, ck.Positions)
 		}
 		perItem[idx] = merged
 	}
@@ -785,6 +751,9 @@ func mergeByTokenSizeFromJSON(perItem [][]schema.ChunkDoc, chunkTokens int, over
 
 func cloneChunkDoc(in schema.ChunkDoc) schema.ChunkDoc {
 	out := in
+	out.PDFPositions = append(json.RawMessage(nil), in.PDFPositions...)
+	out.Positions = append(json.RawMessage(nil), in.Positions...)
+	out.TopInt = append([]int(nil), in.TopInt...)
 	if in.TKNums != nil {
 		v := *in.TKNums
 		out.TKNums = &v
@@ -802,6 +771,28 @@ func cloneChunkDoc(in schema.ChunkDoc) schema.ChunkDoc {
 		for k, v := range in.Extra {
 			out.Extra[k] = append(json.RawMessage(nil), v...)
 		}
+	}
+	return out
+}
+
+func extendRawJSONArray(a, b json.RawMessage) json.RawMessage {
+	if len(a) == 0 {
+		return append(json.RawMessage(nil), b...)
+	}
+	if len(b) == 0 {
+		return a
+	}
+	var arrA, arrB []json.RawMessage
+	if err := json.Unmarshal(a, &arrA); err != nil {
+		return append(json.RawMessage(nil), b...)
+	}
+	if err := json.Unmarshal(b, &arrB); err != nil {
+		return a
+	}
+	arrA = append(arrA, arrB...)
+	out, err := json.Marshal(arrA)
+	if err != nil {
+		return a
 	}
 	return out
 }

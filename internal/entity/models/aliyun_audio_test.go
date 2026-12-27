@@ -19,7 +19,7 @@ func TestAliyunVisionAndSpeechCatalog(t *testing.T) {
 		for _, m := range p.Models {
 			if m.Name == name {
 				seen++
-				if !slices.Contains(m.ModelTypes, typ) || typ == "vision" && m.MaxTokens != 260096 {
+				if !slices.Contains(m.ModelTypes, typ) || typ == "vision" && (m.MaxTokens != 256000 || !slices.Contains(m.ModelTypes, "chat") || m.Tools == nil || !m.Tools.Support) {
 					t.Error(m)
 				}
 			}
@@ -82,33 +82,33 @@ data: [DONE]
 	config := &ASRConfig{Format: "mp3"}
 	for _, root := range []string{"/office", "/office/compatible-mode/v1", "/office/api/v1/"} {
 		d := NewAliyunModel(map[string]string{region: srv.URL + root}, p.URLSuffix)
-		result, err := d.TranscribeAudio(&model, []byte("test"), api, config, nil)
+		result, err := d.TranscribeAudio(t.Context(), &model, []byte("test"), api, config, nil)
 		if err != nil || *result.Text != "你好" {
 			t.Fatal(result, err)
 		}
 		var chunks []string
-		err = d.TranscribeAudioWithSender(&model, []byte("test"), api, config, nil, func(part *ASRResponse) error { chunks = append(chunks, *part.Text); return nil })
+		err = d.TranscribeAudioWithSender(t.Context(), &model, []byte("test"), api, config, nil, func(part *ASRResponse) error { chunks = append(chunks, *part.Text); return nil })
 		if err != nil || strings.Join(chunks, "") != "你好" || len(chunks) != 2 {
 			t.Fatal(chunks, err)
 		}
 		stop := errors.New("stop early")
-		err = d.TranscribeAudioWithSender(&model, []byte("test"), api, config, nil, func(*ASRResponse) error { return stop })
+		err = d.TranscribeAudioWithSender(t.Context(), &model, []byte("test"), api, config, nil, func(*ASRResponse) error { return stop })
 		if !errors.Is(err, stop) {
 			t.Fatal(err)
 		}
 	}
 	d := NewAliyunModel(map[string]string{region: srv.URL + "/office"}, p.URLSuffix)
 	other := "qwen3-asr-flash"
-	if _, err := d.TranscribeAudio(&other, []byte("test"), api, config, nil); !errors.Is(err, ErrUnsupportedCapability) {
+	if _, err := d.TranscribeAudio(t.Context(), &other, []byte("test"), api, config, nil); !errors.Is(err, ErrUnsupportedCapability) {
 		t.Fatal(err)
 	}
-	if _, err := d.TranscribeAudio(&model, make([]byte, (10<<20)/4*3+1), api, config, nil); err == nil {
+	if _, err := d.TranscribeAudio(t.Context(), &model, make([]byte, (10<<20)/4*3+1), api, config, nil); err == nil {
 		t.Fatal("oversized audio")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	api.Context = ctx
-	if _, err := d.TranscribeAudio(&model, []byte("test"), api, config, nil); !errors.Is(err, context.Canceled) {
+	if _, err := d.TranscribeAudio(ctx, &model, []byte("test"), api, config, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if calls.Load() != 9 {
@@ -130,10 +130,10 @@ func TestAliyunNativeASRRejected(t *testing.T) {
 	}))
 	d := NewAliyunModel(map[string]string{"default": srv.URL}, URLSuffix{ASR: "native"})
 	api := &APIConfig{APIKey: &key}
-	if _, err := d.TranscribeAudio(&model, []byte("audio"), api, nil, nil); err == nil {
+	if _, err := d.TranscribeAudio(t.Context(), &model, []byte("audio"), api, nil, nil); err == nil {
 		t.Fatal("missing transcript")
 	}
-	err := d.TranscribeAudioWithSender(&model, []byte("audio"), api, nil, nil, func(*ASRResponse) error { t.Fatal("delivered failed result"); return nil })
+	err := d.TranscribeAudioWithSender(t.Context(), &model, []byte("audio"), api, nil, nil, func(*ASRResponse) error { t.Fatal("delivered failed result"); return nil })
 	if err == nil || strings.Contains(err.Error(), "private-diagnostics") {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -95,8 +96,8 @@ func (r funASRResult) transcript() (string, error) {
 	return strings.TrimSpace(r.Output.Text), nil
 }
 
-func (m *AliyunModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
-	local, cancel := modelLongOpConfig(api)
+func (m *AliyunModel) TranscribeAudio(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, err := m.funASRRequest(name, audio, local, config, false)
 	if err != nil {
@@ -120,11 +121,13 @@ func (m *AliyunModel) TranscribeAudio(name *string, audio []byte, api *APIConfig
 	return &ASRResponse{Text: &text}, nil
 }
 
-func (m *AliyunModel) TranscribeAudioWithSender(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage, send func(*ASRResponse) error) error {
+func (m *AliyunModel) TranscribeAudioWithSender(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage, send func(*ASRResponse) error) error {
+	api = api.withContext(ctx)
+
 	if send == nil {
 		return errors.New("ASR sender required")
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, err := m.funASRRequest(name, audio, local, config, true)
 	if err != nil {

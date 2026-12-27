@@ -41,7 +41,7 @@ func TestUpdateDatasetDocumentParserValidation(t *testing.T) {
 		{"doc", "slides.PPTX", "manual", false}, {"doc", "slides.PPTX", "presentation", true},
 	} {
 		doc := entity.Document{Type: c.typ, Name: &c.name}
-		code, err := service.validateDatasetDocumentUpdate(nil, &doc, &UpdateDatasetDocumentRequest{ParserID: &c.parser}, map[string]bool{"parser_id": true})
+		code, err := service.validateDatasetDocumentUpdate(t.Context(), nil, &doc, &UpdateDatasetDocumentRequest{ParseType: new(1), ParserID: &c.parser}, map[string]bool{"parser_id": true})
 		if (err == nil) != c.valid || (code == common.CodeSuccess) != c.valid {
 			t.Fatalf("unexpected parser validation for %s/%s", c.typ, c.parser)
 		}
@@ -543,7 +543,7 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 	if err := f.DB.Take(&settling, "id=?", "live-native").Error; err != nil || settling.Status != common.IngestionTaskStopping {
 		t.Fatal(settling.Status, err)
 	}
-	if err := coresvc.NewIngestionTaskService().MarkStopped(f.DB, &settling); err != nil {
+	if err := coresvc.NewIngestionTaskService().MarkStopped(t.Context(), f.DB, &settling); err != nil {
 		t.Fatal(err)
 	}
 	if result, code, err := chunks.StopParsing(ctx, actor, kb, stop); err == nil || code != common.CodeDataError || result.Data["error_code"] != "DOC_STOP_PARSING_INVALID_STATE" {
@@ -790,7 +790,7 @@ func TestUpdateDatasetDocumentImmutableZeroValues(t *testing.T) {
 		{10, 100, .5, "chunk_count"}, {0, 100, 0, "token_count"}, {0, 0, .5, "progress"}, {0, 0, 1e-10, "progress"}, {0, 0, 0, ""},
 	} {
 		doc := entity.Document{ChunkNum: tc.chunks, TokenNum: tc.tokens, Progress: tc.progress}
-		code, err := service.validateDatasetDocumentUpdate(nil, &doc, &req, present)
+		code, err := service.validateDatasetDocumentUpdate(t.Context(), nil, &doc, &req, present)
 		if tc.changed == "" {
 			if err != nil || code != common.CodeSuccess {
 				t.Fatal(err, code)
@@ -798,7 +798,7 @@ func TestUpdateDatasetDocumentImmutableZeroValues(t *testing.T) {
 		} else if err == nil || code != common.CodeDataError || err.Error() != fmt.Sprintf("Can't change `%s`.", tc.changed) {
 			t.Fatal(tc, err, code)
 		}
-		if code, err := service.validateDatasetDocumentUpdate(nil, &doc, &UpdateDatasetDocumentRequest{}, present); code != common.CodeSuccess || err != nil {
+		if code, err := service.validateDatasetDocumentUpdate(t.Context(), nil, &doc, &UpdateDatasetDocumentRequest{}, present); code != common.CodeSuccess || err != nil {
 			t.Fatal(err, code)
 		}
 	}

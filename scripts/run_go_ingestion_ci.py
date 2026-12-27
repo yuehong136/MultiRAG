@@ -15,6 +15,8 @@ from urllib.parse import quote
 from resource_journal import Journal
 
 TESTS = {
+    "MULTIRAG_AFTERAAB_M_CONFIG": ("TestBuiltinDefaultHTTPAndSQL", "multirag_go_models_afteraab_m_20261029"),
+    "MULTIRAG_CHAT_AUDIO_CONFIG": ("TestChatAudioLiveHTTPAndSQL", "multirag_chat_audio_ci"),
     "MULTIRAG_AFTER59_G_CHANNEL_CONFIG": ("TestChatChannelDAOOnPythonSchema", "multirag_after59_g_channels"),
     "MULTIRAG_CHANNEL_TEST_CONFIG": ("TestChatChannelServiceOnPythonSchema", "multirag_channel_test_service_ci"),
     "MULTIRAG_GO_EMAIL_MIGRATION_CONFIG": ("TestUserEmailMigration", "multirag_batch_g_migration_ci"),
@@ -22,7 +24,15 @@ TESTS = {
     "MULTIRAG_GO_REGISTRATION_CONFIG": ("TestRegistrationOCRAndTTSDefaults", "multirag_batch_g_media_ci"),
     "MULTIRAG_BATCH_G_CONFIG": ("TestRegistrationCatalogZeroASR", "multirag_batch_g_asr_ci"),
 }
-INGESTION_TESTS = tuple(test for test, _ in TESTS.values())
+# These tests run serially in the DAO package on the same migration database as TestUserEmailMigration.
+MIGRATION_TESTS = (
+    "TestConnectorCursorMigration",
+    "TestConnectorImmediateSchedule",
+    "TestKnowledgebaseNameMigration",
+    "TestTenantLLMPrimaryKeyAndCredentialMigration",
+    "TestTenantLLMStartupMigration",
+)
+INGESTION_TESTS = tuple(test for test, _ in TESTS.values()) + MIGRATION_TESTS
 DOCUMENT_TESTS = ("TestUpdateDatasetDocumentHTTP", "TestGetMCPServerHTTP")
 # These receive the Python Channel schema and a DSN instead of a server configuration.
 CHANNEL_CONFIGS = frozenset({"MULTIRAG_AFTER59_G_CHANNEL_CONFIG", "MULTIRAG_CHANNEL_TEST_CONFIG"})
@@ -74,7 +84,9 @@ def run() -> None:
         for variable, (_, database) in TESTS.items():
             scope.enter_context(owned_database(database, journal))
             config: dict[str, object]
-            if variable in CHANNEL_CONFIGS:
+            if variable == "MULTIRAG_AFTERAAB_M_CONFIG":
+                config = {"host": host, "port": port, "user": user, "password": password, "database": database}
+            elif variable in CHANNEL_CONFIGS:
                 subprocess.run(
                     ["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-d", database, "-f", os.environ["GO_CHANNEL_SCHEMA"]],
                     stdout=subprocess.DEVNULL,

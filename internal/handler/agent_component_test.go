@@ -51,7 +51,7 @@ func componentCtx(t *testing.T, method, path, body string) (*gin.Context, *httpt
 }
 
 // beginCanvas returns a UserCanvas whose DSL has a single Begin
-// component with both an input_form and a params block. Used for
+// component with a configured query input. Used for
 // happy-path tests.
 func beginCanvas() *entity.UserCanvas {
 	return &entity.UserCanvas{
@@ -62,11 +62,11 @@ func beginCanvas() *entity.UserCanvas {
 					"obj": map[string]any{
 						"component_name": "Begin",
 						"params": map[string]any{
-							"mode": "Manual",
+							"mode":   "Manual",
+							"inputs": map[string]any{"query": map[string]any{"type": "string"}},
 						},
-						"input_form": map[string]any{
-							"query": map[string]any{"type": "string"},
-						},
+						"input_form": map[string]any{"stale": "ignored"},
+						"mode":       "stale", "prologue": "stale",
 					},
 				},
 			},
@@ -154,7 +154,7 @@ func TestGetComponentInputForm_NoInputForm(t *testing.T) {
 				"answer": map[string]any{
 					"obj": map[string]any{
 						"component_name": "Answer",
-						// no input_form
+						// no params.inputs
 					},
 				},
 			},
@@ -173,8 +173,8 @@ func TestGetComponentInputForm_NoInputForm(t *testing.T) {
 	if code != 102 {
 		t.Errorf("code = %d, want 102; msg=%q", code, msg)
 	}
-	if !strings.Contains(msg, "no input_form") {
-		t.Errorf("msg = %q, want 'no input_form'", msg)
+	if !strings.Contains(msg, "no params.inputs") {
+		t.Errorf("msg = %q, want 'no params.inputs'", msg)
 	}
 }
 
@@ -320,7 +320,6 @@ func TestDebugComponent_LoaderError_NonNotFound(t *testing.T) {
 func TestGetComponentInputFormDynamicAgent(t *testing.T) {
 	cv := beginCanvas()
 	obj := cv.DSL["components"].(map[string]any)["begin"].(map[string]any)["obj"].(map[string]any)
-	delete(obj, "input_form")
 	obj["component_name"] = "Agent"
 	obj["params"] = map[string]any{"sys_prompt": "{sys.query} {sys.tenant_id}", "user_prompt": "{prev@topic} {sys.query}"}
 	h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
@@ -334,7 +333,12 @@ func TestGetComponentInputFormDynamicAgent(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || env.Code != 0 || len(env.Data) != 2 || env.Data["sys.query"]["type"] != "line" || env.Data["prev@topic"]["name"] != "prev@topic" {
 		t.Fatalf("unexpected form %s err=%v", w.Body.String(), err)
 	}
-	obj["input_form"] = "broken"
+	params := obj["params"].(map[string]any)
+	params["inputs"] = map[string]any{}
+	if form, err := componentInputForm(cv.DSL, "begin"); err != nil || form == nil || len(form) != 0 {
+		t.Fatalf("explicit empty form was replaced: %v %v", form, err)
+	}
+	params["inputs"] = "broken"
 	if _, err := componentInputForm(cv.DSL, "begin"); !errors.Is(err, dsl.ErrMalformedDSL) {
 		t.Fatal(err)
 	}
@@ -412,7 +416,6 @@ func TestGetComponentInputFormToolNodes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cv := beginCanvas()
 			obj := cv.DSL["components"].(map[string]any)["begin"].(map[string]any)["obj"].(map[string]any)
-			delete(obj, "input_form")
 			obj["component_name"] = tc.name
 			obj["params"] = tc.params
 			h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}

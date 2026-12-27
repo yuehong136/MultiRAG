@@ -23,6 +23,8 @@ import (
 	"math"
 	"strings"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	componentpkg "multirag/internal/ingestion/component"
@@ -44,7 +46,7 @@ func (e tokenizerEmbedder) Encode(ctx context.Context, texts []string) ([]compon
 	config := *bound.APIConfig
 	config.Context = ctx
 	bound.APIConfig = &config
-	data, err := bound.Embed(texts)
+	data, err := bound.Embed(ctx, texts)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -66,15 +68,15 @@ func (e tokenizerEmbedder) Encode(ctx context.Context, texts []string) ([]compon
 // newEmbedderResolver only accepts a dataset authorized by lookupDocument.
 // An unbound dataset has no encoder. An explicit embedding request then
 // fails at the tokenizer, before any calls to a tenant default provider.
-func newEmbedderResolver(getEmbeddingModel func(context.Context, *entity.Knowledgebase) (*models.EmbeddingModel, error)) componentpkg.EmbedderResolver {
-	return func(ctx context.Context, kb *entity.Knowledgebase) (componentpkg.Embedder, error) {
+func newEmbedderResolver(getEmbeddingModel func(context.Context, *gorm.DB, *entity.Knowledgebase) (*models.EmbeddingModel, error)) componentpkg.EmbedderResolver {
+	return func(ctx context.Context, db *gorm.DB, kb *entity.Knowledgebase) (componentpkg.Embedder, error) {
 		if kb == nil || kb.ID == "" || kb.TenantID == "" {
 			return nil, errors.New("task dataset embedding unavailable")
 		}
 		if kb.TenantEmbdID == nil && strings.TrimSpace(kb.EmbdID) == "" {
 			return nil, nil
 		}
-		model, err := getEmbeddingModel(ctx, kb)
+		model, err := getEmbeddingModel(ctx, db, kb)
 		if err != nil {
 			return nil, err
 		}
@@ -90,8 +92,8 @@ func init() {
 }
 
 // getEmbeddingDimension encodes a test string to determine vector dimension.
-func getEmbeddingDimension(model *models.EmbeddingModel) (int, error) {
-	embeds, err := model.Embed([]string{"ok"})
+func getEmbeddingDimension(ctx context.Context, model *models.EmbeddingModel) (int, error) {
+	embeds, err := model.Embed(ctx, []string{"ok"})
 	if err != nil {
 		return 0, fmt.Errorf("test encode failed: %w", err)
 	}
@@ -100,14 +102,14 @@ func getEmbeddingDimension(model *models.EmbeddingModel) (int, error) {
 	}
 	return len(embeds[0].Embedding), nil
 }
-func encodeTexts(model *models.EmbeddingModel, texts []string) ([][]float64, int, error) {
+func encodeTexts(ctx context.Context, model *models.EmbeddingModel, texts []string) ([][]float64, int, error) {
 	if model == nil || model.ModelDriver == nil {
 		return nil, 0, fmt.Errorf("embedding model unavailable")
 	}
 	if model.MaxTokens > 0 {
 		texts = TruncateTexts(texts, model.MaxTokens)
 	}
-	embeds, err := model.Embed(texts)
+	embeds, err := model.Embed(ctx, texts)
 	if err != nil {
 		return nil, 0, err
 	}

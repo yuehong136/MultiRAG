@@ -60,7 +60,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 	if db := server.GetConfig().Database; db.Database != "multirag_after4776_g_20261025" || db.Host != "127.0.0.1" {
 		t.Fatal("unowned database")
 	}
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("scratch database initialization failed", err)
 	}
 	pool, err := dao.DB.DB()
@@ -376,7 +376,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 	nativeKey := `{"auth_mode":"access_key_secret","bedrock_ak":"controlled-native","bedrock_sk":"controlled-secret","bedrock_region":"us-east-1"}`
 	count := calls.Load()
 	success("POST", "/api/v1/providers/Bedrock/instances", map[string]any{"instance_name": "native", "api_key": nativeKey})
-	if _, err := svc.GetChatModel("after4776-g-owner-tenant", providers[0].chat+"@native@Bedrock"); err != nil {
+	if _, err := svc.GetChatModel(t.Context(), "after4776-g-owner-tenant", providers[0].chat+"@native@Bedrock"); err != nil {
 		t.Fatal("native Bedrock service admission", err)
 	}
 	if count != calls.Load() {
@@ -386,7 +386,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 	if err := dao.DB.Create(&entity.TenantLLM{TenantID: "after4776-g-owner-tenant", LLMFactory: "Bedrock", LLMName: &legacyName, ModelType: &legacyType, APIKey: &nativeKey, MaxTokens: 8192, Status: "1"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetChatModel("after4776-g-owner-tenant", legacyName+"@Bedrock"); err != nil {
+	if _, err := svc.GetChatModel(t.Context(), "after4776-g-owner-tenant", legacyName+"@Bedrock"); err != nil {
 		t.Fatal("legacy Bedrock regional binding", err)
 	}
 
@@ -400,12 +400,12 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 			t.Run(p.name+"/"+instance, func(t *testing.T) {
 				composite := func(name string) string { return name + "@" + instance + "@" + p.name }
 				if p.name == "Bedrock" {
-					bound, err := svc.GetChatModel("after4776-g-owner-tenant", composite(p.chat))
+					bound, err := svc.GetChatModel(t.Context(), "after4776-g-owner-tenant", composite(p.chat))
 					if err != nil {
 						t.Fatal("bound Bedrock", err)
 					}
 					t.Logf("Bedrock selected region %s", *bound.APIConfig.Region)
-					response, err := bound.Chat("", []map[string]string{{"role": "user", "content": "q"}}, nil)
+					response, err := bound.Chat(t.Context(), "", []map[string]string{{"role": "user", "content": "q"}}, nil)
 					if err != nil || response != "answer-Bedrock-"+instance {
 						t.Fatal("Bedrock real service facade", response, err)
 					}
@@ -424,7 +424,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 					if _, err := svc.ListSupportedModels(t.Context(), "FuturMix", instance, "after4776-g-owner"); err == nil || !strings.Contains(err.Error(), "unsupported") {
 						t.Fatal("dynamic discovery must be explicit unsupported", err)
 					}
-					if _, err := svc.CheckProviderConnection("FuturMix", instance, "after4776-g-owner"); err == nil || !strings.Contains(err.Error(), "unsupported") {
+					if _, _, err := svc.CheckInstanceConnection(t.Context(), "FuturMix", instance, "after4776-g-owner", "", service.CheckConnectionRequest{ConnectionOnly: true}); err == nil || !strings.Contains(err.Error(), "unsupported") {
 						t.Fatal("connection check must be explicit unsupported", err)
 					}
 					if count != calls.Load() {

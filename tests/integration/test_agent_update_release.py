@@ -729,3 +729,43 @@ def test_debug_component_prompt_uses_caller_identity(release_api: dict[str, Any]
     owner = env["owners"][0]
     assert result["data"]["content"] == f"question/{owner}/{owner}"
     assert read_state(env, agent_id) == before
+
+
+def test_agent_title_index_rejects_late_conflict_without_a_draft(release_api: dict[str, Any]) -> None:
+    env = release_api
+    url = f"{env['base']}/api/v1/agents"
+    client = env["client"]
+
+    def create(title: str) -> str:
+        response = client.post(url, json={"title": title, "dsl": message_dsl("original")}, timeout=30)
+        assert response.json()["retcode"] == 0, response.text
+        return response.json()["data"]["id"]
+
+    create("FAQ")
+    agent_id = create("before")
+    before = read_state(env, agent_id)
+    replica_key = f"canvas:replica:{agent_id}:{env['owners'][0]}:{env['owners'][0]}"
+    replica = REDIS_CONN.get(replica_key)
+
+    # Change the committed name after application preflight, exercising the
+    # actual unique violation instead of mocking the SQL driver exception.
+    identifier = f"title_race_{uuid4().hex}"
+    with env["engine"].begin() as conn:
+        conn.execute(
+            sa.text(f"""CREATE FUNCTION usr_ai.{identifier}() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN IF NEW.title = 'late' THEN NEW.title := 'FAQ'; END IF; RETURN NEW; END $$""")
+        )
+        conn.execute(sa.text(f"CREATE TRIGGER {identifier} BEFORE INSERT OR UPDATE ON usr_ai.t_ai_user_canvases FOR EACH ROW EXECUTE FUNCTION usr_ai.{identifier}()"))
+    try:
+        payload = {"title": "late", "dsl": message_dsl("discard"), "release": True}
+        for response in (client.post(url, json=payload, timeout=30), client.put(f"{url}/{agent_id}", json=payload, timeout=30)):
+            assert response.status_code == 200 and response.json()["retcode"] == 102, response.text
+            assert response.json()["retmsg"] == "late already exists."
+        assert read_state(env, agent_id) == before
+        assert REDIS_CONN.get(replica_key) == replica
+        with Session(env["engine"]) as db:
+            assert sorted(db.scalars(sa.select(UserCanvas.title).where(UserCanvas.user_id == env["owners"][0]))) == ["FAQ", "before"]
+    finally:
+        with env["engine"].begin() as conn:
+            conn.execute(sa.text(f"DROP TRIGGER {identifier} ON usr_ai.t_ai_user_canvases"))
+            conn.execute(sa.text(f"DROP FUNCTION usr_ai.{identifier}()"))

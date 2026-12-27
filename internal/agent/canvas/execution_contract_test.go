@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cloudwego/eino/compose"
+	"gorm.io/gorm"
 	"multirag/internal/agent/runtime"
 )
 
@@ -38,7 +39,7 @@ func (s *memoryCheckpoints) Delete(_ context.Context, id string) error {
 
 type componentFunc func(context.Context, map[string]any) (map[string]any, error)
 
-func (f componentFunc) Invoke(ctx context.Context, input map[string]any) (map[string]any, error) {
+func (f componentFunc) Invoke(ctx context.Context, _ *gorm.DB, input map[string]any) (map[string]any, error) {
 	return f(ctx, input)
 }
 

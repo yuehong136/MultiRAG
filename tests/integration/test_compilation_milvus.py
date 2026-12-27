@@ -105,6 +105,8 @@ async def test_structural_dedup_uses_native_similarity_and_template_scope(compil
         assert await dedup({**doc, "id": "near", "source_chunk_ids": ["c2"], "q_2_vec": [0.999, 0.001]}) == "updated"
         judge.assert_awaited_once()
         assert stage.rows["first"]["source_chunk_ids"] == ["c1", "c2"]
+        assert stage.rows["first"]["name_kwd"] == "one"
+        assert stage.rows["first"]["mention_count_int"] == 1
         assert {key for key, row in stage.rows.items() if row["knowledge_graph_kwd"] == "entity"} == {"first", "other", "far"}
         assert {row["compilation_template_ids"][0] for row in stage.rows.values() if row["knowledge_graph_kwd"] == "graph"} == {"t1", "t2"}
     assert env["reader"].query(env["collection"], filter=f'kb_id == "{kb}"', output_fields=["count(*)"], consistency_level="Strong")[0]["count(*)"] == 1
@@ -261,3 +263,21 @@ def test_search_stages_vector_heads_and_reclaims_expired_snapshots(compiled: tup
         assert read() == [] and heads() == []
         assert removed[-1] == [new["pk"]]
     assert not heads()
+
+
+def test_entity_and_relation_search_keys_survive_physical_roundtrip(compiled: tuple[CompilationIndex, dict[str, Any]]) -> None:
+    index, env = compiled
+    doc = env["doc"]
+    rows = [
+        structure._structure_row({"name": "A", "mention_count": 4}, "list", doc, ["one"], [1.0, 0.0], "entity", compilation_template_id="first"),
+        structure._structure_row({"source": "A", "target": "B"}, "list", doc, ["two"], [0.0, 1.0], "relation", compilation_template_id="second"),
+    ]
+    manifests = index.write(rows)
+    try:
+        entity, relation = manifests
+        assert (entity["name_kwd"], entity["mention_count_int"], entity["compilation_template_ids"]) == ("a", 4, ["first"])
+        assert (relation["from_entity_kwd"], relation["to_entity_kwd"], relation["compilation_template_ids"]) == ("A", "B", ["second"])
+        for actual, source in zip(index.read(manifests), rows, strict=True):
+            assert source.items() <= actual.items()
+    finally:
+        index.remove_verified(manifests)

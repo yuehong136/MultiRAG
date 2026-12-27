@@ -232,12 +232,15 @@ class Recognizer:
         return max_overlapped_i
 
     @staticmethod
-    def find_horizontally_tightest_fit(box, boxes):
+    def find_horizontally_tightest_fit(box: dict[str, Any], boxes: list[dict[str, Any]]) -> int | None:
         if not boxes:
             return
         min_dis, min_i = 1000000, None
         for i, b in enumerate(boxes):
             if box.get("layoutno", "0") != b.get("layoutno", "0"):
+                continue
+            # Table IDs repeat across pages, but the vertical coordinates are cumulative.
+            if min(box["bottom"], b["bottom"]) <= max(box["top"], b["top"]):
                 continue
             dis = min(abs(box["x0"] - b["x0"]), abs(box["x1"] - b["x1"]), abs(box["x0"] + box["x1"] - b["x1"] - b["x0"]) / 2)
             if dis < min_dis:

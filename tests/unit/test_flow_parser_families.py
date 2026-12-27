@@ -52,3 +52,29 @@ def test_invalid_parser_families_rejected(conf: dict[str, Any]) -> None:
 def test_spreadsheet_tsv_default_and_explicit_suffix() -> None:
     assert "tsv" in ParserParam().setups["spreadsheet"]["suffix"]
     assert ParserParam().update({"spreadsheet": {"suffix": ["xlsx"]}}).setups["spreadsheet"]["suffix"] == ["xlsx"]
+
+
+@pytest.mark.parametrize("method", ["DeepDoc", "PLAIN_TEXT", "Plain Text", "MinerU", "Docling", "OpenDataLoader", "tcadp", "TCADP Parser", "PaddleOCR", "SoMark"])
+def test_named_pdf_and_image_ocr_do_not_need_vision_language(method: str) -> None:
+    param = ParserParam().update({"pdf": {"parse_method": method, "lang": ""}, "image": {"parse_method": "ocr", "lang": ""}})
+    param.check()
+    ParserParam().update(param.as_dict()).check()
+
+
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        ({"pdf": {"parse_method": ""}}, "Parse method"),
+        ({"pdf": {"parse_method": 42}}, "Parse method"),
+        ({"pdf": {"layout_recognizer": True}}, "Parse method"),
+        ({"pdf": {"parse_method": "private-model", "lang": "  "}}, "PDF VLM language"),
+        ({"setups": {"pdf": {"layout_recognizer": "private-model", "lang": ""}}}, "PDF VLM language"),
+        ({"pdf": {"parse_method": "private-model", "lang": {"value": "en"}}}, "PDF VLM language"),
+        ({"image": {"parse_method": "private-model", "lang": " "}}, "Image VLM language"),
+        ({"image": {"parse_method": "private-model", "lang": 1}}, "Image VLM language"),
+    ],
+)
+def test_merged_parser_settings_reject_invalid_methods_and_languages(config: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValueError, match=message) as exc_info:
+        ParserParam().update(config).check()
+    assert "private-model" not in str(exc_info.value)

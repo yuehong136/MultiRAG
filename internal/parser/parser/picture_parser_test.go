@@ -68,7 +68,7 @@ func TestPictureParser_ConfigureFromSetup(t *testing.T) {
 func TestPictureParser_ParseWithResult_NilSetup(t *testing.T) {
 	p := NewPictureParser()
 	p.ConfigureFromSetup(nil)
-	res := p.ParseWithResult("photo.png", []byte("\x89PNG"))
+	res := p.ParseWithResult(t.Context(), "photo.png", []byte("\x89PNG"))
 	if res.Err != nil {
 		t.Errorf("unexpected error for nil setup: %v", res.Err)
 	}
@@ -86,7 +86,7 @@ func TestPictureParser_ParseWithResult_ValidExtensions(t *testing.T) {
 	p := NewPictureParser()
 	for _, ext := range exts {
 		fn := "img." + ext
-		res := p.ParseWithResult(fn, []byte{1, 2, 3})
+		res := p.ParseWithResult(t.Context(), fn, []byte{1, 2, 3})
 		if res.Err != nil {
 			t.Errorf("unexpected error for .%s: %v", ext, res.Err)
 		}
@@ -98,7 +98,7 @@ func TestPictureParser_ParseWithResult_ValidExtensions(t *testing.T) {
 
 func TestPictureParser_ParseWithResult_InvalidExtension(t *testing.T) {
 	p := NewPictureParser()
-	res := p.ParseWithResult("sound.mp3", []byte{1})
+	res := p.ParseWithResult(t.Context(), "sound.mp3", []byte{1})
 	if res.Err == nil {
 		t.Error("expected error for .mp3, got nil")
 	}
@@ -109,7 +109,7 @@ func TestPictureParser_ParseWithResult_InvalidExtension(t *testing.T) {
 
 func TestPictureParser_ParseWithResult_VideoExtension(t *testing.T) {
 	p := NewPictureParser()
-	res := p.ParseWithResult("video.mp4", []byte{1})
+	res := p.ParseWithResult(t.Context(), "video.mp4", []byte{1})
 	if res.Err == nil {
 		t.Error("expected error for video .mp4, got nil")
 	}
@@ -123,7 +123,7 @@ func TestPictureParser_ParseWithResult_OutputFormat(t *testing.T) {
 	p.ConfigureFromSetup(map[string]any{
 		"output_format": "json",
 	})
-	res := p.ParseWithResult("photo.jpg", []byte{1, 2, 3})
+	res := p.ParseWithResult(t.Context(), "photo.jpg", []byte{1, 2, 3})
 	if res.Err != nil {
 		t.Fatalf("unexpected error: %v", res.Err)
 	}

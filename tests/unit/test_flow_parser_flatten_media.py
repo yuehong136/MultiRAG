@@ -1,7 +1,10 @@
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from PIL import Image
 
 from core.flow.parser.parser import Parser, ParserParam
 
@@ -111,3 +114,63 @@ def test_markdown_flatten_media_to_text_marks_tables_as_text(monkeypatch: pytest
 
     assert captured == []
     assert {item["doc_type_kwd"] for item in parser.output("json")} == {"text"}
+
+
+def test_media_vision_refuses_fallback_and_skips_empty_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.flow.parser import utils
+
+    choose = Mock(side_effect=ValueError("denied"))
+    default = Mock(return_value="default")
+    bundle = Mock(return_value="vision")
+    describe = Mock(return_value=Mock(return_value=[(("image", "caption"), [])]))
+    monkeypatch.setattr(utils, "db_connection", lambda: nullcontext("session"))
+    monkeypatch.setattr(utils, "get_model_config_by_type_and_name", choose)
+    monkeypatch.setattr(utils, "get_tenant_default_model_by_type", default)
+    monkeypatch.setattr(utils, "LLMBundle", bundle)
+    monkeypatch.setattr(utils, "VisionFigureParser", describe)
+    rows: list[dict[str, Any]] = [
+        {"doc_type_kwd": "text", "image": "skip", "text": "body"},
+        {"doc_type_kwd": "image", "image": " ", "text": "blank"},
+        {"doc_type_kwd": "table", "image": "b25l", "text": "cells"},
+    ]
+    for config in (None, {"llm_id": "missing"}):
+        utils.enhance_media_sections_with_vision(rows[:2], "tenant", config)
+    utils.enhance_media_sections_with_vision(rows, "tenant", {"enabled": False})
+    choose.assert_not_called()
+    default.assert_not_called()
+    utils.enhance_media_sections_with_vision(rows, "tenant", {"llm_id": "missing"})
+    choose.assert_called_once()
+    default.assert_not_called()
+    bundle.assert_not_called()
+    describe.assert_not_called()
+    utils.enhance_media_sections_with_vision(rows, "tenant")
+    default.assert_called_once()
+    describe.assert_called_once()
+    assert [row["text"] for row in rows] == ["body", "blank", "cells\ncaption"]
+    choose.side_effect = None
+    choose.return_value = "specific"
+    describe.side_effect = RuntimeError("unavailable")
+    utils.enhance_media_sections_with_vision(rows, "tenant", {"llm_id": "selected"})
+    bundle.assert_called_with("session", "tenant", "specific")
+    default.assert_called_once()
+    assert rows[2]["text"] == "cells\ncaption"
+
+
+def test_pdf_markdown_does_not_send_figures_to_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    import core.flow.parser.parser as module
+
+    class FakePDF:
+        def __init__(self, **_kwargs: Any) -> None:
+            self.outlines: list[Any] = []
+
+        def parse_into_bboxes(self, *_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+            return [{"text": "caption", "layout_type": "figure", "image": Image.new("RGB", (2, 2))}]
+
+    monkeypatch.setattr(module, "RAGFlowPdfParser", FakePDF)
+    request = Mock()
+    monkeypatch.setattr(module, "enhance_media_sections_with_vision", request)
+    parser = _make_parser("pdf")
+    parser._param.setups["pdf"].update({"output_format": "markdown", "flatten_media_to_text": False})
+    parser._pdf("sample.pdf", b"pdf")
+    request.assert_not_called()
+    assert "![Image](" in parser.output("markdown")

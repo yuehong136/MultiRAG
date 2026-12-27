@@ -63,3 +63,100 @@ async def test_failed_generation_does_not_mutate_upstream_chunks(monkeypatch: py
 def test_auto_counts_are_nonnegative_integers(value: Any) -> None:
     with pytest.raises(ValueError, match="auto_questions"):
         node(auto_questions=value)
+
+
+async def test_weighted_text_is_used_before_text_by_both_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = AsyncMock(side_effect=["topic", "summary"])
+    model = SimpleNamespace(max_length=2048, async_chat=calls)
+    monkeypatch.setattr(extractor.Extractor, "_load_chat_model", lambda *_: (model, None))
+    original = [{"content_with_weight": "canonical $1", "text": "wrong"}]
+    component = node(auto_keywords=1, field_name="summary")
+    component._canvas.globals["sys.query"] = original
+    result = await component.invoke(chunks=original)
+    assert result["chunks"][0]["summary"] == "summary"
+    assert len(original[0]) == 2 and len(calls.await_args_list) == 2
+    for call in calls.await_args_list:
+        assert "canonical $1" in str(call.args[:2]) and "wrong" not in str(call.args[:2])
+
+
+def test_pipeline_globals_are_per_run_and_not_supplied_by_dsl() -> None:
+    source = {"globals": {"sys.chat_template_kwargs": {"ignored": True}}, "components": {}}
+    first = Pipeline(source, tenant_id="owner")
+    second = Pipeline(source, tenant_id="other")
+    try:
+        assert first.globals == second.globals == {}
+        first.globals["sys.chat_template_kwargs"] = {"custom": True}
+        assert not second.globals and "ignored" in source["globals"]["sys.chat_template_kwargs"]
+    finally:
+        first._thread_pool.shutdown(wait=True)
+        second._thread_pool.shutdown(wait=True)
+
+
+@pytest.mark.parametrize(
+    ("settings", "system", "messages"),
+    [
+        ({"system_prompt": "long", "sys_prompt": "short", "prompts": [{"content": "first"}]}, "long", [{"role": "user", "content": "first"}]),
+        ({"sys_prompt": "short", "prompts": "plain"}, "short", [{"role": "user", "content": "plain"}]),
+        ({"system_prompt": "", "sys_prompt": "stale", "prompt": "only", "prompts": "ignored"}, "", [{"role": "user", "content": "only"}]),
+        ({"prompts": [{"role": "assistant", "content": "hello"}, {"role": "user", "content": "help"}]}, "", [{"role": "assistant", "content": "hello"}, {"role": "user", "content": "help"}]),
+    ],
+)
+async def test_extractor_saved_and_runtime_prompt_aliases(monkeypatch: pytest.MonkeyPatch, settings: dict[str, Any], system: str, messages: list[dict[str, str]]) -> None:
+    calls = AsyncMock(return_value="result")
+    model = SimpleNamespace(max_length=2048, async_chat=calls)
+    monkeypatch.setattr(extractor.Extractor, "_load_chat_model", lambda _: (model, None))
+    original = deepcopy(settings)
+    component = node(field_name="summary", **settings)
+    try:
+        await component._invoke(chunks=[], prompt="dynamic", sys_prompt="dynamic system")
+        assert calls.await_args.args[:2] == ("dynamic system", [{"role": "user", "content": "dynamic"}])
+        await component._invoke(chunks=[{"text": "body {Other:input@chunks}"}], prompt="read {chunks}", system_prompt="preferred", sys_prompt="ignored")
+        assert calls.await_args.args[:2] == ("preferred", [{"role": "user", "content": "read body {Other:input@chunks}"}])
+        await component._invoke(chunks=[])
+        assert calls.await_args.args[:2] == (system, messages)
+        assert settings == original
+    finally:
+        component._canvas._thread_pool.shutdown(wait=True)
+
+
+async def test_parallel_enrichment_waits_for_both_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    ready = asyncio.Event()
+    seen: list[str] = []
+
+    async def respond(prompt: str, _: Any, config: dict[str, Any], **kwargs: Any) -> str:
+        assert config == {"temperature": 0.2}
+        seen.append(prompt)
+        if len(seen) == 2:
+            ready.set()
+        await asyncio.wait_for(ready.wait(), 2)
+        return "topic" if "keywords" in prompt else "Question?"
+
+    monkeypatch.setattr(extractor.Extractor, "_load_chat_model", lambda _: (SimpleNamespace(max_length=2048, async_chat=respond), None))
+    c = node(auto_keywords=1, auto_questions=1)
+    try:
+        out = await c.invoke(chunks=[{"text": "test"}])
+        assert "_ERROR" not in out and len(seen) == 2
+        assert out["chunks"][0]["important_kwd"] == ["topic"]
+        assert out["chunks"][0]["question_kwd"] == ["Question?"]
+    finally:
+        c._canvas._thread_pool.shutdown(wait=True)
+
+
+async def test_each_extractor_prompt_renders_once_and_preserves_literal_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = AsyncMock(side_effect=['<think>a</think>hidden\n<think>b</think>{"keep":"</think>"}', "value<think>private</think> suffix", "<think>unclosed"])
+    model = SimpleNamespace(max_length=2048, async_chat=calls)
+    monkeypatch.setattr(extractor.Extractor, "_load_chat_model", lambda _: (model, None))
+    c = node(field_name="answer", system_prompt="read {text}/{rank}", prompt="topic {title} {extra} {unknown}")
+    original = [{"content_with_weight": "hello {title}", "title": "{rank}", "rank": 3, "extra": {"b": True}}, {"text": "two", "rank": 0, "title": "second"}]
+    try:
+        out = await c.invoke(chunks=original)
+        assert calls.await_args_list[0].args[:2] == ("read hello {title}/3", [{"role": "user", "content": 'topic {rank} {"b":true} {unknown}'}])
+        assert calls.await_args_list[1].args[:2] == ("read two/0", [{"role": "user", "content": "topic second {extra} {unknown}"}])
+        assert [x["answer"] for x in out["chunks"]] == ['{"keep":"</think>"}', "value suffix"]
+        assert all("answer" not in row for row in original)
+        await c._invoke(chunks=[], prompt="empty {text} {chunks}")
+        assert calls.await_args.args[1] == [{"role": "user", "content": "empty  "}]
+    finally:
+        c._canvas._thread_pool.shutdown(wait=True)

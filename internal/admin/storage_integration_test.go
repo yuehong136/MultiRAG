@@ -3,6 +3,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -11,11 +12,16 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7/pkg/credentials"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"multirag/internal/cli"
@@ -26,6 +32,7 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/server"
 	"multirag/internal/storage"
+	"multirag/internal/testsupport/scratch"
 	"multirag/internal/utility"
 )
 
@@ -185,5 +192,199 @@ func TestAdminStorageCommands(t *testing.T) {
 		if _, err := invoke(sql); err == nil {
 			t.Error("closed resource reported healthy", sql)
 		}
+	}
+}
+
+// The MinIO scratch bucket serves the AWS S3 protocol. The inactive MinIO
+// service uses a different endpoint to catch accidental probes or fallback.
+func TestAdminS3InventoryScratch(t *testing.T) {
+	f := scratch.New(t)
+	previous := dao.DB
+	dao.DB = f.DB
+	t.Cleanup(func() { dao.DB = previous })
+	if err := f.DB.AutoMigrate(&entity.User{}); err != nil {
+		t.Fatal(err)
+	}
+	active, access := "1", "active"
+	for _, admin := range []bool{true, false} {
+		id := strconv.FormatBool(admin)
+		if err := f.DB.Create(&entity.User{ID: id, Nickname: id, Email: id + "@example.invalid", Status: &active, AccessToken: &access, IsSuperuser: &admin}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Store.Put("private", "canary", []byte("stable")); err != nil {
+		t.Fatal(err)
+	}
+	before := f.ObjectKeys(t)
+	if len(before) != 1 {
+		t.Fatal("scratch snapshot not isolated")
+	}
+	var inactive atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		inactive.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer other.Close()
+	t.Setenv("STORAGE_IMPL", "AWS_S3")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_ENDPOINT_URL", "")
+	t.Setenv("AWS_ENDPOINT_URL_S3", "")
+	address := "http://" + f.Config.MinIO.Host
+	if f.Config.MinIO.Secure {
+		address = "https://" + f.Config.MinIO.Host
+	}
+	conf, err := json.Marshal(map[string]any{
+		"multirag": map[string]any{"secret_key": strings.Repeat("t", 44)},
+		"minio":    map[string]any{"host": strings.TrimPrefix(other.URL, "http://")},
+		"s3": map[string]any{
+			"region_name": "us-east-1", "endpoint_url": address, "addressing_style": "path",
+			"bucket": f.Bucket, "access_key": f.Config.MinIO.User, "secret_key": f.Config.MinIO.Password,
+		},
+	})
+	path := filepath.Join(t.TempDir(), "private.json")
+	if err != nil || os.WriteFile(path, conf, 0600) != nil {
+		t.Fatal("scratch configuration")
+	}
+	if err := server.Init(path); err != nil {
+		t.Fatal("server configuration failed")
+	}
+	if err := server.InitVariables(nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg := server.GetConfig().StorageEngine.S3
+	if cfg == nil || cfg.EndpointURL != address || cfg.Bucket != f.Bucket || server.GetConfig().StorageEngine.Type != server.StorageS3 {
+		t.Fatal("active S3 settings mismatch")
+	}
+	store, err := storage.NewS3Storage(cfg)
+	if err != nil {
+		t.Fatal("create S3 storage")
+	}
+	factory := storage.GetStorageFactory()
+	old := factory.GetStorage()
+	factory.SetStorage(store)
+	t.Cleanup(func() { factory.SetStorage(old); _ = store.Close() })
+	for _, tc := range []struct {
+		bucket string
+		ok     bool
+	}{{f.Bucket, true}, {"", true}, {f.Bucket + "-missing", false}} {
+		copyCfg := *cfg
+		copyCfg.Bucket = tc.bucket
+		probe, err := storage.NewS3Storage(&copyCfg)
+		if err != nil {
+			t.Fatal("create S3 probe")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		ok := probe.Probe(ctx)
+		cancel()
+		_ = probe.Close()
+		if ok != tc.ok {
+			t.Fatal("S3 read probe mismatch")
+		}
+	}
+	raw, err := minio.New(f.Config.MinIO.Host, &minio.Options{Creds: credentials.NewStaticV4(f.Config.MinIO.User, f.Config.MinIO.Password, ""), Secure: f.Config.MinIO.Secure})
+	if err != nil {
+		t.Fatal("readback client")
+	}
+	if exists, err := raw.BucketExists(t.Context(), f.Bucket+"-missing"); err != nil || exists {
+		t.Fatal("probe created an absent bucket")
+	}
+	r := gin.New()
+	NewRouter(NewHandler(NewService())).Setup(r)
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+	addr, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(addr.Port())
+	client, err := cli.NewCLIWithArgs(&cli.ConnectionArgs{AdminMode: true, Host: addr.Hostname(), Port: port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Cleanup()
+	for _, actor := range []string{"", "false", "true"} {
+		token := ""
+		if actor != "" {
+			token, err = utility.SignUserJWT(actor, server.GetSecretKey())
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		client.AdminServerClient.LoginToken = token
+		for _, route := range []string{"services", "service_types/file_store", "services/0", "services/9999"} {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/"+route, nil)
+			req.Header.Set("Authorization", token)
+			out := httptest.NewRecorder()
+			r.ServeHTTP(out, req)
+			want := map[string]int{"": 401, "false": 403, "true": 200}[actor]
+			if want == 200 && route == "services/9999" {
+				want = 404
+			}
+			if out.Code != want {
+				t.Fatalf("%s actor=%q HTTP %d", route, actor, out.Code)
+			}
+			body := out.Body.String()
+			if strings.Contains(body, f.Bucket) || strings.Contains(body, f.Config.MinIO.Password) || strings.Contains(body, "minio") {
+				t.Fatal("private inventory leaked")
+			}
+			if want != 200 {
+				continue
+			}
+			if !strings.Contains(body, "\"s3\"") || !strings.Contains(body, "\"alive\"") {
+				t.Fatalf("unexpected active service on %s", route)
+			}
+			if !strings.Contains(body, "\"id\":0") {
+				t.Fatal("missing public ID")
+			}
+		}
+		for _, statement := range []string{"LIST SERVICES;", "SHOW SERVICE 0;"} {
+			cmd, err := cli.NewParser(statement).Parse(true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := client.ExecuteCommand(cmd)
+			if actor != "true" {
+				if err == nil {
+					t.Fatal("unauthorized CLI access")
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatal("admin command failed", statement, err)
+			}
+			data, err := json.Marshal(result)
+			if err != nil || !strings.Contains(string(data), "s3") || !strings.Contains(string(data), "alive") || strings.Contains(string(data), f.Bucket) {
+				t.Fatalf("incorrect CLI receipt for %q", statement)
+			}
+		}
+	}
+	if inactive.Load() != 0 {
+		t.Fatal("inactive MinIO was probed")
+	}
+	f.ReadObject(t, "private", "canary", []byte("stable"))
+	if !slices.Equal(before, f.ObjectKeys(t)) {
+		t.Fatal("monitoring mutated objects")
+	}
+}
+
+func TestS3ProbeUsesHeadAndStopsOnCancellation(t *testing.T) {
+	var calls atomic.Int32
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodHead || r.URL.Path != "/restricted" {
+			t.Error("expected only a bucket HEAD")
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer endpoint.Close()
+	store, err := storage.NewS3Storage(&server.S3Config{AccessKey: "test", SecretKey: "test", Region: "us-east-1", EndpointURL: endpoint.URL, AddressingStyle: "path", Bucket: "restricted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if store.Probe(ctx) || calls.Load() != 0 {
+		t.Fatal("cancelled probe was sent")
+	}
+	if store.Probe(t.Context()) || calls.Load() != 1 {
+		t.Fatalf("transient response retried or accepted, calls=%d", calls.Load())
 	}
 }

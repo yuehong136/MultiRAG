@@ -143,9 +143,7 @@ async def test_model_pool_prioritizes_publication_and_releases_canceled_tickets(
 
 def _row(name: str, *, relation: str | None = None, vector: list[float] | None = None, template: str = "temp") -> dict[str, Any]:
     item = {"name": name} if relation is None else {"source": name, "target": relation}
-    return structure._struct_to_es_doc(
-        item, "hypergraph", "doc", [name + (relation or "")], vector or [1.0, 0.0], "relation" if relation else "entity", "source", "target", template, "knowledge_graph"
-    )
+    return structure._structure_row(item, "hypergraph", "doc", [name + (relation or "")], vector or [1.0, 0.0], "relation" if relation else "entity", "source", "target", template, "knowledge_graph")
 
 
 class _Vectors:
@@ -294,7 +292,15 @@ async def test_oversized_decision_does_not_truncate_or_remove_candidates(monkeyp
 
 @pytest.mark.parametrize(
     ("raw", "normalized"),
-    [("pageindex", "pageindex"), ("page_index", "page_index"), (" Page-Index ", "page_index"), (" KNOWLEDGE-GRAPH ", "knowledge_graph"), ("timeline", "timeline"), (" list ", "list")],
+    [
+        ("pageindex", "pageindex"),
+        ("page_index", "page_index"),
+        (" Page-Index ", "page_index"),
+        (" KNOWLEDGE-GRAPH ", "hypergraph"),
+        ("graph", "hypergraph"),
+        ("timeline", "timeline"),
+        (" list ", "list"),
+    ],
 )
 def test_template_kind_is_not_an_alias_for_timeline(raw: str, normalized: str) -> None:
     assert structure._struct_infer_type({"kind": raw}) == normalized
@@ -353,3 +359,143 @@ async def test_timeline_cleanup_uses_edges_beyond_the_first_page_and_rejects_par
                 await structure.cleanup_timeline_isolated_entities("tenant", "kb", "doc", "temp")
         assert await structure.cleanup_timeline_isolated_entities("tenant", "kb", "doc", "temp") == 999
         assert set(store.rows) == {rows[0]["id"], rows[-1]["id"], edge["id"], structure._struct_graph_row_id("doc", "timeline", "temp")}
+
+
+async def test_navigation_without_a_vector_and_stable_page_order() -> None:
+    store = CompilationStore("t", "kb", [], [])
+    with store.activate():
+        for key, value in (("a", []), ("b", np.array([])), ("c", [0.0, 0.0])):
+            embed = SimpleNamespace(encode=lambda *_args, v=value: ([v], 0))
+            await dataset_nav.upsert_dataset_nav_doc("t", "kb", key, "Grounded title", embed, object())
+        assert all(not any(name.startswith("q_") for name in row) for row in store.rows.values())
+        assert len(store.rows) == 6
+    assert not structure._struct_graph_relation({"source": "-1", "target": "A"})
+    assert not structure._struct_graph_entity({"name": " -1 "})
+    index = {
+        "entities": [
+            {"name": "old"},
+            {"name": "second", "source_chunk_ids": ["y"]},
+            {"name": "first", "source_chunk_ids": ["y", "x"]},
+            {"name": "other", "source_chunk_ids": ["z"]},
+            {"name": "first-part", "source_chunk_ids": ["x"]},
+        ]
+    }
+    structure.order_page_index(index, ["x", "y", "x"])
+    assert [row["name"] for row in index["entities"]] == ["first", "first-part", "second", "old", "other"]
+    assert dataset_nav.page_index_summary(index) == "first\nfirst-part\nsecond\nold\nother"
+    assert structure._struct_infer_type({"compile_type": "graph", "kind": "timeline"}) == "hypergraph"
+    assert structure._struct_infer_type({"kind": "timeline"}) == "timeline"
+
+
+async def test_navigation_search_uses_the_current_embedding_dimension(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from common.doc_store.doc_store_base import MatchDenseExpr, OrderByExpr
+
+    for dim in (2, 5):
+        store = CompilationStore("tenant", "kb", [], [])
+        search = Mock(wraps=store.search)
+        monkeypatch.setattr(store, "search", search)
+        with store.activate():
+            assert await dataset_nav._find_best_cluster("tenant", "kb", [], 0) == (None, None, 0.0)
+            search.assert_not_called()
+            vector = [float(i + 1) for i in range(dim)]
+            model = SimpleNamespace(encode=lambda *_args, v=vector: ([v], 0))
+            await dataset_nav.upsert_dataset_nav_doc("tenant", "kb", "doc", "Source", model, object())
+            args = search.call_args.args
+            (match,) = args[3]
+            assert isinstance(match, MatchDenseExpr)
+            assert (match.vector_column_name, match.embedding_data, match.embedding_data_type, match.distance_type, match.topn) == (f"q_{dim}_vec", vector, "float", "cosine", 1)
+            assert isinstance(args[4], OrderByExpr) and args[5:] == (0, 1, "kb", ["kb"])
+            assert args[2]["type_kwd"] == "nav_cluster"
+            original = dict(store.rows)
+            with pytest.raises(ValueError, match="Invalid navigation embedding"):
+                await dataset_nav.upsert_dataset_nav_doc("tenant", "kb", "other", "Bad", SimpleNamespace(encode=lambda *_: ([[float("nan")]], 0)), object())
+            assert store.rows == original
+
+
+async def test_navigation_ranks_only_immediate_children_and_rejects_parent_cycles() -> None:
+    vector = [1.0, 0.0]
+    root = dataset_nav._make_nav_cluster_row("kb", "branch", "chosen", "root", 0, ["doc"], [0.8, 0.6])
+    child = dataset_nav._make_nav_cluster_row("kb", "second", "chosen child", "branch", 1, ["doc"], [0.9, 0.1])
+    leaf = dataset_nav._make_nav_doc_row("kb", "doc", "text", "second", 2, vector)
+    sibling = dataset_nav._make_nav_cluster_row("kb", "sibling", "other", "root", 0, [], [0.0, 1.0])
+    # A global top-1 would incorrectly pick this perfect match below a different parent.
+    other = dataset_nav._make_nav_cluster_row("kb", "hidden", "other child", "sibling", 1, [], vector)
+    store = CompilationStore("tenant", "kb", [], [other, sibling, leaf, child, root])
+    with store.activate():
+        assert (await dataset_nav._find_best_cluster("tenant", "kb", vector, 2))[:2] == ("second", "branch")
+        root["parent_kwd"] = "second"
+        original = dict(store.rows)
+        with pytest.raises(ValueError, match="Cycle"):
+            await dataset_nav.remove_dataset_nav_doc("tenant", "kb", "doc", object(), object())
+        assert store.rows == original
+
+
+async def test_page_index_marks_each_source_and_filters_references_before_embedding(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services.compilation_template_group_service import builtin_templates
+
+    config = next(t["config"] for t in builtin_templates() if t["id"] == "page_index")
+    assert [f["type"] for f in config["entity"]["fields"]] == ["title", "fact", "conclusion"]
+    nodes = [
+        {"name": "Visits", "type": "title", "source_chunk_ids": "c1"},
+        {"name": "130 people", "type": "fact", "source_chunk_ids": [" c1 ", "foreign", "c1"]},
+        {"name": "Growth", "type": "conclusion", "source_chunk_ids": ["c3"]},
+    ]
+    edges = [
+        {"source": "Visits", "target": "130 people", "type": "include", "source_chunk_ids": ["c1", "c1"]},
+        {"source": "Visits", "target": "Growth", "type": "include", "source_chunk_ids": ["c3", "foreign", "c1"]},
+    ]
+    reply = AsyncMock(side_effect=[{"items": nodes}, {"items": edges}])
+    monkeypatch.setattr(structure, "gen_json", reply)
+    chunks = [{"id": f"c{i}", "text": value} for i, value in enumerate(["Visits: 130 people", "Caption", "Growth", "   "], start=1)]
+    rows = await structure.compile_structure_from_text(chunks, config, SimpleNamespace(), _Vectors(), "doc", compilation_template_id="contents")
+    assert reply.await_count == 2
+    for call in reply.await_args_list:
+        assert "source_chunk_ids" in call.args[0]
+        assert "[CHUNK_ID: c4]" not in call.args[1]
+        assert all(f"[CHUNK_ID: {c['id']}]\n{c['text']}\n[END_CHUNK]" in call.args[1] for c in chunks[:3])
+    assert "## Known Entities:\n- Visits\n- 130 people\n- Growth" in reply.await_args_list[-1].args[0]
+    assert [r["source_chunk_ids"] for r in rows] == [["c1"], ["c1"], ["c3"], ["c1"], ["c3", "c1"]]
+    assert all("foreign" not in str(r) and "source_chunk_ids" not in json.loads(r["content_with_weight"]) for r in rows)
+    assert all(r["compilation_template_ids"] == ["contents"] for r in rows)
+    assert [(r["from_entity_kwd"], r["to_entity_kwd"]) for r in rows[3:]] == [("Visits", "130 people"), ("Visits", "Growth")]
+
+
+@pytest.mark.parametrize("raw", [None, [], {}, "missing", ["foreign", {"id": "c1"}]])
+def test_missing_or_invalid_sources_fall_back_to_this_prompt_only(raw: Any) -> None:
+    assert structure._struct_payload_chunk_ids({"source_chunk_ids": raw}, ["c1", "c2"]) == ["c1", "c2"]
+
+
+async def test_identical_entities_keep_both_sources_without_affecting_their_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    nodes = [{"name": "Mars", "type": "title", "source_chunk_ids": [cid]} for cid in ["a", "b"]]
+    monkeypatch.setattr(structure, "_struct_extract_hypergraph", AsyncMock(side_effect=[([n], []) for n in nodes]))
+    inputs = [{"id": cid, "text": "Mars"} for cid in ("a", "b")]
+    rows = []
+    for item in inputs:
+        rows.extend(await structure.compile_structure_from_text([item], {"kind": "page_index"}, SimpleNamespace(max_length=4096), _Vectors(), "doc", compilation_template_id="id"))
+    assert len(rows) == 2 and rows[0]["id"] == rows[1]["id"]
+    merged, _ = await structure.prepare_structure_merge(rows, None, _Vectors())
+    assert len(merged) == 1 and merged[0]["source_chunk_ids"] == ["a", "b"]
+
+
+async def test_tree_embedding_mismatch_preserves_workspace_and_tenant_scope() -> None:
+    store = CompilationStore("tenant", "kb", [], [{"id": "old"}])
+    graph = {"entities": [{"name": "a", "source_chunk_ids": ["one"]}], "relations": []}
+
+    class Partial:
+        def encode(self, texts: list[str]) -> tuple[list[list[float]], int]:
+            return [], len(texts)
+
+    with store.activate():
+        with pytest.raises(PermissionError):
+            await structure._struct_upsert_tree_graph_rows(graph, "other", "kb", "doc", _Vectors(), "tree1")
+        with pytest.raises(ValueError, match="Incomplete structure embedding"):
+            await structure._struct_upsert_tree_graph_rows(graph, "tenant", "kb", "doc", Partial(), "tree1")
+        with pytest.raises(ValueError, match="Empty tree graph"):
+            await structure._struct_upsert_tree_graph_rows({"entities": [], "relations": []}, "tenant", "kb", "doc", _Vectors(), "tree1")
+        assert store.rows == {"old": {"id": "old"}}
+        for key in ("tree1", "tree2"):
+            await structure._struct_upsert_tree_graph_rows(graph, "tenant", "kb", "doc", _Vectors(), key)
+        assert len(store.rows) == 3
+        assert {r["compilation_template_ids"][0] for r in store.rows.values() if r["id"] != "old"} == {"tree1", "tree2"}

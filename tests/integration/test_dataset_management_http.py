@@ -135,7 +135,7 @@ def test_ingestion_logs_real_errors_scope_and_smoke(management_api: dict[str, An
         assert response.status_code == 200 and response.json() == {"code": 102, "message": "create_date_from must not be later than create_date_to"}
     for suffix, credential in [("/datasets/missing/ingestions", key), (path, env["keys"][1])]:
         response = request_api(env, "GET", suffix, credential=credential)
-        assert response.status_code == 200 and response.json() == {"code": 102, "message": "No authorization."}
+        assert response.status_code == 200 and response.json() == {"code": 102, "message": "no authorization"}
     for params, field in [({"create_date_from": "not-a-date"}, "create_date_from"), ({"page": -1}, "page")]:
         response = request_api(env, "GET", path, credential=key, params=params)
         assert response.status_code == 422 and response.json()["detail"][0]["loc"] == ["query", field]
@@ -178,7 +178,7 @@ def test_ingestion_split_search_fields_and_permissions(management_api: dict[str,
         page = request_api(env, "GET", path, credential=credential, params={**params, "page": 1, "page_size": 1}).json()["data"]
         assert page["total"] == len(positions) and len(page["logs"]) == 1
     denied = request_api(env, "GET", path, credential=env["keys"][1], params=params).json()
-    assert denied == {"code": 102, "message": "No authorization."}
+    assert denied == {"code": 102, "message": "no authorization"}
     if kind == "file":
         for extra, count in [
             ({"types": ["pdf", "txt"], "suffix": ["txt"]}, 1),
@@ -327,3 +327,154 @@ def test_ingestion_detail_full_projection_and_denial(management_api: dict[str, A
         response = request_api(env, "GET", denied_path, credential=credential)
         assert response.json()["code"] != 0 and "data" not in response.json()
         assert sql_state(env) == before
+
+
+def test_ingestion_success_aliases_preserve_history_and_pagination(management_api: dict[str, Any]) -> None:
+    import sqlalchemy as sa
+
+    env = management_api
+    path = f"/datasets/{env['datasets'][0]}/ingestions"
+    with env["engine"].begin() as db:
+        for key, status in zip(env["logs"], ["done", "2", "3", "done", "done"], strict=True):
+            db.execute(sa.update(PipelineOperationLog).where(PipelineOperationLog.id == key).values(operation_status=status))
+    before = sql_state(env)
+    for credential in [env["jwt"][0], env["keys"][0]]:
+        for kind, positions in [("file", [3]), ("dataset", [0, 2])]:
+            for status in ["3", "done", "DONE"]:
+                params = {"log_type": kind, "desc": "false", "operation_status": status, "page": 1, "page_size": 1}
+                data = request_api(env, "GET", path, credential=credential, params=params).json()["data"]
+                assert data["total"] == len(positions) and len(data["logs"]) == 1
+                item = data["logs"][0]
+                assert item["id"] == env["logs"][positions[0]] and item["operation_status"] == "3"
+                detail = request_api(env, "GET", path + "/" + item["id"], credential=credential).json()["data"]
+                assert detail["operation_status"] == "3"
+        canceled = request_api(env, "GET", path, credential=credential, params={"operation_status": "2"}).json()["data"]
+        assert [(row["id"], row["operation_status"]) for row in canceled["logs"]] == [(env["logs"][1], "2")]
+        assert request_api(env, "GET", path, credential=credential).json()["data"]["total"] == 3
+    assert sql_state(env) == before
+
+
+def test_dataset_log_uses_its_own_task_and_commits_finish_with_log(management_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timedelta
+    from uuid import uuid4
+
+    import sqlalchemy as sa
+    from sqlalchemy.orm import Session
+
+    from api.db.db_models import Task
+    from api.db.services.pipeline_operation_log_service import PipelineOperationLogService
+    from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
+    from common.constants import PipelineTaskType, TaskStatus
+    from tests.support.resource_journal import ResourceJournal
+
+    env = management_api
+    kb, doc = env["datasets"][0], env["documents"][0]
+    task_id, begin = uuid4().hex, datetime(2026, 5, 20, 10, 0)
+    journal = ResourceJournal("dataset-terminal-log")
+    journal.event("reserve-log-task", task=task_id, dataset=kb, doc=doc)
+    created = sa.select(PipelineOperationLog).where(PipelineOperationLog.kb_id == kb, PipelineOperationLog.id.not_in(env["logs"]))
+
+    def record(source: str = doc, task: str = task_id) -> PipelineOperationLog | None:
+        with Session(env["engine"], expire_on_commit=False) as db:
+            return PipelineOperationLogService.record_pipeline_operation(db, GRAPH_RAPTOR_FAKE_DOC_ID, "", PipelineTaskType.GRAPH_RAG, task, source)
+
+    try:
+        with Session(env["engine"]) as db:
+            db.add(Task(id=task_id, doc_id=GRAPH_RAPTOR_FAKE_DOC_ID, task_type="graphrag", begin_at=begin, process_duration=42.5, progress=0, progress_msg="own task"))
+            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(graphrag_task_id=task_id))
+            db.execute(sa.update(Document).where(Document.id == doc).values(run=TaskStatus.DONE, progress=1))
+            db.commit()
+        before = sql_state(env)
+        for progress in (0, 0.4):
+            with env["engine"].begin() as conn:
+                conn.execute(sa.update(Task).where(Task.id == task_id).values(progress=progress))
+            assert record() is None
+            with Session(env["engine"]) as db:
+                assert not db.scalar(created)
+            assert sql_state(env) == before
+
+        with env["engine"].begin() as conn:
+            conn.execute(sa.update(Task).where(Task.id == task_id).values(progress=-1))
+            conn.execute(sa.update(Document).where(Document.id == doc).values(run=TaskStatus.RUNNING, progress=0.25))
+        before = sql_state(env)
+        with pytest.raises(RuntimeError, match="Task not found"):
+            record(task=uuid4().hex)
+        with pytest.raises(RuntimeError, match="Document for pipeline log not found"):
+            record(uuid4().hex)
+        assert record(env["documents"][-1]) is None
+        with env["engine"].begin() as conn:
+            conn.execute(sa.update(Task).where(Task.id == task_id).values(task_type="raptor"))
+        with pytest.raises(RuntimeError, match="Task does not match"):
+            record()
+        with env["engine"].begin() as conn:
+            conn.execute(sa.update(Task).where(Task.id == task_id).values(task_type="graphrag"))
+        with monkeypatch.context() as guards:
+            guards.setattr("api.db.services.pipeline_operation_log_service.get_uuid", lambda: "x" * 33)
+            with pytest.raises(sa.exc.DataError):
+                record()
+        assert sql_state(env) == before
+        with Session(env["engine"]) as db:
+            assert not db.scalar(created)
+        for progress, status in [(-1, TaskStatus.FAIL), (1, TaskStatus.DONE)]:
+            with env["engine"].begin() as conn:
+                conn.execute(sa.update(Task).where(Task.id == task_id).values(progress=progress, process_duration=42.5 + progress))
+            row = record()
+            assert row is not None
+            with Session(env["engine"]) as reader:
+                current = reader.get(PipelineOperationLog, row.id)
+                assert current.document_id == GRAPH_RAPTOR_FAKE_DOC_ID and current.operation_status == status
+                assert current.progress == progress and current.progress_msg == "own task"
+                assert reader.get(Knowledgebase, kb).graphrag_task_finish_at == begin + timedelta(seconds=42.5 + progress)
+                assert reader.get(Document, doc).progress == 0.25
+            path = f"/datasets/{kb}/ingestions"
+            data = request_api(env, "GET", path, credential=env["jwt"][0], params={"operation_status": status}).json()["data"]
+            assert [item["id"] for item in data["logs"]] == [row.id]
+    finally:
+        with env["engine"].begin() as conn:
+            conn.execute(sa.delete(Task).where(Task.id == task_id))
+            conn.execute(sa.delete(PipelineOperationLog).where(PipelineOperationLog.kb_id.in_(env["datasets"]), PipelineOperationLog.id.not_in(env["logs"])))
+        with Session(env["engine"]) as reader:
+            assert not reader.get(Task, task_id) and not reader.scalar(created)
+        journal.event("log-task-cleanup", absent=True)
+
+
+def test_partial_progress_file_log_follows_persisted_status(management_api: dict[str, Any]) -> None:
+    import sqlalchemy as sa
+    from sqlalchemy.orm import Session
+
+    from api.db.services.pipeline_operation_log_service import PipelineOperationLogService
+    from common.constants import PipelineTaskType, TaskStatus
+    from tests.support.resource_journal import ResourceJournal
+
+    env = management_api
+    kb, doc = env["datasets"][0], env["documents"][0]
+    path = f"/datasets/{kb}/ingestions"
+    journal = ResourceJournal("partial-file-history")
+    private = sa.and_(PipelineOperationLog.document_id == doc, PipelineOperationLog.kb_id == kb, PipelineOperationLog.id.not_in(env["logs"]))
+    journal.event("reserve-file-logs", dataset=kb, doc=doc)
+    try:
+        for status in (TaskStatus.RUNNING, TaskStatus.CANCEL, TaskStatus.FAIL, TaskStatus.DONE):
+            with env["engine"].begin() as conn:
+                conn.execute(sa.update(Document).where(Document.id == doc).values(progress=0.375, run=status.value))
+            with Session(env["engine"], expire_on_commit=False) as db:
+                row = PipelineOperationLogService.record_pipeline_operation(db, doc, "", PipelineTaskType.PARSE)
+            with Session(env["engine"]) as reader:
+                saved = reader.scalar(sa.select(PipelineOperationLog).where(private, PipelineOperationLog.operation_status == status.value))
+                if status == TaskStatus.RUNNING:
+                    assert row is None and saved is None
+                    continue
+                assert row is not None and saved is not None and saved.id == row.id
+                assert saved.progress == 0.375 and saved.operation_status == status.value
+            for credential in (env["jwt"][0], env["keys"][0]):
+                data = request_api(env, "GET", path, credential=credential, params={"log_type": "file", "operation_status": status.value}).json()["data"]
+                assert data["total"] == 1
+                assert [(entry["id"], entry["operation_status"]) for entry in data["logs"]] == [(row.id, status.value)]
+        all_rows = request_api(env, "GET", path, credential=env["keys"][0], params={"log_type": "file"}).json()["data"]
+        assert all_rows["total"] == 4
+        assert {item["operation_status"] for item in all_rows["logs"]} == {"failed", "2", "3", "4"}
+    finally:
+        with env["engine"].begin() as conn:
+            conn.execute(sa.delete(PipelineOperationLog).where(private))
+        with Session(env["engine"]) as reader:
+            assert reader.scalar(sa.select(PipelineOperationLog).where(private)) is None
+        journal.event("file-logs-cleanup", absent=True)

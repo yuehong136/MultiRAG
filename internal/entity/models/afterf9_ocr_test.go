@@ -29,7 +29,7 @@ func TestAfterf9LocalPaddleOCRHTTP(t *testing.T) {
 	if _, ok := d.(OCRURLDriver); ok {
 		t.Fatal("local OCR must not gain URL fetch capability")
 	}
-	result, err := d.(OCRDriver).OCRFile(stringPtr("PaddleOCR-VL"), []byte("%PDF-input"), nil, nil, nil)
+	result, err := d.(OCRDriver).OCRFile(t.Context(), stringPtr("PaddleOCR-VL"), []byte("%PDF-input"), nil, nil, nil)
 	if err != nil || result == nil || *result.Text != "page one\n\npage two" {
 		t.Fatal(result, err)
 	}
@@ -47,7 +47,7 @@ func TestAfterf9OCRMalformedAndErrors(t *testing.T) {
 			t.Run(provider+body, func(t *testing.T) {
 				srv := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 				defer srv.Close()
-				result, err := afterf9Driver(t, provider, srv.URL).(OCRDriver).OCRFile(stringPtr("served"), []byte("image"), &APIConfig{APIKey: stringPtr("key")}, nil, nil)
+				result, err := afterf9Driver(t, provider, srv.URL).(OCRDriver).OCRFile(t.Context(), stringPtr("served"), []byte("image"), &APIConfig{APIKey: stringPtr("key")}, nil, nil)
 				if err == nil || result != nil || strings.Contains(err.Error(), "private-secret") {
 					t.Fatal(result, err)
 				}
@@ -72,7 +72,7 @@ func TestAfterf9ZhipuOCRHTTP(t *testing.T) {
 		fmt.Fprint(w, `{"md_results":"markdown"}`)
 	}))
 	defer srv.Close()
-	result, err := afterf9Driver(t, "ZHIPU-AI", srv.URL).(OCRDriver).OCRFile(stringPtr("glm-ocr"), []byte("%PDF-input"), &APIConfig{APIKey: stringPtr("key")}, nil, nil)
+	result, err := afterf9Driver(t, "ZHIPU-AI", srv.URL).(OCRDriver).OCRFile(t.Context(), stringPtr("glm-ocr"), []byte("%PDF-input"), &APIConfig{APIKey: stringPtr("key")}, nil, nil)
 	if err != nil || result == nil || *result.Text != "markdown" {
 		t.Fatal(result, err)
 	}
@@ -83,7 +83,7 @@ func TestAfterf9LocalPaddleBlankPage(t *testing.T) {
 		fmt.Fprint(w, `{"errorCode":0,"result":{"layoutParsingResults":[{"markdown":{"text":""}}]}}`)
 	}))
 	defer srv.Close()
-	response, err := afterf9Driver(t, "PaddleOCR_Local", srv.URL).(OCRDriver).OCRFile(stringPtr("PaddleOCR-VL"), []byte("image"), nil, nil, nil)
+	response, err := afterf9Driver(t, "PaddleOCR_Local", srv.URL).(OCRDriver).OCRFile(t.Context(), stringPtr("PaddleOCR-VL"), []byte("image"), nil, nil, nil)
 	if err != nil || response == nil || response.Text == nil || *response.Text != "" {
 		t.Fatal("explicit blank page rejected", response, err)
 	}

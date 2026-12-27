@@ -37,7 +37,7 @@ if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
         git_repo_name="(Can't get repo name)"
     fi
 else
-    git_repo_name="It NOT a Git repo"
+    git_repo_name="Not a Git repository"
 fi
 
 # get CPU type

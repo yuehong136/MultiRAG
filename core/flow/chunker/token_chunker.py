@@ -29,6 +29,7 @@ from core.flow.parser.pdf_chunk_metadata import (
     restore_pdf_text_previews,
 )
 from core.nlp import naive_merge
+from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 
 
 class TokenChunkerParam(ProcessParamBase):
@@ -45,6 +46,11 @@ class TokenChunkerParam(ProcessParamBase):
         self.children_delimiters = []
         self.table_context_size = 0
         self.image_context_size = 0
+
+    def update(self, conf: dict[str, Any], allow_redundant: bool = False) -> "TokenChunkerParam":
+        if "overlapped_percent" in conf:
+            conf = {**conf, "overlapped_percent": normalize_overlapped_percent(conf["overlapped_percent"])}
+        return super().update(conf, allow_redundant)
 
     def check(self) -> None:
         self.check_valid_value(self.delimiter_mode, "Delimiter mode abnormal.", ["token_size", "delimiter", "one", "length"])
@@ -69,7 +75,9 @@ class TokenChunkerParam(ProcessParamBase):
         self.children_delimiters = [d for d in self.children_delimiters if d]
 
         self.check_positive_integer(self.chunk_token_size, "Chunk token size.")
-        self.check_decimal_float(self.overlapped_percent, "Overlapped percentage: [0, 1)")
+        self.check_nonnegative_number(self.overlapped_percent, "Overlapped percentage.")
+        if not 0 <= self.overlapped_percent <= 90:
+            raise ValueError("Overlapped percentage must be in [0, 90]")
         self.check_nonnegative_number(self.table_context_size, "Table context size.")
         self.check_nonnegative_number(self.image_context_size, "Image context size.")
 
@@ -99,6 +107,38 @@ def _split_text_by_pattern(text, pattern):
             chunk += split_texts[i + 1]
         if chunk.strip():
             chunks.append(chunk)
+    return chunks
+
+
+def _merge_plain_text(payload: str, chunk_token_size: int, percent: int, mode: str) -> list[str]:
+    text = RAGFlowPdfParser.remove_tag(payload.replace("\r\n", "\n").replace("\r", "\n")).strip()
+    if mode != "token_size":
+        return naive_merge(text, chunk_token_size, "", percent)
+    if not text:
+        return []
+    if chunk_token_size <= 0 or num_tokens_from_string(text) <= chunk_token_size:
+        return [text]
+
+    # Keep punctuation with its sentence, line breaks with the next one.
+    # Space-only paragraph separators retain the previous overlap convention.
+    text = re.sub(r"\n[ \t]+\n", "\n", text)
+    pieces = re.split(r"(?<=[!?。；！？])(?![!?。；！？])|(?<!\n)(?=\n)", text)
+    share = (100 - percent) / 100
+    threshold = chunk_token_size * share
+    chunks: list[str] = []
+    current = "\n"
+    tokens = 0
+    for piece in pieces:
+        if not piece:
+            continue
+        if tokens > threshold:
+            chunks.append(current.strip())
+            current = current[int(len(current) * share) :] if percent else ""
+            tokens = 0
+        current += piece
+        tokens += num_tokens_from_string(piece if tokens else current)
+    if tail := current.strip():
+        chunks.append(tail)
     return chunks
 
 
@@ -147,6 +187,8 @@ def _build_json_chunks(json_result: list[dict[str, Any]], delimiter_pattern: str
         if not isinstance(text, str):
             text = ""
 
+        if length is None:
+            text = RAGFlowPdfParser.remove_tag(text)
         preview_positions = extract_pdf_positions(item)
         img_id = item.get("img_id")
         image = item.get("image")
@@ -262,7 +304,7 @@ def _merge_text_chunks_by_token_size(chunks, chunk_token_size, overlapped_percen
         should_start_new = prev_text_idx < 0 or merged[prev_text_idx]["tk_nums"] > threshold
         if should_start_new:
             if prev_text_idx >= 0 and overlapped_percent > 0 and merged[prev_text_idx]["text"]:
-                overlapped = merged[prev_text_idx]["text"]
+                overlapped = RAGFlowPdfParser.remove_tag(merged[prev_text_idx]["text"])
                 overlap_start = int(len(overlapped) * (100 - overlapped_percent) / 100.0)
                 current["text"] = overlapped[overlap_start:] + current["text"]
                 current["tk_nums"] = num_tokens_from_string(current["text"])
@@ -355,7 +397,7 @@ class TokenChunker(ProcessBase):
             elif delimiter_pattern:
                 cks = _split_text_by_pattern(payload, delimiter_pattern)
             else:
-                cks = naive_merge(payload, self._param.chunk_token_size, "", overlapped_percent)
+                cks = _merge_plain_text(payload, self._param.chunk_token_size, overlapped_percent, self._param.delimiter_mode)
             if custom_pattern:
                 docs = []
                 for c in cks:
@@ -365,7 +407,8 @@ class TokenChunker(ProcessBase):
                         if not text.strip():
                             continue
                         docs.append({"text": text, "mom": c})
-            elif length is not None:
+            elif length is not None or delimiter_pattern:
+                # Explicit boundaries preserve the text on either side, including newlines.
                 docs = [{"text": c} for c in cks]
             else:
                 docs = [{"text": c.strip()} for c in cks if c.strip()]

@@ -146,7 +146,7 @@ def structure_answer(conv: Any, ans: dict[str, Any], message_id: str, session_id
 
 
 def completion(db: Session, tenant_id: str, chat_id: str, question: str | None, name: str = "New session", session_id: str | None = None, stream: bool | None = True, **kwargs: Any) -> Iterator[Any]:
-    assert name, "`name` can not be empty."
+    assert name, "`name` can not be empty"
     dia = DialogService.query(db, id=chat_id, tenant_id=tenant_id, status=StatusEnum.VALID.value)
     assert dia, "You do not own the chat."
 
@@ -229,7 +229,7 @@ async def async_completion(
     db: AsyncSession, tenant_id: str, chat_id: str, question: str | None, name: str = "New session", session_id: str | None = None, stream: bool | None = True, **kwargs: Any
 ) -> AsyncIterator[Any]:
     """异步版本的 completion(AsyncSession;遗留同步 service 经 run_sync 桥接)"""
-    assert name, "`name` can not be empty."
+    assert name, "`name` can not be empty"
     dia = await db.run_sync(lambda s: DialogService.query(s, id=chat_id, tenant_id=tenant_id, status=StatusEnum.VALID.value))  # TODO(async-phase4)
     assert dia, "You do not own the chat."
 

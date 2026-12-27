@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"multirag/internal/dao"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,7 +19,9 @@ type tagKnowledgebaseReader func(context.Context, string, string) (*Knowledgebas
 // LabelQuestionContext authorizes the complete configured tag selection before
 // reading any index. Every tag KB is read from its own owner's index.
 func (s *MetadataService) LabelQuestionContext(ctx context.Context, userID, question string, kbs []*Knowledgebase) (map[string]float64, error) {
-	return s.labelQuestionContext(ctx, userID, question, kbs, s.kbDAO.GetReadableByID)
+	return s.labelQuestionContext(ctx, userID, question, kbs, func(ctx context.Context, id, userID string) (*Knowledgebase, error) {
+		return s.kbDAO.GetReadableByID(ctx, dao.DB, id, userID)
+	})
 }
 
 func (s *MetadataService) labelQuestionContext(ctx context.Context, userID, question string, kbs []*Knowledgebase, readKB tagKnowledgebaseReader) (map[string]float64, error) {

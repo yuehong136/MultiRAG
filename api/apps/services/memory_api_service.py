@@ -24,13 +24,16 @@ from api.db.joint_services.memory_message_service import (
     query_message,
     queue_save_to_memory_task,
 )
+from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name
 from api.db.services.canvas_service import UserCanvasService
 from api.db.services.knowledgebase_service import resolve_embedding_spaces
 from api.db.services.memory_service import MemoryService
+from api.db.services.provider_model_resolution import populate_model_labels
 from api.db.services.task_service import TaskService
 from api.utils.memory_utils import format_ret_data_from_memory, get_memory_type_human
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
-from common.constants import ForgettingPolicy, MemoryType, TenantPermission
+from common import settings
+from common.constants import ForgettingPolicy, LLMType, MemoryType, TenantPermission
 from common.exceptions import ArgumentException, NotFoundException
 from common.time_utils import current_timestamp, timestamp_to_date
 from memory.services.messages import MessageService
@@ -63,6 +66,24 @@ def _require_memory_access(db: Session, user_id: str, memory_id: str) -> Memory:
     return memories[0]
 
 
+def resolve_memory_models(db: Session, tenant_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    """Resolve registered IDs strictly and authorize shared TEI against the memory owner."""
+    params = dict(values)
+    embedding = params.get("embd_id")
+    if not embedding or not settings.builtin_embedding_name(embedding):
+        return ensure_tenant_model_id_for_params(db, tenant_id, params, strict=True)
+
+    try:
+        get_model_config_by_type_and_name(db, tenant_id, LLMType.EMBEDDING.value, embedding)
+    except LookupError as exc:
+        raise ArgumentException("Builtin embedding is unavailable for this tenant.") from exc
+    # A shared endpoint has no registered model row. On a switch, clear the
+    # previous registration so readers cannot keep using the old vectors.
+    del params["embd_id"]
+    resolved = ensure_tenant_model_id_for_params(db, tenant_id, params, strict=True)
+    return {**resolved, "embd_id": embedding, "tenant_embd_id": None}
+
+
 def create_memory(db: Session, tenant_id: str, memory_info: dict) -> tuple[bool, Any]:
     """
     创建Memory
@@ -91,8 +112,6 @@ def create_memory(db: Session, tenant_id: str, memory_info: dict) -> tuple[bool,
     invalid_types = memory_type_set - valid_types
     if invalid_types:
         raise ArgumentException(f"Memory type '{invalid_types}' is not supported.")
-
-    memory_info = ensure_tenant_model_id_for_params(db, tenant_id, dict(memory_info))
 
     success, result = MemoryService.create_memory(
         db=db,
@@ -190,7 +209,7 @@ def update_memory(db: Session, memory_id: str, new_settings: dict, *, user_id: s
     memory_dict = current_memory.to_dict()
     memory_dict["memory_type"] = get_memory_type_human(current_memory.memory_type)
 
-    update_dict = ensure_tenant_model_id_for_params(db, current_memory.tenant_id, update_dict, strict=True)
+    update_dict = resolve_memory_models(db, current_memory.tenant_id, update_dict)
     for model_key in ("llm_id", "embd_id"):
         if model_key not in update_dict:
             continue
@@ -281,6 +300,7 @@ def list_memory(db: Session, user_id: str, filter_params: dict, keywords: str, p
         memory["memory_type"] = get_memory_type_human(memory["memory_type"])
         memory["embedding_space"] = hashlib.sha256(json.dumps(space, separators=(",", ":")).encode()).hexdigest()
 
+    populate_model_labels(db, user_id, memory_list)
     return {"memory_list": memory_list, "total_count": count}
 
 

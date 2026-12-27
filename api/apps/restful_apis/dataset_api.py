@@ -222,6 +222,10 @@ async def create_dataset(
             # Defaults apply inside an explicitly requested group (for example
             # RAPTOR's file scope), never to unrelated groups or canvas nodes.
             fields["parser_config"] = request.parser_config.model_dump(include=request.parser_config.model_fields_set)
+            if "parent_child" in fields["parser_config"]:
+                # A client can also supply flat fields. Do not fabricate a
+                # conflicting nested switch or default delimiter for them.
+                fields["parser_config"]["parent_child"] = request.parser_config.parent_child.model_dump(exclude_unset=True)
         success, result = await db.run_sync(lambda s: dataset_api_service.create_dataset(s, tenant_id, fields))  # TODO(async-phase4)
         return _respond(success, result)
     except OperationalError as e:
@@ -294,7 +298,8 @@ async def list_datasets(
     desc: bool = Query(True, description="是否降序"),
     keywords: str | None = Query(None, description="按名称模糊搜索"),
     parser_id: str | None = Query(None, description="按 chunk_method(parser_id) 过滤"),
-    owner_ids: list[str] | None = Query(None, description="按所属租户过滤（承接旧 web owner_ids）"),
+    owner_ids: list[str] | None = Query(None, description="按所属租户过滤，可重复传入"),
+    request_type: str | None = Query(None, alias="type", description="filter 返回当前用户可见的拥有者及知识库数量"),
     include_parsing_status: bool = Query(False, description="是否包含文档解析状态计数"),
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
@@ -319,6 +324,8 @@ async def list_datasets(
     if orderby not in Knowledgebase.__table__.columns:
         return get_error_data_result(retmsg="Invalid dataset ordering field")
     try:
+        if request_type == "filter":
+            return get_result(data=await dataset_api_service.list_dataset_filters(db, tenant_id))
         success, result = await db.run_sync(lambda s: dataset_api_service.list_datasets(s, tenant_id, args))  # TODO(async-phase4)
         if success:
             return get_result(data=result["data"], total=result["total"])
@@ -412,7 +419,7 @@ async def get_metadata_keys(
         return get_error_data_result(retmsg="Lack of dataset_ids in query parameters")
     for kb_id in ids:
         if not await KnowledgebaseService.accessible_async(db, kb_id, tenant_id):
-            return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg="No authorization.")
+            return get_error_data_result(retcode=RetCode.AUTHENTICATION_ERROR, retmsg="no authorization")
     try:
         keys: set[str] = set()
         for kb_id in ids:
@@ -584,10 +591,13 @@ async def rename_tag(
         return get_error_data_result(retmsg="Internal server error")
 
 
-@router.post("/datasets/{dataset_id}/index", summary="运行索引任务（graph/raptor/mindmap/artifact/skill）")
+_INDEX_TYPES_DESCRIPTION = "索引类型：" + " / ".join(dataset_api_service.VALID_INDEX_TYPES)
+
+
+@router.post("/datasets/{dataset_id}/index", summary="运行知识库索引任务")
 async def run_index(
     dataset_id: str,
-    type: str = Query("", description="索引类型：graph / raptor / mindmap / artifact / skill"),
+    type: str = Query("", description=_INDEX_TYPES_DESCRIPTION),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
     try:
@@ -601,7 +611,7 @@ async def run_index(
 @router.get("/datasets/{dataset_id}/index", summary="追踪索引任务状态")
 async def trace_index(
     dataset_id: str,
-    type: str = Query("", description="索引类型：graph / raptor / mindmap / artifact / skill"),
+    type: str = Query("", description=_INDEX_TYPES_DESCRIPTION),
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
@@ -616,7 +626,7 @@ async def trace_index(
 @router.delete("/datasets/{dataset_id}/index", summary="删除索引任务及其产物")
 async def delete_index_by_query(
     dataset_id: str,
-    type: str = Query("", description="索引类型：graph / raptor / mindmap / artifact / skill"),
+    type: str = Query("", description=_INDEX_TYPES_DESCRIPTION),
     wipe: bool = Query(True, description="false 仅请求暂停，保留产物和 trace"),
     task_id: str | None = Query(None, description="可选 trace ID；绑定已变化时拒绝操作"),
     tenant_id: str = Depends(async_current_tenant_id),
@@ -708,7 +718,7 @@ async def get_graph(
             success, result = await dataset_search_service.get_document_graph(db, tenant_id, dataset_id, doc_id)
         if success:
             return get_result(data=result)
-        code = RetCode.AUTHENTICATION_ERROR if result == "No authorization." else RetCode.DATA_ERROR
+        code = RetCode.AUTHENTICATION_ERROR if result == "no authorization" else RetCode.DATA_ERROR
         return get_error_data_result(retcode=code, retmsg=result)
     except Exception as exc:
         logger.exception(exc)

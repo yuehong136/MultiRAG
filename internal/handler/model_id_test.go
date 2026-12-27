@@ -412,7 +412,7 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 		}
 		const byName = "gpt-4o@m-speech@OpenAI"
 		for _, selector := range []string{"", "model:" + multiID, byName} {
-			model, err := svc.GetChatModelWithContext(t.Context(), "owner", selector)
+			model, err := svc.GetChatModel(t.Context(), "owner", selector)
 			if err != nil || model.APIConfig.RegisteredModelID != multiID {
 				t.Fatal("chat registry identity", err)
 			}
@@ -421,26 +421,26 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 		if err != nil || selector != "model:"+multiID {
 			t.Fatal(selector, err)
 		}
-		bound, err := svc.GetEmbeddingModelWithContext(t.Context(), "owner", selector)
+		bound, err := svc.GetEmbeddingModel(t.Context(), "owner", selector)
 		if err != nil || bound.APIConfig.RegisteredModelID != multiID {
 			t.Fatal("embedding registry identity", err)
 		}
-		if data, err := bound.Embed([]string{"test"}); err != nil || len(data) != 1 || len(data[0].Embedding) != 2 {
+		if data, err := bound.Embed(t.Context(), []string{"test"}); err != nil || len(data) != 1 || len(data[0].Embedding) != 2 {
 			t.Fatal("registered embedding", err)
 		}
 		if err := db.Model(&entity.Tenant{}).Where("id=?", "owner").Updates(map[string]any{"llm_id": "stale", "embd_id": "stale"}).Error; err != nil {
 			t.Fatal(err)
 		}
 		chats := service.NewChatService()
-		chat, code, err := chats.Create("owner", map[string]any{"name": "default-chat", "tenant_llm_id": "102"})
+		chat, code, err := chats.Create(t.Context(), "owner", map[string]any{"name": "default-chat", "tenant_llm_id": "102"})
 		if err != nil || code != common.CodeSuccess || chat["llm_id"] != multiID {
 			t.Fatal("chat default identity", chat, err)
 		}
-		if _, err := chats.PatchChat("owner", chat["id"].(string), map[string]any{"llm_id": byName}); err != nil {
+		if _, err := chats.PatchChat(t.Context(), "owner", chat["id"].(string), map[string]any{"llm_id": byName}); err != nil {
 			t.Fatal("chat named selection", err)
 		}
 		datasets := datasetsvc.NewDatasetService()
-		dataset, code, err := datasets.CreateDataset(&service.CreateDatasetRequest{Name: "default-kb"}, "owner")
+		dataset, code, err := datasets.CreateDataset(t.Context(), &service.CreateDatasetRequest{Name: "default-kb"}, "owner")
 		if err != nil || code != common.CodeSuccess {
 			t.Fatal("dataset default identity", dataset, err)
 		}
@@ -454,7 +454,7 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 				t.Fatal("dataset update readback", name, registered, err)
 			}
 		}
-		memory, err := service.NewMemoryService().CreateMemory("owner", &service.CreateMemoryRequest{Name: "named-memory", MemoryType: []string{"semantic"}, LLMID: byName, EmbdID: byName})
+		memory, err := service.NewMemoryService().CreateMemory(t.Context(), "owner", &service.CreateMemoryRequest{Name: "named-memory", MemoryType: []string{"semantic"}, LLMID: byName, EmbdID: byName})
 		if err != nil {
 			t.Fatal("create named memory", err)
 		}
@@ -472,16 +472,16 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 		if err := db.Model(&entity.TenantModel{}).Where("id=?", multiID).Update("status", "inactive").Error; err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc.GetChatModelWithContext(t.Context(), "owner", ""); err == nil {
+		if _, err := svc.GetChatModel(t.Context(), "owner", ""); err == nil {
 			t.Fatal("disabled default fell back to numeric model")
 		}
 		if _, err := svc.GetEmbeddingModelByIDWithContext(t.Context(), "owner", multiID); err == nil {
 			t.Fatal("disabled model accepted")
 		}
-		if _, _, err := chats.Create("owner", map[string]any{"name": "disabled"}); err == nil {
+		if _, _, err := chats.Create(t.Context(), "owner", map[string]any{"name": "disabled"}); err == nil {
 			t.Fatal("disabled chat default accepted")
 		}
-		if _, err := service.NewMemoryService().CreateMemory("owner", &service.CreateMemoryRequest{Name: "disabled", MemoryType: []string{"semantic"}, LLMID: byName, EmbdID: multiID}); err == nil {
+		if _, err := service.NewMemoryService().CreateMemory(t.Context(), "owner", &service.CreateMemoryRequest{Name: "disabled", MemoryType: []string{"semantic"}, LLMID: byName, EmbdID: multiID}); err == nil {
 			t.Fatal("disabled memory default accepted")
 		}
 		j.Event("registered-readback", map[string]any{"chat_id": chatID, "embedding_id": embeddingID, "wrong_type_denied": !wrong.Valid})

@@ -10,11 +10,13 @@ package chunker
 import (
 	"context"
 
+	"gorm.io/gorm"
+
 	deepdoctype "multirag/internal/deepdoc/parser/type"
 	"multirag/internal/ingestion/component/schema"
 )
 
-func newPDFEngineFromUpstream(_ context.Context, _ schema.ChunkerFromUpstream) (deepdoctype.PDFEngine, error) {
+func newPDFEngineFromUpstream(_ context.Context, _ *gorm.DB, _ schema.ChunkerFromUpstream) (deepdoctype.PDFEngine, error) {
 	return nil, nil
 }
 

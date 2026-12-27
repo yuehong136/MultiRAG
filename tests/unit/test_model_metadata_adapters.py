@@ -56,12 +56,20 @@ async def test_compatible_names_capabilities_context_and_key_envelope(monkeypatc
 
     clients = transport(monkeypatch, handler)
     result = await adapter('{"api_key":"fixture-token","is_tools":false}', base).get_model_list()
-    assert {item.name for item in result} == ({"BAAI/bge-m3", "qwen-vl"} if adapter is LMStudio else {"BAAI/bge-reranker", "BAAI/bge-m3", "qwen-vl"})
+    expected = {"BAAI/bge-m3", "qwen-vl"}
+    if adapter is not LMStudio:
+        expected.add("BAAI/bge-reranker")
+    if adapter is OpenAIAPICompatible:
+        expected.update({"whisper-asr", "voice-tts"})
+    assert {item.name for item in result} == expected
     by_name = {item.name: item for item in result}
     assert by_name["BAAI/bge-m3"].model_types == ["embedding"] and by_name["BAAI/bge-m3"].max_tokens == 4096
     assert by_name["qwen-vl"].model_types == ["chat", "image2text"] and by_name["qwen-vl"].max_tokens == 32768
     if adapter is not LMStudio:
         assert by_name["BAAI/bge-reranker"].model_types == ["rerank"] and by_name["BAAI/bge-reranker"].max_tokens == 0
+    if adapter is OpenAIAPICompatible:
+        assert by_name["whisper-asr"].model_types == ["speech2text"]
+        assert by_name["voice-tts"].model_types == ["tts"]
     assert all(item.features == [] for item in result) and all(client.is_closed for client in clients)
 
 
@@ -114,11 +122,22 @@ async def test_openrouter_official_path_features_zero_and_supported_modalities(m
     def handler(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == "https://openrouter.ai/api/v1/models?output_modalities=all"
         assert request.headers["Authorization"] == "Bearer fixture-token"
-        return httpx.Response(200, json={"data": [router_model(), router_model(id="unsupported-embed", architecture={"input_modalities": ["text"], "output_modalities": ["embeddings"]})]})
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    router_model(),
+                    router_model(id="text-embed", architecture={"input_modalities": ["text"], "output_modalities": ["embeddings"]}),
+                    router_model(id="unsupported-audio", architecture={"input_modalities": ["text"], "output_modalities": ["audio"]}),
+                    router_model(id="image-embed", architecture={"input_modalities": ["image"], "output_modalities": ["embeddings"]}),
+                ]
+            },
+        )
 
     clients = transport(monkeypatch, handler)
     result = await OpenRouter('{"api_key":"fixture-token","provider_order":["fixture"]}', base).get_model_list()
-    assert len(result) == 1 and result[0].model_types == ["chat", "image2text"] and result[0].max_tokens == 0
+    assert len(result) == 2 and result[0].model_types == ["chat", "image2text"] and result[0].max_tokens == 0
+    assert result[1].name == "text-embed" and result[1].model_types == ["embedding"] and not result[1].features
     assert result[0].features == ["is_tools", "thinking"] and all(client.is_closed for client in clients)
 
 
@@ -477,3 +496,13 @@ async def test_localai_rejects_malformed_detail_and_context(monkeypatch: pytest.
     with pytest.raises(DiscoveryError):
         await LocalAI("", "http://127.0.0.1").get_model_list()
     assert all(client.is_closed for client in clients)
+
+
+async def test_compatible_keeps_explicit_version_and_omits_unusable_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/relay/v4/models"
+        return httpx.Response(200, json={"data": [{"id": "vision-ocr"}, {"id": "whisper-tts"}, {"id": "custom"}, {"id": "bge-VL"}]})
+
+    transport(monkeypatch, handler)
+    rows = await OpenAIAPICompatible("fixture", "https://fixture.invalid/relay/v4").get_model_list()
+    assert [(r.name, r.model_types) for r in rows] == [("whisper-tts", ["speech2text"]), ("custom", ["chat"]), ("bge-VL", ["embedding"])]

@@ -42,6 +42,8 @@ import (
 	"context"
 	"fmt"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/agent/runtime"
 	"multirag/internal/ingestion/component/globals"
 )
@@ -135,14 +137,14 @@ func (n *chunkNode) getPaths(paths *[][]int, titles []int, depth int, includeHea
 }
 
 // invokeHierarchy runs the HierarchyTitleChunker strategy.
-func invokeHierarchy(_ context.Context, inputs map[string]any, p *titleChunkerParam) (map[string]any, error) {
+func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]any, p *titleChunkerParam) (map[string]any, error) {
 	records := extractLineRecords(inputs)
 	plain := isPlainTextFormat(inputs)
 	if len(records) == 0 {
 		logTitleChunks("hierarchy", nil, 0, 0, plain)
 		return emptyOutputs(), nil
 	}
-	ctx := newLevelContext(records, p)
+	ctx := newLevelContext(records, outlineFromInputs(inputs), p)
 	levels := ctx.Levels()
 
 	// Mirror python HierarchyTitleChunker.build_chunks: accumulate
@@ -214,6 +216,9 @@ func invokeHierarchy(_ context.Context, inputs map[string]any, p *titleChunkerPa
 	if len(chunks) == 0 {
 		return emptyOutputs(), nil
 	}
+	if err := restoreTitlePreviews(parentCtx, db, inputs, chunks); err != nil {
+		return nil, err
+	}
 	out := map[string]any{
 		"output_format": "chunks",
 		"chunks":        chunks,
@@ -252,7 +257,7 @@ func (c *HierarchyTitleChunkerComponent) Outputs() map[string]string {
 	return ChunkerOutputs
 }
 
-func (c *HierarchyTitleChunkerComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *HierarchyTitleChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	if inputs == nil {
 		inputs = map[string]any{}
 	}
@@ -267,7 +272,7 @@ func (c *HierarchyTitleChunkerComponent) Invoke(ctx context.Context, inputs map[
 			"_ERROR":        "HierarchyTitleChunker: missing required upstream field \"name\"",
 		}, nil
 	}
-	return invokeHierarchy(ctx, withName(inputs, name), &c.param)
+	return invokeHierarchy(ctx, db, withName(inputs, name), &c.param)
 }
 
 // init registers HierarchyTitleChunker under CategoryIngestion.

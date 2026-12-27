@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"multirag/internal/dao"
 	"net/http"
 	"sort"
 	"strings"
@@ -22,8 +23,8 @@ import (
 
 // DifyDatasetReader resolves active membership and dataset visibility together.
 type DifyDatasetReader interface {
-	GetReadableByID(context.Context, string, string) (*entity.Knowledgebase, error)
-	GetByIDContext(context.Context, string) (*entity.Knowledgebase, error)
+	GetReadableByID(context.Context, *gorm.DB, string, string) (*entity.Knowledgebase, error)
+	GetByID(context.Context, *gorm.DB, string) (*entity.Knowledgebase, error)
 }
 
 // DifyModelBinder binds owner-scoped numeric model references before use.
@@ -44,7 +45,7 @@ type DifyChunkRetriever interface {
 }
 
 type DifyDocumentReader interface {
-	GetByIDs(context.Context, []string) ([]*entity.Document, error)
+	GetByIDs(context.Context, *gorm.DB, []string) ([]*entity.Document, error)
 }
 
 type DifyKGRetriever interface {
@@ -223,10 +224,10 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 		difyError(c, http.StatusInternalServerError, common.CodeServerError, "retrieval is unavailable")
 		return
 	}
-	kb, err := h.deps.Datasets.GetReadableByID(ctx, request.KnowledgeID, user.ID)
+	kb, err := h.deps.Datasets.GetReadableByID(ctx, dao.DB, request.KnowledgeID, user.ID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			_, existenceError := h.deps.Datasets.GetByIDContext(ctx, request.KnowledgeID)
+			_, existenceError := h.deps.Datasets.GetByID(ctx, dao.DB, request.KnowledgeID)
 			if errors.Is(existenceError, gorm.ErrRecordNotFound) {
 				difyError(c, http.StatusNotFound, common.CodeNotFound, "Knowledge base not found.")
 				return
@@ -386,7 +387,7 @@ func (h *DifyRetrievalHandler) liveDifyChunks(ctx context.Context, chunks []map[
 	sort.Strings(ordered)
 	live := make(map[string]bool, len(ids))
 	if len(ordered) > 0 {
-		documents, err := h.deps.Documents.GetByIDs(ctx, ordered)
+		documents, err := h.deps.Documents.GetByIDs(ctx, dao.DB, ordered)
 		if err != nil {
 			return nil, err
 		}

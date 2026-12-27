@@ -122,3 +122,76 @@ async def test_untagged_title_inputs(chunker: TitleChunker, payload: dict[str, A
     result = await chunker.invoke(name="note.md", **payload)
     assert "_ERROR" not in result and "content" not in result
     assert [item["text"].rstrip("\n") for item in result["chunks"]] == ([expected] if expected else [])
+
+
+@pytest.mark.parametrize("output_format", ["json", "chunks"])
+async def test_structured_heading_priority_and_unicode_boundaries(chunker: TitleChunker, output_format: str) -> None:
+    from types import SimpleNamespace
+
+    from core.flow.chunker.title_chunker.common import BODY_LEVEL
+    from core.flow.chunker.title_chunker.group_chunker import GroupTitleChunker
+    from core.flow.chunker.title_chunker.hierarchy_chunker import HierarchyTitleChunker
+
+    chunker._param.levels = [["^Chapter", "^Sub"]]
+    items = [
+        {"text": "Chapter 1", "ck_type": "heading"},
+        {"text": "Sub section", "ck_type": "heading"},
+        {"text": "A reliable heading!", "ck_type": "heading"},
+        {"text": "字 @@1", "ck_type": "heading", "layout_type": "title"},
+        {"text": "345@position", "ck_type": "heading", "layout_type": "title"},
+        {"text": "Useful heading", "layout_type": "section"},
+        {"text": "Sub table", "doc_type_kwd": "table", "ck_type": "heading"},
+        {"text": "Plain body"},
+        {"text": "前文。 " + "汉" * 32 + " ：@@1"},
+        {"text": "前文。" + "汉" * 31 + "："},
+        {"text": "before!" + "x" * 32 + ":"},
+        {"text": "before." + "x" * 32 + "；short:"},
+        {"text": "汉" * 32 + "："},
+        {"text": "前文？" + "汉" * 32},
+    ]
+    cls = GroupTitleChunker if chunker._param.method == "group" else HierarchyTitleChunker
+    strategy = cls(chunker, SimpleNamespace(output_format=output_format, chunks=items, json_result=items))
+    levels = strategy.resolve_frequency_levels(strategy.extract_line_records())["levels"]
+    assert levels == [1, 2, 3, BODY_LEVEL, BODY_LEVEL, 3, BODY_LEVEL, BODY_LEVEL, 3, BODY_LEVEL, 3, BODY_LEVEL, BODY_LEVEL, BODY_LEVEL]
+
+    # Low-information lines are still part of the body and must not be dropped.
+    chunker._param.levels = [["^字", "^[0-9]+$"]]
+    payload = [{"text": text, "ck_type": "heading"} for text in ["字", "345"]]
+    result = await chunker.invoke(name="sample.docx", output_format=output_format, **{output_format: payload})
+    assert [item["text"] for item in result["chunks"]] == ["字\n345\n"]
+
+
+@pytest.mark.parametrize(
+    ("titles", "expected"),
+    [
+        (["第一编 总则", "第二章 范围", "第一节 权利", "第九条 条款", "（一）内容"], [1, 2, 3, 4, 5]),
+        (["1. Start", "2、Info", "12 30", "0.1 noise", "2... dots", "1.2.3的说明"], [3, 3, 0, 0, 0, 0]),
+        (["一、简介", "（二）补充", "(1) 范围"], [3, 4, 5]),
+        (["PART ONE", "Chapter IV", "Section 11", "Article 9"], [1, 2, 3, 4]),
+        (["第一章 说明", "PART ONE"], [2, 0]),
+        (["本文内容", "# Markdown"], [0, 0]),
+        (["MATCH First", "第一章 内容"], [1, 0]),
+    ],
+)
+def test_title_numbered_fallback(chunker: TitleChunker, titles: list[str], expected: list[int]) -> None:
+    from types import SimpleNamespace
+
+    from core.flow.chunker.title_chunker.common import BODY_LEVEL
+    from core.flow.chunker.title_chunker.group_chunker import GroupTitleChunker
+    from core.flow.chunker.title_chunker.hierarchy_chunker import HierarchyTitleChunker
+
+    chunker._param.levels = [["^MATCH "]]
+    cls = GroupTitleChunker if chunker._param.method == "group" else HierarchyTitleChunker
+    items = [{"text": line} for line in titles] + [{"text": "Chapter I", "doc_type_kwd": "table"}, {"text": "Section 1", "doc_type_kwd": "image"}]
+    strategy = cls(chunker, SimpleNamespace(output_format="json", json_result=items))
+    levels = strategy.resolve_frequency_levels(strategy.extract_line_records())["levels"]
+    assert levels == [level or BODY_LEVEL for level in expected] + [BODY_LEVEL, BODY_LEVEL]
+
+
+async def test_numbered_titles_preserve_paragraphs_when_rules_miss(chunker: TitleChunker) -> None:
+    chunker._param.levels = [["^MATCH "]]
+    # Each section must exceed the grouping strategy's 32-token lower bound.
+    first, second = "第一章 范围\n" + "内容甲" * 30, "第二章 义务\n" + "内容乙" * 30
+    out = await chunker.invoke(name="terms.txt", output_format="text", text=f"{first}\n{second}")
+    assert "_ERROR" not in out
+    assert [row["text"].strip() for row in out["chunks"]] == [first, second]

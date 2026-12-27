@@ -35,7 +35,7 @@ def test_insert_returns_only_after_bulk_visibility_barrier(connector: tuple[Any,
     def bulk(**kwargs: Any) -> dict[str, Any]:
         assert kwargs["refresh"] == "wait_for"
         visible.extend(kwargs.get("operations", kwargs.get("body"))[1::2])
-        return {"errors": False}
+        return {"errors": False, "items": [{"index": {"status": 201, "_id": "chunk"}}]}
 
     client.bulk.side_effect = bulk
     row = {"id": "chunk", "doc_id": "doc", "kb_id": "kb", "content_with_weight": "ready"}
@@ -58,3 +58,21 @@ def test_bulk_failure_never_returns_success(connector: tuple[Any, Mock, type[Exc
         client.bulk.return_value = {"errors": True, "items": []}
     assert store.insert([{"id": "chunk", "doc_id": "doc"}], "index", "kb")
     assert client.bulk.call_count == (2 if failure == "timeout" else 1)
+
+
+@pytest.mark.parametrize("connector", ["elasticsearch"], indirect=True)
+def test_bulk_rejects_incomplete_or_partial_items_without_exposing_source(connector: tuple[Any, Mock, type[Exception]], caplog: pytest.LogCaptureFixture) -> None:
+    store, client, _ = connector
+    documents = [{"id": str(i)} for i in range(8)]
+    failure = {"status": 400, "error": {"type": "mapper_parsing_exception", "reason": "malformed field: sensitive source text"}}
+    client.bulk.return_value = {"errors": True, "items": [{"index": {"status": 201, "_id": "0"}}] + [{"index": {"_id": str(i), **failure}} for i in range(1, 8)]}
+    errors = store.insert(documents, "index", "kb")
+    assert len(errors) == 7
+    assert "sensitive source text" not in str(errors) + caplog.text
+    assert str(errors).count("mapper_parsing_exception") == 5
+    for value in ({"errors": False}, {"errors": False, "items": []}, {"errors": False, "items": [{"index": failure}]}):
+        client.bulk.return_value = value
+        assert store.insert([documents[0]], "index", "kb")
+    client.bulk.side_effect = RuntimeError("sensitive source text")
+    errors = store.insert(documents, "index", "kb")
+    assert errors and "sensitive source text" not in str(errors) + caplog.text

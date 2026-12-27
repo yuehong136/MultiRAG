@@ -1,10 +1,6 @@
 package models
 
-import (
-	"time"
-
-	"multirag/internal/common"
-)
+import "time"
 
 // HunyuanModel retains tenant-specific endpoints and the provider's OpenAI wire contract.
 type HunyuanModel struct{ *openAIChatDriver }
@@ -32,7 +28,3 @@ func validatedHostedChatBody(name string, messages []Message, config *ChatConfig
 }
 
 var _ ModelDriver = (*HunyuanModel)(nil)
-
-func (h *HunyuanModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
-	return embedHTTPWithConfig(h.httpClient, h.BaseURL, h.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{rejectNonzeroCode: true})
-}

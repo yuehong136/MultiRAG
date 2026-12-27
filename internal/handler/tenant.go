@@ -131,7 +131,7 @@ func (h *TenantHandler) SetModels(c *gin.Context) {
 		}
 		err = h.tenantService.SetTenantDefaultModelByID(c.Request.Context(), user.ID, req.ModelType, *req.ModelID.binding)
 	} else {
-		err = h.tenantService.SetTenantDefaultModels(user.ID, req.ModelProvider, req.ModelInstance, req.ModelName, req.ModelType, req.ModelID.registered)
+		err = h.tenantService.SetTenantDefaultModels(c.Request.Context(), user.ID, req.ModelProvider, req.ModelInstance, req.ModelName, req.ModelType, req.ModelID.registered)
 	}
 	if modelRepairFailed(c, err) {
 		return
@@ -160,7 +160,7 @@ func (h *TenantHandler) TenantInfo(c *gin.Context) {
 		return
 	}
 
-	tenantInfo, err := h.tenantService.GetTenantInfo(user.ID)
+	tenantInfo, err := h.tenantService.GetTenantInfo(c.Request.Context(), user.ID)
 	if err != nil {
 		common.ResponseWithCodeData(c, common.CodeExceptionError, false, err.Error())
 		return
@@ -190,7 +190,7 @@ func (h *TenantHandler) TenantList(c *gin.Context) {
 		return
 	}
 
-	tenantList, err := h.tenantService.GetTenantList(user.ID)
+	tenantList, err := h.tenantService.GetTenantList(c.Request.Context(), user.ID)
 	if err != nil {
 		common.ResponseWithCodeData(c, common.CodeExceptionError, false, err.Error())
 		return

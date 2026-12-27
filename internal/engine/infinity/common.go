@@ -36,10 +36,11 @@ func (e *infinityEngine) dropTable(ctx context.Context, indexName string) error 
 	if err := validateStoreName(indexName); err != nil {
 		return err
 	}
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	db, release, err := e.client.checkoutDatabase(ctx, "dropTable")
 	if err != nil {
 		return fmt.Errorf("Failed to get database: %w", err)
 	}
+	defer release()
 
 	_, err = db.DropTable(indexName, infinity.ConflictTypeIgnore)
 	if err != nil {
@@ -54,12 +55,17 @@ func (e *infinityEngine) tableExists(ctx context.Context, indexName string) (boo
 	if err := validateStoreName(indexName); err != nil {
 		return false, err
 	}
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	db, release, err := e.client.checkoutDatabase(ctx, "tableExists")
 	if err != nil {
 		return false, fmt.Errorf("Failed to get database: %w", err)
 	}
+	defer release()
 
-	_, err = db.GetTable(indexName)
+	return tableExistsIn(db, indexName)
+}
+
+func tableExistsIn(db *infinity.Database, indexName string) (bool, error) {
+	_, err := db.GetTable(indexName)
 	if err != nil {
 		if isMissingTable(err) {
 			return false, nil
@@ -125,6 +131,7 @@ func fieldKeyword(fieldName string) bool {
 	}
 	if strings.HasSuffix(fieldName, "_kwd") &&
 		fieldName != "knowledge_graph_kwd" &&
+		fieldName != "parent_kwd" &&
 		fieldName != "docnm_kwd" &&
 		fieldName != "important_kwd" &&
 		fieldName != "question_kwd" {
@@ -307,10 +314,11 @@ func (e *infinityEngine) deleteRows(ctx context.Context, condition map[string]in
 		return 0, err
 	}
 
-	db, err := e.client.conn.GetDatabase(e.client.dbName)
+	db, release, err := e.client.checkoutDatabase(ctx, "deleteRows")
 	if err != nil {
 		return 0, fmt.Errorf("failed to get database: %w", err)
 	}
+	defer release()
 
 	table, err := db.GetTable(tableName)
 	if err != nil {
@@ -320,35 +328,9 @@ func (e *infinityEngine) deleteRows(ctx context.Context, condition map[string]in
 		return 0, err
 	}
 
-	// Get table columns for building filter
-	clmns := make(map[string]struct {
-		Type    string
-		Default interface{}
-	})
-	colsResp, err := table.ShowColumns()
+	clmns, err := tableColumns(table)
 	if err != nil {
-		return 0, fmt.Errorf("failed to get columns: %w", err)
-	}
-	result, ok := colsResp.(*infinity.QueryResult)
-	if ok {
-		if nameArr, ok := result.Data["name"]; ok {
-			if typeArr, ok := result.Data["type"]; ok {
-				if defArr, ok := result.Data["default"]; ok {
-					for i := 0; i < len(nameArr); i++ {
-						colName, _ := nameArr[i].(string)
-						colType, _ := typeArr[i].(string)
-						var colDefault interface{}
-						if i < len(defArr) {
-							colDefault = defArr[i]
-						}
-						clmns[colName] = struct {
-							Type    string
-							Default interface{}
-						}{colType, colDefault}
-					}
-				}
-			}
-		}
+		return 0, err
 	}
 
 	// Build filter from condition

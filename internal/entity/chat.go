@@ -66,3 +66,10 @@ type ChatSession struct {
 func (ChatSession) TableName() string {
 	return "t_ai_conversations"
 }
+
+// ChatListItem includes only the owner profile fields visible in a list.
+type ChatListItem struct {
+	Chat
+	Nickname     string  `gorm:"column:nickname" json:"nickname"`
+	TenantAvatar *string `gorm:"column:tenant_avatar" json:"tenant_avatar,omitempty"`
+}

@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"multirag/internal/common"
@@ -25,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"multirag/internal/dao"
 	"multirag/internal/engine"
@@ -303,6 +305,50 @@ type ListMemoryResponse struct {
 	TotalCount int64 `json:"total_count"`
 }
 
+func validateMemoryName(name string) error {
+	if err := common.ValidateName(name); err != nil {
+		return err
+	}
+	if utf8.RuneCountInString(name) > MemoryNameLimit {
+		return fmt.Errorf("memory name exceeds limit of %d characters", MemoryNameLimit)
+	}
+	return nil
+}
+
+// uniqueName applies the storage limit to both the input and its final suffix.
+func (s *MemoryService) uniqueName(ctx context.Context, db *gorm.DB, name, tenantID, exceptID string) (string, error) {
+	name = strings.TrimSpace(name)
+	if err := validateMemoryName(name); err != nil {
+		return "", err
+	}
+	var lookupErr error
+	unique, err := common.DuplicateName(func(candidate, owner string) bool {
+		rows, err := s.memoryDAO.GetByNameAndTenant(ctx, db, candidate, owner)
+		if err != nil {
+			lookupErr = err
+			return false
+		}
+		for _, row := range rows {
+			if row.ID != exceptID {
+				return true
+			}
+		}
+		return false
+	}, name, tenantID)
+	if lookupErr != nil {
+		return "", fmt.Errorf("failed to check memory name: %w", lookupErr)
+	}
+	if err != nil {
+		return "", err
+	}
+	if unique != name {
+		if err := validateMemoryName(unique); err != nil {
+			return "", err
+		}
+	}
+	return unique, nil
+}
+
 // CreateMemory creates a new memory with the given parameters
 // It validates the request, generates a unique name if needed, and creates the memory record
 //
@@ -313,7 +359,7 @@ type ListMemoryResponse struct {
 // Returns:
 //   - *CreateMemoryResponse: The created memory details
 //   - error: Error if validation fails or creation fails
-func (s *MemoryService) CreateMemory(tenantID string, req *CreateMemoryRequest) (*CreateMemoryResponse, error) {
+func (s *MemoryService) CreateMemory(ctx context.Context, tenantID string, req *CreateMemoryRequest) (*CreateMemoryResponse, error) {
 	if req == nil {
 		return nil, errors.New("memory creation request is required")
 	}
@@ -324,11 +370,10 @@ func (s *MemoryService) CreateMemory(tenantID string, req *CreateMemoryRequest) 
 		return nil, errors.New("memory model storage is unavailable")
 	}
 
-	if err := common.ValidateName(req.Name); err != nil {
+	memoryName, err := s.uniqueName(ctx, dao.DB, req.Name, tenantID, "")
+	if err != nil {
 		return nil, err
 	}
-
-	memoryName := req.Name
 
 	if !isList(req.MemoryType) {
 		return nil, errors.New("memory type must be a list")
@@ -345,14 +390,6 @@ func (s *MemoryService) CreateMemory(tenantID string, req *CreateMemoryRequest) 
 	uniqueMemoryTypes := make([]string, 0, len(memoryTypeSet))
 	for mt := range memoryTypeSet {
 		uniqueMemoryTypes = append(uniqueMemoryTypes, mt)
-	}
-
-	memoryName, err := common.DuplicateName(func(name string, tid string) bool {
-		existing, _ := s.memoryDAO.GetByNameAndTenant(name, tid)
-		return len(existing) > 0
-	}, memoryName, tenantID)
-	if err != nil {
-		return nil, err
 	}
 
 	memoryTypeInt := dao.CalculateMemoryType(uniqueMemoryTypes)
@@ -378,26 +415,32 @@ func (s *MemoryService) CreateMemory(tenantID string, req *CreateMemoryRequest) 
 	// Keep each binding active and owned until the memory INSERT commits. The
 	// generic selector helper uses zero for unresolved models; zero is never a
 	// usable binding for this consumer.
-	if err := dao.DB.Transaction(func(tx *gorm.DB) error {
-		llmID, err := memoryTenantModelID(tx, tenantID, req.LLMID, req.TenantLLMID, entity.ModelTypeChat)
+	var createdMemory *entity.Memory
+	if err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		llmID, err := memoryTenantModelID(ctx, tx, tenantID, req.LLMID, req.TenantLLMID, entity.ModelTypeChat)
 		if err != nil {
 			return err
 		}
-		embdID, err := memoryTenantModelID(tx, tenantID, req.EmbdID, req.TenantEmbdID, entity.ModelTypeEmbedding)
+		embdID, err := memoryTenantModelID(ctx, tx, tenantID, req.EmbdID, req.TenantEmbdID, entity.ModelTypeEmbedding)
 		if err != nil {
 			return err
 		}
-		memory.TenantLLMID, memory.TenantEmbdID = &llmID, &embdID
-		return tx.Create(memory).Error
+		memory.TenantLLMID = &llmID
+		if embdID != "" {
+			memory.TenantEmbdID = &embdID
+		}
+		if err := s.memoryDAO.Create(ctx, tx, memory); err != nil {
+			return err
+		}
+		createdMemory, err = s.memoryDAO.GetByID(ctx, tx, newID)
+		return err
 	}); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if errors.Is(err, errMemoryModelUnavailable) {
 			return nil, errMemoryModelUnavailable
 		}
-		return nil, errors.New("could not create new memory")
-	}
-
-	createdMemory, err := s.memoryDAO.GetByID(newID)
-	if err != nil {
 		return nil, errors.New("could not create new memory")
 	}
 
@@ -405,10 +448,29 @@ func (s *MemoryService) CreateMemory(tenantID string, req *CreateMemoryRequest) 
 }
 
 // memoryTenantModelID resolves registered models within the tenant before
-// checking the separate legacy inventory. Never fall back on a missing ID.
-func memoryTenantModelID(tx *gorm.DB, tenantID, selector string, explicitID *string, modelType entity.ModelType) (string, error) {
+// checking the separate legacy inventory. Only an authorized shared TEI
+// default has no tenant model row. A missing explicit ID always fails.
+func memoryTenantModelID(ctx context.Context, tx *gorm.DB, tenantID, selector string, explicitID *string, modelType entity.ModelType) (string, error) {
 	if selector == "" || selector != strings.TrimSpace(selector) || len(selector) > 128 {
 		return "", errMemoryModelUnavailable
+	}
+	if modelType == entity.ModelTypeEmbedding && explicitID == nil {
+		if name, builtin := builtinEmbeddingName(selector); builtin {
+			if _, _, err := configuredBuiltinEmbedding(name, "default", modelType); err != nil {
+				return "", errMemoryModelUnavailable
+			}
+			row, err := tenantBuiltinEmbedding(tx.Clauses(clause.Locking{Strength: "SHARE"}), tenantID, name)
+			if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, errModelDisabled) {
+				return "", errMemoryModelUnavailable
+			}
+			if err != nil || row == nil {
+				return "", err
+			}
+			if row.ID <= 0 {
+				return "", errMemoryModelUnavailable
+			}
+			return strconv.FormatInt(row.ID, 10), nil
+		}
 	}
 	id, registered := RegisteredSelector(selector)
 	if !registered && explicitID == nil && strings.Contains(selector, "@") {
@@ -446,7 +508,7 @@ func memoryTenantModelID(tx *gorm.DB, tenantID, selector string, explicitID *str
 		if explicitID != nil && id != *explicitID {
 			return "", errMemoryModelUnavailable
 		}
-		model, instance, provider, err := getModelInstanceAndProviderByID(tx.Clauses(clause.Locking{Strength: "SHARE"}), tenantID, id, modelType)
+		model, instance, provider, err := getModelInstanceAndProviderByID(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), tenantID, id, modelType)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return "", errMemoryModelUnavailable
@@ -548,27 +610,8 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, userID string, memoryI
 
 	if req.Name != nil {
 		memoryName := strings.TrimSpace(*req.Name)
-		if err := common.ValidateName(memoryName); err != nil {
-			return nil, err
-		}
-		if memoryName != strings.TrimSpace(currentMemory.Name) {
-			var lookupErr error
-			memoryName, err = common.DuplicateName(func(name, tid string) bool {
-				existing, queryErr := s.memoryDAO.GetByNameAndTenant(name, tid)
-				if queryErr != nil {
-					lookupErr = queryErr
-					return false
-				}
-				for _, memory := range existing {
-					if memory.ID != memoryID {
-						return true
-					}
-				}
-				return false
-			}, memoryName, ownerID)
-			if lookupErr != nil {
-				return nil, errors.New("failed to check memory name")
-			}
+		if memoryName != strings.TrimSpace(currentMemory.Name) || memoryName == "" {
+			memoryName, err = s.uniqueName(ctx, dao.DB, memoryName, ownerID, memoryID)
 			if err != nil {
 				return nil, err
 			}
@@ -699,34 +742,51 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, userID string, memoryI
 			}
 		}
 
-		for key, kind := range map[string]entity.ModelType{"llm_id": entity.ModelTypeChat, "embd_id": entity.ModelTypeEmbedding} {
-			id, hasID := updateDict["tenant_"+key].(string)
-			selector, hasSelector := updateDict[key].(string)
-			_, opaque := RegisteredSelector(selector)
-			if !hasID && !hasSelector {
+		for _, model := range []struct {
+			key               string
+			kind              entity.ModelType
+			selector, binding *string
+		}{
+			{"llm_id", entity.ModelTypeChat, req.LLMID, req.TenantLLMID},
+			{"embd_id", entity.ModelTypeEmbedding, req.EmbdID, req.TenantEmbdID},
+		} {
+			key := "tenant_" + model.key
+			id, bindingChanged := updateDict[key].(string)
+			_, selectorChanged := updateDict[model.key]
+			if !bindingChanged && !selectorChanged {
 				continue
 			}
-			if userID != ownerID && !hasSelector {
+			if userID != ownerID && !selectorChanged {
 				return ErrMemoryAccessDenied
 			}
-			if userID == ownerID && !opaque && !models.IsRegisteredModelID(id) {
+			// The owner may explicitly clear a legacy binding without replacing
+			// the model. Never use zero as a resolved model for a new selector.
+			if !selectorChanged && id == "0" {
 				continue
 			}
-			if !hasSelector {
-				selector = id
+			// A matching field may have been removed from the diff. Validate the
+			// pair as supplied, including an unchanged explicit binding.
+			selector := id
+			if model.selector != nil {
+				selector = strings.TrimSpace(*model.selector)
 			}
 			var explicit *string
-			if hasID {
-				explicit = &id
+			if model.binding != nil {
+				value := strings.TrimSpace(*model.binding)
+				explicit = &value
 			}
-			resolved, err := memoryTenantModelID(tx, ownerID, selector, explicit, kind)
+			resolved, err := memoryTenantModelID(ctx, tx, ownerID, selector, explicit, model.kind)
 			if err != nil {
 				if userID != ownerID && errors.Is(err, errMemoryModelUnavailable) {
 					return ErrMemoryAccessDenied
 				}
 				return err
 			}
-			updateDict["tenant_"+key] = resolved
+			if resolved == "" {
+				updateDict[key] = nil
+			} else {
+				updateDict[key] = resolved
+			}
 		}
 		if _, ok := updateDict["memory_type"]; ok {
 			if _, ok := updateDict["system_prompt"]; !ok {
@@ -742,7 +802,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, userID string, memoryI
 			}
 		}
 
-		if err := s.memoryDAO.UpdateByID(tx.Where("tenant_id = ?", ownerID), memoryID, updateDict); err != nil {
+		if err := s.memoryDAO.UpdateByID(ctx, tx.Where("tenant_id = ?", ownerID), memoryID, updateDict); err != nil {
 			return err
 		}
 		return tx.Where("id = ? AND tenant_id = ?", memoryID, ownerID).Take(&saved).Error
@@ -791,17 +851,39 @@ func (s *MemoryService) DeleteMemory(ctx context.Context, userID, memoryID strin
 	})
 }
 
+// Only the model owner may resolve private instance names. Shared readers
+// continue to see the reference stored on the memory.
+func memoryModelIDs(memories []*entity.MemoryListItem, userID string) []string {
+	ids := make([]string, 0, len(memories)*2)
+	for _, m := range memories {
+		if m.TenantID != userID {
+			continue
+		}
+		if id, ok := ModelLabelID(m.TenantLLMID, m.LLMID); ok {
+			ids = append(ids, id)
+		}
+		if id, ok := ModelLabelID(m.TenantEmbdID, m.EmbdID); ok {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 // ListMemories restricts tenant filters to active, accessible legacy memories.
 func (s *MemoryService) ListMemories(ctx context.Context, userID string, tenantIDs []string, memoryTypes []string, storageType string, keywords string, page int, pageSize int) (*ListMemoryResponse, error) {
 	scope, err := accessibleMemoryQuery(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	memories, total, err := s.memoryDAO.GetByFilter(scope, tenantIDs, memoryTypes, storageType, keywords, page, pageSize)
+	memories, total, err := s.memoryDAO.GetByFilter(ctx, scope, tenantIDs, memoryTypes, storageType, keywords, page, pageSize)
 	if err != nil {
 		return nil, err
 	}
 
+	labels, err := dao.NewTenantModelDAO().ModelLabels(ctx, dao.DB, userID, memoryModelIDs(memories, userID))
+	if err != nil {
+		return nil, err
+	}
 	memoryList := make([]map[string]interface{}, 0, len(memories))
 	for _, m := range memories {
 		resp := formatRetDataFromMemoryListItem(m)
@@ -809,18 +891,25 @@ func (s *MemoryService) ListMemories(ctx context.Context, userID string, tenantI
 		if resp.CreateTime != nil {
 			createDateStr = formatDateToString(*resp.CreateTime)
 		}
+		visible := labels
+		if m.TenantID != userID {
+			visible = nil
+		}
 		memoryMap := map[string]interface{}{
-			"id":           resp.ID,
-			"name":         resp.Name,
-			"avatar":       resp.Avatar,
-			"tenant_id":    resp.TenantID,
-			"owner_name":   resp.OwnerName,
-			"memory_type":  resp.MemoryType,
-			"storage_type": resp.StorageType,
-			"permissions":  resp.Permissions,
-			"description":  resp.Description,
-			"create_time":  resp.CreateTime,
-			"create_date":  createDateStr,
+			"llm_id":          ResolveTenantModelDisplayName(m.TenantLLMID, m.LLMID, entity.ModelTypeChat, visible),
+			"embd_id":         ResolveTenantModelDisplayName(m.TenantEmbdID, m.EmbdID, entity.ModelTypeEmbedding, visible),
+			"embedding_space": fmt.Sprintf("%x", sha256.Sum256([]byte(memorySearchEmbeddingKey(&m.Memory)))),
+			"id":              resp.ID,
+			"name":            resp.Name,
+			"avatar":          resp.Avatar,
+			"tenant_id":       resp.TenantID,
+			"owner_name":      resp.OwnerName,
+			"memory_type":     resp.MemoryType,
+			"storage_type":    resp.StorageType,
+			"permissions":     resp.Permissions,
+			"description":     resp.Description,
+			"create_time":     resp.CreateTime,
+			"create_date":     createDateStr,
 		}
 		memoryList = append(memoryList, memoryMap)
 	}
@@ -831,18 +920,19 @@ func (s *MemoryService) ListMemories(ctx context.Context, userID string, tenantI
 	}, nil
 }
 
-// GetMemoryConfig retrieves the full configuration of a memory by ID
-//
-// Parameters:
-//   - memoryID: The ID of the memory to retrieve
-//
-// Returns:
-//   - *CreateMemoryResponse: The memory configuration details
-//   - error: Error if memory not found
-func (s *MemoryService) GetMemoryConfig(memoryID string) (*CreateMemoryResponse, error) {
-	memory, err := s.memoryDAO.GetWithOwnerNameByID(memoryID)
+// GetMemoryConfig reads only a legacy memory visible to the authenticated
+// caller, using the same access scope as list and message requests.
+func (s *MemoryService) GetMemoryConfig(ctx context.Context, userID, memoryID string) (*CreateMemoryResponse, error) {
+	scope, err := accessibleMemoryQuery(ctx, userID)
 	if err != nil {
-		return nil, fmt.Errorf("memory '%s' not found", memoryID)
+		return nil, err
+	}
+	memory, err := s.memoryDAO.GetWithOwnerNameByID(ctx, scope, memoryID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrMemoryUnavailable
+	}
+	if err != nil {
+		return nil, err
 	}
 	return formatRetDataFromMemoryListItem(memory), nil
 }

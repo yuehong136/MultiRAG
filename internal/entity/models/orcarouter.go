@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"time"
 
 	"multirag/internal/common"
@@ -13,6 +14,7 @@ func NewOrcaRouterModel(urls map[string]string, suffix URLSuffix) *OrcaRouterMod
 	d := newGatewayChatDriver(urls, suffix, "orcarouter")
 	d.buildBody = orcaRouterChatBody
 	d.sseEvents = true
+	d.waitForStreamEOF = true
 	d.streamIdleTimeout = 60 * time.Second
 	d.httpClient.CheckRedirect = rejectModelRedirect
 	return &OrcaRouterModel{d}
@@ -25,15 +27,14 @@ func orcaRouterChatBody(name string, messages []Message, config *ChatConfig, str
 	if err != nil {
 		return nil, err
 	}
-	if config == nil || config.Temperature == nil {
-		body["temperature"] = 1
-	}
 	if config != nil && config.Effort != nil {
 		body["reasoning_effort"] = *config.Effort
 	}
 	return body, nil
 }
-func (o *OrcaRouterModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+func (o *OrcaRouterModel) AudioSpeech(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+	api = api.withContext(ctx)
+
 	body, format, err := speechInput(name, text, config)
 	if err != nil {
 		return nil, err
@@ -44,7 +45,7 @@ func (o *OrcaRouterModel) AudioSpeech(name *string, text string, api *APIConfig,
 	if config != nil && config.Voice != "" {
 		body["voice"] = config.Voice
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(o.httpClient, o.BaseURL, o.URLSuffix.TTS, local, body, "")
 	if err != nil {

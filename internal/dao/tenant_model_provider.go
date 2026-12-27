@@ -32,14 +32,14 @@ func NewTenantModelProviderDAO() *TenantModelProviderDAO {
 	return &TenantModelProviderDAO{}
 }
 
-func (dao *TenantModelProviderDAO) Create(provider *entity.TenantModelProvider) error {
-	return DB.Create(provider).Error
+func (dao *TenantModelProviderDAO) Create(ctx context.Context, db *gorm.DB, provider *entity.TenantModelProvider) error {
+	return db.WithContext(ctx).Create(provider).Error
 }
 
 // GetByID get tenant model provider by primary key (id)
-func (dao *TenantModelProviderDAO) GetByID(id string) (*entity.TenantModelProvider, error) {
+func (dao *TenantModelProviderDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.TenantModelProvider, error) {
 	var provider entity.TenantModelProvider
-	err := DB.Where("id = ?", id).First(&provider).Error
+	err := db.WithContext(ctx).Where("id = ?", id).First(&provider).Error
 	if err != nil {
 		return nil, err
 	}
@@ -69,28 +69,28 @@ func LookupTenantProvider(tx *gorm.DB, tenantID, selector string, provider *enti
 	return err
 }
 
-func (dao *TenantModelProviderDAO) GetByTenantSelector(tenantID, selector string) (*entity.TenantModelProvider, error) {
+func (dao *TenantModelProviderDAO) GetByTenantSelector(ctx context.Context, db *gorm.DB, tenantID, selector string) (*entity.TenantModelProvider, error) {
 	var provider entity.TenantModelProvider
-	if err := LookupTenantProvider(DB, tenantID, selector, &provider); err != nil {
+	if err := LookupTenantProvider(db.WithContext(ctx), tenantID, selector, &provider); err != nil {
 		return nil, err
 	}
 	return &provider, nil
 }
 
 // DeleteByTenantID deletes all model providers by tenant ID (hard delete)
-func (dao *TenantModelProviderDAO) DeleteByTenantID(tenantID string) (int64, error) {
-	result := DB.Unscoped().Where("tenant_id = ?", tenantID).Delete(&entity.TenantModelProvider{})
+func (dao *TenantModelProviderDAO) DeleteByTenantID(ctx context.Context, db *gorm.DB, tenantID string) (int64, error) {
+	result := db.WithContext(ctx).Unscoped().Where("tenant_id = ?", tenantID).Delete(&entity.TenantModelProvider{})
 	return result.RowsAffected, result.Error
 }
 
 // DeleteByTenantID deletes all providers by tenant ID (hard delete)
-func (dao *TenantModelProviderDAO) DeleteByTenantIDAndProviderName(tenantID, providerName string) (int64, error) {
-	result := DB.Unscoped().Where("tenant_id = ? AND provider_name = ?", tenantID, providerName).Delete(&entity.TenantModelProvider{})
+func (dao *TenantModelProviderDAO) DeleteByTenantIDAndProviderName(ctx context.Context, db *gorm.DB, tenantID, providerName string) (int64, error) {
+	result := db.WithContext(ctx).Unscoped().Where("tenant_id = ? AND provider_name = ?", tenantID, providerName).Delete(&entity.TenantModelProvider{})
 	return result.RowsAffected, result.Error
 }
 
-func (d *TenantModelProviderDAO) GetByTenantIDWithContext(ctx context.Context, tenant string) ([]*entity.TenantModelProvider, error) {
+func (d *TenantModelProviderDAO) GetByTenantID(ctx context.Context, db *gorm.DB, tenant string) ([]*entity.TenantModelProvider, error) {
 	rows := []*entity.TenantModelProvider{}
-	err := DB.WithContext(ctx).Where("tenant_id = ?", tenant).Order("provider_name, id").Find(&rows).Error
+	err := db.WithContext(ctx).Where("tenant_id = ?", tenant).Order("provider_name, id").Find(&rows).Error
 	return rows, err
 }

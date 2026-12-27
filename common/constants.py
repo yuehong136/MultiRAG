@@ -1,6 +1,9 @@
 import os
 from enum import Enum, IntEnum, StrEnum
 
+# Lexical and dense candidate scores, before the caller-specific reranker.
+DEFAULT_FUSION_WEIGHTS = "0.001,1"
+
 SERVICE_CONF = "service_conf.yaml"
 MULTI_RAG_SERVICE_NAME = "multirag"
 SANDBOX_ARTIFACT_BUCKET = os.environ.get("SANDBOX_ARTIFACT_BUCKET", "sandbox-artifacts")
@@ -139,10 +142,26 @@ class PipelineTaskType(StrEnum):
     MINDMAP = "Mindmap"
     ARTIFACT = "Artifact"
     SKILL = "Skill"
+    STRUCTURE_GRAPH = "StructureGraph"
+    STRUCTURE_MINDMAP = "StructureMindmap"
+    TIMELINE = "Timeline"
+    SESSION_GRAPH = "SessionGraph"
+    SESSION_ESSENCE = "SessionEssence"
+    STRUCTURE = "Structure"
     MEMORY = "Memory"
 
 
+STRUCTURE_TASKS = {
+    "structure_graph": PipelineTaskType.STRUCTURE_GRAPH,
+    "structure_mindmap": PipelineTaskType.STRUCTURE_MINDMAP,
+    "timeline": PipelineTaskType.TIMELINE,
+    "session_graph": PipelineTaskType.SESSION_GRAPH,
+    "session_essence": PipelineTaskType.SESSION_ESSENCE,
+    "structure": PipelineTaskType.STRUCTURE,
+}
+
 VALID_PIPELINE_TASK_TYPES = {
+    *STRUCTURE_TASKS.values(),
     PipelineTaskType.PARSE,
     PipelineTaskType.DOWNLOAD,
     PipelineTaskType.RAPTOR,
@@ -153,6 +172,7 @@ VALID_PIPELINE_TASK_TYPES = {
 }
 
 PIPELINE_SPECIAL_PROGRESS_FREEZE_TASK_TYPES = {
+    *STRUCTURE_TASKS,
     PipelineTaskType.RAPTOR.lower(),
     PipelineTaskType.GRAPH_RAG.lower(),
     PipelineTaskType.MINDMAP.lower(),
@@ -312,6 +332,14 @@ MINERU_DEFAULT_CONFIG = {
     "MINERU_SERVER_URL": "",
     "MINERU_DELETE_OUTPUT": 1,
 }
+
+MISTRAL_OCR_DEFAULT_CONFIG = {
+    "MISTRAL_OCR_BASE_URL": "https://api.mistral.ai/v1",
+    "MISTRAL_OCR_API_KEY": "",
+    "MISTRAL_OCR_TABLE_FORMAT": "html",
+    "MISTRAL_OCR_KEEP_HEADER_FOOTER": 0,
+}
+MISTRAL_OCR_ENV_KEYS = list(MISTRAL_OCR_DEFAULT_CONFIG)
 
 PADDLEOCR_DEFAULT_BASE_URL = "https://paddleocr.aistudio-app.com"
 PADDLEOCR_ENV_KEYS = ["PADDLEOCR_BASE_URL", "PADDLEOCR_API_URL", "PADDLEOCR_ACCESS_TOKEN", "PADDLEOCR_ALGORITHM"]

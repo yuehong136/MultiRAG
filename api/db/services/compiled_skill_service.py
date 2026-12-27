@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import CompilationRow as Row
 from api.db.db_models import Knowledgebase, Task
+from api.db.services.compiled_output_service import drain_retired, replace_outputs
 from api.db.services.file_commit_service import CommitError
 from common.misc_utils import thread_pool_exec
 from core.utils.compilation_index import CompilationIndex
@@ -88,34 +88,13 @@ async def _changes(db: AsyncSession, kb: Knowledgebase, index: CompilationIndex,
     return affected, replacements, False
 
 
-async def _drain(db: AsyncSession, index: CompilationIndex) -> set[str]:
-    """Retain a retryable SQL cleanup receipt until physical deletion is verified."""
-    stmt = delete(Row).where(Row.tenant_id == index.tenant_id, Row.kb_id == index.kb_id, Row.domain == _RETIRED).returning(Row.id, Row.payload)
-    pending: dict[str, Data] = dict((await db.execute(stmt)).tuples().all())
-    if pending:
-        await thread_pool_exec(index.remove_verified, list(pending.values()))
-    return set(pending)
-
-
-async def _stage(index: CompilationIndex, replacements: list[Data]) -> list[Data]:
-    if not replacements:
-        return []
-    # A cancelled request cannot stop an in-flight synchronous Milvus insert.
-    writing = asyncio.create_task(thread_pool_exec(index.write, replacements))
-    try:
-        return await asyncio.shield(writing)
-    except asyncio.CancelledError:
-        await thread_pool_exec(index.remove_verified, await writing)
-        raise
-
-
 async def _delete(db: AsyncSession, kb: Knowledgebase, target: str | None) -> int:
     # The caller acquired the dataset's write lock, shared with task admission
     # and publication. Reading the task under that lock serializes new builds.
     tenant, dataset = kb.tenant_id, kb.id
     index = CompilationIndex(tenant, dataset, kb.name)
     operation = "skill:" + hashlib.sha256(json.dumps(target).encode()).hexdigest()
-    if operation in await _drain(db, index):
+    if operation in await drain_retired(db, index, _RETIRED):
         # A retry after a committed delete must not remove a newly compiled
         # node which now reuses the same logical name.
         await db.commit()
@@ -124,41 +103,10 @@ async def _delete(db: AsyncSession, kb: Knowledgebase, target: str | None) -> in
         raise CommitError(409, "Skill compilation in progress")
 
     affected, replacements, clear = await _changes(db, kb, index, target)
-    old_parts = [part for row in affected for part in row.payload.get("parts", [])]
-    staged = await _stage(index, replacements)
-    try:
-        revised = {item["id"]: item for item in staged}
-        deleted = 0
-        for row in affected:
-            if row.id in revised:
-                update = revised[row.id]
-                # A partial edit does not change which documents contributed.
-                for field in ("input_document_ids", "method_generation"):
-                    if field in row.payload:
-                        update[field] = row.payload[field]
-                row.payload = update
-            else:
-                await db.delete(row)
-                deleted += 1
-        if clear:
-            kb.skill_task_id = None
-            kb.skill_task_finish_at = None
-        if old_parts:
-            db.add(Row(tenant_id=tenant, kb_id=dataset, id=operation, domain=_RETIRED, kind=_RETIRED, doc_id=dataset, payload={"parts": old_parts}))
-        await db.commit()
-    except BaseException:
-        await db.rollback()
-        if staged:
-            # A connection loss may be reported after COMMIT reached the DB.
-            live = select(Row.payload).where(Row.tenant_id == tenant, Row.kb_id == dataset, Row.domain == "skill", Row.id.in_([r["id"] for r in staged]))
-            published: list[Data] = list(await db.scalars(live))
-            await thread_pool_exec(index.remove_verified, [row for row in staged if row not in published])
-        raise
-
-    if old_parts:
-        await _drain(db, index)
-        await db.commit()
-    return deleted
+    if clear:
+        kb.skill_task_id = None
+        kb.skill_task_finish_at = None
+    return await replace_outputs(db, index, affected, replacements, domain="skill", retired=_RETIRED, operation=operation, preserve=("input_document_ids", "method_generation"))
 
 
 async def delete_skills(db: AsyncSession, kb: Knowledgebase, target: str | None) -> int:

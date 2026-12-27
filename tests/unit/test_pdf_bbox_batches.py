@@ -263,3 +263,29 @@ def test_parallel_ocr_merges_in_page_order_and_drains_before_close(monkeypatch: 
     assert str(exc.value.exceptions[0]) == "bad page"
     assert finished == [1]
     assert parser.page_images == parser.boxes == []
+
+
+def test_selected_pdf_windows_skip_gaps_before_rendering(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PDF_PARSER_PAGE_BATCH_SIZE", "2")
+    parser = make_parser()
+    original = parser.__images__
+    calls: list[tuple[int, int]] = []
+    progress: list[float] = []
+
+    def render(*args: Any, **kwargs: Any) -> None:
+        calls.append((kwargs["page_from"], kwargs["page_to"]))
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(parser, "__images__", render)
+    binary = make_pdf(5)
+    boxes = parser.parse_into_bboxes(binary, pages=[[4, 4], [2, 2], [1, 2]], zoomin=1, callback=lambda v, msg: progress.append(v))
+    assert calls == [(0, 2), (3, 4)]
+    assert [box["page_number"] for box in boxes] == [1, 1, 2, 2, 4, 4]
+    assert progress == sorted(progress) and progress[-1] == 1
+    assert parser.page_images == [] and parser.pdf is None
+    for box in boxes:
+        assert extract_pdf_positions(box)[0][0] == box["page_number"]
+        assert box["image"].getbbox()
+        box["image"].close()
+    assert parser.parse_into_bboxes(binary, pages=[[6, 100]], zoomin=1) == []
+    assert calls == [(0, 2), (3, 4)]

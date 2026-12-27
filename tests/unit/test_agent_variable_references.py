@@ -49,3 +49,33 @@ def test_reference_forms_preserve_literal_text_and_substitute_only_once() -> Non
     assert ComponentBase.string_format(" { {userfillup_abc@line} } {item} {index} {result} ", {"userfillup_abc@line": "{item}", "item": "x", "index": 0, "result": None}) == " {item} x 0  "
     assert ComponentBase.string_format("{env.lang} {{env.other}}", values) == "en {{env.other}}"
     assert ComponentBase.string_format("{{ Retrieval:KB_search@content@text }} {{ item }}", {**values, "item": "{sys.query}"}) == "source {sys.query}"
+
+
+@pytest.mark.parametrize(
+    ("prompt", "override", "expected"),
+    [
+        (None, "", "{sys.query}"),
+        (None, "Order", "Order"),
+        ("This is the order you need to send to the agent.", "", "{sys.query}"),
+        ("", "", "Current form {UserFillUp:age@years}"),
+        ("Ask {sys.query}", "ignored", "Ask {sys.query}"),
+    ],
+)
+@pytest.mark.parametrize("window", [None, 0, 7])
+def test_agent_editor_prompts_keep_defaults_and_explicit_values(prompt: str | None, override: str, expected: str, window: int | None) -> None:
+    from agent.component.agent_with_tools import AgentParam
+
+    params = AgentParam()
+    params.update(
+        {
+            "llm_id": "fixture",
+            "sys_prompt": "Current form {UserFillUp:age@years}",
+            "user_prompt": override,
+            "prompts": [] if prompt is None else [{"role": "user", "content": prompt}],
+            **({"message_history_window_size": window} if window is not None else {}),
+        }
+    )
+    params.check()
+    assert params.prompts == [{"role": "user", "content": expected}]
+    assert params.message_history_window_size == (13 if window is None else window)
+    assert params.max_rounds == 5

@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -823,3 +824,154 @@ def test_empty_search_returns_one_answer_across_completion_protocols(rest_chat_c
     response = ctx.request("POST", "/chat/completions", credential=credential, json={"chat_id": no_fallback["id"], "question": question, "stream": False})
     assert response.json()["data"]["answer"] == "Controlled answer"
     assert len(ctx.provider["calls"]) == 1
+
+
+def test_user_attachments_provide_context_without_retrieved_passages(rest_chat_contract: RestChatContract, monkeypatch: pytest.MonkeyPatch) -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    from api.db.db_models import Knowledgebase
+    from common import settings
+
+    ctx = rest_chat_contract
+    kb = ctx.datasets["parsed"]
+    with Session(ctx.runtime["engine"]) as db:
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(embd_id=""))
+        db.commit()
+    queries: list[str] = []
+
+    async def no_passages(query: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        assert kwargs["kb_ids"] == [kb]
+        queries.append(query)
+        return {"total": 0, "chunks": [], "doc_aggs": []}
+
+    monkeypatch.setattr(settings.retriever, "retrieval", no_passages)
+    literal = "literal notes {knowledge} and {topic}"
+    png = BytesIO()
+    Image.new("RGB", (4, 3), "blue").save(png, format="PNG")
+    files = ctx.request("POST", "/documents/upload", files=[("file", ("notes.txt", literal.encode(), "text/plain")), ("file", ("photo.png", png.getvalue(), "image/png"))]).json()
+    assert files["code"] == 0, files
+    text, image = files["data"]
+    config = {"system": "Answer from {knowledge}", "parameters": [{"key": "knowledge"}], "empty_response": "No matches", "refine_multiturn": False}
+    chat = ctx.create_chat(dataset_ids=[kb], prompt_config=config)
+    question = "Read the attachment"
+    base = {"chat_id": chat["id"], "question": question}
+    for selected in ([], [text], [image], [text, image]):
+        for stream in (False, True):
+            before = len(ctx.provider["calls"])
+            payload = [{k: d[k] for k in ("id", "created_by", "name", "mime_type")} for d in selected]
+            response = ctx.request("POST", "/chat/completions", json={**base, "files": payload, "stream": stream})
+            assert response.status_code == 200
+            if stream:
+                frames = sse_frames(response)
+                assert frames[-1]["data"] is True and all(frame["code"] == 0 for frame in frames), frames
+                answer = "".join(frame["data"]["answer"] for frame in frames[:-2])
+                data = frames[-2]["data"]
+                assert data["final"] is True
+            else:
+                parsed = response.json()
+                assert parsed["code"] == 0, parsed
+                data = parsed["data"]
+                answer = data["answer"]
+            assert answer == ("Controlled answer" if selected else "No matches")
+            assert not data["reference"]["chunks"]
+            saved = ctx.read_session(data["session_id"])
+            assert saved and saved["message"][-1]["content"] == answer
+            assert saved["message"][-2]["content"] == question
+            assert len(ctx.provider["calls"]) == before + bool(selected)
+            if selected:
+                assert saved["message"][-2]["files"] == selected
+                wire = ctx.provider["calls"][-1]
+                assert (literal in wire["system"]) == (text in selected)
+                assert ("data:image/png" in str(wire["history"][-1]["content"])) == (image in selected)
+    assert queries == [question] * 8
+    sid = ctx.request("POST", f"/chats/{chat['id']}/sessions", json={}).json()["data"]["id"]
+    prior = ctx.read_session(sid)
+    ctx.provider["failure"] = True
+    failed = ctx.request("POST", "/chat/completions", json={**base, "files": [text], "session_id": sid, "stream": True})
+    frames = sse_frames(failed)
+    assert frames[-1]["code"] != 0 and not any(frame.get("data") is True for frame in frames)
+    assert ctx.read_session(sid) == prior
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_chat_date_from_server_preserves_question_and_stored_template(rest_chat_contract: RestChatContract, stream: bool) -> None:
+    ctx = rest_chat_contract
+    prompt = {"system": "Now {date} / {date}", "parameters": [{"key": "date", "optional": False}], "refine_multiturn": False}
+    chat = ctx.create_chat(prompt_config=prompt)
+    before = ctx.read_chat(chat["id"])
+    body = {"chat_id": chat["id"], "messages": [{"role": "user", "content": "Ask {date}", "id": uuid4().hex}], "stream": stream, "date": "forged"}
+    start = datetime.now(UTC).replace(microsecond=0)
+    with ctx.request("POST", "/chat/completions", json=body, stream=True) as resp:
+        assert resp.status_code == 200
+        if stream:
+            frames = sse_frames(resp)
+            assert frames[-1]["data"] is True and all(frame["code"] == 0 for frame in frames), frames
+        else:
+            assert resp.json()["code"] == 0, resp.text
+    wire = ctx.provider["calls"][-1]
+    left, right = wire["system"].removeprefix("Now ").split(" / ")
+    assert left == right
+    assert start <= datetime.strptime(left, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC) <= datetime.now(UTC)
+    assert wire["history"][-1]["content"] == "Ask {date}"
+    assert ctx.read_chat(chat["id"]) == before
+
+
+@pytest.mark.parametrize("credential", ["jwt", "api_key"])
+def test_comparison_uses_the_selected_instance_of_a_shared_model_name(rest_chat_contract: RestChatContract, credential: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    import core.llm as providers
+    from api.db.db_models import TenantModelInstance
+    from tests.support.registered_model import register_model
+
+    ctx = rest_chat_contract
+    original = ctx.model_id("chat", credential=credential)
+    owner = ctx.runtime["owners"][credential == "api_key"]
+    selected: list[str] = []
+
+    class InstanceChat:
+        def __init__(self, key: str, model: str, **kwargs: Any) -> None:
+            assert model == "chat"
+            self.label = {"controlled": "first", "controlled-alternate": "other"}[key]
+
+        async def async_chat(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
+            selected.append(self.label)
+            return self.label, 0
+
+        async def async_chat_streamly(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[str | int]:
+            selected.append(self.label)
+            yield self.label
+            yield 0
+
+    monkeypatch.setitem(providers.ChatModel, ctx.factory, InstanceChat)
+    chat = ctx.create_chat(credential=credential, llm_id=original, prompt_config={"system": "Compare", "parameters": [], "refine_multiturn": False})
+    ctx.runtime["journal"].event("reserve-chat-models", owner=owner, factory=ctx.factory, names=["chat"], instance="other")
+    with Session(ctx.runtime["engine"]) as db:
+        row = register_model(db, tenant_id=owner, provider_name=ctx.factory, model_name="chat", instance_name="other", api_key="controlled-alternate")
+        alternate, instance = row.id, row.instance_id
+        db.commit()
+    assert original != alternate
+    before = ctx.snapshot()
+    body = {"chat_id": chat["id"], "pass_all_history_messages": True, "store_history_messages": False, "messages": [{"role": "user", "content": "Which instance?"}]}
+    for stream, reference, expected in [(True, alternate, "other"), (False, original, "first"), (False, alternate, "other"), (True, original, "first")]:
+        response = ctx.request("POST", "/chat/completions", credential=credential, json={**body, "stream": stream, "llm_id": reference})
+        if stream:
+            frames = sse_frames(response)
+            assert frames[-1]["data"] is True and all(frame["code"] == 0 for frame in frames)
+            assert all(not frame["data"]["session_id"] for frame in frames[:-1])
+            answer = frames[-2]["data"]
+            assert answer["final"] is True and answer["answer"] == ""
+            assert "".join(frame["data"]["answer"] for frame in frames[:-2]) == expected
+        else:
+            assert response.json()["code"] == 0
+            answer = response.json()["data"]
+            assert answer["answer"] == expected and not answer["session_id"]
+        assert selected[-1] == expected
+        assert ctx.snapshot() == before
+    with Session(ctx.runtime["engine"]) as db:
+        db.execute(sa.update(TenantModelInstance).where(TenantModelInstance.id == instance).values(status="inactive"))
+        db.commit()
+    denied = ctx.request("POST", "/chat/completions", credential=credential, json={**body, "stream": False, "llm_id": alternate})
+    assert denied.json()["code"] != 0
+    assert selected == ["other", "first", "other", "first"]
+    assert ctx.snapshot() == before

@@ -29,6 +29,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"multirag/internal/agent/runtime"
 	agenttool "multirag/internal/agent/tool"
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -197,6 +198,7 @@ func newAgentExecutionFixture(t *testing.T) *agentExecutionFixture {
 			t.Fatal(err)
 		}
 	}
+	f.exec(t, `CREATE TABLE usr_ai.t_ai_tasks(id varchar(32) PRIMARY KEY,doc_id varchar(32))`)
 	options := &redis.Options{Addr: net.JoinHostPort(redisHost, fmt.Sprint(redisPort)), Password: cfg.GetString("redis.password"), DB: cfg.GetInt("redis.db")}
 	f.redis = redis.NewClient(options)
 	f.redisRead = redis.NewClient(options)
@@ -235,7 +237,7 @@ func (f *agentExecutionFixture) exec(t *testing.T, query string, args ...any) {
 func (f *agentExecutionFixture) service() *AgentService {
 	s := NewAgentService()
 	s.runClient = func() (*redis.Client, error) { return f.redis, nil }
-	s.modelResolver = func(_ context.Context, tenant, id string) (model.ToolCallingChatModel, error) {
+	s.modelResolver = func(_ context.Context, _ *gorm.DB, tenant, id string) (model.ToolCallingChatModel, error) {
 		f.modelCalls.Add(1)
 		if tenant != f.team || id != "9007199254740993" {
 			return nil, fmt.Errorf("unexpected authorized model identity")
@@ -363,6 +365,66 @@ func (m *agentIntegrationModel) Stream(ctx context.Context, messages []*schema.M
 }
 func (m *agentIntegrationModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
 	return m, nil
+}
+
+func TestAgentExecutionIntegrationOwnerSettings(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	s := f.service()
+	row := f.create(t, s, f.owner, agentMessageDSL("original"), "team")
+	_, code, err := s.PublishAgent(t.Context(), f.owner, row.ID)
+	assertAgentSuccess(t, code, err)
+	_, code, err = s.GetAgent(t.Context(), f.team, row.ID)
+	assertAgentSuccess(t, code, err)
+	type state struct {
+		owner, permission, title, avatar, dsl string
+		versions                              int
+		released                              bool
+	}
+	read := func() state {
+		t.Helper()
+		var snapshot state
+		err := f.read.QueryRow("SELECT user_id, permission, title, COALESCE(avatar, ''), dsl::text FROM t_ai_user_canvases WHERE id=$1", row.ID).
+			Scan(&snapshot.owner, &snapshot.permission, &snapshot.title, &snapshot.avatar, &snapshot.dsl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot.versions = f.versionCount(t, row.ID)
+		snapshot.released = f.canvasRelease(t, row.ID)
+		return snapshot
+	}
+	expected := read()
+	if expected.owner != f.owner || expected.permission != "team" || expected.versions != 1 || !expected.released {
+		t.Fatal("expected a published shared agent")
+	}
+	settings := &SaveAgentRequest{Permission: agentTestString("me"), Title: agentTestString("Private"), Avatar: agentTestString("new")}
+	for _, actor := range []string{f.team, f.invited, f.revoked, agentTestID()} {
+		for _, request := range []*SaveAgentRequest{
+			{Permission: agentTestString("me")},
+			{Permission: agentTestString("team")},
+			settings,
+			{Title: agentTestString("Renamed")},
+			{DSL: agentMessageDSL("modified")},
+		} {
+			code, err := s.UpdateAgent(t.Context(), actor, row.ID, request)
+			assertAgentDenied(t, code, err)
+			if read() != expected {
+				t.Fatal("denied update changed canvas or versions")
+			}
+		}
+	}
+	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Permission: agentTestString("team")})
+	assertAgentSuccess(t, code, err)
+	if read() != expected {
+		t.Fatal("permission round trip changed existing settings")
+	}
+	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, settings)
+	assertAgentSuccess(t, code, err)
+	expected.permission, expected.title, expected.avatar = "me", "Private", "new"
+	if read() != expected {
+		t.Fatal("owner settings did not persist or affected unrelated fields")
+	}
+	_, code, err = s.GetAgent(t.Context(), f.team, row.ID)
+	assertAgentDenied(t, code, err)
 }
 
 func TestAgentExecutionIntegrationCRUDAndAuthorization(t *testing.T) {
@@ -590,13 +652,19 @@ func TestAgentExecutionIntegrationCancelAndSecurityOrdering(t *testing.T) {
 	events := f.run(t, s, f.owner, row.ID, &AgentRunRequest{Query: "wait"})
 	pause := agentEvent(t, events, "waiting_for_user")
 	interruptID := pause.Data["interrupt_id"].(string)
-	code, err := s.CancelAgent(t.Context(), f.team, row.ID, runID)
-	assertAgentDenied(t, code, err)
+	if pause.SessionID == "" || pause.TaskID != pause.SessionID || pause.TaskID == runID {
+		t.Fatal("missing independent session")
+	}
+	tasks := NewTaskService(f.db, f.redis)
+	if err := tasks.Cancel(t.Context(), pause.TaskID, f.team); !errors.Is(err, ErrTaskForbidden) {
+		t.Fatal("foreign cancel", err)
+	}
 	if count, err := f.redisRead.Exists(t.Context(), agentRecordKey(runID)+":cancel").Result(); err != nil || count != 0 {
 		t.Fatal("foreign cancellation created side effects")
 	}
-	code, err = s.CancelAgent(t.Context(), f.owner, row.ID, runID)
-	assertAgentSuccess(t, code, err)
+	if err := NewTaskService(f.db, f.redis).Cancel(t.Context(), f.record(t, runID).SessionID, f.owner); err != nil {
+		t.Fatal(err)
+	}
 	record := f.record(t, runID)
 	if record.Status != "cancelled" || len(record.InterruptIDs) != 0 {
 		t.Fatal("waiting cancellation was not final")
@@ -620,7 +688,7 @@ func TestAgentExecutionIntegrationCancelAndSecurityOrdering(t *testing.T) {
 	var redisCalls, modelCalls atomic.Int32
 	guarded := f.service()
 	guarded.runClient = func() (*redis.Client, error) { redisCalls.Add(1); return nil, fmt.Errorf("must authorize SQL first") }
-	guarded.modelResolver = func(context.Context, string, string) (model.ToolCallingChatModel, error) {
+	guarded.modelResolver = func(context.Context, *gorm.DB, string, string) (model.ToolCallingChatModel, error) {
 		modelCalls.Add(1)
 		return nil, fmt.Errorf("unauthorized model call")
 	}
@@ -787,12 +855,17 @@ func TestAgentExecutionIntegrationCancelFinalizationRaces(t *testing.T) {
 				record.Status = "waiting"
 				record.InterruptIDs = []string{"barrier-persisted-interrupt"}
 				f.journal.Event("inject-owned-waiting-record-with-held-lease", map[string]any{"run_id": runID, "key": agentRecordKey(runID)})
-				if err := saveAgentExecution(t.Context(), f.redisRead, runID, record); err != nil {
+				raw, err := json.Marshal(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.redisRead.Set(t.Context(), agentRecordKey(runID), raw, agentExecutionTTL).Err(); err != nil {
 					t.Fatal(err)
 				}
 			}
-			code, err = s.CancelAgent(t.Context(), f.owner, row.ID, runID)
-			assertAgentSuccess(t, code, err)
+			if err := NewTaskService(f.db, f.redis).Cancel(t.Context(), f.record(t, runID).SessionID, f.owner); err != nil {
+				t.Fatal(err)
+			}
 			expected := "running"
 			if waiting {
 				expected = "waiting"
@@ -833,7 +906,7 @@ func TestAgentExecutionIntegrationCancelActiveModel(t *testing.T) {
 	f := newAgentExecutionFixture(t)
 	s := f.service()
 	stalled := &agentStalledModel{entered: make(chan struct{})}
-	s.modelResolver = func(_ context.Context, tenantID, modelID string) (model.ToolCallingChatModel, error) {
+	s.modelResolver = func(_ context.Context, _ *gorm.DB, tenantID, modelID string) (model.ToolCallingChatModel, error) {
 		if tenantID != f.owner || modelID != "9007199254740993" {
 			return nil, fmt.Errorf("unexpected authorized stalled model identity")
 		}
@@ -852,8 +925,9 @@ func TestAgentExecutionIntegrationCancelActiveModel(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("controlled model was never invoked")
 	}
-	code, err = s.CancelAgent(t.Context(), f.owner, row.ID, runID)
-	assertAgentSuccess(t, code, err)
+	if err := NewTaskService(f.db, f.redis).Cancel(t.Context(), f.record(t, runID).SessionID, f.owner); err != nil {
+		t.Fatal(err)
+	}
 	received := collectAgentIntegrationEvents(t, ctx, events)
 	assertAgentCancelledRecord(t, f, runID, received)
 }
@@ -1365,6 +1439,37 @@ func TestAgentExecutionIntegrationRetrievalMessage(t *testing.T) {
 	f.exec(t, `INSERT INTO t_ai_documents(id, kb_id) VALUES ('doc-1','kb-1')`)
 	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference) VALUES (?, ?, ?, 'agent','[]','[]')`, sessionID, row.ID, f.team)
 
+	t.Run("tool respects uncommitted dataset and document changes", func(t *testing.T) {
+		tx := f.db.WithContext(t.Context()).Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
+		}
+		defer tx.Rollback()
+		state := runtime.NewCanvasState("run", "task")
+		state.SetSys("user_id", f.team)
+		state.SetSys("tenant_id", f.team)
+		ctx := runtime.WithComponentDB(runtime.WithState(t.Context(), state), tx)
+		if err := tx.Exec(`UPDATE t_ai_knowledgebases SET permission='me' WHERE id='kb-1'`).Error; err != nil {
+			t.Fatal(err)
+		}
+		const args = `{"dataset_ids":["kb-1"],"query":"budget plan"}`
+		if _, err := agenttool.NewRetrievalTool().InvokableRun(ctx, args); err == nil || len(index.requests) != 0 {
+			t.Fatal("uncommitted access change bypassed by retrieval tool")
+		}
+		if err := tx.Exec(`UPDATE t_ai_knowledgebases SET permission='team' WHERE id='kb-1'`).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Exec(`UPDATE t_ai_documents SET kb_id='outside' WHERE id='doc-1'`).Error; err != nil {
+			t.Fatal(err)
+		}
+		isolated := &agentRetrievalEngine{}
+		adapter := agenttool.NewNLPRetrievalAdapterFromDeps(isolated)
+		rows, err := adapter.Search(ctx, tx, agenttool.RetrievalRequest{Query: "budget plan", DatasetIDs: []string{"kb-1"}})
+		if err != nil || len(isolated.requests) != 1 || len(rows) != 0 {
+			t.Fatalf("retrieval did not apply document scope on the caller's connection: rows=%d, err=%v", len(rows), err)
+		}
+	})
+
 	runID := f.reserveRun(t, svc)
 	events := f.run(t, svc, f.team, row.ID, &AgentRunRequest{Query: "budget plan", sessionID: sessionID})
 	if f.record(t, runID).Status != "succeeded" {
@@ -1438,7 +1543,7 @@ func TestAgentExecutionIntegrationCategorize(t *testing.T) {
 		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Greeting"}}]}`)
 	}))
 	defer server.Close()
-	svc.modelResolver = func(_ context.Context, tenant, id string) (model.ToolCallingChatModel, error) {
+	svc.modelResolver = func(_ context.Context, _ *gorm.DB, tenant, id string) (model.ToolCallingChatModel, error) {
 		if tenant != f.team || id != "9007199254740993" {
 			return nil, errors.New("model unavailable")
 		}
@@ -1475,9 +1580,14 @@ func TestAgentExecutionIntegrationCategorize(t *testing.T) {
 // first content delta. A final-response splitter cannot pass this test.
 func TestAgentExecutionIntegrationStreamingModel(t *testing.T) {
 	for _, kind := range []string{"LLM", "Agent"} {
-		for _, action := range []string{"success", "buffered", "provider-error", "cancel", "disconnect", "persist-error"} {
+		for _, action := range []string{"success", "direct", "buffered", "provider-error", "cancel", "disconnect", "persist-error"} {
 			t.Run(kind+"/"+action, func(t *testing.T) {
-				events := runAgentStreamingModel(t, kind, action)
+				template, want := "A[{{source@content}}]", "A[<think>想法</think>甲甲]"
+				if action == "direct" {
+					// Identical deltas are intentional. The terminal must not replay the full answer.
+					template, want = "{{source@content}}", "<think>想法</think>甲甲"
+				}
+				events := runAgentStreamingModel(t, kind, action, template, want)
 				var text strings.Builder
 				endings, finished, failures, cancelled := 0, 0, 0, 0
 				for _, event := range events {
@@ -1488,7 +1598,7 @@ func TestAgentExecutionIntegrationStreamingModel(t *testing.T) {
 						endings++
 					case "workflow_finished":
 						finished++
-						if event.Data["outputs"] != "A[<think>想法</think>甲甲]" {
+						if event.Data["outputs"] != want {
 							t.Fatal(event.Data)
 						}
 					case "error":
@@ -1497,8 +1607,8 @@ func TestAgentExecutionIntegrationStreamingModel(t *testing.T) {
 						cancelled++
 					}
 				}
-				if action == "success" || action == "buffered" {
-					if text.String() != "A[<think>想法</think>甲甲]" || endings != 1 || finished != 1 || failures+cancelled != 0 {
+				if action == "success" || action == "direct" || action == "buffered" {
+					if text.String() != want || endings != 1 || finished != 1 || failures+cancelled != 0 {
 						t.Fatal(text.String(), endings, finished, failures, cancelled)
 					}
 				} else {
@@ -1514,7 +1624,7 @@ func TestAgentExecutionIntegrationStreamingModel(t *testing.T) {
 	}
 }
 
-func runAgentStreamingModel(t *testing.T, kind, action string) []AgentRunEvent {
+func runAgentStreamingModel(t *testing.T, kind, action, template, want string) []AgentRunEvent {
 	t.Helper()
 	f := newAgentExecutionFixture(t)
 	svc := f.service()
@@ -1586,7 +1696,7 @@ func runAgentStreamingModel(t *testing.T, kind, action string) []AgentRunEvent {
 			t.Error("model listener survived shutdown")
 		}
 	}()
-	svc.modelResolver = func(_ context.Context, tenant, id string) (model.ToolCallingChatModel, error) {
+	svc.modelResolver = func(_ context.Context, _ *gorm.DB, tenant, id string) (model.ToolCallingChatModel, error) {
 		if tenant != f.owner || id != modelID {
 			return nil, errors.New("unexpected streaming model binding")
 		}
@@ -1597,8 +1707,8 @@ func runAgentStreamingModel(t *testing.T, kind, action string) []AgentRunEvent {
 	dsl := json.RawMessage(fmt.Sprintf(`{"components":{
  "begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["source"]},
  "source":{"obj":{"component_name":%q,"params":{"model_id":%q,"user_prompt":"{{sys.query}}","max_rounds":3}},"upstream":["begin"],"downstream":["answer"]},
- "answer":{"obj":{"component_name":"Message","params":{"content":["A[{{source@content}}]"]}},"upstream":["source"],"downstream":[]}
- }}`, kind, modelID))
+ "answer":{"obj":{"component_name":"Message","params":{"content":[%q]}},"upstream":["source"],"downstream":[]}
+ }}`, kind, modelID, template))
 	row := f.create(t, svc, f.owner, dsl, "me")
 	session := agentTestID()
 	key := agentSessionKey(f.owner, row.ID, session)
@@ -1621,7 +1731,7 @@ func runAgentStreamingModel(t *testing.T, kind, action string) []AgentRunEvent {
 			t.Fatal(err)
 		}
 		if committed {
-			if len(messages) != 2 || messages[0].Content != "check" || messages[1].Role != "assistant" || messages[1].Content != "A[<think>想法</think>甲甲]" || messages[1].ID != replyID || refs != 1 || rounds != 1 {
+			if len(messages) != 2 || messages[0].Content != "check" || messages[1].Role != "assistant" || messages[1].Content != want || messages[1].ID != replyID || refs != 1 || rounds != 1 {
 				t.Fatal(messages, refs)
 			}
 		} else if len(messages) != 0 || refs != 0 || rounds != 0 {
@@ -1659,8 +1769,8 @@ func runAgentStreamingModel(t *testing.T, kind, action string) []AgentRunEvent {
 			}
 			switch action {
 			case "cancel":
-				if code, err := svc.CancelAgent(t.Context(), f.owner, row.ID, runID); err != nil || code != common.CodeSuccess {
-					t.Fatal(code, err)
+				if err := NewTaskService(f.db, f.redis).Cancel(t.Context(), session, f.owner); err != nil {
+					t.Fatal(err)
 				}
 			case "disconnect":
 				cancel()
@@ -1753,7 +1863,7 @@ func TestAgentExecutionIntegrationSessionHistory(t *testing.T) {
  AND dsl#>>'{globals,exact_id}'='9007199254740993' AND dsl#>>'{globals,sys.user_id}'=$2
  AND dsl#>>'{globals,sys.files}'='[]' AND (dsl#>>'{globals,sys.conversation_turns}')::int=$1 AND round=$1
  AND dsl#>>'{history,0,1}'='hi' AND dsl#>>'{history,1,1,content}'=message->1->>'content'
- AND version_title=$3 AND ($1=1 OR message->2->>'content'='again')
+ AND name='hi' AND exp_user_id=$2 AND version_title=$3 AND ($1=1 OR message->2->>'content'='again')
  FROM t_ai_api4conversations WHERE id=$4 AND user_id=$2 AND dialog_id=$5 AND source='agent'`,
 			turns, f.owner, published.Title, first.SessionID, row.ID).Scan(&ok)
 		if err != nil || !ok {
@@ -1858,5 +1968,225 @@ func TestAgentExecutionIntegrationBeginAttachments(t *testing.T) {
 		if err := f.read.QueryRowContext(t.Context(), `SELECT dsl#>'{globals,sys.files}'='[]'::jsonb FROM t_ai_api4conversations WHERE id=$1 AND user_id=$2`, chat.SessionID, f.team).Scan(&clear); err != nil || !clear {
 			t.Fatal(i, err)
 		}
+	}
+}
+
+// The model repeatedly delegates to a local child. The real ReAct runner must
+// stop after one tool round, without publishing the parent's provisional text.
+type repeatedDelegate struct{ agentIntegrationModel }
+
+func (m *repeatedDelegate) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	if len(tools) != 1 || tools[0].Name != "Agent_0" {
+		return nil, errors.New("missing authorized child")
+	}
+	return m, nil
+}
+
+func (m *repeatedDelegate) Generate(context.Context, []*schema.Message, ...model.Option) (*schema.Message, error) {
+	return schema.AssistantMessage("provisional", []schema.ToolCall{{ID: "first", Type: "function", Function: schema.FunctionCall{Name: "Agent_0", Arguments: `{"user_prompt":"inspect","reasoning":"delegate","context":"private"}`}}}), nil
+}
+
+func (m *repeatedDelegate) Stream(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	result, err := m.Generate(ctx, input, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return schema.StreamReaderFromArray([]*schema.Message{result}), nil
+}
+
+func exerciseAgentException(t *testing.T, f *agentExecutionFixture, primary string) {
+	t.Helper()
+	for _, tc := range []struct {
+		name, method, answer string
+		success              bool
+	}{{"success", "goto", "controlled model output", true}, {"goto", "goto", "recovered", false}, {"comment", "comment", "default reply", false}, {"unhandled", "", "", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := f.service()
+			var calls atomic.Int32
+			s.modelResolver = func(_ context.Context, _ *gorm.DB, tenant, ref string) (model.ToolCallingChatModel, error) {
+				if tenant != f.owner || ref != primary {
+					return nil, errors.New("invalid model identity")
+				}
+				if calls.Add(1) == 1 && !tc.success {
+					return &repeatedDelegate{}, nil
+				}
+				return &agentIntegrationModel{}, nil
+			}
+			targets, other := "[]", ""
+			if tc.method == "goto" {
+				targets = `["failure"]`
+				other = `,"failure":{"obj":{"component_name":"Message","params":{"content":["recovered"]}},"upstream":["a"],"downstream":[]}`
+			}
+			graph := json.RawMessage(fmt.Sprintf(`{"version":1,"components":{
+     "begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["a"]},
+     "a":{"obj":{"component_name":"Agent","params":{"llm_id":%q,"user_prompt":"inspect","max_rounds":1,"exception_method":%q,"exception_goto":%s,"exception_default_value":"default reply","tools":[{"component_name":"Agent","name":"Agent","params":{"llm_id":%q}}]}},"upstream":["begin"],"downstream":["normal"]},
+     "normal":{"obj":{"component_name":"Message","params":{"content":["{a@content}"]}},"upstream":["a"],"downstream":[]}%s}}`, primary, tc.method, targets, primary, other))
+			row := f.create(t, s, f.owner, graph, "me")
+			runID := f.reserveRun(t, s)
+			events := f.run(t, s, f.owner, row.ID, &AgentRunRequest{Query: "ask"})
+			var content strings.Builder
+			counts := map[string]int{}
+			for _, e := range events {
+				counts[e.Event]++
+				if e.Event == "message" {
+					content.WriteString(AgentMessageText(e.Data))
+				}
+			}
+			status := f.record(t, runID).Status
+			if tc.success && calls.Load() != 1 || !tc.success && calls.Load() != 2 {
+				t.Fatalf("model calls=%d events=%v", calls.Load(), counts)
+			}
+			if tc.answer == "" {
+				if status != "failed" || counts["error"] != 1 || counts["workflow_finished"]+counts["message_end"] != 0 {
+					t.Fatal(status, counts)
+				}
+			} else if status != "succeeded" || content.String() != tc.answer || counts["message_end"] != 1 || counts["workflow_finished"] != 1 || counts["error"] != 0 {
+				t.Fatal(status, content.String(), counts)
+			}
+		})
+	}
+}
+
+func TestAgentExecutionIntegrationExplicitSession(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	s := f.service()
+	ctx := t.Context()
+	row := f.create(t, s, f.owner, agentMessageDSL("pinned"), "team")
+	if err := f.db.AutoMigrate(&entity.API4Conversation{}); err != nil {
+		t.Fatal(err)
+	}
+	_, code, err := s.PublishAgent(ctx, f.owner, row.ID)
+	assertAgentSuccess(t, code, err)
+	session, code, err := s.CreateAgentSession(ctx, f.owner, row.ID, CreateAgentSessionRequest{Name: "stay here", Release: true})
+	assertAgentSuccess(t, code, err)
+	id := session["id"].(string)
+	key := agentSessionKey(f.owner, row.ID, id)
+	f.journal.Event("reserve-explicit-chat", map[string]any{"session": id, "key": key})
+	if n, err := f.redisRead.Exists(ctx, key).Result(); err != nil || n != 0 {
+		t.Fatal("occupied session key")
+	}
+	f.keys = append(f.keys, key)
+	code, err = s.UpdateAgent(ctx, f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("replacement")})
+	assertAgentSuccess(t, code, err)
+	_, code, err = s.PublishAgent(ctx, f.owner, row.ID)
+	assertAgentSuccess(t, code, err)
+	for i, query := range []string{"first", "next"} {
+		runID := f.reserveRun(t, s)
+		events, code, err := s.RunAgentChat(ctx, f.owner, row.ID, AgentChatRunRequest{SessionID: id, Query: query, RequireExistingSession: true})
+		assertAgentSuccess(t, code, err)
+		stream := collectAgentIntegrationEvents(t, ctx, events)
+		if out := agentEvent(t, stream, "workflow_finished").Data["outputs"]; out != "pinned" || f.record(t, runID).Status != "succeeded" {
+			t.Fatal("snapshot changed", out)
+		}
+		var ok bool
+		err = f.read.QueryRowContext(ctx, `SELECT name='stay here' AND exp_user_id=user_id AND user_id=$2 AND source='agent'
+			AND jsonb_array_length(message)=1+2*$3 AND message->-1->>'content'='pinned' AND round=$3
+			FROM t_ai_api4conversations WHERE id=$1`, id, f.owner, i+1).Scan(&ok)
+		if err != nil || !ok {
+			t.Fatal("turn readback", i, err)
+		}
+	}
+}
+
+func TestAgentExecutionIntegrationSessionName(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	s := f.service()
+	ctx := t.Context()
+	row := f.create(t, s, f.owner, agentMessageDSL("ok"), "team")
+	if err := f.db.AutoMigrate(&entity.API4Conversation{}); err != nil {
+		t.Fatal(err)
+	}
+	title := strings.Repeat("问", 249) + "😃"
+	for _, tt := range []struct {
+		query  string
+		inputs map[string]any
+		want   string
+	}{{title + "尾", nil, title}, {"", nil, ""}, {"", map[string]any{"private_field": "not in title"}, ""}} {
+		chat := AgentChatRunRequest{Query: tt.query, Inputs: tt.inputs}
+		chat.EnsureSessionID()
+		key := agentSessionKey(f.owner, row.ID, chat.SessionID)
+		f.journal.Event("reserve-session-name", map[string]any{"session": chat.SessionID, "key": key})
+		if n, err := f.redisRead.Exists(ctx, key).Result(); err != nil || n != 0 {
+			t.Fatal("occupied session key")
+		}
+		f.keys = append(f.keys, key)
+		runID := f.reserveRun(t, s)
+		events, code, err := s.RunAgentChat(ctx, f.owner, row.ID, chat)
+		assertAgentSuccess(t, code, err)
+		collectAgentIntegrationEvents(t, ctx, events)
+		if f.record(t, runID).Status != "succeeded" {
+			t.Fatal("session name run failed")
+		}
+		var ok bool
+		err = f.read.QueryRowContext(ctx, `SELECT name=$1 AND exp_user_id=$2 AND user_id=$2 AND source='agent' AND round=1 FROM t_ai_api4conversations WHERE id=$3`, tt.want, f.owner, chat.SessionID).Scan(&ok)
+		if err != nil || !ok {
+			t.Fatal("title readback", err)
+		}
+	}
+}
+
+func TestAgentExecutionIntegrationSessionLeaseReplacement(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	svc := f.service()
+	row := f.create(t, svc, f.owner, agentWaitingDSL(), "team")
+	ctx := t.Context()
+	session := "external-contact@" + agentTestID()
+	alias := activeAgentSessionKey(session)
+	keys := []string{agentSessionKey(f.owner, row.ID, session), alias}
+	f.journal.Event("reserve-exact-agent-lease", map[string]any{"keys": keys})
+	if n, err := f.redisRead.Exists(ctx, keys...).Result(); err != nil || n != 0 {
+		t.Fatalf("session reservation: %d %v", n, err)
+	}
+	f.keys = append(f.keys, keys...)
+	first, second := f.reserveRun(t, svc), f.reserveRun(t, svc)
+	for _, id := range []string{first, second} {
+		if err := f.redis.Set(ctx, agentRecordKey(id)+":lock", id, time.Minute).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := &agentExecutionRecord{ActorID: f.owner, TenantID: f.owner, CanvasID: row.ID, SessionID: session, Status: "running", DSL: agentWaitingDSL()}
+	if err := claimAgentTurn(ctx, f.redis, first, first, record, &AgentRunRequest{sessionID: session}); err != nil {
+		t.Fatal(err)
+	}
+	next := &AgentRunRequest{sessionID: session, previousRun: first}
+	if err := claimAgentTurn(ctx, f.redisRead, second, second, record, next); !errors.Is(err, redis.TxFailedErr) {
+		t.Fatalf("accepted competing claim: %v", err)
+	}
+	// Simulate expiration of the public lease before a delayed callback from
+	// the first run. Its own token is still valid but its session is not.
+	if err := f.redisRead.Del(ctx, alias).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := claimAgentTurn(ctx, f.redisRead, second, second, record, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := finalizeAgentExecution(ctx, f.redis, first, first, record); err == nil {
+		t.Fatal("stale completion superseded the new turn")
+	}
+	tasks := NewTaskService(f.db, f.redis)
+	if err := tasks.cancelAgentTurn(ctx, f.owner, session, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := tasks.CancelAgentSession(ctx, session, f.team); !errors.Is(err, ErrTaskForbidden) {
+		t.Fatalf("foreign actor: %v", err)
+	}
+	if got, err := f.redisRead.Get(ctx, alias).Result(); err != nil || got != second {
+		t.Fatalf("active lease: %q %v", got, err)
+	}
+	if n, err := f.redisRead.Exists(ctx, agentRecordKey(first)+":cancel", agentRecordKey(second)+":cancel").Result(); err != nil || n != 0 {
+		t.Fatal("stale or foreign request set a cancellation marker")
+	}
+	if err := tasks.CancelAgentSession(ctx, session, f.owner); err != nil {
+		t.Fatal(err)
+	}
+	record.Status = "succeeded"
+	if got, err := finalizeAgentExecution(ctx, f.redisRead, second, second, record); err != nil || got != "cancelled" {
+		t.Fatalf("owner cancellation: %q %v", got, err)
+	}
+	if err := tasks.CancelAgentSession(ctx, session, f.owner); !errors.Is(err, ErrInvalidTaskID) {
+		t.Fatalf("terminal alias retained: %v", err)
+	}
+	if got, err := f.redisRead.Get(ctx, keys[0]).Result(); err != nil || got != second {
+		t.Fatalf("chat pointer: %q %v", got, err)
 	}
 }

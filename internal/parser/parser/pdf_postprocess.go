@@ -26,6 +26,7 @@ func applyPDFPostProcess(result *deepdoctype.ParseResult, opts pdfPostProcessOpt
 	if result == nil {
 		return
 	}
+	sortSectionsByPosition(result)
 	if opts.enableMultiColumn && opts.pageWidth > 0 {
 		reorderPDFMultiColumn(result, opts.pageWidth, opts.zoom)
 	}
@@ -208,7 +209,7 @@ func reorderPDFMultiColumn(result *deepdoctype.ParseResult, pageWidth, _ float64
 		return
 	}
 
-	sort.Slice(result.Sections, func(i, j int) bool {
+	sort.SliceStable(result.Sections, func(i, j int) bool {
 		pi, pj := firstSectionPage(result.Sections[i]), firstSectionPage(result.Sections[j])
 		if pi != pj {
 			return pi < pj
@@ -257,4 +258,35 @@ func firstSectionTop(s deepdoctype.Section) float64 {
 		return p.Top
 	}
 	return 0
+}
+
+// Read each page top-to-bottom, preserving producer order at identical
+// coordinates. The optional column pass can still order columns as a unit.
+func sortSectionsByPosition(result *deepdoctype.ParseResult) {
+	if result == nil || len(result.Sections) < 2 {
+		return
+	}
+	// Unplaced sections (for example a detected header or footer) have no
+	// sortable page. Keep their original slots in the serialized stream.
+	sections := make([]deepdoctype.Section, 0, len(result.Sections))
+	for _, section := range result.Sections {
+		if firstSectionPage(section) > 0 {
+			sections = append(sections, section)
+		}
+	}
+	sort.SliceStable(sections, func(i, j int) bool {
+		a, b := sections[i], sections[j]
+		if x, y := firstSectionPage(a), firstSectionPage(b); x != y {
+			return x < y
+		}
+		if x, y := firstSectionTop(a), firstSectionTop(b); x != y {
+			return x < y
+		}
+		return firstSectionLeft(a) < firstSectionLeft(b)
+	})
+	for i, section := range result.Sections {
+		if firstSectionPage(section) > 0 {
+			result.Sections[i], sections = sections[0], sections[1:]
+		}
+	}
 }

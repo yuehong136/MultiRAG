@@ -38,11 +38,11 @@ func TestOpenAIConfiguredInstanceHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ids, err := driver.ListModels(api)
+			ids, err := driver.ListModels(t.Context(), api)
 			if err != nil || (len(ids) != 1 || ids[0].Name != instance) {
 				t.Fatal(ids, err)
 			}
-			if err := driver.CheckConnection(api); err != nil {
+			if err := driver.CheckConnection(t.Context(), api); err != nil {
 				t.Fatal(err)
 			}
 			if provider.URL["default"] != original || provider.ModelDriver.(*models.OpenAIModel).BaseURL["default"] != original {

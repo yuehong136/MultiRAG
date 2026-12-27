@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
@@ -749,5 +750,34 @@ func TestWebhookExplicitAccessAndTestOwner(t *testing.T) {
 		if code != int(common.CodeDataError) || !strings.Contains(msg, test.message) || loader.payload != nil {
 			t.Errorf("unexpected webhook outcome %s", w.Body)
 		}
+	}
+}
+
+type webhookContextProbe struct {
+	*fakeCanvasLoader
+	observed func(context.Context)
+}
+
+func (p *webhookContextProbe) RunAgentWithWebhook(ctx context.Context, userID string, cv *entity.UserCanvas, payload map[string]any) (<-chan canvas.RunEvent, error) {
+	p.observed(ctx)
+	return p.fakeCanvasLoader.RunAgentWithWebhook(ctx, userID, cv, payload)
+}
+
+func TestWebhookDetachedKeepsCorrelationAndBoundsLifetime(t *testing.T) {
+	type traceKey struct{}
+	parent, cancel := context.WithCancel(context.WithValue(t.Context(), traceKey{}, "trace"))
+	cancel()
+	var seen context.Context
+	probe := &webhookContextProbe{fakeCanvasLoader: &fakeCanvasLoader{}, observed: func(ctx context.Context) {
+		seen = ctx
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > 5*time.Minute || ctx.Err() != nil || ctx.Value(traceKey{}) != "trace" {
+			t.Fatal("detached run lost correlation or inherited request cancellation")
+		}
+	}}
+	h := &AgentHandler{loader: probe}
+	h.runWebhookDetached(parent, "owner", &entity.UserCanvas{ID: "record"}, nil, false, time.Now())
+	if seen == nil || seen.Err() != context.Canceled {
+		t.Fatal("detached context not released")
 	}
 }

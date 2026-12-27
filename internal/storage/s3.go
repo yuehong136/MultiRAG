@@ -113,6 +113,21 @@ func (s *S3Storage) resolveBucketAndPath(bucket, fnm string) (string, string) {
 	return actualBucket, actualPath
 }
 
+// Probe checks the configured bucket without changing any objects. A
+// bucket-scoped IAM policy need not grant account-wide list permission.
+func (s *S3Storage) Probe(ctx context.Context) bool {
+	if s == nil || s.client == nil || s.config == nil || ctx.Err() != nil {
+		return false
+	}
+	once := func(o *s3.Options) { o.RetryMaxAttempts = 1 }
+	if s.config.Bucket != "" {
+		_, err := s.client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(s.config.Bucket)}, once)
+		return err == nil && ctx.Err() == nil
+	}
+	_, err := s.client.ListBuckets(ctx, &s3.ListBucketsInput{}, once)
+	return err == nil && ctx.Err() == nil
+}
+
 // Health checks S3 service availability
 func (s *S3Storage) Health() bool {
 	bucket := s.bucket

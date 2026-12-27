@@ -684,3 +684,42 @@ func TestExeSQLUsesNodeDatabaseAndPreservesLiteralCitations(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestExeSQLPingStopsBeforeTransaction(t *testing.T) {
+	for _, timed := range []bool{false, true} {
+		name := "failed"
+		if timed {
+			name = "deadline"
+		}
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			ping := mock.ExpectPing()
+			failed := errors.New("unavailable")
+			ctx := t.Context()
+			if timed {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+				defer cancel()
+				ping.WillDelayFor(time.Second)
+			} else {
+				ping.WillReturnError(failed)
+			}
+			mock.ExpectClose()
+			tool := NewExeSQLTool(testConn()).WithExeSQLDialer(func(_, _ string) (*sql.DB, error) { return db, nil })
+			_, err = tool.InvokableRun(ctx, `{"sql":"SELECT 1"}`)
+			if err == nil || !strings.Contains(err.Error(), "exesql: ping:") {
+				t.Fatalf("expected ping error: %v", err)
+			}
+			if (!timed && !errors.Is(err, failed)) || (timed && !errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+				t.Fatalf("incorrect failure: %v, ctx=%v", err, ctx.Err())
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

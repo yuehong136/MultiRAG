@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -16,41 +17,41 @@ import (
 
 type fakeChatChannelService struct {
 	createFn func(tenantID, name, channelType string, config entity.JSONMap, chatID *string) (*entity.ChatChannel, error)
-	listFn   func(tenantID string) ([]*entity.ChatChannelListResponse, error)
+	listFn   func(ctx context.Context, tenantID string) ([]*entity.ChatChannelListResponse, error)
 	getFn    func(userID, channelID string) (*entity.ChatChannel, common.ErrorCode, error)
 	updateFn func(userID, channelID string, req map[string]interface{}) (*entity.ChatChannel, common.ErrorCode, error)
 	deleteFn func(userID, channelID string) (bool, common.ErrorCode, error)
 }
 
-func (f fakeChatChannelService) CreateChatChannel(tenantID, name, channelType string, config entity.JSONMap, chatID *string) (*entity.ChatChannel, error) {
+func (f fakeChatChannelService) CreateChatChannel(ctx context.Context, tenantID, name, channelType string, config entity.JSONMap, chatID *string) (*entity.ChatChannel, error) {
 	if f.createFn == nil {
 		return nil, errors.New("unexpected CreateChatChannel call")
 	}
 	return f.createFn(tenantID, name, channelType, config, chatID)
 }
 
-func (f fakeChatChannelService) List(tenantID string) ([]*entity.ChatChannelListResponse, error) {
+func (f fakeChatChannelService) List(ctx context.Context, tenantID string) ([]*entity.ChatChannelListResponse, error) {
 	if f.listFn == nil {
 		return nil, errors.New("unexpected List call")
 	}
-	return f.listFn(tenantID)
+	return f.listFn(ctx, tenantID)
 }
 
-func (f fakeChatChannelService) GetChatChannel(userID, channelID string) (*entity.ChatChannel, common.ErrorCode, error) {
+func (f fakeChatChannelService) GetChatChannel(ctx context.Context, userID, channelID string) (*entity.ChatChannel, common.ErrorCode, error) {
 	if f.getFn == nil {
 		return nil, common.CodeServerError, errors.New("unexpected GetChatChannel call")
 	}
 	return f.getFn(userID, channelID)
 }
 
-func (f fakeChatChannelService) UpdateChatChannel(userID, channelID string, req map[string]interface{}) (*entity.ChatChannel, common.ErrorCode, error) {
+func (f fakeChatChannelService) UpdateChatChannel(ctx context.Context, userID, channelID string, req map[string]interface{}) (*entity.ChatChannel, common.ErrorCode, error) {
 	if f.updateFn == nil {
 		return nil, common.CodeServerError, errors.New("unexpected UpdateChatChannel call")
 	}
 	return f.updateFn(userID, channelID, req)
 }
 
-func (f fakeChatChannelService) DeleteChatChannel(userID, channelID string) (bool, common.ErrorCode, error) {
+func (f fakeChatChannelService) DeleteChatChannel(ctx context.Context, userID, channelID string) (bool, common.ErrorCode, error) {
 	if f.deleteFn == nil {
 		return false, common.CodeServerError, errors.New("unexpected DeleteChatChannel call")
 	}
@@ -161,10 +162,12 @@ func TestChatChannelHandlerListSuccess(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	gotTenantID := ""
+	var requestContext context.Context
 	h := &ChatChannelHandler{
 		chatChannelService: fakeChatChannelService{
-			listFn: func(tenantID string) ([]*entity.ChatChannelListResponse, error) {
+			listFn: func(ctx context.Context, tenantID string) ([]*entity.ChatChannelListResponse, error) {
 				gotTenantID = tenantID
+				requestContext = ctx
 				return []*entity.ChatChannelListResponse{
 					{ID: "cc-1", Name: "bot-a", Channel: "dingtalk", Status: 1},
 				}, nil
@@ -179,8 +182,14 @@ func TestChatChannelHandlerListSuccess(t *testing.T) {
 	})
 
 	resp := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/chat-channels", nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/chat-channels", nil)
 	router.ServeHTTP(resp, req)
+	cancel()
+	if requestContext == nil || !errors.Is(requestContext.Err(), context.Canceled) {
+		t.Fatal("request cancellation did not reach channel service")
+	}
 
 	if gotTenantID != "tenant-1" {
 		t.Fatalf("tenantID=%q", gotTenantID)
@@ -200,7 +209,7 @@ func TestChatChannelHandlerListServiceError(t *testing.T) {
 
 	h := &ChatChannelHandler{
 		chatChannelService: fakeChatChannelService{
-			listFn: func(tenantID string) ([]*entity.ChatChannelListResponse, error) {
+			listFn: func(ctx context.Context, tenantID string) ([]*entity.ChatChannelListResponse, error) {
 				return nil, errors.New("db failed")
 			},
 		},
@@ -231,7 +240,7 @@ func TestChatChannelHandlerGetChatChannelUnauthorized(t *testing.T) {
 	h := &ChatChannelHandler{
 		chatChannelService: fakeChatChannelService{
 			getFn: func(userID, channelID string) (*entity.ChatChannel, common.ErrorCode, error) {
-				return nil, common.CodeAuthenticationError, errors.New("No authorization.")
+				return nil, common.CodeAuthenticationError, errors.New("no authorization")
 			},
 		},
 	}

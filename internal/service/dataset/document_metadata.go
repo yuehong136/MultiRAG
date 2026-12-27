@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -37,20 +36,22 @@ func (s *DatasetService) UpdateDocumentMetadataConfig(ctx context.Context, userI
 	var result map[string]any
 	code := common.CodeServerError
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Match dataset metadata management: active tenant/membership and creator
-		// or owner/admin. TEAM visibility alone never grants write permission.
-		var kb entity.Knowledgebase
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ? AND status = ?", id, "1").
-			Where("EXISTS (SELECT 1 FROM t_ai_user_tenants m WHERE m.tenant_id = t_ai_knowledgebases.tenant_id AND m.user_id = ? AND m.status = ? AND m.role IN ('owner','admin','normal'))", userID, "1").
-			Where("EXISTS (SELECT 1 FROM t_ai_tenants t WHERE t.id = t_ai_knowledgebases.tenant_id AND t.status = ?)", "1").
-			Where("EXISTS (SELECT 1 FROM t_ai_users u WHERE u.id = ? AND u.status = ? AND u.is_active = ?)", userID, "1", true).
-			Where("created_by = ? OR EXISTS (SELECT 1 FROM t_ai_user_tenants m WHERE m.tenant_id = t_ai_knowledgebases.tenant_id AND m.user_id = ? AND m.status = ? AND m.role IN ('owner','admin'))", userID, userID, "1").Take(&kb).Error; err != nil {
+		access, err := datasetForSettings(tx, id, userID, true)
+		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				code = common.CodeForbidden
 			}
 			return err
 		}
-		doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(tx.Where("status = ?", "1"), documentID, kb.ID)
+		var user entity.User
+		if err := tx.Select("id").Where("id = ? AND status = ? AND is_active = ?", userID, "1", true).Take(&user).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				code = common.CodeForbidden
+			}
+			return err
+		}
+		kb := &access.kb
+		doc, err := s.documentDAO.GetByDocumentIDAndDatasetID(ctx, tx.Where("status = ?", "1"), documentID, kb.ID)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				code = common.CodeNotFound
@@ -72,7 +73,7 @@ func (s *DatasetService) UpdateDocumentMetadataConfig(ctx context.Context, userI
 		}
 		// Read back inside the transaction: a failed projection cannot commit an
 		// unreported write. The DAO preserves numbers on this read too.
-		doc, err = s.documentDAO.GetByDocumentIDAndDatasetID(tx.Where("status = ?", "1"), documentID, kb.ID)
+		doc, err = s.documentDAO.GetByDocumentIDAndDatasetID(ctx, tx.Where("status = ?", "1"), documentID, kb.ID)
 		if err != nil {
 			return err
 		}

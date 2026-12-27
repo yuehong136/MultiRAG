@@ -35,6 +35,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 	"multirag/internal/entity"
@@ -704,7 +706,7 @@ func exerciseResumeTemplate(t *testing.T, apiKey, baseURL, model string) {
 
 type templateMediaDriver struct{ models.ModelDriver }
 
-func (templateMediaDriver) TranscribeAudio(_ *string, body []byte, _ *models.APIConfig, _ *models.ASRConfig, _ *common.ModelUsage) (*models.ASRResponse, error) {
+func (templateMediaDriver) TranscribeAudio(ctx context.Context, _ *string, body []byte, _ *models.APIConfig, _ *models.ASRConfig, _ *common.ModelUsage) (*models.ASRResponse, error) {
 	if string(body) != "mock recording" {
 		return nil, fmt.Errorf("unexpected audio")
 	}
@@ -712,7 +714,7 @@ func (templateMediaDriver) TranscribeAudio(_ *string, body []byte, _ *models.API
 	return &models.ASRResponse{Text: &text}, nil
 }
 
-func (templateMediaDriver) ChatWithMessages(_ string, messages []models.Message, _ *models.APIConfig, cfg *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
+func (templateMediaDriver) ChatWithMessages(ctx context.Context, _ string, messages []models.Message, _ *models.APIConfig, cfg *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
 	if len(messages) != 1 || cfg.Vision == nil || !*cfg.Vision {
 		return nil, fmt.Errorf("missing vision message")
 	}
@@ -757,8 +759,8 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 		t.Fatalf("glob templates: %v", err)
 	}
 	sort.Strings(files)
-	if len(files) != 14 {
-		t.Fatalf("found %d built-in templates, want 14", len(files))
+	if len(files) != 13 {
+		t.Fatalf("found %d built-in templates, want 13", len(files))
 	}
 
 	for _, file := range files {
@@ -774,7 +776,7 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 				return
 			}
 			mem := withRealTemplateDeps(t)
-			ctx := componentpkg.WithMediaModelResolver(t.Context(), "owner", func(_ context.Context, tenant string, kind entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
+			ctx := componentpkg.WithMediaModelResolver(t.Context(), "owner", func(_ context.Context, _ *gorm.DB, tenant string, kind entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
 				if tenant != "owner" || (kind != entity.ModelTypeSpeech2Text && kind != entity.ModelTypeImage2Text) {
 					return nil, "", nil, fmt.Errorf("unexpected model request: %q %q", tenant, kind)
 				}
@@ -791,7 +793,7 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 				name, body, expected = "cities.csv", []byte("city,country\nParis,France\n"), "Paris"
 			case "ingestion_pipeline_email.json":
 				name, body, expected = "sample.eml", []byte("Subject: Hello\r\nContent-Type: text/plain\r\n\r\nHello email"), "Hello email"
-			case "ingestion_pipeline_qa.json", "ingestion_pipeline_tag.json":
+			case "ingestion_pipeline_qa.json":
 				name, body, expected = "pairs.txt", []byte("Example question?\tExample.answer,extra\nSecond question?\tSecond.answer"), "Example question"
 			case "ingestion_pipeline_presentation.json":
 				name, body, expected = "deck.pptx", templateSlides(t), "First slide"
@@ -843,9 +845,7 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 			if name == "deck.pptx" && (len(chunks) != 2 || chunks[1]["text"] != "Second slide") {
 				t.Fatalf("slide order: %v", chunks)
 			}
-			if templateUsesComponent(t, templateBytes, "TagChunker") && chunks[0]["tag_kwd"] == nil {
-				t.Fatalf("missing tags: %v", chunks[0])
-			}
+
 		})
 	}
 }
@@ -1147,7 +1147,7 @@ func attachFixedEmbedderFactory(t *testing.T, pipe *Pipeline) {
 	t.Helper()
 	pipe.WithComponentFactory(func(name string, params map[string]any) (runtime.Component, error) {
 		if name == componentpkg.ComponentNameTokenizer {
-			return componentpkg.NewTokenizerComponentWithResolver(params, func(context.Context, *entity.Knowledgebase) (componentpkg.Embedder, error) {
+			return componentpkg.NewTokenizerComponentWithResolver(params, func(context.Context, *gorm.DB, *entity.Knowledgebase) (componentpkg.Embedder, error) {
 				return fixedEmbedder{}, nil
 			})
 		}
@@ -1163,4 +1163,44 @@ func attachFixedEmbedderFactory(t *testing.T, pipe *Pipeline) {
 // Templates blend one title embedding with each content embedding.
 func weightedVectorFirst(filename, content string) float64 {
 	return 0.1*float64(len(filename)) + 0.9*float64(len(content))
+}
+
+func TestPipelineRun_LanguageReachesPairTokenizers(t *testing.T) {
+	requireTokenizerPool(t)
+	const sample = "fietsen huizen"
+	dutch, err := tokenizer.New("Dutch").Tokenize(sample)
+	if err != nil || dutch == "" {
+		t.Fatal(err, dutch)
+	}
+	for _, name := range []string{"qa", "tag"} {
+		t.Run(name, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(repoRootFromPipelineTest(t), "agent", "templates", "ingestion_pipeline_qa.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// TagChunker remains available to saved custom canvases.
+			if name == "tag" {
+				raw = []byte(strings.ReplaceAll(string(raw), "QAChunker", "TagChunker"))
+			}
+			mem := withRealTemplateDeps(t)
+			doc := seedTemplateDocument(t, mem, sample+".txt", "tagging", "pairs.txt", sample+"\tRAG,ops.test\nsecond\tother")
+			pipe, err := NewPipelineFromDSL(raw, "language-"+name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attachFixedEmbedderFactory(t, pipe)
+			out, err := pipe.Run(t.Context(), map[string]any{"doc_id": doc, "lang": "Dutch"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload := terminalPayloadFromRunOutput(t, out, terminalComponentIDsFromTemplate(t, raw)[0])
+			rows := payload["chunks"].([]map[string]any)
+			if len(rows) != 2 || rows[0]["content_ltks"] != dutch || rows[0]["title_tks"] != dutch {
+				t.Fatalf("want Dutch terms %q, got %#v", dutch, rows)
+			}
+			if name == "tag" && fmt.Sprint(rows[0]["tag_kwd"]) != "[RAG ops_test]" {
+				t.Fatal(rows)
+			}
+		})
+	}
 }

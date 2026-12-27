@@ -37,7 +37,7 @@ func TestRun_ParallelDAGSiblingsJoin(t *testing.T) {
 			}
 			return componentFunc(func(ctx context.Context, input map[string]any) (map[string]any, error) {
 				joins.Add(1)
-				return message.Invoke(ctx, input)
+				return message.Invoke(ctx, nil, input)
 			}), nil
 		default:
 			return factory(name, params)

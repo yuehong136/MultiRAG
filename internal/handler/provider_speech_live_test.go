@@ -60,7 +60,7 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 	if !regexp.MustCompile(`^multirag_after1c_b_speech_[a-z0-9_]{6,32}$`).MatchString(server.GetConfig().Database.Database) {
 		t.Fatal("unowned speech database")
 	}
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal("initialize owned speech database", err)
 	}
 	pool, err := dao.DB.DB()
@@ -506,7 +506,7 @@ func TestSpeechProvidersHTTPCLIAndSQL(t *testing.T) {
 	key, region := "caller-key", "caller-region"
 	cfg := &models.TTSConfig{Format: "wav", Params: map[string]any{"voice_setting": map[string]any{"voice_id": "fixture-voice", "speed": 1}, "audio_setting": map[string]any{"sample_rate": 32000}}}
 	cfgBefore, _ := json.Marshal(cfg)
-	if _, code, err := svc.AudioSpeech("MiniMax", "one", "speech-2.8-hd", "speech-owner", "hello", &models.APIConfig{APIKey: &key, Region: &region}, cfg); err != nil || code != 0 {
+	if _, code, err := svc.AudioSpeech(t.Context(), "MiniMax", "one", "speech-2.8-hd", "speech-owner", "hello", &models.APIConfig{APIKey: &key, Region: &region}, cfg); err != nil || code != 0 {
 		t.Fatal("SQL binding failed", code, err)
 	}
 	cfgAfter, _ := json.Marshal(cfg)

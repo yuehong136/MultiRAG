@@ -58,13 +58,13 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if err := json.Unmarshal([]byte(raw), &extra); err != nil || mask != int(entity.ModelTypeChat|entity.ModelTypeEmbedding|entity.ModelTypeImage2Text) || !reflect.DeepEqual(extra.ModelTypes, []string{"chat", "image2text", "embedding"}) || extra.Thinking == nil || *extra.Thinking {
 		t.Fatalf("multi-capability SQL: %d %s %v", mask, raw, err)
 	}
-	if _, err := svc.GetChatModel("owner-tenant", "multi@local-0@vllm"); err != nil {
+	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "multi@local-0@vllm"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetEmbeddingModel("owner-tenant", "multi@local-0@vllm"); err != nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "owner-tenant", "multi@local-0@vllm"); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := svc.ListInstanceModels("vllm", "local-0", "owner")
+	rows, err := svc.ListInstanceModels(t.Context(), "vllm", "local-0", "owner")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,19 +84,19 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "multi").Updates(map[string]any{"extra": `{"max_tokens":1024}`, "model_type": int(entity.ModelTypeChat)}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetChatModel("owner-tenant", "multi@local-0@vllm"); err != nil {
+	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "multi@local-0@vllm"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetEmbeddingModel("owner-tenant", "multi@local-0@vllm"); err == nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "owner-tenant", "multi@local-0@vllm"); err == nil {
 		t.Fatal("legacy row acquired undeclared capability")
 	}
 	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "multi").Update("extra", "{}").Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GetChatModel("owner-tenant", "multi@local-0@vllm"); err != nil {
+	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "multi@local-0@vllm"); err != nil {
 		t.Fatalf("active single-type legacy row: %v", err)
 	}
-	if _, err := svc.GetEmbeddingModel("owner-tenant", "multi@local-0@vllm"); err == nil {
+	if _, err := svc.GetEmbeddingModel(t.Context(), "owner-tenant", "multi@local-0@vllm"); err == nil {
 		t.Fatal("legacy row acquired embedding")
 	}
 	if err := dao.DB.Model(&entity.TenantModel{}).Where("model_name = ?", "multi").Updates(map[string]any{"extra": raw, "model_type": mask}).Error; err != nil {
@@ -109,7 +109,7 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if err := dao.DB.Create(&entity.TenantModelInstance{ID: "other-instance", ProviderID: "other-provider", InstanceName: "local-0", APIKey: "other-fixture", Status: "active", Extra: "{}"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "vllm", InstanceName: "local-0", ModelName: "multi", ModelType: "chat", MaxTokens: 1024}, "other"); code != common.CodeSuccess || err != nil {
+	if code, err := svc.AddCustomModel(t.Context(), &service.ModelRequest{ProviderName: "vllm", InstanceName: "local-0", ModelName: "multi", ModelType: "chat", MaxTokens: 1024}, "other"); code != common.CodeSuccess || err != nil {
 		t.Fatalf("other declaration %d %v", code, err)
 	}
 	var firstID, secondID string
@@ -192,7 +192,7 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if count("tenant_model", "owner-tenant") != before-1 || count("tenant_model", "other-tenant") != 1 {
 		t.Fatal("deletion scope or duplicate handling failed")
 	}
-	if _, err := svc.GetChatModel("owner-tenant", "multi@local-0@vllm"); err == nil {
+	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "multi@local-0@vllm"); err == nil {
 		t.Fatal("deleted declaration still resolves")
 	}
 	check("DELETE", path, "owner", map[string]interface{}{"models": []string{"multi"}}, common.CodeNotFound)
@@ -235,7 +235,7 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 
 func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService, db *sql.DB) {
 	t.Helper()
-	if code, err := svc.AddModelProvider("Gemini", "owner"); code != common.CodeSuccess || err != nil {
+	if code, err := svc.AddModelProvider(t.Context(), "Gemini", "owner"); code != common.CodeSuccess || err != nil {
 		t.Fatalf("Google provider %d %v", code, err)
 	}
 	var provider entity.TenantModelProvider
@@ -246,13 +246,13 @@ func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService
 	if err := dao.DB.Create(&instance).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, code, err := svc.AlterModel("Gemini", "catalog", "gemini-2.5-flash", "owner", "", map[string]any{"status": "inactive"}); code != common.CodeSuccess || err != nil {
+	if _, code, err := svc.AlterModel(t.Context(), "Gemini", "catalog", "gemini-2.5-flash", "owner", "", map[string]any{"status": "inactive"}); code != common.CodeSuccess || err != nil {
 		t.Fatalf("catalog disable %d %v", code, err)
 	}
-	if code, err := svc.DropInstanceModels("Gemini", "catalog", "owner", nil, []string{"gemini-2.5-flash"}); code != common.CodeBadRequest || err == nil {
+	if code, err := svc.DropInstanceModels(t.Context(), "Gemini", "catalog", "owner", nil, []string{"gemini-2.5-flash"}); code != common.CodeBadRequest || err == nil {
 		t.Fatalf("catalog marker deletion %d %v", code, err)
 	}
-	if _, err := svc.GetChatModel("owner-tenant", "gemini-2.5-flash@catalog@Gemini"); err == nil {
+	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "gemini-2.5-flash@catalog@Gemini"); err == nil {
 		t.Fatal("DELETE re-enabled catalog model")
 	}
 	// Hold the instance lock so declaration, status write and deletion overlap.
@@ -273,17 +273,17 @@ func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService
 	started := make(chan struct{}, 3)
 	go func() {
 		started <- struct{}{}
-		code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "Gemini", InstanceName: "catalog", ModelName: "race-model", ModelType: "chat", MaxTokens: 100}, "owner")
+		code, err := svc.AddCustomModel(t.Context(), &service.ModelRequest{ProviderName: "Gemini", InstanceName: "catalog", ModelName: "race-model", ModelType: "chat", MaxTokens: 100}, "owner")
 		outcomes <- outcome{code, err, false}
 	}()
 	go func() {
 		started <- struct{}{}
-		_, code, err := svc.AlterModel("Gemini", "catalog", "gemini-2.5-flash", "owner", "", map[string]any{"status": "inactive"})
+		_, code, err := svc.AlterModel(t.Context(), "Gemini", "catalog", "gemini-2.5-flash", "owner", "", map[string]any{"status": "inactive"})
 		outcomes <- outcome{code, err, false}
 	}()
 	go func() {
 		started <- struct{}{}
-		code, err := svc.DropProviderInstances("Gemini", "owner", []string{"catalog"})
+		code, err := svc.DropProviderInstances(t.Context(), "Gemini", "owner", []string{"catalog"})
 		outcomes <- outcome{code, err, true}
 	}()
 	for range 3 {

@@ -19,6 +19,8 @@ func TestChunkFeedbackInfinityScratch(t *testing.T) {
 	cfg.MappingFileName = "infinity_mapping.json"
 	j := testsupport.NewCase(t)
 	t.Chdir("../../..")
+	t.Run("pool lifecycle", testInfinityPoolLifecycle)
+	t.Run("single slot provisioning", testSingleSlotProvisioning)
 	ctx := t.Context()
 	engine, err := NewEngine(&cfg)
 	if err != nil {
@@ -57,10 +59,11 @@ func TestChunkFeedbackInfinityScratch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	db, err := reader.client.conn.GetDatabase(cfg.DBName)
+	db, release, err := reader.client.checkoutDatabase(ctx, "independent feedback reader")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	read := func(dataset, id string, count int, want int64) {
 		t.Helper()
 		table, err := db.GetTable(buildChunkTableName(base, dataset))

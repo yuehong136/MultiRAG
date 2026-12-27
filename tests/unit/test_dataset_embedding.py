@@ -84,7 +84,7 @@ async def test_denial_precedes_model_and_storage(async_db: AsyncSession, monkeyp
     monkeypatch.setattr(KnowledgebaseService, "accessible_async", AsyncMock(return_value=False))
     build = Mock(side_effect=AssertionError("must not resolve a model"))
     monkeypatch.setattr(svc, "get_model_config_by_type_and_name", build)
-    assert await svc.check_embedding(async_db, "other", "kb", "model") == (False, "No authorization.", RetCode.AUTHENTICATION_ERROR)
+    assert await svc.check_embedding(async_db, "other", "kb", "model") == (False, "no authorization", RetCode.AUTHENTICATION_ERROR)
     build.assert_not_called()
 
 

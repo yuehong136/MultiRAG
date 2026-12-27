@@ -33,7 +33,7 @@ import (
 
 type fakeTTSDispatcher func(provider, instance, name, user, text string, api *models.APIConfig, cfg *models.TTSConfig) (*models.TTSResponse, common.ErrorCode, error)
 
-func (f fakeTTSDispatcher) AudioSpeech(provider, instance, name, user, text string, api *models.APIConfig, cfg *models.TTSConfig) (*models.TTSResponse, common.ErrorCode, error) {
+func (f fakeTTSDispatcher) AudioSpeech(ctx context.Context, provider, instance, name, user, text string, api *models.APIConfig, cfg *models.TTSConfig) (*models.TTSResponse, common.ErrorCode, error) {
 	return f(provider, instance, name, user, text, api, cfg)
 }
 

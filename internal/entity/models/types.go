@@ -21,18 +21,18 @@ type ModelDriver interface {
 	Name() string
 
 	// ChatWithMessages sends multiple role-tagged messages and returns a response.
-	ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error)
+	ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error)
 	// ChatStreamlyWithSender preserves roles and request cancellation while streaming.
-	ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error
+	ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error
 	// Embed returns indexed embeddings for a list of texts with the selected configuration.
-	Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error)
-	Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error)
+	Embed(ctx context.Context, modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error)
+	Rerank(ctx context.Context, modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error)
 	// ListModels lists models supported by the configured provider instance.
-	ListModels(apiConfig *APIConfig) ([]ListModelResponse, error)
+	ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error)
 
-	Balance(apiConfig *APIConfig) (map[string]interface{}, error)
+	Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error)
 
-	CheckConnection(apiConfig *APIConfig) error
+	CheckConnection(ctx context.Context, apiConfig *APIConfig) error
 }
 
 // ModelListItem is the common provider wire format. A catalog alias or
@@ -67,6 +67,7 @@ type TokenUsage struct {
 }
 
 type ChatResponse struct {
+	requestID        string
 	Usage            *TokenUsage              `json:"usage,omitempty"`
 	ToolCalls        []map[string]interface{} `json:"tool_calls,omitempty"`
 	Answer           *string                  `json:"answer"`
@@ -115,7 +116,8 @@ type ChatConfig struct {
 }
 
 type APIConfig struct {
-	// Context carries request cancellation; nil uses a bounded background context.
+	// Context is the bounded operation scope passed to transport helpers.
+	// ModelDriver methods always take their parent from the explicit context.
 	Context context.Context
 	// Catalog supplies request-scoped metadata for model discovery.
 	Catalog *ProviderManager `json:"-"`
@@ -135,8 +137,9 @@ type APIConfig struct {
 
 // EmbeddingConfig distinguishes retrieval queries from stored documents.
 type EmbeddingConfig struct {
-	Query     bool
-	Dimension int
+	Query          bool
+	Dimension      int
+	EncodingFormat string
 }
 type RerankConfig struct{ TopN int }
 
@@ -175,4 +178,14 @@ type ToolConfig struct {
 	MaxRounds       int             // max tool-calling rounds (default: 5)
 	MaxRetries      int             // max retries on failure (default: 3)
 	ToolCallSession ToolCallSession // session that executes tool calls
+}
+
+// withContext scopes helper calls without mutating credentials shared by concurrent requests.
+func (a *APIConfig) withContext(ctx context.Context) *APIConfig {
+	if a == nil {
+		return nil
+	}
+	copy := *a
+	copy.Context = ctx
+	return &copy
 }

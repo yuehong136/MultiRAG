@@ -47,7 +47,7 @@ func TestInvoke_RequestAndResponse(t *testing.T) {
 			})
 			ctx := context.WithValue(context.Background(), httpExecutorKey{}, execute)
 			c, _ := NewInvokeComponent(nil)
-			out, err := c.Invoke(ctx, map[string]any{"method": method, "url": "https://public.example/path", "body": "payload", "headers": map[string]any{"Authorization": "token"}})
+			out, err := c.Invoke(ctx, nil, map[string]any{"method": method, "url": "https://public.example/path", "body": "payload", "headers": map[string]any{"Authorization": "token"}})
 			if err != nil || !called || out["result"] != "body" || len(out) != 3 {
 				t.Fatalf("result %v,%v", out, err)
 			}
@@ -67,7 +67,7 @@ func TestInvoke_RejectsUnsafeInputs(t *testing.T) {
 		{"method": "GET", "url": "file:///etc/passwd"},
 		{"method": "GET", "url": "https://example.com", "proxy": "http://localhost:8080"},
 	} {
-		if out, err := c.Invoke(context.Background(), input); err == nil || out != nil {
+		if out, err := c.Invoke(context.Background(), nil, input); err == nil || out != nil {
 			t.Fatalf("unsafe input succeeded %v -> %v,%v", input, out, err)
 		}
 	}
@@ -78,7 +78,7 @@ func TestInvoke_PropagatesHTTPFailure(t *testing.T) {
 	ctx := context.WithValue(context.Background(), httpExecutorKey{}, httpExecutor(func(context.Context, string, string, string, string, map[string]string) (*http.Response, error) {
 		return nil, expected
 	}))
-	if _, err := c.Invoke(ctx, map[string]any{"method": "GET", "url": "https://example.com"}); !errors.Is(err, expected) {
+	if _, err := c.Invoke(ctx, nil, map[string]any{"method": "GET", "url": "https://example.com"}); !errors.Is(err, expected) {
 		t.Fatal(err)
 	}
 }
@@ -105,7 +105,7 @@ func TestInvoke_ExplicitProxyBoundaries(t *testing.T) {
 		if input["url"] == nil {
 			input["url"] = "https://93.184.216.34"
 		}
-		if out, err := node.Invoke(context.Background(), input); err == nil || out != nil {
+		if out, err := node.Invoke(context.Background(), nil, input); err == nil || out != nil {
 			t.Fatalf("accepted unsafe proxy configuration: %v", input)
 		}
 	}
@@ -144,7 +144,7 @@ func TestInvoke_JSONHeadersAndResponse(t *testing.T) {
 		}
 		return response(200, "hello"), nil
 	}))
-	out, err := c.Invoke(ctx, map[string]any{"headers": `{"X-Test":"ignored"}`, "url": "https://override.test"})
+	out, err := c.Invoke(ctx, nil, map[string]any{"headers": `{"X-Test":"ignored"}`, "url": "https://override.test"})
 	if err != nil || out["result"] != "hello" || len(out) != 3 {
 		t.Fatalf("result %v %v", out, err)
 	}

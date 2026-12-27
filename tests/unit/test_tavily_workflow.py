@@ -1,6 +1,7 @@
 """Exercise registered workflow nodes and the actual SDK with the HTTP boundary controlled."""
 
 import json
+from functools import partial
 from typing import Any
 from unittest.mock import Mock
 
@@ -8,6 +9,8 @@ import pytest
 import requests
 
 from agent.canvas import Canvas
+from agent.tools.base import LLMToolPluginCallSession
+from common.exceptions import TOOL_FAILED
 
 
 def _canvas(monkeypatch: pytest.MonkeyPatch) -> Canvas:
@@ -44,9 +47,13 @@ async def test_search_and_extract_use_sdk_headers_and_references(monkeypatch: py
 
     monkeypatch.setattr(requests, "post", post)
     canvas.globals["sys.query"] = " stars "
+    search._param.include_answer = True
+    search._param.include_raw_content = True
+    search._param.include_images = True
     await search.invoke_async(**search.get_input())
     assert search.output("json") == [result] and "evidence" in search.output("formalized_content")
     assert calls[0][0].endswith("/search") and calls[0][1] == "Bearer stored"
+    assert calls[0][2]["include_answer"] is True and calls[0][2]["include_images"] is False and calls[0][2]["include_raw_content"] is False
     assert calls[0][2]["query"] == "stars" and calls[0][2]["include_domains"] == ["example.org"] and calls[0][2]["topic"] == "news"
     assert await search.invoke_async(query=" ") == "" and search.output("json") == [] and len(calls) == 1
     canvas.globals["sys.query"] = " https://example.org,\nhttps://example.com "
@@ -56,8 +63,10 @@ async def test_search_and_extract_use_sdk_headers_and_references(monkeypatch: py
     assert "Observations" in extract.output("formalized_content") and len(canvas.retrieval[-1]["chunks"]) == 2
     assert await extract.invoke_async(urls=["https://example.com"], api_key="override") == [page]
     assert calls[2][1] == "Bearer override"
-    await search.invoke_async(query="planets", api_key="override")
+    await search.invoke_async(query="planets", api_key="override", include_answer=False, include_raw_content=True, include_images=True)
     assert calls[3][1] == "Bearer override"
+    assert calls[3][2]["include_answer"] is False and calls[3][2]["include_images"] is False and calls[3][2]["include_raw_content"] is False
+    assert search._param.include_answer and search._param.include_raw_content and search._param.include_images
 
 
 def test_extract_retries_cancel_and_error_privacy(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
@@ -71,3 +80,30 @@ def test_extract_retries_cancel_and_error_privacy(monkeypatch: pytest.MonkeyPatc
     assert post.call_count == 2 and "private response" not in caplog.text and extract.output("json") == []
     monkeypatch.setattr(canvas, "is_canceled", lambda: True)
     assert extract.invoke(urls="https://example.org") is None and post.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("node", "name", "arguments", "failure"),
+    [
+        ("TavilySearch", "tavily", {"query": "stars"}, "Tavily search failed"),
+        ("TavilyExtract", "tavily_extract", {"urls": ["https://example.org"]}, "Tavily extraction failed"),
+    ],
+)
+async def test_agent_sees_safe_failure_but_node_keeps_error(node: str, name: str, arguments: dict[str, Any], failure: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    canvas = _canvas(monkeypatch)
+    tool = canvas.get_component_obj(node)
+    tool._param.max_retries = 0
+    tool._param.api_key = "private-test-credential"
+    post = Mock(side_effect=RuntimeError("private-provider-response"))
+    monkeypatch.setattr(requests, "post", post)
+    events: list[dict[str, Any]] = []
+    session = LLMToolPluginCallSession({name: tool}, partial(lambda *_args, **_kwargs: None), emit=lambda _event, data: events.append(data))
+    assert await session.tool_call_async(name, arguments) == TOOL_FAILED
+    assert [event["status"] for event in events] == ["running", "failed"]
+    assert events[0]["call_id"] == events[1]["call_id"]
+    assert "_ERROR" not in tool.output()
+    assert await tool.invoke_async(**arguments) == failure and tool.output("_ERROR") == failure
+    assert tool.output("json") == [] and post.call_count == 2
+    assert "private-" not in json.dumps(events) + caplog.text
+    monkeypatch.setattr(canvas, "is_canceled", lambda: True)
+    assert await tool.invoke_async(**arguments) is None and post.call_count == 2

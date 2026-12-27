@@ -5,7 +5,6 @@ import json
 import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -17,12 +16,15 @@ from sqlalchemy.orm import Session
 
 from api.apps.services import dataset_api_service
 from api.db import FileType
-from api.db.db_models import LLM, CompilationTemplateGroup, Document, DocumentMetadata, File, File2Document, Knowledgebase, LLMFactories, Tenant, TenantModel, UserCanvas
-from api.db.services import document_ingest_service, knowledgebase_service
+from api.db.db_models import LLM, CompilationTemplateGroup, Document, DocumentMetadata, File, File2Document, Knowledgebase, LLMFactories, Tenant, UserCanvas, UserTenant
+from api.db.services import knowledgebase_service
 from common import settings
 from common.constants import FileSource
 from tests.support.database import scratch_database
 from tests.support.dataset_contract_cases import CREATE_INVALID_PARSER_CASES, CREATE_VALID_PARSER_CASES, UPDATE_INVALID_PARSER_CASES, UPDATE_VALID_PARSER_CASES
+from tests.support.dataset_contract_http import api, create, stored
+from tests.support.dataset_contract_http import contracts as contracts
+from tests.support.dataset_contract_http import existing_pipeline as existing_pipeline
 from tests.support.dataset_management_http import management_api as management_api
 from tests.support.dataset_management_http import request_api, sql_state
 from tests.support.registered_model import register_model
@@ -33,72 +35,6 @@ def pg_scratch_engine() -> Iterator[sa.Engine]:
     evidence = Path(os.environ.get("MULTIRAG_DATASET_CONTRACT_EVIDENCE", ".test-results/dataset-contract"))
     with scratch_database(evidence) as engine:
         yield engine
-
-
-@pytest.fixture
-def contracts(management_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
-    env = management_api
-    record_path = env["record_path"].with_suffix(".contracts.json")
-    record: dict[str, Any] = {"datasets": env["datasets"], "files": [], "links": [], "models": [], "database": env["engine"].url.database}
-
-    def save() -> None:
-        record_path.write_text(json.dumps(record))
-
-    def identifier() -> str:
-        value = uuid4().hex
-        env["datasets"].append(value)
-        save()  # Before the production insert, including denied/failed creates.
-        return value
-
-    @contextmanager
-    def db_connection() -> Iterator[Session]:
-        with Session(env["engine"]) as db:
-            yield db
-            db.commit()
-
-    monkeypatch.setattr(dataset_api_service, "db_connection", db_connection)
-    monkeypatch.setattr(document_ingest_service, "db_connection", db_connection)
-    monkeypatch.setattr(knowledgebase_service, "get_uuid", identifier)
-    env["contract_record"] = record
-    env["save_record"] = save
-    save()
-    try:
-        yield env
-    finally:
-        with env["engine"].begin() as db:
-            for model, ids in [(DocumentMetadata, env["documents"]), (File2Document, record["links"]), (File, record["files"]), (TenantModel, record["models"])]:
-                db.execute(sa.delete(model).where(model.id.in_(ids)))
-        with env["engine"].connect() as db:
-            remaining = {
-                model.__tablename__: db.scalar(sa.select(sa.func.count()).select_from(model).where(model.id.in_(ids)))
-                for model, ids in [(DocumentMetadata, env["documents"]), (File2Document, record["links"]), (File, record["files"]), (TenantModel, record["models"])]
-            }
-        assert not any(remaining.values()), remaining
-        record["remaining"] = remaining
-        from core.utils.redis_conn import REDIS_CONN
-
-        for key in record.get("redis", []):
-            REDIS_CONN.REDIS.delete(key)
-            assert not REDIS_CONN.REDIS.exists(key)
-        record["redis_absent"] = True
-        save()
-
-
-def api(env: dict[str, Any], method: str, suffix: str, payload: Any = None, params: Any = None) -> dict[str, Any]:
-    response = request_api(env, method, suffix, credential=env["keys"][0], payload=payload, params=params)
-    assert response.status_code == 200, response.text
-    result = response.json()
-    assert result["code"] == 0, result
-    return result
-
-
-def create(env: dict[str, Any], **fields: Any) -> dict[str, Any]:
-    fields.setdefault("name", "contract_" + uuid4().hex)
-    return api(env, "POST", "/datasets", fields)["data"]
-
-
-def stored(env: dict[str, Any], identifier: str) -> dict[str, Any]:
-    return sql_state(env)[Knowledgebase.__tablename__][identifier]
 
 
 def test_dataset_pipeline_checks_owner_kind_and_definition(contracts: dict[str, Any]) -> None:
@@ -154,18 +90,29 @@ def test_dataset_pipeline_parameters_round_trip_and_reset(contracts: dict[str, A
             db.execute(sa.update(Tenant).where(Tenant.id == env["users"][0]).values(llm_id="tenant-default"))
             db.commit()
 
-        first = create(env, parse_type=2, pipeline_id=keys[0], parser_config={parser: {"pdf": {"remove_toc": True}}, extractor: {"auto_questions": 3, "llm_id": "from-template"}})
+        fallback = create(env, parse_type=2, pipeline_id=keys[0], parser_config={extractor: {"llm_id": ""}})
+        assert stored(env, fallback["id"])["parser_config"][extractor]["llm_id"] == "tenant-default"
+        source = uuid4().hex
+        first = create(
+            env,
+            parse_type=2,
+            pipeline_id=keys[0],
+            parser_config={parser: {"pdf": {"remove_toc": True}}, extractor: {"auto_questions": 3, "auto_tags": 2, "tag_file_id": source, "llm_id": "a@b@east@OpenAI"}},
+        )
         path = "/datasets/" + first["id"]
         cfg = stored(env, first["id"])["parser_config"]
         assert first["parser_config"] == cfg
         assert "File" not in cfg and "outputs" not in cfg[parser] and "chunk_token_num" not in cfg
         assert cfg[parser]["pdf"] == {**general["components"][parser]["obj"]["params"]["pdf"], "remove_toc": True}
-        assert cfg[extractor]["llm_id"] == "tenant-default" and cfg[extractor]["auto_questions"] == 3
-        patch = {parser: {"pdf": {"output_format": "markdown"}}, extractor: {"auto_questions": 0}}
+        assert cfg[extractor]["llm_id"] == "a@b@east@OpenAI" and cfg[extractor]["auto_questions"] == 3
+        assert cfg[extractor]["auto_tags"] == 2 and cfg[extractor]["tag_file_id"] == source
+        patch = {parser: {"pdf": {"output_format": "markdown"}}, extractor: {"auto_questions": 0, "auto_tags": 0}}
         changed = api(env, "PUT", path, {"parser_config": patch})["data"]
         cfg = stored(env, first["id"])["parser_config"]
         assert changed["parser_config"] == cfg
         assert cfg[extractor]["auto_questions"] == 0 and cfg[parser]["pdf"]["remove_toc"] is True and cfg[parser]["pdf"]["output_format"] == "markdown"
+        assert cfg[extractor]["auto_tags"] == 0 and cfg[extractor]["tag_file_id"] == source
+        assert cfg[extractor]["llm_id"] == "a@b@east@OpenAI"
         api(env, "PUT", path, {"ext": {"pipeline_id": keys[0]}, "description": "keep"})
         assert stored(env, first["id"])["parser_config"] == cfg
         with Session(env["engine"]) as db:
@@ -176,6 +123,7 @@ def test_dataset_pipeline_parameters_round_trip_and_reset(contracts: dict[str, A
             {"parser_config": {parser: {"pdf": {"prompt": "a" * 65000}}}},
             {"parser_config": {parser: {"pdf": {"output_format": "invalid"}}}},
             {"parser_config": {extractor: {"auto_questions": -1}}},
+            {"parser_config": {extractor: {"llm_id": 7}}},
             {"parser_config": {parser: {"outputs": {}}}},
             {"parser_config": {"File": {"name": "changed"}}},
             {"parser_config": {"Parser:missing": {"pdf": {}}}},
@@ -202,30 +150,6 @@ def test_dataset_pipeline_parameters_round_trip_and_reset(contracts: dict[str, A
             conn.execute(sa.delete(UserCanvas).where(UserCanvas.id.in_(keys)))
             conn.execute(sa.update(Tenant).where(Tenant.id == env["users"][0]).values(llm_id=""))
             assert not conn.scalar(sa.select(sa.func.count()).select_from(UserCanvas).where(UserCanvas.id.in_(keys)))
-
-
-@pytest.fixture
-def existing_pipeline(contracts: dict[str, Any]) -> Iterator[tuple[dict[str, Any], str, str]]:
-    from tests.support.document_parser_update import definition
-
-    env, key = contracts, uuid4().hex
-    env["contract_record"]["canvases"] = [key]
-    env["save_record"]()
-    dsl = definition()
-    dsl["components"]["Parser"]["obj"]["params"]["setups"]["pdf"] = {"parse_method": "plain_text", "output_format": "markdown", "remove_toc": False}
-    try:
-        with Session(env["engine"]) as db:
-            db.add(UserCanvas(id=key, user_id=env["users"][0], title=key, canvas_category="dataflow_canvas", dsl={"dsl": dsl}))
-            db.commit()
-        dataset = create(env, permission="team", parse_type=2, pipeline_id=key)
-        yield env, dataset["id"], key
-        with Session(env["engine"]) as reader:
-            assert reader.get_one(UserCanvas, key).dsl == {"dsl": dsl}
-    finally:
-        with env["engine"].begin() as db:
-            db.execute(sa.delete(UserCanvas).where(UserCanvas.id == key))
-        with env["engine"].connect() as reader:
-            assert reader.scalar(sa.select(UserCanvas.id).where(UserCanvas.id == key)) is None
 
 
 def test_existing_pipeline_edits_preserve_effective_families(existing_pipeline: tuple[dict[str, Any], str, str]) -> None:
@@ -293,6 +217,50 @@ def test_pipeline_team_read_and_owner_update_are_distinct(existing_pipeline: tup
     assert stored(env, dataset)["parser_config"]["TokenChunker"] == patch["parser_config"]["TokenChunker"]
 
 
+def test_team_member_settings_and_revocation(contracts: dict[str, Any]) -> None:
+    env = contracts
+    owner, _, member = env["users"]
+    dataset = env["datasets"][0]
+    path = "/datasets/" + dataset
+    document = f"{path}/documents/{env['documents'][0]}/metadata/config"
+    metadata = path + "/metadata/config"
+    definitions = [{"key": "topic", "type": "string"}]
+    with env["engine"].begin() as db:
+        db.execute(sa.update(UserTenant).where(UserTenant.tenant_id == owner, UserTenant.user_id == member).values(role="normal"))
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(permission="team"))
+
+    def member_request(endpoint: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+        response = request_api(env, "GET" if data is None else "PUT", endpoint, credential=env["jwt"][2], payload=data)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert member_request(path, {"description": "shared"})["code"] == 0
+    assert stored(env, dataset)["description"] == "shared"
+    assert member_request(metadata, {"enabled": True, "metadata": definitions})["code"] == 0
+    assert member_request(metadata)["data"]["metadata"] == definitions
+    assert member_request(document, {"metadata": definitions})["code"] == 0
+    state = sql_state(env)
+    assert state[Knowledgebase.__tablename__][dataset]["parser_config"]["metadata"] == definitions
+    assert state[Document.__tablename__][env["documents"][0]]["parser_config"]["metadata"] == definitions
+    for patch in [{"permission": "me"}, {"ext": {"permission": "me"}}, {"ext": {"doc_num": 987}}]:
+        assert member_request(path, {"description": "rejected", **patch})["code"] != 0
+        assert sql_state(env) == state
+
+    for permission, role, status in [("me", "normal", "1"), ("team", "normal", "0"), ("team", "invite", "1")]:
+        with env["engine"].begin() as db:
+            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(permission=permission))
+            db.execute(sa.update(UserTenant).where(UserTenant.tenant_id == owner, UserTenant.user_id == member).values(role=role, status=status))
+        before = sql_state(env)
+        assert member_request(path, {"description": "rejected"})["code"] != 0
+        assert member_request(metadata)["code"] != 0
+        for endpoint in [document, metadata]:
+            assert member_request(endpoint, {"metadata": []})["code"] != 0
+        assert sql_state(env) == before
+
+    assert api(env, "PUT", path, {"permission": "me"})["code"] == 0
+    assert stored(env, dataset)["permission"] == "me"
+
+
 def test_dataset_compilation_defaults_are_scoped_and_replaceable(contracts: dict[str, Any]) -> None:
     env = contracts
     field = "compilation_template_group_id"
@@ -330,6 +298,22 @@ def test_create_dutch_from_web_extension(contracts: dict[str, Any]) -> None:
     data = create(contracts, ext={"language": "Dutch"})
     assert stored(contracts, data["id"])["language"] == "Dutch"
     assert data["language"] == "Dutch"
+
+
+def test_update_content_language_preserves_other_settings(contracts: dict[str, Any]) -> None:
+    data = create(contracts, ext={"language": "Dutch"})
+    key = data["id"]
+    path = f"/datasets/{key}"
+    before = stored(contracts, key)
+    for lang in ("Chinese", "English"):
+        changed = api(contracts, "PUT", path, {"ext": {"language": lang}})["data"]
+        assert changed["language"] == lang
+        assert api(contracts, "GET", path)["data"]["language"] == lang
+        db = stored(contracts, key)
+        assert db["language"] == lang
+        assert all(db[field] == before[field] for field in ("parser_id", "pipeline_id", "parser_config", "name"))
+    api(contracts, "PUT", path, {"description": "kept"})
+    assert stored(contracts, key)["language"] == "English"
 
 
 def test_create_avatar_defaults_and_duplicate_http_sql(contracts: dict[str, Any]) -> None:
@@ -421,19 +405,21 @@ def test_dataset_concurrent_name_conflicts_leave_no_side_effects(contracts: dict
         assert reader.scalar(sa.select(File.name).where(File.id == folder)) == renamed
 
 
-def test_public_builtin_catalog_legacy_reads_and_scope(contracts: dict[str, Any]) -> None:
+@pytest.mark.parametrize("legacy", ["knowledge_graph", "tag"])
+def test_public_builtin_catalog_legacy_reads_and_scope(contracts: dict[str, Any], legacy: str) -> None:
     env = contracts
     data = create(env)
     path = "/datasets/" + data["id"]
     with env["engine"].begin() as db:
-        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == data["id"]).values(parser_id="knowledge_graph"))
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == data["id"]).values(parser_id=legacy))
     before = sql_state(env)
     response = request_api(env, "GET", "/pipelines", params={"type": "builtin"})
     assert response.status_code == 200
     catalog = response.json()["data"]
-    assert catalog["total"] == len(catalog["canvas"]) == 14
+    assert catalog["total"] == len(catalog["canvas"]) == 13
     assert any(item["id"] == "general" and item["enabled"] is True for item in catalog["canvas"])
-    assert all(item["id"] not in {"naive", "knowledge_graph"} and "dsl" not in item and "parser_id" not in item for item in catalog["canvas"])
+    assert all(item["id"] not in {"naive", "knowledge_graph", "tag"} and "dsl" not in item and "parser_id" not in item for item in catalog["canvas"])
+    assert request_api(env, "GET", "/pipelines/tag").json() == {"code": 102, "message": "pipeline not found"}
     detail = request_api(env, "GET", "/pipelines/general").json()["data"]
     assert set(detail) == {"dsl"} and detail["dsl"]["components"]["File"]
     assert request_api(env, "GET", "/pipelines/" + data["id"]).json() == {"code": 102, "message": "pipeline not found"}
@@ -441,18 +427,28 @@ def test_public_builtin_catalog_legacy_reads_and_scope(contracts: dict[str, Any]
     denied = request_api(env, "PUT", path, payload={"chunk_method": "general"})
     assert denied.status_code == 401
     assert sql_state(env) == before
-    assert api(env, "PUT", path, {"description": "retained"})["data"]["chunk_method"] == "knowledge_graph"
-    assert stored(env, data["id"])["parser_id"] == "knowledge_graph"
+    assert api(env, "PUT", path, {"description": "retained"})["data"]["chunk_method"] == legacy
+    assert stored(env, data["id"])["parser_id"] == legacy
     assert api(env, "PUT", path, {"chunk_method": "general"})["data"]["chunk_method"] == "general"
     assert stored(env, data["id"])["parser_config"]["chunk_token_num"] == 512
 
 
-def test_create_parser_methods_and_valid_matrices_http_sql(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_retired_tag_is_not_a_write_option_on_elasticsearch(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     env = contracts
-    monkeypatch.setenv("DOC_ENGINE", "elasticsearch")  # No store I/O in creation; enables the tag parser contract.
+    monkeypatch.setenv("DOC_ENGINE", "elasticsearch")
     monkeypatch.setattr(settings, "DOC_ENGINE_INFINITY", False)
+    target = create(env)
+    before = sql_state(env)
+    for method, url in [("POST", "/datasets"), ("PUT", "/datasets/" + target["id"])]:
+        response = request_api(env, method, url, credential=env["keys"][0], payload={"name": "disabled-tag", "chunk_method": "tag"})
+        assert response.status_code == 422, response.text
+        assert sql_state(env) == before
+
+
+def test_create_parser_methods_and_valid_matrices_http_sql(contracts: dict[str, Any]) -> None:
+    env = contracts
     update_target = create(env)
-    for method in ["naive", "general", "audio", "book", "email", "laws", "manual", "one", "paper", "picture", "presentation", "qa", "table", "tag", "resume"]:
+    for method in ["naive", "general", "audio", "book", "email", "laws", "manual", "one", "paper", "picture", "presentation", "qa", "table", "resume"]:
         data = create(env, chunk_method=method)
         assert stored(env, data["id"])["parser_id"] == data["chunk_method"] == method
         updated = api(env, "PUT", "/datasets/" + update_target["id"], {"chunk_method": method})["data"]
@@ -673,6 +669,55 @@ def test_status_aliases_both_paths_match_independent_sql(contracts: dict[str, An
     assert sql_state(env) == before
 
 
+def test_dataset_embedding_labels_keep_registered_ids_private_to_owner(contracts: dict[str, Any]) -> None:
+    env = contracts
+    owner, foreign, member = env["users"]
+    dataset = env["datasets"][0]
+    keys = [uuid4().hex for _ in range(5)]
+    env["contract_record"]["models"].extend(keys)
+    env["save_record"]()
+    with Session(env["engine"]) as db:
+        for index, key in enumerate(keys):
+            register_model(
+                db,
+                tenant_id=foreign if index == 2 else owner,
+                provider_name="Ollama",
+                instance_name=f"node-{index}",
+                model_name="same-name",
+                model_types=("chat",) if index == 3 else ("embedding",),
+                status="inactive" if index == 4 else "active",
+                identifier=key,
+            )
+        db.execute(sa.update(UserTenant).where(UserTenant.tenant_id == owner, UserTenant.user_id == member).values(role="normal"))
+        db.commit()
+
+    def listed(credential: str) -> dict[str, Any]:
+        response = request_api(env, "GET", "/datasets", credential=credential, params={"id": dataset})
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+        rows = response.json()["data"]
+        assert len(rows) == 1 and rows[0]["id"] == dataset
+        return rows[0]
+
+    for explicit, expected in (
+        (keys[1], "same-name@node-1@Ollama"),
+        (None, "same-name@node-0@Ollama"),
+        (keys[2], keys[0]),
+        (keys[3], keys[0]),
+        (keys[4], keys[0]),
+        (uuid4().hex, keys[0]),
+    ):
+        with env["engine"].begin() as db:
+            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(permission="team", embd_id=keys[0], tenant_embd_id=explicit))
+        before = sql_state(env)
+        own = listed(env["keys"][0])
+        assert own["embedding_model"] == expected
+        assert own["tenant_embd_id"] == (explicit or keys[0])
+        shared = listed(env["jwt"][2])
+        assert shared["embedding_model"] == keys[0]
+        assert "node-" not in json.dumps(shared)
+        assert sql_state(env) == before
+
+
 def test_embedding_authorization_and_indexed_switch_real_sql(contracts: dict[str, Any]) -> None:
     env = contracts
     factory = "Ollama"
@@ -706,6 +751,36 @@ def test_embedding_authorization_and_indexed_switch_real_sql(contracts: dict[str
     before = stored(env, dataset)
     api(env, "PUT", "/datasets/" + dataset, {"embedding_model": None})
     assert stored(env, dataset)["embd_id"] == before["embd_id"]
+
+
+@pytest.mark.parametrize("previous", [0, 17])
+def test_pagerank_lost_ack_restores_committed_dataset_only(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch, previous: int) -> None:
+    env = contracts
+    dataset, sibling = env["datasets"][:2]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(pagerank=previous))
+        db.commit()
+    before = sql_state(env)
+    ranks = {dataset: previous, sibling: 31}
+    writes: list[tuple[dict[str, Any], dict[str, Any], str, str]] = []
+
+    class Store:
+        def update(self, condition: dict[str, Any], update: dict[str, Any], index: str, kb_id: str) -> bool:
+            writes.append((condition, update, index, kb_id))
+            ranks[condition["kb_id"]] = update.get("pagerank_fea", 0)
+            return len(writes) > 1
+
+    monkeypatch.setattr(settings, "docStoreConn", Store())
+    monkeypatch.setenv("DOC_ENGINE", "elasticsearch")
+    failed = request_api(env, "PUT", "/datasets/" + dataset, credential=env["keys"][0], payload={"pagerank": 52, "description": "must roll back"})
+    assert failed.status_code == 200 and failed.json() == {"code": 102, "message": "Internal server error"}
+    index = dataset_api_service.search.index_name(env["users"][0])
+    assert writes == [
+        ({"kb_id": dataset}, {"pagerank_fea": 52}, index, dataset),
+        ({"kb_id": dataset}, {"pagerank_fea": previous}, index, dataset) if previous else ({"kb_id": dataset, "exists": "pagerank_fea"}, {"remove": "pagerank_fea"}, index, dataset),
+    ]
+    assert ranks == {dataset: previous, sibling: 31}
+    assert sql_state(env) == before
 
 
 def test_pagerank_zero_store_scope_and_infinity_denial(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -910,3 +985,75 @@ def test_failed_embedding_update_does_not_rename_folder(contracts: dict[str, Any
     assert sql_state(env) == before
     with env["engine"].connect() as db:
         assert db.scalar(sa.select(File.name).where(File.id == identifier)) == data["name"]
+
+
+def test_parent_child_fields_round_trip_without_stale_values(contracts: dict[str, Any]) -> None:
+    env = contracts
+    row = create(env, chunk_method="naive", parser_config={"enable_children": True, "children_delimiter": "。", "chunk_token_num": 320})
+    identifier = row["id"]
+    path = "/datasets/" + identifier
+
+    def check(data: dict[str, Any], enabled: bool, delimiter: str) -> None:
+        config = stored(env, identifier)["parser_config"]
+        assert config == data["parser_config"] == api(env, "GET", path)["data"]["parser_config"]
+        assert config["enable_children"] is enabled and config["children_delimiter"] == delimiter
+        assert config["parent_child"] == ({"use_parent_child": True, "children_delimiter": delimiter} if enabled else {})
+        assert config["chunk_token_num"] == 320
+
+    check(row, True, "。")
+    for patch, enabled, delimiter in [
+        ({"children_delimiter": "!"}, True, "!"),
+        ({"parent_child": {"children_delimiter": "；"}}, True, "；"),
+        ({"enable_children": False}, False, ""),
+        ({"parent_child": {"use_parent_child": True, "children_delimiter": "?"}}, True, "?"),
+        ({"enable_children": True, "children_delimiter": "\n", "parent_child": {"use_parent_child": True, "children_delimiter": "\n"}}, True, "\n"),
+        ({"parent_child": {"use_parent_child": False}, "enable_children": False, "children_delimiter": ""}, False, ""),
+        ({"enable_children": True, "children_delimiter": "；"}, True, "；"),
+        ({"parent_child": {}, "enable_children": False, "children_delimiter": ""}, False, ""),
+    ]:
+        check(api(env, "PUT", path, {"parser_config": patch})["data"], enabled, delimiter)
+
+    before = stored(env, identifier)
+    for patch in [
+        {"parent_child": {"use_parent_child": True}, "enable_children": False},
+        {"parent_child": {"children_delimiter": "a"}, "children_delimiter": "b"},
+        {"enable_children": True, "children_delimiter": ""},
+        {"children_delimiter": []},
+    ]:
+        response = request_api(env, "PUT", path, credential=env["keys"][0], payload={"parser_config": patch})
+        assert response.status_code in (400, 422) or response.json()["code"] != 0
+        assert stored(env, identifier) == before
+    response = request_api(env, "PUT", path, credential=env["keys"][1], payload={"parser_config": {"enable_children": True}})
+    assert response.status_code in (403, 404) or response.json()["code"] != 0
+    assert stored(env, identifier) == before
+
+
+def test_pipeline_metadata_preserves_omissions_and_explicit_empty_values(existing_pipeline: tuple[dict[str, Any], str, str]) -> None:
+    env, dataset, pipeline_id = existing_pipeline
+    path = f"/datasets/{dataset}"
+    metadata: dict[str, Any] = {"metadata": [{"key": "topic", "type": "string"}], "built_in_metadata": [{"key": "title"}], "enable_metadata": True}
+    disabled = {"metadata": [], "built_in_metadata": [], "enable_metadata": False}
+    for patch, expected in [
+        (metadata, metadata),
+        ({"Parser": {"pdf": {"remove_toc": True}}}, metadata),
+        ({"enable_metadata": False}, {**metadata, "enable_metadata": False}),
+        (disabled, disabled),
+        ({"Parser": {"pdf": {"remove_toc": False}}}, disabled),
+    ]:
+        saved = api(env, "PUT", path, {"pipeline_id": pipeline_id, "parser_config": patch})["data"]
+        read = api(env, "GET", path)["data"]
+        with Session(env["engine"]) as reader:
+            row = reader.get_one(Knowledgebase, dataset)
+            assert row.pipeline_id == pipeline_id
+            assert row.parser_config == saved["parser_config"] == read["parser_config"]
+            assert {name: row.parser_config[name] for name in expected} == expected
+            if "Parser" in patch:
+                assert row.parser_config["Parser"]["pdf"]["remove_toc"] is patch["Parser"]["pdf"]["remove_toc"]
+    for selected in ("", pipeline_id):
+        api(env, "PUT", path, {"pipeline_id": selected})
+        retained = stored(env, dataset)["parser_config"]
+        assert {name: retained[name] for name in disabled} == disabled
+    before = sql_state(env)
+    denied = request_api(env, "PUT", path, credential=env["keys"][1], payload={"parser_config": metadata})
+    assert denied.status_code == 200 and denied.json()["code"] != 0
+    assert sql_state(env) == before

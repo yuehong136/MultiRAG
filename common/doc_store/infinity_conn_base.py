@@ -32,8 +32,45 @@ from infinity.index import IndexInfo, IndexType
 from common import settings
 from common.doc_store.doc_store_base import DocStoreConnection, MatchExpr, OrderByExpr
 from common.doc_store.infinity_metadata import _retry_on_meta_contention
+from common.doc_store.infinity_pool import InfinityPoolTimeout
 from common.file_utils import get_project_base_directory
 from core.nlp import is_english
+
+COMPILATION_LIST_FIELDS = frozenset(
+    {
+        "source_chunk_ids",
+        "source_doc_ids",
+        "compilation_template_ids",
+        "doc_ids_kwd",
+        "entity_names_kwd",
+        "outlinks_kwd",
+        "related_kb_pages_kwd",
+        "rechunked_from_chunk_ids",
+    }
+)
+
+
+def _compilation_filter(field: str, value: Any, column_type: str) -> str:
+    """Match whole elements, including on old ###-joined varchar columns."""
+    items = value if isinstance(value, list | tuple) else [value]
+    clauses = []
+    for item in items:
+        if not isinstance(item, str) or not item:
+            raise ValueError(f"Expected a nonempty string for {field}")
+        if column_type.lower() == "json":
+            literal = json.dumps(item, ensure_ascii=False).replace("'", "''")
+            clauses.append(f"json_contains({field}, '{literal}')")
+        elif column_type.lower() == "varchar":
+            if "###" in item:
+                raise ValueError(f"Ambiguous legacy separator in {field}")
+            literal = item.replace("'", "''")
+            pattern = literal.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            clauses.append(f"{field}='{literal}'")
+            for token in (f"{pattern}###%", f"%###{pattern}###%", f"%###{pattern}"):
+                clauses.append(f"{field} LIKE '{token}' ESCAPE '!'")
+        else:
+            raise ValueError(f"Unknown compilation column {field}")
+    return "(" + " OR ".join(clauses) + ")" if clauses else "1=0"
 
 
 class InfinityConnectionBase(DocStoreConnection):
@@ -48,7 +85,6 @@ class InfinityConnectionBase(DocStoreConnection):
         if ":" in infinity_uri:
             host, port = infinity_uri.split(":")
             infinity_uri = infinity.common.NetworkAddress(host, int(port))
-        self.connPool = None
         self.logger.info(f"Use Infinity {infinity_uri} as the doc engine.")
         conn_pool = INFINITY_CONN.get_conn_pool()
         for _ in range(24):
@@ -62,6 +98,8 @@ class InfinityConnectionBase(DocStoreConnection):
                     break
                 self.logger.warning(f"Infinity status: {res.server_status}. Waiting Infinity {infinity_uri} to be healthy.")
                 time.sleep(5)
+            except InfinityPoolTimeout:
+                raise
             except Exception as e:
                 conn_pool = INFINITY_CONN.refresh_conn_pool()
                 self.logger.warning(f"{e!s}. Waiting Infinity {infinity_uri} to be healthy.")
@@ -97,10 +135,14 @@ class InfinityConnectionBase(DocStoreConnection):
             if "q_vec_idx" not in index_names:
                 # Skip tables not created by me
                 continue
-            column_names = inf_table.show_columns()["name"]
-            column_names = set(column_names)
+            table_columns = inf_table.show_columns()
+            column_names = set(table_columns["name"])
             for field_name, field_info in schema.items():
                 is_new_column = field_name not in column_names
+                if not is_new_column and field_name in COMPILATION_LIST_FIELDS:
+                    # Existing varchar tables keep their original encoding and indexes.
+                    if dict(zip(table_columns["name"], table_columns["type"], strict=True))[field_name].lower() != "json":
+                        continue
                 if is_new_column:
                     res = inf_table.add_columns({field_name: field_info})
                     assert res.error_code == infinity.ErrorCode.OK
@@ -180,7 +222,7 @@ class InfinityConnectionBase(DocStoreConnection):
             return lst
         return sep.join(lst)
 
-    def equivalent_condition_to_str(self, condition: dict[Any, Any], table_instance: Any = None) -> str | None:
+    def equivalent_condition_to_str(self, condition: dict[Any, Any], table_instance: Any = None, *, read_legacy_chunks: bool = False) -> str | None:
         assert "_id" not in condition
         columns = {}
         if table_instance:
@@ -200,6 +242,20 @@ class InfinityConnectionBase(DocStoreConnection):
         cond = []
         for k, v in condition.items():
             if not isinstance(k, str):
+                continue
+            if k in COMPILATION_LIST_FIELDS:
+                cond.append(_compilation_filter(k, v, columns.get(k, ("", None))[0]))
+                continue
+            if k in {"compile_kwd", "type_kwd", "parent_kwd"}:
+                # Navigation names are identities. A token match on "root"
+                # must not select children of "root-1" during a move.
+                exact = []
+                for item in v if isinstance(v, list | tuple) else [v]:
+                    if not isinstance(item, str) or not item.strip():
+                        raise ValueError(f"Expected a nonempty string for {k}")
+                    literal = item.replace("'", "''")
+                    exact.append(f"{k}='{literal}'")
+                cond.append("(" + " OR ".join(exact) + ")" if exact else "1=0")
                 continue
             if k == "available_int" and v == 0:
                 cond.append("available_int=0")
@@ -233,6 +289,10 @@ class InfinityConnectionBase(DocStoreConnection):
                     strInCond = f"{k} IN ({strInCond})"
                     cond.append(strInCond)
             elif k == "must_not":
+                # Only document-list reads may inspect a pre-compilation
+                # table. Never discard a mutation or a positive predicate.
+                if read_legacy_chunks and v == {"exists": "compile_kwd"} and "compile_kwd" not in columns and {"doc_id", "kb_id", "id"} <= columns.keys():
+                    continue
                 if isinstance(v, dict):
                     for kk, vv in v.items():
                         if kk == "exists":
@@ -292,114 +352,118 @@ class InfinityConnectionBase(DocStoreConnection):
     """
 
     def create_idx(self, index_name: str, dataset_id: str, vector_size: int, parser_id: str | None = None) -> bool:
+        inf_conn = self.connPool.get_conn()
+        try:
+            return self._create_idx(inf_conn, index_name, dataset_id, vector_size, parser_id)
+        finally:
+            self.connPool.release_conn(inf_conn)
+
+    def _create_idx(self, inf_conn: Any, index_name: str, dataset_id: str, vector_size: int, parser_id: str | None = None) -> bool:
+        """Create a table using the caller's session, including first-write provisioning."""
         table_name = f"{index_name}_{dataset_id}"
         self.logger.debug(f"CREATE_IDX: Creating table {table_name}, parser_id: {parser_id}")
 
-        inf_conn = self.connPool.get_conn()
-        try:
-            inf_db = _retry_on_meta_contention("create_database", partial(inf_conn.create_database, self.dbName, ConflictType.Ignore), logger=self.logger)
+        inf_db = _retry_on_meta_contention("create_database", partial(inf_conn.create_database, self.dbName, ConflictType.Ignore), logger=self.logger)
 
-            # Use configured schema
-            fp_mapping = os.path.join(get_project_base_directory(), "configs", self.mapping_file_name)
-            if not os.path.exists(fp_mapping):
-                raise Exception(f"Mapping file not found at {fp_mapping}")
-            with open(fp_mapping) as f:
-                schema = json.load(f)
+        # Use configured schema
+        fp_mapping = os.path.join(get_project_base_directory(), "configs", self.mapping_file_name)
+        if not os.path.exists(fp_mapping):
+            raise Exception(f"Mapping file not found at {fp_mapping}")
+        with open(fp_mapping) as f:
+            schema = json.load(f)
 
-            if parser_id is not None:
-                from common.constants import ParserType
+        if parser_id is not None:
+            from common.constants import ParserType
 
-                if parser_id == ParserType.TABLE.value:
-                    schema["chunk_data"] = {"type": "json", "default": "{}"}
-                    self.logger.info("Added chunk_data column for TABLE parser")
+            if parser_id == ParserType.TABLE.value:
+                schema["chunk_data"] = {"type": "json", "default": "{}"}
+                self.logger.info("Added chunk_data column for TABLE parser")
 
-            vector_name = f"q_{vector_size}_vec"
-            schema[vector_name] = {"type": f"vector,{vector_size},float"}
-            inf_table = _retry_on_meta_contention(
-                "create_table",
-                partial(
-                    inf_db.create_table,
-                    table_name,
-                    schema,
-                    ConflictType.Ignore,
+        vector_name = f"q_{vector_size}_vec"
+        schema[vector_name] = {"type": f"vector,{vector_size},float"}
+        inf_table = _retry_on_meta_contention(
+            "create_table",
+            partial(
+                inf_db.create_table,
+                table_name,
+                schema,
+                ConflictType.Ignore,
+            ),
+            logger=self.logger,
+        )
+        _retry_on_meta_contention(
+            "create_index",
+            partial(
+                inf_table.create_index,
+                "q_vec_idx",
+                IndexInfo(
+                    vector_name,
+                    IndexType.Hnsw,
+                    {
+                        "M": "16",
+                        "ef_construction": "50",
+                        "metric": "cosine",
+                        "encode": "lvq",
+                    },
                 ),
-                logger=self.logger,
-            )
-            _retry_on_meta_contention(
-                "create_index",
-                partial(
-                    inf_table.create_index,
-                    "q_vec_idx",
-                    IndexInfo(
-                        vector_name,
-                        IndexType.Hnsw,
-                        {
-                            "M": "16",
-                            "ef_construction": "50",
-                            "metric": "cosine",
-                            "encode": "lvq",
-                        },
+                ConflictType.Ignore,
+            ),
+            logger=self.logger,
+        )
+        for field_name, field_info in schema.items():
+            if field_info["type"] != "varchar" or "analyzer" not in field_info:
+                continue
+            analyzers = field_info["analyzer"]
+            if isinstance(analyzers, str):
+                analyzers = [analyzers]
+            for analyzer in analyzers:
+                _retry_on_meta_contention(
+                    "create_index",
+                    partial(
+                        inf_table.create_index,
+                        f"ft_{re.sub(r'[^a-zA-Z0-9]', '_', field_name)}_{re.sub(r'[^a-zA-Z0-9]', '_', analyzer)}",
+                        IndexInfo(field_name, IndexType.FullText, {"ANALYZER": analyzer}),
+                        ConflictType.Ignore,
                     ),
-                    ConflictType.Ignore,
-                ),
-                logger=self.logger,
-            )
-            for field_name, field_info in schema.items():
-                if field_info["type"] != "varchar" or "analyzer" not in field_info:
-                    continue
-                analyzers = field_info["analyzer"]
-                if isinstance(analyzers, str):
-                    analyzers = [analyzers]
-                for analyzer in analyzers:
-                    _retry_on_meta_contention(
-                        "create_index",
-                        partial(
-                            inf_table.create_index,
-                            f"ft_{re.sub(r'[^a-zA-Z0-9]', '_', field_name)}_{re.sub(r'[^a-zA-Z0-9]', '_', analyzer)}",
-                            IndexInfo(field_name, IndexType.FullText, {"ANALYZER": analyzer}),
-                            ConflictType.Ignore,
-                        ),
-                        logger=self.logger,
-                    )
+                    logger=self.logger,
+                )
 
-            # Create secondary indexes for fields with index_type
-            for field_name, field_info in schema.items():
-                if "index_type" not in field_info:
-                    continue
-                index_config = field_info["index_type"]
-                if isinstance(index_config, str) and index_config == "secondary":
+        # Create secondary indexes for fields with index_type
+        for field_name, field_info in schema.items():
+            if "index_type" not in field_info:
+                continue
+            index_config = field_info["index_type"]
+            if isinstance(index_config, str) and index_config == "secondary":
+                _retry_on_meta_contention(
+                    "create_index",
+                    partial(
+                        inf_table.create_index,
+                        f"sec_{field_name}",
+                        IndexInfo(field_name, IndexType.Secondary),
+                        ConflictType.Ignore,
+                    ),
+                    logger=self.logger,
+                )
+                self.logger.info(f"INFINITY created secondary index sec_{field_name} for field {field_name}")
+            elif isinstance(index_config, dict):
+                if index_config.get("type") == "secondary":
+                    params = {}
+                    if "cardinality" in index_config:
+                        params = {"cardinality": index_config["cardinality"]}
                     _retry_on_meta_contention(
                         "create_index",
                         partial(
                             inf_table.create_index,
                             f"sec_{field_name}",
-                            IndexInfo(field_name, IndexType.Secondary),
+                            IndexInfo(field_name, IndexType.Secondary, params),
                             ConflictType.Ignore,
                         ),
                         logger=self.logger,
                     )
-                    self.logger.info(f"INFINITY created secondary index sec_{field_name} for field {field_name}")
-                elif isinstance(index_config, dict):
-                    if index_config.get("type") == "secondary":
-                        params = {}
-                        if "cardinality" in index_config:
-                            params = {"cardinality": index_config["cardinality"]}
-                        _retry_on_meta_contention(
-                            "create_index",
-                            partial(
-                                inf_table.create_index,
-                                f"sec_{field_name}",
-                                IndexInfo(field_name, IndexType.Secondary, params),
-                                ConflictType.Ignore,
-                            ),
-                            logger=self.logger,
-                        )
-                        self.logger.info(f"INFINITY created secondary index sec_{field_name} for field {field_name} with params {params}")
+                    self.logger.info(f"INFINITY created secondary index sec_{field_name} for field {field_name} with params {params}")
 
-            self.logger.info(f"INFINITY created table {table_name}, vector size {vector_size}")
-            return True
-        finally:
-            self.connPool.release_conn(inf_conn)
+        self.logger.info(f"INFINITY created table {table_name}, vector size {vector_size}")
+        return True
 
     def create_doc_meta_idx(self, index_name: str) -> bool:
         """Create a per-tenant document metadata table (no dataset_id suffix)."""
@@ -512,6 +576,8 @@ class InfinityConnectionBase(DocStoreConnection):
                 self.logger.warning(f"Skipped deleting from table {table_name} since the table doesn't exist.")
                 return 0
             filter = self.equivalent_condition_to_str(condition, table_instance)
+            if condition and (not filter or filter == "1=1"):
+                raise ValueError("Refusing an unconstrained Infinity delete")
             self.logger.debug(f"INFINITY delete table {table_name}, filter {filter}.")
             res = table_instance.delete(filter)
             return res.deleted_rows

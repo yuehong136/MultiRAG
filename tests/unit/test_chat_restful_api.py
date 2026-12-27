@@ -99,7 +99,7 @@ def test_prepare_create_payload_accepts_restful_shape(monkeypatch):
     assert payload["llm_id"] == "chat-model"
     assert payload["llm_setting"] == {"temperature": 0.2}
     assert payload["prompt_config"]["system"] == "Answer from {knowledge}"
-    assert payload["prompt_config"]["parameters"] == [{"key": "knowledge", "optional": False}]
+    assert payload["prompt_config"]["parameters"] == [{"key": "knowledge", "optional": False}, {"key": "date", "optional": True}]
     assert payload["prompt_config"]["prologue"] == "Hi"
     assert payload["prompt_config"]["quote"] is False
     assert payload["vector_similarity_weight"] == 0.4
@@ -141,10 +141,10 @@ def test_prepare_create_payload_treats_blank_name_as_required(monkeypatch: pytes
     )
 
     assert ok is False
-    assert message == "`name` is required."
+    assert message == "`name` is required"
 
 
-@pytest.mark.parametrize(("body", "message"), [({"name": "   "}, "`name` is required."), ({"name": "星" * 86}, "Chat name length is 258 which is larger than 255.")])
+@pytest.mark.parametrize(("body", "message"), [({"name": "   "}, "`name` is required"), ({"name": "星" * 86}, "chat name length is 258 which is larger than 255")])
 def test_chat_creation_returns_a_single_validation_response(client: Any, monkeypatch: pytest.MonkeyPatch, body: dict[str, str], message: str) -> None:
     monkeypatch.setattr(chat_api.DialogService, "save", lambda *_a, **_kw: pytest.fail("invalid chat persisted"))
     response = client.post("/api/v1/chats", json=body)
@@ -171,7 +171,7 @@ def test_prepare_create_payload_allows_prompt_parameter_not_in_system(monkeypatc
 
     assert ok is True
     assert payload["prompt_config"]["system"] == "No placeholder here"
-    assert payload["prompt_config"]["parameters"] == [{"key": "knowledge", "optional": False}]
+    assert payload["prompt_config"]["parameters"] == [{"key": "knowledge", "optional": False}, {"key": "date", "optional": True}]
 
 
 def test_patch_payload_merges_nested_settings(monkeypatch):
@@ -540,10 +540,10 @@ def test_update_session_rejects_message_and_reference_changes(client, monkeypatc
     monkeypatch.setattr(chat_api.ConversationService, "query", lambda *_args, **_kwargs: [Obj(id="session-1")])
 
     messages = client.patch("/api/v1/chats/chat-1/sessions/session-1", json={"messages": []}).json()
-    assert messages["message"] == "`messages` cannot be changed."
+    assert messages["message"] == "`messages` cannot be changed"
 
     reference = client.patch("/api/v1/chats/chat-1/sessions/session-1", json={"reference": []}).json()
-    assert reference["message"] == "`reference` cannot be changed."
+    assert reference["message"] == "`reference` cannot be changed"
 
 
 def test_session_completion_non_stream_reads_ids_from_body(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -741,3 +741,19 @@ def test_comparison_requires_own_history_and_no_saved_session() -> None:
     ):
         with pytest.raises(ValidationError):
             request(**{**ephemeral, **updates})
+
+
+@pytest.mark.parametrize(
+    ("sources", "params", "expected"),
+    [
+        ([], [], [{"key": "date", "optional": True}]),
+        (["dataset"], [], [{"key": "knowledge", "optional": False}, {"key": "date", "optional": True}]),
+        ([], [{"key": "topic", "optional": False}], [{"key": "topic", "optional": False}, {"key": "date", "optional": True}]),
+        ([], [{"key": "date", "optional": False, "label": "Saved"}], [{"key": "date", "optional": False, "label": "Saved"}]),
+    ],
+)
+def test_create_date_parameter_is_reserved_once(sources: list[str], params: list[dict[str, Any]], expected: list[dict[str, Any]]) -> None:
+    req = {"kb_ids": sources, "prompt_config": {"system": "Use {knowledge} on {date}", "parameters": params}}
+    chat_api._apply_prompt_defaults(req)
+    chat_api._apply_prompt_defaults(req)
+    assert req["prompt_config"]["parameters"] == expected

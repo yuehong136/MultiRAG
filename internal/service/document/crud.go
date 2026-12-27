@@ -32,7 +32,7 @@ import (
 // GetDocumentByID get document by ID
 func (s *DocumentService) GetDocumentByID(ctx context.Context, userID, id string) (*DocumentResponse, error) {
 	var document entity.Document
-	if err := s.documentDAO.ReadableDocuments(ctx, userID).Where("id = ?", id).Take(&document).Error; err != nil {
+	if err := s.documentDAO.ReadableDocuments(ctx, s.db, userID).Where("id = ?", id).Take(&document).Error; err != nil {
 		return nil, err
 	}
 	return s.toResponse(&document), nil
@@ -62,7 +62,7 @@ func (s *DocumentService) UpdateDocument(ctx context.Context, userID, id string,
 	if len(changes) == 0 {
 		return coresvc.ErrInvalidChunkScope
 	}
-	err := s.documentDAO.UpdateOwnedDocument(ctx, userID, id, changes)
+	err := s.documentDAO.UpdateOwnedDocument(ctx, s.db, userID, id, changes)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return coresvc.ErrDatasetAccessDenied
 	}
@@ -91,7 +91,7 @@ func (s *DocumentService) ListDocuments(ctx context.Context, userID string, page
 	offset := (page - 1) * pageSize
 	var documents []*entity.Document
 	var total int64
-	scope := s.documentDAO.ReadableDocuments(ctx, userID)
+	scope := s.documentDAO.ReadableDocuments(ctx, s.db, userID)
 	if err := scope.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}

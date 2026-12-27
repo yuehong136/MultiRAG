@@ -49,7 +49,7 @@ func TestBedrockEmbeddingOversizePrecedesCredentialAndHTTP(t *testing.T) {
 		{strings.Repeat("&", MaxMediaBytes/6)},
 		{"a" + strings.Repeat("\u2028", MaxMediaBytes/6)},
 	} {
-		data, err := NewBedrockModel(nil, URLSuffix{}).Embed(&model, texts, nil, nil, nil)
+		data, err := NewBedrockModel(nil, URLSuffix{}).Embed(t.Context(), &model, texts, nil, nil, nil)
 		if err == nil || data != nil || !strings.Contains(err.Error(), "oversized embedding request") {
 			t.Fatal("preflight failed to reject before credential I/O", err)
 		}

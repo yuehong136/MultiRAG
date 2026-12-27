@@ -50,7 +50,7 @@ func (s *FileService) DeleteFiles(ctx context.Context, uid string, fileIDs []str
 	}
 	for _, fileID := range fileIDs {
 		// 1. Get file
-		file, err := s.fileDAO.GetByID(fileID)
+		file, err := s.fileDAO.GetByID(ctx, dao.DB, fileID)
 		if err != nil || file == nil {
 			return false, "File or Folder not found!"
 		}
@@ -66,8 +66,8 @@ func (s *FileService) DeleteFiles(ctx context.Context, uid string, fileIDs []str
 		}
 
 		// 3. Permission check
-		if !s.CheckFileTeamPermission(file, uid) {
-			return false, "No authorization."
+		if !s.CheckFileTeamPermission(ctx, file, uid) {
+			return false, "no authorization"
 		}
 
 		// 4. Skip dataset source files
@@ -99,7 +99,7 @@ func (s *FileService) deleteSingleFile(ctx context.Context, file *entity.File, u
 	if file.SourceType == string(entity.FileSourceKnowledgebase) || file.Type == coresvc.FileTypeFolder {
 		return coresvc.ErrFileNoAuthorization
 	}
-	links, err := s.file2DocumentDAO.GetByFileID(file.ID)
+	links, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, file.ID)
 	if err != nil {
 		return err
 	}
@@ -160,13 +160,13 @@ func (s *FileService) deleteFolderRecursive(ctx context.Context, folder *entity.
 		return err
 	}
 	// Get all sub-files
-	subFiles, err := s.fileDAO.ListByParentID(folder.ID)
+	subFiles, err := s.fileDAO.ListByParentID(ctx, dao.DB, folder.ID)
 	if err != nil {
 		return err
 	}
 
 	for _, subFile := range subFiles {
-		if subFile.TenantID != folder.TenantID || subFile.SourceType == string(entity.FileSourceKnowledgebase) || !s.CheckFileTeamPermission(subFile, uid) {
+		if subFile.TenantID != folder.TenantID || subFile.SourceType == string(entity.FileSourceKnowledgebase) || !s.CheckFileTeamPermission(ctx, subFile, uid) {
 			return coresvc.ErrFileNoAuthorization
 		}
 		if subFile.Type == coresvc.FileTypeFolder {
@@ -183,7 +183,7 @@ func (s *FileService) deleteFolderRecursive(ctx context.Context, folder *entity.
 	}
 
 	// Delete the folder itself
-	if err := s.fileDAO.Delete(folder.ID); err != nil {
+	if err := s.fileDAO.Delete(ctx, dao.DB, folder.ID); err != nil {
 		return err
 	}
 

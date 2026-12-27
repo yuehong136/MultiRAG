@@ -717,7 +717,13 @@ def test_agentbot_nonstream_aggregates_answer_and_keeps_pause(agent_route_stubs:
     assert body["code"] == 0 and body["data"]["event"] == terminal and body["data"]["session_id"] == "session"
     assert body["data"]["data"]["content"] == "hello"
     assert body["data"]["data"]["reference"] == {"chunks": [1], "doc_aggs": [2]}
-    assert body["data"]["data"]["tips"] == "Fill answer" and body["data"]["data"]["inputs"] == {"answer": {"type": "string"}}
+    if terminal == "user_inputs":
+        assert body["data"]["data"]["tips"] == "Fill answer" and body["data"]["data"]["inputs"] == {"answer": {"type": "string"}}
+    else:
+        # Only a real pause publishes form metadata. A completion may carry
+        # internal inputs in its source event, never in the shared response.
+        assert "tips" not in body["data"]["data"] and "inputs" not in body["data"]["data"]
+        assert "Fill answer" not in response.text
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -1119,3 +1125,21 @@ async def test_openai_agent_uses_one_success_only_terminal_chunk(monkeypatch: py
     assert frames[-1]["choices"][0]["delta"]["reference"] == {"chunks": []}
     assert frames[-1]["usage"]["completion_tokens"] == 1
     assert frames[-1]["choices"][0]["finish_reason"] == "stop"
+
+
+@pytest.mark.parametrize("failure", ["error", "cancelled", "exception", "missing_terminal"])
+def test_agentbot_stream_preserves_only_public_cancellation_identifiers(agent_route_stubs: TestClient, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    async def source(**kwargs: Any) -> AsyncGenerator[str, None]:
+        yield 'data:{"event":"message","session_id":"session","run_id":"attempt","task_id":"session","data":{"content":"hello","private":"credential"}}\n\n'
+        if failure == "exception":
+            raise RuntimeError("unavailable")
+        if failure != "missing_terminal":
+            yield "data:" + json.dumps({"event": failure, "data": {"error": "credential"}, "task_id": "spoof"}) + "\n\n"
+
+    monkeypatch.setattr(_route_module("api.apps.restful_apis.bot"), "agent_completion", source)
+    response = agent_route_stubs.post("/api/v1/agentbots/agent-1/completions", json={"query": "hi", "stream": True})
+    assert response.status_code == 200
+    frames = [json.loads(line[5:]) for line in response.iter_lines() if line.startswith("data:")]
+    assert [event["event"] for event in frames] == ["message", "error"]
+    assert all(event["task_id"] == event["session_id"] == "session" and event["run_id"] == "attempt" for event in frames)
+    assert frames[-1]["code"] != 0 and "credential" not in response.text and "spoof" not in response.text

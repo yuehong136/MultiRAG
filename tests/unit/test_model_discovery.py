@@ -409,8 +409,11 @@ def test_modelmeta_registry_loads_only_metadata_module_and_surfaces_failure(monk
             "Ollama": "Ollama",
             "Fish Audio": "FishAudio",
             "OpenRouter": "OpenRouter",
+            "aimlapi.com": "AIMLAPI",
             "OpenAI-API-Compatible": "OpenAIAPICompatible",
             "New API": "NewAPI",
+            "NVIDIA": "NVIDIA",
+            "GreenPT": "GreenPT",
             "VLLM": "VLLM",
             "FunASR": "FunASR",
             "RAGcon": "RAGcon",
@@ -422,3 +425,46 @@ def test_modelmeta_registry_loads_only_metadata_module_and_surfaces_failure(monk
     }
     assert llm.ModelMeta is registry
     assert imported == ["core.llm.model_meta", "core.llm.model_meta"]
+
+
+async def test_implicit_verification_skips_unusable_rows_without_relaxing_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services.provider_verification import remote_probe_model
+
+    rows = [{"id": ""}, {"id": "unavailable", "model_types": ["image_generation", "not-a-model"]}, {"id": " bge-small "}, {"id": "paid-chat"}]
+    session = transport(monkeypatch, lambda request: httpx.Response(200, json={"data": rows}))
+    base = "https://example.invalid/v1"
+    with pytest.raises(DiscoveryError):
+        await model_meta.OpenAIAPICompatible("fixture", base).get_model_list()
+    probe = await remote_probe_model("OpenAI-API-Compatible", "fixture", base)
+    assert probe.model_name == "bge-small" and probe.model_types == ["embedding"]
+    assert len(session) == 2 and all(client.is_closed for client in session)
+    rows[:] = [{"id": "unsupported", "model_types": ["unavailable"]}]
+    with pytest.raises(ValueError, match="No supported model"):
+        await remote_probe_model("OpenAI-API-Compatible", "fixture", base)
+    with pytest.raises(ValueError, match="No supported model"):
+        await remote_probe_model("no-adapter", "fixture", base)
+
+
+async def test_implicit_verification_propagates_cancellation_and_sanitizes_inventory_errors(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    from api.db.services.provider_verification import remote_probe_model
+
+    cancel = False
+
+    async def fail(request: httpx.Request) -> httpx.Response:
+        if cancel:
+            raise asyncio.CancelledError
+        raise RuntimeError("sensitive marker https://example.invalid?key=private-token")
+
+    session = transport(monkeypatch, fail)
+    with pytest.raises(ValueError, match=r"^Provider inventory unavailable for verification$"):
+        await remote_probe_model("OpenAI-API-Compatible", "fixture", "https://example.invalid")
+    warnings = [record for record in caplog.records if record.levelname == "WARNING"]
+    assert len(warnings) == 1 and warnings[0].getMessage() == "Provider inventory lookup failed (unavailable)"
+    assert warnings[0].exc_info is None
+    assert all(secret not in caplog.text for secret in ("sensitive marker", "example.invalid", "private-token", "fixture"))
+    caplog.clear()
+    cancel = True
+    with pytest.raises(asyncio.CancelledError):
+        await remote_probe_model("OpenAI-API-Compatible", "fixture", "https://example.invalid")
+    assert not any(record.levelname == "WARNING" for record in caplog.records)
+    assert len(session) == 2 and all(client.is_closed for client in session)

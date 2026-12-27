@@ -22,29 +22,30 @@ import (
 // openAIChatDriver shares the HTTP and response contract of the hosted chat providers.
 type openAIChatDriver struct {
 	*DummyModel
-	httpClient           *http.Client
-	provider             string
-	buildBody            func(string, []Message, *ChatConfig, bool) (map[string]interface{}, error)
-	splitReasoning       bool
-	openRouterReasoning  bool
-	reasoningAlias       bool
-	reasoningFallback    bool
-	rootFinishReason     bool
-	optionalDiscoveryKey bool
-	optionalAPIKey       bool
-	thinkingAlias        bool
-	parseContent         func(json.RawMessage) (string, string, error)
-	waitForStreamEOF     bool
-	inlineThink          bool
-	rejectNonzeroCode    bool
-	authHeader           string
-	accept               string
-	strictDiscovery      bool
-	strictStream         bool
-	sseEvents            bool
-	terminalWithoutDelta bool
-	azureContentFilter   bool
-	streamIdleTimeout    time.Duration
+	httpClient              *http.Client
+	provider                string
+	buildBody               func(string, []Message, *ChatConfig, bool) (map[string]interface{}, error)
+	splitReasoning          bool
+	openRouterReasoning     bool
+	reasoningAlias          bool
+	reasoningFallback       bool
+	rootFinishReason        bool
+	optionalDiscoveryKey    bool
+	optionalAPIKey          bool
+	thinkingAlias           bool
+	parseContent            func(json.RawMessage) (string, string, error)
+	waitForStreamEOF        bool
+	allowReasoningOnlyReply bool
+	inlineThink             bool
+	rejectNonzeroCode       bool
+	authHeader              string
+	accept                  string
+	strictDiscovery         bool
+	strictStream            bool
+	sseEvents               bool
+	terminalWithoutDelta    bool
+	azureContentFilter      bool
+	streamIdleTimeout       time.Duration
 }
 
 // One pool is shared across request-scoped drivers; credentials stay on requests.
@@ -62,6 +63,15 @@ func newOpenAIChatDriver(baseURL map[string]string, suffix URLSuffix, provider s
 	return &openAIChatDriver{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: openAIChatTransport}, provider: provider, buildBody: buildBody}
 }
 func (d *openAIChatDriver) Name() string { return d.provider }
+
+// Only providers that reject an explicit false on a streaming call opt in.
+// The entry point still determines the wire protocol.
+func validateStreamConfig(config *ChatConfig, stream bool) error {
+	if stream && config != nil && config.Stream != nil && !*config.Stream {
+		return fmt.Errorf("stream must be true")
+	}
+	return nil
+}
 
 func openAIChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {
 	if strings.TrimSpace(name) == "" {
@@ -104,6 +114,12 @@ func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, bod
 	key := ""
 	if config.APIKey != nil {
 		key = strings.TrimSpace(*config.APIKey)
+		if d.provider == "mistral" {
+			key, _, err = MistralCredentials(key)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	var reader io.Reader
 	if body != nil {
@@ -171,18 +187,22 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	if err != nil {
 		return nil, err
 	}
-	local, cancel := modelCallConfig(apiConfig)
+	local, cancel := modelCallConfig(requestContext(apiConfig), apiConfig)
 	defer cancel()
 	resp, err := d.request(http.MethodPost, d.URLSuffix.Chat, local, body)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if body["tools"] != nil {
-		return decodeBoundToolResponse(resp.Body, local)
+	toolMode := body["tools"] != nil
+	if toolMode {
+		switch d.provider {
+		case "openai", "RAGcon", "xiaomi":
+			return decodeBoundToolResponse(resp.Body, local)
+		}
 	}
 	var result struct {
-		Usage   json.RawMessage `json:"usage"`
+		wireUsage
 		Choices []struct {
 			FinishReason         *string         `json:"finish_reason"`
 			ContentFilterResults json.RawMessage `json:"content_filter_results"`
@@ -203,7 +223,7 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	if len(result.Error) != 0 && string(result.Error) != "null" {
 		return nil, fmt.Errorf("openai-compatible: provider returned an error")
 	}
-	if d.rejectNonzeroCode {
+	if d.rejectNonzeroCode || toolMode {
 		if err := validateModelResponseCode(result.Code); err != nil {
 			return nil, err
 		}
@@ -211,8 +231,17 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	if len(result.Choices) == 0 {
 		return nil, fmt.Errorf("openai-compatible: no text answer")
 	}
-	if d.strictStream {
-		if err := validateStrictChatFinish(result.Choices[0].FinishReason); err != nil {
+	choice := result.Choices[0]
+	message := choice.Message
+	if len(message.ToolCalls) > 0 {
+		if !toolMode || (choice.FinishReason != nil && *choice.FinishReason != "tool_calls" && *choice.FinishReason != "stop") {
+			return nil, fmt.Errorf("unexpected tool call response")
+		}
+		if _, err := validateBoundToolCalls(message.ToolCalls, config.Tools); err != nil {
+			return nil, err
+		}
+	} else if d.strictStream || toolMode {
+		if err := validateStrictChatFinish(choice.FinishReason); err != nil {
 			return nil, err
 		}
 	}
@@ -221,10 +250,6 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 		if err := azureOpenAIFilterResult(choice.FinishReason, choice.ContentFilterResults, false); err != nil {
 			return nil, err
 		}
-	}
-	message := result.Choices[0].Message
-	if len(message.ToolCalls) != 0 {
-		return nil, fmt.Errorf("unrequested tool call")
 	}
 	content, extraReasoning, err := d.decodeContent(message.Content)
 	if err != nil {
@@ -267,24 +292,33 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	if answer == nil || strings.TrimSpace(*answer) == "" {
+	if (toolMode || d.allowReasoningOnlyReply) && reasoning != nil {
+		trimmed := strings.TrimPrefix(*reasoning, "\n")
+		reasoning = &trimmed
+	}
+	reasoningOnly := d.allowReasoningOnlyReply && reasoning != nil && strings.TrimSpace(*reasoning) != ""
+	if len(message.ToolCalls) == 0 && (answer == nil || strings.TrimSpace(*answer) == "") && !reasoningOnly {
 		return nil, fmt.Errorf("openai-compatible: no text answer")
 	}
-	return &ChatResponse{Answer: answer, ReasoningContent: reasoning, Usage: extractUsageFromMap(result.Usage)}, nil
+	return &ChatResponse{requestID: result.id(), Answer: answer, ReasoningContent: reasoning, ToolCalls: message.ToolCalls, Usage: extractUsageFromMap(result.Usage)}, nil
 }
-func (d *openAIChatDriver) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+func (d *openAIChatDriver) ChatWithMessages(ctx context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	apiConfig = apiConfig.withContext(ctx)
+
+	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
 	return d.chat(name, messages, apiConfig, config)
 }
 
-func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
+func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
+	apiConfig = apiConfig.withContext(parent)
+
 	results := resetToolStream(config, modelUsage)
 	defer func() {
 		if streamErr != nil {
 			resetToolStream(results, modelUsage)
 		}
 	}()
-	apiConfig, cancelCall := modelStreamConfig(apiConfig)
+	apiConfig, cancelCall := modelStreamConfig(parent, apiConfig)
 	defer cancelCall()
 	if sender == nil {
 		return fmt.Errorf("stream sender is required")
@@ -326,12 +360,13 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 		case "openai", "RAGcon", "xiaomi":
 			return readIndexedToolStream(resp.Body, apiConfig, false, sender, results, modelUsage)
 		}
-		return readLegacyChatWithTools(resp.Body, apiConfig, false, sender, results, modelUsage)
+		decoder := legacyChatDecoder{boundTools: boundToolNames(config.Tools), compatible: d}
+		return decoder.stream(resp.Body, apiConfig, false, sender, results, modelUsage)
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	receivedAnswer, finished := false, false
-	var usage *TokenUsage
+	var usage chatStreamUsage
 	waitForUsage := body["stream_options"] != nil
 	extractor := &novitaThinkExtractor{}
 	emit := func(content, reasoning string) error {
@@ -368,7 +403,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 		if !receivedAnswer {
 			return fmt.Errorf("openai-compatible: stream returned no text answer")
 		}
-		return finishUsageStream(results, usage, modelUsage, sender)
+		return usage.finish(apiConfig, results, modelUsage, sender)
 	}
 	for {
 		data, ok, err := nextOpenAIStreamData(scanner, d.sseEvents)
@@ -396,11 +431,11 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 		}
 
 		var event struct {
-			Choices      []*openAIStreamChoice `json:"choices"`
-			Error        json.RawMessage       `json:"error"`
-			Usage        json.RawMessage       `json:"usage"`
-			Code         json.RawMessage       `json:"code"`
-			FinishReason *string               `json:"finish_reason"`
+			Choices []*openAIStreamChoice `json:"choices"`
+			Error   json.RawMessage       `json:"error"`
+			wireUsage
+			Code         json.RawMessage `json:"code"`
+			FinishReason *string         `json:"finish_reason"`
 		}
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
 			return fmt.Errorf("openai-compatible: decode stream: %w", err)
@@ -419,9 +454,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 			}
 		}
 		// The usage-only event normally follows the last content delta.
-		if u := extractUsageFromMap(event.Usage); u != nil {
-			usage = u
-		}
+		usage.accept(event.wireUsage)
 		if len(event.Choices) == 0 {
 			if d.rootFinishReason && event.FinishReason != nil && *event.FinishReason != "" {
 				return complete()
@@ -450,15 +483,8 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Messag
 		if len(delta.ToolCalls) > 0 {
 			return fmt.Errorf("unrequested tool call fragment")
 		}
-		if d.thinkingAlias && (delta.Reasoning == nil || *delta.Reasoning == "") && (delta.RouterReasoning == nil || *delta.RouterReasoning == "") && len(delta.Thinking) > 0 && string(delta.Thinking) != "null" {
-			var thinking string
-			if err := json.Unmarshal(delta.Thinking, &thinking); err != nil {
-				return fmt.Errorf("invalid thinking content")
-			}
-			delta.Reasoning = &thinking
-		}
-		if d.openRouterReasoning && delta.RouterReasoning != nil {
-			delta.Reasoning = delta.RouterReasoning
+		if err := d.normalizeReasoning(delta); err != nil {
+			return err
 		}
 		if delta.Reasoning != nil && *delta.Reasoning != "" {
 			if err := sender(nil, delta.Reasoning); err != nil {
@@ -549,8 +575,8 @@ type openAIStreamChoice struct {
 	Delta        *openAIStreamDelta `json:"delta"`
 }
 
-func (d *openAIChatDriver) ListModels(config *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(config)
+func (d *openAIChatDriver) ListModels(ctx context.Context, config *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, config)
 	defer cancel()
 	resp, err := d.request(http.MethodGet, d.URLSuffix.Models, local, nil)
 	if err != nil {
@@ -609,17 +635,19 @@ func (s *activeModelStream) Read(raw []byte) (int, error) {
 func rejectModelRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // These capabilities are deliberately unavailable in this driver batch.
-func (d *openAIChatDriver) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (d *openAIChatDriver) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return nil, fmt.Errorf("%w: %s embedding", ErrUnsupportedCapability, d.provider)
 }
-func (d *openAIChatDriver) Rerank(name *string, query string, texts []string, api *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (d *openAIChatDriver) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("%w: %s rerank", ErrUnsupportedCapability, d.provider)
 }
-func (d *openAIChatDriver) Balance(api *APIConfig) (map[string]interface{}, error) {
+func (d *openAIChatDriver) Balance(ctx context.Context, api *APIConfig) (map[string]interface{}, error) {
 	return nil, fmt.Errorf("%w: %s balance", ErrUnsupportedCapability, d.provider)
 }
-func (d *openAIChatDriver) CheckConnection(api *APIConfig) error {
-	_, err := d.ListModels(api)
+func (d *openAIChatDriver) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := d.ListModels(ctx, api)
 	return err
 }
 
@@ -650,4 +678,18 @@ func (d *openAIChatDriver) decodeContent(raw json.RawMessage) (string, string, e
 		return "", "", fmt.Errorf("openai-compatible: invalid content: %w", err)
 	}
 	return content, "", nil
+}
+
+func (d *openAIChatDriver) normalizeReasoning(delta *openAIStreamDelta) error {
+	if d.thinkingAlias && (delta.Reasoning == nil || *delta.Reasoning == "") && (delta.RouterReasoning == nil || *delta.RouterReasoning == "") && len(delta.Thinking) > 0 && string(delta.Thinking) != "null" {
+		var thinking string
+		if err := json.Unmarshal(delta.Thinking, &thinking); err != nil {
+			return fmt.Errorf("invalid thinking content")
+		}
+		delta.Reasoning = &thinking
+	}
+	if d.openRouterReasoning && delta.RouterReasoning != nil {
+		delta.Reasoning = delta.RouterReasoning
+	}
+	return nil
 }

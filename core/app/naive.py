@@ -27,6 +27,7 @@ from typing import Any
 from docx import Document
 from docx.opc.oxml import parse_xml
 from docx.opc.pkgreader import _SerializedRelationship, _SerializedRelationships
+from docx.oxml.ns import qn
 from docx.table import Table as DocxTable
 from docx.text.paragraph import Paragraph
 from markdown import markdown
@@ -114,6 +115,9 @@ def by_deepdoc(filename: Any, binary: Any = None, from_page: int = 0, to_page: i
 
 
 def resolve_pdf_parser(tenant_id: str, reference: Any) -> tuple[Any, str | None]:
+    if isinstance(reference, str) and reference.strip().casefold().endswith("@mistral ocr"):
+        # Preserve the complete legacy identifier, never select a default for it.
+        return "Mistral OCR", reference.strip()
     if not isinstance(reference, str) or parse_model_id(reference) is None:
         return reference, None
 
@@ -276,6 +280,46 @@ def by_tcadp(filename: Any, binary: Any = None, from_page: int = 0, to_page: int
     return sections, tables, tcadp_parser
 
 
+def by_mistral_ocr(
+    filename: str,
+    binary: Any = None,
+    from_page: int = 0,
+    to_page: int = MAXIMUM_PAGE_NUMBER,
+    lang: str = "Chinese",
+    callback: Any = None,
+    parse_method: str = "raw",
+    mistral_ocr_llm_name: str | None = None,
+    tenant_id: str | None = None,
+    **kwargs: Any,
+) -> tuple[list[tuple], list[Any], Any]:
+    from api.db.joint_services.tenant_model_service import get_ocr_model_reference
+
+    if not tenant_id:
+        raise ValueError("Mistral OCR requires a tenant")
+    vision_model = kwargs.get("vision_model")
+    with db_connection() as db:
+        if mistral_ocr_llm_name is None:
+            mistral_ocr_llm_name = get_ocr_model_reference(db, tenant_id, "Mistral OCR")
+            db.commit()
+        if not mistral_ocr_llm_name:
+            raise LookupError("Configure Mistral OCR in Model Providers before parsing")
+        config = get_model_config_by_type_and_name(db, tenant_id, LLMType.OCR.value, mistral_ocr_llm_name)
+        if config["llm_factory"] != "Mistral OCR":
+            raise ValueError("Expected a Mistral OCR model")
+        parser = LLMBundle(db, tenant_id, config, lang=lang).mdl
+        if "vision_model" not in kwargs and parse_method != "pipeline":
+            try:
+                vision_config = get_tenant_default_model_by_type(db, tenant_id, LLMType.IMAGE2TEXT)
+                vision_model = LLMBundle(db, tenant_id, vision_config, lang=lang)
+                vision_model.db = None
+            except (LookupError, ValueError):
+                logging.info("Mistral OCR optional image descriptions are not configured")
+    sections, tables = parser.parse_pdf(
+        filepath=filename, binary=binary, callback=callback, parse_method=parse_method, from_page=from_page, to_page=to_page, pages=kwargs.get("pages"), vision_model=vision_model
+    )
+    return sections, tables, parser
+
+
 def by_somark(
     filename: Any,
     binary: Any = None,
@@ -386,8 +430,50 @@ PARSERS = {
     "tcadp parser": by_tcadp,
     "paddleocr": by_paddleocr,
     "somark": by_somark,
+    "mistral ocr": by_mistral_ocr,
     "plaintext": by_plaintext,  # default
 }
+
+
+def _docx_text_box_sections(paragraph: Paragraph) -> list[tuple[str, bool]]:
+    """Split a paragraph at inline Word text boxes, including legacy VML."""
+    box_tag = qn("w:txbxContent")
+    if paragraph._p.find(f".//{box_tag}") is None:
+        return []
+
+    parts: list[tuple[str, bool]] = []
+    runs: list[str] = []
+
+    def flush() -> None:
+        if text := "".join(runs).strip():
+            parts.append((text, False))
+        runs.clear()
+
+    def visit(node: Any) -> None:
+        if node.tag == box_tag:
+            lines = (Paragraph(item, paragraph._parent).text.strip() for item in node.iter(qn("w:p")))
+            if text := "\n".join(line for line in lines if line):
+                flush()
+                parts.append((text, True))
+        elif node.tag == "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent":
+            # A fallback may contain a second representation of the same text.
+            for branch in node:
+                if branch.find(f".//{box_tag}") is not None:
+                    visit(branch)
+                    break
+        elif node.tag == qn("w:t"):
+            runs.append(node.text or "")
+        elif node.tag in {qn("w:br"), qn("w:cr")}:
+            runs.append("\n")
+        elif node.tag == qn("w:tab"):
+            runs.append("\t")
+        else:
+            for child in node:
+                visit(child)
+
+    visit(paragraph._p)
+    flush()
+    return parts
 
 
 class Docx(DocxParser):
@@ -532,7 +618,13 @@ class Docx(DocxParser):
                     text = p.text.strip()
                     style_name = p.style.name if p.style else ""
 
-                    if text:
+                    if sections := _docx_text_box_sections(p):
+                        flush_last_image()
+                        for part, in_box in sections:
+                            lines.append({"text": self.__clean(part), "style": "" if in_box else style_name, "image": None, "table": None})
+                        if (image := self.get_picture(self.doc, p)) is not None:
+                            lines.append({"text": "", "image": image, "table": None, "style": "Image"})
+                    elif text:
                         if style_name == "Caption":
                             former_image = None
 
@@ -922,6 +1014,20 @@ def load_from_xml_v2(baseURI, rels_item_xml):
     return srels
 
 
+def _child_delimiter_pattern(config: dict[str, Any]) -> str:
+    """Plain characters split individually. Backticks group literal sequences."""
+    nested = config.get("parent_child") or {}
+    if not nested.get("use_parent_child", config.get("enable_children", True)):
+        return ""
+    value = nested.get("children_delimiter", config.get("children_delimiter")) or ""
+    # Older clients persisted escaped newlines and tabs. Avoid decoding
+    # arbitrary escape sequences in multilingual user text.
+    escapes = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
+    value = re.sub(r"\\([nrt\\])", lambda m: escapes[m[1]], value)
+    parts = {group or single for group, single in re.findall(r"`([^`]+)`|(.)", value, flags=re.DOTALL)}
+    return "|".join(re.escape(item) for item in sorted(parts, key=len, reverse=True))
+
+
 def chunk(
     filename: str,
     binary: bytes | None = None,
@@ -945,13 +1051,7 @@ def chunk(
     is_english = lang.lower() == "english"  # is_english(cks)
     parser_config = kwargs.get("parser_config", {"chunk_token_num": 512, "delimiter": "\n!?。；！？", "layout_recognize": "DeepDOC", "analyze_hyperlink": True})
 
-    child_deli = (parser_config.get("children_delimiter") or "").encode("utf-8").decode("unicode_escape").encode("latin1").decode("utf-8")
-    cust_child_deli = re.findall(r"`([^`]+)`", child_deli)
-    child_deli = "|".join(re.sub(r"`([^`]+)`", "", child_deli))
-    if cust_child_deli:
-        cust_child_deli = sorted(set(cust_child_deli), key=lambda x: -len(x))
-        cust_child_deli = "|".join(re.escape(t) for t in cust_child_deli if t)
-        child_deli += cust_child_deli
+    child_deli = _child_delimiter_pattern(parser_config)
 
     overlapped_percent = normalize_overlapped_percent(parser_config.get("overlapped_percent", 0))
     is_markdown = False
@@ -1053,6 +1153,7 @@ def chunk(
             mineru_llm_name=parser_model_name,
             paddleocr_llm_name=parser_model_name,
             somark_llm_name=parser_model_name,
+            mistral_ocr_llm_name=parser_model_name,
             opendataloader_llm_name=opendataloader_llm_name,
             **kwargs,
         )
@@ -1065,7 +1166,7 @@ def chunk(
             section_page_offset = from_page if name in {"docling", "opendataloader", "paddleocr", "somark"} else 0
             tables = append_context2table_image4pdf(sections, tables, image_context_size, section_page_offset=section_page_offset)
 
-        if name in ["tcadp", "docling", "mineru", "paddleocr", "somark", "opendataloader"]:
+        if name in ["tcadp", "docling", "mineru", "paddleocr", "somark", "opendataloader", "mistral ocr"]:
             if int(parser_config.get("chunk_token_num", 0)) <= 0:
                 parser_config["chunk_token_num"] = 0
 

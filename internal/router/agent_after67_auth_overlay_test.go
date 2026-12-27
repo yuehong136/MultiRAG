@@ -621,11 +621,11 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	kbDAO := dao.NewKnowledgebaseDAO()
-	if id, err := kbDAO.ReadableIDByName(ctx, "team knowledge", "normal"); err != nil || id != "quota-kb" {
+	if id, err := kbDAO.ReadableIDByName(ctx, dao.DB, "team knowledge", "normal"); err != nil || id != "quota-kb" {
 		t.Fatal("authorized name lookup", err)
 	}
 	for _, actor := range []string{"invite", "revoked", "foreign"} {
-		if id, err := kbDAO.ReadableIDByName(ctx, "team knowledge", actor); err == nil || id != "" {
+		if id, err := kbDAO.ReadableIDByName(ctx, dao.DB, "team knowledge", actor); err == nil || id != "" {
 			t.Fatal("unauthorized name lookup", actor)
 		}
 	}

@@ -106,11 +106,11 @@ func TestVolcEngineAliyunDiscoveryInstanceIsolationHTTP(t *testing.T) {
 						return
 					}
 					for range 3 {
-						if err := driver.CheckConnection(config); err != nil {
+						if err := driver.CheckConnection(t.Context(), config); err != nil {
 							t.Error(err)
 							return
 						}
-						if got, err := driver.ListModels(config); err != nil || (len(got) != 1 || got[0].Name != test.id) {
+						if got, err := driver.ListModels(t.Context(), config); err != nil || (len(got) != 1 || got[0].Name != test.id) {
 							t.Error(got, err)
 							return
 						} else if name == "VolcEngine" && (!reflect.DeepEqual(got[0].ModelTypes, []string{"chat", "image2text"}) || got[0].Tools == nil || !got[0].Tools.Support) {

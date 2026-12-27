@@ -36,12 +36,12 @@ func TestPublicBuiltinPipelines(t *testing.T) {
 			}
 			continue
 		}
-		if rec.Code != 200 || result.Code != 0 || result.Data.Total != 14 || len(result.Data.Canvas) != result.Data.Total {
+		if rec.Code != 200 || result.Code != 0 || result.Data.Total != 13 || len(result.Data.Canvas) != result.Data.Total {
 			t.Fatalf("status=%d code=%d count=%d", rec.Code, result.Code, len(result.Data.Canvas))
 		}
 		for _, row := range result.Data.Canvas {
 			id, ok := row["id"].(string)
-			if !ok || id == "" || id == "naive" || row["title"] == "" || row["enabled"] == nil || (row["enabled"] != true && id != "tag") {
+			if !ok || id == "" || id == "naive" || row["title"] == "" || row["enabled"] == nil || row["enabled"] != true || id == "tag" {
 				t.Fatalf("invalid catalog entry: %+v", row)
 			}
 			for _, name := range []string{"parser_id", "dsl"} {
@@ -53,7 +53,7 @@ func TestPublicBuiltinPipelines(t *testing.T) {
 		}
 	}
 	checkBuiltinGraph(t, engine, "naive")
-	for _, id := range []string{"unknown", "12345678901234567890123456789012", "knowledge_graph"} {
+	for _, id := range []string{"unknown", "12345678901234567890123456789012", "knowledge_graph", "tag"} {
 		rr := httptest.NewRecorder()
 		engine.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/v1/pipelines/"+id, nil))
 		var body struct {

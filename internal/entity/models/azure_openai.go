@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -80,7 +81,9 @@ func (a *AzureOpenAIModel) adapter(deployment string, api *APIConfig) (*openAICh
 	return driver, &local, nil
 }
 
-func (a *AzureOpenAIModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (a *AzureOpenAIModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	api = api.withContext(ctx)
+
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("Azure OpenAI deployment is required")
 	}
@@ -88,10 +91,12 @@ func (a *AzureOpenAIModel) ChatWithMessages(name string, messages []Message, api
 	if err != nil {
 		return nil, err
 	}
-	return driver.ChatWithMessages(name, messages, local, config, modelUsage)
+	return driver.ChatWithMessages(ctx, name, messages, local, config, modelUsage)
 }
 
-func (a *AzureOpenAIModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+func (a *AzureOpenAIModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	api = api.withContext(ctx)
+
 	if strings.TrimSpace(name) == "" {
 		return fmt.Errorf("Azure OpenAI deployment is required")
 	}
@@ -99,10 +104,12 @@ func (a *AzureOpenAIModel) ChatStreamlyWithSender(name string, messages []Messag
 	if err != nil {
 		return err
 	}
-	return driver.ChatStreamlyWithSender(name, messages, local, config, modelUsage, sender)
+	return driver.ChatStreamlyWithSender(ctx, name, messages, local, config, modelUsage, sender)
 }
 
-func (a *AzureOpenAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (a *AzureOpenAIModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	if len(texts) == 0 {
 		return []EmbeddingData{}, nil
 	}
@@ -116,16 +123,20 @@ func (a *AzureOpenAIModel) Embed(name *string, texts []string, api *APIConfig, c
 	return embedHTTPWithConfig(a.httpClient, driver.BaseURL, driver.URLSuffix.Embedding, name, texts, local, config, embeddingHTTPOptions{authHeader: "api-key", omitModel: true})
 }
 
-func (a *AzureOpenAIModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
+func (a *AzureOpenAIModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	api = api.withContext(ctx)
+
 	driver, local, err := a.adapter("", api)
 	if err != nil {
 		return nil, err
 	}
-	return driver.ListModels(local)
+	return driver.ListModels(ctx, local)
 }
 
-func (a *AzureOpenAIModel) CheckConnection(api *APIConfig) error {
-	_, err := a.ListModels(api)
+func (a *AzureOpenAIModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := a.ListModels(ctx, api)
 	return err
 }
 

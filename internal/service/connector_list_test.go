@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -16,12 +17,12 @@ func TestPersonalConnectorList(t *testing.T) {
 	t.Cleanup(func() { dao.DB = previous })
 	svc := NewConnectorService()
 	for _, invalid := range []string{"", " \n\t "} {
-		if result, err := svc.ListConnectors(invalid); err == nil || result != nil || !strings.Contains(err.Error(), "authorization") {
+		if result, err := svc.ListConnectors(t.Context(), invalid); err == nil || result != nil || !strings.Contains(err.Error(), "authorization") {
 			t.Fatal(result, err)
 		}
 	}
 	// Before migration, the query must fail without leaking SQL or returning a successful empty list.
-	if result, err := svc.ListConnectors("owner"); err == nil || result != nil || strings.Contains(err.Error(), "t_ai_connectors") {
+	if result, err := svc.ListConnectors(t.Context(), "owner"); err == nil || result != nil || strings.Contains(err.Error(), "t_ai_connectors") {
 		t.Fatal(result, err)
 	}
 	if err := f.DB.AutoMigrate(&entity.Connector{}); err != nil {
@@ -32,11 +33,16 @@ func TestPersonalConnectorList(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	result, err := svc.ListConnectors("  owner\n")
+	result, err := svc.ListConnectors(t.Context(), "  owner\n")
 	if err != nil || len(result.Connectors) != 1 || result.Connectors[0].ID != "owner" {
 		t.Fatal(result, err)
 	}
-	empty, err := svc.ListConnectors("stranger")
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if result, err := svc.ListConnectors(cancelled, "owner"); err == nil || result != nil || strings.Contains(err.Error(), "t_ai_connectors") {
+		t.Fatalf("cancelled list returned data or exposed SQL: %+v %v", result, err)
+	}
+	empty, err := svc.ListConnectors(t.Context(), "stranger")
 	if err != nil || empty.Connectors == nil || len(empty.Connectors) != 0 {
 		t.Fatal(empty, err)
 	}

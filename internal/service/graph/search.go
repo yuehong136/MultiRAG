@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"gorm.io/gorm"
 	"math"
 	"sort"
 	"strings"
@@ -56,7 +57,7 @@ func buildKGDenseExpr(ctx context.Context, embModel *modelModule.EmbeddingModel,
 	}
 	embCfg.Query = true
 	local.EmbeddingConfig = &embCfg
-	embeddings, err := local.Embed([]string{question})
+	embeddings, err := local.Embed(ctx, []string{question})
 	if err != nil {
 		return nil, fmt.Errorf("KG entity embed failed: %w", err)
 	}
@@ -414,13 +415,13 @@ func kgScore(chunk map[string]interface{}) float64 {
 type KGSearchService struct {
 	store    engine.DocEngine
 	kbReader interface {
-		GetReadableByID(context.Context, string, string) (*entity.Knowledgebase, error)
+		GetReadableByID(context.Context, *gorm.DB, string, string) (*entity.Knowledgebase, error)
 	}
 }
 
 // DatasetReader resolves an active, readable dataset for a caller.
 type DatasetReader interface {
-	GetReadableByID(context.Context, string, string) (*entity.Knowledgebase, error)
+	GetReadableByID(context.Context, *gorm.DB, string, string) (*entity.Knowledgebase, error)
 }
 
 func NewKGSearchService(store engine.DocEngine, readers ...DatasetReader) *KGSearchService {
@@ -459,7 +460,7 @@ func (s *KGSearchService) scopes(ctx context.Context, userID string, kbIDs []str
 			continue
 		}
 		seen[id] = true
-		kb, err := s.kbReader.GetReadableByID(ctx, id, userID)
+		kb, err := s.kbReader.GetReadableByID(ctx, dao.DB, id, userID)
 		if err != nil {
 			return nil, fmt.Errorf("KG dataset access denied: %w", err)
 		}

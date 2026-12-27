@@ -84,10 +84,13 @@ RUN --mount=type=cache,id=multirag_apt,target=/var/cache/apt,sharing=locked \
         postgresql-client lsb-release libdatrie1 net-tools ffmpeg && \
     rm -rf /var/lib/apt/lists/*
 
-# Download resource from GitHub to /usr/share/infinity
-RUN mkdir -p /usr/share/infinity/resource && \
+# Keep the optional mirror credential out of URLs, build arguments and image layers.
+RUN --mount=type=secret,id=gitee_token \
+    mkdir -p /usr/share/infinity/resource && \
     if [ "$NEED_MIRROR" == "1" ]; then \
-        git clone --depth 1 --single-branch https://gitee.com/infiniflow/resource /tmp/resource; \
+        GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c credential.useHttpPath=true \
+            -c 'credential.https://gitee.com/infiniflow/resource.helper=!f() { if [ "$1" = get ] && [ -s /run/secrets/gitee_token ]; then printf "username=oauth2\npassword=%s\n" "$(cat /run/secrets/gitee_token)"; fi; }; f' \
+            clone --depth 1 --single-branch https://gitee.com/infiniflow/resource /tmp/resource; \
     else \
         git clone --depth 1 --single-branch https://github.com/infiniflow/resource.git /tmp/resource; \
     fi && \

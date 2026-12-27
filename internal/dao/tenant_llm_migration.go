@@ -1,6 +1,7 @@
 package dao
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -10,7 +11,11 @@ import (
 
 // The legacy tenant model table belongs to standalone Go databases only.
 // Do not replace existing numeric IDs: CLI bindings can still refer to them.
-func migrateTenantLLMPrimaryKey(db *gorm.DB) error {
+func migrateTenantLLMPrimaryKey(ctx context.Context, db *gorm.DB) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db = db.WithContext(ctx)
 	postgres := db.Dialector.Name() == "postgres"
 	return db.Transaction(func(tx *gorm.DB) error {
 		var meta struct {
@@ -125,7 +130,11 @@ func migrateTenantLLMPrimaryKey(db *gorm.DB) error {
 	})
 }
 
-func migrateTenantModelKey(db *gorm.DB) error {
+func migrateTenantModelKey(ctx context.Context, db *gorm.DB) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db = db.WithContext(ctx)
 	var field struct {
 		Kind  string
 		Width int

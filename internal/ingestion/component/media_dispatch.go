@@ -39,6 +39,8 @@ import (
 	"sort"
 	"strings"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/common"
 	inference "multirag/internal/deepdoc/parser/pdf/inference"
 	"multirag/internal/entity"
@@ -48,87 +50,38 @@ import (
 	"multirag/internal/utility"
 )
 
-// Video dispatch: IMAGE2TEXT vision chat ---
-
-func maybeDispatchVideo(ctx context.Context,
-	fileType utility.FileType,
-	filename string,
-	binary []byte,
-	inputs map[string]any,
-	setups map[string]schema.ParserSetup,
-) (parserDispatchResult, bool, error) {
-	if fileType != utility.FileTypeVIDEO {
+// No registered Go vision driver currently accepts a video payload. Never
+// request a description from a prompt whose accompanying media was discarded.
+func maybeDispatchVideo(ctx context.Context, fileType utility.FileType, binary []byte, setups map[string]schema.ParserSetup) (parserDispatchResult, bool, error) {
+	if fileType != utility.FileTypeVIDEO || setups["video"] == nil {
 		return parserDispatchResult{}, false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return parserDispatchResult{}, true, err
 	}
 	if err := modelModule.ValidateMediaBytes(binary); err != nil {
 		return parserDispatchResult{}, true, err
 	}
-	setup, ok := setups["video"]
-	if !ok {
-		return parserDispatchResult{}, false, nil
-	}
-	tenantID := mediaTenantID(ctx, inputs)
-	if tenantID == "" {
-		return parserDispatchResult{}, true,
-			fmt.Errorf("Parser: video requires tenant_id")
-	}
+	return parserDispatchResult{}, true, fmt.Errorf("Parser: video parsing: %w", modelModule.ErrUnsupportedCapability)
+}
 
-	// Resolve the tenant's IMAGE2TEXT model.
-	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, tenantID, entity.ModelTypeImage2Text)
-	if err != nil {
-		return parserDispatchResult{}, true,
-			fmt.Errorf("Parser: video image2text model: %w", err)
-	}
+type paddleOCRResolver func(context.Context, *gorm.DB, string, string) (*modelModule.PaddleOCRModel, string, *modelModule.APIConfig, error)
+type paddleOCRResolverKey struct{}
 
-	videoPrompt, _ := setup["prompt"].(string)
-	videoB64 := base64.StdEncoding.EncodeToString(binary)
-
-	// Build a multimodal message with the video payload.
-	// Python uses cv_mdl.async_chat(video_bytes=blob, ...);
-	// Go ChatWithMessages is synchronous and uses a data URI.
-	mimeType := videoMIME(filename)
-	dataURI := "data:" + mimeType + ";base64," + videoB64
-	messages := []modelModule.Message{{
-		Role: "user",
-		Content: []interface{}{
-			map[string]any{"type": "text", "text": videoPrompt},
-			map[string]any{"type": "video_url", "video_url": map[string]any{"url": dataURI}},
-		},
-	}}
-	vision := true
-	resp, err := driver.ChatWithMessages(modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision}, nil)
-	if err != nil {
-		return parserDispatchResult{}, true,
-			fmt.Errorf("Parser: video describe: %w", err)
-	}
-	txt := ""
-	if resp != nil && resp.Answer != nil {
-		txt = strings.TrimSpace(*resp.Answer)
-	}
-	if txt == "" {
-		return parserDispatchResult{}, true, fmt.Errorf("Parser: video description is empty")
-	}
-
-	outputFormat, _ := setup["output_format"].(string)
-	if outputFormat == "" {
-		outputFormat = "text"
-	}
-	return parserDispatchResult{
-		OutputFormat: outputFormat,
-		DocType:      "video",
-		Text:         txt,
-	}, true, nil
+// WithPaddleOCRResolver attaches the task's tenant-aware OCR model lookup.
+func WithPaddleOCRResolver(ctx context.Context, resolve paddleOCRResolver) context.Context {
+	return context.WithValue(ctx, paddleOCRResolverKey{}, resolve)
 }
 
 // Image dispatch: OCR + IMAGE2TEXT vision describe ---
 // Mirrors Python's rag/app/picture.py:chunk() image branch:
-//   1. Try PaddleOCR if layout_recognize is "@PaddleOCR"
+//   1. Try a registered PaddleOCR model or a legacy @PaddleOCR setting
 //   2. Fallback to local ONNX OCR (DeepDoc /predict/ocr endpoint)
 //   3. If OCR text is short (≤32 chars or ≤32 English words),
 //      also call IMAGE2TEXT VLM describe()
 //   4. Returns combined text
 
-func maybeDispatchImage(ctx context.Context,
+func maybeDispatchImage(ctx context.Context, db *gorm.DB,
 	fileType utility.FileType,
 	filename string,
 	binary []byte,
@@ -137,6 +90,9 @@ func maybeDispatchImage(ctx context.Context,
 ) (parserDispatchResult, bool, error) {
 	if fileType != utility.FileTypeVISUAL {
 		return parserDispatchResult{}, false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return parserDispatchResult{}, true, err
 	}
 	if err := modelModule.ValidateMediaBytes(binary); err != nil {
 		return parserDispatchResult{}, true, err
@@ -154,16 +110,29 @@ func maybeDispatchImage(ctx context.Context,
 	// --- Phase 1: OCR ---
 	var ocrText string
 
-	// Step 1a: Try PaddleOCR if layout_recognize is set to PaddleOCR.
-	// Mirrors Python's picture.py:_try_paddleocr_image().
-	layoutRecognize := getStringOr(setup, "layout_recognize", "")
-	if layoutRecognize != "" {
-		recognizer, _ := normalizeLayoutRecognizer(layoutRecognize)
-		if recognizer == "PaddleOCR" {
-			if txt, err := runPaddleOCRImage(ctx, binary, filename); err == nil && txt != "" {
-				ocrText = txt
-			}
+	// An explicit registration must never resolve to the server's default
+	// credentials. Only an authorized model's OCR failure may fall back.
+	selector := strings.TrimSpace(getStringOr(setup, "layout_recognize", ""))
+	id, prefixed := strings.CutPrefix(selector, "model:")
+	if prefixed || modelModule.IsRegisteredModelID(id) {
+		owner, _ := ctx.Value(mediaTenantKey{}).(string)
+		resolve, _ := ctx.Value(paddleOCRResolverKey{}).(paddleOCRResolver)
+		if owner != tenantID || resolve == nil || !modelModule.IsRegisteredModelID(id) {
+			return parserDispatchResult{}, true, fmt.Errorf("Parser: invalid image OCR binding")
 		}
+		driver, name, api, err := resolve(ctx, db, owner, id)
+		if err != nil || driver == nil || name == "" || api == nil || api.RegisteredModelID != id || api.TenantID != owner || api.ProviderName != "PaddleOCR" {
+			if ctx.Err() != nil {
+				return parserDispatchResult{}, true, ctx.Err()
+			}
+			return parserDispatchResult{}, true, fmt.Errorf("Parser: registered PaddleOCR model unavailable")
+		}
+		ocrText, _ = parser.ParseRegisteredPaddleOCRImage(ctx, binary, driver, name, api)
+	} else if recognizer, _ := normalizeLayoutRecognizer(selector); strings.EqualFold(recognizer, "PaddleOCR") {
+		ocrText, _ = parser.ParsePaddleOCRImage(ctx, binary)
+	}
+	if err := ctx.Err(); err != nil {
+		return parserDispatchResult{}, true, err
 	}
 
 	// Step 1b: Fallback to local ONNX OCR (DeepDoc /predict/ocr).
@@ -174,9 +143,9 @@ func maybeDispatchImage(ctx context.Context,
 		}
 	}
 
-	outputFormat, _ := setup["output_format"].(string)
-	if outputFormat == "" {
-		outputFormat = "text"
+	dataURI := "data:" + imageMIME(filename) + ";base64," + base64.StdEncoding.EncodeToString(binary)
+	imageResult := func(text string) parserDispatchResult {
+		return parserDispatchResult{OutputFormat: "json", DocType: "image", Text: text, JSON: []map[string]any{{"text": text, "doc_type_kwd": "image", "image": dataURI}}}
 	}
 
 	// --- Phase 2: VLM description (when OCR text is short) ---
@@ -190,35 +159,23 @@ func maybeDispatchImage(ctx context.Context,
 		charCount := len(ocrText)
 		if (eng && wordCount > 32) || charCount > 32 {
 			// OCR returned substantial text — skip VLM.
-			return parserDispatchResult{
-				OutputFormat: outputFormat,
-				DocType:      "image",
-				Text:         ocrText,
-			}, true, nil
+			return imageResult(ocrText), true, nil
 		}
 	}
 
 	// Short OCR text (or no text): supplement with VLM describe.
-	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, tenantID, entity.ModelTypeImage2Text)
+	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
 	if err != nil {
 		// If VLM is unavailable but we have OCR text, return it.
 		if ocrText != "" {
-			return parserDispatchResult{
-				OutputFormat: outputFormat,
-				DocType:      "image",
-				Text:         ocrText,
-			}, true, nil
+			return imageResult(ocrText), true, nil
 		}
 		return parserDispatchResult{}, true,
 			fmt.Errorf("Parser: picture image2text model: %w", err)
 	}
 
-	imageB64 := base64.StdEncoding.EncodeToString(binary)
-	mimeType := imageMIME(filename)
-	dataURI := "data:" + mimeType + ";base64," + imageB64
-
 	prompt := "Describe this image in detail."
-	if v, ok := setup["prompt"].(string); ok && v != "" {
+	if v, ok := setup["system_prompt"].(string); ok && v != "" {
 		prompt = v
 	}
 	messages := []modelModule.Message{{
@@ -228,15 +185,14 @@ func maybeDispatchImage(ctx context.Context,
 			map[string]any{"type": "image_url", "image_url": map[string]any{"url": dataURI}},
 		},
 	}}
+	if err := ctx.Err(); err != nil {
+		return parserDispatchResult{}, true, err
+	}
 	vision := true
-	resp, err := driver.ChatWithMessages(modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision}, nil)
+	resp, err := driver.ChatWithMessages(ctx, modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision}, nil)
 	if err != nil {
 		if ocrText != "" {
-			return parserDispatchResult{
-				OutputFormat: outputFormat,
-				DocType:      "image",
-				Text:         ocrText,
-			}, true, nil
+			return imageResult(ocrText), true, nil
 		}
 		return parserDispatchResult{}, true,
 			fmt.Errorf("Parser: picture describe: %w", err)
@@ -256,11 +212,7 @@ func maybeDispatchImage(ctx context.Context,
 			combined = vlmText
 		}
 	}
-	return parserDispatchResult{
-		OutputFormat: outputFormat,
-		DocType:      "image",
-		Text:         combined,
-	}, true, nil
+	return imageResult(combined), true, nil
 }
 
 // Audio dispatch: SPEECH2TEXT transcription ---
@@ -269,7 +221,7 @@ func maybeDispatchImage(ctx context.Context,
 //   - Calls the tenant's SPEECH2TEXT model via TranscribeAudio()
 //   - Returns the transcription as text
 
-func maybeDispatchAudio(ctx context.Context,
+func maybeDispatchAudio(ctx context.Context, db *gorm.DB,
 	fileType utility.FileType,
 	filename string,
 	binary []byte,
@@ -289,7 +241,7 @@ func maybeDispatchAudio(ctx context.Context,
 			fmt.Errorf("Parser: audio requires tenant_id")
 	}
 
-	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, tenantID, entity.ModelTypeSpeech2Text)
+	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeSpeech2Text)
 	if err != nil {
 		return parserDispatchResult{}, true,
 			fmt.Errorf("Parser: audio speech2text model: %w", err)
@@ -302,7 +254,7 @@ func maybeDispatchAudio(ctx context.Context,
 	if err := modelModule.ValidateMediaBytes(binary); err != nil {
 		return parserDispatchResult{}, true, err
 	}
-	resp, err := asr.TranscribeAudio(&modelName, binary, apiConfig, nil, nil)
+	resp, err := asr.TranscribeAudio(ctx, &modelName, binary, apiConfig, nil, nil)
 	if err != nil {
 		return parserDispatchResult{}, true,
 			fmt.Errorf("Parser: audio transcription: %w", err)
@@ -315,7 +267,7 @@ func maybeDispatchAudio(ctx context.Context,
 
 	outputFormat, _ := setup["output_format"].(string)
 	if outputFormat == "" {
-		outputFormat = "text"
+		outputFormat = "json"
 	}
 	return parserDispatchResult{
 		OutputFormat: outputFormat,
@@ -377,45 +329,7 @@ func imageMIME(filename string) string {
 	}
 }
 
-// videoMIME maps common video filename extensions to MIME types
-// for constructing base64 data URIs.
-func videoMIME(filename string) string {
-	dot := strings.LastIndex(filename, ".")
-	if dot == -1 {
-		return "video/mp4"
-	}
-	switch strings.ToLower(filename[dot+1:]) {
-	case "mp4":
-		return "video/mp4"
-	case "avi":
-		return "video/x-msvideo"
-	case "mkv":
-		return "video/x-matroska"
-	case "mov":
-		return "video/quicktime"
-	case "wmv":
-		return "video/x-ms-wmv"
-	case "flv":
-		return "video/x-flv"
-	case "webm":
-		return "video/webm"
-	case "mpeg", "mpg":
-		return "video/mpeg"
-	case "3gp":
-		return "video/3gpp"
-	default:
-		return "video/mp4"
-	}
-}
-
 // --- OCR helpers for picture dispatch ---
-
-// runPaddleOCRImage tries PaddleOCR remote API for image text extraction.
-// Mirrors Python's picture.py:_try_paddleocr_image() which creates a
-// PaddleOCRParser and calls parse_image().
-func runPaddleOCRImage(ctx context.Context, binary []byte, filename string) (string, error) {
-	return parser.ParsePaddleOCRImage(ctx, binary)
-}
 
 // runLocalImageOCR uses the DeepDoc inference service (/predict/ocr) to
 // detect and recognize text in an image. Mirrors Python's

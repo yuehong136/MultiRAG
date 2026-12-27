@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Both Office backends expose flattened text. Walk the bounded document part
@@ -17,6 +18,7 @@ type docxBody struct {
 	items, figures                []map[string]any
 	offsets                       []int
 	text, table                   strings.Builder
+	marker                        string
 	start, tableDepth, tableIndex int
 	heading, cellText             bool
 }
@@ -39,6 +41,10 @@ func (p *DOCXParser) readBody(a *officeArchive, targets map[string]string) (*doc
 	root := documentRoot{expected: "document"}
 	b := &docxBody{}
 	inBody, inText, foundBody := false, false, false
+	var alternatives []bool
+	var boxLines []string
+	var outerHeading bool
+	boxDepth, skipDepth := 0, 0
 	for {
 		token, err := dec.Token()
 		if err == io.EOF {
@@ -50,6 +56,14 @@ func (p *DOCXParser) readBody(a *officeArchive, targets map[string]string) (*doc
 		if err := root.observe(token); err != nil {
 			return nil, err
 		}
+		// Word may repeat a drawing as a VML fallback. Only suppress the
+		// alternate branch after a text box was actually found.
+		if skipDepth != 0 {
+			if root.depth < skipDepth {
+				skipDepth = 0
+			}
+			continue
+		}
 		switch t := token.(type) {
 		case xml.StartElement:
 			if t.Name.Local == "body" && root.depth == 2 {
@@ -59,6 +73,23 @@ func (p *DOCXParser) readBody(a *officeArchive, targets map[string]string) (*doc
 				continue
 			}
 			switch t.Name.Local {
+			case "AlternateContent":
+				alternatives = append(alternatives, false)
+			case "Choice", "Fallback":
+				if len(alternatives) > 0 && alternatives[len(alternatives)-1] {
+					skipDepth = root.depth
+				}
+			case "txbxContent":
+				if len(alternatives) > 0 {
+					alternatives[len(alternatives)-1] = true
+				}
+				if p.structured && boxDepth == 0 {
+					if err := b.paragraph(a); err != nil {
+						return nil, err
+					}
+					outerHeading = b.heading
+				}
+				boxDepth++
 			case "t":
 				inText = true
 			case "tab":
@@ -98,16 +129,37 @@ func (p *DOCXParser) readBody(a *officeArchive, targets map[string]string) (*doc
 				continue
 			}
 			switch t.Name.Local {
+			case "AlternateContent":
+				alternatives = alternatives[:len(alternatives)-1]
+			case "txbxContent":
+				boxDepth--
+				if p.structured && boxDepth == 0 {
+					b.start = b.text.Len()
+					b.heading = false
+					if err := b.emitParagraph(a, strings.Join(boxLines, "\n")); err != nil {
+						return nil, err
+					}
+					boxLines = nil
+					b.heading = outerHeading
+				}
 			case "body":
 				inBody = false
 			case "t":
 				inText = false
 			case "p":
-				if p.structured {
+				b.rememberMarker()
+				if p.structured && boxDepth > 0 {
+					if value := strings.TrimSpace(b.text.String()[b.start:]); value != "" {
+						boxLines = append(boxLines, value)
+					}
+					b.start = b.text.Len()
+				} else if p.structured {
 					if err := b.paragraph(a); err != nil {
 						return nil, err
 					}
 				}
+				b.text.WriteByte('\n')
+				b.start = b.text.Len()
 			case "tbl", "tr", "tc":
 				if p.structured {
 					if err := b.tableTag(a, t.Name.Local, false, p.flattenMedia); err != nil {
@@ -123,26 +175,63 @@ func (p *DOCXParser) readBody(a *officeArchive, targets map[string]string) (*doc
 	if !foundBody {
 		return nil, fmt.Errorf("DOCX requires document body")
 	}
-	const window = 512
 	text := b.text.String()
 	for i, pos := range b.offsets {
-		above := strings.ToValidUTF8(text[max(0, pos-window):pos], "")
-		below := strings.ToValidUTF8(text[pos:min(len(text), pos+window)], "")
-		size := 2*len(above) + len(below)
+		start, end := 0, len(text)
+		if i > 0 {
+			start = b.offsets[i-1]
+		}
+		if i+1 < len(b.offsets) {
+			end = b.offsets[i+1]
+		}
+		above := docxFigureContext(text[start:pos], true)
+		below := docxFigureContext(text[pos:end], false)
+		marker, _ := b.figures[i]["marker"].(string)
+		size := len(above) + len(below) + len(marker)
 		if size > a.outputRemaining {
 			return nil, fmt.Errorf("DOCX figure context exceeds output limit")
 		}
 		a.outputRemaining -= size
 		b.figures[i]["context_above"] = above
 		b.figures[i]["context_below"] = below
-		b.figures[i]["marker"] = above
 	}
 	return b, nil
+}
+
+// Preserve the nearest non-empty block as a literal Markdown anchor, even
+// for consecutive pictures that intentionally have no text between them.
+func (b *docxBody) rememberMarker() {
+	if text := strings.TrimSpace(b.text.String()[b.start:]); text != "" {
+		b.marker = text
+	}
+}
+
+// Read at most 512 complete characters from the side nearest the picture.
+func docxFigureContext(raw string, above bool) string {
+	s := strings.TrimSpace(raw)
+	i := 0
+	for count := 0; count < 512 && i < len(s); count++ {
+		var size int
+		if above {
+			_, size = utf8.DecodeLastRuneInString(s[:len(s)-i])
+		} else {
+			_, size = utf8.DecodeRuneInString(s[i:])
+		}
+		i += size
+	}
+	if above {
+		return s[len(s)-i:]
+	}
+	return s[:i]
 }
 
 func (b *docxBody) paragraph(a *officeArchive) error {
 	value := b.text.String()[b.start:]
 	b.start = b.text.Len()
+	return b.emitParagraph(a, value)
+}
+
+func (b *docxBody) emitParagraph(a *officeArchive, value string) error {
 	if strings.TrimSpace(value) == "" {
 		return nil
 	}
@@ -225,7 +314,8 @@ func (b *docxBody) image(a *officeArchive, file string, p *DOCXParser) error {
 	a.outputRemaining -= size
 	encoded := base64.StdEncoding.EncodeToString(img)
 	b.offsets = append(b.offsets, b.text.Len())
-	b.figures = append(b.figures, map[string]any{"image": encoded})
+	b.rememberMarker()
+	b.figures = append(b.figures, map[string]any{"image": encoded, "marker": b.marker})
 	if p.structured {
 		if b.tableDepth == 0 {
 			if err := b.paragraph(a); err != nil {

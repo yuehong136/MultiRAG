@@ -18,7 +18,9 @@ package dao
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"multirag/internal/entity"
@@ -59,14 +61,14 @@ func NewUserCanvasDAO() *UserCanvasDAO {
 }
 
 // Create user canvas
-func (dao *UserCanvasDAO) Create(userCanvas *entity.UserCanvas) error {
-	return DB.Create(userCanvas).Error
+func (dao *UserCanvasDAO) Create(ctx context.Context, db *gorm.DB, userCanvas *entity.UserCanvas) error {
+	return db.WithContext(ctx).Create(userCanvas).Error
 }
 
 // GetByID get user canvas by ID
-func (dao *UserCanvasDAO) GetByID(id string) (*entity.UserCanvas, error) {
+func (dao *UserCanvasDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.UserCanvas, error) {
 	var canvas entity.UserCanvas
-	err := DB.Where("id = ?", id).First(&canvas).Error
+	err := db.WithContext(ctx).Where("id = ?", id).First(&canvas).Error
 	if err != nil {
 		return nil, err
 	}
@@ -74,18 +76,18 @@ func (dao *UserCanvasDAO) GetByID(id string) (*entity.UserCanvas, error) {
 }
 
 // Update update user canvas
-func (dao *UserCanvasDAO) Update(userCanvas *entity.UserCanvas) error {
-	return DB.Save(userCanvas).Error
+func (dao *UserCanvasDAO) Update(ctx context.Context, db *gorm.DB, userCanvas *entity.UserCanvas) error {
+	return db.WithContext(ctx).Save(userCanvas).Error
 }
 
 // Delete delete user canvas
-func (dao *UserCanvasDAO) Delete(id string) error {
-	return DB.Delete(&entity.UserCanvas{}, id).Error
+func (dao *UserCanvasDAO) Delete(ctx context.Context, db *gorm.DB, id string) error {
+	return db.WithContext(ctx).Delete(&entity.UserCanvas{}, id).Error
 }
 
 // GetList get canvases list with pagination and filtering
 // Similar to Python UserCanvasService.get_list
-func (dao *UserCanvasDAO) GetList(
+func (dao *UserCanvasDAO) GetList(ctx context.Context, db *gorm.DB,
 	tenantID string,
 	pageNumber, itemsPerPage int,
 	orderby string,
@@ -94,7 +96,7 @@ func (dao *UserCanvasDAO) GetList(
 	canvasCategory, canvasType string,
 ) ([]*entity.UserCanvas, error) {
 
-	query := DB.Model(&entity.UserCanvas{}).
+	query := db.WithContext(ctx).Model(&entity.UserCanvas{}).
 		Where("user_id = ?", tenantID)
 
 	if id != "" {
@@ -125,9 +127,9 @@ func (dao *UserCanvasDAO) GetList(
 
 // GetAllCanvasesByTenantIDs get all permitted canvases by tenant IDs
 // Similar to Python UserCanvasService.get_all_agents_by_tenant_ids
-func (dao *UserCanvasDAO) GetAllCanvasesByTenantIDs(tenantIDs []string, userID string) ([]*CanvasBasicInfo, error) {
+func (dao *UserCanvasDAO) GetAllCanvasesByTenantIDs(ctx context.Context, db *gorm.DB, tenantIDs []string, userID string) ([]*CanvasBasicInfo, error) {
 
-	query := DB.Model(&entity.UserCanvas{}).
+	query := db.WithContext(ctx).Model(&entity.UserCanvas{}).
 		Select("id, avatar, title, permission, canvas_type, canvas_category").
 		Where("user_id IN (?) AND permission = ?", tenantIDs, "team").
 		Or("user_id = ?", userID).
@@ -139,14 +141,14 @@ func (dao *UserCanvasDAO) GetAllCanvasesByTenantIDs(tenantIDs []string, userID s
 }
 
 // GetByCanvasID get user canvas by canvas ID (alias for GetByID)
-func (dao *UserCanvasDAO) GetByCanvasID(canvasID string) (*entity.UserCanvas, error) {
-	return dao.GetByID(canvasID)
+func (dao *UserCanvasDAO) GetByCanvasID(ctx context.Context, db *gorm.DB, canvasID string) (*entity.UserCanvas, error) {
+	return dao.GetByID(ctx, db, canvasID)
 }
 
 // UpdateTagsOwned holds the authorized row through the owner-scoped write.
 // The lock also makes unchanged MySQL writes succeed without an unscoped fallback.
-func (dao *UserCanvasDAO) UpdateTagsOwned(ctx context.Context, userID, canvasID, tags string) error {
-	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+func (dao *UserCanvasDAO) UpdateTagsOwned(ctx context.Context, db *gorm.DB, userID, canvasID, tags string) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row entity.UserCanvas
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
 			Where("id = ? AND user_id = ?", canvasID, userID).Take(&row).Error; err != nil {
@@ -167,22 +169,30 @@ type CanvasBasicInfo struct {
 }
 
 // DeleteByUserID deletes all canvases by user ID (hard delete)
-func (dao *UserCanvasDAO) DeleteByUserID(userID string) (int64, error) {
-	result := DB.Unscoped().Where("user_id = ?", userID).Delete(&entity.UserCanvas{})
+func (dao *UserCanvasDAO) DeleteByUserID(ctx context.Context, db *gorm.DB, userID string) (int64, error) {
+	result := db.WithContext(ctx).Unscoped().Where("user_id = ?", userID).Delete(&entity.UserCanvas{})
 	return result.RowsAffected, result.Error
 }
 
 // GetAllCanvasIDsByUserID gets all canvas IDs by user ID
-func (dao *UserCanvasDAO) GetAllCanvasIDsByUserID(userID string) ([]string, error) {
+func (dao *UserCanvasDAO) GetAllCanvasIDsByUserID(ctx context.Context, db *gorm.DB, userID string) ([]string, error) {
 	var canvasIDs []string
-	err := DB.Model(&entity.UserCanvas{}).
+	err := db.WithContext(ctx).Model(&entity.UserCanvas{}).
 		Where("user_id = ?", userID).
 		Pluck("id", &canvasIDs).Error
 	return canvasIDs, err
 }
 
+const CompilationGroupCategory = "compilation_template_group"
+
+var ErrCompilationGroupsUnavailable = errors.New("compilation template storage unavailable")
+
 // UserCanvasListItem is the joined row returned by ListByTenantIDs.
 type UserCanvasListItem struct {
+	Type           string  `gorm:"column:type"`
+	Name           *string `gorm:"column:name"`
+	Scope          *string `gorm:"column:scope"`
+	TemplateCount  *int    `gorm:"column:template_count"`
 	ID             string  `gorm:"column:id"`
 	Avatar         *string `gorm:"column:avatar"`
 	Title          *string `gorm:"column:title"`
@@ -200,7 +210,7 @@ type UserCanvasListItem struct {
 }
 
 // Select only the public catalog fields, omitting DSL and other state.
-func (dao *UserCanvasDAO) ListByTenantIDs(ctx context.Context, ownerIDs []string, userID string, page, pageSize int, orderby string, desc bool, keywords, category, canvasType string, tags []string) ([]*UserCanvasListItem, int64, error) {
+func (dao *UserCanvasDAO) ListByTenantIDs(ctx context.Context, db *gorm.DB, ownerIDs []string, userID string, page, pageSize int, orderby string, desc bool, keywords string, categories []string, canvasType string, tags []string) ([]*UserCanvasListItem, int64, error) {
 	rows := []*UserCanvasListItem{}
 	if len(ownerIDs) == 0 {
 		return rows, 0, nil
@@ -210,30 +220,76 @@ func (dao *UserCanvasDAO) ListByTenantIDs(ctx context.Context, ownerIDs []string
 	default:
 		return nil, 0, fmt.Errorf("invalid orderby")
 	}
-	base := visibleCanvasQuery(ctx, userID).Where("t_ai_user_canvases.user_id IN ?", ownerIDs)
-	if category != "" {
-		base = base.Where("t_ai_user_canvases.canvas_category = ?", category)
-	}
-	if canvasType != "" {
-		base = base.Where("t_ai_user_canvases.canvas_type = ?", canvasType)
-	}
-	if keywords != "" {
-		base = base.Where("LOWER(t_ai_user_canvases.title) LIKE LOWER(?)", "%"+keywords+"%")
-	}
-	if len(tags) > 0 {
-		// CSV tokens may have surrounding whitespace in imported canvases.
-		base = base.Where("EXISTS (SELECT 1 FROM unnest(string_to_array(t_ai_user_canvases.tags, ',')) AS token WHERE btrim(token) IN ?)", tags)
-	}
-	var total int64
-	if err := base.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	query := base.Select(`t_ai_user_canvases.id,t_ai_user_canvases.avatar,t_ai_user_canvases.title,t_ai_user_canvases.description,
+	db = db.WithContext(ctx)
+	includeGroups := (len(categories) == 0 || slices.Contains(categories, CompilationGroupCategory)) && slices.Contains(ownerIDs, userID) && canvasType == "" && len(tags) == 0
+	// Escape user input before a case-insensitive literal substring search.
+	needle := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(keywords) + "%"
+	var query *gorm.DB
+	if len(categories) != 1 || categories[0] != CompilationGroupCategory {
+		canvases := visibleCanvasQuery(ctx, db, userID).Where("t_ai_user_canvases.user_id IN ?", ownerIDs)
+		if len(categories) > 0 {
+			canvases = canvases.Where("t_ai_user_canvases.canvas_category IN ?", categories)
+		}
+		if canvasType != "" {
+			canvases = canvases.Where("t_ai_user_canvases.canvas_type = ?", canvasType)
+		}
+		if keywords != "" {
+			canvases = canvases.Where("LOWER(t_ai_user_canvases.title) LIKE LOWER(?) ESCAPE '!'", needle)
+		}
+		if len(tags) > 0 {
+			canvases = canvases.Where("EXISTS (SELECT 1 FROM unnest(string_to_array(t_ai_user_canvases.tags, ',')) AS token WHERE btrim(token) IN ?)", tags)
+		}
+		canvases = canvases.Select(`t_ai_user_canvases.id,t_ai_user_canvases.avatar,t_ai_user_canvases.title,t_ai_user_canvases.description,
  t_ai_user_canvases.permission,t_ai_user_canvases.user_id,t_ai_user_canvases.user_id AS tenant_id,
  owner.nickname,owner.avatar AS tenant_avatar,t_ai_user_canvases.canvas_type,t_ai_user_canvases.canvas_category,
- t_ai_user_canvases.tags,t_ai_user_canvases.create_time,t_ai_user_canvases.update_time`).
-		Order(clause.OrderByColumn{Column: clause.Column{Table: "t_ai_user_canvases", Name: orderby}, Desc: desc}).
-		Order(clause.OrderByColumn{Column: clause.Column{Table: "t_ai_user_canvases", Name: "id"}, Desc: desc})
+ t_ai_user_canvases.tags,t_ai_user_canvases.create_time,t_ai_user_canvases.update_time,
+ 'agent' AS type, NULL::text AS name, NULL::text AS scope, NULL::integer AS template_count`)
+		query = canvases
+	}
+	if includeGroups {
+		// Go-only databases do not have Python's compilation schema. Do not
+		// mistake an actual SQL error (or a broken table) for an empty list.
+		var installed bool
+		if err := db.Raw("SELECT to_regclass('t_ai_compilation_template_groups') IS NOT NULL").Scan(&installed).Error; err != nil {
+			return nil, 0, err
+		}
+		if !installed && len(categories) != 0 {
+			return nil, 0, ErrCompilationGroupsUnavailable
+		}
+		includeGroups = installed
+	}
+	if includeGroups {
+		groups := db.Table("t_ai_compilation_template_groups AS g").
+			Joins("JOIN t_ai_users AS owner ON owner.id=g.tenant_id AND owner.status=? AND owner.is_active=?", "1", true).
+			Joins("JOIN t_ai_tenants AS tenant ON tenant.id=g.tenant_id AND tenant.status=?", "1").
+			Where("g.tenant_id = ?", userID).
+			Select(`g.id,NULL::text AS avatar,g.name AS title,g.description,'me' AS permission,g.tenant_id AS user_id,g.tenant_id,
+ owner.nickname,owner.avatar AS tenant_avatar,NULL::text AS canvas_type,'compilation_template_group' AS canvas_category,
+ '' AS tags,g.create_time,g.update_time,'compilation_template_group' AS type,g.name,g.scope,jsonb_array_length(g.templates) AS template_count`)
+		if keywords != "" {
+			groups = groups.Where("LOWER(g.name) LIKE LOWER(?) ESCAPE '!'", needle)
+		}
+		if query == nil {
+			query = db.Table("(?) AS catalog", groups)
+		} else {
+			query = db.Table("(? UNION ALL ?) AS catalog", query, groups)
+		}
+	} else if query != nil {
+		query = db.Table("(?) AS catalog", query)
+	} else {
+		return rows, 0, nil
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	// orderby is the allowlisted identifier above. Type breaks ties even when
+	// a canvas and a template group happen to have identical IDs.
+	order := " ASC NULLS LAST"
+	if desc {
+		order = " DESC NULLS LAST"
+	}
+	query = query.Order("catalog." + orderby + order).Order("catalog.id" + order).Order("catalog.type ASC")
 	if page > 0 && pageSize > 0 {
 		query = query.Offset((page - 1) * pageSize).Limit(pageSize)
 	}
@@ -244,8 +300,8 @@ func (dao *UserCanvasDAO) ListByTenantIDs(ctx context.Context, ownerIDs []string
 }
 
 // ListTags counts each tag at most once per visible canvas.
-func (dao *UserCanvasDAO) ListTags(ctx context.Context, userID, category string) (map[string]int, error) {
-	base := visibleCanvasQuery(ctx, userID)
+func (dao *UserCanvasDAO) ListTags(ctx context.Context, db *gorm.DB, userID, category string) (map[string]int, error) {
+	base := visibleCanvasQuery(ctx, db, userID)
 	if category != "" {
 		base = base.Where("t_ai_user_canvases.canvas_category = ?", category)
 	}
@@ -268,7 +324,8 @@ func (dao *UserCanvasDAO) ListTags(ctx context.Context, userID, category string)
 }
 
 // UpdateFields applies the validated patch inside the transaction holding the owner and canvas locks.
-func (dao *UserCanvasDAO) UpdateFields(tx *gorm.DB, userID, canvasID string, fields map[string]any) (int64, error) {
+func (dao *UserCanvasDAO) UpdateFields(ctx context.Context, tx *gorm.DB, userID, canvasID string, fields map[string]any) (int64, error) {
+	tx = tx.WithContext(ctx)
 	result := tx.Model(&entity.UserCanvas{}).Where("id = ? AND user_id = ?", canvasID, userID).Updates(fields)
 	return result.RowsAffected, result.Error
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/cloudwego/eino/compose"
+	"gorm.io/gorm"
 
 	"multirag/internal/agent/runtime"
 )
@@ -47,6 +48,8 @@ func buildNodeBody(ctx context.Context, cpnID, name string, params map[string]an
 	case "parallel", "loopitem", "iterationitem", "iteration":
 		return nil, fmt.Errorf("canvas: component %q (%s): %w", cpnID, name, runtime.ErrNotImplemented)
 	}
+	// Routes belong to the validated topology, never to run-time input.
+	method, _ := params["exception_method"].(string)
 	if overrides := overrideParamsFromContext(ctx); len(overrides) > 0 {
 		// overrides is keyed by cpnID; a component only sees its own
 		// entry. Components absent from the map are left untouched.
@@ -76,7 +79,42 @@ func buildNodeBody(ctx context.Context, cpnID, name string, params map[string]an
 	if comp == nil {
 		return nil, fmt.Errorf("canvas: component %q (%s): factory returned nil component", cpnID, name)
 	}
+	if strings.EqualFold(name, "Agent") {
+		fallback, _ := params["exception_default_value"].(string)
+		comp = agentWithHandler{Component: comp, method: method, fallback: fallback}
+	}
 	return realComponentBody(cpnID, name, comp), nil
+}
+
+type agentWithHandler struct {
+	runtime.Component
+	method   string
+	fallback string
+}
+
+func (a agentWithHandler) Invoke(ctx context.Context, db *gorm.DB, input map[string]any) (map[string]any, error) {
+	if a.method == "goto" || a.method == "comment" {
+		// Wait for the result before showing a possibly discarded answer.
+		ctx = runtime.WithMessageEmitter(ctx, nil)
+	}
+	result, err := a.Component.Invoke(ctx, db, input)
+	if err != nil {
+		return nil, err
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if failure, _ := result["_ERROR"].(string); failure != "" {
+		switch {
+		case a.method == "goto":
+			return result, nil
+		case a.method == "comment" && a.fallback != "":
+			return map[string]any{"content": a.fallback}, nil
+		default:
+			return nil, fmt.Errorf("agent execution failed")
+		}
+	}
+	return result, nil
 }
 
 type ingestionContextKey struct{}
@@ -97,7 +135,7 @@ func realComponentBody(cpnID, componentClass string, comp runtime.Component) nod
 		var out map[string]any
 		err := runtime.TrackProgress(cpnID, runtime.ProgressCallbackFromContext(ctx), func() error {
 			var invokeErr error
-			out, invokeErr = comp.Invoke(callCtx, in)
+			out, invokeErr = comp.Invoke(callCtx, runtime.ComponentDB(callCtx), in)
 			if invokeErr != nil {
 				return invokeErr
 			}

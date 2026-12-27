@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"net/http"
@@ -20,8 +21,8 @@ func NewFishAudioModel(baseURL map[string]string, suffix URLSuffix) *FishAudioMo
 
 func (f *FishAudioModel) Name() string { return "Fish Audio" }
 
-func (f *FishAudioModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(api)
+func (f *FishAudioModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := f.driver.request(http.MethodGet, f.URLSuffix.Models, local, nil)
 	if err != nil {
@@ -58,8 +59,8 @@ func (f *FishAudioModel) ListModels(api *APIConfig) ([]ListModelResponse, error)
 	return ParseListModel(api, f.Name(), names, nil)
 }
 
-func (f *FishAudioModel) Balance(api *APIConfig) (map[string]interface{}, error) {
-	local, cancel := modelCallConfig(api)
+func (f *FishAudioModel) Balance(ctx context.Context, api *APIConfig) (map[string]interface{}, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := f.driver.request(http.MethodGet, f.URLSuffix.Balance, local, nil)
 	if err != nil {
@@ -80,8 +81,10 @@ func (f *FishAudioModel) Balance(api *APIConfig) (map[string]interface{}, error)
 	return result, nil
 }
 
-func (f *FishAudioModel) CheckConnection(api *APIConfig) error {
-	_, err := f.ListModels(api)
+func (f *FishAudioModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := f.ListModels(ctx, api)
 	return err
 }
 

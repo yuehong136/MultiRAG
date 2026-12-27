@@ -30,13 +30,13 @@ import (
 // ListFiles lists files by parent folder ID (matching Python /files endpoint).
 // When pfID is empty it resolves the root folder and lazily initializes the
 // dataset docs, matching Python FileService.list_files.
-func (s *FileService) ListFiles(tenantID, pfID string, page, pageSize int, orderby string, desc bool, keywords string) (*ListFilesResponse, error) {
+func (s *FileService) ListFiles(ctx context.Context, tenantID, pfID string, page, pageSize int, orderby string, desc bool, keywords string) (*ListFilesResponse, error) {
 	if err := dao.GuardSkillFile(pfID); err != nil {
 		return nil, err
 	}
 	// If pfID is empty, get root folder and initialize dataset docs
 	if pfID == "" {
-		rootFolder, err := s.fileDAO.GetRootFolder(tenantID)
+		rootFolder, err := s.fileDAO.GetRootFolder(ctx, dao.DB, tenantID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get root folder: %w", err)
 		}
@@ -44,28 +44,28 @@ func (s *FileService) ListFiles(tenantID, pfID string, page, pageSize int, order
 
 		// Mirror Python init_knowledgebase_docs: lazily materialize the
 		// .knowledgebase folder and dataset documents when listing the root.
-		if err := s.initDatasetDocs(pfID, tenantID); err != nil {
+		if err := s.initDatasetDocs(ctx, pfID, tenantID); err != nil {
 			return nil, fmt.Errorf("failed to initialize dataset docs: %w", err)
 		}
-		if _, err := s.fileDAO.InitSkillsFolder(pfID, tenantID); err != nil {
+		if _, err := s.fileDAO.InitSkillsFolder(ctx, dao.DB, pfID, tenantID); err != nil {
 			return nil, fmt.Errorf("failed to initialize skills folder: %w", err)
 		}
 	}
 
 	// Check if parent folder exists
-	folder, err := s.fileDAO.GetByID(pfID)
+	folder, err := s.fileDAO.GetByID(ctx, dao.DB, pfID)
 	if err != nil || folder.TenantID != tenantID {
 		return nil, fmt.Errorf("Folder not found!")
 	}
 
 	// Get files by parent folder ID
-	files, total, err := s.fileDAO.GetByPfID(tenantID, pfID, page, pageSize, orderby, desc, keywords)
+	files, total, err := s.fileDAO.GetByPfID(ctx, dao.DB, tenantID, pfID, page, pageSize, orderby, desc, keywords)
 	if err != nil {
 		return nil, err
 	}
 
 	// Get parent folder
-	parentFolder, err := s.fileDAO.GetParentFolder(pfID)
+	parentFolder, err := s.fileDAO.GetParentFolder(ctx, dao.DB, pfID)
 	if err != nil || parentFolder.TenantID != tenantID {
 		return nil, fmt.Errorf("File not found!")
 	}
@@ -82,18 +82,18 @@ func (s *FileService) ListFiles(tenantID, pfID string, page, pageSize int, order
 
 		// If folder, calculate size and check for child folders
 		if file.Type == coresvc.FileTypeFolder {
-			folderSize, err := s.fileDAO.GetFolderSize(file.ID, tenantID)
+			folderSize, err := s.fileDAO.GetFolderSize(ctx, dao.DB, file.ID, tenantID)
 			if err == nil {
 				fileInfo.Size = folderSize
 			}
-			hasChild, err := s.fileDAO.HasChildFolder(file.ID, tenantID)
+			hasChild, err := s.fileDAO.HasChildFolder(ctx, dao.DB, file.ID, tenantID)
 			if err == nil {
 				fileInfo.HasChildFolder = hasChild
 			}
 			fileInfo.KbsInfo = []map[string]interface{}{}
 		} else {
 			// Get KB info for non-folder files
-			kbsInfo, err := s.file2DocumentDAO.GetKBInfoByFileID(file.ID)
+			kbsInfo, err := s.file2DocumentDAO.GetKBInfoByFileID(ctx, dao.DB, file.ID)
 			if err != nil {
 				kbsInfo = []map[string]interface{}{}
 			}
@@ -112,8 +112,8 @@ func (s *FileService) ListFiles(tenantID, pfID string, page, pageSize int, order
 
 // initDatasetDocs lazily mirrors dataset documents into the file tree.
 // Mirrors Python FileService.init_knowledgebase_docs.
-func (s *FileService) initDatasetDocs(rootID, tenantID string) error {
-	return s.fileDAO.InitDatasetDocs(rootID, tenantID)
+func (s *FileService) initDatasetDocs(ctx context.Context, rootID, tenantID string) error {
+	return s.fileDAO.InitDatasetDocs(ctx, dao.DB, rootID, tenantID)
 }
 
 // toFileResponse converts file model to response format
@@ -176,23 +176,23 @@ func (s *FileService) fileInfoToResponse(info *FileInfo) map[string]interface{} 
 }
 
 // GetParentFolder gets parent folder of a file with permission check
-func (s *FileService) GetParentFolder(userID, fileID string) (map[string]interface{}, error) {
+func (s *FileService) GetParentFolder(ctx context.Context, userID, fileID string) (map[string]interface{}, error) {
 	if err := dao.GuardSkillFile(fileID); err != nil {
 		return nil, err
 	}
 	// Get file
-	file, err := s.fileDAO.GetByID(fileID)
+	file, err := s.fileDAO.GetByID(ctx, dao.DB, fileID)
 	if err != nil {
 		return nil, err
 	}
 
 	// Permission check
-	if !s.CheckFileTeamPermission(file, userID) {
+	if !s.CheckFileTeamPermission(ctx, file, userID) {
 		return nil, coresvc.ErrFileNoAuthorization
 	}
 
 	// Get parent folder
-	parentFolder, err := s.fileDAO.GetParentFolder(fileID)
+	parentFolder, err := s.fileDAO.GetParentFolder(ctx, dao.DB, fileID)
 	if err != nil {
 		return nil, err
 	}
@@ -201,23 +201,23 @@ func (s *FileService) GetParentFolder(userID, fileID string) (map[string]interfa
 }
 
 // GetAllParentFolders gets all parent folders in path with permission check
-func (s *FileService) GetAllParentFolders(userID, fileID string) ([]map[string]interface{}, error) {
+func (s *FileService) GetAllParentFolders(ctx context.Context, userID, fileID string) ([]map[string]interface{}, error) {
 	if err := dao.GuardSkillFile(fileID); err != nil {
 		return nil, err
 	}
 	// Get file
-	file, err := s.fileDAO.GetByID(fileID)
+	file, err := s.fileDAO.GetByID(ctx, dao.DB, fileID)
 	if err != nil {
 		return nil, err
 	}
 
 	// Permission check
-	if !s.CheckFileTeamPermission(file, userID) {
+	if !s.CheckFileTeamPermission(ctx, file, userID) {
 		return nil, coresvc.ErrFileNoAuthorization
 	}
 
 	// Get all parent folders
-	parentFolders, err := s.fileDAO.GetAllParentFolders(fileID)
+	parentFolders, err := s.fileDAO.GetAllParentFolders(ctx, dao.DB, fileID)
 	if err != nil {
 		return nil, err
 	}
@@ -234,43 +234,39 @@ func (s *FileService) GetAllParentFolders(userID, fileID string) ([]map[string]i
 // createFolder recursively creates the folder chain along names, mirroring
 // FileService.create_folder: it stops once count exceeds len(names)-2 so the
 // trailing element (the file name) is never turned into a folder.
-func (s *FileService) createFolder(file *entity.File, parentID string, names []string, count int, tenantID string) (*entity.File, error) {
+func (s *FileService) createFolder(ctx context.Context, file *entity.File, parentID string, names []string, count int, tenantID string) (*entity.File, error) {
 	if count > len(names)-2 {
 		return file, nil
 	}
 
-	newFolder, err := s.fileDAO.CreateFolder(parentID, tenantID, names[count], coresvc.FileTypeFolder)
+	newFolder, err := s.fileDAO.CreateFolder(ctx, dao.DB, parentID, tenantID, names[count], coresvc.FileTypeFolder)
 	if err != nil {
 		return nil, err
 	}
 
-	return s.createFolder(newFolder, newFolder.ID, names, count+1, tenantID)
+	return s.createFolder(ctx, newFolder, newFolder.ID, names, count+1, tenantID)
 }
 
-func (s *FileService) getUniqueFilename(name, parentID, tenantID string) string {
-	existingFiles := s.fileDAO.Query(name, parentID, tenantID)
-	if len(existingFiles) == 0 {
-		return name
-	}
-
+func (s *FileService) getUniqueFilename(ctx context.Context, name, parentID, tenantID string) (string, error) {
 	base := filepath.Base(name)
 	ext := filepath.Ext(name)
-	nameWithoutExt := strings.TrimSuffix(base, ext)
-
-	counter := 1
-	for {
-		newName := fmt.Sprintf("%s_%d%s", nameWithoutExt, counter, ext)
-		existingFiles = s.fileDAO.Query(newName, parentID, tenantID)
-		if len(existingFiles) == 0 {
-			return newName
+	stem := strings.TrimSuffix(base, ext)
+	candidate := name
+	for counter := 1; ; counter++ {
+		existing, err := s.fileDAO.Query(ctx, dao.DB, candidate, parentID, tenantID)
+		if err != nil {
+			return "", err
 		}
-		counter++
+		if len(existing) == 0 {
+			return candidate, nil
+		}
+		candidate = fmt.Sprintf("%s_%d%s", stem, counter, ext)
 	}
 }
 
 // CreateFolder creates a new folder or virtual file
-func (s *FileService) CreateFolder(tenantID, name, parentID, fileType string) (map[string]interface{}, error) {
-	release, lockErr := coresvc.LockCoreFileMutation(context.Background(), tenantID, parentID)
+func (s *FileService) CreateFolder(ctx context.Context, tenantID, name, parentID, fileType string) (map[string]interface{}, error) {
+	release, lockErr := coresvc.LockCoreFileMutation(ctx, tenantID, parentID)
 	if lockErr != nil {
 		return nil, lockErr
 	}
@@ -279,18 +275,25 @@ func (s *FileService) CreateFolder(tenantID, name, parentID, fileType string) (m
 		return nil, err
 	}
 	if parentID == "" {
-		rootFolder, err := s.fileDAO.GetRootFolder(tenantID)
+		rootFolder, err := s.fileDAO.GetRootFolder(ctx, dao.DB, tenantID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get root folder: %w", err)
 		}
 		parentID = rootFolder.ID
 	}
 
-	if !s.fileDAO.IsParentFolderExist(parentID, tenantID) {
+	exists, err := s.fileDAO.IsParentFolderExist(ctx, dao.DB, parentID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
 		return nil, fmt.Errorf("Parent Folder Doesn't Exist!")
 	}
 
-	existingFiles := s.fileDAO.Query(name, parentID, tenantID)
+	existingFiles, err := s.fileDAO.Query(ctx, dao.DB, name, parentID, tenantID)
+	if err != nil {
+		return nil, err
+	}
 	if len(existingFiles) > 0 {
 		return nil, fmt.Errorf("Duplicated folder name in the same folder.")
 	}
@@ -301,7 +304,7 @@ func (s *FileService) CreateFolder(tenantID, name, parentID, fileType string) (m
 		fileType = coresvc.FileTypeVirtual
 	}
 
-	folder, err := s.fileDAO.CreateFolder(parentID, tenantID, name, fileType)
+	folder, err := s.fileDAO.CreateFolder(ctx, dao.DB, parentID, tenantID, name, fileType)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create folder: %w", err)
 	}

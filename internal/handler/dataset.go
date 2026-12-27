@@ -87,6 +87,16 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		return
 	}
 
+	if c.Query("type") == "filter" {
+		data, err := h.datasetsService.ListDatasetFilters(c.Request.Context(), user.ID)
+		if err != nil {
+			common.ErrorWithCode(c, common.CodeServerError, "Database operation failed")
+			return
+		}
+		common.SuccessNoMessage(c, data)
+		return
+	}
+
 	page := 1
 	if pageStr := c.Query("page"); pageStr != "" {
 		if p, err := strconv.Atoi(pageStr); err == nil && p > 0 {
@@ -179,6 +189,17 @@ func bindDatasetWrite(c *gin.Context, req any) error {
 	if err := c.ShouldBindBodyWithJSON(&keys); err != nil {
 		return err
 	}
+	for key := range keys {
+		switch strings.ToLower(key) {
+		case "parser_id", "pipeline_id", "parse_type":
+			if key != strings.ToLower(key) {
+				return fmt.Errorf("invalid parser selection field %q", key)
+			}
+			if raw, ok := keys["parse_type"]; !ok || string(raw) == "null" {
+				return fmt.Errorf("parse_type is required when selecting a parser")
+			}
+		}
+	}
 	if _, retired := keys["chunk_method"]; retired {
 		return fmt.Errorf("Use parser_id for builtin parsers")
 	}
@@ -202,7 +223,7 @@ func (h *DatasetsHandler) CreateDataset(c *gin.Context) {
 		return
 	}
 
-	result, code, err := h.datasetsService.CreateDataset(&req, user.ID)
+	result, code, err := h.datasetsService.CreateDataset(c.Request.Context(), &req, user.ID)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
 		return
@@ -235,7 +256,7 @@ func (h *DatasetsHandler) DeleteDatasets(c *gin.Context) {
 		ids = *req.IDs
 	}
 
-	result, code, err := h.datasetsService.DeleteDatasets(ids, req.DeleteAll, user.ID)
+	result, code, err := h.datasetsService.DeleteDatasets(c.Request.Context(), ids, req.DeleteAll, user.ID)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
 		return

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -12,6 +13,7 @@ from sqlalchemy import delete, or_, select, text
 from sqlalchemy.orm import Session
 
 from api.db.db_models import CompilationRow, Document, Knowledgebase, Task
+from api.db.services import wiki_sources
 from api.db.services.compilation_service import document_mark, page_version
 from api.db.services.compilation_template_group_service import resolve_pipeline_templates, resolve_templates
 from api.db.services.document_ingest_service import writable_kb
@@ -34,20 +36,17 @@ def queue_compilation(db: Session, kb: Knowledgebase, user: str, domain: str) ->
     if running and 0 <= running.progress < 1:
         return False, "A compilation task is already running."
     docs = db.scalars(select(Document).where(Document.kb_id == kb.id, Document.status == "1", Document.run == TaskStatus.DONE.value).order_by(Document.id))
-    ids = []
-    for doc in docs:
-        if domain == "artifact":
-            try:
-                children = resolve_templates(db, kb.tenant_id, doc.parser_config)
-            except ValueError as exc:
-                return False, str(exc)
-            if not any(t["kind"] == "artifacts" for t in children):
-                continue
-        ids.append(doc.id)
+    fingerprint = ""
+    if domain == "artifact":
+        selected = wiki_sources.bindings(db, kb, docs, user=user)
+        fingerprint = wiki_sources.digest(selected)
+        ids = list(selected)
+    else:
+        ids = [doc.id for doc in docs]
     if not ids:
         return False, "No eligible parsed documents in this dataset."
     task_id = uuid4().hex
-    task = Task(id=task_id, doc_id=GRAPH_RAPTOR_FAKE_DOC_ID, task_type=domain, begin_at=datetime.now(), progress_msg=f"created task {domain}")
+    task = Task(id=task_id, doc_id=GRAPH_RAPTOR_FAKE_DOC_ID, task_type=domain, begin_at=datetime.now(), digest=fingerprint, progress_msg=f"created task {domain}")
     db.add(task)
     setattr(kb, binding, task_id)
     setattr(kb, f"{domain}_task_finish_at", None)
@@ -158,10 +157,17 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
     current = db.scalar(select(Task).where(Task.id == task["id"]).with_for_update().execution_options(populate_existing=True))
     if kb is None or current is None or current.progress < 0 or current.progress >= 1 or has_canceled(current.id) or ids != set(docs):
         raise TaskCanceledException("Superseded compilation")
+    selected = wiki_sources.bindings(db, kb, docs.values(), lock=True) if domain == "artifact" else {}
+    if domain == "artifact" and (set(selected) != ids or (current.digest and current.digest != wiki_sources.digest(selected))):
+        raise TaskCanceledException("Wiki source binding changed")
     for source in sources:
         doc = docs[source["id"]]
         if domain != "structure" and (doc.run != TaskStatus.DONE.value or source.get("update_time", doc.update_time) != doc.update_time):
             raise TaskCanceledException("Compilation input no longer current")
+        if domain == "artifact":
+            if [selected[doc.id].template] != [template for template in source["templates"] if template["kind"] == "artifacts"]:
+                raise TaskCanceledException("Wiki template changed")
+            continue
         if doc.status != "1" or (domain != "skill" and resolve_templates(db, tenant, doc.parser_config, lock=True) != source.get("bound_templates", source["templates"])):
             raise TaskCanceledException("Compilation source changed")
         snapshots: dict[tuple[str, ...], dict[str, Row]] = {}
@@ -197,11 +203,15 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
     index = CompilationIndex(tenant, kb_id, kb.name)
     old_manifests = list(db.scalars(select(CompilationRow.payload).where(*scope)))
     previous = {row["id"]: row for row in index.read([r for r in old_manifests if r["compile_kwd"] == "artifact_page"])}
+    if domain == "artifact":
+        wiki_sources.stamp(rows, ids)
     manifest = index.write(rows)
     try:
         if has_canceled(current.id):
             raise TaskCanceledException("Compilation cancelled during publication")
         db.execute(delete(CompilationRow).where(*scope))
+        if domain == "artifact":
+            wiki_sources.stage(db, tenant, kb_id, old_manifests)
         if domain != "structure":
             # Keep one input receipt per published dataset, even for sources
             # which produced no entities or wiki pages.
@@ -222,4 +232,10 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
         if not visible or visible == old_manifests or not any(entry in visible for entry in manifest):
             index.remove(manifest)
         raise
-    index.remove(old_manifests)
+    if domain == "artifact":
+        try:
+            wiki_sources.drain(db, index)
+        except Exception:
+            logging.warning("Wiki published. Retired parts await cleanup for dataset %s", kb_id, exc_info=True)
+    else:
+        index.remove(old_manifests)

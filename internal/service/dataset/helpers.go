@@ -28,23 +28,24 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
+	"multirag/internal/ingestion/pipeline"
 	coresvc "multirag/internal/service"
 	docsvc "multirag/internal/service/document"
 )
 
 func validateDatasetAvatar(avatar string) error {
 	if !strings.Contains(avatar, ",") {
-		return errors.New("Missing MIME prefix. Expected format: data:<mime>;base64,<data>")
+		return errors.New("missing MIME prefix. Expected format: data:<mime>;base64,<data>")
 	}
 
 	prefix, _, _ := strings.Cut(avatar, ",")
 	if !strings.HasPrefix(prefix, "data:") {
-		return errors.New("Invalid MIME prefix format. Must start with 'data:'")
+		return errors.New("invalid MIME prefix format. Must start with 'data:'")
 	}
 
 	mimeType, _, _ := strings.Cut(strings.TrimPrefix(prefix, "data:"), ";")
 	if _, ok := datasetSupportedAvatarMIMETypes[mimeType]; !ok {
-		return errors.New("Unsupported MIME type. Allowed: [image/jpeg image/png]")
+		return errors.New("unsupported MIME type. Allowed: [image/jpeg image/png]")
 	}
 
 	return nil
@@ -63,7 +64,7 @@ func validateDatasetEmbeddingModel(embeddingModel string) error {
 		return errors.New("Embedding model identifier must follow <model_name>@<provider> or <model_name>@<instance>@<provider> format")
 	}
 	if strings.TrimSpace(modelName) == "" || strings.TrimSpace(provider) == "" {
-		return errors.New("Both model_name and provider must be non-empty strings")
+		return errors.New("both model_name and provider must be non-empty strings")
 	}
 
 	return nil
@@ -129,8 +130,14 @@ func datasetPipelineDefaults(tx *gorm.DB, tenantID, id string, patch map[string]
 		if !ok || params == nil || node.Obj.ComponentName == "File" {
 			return nil, errDatasetParserConfig
 		}
+		if node.Obj.ComponentName == "Extractor" {
+			if ref, exists := params["llm_id"]; exists {
+				if _, ok := ref.(string); !ok {
+					return nil, errDatasetParserConfig
+				}
+			}
+		}
 		if node.Obj.ComponentName == "Parser" {
-			parsers[key] = true
 			if setups, present := params["setups"]; present {
 				families, ok := setups.(map[string]any)
 				if !ok || families == nil {
@@ -154,7 +161,23 @@ func datasetPipelineDefaults(tx *gorm.DB, tenantID, id string, patch map[string]
 			}
 		}
 	}
-	return &datasetPipeline{params: common.ExtractPipelineDefaults(dsl), parsers: parsers}, nil
+	defaults := common.ExtractPipelineDefaults(dsl)
+	// Older Extractor nodes may omit the optional reference. Keep a caller's
+	// selection through parameter filtering even if the canvas had no value.
+	for key, node := range graph.Components {
+		if node.Obj.ComponentName == "Parser" {
+			parsers[key] = true
+		}
+		if node.Obj.ComponentName != "Extractor" {
+			continue
+		}
+		if params, ok := defaults[key].(map[string]any); ok {
+			if _, present := params["llm_id"]; !present {
+				params["llm_id"] = ""
+			}
+		}
+	}
+	return &datasetPipeline{params: defaults, parsers: parsers}, nil
 }
 
 // A save merges nested defaults. A later run replaces only the supplied
@@ -164,6 +187,9 @@ func (p datasetPipeline) parserConfig(base, patch map[string]any, seedModel stri
 		patch = coresvc.FilterPipelineParams(p.params, patch)
 	}
 	cfg := common.MergePipelineParameters(base, patch, p.params, p.parsers)
+	if err := pipeline.NormalizeParserConfigPages(cfg, p.parsers); err != nil {
+		return nil, fmt.Errorf("%w: %v", errDatasetParserConfig, err)
+	}
 	common.InjectExtractorLLMID(cfg, seedModel)
 	if err := validateDatasetParserConfigSize(cfg); err != nil {
 		return nil, fmt.Errorf("%w: %v", errDatasetParserConfig, err)
@@ -181,7 +207,7 @@ func validateDatasetParserConfigSize(parserConfig map[string]interface{}) error 
 		return errors.New("parser_config must be valid JSON")
 	}
 	if len(data) > 65535 {
-		return fmt.Errorf("Parser config exceeds size limit (max 65,535 characters). Current size: %d", len(data))
+		return fmt.Errorf("parser config exceeds size limit (max 65,535 characters). Current size: %d", len(data))
 	}
 
 	return nil

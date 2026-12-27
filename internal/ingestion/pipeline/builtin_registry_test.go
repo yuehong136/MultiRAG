@@ -16,7 +16,7 @@ func TestBuiltinRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := []string{"audio", "book", "email", "general", "laws", "manual", "one", "paper", "picture", "presentation", "qa", "resume", "table", "tag"}
+	expected := []string{"audio", "book", "email", "general", "laws", "manual", "one", "paper", "picture", "presentation", "qa", "resume", "table"}
 	if !slices.Equal(r.Refs(), expected) || !r.IsValid("naive") {
 		t.Fatal(r.Refs())
 	}
@@ -104,13 +104,19 @@ func assertPipelineFamilies(t *testing.T, entry BuiltinPipeline) {
 	}
 	const auto = "Extractor:AutoExtractDefault"
 	n, exists := dsl.Components[auto]
-	want := !slices.Contains([]string{"qa", "resume", "table", "tag"}, entry.ParserID)
+	want := !slices.Contains([]string{"qa", "resume", "table"}, entry.ParserID)
 	if exists != want {
 		t.Fatalf("unexpected automatic extractor in %s: %t", entry.ParserID, exists)
 	}
+	if entry.ParserID == "resume" {
+		resume := dsl.Components["Extractor:ThreeDrinksAct"].Obj
+		if resume.Name != "Extractor" || resume.Params["auto_tags"] != float64(0) || resume.Params["field_name"] == "" {
+			t.Fatalf("resume extractor: %v", resume)
+		}
+	}
 	if exists {
 		p := n.Obj.Params
-		if n.Obj.Name != "Extractor" || p["auto_questions"] != float64(0) || p["auto_keywords"] != float64(0) || p["field_name"] != "" || p["llm_id"] != "" {
+		if n.Obj.Name != "Extractor" || p["auto_questions"] != float64(0) || p["auto_keywords"] != float64(0) || p["auto_tags"] != float64(0) || p["field_name"] != "" || p["llm_id"] != "" {
 			t.Fatalf("extractor enabled in %s: %v", entry.ParserID, p)
 		}
 		if len(n.Upstream) != 1 || len(n.Downstream) != 1 || !slices.Equal(dsl.Components[n.Upstream[0]].Downstream, []string{auto}) || !slices.Equal(dsl.Components[n.Downstream[0]].Upstream, []string{auto}) || dsl.Components[n.Downstream[0]].Obj.Name != "Tokenizer" {
@@ -129,5 +135,33 @@ func assertPipelineFamilies(t *testing.T, entry BuiltinPipeline) {
 	}
 	if !foundParser {
 		t.Fatalf("no parser in %s", entry.ParserID)
+	}
+}
+
+func TestLawsAndResumeBuiltinDefaults(t *testing.T) {
+	load := func(method, id string) map[string]any {
+		t.Helper()
+		dsl, err := LoadBuiltinDSL(method)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dsl["components"].(map[string]any)[id].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
+	}
+	const parser = "Parser:HipSignsRhyme"
+	all := load("naive", parser)["pdf"].(map[string]any)
+	if got, _ := json.Marshal(all["pages"]); string(got) != "[[1,100000]]" {
+		t.Fatalf("default pages=%s", got)
+	}
+	pdf := load("laws", parser)["pdf"].(map[string]any)
+	if pdf["remove_toc"] != true {
+		t.Error("laws PDF must omit its table of contents")
+	}
+	pdf["remove_toc"] = false
+	if load("laws", parser)["pdf"].(map[string]any)["remove_toc"] != true {
+		t.Error("PDF override changed the registered template")
+	}
+	resume := load("resume", "TitleChunker:FlatMiceFix")
+	if _, ok := resume["root_chunk_as_heading"]; ok || resume["method"] != "hierarchy" {
+		t.Errorf("unexpected resume hierarchy: %v", resume)
 	}
 }

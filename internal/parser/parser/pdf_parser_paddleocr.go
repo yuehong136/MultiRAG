@@ -47,7 +47,7 @@ func parsePDFWithPaddleOCR(ctx context.Context, filename string, data []byte, pa
 		apiConfig.APIKey = &apiKey
 	}
 
-	resp, err := driver.OCRFile(&algorithm, data, apiConfig, &models.OCRConfig{
+	resp, err := driver.OCRFile(ctx, &algorithm, data, apiConfig, &models.OCRConfig{
 		Algorithm: algorithm,
 	}, nil)
 	if err != nil {
@@ -60,5 +60,5 @@ func parsePDFWithPaddleOCR(ctx context.Context, filename string, data []byte, pa
 	if resp.Text != nil && strings.TrimSpace(*resp.Text) == "" {
 		pageCount = 0
 	}
-	return parseMinerUMarkdownResult(filename, *resp.Text, parser.OutputFormat, pageCount)
+	return parseMinerUMarkdownResult(ctx, filename, *resp.Text, parser.OutputFormat, pageCount)
 }

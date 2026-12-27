@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -145,6 +146,7 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 	}
 	hasTextMatch := false
 	hasVectorMatch := false
+	var filterParts []string
 	var matchText *types.MatchTextExpr
 	var matchDense *types.MatchDenseExpr
 	var fusionExpr *types.FusionExpr
@@ -155,6 +157,17 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 			}
 			switch e := expr.(type) {
 			case *types.MatchTextExpr:
+				if e.ExtraOptions["filter_only"] == true {
+					if !req.IncludeUnavailable || memory != "" || isSkillIndex || len(req.MatchExprs) != 1 {
+						return nil, fmt.Errorf("full-text filter requires a standalone administrative chunk query")
+					}
+					clause, err := chunkListTextFilter(e)
+					if err != nil {
+						return nil, err
+					}
+					filterParts = append(filterParts, clause)
+					continue
+				}
 				hasTextMatch = true
 				matchText = e
 			case *types.MatchDenseExpr:
@@ -195,38 +208,26 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 		outputColumns = append(outputColumns, matchDense.VectorColumnName)
 	}
 
-	var filterParts []string
-
 	if memory == "" && !isSkillIndex && !explicitVisibility {
 		filterParts = append(filterParts, "available_int=1")
 	}
-	if len(req.Filter) > 0 {
+	exclude, _ := req.Filter["must_not"].(map[string]any)
+	listChunks := req.Filter["doc_id"] != nil && len(exclude) == 1 && exclude["exists"] == "compile_kwd"
+	perTable := memory == "" && !isSkillIndex && (listChunks || hasCompilationFilter(req.Filter))
+	if len(req.Filter) > 0 && !perTable {
 		clause, err := strictSearchFilter(req.Filter, nil, memory != "")
 		if err != nil {
 			return nil, err
 		}
 		filterParts = append(filterParts, clause)
 	}
-	filterStr := strings.Join(filterParts, " AND ")
+	defaultFilter := strings.Join(filterParts, " AND ")
 
-	var conn *infinity.InfinityConnection
-	var database string
-	if memory != "" {
-		conn, err = openMemoryConnection(ctx, e.config)
-		if err != nil {
-			return nil, err
-		}
-		defer conn.Disconnect()
-		database = e.config.DBName
-	} else if e.client == nil || e.client.conn == nil {
-		return nil, fmt.Errorf("Infinity client not initialized")
-	} else {
-		conn, database = e.client.conn, e.client.dbName
-	}
-	db, err := conn.GetDatabase(database)
+	db, release, err := e.client.checkoutDatabase(ctx, "Search")
 	if err != nil {
 		return nil, fmt.Errorf("failed to get database: %w", err)
 	}
+	defer release()
 
 	orderBy := req.OrderBy
 	var rankFeature map[string]float64
@@ -253,7 +254,10 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 				tableNames = append(tableNames, buildChunkTableName(indexName, kbID))
 			}
 		}
-		minMatch := 0.3
+		var retrievalText *types.MatchTextExpr
+		if matchDense != nil && !isSkillIndex && memory == "" {
+			retrievalText = matchText
+		}
 
 		var questionText string
 		var vectorData []float64
@@ -282,6 +286,30 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 					continue
 				}
 				return nil, err
+			}
+			filterStr := defaultFilter
+			if perTable {
+				columns, err := tableColumns(tbl)
+				if err != nil {
+					return nil, err
+				}
+				filter := req.Filter
+				if _, present := columns["compile_kwd"]; listChunks && !present {
+					// Older chunk tables cannot contain compiled rows. Keep
+					// the dataset, document and all other constraints intact.
+					for _, required := range []string{"id", "doc_id", "kb_id"} {
+						if _, ok := columns[required]; !ok {
+							return nil, fmt.Errorf("invalid legacy chunk table: missing %s", required)
+						}
+					}
+					filter = maps.Clone(req.Filter)
+					delete(filter, "must_not")
+				}
+				clause, err := strictSearchFilter(filter, columns, false)
+				if err != nil {
+					return nil, err
+				}
+				filterStr = strings.Join(append(filterParts, clause), " AND ")
 			}
 			table := tbl.Output(outputColumns)
 
@@ -315,7 +343,7 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 			// Add text match if question is provided
 			if hasTextMatch && !lexicalPrefilter {
 				extraOptions := map[string]string{
-					"minimum_should_match": fmt.Sprintf("%d%%", int(minMatch*100)),
+					"minimum_should_match": retrievalText.MinimumShouldMatch(),
 				}
 
 				if filterStr != "" {
@@ -459,6 +487,9 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+			if err := splitCompilationColumns(df.ColumnData); err != nil {
+				return nil, err
+			}
 			// Convert DataFrame to chunks format (column-oriented to row-oriented)
 			chunks := make([]map[string]interface{}, 0)
 			for colName, colData := range df.ColumnData {
@@ -520,6 +551,27 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 		Chunks: allResults,
 		Total:  totalHits,
 	}, nil
+}
+
+// A document list needs the full count and a stable sort before pagination.
+// Preserve the same full-text indexes and minimum match as ranked search.
+func chunkListTextFilter(match *types.MatchTextExpr) (string, error) {
+	if len(match.Fields) == 0 || strings.TrimSpace(match.MatchingText) == "" {
+		return "", fmt.Errorf("full-text filter requires fields and keywords")
+	}
+	fields := make([]string, len(match.Fields))
+	for i, name := range match.Fields {
+		fields[i] = convertMatchingField(name)
+	}
+	indexes, err := filterLiteral(strings.Join(fields, ","))
+	if err != nil {
+		return "", err
+	}
+	term, err := filterLiteral(match.MatchingText)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("filter_fulltext(%s, %s, 'minimum_should_match=30%%')", indexes, term), nil
 }
 
 // infinityDenseOptions keeps explicit fusion's dense candidates independent of

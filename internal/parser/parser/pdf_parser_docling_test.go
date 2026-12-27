@@ -72,7 +72,7 @@ func TestPDFParser_ParseWithResult_DoclingChunkedMarkdownIntegration(t *testing.
 		"docling_api_key":    "doc-secret",
 	})
 
-	res := pdf.ParseWithResult("sample.pdf", []byte("%PDF-1.4\nmock"))
+	res := pdf.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF-1.4\nmock"))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -134,7 +134,7 @@ func TestPDFParser_ParseWithResult_DoclingFallbackToStandardJSONIntegration(t *t
 		"docling_server_url": server.URL,
 	})
 
-	res := pdf.ParseWithResult("sample.pdf", []byte("%PDF-1.4\nmock"))
+	res := pdf.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF-1.4\nmock"))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -154,7 +154,7 @@ func TestPDFParser_ParseWithResult_DoclingRequiresServerURL(t *testing.T) {
 	pdf := NewPDFParser()
 	pdf.ConfigureFromSetup(map[string]any{"parse_method": "Docling"})
 
-	res := pdf.ParseWithResult("sample.pdf", []byte("%PDF-1.4\nmock"))
+	res := pdf.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF-1.4\nmock"))
 	if res.Err == nil {
 		t.Fatal("ParseWithResult: want error when docling_server_url is missing, got nil")
 	}
@@ -190,7 +190,7 @@ func TestDoclingResponseShapeOverridesRequest(t *testing.T) {
 			defer srv.Close()
 			pdf := NewPDFParser()
 			pdf.ConfigureFromSetup(map[string]any{"parse_method": "Docling", "output_format": "markdown", "docling_server_url": srv.URL})
-			got := pdf.ParseWithResult("sample.pdf", []byte("pdf"))
+			got := pdf.ParseWithResult(t.Context(), "sample.pdf", []byte("pdf"))
 			if (got.Err != nil) != (test.want == "") || got.Markdown != test.want || calls.Load() != test.reject+1 {
 				t.Fatalf("text=%q error=%v calls=%d", got.Markdown, got.Err, calls.Load())
 			}

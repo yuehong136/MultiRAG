@@ -18,7 +18,7 @@ func TestGiteeThinkingCannotReplaceBoundToolOrAnswer(t *testing.T) {
 		var answer, thought strings.Builder
 		driver := NewGiteeModel(map[string]string{"default": peer.URL}, URLSuffix{Chat: "chat"})
 		cfg := &ChatConfig{Tools: []map[string]any{{"type": "function", "function": map[string]any{"name": "lookup"}}}}
-		err := driver.ChatStreamlyWithSender("qwen3", []Message{{Role: "user", Content: "ask"}}, &APIConfig{APIKey: stringPtr("fixture")}, cfg, nil, func(content, reasoning *string) error {
+		err := driver.ChatStreamlyWithSender(t.Context(), "qwen3", []Message{{Role: "user", Content: "ask"}}, &APIConfig{APIKey: stringPtr("fixture")}, cfg, nil, func(content, reasoning *string) error {
 			if content != nil {
 				answer.WriteString(*content)
 			}

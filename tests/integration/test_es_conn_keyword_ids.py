@@ -178,3 +178,31 @@ def test_memory_maintenance_handles_unmapped_dates(es_store: dict[str, Any], met
     if method == "get_missing_field_message":
         expected.append("message-without-dates")
     assert _ids(result) == expected
+
+
+@pytest.mark.parametrize("es_store", ["core"], indirect=True)
+def test_rank_features_bulk_failures_and_numeric_update_are_scoped(es_store: dict[str, Any]) -> None:
+    conn, reader = es_store["conn"], es_store["reader"]
+    index = es_store["create_index"]()
+    mapping = reader.indices.get_mapping(index=index)[index]["mappings"]["properties"]
+    assert mapping["tag_feas"]["type"] == "rank_features"
+    docs = [
+        {"id": "tagged", "status_int": 0, "tag_feas": {"science": 2}, "pagerank_fea": 1},
+        {"id": "ignored", "status_int": 1},
+        {"id": "bad", "status_int": 0, "tag_feas": "sensitive source"},
+    ]
+    failures = conn.insert(docs, index, "scope")
+    assert len(failures) == 1 and failures[0].startswith("bad:") and "parsing_exception" in failures[0]
+    assert "sensitive source" not in failures[0]
+    assert not reader.exists(index=index, id="bad")
+    assert conn.insert([{"id": "foreign", "status_int": 0}], index, "other") == []
+    numeric = {"counter_int": 0, "ratio_flt": 0.125, "sequence_long": 9007199254740993}
+    assert conn.update({"status_int": 0}, numeric, index, "scope")
+    assert conn.update({"status_int": 0}, {"remove": "pagerank_fea"}, index, "scope")
+    with pytest.raises(ValueError):
+        conn.update({"status_int": 0}, {}, index, "scope")
+    row = reader.get(index=index, id="tagged")["_source"]
+    assert row["tag_feas"] == {"science": 2} and "pagerank_fea" not in row
+    assert all(row[key] == expected and type(row[key]) is type(expected) for key, expected in numeric.items())
+    for identity in ("ignored", "foreign"):
+        assert numeric.keys().isdisjoint(reader.get(index=index, id=identity)["_source"])

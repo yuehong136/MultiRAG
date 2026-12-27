@@ -344,7 +344,7 @@ func RenderContentPartsForFactory(parts []ContentPart, factory string) (interfac
 				}
 				out = append(out, map[string]interface{}{
 					"type":      "image_url",
-					"image_url": p.ImageURL,
+					"image_url": map[string]any{"url": p.ImageURL.URL},
 				})
 			}
 		}

@@ -602,3 +602,44 @@ func TestMarkNoMergeTables_EmptyInputs(t *testing.T) {
 	MarkNoMergeTables(nil, nil)
 	MarkNoMergeTables([]pdf.TextBox{}, []pdf.TableItem{})
 }
+
+func TestAnnotateBoxLayoutsMixesEquationsAndFiguresWithoutMergingCrops(t *testing.T) {
+	regions := []pdf.DLARegion{
+		{X0: 20, Y0: 20, X1: 100, Y1: 60, Label: "equation", Confidence: 0.9},
+		{X0: 20, Y0: 100, X1: 100, Y1: 140, Label: "figure", Confidence: 0.9},
+		{X0: 20, Y0: 180, X1: 100, Y1: 220, Label: "figure", Confidence: 0.9},
+		{X0: 20, Y0: 260, X1: 100, Y1: 300, Label: "equation", Confidence: 0.9},
+	}
+	boxes := AnnotateBoxLayouts([]pdf.TextBox{
+		{X0: 15, X1: 45, Top: 51, Bottom: 58, Text: "upper"},
+		{X0: 15, X1: 45, Top: 62, Bottom: 69, Text: "lower"},
+		{X0: 15, X1: 45, Top: 132, Bottom: 148, Text: "a=b"},
+	}, regions, 2, 320)
+	// enrichOnePageWithDeepDoc sets the page after annotation.
+	next := AnnotateBoxLayouts(nil, regions[:1], 2, 320)
+	for i := range next {
+		next[i].PageNumber = 1
+	}
+	crops := ConsolidateFigures(append(boxes, next...))
+	want := map[figKey]struct {
+		text        string
+		top, bottom float64
+	}{
+		{0, "equation-0"}: {"", 10, 30},
+		{0, "figure-0"}:   {"upper\nlower", 51, 69},
+		{0, "figure-1"}:   {"", 90, 110},
+		{0, "equation-1"}: {"a=b", 132, 148},
+		{1, "equation-0"}: {"", 10, 30},
+	}
+	for _, crop := range crops {
+		key := figKey{crop.PageNumber, crop.LayoutNo}
+		expected, ok := want[key]
+		if !ok || crop.LayoutType != pdf.LayoutTypeFigure || crop.Text != expected.text || crop.Top != expected.top || crop.Bottom != expected.bottom {
+			t.Errorf("unexpected consolidated box: %+v", crop)
+		}
+		delete(want, key)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing independent crops: %v", want)
+	}
+}

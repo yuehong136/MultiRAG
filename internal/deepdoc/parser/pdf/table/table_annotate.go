@@ -191,9 +191,7 @@ func AnnotateBoxLayouts(boxes []pdf.TextBox, regions []pdf.DLARegion, scale floa
 	}
 	boxes = compacted
 
-	// Synthetic figure boxes for unmatched figure/equation regions (Python:
-	// dla_cli.py:187-195). Use a fresh per-type counter for synthetic boxes.
-	synthIdx := 0
+	// Use the same per-type indices as OCR boxes, including visited regions.
 	for j, r := range scaled {
 		if !regionOK[j] || visited[j] {
 			continue
@@ -208,9 +206,8 @@ func AnnotateBoxLayouts(boxes []pdf.TextBox, regions []pdf.DLARegion, scale floa
 			Bottom:     r.y1,
 			Text:       "",
 			LayoutType: pdf.LayoutTypeFigure,
-			LayoutNo:   fmt.Sprintf("figure-%d", synthIdx),
+			LayoutNo:   fmt.Sprintf("%s-%d", r.label, typeIndex[j]),
 		})
-		synthIdx++
 	}
 
 	return boxes

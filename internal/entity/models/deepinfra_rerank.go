@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -12,7 +13,9 @@ import (
 	"multirag/internal/common"
 )
 
-func (d *DeepInfraModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (d *DeepInfraModel) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	api = api.withContext(ctx)
+
 	top, err := RerankTopN(len(texts), config)
 	if err != nil {
 		return nil, err
@@ -36,7 +39,7 @@ func (d *DeepInfraModel) Rerank(name *string, query string, texts []string, api 
 	for i := range segments {
 		segments[i] = url.PathEscape(segments[i])
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	client := *d.httpClient
 	client.CheckRedirect = rejectModelRedirect

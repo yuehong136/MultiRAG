@@ -1,8 +1,11 @@
 import importlib
 import inspect
+import os
 from enum import StrEnum
 from threading import RLock
 from typing import Any
+
+from common.url_utils import ensure_api_version
 
 
 class SupportedLiteLLMProvider(StrEnum):
@@ -24,6 +27,8 @@ class SupportedLiteLLMProvider(StrEnum):
     CometAPI = "CometAPI"
     SILICONFLOW = "SILICONFLOW"
     OpenRouter = "OpenRouter"
+    TokenHub = "TokenHub"
+    OrcaRouter = "OrcaRouter"
     StepFun = "StepFun"
     PPIO = "PPIO"
     PerfXCloud = "PerfXCloud"
@@ -46,9 +51,19 @@ class SupportedLiteLLMProvider(StrEnum):
     Astraflow = "Astraflow"
     Astraflow_CN = "Astraflow-CN"
     FuturMix = "FuturMix"
+    AIMLAPI = "aimlapi.com"
 
+
+HUNYUAN_URLS = {
+    "default": "https://tokenhub.tencentmaas.com/v1",
+    "default-backup": "https://tokenhub.tencentmaas.cn/v1",
+    "intl": "https://tokenhub-intl.tencentmaas.com/v1",
+    "intl-backup": "https://tokenhub-intl.tencentmaas.cn/v1",
+}
 
 FACTORY_DEFAULT_BASE_URL = {
+    SupportedLiteLLMProvider.TokenHub: "https://aitok.cc/v1",
+    SupportedLiteLLMProvider.OrcaRouter: "https://api.orcarouter.ai/v1",
     SupportedLiteLLMProvider.Tongyi_Qianwen: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     SupportedLiteLLMProvider.Dashscope: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     SupportedLiteLLMProvider.DeepSeek: "https://api.deepseek.com/v1",
@@ -74,10 +89,11 @@ FACTORY_DEFAULT_BASE_URL = {
     SupportedLiteLLMProvider.OpenAI: "https://api.openai.com/v1",
     SupportedLiteLLMProvider.BaiduYiyan: "https://qianfan.baidubce.com/v2",
     SupportedLiteLLMProvider.n1n: "https://api.n1n.ai/v1",
-    SupportedLiteLLMProvider.HunYuan: "https://api.hunyuan.cloud.tencent.com/v1",
+    SupportedLiteLLMProvider.HunYuan: HUNYUAN_URLS["default"],
     SupportedLiteLLMProvider.Avian: "https://api.avian.io/v1",
     SupportedLiteLLMProvider.Astraflow: "https://api-us-ca.umodelverse.ai/v1",
     SupportedLiteLLMProvider.Astraflow_CN: "https://api.modelverse.cn/v1",
+    SupportedLiteLLMProvider.AIMLAPI: "https://api.aimlapi.com/v1",
     SupportedLiteLLMProvider.FuturMix: "https://futurmix.ai/v1",
 }
 
@@ -104,6 +120,8 @@ LITELLM_PROVIDER_PREFIX = {
     SupportedLiteLLMProvider.CometAPI: "openai/",
     SupportedLiteLLMProvider.SILICONFLOW: "openai/",
     SupportedLiteLLMProvider.OpenRouter: "openai/",
+    SupportedLiteLLMProvider.TokenHub: "openai/",
+    SupportedLiteLLMProvider.OrcaRouter: "openai/",
     SupportedLiteLLMProvider.StepFun: "openai/",
     SupportedLiteLLMProvider.PPIO: "openai/",
     SupportedLiteLLMProvider.PerfXCloud: "openai/",
@@ -125,11 +143,22 @@ LITELLM_PROVIDER_PREFIX = {
     SupportedLiteLLMProvider.Avian: "openai/",
     SupportedLiteLLMProvider.Astraflow: "openai/",
     SupportedLiteLLMProvider.Astraflow_CN: "openai/",
+    SupportedLiteLLMProvider.AIMLAPI: "openai/",
     SupportedLiteLLMProvider.FuturMix: "openai/",
 }
 
+
 # Keep provider metadata available to direct chat/cv imports without loading
 # every unrelated model family during application registration.
+def greenpt_endpoint(base_url: str | None) -> str:
+    """Normalize a per-instance endpoint once for GreenPT's four model APIs."""
+    return ensure_api_version(base_url or "https://api.greenpt.ai/v1")
+
+
+def aimlapi_endpoint(base_url: str | None) -> str:
+    return base_url or os.getenv("AIMLAPI_API_URL") or FACTORY_DEFAULT_BASE_URL[SupportedLiteLLMProvider.AIMLAPI]
+
+
 _REGISTRY_MODULES = {
     "ChatModel": "chat",
     "CvModel": "cv",

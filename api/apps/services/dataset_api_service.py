@@ -17,7 +17,6 @@ import asyncio
 import json
 import logging
 import os
-from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
 
@@ -34,14 +33,15 @@ from api.db.services.document_service import DocumentService, queue_raptor_o_gra
 from api.db.services.file_service import FileService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.pipeline_operation_log_service import PipelineOperationLogService
+from api.db.services.provider_model_resolution import populate_model_labels
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, TaskService
 from api.db.services.user_service import TenantService, UserService
 from api.utils.api_utils import deep_merge, flatten_parent_child_config, get_parser_config, remap_dictionary_keys, verify_embedding_availability
-from api.utils.builtin_pipelines import builtin_parser_error, canonical_parser_id, is_builtin_parser, parser_unavailable_reason
-from api.utils.document_pipeline_validation import pipeline_defaults, pipeline_definition, pipeline_node_parameters, pipeline_with_parameters, validate_document_pipeline
+from api.utils.builtin_pipelines import builtin_parser_error, canonical_parser_id, is_builtin_parser
+from api.utils.document_pipeline_validation import merge_pipeline_parameters, pipeline_definition, pipeline_with_parameters, validate_document_pipeline
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
 from common import settings
-from common.constants import PAGERANK_FLD, FileSource, StatusEnum, TaskStatus
+from common.constants import PAGERANK_FLD, FileSource, TaskStatus
 from common.metadata_config import apply_metadata_config, metadata_config_view
 from core.graphrag.persistence import GRAPH_KINDS, GraphRAGControlLease, GraphRAGLease, delete_rows, graph_rows, settled_io, writer_active
 from core.graphrag.phase_markers import clear_phase_markers
@@ -50,11 +50,13 @@ from core.utils.redis_conn import REDIS_CONN
 
 logger = logging.getLogger(__name__)
 
-# 统一索引任务（graph/raptor/mindmap）的类型表。graph 对外用 "graph"，
+# 统一索引任务的类型表。graph 对外用 "graph"，
 # 内部任务类型与 KB 列名仍是历史的 "graphrag"。
-VALID_INDEX_TYPES = ("graph", "raptor", "mindmap", "artifact", "skill")
+_STRUCTURE_INDEX_TYPES = ("structure_graph", "structure_mindmap", "timeline", "session_graph", "session_essence", "structure")
+VALID_INDEX_TYPES = ("graph", "raptor", "mindmap", "artifact", "skill", *_STRUCTURE_INDEX_TYPES)
 
 _INDEX_TYPE_TO_TASK_TYPE = {
+    **{key: key for key in _STRUCTURE_INDEX_TYPES},
     "graph": "graphrag",
     "raptor": "raptor",
     "mindmap": "mindmap",
@@ -63,6 +65,7 @@ _INDEX_TYPE_TO_TASK_TYPE = {
 }
 
 _INDEX_TYPE_TO_TASK_ID_FIELD = {
+    **{key: f"{key}_task_id" for key in _STRUCTURE_INDEX_TYPES},
     "graph": "graphrag_task_id",
     "raptor": "raptor_task_id",
     "mindmap": "mindmap_task_id",
@@ -71,6 +74,7 @@ _INDEX_TYPE_TO_TASK_ID_FIELD = {
 }
 
 _INDEX_TYPE_TO_DISPLAY_NAME = {
+    **{key: key.replace("_", " ").title() for key in _STRUCTURE_INDEX_TYPES},
     "graph": "Graph",
     "raptor": "RAPTOR",
     "mindmap": "Mindmap",
@@ -101,37 +105,6 @@ def _validate_config_size(config: dict[str, Any]) -> None:
         raise ValueError("Parser config exceeds size limit (max 65,535 characters)")
 
 
-def _merge_pipeline_parameters(dsl: dict[str, Any], patch: dict[str, Any], previous: dict[str, Any] | None) -> dict[str, Any]:
-    """A partial edit starts with the same top-level values the worker would use."""
-    base = pipeline_defaults(dsl) if previous is None else dict(previous)
-    changes = deepcopy(patch)
-    for key, values in patch.items():
-        node = dsl["components"].get(key)
-        if node is None:
-            if ":" in key:
-                raise ValueError("Unknown dataset pipeline component.")
-            continue
-        if not isinstance(values, dict):
-            raise ValueError("Invalid dataset pipeline component parameters.")
-        obj = node["obj"]
-        component = obj["component_name"]
-        changes[key] = pipeline_node_parameters(component, changes[key])
-        if previous is None:
-            continue
-        stored = base.get(key, {})
-        if not isinstance(stored, dict):
-            raise ValueError("Invalid stored dataset pipeline component parameters.")
-        saved = pipeline_node_parameters(component, stored)
-        # Older datasets may not have captured this option. A present value,
-        # even an empty object, already replaces its entire canvas counterpart.
-        defaults = pipeline_node_parameters(component, obj["params"])
-        for field in changes[key]:
-            if field not in saved and field in defaults:
-                saved[field] = defaults[field]
-        base[key] = saved
-    return deep_merge(base, changes)
-
-
 def _pipeline_config(
     db: Session,
     tenant_id: str,
@@ -140,7 +113,7 @@ def _pipeline_config(
     *,
     previous: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    config = _merge_pipeline_parameters(dsl, patch, previous)
+    config = merge_pipeline_parameters(dsl, patch, previous)
     extractors = [key for key, node in dsl["components"].items() if node["obj"]["component_name"] == "Extractor"]
     if previous is None and extractors:
         tenant = TenantService.get_by_id(db, tenant_id)
@@ -148,8 +121,9 @@ def _pipeline_config(
             raise ValueError("Tenant not found.")
         model_id = tenant.tenant_llm_id or tenant.llm_id
         for key in extractors:
-            if model_id and isinstance(config.get(key), dict):
-                config[key]["llm_id"] = model_id
+            params = config.get(key)
+            if model_id and isinstance(params, dict) and not str(params.get("llm_id") or "").strip():
+                params["llm_id"] = model_id
     try:
         validate_document_pipeline(pipeline_with_parameters(dsl, config))
     except Exception as exc:
@@ -191,8 +165,6 @@ def create_dataset(db: Session, tenant_id: str, req: dict[str, Any]) -> tuple[bo
     final_parser_id = req.pop("parser_id", extension_method or parser_id or "naive")
     if not is_builtin_parser(final_parser_id):
         return False, builtin_parser_error()
-    if err := parser_unavailable_reason(final_parser_id):
-        return False, err
 
     name = req.pop("name").strip()
     if KnowledgebaseService.name_exists(db, name=name, tenant_id=tenant_id):
@@ -375,15 +347,14 @@ def _update_dataset_parser(db: Session, tenant_id: str, req: dict[str, Any], *, 
         config = _pipeline_config(db, tenant_id, dsl, patch, previous=None if switched else stored)
     else:
         method = req.get("parser_id") or builtin
+        if method == "tag":
+            raise ValueError("Select a supported builtin parser before leaving the pipeline.")
         switched = bool(current) or canonical_parser_id(method) != canonical_parser_id(builtin)
         if not switched and not patch:
             return
         patch.update(patch.pop("ext", {}) or {})
-        patch = flatten_parent_child_config(patch)
         base = get_parser_config(method, shared if current else None) if switched else stored
-        config = deep_merge(base, patch)
-        if patch.get("parent_child") == {}:
-            config["parent_child"] = {}
+        config = flatten_parent_child_config(deep_merge(base, patch), patch)
         if "table_column_roles" in patch:
             config["table_column_roles"] = patch["table_column_roles"]
     _validate_compilation_groups(db, tenant_id, config)
@@ -391,15 +362,15 @@ def _update_dataset_parser(db: Session, tenant_id: str, req: dict[str, Any], *, 
     req["parser_config"] = config
 
 
-def _locked_dataset(db: Session, tenant_id: str, dataset_id: str) -> Knowledgebase | None:
-    # The request writes the whole JSON column. Read the latest committed
-    # configuration after any concurrent editor releases this row.
-    return db.scalar(
-        select(Knowledgebase)
-        .where(Knowledgebase.id == dataset_id, Knowledgebase.tenant_id == tenant_id, Knowledgebase.status == StatusEnum.VALID.value)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
+def _sync_dataset_pagerank(tenant_id: str, dataset_id: str, rank: int) -> None:
+    where: dict[str, str] = {"kb_id": dataset_id}
+    if rank:
+        fields: dict[str, int | str] = {PAGERANK_FLD: rank}
+    else:
+        where["exists"] = PAGERANK_FLD
+        fields = {"remove": PAGERANK_FLD}
+    if not settings.docStoreConn.update(where, fields, search.index_name(tenant_id), dataset_id):
+        raise RuntimeError("Unable to update dataset pagerank")
 
 
 def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, Any]) -> tuple[bool, Any]:
@@ -425,29 +396,55 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
     req.update(ext_fields)
 
     if not req:
-        return False, "No properties were modified"
+        return False, "no properties were modified"
 
-    kb = _locked_dataset(db, tenant_id, dataset_id)
-    if kb is None:
-        return False, f"User '{tenant_id}' lacks permission for dataset '{dataset_id}'"
+    actor_id = tenant_id.strip()
+    dataset_id = dataset_id.strip()
+    access = KnowledgebaseService.get_for_settings(db, dataset_id, actor_id, lock=True)
+    if access is None:
+        return False, f"User '{actor_id}' lacks permission for dataset '{dataset_id}'"
+    kb, owner = access
+    tenant_id = kb.tenant_id
+    if not owner:
+        if "permission" in req:
+            return False, "Only dataset owner can change permission"
+        # The extension must not make counters, tenant model IDs or identity mutable.
+        if req.keys() - {
+            "name",
+            "description",
+            "avatar",
+            "language",
+            "pagerank",
+            "parser_id",
+            "chunk_method",
+            "parser_config",
+            "pipeline_id",
+            "embd_id",
+            "connectors",
+            "similarity_threshold",
+            "vector_similarity_weight",
+        }:
+            return False, "Invalid dataset properties"
+        pipeline_id = req.get("pipeline_id", kb.pipeline_id)
+        if pipeline_id and ({"parser_id", "chunk_method", "pipeline_id"} & req.keys() or (req.get("parser_config") or {}).keys() - _DATASET_SETTINGS):
+            # A shared dataset alone does not authorize editing an owner's private canvas.
+            if not db.scalar(select(UserCanvas.id).where(UserCanvas.id == pipeline_id, UserCanvas.user_id == tenant_id, UserCanvas.permission == "team").with_for_update(read=True)):
+                return False, "Dataset pipeline is unavailable."
 
     if "chunk_method" in req:
         req["parser_id"] = req.pop("chunk_method")
     if "parser_id" in req and not is_builtin_parser(req["parser_id"]):
         return False, builtin_parser_error()
 
-    # tag 守卫（parser_id 可能来自 chunk_method 或 ext）
-    if (pid := req.get("parser_id")) and (err := parser_unavailable_reason(pid)):
-        return False, err
-
     # 抽出 connectors，不写入 KB 表（仅在显式传入时绑定，避免误清空已有关联）
     connectors_provided = "connectors" in req
     connectors = req.pop("connectors", [])
-    if not isinstance(connectors, list) or any(not isinstance(c, dict) or not isinstance(c.get("id"), str) or not c["id"] for c in connectors):
+    if not isinstance(connectors, list) or any(not isinstance(c, dict) or not isinstance(c.get("id"), str) or not c["id"].strip() or c.get("auto_parse", "1") not in ("0", "1") for c in connectors):
         return False, "Invalid connectors"
     if connectors:
+        connectors = [{**c, "id": c["id"].strip()} for c in connectors]
         ids = {c["id"] for c in connectors}
-        owned = db.scalars(select(Connector.id).where(Connector.id.in_(ids), Connector.tenant_id == tenant_id))
+        owned = db.scalars(select(Connector.id).where(Connector.id.in_(ids), Connector.tenant_id == tenant_id).order_by(Connector.id).with_for_update())
         if len(ids) != len(connectors) or ids != set(owned):
             return False, "Invalid connectors"
 
@@ -498,29 +495,33 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
             .values(name=kb.name, update_time=FileService.current_timestamp(), update_date=FileService.current_datetime())
         )
 
-    if change_rank:
-        if req["pagerank"] > 0:
-            settings.docStoreConn.update({"kb_id": kb.id}, {PAGERANK_FLD: req["pagerank"]}, search.index_name(kb.tenant_id), kb.id)
-        else:
-            # Elasticsearch requires PAGERANK_FLD be non-zero!
-            settings.docStoreConn.update({"kb_id": kb.id, "exists": PAGERANK_FLD}, {"remove": PAGERANK_FLD}, search.index_name(kb.tenant_id), kb.id)
-
-    if not KnowledgebaseService.update_by_id(db, kb.id, req):
-        return False, "Update dataset error.(Database error)"
-
-    # 绑定 connectors（不写入 KB 表；仅在显式传入时操作）
-    if connectors_provided:
-        errors = Connector2KbService.link_connectors(db, kb.id, list(connectors), tenant_id)
-        if errors:
-            logger.error("Link KB connectors errors: %s", errors)
-            return False, "Link dataset connectors failed"
-
-    k = KnowledgebaseService.get_by_id(db, kb.id)
-    if not k:
-        return False, "Dataset updated failed"
-
-    response_data = remap_dictionary_keys(k.to_dict())
-    response_data["connectors"] = [dict(row) for row in db.execute(_dataset_connectors(kb.id, tenant_id)).mappings()]
+    # Linking, scheduling, renaming and the final projection are one transaction.
+    rank_written = False
+    try:
+        req["update_time"] = KnowledgebaseService.current_timestamp()
+        req["update_date"] = KnowledgebaseService.current_datetime()
+        db.execute(update(Knowledgebase).where(Knowledgebase.id == dataset_id).values(req))
+        if connectors_provided:
+            Connector2KbService.link_connectors(db, dataset_id, connectors, tenant_id)
+        db.refresh(kb)
+        response_data = remap_dictionary_keys(kb.to_dict())
+        response_data["connectors"] = [dict(row) for row in db.execute(_dataset_connectors(dataset_id, tenant_id)).mappings()]
+        if change_rank:
+            rank_written = True
+            _sync_dataset_pagerank(tenant_id, dataset_id, req["pagerank"])
+        db.commit()
+    except Exception:
+        db.rollback()
+        if rank_written:
+            # A lost acknowledgement may have applied either write. Restore the
+            # currently committed rank, not a stale value from before a concurrent edit.
+            try:
+                rank = db.scalar(select(Knowledgebase.pagerank).where(Knowledgebase.id == dataset_id, Knowledgebase.tenant_id == tenant_id).with_for_update())
+                if rank is not None:
+                    _sync_dataset_pagerank(tenant_id, dataset_id, rank)
+            finally:
+                db.rollback()
+        raise
     return True, response_data
 
 
@@ -535,6 +536,12 @@ async def update_dataset_async(tenant_id: str, dataset_id: str, req: dict) -> tu
     return await asyncio.to_thread(_run)
 
 
+async def list_dataset_filters(db: AsyncSession, tenant_id: str) -> dict[str, Any]:
+    """Count every visible dataset, independently of the current list window."""
+    owners = await KnowledgebaseService.get_owner_filter(db, tenant_id)
+    return {"filter": {"owner": owners}, "total": sum(owner["count"] for owner in owners)}
+
+
 def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
     """获取数据集列表，返回 {"data": [...], "total": int}。"""
     kb_id = args.get("id")
@@ -545,7 +552,9 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
     desc = args.get("desc", True)
     keywords = args.get("keywords") or ""
     parser_id = args.get("parser_id")
-    owner_ids = args.get("owner_ids") or []
+    # Restrict the already-authorized rows in get_list. An unknown owner must
+    # remain a filter, never collapse to an unfiltered query.
+    owner_ids = [owner.strip() for owner in args.get("owner_ids") or [] if isinstance(owner, str) and owner.strip()]
     ips_arg = args.get("include_parsing_status", False)
     if isinstance(ips_arg, str):
         include_parsing_status = ips_arg.lower() not in ("false", "0", "")
@@ -557,12 +566,8 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
     if name and not KnowledgebaseService.get_kb_by_name(db, name, tenant_id):
         return False, f"User '{tenant_id}' lacks permission for dataset '{name}'"
 
-    # owner_ids 承接：指定时按其过滤；get_list 内部仍强制 TEAM 可见或本人，安全
-    if owner_ids:
-        tenant_ids = owner_ids
-    else:
-        tenants = TenantService.get_joined_tenants_by_user_id(db, tenant_id)
-        tenant_ids = [m.tenant_id for m in tenants]
+    tenants = TenantService.get_joined_tenants_by_user_id(db, tenant_id)
+    tenant_ids = [m.tenant_id for m in tenants]
 
     kbs, total = KnowledgebaseService.get_list(
         db,
@@ -576,7 +581,10 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
         name,
         keywords,
         parser_id,
+        owner_ids=owner_ids,
     )
+
+    populate_model_labels(db, tenant_id, kbs)
 
     # 补 nickname / tenant_avatar（对标 ragflow）
     user_map = {}
@@ -604,9 +612,10 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
 
 def get_auto_metadata(db: Session, tenant_id: str, dataset_id: str) -> tuple[bool, Any]:
     """获取数据集的自动元数据配置。"""
-    kb = KnowledgebaseService.get_or_none(db, id=dataset_id, tenant_id=tenant_id)
-    if kb is None:
+    access = KnowledgebaseService.get_for_settings(db, dataset_id.strip(), tenant_id.strip(), lock=False)
+    if access is None:
         return False, f"User '{tenant_id}' lacks permission for dataset '{dataset_id}'"
+    kb, _ = access
 
     parser_cfg = kb.parser_config or {}
     return True, {**metadata_config_view(parser_cfg), "enabled": parser_cfg.get("enable_metadata", False)}
@@ -614,9 +623,10 @@ def get_auto_metadata(db: Session, tenant_id: str, dataset_id: str) -> tuple[boo
 
 def update_auto_metadata(db: Session, tenant_id: str, dataset_id: str, cfg: dict) -> tuple[bool, Any]:
     """更新数据集的自动元数据配置。"""
-    kb = KnowledgebaseService.get_or_none(db, id=dataset_id, tenant_id=tenant_id)
-    if kb is None:
+    access = KnowledgebaseService.get_for_settings(db, dataset_id.strip(), tenant_id.strip(), lock=True)
+    if access is None:
         return False, f"User '{tenant_id}' lacks permission for dataset '{dataset_id}'"
+    kb, _ = access
 
     parser_cfg = apply_metadata_config(kb.parser_config or {}, cfg)
     if not KnowledgebaseService.update_by_id(db, kb.id, {"parser_config": parser_cfg}):
@@ -626,9 +636,9 @@ def update_auto_metadata(db: Session, tenant_id: str, dataset_id: str, cfg: dict
 
 
 async def get_knowledge_graph(db: AsyncSession, tenant_id: str, dataset_id: str) -> tuple[bool, Any]:
-    """获取数据集的知识图谱。失败时返回 (False, "No authorization.")。"""
+    """获取数据集的知识图谱。失败时返回 (False, "no authorization")。"""
     if not await db.run_sync(lambda s: KnowledgebaseService.accessible(s, dataset_id, tenant_id)):  # TODO(async-phase4)
-        return False, "No authorization."
+        return False, "no authorization"
 
     kb = await db.run_sync(lambda s: KnowledgebaseService.get_by_id(s, dataset_id))  # TODO(async-phase4)
     req = {"kb_id": [dataset_id], "knowledge_graph_kwd": ["graph"]}
@@ -672,7 +682,7 @@ def wipe_graph(tenant_id: str, dataset_id: str, index_name: str) -> None:
 async def delete_knowledge_graph(db: AsyncSession, tenant_id: str, dataset_id: str) -> tuple[bool, Any]:
     """Wipe through the same writer lease while retaining this request's session."""
     if not await db.run_sync(lambda s: KnowledgebaseService.accessible(s, dataset_id, tenant_id)):  # TODO(async-phase4)
-        return False, "No authorization."
+        return False, "no authorization"
 
     async with GraphRAGControlLease(dataset_id):
 
@@ -742,17 +752,22 @@ def run_index(db: Session, tenant_id: str, dataset_id: str, index_type: str) -> 
 
 
 def _run_index(db: Session, tenant_id: str, dataset_id: str, index_type: str) -> tuple[bool, Any]:
-    """运行索引任务（graph/raptor/mindmap），三者共用同一套排队与去重逻辑。"""
+    """按数据集权限与索引类型分派任务。"""
     if index_type not in VALID_INDEX_TYPES:
         return False, f"Invalid index type '{index_type}'. Must be one of {sorted(VALID_INDEX_TYPES)}"
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not KnowledgebaseService.accessible(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     kb = KnowledgebaseService.get_by_id(db, dataset_id)
     if not kb:
         return False, "Invalid Dataset ID"
+
+    if index_type in _STRUCTURE_INDEX_TYPES:
+        from api.db.services.dataset_structure_service import queue_structure
+
+        return queue_structure(db, kb, tenant_id, index_type)
 
     if index_type in {"artifact", "skill"}:
         from api.db.services.compilation_task_service import queue_compilation
@@ -823,7 +838,7 @@ async def trace_index(db: AsyncSession, tenant_id: str, dataset_id: str, index_t
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not await KnowledgebaseService.accessible_async(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     kb = await db.get(Knowledgebase, dataset_id)
     if not kb:
@@ -857,18 +872,23 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not KnowledgebaseService.accessible(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     kb = KnowledgebaseService.get_by_id(db, dataset_id)
     if not kb:
         return False, "Invalid Dataset ID"
+
+    if index_type in _STRUCTURE_INDEX_TYPES:
+        from api.db.services.dataset_structure_service import clear_structure
+
+        return clear_structure(db, kb, tenant_id, index_type, wipe=wipe, expected_task_id=expected_task_id)
 
     task_id_field = _INDEX_TYPE_TO_TASK_ID_FIELD[index_type]
     if index_type in {"artifact", "skill"} or (index_type == "raptor" and wipe):
         from api.db.services.document_ingest_service import writable_kb
 
         if not writable_kb(db, kb.id, tenant_id, lock=True):
-            return False, "No authorization."
+            return False, "no authorization"
         if index_type != "raptor":
             db.refresh(kb, with_for_update=True)
     task_finish_at_field = task_id_field.replace("_task_id", "_task_finish_at")
@@ -1039,7 +1059,7 @@ async def list_ingestion_logs(
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not await KnowledgebaseService.accessible_async(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     if log_type not in {"file", "dataset"}:
         return False, 'Invalid "log_type", expected "dataset" or "file"'
@@ -1065,7 +1085,7 @@ async def list_ingestion_logs(
         if suffix:
             stmt = stmt.where(model.document_suffix.in_(suffix))
     if operation_status:
-        stmt = stmt.where(model.operation_status.in_(operation_status))
+        stmt = stmt.where(PipelineOperationLogService.status_filter(operation_status))
     if create_date_from:
         stmt = stmt.where(model.create_date >= create_date_from)
     if create_date_to:
@@ -1090,7 +1110,7 @@ async def get_ingestion_log(db: AsyncSession, tenant_id: str, dataset_id: str, l
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not await KnowledgebaseService.accessible_async(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     model = PipelineOperationLogService.model
     # Reuse the existing file-log projection, not an unrestricted ORM dump.
@@ -1110,7 +1130,7 @@ def list_tags(db: Session, tenant_id: str, dataset_id: str) -> tuple[bool, Any]:
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not KnowledgebaseService.accessible(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     kb = KnowledgebaseService.get_by_id(db, dataset_id)
     if not kb:
@@ -1168,7 +1188,7 @@ def delete_tags(db: Session, tenant_id: str, dataset_id: str, tags: list[str]) -
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not KnowledgebaseService.accessible(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     kb = KnowledgebaseService.get_by_id(db, dataset_id)
     if not kb:
@@ -1196,7 +1216,7 @@ def rename_tag(db: Session, tenant_id: str, dataset_id: str, from_tag: str, to_t
     if not dataset_id:
         return False, 'Lack of "Dataset ID"'
     if not KnowledgebaseService.accessible(db, dataset_id, tenant_id):
-        return False, "No authorization."
+        return False, "no authorization"
 
     kb = KnowledgebaseService.get_by_id(db, dataset_id)
     if not kb:

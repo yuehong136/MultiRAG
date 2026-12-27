@@ -27,22 +27,25 @@ from contextlib import AbstractAsyncContextManager, AsyncExitStack, aclosing, as
 from copy import deepcopy
 from enum import StrEnum
 from functools import partial
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 import httpx2
 import litellm
 import openai
 from openai import AsyncOpenAI, OpenAI
+from openai.resources import AsyncChat
 
+from common.aimlapi_utils import model_client_options
 from common.exceptions import TaskCanceledException, ToolError, UnknownToolOutcome, tool_failure_text
 from common.llm_request_context import current_llm_user
 from common.misc_utils import thread_pool_exec
 from common.token_utils import ChatStreamFailure, ChatTokens, chat_tokens_from_response, num_tokens_from_string, total_token_count_from_response
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
 from common.volc_auth import decode_volc_key
-from core.llm import FACTORY_DEFAULT_BASE_URL, LITELLM_PROVIDER_PREFIX, SupportedLiteLLMProvider
+from core.llm import FACTORY_DEFAULT_BASE_URL, LITELLM_PROVIDER_PREFIX, SupportedLiteLLMProvider, aimlapi_endpoint, greenpt_endpoint
 from core.llm.async_stream import iterate_owned_stream
 from core.llm.chat_model.minimax_auth import decode_minimax_key, minimax_request_options
+from core.llm.chat_model.minimax_response import MiniMaxClient, MiniMaxError
 from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
 from core.llm.model_policies import apply_claude_sampling_policy, uses_modern_openai_parameters, without_tool_options
 from core.llm.openrouter_auth import decode_openrouter_key
@@ -106,6 +109,18 @@ ALLOWED_GEN_CONF_KEYS = frozenset(
 LITELLM_ALLOWED_GEN_CONF_KEYS = ALLOWED_GEN_CONF_KEYS | frozenset({"thinking", "enable_thinking", "reasoning_effort", "extra_body", "extra_query"})
 
 
+def thinking_type_from_config(gen_conf: dict[str, Any]) -> str | None:
+    value = gen_conf.get("thinking")
+    if isinstance(value, dict):
+        value = value.get("type")
+    if value in ("enabled", "disabled"):
+        return str(value)
+    enabled = gen_conf.get("enable_thinking")
+    if isinstance(enabled, bool):
+        return "enabled" if enabled else "disabled"
+    return None
+
+
 def _apply_model_family_policies(
     model_name: str,
     *,
@@ -118,17 +133,6 @@ def _apply_model_family_policies(
     sanitized_gen_conf = deepcopy(gen_conf) if gen_conf else {}
     sanitized_kwargs = dict(request_kwargs) if request_kwargs else {}
 
-    def _thinking_type() -> str | None:
-        value = sanitized_gen_conf.get("thinking")
-        if isinstance(value, dict):
-            value = value.get("type")
-        if value in ("enabled", "disabled"):
-            return str(value)
-        enabled = sanitized_gen_conf.get("enable_thinking")
-        if isinstance(enabled, bool):
-            return "enabled" if enabled else "disabled"
-        return None
-
     def _pop_thinking_controls() -> None:
         sanitized_gen_conf.pop("thinking", None)
         sanitized_gen_conf.pop("enable_thinking", None)
@@ -138,7 +142,7 @@ def _apply_model_family_policies(
     mode = sanitized_gen_conf.get("thinking")
     if isinstance(mode, str) and mode not in ("enabled", "disabled"):
         sanitized_gen_conf.pop("thinking")
-    thinking_type = _thinking_type()
+    thinking_type = thinking_type_from_config(sanitized_gen_conf)
     if "qwen3" in model_name_lower and provider != SupportedLiteLLMProvider.SILICONFLOW:
         _pop_thinking_controls()
         enabled = thinking_type == "enabled"
@@ -288,7 +292,9 @@ class _StreamUsage:
             else:
                 self.estimate += count or num_tokens_from_string(content)
 
-    def total(self) -> ChatTokens:
+    def total(self, error: Exception | None = None) -> ChatTokens:
+        if isinstance(error, MiniMaxError) and error.tokens is not None:
+            return error.tokens
         return self.snapshot if self.snapshot.calls else ChatTokens(self.estimate)
 
 
@@ -678,7 +684,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                     tokens = tokens.plus(usage.total())
                     break
                 except Exception as error:
-                    tokens = tokens.plus(usage.total())
+                    tokens = tokens.plus(usage.total(error))
                     # LiteLLM reports a stream without a finish frame as a
                     # retryable 503, even after a non-resumable tool delta.
                     if interrupted or getattr(error, "emitted_disqualifying_content", False):
@@ -720,15 +726,41 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                 return
 
 
+@runtime_checkable
+class _ToolChatClient(Protocol):
+    @property
+    def chat(self) -> AsyncChat: ...
+
+
 class Base(_AsyncToolChat):
     _use_openai_clients = True
+    _request_stream_usage = False
+    _require_finish_reason = False
+
+    def _set_stream_usage(self, options: dict[str, Any]) -> None:
+        if self._request_stream_usage:
+            options["stream_options"] = {**(options.get("stream_options") or {}), "include_usage": True}
+
+    async def _stream_chunks(self, response: Any) -> AsyncIterator[Any]:
+        # The compatible client consumes [DONE] itself. At the Volc endpoint
+        # closing the socket without a final choice must not commit partial tools.
+        finished = False
+        async for chunk in response:
+            if self._require_finish_reason and chunk.choices and chunk.choices[0].finish_reason:
+                finished = True
+            yield chunk
+        if self._require_finish_reason and not finished:
+            raise ValueError("Incomplete model stream")
 
     def __init__(self, key: Any, model_name: str, base_url: str | None, **kwargs: Any) -> None:
         if self._use_openai_clients:
             base_url = ensure_api_version(base_url) or None
             timeout = int(os.environ.get("LLM_TIMEOUT_SECONDS", 600))
-            self.client = OpenAI(api_key=key, base_url=base_url, timeout=timeout, max_retries=0)
-            self.async_client = AsyncOpenAI(api_key=key, base_url=base_url, timeout=timeout, max_retries=0)
+            attributed = getattr(self, "_FACTORY_NAME", None) == "aimlapi.com"
+            options = model_client_options(base_url) if attributed and base_url else {}
+            async_options = model_client_options(base_url, asynchronous=True) if attributed and base_url else {}
+            self.client = OpenAI(api_key=key, base_url=base_url, timeout=timeout, max_retries=0, **options)
+            self.async_client = AsyncOpenAI(api_key=key, base_url=base_url, timeout=timeout, max_retries=0, **async_options)
         self.model_name = model_name
         # Configure retry parameters
         self.max_retries = kwargs.get("max_retries", int(os.environ.get("LLM_MAX_RETRIES", 5)))
@@ -768,11 +800,12 @@ class Base(_AsyncToolChat):
             request_kwargs["stop"] = stop
 
         request_kwargs = _chat_template_request_options({**request_kwargs, "chat_template_kwargs": kwargs.get("chat_template_kwargs")})
+        self._set_stream_usage(request_kwargs)
         response = await self.async_client.chat.completions.create(**request_kwargs)
 
         usage = kwargs.get("_usage") or _StreamUsage()
         async with response:
-            async for resp in response:
+            async for resp in self._stream_chunks(response):
                 usage.observe(resp)
                 if not resp.choices:
                     continue
@@ -819,7 +852,7 @@ class Base(_AsyncToolChat):
                 yield total_tokens
                 return
             except Exception as error:
-                total_tokens = total_tokens.plus(usage.total())
+                total_tokens = total_tokens.plus(usage.total(error))
                 failure = self._terminal_error(error) if emitted else await self._exceptions_async(error, attempt)
                 if failure:
                     yield ChatStreamFailure(failure, total_tokens)
@@ -846,17 +879,21 @@ class Base(_AsyncToolChat):
         logging.error("Model request failed code=%s", error_code)
         return msg
 
+    def _tool_client(self) -> _ToolChatClient:
+        return self.async_client
+
     @asynccontextmanager
     async def _tool_response(self, history: list[dict[str, Any]], conf: dict[str, Any], *, stream: bool, allow_tools: bool, chat_template_kwargs: dict[str, Any] | None) -> AsyncIterator[Any]:
         options = _chat_template_request_options({**conf, "chat_template_kwargs": chat_template_kwargs})
         if stream:
             options["stream"] = True
+            self._set_stream_usage(options)
         if allow_tools:
             options.update(tools=self.tools, tool_choice="auto")
-        response = await self.async_client.chat.completions.create(model=self.model_name, messages=history, **options)
+        response = await self._tool_client().chat.completions.create(model=self.model_name, messages=history, **options)
         if stream:
             async with response:
-                yield response
+                yield self._stream_chunks(response) if self._require_finish_reason else response
         else:
             yield response
 
@@ -1098,7 +1135,121 @@ class LocalLLM(Base):
         return self._stream_response("/stream", prompt)
 
 
+def huawei_chat_settings(key: str, model_name: str, base_url: str | None) -> tuple[str, str, str]:
+    key = key.strip()
+    if key.lower().startswith("bearer "):
+        key = key[7:].strip()
+    legacy = model_name.lower() == "deepseek-v3"
+    endpoint = ensure_api_version(base_url or "https://api.modelarts-maas.com", "v1" if legacy else "v2")
+    return key, model_name.lower() if legacy else model_name, endpoint
+
+
+class HuaweiCloudChat(Base):
+    _FACTORY_NAME = "HuaweiCloud"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(*huawei_chat_settings(key, model_name, base_url), **kwargs)
+
+    def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
+        options = super()._clean_conf(gen_conf)
+        # ModelArts uses a native switch even for Qwen, not vLLM's template options.
+        options.pop("extra_body", None)
+        mode = thinking_type_from_config(gen_conf)
+        model = self.model_name.lower()
+        supported = ("deepseek-v4-pro", "deepseek-v4-flash", "deepseek-v3.1", "deepseek-v3.2", "qwen3-235b-a22b", "qwen3-32b", "qwen3-30b-a3b", "glm-5", "kimi-k2.6")
+        if not mode or not any(token in model for token in supported):
+            return options
+        body: dict[str, Any] = {}
+        if mode == "enabled" and ("deepseek-v4-pro" in model or "deepseek-v4-flash" in model):
+            effort = str(gen_conf.get("reasoning_effort") or "high").lower()
+            if effort in {"none", "low", "medium"}:
+                mode = "disabled"
+            else:
+                body["reasoning_effort"] = "max" if effort == "max" else "high"
+        body["thinking"] = {"type": mode}
+        return {**options, "extra_body": body}
+
+
+class QiniuChat(Base):
+    _request_stream_usage = True
+    _FACTORY_NAME = "Qiniu"
+    # Qiniu exposes two different wire formats on the same chat endpoint.
+    _BOOLEAN_THINKING = {
+        "qwen3-next-80b-a3b-thinking",
+        "qwen3-235b-a22b-thinking-2507",
+        "qwen3-max-2026-01-23",
+        "qwen-turbo",
+        "qwen3-32b",
+        "qwen3-30b-a3b",
+        "qwen3-30b-a3b-thinking-2507",
+        "qwen3.5-397b-a17b",
+        "qwen/qwen3.6-plus",
+        "qwen/qwen3.7-max",
+        "qwen/qwen3.6-27b",
+        "qwen3.5-35b-a3b",
+        "qwen3-vl-30b-a3b-thinking",
+    }
+    _TYPED_THINKING = {
+        "deepseek/deepseek-v4-flash",
+        "deepseek/deepseek-v4-pro",
+        "moonshotai/kimi-k2.6",
+        "z-ai/glm-5.1",
+        "z-ai/glm-5",
+        "minimax/minimax-m2.7",
+        "minimax/minimax-m2.5",
+        "minimax/minimax-m2.5-highspeed",
+        "kimi-k2-thinking",
+        "z-ai/glm-4.6",
+        "deepseek/deepseek-v3.2-251201",
+        "deepseek/deepseek-v3.2-exp-thinking",
+        "deepseek/deepseek-v3.1-terminus-thinking",
+        "deepseek-r1-0528",
+        "deepseek-r1",
+        "doubao-seed-1.6-flash",
+        "doubao-seed-1.6",
+        "doubao-seed-2.0-pro",
+        "doubao-seed-2.0-lite",
+        "doubao-seed-2.0-mini",
+        "doubao-seed-2.0-code",
+        "minimax-m1",
+        "glm-4.5",
+        "glm-4.5-air",
+        "tencent/hy3-preview",
+    }
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, base_url or "https://api.qnaigc.com/v1", **kwargs)
+
+    def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
+        options = super()._clean_conf(gen_conf)
+        options.pop("extra_body", None)
+        mode = thinking_type_from_config(gen_conf)
+        if not mode:
+            return options
+        model = self.model_name.lower()
+        effort = str(gen_conf.get("reasoning_effort") or "high").lower()
+        if effort == "none":
+            mode = "disabled"
+        if model in self._BOOLEAN_THINKING:
+            return {**options, "extra_body": {"enable_thinking": mode == "enabled"}}
+        if model in self._TYPED_THINKING:
+            body: dict[str, Any] = {"thinking": {"type": mode}}
+            if mode == "enabled":
+                body["reasoning_effort"] = "high" if effort in {"default", "max"} else effort
+            options["extra_body"] = body
+        return options
+
+
+class JinaChat(Base):
+    _FACTORY_NAME = "Jina"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, base_url or "https://api.jina.ai/v1", **kwargs)
+
+
 class VolcEngineChat(Base):
+    _request_stream_usage = True
+    _require_finish_reason = True
     _FACTORY_NAME = "VolcEngine"
 
     def __init__(self, key: str, model_name: str, base_url: str | None = "https://ark.cn-beijing.volces.com/api/v3", **kwargs: Any) -> None:
@@ -1106,17 +1257,41 @@ class VolcEngineChat(Base):
         ark_api_key, model_name, _payload = decode_volc_key(key, model_name)
         super().__init__(ark_api_key, model_name, base_url, **kwargs)
 
+    def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
+        mode = thinking_type_from_config(gen_conf)
+        if isinstance(gen_conf.get("thinking"), bool):
+            mode = "enabled" if gen_conf["thinking"] else "disabled"
+        options = super()._clean_conf(gen_conf)
+        if mode is None:
+            return options
+        if mode == "enabled":
+            effort = str(gen_conf.get("reasoning_effort") or "medium").lower()
+            if effort in ("none", "minimal"):
+                mode, effort = "disabled", "minimal"
+            elif effort in ("auto", "default"):
+                effort = "medium"
+            elif effort not in ("low", "medium", "high", "xhigh", "max"):
+                raise ValueError("Invalid VolcEngine reasoning effort")
+            options["reasoning_effort"] = effort
+        options["extra_body"] = {"thinking": {"type": mode}}
+        return options
+
 
 class MistralChat(Base):
     _FACTORY_NAME = "Mistral"
 
-    def __init__(self, key, model_name, base_url=None, **kwargs):
-        super().__init__(key, model_name, base_url=base_url, **kwargs)
-
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
         from mistralai.client import MistralClient
 
-        self.client = MistralClient(api_key=key)
-        self.model_name = model_name
+        from core.llm.mistral_auth import mistral_credentials
+
+        key, _ = mistral_credentials(key)
+
+        # The native SDK appends v1 itself. Async tools use the versioned OpenAI-compatible endpoint.
+        endpoint = ensure_api_version(base_url) or "https://api.mistral.ai/v1"
+        super().__init__(key, model_name, base_url=endpoint, **kwargs)
+        self.client.close()
+        self.client = MistralClient(api_key=key, endpoint=strip_trailing_segment(endpoint, "v1"))
 
     def _clean_conf(self, gen_conf):
         for k in list(gen_conf.keys()):
@@ -1136,7 +1311,7 @@ class MistralChat(Base):
                 ans += LENGTH_NOTIFICATION_CN
             else:
                 ans += LENGTH_NOTIFICATION_EN
-        return ans, total_token_count_from_response(response)
+        return ans, chat_tokens_from_response(response)
 
     def chat_streamly(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> Iterator[str | int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
@@ -1144,14 +1319,15 @@ class MistralChat(Base):
             history.insert(0, {"role": "system", "content": system})
         gen_conf = self._clean_conf(gen_conf)
         ans = ""
-        total_tokens = 0
+        usage = _StreamUsage()
         try:
             response = self.client.chat_stream(model=self.model_name, messages=history, **gen_conf, **kwargs)
             for resp in response:
+                usage.observe(resp)
                 if not resp.choices or not resp.choices[0].delta.content:
                     continue
                 ans = resp.choices[0].delta.content
-                total_tokens += 1
+                usage.count_content(resp, ans)
                 if resp.choices[0].finish_reason == "length":
                     if is_chinese(ans):
                         ans += LENGTH_NOTIFICATION_CN
@@ -1162,7 +1338,7 @@ class MistralChat(Base):
         except openai.APIError as e:
             yield ans + "\n**ERROR**: " + str(e)
 
-        yield total_tokens
+        yield usage.total()
 
 
 class LmStudioChat(Base):
@@ -1310,9 +1486,24 @@ class ReplicateChat(Base):
 class SparkChat(Base):
     _FACTORY_NAME = "XunFei Spark"
 
-    def __init__(self, key, model_name, base_url="https://spark-api-open.xf-yun.com/v1", **kwargs):
-        if not base_url:
-            base_url = "https://spark-api-open.xf-yun.com/v1"
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        if key.lstrip().startswith("{"):
+            try:
+                payload = json.loads(key)
+            except ValueError:
+                raise ValueError("Invalid Spark credential bundle") from None
+            key = payload.get("spark_api_password") if isinstance(payload, dict) else None
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("Spark requires an API password")
+        key = key.strip()
+        default = "https://spark-api-open.xf-yun.com/v1"
+        base_url = (base_url or default).rstrip("/")
+        self._use_x2_for_tools = model_name == "spark-x" and base_url == default
+        if model_name == "spark-x":
+            if base_url == default:
+                base_url = "https://spark-api-open.xf-yun.com/v2"
+            super().__init__(key, model_name, base_url, **kwargs)
+            return
         model2version = {
             "Spark-Max": "generalv3.5",
             "Spark-Max-32K": "max-32k",
@@ -1328,6 +1519,13 @@ class SparkChat(Base):
         else:
             model_version = model_name
         super().__init__(key, model_version, base_url, **kwargs)
+
+    def _tool_client(self) -> AsyncOpenAI:
+        # X1.5 and X2 share the same model name. Keep explicitly configured
+        # endpoints and non-tool calls on the exact transport the user selected.
+        if self._use_x2_for_tools:
+            return self.async_client.with_options(base_url="https://spark-api-open.xf-yun.com/x2")
+        return self.async_client
 
 
 class GoogleChat(Base):
@@ -1658,6 +1856,21 @@ class AstraflowCNChat(Base):
         super().__init__(key, model_name, base_url, **kwargs)
 
 
+class GreenPTChat(Base):
+    _FACTORY_NAME = "GreenPT"
+    _require_finish_reason = True
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, base_url=greenpt_endpoint(base_url), **kwargs)
+
+
+class AIMLAPIChat(Base):
+    _FACTORY_NAME = "aimlapi.com"
+
+    def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        super().__init__(key, model_name, base_url=aimlapi_endpoint(base_url), **kwargs)
+
+
 class FuturMixChat(Base):
     _FACTORY_NAME = "FuturMix"
 
@@ -1697,6 +1910,8 @@ class LiteLLMBase(_AsyncToolChat):
         "CometAPI",
         "SILICONFLOW",
         "OpenRouter",
+        "OrcaRouter",
+        "TokenHub",
         "StepFun",
         "PPIO",
         "PerfXCloud",
@@ -1754,6 +1969,15 @@ class LiteLLMBase(_AsyncToolChat):
             self.api_key, self.group_id = decode_minimax_key(key)
             self.base_url = base_url or FACTORY_DEFAULT_BASE_URL[self.provider]
 
+    def _terminal_error(self, e: Exception, error_code: str | None = None) -> str:
+        if self.provider == SupportedLiteLLMProvider.Nvidia and not isinstance(e, TaskCanceledException):
+            detail = str(e).lower()
+            if "function" in detail and "not found for account" in detail:
+                return super()._terminal_error(
+                    ValueError("NVIDIA endpoint is unavailable or deprecated. Refresh the provider model list and select an active Free Endpoint."), LLMErrorCode.ERROR_MODEL
+                )
+        return super()._terminal_error(e, error_code)
+
     def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
         gen_conf, _ = _apply_model_family_policies(
             self.model_name,
@@ -1785,7 +2009,8 @@ class LiteLLMBase(_AsyncToolChat):
                 async def apply_query(request: httpx2.Request) -> None:
                     request.url = request.url.copy_merge_params(query)
 
-                http_client = httpx2.AsyncClient(event_hooks={"request": [apply_query]})
+                http_client = MiniMaxClient(event_hooks={"request": [apply_query]})
+                stack.enter_context(http_client.provider_errors())
                 client = AsyncOpenAI(api_key=self.api_key, base_url=options["api_base"], http_client=http_client, timeout=self.timeout, max_retries=0)
                 options["client"] = await stack.enter_async_context(client)
 
@@ -1891,7 +2116,7 @@ class LiteLLMBase(_AsyncToolChat):
                 yield total_tokens.plus(usage.total())
                 return
             except Exception as error:
-                total_tokens = total_tokens.plus(usage.total())
+                total_tokens = total_tokens.plus(usage.total(error))
                 failure = self._terminal_error(error) if emitted else await self._exceptions_async(error, attempt)
                 if failure:
                     yield ChatStreamFailure(failure, total_tokens)
@@ -1901,6 +2126,12 @@ class LiteLLMBase(_AsyncToolChat):
     @asynccontextmanager
     async def _tool_response(self, history: list[dict[str, Any]], conf: dict[str, Any], *, stream: bool, allow_tools: bool, chat_template_kwargs: dict[str, Any] | None) -> AsyncIterator[Any]:
         options = self._construct_completion_args(history=history, stream=stream, tools=allow_tools, **{**conf, "chat_template_kwargs": chat_template_kwargs})
+        if stream and self.provider == SupportedLiteLLMProvider.Cohere and not self.model_name.startswith("cohere_chat/v1/"):
+            from core.llm.cohere_tools import stream_tools
+
+            async with stream_tools(options, self.timeout) as response:
+                yield response
+            return
         async with self._completion(options) as response:
             yield response
 
@@ -1931,7 +2162,21 @@ class LiteLLMBase(_AsyncToolChat):
             if self.provider in {SupportedLiteLLMProvider.Tongyi_Qianwen, SupportedLiteLLMProvider.Dashscope}:
                 choice = _aliyun_tool_choice(self.model_name, history, kwargs.get("tool_choice"))
             completion_args.update(tools=self.tools, tool_choice=choice)
-        if self.provider in FACTORY_DEFAULT_BASE_URL:
+        # Native LiteLLM integrations do not need a default override. Never
+        # discard a selected instance's endpoint when replaying its tool turn.
+        if self.provider in FACTORY_DEFAULT_BASE_URL or (
+            self.base_url
+            and self.provider
+            in {
+                SupportedLiteLLMProvider.DeepInfra,
+                SupportedLiteLLMProvider.Groq,
+                SupportedLiteLLMProvider.Nvidia,
+                SupportedLiteLLMProvider.TogetherAI,
+                SupportedLiteLLMProvider.xAI,
+                SupportedLiteLLMProvider.Cohere,
+                SupportedLiteLLMProvider.Gemini,
+            }
+        ):
             completion_args.update({"api_base": self.base_url})
         elif self.provider == SupportedLiteLLMProvider.Bedrock:
             import boto3

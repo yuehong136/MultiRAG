@@ -33,6 +33,10 @@ func NewModelFactory() *ModelFactory {
 func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string]string, urlSuffix URLSuffix) (ModelDriver, error) {
 	providerLower := strings.ToLower(providerName)
 	switch providerLower {
+	case "greenpt":
+		return NewGreenPTModel(baseURL, urlSuffix), nil
+	case AIMLAPIProvider:
+		return NewAIMLAPIModel(baseURL, urlSuffix), nil
 	case "xiaomi":
 		return NewXiaomiModel(baseURL, urlSuffix), nil
 	case "funasr":
@@ -103,6 +107,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewNovitaModel(baseURL, urlSuffix), nil
 	case "longcat":
 		return NewLongCatModel(baseURL, urlSuffix), nil
+	case "mistral ocr", "mistral_ocr":
+		return NewMistralOCRModel(baseURL, urlSuffix), nil
 	case "mistral":
 		return NewMistralModel(baseURL, urlSuffix), nil
 	case "jina":
@@ -142,7 +148,7 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 	case "openai":
 		return NewOpenAIModel(baseURL, urlSuffix), nil
 	case "openai-api-compatible":
-		return NewOpenAIEmbeddingDriver(baseURL, urlSuffix), nil
+		return NewOpenAIAPICompatibleModel(baseURL, urlSuffix), nil
 	case "gemini":
 		return NewGoogleModel(baseURL, urlSuffix), nil
 	case "zhipu-ai":

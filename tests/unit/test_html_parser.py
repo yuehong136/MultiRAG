@@ -39,3 +39,17 @@ def test_split_keeps_neighboring_blocks_and_tables(monkeypatch: pytest.MonkeyPat
 def test_invalid_chunk_budget_cannot_loop(budget: int) -> None:
     with pytest.raises(ValueError, match="positive"):
         HtmlParser.chunk_block(["text"], budget)
+
+
+@pytest.mark.parametrize("preamble", ["Preamble", "<span>Preamble</span>"])
+def test_preamble_between_and_tail_are_kept_once(preamble: str) -> None:
+    text = "\n".join(HtmlParser.parser_txt(f"<body>{preamble}<h1>Title</h1>between<p>Body</p>tail</body>", chunk_token_num=512))
+    markers = ["Preamble", "# Title", "between", "Body", "tail"]
+    assert all(text.count(marker) == 1 for marker in markers)
+    assert [text.index(marker) for marker in markers] == sorted(text.index(marker) for marker in markers)
+
+
+def test_html_ignores_head_and_invisible_text_in_body_order() -> None:
+    raw = b"<!doctype html><html><head><title>secret</title></head><body>Intro<h1>Heading</h1>Middle<div>Body<noscript>Fallback</noscript><script>evil()</script><style>css</style></div>Tail</body></html>"
+    chunks = HtmlParser()("doc.html", raw)
+    assert "".join("".join(chunks).split()) == "Intro#HeadingMiddleBodyTail"

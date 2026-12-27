@@ -17,6 +17,7 @@
 package file
 
 import (
+	"context"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	coresvc "multirag/internal/service"
@@ -56,8 +57,8 @@ type ListFilesResponse struct {
 }
 
 // GetRootFolder gets or creates root folder for tenant
-func (s *FileService) GetRootFolder(tenantID string) (map[string]interface{}, error) {
-	file, err := s.fileDAO.GetRootFolder(tenantID)
+func (s *FileService) GetRootFolder(ctx context.Context, tenantID string) (map[string]interface{}, error) {
+	file, err := s.fileDAO.GetRootFolder(ctx, dao.DB, tenantID)
 	if err != nil {
 		return nil, err
 	}

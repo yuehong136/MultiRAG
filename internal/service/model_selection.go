@@ -109,7 +109,7 @@ func (m *ModelProviderService) listModelInventory(ctx context.Context, user, mod
 		}
 		rows = append(rows, map[string]any{"id": b.ID, "model_id": b.ID, "provider_name": b.Provider, "llm_factory": b.Provider, "model_name": b.Name, "llm_name": b.Name, "model_type": modelTypesForAPI([]string{b.Type}), "model_types": []string{b.Type}})
 	}
-	providers, err := m.modelProviderDAO.GetByTenantIDWithContext(ctx, tenant)
+	providers, err := m.modelProviderDAO.GetByTenantID(ctx, dao.DB, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +120,7 @@ func (m *ModelProviderService) listModelInventory(ctx context.Context, user, mod
 		byProvider[p.ID] = p
 	}
 	activeOnly = activeOnly || shared
-	instances, err := m.modelInstanceDAO.GetByProviderIDsWithContext(ctx, ids, activeOnly)
+	instances, err := m.modelInstanceDAO.GetByProviderIDs(ctx, dao.DB, ids, activeOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +128,7 @@ func (m *ModelProviderService) listModelInventory(ctx context.Context, user, mod
 	for _, instance := range instances {
 		instanceIDs = append(instanceIDs, instance.ID)
 	}
-	overrides, err := m.modelDAO.GetModelsByProviderIDsAndInstanceIDsWithContext(ctx, ids, instanceIDs)
+	overrides, err := m.modelDAO.GetModelsByProviderIDsAndInstanceIDs(ctx, dao.DB, ids, instanceIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +251,7 @@ func (s *TenantService) ListTenantDefaultModelsWithContext(ctx context.Context, 
 	if err := s.tenantModels().repairMissingModelTypes(dao.DB.WithContext(ctx), tenantID, "", ""); err != nil {
 		return nil, err
 	}
-	legacy, err := s.ListTenantDefaultModels(user)
+	legacy, err := s.ListTenantDefaultModels(ctx, user)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +272,7 @@ func (s *TenantService) ListTenantDefaultModelsWithContext(ctx context.Context, 
 		}
 		item := ModelItem{ModelID: (*ModelReference)(id), ModelType: responseKind}
 		if modelsPackage.IsRegisteredModelID(*id) {
-			stored, instance, provider, err := getModelInstanceAndProviderByID(dao.DB.WithContext(ctx), tenantID, *id, entity.ModelTypeFromString(kind))
+			stored, instance, provider, err := getModelInstanceAndProviderByID(ctx, dao.DB, tenantID, *id, entity.ModelTypeFromString(kind))
 			if err == nil {
 				item.ModelProvider = &provider.ProviderName
 				item.ModelInstance = &instance.InstanceName

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"multirag/internal/dao"
 	"regexp"
 	"sort"
 	"strconv"
@@ -55,12 +56,12 @@ func (s *DatasetService) CheckEmbedding(ctx context.Context, userID, datasetID s
 	if err != nil {
 		return nil, common.CodeDataError, err
 	}
-	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeForbidden, coresvc.ErrDatasetAccessDenied
 	}
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("Database operation failed")
+		return nil, common.CodeServerError, errors.New("database operation failed")
 	}
 	if req == nil || strings.TrimSpace(req.EmbeddingID) == "" {
 		return nil, common.CodeDataError, errors.New("`embd_id` is required.")
@@ -76,7 +77,7 @@ func (s *DatasetService) CheckEmbedding(ctx context.Context, userID, datasetID s
 	if store == nil {
 		return nil, common.CodeServerError, errors.New("Document engine is not initialized")
 	}
-	embeddingModel, err := coresvc.NewModelProviderService().GetEmbeddingModelWithContext(ctx, kb.TenantID, embeddingID)
+	embeddingModel, err := coresvc.NewModelProviderService().GetEmbeddingModel(ctx, kb.TenantID, embeddingID)
 	if err != nil {
 		return nil, common.CodeDataError, errors.New("Embedding model is unavailable")
 	}
@@ -109,7 +110,7 @@ func (s *DatasetService) CheckEmbedding(ctx context.Context, userID, datasetID s
 		if ctx.Err() != nil {
 			return nil, common.CodeServerError, errors.New("Embedding check canceled")
 		}
-		vectors, err := datasetEncodeEmbedding(embeddingModel, []string{title, textInput})
+		vectors, err := datasetEncodeEmbedding(ctx, embeddingModel, []string{title, textInput})
 		if err != nil || !validDatasetVector(vectors[0]) || !validDatasetVector(vectors[1]) {
 			return nil, common.CodeDataError, errors.New("Embedding failure. Invalid embedding response")
 		}
@@ -327,8 +328,8 @@ func datasetCleanEmbeddingText(s string) string {
 	return strings.TrimSpace(datasetTableTags.ReplaceAllString(s, " "))
 }
 
-func datasetEncodeEmbedding(embeddingModel *models.EmbeddingModel, texts []string) ([][]float64, error) {
-	data, err := embeddingModel.Embed(texts)
+func datasetEncodeEmbedding(ctx context.Context, embeddingModel *models.EmbeddingModel, texts []string) ([][]float64, error) {
+	data, err := embeddingModel.Embed(ctx, texts)
 	if err != nil {
 		return nil, err
 	}

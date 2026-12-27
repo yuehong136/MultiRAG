@@ -8,6 +8,7 @@ import (
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+	"gorm.io/gorm"
 
 	"multirag/internal/tokenizer"
 )
@@ -22,7 +23,7 @@ func TestLLMContextWindowAfterHistoryAndAttachments(t *testing.T) {
 	msgs := buildMessagesWithImages("rules", original, []string{image})
 	msgs = append(msgs[:1:1], schema.Message{Role: schema.Assistant, Content: "old answer"}, msgs[1])
 	calls := 0
-	ctx := WithModelResolver(t.Context(), func(_ context.Context, id string) (model.ToolCallingChatModel, error) {
+	ctx := WithModelResolver(t.Context(), func(_ context.Context, _ *gorm.DB, id string) (model.ToolCallingChatModel, error) {
 		if id != "budget-model" {
 			t.Fatalf("unexpected resolved model %q", id)
 		}
@@ -42,7 +43,7 @@ func TestLLMContextWindowAfterHistoryAndAttachments(t *testing.T) {
 		}}}, nil
 	})
 	limit := 2
-	if _, err := (&einoChatInvoker{}).Invoke(ctx, ChatInvokeRequest{ModelName: "budget-model", Messages: msgs, MaxTokens: &limit}); err != nil || calls != 1 || msgs[2].UserInputMultiContent[0].Text != original {
+	if _, err := (&einoChatInvoker{}).Invoke(ctx, nil, ChatInvokeRequest{ModelName: "budget-model", Messages: msgs, MaxTokens: &limit}); err != nil || calls != 1 || msgs[2].UserInputMultiContent[0].Text != original {
 		t.Fatal(err, calls)
 	}
 	if _, err := fitLLMMessages([]schema.Message{{Role: schema.User}}, 0); err == nil {
@@ -51,12 +52,12 @@ func TestLLMContextWindowAfterHistoryAndAttachments(t *testing.T) {
 }
 
 func TestLLMRejectsBlankModelBeforeResolution(t *testing.T) {
-	ctx := WithModelResolver(t.Context(), func(context.Context, string) (model.ToolCallingChatModel, error) {
+	ctx := WithModelResolver(t.Context(), func(context.Context, *gorm.DB, string) (model.ToolCallingChatModel, error) {
 		t.Fatal("a blank model must never reach the tenant resolver")
 		return nil, nil
 	})
 	for _, id := range []string{"", "  \t"} {
-		_, err := (&einoChatInvoker{}).Invoke(ctx, ChatInvokeRequest{
+		_, err := (&einoChatInvoker{}).Invoke(ctx, nil, ChatInvokeRequest{
 			ModelName: id,
 			Messages:  []schema.Message{{Role: schema.User, Content: "hello"}},
 		})

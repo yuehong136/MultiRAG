@@ -47,6 +47,7 @@ from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string
 from core.prompts.generator import gen_json, message_fit_in
 
+from ._common import bounded_map, knowledge_compile_gen_conf
 from ._common import (
     build_chunk_batches as _build_chunk_batches,
 )
@@ -347,7 +348,7 @@ def _wiki_type_rules(fields: list) -> str:
         rule = rule.strip() if isinstance(rule, str) else ""
         lines.append(f"type: {typ}")
         if description:
-            lines.append(f"  - discription: {description}")
+            lines.append(f"  - description: {description}")
         if rule:
             lines.append(f"  - rule: {rule}")
     return "\n".join(lines)
@@ -713,8 +714,8 @@ async def _wiki_load_resume_map(
         )
         field_map = store.get_fields(res, select_fields)
     except Exception:
-        logging.exception("wiki_map: failed to query resume map; will re-extract all chunks")
-        return {}
+        logging.exception("wiki_map: failed to query resume map")
+        raise
 
     seen: dict[str, str] = {}
     for row in field_map.values():
@@ -773,7 +774,7 @@ async def _wiki_delete_map_rows(
             len(chunk_ids),
             doc_id,
         )
-        return 0
+        raise
     return len(chunk_ids)
 
 
@@ -814,6 +815,7 @@ async def _wiki_persist_extracts(
         await thread_pool_exec(store.insert, docs, index, kb_id)
     except Exception:
         logging.exception("wiki_map: failed to persist %d resume docs", len(docs))
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -847,15 +849,15 @@ async def _wiki_extract_one_batch(
     )
     try:
         res = await asyncio.wait_for(
-            gen_json(WIKI_MAP_SYSTEM, user_prompt, chat_mdl, gen_conf={"temperature": 0.1}),
+            gen_json(WIKI_MAP_SYSTEM, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1})),
             timeout=llm_timeout,
         )
     except TimeoutError:
         logging.warning("wiki_map: batch extraction timed out after %ds (%d chunks)", llm_timeout, len(packed))
-        return _wiki_empty_extract()
+        raise
     except Exception:
         logging.exception("wiki_map: batch extraction failed (%d chunks)", len(packed))
-        return _wiki_empty_extract()
+        raise
     _ = language  # reserved for future localization
     return _wiki_unwrap_extract(res)
 
@@ -1086,12 +1088,11 @@ async def wiki_map_from_chunks(
         batch_size_cap=batch_size_cap,
         window_fraction=window_fraction,
     )
-    if not packed_batches:
-        return _wiki_empty_extract()
 
+    # Include resume statistics even when no work remains, e.g. after a
+    # deletion-only change or when every chunk was already cached.
     async def _process_one(batch: list[dict], bi: int, total: int) -> dict:
-        # ``_run_chunked_pipeline`` already wraps each task in the engine's
-        # semaphore, so pass ``semaphore=None`` here to avoid nesting.
+        # The batch runner owns the worker limit.
         return await _wiki_process_batch(
             packed=batch,
             batch_idx=bi,
@@ -1196,7 +1197,7 @@ async def _wiki_load_all_map_extracts(tenant_id: str, kb_id: str) -> dict:
                 [],
                 condition,
                 [],
-                OrderByExpr(),
+                OrderByExpr().asc("doc_id").asc("id"),
                 offset,
                 PAGE_SIZE,
                 index,
@@ -1205,7 +1206,7 @@ async def _wiki_load_all_map_extracts(tenant_id: str, kb_id: str) -> dict:
             field_map = store.get_fields(res, select_fields)
         except Exception:
             logging.exception("wiki_reduce: failed to page wiki_map_extract rows")
-            break
+            raise
 
         if not field_map:
             break
@@ -1404,6 +1405,7 @@ async def _wiki_persist_reduce(
         await thread_pool_exec(store.insert, [doc], index, kb_id)
     except Exception:
         logging.exception("wiki_reduce: failed to persist result row")
+        raise
 
 
 # --- public entry ----------------------------------------------------------
@@ -1609,11 +1611,12 @@ WIKI_PLAN_COMPILE_KWD = "artifact_compilation_plan"
 WIKI_PAGE_COMPILE_KWD = "artifact_page"
 DEFAULT_WIKI_PLAN_UPDATE_THRESHOLD = 0.95
 DEFAULT_WIKI_PLAN_MAYBE_THRESHOLD = 0.60
-DEFAULT_WIKI_PLAN_TIMEOUT = 600  # ~10 min — the planning call emits one big
-# JSON plan and reasoning models can spend a
-# long time thinking before emitting tokens.
-# Override via the ``llm_timeout`` arg to
-# ``wiki_plan_from_reduction``.
+DEFAULT_WIKI_PLAN_TIMEOUT = 600
+_PLAN_BATCH_SIZE = 40
+_PLAN_CONCURRENCY = 4
+_PLAN_MAX_OUTPUT = 4096
+_PLAN_PAGE_TOKENS = 48
+_PLAN_RESERVE = 256
 DEFAULT_WIKI_PLAN_RECONCILE_BATCH = 50
 
 
@@ -1714,6 +1717,7 @@ Examples of BAD slugs (do NOT produce):
 - entity_names must match the names in the entities / concepts lists above.
 - Target approximately {target_page_count} total pages (feel free to deviate
   by ±50% if the KB content warrants it).
+- Return no more than {max_page_count} page objects. This is a hard limit.
 - Return ONLY the JSON object.
 """
 
@@ -1889,7 +1893,7 @@ async def _wiki_resolve_maybe_items(
 
         try:
             res = await asyncio.wait_for(
-                gen_json(WIKI_PLAN_RECONCILE_SYSTEM, user_prompt, chat_mdl, gen_conf={"temperature": 0.0}),
+                gen_json(WIKI_PLAN_RECONCILE_SYSTEM, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.0})),
                 timeout=llm_timeout,
             )
         except TimeoutError:
@@ -1923,6 +1927,26 @@ async def _wiki_resolve_maybe_items(
             reconciliation[name]["action"] = "UPDATE" if verdict else "CREATE"
 
 
+def _wiki_checked_pages(pages: Any, reconciliation: dict[str, dict]) -> list[dict]:
+    """Accept only complete pages and updates backed by an approved match."""
+    if not isinstance(pages, list):
+        return []
+    updates = {r["page_slug"] for r in reconciliation.values() if isinstance(r, dict) and r.get("action") == "UPDATE" and isinstance(r.get("page_slug"), str)}
+    accepted: dict[str, dict] = {}
+    for page in pages:
+        if not isinstance(page, dict) or page.get("action") not in ("CREATE", "UPDATE"):
+            continue
+        slug = page.get("slug")
+        if not isinstance(slug, str) or not re.fullmatch(r"(?:entity|concept|topic)/[a-z0-9]+(?:-[a-z0-9]+)*", slug):
+            continue
+        if page.get("page_type") != slug.partition("/")[0] or (page["action"] == "UPDATE" and slug not in updates):
+            continue
+        if any(not isinstance(page.get(field), str) or not page[field].strip() for field in ("title", "topic")):
+            continue
+        accepted.setdefault(slug, page)
+    return list(accepted.values())
+
+
 async def _wiki_planning_call(
     canonical_entities: list[dict],
     canonical_concepts: list[dict],
@@ -1934,67 +1958,50 @@ async def _wiki_planning_call(
     target_page_count: int,
     llm_timeout: int,
 ) -> dict:
-    """Single LLM call → Compilation Plan JSON."""
-    # Sort by mention count descending so the planner sees the most important
-    # items first; cap to keep the prompt size reasonable.
-    sorted_entities = sorted(
-        canonical_entities,
-        key=lambda x: x.get("mention_count", 0),
-        reverse=True,
-    )
-    sorted_concepts = sorted(
-        canonical_concepts,
-        key=lambda x: x.get("mention_count", 0),
-        reverse=True,
-    )
+    """Plan every item once in bounded batches and merge in input order."""
+    items = [("name", entity) for entity in sorted(canonical_entities, key=lambda x: x.get("mention_count", 0), reverse=True)]
+    items.extend(("term", concept) for concept in sorted(canonical_concepts, key=lambda x: x.get("mention_count", 0), reverse=True))
+    if not items:
+        return {"pages": [], "estimated_page_count": 0, "compilation_notes": "no canonical items"}
+    context = int(getattr(chat_mdl, "max_length", None) or 8192)
+    output_tokens = min(_PLAN_MAX_OUTPUT, max(1024, int(context * 0.4)))
+    capacity = max(1, (output_tokens - _PLAN_RESERVE) // _PLAN_PAGE_TOKENS)
+    topics = "\n".join(f"  - {t.strip()}" for t in raw_topics[:200] if isinstance(t, str) and t.strip()) or "  (none)"
 
-    entities_summary = "\n".join(_wiki_format_entity_for_plan(e, reconciliation) for e in sorted_entities[:200]) or "  (none)"
-    concepts_summary = "\n".join(_wiki_format_concept_for_plan(c, reconciliation) for c in sorted_concepts[:200]) or "  (none)"
-    topics_summary = "\n".join(f"  - {t.strip()}" for t in raw_topics[:200] if isinstance(t, str) and t.strip()) or "  (none)"
-
-    kb_lines: list[str] = []
-    for name, rec in reconciliation.items():
-        if rec.get("action") == "UPDATE" and rec.get("page_slug"):
-            kb_lines.append(f"  - UPDATE: {name} → {rec['page_slug']} (sim={rec.get('similarity', 0.0):.2f})")
-    kb_reconciliation = "\n".join(kb_lines) if kb_lines else "  (all items are new)"
-
-    user_prompt = WIKI_PLAN_USER_TEMPLATE.format(
-        kb_name=kb_name or "(unspecified)",
-        kb_description=kb_description or "(no description)",
-        entities_summary=entities_summary,
-        concepts_summary=concepts_summary,
-        topics_summary=topics_summary,
-        kb_reconciliation=kb_reconciliation,
-        target_page_count=target_page_count,
-    )
-
-    try:
-        res = await asyncio.wait_for(
-            gen_json(WIKI_PLAN_PLANNING_SYSTEM, user_prompt, chat_mdl, gen_conf={"temperature": 0.1}),
-            timeout=llm_timeout,
+    async def plan_batch(batch: list[tuple[str, dict]]) -> dict:
+        target = max(1, round(target_page_count * len(batch) / len(items)))
+        limit = min(capacity, max(target + 8, target * 2))
+        matches = {name: reconciliation[name] for field, item in batch if isinstance(name := item.get(field), str) and name in reconciliation}
+        updates = [f"  - UPDATE: {name} → {rec['page_slug']} (sim={rec.get('similarity', 0.0):.2f})" for name, rec in matches.items() if rec.get("action") == "UPDATE" and rec.get("page_slug")]
+        prompt = WIKI_PLAN_USER_TEMPLATE.format(
+            kb_name=kb_name or "(unspecified)",
+            kb_description=kb_description or "(no description)",
+            entities_summary="\n".join(_wiki_format_entity_for_plan(item, matches) for field, item in batch if field == "name") or "  (none)",
+            concepts_summary="\n".join(_wiki_format_concept_for_plan(item, matches) for field, item in batch if field == "term") or "  (none)",
+            topics_summary=topics,
+            kb_reconciliation="\n".join(updates) or "  (all items are new)",
+            target_page_count=target,
+            max_page_count=limit,
         )
-    except TimeoutError:
-        logging.warning("wiki_plan: planning LLM call timed out after %ds", llm_timeout)
-        return {"pages": [], "estimated_page_count": 0, "compilation_notes": "planning timeout"}
-    except Exception:
-        logging.exception("wiki_plan: planning LLM call failed")
-        return {"pages": [], "estimated_page_count": 0, "compilation_notes": "planning failed"}
+        options = knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1, "max_tokens": output_tokens})
+        result = await asyncio.wait_for(gen_json(WIKI_PLAN_PLANNING_SYSTEM, prompt, chat_mdl, gen_conf=options), timeout=llm_timeout)
+        pages = _wiki_checked_pages(result.get("pages") if isinstance(result, dict) else None, matches)[:limit]
+        if not pages:
+            raise ValueError("Wiki planner returned no valid pages for a batch")
+        return {"pages": pages, "compilation_notes": result.get("compilation_notes", "")}
 
-    if not isinstance(res, dict):
-        return {"pages": [], "estimated_page_count": 0, "compilation_notes": "planner returned non-object"}
-    if "pages" not in res or not isinstance(res.get("pages"), list):
-        res["pages"] = []
-    for page in res["pages"]:
-        if not isinstance(page, dict):
-            continue
-        topic = page.get("topic")
-        if not isinstance(topic, str) or not topic.strip():
-            fallback = page.get("title") or page.get("slug") or page.get("page_type") or "General"
-            page["topic"] = str(fallback).strip() or "General"
-    if "estimated_page_count" not in res:
-        res["estimated_page_count"] = len(res["pages"])
-    res.setdefault("compilation_notes", "")
-    return res
+    batches = [items[i : i + _PLAN_BATCH_SIZE] for i in range(0, len(items), _PLAN_BATCH_SIZE)]
+    plans = await bounded_map(batches, _PLAN_CONCURRENCY, plan_batch)
+    merged: dict[str, dict] = {}
+    for plan in plans:
+        for page in plan["pages"]:
+            merged.setdefault(page["slug"], page)
+    return {
+        "pages": list(merged.values()),
+        "estimated_page_count": len(merged),
+        "compilation_notes": plans[0]["compilation_notes"] if len(plans) == 1 else "planned in batches",
+        "_batch_size": _PLAN_BATCH_SIZE,
+    }
 
 
 # --- ES I/O ---------------------------------------------------------------
@@ -2099,10 +2106,18 @@ async def _wiki_load_plan_resume(
         return None
     if not isinstance(cached, dict):
         return None
+    # An older single-call plan may have silently dropped everything past
+    # its item cutoff. Replan it once rather than treating it as complete.
+    matches = cached.get("_reconciliation", {})
+    if not isinstance(matches, dict):
+        return None
+    pages = _wiki_checked_pages(cached.get("pages"), matches)
+    count = len(cached.get("_entities") or []) + len(cached.get("_concepts") or [])
+    if not pages or pages != cached.get("pages") or (count > _PLAN_BATCH_SIZE and cached.get("_batch_size") != _PLAN_BATCH_SIZE):
+        return None
+    cached["estimated_page_count"] = len(pages)
     stored_hash = row.get("input_hash_kwd")
-    if not isinstance(stored_hash, str):
-        stored_hash = ""
-    return cached, stored_hash
+    return cached, stored_hash if isinstance(stored_hash, str) else ""
 
 
 async def _wiki_persist_plan(
@@ -2145,6 +2160,7 @@ async def _wiki_persist_plan(
         await thread_pool_exec(store.insert, [doc], index, kb_id)
     except Exception:
         logging.exception("wiki_plan: failed to persist plan row")
+        raise
 
 
 # --- public entry ---------------------------------------------------------
@@ -2719,8 +2735,10 @@ async def _wiki_load_chunks_by_id(
                 logging.exception("wiki_refine: per-id get failed for %s", cid)
                 return cid, None
 
-        # Run the per-id gets concurrently to keep latency reasonable.
-        results = await asyncio.gather(*[thread_pool_exec(_get_one, cid) for cid in missing], return_exceptions=False)
+        async def fetch(cid: str) -> tuple[str, dict | None]:
+            return await thread_pool_exec(_get_one, cid)
+
+        results = await bounded_map(missing, 6, fetch)
 
         recovered = 0
         for cid, doc in results:
@@ -2828,7 +2846,7 @@ def _wiki_artifact_slug(href: str, kb_id: str) -> str | None:
         return None
 
 
-def _wiki_transform_links(content_md: str, kb_id: str, page_titles: dict[str, str] | None = None) -> tuple[str, list[str]]:
+def _wiki_transform_links(content_md: str, kb_id: str, page_titles: dict[str, str] | None = None, *, valid_slugs: set[str] | None = None) -> tuple[str, list[str]]:
     """Render readable same-KB links and return their unique slugs in document order."""
     titles = page_titles or {}
     links: dict[str, None] = {}
@@ -2846,6 +2864,8 @@ def _wiki_transform_links(content_md: str, kb_id: str, page_titles: dict[str, st
             title = titles.get(slug, "").strip() or tail.replace("-", " ").replace("_", " ").strip().title()
             # A plan title is plain text, never new Markdown syntax.
             label = re.sub(r"([\\\[\]*_`<>])", r"\\\1", " ".join(title.split()) or label)
+        if valid_slugs is not None and slug not in valid_slugs:
+            return label
         links[slug] = None
         return f"[{label}](artifact/{kb_id}/{slug})"
 
@@ -3007,7 +3027,7 @@ async def _wiki_chat_text(
         logging.exception("wiki_refine: message_fit_in failed; sending untrimmed")
     try:
         raw = await asyncio.wait_for(
-            chat_mdl.async_chat(msg[0]["content"], msg[1:], {"temperature": temperature}),
+            chat_mdl.async_chat(msg[0]["content"], msg[1:], knowledge_compile_gen_conf(chat_mdl, {"temperature": temperature})),
             timeout=llm_timeout,
         )
     except TimeoutError:
@@ -3163,6 +3183,8 @@ async def _wiki_persist_draft(
         "doc_id": str(kb_id),
         "compile_kwd": WIKI_DRAFT_COMPILE_KWD,
         "artifact_slug_kwd": slug,
+        "source_doc_ids": page.get("source_doc_ids", []),
+        "source_chunk_ids": page.get("source_chunk_ids", []),
         "source_id": [str(kb_id)],
         "input_hash_kwd": plan_input_hash,
         "content_with_weight": content_with_weight,
@@ -3181,6 +3203,7 @@ async def _wiki_persist_draft(
         await thread_pool_exec(store.insert, [row], index, kb_id)
     except Exception:
         logging.exception("wiki_refine: failed to persist draft slug=%s", slug)
+        raise
 
 
 async def _wiki_load_refine_resume(
@@ -3264,8 +3287,8 @@ async def wiki_refine_from_plan(
     """Phase 4 (REFINE) — KB-scoped.
 
     Reads the cached ``wiki_compilation_plan`` for this KB and writes one
-    wiki page per planned entry. Writers run in parallel under
-    ``asyncio.Semaphore(max_workers)``. UPDATE pages are LLM-merged against
+    wiki page per planned entry using a bounded number of workers.
+    UPDATE pages are LLM-merged against
     their existing content (sanity-checked at ``merge_shrink_threshold``).
     Each finished page is persisted as a searchable ``wiki_page`` row in ES,
     plus a non-searchable ``wiki_page_draft`` row for resume.
@@ -3399,6 +3422,7 @@ async def wiki_refine_from_plan(
                 kb_id,
             )
 
+    valid_slugs = set(all_plan_slugs)
     pending = [p for p in pages_spec if p.get("slug") not in cached]
     total = max(1, len(pending))
 
@@ -3408,161 +3432,126 @@ async def wiki_refine_from_plan(
         except Exception:
             pass
 
-    semaphore = asyncio.Semaphore(max_workers) if max_workers and max_workers > 0 else None
     completed = 0
-    completed_lock = asyncio.Lock()
 
-    async def _write_one(plan_item: dict) -> dict | None:
+    async def _write_one(plan_item: dict) -> dict:
         nonlocal completed
         slug = plan_item.get("slug") or ""
         action = (plan_item.get("action") or "CREATE").upper()
         title = plan_item.get("title") or slug
         page_type = plan_item.get("page_type") or "concept"
+        evidence = _wiki_assemble_evidence(
+            plan_item,
+            all_claims,
+            entity_by_name=entity_by_name,
+            concept_by_term=concept_by_term,
+        )
+        source_chunk_ids = _wiki_collect_evidence_chunk_ids(evidence)
+        source_context = await _wiki_build_source_context(
+            evidence,
+            tenant_id,
+            kb_id,
+            budget=source_budget_chars,
+        )
 
-        async def _run() -> dict | None:
-            nonlocal completed
+        # Use the raw [[slug]] form for the writer and merger so the
+        # LLM sees a stable, well-known artifactlink notation; we render
+        # to clickable links once at persist time.
+        existing_md_raw: str | None = None
+        if action == "UPDATE":
+            existing = await _wiki_get_existing_page(slug, tenant_id, kb_id)
+            if existing:
+                existing_md_raw = existing.get("content_md_raw") or existing.get("content_md")
+
+        content_md_raw = await _wiki_write_page_simple(
+            plan_item,
+            evidence,
+            existing_md_raw,
+            source_context,
+            all_plan_slugs,
+            chat_mdl,
+            llm_timeout,
+            example=example,
+        )
+        if not content_md_raw or not content_md_raw.strip():
+            raise ValueError("Page generation produced no content")
+
+        if existing_md_raw:
+            content_md_raw = await _wiki_merge_page_content(
+                existing_md_raw,
+                content_md_raw,
+                slug,
+                chat_mdl,
+                shrink_threshold=merge_shrink_threshold,
+            )
+
+        # Render artifactlinks once, here, after all LLM transforms.
+        content_md_rendered, outlinks = _wiki_transform_links(content_md_raw, kb_id, page_titles=page_titles, valid_slugs=valid_slugs)
+        source_doc_ids = await _wiki_collect_doc_ids(source_chunk_ids, tenant_id, kb_id)
+        summary = _wiki_extract_summary(content_md_rendered) or title
+
+        topic = plan_item.get("topic")
+        if not isinstance(topic, str) or not topic.strip():
+            topic = title or slug
+
+        page = {
+            "slug": slug,
+            "title": title,
+            "page_type": page_type,
+            "topic": topic.strip(),
+            "action": action,
+            # Rendered content (with clickable artifact/{kb_id}/{slug} links) is
+            # what callers and the UI consume; the raw [[slug]] form is
+            # preserved for LLM-facing re-reads and the merger.
+            "content_md": content_md_rendered,
+            "content_md_rendered": content_md_rendered,
+            "content_md_raw": content_md_raw,
+            "outlinks": outlinks,
+            "summary": summary,
+            "entity_names": plan_item.get("entity_names") or [],
+            "related_kb_pages": plan_item.get("related_kb_pages") or [],
+            "source_chunk_ids": source_chunk_ids,
+            "source_doc_ids": source_doc_ids,
+            "kb_id": str(kb_id),
+        }
+
+        await _wiki_persist_draft(page, tenant_id, kb_id, plan_input_hash=plan_input_hash)
+        if callback:
+            completed += 1
+            progress = 0.1 + 0.85 * (completed / total)
             try:
-                evidence = _wiki_assemble_evidence(
-                    plan_item,
-                    all_claims,
-                    entity_by_name=entity_by_name,
-                    concept_by_term=concept_by_term,
-                )
-                source_chunk_ids = _wiki_collect_evidence_chunk_ids(evidence)
-                source_context = await _wiki_build_source_context(
-                    evidence,
-                    tenant_id,
-                    kb_id,
-                    budget=source_budget_chars,
-                )
-
-                # Use the raw [[slug]] form for the writer and merger so the
-                # LLM sees a stable, well-known artifactlink notation; we render
-                # to clickable links once at persist time.
-                existing_md_raw: str | None = None
-                if action == "UPDATE":
-                    existing = await _wiki_get_existing_page(slug, tenant_id, kb_id)
-                    if existing:
-                        existing_md_raw = existing.get("content_md_raw") or existing.get("content_md")
-
-                content_md_raw = await _wiki_write_page_simple(
-                    plan_item,
-                    evidence,
-                    existing_md_raw,
-                    source_context,
-                    all_plan_slugs,
-                    chat_mdl,
-                    llm_timeout,
-                    example=example,
-                )
-                if not content_md_raw or not content_md_raw.strip():
-                    raise ValueError("Page generation produced no content")
-
-                if existing_md_raw:
-                    content_md_raw = await _wiki_merge_page_content(
-                        existing_md_raw,
-                        content_md_raw,
-                        slug,
-                        chat_mdl,
-                        shrink_threshold=merge_shrink_threshold,
-                    )
-
-                # Render artifactlinks once, here, after all LLM transforms.
-                content_md_rendered, outlinks = _wiki_transform_links(content_md_raw, kb_id, page_titles=page_titles)
-                source_doc_ids = await _wiki_collect_doc_ids(source_chunk_ids, tenant_id, kb_id)
-                summary = _wiki_extract_summary(content_md_rendered) or title
-
-                topic = plan_item.get("topic")
-                if not isinstance(topic, str) or not topic.strip():
-                    topic = title or slug
-
-                page = {
-                    "slug": slug,
-                    "title": title,
-                    "page_type": page_type,
-                    "topic": topic.strip(),
-                    "action": action,
-                    # Rendered content (with clickable artifact/{kb_id}/{slug} links) is
-                    # what callers and the UI consume; the raw [[slug]] form is
-                    # preserved for LLM-facing re-reads and the merger.
-                    "content_md": content_md_rendered,
-                    "content_md_rendered": content_md_rendered,
-                    "content_md_raw": content_md_raw,
-                    "outlinks": outlinks,
-                    "summary": summary,
-                    "entity_names": plan_item.get("entity_names") or [],
-                    "related_kb_pages": plan_item.get("related_kb_pages") or [],
-                    "source_chunk_ids": source_chunk_ids,
-                    "source_doc_ids": source_doc_ids,
-                    "kb_id": str(kb_id),
-                }
+                callback(progress, f"wiki REFINE: {completed}/{total} pages written ({slug})")
             except Exception:
-                logging.exception("wiki_refine: writer failed for slug=%s", slug)
-                return None
+                logging.debug("wiki_refine: progress callback failed", exc_info=True)
+        return page
 
-            # Searchable artifact_page persistence has moved to the task
-            # handler (TaskHandler._persist_wiki_pages_to_es) so the ES
-            # schema can be controlled in one place at the ingest layer.
-            # REFINE now just builds the page dict and resume cache.
-            try:
-                await _wiki_persist_draft(
-                    page,
-                    tenant_id,
-                    kb_id,
-                    plan_input_hash=plan_input_hash,
-                )
-            except Exception:
-                logging.exception("wiki_refine: persist_draft failed for slug=%s", slug)
+    new_pages = await bounded_map(pending, max_workers if max_workers and max_workers > 0 else DEFAULT_WIKI_REFINE_WORKERS, _write_one)
+    by_slug = {**cached, **{page["slug"]: page for page in new_pages}}
+    results = [by_slug[item["slug"]] for item in pages_spec if item.get("slug")]
 
-            if callback:
-                async with completed_lock:
-                    completed += 1
-                    done = completed
-                progress = 0.1 + 0.85 * (done / total)
-                try:
-                    callback(progress, f"wiki REFINE: {done}/{total} pages written ({slug})")
-                except Exception:
-                    pass
-            return page
-
-        if semaphore is not None:
-            async with semaphore:
-                return await _run()
-        return await _run()
-
-    tasks = [asyncio.create_task(_write_one(p)) for p in pending]
-    if tasks:
-        try:
-            new_pages = await asyncio.gather(*tasks, return_exceptions=False)
-        except Exception:
-            for t in tasks:
-                t.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
-    else:
-        new_pages = []
-
-    results: list[dict] = []
-    # Cached pages first (in plan order), then freshly written ones.
-    for p in pages_spec:
-        slug = p.get("slug")
-        if not slug:
-            continue
-        if slug in cached:
-            results.append(cached[slug])
-        else:
-            # Look up the freshly produced page (None on writer failure).
-            for np in new_pages:
-                if np and np.get("slug") == slug:
-                    results.append(np)
-                    break
+    # A reused draft may predate this plan or contain links to dropped pages.
+    # Keep raw text for future merges. Refresh only rows whose rendering changed.
+    actual_titles = {page["slug"]: str(page.get("title") or page_titles[page["slug"]]) for page in results}
+    actual_slugs = set(actual_titles)
+    for page in results:
+        raw = page.get("content_md_raw") or page.get("content_md") or page.get("content_md_rendered") or ""
+        rendered, links = _wiki_transform_links(raw, kb_id, page_titles=actual_titles, valid_slugs=actual_slugs)
+        fields = {
+            "content_md": rendered,
+            "content_md_rendered": rendered,
+            "outlinks": links,
+            "summary": _wiki_extract_summary(rendered) or actual_titles[page["slug"]] or page["slug"],
+        }
+        if any(page.get(field) != value for field, value in fields.items()):
+            page.update(fields)
+            await _wiki_persist_draft(page, tenant_id, kb_id, plan_input_hash=plan_input_hash)
 
     logging.info(
         "wiki_refine: kb=%s done — pages written=%d (cached=%d new=%d)",
         kb_id,
         len(results),
         len(cached),
-        sum(1 for p in new_pages if p),
+        len(new_pages),
     )
 
     if callback:

@@ -76,10 +76,10 @@ func TestParallel_DirectInvocationRequiresCanvas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out, err := c.Invoke(context.Background(), nil); out != nil || !errors.Is(err, ErrNotImplemented) {
+	if out, err := c.Invoke(context.Background(), nil, nil); out != nil || !errors.Is(err, ErrNotImplemented) {
 		t.Fatalf("direct invoke falsely succeeded: %v, %v", out, err)
 	}
-	if stream, err := c.Stream(context.Background(), nil); stream != nil || !errors.Is(err, ErrNotImplemented) {
+	if stream, err := c.Stream(context.Background(), nil, nil); stream != nil || !errors.Is(err, ErrNotImplemented) {
 		t.Fatalf("direct stream falsely succeeded: %v, %v", stream, err)
 	}
 }

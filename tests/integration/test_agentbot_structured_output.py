@@ -91,7 +91,13 @@ def test_beta_http_structured_results_match_canvas_and_committed_session(release
     assert response.status_code == 200, response.text
     if stream:
         events = sse_events(response.text)
+        assert response.text.endswith("data:[DONE]\n\n") and response.text.count("[DONE]") == 1
         assert not any(event.get("event") == "error" for event in events)
+        assert {"workflow_started", "node_started", "node_finished", "message_end", "workflow_finished"} <= {event["event"] for event in events}
+        for event in events:
+            assert event["session_id"] and event["message_id"] and event["task_id"]
+            assert "inputs" not in event["data"] and "thoughts" not in event["data"]
+            assert set(event["data"].get("outputs", {})) <= {"structured"}
         assert "".join(event["data"]["content"] for event in events if event.get("event") == "message") == "published answer"
         assert next(event for event in events if event.get("event") == "node_finished" and event["data"]["component_id"] == "Message:answer")["data"]["outputs"]["structured"] == {
             "count": 2,
@@ -243,3 +249,30 @@ def test_beta_tool_logs_require_ownership_and_hide_private_fields(release_api: d
         REDIS_CONN.delete(log_key)
         REDIS_CONN.delete(index_key)
         canvas._thread_pool.shutdown()
+
+
+def test_beta_inputs_follow_selected_release_and_ignore_stale_canvas_fields(release_api: dict[str, Any], resource_ledger: list[dict[str, Any]]) -> None:
+    env = release_api
+    agent_id, headers = _agent(env, resource_ledger)
+    owner = f"{env['base']}/api/v1/agents/{agent_id}/components/begin/input-form"
+    public = f"{env['base']}/api/v1/agentbots/{agent_id}/inputs"
+    variants = [(True, "published", "conversational", {"topic": {"name": "Topic", "type": "line", "value": None}}), (False, "draft", "task", {})]
+    for release, title, mode, inputs in variants:
+        dsl = message_dsl(title)
+        obj = dsl["components"]["begin"]["obj"]
+        obj.update(input_form={"wrong": "ignored"}, mode="stale", prologue="stale")
+        obj["params"].update(mode=mode, inputs=inputs)
+        update(env, agent_id, {"dsl": json.dumps(dsl), "release": release})
+        form = env["client"].get(owner, timeout=15).json()
+        assert form["retcode"] == 0 and form["data"] == inputs
+    before = read_state(env, agent_id)
+    for release, title, mode, inputs in variants:
+        reply = env["client"].get(public, params={"release": str(release).lower()}, headers=headers, timeout=15)
+        assert reply.status_code == 200 and reply.json()["code"] == 0
+        data = reply.json()["data"]
+        assert (data["prologue"], data["mode"], data["inputs"]) == (title, mode, inputs)
+        assert data["title"] == before["title"] and "stale" not in reply.text
+    assert env["client"].get(public, headers=headers, timeout=15).json()["data"]["prologue"] == "draft"
+    assert read_state(env, agent_id) == before
+    with Session(env["engine"]) as reader:
+        assert reader.scalar(sa.select(sa.func.count()).select_from(API4Conversation).where(API4Conversation.dialog_id == agent_id)) == 0

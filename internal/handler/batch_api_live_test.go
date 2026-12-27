@@ -84,7 +84,7 @@ func TestBatchGoAPI(t *testing.T) {
 		t.Fatal("unowned database")
 	}
 	recordOwnedOptInResource(t, "before-create", "sql-schema", cfg.Database.Database+":public")
-	if err := dao.InitDB(true); err != nil {
+	if err := dao.InitDB(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
 	pool, _ := dao.DB.DB()
@@ -214,7 +214,7 @@ func TestBatchGoAPI(t *testing.T) {
 			}
 		}
 		before := snapshot("tenant_model_instance")
-		if err := dao.RunMigrations(dao.DB); err == nil || !strings.Contains(err.Error(), "duplicate model instance names") {
+		if err := dao.RunMigrations(t.Context(), dao.DB); err == nil || !strings.Contains(err.Error(), "duplicate model instance names") {
 			t.Fatal("ambiguous old identities not diagnosed", err)
 		}
 		if snapshot("tenant_model_instance") != before || !dao.DB.Migrator().HasIndex(&entity.TenantModelInstance{}, "idx_tenant_model_instance_api_key") || dao.DB.Migrator().HasIndex(&entity.TenantModelInstance{}, "idx_tenant_model_instance_provider_name") {
@@ -223,7 +223,7 @@ func TestBatchGoAPI(t *testing.T) {
 		execSQL("DELETE FROM tenant_model_instance WHERE id='g-legacy-b'")
 		before = snapshot("tenant_model_instance")
 		for i := 0; i < 2; i++ {
-			if err := dao.RunMigrations(dao.DB); err != nil {
+			if err := dao.RunMigrations(t.Context(), dao.DB); err != nil {
 				t.Fatal("old upgrade/idempotence", err)
 			}
 		}
@@ -564,7 +564,7 @@ func TestBatchGoAPI(t *testing.T) {
 			t.Fatal("nonowner invited")
 		}
 		check("POST", "/api/v1/tenants/g-owner/users", "g-owner", `{"email":"g-other@owned.invalid"}`, 0)
-		ids, err := dao.NewUserTenantDAO().GetTenantIDsByUserID("g-other")
+		ids, err := dao.NewUserTenantDAO().GetTenantIDsByUserID(t.Context(), dao.DB, "g-other")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -611,7 +611,7 @@ func TestBatchGoAPI(t *testing.T) {
 	})
 	t.Run("AdminUserTokenOwnedTenant", func(t *testing.T) {
 		adminService := admin.NewService()
-		value, err := adminService.GenerateUserAPIToken("g-member@owned.invalid")
+		value, err := adminService.GenerateUserAPIToken(t.Context(), "g-member@owned.invalid")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -619,13 +619,13 @@ func TestBatchGoAPI(t *testing.T) {
 			t.Fatal("admin username token selected joined tenant")
 		}
 		before := snapshot("t_ai_api_tokens")
-		if err := adminService.DeleteUserAPIToken("g-owner@owned.invalid", value["token"].(string)); err == nil {
+		if err := adminService.DeleteUserAPIToken(t.Context(), "g-owner@owned.invalid", value["token"].(string)); err == nil {
 			t.Fatal("other username deleted token")
 		}
 		if snapshot("t_ai_api_tokens") != before {
 			t.Fatal("admin token denial wrote")
 		}
-		if err := adminService.DeleteUserAPIToken("g-member@owned.invalid", value["token"].(string)); err != nil {
+		if err := adminService.DeleteUserAPIToken(t.Context(), "g-member@owned.invalid", value["token"].(string)); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -808,7 +808,7 @@ func TestBatchGoAPI(t *testing.T) {
 		}))
 		cfg.UserDefaultLLM.DefaultModels.EmbeddingModel = server.ModelConfig{Name: "text-embedding-3-small", Factory: "OpenAI", APIKey: "owned-default-secret", BaseURL: embeddingHTTP.URL + "/v1"}
 		execSQL("ALTER TABLE t_ai_files ADD CONSTRAINT g_reject_root CHECK (name != '/')")
-		_, code, err := us.Register(&service.RegisterRequest{Email: "rollback@owned.invalid", Nickname: "rollback", Password: base64.StdEncoding.EncodeToString(encrypted)})
+		_, code, err := us.Register(t.Context(), &service.RegisterRequest{Email: "rollback@owned.invalid", Nickname: "rollback", Password: base64.StdEncoding.EncodeToString(encrypted)})
 		if err == nil || code != common.CodeServerError {
 			t.Fatal("registration SQL failure accepted")
 		}
@@ -835,11 +835,11 @@ func TestBatchGoAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 		resolver := service.NewModelProviderService()
-		chat, err := resolver.GetChatModel(createdID, "")
+		chat, err := resolver.GetChatModel(t.Context(), createdID, "")
 		if err != nil {
 			t.Fatal("registered default chat cannot resolve", err)
 		}
-		answer, err := chat.Chat("", []map[string]string{{"role": "user", "content": "hello"}}, nil)
+		answer, err := chat.Chat(t.Context(), "", []map[string]string{{"role": "user", "content": "hello"}}, nil)
 		if err != nil || answer != "default works" {
 			t.Fatal("registered default chat cannot run", err, answer)
 		}
@@ -847,18 +847,18 @@ func TestBatchGoAPI(t *testing.T) {
 		if err := read.QueryRow("SELECT id FROM t_ai_users WHERE email='second@owned.invalid'").Scan(&secondID); err != nil {
 			t.Fatal(err)
 		}
-		secondChat, err := resolver.GetChatModel(secondID, "")
+		secondChat, err := resolver.GetChatModel(t.Context(), secondID, "")
 		if err != nil {
 			t.Fatal("second owner same-key default did not resolve", err)
 		}
-		if answer, err := secondChat.Chat("", []map[string]string{{"role": "user", "content": "hello"}}, nil); err != nil || answer != "default works" {
+		if answer, err := secondChat.Chat(t.Context(), "", []map[string]string{{"role": "user", "content": "hello"}}, nil); err != nil || answer != "default works" {
 			t.Fatal("second owner same-key default cannot run", err)
 		}
-		embedding, err := resolver.GetEmbeddingModel(createdID, "")
+		embedding, err := resolver.GetEmbeddingModel(t.Context(), createdID, "")
 		if err != nil {
 			t.Fatal("registered default embedding cannot resolve", err)
 		}
-		vectors, err := embedding.Embed([]string{"hello"})
+		vectors, err := embedding.Embed(t.Context(), []string{"hello"})
 		if err != nil || len(vectors) != 1 {
 			t.Fatal("registered default embedding cannot run", err)
 		}

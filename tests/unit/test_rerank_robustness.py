@@ -217,6 +217,7 @@ def test_real_cohere_sdk_does_not_coerce_invalid_wire_values(monkeypatch: pytest
 @pytest.mark.enable_socket
 def test_registered_rerank_real_http_batches_errors_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     requests_seen: list[str] = []
+    jina_requests: list[dict[str, Any]] = []
     release = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
@@ -228,6 +229,9 @@ def test_registered_rerank_real_http_batches_errors_and_timeout(monkeypatch: pyt
                 return
             status = 503 if self.path == "/unavailable" else 200
             body = json.dumps([{"index": i, "score": float(text)} for i, text in reversed(list(enumerate(data.get("texts", []))))]).encode()
+            if self.path == "/jina":
+                jina_requests.append(data)
+                body = json.dumps({"results": [{"index": i, "relevance_score": float(i)} for i in reversed(range(data["top_n"]))]}).encode()
             self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -261,6 +265,10 @@ def test_registered_rerank_real_http_batches_errors_and_timeout(monkeypatch: pyt
         scores, _ = model_for("HuggingFace", url + "/gateway/rerank?tenant=a").similarity("query", [str(i) for i in range(17)])
         np.testing.assert_array_equal(scores, np.arange(17) / 16)
         assert requests_seen == ["/gateway/rerank?tenant=a"] * 3
+        documents = [str(i) for i in range(17)]
+        scores, _ = model_for("Jina", url + "/jina").similarity("query", documents)
+        assert jina_requests == [{"model": "model", "query": "query", "documents": documents, "top_n": len(documents)}]
+        np.testing.assert_array_equal(scores, np.arange(17) / 16)
         with pytest.raises(requests.HTTPError, match="503"):
             model_for("Jina", url + "/unavailable").similarity("query", ["doc"])
         real_post = requests.post

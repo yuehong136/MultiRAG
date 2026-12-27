@@ -3,6 +3,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -14,13 +15,22 @@ import (
 type MistralModel struct{ *openAIChatDriver }
 
 func NewMistralModel(urls map[string]string, suffix URLSuffix) *MistralModel {
-	d := newOpenAIChatDriver(urls, suffix, "mistral", openAIChatBody)
+	d := newOpenAIChatDriver(urls, suffix, "mistral", hostedChatBody)
 	d.parseContent = mistralContent
 	d.waitForStreamEOF = true
 	return &MistralModel{d}
 }
 
-func (m *MistralModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (m *MistralModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+	if len(texts) > 0 {
+		local, _, err := mistralAPI(api)
+		if err != nil {
+			return nil, err
+		}
+		api = local
+	}
+
 	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{dimensionField: "output_dimension"})
 }
 

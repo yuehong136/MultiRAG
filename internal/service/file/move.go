@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -37,7 +38,7 @@ import (
 // - new_name only: rename in place (no storage operation)
 // - dest_file_id only: move to new folder (keep names)
 // - both: move and rename simultaneously
-func (s *FileService) MoveFiles(uid string, srcFileIDs []string, destFileID string, newName string) (bool, string) {
+func (s *FileService) MoveFiles(ctx context.Context, uid string, srcFileIDs []string, destFileID string, newName string) (bool, string) {
 	for _, id := range append(append([]string{}, srcFileIDs...), destFileID) {
 		space, e := dao.FindSkillCoreSpace(id)
 		if e != nil {
@@ -56,7 +57,7 @@ func (s *FileService) MoveFiles(uid string, srcFileIDs []string, destFileID stri
 		}
 	}
 	// 1. Get all source files
-	files, err := s.fileDAO.GetByIDs(srcFileIDs)
+	files, err := s.fileDAO.GetByIDs(ctx, dao.DB, srcFileIDs)
 	if err != nil || len(files) == 0 {
 		return false, "Source files not found!"
 	}
@@ -77,20 +78,20 @@ func (s *FileService) MoveFiles(uid string, srcFileIDs []string, destFileID stri
 			return false, "Tenant not found!"
 		}
 		// 3. Permission check
-		if !s.CheckFileTeamPermission(file, uid) {
-			return false, "No authorization."
+		if !s.CheckFileTeamPermission(ctx, file, uid) {
+			return false, "no authorization"
 		}
 	}
 
 	// 4. Validate destination folder if provided
 	var destFolder *entity.File
 	if destFileID != "" {
-		destFolder, err = s.fileDAO.GetByID(destFileID)
+		destFolder, err = s.fileDAO.GetByID(ctx, dao.DB, destFileID)
 		if err != nil || destFolder == nil {
 			return false, "Parent folder not found!"
 		}
 		// Check destination folder permission
-		if !s.CheckFileTeamPermission(destFolder, uid) {
+		if !s.CheckFileTeamPermission(ctx, destFolder, uid) {
 			return false, "No authorization to write to destination folder."
 		}
 
@@ -98,7 +99,7 @@ func (s *FileService) MoveFiles(uid string, srcFileIDs []string, destFileID stri
 			return false, "Destination is not a folder."
 		}
 
-		destAncestors, err := s.fileDAO.GetAllParentFolders(destFolder.ID)
+		destAncestors, err := s.fileDAO.GetAllParentFolders(ctx, dao.DB, destFolder.ID)
 		if err != nil {
 			return false, "Parent folder not found!"
 		}
@@ -147,7 +148,10 @@ func (s *FileService) MoveFiles(uid string, srcFileIDs []string, destFileID stri
 		if destFolder != nil {
 			targetParentID = destFolder.ID
 		}
-		existingFiles := s.fileDAO.Query(newName, targetParentID, file.TenantID)
+		existingFiles, listErr := s.fileDAO.Query(ctx, dao.DB, newName, targetParentID, file.TenantID)
+		if listErr != nil {
+			return false, "Failed to list destination files"
+		}
 		for _, f := range existingFiles {
 			if f.Name == newName {
 				return false, "Duplicated file name in the same folder."
@@ -156,7 +160,10 @@ func (s *FileService) MoveFiles(uid string, srcFileIDs []string, destFileID stri
 	} else if destFolder != nil {
 		// Plain move (no rename): check for duplicate names in destination folder
 		for _, file := range files {
-			existingFiles := s.fileDAO.Query(file.Name, destFolder.ID, file.TenantID)
+			existingFiles, listErr := s.fileDAO.Query(ctx, dao.DB, file.Name, destFolder.ID, file.TenantID)
+			if listErr != nil {
+				return false, "Failed to list destination files"
+			}
 			for _, f := range existingFiles {
 				// Ignore the source file itself
 				if f.ID != file.ID {
@@ -168,7 +175,7 @@ func (s *FileService) MoveFiles(uid string, srcFileIDs []string, destFileID stri
 
 	// Folder moves still need to rebuild the destination tree recursively.
 	if newName != "" && (destFolder == nil || files[0].Type != coresvc.FileTypeFolder) {
-		if err := renameFile(files[0], destFolder, newName, docsvc.NewDocumentService()); err != nil {
+		if err := renameFile(ctx, files[0], destFolder, newName, docsvc.NewDocumentService()); err != nil {
 			return false, err.Error()
 		}
 		return true, ""
@@ -177,7 +184,7 @@ func (s *FileService) MoveFiles(uid string, srcFileIDs []string, destFileID stri
 		return false, "new_name is required for rename"
 	}
 	for _, file := range files {
-		if err := s.moveEntryRecursive(file, destFolder, newName); err != nil {
+		if err := s.moveEntryRecursive(ctx, file, destFolder, newName); err != nil {
 			return false, err.Error()
 		}
 	}
@@ -186,9 +193,9 @@ func (s *FileService) MoveFiles(uid string, srcFileIDs []string, destFileID stri
 
 // renameFile locks every link in stable order. No index or object write may
 // start before the entire owned set has passed SQL validation and updates.
-func renameFile(source, destination *entity.File, name string, service *docsvc.DocumentService) error {
+func renameFile(ctx context.Context, source, destination *entity.File, name string, service *docsvc.DocumentService) error {
 	var undo []func() error
-	err := dao.DB.Transaction(func(tx *gorm.DB) error {
+	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		lock := clause.Locking{Strength: "UPDATE"}
 		var file entity.File
 		if err := tx.Clauses(lock).Where("id = ? AND tenant_id = ?", source.ID, source.TenantID).Take(&file).Error; err != nil {
@@ -247,7 +254,7 @@ func renameFile(source, destination *entity.File, name string, service *docsvc.D
 		for i := range docs {
 			doc := &docs[i]
 			write := func(title *string) error {
-				return service.SyncLinkedTitle(context.Background(), tx, datasets[doc.KbID], doc, title)
+				return service.SyncLinkedTitle(ctx, tx, datasets[doc.KbID], doc, title)
 			}
 			undo = append(undo, func() error { return write(doc.Name) })
 			if err := write(&name); err != nil {
@@ -278,7 +285,7 @@ func renameFile(source, destination *entity.File, name string, service *docsvc.D
 }
 
 // moveEntryRecursive recursively moves a file or folder entry
-func (s *FileService) moveEntryRecursive(sourceFile *entity.File, destFolder *entity.File, overrideName string) error {
+func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity.File, destFolder *entity.File, overrideName string) error {
 	if err := dao.GuardSkillFileTree(sourceFile.ID); err != nil {
 		return err
 	}
@@ -292,7 +299,10 @@ func (s *FileService) moveEntryRecursive(sourceFile *entity.File, destFolder *en
 
 	if sourceFile.Type == coresvc.FileTypeFolder {
 		// Handle folder move
-		existingFolders := s.fileDAO.Query(effectiveName, destFolder.ID, sourceFile.TenantID)
+		existingFolders, err := s.fileDAO.Query(ctx, dao.DB, effectiveName, destFolder.ID, sourceFile.TenantID)
+		if err != nil {
+			return err
+		}
 		var newFolder *entity.File
 		if len(existingFolders) > 0 {
 			// Prevent moving a folder into itself (self-target merge)
@@ -303,25 +313,25 @@ func (s *FileService) moveEntryRecursive(sourceFile *entity.File, destFolder *en
 		} else {
 			// Create new folder
 			var err error
-			newFolder, err = s.fileDAO.CreateFolder(destFolder.ID, sourceFile.TenantID, effectiveName, coresvc.FileTypeFolder)
+			newFolder, err = s.fileDAO.CreateFolder(ctx, dao.DB, destFolder.ID, sourceFile.TenantID, effectiveName, coresvc.FileTypeFolder)
 			if err != nil {
 				return fmt.Errorf("failed to create destination folder: %w", err)
 			}
 		}
 
 		// Recursively move sub-files
-		subFiles, err := s.fileDAO.ListAllFilesByParentID(sourceFile.ID, sourceFile.TenantID)
+		subFiles, err := s.fileDAO.ListAllFilesByParentID(ctx, dao.DB, sourceFile.ID, sourceFile.TenantID)
 		if err != nil {
 			return err
 		}
 		for _, subFile := range subFiles {
-			if err := s.moveEntryRecursive(subFile, newFolder, ""); err != nil {
+			if err := s.moveEntryRecursive(ctx, subFile, newFolder, ""); err != nil {
 				return err
 			}
 		}
 
 		// Delete the source folder
-		return s.fileDAO.Delete(sourceFile.ID)
+		return s.fileDAO.Delete(ctx, dao.DB, sourceFile.ID)
 	}
 
 	// Handle non-folder file move
@@ -338,6 +348,9 @@ func (s *FileService) moveEntryRecursive(sourceFile *entity.File, destFolder *en
 		// Calculate new location
 		newLocation := effectiveName
 		for storageImpl.ObjExist(destFolder.ID, newLocation) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			newLocation += "_"
 		}
 
@@ -346,6 +359,9 @@ func (s *FileService) moveEntryRecursive(sourceFile *entity.File, destFolder *en
 			return fmt.Errorf("file location is empty")
 		}
 
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !storageImpl.Move(sourceFile.ParentID, *sourceFile.Location, destFolder.ID, newLocation) {
 			return fmt.Errorf("move file failed at storage layer")
 		}
@@ -355,7 +371,11 @@ func (s *FileService) moveEntryRecursive(sourceFile *entity.File, destFolder *en
 	}
 
 	if len(updates) > 0 {
-		if err := s.fileDAO.UpdateByID(sourceFile.ID, updates); err != nil {
+		// Move already removed the source. Finish just this row if the
+		// caller disconnects before the new location is recorded.
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := s.fileDAO.UpdateByID(writeCtx, dao.DB, sourceFile.ID, updates); err != nil {
 			return fmt.Errorf("database error (File update): %w", err)
 		}
 	}
