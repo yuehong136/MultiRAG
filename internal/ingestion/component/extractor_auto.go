@@ -99,7 +99,7 @@ func (c *ExtractorComponent) enrich(ctx context.Context, in extractorInputs, chu
 		if len(terms) > task.count {
 			terms = terms[:task.count]
 		}
-		tokens, err := tokenizer.Tokenize(strings.Join(terms, task.sep))
+		tokens, err := tokenizer.New(in.lang).Tokenize(strings.Join(terms, task.sep))
 		if err != nil {
 			return fmt.Errorf("tokenize %s: %w", task.key, err)
 		}

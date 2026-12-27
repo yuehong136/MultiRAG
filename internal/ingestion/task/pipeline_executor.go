@@ -735,6 +735,9 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 	}
 	inputs["tenant_id"] = s.taskCtx.Tenant.ID
 	inputs["kb_id"] = s.taskCtx.KB.ID
+	if lang := s.taskCtx.KB.Language; lang != nil {
+		inputs["lang"] = *lang
+	}
 	ctx = componentpkg.WithEmbeddingBatchSize(ctx, s.embeddingBatchSize)
 
 	// A replay uses its saved effective definition, not today's document settings.

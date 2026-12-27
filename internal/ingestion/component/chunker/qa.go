@@ -38,6 +38,7 @@ import (
 	"github.com/gomarkdown/markdown/parser"
 
 	"multirag/internal/agent/runtime"
+	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/tokenizer"
 )
@@ -82,7 +83,7 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, inputs map[string]any) 
 	return c.invoke(ctx, inputs)
 }
 
-func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *QAChunkerComponent) invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
 	if inputs == nil {
 		return emptyOutputs(), nil
 	}
@@ -115,10 +116,15 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 		qaPairs = extractQAJSON(upstream.JSONResult)
 	}
 
+	lang := c.param.Lang
+	if lang == "" {
+		lang = globals.GlobalOrInput(ctx, inputs, "lang", "")
+	}
+	tok := tokenizer.New(lang)
 	chunks := make([]schema.ChunkDoc, 0, len(qaPairs))
 	for _, pair := range qaPairs {
-		contentLTKS, _ := tokenizer.Tokenize(pair.Question)
-		contentSMLTKS, _ := tokenizer.FineGrainedTokenize(contentLTKS)
+		contentLTKS, _ := tok.Tokenize(pair.Question)
+		contentSMLTKS, _ := tok.FineGrainedTokenize(contentLTKS)
 		answer := rmQAPrefix(pair.Answer)
 		if isMarkdown {
 			answer = renderMarkdown(answer)
@@ -250,12 +256,47 @@ func extractQAMarkdown(md string) []qaPair {
 var quotedQAField = regexp.MustCompile(`"(?:[^"]|"")*"`)
 
 func extractQAText(text string) []qaPair {
+	text = strings.TrimPrefix(text, "\ufeff")
 	if text == "" {
 		return nil
 	}
-	// Embedded newlines and separators in quoted fields must not influence
-	// the delimiter vote. Read complete records, not individual lines.
+	// A quoted tab-separated file may contain valid multiline answers.
+	// A literal opening quote in plain TSV must not swallow the next pair.
 	delimiter := detectDelimiter(strings.Split(quotedQAField.ReplaceAllString(text, ""), "\n"))
+	if delimiter == "\t" && (!strings.Contains(text, `"`) || strings.Count(text, `"`)%2 != 0) {
+		return extractQATextTab(strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n"))
+	}
+	return extractQATextCSV(text, delimiter)
+}
+
+func extractQATextTab(lines []string) []qaPair {
+	var pairs []qaPair
+	var question, answer string
+
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		if len(parts) != 2 {
+			if question != "" {
+				answer += "\n" + line
+			}
+			continue
+		}
+		if question != "" && answer != "" {
+			pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer)})
+		}
+		question = parts[0]
+		answer = parts[1]
+	}
+	if question != "" {
+		pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer)})
+	}
+	return pairs
+}
+
+func extractQATextCSV(text, delimiter string) []qaPair {
 	reader := csv.NewReader(strings.NewReader(text))
 	reader.Comma = rune(delimiter[0])
 	reader.FieldsPerRecord = -1
@@ -300,24 +341,6 @@ func detectDelimiter(lines []string) string {
 		return "\t"
 	}
 	return ","
-}
-
-func splitQA(line, delimiter string) []string {
-	if delimiter == "\t" {
-		parts := strings.Split(line, "\t")
-		if len(parts) == 2 {
-			return parts
-		}
-		return []string{line}
-	}
-	r := csv.NewReader(strings.NewReader(line))
-	r.Comma = ','
-	r.LazyQuotes = true
-	records, err := r.Read()
-	if err != nil || len(records) != 2 {
-		return []string{line}
-	}
-	return records
 }
 
 // ---------------------------------------------------------------------------

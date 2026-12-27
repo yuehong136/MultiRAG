@@ -37,6 +37,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity/models"
+	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
 )
 
@@ -307,6 +308,7 @@ func toExtractorEinoMessages(msgs []eschema.Message) []*eschema.Message {
 // input map. Computed once at the top of Invoke so the rest of
 // the function reads as straight-line code.
 type extractorInputs struct {
+	lang         string
 	fieldName    string
 	llmID        string
 	systemPrompt string
@@ -421,6 +423,7 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, inputs map[string]any) 
 	if err != nil {
 		return nil, err
 	}
+	in.lang = globals.GlobalOrInput(ctx, inputs, "lang", "")
 	common.Debug("extractor stage", zap.String("component", componentNameExtractor), zap.Int("input_chunks", len(in.chunks)))
 	if in.fieldName == "toc" {
 		// TODO(parity-gap): _build_TOC is not ported yet — surface

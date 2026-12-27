@@ -1164,3 +1164,39 @@ func attachFixedEmbedderFactory(t *testing.T, pipe *Pipeline) {
 func weightedVectorFirst(filename, content string) float64 {
 	return 0.1*float64(len(filename)) + 0.9*float64(len(content))
 }
+
+func TestPipelineRun_LanguageReachesPairTokenizers(t *testing.T) {
+	requireTokenizerPool(t)
+	const sample = "fietsen huizen"
+	dutch, err := tokenizer.New("Dutch").Tokenize(sample)
+	if err != nil || dutch == "" {
+		t.Fatal(err, dutch)
+	}
+	for _, name := range []string{"qa", "tag"} {
+		t.Run(name, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(repoRootFromPipelineTest(t), "agent", "templates", "ingestion_pipeline_"+name+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			mem := withRealTemplateDeps(t)
+			doc := seedTemplateDocument(t, mem, sample+".txt", "tagging", "pairs.txt", sample+"\tRAG,ops.test\nsecond\tother")
+			pipe, err := NewPipelineFromDSL(raw, "language-"+name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attachFixedEmbedderFactory(t, pipe)
+			out, err := pipe.Run(t.Context(), map[string]any{"doc_id": doc, "lang": "Dutch"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload := terminalPayloadFromRunOutput(t, out, terminalComponentIDsFromTemplate(t, raw)[0])
+			rows := payload["chunks"].([]map[string]any)
+			if len(rows) != 2 || rows[0]["content_ltks"] != dutch || rows[0]["title_tks"] != dutch {
+				t.Fatalf("want Dutch terms %q, got %#v", dutch, rows)
+			}
+			if name == "tag" && fmt.Sprint(rows[0]["tag_kwd"]) != "[RAG ops_test]" {
+				t.Fatal(rows)
+			}
+		})
+	}
+}

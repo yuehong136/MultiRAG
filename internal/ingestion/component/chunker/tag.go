@@ -38,11 +38,13 @@ package chunker
 
 import (
 	"context"
+	"encoding/csv"
 	"fmt"
 	"html"
 	"strings"
 
 	"multirag/internal/agent/runtime"
+	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/tokenizer"
 )
@@ -81,7 +83,7 @@ func (c *TagChunkerComponent) Invoke(ctx context.Context, inputs map[string]any)
 	return c.invoke(ctx, inputs)
 }
 
-func (c *TagChunkerComponent) invoke(_ context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *TagChunkerComponent) invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
 	if inputs == nil {
 		return emptyOutputs(), nil
 	}
@@ -106,14 +108,15 @@ func (c *TagChunkerComponent) invoke(_ context.Context, inputs map[string]any) (
 		pairs = extractTagJSON(upstream.JSONResult)
 	}
 
+	tok := tokenizer.New(globals.GlobalOrInput(ctx, inputs, "lang", ""))
 	chunks := make([]schema.ChunkDoc, 0, len(pairs))
 	for _, pair := range pairs {
 		content := strings.TrimSpace(pair.Content)
 		if content == "" {
 			continue
 		}
-		contentLTKS, _ := tokenizer.Tokenize(content)
-		contentSMLTKS, _ := tokenizer.FineGrainedTokenize(contentLTKS)
+		contentLTKS, _ := tok.Tokenize(content)
+		contentSMLTKS, _ := tok.FineGrainedTokenize(contentLTKS)
 		chunk := schema.ChunkDoc{
 			ContentWithWeight: content,
 			DocType:           "text",
@@ -133,25 +136,26 @@ type tagPair struct {
 	Tags    string
 }
 
-// extractTagText ports tag.py:60-89 (txt) and tag.py:91-113 (csv):
-// every deformed line is accumulated into the running content; a line that
-// splits into exactly two fields is emitted as a (content+prefix, tags)
-// pair and the accumulator is reset. Delimiter selection (tab vs comma)
-// reuses the same detectDelimiter/splitQA helpers as QAChunker.
+// extractTagText preserves malformed records as a prefix of the next labeled row.
 func extractTagText(text string) []tagPair {
+	text = strings.TrimPrefix(strings.ReplaceAll(text, "\r\n", "\n"), "\ufeff")
 	if text == "" {
 		return nil
 	}
-	lines := strings.Split(text, "\n")
-	delimiter := detectDelimiter(lines)
+	if detectDelimiter(strings.Split(quotedQAField.ReplaceAllString(text, ""), "\n")) == "\t" {
+		return extractTagTextTab(strings.Split(text, "\n"))
+	}
+	return extractTagTextCSV(text)
+}
 
+func extractTagTextTab(lines []string) []tagPair {
 	var pairs []tagPair
 	content := ""
 	for _, line := range lines {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		parts := splitQA(line, delimiter)
+		parts := strings.Split(line, "\t")
 		if len(parts) != 2 {
 			content += "\n" + line
 			continue
@@ -159,6 +163,30 @@ func extractTagText(text string) []tagPair {
 		content += "\n" + parts[0]
 		pairs = append(pairs, tagPair{Content: content, Tags: parts[1]})
 		content = ""
+	}
+	return pairs
+}
+
+func extractTagTextCSV(text string) []tagPair {
+	reader := csv.NewReader(strings.NewReader(text))
+	reader.LazyQuotes = true
+	reader.FieldsPerRecord = -1
+	var pairs []tagPair
+	var prefix []string
+	for {
+		start := reader.InputOffset()
+		record, err := reader.Read()
+		if err != nil {
+			break
+		}
+		if len(record) != 2 {
+			if raw := strings.Trim(text[start:reader.InputOffset()], "\n"); strings.TrimSpace(raw) != "" {
+				prefix = append(prefix, raw)
+			}
+			continue
+		}
+		pairs = append(pairs, tagPair{Content: strings.Join(append(prefix, record[0]), "\n"), Tags: record[1]})
+		prefix = nil
 	}
 	return pairs
 }

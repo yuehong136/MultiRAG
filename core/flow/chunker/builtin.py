@@ -1,6 +1,5 @@
 """Chunkers used by the saved ingestion templates."""
 
-import csv
 import re
 from collections.abc import Iterator
 from typing import Any
@@ -19,20 +18,18 @@ def _text(item: _Row) -> str:
 
 
 def _pairs(text: str, *, tags: bool) -> Iterator[tuple[str, str]]:
+    from core.app.qa import qa_csv_rows
+
     if tags:
-        lines = [line for line in text.splitlines() if line.strip()]
-        delimiter = max(("\t", ","), key=lambda char: sum(line.count(char) == 1 for line in lines))
         prefix: list[str] = []
-        for line in lines:
-            parts = line.split("\t") if delimiter == "\t" else next(csv.reader([line]))
+        for _, parts, raw in qa_csv_rows(text.splitlines(), literal_tabs=True):
             if len(parts) != 2:
-                prefix.append(line)
+                if raw.strip():
+                    prefix.append(raw)
             else:
                 yield "\n".join([*prefix, parts[0]]).strip(), parts[1]
                 prefix.clear()
         return
-
-    from core.app.qa import qa_csv_rows
 
     question = ""
     answer: list[str] = []

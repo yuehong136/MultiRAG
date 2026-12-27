@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"multirag/internal/agent/runtime"
+	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/tokenizer"
 )
@@ -1049,5 +1050,40 @@ func TestTokenizerComponent_Embedding_RejectsInvalidUsageAndWeight(t *testing.T)
 	}
 	if floatSliceClose([]float64{math.NaN()}, []float64{0}) {
 		t.Fatal("non-finite vector accepted")
+	}
+}
+
+func TestTokenizerUsesRunLanguage(t *testing.T) {
+	requireTokenizerPool(t)
+	const sample = "fietsen huizen"
+	want, err := tokenizer.New("Dutch").Tokenize(sample)
+	if err != nil || want == "" {
+		t.Fatal(err, want)
+	}
+	eng, err := tokenizer.Tokenize(sample)
+	if err != nil || eng == want {
+		t.Fatal(err, eng, want)
+	}
+	ctx := runtime.WithState(t.Context(), runtime.NewCanvasState("lang", "task"))
+	globals.SeedIngestionGlobals(ctx, map[string]any{"lang": "Dutch"})
+	node, err := NewTokenizerComponent(map[string]any{"search_method": []any{"full_text"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := node.Invoke(ctx, map[string]any{"name": sample + ".txt", "lang": "English", "output_format": "chunks", "chunks": []map[string]any{
+		{"text": "unused", "summary": sample, "questions": sample, "keywords": sample},
+		{"text": sample}, {"text": "already tokenized", "content_ltks": "existing", "content_sm_ltks": "saved"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := out["chunks"].([]map[string]any)
+	for _, k := range []string{"title_tks", "content_ltks", "question_tks", "important_tks"} {
+		if rows[0][k] != want {
+			t.Fatalf("%s=%v want %q", k, rows[0][k], want)
+		}
+	}
+	if rows[1]["content_ltks"] != want || rows[2]["content_ltks"] != "existing" || rows[2]["content_sm_ltks"] != "saved" {
+		t.Fatal(rows)
 	}
 }
