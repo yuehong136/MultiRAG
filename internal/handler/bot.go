@@ -342,6 +342,12 @@ func (h *BotHandler) GetAgentbotLogs(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeUnauthorized, nil, "Invalid share credentials")
 		return
 	}
+	for _, key := range []string{"agent_id", "message_id"} {
+		if strings.TrimSpace(c.Param(key)) == "" {
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, key+" is required")
+			return
+		}
+	}
 	data, code, err := h.botService.GetAgentbotLogs(c.Request.Context(), user.ID, c.Param("agent_id"), c.Param("message_id"))
 	if err != nil {
 		common.ResponseWithCodeData(c, code, nil, err.Error())

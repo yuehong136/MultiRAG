@@ -26,7 +26,7 @@ var (
 	// componentID does not exist in dsl["components"].
 	ErrComponentNotFound = errors.New("dsl: component not found")
 
-	ErrMissingInputForm = errors.New("dsl: component has no input_form")
+	ErrMissingInputForm = errors.New("dsl: component has no params.inputs")
 
 	// ErrMalformedDSL is returned for structural problems — nil
 	// dsl, missing components map, wrong types. Distinct from

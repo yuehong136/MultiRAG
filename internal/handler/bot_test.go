@@ -1039,3 +1039,31 @@ func TestChatbotCompletion_FailureHasNoDoneOrPrivateError(t *testing.T) {
 		}
 	}
 }
+
+func TestGetAgentbotLogsRequiresBothPathIDsAfterAuth(t *testing.T) {
+	for _, tc := range []struct {
+		agent, message string
+		beta           bool
+		want           common.ErrorCode
+		text           string
+	}{
+		{" ", "m", false, common.CodeUnauthorized, "Invalid share credentials"},
+		{" ", "m", true, common.CodeArgumentError, "agent_id"},
+		{"a", "", true, common.CodeArgumentError, "message_id"},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		c.Params = gin.Params{{Key: "agent_id", Value: tc.agent}, {Key: "message_id", Value: tc.message}}
+		c.Set("user", &entity.User{ID: "u1"})
+		c.Set("bot_beta", tc.beta)
+		(&BotHandler{botService: &stubBotService{}}).GetAgentbotLogs(c)
+		var reply struct {
+			Code    common.ErrorCode
+			Message string
+		}
+		if json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Code != tc.want || !strings.Contains(reply.Message, tc.text) || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(w.Body.String())
+		}
+	}
+}

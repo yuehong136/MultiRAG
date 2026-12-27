@@ -243,3 +243,30 @@ def test_beta_tool_logs_require_ownership_and_hide_private_fields(release_api: d
         REDIS_CONN.delete(log_key)
         REDIS_CONN.delete(index_key)
         canvas._thread_pool.shutdown()
+
+
+def test_beta_inputs_follow_selected_release_and_ignore_stale_canvas_fields(release_api: dict[str, Any], resource_ledger: list[dict[str, Any]]) -> None:
+    env = release_api
+    agent_id, headers = _agent(env, resource_ledger)
+    owner = f"{env['base']}/api/v1/agents/{agent_id}/components/begin/input-form"
+    public = f"{env['base']}/api/v1/agentbots/{agent_id}/inputs"
+    variants = [(True, "published", "conversational", {"topic": {"name": "Topic", "type": "line", "value": None}}), (False, "draft", "task", {})]
+    for release, title, mode, inputs in variants:
+        dsl = message_dsl(title)
+        obj = dsl["components"]["begin"]["obj"]
+        obj.update(input_form={"wrong": "ignored"}, mode="stale", prologue="stale")
+        obj["params"].update(mode=mode, inputs=inputs)
+        update(env, agent_id, {"dsl": json.dumps(dsl), "release": release})
+        form = env["client"].get(owner, timeout=15).json()
+        assert form["retcode"] == 0 and form["data"] == inputs
+    before = read_state(env, agent_id)
+    for release, title, mode, inputs in variants:
+        reply = env["client"].get(public, params={"release": str(release).lower()}, headers=headers, timeout=15)
+        assert reply.status_code == 200 and reply.json()["code"] == 0
+        data = reply.json()["data"]
+        assert (data["prologue"], data["mode"], data["inputs"]) == (title, mode, inputs)
+        assert data["title"] == before["title"] and "stale" not in reply.text
+    assert env["client"].get(public, headers=headers, timeout=15).json()["data"]["prologue"] == "draft"
+    assert read_state(env, agent_id) == before
+    with Session(env["engine"]) as reader:
+        assert reader.scalar(sa.select(sa.func.count()).select_from(API4Conversation).where(API4Conversation.dialog_id == agent_id)) == 0
