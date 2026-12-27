@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 )
@@ -66,7 +68,7 @@ func newNoopPipelineExecutor(ctx *TaskContext, dataflowID string) (*PipelineExec
 		WithInsertChunksFunc(func(ctx context.Context, chunks []map[string]any, baseName, datasetID string) ([]string, error) {
 			return nil, nil
 		}).
-		WithLogCreateFunc(func(log *entity.PipelineOperationLog) error {
+		WithLogCreateFunc(func(_ context.Context, _ *gorm.DB, log *entity.PipelineOperationLog) error {
 			return nil
 		}).
 		WithDocService(&stubDocService{}).
@@ -175,7 +177,7 @@ func TestPipelineRun_Dataflow_ShowsProgressAndPipelineLog(t *testing.T) {
 				t.Logf("mock insertChunks called: %d chunks", len(chunks))
 				return nil, nil
 			}).
-			WithLogCreateFunc(func(log *entity.PipelineOperationLog) error {
+			WithLogCreateFunc(func(_ context.Context, _ *gorm.DB, log *entity.PipelineOperationLog) error {
 				logCreateCalls++
 				if log.PipelineID != nil {
 					t.Logf("mock pipeline log created: pipeline_id=%s", *log.PipelineID)

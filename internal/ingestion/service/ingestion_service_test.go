@@ -674,5 +674,5 @@ func (c *testIndex) run(ctx context.Context, record *entity.IngestionTask) error
 			}
 			c.text, _ = chunks[0]["content_with_weight"].(string)
 			return nil, nil
-		}).WithLogCreateFunc(func(log *entity.PipelineOperationLog) error { return nil }).WithProgressSink(newProgressSink(service.NewIngestionTaskService(), record.AttemptID)).Execute(ctx)
+		}).WithLogCreateFunc(func(_ context.Context, _ *gorm.DB, log *entity.PipelineOperationLog) error { return nil }).WithProgressSink(newProgressSink(service.NewIngestionTaskService(), record.AttemptID)).Execute(ctx)
 }

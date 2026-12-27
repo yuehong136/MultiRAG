@@ -42,7 +42,7 @@ func (s *DatasetService) ListIngestionLogs(ctx context.Context, datasetID, userI
 	if err != nil {
 		return nil, err
 	}
-	rows, total, err := dao.NewPipelineOperationLogDAO().List(ctx, datasetID, kb.TenantID, q)
+	rows, total, err := dao.NewPipelineOperationLogDAO().List(ctx, dao.DB, datasetID, kb.TenantID, q)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +58,7 @@ func (s *DatasetService) GetIngestionLog(ctx context.Context, datasetID, userID,
 	if err != nil {
 		return nil, err
 	}
-	row, err := dao.NewPipelineOperationLogDAO().Get(ctx, datasetID, kb.TenantID, id)
+	row, err := dao.NewPipelineOperationLogDAO().Get(ctx, dao.DB, datasetID, kb.TenantID, id)
 	if err != nil {
 		return nil, err
 	}

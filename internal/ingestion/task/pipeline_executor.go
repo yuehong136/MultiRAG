@@ -91,7 +91,7 @@ type PipelineExecutor struct {
 	docSvc                docService
 	chunkCounter          chunkCounter
 	insertChunksFunc      func(ctx context.Context, chunks []map[string]any, baseName string, datasetID string) ([]string, error)
-	logCreateFunc         func(log *entity.PipelineOperationLog) error
+	logCreateFunc         func(ctx context.Context, db *gorm.DB, log *entity.PipelineOperationLog) error
 	getEmbeddingModelFunc func(tenantID, embdID string) (*models.EmbeddingModel, error)
 	loadDSLFunc           func(ctx context.Context, dataflowID string) (string, string, error)
 	runPipelineFunc       func(ctx context.Context, dsl string) (map[string]any, string, error)
@@ -179,7 +179,7 @@ func (s *PipelineExecutor) WithInsertChunksFunc(f func(ctx context.Context, chun
 	return s
 }
 
-func (s *PipelineExecutor) WithLogCreateFunc(f func(log *entity.PipelineOperationLog) error) *PipelineExecutor {
+func (s *PipelineExecutor) WithLogCreateFunc(f func(ctx context.Context, db *gorm.DB, log *entity.PipelineOperationLog) error) *PipelineExecutor {
 	s.logCreateFunc = f
 	return s
 }
@@ -360,12 +360,12 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 	}
 	s.progress(0.82, "[DOC Engine]:\nStart to index...")
 	indexStart := time.Now()
-	persist := func(total int, markIndexing func()) error {
+	persist := func(db *gorm.DB, total int, markIndexing func()) error {
 		if err := s.incrementChunkNum(ctx, s.Doc().ID, s.KB().ID, total, tokenCount, time.Since(start).Seconds()); err != nil {
 			return err
 		}
 		if s.pipelineDSL != "" {
-			if err := s.recordPipelineLog(s.Doc().ID, s.pipelineDSL, string(entity.TaskStatusDone)); err != nil {
+			if err := s.recordPipelineLog(ctx, db, s.Doc().ID, s.pipelineDSL, string(entity.TaskStatusDone)); err != nil {
 				return err
 			}
 		}
@@ -409,7 +409,6 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 				return context.Canceled
 			}
 			counter.tx, counter.doc = tx, &doc
-			s.logCreateFunc = func(log *entity.PipelineOperationLog) error { return tx.Create(log).Error }
 			if err := service.NewIngestionTaskService().MarkCompleted(ctx, tx, &current); err != nil {
 				return err
 			}
@@ -419,13 +418,15 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 			if err := tx.Create(&entity.IngestionTaskLog{TaskID: t.ID, AttemptID: t.AttemptID, Checkpoint: entity.JSONMap{"chunks": len(chunks), "tokens": tokenCount, "status": common.IngestionTaskCompleted}}).Error; err != nil {
 				return err
 			}
-			return store.PersistIngestion(ctx, kb, &doc, dimension, seen, persist)
+			return store.PersistIngestion(ctx, kb, &doc, dimension, seen, func(total int, markIndexing func()) error {
+				return persist(tx, total, markIndexing)
+			})
 		})
 		if err != nil {
 			return err
 		}
 		t.Status = common.IngestionTaskCompleted
-	} else if err := persist(len(chunks), func() {}); err != nil {
+	} else if err := persist(dao.DB, len(chunks), func() {}); err != nil {
 		return err
 	}
 	s.progress(1, fmt.Sprintf("Indexing done (%.2fs). Task done (%.2fs)", time.Since(indexStart).Seconds(), time.Since(start).Seconds()))
@@ -562,7 +563,7 @@ func applyBuiltInMetadata(doc *entity.Document) map[string]any {
 	return values
 }
 
-func (s *PipelineExecutor) recordPipelineLog(docID, dsl, status string) error {
+func (s *PipelineExecutor) recordPipelineLog(ctx context.Context, db *gorm.DB, docID, dsl, status string) error {
 	var dslMap entity.JSONMap
 	if err := json.Unmarshal([]byte(dsl), &dslMap); err != nil {
 		return fmt.Errorf("invalid stored pipeline DSL: %w", err)
@@ -587,7 +588,7 @@ func (s *PipelineExecutor) recordPipelineLog(docID, dsl, status string) error {
 	if t := s.taskCtx.IngestionTask; t != nil && t.ID == s.dataflowID {
 		log.PipelineID = nil
 	}
-	return s.logCreateFunc(log)
+	return s.logCreateFunc(ctx, db, log)
 }
 
 func (s *PipelineExecutor) incrementChunkNum(ctx context.Context, docID, kbID string, chunkNum, tokenConsumption int, duration float64) error {

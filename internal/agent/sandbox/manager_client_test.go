@@ -106,6 +106,37 @@ func (p *testManagedProvider) DestroyInstance(ctx context.Context, inst *Sandbox
 	return p.destroyErr
 }
 
+func TestManagerClientStructuredOutputPriority(t *testing.T) {
+	manager := &ProviderManager{}
+	client := &ManagerClient{manager: manager}
+	req := tool.SandboxRequest{Lang: "python", Script: "def main(): return 0"}
+	for _, tc := range []struct {
+		name               string
+		primary, alternate any
+		returned           string
+	}{
+		{"preferred empty string", map[string]any{"present": true, "value": ""}, map[string]any{"present": true, "value": "wrong"}, ""},
+		{"fallback zero", nil, map[string]any{"present": true, "value": 0}, "0"},
+		{"fallback false", "invalid", map[string]any{"present": true, "value": false}, "false"},
+		{"absent result", map[string]any{"present": false}, map[string]any{"present": true, "value": "wrong"}, "stdout"},
+		{"missing fields", nil, nil, "stdout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &testManagedProvider{execute: func(context.Context) (*ExecutionResult, error) {
+				return &ExecutionResult{Stdout: "stdout", Stderr: "stderr", ExitCode: 3, Metadata: map[string]any{"structured_result": tc.primary, "result": tc.alternate}}, nil
+			}}
+			manager.SetProvider(provider)
+			result, err := client.ExecuteCode(t.Context(), req)
+			if err != nil || result == nil || result.Returned != tc.returned || result.Stdout != "stdout" || result.Stderr != "stderr" || result.ExitCode != 3 {
+				t.Fatalf("unexpected return %+v %v", result, err)
+			}
+			if len(provider.created) != 1 || len(provider.destroyed) != 1 || provider.created[0] != provider.destroyed[0] {
+				t.Fatal("instance cleanup mismatch")
+			}
+		})
+	}
+}
+
 func TestManagerClient_AlwaysDestroysItsOwnInstance(t *testing.T) {
 	m := &ProviderManager{}
 	client := &ManagerClient{manager: m}
