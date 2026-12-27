@@ -3372,6 +3372,7 @@ def test_mistral_ocr_uses_one_authenticated_check_per_operation(http: tuple[Any,
     use_owned_provider_probe(monkeypatch, ResourceJournal("mistral-ocr-probe"))
     calls: list[tuple[str, bool]] = []
     blocked = False
+    active_token = "fixture-ocr"
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *_args: Any) -> None:
@@ -3382,7 +3383,7 @@ def test_mistral_ocr_uses_one_authenticated_check_per_operation(http: tuple[Any,
             self.send_error(403)
 
         def do_GET(self) -> None:
-            calls.append((self.path, self.headers.get("Authorization") == "Bearer fixture-ocr"))
+            calls.append((self.path, self.headers.get("Authorization") == f"Bearer {active_token}"))
             self.send_response(401 if blocked else 200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -3410,6 +3411,18 @@ def test_mistral_ocr_uses_one_authenticated_check_per_operation(http: tuple[Any,
             assert instance.base_url == url and json.loads(instance.api_key) == json.loads(key)
             reference = row.id
         saved = endpoint + "/instances/saved/connection"
+        for replacement, expected in [
+            ("fixture-ocr-temp", "fixture-ocr-temp"),
+            (json.dumps({"api_key": "fixture-ocr-rotated"}), "fixture-ocr-rotated"),
+            ("", "fixture-ocr-rotated"),
+        ]:
+            rotated = client.put(endpoint + "/instances/saved", json={"api_key": replacement})
+            assert rotated.status_code == 200 and "fixture-ocr" not in rotated.text
+            active_token = expected
+            with Session(engine) as db:
+                updated = db.scalars(select(TenantModelInstance)).one()
+                assert json.loads(updated.api_key) == {**json.loads(key), "api_key": active_token}
+            assert calls == [("/private/v1/models", True)] * 2
         checked = client.get(saved, params={"model_id": reference})
         assert checked.status_code == 200 and checked.json()["data"]["verified"] is True
         assert calls == [("/private/v1/models", True)] * 3
