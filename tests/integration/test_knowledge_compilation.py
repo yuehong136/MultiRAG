@@ -371,6 +371,10 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
     (page,) = index.read([row for row in published if row["compile_kwd"] == "artifact_page"])
     assert set(page["source_chunk_ids"]) == {chunk, chunk2}
     assert set(page["source_doc_ids"]) == {doc, doc2}
+    derived = {row["compile_kwd"]: row for row in published}
+    for kind in ("artifact_page", "artifact_page_topic", "artifact_page_draft", "artifact_reduce_result", "artifact_compilation_plan"):
+        assert set(derived[kind]["source_doc_ids"]) == {doc, doc2}
+    assert {r["doc_id"]: r["source_doc_ids"] for r in published if r["compile_kwd"] == "artifact_map_extract"} == {doc: [doc], doc2: [doc2]}
     monkeypatch.setattr(wiki, "wiki_reduce_from_extracts", AsyncMock(side_effect=RuntimeError("failed reduction")))
     with pytest.raises(RuntimeError, match="failed reduction"):
         await rebuild()

@@ -6,15 +6,17 @@ import hashlib
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
+from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import Table, bindparam, delete, select
 from sqlalchemy.orm import Session
 
-from api.db.db_models import CompilationTemplateGroup, Document, Knowledgebase, UserCanvas
+from api.db.db_models import CompilationRow, CompilationTemplateGroup, Document, Knowledgebase, UserCanvas
 from api.db.services.compilation_template_group_service import GROUP_FIELD, compilation_group_ids
 from api.utils.document_parser_mode import resolve_pipeline_id
 from common.constants import TaskStatus
+from core.utils.compilation_index import CompilationIndex
 
 Data = dict[str, Any]
 
@@ -117,3 +119,157 @@ def alteration(eligible: set[str], pages: list[Data]) -> Data:
     removed = sorted(involved - eligible)
     new = sorted(eligible - involved)
     return {"involved_doc_ids": sorted(involved), "eligible_doc_ids": sorted(eligible), "newly_uploaded_doc_ids": new, "removed_doc_ids": removed, "newly_uploaded": len(new), "removed": len(removed)}
+
+
+RETIRED = "wiki_retired"
+
+
+def stamp(rows: list[Data], documents: set[str]) -> None:
+    """Attach provenance at publication, including non-searchable stages."""
+    topics: dict[str, set[str]] = {}
+    chunks: dict[str, set[str]] = {}
+    pages: dict[str, Data] = {}
+    for row in rows:
+        kind = row["compile_kwd"]
+        row["source_chunk_ids"] = identifiers(row.get("source_chunk_ids"))
+        sources = identifiers(row.get("source_doc_ids"))
+        if kind == "artifact_map_extract":
+            sources = identifiers(row.get("doc_id"))
+        if kind == "artifact_page":
+            topic = row.get("topic_kwd", "")
+            pages[row["slug_kwd"]] = row
+            topics.setdefault(topic, set()).update(sources)
+            chunks.setdefault(topic, set()).update(row["source_chunk_ids"])
+        row["source_doc_ids"] = sources
+    for row in rows:
+        kind = row["compile_kwd"]
+        if kind in {"artifact_compilation_plan", "artifact_reduce_result"}:
+            row["source_doc_ids"] = sorted(documents)
+        elif kind == "artifact_page_topic" and (topic := row.get("topic_kwd")) in topics:
+            row["source_doc_ids"] = sorted(topics[topic])
+            row["source_chunk_ids"] = sorted(chunks[topic])
+        elif kind == "artifact_page_draft" and (page := pages.get(row.get("artifact_slug_kwd", ""))):
+            row["source_doc_ids"] = page["source_doc_ids"]
+            row["source_chunk_ids"] = page["source_chunk_ids"]
+
+
+def _digest(rows: dict[str, Data]) -> str:
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _scope(tenant: str, kb_id: str) -> tuple[Any, ...]:
+    table = cast(Table, CompilationRow.__table__)
+    return (table.c.tenant_id == tenant, table.c.kb_id == kb_id, table.c.domain == "artifact")
+
+
+def _replace(db: Session, tenant: str, kb_id: str, changes: dict[str, Data]) -> None:
+    if not changes:
+        return
+    table = cast(Table, CompilationRow.__table__)
+    stmt = table.update().where(*_scope(tenant, kb_id), table.c.id == bindparam("key")).values(payload=bindparam("value"))
+    db.execute(stmt, [{"key": key, "value": value} for key, value in changes.items()])
+
+
+def _load(db: Session, tenant: str, kb_id: str) -> list[Data]:
+    table = cast(Table, CompilationRow.__table__)
+    return [dict(item) for item in db.execute(select(table).where(*_scope(tenant, kb_id))).mappings()]
+
+
+def _legacy_sources(db: Session, tenant: str, kb_id: str, rows: dict[str, Data]) -> None:
+    # Historical Milvus records carry provenance only inside the immutable body.
+    # Resolve them in bulk; do not guess ownership for unattributed articles.
+    old = [row for row in rows.values() if "source_doc_ids" not in row]
+    if not old:
+        return
+
+    sources = list(rows.values())
+    if any("parts" in item for item in old):
+        name = db.scalar(select(Knowledgebase.name).where(Knowledgebase.id == kb_id, Knowledgebase.tenant_id == tenant))
+        old = CompilationIndex(tenant, kb_id, name or "").read(old)
+        restored = {item["id"]: item for item in old}
+        sources = [restored.get(key, item) for key, item in rows.items()]
+    inputs = {doc for row in rows.values() for doc in identifiers(row.get("input_document_ids"))}
+    inputs.update(doc for row in sources if row.get("compile_kwd") == "artifact_map_extract" for doc in identifiers(row.get("doc_id")))
+    stamp(sources, inputs)
+    for item in sources:
+        rows[item["id"]].update(source_doc_ids=item["source_doc_ids"], source_chunk_ids=item["source_chunk_ids"])
+
+
+def detach(db: Session, tenant: str, kb_id: str, document: str) -> list[Data]:
+    """Detach only the deleted document under the existing dataset lock."""
+    records = _load(db, tenant, kb_id)
+    current = {r["id"]: r["payload"] for r in records}
+    sources = {key: dict(value) for key, value in current.items()}
+    _legacy_sources(db, tenant, kb_id, sources)
+    keep_chunks = {
+        chunk for row in sources.values() if row["compile_kwd"] == "artifact_map_extract" and document not in identifiers(row["source_doc_ids"]) for chunk in identifiers(row.get("source_chunk_ids"))
+    }
+    missing = set()
+    for row in sources.values():
+        if identifiers(row.get("source_doc_ids")) == [document]:
+            missing.update(identifiers(row.get("source_chunk_ids")))
+    missing.difference_update(keep_chunks)
+    retired: list[Data] = []
+    replacements: dict[str, Data] = {}
+    deleted = []
+    for record in records:
+        key = record["id"]
+        row = sources[key]
+        ids = identifiers(row.get("source_doc_ids"))
+        inputs = identifiers(row.get("input_document_ids"))
+        if document not in ids and document not in inputs:
+            continue
+        if ids == [document]:
+            deleted.append(key)
+            retired.append(record)
+            del current[key]
+            continue
+        # Keep shared bodies immutable. A compensating transaction must restore
+        # their exact reference arrays, but never retire their live physical keys.
+        retired.append({**record, "_prior": record["payload"], "payload": {"parts": []}})
+        row["source_doc_ids"] = [doc for doc in ids if doc != document]
+        row["source_chunk_ids"] = [chunk for chunk in identifiers(row.get("source_chunk_ids")) if chunk not in missing]
+        row["input_signature"] = ""
+        if inputs:
+            row["input_document_ids"] = [doc for doc in inputs if doc != document]
+        current[key] = replacements[key] = row
+    if deleted:
+        table = cast(Table, CompilationRow.__table__)
+        db.execute(table.delete().where(*_scope(tenant, kb_id), table.c.id.in_(deleted)))
+    _replace(db, tenant, kb_id, replacements)
+    if retired:
+        retired[0]["_after"] = _digest(current)
+    return retired
+
+
+def restore(db: Session, tenant: str, kb_id: str, records: list[Data]) -> None:
+    """Do not resurrect records replaced or edited during compensation."""
+    current = {r["id"]: r["payload"] for r in _load(db, tenant, kb_id)}
+    if _digest(current) != records[0]["_after"]:
+        return
+    table = cast(Table, CompilationRow.__table__)
+    inserts = [{k: v for k, v in record.items() if k in table.c} for record in records if "_prior" not in record]
+    if inserts:
+        db.execute(table.insert(), inserts)
+    _replace(db, tenant, kb_id, {record["id"]: record["_prior"] for record in records if "_prior" in record})
+
+
+def stage(db: Session, tenant: str, kb_id: str, manifests: list[Data]) -> bool:
+    parts = [part for manifest in manifests for part in manifest.get("parts", [])]
+    if not parts:
+        return False
+    db.add(CompilationRow(tenant_id=tenant, kb_id=kb_id, domain=RETIRED, kind=RETIRED, id=uuid4().hex, doc_id=kb_id, payload={"parts": parts}))
+    return True
+
+
+def drain(db: Session, index: CompilationIndex) -> None:
+    """Only acknowledge immutable keys after verified removal, never on timeout."""
+    stmt = delete(CompilationRow).where(CompilationRow.tenant_id == index.tenant_id, CompilationRow.kb_id == index.kb_id, CompilationRow.domain == RETIRED).returning(CompilationRow.payload)
+    try:
+        pending = list(db.scalars(stmt))
+        if pending:
+            index.remove_verified(pending)
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise

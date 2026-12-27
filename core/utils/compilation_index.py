@@ -40,6 +40,9 @@ _MANIFEST = frozenset(
         "input_signature",
     }
 )
+# Wiki provenance is mutable under the dataset lock; immutable Milvus
+# bodies remain readable while the SQL manifest relinquishes one source.
+_WIKI_SOURCES = ("source_doc_ids", "source_chunk_ids", "input_signature")
 _FIELDS = {"compile_kwd": 128, "compile_tenant": 128, "compile_payload": 65535, "parent_kwd": 128}
 _VECTOR = re.compile(r"q_(\d+)_vec")
 
@@ -115,6 +118,7 @@ class CompilationIndex:
                 doc = {k: doc[k] for k in ("id", "kb_id", "doc_id", "compile_kwd") if k in doc}
             # Split by Unicode code points at a worst-case four UTF-8 bytes
             # each, preserving large graphs and Markdown without truncation.
+            sources = {k: doc.pop(k) for k in _WIKI_SOURCES if k in doc} if doc["compile_kwd"].startswith("artifact_") else {}
             encoded = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
             parts = []
             for start in range(0, len(encoded), 16000):
@@ -135,7 +139,7 @@ class CompilationIndex:
                         **(embedding if not start else {}),
                     }
                 )
-            manifests.append({**{k: v for k, v in doc.items() if k in _MANIFEST}, "parts": parts, "vector_field": vec})
+            manifests.append({**{k: v for k, v in doc.items() if k in _MANIFEST}, **sources, "parts": parts, "vector_field": vec})
         try:
             for batch in batched(physical, 64):
                 errors = self.store.insert(list(batch), self.collection, self.kb_id)
@@ -171,6 +175,8 @@ class CompilationIndex:
             row = json.loads("".join(p["compile_payload"] for p in parts))
             if row["id"] != m["id"] or row["kb_id"] != self.kb_id or any(p["compile_kwd"] != row["compile_kwd"] for p in parts):
                 raise ValueError("Mismatched compiled record")
+            if row["compile_kwd"].startswith("artifact_"):
+                row.update({k: m[k] for k in _WIKI_SOURCES if k in m})
             if vec := m.get("vector_field"):
                 row[vec] = [float(n) for n in parts[0][vec]]
             rows.append(row)

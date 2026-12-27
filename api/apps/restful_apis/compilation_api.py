@@ -329,6 +329,17 @@ async def _idle(db: DB, kb: Knowledgebase) -> None:
         raise CommitError(409, "Artifact compilation in progress")
 
 
+async def _drain_wiki(db: DB, index: CompilationIndex) -> None:
+    from api.db.services.compiled_output_service import drain_retired
+
+    try:
+        await drain_retired(db, index, wiki_sources.RETIRED)
+        await db.commit()
+    except Exception as exc:
+        await db.rollback()
+        raise CommitError(503, "Wiki updated. Retired parts await cleanup.") from exc
+
+
 @router.delete("/artifacts")
 async def clear_artifacts(db: DB, kb: Write) -> Data:
     await _idle(db, kb)
@@ -338,8 +349,9 @@ async def clear_artifacts(db: DB, kb: Write) -> Data:
     for entry in deleted:
         kind = entry["compile_kwd"]
         counts[kind] = counts.get(kind, 0) + 1
+    await db.run_sync(wiki_sources.stage, kb.tenant_id, kb.id, deleted)
     await db.commit()
-    await thread_pool_exec(index.remove, deleted)
+    await _drain_wiki(db, index)
     return success({"deleted": counts})
 
 
@@ -400,6 +412,7 @@ async def edit_artifact(db: DB, kb: Write, user: User, page_type: str, slug: str
         try:
             if "input_document_ids" in prior:
                 manifests[0]["input_document_ids"] = prior["input_document_ids"]
+            await db.run_sync(wiki_sources.stage, kb.tenant_id, kb.id, [prior])
             row.payload = manifests[0]
             db.add(page_version(kb.tenant_id, kb.id, old, page, user, body.title or "Edit artifact", body.comments or ""))
             await db.commit()
@@ -409,7 +422,7 @@ async def edit_artifact(db: DB, kb: Write, user: User, page_type: str, slug: str
             if not visible or visible.payload != manifests[0]:
                 await thread_pool_exec(index.remove, manifests)
             raise
-        await thread_pool_exec(index.remove, [prior])
+        await _drain_wiki(db, index)
     return success(page_payload(page))
 
 
