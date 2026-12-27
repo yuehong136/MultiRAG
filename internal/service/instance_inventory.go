@@ -60,6 +60,65 @@ func (change *InstanceChange) validate(create bool) error {
 	return nil
 }
 
+// A key rotation may contain only the new token, even when the stored PDF
+// settings came from an environment registration or a nested form payload.
+// Copy only the supported non-secret properties, never the previous token.
+func rotateMistralOCRKey(previous, next string, keepEndpoint bool) (string, error) {
+	decode := func(raw string) (map[string]any, error) {
+		if !strings.HasPrefix(strings.TrimSpace(raw), "{") && !strings.HasPrefix(strings.TrimSpace(raw), "[") {
+			return map[string]any{"api_key": raw}, nil
+		}
+		var fields map[string]any
+		if json.Unmarshal([]byte(raw), &fields) != nil || fields == nil {
+			return nil, errInvalidModelChange
+		}
+		if nested, ok := fields["api_key"].(map[string]any); ok {
+			delete(fields, "api_key")
+			maps.Copy(fields, nested)
+		}
+		return fields, nil
+	}
+	old, _ := decode(previous)
+	fields, err := decode(next)
+	if err != nil {
+		return "", err
+	}
+	token := ""
+	for _, key := range []string{"api_key", "mistral_ocr_api_key", "MISTRAL_OCR_API_KEY"} {
+		if v, ok := fields[key]; ok {
+			token, _ = v.(string)
+			break
+		}
+	}
+	if strings.TrimSpace(token) == "" || strings.TrimSpace(token) != token {
+		return "", errInvalidModelChange
+	}
+	result := map[string]any{"api_key": token}
+	for _, key := range []string{"mistral_ocr_table_format", "mistral_ocr_keep_header_footer", "mistral_ocr_base_url"} {
+		for _, config := range []map[string]any{fields, old} {
+			value, ok := config[key]
+			if !ok {
+				value, ok = config[strings.ToUpper(key)]
+			}
+			if ok {
+				result[key] = value
+				break
+			}
+			if !keepEndpoint && key == "mistral_ocr_base_url" {
+				break
+			}
+		}
+	}
+	if len(result) == 1 {
+		return token, nil
+	}
+	raw, err := json.Marshal(result)
+	if err != nil || len(raw) > 512 {
+		return "", errInvalidModelChange
+	}
+	return string(raw), nil
+}
+
 func (change InstanceChange) apply(row *entity.TenantModelInstance, provider string, create bool) error {
 	if change.Name != nil {
 		row.InstanceName = *change.Name
@@ -69,7 +128,19 @@ func (change InstanceChange) apply(row *entity.TenantModelInstance, provider str
 		return nil
 	}
 	if change.Key != nil && *change.Key != "" {
-		row.APIKey = *change.Key
+		if !create && provider == "Mistral OCR" {
+			current, err := decodeProviderInstanceExtra(row.Extra)
+			if err != nil {
+				return errInvalidModelChange
+			}
+			key, err := rotateMistralOCRKey(row.APIKey, *change.Key, change.BaseURL == nil || *change.BaseURL == current.BaseURL)
+			if err != nil {
+				return err
+			}
+			row.APIKey = key
+		} else {
+			row.APIKey = *change.Key
+		}
 	}
 	if change.Clear {
 		row.APIKey = ""

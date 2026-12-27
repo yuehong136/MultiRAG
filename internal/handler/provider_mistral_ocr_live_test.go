@@ -21,9 +21,14 @@ func exerciseMistralOCR(t *testing.T, svc *service.ModelProviderService, db *sql
 	const path = "/api/v1/providers/Mistral%20OCR"
 	var calls atomic.Int32
 	var denied atomic.Bool
+	var rotated atomic.Bool
 	vendor := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if r.Method != "GET" || r.URL.RequestURI() != "/private/models" || r.ContentLength != 0 || r.Header.Get("Authorization") != "Bearer fixture-ocr" {
+		want := "Bearer fixture-ocr"
+		if rotated.Load() {
+			want = "Bearer fixture-ocr-rotated"
+		}
+		if r.Method != "GET" || r.URL.RequestURI() != "/private/models" || r.ContentLength != 0 || r.Header.Get("Authorization") != want {
 			t.Error("unexpected Mistral connection probe")
 		}
 		if denied.Load() {
@@ -35,7 +40,7 @@ func exerciseMistralOCR(t *testing.T, svc *service.ModelProviderService, db *sql
 	if code, err := svc.AddModelProvider(provider, "owner"); code != common.CodeSuccess || err != nil {
 		t.Fatal("add Mistral OCR provider", code, err)
 	}
-	probe := map[string]any{"api_key": "fixture-ocr", "base_url": vendor.URL + "/private", "model_ids": []string{model}}
+	probe := map[string]any{"api_key": `{"api_key":{"api_key":"fixture-ocr","mistral_ocr_table_format":"markdown","mistral_ocr_keep_header_footer":false}}`, "base_url": vendor.URL + "/private", "model_ids": []string{model}}
 	check := func(method, suffix, user string, body map[string]any, ok bool) {
 		t.Helper()
 		status, payload := request(method, path+suffix, user, body)
@@ -63,6 +68,19 @@ func exerciseMistralOCR(t *testing.T, svc *service.ModelProviderService, db *sql
 	if calls.Load() != 2 {
 		t.Fatal("foreign user reached stored Mistral endpoint")
 	}
+	for _, key := range []string{"fixture-ocr-temp", `{"api_key":"fixture-ocr-rotated"}`} {
+		check("PUT", "/instances/ocr-probe", "other", map[string]any{"api_key": key}, false)
+		check("PUT", "/instances/ocr-probe", "owner", map[string]any{"api_key": key}, true)
+		expected := "fixture-ocr-temp"
+		if strings.HasPrefix(key, "{") {
+			expected = "fixture-ocr-rotated"
+		}
+		var ok bool
+		if err := db.QueryRow(`SELECT api_key::jsonb = jsonb_build_object('api_key',$1::text,'mistral_ocr_keep_header_footer',false,'mistral_ocr_table_format','markdown') FROM tenant_model_instance WHERE id=$2`, expected, instance).Scan(&ok); err != nil || !ok {
+			t.Fatal("rotation lost OCR options or retained old secret", err)
+		}
+	}
+	rotated.Store(true)
 	denied.Store(true)
 	check("GET", endpoint, "owner", nil, false)
 	if err := db.QueryRow("SELECT extra::jsonb->>'verify' FROM tenant_model WHERE id=$1", id).Scan(&status); err != nil || status != "fail" || calls.Load() != 3 {

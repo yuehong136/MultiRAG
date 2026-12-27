@@ -194,6 +194,12 @@ func TestMistralOCRFailureIsolation(t *testing.T) {
 			}
 		})
 	}
+	for _, body := range []string{"null", "[]", "fixture invalid"} {
+		m := testMistralOCR(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
+		if err := m.CheckConnection(t.Context(), &APIConfig{APIKey: &key}); err == nil || strings.Contains(err.Error(), "fixture") {
+			t.Fatal("accepted invalid model response", err)
+		}
+	}
 	for _, body := range []string{`{"pages":[]}`, `{"pages":[{"index":1}]}`, `{"pages":[{"index":0},{"index":0}]}`, `{"pages":[{}]}`, `{"error":"fixture"}`} {
 		m := testMistralOCR(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
 		if result, err := m.ParsePDF(t.Context(), &name, []byte("%PDF-1.7"), &APIConfig{APIKey: &key}, []int{0}); err == nil || result != nil || strings.Contains(err.Error(), "fixture") {
