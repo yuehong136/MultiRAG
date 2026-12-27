@@ -215,8 +215,10 @@ def _agentbot_failure(event: dict[str, Any]) -> str:
     canceled = event.get("event") == "cancelled" or agent_event_error(event) == "Task has been canceled"
     message = "Task has been canceled" if canceled else "Agent execution failed."
     data = {"event": "error", "code": RetCode.EXCEPTION_ERROR, "message": message, "data": {"error": message}}
-    if isinstance(session_id := event.get("session_id"), str):
-        data["session_id"] = session_id
+    if isinstance(session_id := event.get("session_id"), str) and session_id:
+        data.update(session_id=session_id, task_id=session_id)
+        if isinstance(run_id := event.get("run_id"), str) and run_id:
+            data["run_id"] = run_id
     return "data:" + json.dumps(data, ensure_ascii=False) + "\n\n"
 
 
@@ -649,12 +651,17 @@ async def agent_bot_completions(
 
         async def stream() -> AsyncGenerator[str, None]:
             terminal = False
+            identity: dict[str, str] = {}
             try:
                 async with aclosing(agent_completion(db=db, tenant_id=tenant_id, agent_id=agent_id, **req)) as answers:
                     async for answer in answers:
                         for event in parse_agent_completion_chunk(answer):
+                            if isinstance(session_id := event.get("session_id"), str) and session_id:
+                                identity = {"session_id": session_id}
+                                if isinstance(run_id := event.get("run_id"), str) and run_id:
+                                    identity["run_id"] = run_id
                             if agent_event_error(event) or event.get("event") == "cancelled":
-                                yield _agentbot_failure(event)
+                                yield _agentbot_failure({**identity, **event})
                                 return
                             public = public_agentbot_event(event)
                             if public is None:
@@ -664,10 +671,10 @@ async def agent_bot_completions(
                             yield "data:" + json.dumps(public, ensure_ascii=False) + "\n\n"
                 # Canvas can flush message_end after workflow_finished. Emit a
                 # single marker only after all persisted terminal frames arrive.
-                yield "data:[DONE]\n\n" if terminal else _agentbot_failure({})
+                yield "data:[DONE]\n\n" if terminal else _agentbot_failure(identity)
             except Exception:
                 logging.exception("Shared Agent stream failed")
-                yield _agentbot_failure({})
+                yield _agentbot_failure(identity)
 
         resp = AgentStreamingResponse(stream(), media_type="text/event-stream")
         resp.headers["Cache-control"] = "no-cache"
