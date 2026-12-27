@@ -7,6 +7,7 @@ import (
 
 	"multirag/internal/common"
 	"multirag/internal/entity"
+	"multirag/internal/ingestion/component/chunker"
 	coresvc "multirag/internal/service"
 	"multirag/internal/testsupport/ingestiondb"
 )
@@ -84,7 +85,7 @@ func TestBuiltinParserContractRejectsConflictsAndHonorsMedia(t *testing.T) {
 			t.Fatal("ambiguous document parser")
 		}
 	}
-	for file, id := range map[string]string{"talk.MP3": "audio", "slides.PPTX": "presentation", "image.png": "picture", "video.mp4": "picture", "msg.eml": "email"} {
+	for file, id := range map[string]string{"talk.MP3": "audio", "slides.PPTX": "presentation", "image.png": "picture", "scan.aViF": "picture", "scan.HEIC": "picture", "a.apng": "picture", "video.mp4": "picture", "msg.eml": "email"} {
 		for _, key := range []string{"chunk_method", "parser_id"} {
 			for _, candidate := range []string{id, basic} {
 				_, err := service.validateDatasetDocumentUpdate(nil, &entity.Document{Name: &file}, &UpdateDatasetDocumentRequest{ParserID: &candidate}, map[string]bool{key: true})
@@ -166,5 +167,81 @@ func TestBuiltinDocumentDSLProjectsOnlyFlatAutoExtraction(t *testing.T) {
 				t.Fatalf("bad extractor for %s: %v", parser, values)
 			}
 		}
+	}
+}
+
+func TestBuiltinDocumentChildDelimiters(t *testing.T) {
+	const node = "TokenChunker:SixApplesFall"
+	const text = "第一条。第二条*第三条@@第四条."
+	for _, tc := range []struct {
+		config entity.JSONMap
+		parts  []string
+	}{
+		{entity.JSONMap{"enable_children": true, "children_delimiter": "。*`@@`"}, []string{"第一条。", "第二条*", "第三条@@", "第四条."}},
+		{entity.JSONMap{"parent_child": map[string]any{"use_parent_child": true, "children_delimiter": "。"}}, []string{"第一条。", "第二条*第三条@@第四条."}},
+		{entity.JSONMap{"enable_children": false, "children_delimiter": "。"}, []string{text}},
+		{entity.JSONMap{node: map[string]any{"children_delimiters": []any{"@@"}}}, []string{"第一条。第二条*第三条@@", "第四条."}},
+		{entity.JSONMap{}, []string{text}},
+	} {
+		dsl, err := BuiltinDocumentDSL(&entity.Document{ParserID: "naive", ParserConfig: tc.config})
+		if err != nil {
+			t.Fatal(err)
+		}
+		params := dsl["components"].(map[string]any)[node].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
+		c, err := chunker.NewTokenChunker(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := c.Invoke(t.Context(), map[string]any{"name": "fixture.txt", "output_format": "text", "text": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := out["chunks"].([]map[string]any)
+		var parts []string
+		for _, row := range rows {
+			parts = append(parts, strings.TrimSpace(row["text"].(string)))
+			if len(tc.parts) > 1 && row["mom"] != text {
+				t.Errorf("missing parent: %v", row)
+			}
+			if len(tc.parts) == 1 && row["mom"] != nil {
+				t.Errorf("stale parent: %v", row)
+			}
+		}
+		if !reflect.DeepEqual(parts, tc.parts) {
+			t.Errorf("%v: got %q want %q", tc.config, parts, tc.parts)
+		}
+	}
+}
+
+func TestBuiltinDocumentChildNewlineAndTemplateIsolation(t *testing.T) {
+	const node = "TokenChunker:SixApplesFall"
+	const text = "第一条\n第二条"
+	for _, delimiter := range []string{"\n", "\\n"} {
+		t.Run("newline", func(t *testing.T) {
+			t.Parallel()
+			for _, enabled := range []bool{true, false} {
+				dsl, err := BuiltinDocumentDSL(&entity.Document{ParserID: "general", ParserConfig: entity.JSONMap{"enable_children": enabled, "children_delimiter": delimiter}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				params := dsl["components"].(map[string]any)[node].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
+				c, err := chunker.NewTokenChunker(params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := c.Invoke(t.Context(), map[string]any{"name": "fixture.txt", "output_format": "text", "text": text})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rows := out["chunks"].([]map[string]any)
+				if enabled {
+					if len(rows) != 2 || strings.TrimSpace(rows[0]["text"].(string)) != "第一条" || rows[1]["text"] != "第二条" || rows[0]["mom"] != text || rows[1]["mom"] != text {
+						t.Fatal(rows)
+					}
+				} else if len(rows) != 1 || rows[0]["text"] != text || rows[0]["mom"] != nil {
+					t.Fatal(rows)
+				}
+			}
+		})
 	}
 }

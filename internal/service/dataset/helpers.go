@@ -129,6 +129,13 @@ func datasetPipelineDefaults(tx *gorm.DB, tenantID, id string, patch map[string]
 		if !ok || params == nil || node.Obj.ComponentName == "File" {
 			return nil, errDatasetParserConfig
 		}
+		if node.Obj.ComponentName == "Extractor" {
+			if ref, exists := params["llm_id"]; exists {
+				if _, ok := ref.(string); !ok {
+					return nil, errDatasetParserConfig
+				}
+			}
+		}
 		if node.Obj.ComponentName == "Parser" {
 			parsers[key] = true
 			if setups, present := params["setups"]; present {
@@ -154,7 +161,20 @@ func datasetPipelineDefaults(tx *gorm.DB, tenantID, id string, patch map[string]
 			}
 		}
 	}
-	return &datasetPipeline{params: common.ExtractPipelineDefaults(dsl), parsers: parsers}, nil
+	defaults := common.ExtractPipelineDefaults(dsl)
+	// Older Extractor nodes may omit the optional reference. Keep a caller's
+	// selection through parameter filtering even if the canvas had no value.
+	for key, node := range graph.Components {
+		if node.Obj.ComponentName != "Extractor" {
+			continue
+		}
+		if params, ok := defaults[key].(map[string]any); ok {
+			if _, present := params["llm_id"]; !present {
+				params["llm_id"] = ""
+			}
+		}
+	}
+	return &datasetPipeline{params: defaults, parsers: parsers}, nil
 }
 
 // A save merges nested defaults. A later run replaces only the supplied

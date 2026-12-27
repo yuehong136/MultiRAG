@@ -222,6 +222,10 @@ async def create_dataset(
             # Defaults apply inside an explicitly requested group (for example
             # RAPTOR's file scope), never to unrelated groups or canvas nodes.
             fields["parser_config"] = request.parser_config.model_dump(include=request.parser_config.model_fields_set)
+            if "parent_child" in fields["parser_config"]:
+                # A client can also supply flat fields. Do not fabricate a
+                # conflicting nested switch or default delimiter for them.
+                fields["parser_config"]["parent_child"] = request.parser_config.parent_child.model_dump(exclude_unset=True)
         success, result = await db.run_sync(lambda s: dataset_api_service.create_dataset(s, tenant_id, fields))  # TODO(async-phase4)
         return _respond(success, result)
     except OperationalError as e:

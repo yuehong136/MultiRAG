@@ -191,6 +191,9 @@ func BuiltinParserConfig(parserID string, saved, patch map[string]any) (entity.J
 	base := common.GetParserConfig(parserID, common.DeepMergeMaps(defaults, FilterPipelineParams(defaults, saved)))
 	changes := FilterPipelineParams(defaults, patch)
 	config := common.DeepMergeMaps(base, changes)
+	if err := mergeChildSettings(config, changes); err != nil {
+		return nil, err
+	}
 	components, _ := dsl["components"].(map[string]any)
 	for id, raw := range components {
 		node, _ := raw.(map[string]any)
@@ -206,6 +209,70 @@ func BuiltinParserConfig(parserID string, saved, patch map[string]any) (entity.J
 		}
 	}
 	return config, nil
+}
+
+// Apply explicit fields before inherited ones. Treating a sparse nested
+// patch as a complete config could erase the saved switch or delimiter.
+func mergeChildSettings(config, changes map[string]any) error {
+	raw, hasNested := changes["parent_child"]
+	flag, hasFlag := changes["enable_children"]
+	value, hasValue := changes["children_delimiter"]
+	if !hasNested && !hasFlag && !hasValue {
+		return nil
+	}
+	patch, ok := raw.(map[string]any)
+	if hasNested && !ok {
+		return errors.New("parent_child must be an object")
+	}
+	if next, present := patch["use_parent_child"]; present {
+		if previous, valid := flag.(bool); hasFlag && (!valid || next != previous) {
+			return errors.New("parent_child and enable_children conflict")
+		}
+		flag, hasFlag = next, true
+	}
+	if next, present := patch["children_delimiter"]; present {
+		if previous, valid := value.(string); hasValue && (!valid || next != previous) {
+			return errors.New("nested and flat children_delimiter conflict")
+		}
+		value, hasValue = next, true
+	}
+	nested, _ := config["parent_child"].(map[string]any)
+	enabled, _ := config["enable_children"].(bool)
+	if old, ok := nested["use_parent_child"].(bool); ok {
+		enabled = old
+	}
+	if hasFlag {
+		enabled, ok = flag.(bool)
+		if !ok {
+			return errors.New("enable_children must be boolean")
+		}
+	} else if hasNested && len(patch) == 0 && !hasValue {
+		enabled = false
+	}
+	delimiter, _ := nested["children_delimiter"].(string)
+	if delimiter == "" {
+		delimiter, _ = config["children_delimiter"].(string)
+	}
+	if delimiter == "" {
+		delimiter = "\n"
+	}
+	if hasValue {
+		delimiter, ok = value.(string)
+		if !ok || delimiter == "" && (!hasFlag || enabled) {
+			return errors.New("children_delimiter must be text and can be empty only when disabling children")
+		}
+	}
+	if !enabled {
+		nested = map[string]any{}
+		delimiter = ""
+	} else {
+		if nested == nil {
+			nested = map[string]any{}
+		}
+		nested["use_parent_child"], nested["children_delimiter"] = true, delimiter
+	}
+	config["parent_child"], config["enable_children"], config["children_delimiter"] = nested, enabled, delimiter
+	return nil
 }
 
 func BuiltinParserKeys(id string, kind any) map[string]string {

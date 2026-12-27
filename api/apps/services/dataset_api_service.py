@@ -115,6 +115,8 @@ def _merge_pipeline_parameters(dsl: dict[str, Any], patch: dict[str, Any], previ
             raise ValueError("Invalid dataset pipeline component parameters.")
         obj = node["obj"]
         component = obj["component_name"]
+        if component == "Extractor" and "llm_id" in values and not isinstance(values["llm_id"], str):
+            raise ValueError("Invalid extractor model reference.")
         changes[key] = pipeline_node_parameters(component, changes[key])
         if previous is None:
             continue
@@ -148,8 +150,9 @@ def _pipeline_config(
             raise ValueError("Tenant not found.")
         model_id = tenant.tenant_llm_id or tenant.llm_id
         for key in extractors:
-            if model_id and isinstance(config.get(key), dict):
-                config[key]["llm_id"] = model_id
+            params = config.get(key)
+            if model_id and isinstance(params, dict) and not str(params.get("llm_id") or "").strip():
+                params["llm_id"] = model_id
     try:
         validate_document_pipeline(pipeline_with_parameters(dsl, config))
     except Exception as exc:
@@ -379,11 +382,8 @@ def _update_dataset_parser(db: Session, tenant_id: str, req: dict[str, Any], *, 
         if not switched and not patch:
             return
         patch.update(patch.pop("ext", {}) or {})
-        patch = flatten_parent_child_config(patch)
         base = get_parser_config(method, shared if current else None) if switched else stored
-        config = deep_merge(base, patch)
-        if patch.get("parent_child") == {}:
-            config["parent_child"] = {}
+        config = flatten_parent_child_config(deep_merge(base, patch), patch)
         if "table_column_roles" in patch:
             config["table_column_roles"] = patch["table_column_roles"]
     _validate_compilation_groups(db, tenant_id, config)

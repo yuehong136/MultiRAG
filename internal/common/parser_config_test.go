@@ -24,7 +24,7 @@ func TestExtractPipelineDefaults(t *testing.T) {
 		}
 		patch := map[string]any{"Parser:1": map[string]any{"pdf": map[string]any{"remove_toc": false}}, "unrelated": map[string]any{"n": 0}}
 		cfg := DeepMergeMaps(defaults, patch)
-		if !InjectExtractorLLMID(cfg, "tenant") || cfg["Extractor:1"].(map[string]any)["llm_id"] != "tenant" || cfg["EXTRACTOR_2"].(map[string]any)["llm_id"] != "tenant" || len(cfg["unrelated"].(map[string]any)) != 1 {
+		if !InjectExtractorLLMID(cfg, "tenant") || cfg["Extractor:1"].(map[string]any)["llm_id"] != "template" || cfg["EXTRACTOR_2"].(map[string]any)["llm_id"] != "tenant" || len(cfg["unrelated"].(map[string]any)) != 1 {
 			t.Fatal(cfg)
 		}
 		pdf := cfg["Parser:1"].(map[string]any)["pdf"].(map[string]any)
@@ -107,5 +107,17 @@ func TestMergePipelineParameters(t *testing.T) {
 				t.Fatal("mutated saved settings, request or shared defaults")
 			}
 		})
+	}
+}
+
+func TestInjectExtractorLLMIDFillsOnlyEmptyNodes(t *testing.T) {
+	for _, selected := range []string{"aabbccddaabbccddaabbccddaabbccdd", "model@provider", "model@revision@instance@provider", "foreign-explicit"} {
+		explicit := map[string]any{"llm_id": selected}
+		empty := map[string]any{"llm_id": " "}
+		other := map[string]any{}
+		cfg := map[string]any{"Extractor:one": explicit, "EXTRACTOR_2": empty, "Parser:three": other}
+		if !InjectExtractorLLMID(cfg, "tenant") || explicit["llm_id"] != selected || empty["llm_id"] != "tenant" || len(other) != 0 || InjectExtractorLLMID(cfg, "next") {
+			t.Fatal(cfg)
+		}
 	}
 }

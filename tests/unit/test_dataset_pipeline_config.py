@@ -101,3 +101,38 @@ def test_graph_and_raptor_only_start_when_configured(method: str) -> None:
     assert not {"graphrag", "raptor"} & config.keys()
     patch = {"raptor": {"use_raptor": True}, "graphrag": {"use_graphrag": False}}
     assert get_parser_config(method, patch) == {**config, **patch}
+
+
+@pytest.mark.parametrize(
+    ("selected", "fallback", "expected"),
+    [
+        ("model:" + "a" * 32, "tenant", "model:" + "a" * 32),
+        ("chat@OpenAI", "tenant", "chat@OpenAI"),
+        ("chat@rev@east@OpenAI", "tenant", "chat@rev@east@OpenAI"),
+        ("", "tenant", "tenant"),
+        ("  ", "tenant", "tenant"),
+        ("", "", ""),
+    ],
+)
+def test_dataset_extractor_uses_default_only_for_empty_models(monkeypatch: pytest.MonkeyPatch, selected: str, fallback: str, expected: str) -> None:
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from sqlalchemy.orm import Session
+
+    from api.apps.services import dataset_api_service as service
+
+    dsl = json.loads((Path(__file__).parents[2] / "agent/templates/ingestion_pipeline_general.json").read_text())["dsl"]
+    key = "Extractor:AutoExtractDefault"
+    params = dsl["components"][key]["obj"]["params"]
+    params["llm_id"] = selected
+    monkeypatch.setattr(service.TenantService, "get_by_id", lambda *_: SimpleNamespace(tenant_llm_id=fallback, llm_id=""))
+    with Session() as db:
+        config = service._pipeline_config(db, "owner", dsl, {})
+        assert config[key]["llm_id"] == expected
+        assert params["llm_id"] == selected
+        assert service._pipeline_config(db, "owner", dsl, {key: {"llm_id": "other@OpenAI"}})[key]["llm_id"] == "other@OpenAI"
+        assert service._pipeline_config(db, "owner", dsl, {key: {"auto_keywords": 1}}, previous=config)[key]["llm_id"] == expected
+        with pytest.raises(ValueError, match="Invalid extractor model"):
+            service._pipeline_config(db, "owner", dsl, {key: {"llm_id": 123}})

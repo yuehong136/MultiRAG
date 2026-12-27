@@ -711,22 +711,22 @@ def valid_parameter(parameter, valid_values):
         return get_error_data_result(f"`{parameter}` is not in {valid_values}")
 
 
-def flatten_parent_child_config(parser_config: dict[str, Any]) -> dict[str, Any]:
-    has_parent_child = "parent_child" in parser_config
-    if has_parent_child:
-        pc = parser_config.get("parent_child") or {}
-        enabled = bool(pc.get("use_parent_child"))
-        delimiter = pc.get("children_delimiter", "\n")
-    elif "enable_children" in parser_config:
-        enabled = bool(parser_config.get("enable_children"))
-        delimiter = parser_config.get("children_delimiter", "\n")
-    else:
+def flatten_parent_child_config(parser_config: dict[str, Any], patch: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Apply only submitted controls before looking at the merged configuration."""
+    changes = parser_config if patch is None else patch
+    if not changes.keys() & {"parent_child", "enable_children", "children_delimiter"}:
         return parser_config
-
+    stored = parser_config.get("parent_child") or {}
+    nested = changes.get("parent_child") or {}
+    enabled = nested.get("use_parent_child", changes.get("enable_children", stored.get("use_parent_child", parser_config.get("enable_children", False))))
+    if changes.get("parent_child") == {} and not changes.keys() & {"enable_children", "children_delimiter"}:
+        enabled = False
+    delimiter = nested.get("children_delimiter", changes.get("children_delimiter", stored.get("children_delimiter") or parser_config.get("children_delimiter") or "\n"))
+    if enabled and not delimiter:
+        raise ValueError("enabled parent-child parsing requires a children_delimiter")
     parser_config["enable_children"] = enabled
     parser_config["children_delimiter"] = delimiter if enabled else ""
-    if has_parent_child and not enabled:
-        parser_config["parent_child"] = {}
+    parser_config["parent_child"] = {**stored, "use_parent_child": True, "children_delimiter": delimiter} if enabled else {}
     return parser_config
 
 
@@ -748,10 +748,9 @@ def get_parser_config(chunk_method: str, parser_config: dict[str, Any] | None) -
             "auto_questions": 0,
             "html4excel": False,
             "topn_tags": 3,
-            "parent_child": {
-                "use_parent_child": False,
-                "children_delimiter": "\n",
-            },
+            "parent_child": {},
+            "enable_children": False,
+            "children_delimiter": "",
         },
         "qa": None,
         "tag": None,
@@ -791,7 +790,7 @@ def get_parser_config(chunk_method: str, parser_config: dict[str, Any] | None) -
     merged_config = deep_merge(base_defaults, default_config)
     merged_config = deep_merge(merged_config, parser_config)
 
-    return flatten_parent_child_config(merged_config)
+    return flatten_parent_child_config(merged_config, parser_config)
 
 
 def get_data_openai(

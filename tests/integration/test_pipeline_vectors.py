@@ -630,3 +630,53 @@ def test_uploaded_dutch_pipeline_preserves_terms_and_tags(ingest_api: dict[str, 
         assert json.loads(match["tag_kwd"]) == ["RAG", "ops_example"]
     else:
         assert json.loads(match["tag_feas"]) == {"RAG": 1, "ops_example": 1}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_builtin_child_parameters_reach_index(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    import numpy as np
+
+    from api.utils.api_utils import get_parser_config
+    from core.svr import task_executor as worker
+
+    env, doc_id = ingest_api, ingest_api["b"]
+    text = "第一条。第二条*第三条@@第四条."
+    delimiter = "。*`@@`" if enabled else ""
+    config = get_parser_config("naive", {"enable_children": enabled, "children_delimiter": delimiter, "enable_metadata": False})
+    env["storage_adapter"].put(env["kb"], "b.txt", text.encode())
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == env["kb"]).values(parser_config=config))
+        db.execute(sa.update(Document).where(Document.id == doc_id).values(parser_config=config))
+        db.commit()
+
+    class Encoder:
+        max_length = 512
+
+        def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
+            return np.ones((len(texts), 768), dtype=np.float32), len(texts)
+
+    monkeypatch.setattr(worker, "get_model_config_by_type_and_name", lambda *args: {})
+    monkeypatch.setattr(worker, "LLMBundle", lambda *args, **kwargs: Encoder())
+    settings.docStoreConn.create_idx(env["collection"], env["kb"], 768)
+    assert post(env, [doc_id])["code"] == 0
+    task_id = tasks(env, doc_id)[0]["id"]
+    with Session(env["engine"]) as db:
+        task = TaskService.get_task(db, task_id)
+        assert task is not None
+        assert task["parser_config"]["enable_children"] is enabled
+        assert task["parser_config"]["children_delimiter"] == delimiter
+        task["task_type"] = ""
+        asyncio.run(worker.do_handle_task(db, task))
+    rows = index_snapshot(env)
+    assert {row["doc_id"] for row in rows} == {doc_id}
+    children = sorted((row for row in rows if row["available_int"] == 1), key=lambda row: row["chunk_order_int"])
+    parents = [row for row in rows if row["available_int"] == 0]
+    assert len(rows) == (5 if enabled else 1)
+    assert [row["content_with_weight"].strip() for row in children] == (["第一条。", "第二条*", "第三条@@", "第四条."] if enabled else [text])
+    assert [row["content_with_weight"].strip() for row in parents] == ([text] if enabled else [])
+    if enabled:
+        assert {row["mom_id"] for row in children} == {parents[0]["pk"]}
+    else:
+        assert not children[0].get("mom_id")
+    assert tasks(env, doc_id)[0]["progress"] == 1
+    evidence(env, "child-readback", {"enabled": enabled, "rows": [{k: row.get(k) for k in ("pk", "mom_id", "content_with_weight", "available_int")} for row in rows]})
