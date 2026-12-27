@@ -434,6 +434,48 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 			t.Fatalf("invalid stream terminal %v", seen)
 		}
 		before := readStored("embedded-session")
+		if calls.Load() != 2 {
+			t.Fatal("unexpected number of persisted override calls")
+		}
+		sessionCount := func() int {
+			t.Helper()
+			var count int
+			if err := readback.QueryRow(`SELECT COUNT(*) FROM t_ai_conversations WHERE dialog_id=$1`, "session-dialog").Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			return count
+		}
+		originalCount := sessionCount()
+		// Creating an ephemeral turn requires both active owner membership
+		// and ownership. The shared session user cannot open a new turn.
+		if err := db.Create(&entity.UserTenant{ID: "session-owner", UserID: "session-tenant", TenantID: "session-tenant", Role: "owner", Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.ChatCompletions(t.Context(), actor, "session-dialog", "", messages, "", nil, modelID, config, true, false, false, nil); err != ErrChatSessionAccessDenied || calls.Load() != 2 {
+			t.Fatal("temporary comparison bypassed dialog ownership")
+		}
+		for _, stream := range []bool{false, true} {
+			var frames []string
+			var sender func(string) error
+			if stream {
+				sender = func(frame string) error { frames = append(frames, frame); return nil }
+			}
+			answer, err := svc.ChatCompletions(t.Context(), "session-tenant", "session-dialog", "", messages, "", nil, modelID, map[string]any{"stream": stream}, true, false, false, sender)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stream {
+				raw := strings.Join(frames, "")
+				if len(frames) == 0 || !strings.Contains(raw, "alternate stream") || !strings.Contains(raw, `"session_id":""`) || !strings.Contains(frames[len(frames)-1], `"data":true`) {
+					t.Fatal("invalid temporary override stream")
+				}
+			} else if answer["answer"] != "alternate answer" || answer["session_id"] != "" {
+				t.Fatal("temporary comparison used the wrong model or advertised a session")
+			}
+			if readStored("embedded-session") != before || sessionCount() != originalCount || requests.Load() != defaultCalls {
+				t.Fatal("comparison used the default provider or wrote history")
+			}
+		}
 		for _, change := range []map[string]any{{"status": "disabled"}, {"status": "active", "model_type": int(entity.ModelTypeEmbedding)}, {"model_type": int(entity.ModelTypeChat), "provider_id": "foreign-provider"}} {
 			if err := db.Model(&entity.TenantModel{}).Where("id=?", modelID).Updates(change).Error; err != nil {
 				t.Fatal(err)
@@ -441,8 +483,11 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 			if _, err := svc.ChatCompletions(t.Context(), actor, "session-dialog", "embedded-session", messages, "", nil, modelID, config, true, true, false, nil); err == nil {
 				t.Fatal("invalid binding accepted", change)
 			}
+			if _, err := svc.ChatCompletions(t.Context(), "session-tenant", "session-dialog", "", messages, "", nil, modelID, config, true, false, false, nil); err == nil {
+				t.Fatal("comparison accepted an invalid model binding", change)
+			}
 		}
-		if calls.Load() != 2 || requests.Load() != defaultCalls || readStored("embedded-session") != before {
+		if calls.Load() != 4 || requests.Load() != defaultCalls || readStored("embedded-session") != before || sessionCount() != originalCount {
 			t.Fatal("override leaked or failed generation persisted")
 		}
 		var saved string
