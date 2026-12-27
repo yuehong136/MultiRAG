@@ -47,6 +47,11 @@ class TokenChunkerParam(ProcessParamBase):
         self.table_context_size = 0
         self.image_context_size = 0
 
+    def update(self, conf: dict[str, Any], allow_redundant: bool = False) -> "TokenChunkerParam":
+        if "overlapped_percent" in conf:
+            conf = {**conf, "overlapped_percent": normalize_overlapped_percent(conf["overlapped_percent"])}
+        return super().update(conf, allow_redundant)
+
     def check(self) -> None:
         self.check_valid_value(self.delimiter_mode, "Delimiter mode abnormal.", ["token_size", "delimiter", "one", "length"])
         if type(self.chunk_size) is not int or type(self.overlap) is not int:
@@ -70,7 +75,9 @@ class TokenChunkerParam(ProcessParamBase):
         self.children_delimiters = [d for d in self.children_delimiters if d]
 
         self.check_positive_integer(self.chunk_token_size, "Chunk token size.")
-        self.check_decimal_float(self.overlapped_percent, "Overlapped percentage: [0, 1)")
+        self.check_nonnegative_number(self.overlapped_percent, "Overlapped percentage.")
+        if not 0 <= self.overlapped_percent <= 90:
+            raise ValueError("Overlapped percentage must be in [0, 90]")
         self.check_nonnegative_number(self.table_context_size, "Table context size.")
         self.check_nonnegative_number(self.image_context_size, "Image context size.")
 
@@ -101,6 +108,16 @@ def _split_text_by_pattern(text, pattern):
         if chunk.strip():
             chunks.append(chunk)
     return chunks
+
+
+def _merge_plain_text(payload: str, chunk_token_size: int, percent: int, mode: str) -> list[str]:
+    sections: list[str] | str = payload
+    if mode == "token_size" and percent:
+        # naive_merge inserts one newline per section. Retain the rest of
+        # the blank-line separator on the following text.
+        normalized = payload.replace("\r\n", "\n").replace("\r", "\n")
+        sections = re.split(r"\n(?=[ \t]*\n)", normalized)
+    return naive_merge(sections, chunk_token_size, "", percent)
 
 
 def _split_by_length(text: str, chunk_size: int, overlap: int) -> list[str]:
@@ -356,7 +373,7 @@ class TokenChunker(ProcessBase):
             elif delimiter_pattern:
                 cks = _split_text_by_pattern(payload, delimiter_pattern)
             else:
-                cks = naive_merge(payload, self._param.chunk_token_size, "", overlapped_percent)
+                cks = _merge_plain_text(payload, self._param.chunk_token_size, overlapped_percent, self._param.delimiter_mode)
             if custom_pattern:
                 docs = []
                 for c in cks:
