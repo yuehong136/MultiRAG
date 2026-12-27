@@ -57,7 +57,7 @@ func parseBedrockKey(api *APIConfig) (*bedrockKey, string, error) {
 	if len(*api.APIKey) > 65536 {
 		return nil, "", fmt.Errorf("bedrock: credential JSON exceeds limit")
 	}
-	if err := decodeBedrockJSON(strings.NewReader(*api.APIKey), &key); err != nil {
+	if err := decodeStrictModelJSON(strings.NewReader(*api.APIKey), &key); err != nil {
 		return nil, "", fmt.Errorf("bedrock: invalid credential JSON schema")
 	}
 	switch key.AuthMode {

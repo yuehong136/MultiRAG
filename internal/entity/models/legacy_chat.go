@@ -10,6 +10,93 @@ import (
 	"multirag/internal/common"
 )
 
+// Only explicitly supplied sampling controls are shared between providers.
+func boundChatBody(modelName string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {
+	if modelName == "" {
+		return nil, fmt.Errorf("model name is required")
+	}
+	if err := ValidateMessages(messages); err != nil {
+		return nil, err
+	}
+	body := map[string]interface{}{
+		"model":    modelName,
+		"messages": messages,
+		"stream":   stream,
+	}
+	if config == nil {
+		return body, nil
+	}
+	if config.MaxTokens != nil {
+		body["max_tokens"] = *config.MaxTokens
+	}
+	if config.Temperature != nil {
+		body["temperature"] = *config.Temperature
+	}
+	if config.TopP != nil {
+		body["top_p"] = *config.TopP
+	}
+	if config.DoSample != nil {
+		body["do_sample"] = *config.DoSample
+	}
+	if config.Stop != nil {
+		body["stop"] = *config.Stop
+	}
+	addBoundChatTools(body, config, stream)
+	return body, nil
+}
+
+func thinkingChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {
+	body, err := boundChatBody(name, messages, config, stream)
+	if err != nil {
+		return nil, err
+	}
+	if config != nil && config.Thinking != nil {
+		mode := "disabled"
+		if *config.Thinking {
+			mode = "enabled"
+		}
+		body["thinking"] = map[string]string{"type": mode}
+	}
+	return body, nil
+}
+
+// Decoder state is local to one HTTP response. Providers that stream tool IDs
+// in fragments opt in without weakening the single-ID check on other drivers.
+type legacyChatDecoder struct {
+	fragmentedIDs bool
+	strictUsage   bool
+	requestID     string
+	beforeDone    func(hasCalls bool) error
+}
+
+func (d *legacyChatDecoder) usage(raw, id json.RawMessage) (*TokenUsage, error) {
+	if !d.strictUsage {
+		return extractUsageFromMap(raw), nil
+	}
+	var requestID string
+	if len(id) > 0 && json.Unmarshal(id, &requestID) != nil {
+		return nil, fmt.Errorf("invalid model request ID")
+	}
+	if requestID != "" {
+		d.requestID = requestID
+	}
+	var usage *replyUsage
+	if len(raw) > 0 && json.Unmarshal(raw, &usage) != nil {
+		return nil, fmt.Errorf("invalid token usage")
+	}
+	return usage.counts()
+}
+
+func resetToolStream(config *ChatConfig, usage *common.ModelUsage) {
+	(*TokenUsage)(nil).report(usage)
+	if config != nil {
+		config.UsageResult = nil
+		if config.ToolCallsResult != nil {
+			*config.ToolCallsResult = nil
+		}
+	}
+}
+
 // The legacy provider payload builders keep their own thinking options, while
 // their responses share one bounded, typed OpenAI text contract.
 func decodeLegacyChatResponse(reader io.Reader) (*ChatResponse, error) {
@@ -17,6 +104,10 @@ func decodeLegacyChatResponse(reader io.Reader) (*ChatResponse, error) {
 }
 
 func decodeLegacyChatWithTools(reader io.Reader, allowTools bool) (*ChatResponse, error) {
+	return new(legacyChatDecoder).decode(reader, allowTools)
+}
+
+func (d *legacyChatDecoder) decode(reader io.Reader, allowTools bool) (*ChatResponse, error) {
 	var response struct {
 		minimaxStatus
 		Choices []*struct {
@@ -27,9 +118,10 @@ func decodeLegacyChatWithTools(reader io.Reader, allowTools bool) (*ChatResponse
 				Reasoning *string          `json:"reasoning_content"`
 			} `json:"message"`
 		} `json:"choices"`
-		Usage json.RawMessage `json:"usage"`
-		Error json.RawMessage `json:"error"`
-		Code  json.RawMessage `json:"code"`
+		Usage     json.RawMessage `json:"usage"`
+		RequestID json.RawMessage `json:"request_id"`
+		Error     json.RawMessage `json:"error"`
+		Code      json.RawMessage `json:"code"`
 	}
 	if err := decodeBoundedModelJSON(reader, &response); err != nil {
 		return nil, fmt.Errorf("invalid model chat response")
@@ -66,8 +158,12 @@ func decodeLegacyChatWithTools(reader io.Reader, allowTools bool) (*ChatResponse
 			return nil, err
 		}
 	}
+	counts, err := d.usage(response.Usage, response.RequestID)
+	if err != nil {
+		return nil, err
+	}
 	message := response.Choices[0].Message
-	return &ChatResponse{Answer: message.Content, ReasoningContent: message.Reasoning, ToolCalls: message.ToolCalls, Usage: extractUsageFromMap(response.Usage)}, nil
+	return &ChatResponse{Answer: message.Content, ReasoningContent: message.Reasoning, ToolCalls: message.ToolCalls, Usage: counts}, nil
 }
 
 func modelResponseHasError(raw json.RawMessage) bool {
@@ -90,6 +186,10 @@ func readLegacyChatStream(reader io.Reader, api *APIConfig, requireDone bool, co
 }
 
 func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error, config *ChatConfig, modelUsage *common.ModelUsage) error {
+	return new(legacyChatDecoder).stream(reader, api, requireDone, sender, config, modelUsage)
+}
+
+func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error, config *ChatConfig, modelUsage *common.ModelUsage) error {
 	var counts *TokenUsage
 	counts.report(modelUsage)
 	if config != nil {
@@ -113,8 +213,9 @@ func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool,
 		if toolFinish && len(calls) == 0 {
 			return fmt.Errorf("missing streamed tool calls")
 		}
+		var result []map[string]any
 		if len(calls) > 0 {
-			result := make([]map[string]any, 0, len(calls))
+			result = make([]map[string]any, 0, len(calls))
 			for i := 0; i < len(calls); i++ {
 				call := calls[i]
 				if call == nil {
@@ -125,20 +226,28 @@ func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool,
 			if _, err := toolCallsFromInternal(result); err != nil {
 				return err
 			}
-			if err := finishUsageStream(config, counts, modelUsage, sender); err != nil {
+		} else if !receivedAnswer {
+			return fmt.Errorf("model stream returned no text answer")
+		}
+		if d.beforeDone != nil {
+			if err := d.beforeDone(len(result) > 0); err != nil {
 				return err
 			}
+		}
+		if err := requestContext(api).Err(); err != nil {
+			return err
+		}
+		if err := finishUsageStream(config, counts, modelUsage, sender); err != nil {
+			return err
+		}
+		if len(result) > 0 {
 			if config.ToolCallsResult == nil {
 				config.ToolCallsResult = &result
 			} else {
 				*config.ToolCallsResult = result
 			}
-			return nil
 		}
-		if !receivedAnswer {
-			return fmt.Errorf("model stream returned no text answer")
-		}
-		return finishUsageStream(config, counts, modelUsage, sender)
+		return nil
 	}
 	for {
 		if err := requestContext(api).Err(); err != nil {
@@ -165,10 +274,11 @@ func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool,
 		}
 		var event struct {
 			minimaxStatus
-			Choices *[]*openAIStreamChoice `json:"choices"`
-			Error   json.RawMessage        `json:"error"`
-			Usage   json.RawMessage        `json:"usage"`
-			Code    json.RawMessage        `json:"code"`
+			Choices   *[]*openAIStreamChoice `json:"choices"`
+			Error     json.RawMessage        `json:"error"`
+			Usage     json.RawMessage        `json:"usage"`
+			RequestID json.RawMessage        `json:"request_id"`
+			Code      json.RawMessage        `json:"code"`
 		}
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
 			return fmt.Errorf("invalid model stream event")
@@ -182,7 +292,9 @@ func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool,
 		if err := validateModelResponseCode(event.Code); err != nil {
 			return err
 		}
-		if usage := extractUsageFromMap(event.Usage); usage != nil {
+		if usage, err := d.usage(event.Usage, event.RequestID); err != nil {
+			return err
+		} else if usage != nil {
 			counts = usage
 		}
 		if event.Choices == nil {
@@ -234,7 +346,12 @@ func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool,
 					current = &openAIToolDelta{}
 					calls[fragment.Index] = current
 				}
-				if fragment.ID != "" {
+				if d.fragmentedIDs {
+					if fragment.Type != "" && fragment.Type != "function" {
+						return fmt.Errorf("unsupported streamed tool call type")
+					}
+					current.ID += fragment.ID
+				} else if fragment.ID != "" {
 					if current.ID != "" && current.ID != fragment.ID {
 						return fmt.Errorf("conflicting streamed tool call ID")
 					}

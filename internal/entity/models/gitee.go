@@ -55,13 +55,14 @@ func (m *GiteeModel) ChatWithMessages(modelName string, messages []Message, apiC
 	if strings.TrimSpace(modelName) == "" {
 		return nil, fmt.Errorf("model is required")
 	}
-	if err := ValidateMessages(messages); err != nil {
+	reqBody, err := thinkingChatBody(modelName, messages, chatModelConfig, false)
+	if err != nil {
 		return nil, err
 	}
+	delete(reqBody, "do_sample")
 	if apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
 		return nil, fmt.Errorf("API key is nil")
 	}
-	chatModelConfig = normalizeChatConfig(chatModelConfig)
 
 	baseURL, err := resolveModelBaseURL(m.BaseURL, apiConfig.Region)
 	if err != nil {
@@ -75,42 +76,6 @@ func (m *GiteeModel) ChatWithMessages(modelName string, messages []Message, apiC
 	modelClass := chatModelClass(modelName, chatModelConfig)
 	if (modelClass == "qwen" || modelClass == "glm") && m.URLSuffix.AsyncChat != "" {
 		url = joinModelURL(baseURL, m.URLSuffix.AsyncChat)
-	}
-
-	// Build request body
-	reqBody := map[string]interface{}{
-		"model":       modelName,
-		"messages":    messages,
-		"stream":      false,
-		"temperature": 1,
-	}
-
-	if chatModelConfig.MaxTokens != nil {
-		reqBody["max_tokens"] = *chatModelConfig.MaxTokens
-	}
-
-	if chatModelConfig.Temperature != nil {
-		reqBody["temperature"] = *chatModelConfig.Temperature
-	}
-
-	if chatModelConfig.TopP != nil {
-		reqBody["top_p"] = *chatModelConfig.TopP
-	}
-
-	if chatModelConfig.Stop != nil {
-		reqBody["stop"] = *chatModelConfig.Stop
-	}
-
-	if chatModelConfig.Thinking != nil {
-		if *chatModelConfig.Thinking {
-			reqBody["thinking"] = map[string]interface{}{
-				"type": "enabled",
-			}
-		} else {
-			reqBody["thinking"] = map[string]interface{}{
-				"type": "disabled",
-			}
-		}
 	}
 
 	jsonData, err := json.Marshal(reqBody)
@@ -135,7 +100,7 @@ func (m *GiteeModel) ChatWithMessages(modelName string, messages []Message, apiC
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
-	response, err := decodeLegacyChatResponse(resp.Body)
+	response, err := decodeLegacyChatWithTools(resp.Body, chatModelConfig != nil && chatModelConfig.Tools != nil)
 	if ctxErr := requestContext(apiConfig).Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -147,15 +112,15 @@ func (m *GiteeModel) ChatWithMessages(modelName string, messages []Message, apiC
 		reason := strings.TrimPrefix(*response.ReasoningContent, "\n")
 		thinking, answer = &reason, response.Answer
 	}
-	if answer == nil || strings.TrimSpace(*answer) == "" {
+	if len(response.ToolCalls) == 0 && (answer == nil || strings.TrimSpace(*answer) == "") {
 		return nil, fmt.Errorf("model chat response has no text answer")
 	}
-	return &ChatResponse{Answer: answer, ReasoningContent: thinking}, nil
+	response.Answer, response.ReasoningContent = answer, thinking
+	return response, nil
 }
 
-// ChatWithMessages sends multiple messages with roles and returns response
-
 func (m *GiteeModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	resetToolStream(chatModelConfig, modelUsage)
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil || apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
@@ -164,10 +129,10 @@ func (m *GiteeModel) ChatStreamlyWithSender(modelName string, messages []Message
 	if strings.TrimSpace(modelName) == "" {
 		return fmt.Errorf("model is required")
 	}
-	if err := ValidateMessages(messages); err != nil {
+	reqBody, err := thinkingChatBody(modelName, messages, chatModelConfig, true)
+	if err != nil {
 		return err
 	}
-	chatModelConfig = normalizeChatConfig(chatModelConfig)
 	baseURL, err := resolveModelBaseURL(m.BaseURL, apiConfig.Region)
 	if err != nil {
 		return err
@@ -176,46 +141,6 @@ func (m *GiteeModel) ChatStreamlyWithSender(modelName string, messages []Message
 		return fmt.Errorf("chat endpoint is missing")
 	}
 	url := joinModelURL(baseURL, m.URLSuffix.Chat)
-
-	// Build request body with streaming enabled
-	reqBody := map[string]interface{}{
-		"model":       modelName,
-		"messages":    messages,
-		"stream":      true,
-		"temperature": 1,
-	}
-
-	if chatModelConfig.MaxTokens != nil {
-		reqBody["max_tokens"] = *chatModelConfig.MaxTokens
-	}
-
-	if chatModelConfig.Temperature != nil {
-		reqBody["temperature"] = *chatModelConfig.Temperature
-	}
-
-	if chatModelConfig.DoSample != nil {
-		reqBody["do_sample"] = *chatModelConfig.DoSample
-	}
-
-	if chatModelConfig.TopP != nil {
-		reqBody["top_p"] = *chatModelConfig.TopP
-	}
-
-	if chatModelConfig.Stop != nil {
-		reqBody["stop"] = *chatModelConfig.Stop
-	}
-
-	if chatModelConfig.Thinking != nil {
-		if *chatModelConfig.Thinking {
-			reqBody["thinking"] = map[string]interface{}{
-				"type": "enabled",
-			}
-		} else {
-			reqBody["thinking"] = map[string]interface{}{
-				"type": "disabled",
-			}
-		}
-	}
 
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
@@ -241,7 +166,7 @@ func (m *GiteeModel) ChatStreamlyWithSender(modelName string, messages []Message
 	}
 
 	// Reuse the incremental splitter so tags split across provider chunks do
-	// not leak into the answer. Only visible text can complete the stream.
+	// not leak into the answer. Only visible text or a valid tool call can complete it.
 	extractor := &novitaThinkExtractor{}
 	receivedAnswer := false
 	emit := func(content, reasoning string) error {
@@ -261,7 +186,18 @@ func (m *GiteeModel) ChatStreamlyWithSender(modelName string, messages []Message
 		}
 		return nil
 	}
-	return readLegacyChatStream(resp.Body, apiConfig, false, chatModelConfig, modelUsage, func(content, reasoning *string) error {
+	decoder := legacyChatDecoder{fragmentedIDs: true, beforeDone: func(hasCalls bool) error {
+		if tail := extractor.Flush(); tail != nil {
+			if err := emit(tail.content, tail.reasoning); err != nil {
+				return err
+			}
+		}
+		if !receivedAnswer && !hasCalls {
+			return fmt.Errorf("model stream returned no text answer")
+		}
+		return nil
+	}}
+	return decoder.stream(resp.Body, apiConfig, false, func(content, reasoning *string) error {
 		if reasoning != nil {
 			if err := emit("", *reasoning); err != nil {
 				return err
@@ -271,17 +207,6 @@ func (m *GiteeModel) ChatStreamlyWithSender(modelName string, messages []Message
 			return nil
 		}
 		if *content == "[DONE]" {
-			if tail := extractor.Flush(); tail != nil {
-				if err := emit(tail.content, tail.reasoning); err != nil {
-					return err
-				}
-			}
-			if !receivedAnswer {
-				return fmt.Errorf("model stream returned no text answer")
-			}
-			if err := requestContext(apiConfig).Err(); err != nil {
-				return err
-			}
 			return sender(content, nil)
 		}
 		for _, segment := range extractor.Feed(*content) {
@@ -290,7 +215,7 @@ func (m *GiteeModel) ChatStreamlyWithSender(modelName string, messages []Message
 			}
 		}
 		return nil
-	})
+	}, chatModelConfig, modelUsage)
 }
 
 // Embed returns indexed embeddings for a list of texts

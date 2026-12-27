@@ -1,7 +1,12 @@
 """Bounded selected-model checks preserve order, identity and cancellation."""
 
 import asyncio
+import json
+import os
+import threading
 from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -155,3 +160,63 @@ async def test_probe_worker_cancellation_propagates_out_of_batch(monkeypatch: py
     with pytest.raises(asyncio.CancelledError):
         await probes.verify_models(FACTORY, "", "", [declared("cancel"), declared("sibling")])
     assert cleaned.is_set()
+
+
+@pytest.mark.parametrize(("name", "temperature"), [("kimi-k3", 1), ("kimi-k2.7-code", 1), ("kimi-k2.7-code-highspeed", None), ("moonshot-v1-8k", None)])
+async def test_moonshot_probe_temperature(name: str, temperature: int | None) -> None:
+    seen: list[dict[str, Any]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            seen.append({"path": self.path, **json.loads(self.rfile.read(int(self.headers["Content-Length"])))})
+            data = json.dumps(
+                {
+                    "id": "fixture",
+                    "model": name,
+                    "object": "chat.completion",
+                    "created": 1,
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    journal = Path(os.environ["B_MODEL_EVIDENCE_DIR"]) / f"{name}.json" if os.getenv("B_MODEL_EVIDENCE_DIR") else None
+    if journal:
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text(json.dumps({"before": "127.0.0.1:0"}))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.03})
+    worker.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/instance/v1"
+        result = await probes.verify_model("Moonshot", "controlled-test", url, declared(name))
+        assert result["verified"] and len(seen) == 1
+        assert seen[0]["path"] == "/instance/v1/chat/completions"
+        assert seen[0]["model"] == name and seen[0].get("temperature") == temperature
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(5)
+        assert not worker.is_alive()
+        if journal:
+            journal.write_text(json.dumps({"closed": server.server_port, "calls": seen}))
+
+
+def test_moonshot_tools_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.db.services.model_provider_service import catalog
+    from common import settings
+    from common.app_config import get_factory_llm_infos
+
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    records = catalog("Moonshot")
+    for name, limit in {"kimi-k3": 1048576, "kimi-k2.7-code": 262144, "kimi-k2.6": 262144}.items():
+        models = [model for model in records if model.model_name == name]
+        assert len(models) == 1 and models[0].is_tools and models[0].max_tokens == limit and "chat" in models[0].model_types

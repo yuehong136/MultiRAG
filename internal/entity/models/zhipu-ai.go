@@ -17,11 +17,9 @@
 package models
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"strings"
@@ -69,9 +67,12 @@ func (z *ZhipuAIModel) Name() string {
 // ChatWithMessages sends multiple messages with roles and returns response
 func (z *ZhipuAIModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
 	defer func() { reportReply(modelUsage, reply, callErr) }()
+	if modelUsage != nil {
+		modelUsage.RequestID = ""
+	}
 	apiConfig, cancelCall := modelCallConfig(apiConfig)
 	defer cancelCall()
-	body, err := z.historyBody(modelName, messages, config, false)
+	body, err := thinkingChatBody(modelName, messages, config, false)
 	if err != nil {
 		return nil, err
 	}
@@ -80,47 +81,24 @@ func (z *ZhipuAIModel) ChatWithMessages(modelName string, messages []Message, ap
 		return nil, err
 	}
 	defer resp.Body.Close()
-	var result chatReplyWithUsage
-	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("zhipu-ai: decode response: %w", err)
+	decoder := legacyChatDecoder{strictUsage: true}
+	reply, err = decoder.decode(resp.Body, config != nil && config.Tools != nil)
+	if ctxErr := requestContext(apiConfig).Err(); ctxErr != nil {
+		return nil, ctxErr
 	}
-	if len(result.Error) != 0 && string(result.Error) != "null" {
-		return nil, fmt.Errorf("zhipu-ai: provider error")
-	}
-	if len(result.Choices) == 0 || result.Choices[0].Message.Content == nil || *result.Choices[0].Message.Content == "" {
-		return nil, fmt.Errorf("zhipu-ai: no text answer")
-	}
-	message := result.Choices[0].Message
-	if config == nil || config.Thinking == nil || !*config.Thinking {
-		message.ReasoningContent = nil
-	} else if message.ReasoningContent != nil {
-		reason := strings.TrimPrefix(*message.ReasoningContent, "\n")
-		message.ReasoningContent = &reason
-	}
-	usage, err := result.Usage.counts()
-	if err != nil {
-		return nil, fmt.Errorf("zhipu-ai: %w", err)
-	}
-	if modelUsage != nil {
-		modelUsage.RequestID = safeRequestID(result.RequestID, apiConfig)
-	}
-	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent, Usage: usage}, nil
-}
-
-func (z *ZhipuAIModel) historyBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {
-	body, err := aliyunChatBody(name, messages, config, stream)
 	if err != nil {
 		return nil, err
 	}
-	delete(body, "enable_thinking")
-	if config != nil && config.Thinking != nil {
-		mode := "disabled"
-		if *config.Thinking {
-			mode = "enabled"
-		}
-		body["thinking"] = map[string]string{"type": mode}
+	if config == nil || config.Thinking == nil || !*config.Thinking {
+		reply.ReasoningContent = nil
+	} else if reply.ReasoningContent != nil {
+		reason := strings.TrimPrefix(*reply.ReasoningContent, "\n")
+		reply.ReasoningContent = &reason
 	}
-	return body, nil
+	if modelUsage != nil {
+		modelUsage.RequestID = safeRequestID(decoder.requestID, apiConfig)
+	}
+	return reply, nil
 }
 
 func (z *ZhipuAIModel) historyRequest(apiConfig *APIConfig, body map[string]interface{}) (*http.Response, error) {
@@ -153,16 +131,16 @@ func (z *ZhipuAIModel) historyRequest(apiConfig *APIConfig, body map[string]inte
 }
 
 func (z *ZhipuAIModel) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	(*TokenUsage)(nil).report(modelUsage)
-	if config != nil {
-		config.UsageResult = nil
+	resetToolStream(config, modelUsage)
+	if modelUsage != nil {
+		modelUsage.RequestID = ""
 	}
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
 	if sender == nil {
 		return fmt.Errorf("zhipu-ai: sender is required")
 	}
-	body, err := z.historyBody(name, messages, config, true)
+	body, err := thinkingChatBody(name, messages, config, true)
 	if err != nil {
 		return err
 	}
@@ -171,96 +149,14 @@ func (z *ZhipuAIModel) ChatStreamlyWithSender(name string, messages []Message, a
 		return err
 	}
 	defer resp.Body.Close()
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	var usage *TokenUsage
-	var requestID string
-	receivedAnswer, finished := false, false
-	complete := func() error {
-		if err := requestContext(apiConfig).Err(); err != nil {
-			return err
-		}
-		if !receivedAnswer {
-			return fmt.Errorf("zhipu-ai: no text answer")
-		}
-		if err := finishUsageStream(config, usage, modelUsage, sender); err != nil {
-			return err
-		}
-		if modelUsage != nil {
-			modelUsage.RequestID = requestID
-		}
-		return nil
-	}
-	for {
-		data, ok, err := nextOpenAIStreamData(scanner, true)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			break
-		}
-		if data == "[DONE]" {
-			return complete()
-		}
-		var event struct {
-			Choices []struct {
-				Delta struct {
-					Content   *string `json:"content"`
-					Reasoning *string `json:"reasoning_content"`
-				} `json:"delta"`
-				FinishReason *string `json:"finish_reason"`
-			} `json:"choices"`
-			Usage     *replyUsage     `json:"usage"`
-			RequestID string          `json:"request_id"`
-			Error     json.RawMessage `json:"error"`
-		}
-		if err := json.Unmarshal([]byte(data), &event); err != nil {
-			return fmt.Errorf("zhipu-ai: invalid stream: %w", err)
-		}
-		if len(event.Error) != 0 && string(event.Error) != "null" {
-			return fmt.Errorf("zhipu-ai: stream error")
-		}
-		if event.RequestID != "" {
-			requestID = safeRequestID(event.RequestID, apiConfig)
-		}
-		if event.Usage != nil {
-			snapshot, err := event.Usage.counts()
-			if err != nil {
-				return fmt.Errorf("zhipu-ai: %w", err)
-			}
-			if snapshot != nil {
-				usage = snapshot
-			}
-		}
-		if len(event.Choices) == 0 {
-			continue
-		}
-		if finished {
-			return fmt.Errorf("zhipu-ai: content after finish")
-		}
-		delta := event.Choices[0].Delta
-		if delta.Reasoning != nil && *delta.Reasoning != "" {
-			if err := sender(nil, delta.Reasoning); err != nil {
-				return err
-			}
-		}
-		if delta.Content != nil && *delta.Content != "" {
-			receivedAnswer = true
-			if err := sender(delta.Content, nil); err != nil {
-				return err
-			}
-		}
-		if reason := event.Choices[0].FinishReason; reason != nil && *reason != "" {
-			finished = true
-		}
-	}
-	if err := scanner.Err(); err != nil {
+	decoder := legacyChatDecoder{fragmentedIDs: true, strictUsage: true}
+	if err := decoder.stream(resp.Body, apiConfig, false, sender, config, modelUsage); err != nil {
 		return err
 	}
-	if finished {
-		return complete()
+	if modelUsage != nil {
+		modelUsage.RequestID = safeRequestID(decoder.requestID, apiConfig)
 	}
-	return io.ErrUnexpectedEOF
+	return nil
 }
 
 // Embed uses indexed batches and the shared strict decoder.

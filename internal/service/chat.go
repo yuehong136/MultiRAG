@@ -21,11 +21,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"multirag/internal/common"
+	"math"
 	"strings"
 
 	"gorm.io/gorm"
 
+	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/utility"
@@ -33,19 +34,17 @@ import (
 
 // ChatService chat service
 type ChatService struct {
-	chatDAO       *dao.ChatDAO
-	kbDAO         *dao.KnowledgebaseDAO
-	userTenantDAO *dao.UserTenantDAO
-	tenantDAO     *dao.TenantDAO
+	chatDAO   *dao.ChatDAO
+	kbDAO     *dao.KnowledgebaseDAO
+	tenantDAO *dao.TenantDAO
 }
 
 // NewChatService create chat service
 func NewChatService() *ChatService {
 	return &ChatService{
-		chatDAO:       dao.NewChatDAO(),
-		kbDAO:         dao.NewKnowledgebaseDAO(),
-		userTenantDAO: dao.NewUserTenantDAO(),
-		tenantDAO:     dao.NewTenantDAO(),
+		chatDAO:   dao.NewChatDAO(),
+		kbDAO:     dao.NewKnowledgebaseDAO(),
+		tenantDAO: dao.NewTenantDAO(),
 	}
 }
 
@@ -252,38 +251,13 @@ type GetChatResponse struct {
 
 // GetChat gets chat detail by ID with permission check
 func (s *ChatService) GetChat(userID string, chatID string) (*GetChatResponse, error) {
-	// Step 1: Get user tenants (same as Python UserTenantService.query(user_id=current_user.id))
-	tenants, err := s.userTenantDAO.GetActiveByUserID(userID)
+	chat, err := s.chatDAO.GetVisibleByID(userID, chatID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrNoChatAuthorization
+	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to get user tenants: %w", err)
+		return nil, errors.New("Failed to get chat.")
 	}
-
-	// Step 2: Check if user has permission to access this chat
-	// Python: for tenant in tenants: if DialogService.query(tenant_id=tenant.tenant_id, id=chat_id, status=StatusEnum.VALID.value): break
-	hasPermission := false
-	for _, tenant := range tenants {
-		chats, err := s.chatDAO.QueryByTenantIDAndID(tenant.TenantID, chatID, "1")
-		if err != nil {
-			continue // Try next tenant
-		}
-		if len(chats) > 0 {
-			hasPermission = true
-			break
-		}
-	}
-
-	if !hasPermission {
-		return nil, fmt.Errorf("no authorization")
-	}
-
-	// Step 3: Get chat detail (same as Python DialogService.get_by_id(chat_id))
-	chat, err := s.chatDAO.GetByID(chatID)
-	if err != nil {
-		return nil, fmt.Errorf("chat not found")
-	}
-
-	// Step 4: Build response with kb_names (same as Python _build_chat_response)
-	// Resolve kb_ids to kb_names
 	kbNames, datasetIDs := s.getDatasetNamesAndIDs(chat.KBIDs)
 
 	return &GetChatResponse{
@@ -332,10 +306,10 @@ func (s *ChatService) Create(userID string, req map[string]interface{}) (map[str
 	}
 
 	if tenantValue, ok := req["tenant_id"]; ok && isTruthy(tenantValue) {
-		return nil, common.CodeDataError, errors.New("`tenant_id` must not be provided")
+		return nil, common.CodeDataError, errors.New("`tenant_id` must not be provided.")
 	}
 
-	name, err := validateCreateChatName(req["name"])
+	name, _, err := validateRESTChatName(req["name"], true)
 	if err != nil {
 		return nil, common.CodeDataError, err
 	}
@@ -386,15 +360,15 @@ func (s *ChatService) Create(userID string, req map[string]interface{}) (map[str
 		req["tenant_rerank_id"] = id
 	}
 
-	if promptConfigValue, ok := req["prompt_config"]; ok && promptConfigValue != nil {
+	if promptConfigValue, ok := req["prompt_config"]; ok {
 		if _, ok := mapFromValue(promptConfigValue); !ok {
-			return nil, common.CodeDataError, errors.New("`prompt_config` should be an object")
+			return nil, common.CodeDataError, errors.New("`prompt_config` should be an object.")
 		}
 	}
 
 	if metaDataFilterValue, ok := req["meta_data_filter"]; ok && metaDataFilterValue != nil {
 		if _, ok := mapFromValue(metaDataFilterValue); !ok {
-			return nil, common.CodeDataError, errors.New("`meta_data_filter` should be an object")
+			return nil, common.CodeDataError, errors.New("`meta_data_filter` should be an object.")
 		}
 	}
 
@@ -422,6 +396,9 @@ func (s *ChatService) Create(userID string, req map[string]interface{}) (map[str
 	if _, ok := req["vector_similarity_weight"]; !ok {
 		req["vector_similarity_weight"] = 0.3
 	}
+	if _, ok := req["do_refer"]; !ok {
+		req["do_refer"] = "1"
+	}
 	if _, ok := req["icon"]; !ok {
 		req["icon"] = ""
 	}
@@ -432,16 +409,11 @@ func (s *ChatService) Create(userID string, req map[string]interface{}) (map[str
 	applyCreatePromptDefaults(req)
 	filterCreateChatPersistedFields(req)
 
-	exists, err := s.chatDAO.ExistsByNameTenantStatus(name, userID, string(entity.StatusValid))
-	if err != nil {
-		return nil, common.CodeServerError, errors.New("Failed to create chat.")
-	}
-	if exists {
-		return nil, common.CodeDataError, errors.New("duplicated chat name in creating chat")
-	}
-
 	chat := buildCreateChatEntity(req, userID)
-	if err = s.chatDAO.CreateREST(chat); err != nil {
+	if err = s.chatDAO.Create(chat); err != nil {
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			return nil, common.CodeDataError, errors.New("Duplicated chat name in creating chat.")
+		}
 		return nil, common.CodeDataError, errors.New("failed to create chat")
 	}
 
@@ -455,24 +427,6 @@ func (s *ChatService) Create(userID string, req map[string]interface{}) (map[str
 		return nil, common.CodeServerError, errors.New("Failed to create chat.")
 	}
 	return response, common.CodeSuccess, nil
-}
-
-func validateCreateChatName(value interface{}) (string, error) {
-	if value == nil {
-		return "", errors.New("`name` is required")
-	}
-	name, ok := value.(string)
-	if !ok {
-		return "", errors.New("chat name must be a string")
-	}
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return "", errors.New("`name` is required")
-	}
-	if len([]byte(name)) > 255 {
-		return "", fmt.Errorf("chat name length is %d which is larger than 255", len([]byte(name)))
-	}
-	return name, nil
 }
 
 func (s *ChatService) validateCreateDatasetIDs(value interface{}, tenantID string) ([]string, error) {
@@ -869,7 +823,7 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 	}
 
 	if !patch && isTruthy(req["tenant_id"]) {
-		return nil, errors.New("`tenant_id` must not be provided")
+		return nil, errors.New("`tenant_id` must not be provided.")
 	}
 
 	if value, ok := req["name"]; ok {
@@ -936,7 +890,7 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 	if value, ok := req["prompt_config"]; ok {
 		promptConfig, ok := mapFromValue(value)
 		if !ok {
-			return nil, errors.New("`prompt_config` should be an object")
+			return nil, errors.New("`prompt_config` should be an object.")
 		}
 		if patch {
 			req["prompt_config"] = mergeJSONMap(currentChat.PromptConfig, promptConfig)
@@ -959,7 +913,7 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 		} else {
 			metaDataFilter, ok := mapFromValue(value)
 			if !ok {
-				return nil, errors.New("`meta_data_filter` should be an object")
+				return nil, errors.New("`meta_data_filter` should be an object.")
 			}
 			req["meta_data_filter"] = entity.JSONMap(metaDataFilter)
 		}
@@ -968,27 +922,14 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 	}
 
 	updates := filterRESTChatUpdates(req)
-	if value, ok := updates["name"]; ok {
-		name := value.(string)
-		currentName := ""
-		if currentChat.Name != nil {
-			currentName = *currentChat.Name
-		}
-		if name != currentName {
-			existingNames, err := s.chatDAO.GetExistingNames(userID, string(entity.StatusValid))
-			if err != nil {
-				return nil, errors.New("Failed to check chat name.")
-			}
-			for _, existingName := range existingNames {
-				if existingName == name {
-					return nil, errors.New("duplicated chat name")
-				}
-			}
-		}
+	if value, ok := updates["name"]; ok && currentChat.Name != nil && value == *currentChat.Name {
+		delete(updates, "name")
 	}
-
 	if len(updates) > 0 {
 		if err := s.chatDAO.UpdateByID(chatID, userID, updates); err != nil {
+			if errors.Is(err, gorm.ErrDuplicatedKey) {
+				return nil, errors.New("Duplicated chat name.")
+			}
 			if patch {
 				return nil, errors.New("failed to update chat")
 			}
@@ -1006,23 +947,23 @@ func (s *ChatService) updateChatREST(userID, chatID string, req map[string]inter
 func validateRESTChatName(value interface{}, required bool) (string, bool, error) {
 	if value == nil {
 		if required {
-			return "", false, errors.New("`name` is required")
+			return "", false, errors.New("`name` is required.")
 		}
 		return "", false, nil
 	}
 	name, ok := value.(string)
 	if !ok {
-		return "", false, errors.New("chat name must be a string")
+		return "", false, errors.New("Chat name must be a string.")
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		if required {
-			return "", false, errors.New("`name` is required")
+			return "", false, errors.New("`name` is required.")
 		}
-		return "", false, errors.New("`name` cannot be empty")
+		return "", false, errors.New("`name` cannot be empty.")
 	}
 	if len([]byte(name)) > 255 {
-		return "", false, fmt.Errorf("chat name length is %d which is larger than 255", len([]byte(name)))
+		return "", false, fmt.Errorf("Chat name length is %d which is larger than 255.", len([]byte(name)))
 	}
 	return name, true, nil
 }
@@ -1122,19 +1063,18 @@ func normalizeRESTChatFields(req map[string]any) error {
 			}
 			n := floatFromValue(value)
 			if key == "top_n" {
-				if n < 1 || n != float64(int64(n)) {
+				if n < 0 || n > math.MaxInt32 || n != float64(int64(n)) {
 					return errors.New("Invalid top_n")
 				}
-			} else if n < 0 || n > 1 {
+				req[key] = int64(n)
+			} else if n < 0 || n > 1 || math.IsNaN(n) {
 				return fmt.Errorf("Invalid %s", key)
 			}
 		}
 	}
-	for _, key := range []string{"llm_setting", "meta_data_filter"} {
-		if v, ok := req[key]; ok && v != nil {
-			if _, ok := mapFromValue(v); !ok {
-				return fmt.Errorf("`%s` should be an object", key)
-			}
+	if value, ok := req["llm_setting"]; ok && value != nil {
+		if _, ok := mapFromValue(value); !ok {
+			return errors.New("`llm_setting` should be an object")
 		}
 	}
 	for _, key := range []string{"llm_id", "rerank_id", "language", "icon", "description", "prompt_type"} {
@@ -1146,9 +1086,9 @@ func normalizeRESTChatFields(req map[string]any) error {
 	}
 	if v, ok := req["do_refer"]; ok {
 		switch v {
-		case true, 1, 1.0, "1":
+		case true, 1, int64(1), 1.0, "1":
 			req["do_refer"] = "1"
-		case false, 0, 0.0, "0":
+		case false, 0, int64(0), 0.0, "0":
 			req["do_refer"] = "0"
 		default:
 			return errors.New("Invalid do_refer")

@@ -135,7 +135,7 @@ def _own_chat_transport(model: Any, seconds: float) -> None:
 
     if model.prefix == "azure/":
         client: Any = AsyncAzureOpenAI(api_key=model.api_key, azure_endpoint=model.base_url, api_version=model.api_version, timeout=seconds, max_retries=0)
-    elif model.prefix in {"openai/", "together_ai/", "nvidia_nim/", "deepinfra/"}:
+    elif model.prefix in {"openai/", "together_ai/", "nvidia_nim/", "deepinfra/", "moonshot/"}:
         client = AsyncOpenAI(api_key=model.api_key or "empty", base_url=model.base_url or None, timeout=seconds, max_retries=0)
     else:
         from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
@@ -325,7 +325,12 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
                     client.max_retries = 0
             if capability == "chat":
                 _own_chat_transport(model, seconds)
-                answer, _usage = await model.async_chat("", [{"role": "user", "content": "Reply OK"}], {"max_tokens": 16})
+                generation: dict[str, Any] = {"max_tokens": 16}
+                if provider == "Moonshot" and declaration.model_name in {"kimi-k3", "kimi-k2.7-code"}:
+                    # LiteLLM drops the ordinary temperature parameter on Kimi
+                    # reasoning models. Only these probes require it on the wire.
+                    generation["extra_body"] = {"temperature": 1}
+                answer, _usage = await model.async_chat("", [{"role": "user", "content": "Reply OK"}], generation)
                 valid = _valid_text(answer)
             elif capability == "image2text":
                 from core.utils.base64_image import test_image

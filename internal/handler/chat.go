@@ -223,9 +223,7 @@ func (h *ChatHandler) GetChat(c *gin.Context) {
 	// Get chat detail with permission check
 	chat, err := h.chatService.GetChat(userID, chatID)
 	if err != nil {
-		errMsg := err.Error()
-		// Check if it's an authorization error
-		if errMsg == "no authorization" {
+		if errors.Is(err, service.ErrNoChatAuthorization) {
 			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
 			return
 		}

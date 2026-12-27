@@ -69,39 +69,20 @@ func aliyunChatBody(modelName string, messages []Message, config *ChatConfig, st
 	if modelName == "" {
 		return nil, errors.New("aliyun: model name is required")
 	}
-	if err := ValidateMessages(messages); err != nil {
+	body, err := boundChatBody(modelName, messages, config, stream)
+	if err != nil {
 		return nil, err
 	}
-	body := map[string]interface{}{
-		"model":       modelName,
-		"messages":    messages,
-		"stream":      stream,
-		"temperature": 1,
+	if config == nil || config.Temperature == nil {
+		body["temperature"] = 1
 	}
-	if config == nil {
-		return body, nil
-	}
-	if config.MaxTokens != nil {
-		body["max_tokens"] = *config.MaxTokens
-	}
-	if config.Temperature != nil {
-		body["temperature"] = *config.Temperature
-	}
-	if config.TopP != nil {
-		body["top_p"] = *config.TopP
-	}
-	if config.DoSample != nil {
-		body["do_sample"] = *config.DoSample
-	}
-	if config.Stop != nil {
-		body["stop"] = *config.Stop
-	}
-	if config.Thinking != nil {
-		body["enable_thinking"] = *config.Thinking
-	}
-	addBoundChatTools(body, config, stream)
-	if config.Tools != nil {
-		body["tool_choice"] = aliyunToolChoice(modelName, messages, config.ToolChoice)
+	if config != nil {
+		if config.Thinking != nil {
+			body["enable_thinking"] = *config.Thinking
+		}
+		if config.Tools != nil {
+			body["tool_choice"] = aliyunToolChoice(modelName, messages, config.ToolChoice)
+		}
 	}
 	return body, nil
 }

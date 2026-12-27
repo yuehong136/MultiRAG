@@ -17,7 +17,6 @@ from sqlalchemy.orm import Session
 from api.db.db_models import get_db
 from api.db.services.dialog_service import DialogService
 from api.db.services.llm_service import LLMBundle
-from api.db.services.user_service import UserTenantService
 from api.utils.api_utils import current_tenant_id
 from common.constants import RetCode
 from tests.unit.conftest import iter_api_routes
@@ -63,15 +62,15 @@ def test_chat_create_uses_sync_facade(client, monkeypatch):
     _assert_sync_facade(records)
 
 
-def test_chat_get_denies_non_member(client, monkeypatch):
+def test_chat_get_denies_non_member(client: Any, monkeypatch: Any) -> None:
     records: list[dict] = []
-    monkeypatch.setattr(UserTenantService, "query", classmethod(lambda cls, s, **kw: _record(records, s) or []))
-    monkeypatch.setattr(DialogService, "query", classmethod(lambda cls, s, **kw: _record(records, s) or []))
+    monkeypatch.setattr(DialogService, "get_visible_by_id", classmethod(lambda cls, s, user_id, chat_id: _record(records, s)))
 
     body = client.get("/api/v1/chats/chat-1").json()
 
     assert body["code"] == int(RetCode.AUTHENTICATION_ERROR)
     assert body["message"] == "No authorization."
+    assert body["data"] is False
     _assert_sync_facade(records)
 
 
@@ -161,3 +160,31 @@ def test_all_chat_routes_have_pure_async_dependency_tree(client: Any, route_depe
         assert get_db not in calls, f"{method} {path} 依赖树含同步 get_db"
         assert current_tenant_id not in calls, f"{method} {path} 依赖树含同步 current_tenant_id"
         assert api_apps.manager not in calls, f"{method} {path} 依赖树含同步 manager"
+
+
+def test_chat_name_errors_and_byte_limit(client: Any) -> None:
+    normalize = _route_module()._normalize_name
+    assert normalize(None, required=False) == (None, None)
+    assert normalize(None, required=True) == (None, "`name` is required.")
+    assert normalize("  ", required=True) == (None, "`name` is required.")
+    assert normalize("  ", required=False) == (None, "`name` cannot be empty.")
+    assert normalize(3, required=False) == (None, "Chat name must be a string.")
+    assert normalize(" 名" + "名" * 84 + " ", required=True) == ("名" * 85, None)
+    assert normalize("名" * 86, required=True) == (None, "Chat name length is 258 which is larger than 255.")
+
+
+def test_chat_retrieval_settings_keep_zero_and_reject_ambiguous_types(client: Any) -> None:
+    validate = _route_module()._normalize_chat_retrieval_fields
+    for value in (0, 0.0, False, "0"):
+        fields = {"do_refer": value, "top_n": 0, "similarity_threshold": 0, "vector_similarity_weight": 0.0}
+        assert validate(fields) is None
+        assert fields == {"do_refer": "0", "top_n": 0, "similarity_threshold": 0, "vector_similarity_weight": 0}
+    assert validate({"top_n": 1.0}) is None
+    for name, values in {
+        "top_n": [-1, 1.2, True, "1", None, float("nan"), float("inf"), 1 << 31],
+        "similarity_threshold": [-1, 2, True, "0", None, float("nan")],
+        "vector_similarity_weight": [-1, 2, True, "0", None, float("inf")],
+        "do_refer": [2, "yes", [], {}, None],
+    }.items():
+        for value in values:
+            assert validate({name: value}) == f"Invalid {name}"

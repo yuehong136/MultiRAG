@@ -203,7 +203,24 @@ func TestEinoProviderBoundToolsAndHistory(t *testing.T) {
 	}
 }
 
-func checkBoundToolsAndHistory(t *testing.T, name string, infoModel *Model, driver func(string) ModelDriver) {
+func TestGiteeVolcEngineZhipuBoundToolsAndHistory(t *testing.T) {
+	t.Run("gitee", func(t *testing.T) {
+		checkBoundToolsAndHistory(t, "qwen3", nil, func(url string) ModelDriver {
+			return NewGiteeModel(map[string]string{"default": url}, URLSuffix{Chat: "chat"})
+		})
+	})
+	t.Run("volcengine", func(t *testing.T) {
+		checkBoundToolsAndHistory(t, "doubao", nil, func(url string) ModelDriver {
+			return NewVolcEngine(map[string]string{"default": url}, URLSuffix{Chat: "chat"})
+		})
+	})
+	t.Run("zhipu", func(t *testing.T) {
+		checkBoundToolsAndHistory(t, "glm-4", nil, func(url string) ModelDriver {
+			return NewZhipuAIModel(map[string]string{"default": url}, URLSuffix{Chat: "chat"})
+		}, WithThinking(true))
+	})
+}
+func checkBoundToolsAndHistory(t *testing.T, name string, infoModel *Model, driver func(string) ModelDriver, options ...model.Option) {
 	t.Helper()
 	var requests atomic.Int32
 	srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -260,7 +277,7 @@ func checkBoundToolsAndHistory(t *testing.T, name string, infoModel *Model, driv
 	}
 	info.Name = "changed"
 	msgs := []*schema.Message{schema.UserMessage("question")}
-	resp, err := bound.Generate(t.Context(), msgs, model.WithTemperature(0))
+	resp, err := bound.Generate(t.Context(), msgs, append(options, model.WithTemperature(0))...)
 	if err != nil || len(resp.ToolCalls) != 1 || resp.ReasoningContent != "thinking" || resp.ResponseMeta.Usage.TotalTokens != 4 {
 		t.Fatal(resp, err)
 	}

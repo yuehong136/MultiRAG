@@ -48,6 +48,7 @@ class _FakeBundle(dialog_service.LLMBundle):
 
     def async_chat_streamly_delta(self, prompt, msg, conf):
         self.generation_config = conf
+        self.request = (prompt, msg)
 
         async def _gen():
             yield "你"
@@ -119,6 +120,9 @@ async def test_async_ask_strips_bundles_and_finalizes_citation_off_loop(monkeypa
     # 全部 bundle 剥离 facade（AGENTS.md 规约）
     assert _FakeBundle.instances
     assert _FakeBundle.instances[-1].generation_config == ({"temperature": 0, "top_p": 0, "presence_penalty": 0} if weight == 0 else {"temperature": 0.1})
+    prompt, messages = _FakeBundle.instances[-1].request
+    assert "closest relevant content" in prompt and "language of user's question" in prompt and "{{ knowledge }}" not in prompt
+    assert messages == [{"role": "user", "content": "q"}]
     assert all(bundle.db is None for bundle in _FakeBundle.instances)
 
 

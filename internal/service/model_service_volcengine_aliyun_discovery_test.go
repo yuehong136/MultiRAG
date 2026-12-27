@@ -54,7 +54,11 @@ func TestVolcEngineAliyunDiscoveryInstanceIsolationHTTP(t *testing.T) {
 					if r.Method != http.MethodGet {
 						t.Error("discovery method", r.Method)
 					}
-					fmt.Fprintf(w, `{"data":[{"id":%q,"owned_by":"vendor"}]}`, id)
+					if name == "VolcEngine" {
+						fmt.Fprintf(w, `{"data":[{"id":%q,"owned_by":"vendor","modalities":{"input_modalities":["text","image"],"output_modalities":["text"]},"features":{"tools":{"function_calling":true}}},{"id":"gone","status":"Shutdown"}]}`, id)
+					} else {
+						fmt.Fprintf(w, `{"data":[{"id":%q,"owned_by":"vendor"}]}`, id)
+					}
 				case catalog.URLSuffix.Files:
 					fmt.Fprint(w, `{"data":[]}`)
 				default:
@@ -94,7 +98,7 @@ func TestVolcEngineAliyunDiscoveryInstanceIsolationHTTP(t *testing.T) {
 					}
 					key := test.id + "-key"
 					if name == "VolcEngine" {
-						key = fmt.Sprintf(`{"ark_api_key":%q,"endpoint_id":"ep"}`, key)
+						key = fmt.Sprintf(`{"api_key":%q,"endpoint_id":"ep"}`, key)
 					}
 					driver, config, err := instanceModelDriver(provider, &entity.TenantModelInstance{Status: "active", APIKey: key, Extra: raw})
 					if err != nil {
@@ -109,6 +113,8 @@ func TestVolcEngineAliyunDiscoveryInstanceIsolationHTTP(t *testing.T) {
 						if got, err := driver.ListModels(config); err != nil || (len(got) != 1 || got[0].Name != test.id) {
 							t.Error(got, err)
 							return
+						} else if name == "VolcEngine" && (!reflect.DeepEqual(got[0].ModelTypes, []string{"chat", "image2text"}) || got[0].Tools == nil || !got[0].Tools.Support) {
+							t.Error("Ark discovery lost modality or tools metadata")
 						}
 					}
 				})

@@ -183,7 +183,7 @@ async def test_sdk_tool_continuation_wire_contract(monkeypatch: pytest.MonkeyPat
 
 @pytest.fixture
 def loopback_llm(request: pytest.FixtureRequest) -> Iterator[Any]:
-    state = SimpleNamespace(requests=[], url="", final_content="answer")
+    state = SimpleNamespace(requests=[], authorized=[], url="", final_content="answer")
     evidence = Path(os.environ["B_MODEL_EVIDENCE_DIR"]) / f"{request.node.name}.json" if os.getenv("B_MODEL_EVIDENCE_DIR") else None
     if evidence:
         evidence.parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +193,7 @@ def loopback_llm(request: pytest.FixtureRequest) -> Iterator[Any]:
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             state.requests.append(body)
+            state.authorized.append(self.headers.get("Authorization") == "Bearer controlled-key")
             req = httpx.Request("POST", state.url + self.path)
             response = _http_response(req, stream=bool(body.get("stream")), final=len(state.requests) == 2)
             if len(state.requests) == 2 and not body.get("stream"):
@@ -243,7 +244,7 @@ def test_flash_choice_respects_turns_and_explicit_tool_policy() -> None:
     assert chat._aliyun_tool_choice("qwen-plus", [result], None) == "auto"
 
 
-@pytest.mark.parametrize("factory", ["VLLM", "OpenAI", "Tongyi-Qianwen"])
+@pytest.mark.parametrize("factory", ["VLLM", "OpenAI", "Tongyi-Qianwen", "GiteeAI", "VolcEngine", "ZHIPU-AI"])
 @pytest.mark.parametrize("registration", ["legacy", "decorated"])
 @pytest.mark.parametrize("stream", [False, True])
 async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytest.MonkeyPatch, db: Session, loopback_llm: Any, factory: str, registration: str, stream: bool) -> None:
@@ -255,8 +256,9 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
         return True
 
     monkeypatch.setattr(TenantLLMService, "increase_usage_by_id_async", classmethod(record))
-    model_name = "qwen-flash" if factory == "Tongyi-Qianwen" else "test-model"
-    config = {"id": 17, "llm_name": model_name, "llm_factory": factory, "mdl_type": "chat", "api_key": "controlled-key", "api_base": loopback_llm.url, "is_tools": True}
+    model_name = {"Tongyi-Qianwen": "qwen-flash", "GiteeAI": "Qwen3", "VolcEngine": "doubao", "ZHIPU-AI": "glm-4"}.get(factory, "test-model")
+    credential = json.dumps({"api_key": "controlled-key", "endpoint_id": "ep-ark-test"}) if factory == "VolcEngine" else "controlled-key"
+    config = {"id": 17, "llm_name": model_name, "llm_factory": factory, "mdl_type": "chat", "api_key": credential, "api_base": loopback_llm.url, "is_tools": True}
     bundle = LLMBundle(db, "controlled-tenant", config, max_retries=0, max_rounds=1)
     session = _Session()
     if registration == "legacy":
@@ -285,6 +287,14 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
         assert len(loopback_llm.requests) == 2
         assert [msg["role"] for msg in loopback_llm.requests[1]["messages"]] == ["user", "assistant", "tool", "tool"]
         assert all(item["type"] == "function" for item in loopback_llm.requests[0]["tools"])
+        if factory in {"GiteeAI", "VolcEngine", "ZHIPU-AI"}:
+            assert loopback_llm.authorized == [True, True]
+            expected_model = "ep-ark-test" if factory == "VolcEngine" else model_name
+            assert [body["model"] for body in loopback_llm.requests] == [expected_model, expected_model]
+            continuation = loopback_llm.requests[1]["messages"]
+            assert [item["id"] for item in continuation[1]["tool_calls"]] == ["call-first", "call-second"]
+            assert [message["tool_call_id"] for message in continuation[2:]] == ["call-first", "call-second"]
+            assert [json.loads(call["function"]["arguments"]) for call in continuation[1]["tool_calls"]] == [{"query": "中文", "n": 1}, {"query": "two"}]
         if factory == "Tongyi-Qianwen":
             assert [body["model"] for body in loopback_llm.requests] == ["qwen-flash", "qwen-flash"]
             assert [body["tool_choice"] for body in loopback_llm.requests] == ["auto", "none"]
