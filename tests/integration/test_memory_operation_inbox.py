@@ -10,7 +10,7 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from api.apps.services.memory_operation_service import list_operations, recovery_metadata
-from api.db.db_models import Memory, UserTenant
+from api.db.db_models import Memory, Tenant, UserTenant
 from api.db.memory_execution_models import MemoryMaintenanceExecution
 from api.db.memory_maintenance_models import MemoryMaintenanceJob
 from api.db.memory_revision_models import ManagedMemoryState, MemoryMutationOperation
@@ -26,6 +26,7 @@ async def inbox(tmp_path: Path) -> AsyncIterator[async_sessionmaker[Any]]:
         factory = async_sessionmaker(asynchronous, expire_on_commit=False)
         try:
             async with factory() as db, db.begin():
+                db.add(Tenant(id="owner", name="Inbox scratch", status="1", llm_id="", embd_id="", asr_id="", img2txt_id="", parser_ids="naive"))
                 db.add(Memory(id="bank", tenant_id="owner", name="owned scratch", permissions="team", embd_id="unused", llm_id="unused"))
                 db.add(UserTenant(id="membership", tenant_id="owner", user_id="member", role="normal", invited_by="owner", status="1"))
             yield factory
@@ -91,6 +92,21 @@ async def test_team_read_does_not_authorize_replaying_another_actor_and_membersh
     async with inbox() as db:
         with pytest.raises(RevisionNotFound):
             await list_operations(db, "bank", actor_id="member")
+
+
+async def test_inbox_rechecks_tenant_status_even_with_active_membership(inbox: async_sessionmaker[Any]) -> None:
+    async with inbox() as writer, writer.begin():
+        writer.add(operation("owner-command"))
+    async with inbox() as db:
+        result = await list_operations(db, "bank", actor_id="member")
+        assert [item["operation_id"] for item in result["operations"]] == ["owner-command"]
+        async with inbox() as writer, writer.begin():
+            (await writer.get(Tenant, "owner")).status = "0"
+        with pytest.raises(RevisionNotFound, match="memory_not_found"):
+            await list_operations(db, "bank", actor_id="member")
+    async with inbox() as reader:
+        assert (await reader.get(Tenant, "owner")).status == "0"
+        assert (await reader.get(UserTenant, "membership")).status == "1"
 
 
 async def test_team_member_cannot_execute_the_owner_operation_discovered_in_inbox(inbox: async_sessionmaker[Any], monkeypatch: pytest.MonkeyPatch) -> None:
