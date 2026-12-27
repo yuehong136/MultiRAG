@@ -137,8 +137,9 @@ type APIConfig struct {
 
 // EmbeddingConfig distinguishes retrieval queries from stored documents.
 type EmbeddingConfig struct {
-	Query     bool
-	Dimension int
+	Query          bool
+	Dimension      int
+	EncodingFormat string
 }
 type RerankConfig struct{ TopN int }
 

@@ -16,6 +16,18 @@ func usageDriver(t *testing.T, provider, endpoint string) ModelDriver {
 	suffix := URLSuffix{Chat: "chat/completions", Embedding: "embeddings", Rerank: "rerank"}
 	urls := map[string]string{"default": endpoint}
 	switch provider {
+	case "baichuan":
+		return NewBaichuanModel(urls, suffix)
+	case "orcarouter":
+		return NewOrcaRouterModel(urls, suffix)
+	case "novita":
+		return NewNovitaModel(urls, suffix)
+	case "longcat":
+		return NewLongCatModel(urls, suffix)
+	case "cohere":
+		return NewCoHereModel(urls, suffix)
+	case "ppio":
+		return NewPPIOModel(urls, suffix)
 	case "aliyun":
 		return NewAliyunModel(urls, suffix)
 	case "huaweicloud":
@@ -40,7 +52,7 @@ func usageDriver(t *testing.T, provider, endpoint string) ModelDriver {
 }
 
 func TestProviderChatUsageSnapshots(t *testing.T) {
-	for _, p := range []string{"aliyun", "huaweicloud", "qiniu", "siliconflow", "volcengine", "baidu", "mistral", "minimax", "moonshot"} {
+	for _, p := range []string{"aliyun", "huaweicloud", "qiniu", "siliconflow", "volcengine", "baidu", "mistral", "minimax", "moonshot", "baichuan", "orcarouter", "novita", "longcat", "ppio"} {
 		t.Run(p, func(t *testing.T) {
 			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body map[string]any
@@ -59,7 +71,7 @@ func TestProviderChatUsageSnapshots(t *testing.T) {
 					return
 				}
 				switch p {
-				case "aliyun", "qiniu", "siliconflow", "volcengine":
+				case "aliyun", "qiniu", "siliconflow", "volcengine", "longcat", "ppio":
 					if fields, ok := body["stream_options"].(map[string]any); !ok || fields["include_usage"] != true {
 						t.Error("stream missing include_usage")
 					}
@@ -132,5 +144,23 @@ func TestVolcMaxUsageRejectsTruncation(t *testing.T) {
 	})
 	if err == nil || text != "partial" || u.Reported || u.RequestID != "" {
 		t.Fatal(err, text, u)
+	}
+}
+
+func TestProviderNilUsageConfig(t *testing.T) {
+	for _, provider := range []string{"baichuan", "orcarouter", "longcat", "novita", "ppio"} {
+		t.Run(provider, func(t *testing.T) {
+			s := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: "+`{"id":"test","choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}`+"\n\ndata: "+`{"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6,"completion_tokens_details":{"reasoning_tokens":1}}}`+"\n\ndata: [DONE]\n\n")
+			}))
+			defer s.Close()
+			d := usageDriver(t, provider, s.URL)
+			var usage common.ModelUsage
+			err := d.ChatStreamlyWithSender(t.Context(), "test", []Message{{Role: "user", Content: "test"}}, &APIConfig{APIKey: stringPtr("fixture")}, nil, &usage, func(_, _ *string) error { return nil })
+			if err != nil || !usage.Reported || usage.TotalTokens != 6 || usage.InputTokens != 4 || usage.OutputTokens != 2 || usage.RequestID != "test" {
+				t.Fatal(err, usage)
+			}
+		})
 	}
 }

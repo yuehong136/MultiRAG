@@ -22,29 +22,30 @@ import (
 // openAIChatDriver shares the HTTP and response contract of the hosted chat providers.
 type openAIChatDriver struct {
 	*DummyModel
-	httpClient           *http.Client
-	provider             string
-	buildBody            func(string, []Message, *ChatConfig, bool) (map[string]interface{}, error)
-	splitReasoning       bool
-	openRouterReasoning  bool
-	reasoningAlias       bool
-	reasoningFallback    bool
-	rootFinishReason     bool
-	optionalDiscoveryKey bool
-	optionalAPIKey       bool
-	thinkingAlias        bool
-	parseContent         func(json.RawMessage) (string, string, error)
-	waitForStreamEOF     bool
-	inlineThink          bool
-	rejectNonzeroCode    bool
-	authHeader           string
-	accept               string
-	strictDiscovery      bool
-	strictStream         bool
-	sseEvents            bool
-	terminalWithoutDelta bool
-	azureContentFilter   bool
-	streamIdleTimeout    time.Duration
+	httpClient              *http.Client
+	provider                string
+	buildBody               func(string, []Message, *ChatConfig, bool) (map[string]interface{}, error)
+	splitReasoning          bool
+	openRouterReasoning     bool
+	reasoningAlias          bool
+	reasoningFallback       bool
+	rootFinishReason        bool
+	optionalDiscoveryKey    bool
+	optionalAPIKey          bool
+	thinkingAlias           bool
+	parseContent            func(json.RawMessage) (string, string, error)
+	waitForStreamEOF        bool
+	allowReasoningOnlyReply bool
+	inlineThink             bool
+	rejectNonzeroCode       bool
+	authHeader              string
+	accept                  string
+	strictDiscovery         bool
+	strictStream            bool
+	sseEvents               bool
+	terminalWithoutDelta    bool
+	azureContentFilter      bool
+	streamIdleTimeout       time.Duration
 }
 
 // One pool is shared across request-scoped drivers; credentials stay on requests.
@@ -291,11 +292,12 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	if toolMode && reasoning != nil {
+	if (toolMode || d.allowReasoningOnlyReply) && reasoning != nil {
 		trimmed := strings.TrimPrefix(*reasoning, "\n")
 		reasoning = &trimmed
 	}
-	if len(message.ToolCalls) == 0 && (answer == nil || strings.TrimSpace(*answer) == "") {
+	reasoningOnly := d.allowReasoningOnlyReply && reasoning != nil && strings.TrimSpace(*reasoning) != ""
+	if len(message.ToolCalls) == 0 && (answer == nil || strings.TrimSpace(*answer) == "") && !reasoningOnly {
 		return nil, fmt.Errorf("openai-compatible: no text answer")
 	}
 	return &ChatResponse{requestID: result.id(), Answer: answer, ReasoningContent: reasoning, ToolCalls: message.ToolCalls, Usage: extractUsageFromMap(result.Usage)}, nil
