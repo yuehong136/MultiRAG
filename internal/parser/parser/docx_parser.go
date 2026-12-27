@@ -13,8 +13,9 @@ import (
 
 type DOCXParser struct {
 	officeParser
-	structured   bool
-	flattenMedia bool
+	structured                    bool
+	flattenMedia                  bool
+	removeTOC, removeHeaderFooter bool
 }
 
 func NewDOCXParser() *DOCXParser {
@@ -29,6 +30,8 @@ func (p *DOCXParser) ConfigureFromSetup(setup map[string]any) {
 	format, _ := setup["output_format"].(string)
 	p.structured = strings.EqualFold(format, "json")
 	p.flattenMedia, _ = setup["flatten_media_to_text"].(bool)
+	p.removeTOC, _ = setup["remove_toc"].(bool)
+	p.removeHeaderFooter, _ = setup["remove_header_footer"].(bool)
 }
 
 func parseDOCX(a *officeArchive) (*Result, error) {
@@ -111,6 +114,14 @@ func (p *DOCXParser) ParseWithResult(ctx context.Context, name string, data []by
 		return ParseResult{Err: err}
 	}
 
+	// The builtin reader already visits only the main document part.
+	if p.removeHeaderFooter && p.libType == OfficeOxide {
+		filtered, err := removeDOCXHeaderFooter(data)
+		if err != nil {
+			return ParseResult{Err: err}
+		}
+		data = filtered
+	}
 	out := p.officeParser.ParseWithResult(ctx, name, data)
 	if out.Err != nil {
 		return out
@@ -122,6 +133,9 @@ func (p *DOCXParser) ParseWithResult(ctx context.Context, name string, data []by
 	targets, err := docxImageTargets(a)
 	if err != nil {
 		return ParseResult{Err: err}
+	}
+	if p.removeTOC && !p.structured {
+		out.Markdown = removeDOCXMarkdownTOC(out.Markdown)
 	}
 	if len(targets) == 0 && !p.structured {
 		return out
@@ -136,6 +150,9 @@ func (p *DOCXParser) ParseWithResult(ctx context.Context, name string, data []by
 	if p.structured {
 		out.OutputFormat, out.Markdown = "json", ""
 		out.JSON = body.items
+		if p.removeTOC {
+			out.JSON = removeDOCXTOC(out.JSON)
+		}
 		if len(out.JSON) == 0 {
 			out.JSON = []map[string]any{{"text": "", "doc_type_kwd": "text"}}
 		}
