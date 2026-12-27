@@ -127,7 +127,7 @@ func (h *SystemHandler) GetLogLevel(c *gin.Context) {
 		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
-	level := common.GetLevel()
+	level := common.GetLogLevel()
 	common.SuccessWithData(c, gin.H{"level": level}, "success")
 }
 
@@ -150,7 +150,7 @@ func (h *SystemHandler) SetLogLevel(c *gin.Context) {
 		return
 	}
 
-	if err := common.SetLevel(req.Level); err != nil {
+	if err := common.SetLogLevel(req.Level); err != nil {
 		common.ErrorWithCode(c, common.CodeDataError, "Invalid log level")
 		return
 	}

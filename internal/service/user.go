@@ -266,6 +266,10 @@ func (s *UserService) LoginByEmail(ctx context.Context, req *EmailLoginRequest) 
 	}
 	user, err := s.userDAO.GetByEmail(ctx, dao.DB, req.Email)
 	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			// The HTTP audit boundary hides database details and logs only the code.
+			return nil, common.CodeServerError, fmt.Errorf("look up login user: %w", err)
+		}
 		return nil, common.CodeAuthenticationError, fmt.Errorf("email: %s is not registered", req.Email)
 	}
 
@@ -795,6 +799,9 @@ func validAuthenticatedUser(user *entity.User) bool {
 
 func (s *UserService) LoginAdmin(ctx context.Context, req *EmailLoginRequest) (*entity.User, common.ErrorCode, error) {
 	user, err := s.userDAO.GetByEmail(ctx, dao.DB, req.Email)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, common.CodeServerError, fmt.Errorf("look up admin user: %w", err)
+	}
 	if err != nil || user.IsSuperuser == nil || !*user.IsSuperuser {
 		return nil, common.CodeForbidden, fmt.Errorf("only superuser can login admin system")
 	}

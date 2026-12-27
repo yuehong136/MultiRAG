@@ -515,7 +515,10 @@ func (s *Service) ShowIngestionTasksSummary() (map[string]interface{}, error) {
 	return result, nil
 }
 
-func (s *Service) ListIngestionTasksByCondition(email, status *string) ([]map[string]interface{}, error) {
+func (s *Service) ListIngestionTasksByCondition(ctx context.Context, email, status *string) ([]map[string]interface{}, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	if email == nil && status == nil {
 		return nil, fmt.Errorf("email or status are required")
@@ -961,13 +964,19 @@ func UpdateServer(serverName string, status *common.BaseMessage) (common.ErrorCo
 func CheckLicense() (common.ErrorCode, string) { return common.CodeLicenseValid, "" }
 
 // Operational logging does not provide a queryable enterprise audit store.
-func (s *Service) ListLogs(userName string, days int) ([]map[string]any, error) {
+func (s *Service) ListLogs(ctx context.Context, userName string, days int) ([]map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return nil, errors.New("operation logs are not supported")
 }
 
 // The community server does not persist enterprise token reports. Returning
 // an empty successful report would misrepresent unavailable data as zero use.
-func (s *Service) GetTokenStats(userName, fromDate, toDate, granularity string) ([]map[string]any, error) {
+func (s *Service) GetTokenStats(ctx context.Context, userName, fromDate, toDate, granularity string) ([]map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return nil, errors.New("API token stats are not supported")
 }
 

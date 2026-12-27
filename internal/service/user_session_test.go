@@ -11,8 +11,11 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/server"
 	"multirag/internal/testsupport/scratch"
 	"multirag/internal/utility"
+	"os"
+	"path/filepath"
 )
 
 func TestUserSessionRotationAndPasswordChange(t *testing.T) {
@@ -178,5 +181,40 @@ func TestCanceledUserRequestDoesNotRotateSession(t *testing.T) {
 	var current string
 	if err := f.Read.QueryRowContext(t.Context(), "SELECT access_token FROM t_ai_users WHERE id=$1", user.ID).Scan(&current); err != nil || current != "unchanged" || user.AccessToken == nil || *user.AccessToken != "unchanged" {
 		t.Fatalf("session changed after cancellation: %v", err)
+	}
+}
+
+func TestEmailLoginLookupErrors(t *testing.T) {
+	f := scratch.New(t)
+	oldDB := dao.DB
+	dao.DB = f.DB
+	t.Cleanup(func() { dao.DB = oldDB })
+	if server.GetConfig() == nil {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := server.FromConfigFile(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := NewUserService()
+	req := &EmailLoginRequest{Email: f.Prefix + "@example.invalid"}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, code, err := svc.LoginAdmin(ctx, req); code != common.CodeServerError || !errors.Is(err, context.Canceled) {
+		t.Fatalf("admin lookup lost cancellation: %v", err)
+	}
+	if _, code, err := svc.LoginByEmail(ctx, req); code != common.CodeServerError || !errors.Is(err, context.Canceled) {
+		t.Fatalf("lookup lost cancellation: %v", err)
+	}
+	if _, code, err := svc.LoginByEmail(t.Context(), req); code != common.CodeServerError || err == nil || errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal("missing table became an authentication error")
+	}
+	if err := f.DB.AutoMigrate(&entity.User{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, code, err := svc.LoginByEmail(t.Context(), req); code != common.CodeAuthenticationError || err == nil {
+		t.Fatal("missing user must remain an authentication error")
 	}
 }

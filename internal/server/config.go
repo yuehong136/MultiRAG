@@ -17,6 +17,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -725,7 +726,8 @@ func FromConfigFile(configPath string) error {
 
 	// Read configuration file
 	if err := v.ReadInConfig(); err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
+		var missing viper.ConfigFileNotFoundError
+		if !errors.As(err, &missing) {
 			return fmt.Errorf("read config file error: %w", err)
 		}
 		if zapLogger != nil {
@@ -775,6 +777,9 @@ func FromConfigFile(configPath string) error {
 	globalConfig.RegisterEnabled = 0
 	if globalConfig.Authentication.EnableRegister {
 		globalConfig.RegisterEnabled = 1
+	}
+	if globalConfig.Server.SecretKey == "" {
+		globalConfig.Server.SecretKey = v.GetString("general.secret_key")
 	}
 	if globalConfig.Server.SecretKey == "" {
 		globalConfig.Server.SecretKey = v.GetString("multirag.secret_key")
@@ -837,18 +842,19 @@ func FromConfigFile(configPath string) error {
 	if globalConfig.Server.Host == "" {
 		globalConfig.Server.Host = v.GetString("multirag.host")
 	}
+	// Resolve the shared YAML once. Explicit Go server settings are already
+	// final and must not receive the offset used for the Python API port.
 	if globalConfig.Server.Port == 0 {
-		// Try to map from multirag section
-		if v.IsSet("multirag") {
-			multiragConfig := v.Sub("multirag")
-			if multiragConfig != nil {
-				globalConfig.Server.Port = multiragConfig.GetInt("http_port") + 4 // 9384, by default
-				//globalConfig.Server.Port = multiragConfig.GetInt("http_port") // Correct
-				// If mode is not set, default to debug
-				if globalConfig.Server.Mode == "" {
-					globalConfig.Server.Mode = "release"
-				}
-			}
+		port := v.GetInt("multirag.http_port")
+		if port == 0 {
+			port = 9380
+		}
+		globalConfig.Server.Port = port + 4
+	}
+	if globalConfig.Server.Mode == "" {
+		globalConfig.Server.Mode = v.GetString("general.mode")
+		if globalConfig.Server.Mode == "" {
+			globalConfig.Server.Mode = "release"
 		}
 	}
 
@@ -1090,10 +1096,6 @@ func SetLogger(l *zap.Logger) {
 	zapLogger = l
 }
 
-func GetGlobalViperConfig() *viper.Viper {
-	return globalViper
-}
-
 func GetAllConfigs() []map[string]interface{} {
 	return allConfigs
 }
@@ -1109,7 +1111,7 @@ func PrintAll() {
 		sections = append(sections, section)
 	}
 	slices.Sort(sections)
-	zapLogger.Info("Configuration loaded", zap.Strings("sections", sections), zap.String("level", common.GetLevel()))
+	zapLogger.Info("Configuration loaded", zap.Strings("sections", sections), zap.String("level", common.GetLogLevel()))
 }
 
 // parseHostPort parses host:port string and returns host and port

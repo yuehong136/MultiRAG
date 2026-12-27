@@ -23,7 +23,7 @@ import (
 func isolateLog(t *testing.T) {
 	t.Helper()
 	t.Chdir(t.TempDir())
-	orig := GetLevel()
+	orig := GetLogLevel()
 	t.Cleanup(func() {
 		if err := Init(orig, FileOutput{}, ""); err != nil {
 			t.Fatal(err)
@@ -43,16 +43,16 @@ func TestLoggerFileAndFailedReconfiguration(t *testing.T) {
 	}
 	captured.Info("start")
 	for _, path := range []string{"../outside", "service", "service/main.log/blocked"} {
-		if Init("error", FileOutput{Path: path}, "") == nil || GetLevel() != "info" || f != output.file {
+		if Init("error", FileOutput{Path: path}, "") == nil || GetLogLevel() != "info" || f != output.file {
 			t.Fatal("failed to reject invalid path or retain previous sink", path)
 		}
 	}
-	if err := SetLevel(" DEBUG "); err != nil {
+	if err := SetLogLevel(" DEBUG "); err != nil {
 		t.Fatal(err)
 	}
 	captured.Debug("after-failure")
 	Sugar.Info("sugar-visible")
-	Sync()
+	SyncLog()
 	raw, err := os.ReadFile("logs/service/main.log")
 	if err != nil {
 		t.Fatal(err)
@@ -180,14 +180,14 @@ func TestGinLoggerOutput(t *testing.T) {
 	}
 	for i, level := range []string{"info", "info", "warn", "error", "error", "warn"} {
 		parts := strings.Split(lines[i], "\t")
-		if len(parts) != 4 || parts[1] != level || parts[2] != "HTTP request" {
+		if len(parts) != 5 || parts[1] != level || !strings.Contains(parts[2], "common/logger.go:") || parts[3] != "HTTP request" {
 			t.Fatal("log shape", lines[i])
 		}
 		if _, err := time.Parse("2006-01-02 15:04:05.000-07:00", parts[0]); err != nil {
 			t.Fatal(err)
 		}
 		var fields map[string]any
-		if err := json.Unmarshal([]byte(parts[3]), &fields); err != nil {
+		if err := json.Unmarshal([]byte(parts[4]), &fields); err != nil {
 			t.Fatal(err)
 		}
 		status := []float64{200, 302, 403, 503, 500, 404}[i]
@@ -204,7 +204,7 @@ func TestGinLoggerOutput(t *testing.T) {
 		if i == 0 || i == 5 {
 			wantErrors = 0
 		}
-		if strings.Count(parts[3], `"error":`) != wantErrors {
+		if strings.Count(parts[4], `"error":`) != wantErrors {
 			t.Fatal("error count", fields)
 		}
 		t.Log(lines[i])
@@ -222,11 +222,11 @@ func TestLoggerConcurrentOutput(t *testing.T) {
 						t.Error(err)
 					}
 				}
-				if err := SetLevel("debug"); err != nil {
+				if err := SetLogLevel("debug"); err != nil {
 					t.Error(err)
 				}
 				Logger.With(zap.Int("n", j)).Info("concurrent")
-				Sync()
+				SyncLog()
 			}
 		})
 	}

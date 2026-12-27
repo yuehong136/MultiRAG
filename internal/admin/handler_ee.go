@@ -1588,7 +1588,7 @@ func (h *Handler) ListLogs(c *gin.Context) {
 			return
 		}
 	}
-	rows, err := h.service.ListLogs(name, days)
+	rows, err := h.service.ListLogs(c.Request.Context(), name, days)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, err.Error())
 		return
@@ -1651,7 +1651,7 @@ func (h *Handler) GetTokenStats(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid granularity")
 		return
 	}
-	result, err := h.service.GetTokenStats(name, query.Get("from"), query.Get("to"), granularity)
+	result, err := h.service.GetTokenStats(c.Request.Context(), name, query.Get("from"), query.Get("to"), granularity)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, err.Error())
 		return
