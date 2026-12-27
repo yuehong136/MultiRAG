@@ -54,7 +54,11 @@ func TestHostedEmbeddingDimensionsHTTP(t *testing.T) {
 					defer server.Close()
 					driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": server.URL}, URLSuffix{Embedding: "embeddings"})
 					vectors, err := embeddingVectorsForTest(driver.Embed(stringPtr("text-embedding"), make([]string, 33), &APIConfig{APIKey: stringPtr("fixture")}, config, nil))
-					if err != nil || len(vectors) != 33 || calls.Load() != 2 || config != nil && config.Dimension == 2 && !config.Query {
+					batches := int32(2)
+					if provider == "OpenRouter" {
+						batches = 3
+					}
+					if err != nil || len(vectors) != 33 || calls.Load() != batches || config != nil && config.Dimension == 2 && !config.Query {
 						t.Fatal(vectors, err, calls.Load())
 					}
 				})

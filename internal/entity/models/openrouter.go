@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strings"
 
 	"multirag/internal/common"
+	"multirag/internal/tokenizer"
 )
 
 // OpenRouterModel uses the shared chat transport and OpenRouter reasoning fields.
@@ -43,10 +45,93 @@ func openRouterChatBody(name string, messages []Message, config *ChatConfig, str
 	return body, nil
 }
 
+// Match the raw token and structured credentials saved by the settings UI.
+// A malformed envelope must never become a bearer token.
+func openRouterEmbeddingCredentials(raw string) (string, []string, error) {
+	invalid := fmt.Errorf("invalid OpenRouter credential")
+	key := raw
+	var providers []string
+	if strings.HasPrefix(raw, "{") {
+		var payload map[string]any
+		if decodeStrictModelJSON(strings.NewReader(raw), &payload) != nil {
+			return "", nil, invalid
+		}
+		key, _ = payload["api_key"].(string)
+		for field, value := range payload {
+			switch field {
+			case "api_key":
+			case "is_tools":
+				if _, ok := value.(bool); !ok {
+					return "", nil, invalid
+				}
+			case "provider_order":
+				switch order := value.(type) {
+				case string:
+					providers = strings.Split(order, ",")
+				case []any:
+					for _, item := range order {
+						name, ok := item.(string)
+						if !ok {
+							return "", nil, invalid
+						}
+						providers = append(providers, name)
+					}
+				default:
+					return "", nil, invalid
+				}
+			default:
+				return "", nil, invalid
+			}
+		}
+	} else if json.Valid([]byte(raw)) || strings.HasPrefix(raw, "[") || strings.HasPrefix(raw, `"`) || raw == "NaN" || raw == "Infinity" || raw == "-Infinity" {
+		return "", nil, invalid
+	}
+	if key == "" || strings.IndexFunc(key, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+		return "", nil, invalid
+	}
+	order := providers[:0]
+	for _, name := range providers {
+		if name = strings.TrimSpace(name); name != "" {
+			order = append(order, name)
+		}
+	}
+	return key, order, nil
+}
+
 func (o *OpenRouterModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	(*TokenUsage)(nil).report(modelUsage)
+	if len(texts) == 0 {
+		return []EmbeddingData{}, nil
+	}
 	local, cancel := modelCallConfig(api)
 	defer cancel()
-	return embedHTTPWithConfig(o.httpClient, o.BaseURL, o.URLSuffix.Embedding, name, texts, local, config)
+	if err := local.Context.Err(); err != nil {
+		return nil, err
+	}
+	if local.APIKey == nil {
+		return nil, fmt.Errorf("embedding API key is required")
+	}
+	key, order, err := openRouterEmbeddingCredentials(*local.APIKey)
+	if err != nil {
+		return nil, err
+	}
+	local.APIKey = &key
+	params := map[string]any{"encoding_format": "float", "drop_params": true}
+	if len(order) > 0 {
+		params["provider"] = map[string]any{"order": order, "allow_fallbacks": false}
+	}
+	inputs := make([]string, len(texts))
+	for i, text := range texts {
+		if err := local.Context.Err(); err != nil {
+			return nil, err
+		}
+		if len(text) > 8191 {
+			text = tokenizer.TrimContentToTokenLimit(text, 8191)
+		}
+		inputs[i] = text
+	}
+	options := embeddingHTTPOptions{parameters: params, batchSize: 16, usage: modelUsage}
+	return embedHTTPWithConfig(o.httpClient, o.BaseURL, o.URLSuffix.Embedding, name, inputs, local, config, options)
 }
 
 func (o *OpenRouterModel) Rerank(name *string, query string, texts []string, api *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {

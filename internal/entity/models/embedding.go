@@ -47,6 +47,8 @@ func requestContext(config *APIConfig) context.Context {
 }
 
 type embeddingHTTPOptions struct {
+	batchSize         int
+	usage             *common.ModelUsage
 	optionalAPIKey    bool
 	rejectNonzeroCode bool
 	fallbackRegion    bool
@@ -100,8 +102,14 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 		endpoint = baseURL
 	}
 	embeddings := make([][]float64, 0, len(texts))
-	for start := 0; start < len(texts); start += 32 {
-		end := min(start+32, len(texts))
+	batchSize := option.batchSize
+	if batchSize <= 0 {
+		batchSize = 32
+	}
+	var total common.ModelUsage
+	completeUsage := option.usage != nil
+	for start := 0; start < len(texts); start += batchSize {
+		end := min(start+batchSize, len(texts))
 		payload := make(map[string]any, len(option.parameters)+3)
 		for field, value := range option.parameters {
 			payload[field] = value
@@ -143,6 +151,7 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 				Embedding []*float64 `json:"embedding"`
 			} `json:"data"`
 			Error json.RawMessage `json:"error"`
+			Usage json.RawMessage `json:"usage"`
 			Code  json.RawMessage `json:"code"`
 		}
 		decodeErr := decodeBoundedModelJSON(resp.Body, &result)
@@ -189,9 +198,18 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 			batch[*item.Index] = vector
 		}
 		embeddings = append(embeddings, batch...)
+		if completeUsage {
+			counts := extractUsageFromMap(result.Usage)
+			completeUsage = counts != nil
+			counts.addRound(&total)
+		}
 	}
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
+	}
+	// A partial request or a batch without usage cannot report a total.
+	if completeUsage {
+		(&TokenUsage{PromptTokens: total.InputTokens, CompletionTokens: total.OutputTokens, TotalTokens: total.TotalTokens}).report(option.usage)
 	}
 	return embeddingData(embeddings), nil
 }

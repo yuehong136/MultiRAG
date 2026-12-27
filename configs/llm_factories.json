@@ -2153,7 +2153,7 @@
         {
             "name": "OpenRouter",
             "logo": "",
-            "tags": "LLM,IMAGE2TEXT",
+            "tags": "LLM,IMAGE2TEXT,TEXT EMBEDDING",
             "status": "1",
             "rank": "989",
             "llm": [],

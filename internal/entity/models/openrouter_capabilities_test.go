@@ -59,7 +59,7 @@ func TestOpenRouterBoundCapabilitiesHTTP(t *testing.T) {
 	name := "model"
 	api := &APIConfig{APIKey: stringPtr("key"), Region: stringPtr("")}
 	vectors, err := embeddingVectorsForTest(NewEmbeddingModel(driver, &name, api).Embed(make([]string, 33)))
-	if err != nil || len(vectors) != 33 || !reflect.DeepEqual(vectors[31], []float64{31, 2}) || !reflect.DeepEqual(vectors[32], []float64{0, 2}) {
+	if err != nil || len(vectors) != 33 || !reflect.DeepEqual(vectors[15], []float64{15, 2}) || !reflect.DeepEqual(vectors[16], []float64{0, 2}) || !reflect.DeepEqual(vectors[31], []float64{15, 2}) || !reflect.DeepEqual(vectors[32], []float64{0, 2}) {
 		t.Fatal(vectors, err)
 	}
 	scores, err := NewRerankModel(driver, &name, api).Rerank("q", []string{"first", "second"})
@@ -73,7 +73,7 @@ func TestOpenRouterBoundCapabilitiesHTTP(t *testing.T) {
 	if err := driver.CheckConnection(api); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(paths, []string{"/embeddings", "/embeddings", "/rerank", "/credits", "/credits"}) {
+	if !reflect.DeepEqual(paths, []string{"/embeddings", "/embeddings", "/embeddings", "/rerank", "/credits", "/credits"}) {
 		t.Fatal(paths)
 	}
 }

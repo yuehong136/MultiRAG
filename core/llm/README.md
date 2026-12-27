@@ -20,6 +20,13 @@
 - XunFei Spark 的驱动按模型名映射协议版本，Tencent Hunyuan 上游已换接入地址，这两家不引入上游的新名字。
 - 上游新增而本地没有驱动的厂商不在此列。
 
+## OpenRouter 文本嵌入
+
+在模型设置中登记 OpenRouter 的文本嵌入模型，或从提供商返回的目录选择支持文本输入和
+嵌入输出的模型。文档和查询使用同一模型及实例配置。每批最多 16 条，每条截断到 8191 个
+cl100k_base 词元。配置提供商顺序后只使用列出的提供商，清空顺序则由 OpenRouter 路由。
+已建库更换向量模型前需确认维数与索引兼容。
+
 ## OpenAI 内置目录
 
 2026-10-29 按 [OpenAI 模型目录](https://developers.openai.com/api/docs/models)和

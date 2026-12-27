@@ -384,11 +384,16 @@ class OpenRouter(OpenAIAPICompatible):
             raise DiscoveryError("Invalid OpenRouter model metadata")
         inputs, outputs = _string_list(architecture.get("input_modalities")), _string_list(architecture.get("output_modalities"))
         parameters = _string_list(model.get("supported_parameters", []))
-        # The active OpenRouter registry supports chat and vision only.
         types = [capability for modality, capability in (("text", "chat"), ("image", "image2text")) if modality in inputs and "text" in outputs]
+        if "text" in inputs and "embeddings" in outputs:
+            types.append("embedding")
+        if not types:
+            return None
+        if types == ["embedding"]:
+            return ModelMetadata(name, types, context_length(model.get("context_length"), top.get("context_length")), [], name)
         features = (["is_tools"] if "tools" in parameters else []) + (["thinking"] if {"reasoning", "include_reasoning"} & set(parameters) else [])
         context = context_length(top.get("max_completion_tokens"), model.get("context_length"), top.get("context_length"))
-        return ModelMetadata(name, types, context, features, name) if types else None
+        return ModelMetadata(name, types, context, features, name)
 
     async def get_model_list(self) -> list[ModelMetadata]:
         base = endpoint(self.base_url or "https://openrouter.ai/api/v1")

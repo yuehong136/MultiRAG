@@ -61,7 +61,7 @@ def catalog_regions(provider: str) -> tuple[str, ...]:
 
 
 def _openrouter_transport_key(key: str) -> str:
-    """Use one known envelope for the chat and vision runtime adapters."""
+    """Use the same credential envelope for chat, vision and embeddings."""
     return json.dumps(decode_openrouter_key(key), ensure_ascii=False)
 
 
