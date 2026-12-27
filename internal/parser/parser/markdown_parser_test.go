@@ -262,3 +262,24 @@ func TestMarkdownFlattenKeepsPayloadAndDoesNotRefetch(t *testing.T) {
 		t.Errorf("image fetched %d times", calls.Load())
 	}
 }
+
+func TestMarkdownServiceTableRetainsSurroundingBlocks(t *testing.T) {
+	for _, eol := range []string{"\n", "\r\n"} {
+		p, err := NewMarkdownParser(GoMarkdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sample := strings.Join([]string{"[M03] Package comparison", "", "| Check item | Basic 699 CNY | Advanced 1299 CNY |", "| --- | :---: | ---: |", "| Blood routine / Urine routine | Yes | Yes |", "", "All packages require fasting."}, eol)
+		result := p.ParseWithResult(t.Context(), "ordered.md", []byte(sample))
+		if result.Err != nil || len(result.JSON) != 3 {
+			t.Fatalf("unexpected result: %#v", result)
+		}
+		if !strings.Contains(itemText(result.JSON[0]), "Package comparison") || !strings.Contains(itemText(result.JSON[2]), "All packages require fasting.") {
+			t.Fatalf("lost text or changed order: %#v", result.JSON)
+		}
+		body := itemText(result.JSON[1])
+		if result.JSON[1]["doc_type_kwd"] != "table" || strings.Count(body, "<table") != 1 || !strings.Contains(body, "<th>Check item</th>") || !strings.Contains(body, "<td>Blood routine / Urine routine</td>") || strings.Contains(body, "| Check item |") {
+			t.Errorf("table representation: %q", body)
+		}
+	}
+}
