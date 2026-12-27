@@ -40,6 +40,7 @@ def run_canvas(
     monkeypatch: pytest.MonkeyPatch,
     *,
     task_id: str | None = None,
+    session_id: str | None = None,
     mode: str = "plain",
     content: str = "Answer",
     turn: int = 0,
@@ -65,6 +66,7 @@ def run_canvas(
         canvas = message_memory_canvas(selected or [env["memory_id"]], context=context, task_id=task_id, mode=mode, structured_memory=structured, content=content, turn=turn)
     monkeypatch.setattr(message_module, "async_db_connection", memory_write_runtime.async_db_connection)
 
+    canvas.artifact_session_id = session_id
     if memory_read_only:
         canvas.memory_read_only = True
 
@@ -92,7 +94,8 @@ def read_raw(env: dict[str, Any], source_id: str) -> dict[str, Any]:
 def test_message_structured_opt_in_is_raw_only_in_all_real_modes(writes_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     env, mid = writes_api, writes_api["memory_id"]
     semantic_bank(env)
-    outputs = run_canvas(env, monkeypatch, mode=mode)
+    session_id, run_id = uuid4().hex, uuid4().hex
+    outputs = run_canvas(env, monkeypatch, mode=mode, session_id=session_id, task_id=run_id)
     assert len(outputs) == 1 and outputs[0]["content"] == "Answer" and not outputs[0].get("memory_error")
     operation = outputs[0]["memory_operations"][0]
     assert operation["status"] == operation["index_sync_status"] == "ready" and operation["queue_state"] == "not_required" and operation["extraction_task_id"] is None
@@ -100,6 +103,7 @@ def test_message_structured_opt_in_is_raw_only_in_all_real_modes(writes_api: dic
     assert isinstance(sid, str) and int(sid) > 2**53
     raw = read_raw(env, sid)
     assert raw["message_type"] == "raw" and raw["user_id"] == env["owners"][1] and raw["agent_id"] == "memory-agent"
+    assert raw["session_id"] == session_id != run_id
     body = json.loads(raw["content"])
     assert body["segments"] == [{"role": "user", "content": "Question"}, {"role": "assistant", "content": "Answer"}] and body["event_time"] is None
     view = provenance(env, sid)
@@ -118,21 +122,25 @@ def test_message_structured_opt_in_is_raw_only_in_all_real_modes(writes_api: dic
 
 
 def test_message_without_user_text_records_only_the_real_assistant(writes_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    output = run_canvas(writes_api, monkeypatch, query="")[0]
+    run_id = uuid4().hex
+    output = run_canvas(writes_api, monkeypatch, query="", task_id=run_id)[0]
     raw = read_raw(writes_api, output["memory_operations"][0]["raw_source_id"])
+    assert raw["session_id"] == run_id
     assert json.loads(raw["content"])["segments"] == [{"role": "assistant", "content": "Answer"}]
 
 
 def test_message_legacy_default_still_queues_and_extracts(writes_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     env, mid = writes_api, writes_api["memory_id"]
     semantic_bank(env)
-    output = run_canvas(env, monkeypatch, structured=False)[0]
+    session_id, run_id = uuid4().hex, uuid4().hex
+    output = run_canvas(env, monkeypatch, structured=False, session_id=session_id, task_id=run_id)[0]
     assert output["content"] == "Answer" and "memory_operations" not in output and not output.get("memory_error")
     queued = REDIS_CONN.REDIS.xrange(env["queue"])
     assert len(queued) == 1
     payload = json.loads(queued[0][1].get("message", queued[0][1].get(b"message")))
     raw = read_raw(env, str(payload["source_id"]))
     assert raw["content"] == "User Input: Question\nAgent Response: Answer" and raw["user_id"] == env["owners"][1]
+    assert raw["session_id"] == session_id != run_id
     view = provenance(env, str(payload["source_id"]))
     assert view["role_status"] == "role_unknown"
     assert asyncio.run(memory_write_runtime.handle_coordinated_task(payload))
@@ -142,6 +150,7 @@ def test_message_legacy_default_still_queues_and_extracts(writes_api: dict[str, 
     rows = asyncio.run(ManagedMessageStore(env["tenants"]["personal"], mid).inventory())
     derived = [row for row in rows if row["message_type"] == "semantic" and row["source_id"] == payload["source_id"]]
     assert len(derived) == 1 and env["chat_calls"] and len(env["embedding_calls"]) == 2
+    assert derived[0]["session_id"] == session_id
 
 
 def test_same_slot_replay_and_changed_body_do_not_duplicate_but_new_turn_writes(writes_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
