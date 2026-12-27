@@ -65,7 +65,7 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 		t.Fatal("explicit local PostgreSQL TCP port required")
 	}
 	name := "multirag_after10bbe_g_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
-	tables := []string{"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_api_tokens", "t_ai_user_canvases", "t_ai_api4conversations", "t_ai_knowledgebases", "t_ai_documents"}
+	tables := []string{"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_api_tokens", "t_ai_user_canvases", "t_ai_user_canvas_version", "t_ai_api4conversations", "t_ai_knowledgebases", "t_ai_documents"}
 	j.Event("reserve-connections-and-database-before-create", map[string]any{"endpoint": u.Host, "database": name, "schema": "public", "tables": tables, "config": path, "pools": []string{"admin", "gorm", "independent-reader"}})
 	admin, err := sql.Open("pgx", cfg.AdminDSN)
 	if err != nil {
@@ -105,7 +105,7 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 	beforeDB := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = beforeDB })
-	if err = db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.UserCanvas{}, &entity.API4Conversation{}, &entity.Knowledgebase{}, &entity.Document{}); err != nil {
+	if err = db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.UserCanvas{}, &entity.UserCanvasVersion{}, &entity.API4Conversation{}, &entity.Knowledgebase{}, &entity.Document{}); err != nil {
 		t.Fatal(err)
 	}
 	oldKey := server.GetSecretKey()
@@ -510,4 +510,93 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 		t.Fatal("template replacement or preserved fields", err)
 	}
 	j.Event("acceptance-independent-SQL-readback", map[string]any{"jwt_api_auth": true, "owner_bulk_team_denied": true, "strict_omitted_empty_null": true, "source_parent_scope": true, "partial_receipt": true, "bulk_storage_failure_atomic": true, "document_manage_auth_before_read": true, "metadata_write_readback_failure_atomic": true, "document_lock_preserves_concurrent_parser": true, "json_numbers_false_zero_empty_array": true, "cancel_zero_side_effect": true, "probe_policy_read_only": true})
+	j.Event("reserve-agent-title-writes", map[string]any{"owner_ids": []string{"owner", "foreign"}, "scope": "disposable canvas and version tables"})
+	if _, err := read.Exec("CREATE UNIQUE INDEX idx_user_canvas_user_category_title ON t_ai_user_canvases(user_id,canvas_category,title)"); err != nil {
+		t.Fatal(err)
+	}
+	const agents = "/api/v1/agents"
+	const chart = `{"components":{"begin":{"obj":{"component_name":"Begin","params":{}},"downstream":["message"],"upstream":[]},"message":{"obj":{"component_name":"Message","params":{"text":"Echo"}},"downstream":[],"upstream":["begin"]}}}`
+	create := func(actor, title, category string) string {
+		t.Helper()
+		payload := `{"permission":"me","title":"` + title + `","avatar":"badge","canvas_category":"` + category + `","dsl":` + chart + `}`
+		result := request("POST", agents, actor, payload, common.CodeSuccess)
+		data, ok := result["data"].(map[string]any)
+		if !ok || data["canvas_category"] != category || data["title"] != strings.TrimSpace(title) || data["avatar"] != "badge" {
+			t.Fatal("copy lost canvas identity", result)
+		}
+		return data["id"].(string)
+	}
+	first := create("owner", " FAQ ", "agent_canvas")
+	second := create("owner-key", "FAQ", "dataflow_canvas")
+	third := create("owner", "Sales", "agent_canvas")
+	create("foreign", "FAQ", "agent_canvas")
+	request("PUT", agents+"/"+first, "owner", `{"title":"FAQ"}`, common.CodeSuccess)
+	before := snapshot("t_ai_user_canvases")
+	versions := snapshot("t_ai_user_canvas_version")
+	request("POST", agents, "owner", `{"title":" FAQ ","dsl":`+chart+`}`, common.CodeDataError)
+	request("PUT", agents+"/"+second, "owner", `{"canvas_category":"agent_canvas"}`, common.CodeDataError)
+	request("PUT", agents+"/"+third, "owner", `{"title":" FAQ ","dsl":`+chart+`}`, common.CodeDataError)
+	request("PUT", agents+"/shared", "member", `{"title":"FAQ"}`, common.CodeOperatingError)
+	request("PUT", agents+"/"+first, "foreign", `{"title":"FAQ"}`, common.CodeOperatingError)
+	// Force a second writer's duplicate after the precheck to exercise database error mapping.
+	if _, err := read.Exec(`CREATE FUNCTION conflicting_title() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ IF NEW.title='late' THEN NEW.title:='FAQ'; END IF;
+ IF NEW.title='other-error' THEN RAISE EXCEPTION 'private-sql-marker'; END IF;
+ RETURN NEW;
+ END $$; CREATE TRIGGER conflict_title BEFORE UPDATE OR INSERT ON t_ai_user_canvases FOR EACH ROW EXECUTE FUNCTION conflicting_title();`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		title string
+		code  common.ErrorCode
+	}{{"late", common.CodeDataError}, {"other-error", common.CodeServerError}} {
+		request("POST", agents, "owner", `{"title":"`+tc.title+`","dsl":`+chart+`}`, tc.code)
+		request("PUT", agents+"/"+third, "owner", `{"title":"`+tc.title+`","dsl":`+chart+`}`, tc.code)
+	}
+	if before != snapshot("t_ai_user_canvases") || versions != snapshot("t_ai_user_canvas_version") {
+		t.Fatal("denied or failed write changed canvas or version")
+	}
+	request("PUT", agents+"/"+second, "owner", `{"canvas_category":"agent_canvas","title":" Guides "}`, common.CodeSuccess)
+	var category, title string
+	if err := read.QueryRow("SELECT canvas_category,title FROM t_ai_user_canvases WHERE id=$1", second).Scan(&category, &title); err != nil || category != "agent_canvas" || title != "Guides" {
+		t.Fatal("moved title", err, category, title)
+	}
+	start := make(chan struct{})
+	codes := make(chan common.ErrorCode, 2)
+	for _, id := range []string{second, third} {
+		go func() {
+			<-start
+			code := common.CodeServerError
+			defer func() { codes <- code }()
+			req, err := http.NewRequestWithContext(t.Context(), "PUT", "http://"+cfg.Listen+agents+"/"+id, strings.NewReader(`{"title":"Concurrent"}`))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer owner-key")
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer resp.Body.Close()
+			var body struct {
+				Code *common.ErrorCode `json:"code"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body.Code == nil {
+				t.Error("invalid race reply", err)
+				return
+			}
+			code = *body.Code
+		}()
+	}
+	close(start)
+	a, b := <-codes, <-codes
+	var claimed int
+	if err := read.QueryRow("SELECT count(*) FROM t_ai_user_canvases WHERE user_id='owner' AND title='Concurrent'").Scan(&claimed); err != nil || claimed != 1 || !((a == common.CodeSuccess && b == common.CodeDataError) || (b == common.CodeSuccess && a == common.CodeDataError)) {
+		t.Fatal("competing renames", err, a, b, claimed)
+	}
+	j.Event("verified-agent-title-ownership", map[string]any{"racing_renames": 2, "committed": claimed, "error_snapshot_unchanged": true})
 }

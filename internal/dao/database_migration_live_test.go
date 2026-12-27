@@ -207,3 +207,57 @@ func TestKnowledgebaseNameMigration(t *testing.T) {
 		t.Fatal("tenant isolation or name reuse", n, err)
 	}
 }
+
+func TestUserCanvasTitleMigration(t *testing.T) {
+	db := migrationTestDB(t)
+	const index = "idx_user_canvas_user_category_title"
+	exec := func(query string) {
+		t.Helper()
+		if err := db.Exec(query).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := migrateUserCanvasTitleUnique(db); err != nil {
+		t.Fatal("absent table", err)
+	}
+	exec("CREATE TABLE t_ai_user_canvases (id INT PRIMARY KEY,user_id VARCHAR(255) NOT NULL,canvas_category VARCHAR(32) NOT NULL,title VARCHAR(255))")
+	exec("INSERT INTO t_ai_user_canvases VALUES (1,'a','agent_canvas','FAQ'),(2,'b','agent_canvas','FAQ'),(3,'a','dataflow_canvas','FAQ'),(4,'a','agent_canvas','FAQ'),(5,'a','agent_canvas',NULL),(6,'a','agent_canvas',NULL)")
+	if err := migrateUserCanvasTitleUnique(db); err == nil || !strings.Contains(err.Error(), "1 duplicate") || strings.Contains(err.Error(), "FAQ") {
+		t.Fatal("historic conflict", err)
+	}
+	var count int64
+	if err := db.Model(&entity.UserCanvas{}).Where("title = 'FAQ'").Count(&count).Error; err != nil || count != 4 {
+		t.Fatal("legacy titles changed", err, count)
+	}
+	exec("UPDATE t_ai_user_canvases SET title='Open' WHERE id=4")
+	for _, stmt := range []string{
+		"CREATE INDEX " + index + " ON t_ai_user_canvases (user_id,canvas_category,title)",
+		"CREATE UNIQUE INDEX " + index + " ON t_ai_user_canvases (title,canvas_category,user_id)",
+	} {
+		exec(stmt)
+		if err := migrateUserCanvasTitleUnique(db); err == nil || !strings.Contains(err.Error(), "does not enforce") {
+			t.Fatal("incorrect existing index", err)
+		}
+		if err := db.Migrator().DropIndex(&entity.UserCanvas{}, index); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := migrateUserCanvasTitleUnique(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, stmt := range []string{
+		"UPDATE t_ai_user_canvases SET title='FAQ' WHERE id=4",
+		"UPDATE t_ai_user_canvases SET canvas_category='agent_canvas' WHERE id=3",
+		"INSERT INTO t_ai_user_canvases VALUES (7,'a','agent_canvas','FAQ')",
+	} {
+		if err := db.Exec(stmt).Error; !IsDuplicateKeyErr(err) {
+			t.Fatal("conflict accepted", err)
+		}
+	}
+	exec("INSERT INTO t_ai_user_canvases VALUES (7,'a','agent_canvas',NULL)")
+	if err := db.Model(&entity.UserCanvas{}).Where("title IS NULL").Count(&count).Error; err != nil || count != 3 {
+		t.Fatal("NULL title history", err, count)
+	}
+}
