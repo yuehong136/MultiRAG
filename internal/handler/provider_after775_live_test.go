@@ -232,11 +232,11 @@ func TestAfter775ProvidersHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	type providerCase struct {
-		name, chat, rerank, asr, tts string
-		speechStream                 bool
+		name, chat, embedding, rerank, asr, tts string
+		speechStream                            bool
 	}
 	providers := []providerCase{
-		{name: "PPIO", chat: "deepseek/deepseek-r1"},
+		{name: "PPIO", chat: "deepseek/deepseek-r1", embedding: "baai/bge-m3", rerank: "baai/bge-reranker-v2-m3"},
 		{name: "TokenPony", chat: "qwen3-8b"},
 		{name: "Groq", chat: "llama-3.1-8b-instant"},
 		{name: "TogetherAI", chat: "openai/gpt-oss-20b", rerank: "mixedbread-ai/mxbai-rerank-large-v2", asr: "openai/whisper-large-v3", tts: "canopylabs/orpheus-3b-0.1-ft", speechStream: true},
@@ -337,6 +337,24 @@ func TestAfter775ProvidersHTTPCLIAndSQL(t *testing.T) {
 						w.Header().Set("Content-Type", "audio/wav")
 						w.Write(audio)
 					}
+				case p.embedding != "" && path == definition.URLSuffix.Embedding:
+					if b["model"] != p.embedding || b["encoding_format"] != "float" || b["dimensions"] != float64(2) {
+						t.Error("embedding identity/options lost")
+					}
+					inputs, ok := b["input"].([]any)
+					if !ok || len(inputs) == 0 {
+						t.Error("missing inputs")
+						return
+					}
+					if inputs[0] == "bad" {
+						fmt.Fprint(w, `{"data":[]}`)
+						return
+					}
+					data := make([]any, len(inputs))
+					for i := range data {
+						data[len(data)-i-1] = map[string]any{"index": i, "embedding": []int{i, 1}}
+					}
+					json.NewEncoder(w).Encode(map[string]any{"data": data})
 				case p.rerank != "" && path == definition.URLSuffix.Rerank:
 					if b["model"] != p.rerank || b["top_n"] != float64(2) {
 						t.Error("rerank identity/options lost")
@@ -390,6 +408,20 @@ func TestAfter775ProvidersHTTPCLIAndSQL(t *testing.T) {
 				}
 				runCLI(t, "after775-d-owner", fmt.Sprintf(`LIST PROVIDER %q INSTANCE %q MODELS SYNC;`, p.name, instance), true, p.chat)
 				runCLI(t, "after775-d-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, p.name), true, "")
+				if p.embedding != "" {
+					b := map[string]any{"provider_name": p.name, "instance_name": instance, "model_name": p.embedding, "texts": []string{"a", "b"}, "dimension": 2}
+					rows := success(http.MethodPost, "/api/v1/embeddings", b)["data"].([]any)
+					if len(rows) != 2 || rows[1].(map[string]any)["embedding"].([]any)[0] != float64(1) {
+						t.Fatal("embedding order lost")
+					}
+					runCLI(t, "after775-d-owner", fmt.Sprintf(`EMBED TEXT 'a' 'b' WITH %q DIMENSION 2;`, composite(p.embedding)), true, "")
+					runCLI(t, "after775-d-owner", fmt.Sprintf(`EMBED TEXT 'bad' WITH %q DIMENSION 2;`, composite(p.embedding)), false, "")
+					n := providerCalls.Load()
+					_, denied, _ := request(http.MethodPost, "/api/v1/embeddings", "after775-d-other", b)
+					if denied["code"] == float64(0) || providerCalls.Load() != n {
+						t.Fatal("foreign embedding reached provider")
+					}
+				}
 				if p.rerank != "" {
 					b := map[string]any{"provider_name": p.name, "instance_name": instance, "model_name": p.rerank, "query": "q", "documents": []string{"a", "b"}}
 					rows := success(http.MethodPost, "/api/v1/rerank", b)["data"].([]any)
