@@ -137,3 +137,27 @@ func assertPipelineFamilies(t *testing.T, entry BuiltinPipeline) {
 		t.Fatalf("no parser in %s", entry.ParserID)
 	}
 }
+
+func TestLawsAndResumeBuiltinDefaults(t *testing.T) {
+	load := func(method, id string) map[string]any {
+		t.Helper()
+		dsl, err := LoadBuiltinDSL(method)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dsl["components"].(map[string]any)[id].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
+	}
+	const parser = "Parser:HipSignsRhyme"
+	pdf := load("laws", parser)["pdf"].(map[string]any)
+	if pdf["remove_toc"] != true {
+		t.Error("laws PDF must omit its table of contents")
+	}
+	pdf["remove_toc"] = false
+	if load("laws", parser)["pdf"].(map[string]any)["remove_toc"] != true {
+		t.Error("PDF override changed the registered template")
+	}
+	resume := load("resume", "TitleChunker:FlatMiceFix")
+	if _, ok := resume["root_chunk_as_heading"]; ok || resume["method"] != "hierarchy" {
+		t.Errorf("unexpected resume hierarchy: %v", resume)
+	}
+}

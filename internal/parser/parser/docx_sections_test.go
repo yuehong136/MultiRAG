@@ -2,6 +2,7 @@ package parser
 
 import (
 	"encoding/base64"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -105,5 +106,33 @@ func TestDOCXSectionsEmptyInvalidAndLimits(t *testing.T) {
 		if out, err := p.readBody(a, map[string]string{"fig": "word/media/figure.png"}); err == nil || out != nil {
 			t.Fatalf("exceeded output budget %q: %+v %v", body, out, err)
 		}
+	}
+}
+
+func TestDOCXListParagraphsAndTextBoxInReadingOrder(t *testing.T) {
+	p := NewDOCXParser()
+	p.libType = Builtin
+	p.ConfigureFromSetup(map[string]any{"output_format": "json"})
+	run := func(s string) string { return "<w:r><w:t>" + s + "</w:t></w:r>" }
+	para := func(s string) string { return "<w:p>" + run(s) + "</w:p>" }
+	number := func(s string) string {
+		return "<w:p><w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr>" + run(s) + run(" item") + "</w:p>"
+	}
+	box := func(s string) string {
+		return "<w:txbxContent>" + para(s) + para("  ") + para("Line 2") + "</w:txbxContent>"
+	}
+	data := docxBodyFixture(t, para("Before")+number("First")+number("Second")+number("Third")+
+		"<w:p>"+run("Before box")+"<mc:AlternateContent><mc:Choice>"+box("Line 1")+"</mc:Choice><mc:Fallback>"+box("Duplicate")+"</mc:Fallback></mc:AlternateContent>"+run("After box")+"</w:p>"+para("End"))
+	result := p.ParseWithResult("list.docx", data)
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	var texts []string
+	for _, item := range result.JSON {
+		texts = append(texts, item["text"].(string))
+	}
+	want := []string{"Before", "First item", "Second item", "Third item", "Before box", "Line 1\nLine 2", "After box", "End"}
+	if !slices.Equal(texts, want) {
+		t.Fatalf("got %q, want %q", texts, want)
 	}
 }

@@ -85,6 +85,7 @@
                             "vlm": {}
                         },
                         "pdf": {
+                            "remove_toc": true,
                             "flatten_media_to_text": false,
                             "output_format": "json",
                             "parse_method": "DeepDOC",
@@ -294,6 +295,7 @@
                             "setups": [
                                 {
                                     "fileFormat": "pdf",
+                                    "remove_toc": true,
                                     "flatten_media_to_text": false,
                                     "output_format": "json",
                                     "parse_method": "DeepDOC",

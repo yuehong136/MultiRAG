@@ -308,7 +308,8 @@ func recordsFromStructured(items []schema.ChunkDoc) []lineRecord {
 			text:       text,
 			docType:    dt,
 			imgID:      imgID,
-			layout:     it.Layout,
+			layout:     strings.TrimSpace(it.Layout + " " + it.LayoutType + " " + it.LayoutNo),
+			ckType:     it.CKType,
 			parentMeta: meta,
 		})
 	}

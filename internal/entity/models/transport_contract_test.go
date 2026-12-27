@@ -96,7 +96,7 @@ func TestAfterB7TransportStandardCloneProxy(t *testing.T) {
 	pool := newOpenAIChatTransport().(*http.Transport)
 	defer pool.CloseIdleConnections()
 	openAIChatTransport = pool
-	if pool == standard || standard.MaxIdleConns != 1 || pool.MaxIdleConns != 100 || pool.MaxIdleConnsPerHost != 10 || pool.ResponseHeaderTimeout != 60*time.Second || pool.TLSHandshakeTimeout != 7*time.Second {
+	if pool == standard || standard.MaxIdleConns != 1 || pool.MaxIdleConns != 100 || pool.MaxIdleConnsPerHost != 10 || pool.ResponseHeaderTimeout != 2*time.Minute || pool.TLSHandshakeTimeout != 7*time.Second {
 		t.Fatal("clone contract")
 	}
 	for _, provider := range []string{"ModelScope", "NovitaAI"} {

@@ -69,3 +69,31 @@ async def test_blank_and_explicit_markdown(monkeypatch: pytest.MonkeyPatch) -> N
     assert result["output_format"] == "markdown"
     assert "Report" in result["markdown"] and "End" in result["markdown"]
     assert not result.get("json")
+
+
+async def test_numbered_list_and_text_box_preserve_reading_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    from docx.oxml import parse_xml
+
+    doc = Document()
+    doc.add_paragraph("Before")
+    for value in ["First", "Second", "Third"]:
+        doc.add_paragraph(value, style="List Number").add_run(" item")
+    paragraph = doc.add_paragraph("Before box")
+    paragraph.add_run()._r.append(
+        parse_xml("""
+        <mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+          xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <mc:Choice Requires="wps"><w:drawing><w:txbxContent>
+            <w:p><w:r><w:t>Line </w:t></w:r><w:r><w:t>1</w:t></w:r></w:p>
+            <w:p/><w:p><w:r><w:t>Line 2</w:t></w:r></w:p>
+          </w:txbxContent></w:drawing></mc:Choice>
+          <mc:Fallback><w:pict><w:txbxContent><w:p><w:r><w:t>Duplicate</w:t></w:r></w:p></w:txbxContent></w:pict></mc:Fallback>
+        </mc:AlternateContent>""")
+    )
+    paragraph.add_run("After box")
+    doc.add_paragraph("End")
+    stream = BytesIO()
+    doc.save(stream)
+    result, stored = await parse_docx(monkeypatch, stream.getvalue(), output_format="json")
+    assert [item["text"] for item in result["json"]] == ["Before", "First item", "Second item", "Third item", "Before box", "Line 1\nLine 2", "After box", "End"]
+    assert stored == {}

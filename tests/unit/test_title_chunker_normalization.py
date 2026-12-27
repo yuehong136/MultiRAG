@@ -122,3 +122,40 @@ async def test_untagged_title_inputs(chunker: TitleChunker, payload: dict[str, A
     result = await chunker.invoke(name="note.md", **payload)
     assert "_ERROR" not in result and "content" not in result
     assert [item["text"].rstrip("\n") for item in result["chunks"]] == ([expected] if expected else [])
+
+
+@pytest.mark.parametrize("output_format", ["json", "chunks"])
+async def test_structured_heading_priority_and_unicode_boundaries(chunker: TitleChunker, output_format: str) -> None:
+    from types import SimpleNamespace
+
+    from core.flow.chunker.title_chunker.common import BODY_LEVEL
+    from core.flow.chunker.title_chunker.group_chunker import GroupTitleChunker
+    from core.flow.chunker.title_chunker.hierarchy_chunker import HierarchyTitleChunker
+
+    chunker._param.levels = [["^Chapter", "^Sub"]]
+    items = [
+        {"text": "Chapter 1", "ck_type": "heading"},
+        {"text": "Sub section", "ck_type": "heading"},
+        {"text": "A reliable heading!", "ck_type": "heading"},
+        {"text": "字 @@1", "ck_type": "heading", "layout_type": "title"},
+        {"text": "345@position", "ck_type": "heading", "layout_type": "title"},
+        {"text": "Useful heading", "layout_type": "section"},
+        {"text": "Sub table", "doc_type_kwd": "table", "ck_type": "heading"},
+        {"text": "Plain body"},
+        {"text": "前文。 " + "汉" * 32 + " ：@@1"},
+        {"text": "前文。" + "汉" * 31 + "："},
+        {"text": "before!" + "x" * 32 + ":"},
+        {"text": "before." + "x" * 32 + "；short:"},
+        {"text": "汉" * 32 + "："},
+        {"text": "前文？" + "汉" * 32},
+    ]
+    cls = GroupTitleChunker if chunker._param.method == "group" else HierarchyTitleChunker
+    strategy = cls(chunker, SimpleNamespace(output_format=output_format, chunks=items, json_result=items))
+    levels = strategy.resolve_frequency_levels(strategy.extract_line_records())["levels"]
+    assert levels == [1, 2, 3, BODY_LEVEL, BODY_LEVEL, 3, BODY_LEVEL, BODY_LEVEL, 3, BODY_LEVEL, 3, BODY_LEVEL, BODY_LEVEL, BODY_LEVEL]
+
+    # Low-information lines are still part of the body and must not be dropped.
+    chunker._param.levels = [["^字", "^[0-9]+$"]]
+    payload = [{"text": text, "ck_type": "heading"} for text in ["字", "345"]]
+    result = await chunker.invoke(name="sample.docx", output_format=output_format, **{output_format: payload})
+    assert [item["text"] for item in result["chunks"]] == ["字\n345\n"]

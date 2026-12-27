@@ -97,3 +97,42 @@ def test_preview_respects_media_restrictions_for_both_general_aliases(name: str)
     for parser_id in ("naive", "general"):
         with pytest.raises(ValueError, match="Unsupported parser_id"):
             DocumentService._resolve_parser_for_filename(name, parser_id)
+
+
+def test_laws_and_resume_runtime_and_editor_defaults(client: Any) -> None:
+    laws = client.get("/api/v1/pipelines/laws").json()["data"]["dsl"]
+    parser = "Parser:HipSignsRhyme"
+    assert laws["components"][parser]["obj"]["params"]["pdf"]["remove_toc"] is True
+    parser_form = next(node["data"]["form"] for node in laws["graph"]["nodes"] if node["id"] == parser)
+    assert next(item for item in parser_form["setups"] if item["fileFormat"] == "pdf")["remove_toc"] is True
+
+    resume = client.get("/api/v1/pipelines/resume").json()["data"]["dsl"]
+    chunker = "TitleChunker:FlatMiceFix"
+    form = next(node["data"]["form"] for node in resume["graph"]["nodes"] if node["id"] == chunker)
+    for params, depth in [(form, "1"), (resume["components"][chunker]["obj"]["params"], 1)]:
+        assert "root_chunk_as_heading" not in params
+        assert params["hierarchy"] == depth and params["method"] == "hierarchy"
+
+
+async def test_resume_header_appears_once_but_explicit_override_survives(client: Any) -> None:
+    from agent.canvas import Graph
+    from core.flow.chunker.title_chunker import TitleChunker, TitleChunkerParam
+
+    dsl = client.get("/api/v1/pipelines/resume").json()["data"]["dsl"]
+    component = "TitleChunker:FlatMiceFix"
+    config = dsl["components"][component]["obj"]["params"]
+    graph = Graph('{"components": {}}', tenant_id="resume")
+    graph._doc_id = None
+    try:
+        for root in [False, True]:
+            param = TitleChunkerParam().update({**config, **({"root_chunk_as_heading": True} if root else {})})
+            chunker = TitleChunker(graph, component, param)
+            items = [{"text": text} for text in ["张三 " + "简介 " * 120, "教育经历", "大学 " * 120, "工作经历", "工程师 " * 120]]
+            result = await chunker.invoke(name="resume.docx", output_format="json", json=items)
+            assert "_ERROR" not in result
+            text = "".join(item["text"] for item in result["chunks"])
+            assert text.count("张三") == (2 if root else 1)
+            assert text.count("教育经历") == text.count("工作经历") == 1
+            assert text.index("张三") < text.index("教育经历") < text.index("工作经历")
+    finally:
+        graph._thread_pool.shutdown(wait=True)

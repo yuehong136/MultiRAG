@@ -39,6 +39,10 @@ func (p *DOCXParser) readBody(a *officeArchive, targets map[string]string) (*doc
 	root := documentRoot{expected: "document"}
 	b := &docxBody{}
 	inBody, inText, foundBody := false, false, false
+	var alternatives []bool
+	var boxLines []string
+	var outerHeading bool
+	boxDepth, skipDepth := 0, 0
 	for {
 		token, err := dec.Token()
 		if err == io.EOF {
@@ -50,6 +54,14 @@ func (p *DOCXParser) readBody(a *officeArchive, targets map[string]string) (*doc
 		if err := root.observe(token); err != nil {
 			return nil, err
 		}
+		// Word may repeat a drawing as a VML fallback. Only suppress the
+		// alternate branch after a text box was actually found.
+		if skipDepth != 0 {
+			if root.depth < skipDepth {
+				skipDepth = 0
+			}
+			continue
+		}
 		switch t := token.(type) {
 		case xml.StartElement:
 			if t.Name.Local == "body" && root.depth == 2 {
@@ -59,6 +71,23 @@ func (p *DOCXParser) readBody(a *officeArchive, targets map[string]string) (*doc
 				continue
 			}
 			switch t.Name.Local {
+			case "AlternateContent":
+				alternatives = append(alternatives, false)
+			case "Choice", "Fallback":
+				if len(alternatives) > 0 && alternatives[len(alternatives)-1] {
+					skipDepth = root.depth
+				}
+			case "txbxContent":
+				if len(alternatives) > 0 {
+					alternatives[len(alternatives)-1] = true
+				}
+				if p.structured && boxDepth == 0 {
+					if err := b.paragraph(a); err != nil {
+						return nil, err
+					}
+					outerHeading = b.heading
+				}
+				boxDepth++
 			case "t":
 				inText = true
 			case "tab":
@@ -98,12 +127,30 @@ func (p *DOCXParser) readBody(a *officeArchive, targets map[string]string) (*doc
 				continue
 			}
 			switch t.Name.Local {
+			case "AlternateContent":
+				alternatives = alternatives[:len(alternatives)-1]
+			case "txbxContent":
+				boxDepth--
+				if p.structured && boxDepth == 0 {
+					b.start = b.text.Len()
+					b.heading = false
+					if err := b.emitParagraph(a, strings.Join(boxLines, "\n")); err != nil {
+						return nil, err
+					}
+					boxLines = nil
+					b.heading = outerHeading
+				}
 			case "body":
 				inBody = false
 			case "t":
 				inText = false
 			case "p":
-				if p.structured {
+				if p.structured && boxDepth > 0 {
+					if value := strings.TrimSpace(b.text.String()[b.start:]); value != "" {
+						boxLines = append(boxLines, value)
+					}
+					b.start = b.text.Len()
+				} else if p.structured {
 					if err := b.paragraph(a); err != nil {
 						return nil, err
 					}
@@ -143,6 +190,10 @@ func (p *DOCXParser) readBody(a *officeArchive, targets map[string]string) (*doc
 func (b *docxBody) paragraph(a *officeArchive) error {
 	value := b.text.String()[b.start:]
 	b.start = b.text.Len()
+	return b.emitParagraph(a, value)
+}
+
+func (b *docxBody) emitParagraph(a *officeArchive, value string) error {
 	if strings.TrimSpace(value) == "" {
 		return nil
 	}
