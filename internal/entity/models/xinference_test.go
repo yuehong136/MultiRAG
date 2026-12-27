@@ -55,14 +55,14 @@ func TestXinferenceEndpointAuthAndChat(t *testing.T) {
 				}
 				api := &APIConfig{APIKey: &key}
 				zero, count, thinking, effort := 0.0, 32, false, "high"
-				resp, err := driver.ChatWithMessages("served-chat", []Message{{Role: "user", Content: "hello"}, {Role: "assistant", Content: "hi"}, {Role: "user", Content: "again"}}, api, &ChatConfig{Temperature: &zero, MaxTokens: &count, Thinking: &thinking, Effort: &effort}, nil)
+				resp, err := driver.ChatWithMessages(t.Context(), "served-chat", []Message{{Role: "user", Content: "hello"}, {Role: "assistant", Content: "hi"}, {Role: "user", Content: "again"}}, api, &ChatConfig{Temperature: &zero, MaxTokens: &count, Thinking: &thinking, Effort: &effort}, nil)
 				if err != nil || resp.Answer == nil || *resp.Answer != "answer" || resp.ReasoningContent == nil || *resp.ReasoningContent != "steps" {
 					t.Fatal(resp, err)
 				}
-				if names, err := discoveredModelNames(driver.ListModels(api)); err != nil || strings.Join(names, ",") != "served-chat" {
+				if names, err := discoveredModelNames(driver.ListModels(t.Context(), api)); err != nil || strings.Join(names, ",") != "served-chat" {
 					t.Fatal(names, err)
 				}
-				if err := driver.CheckConnection(api); err != nil || urls["default"] != " "+srv.URL+suffix+" " {
+				if err := driver.CheckConnection(t.Context(), api); err != nil || urls["default"] != " "+srv.URL+suffix+" " {
 					t.Fatal("connection or catalog isolation failed", err)
 				}
 			})
@@ -81,7 +81,7 @@ func TestXinferenceStreamAndReasoning(t *testing.T) {
 			defer srv.Close()
 			x := NewXinferenceModel(map[string]string{"default": srv.URL + "/v1"}, URLSuffix{Chat: "v1/chat/completions"})
 			var content, reasoning string
-			err := x.ChatStreamlyWithSender("served-chat", []Message{{Role: "user", Content: "hi"}}, nil, nil, nil, func(c, r *string) error {
+			err := x.ChatStreamlyWithSender(t.Context(), "served-chat", []Message{{Role: "user", Content: "hi"}}, nil, nil, nil, func(c, r *string) error {
 				if c != nil {
 					content += *c
 				}
@@ -107,16 +107,16 @@ func TestXinferenceIdleCancellation(t *testing.T) {
 	defer srv.Close()
 	x := NewXinferenceModel(map[string]string{"default": srv.URL}, URLSuffix{Chat: "v1/chat/completions", Embedding: "future", Rerank: "future"})
 	x.streamIdleTimeout = 25 * time.Millisecond
-	if err := x.ChatStreamlyWithSender("served-chat", []Message{{Role: "user", Content: "hi"}}, nil, nil, nil, func(*string, *string) error { return nil }); err == nil {
+	if err := x.ChatStreamlyWithSender(t.Context(), "served-chat", []Message{{Role: "user", Content: "hi"}}, nil, nil, nil, func(*string, *string) error { return nil }); err == nil {
 		t.Fatal("idle stream succeeded")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := x.ChatWithMessages("served-chat", []Message{{Role: "user", Content: "hi"}}, &APIConfig{Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) {
+	if _, err := x.ChatWithMessages(ctx, "served-chat", []Message{{Role: "user", Content: "hi"}}, &APIConfig{Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal("request cancellation lost", err)
 	}
 	stream := false
-	if err := x.ChatStreamlyWithSender("served-chat", []Message{{Role: "user", Content: "hi"}}, nil, &ChatConfig{Stream: &stream}, nil, func(*string, *string) error { return nil }); err == nil {
+	if err := x.ChatStreamlyWithSender(t.Context(), "served-chat", []Message{{Role: "user", Content: "hi"}}, nil, &ChatConfig{Stream: &stream}, nil, func(*string, *string) error { return nil }); err == nil {
 		t.Fatal("explicit stream=false ignored")
 	}
 }

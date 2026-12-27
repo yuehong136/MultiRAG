@@ -27,7 +27,7 @@ func (h *ProviderHandler) EmbedText(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid embedding request")
 		return
 	}
-	response, code, err := h.modelProviderService.EmbedText(req.ProviderName, req.InstanceName, req.ModelName, user.ID, req.Texts, &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID.binding, RegisteredModelID: req.ModelID.registered}, &models.EmbeddingConfig{Dimension: req.Dimension})
+	response, code, err := h.modelProviderService.EmbedText(c.Request.Context(), req.ProviderName, req.InstanceName, req.ModelName, user.ID, req.Texts, &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID.binding, RegisteredModelID: req.ModelID.registered}, &models.EmbeddingConfig{Dimension: req.Dimension})
 	if err != nil {
 		common.ResponseWithCodeData(c, code, nil, "Unable to embed texts")
 		return
@@ -56,7 +56,7 @@ func (h *ProviderHandler) RerankDocument(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid rerank request")
 		return
 	}
-	response, code, err := h.modelProviderService.RerankDocument(req.ProviderName, req.InstanceName, req.ModelName, user.ID, req.Query, req.Documents, &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID.binding, RegisteredModelID: req.ModelID.registered}, &models.RerankConfig{TopN: req.TopN})
+	response, code, err := h.modelProviderService.RerankDocument(c.Request.Context(), req.ProviderName, req.InstanceName, req.ModelName, user.ID, req.Query, req.Documents, &models.APIConfig{Context: c.Request.Context(), ModelID: req.ModelID.binding, RegisteredModelID: req.ModelID.registered}, &models.RerankConfig{TopN: req.TopN})
 	if err != nil {
 		common.ResponseWithCodeData(c, code, nil, "Unable to rerank documents")
 		return

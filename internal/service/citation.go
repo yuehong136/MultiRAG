@@ -134,7 +134,7 @@ func finalizeCitations(ctx context.Context, s Retriever, actor, answer string, c
 	for i, span := range spans {
 		texts[i] = answer[span.start:span.end]
 	}
-	data, err := result.embedding.Embed(texts)
+	data, err := result.embedding.Embed(ctx, texts)
 	if err != nil {
 		return "", nil, err
 	}

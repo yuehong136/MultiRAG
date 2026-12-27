@@ -27,7 +27,7 @@ func TestPDFSoMarkUnconfiguredNeverSends(t *testing.T) {
 	})}
 	p := NewPDFParser()
 	p.ParseMethod = "SoMark"
-	if res := p.ParseWithResult("sample.pdf", []byte("%PDF-1.4\nmock")); res.Err == nil || !strings.Contains(res.Err.Error(), "somark_base_url") || calls.Load() != 0 {
+	if res := p.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF-1.4\nmock")); res.Err == nil || !strings.Contains(res.Err.Error(), "somark_base_url") || calls.Load() != 0 {
 		t.Fatalf("missing SoMark endpoint: %v, calls=%d", res.Err, calls.Load())
 	}
 }
@@ -54,7 +54,7 @@ func TestPDFProviderIsolationAndCancellation(t *testing.T) {
 	p.TCADPAPIServer = source.URL
 	for _, method := range []string{"Docling", "tcadp"} {
 		p.ParseMethod = method
-		if res := p.ParseWithResult("sample.pdf", []byte("%PDF")); res.Err == nil || calls.Load() != 0 {
+		if res := p.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF")); res.Err == nil || calls.Load() != 0 {
 			t.Fatalf("%s followed provider response: %v", method, res.Err)
 		}
 	}
@@ -62,7 +62,7 @@ func TestPDFProviderIsolationAndCancellation(t *testing.T) {
 	cancel()
 	for method := range supportedPDFParseMethods {
 		p.ParseMethod = method
-		if res := p.ParseWithResultContext(ctx, "sample.pdf", []byte("%PDF")); !errors.Is(res.Err, context.Canceled) {
+		if res := p.ParseWithResult(ctx, "sample.pdf", []byte("%PDF")); !errors.Is(res.Err, context.Canceled) {
 			t.Fatalf("%s ignored cancellation: %v", method, res.Err)
 		}
 	}
@@ -86,7 +86,7 @@ func TestPDFMinerUWaitsForCompletedTask(t *testing.T) {
 	p.ParseMethod = "MinerU"
 	p.MinerUAPIServer = server.URL
 	p.OutputFormat = "markdown"
-	if res := p.ParseWithResult("sample.pdf", []byte("%PDF")); res.Err != nil || res.Markdown != "A\n\nB" || calls.Load() != 3 {
+	if res := p.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF")); res.Err != nil || res.Markdown != "A\n\nB" || calls.Load() != 3 {
 		t.Fatalf("pending result handling: %q %v, calls=%d", res.Markdown, res.Err, calls.Load())
 	}
 }

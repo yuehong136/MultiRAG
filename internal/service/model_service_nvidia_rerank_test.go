@@ -44,7 +44,7 @@ func TestNVIDIARerankConfiguredInstancesHTTP(t *testing.T) {
 				t.Fatal(err)
 			}
 			name := "nvidia/nv-rerankqa-mistral-4b-v3"
-			scores, err := models.NewRerankModel(driver, &name, api).Rerank("q", []string{"a", "b"})
+			scores, err := models.NewRerankModel(driver, &name, api).Rerank(t.Context(), "q", []string{"a", "b"})
 			if err != nil || !reflect.DeepEqual(scores, []float64{0, float64(i + 1)}) {
 				t.Fatal(scores, err)
 			}

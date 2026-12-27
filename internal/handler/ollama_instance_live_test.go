@@ -71,7 +71,7 @@ func TestOllamaInstanceLiveHTTPAndSQL(t *testing.T) {
 		if i == 1 {
 			key = "optional-key"
 		}
-		if code, err := svc.CreateProviderInstance("ollama", instance, key, "ollama-owner", "", fixture.URL); err != nil || code != common.CodeSuccess {
+		if code, err := svc.CreateProviderInstance(t.Context(), "ollama", instance, key, "ollama-owner", "", fixture.URL); err != nil || code != common.CodeSuccess {
 			t.Fatal(err)
 		}
 		if code, err := svc.AddCustomModel(&service.ModelRequest{ProviderName: "ollama", InstanceName: instance, ModelName: "qwen3", ModelType: "chat", MaxTokens: 2048}, "ollama-owner"); err != nil || code != common.CodeSuccess {
@@ -83,12 +83,12 @@ func TestOllamaInstanceLiveHTTPAndSQL(t *testing.T) {
 		if _, _, err := svc.CheckInstanceConnection(t.Context(), "ollama", instance, "ollama-owner", "", service.CheckConnectionRequest{ConnectionOnly: true}); err != nil {
 			t.Fatal(err)
 		}
-		response, code, err := svc.ChatToModelWithMessages("ollama", instance, "qwen3", "ollama-owner", []models.Message{{Role: "user", Content: "question"}}, nil, nil, nil)
+		response, code, err := svc.ChatToModelWithMessages(t.Context(), "ollama", instance, "qwen3", "ollama-owner", []models.Message{{Role: "user", Content: "question"}}, nil, nil, nil)
 		if err != nil || code != common.CodeSuccess || *response.Answer != fmt.Sprintf("answer-%d", i) {
 			t.Fatal(response, err)
 		}
 		var frames []string
-		code, err = svc.ChatToModelStreamWithSender("ollama", instance, "qwen3", "ollama-owner", []models.Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(c, r *string) error {
+		code, err = svc.ChatToModelStreamWithSender(t.Context(), "ollama", instance, "qwen3", "ollama-owner", []models.Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(c, r *string) error {
 			if c != nil {
 				frames = append(frames, *c)
 			}

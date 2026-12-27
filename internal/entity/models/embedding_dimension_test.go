@@ -50,7 +50,7 @@ func TestBoundEmbeddingCatalogDimensions(t *testing.T) {
 			bound := NewEmbeddingModel(driver, stringPtr("callable/alias"), &APIConfig{APIKey: stringPtr("key")})
 			bound.MaxDimension, bound.Dimensions = tc.maximum, tc.options
 			bound.EmbeddingConfig = &EmbeddingConfig{Dimension: tc.requested}
-			result, err := bound.Embed([]string{"query"})
+			result, err := bound.Embed(t.Context(), []string{"query"})
 			if (err == nil) != tc.valid || !tc.valid && (result != nil || calls != 0) || tc.valid && calls != 1 {
 				t.Fatalf("result=%v calls=%d err=%v", result, calls, err)
 			}
@@ -78,7 +78,7 @@ func TestVolcEngineRequestedDimensionWire(t *testing.T) {
 				fmt.Fprint(w, `{"data":{"embedding":[1,2]}}`)
 			}))
 			driver := NewVolcEngine(map[string]string{"default": srv.URL}, URLSuffix{Embedding: "embed"})
-			result, err := driver.Embed(stringPtr("owner/real-id"), []string{"a", "b"}, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: dimension}, nil)
+			result, err := driver.Embed(t.Context(), stringPtr("owner/real-id"), []string{"a", "b"}, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: dimension}, nil)
 			want := []EmbeddingData{{Index: 0, Embedding: []float64{1, 2}}, {Index: 1, Embedding: []float64{1, 2}}}
 			if err != nil || calls != 2 || !reflect.DeepEqual(result, want) {
 				t.Fatal(result, calls, err)
@@ -102,7 +102,7 @@ func TestReplicateDiscoveryCallableIDs(t *testing.T) {
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
 			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, tc.raw) }))
-			names, err := discoveredModelNames(newReplicateTestModel(srv.URL).ListModels(&APIConfig{APIKey: stringPtr("key")}))
+			names, err := discoveredModelNames(newReplicateTestModel(srv.URL).ListModels(t.Context(), &APIConfig{APIKey: stringPtr("key")}))
 			if (err == nil) != (tc.names != nil) || !reflect.DeepEqual(names, tc.names) {
 				t.Fatal(names, err)
 			}

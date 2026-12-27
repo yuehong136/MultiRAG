@@ -3,6 +3,7 @@ package models
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -167,17 +168,21 @@ func (p *PaddleOCRModel) jobJSON(method, endpoint string, api *APIConfig, conten
 	return requestContext(api).Err()
 }
 
-func (p *PaddleOCRModel) OCRFile(name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+func (p *PaddleOCRModel) OCRFile(ctx context.Context, name *string, content []byte, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+	api = api.withContext(ctx)
+
 	return p.ocr(name, content, "", api)
 }
-func (p *PaddleOCRModel) OCRURL(name *string, fileURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+func (p *PaddleOCRModel) OCRURL(ctx context.Context, name *string, fileURL string, api *APIConfig, config *OCRConfig, modelUsage *common.ModelUsage) (*OCRResponse, error) {
+	api = api.withContext(ctx)
+
 	return p.ocr(name, nil, fileURL, api)
 }
 func (p *PaddleOCRModel) ocr(name *string, content []byte, fileURL string, api *APIConfig) (*OCRResponse, error) {
 	if err := ocrInputBody(name, content, fileURL); err != nil {
 		return nil, err
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(requestContext(api), api)
 	defer cancel()
 	endpoint, resolved, err := p.jobConfig(*name, local)
 	if err != nil {

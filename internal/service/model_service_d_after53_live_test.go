@@ -294,7 +294,7 @@ func TestDAfter53GPUStackHTTPAndSQL(t *testing.T) {
 			t.Fatal("resolved driver is not GPUStack")
 		}
 		bound.EmbeddingConfig = &models.EmbeddingConfig{Dimension: 2}
-		v, err := bound.Embed(texts)
+		v, err := bound.Embed(t.Context(), texts)
 		if err != nil || len(v) != 33 || v[32].Index != 32 {
 			t.Fatal(v, err)
 		}

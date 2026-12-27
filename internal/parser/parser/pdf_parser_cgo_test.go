@@ -15,7 +15,7 @@ func TestPDFParser_ParseWithResult_CGOInvalidPDF(t *testing.T) {
 	t.Setenv("OSSDEEPDOC_URL", "")
 
 	pdf := NewPDFParser()
-	res := pdf.ParseWithResult("bad.pdf", []byte("not a valid pdf"))
+	res := pdf.ParseWithResult(t.Context(), "bad.pdf", []byte("not a valid pdf"))
 	if res.Err == nil {
 		t.Fatal("want parse error for invalid PDF bytes, got nil")
 	}
@@ -23,7 +23,7 @@ func TestPDFParser_ParseWithResult_CGOInvalidPDF(t *testing.T) {
 
 func TestPDFParser_ParseWithResult_CGOEmpty(t *testing.T) {
 	pdf := NewPDFParser()
-	res := pdf.ParseWithResult("empty.pdf", nil)
+	res := pdf.ParseWithResult(t.Context(), "empty.pdf", nil)
 	if res.Err != nil {
 		t.Fatalf("empty input: want nil err, got %v", res.Err)
 	}
@@ -82,17 +82,17 @@ func TestPDFEmbeddedTextAndExplicitAnalyzerFailure(t *testing.T) {
 	t.Setenv("OSSDEEPDOC_URL", "")
 	p := NewPDFParser()
 	data := embeddedTextPDF()
-	parsed := p.ParseWithResult("sample.pdf", data)
+	parsed := p.ParseWithResult(t.Context(), "sample.pdf", data)
 	if parsed.Err != nil || parsed.File["page_count"] != 1 || parsed.File["parse_method"] != "embedded_text" || !strings.Contains(fmt.Sprint(parsed.JSON), "Native PDF extraction") {
 		t.Fatalf("native parse: %v %v %v", parsed.Err, parsed.File, parsed.JSON)
 	}
 	t.Setenv("DEEPDOC_URL", "invalid-address")
-	if result := p.ParseWithResult("sample.pdf", data); !errors.Is(result.Err, ErrPDFEngineUnavailable) || result.JSON != nil {
+	if result := p.ParseWithResult(t.Context(), "sample.pdf", data); !errors.Is(result.Err, ErrPDFEngineUnavailable) || result.JSON != nil {
 		t.Fatalf("invalid inference config must fail: %v", result.Err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if result := p.ParseWithResultContext(ctx, "sample.pdf", data); !errors.Is(result.Err, context.Canceled) {
+	if result := p.ParseWithResult(ctx, "sample.pdf", data); !errors.Is(result.Err, context.Canceled) {
 		t.Fatalf("expected cancellation, got %v", result.Err)
 	}
 }

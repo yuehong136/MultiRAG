@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -10,19 +11,27 @@ import (
 	"multirag/internal/common"
 )
 
-func (t *TogetherAIModel) Rerank(name *string, query string, documents []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (t *TogetherAIModel) Rerank(ctx context.Context, name *string, query string, documents []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	api = api.withContext(ctx)
+
 	return rerankHTTP(t.httpClient, t.BaseURL, t.URLSuffix.Rerank, name, query, documents, api, config, nil)
 }
 
-func (t *TogetherAIModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+func (t *TogetherAIModel) TranscribeAudio(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+	api = api.withContext(ctx)
+
 	return multipartASR(t.httpClient, t.BaseURL, t.URLSuffix.ASR, name, audio, api, config)
 }
 
-func (t *TogetherAIModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+func (t *TogetherAIModel) AudioSpeech(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+	api = api.withContext(ctx)
+
 	return openAIBinarySpeech(t.httpClient, t.BaseURL, t.URLSuffix.TTS, name, text, api, config, nil)
 }
 
-func (t *TogetherAIModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+func (t *TogetherAIModel) AudioSpeechWithSender(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+	api = api.withContext(ctx)
+
 	if send == nil {
 		return fmt.Errorf("speech sender required")
 	}
@@ -30,7 +39,7 @@ func (t *TogetherAIModel) AudioSpeechWithSender(name *string, text string, api *
 	if err != nil {
 		return err
 	}
-	local, cancel := modelStreamConfig(api)
+	local, cancel := modelStreamConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(t.httpClient, t.BaseURL, t.URLSuffix.TTS, local, body, "")
 	if err != nil {

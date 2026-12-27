@@ -2,6 +2,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -101,7 +102,7 @@ func submitMinerUTask(client *http.Client, urls map[string]string, suffix string
 	if len(content) != 0 {
 		return nil, fmt.Errorf("parse API requires a public document URL; direct file upload is unsupported")
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(requestContext(api), api)
 	defer cancel()
 	var response mineruTaskSubmitResponse
 	body := map[string]any{"url": documentURL, "model_version": *name}
@@ -125,7 +126,7 @@ func readMinerUTask(client *http.Client, urls map[string]string, suffix, id stri
 	if suffix == "" {
 		return nil, fmt.Errorf("parse task endpoint is missing")
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(requestContext(api), api)
 	defer cancel()
 	var response mineruTaskQueryResponse
 	if err := parseTaskRequest(client, urls, strings.TrimRight(suffix, "/")+"/"+id, http.MethodGet, local, nil, &response); err != nil {
@@ -159,15 +160,19 @@ func readMinerUTask(client *http.Client, urls map[string]string, suffix, id stri
 	return result, nil
 }
 
-func (m *MinerUModel) ParseFile(name *string, content []byte, documentURL string, api *APIConfig, modelUsage *common.ModelUsage) (*ParseTask, error) {
+func (m *MinerUModel) ParseFile(ctx context.Context, name *string, content []byte, documentURL string, api *APIConfig, modelUsage *common.ModelUsage) (*ParseTask, error) {
+	api = api.withContext(ctx)
+
 	return submitMinerUTask(m.httpClient, m.BaseURL, m.URLSuffix.DocumentParse, name, content, documentURL, api)
 }
 
-func (m *MinerUModel) ListTasks(*APIConfig) ([]ParseTask, error) {
+func (m *MinerUModel) ListTasks(context.Context, *APIConfig) ([]ParseTask, error) {
 	return nil, fmt.Errorf("%w: MinerU task listing", ErrUnsupportedCapability)
 }
 
-func (m *MinerUModel) ShowTask(id string, api *APIConfig) (*ParseTask, error) {
+func (m *MinerUModel) ShowTask(ctx context.Context, id string, api *APIConfig) (*ParseTask, error) {
+	api = api.withContext(ctx)
+
 	return readMinerUTask(m.httpClient, m.BaseURL, m.URLSuffix.DocumentParse, id, api)
 }
 

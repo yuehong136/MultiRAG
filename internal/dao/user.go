@@ -46,9 +46,9 @@ func (dao *UserDAO) Create(user *entity.User) error {
 }
 
 // GetByID get user by ID
-func (dao *UserDAO) GetByID(id uint) (*entity.User, error) {
+func (dao *UserDAO) GetByID(ctx context.Context, id uint) (*entity.User, error) {
 	var user entity.User
-	err := DB.First(&user, id).Error
+	err := DB.WithContext(ctx).First(&user, id).Error
 	if err != nil {
 		return nil, err
 	}
@@ -57,8 +57,12 @@ func (dao *UserDAO) GetByID(id uint) (*entity.User, error) {
 
 // GetByUserID gets a user by its platform id (User.id), the web session subject.
 func (dao *UserDAO) GetByUserID(id string) (*entity.User, error) {
+	return dao.GetByUserIDWithContext(context.Background(), id)
+}
+
+func (dao *UserDAO) GetByUserIDWithContext(ctx context.Context, id string) (*entity.User, error) {
 	var user entity.User
-	if err := DB.Where("id = ?", id).First(&user).Error; err != nil {
+	if err := DB.WithContext(ctx).Where("id = ?", id).First(&user).Error; err != nil {
 		return nil, err
 	}
 	return &user, nil
@@ -66,8 +70,12 @@ func (dao *UserDAO) GetByUserID(id string) (*entity.User, error) {
 
 // GetByEmail get user by email
 func (dao *UserDAO) GetByEmail(email string) (*entity.User, error) {
+	return dao.GetByEmailWithContext(context.Background(), email)
+}
+
+func (dao *UserDAO) GetByEmailWithContext(ctx context.Context, email string) (*entity.User, error) {
 	var user entity.User
-	query := DB.Where("email = ?", email)
+	query := DB.WithContext(ctx).Where("email = ?", email)
 	err := query.First(&user).Error
 	if err != nil {
 		return nil, err
@@ -77,8 +85,12 @@ func (dao *UserDAO) GetByEmail(email string) (*entity.User, error) {
 
 // GetByAccessToken get user by access token
 func (dao *UserDAO) GetByAccessToken(token string) (*entity.User, error) {
+	return dao.GetByAccessTokenWithContext(context.Background(), token)
+}
+
+func (dao *UserDAO) GetByAccessTokenWithContext(ctx context.Context, token string) (*entity.User, error) {
 	var user entity.User
-	err := DB.Where("access_token = ?", token).First(&user).Error
+	err := DB.WithContext(ctx).Where("access_token = ?", token).First(&user).Error
 	if err != nil {
 		return nil, err
 	}
@@ -87,8 +99,12 @@ func (dao *UserDAO) GetByAccessToken(token string) (*entity.User, error) {
 
 // GetByTenantID get user by tenant ID (tenant_id equals the owner user's id)
 func (dao *UserDAO) GetByTenantID(tenantID string) (*entity.User, error) {
+	return dao.GetByTenantIDWithContext(context.Background(), tenantID)
+}
+
+func (dao *UserDAO) GetByTenantIDWithContext(ctx context.Context, tenantID string) (*entity.User, error) {
 	var user entity.User
-	err := DB.Where("id = ?", tenantID).First(&user).Error
+	err := DB.WithContext(ctx).Where("id = ?", tenantID).First(&user).Error
 	if err != nil {
 		return nil, err
 	}

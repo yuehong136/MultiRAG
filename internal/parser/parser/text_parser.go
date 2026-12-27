@@ -34,6 +34,7 @@ package parser
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"unicode/utf8"
 )
@@ -59,7 +60,11 @@ func NewTextParser() *TextParser { return &TextParser{maxItemBytes: 8192} }
 // The items slice is always non-nil so downstream chunkers see a
 // non-empty JSON payload even for an empty input (mirrors the
 // MarkdownParser convention at markdown_parser.go:71-76).
-func (p *TextParser) ParseWithResult(filename string, data []byte) ParseResult {
+func (p *TextParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
+	if err := ctx.Err(); err != nil {
+		return ParseResult{Err: err}
+	}
+
 	if !utf8.Valid(data) {
 		return ParseResult{Err: errInvalidUTF8}
 	}

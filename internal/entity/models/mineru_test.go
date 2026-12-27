@@ -44,13 +44,13 @@ func TestMinerUTaskLifecycle(t *testing.T) {
 	m := driver.(*MinerUModel)
 	empty := ""
 	api := &APIConfig{APIKey: &key, Region: &empty}
-	task, err := m.ParseFile(&name, nil, "https://files.invalid/document.pdf", api, nil)
+	task, err := m.ParseFile(t.Context(), &name, nil, "https://files.invalid/document.pdf", api, nil)
 	if err != nil || task.TaskID != "job-1" || task.Status != "pending" || len(task.Segments) != 0 {
 		t.Fatal(task, err)
 	}
 	for _, next := range []struct{ state, status string }{{"pending", "pending"}, {"running", "running"}, {"converting", "processing"}, {"done", "success"}} {
 		state = next.state
-		task, err := m.ShowTask("job-1", api)
+		task, err := m.ShowTask(t.Context(), "job-1", api)
 		if err != nil || task.Status != next.status {
 			t.Fatal(task, err)
 		}
@@ -62,10 +62,10 @@ func TestMinerUTaskLifecycle(t *testing.T) {
 			t.Fatal("unfinished task has parsed output", task)
 		}
 	}
-	if _, err := m.ListTasks(api); !errors.Is(err, ErrUnsupportedCapability) {
+	if _, err := m.ListTasks(t.Context(), api); !errors.Is(err, ErrUnsupportedCapability) {
 		t.Fatal("task listing must be unsupported", err)
 	}
-	if err := m.CheckConnection(api); err == nil {
+	if err := m.CheckConnection(t.Context(), api); err == nil {
 		t.Fatal("unsupported connection check reported success")
 	}
 }
@@ -97,9 +97,9 @@ func TestMinerURejectsMalformedTasks(t *testing.T) {
 			m := NewMinerUModel(map[string]string{"default": srv.URL}, URLSuffix{DocumentParse: "task"})
 			var err error
 			if tc.query {
-				_, err = m.ShowTask("job-1", &APIConfig{APIKey: &key})
+				_, err = m.ShowTask(t.Context(), "job-1", &APIConfig{APIKey: &key})
 			} else {
-				_, err = m.ParseFile(&name, nil, "https://files.invalid/doc.pdf", &APIConfig{APIKey: &key}, nil)
+				_, err = m.ParseFile(t.Context(), &name, nil, "https://files.invalid/doc.pdf", &APIConfig{APIKey: &key}, nil)
 			}
 			if err == nil || strings.Contains(err.Error(), "private-provider-body") {
 				t.Fatal("invalid task accepted or provider body leaked", err)
@@ -129,11 +129,11 @@ func TestMinerURejectsInputBeforeHTTP(t *testing.T) {
 		{&name, nil, "https://files.invalid/doc.pdf", nil},
 		{&name, nil, "https://files.invalid/doc.pdf", &APIConfig{APIKey: &blank}},
 	} {
-		if _, err := m.ParseFile(input.name, input.content, input.url, input.api, nil); err == nil {
+		if _, err := m.ParseFile(t.Context(), input.name, input.content, input.url, input.api, nil); err == nil {
 			t.Fatal("invalid submission accepted")
 		}
 	}
-	if _, err := m.ShowTask("../secret", api); err == nil {
+	if _, err := m.ShowTask(t.Context(), "../secret", api); err == nil {
 		t.Fatal("unsafe task ID accepted")
 	}
 	if calls.Load() != 0 {
@@ -153,13 +153,13 @@ func TestMinerUCancellationAndHTTPFailure(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := NewMinerUModel(map[string]string{"default": srv.URL}, URLSuffix{DocumentParse: "fail"})
-	if _, err := m.ParseFile(&name, nil, "https://files.invalid/doc.pdf", &APIConfig{APIKey: &key}, nil); err == nil || strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "private-provider-body") {
+	if _, err := m.ParseFile(t.Context(), &name, nil, "https://files.invalid/doc.pdf", &APIConfig{APIKey: &key}, nil); err == nil || strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "private-provider-body") {
 		t.Fatal("HTTP failure lost or leaked", err)
 	}
 	m.URLSuffix.DocumentParse = "wait"
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 	defer cancel()
-	if _, err := m.ShowTask("job-1", &APIConfig{APIKey: &key, Context: ctx}); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := m.ShowTask(ctx, "job-1", &APIConfig{APIKey: &key, Context: ctx}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("deadline lost", err)
 	}
 }

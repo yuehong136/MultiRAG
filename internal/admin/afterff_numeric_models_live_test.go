@@ -216,7 +216,7 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 		t.Fatal("numeric binding narrowed the modern full capability declaration")
 	}
 	users := service.NewUserService()
-	if err := users.SetTenantInfo(ownerID, &service.SetTenantInfoRequest{LLMID: &chatSelector, EmbdID: &embedSelector, ASRID: &asrSelector}); err != nil {
+	if err := users.SetTenantInfo(t.Context(), ownerID, &service.SetTenantInfoRequest{LLMID: &chatSelector, EmbdID: &embedSelector, ASRID: &asrSelector}); err != nil {
 		t.Fatal("actual tenant default consumer rejected configured selectors")
 	}
 	var storedChatID, storedEmbedID, storedASRID int64
@@ -256,7 +256,7 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 		t.Fatal("existing numeric fixture creation failed")
 	}
 	legacySelector := legacyName + "@ExistingFactory"
-	if err := users.SetTenantInfo(ownerID, &service.SetTenantInfoRequest{LLMID: &legacySelector}); err != nil {
+	if err := users.SetTenantInfo(t.Context(), ownerID, &service.SetTenantInfoRequest{LLMID: &legacySelector}); err != nil {
 		t.Fatal("existing numeric selector is no longer usable")
 	}
 	legacySnapshot := func() string {
@@ -292,14 +292,14 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 		t.Fatal("memory count readback failed")
 	}
 	for _, denied := range []string{foreignSelector, inactiveSelector} {
-		if err := users.SetTenantInfo(ownerID, &service.SetTenantInfoRequest{LLMID: &denied}); err == nil {
+		if err := users.SetTenantInfo(t.Context(), ownerID, &service.SetTenantInfoRequest{LLMID: &denied}); err == nil {
 			t.Fatal("tenant settings accepted unavailable numeric binding")
 		}
 		if result, err := memories.CreateMemory(ownerID, &service.CreateMemoryRequest{Name: "denied-default-" + suffix, MemoryType: []string{"raw"}, LLMID: denied, EmbdID: embedSelector}); err == nil || result != nil {
 			t.Fatal("memory consumer accepted a cross-tenant or inactive numeric binding")
 		}
 	}
-	if err := users.SetTenantInfo(ownerID, &service.SetTenantInfoRequest{TenantID: &foreignID, LLMID: &chatSelector}); err == nil {
+	if err := users.SetTenantInfo(t.Context(), ownerID, &service.SetTenantInfoRequest{TenantID: &foreignID, LLMID: &chatSelector}); err == nil {
 		t.Fatal("tenant setting crossed tenant boundary")
 	}
 	var memoryCountAfter int

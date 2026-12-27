@@ -74,12 +74,12 @@ func TestReasoningDefaultsPreserveCallerConfigHTTP(t *testing.T) {
 				var group sync.WaitGroup
 				for range 3 {
 					group.Go(func() {
-						response, err := driver.ChatWithMessages(name, []Message{{Role: "user", Content: question}}, api, config, nil)
+						response, err := driver.ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: question}}, api, config, nil)
 						if err != nil || response == nil || response.Answer == nil || *response.Answer != "answer" {
 							t.Error("sync response", response, err)
 						}
 						var frames []string
-						err = driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: question}}, api, config, nil, func(content, _ *string) error {
+						err = driver.ChatStreamlyWithSender(t.Context(), name, []Message{{Role: "user", Content: question}}, api, config, nil, func(content, _ *string) error {
 							if content != nil {
 								frames = append(frames, *content)
 							}
@@ -135,10 +135,10 @@ func TestBoundReasoningDefaultsHTTP(t *testing.T) {
 			bound := NewChatModel(driver, &name, &APIConfig{APIKey: stringPtr("fixture")})
 			bound.ModelConfig.Thinking = &on
 			history := []map[string]string{{"role": "user", "content": "question"}}
-			if answer, err := bound.Chat("rules", history, nil); err != nil || answer != "answer" {
+			if answer, err := bound.Chat(t.Context(), "rules", history, nil); err != nil || answer != "answer" {
 				t.Fatal(answer, err)
 			}
-			if err := bound.ChatStreamlyWithSender(chatHistory("rules", history), nil, nil, func(*string, *string) error { return nil }); err != nil {
+			if err := bound.ChatStreamlyWithSender(t.Context(), chatHistory("rules", history), nil, nil, func(*string, *string) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 			if bound.ModelConfig.Effort != nil || bound.ModelConfig.Verbosity != nil || bound.ModelConfig.Thinking != &on || !on {

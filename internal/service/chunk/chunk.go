@@ -821,7 +821,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	if len(questionKwd) > 0 {
 		embeddingText = strings.Join(questionKwd, "\n")
 	}
-	embeddings, err := embeddingModel.Embed([]string{docName, embeddingText})
+	embeddings, err := embeddingModel.Embed(ctx, []string{docName, embeddingText})
 	if err != nil {
 		return nil, writeChunkError{code: common.CodeServerError, message: fmt.Sprintf("encode chunk embedding: %v", err)}
 	}

@@ -70,7 +70,7 @@ func TestAnthropicNativeMessagesHTTP(t *testing.T) {
 				{Role: "assistant", Content: "old"},
 				{Role: "user", Content: []any{map[string]any{"type": "text", "text": "what?"}, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "https://example.com/image.png"}}, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,aGVsbG8="}}}},
 			}
-			answer, err := d.ChatWithMessages("claude-sonnet-4-5-20250929", messages, api, &ChatConfig{MaxTokens: &limit, Temperature: &temp, TopP: &top, Stop: &stop, Thinking: thinking}, nil)
+			answer, err := d.ChatWithMessages(t.Context(), "claude-sonnet-4-5-20250929", messages, api, &ChatConfig{MaxTokens: &limit, Temperature: &temp, TopP: &top, Stop: &stop, Thinking: thinking}, nil)
 			if err != nil || answer == nil || answer.Answer == nil || *answer.Answer != "answer" || answer.ReasoningContent == nil || *answer.ReasoningContent != "reason" || api.Context != nil {
 				t.Fatal(answer, err)
 			}
@@ -92,28 +92,28 @@ func TestAnthropicPreflightAndUnsupported(t *testing.T) {
 		badMessages = append(badMessages, []Message{{Role: "user", Content: []map[string]any{{"type": "image", "source": source}}}})
 	}
 	for _, messages := range badMessages {
-		if answer, err := d.ChatWithMessages("claude", messages, api, nil, nil); err == nil || answer != nil {
+		if answer, err := d.ChatWithMessages(t.Context(), "claude", messages, api, nil, nil); err == nil || answer != nil {
 			t.Fatal("bad message succeeded", messages, answer, err)
 		}
 	}
 	good := []Message{{Role: "user", Content: "q"}}
 	for _, invalid := range []*APIConfig{nil, {}, {APIKey: stringPtr(" ")}, {APIKey: stringPtr("fixture"), Region: stringPtr("missing")}} {
-		if answer, err := d.ChatWithMessages("claude", good, invalid, nil, nil); err == nil || answer != nil {
+		if answer, err := d.ChatWithMessages(t.Context(), "claude", good, invalid, nil, nil); err == nil || answer != nil {
 			t.Fatal(answer, err)
 		}
 	}
 	for _, config := range []*ChatConfig{{MaxTokens: anthropicTestPtr(0)}, {Thinking: anthropicTestPtr(true), MaxTokens: anthropicTestPtr(1024)}, {Temperature: anthropicTestPtr(math.NaN())}} {
-		if answer, err := d.ChatWithMessages("claude", good, api, config, nil); err == nil || answer != nil {
+		if answer, err := d.ChatWithMessages(t.Context(), "claude", good, api, config, nil); err == nil || answer != nil {
 			t.Fatal(answer, err)
 		}
 	}
-	if _, err := d.ChatWithMessages(" ", good, api, nil, nil); err == nil {
+	if _, err := d.ChatWithMessages(t.Context(), " ", good, api, nil, nil); err == nil {
 		t.Fatal("empty model")
 	}
-	if err := d.ChatStreamlyWithSender("claude", good, api, nil, nil, func(*string, *string) error { return nil }); err == nil {
+	if err := d.ChatStreamlyWithSender(t.Context(), "claude", good, api, nil, nil, func(*string, *string) error { return nil }); err == nil {
 		t.Fatal("streaming")
 	}
-	if _, err := d.Embed(stringPtr("claude"), []string{"q"}, api, nil, nil); err == nil {
+	if _, err := d.Embed(t.Context(), stringPtr("claude"), []string{"q"}, api, nil, nil); err == nil {
 		t.Fatal("embedding")
 	}
 	if _, ok := any(d).(TTSDriver); ok {
@@ -133,7 +133,7 @@ func TestAnthropicStrictResponsesHTTP(t *testing.T) {
 			fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 			defer fixture.Close()
 			d := NewAnthropicModel(map[string]string{"default": fixture.URL}, URLSuffix{Chat: "messages"})
-			answer, err := d.ChatWithMessages("claude", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("fixture")}, nil, nil)
+			answer, err := d.ChatWithMessages(t.Context(), "claude", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("fixture")}, nil, nil)
 			if err == nil || answer != nil || strings.Contains(err.Error(), "private-body") {
 				t.Fatal(answer, err)
 			}
@@ -155,7 +155,7 @@ func TestAnthropicDiscoveryHTTP(t *testing.T) {
 			defer fixture.Close()
 			d := NewAnthropicModel(map[string]string{"default": fixture.URL}, URLSuffix{Models: "v1/models"})
 			api := &APIConfig{APIKey: stringPtr("fixture")}
-			result, err := discoveredModelNames(d.ListModels(api))
+			result, err := discoveredModelNames(d.ListModels(t.Context(), api))
 			valid := body == `{"data":[]}` || body == `{"data":[{"id":"claude"}]}`
 			if valid {
 				if err != nil || result == nil {
@@ -164,7 +164,7 @@ func TestAnthropicDiscoveryHTTP(t *testing.T) {
 			} else if err == nil || result != nil || strings.Contains(err.Error(), "private-body") {
 				t.Fatal(result, err)
 			}
-			if e := d.CheckConnection(api); (e == nil) != valid || calls.Load() != 2 {
+			if e := d.CheckConnection(t.Context(), api); (e == nil) != valid || calls.Load() != 2 {
 				t.Fatal(e, calls.Load())
 			}
 		})
@@ -175,7 +175,7 @@ func TestAnthropicHTTPStatusAndCancellation(t *testing.T) {
 	for _, status := range []int{401, 403, 429, 500} {
 		fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status); fmt.Fprint(w, "private-body") }))
 		d := NewAnthropicModel(map[string]string{"default": fixture.URL}, URLSuffix{Chat: "messages"})
-		answer, err := d.ChatWithMessages("claude", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("fixture")}, nil, nil)
+		answer, err := d.ChatWithMessages(t.Context(), "claude", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("fixture")}, nil, nil)
 		fixture.Close()
 		if err == nil || answer != nil || !strings.Contains(err.Error(), fmt.Sprint(status)) || strings.Contains(err.Error(), "private-body") {
 			t.Fatal(answer, err)
@@ -194,7 +194,7 @@ func TestAnthropicHTTPStatusAndCancellation(t *testing.T) {
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		_, err := d.ChatWithMessages("claude", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("fixture"), Context: ctx}, nil, nil)
+		_, err := d.ChatWithMessages(ctx, "claude", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("fixture"), Context: ctx}, nil, nil)
 		result <- err
 	}()
 	select {

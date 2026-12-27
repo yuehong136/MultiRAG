@@ -7,6 +7,7 @@ package models
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -88,7 +89,7 @@ func (x *XAIModel) chat(name string, messages []Message, apiConfig *APIConfig, c
 	if err != nil {
 		return nil, err
 	}
-	local, cancel := modelCallConfig(apiConfig)
+	local, cancel := modelCallConfig(requestContext(apiConfig), apiConfig)
 	defer cancel()
 	resp, err := x.request(http.MethodPost, x.URLSuffix.Chat, local, body)
 	if err != nil {
@@ -108,12 +109,14 @@ func (x *XAIModel) chat(name string, messages []Message, apiConfig *APIConfig, c
 	message := result.Choices[0].Message
 	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent}, nil
 }
-func (x *XAIModel) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (x *XAIModel) ChatWithMessages(ctx context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	return x.chat(name, messages, apiConfig, config)
 }
 
-func (x *XAIModel) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	apiConfig, cancelCall := modelStreamConfig(apiConfig)
+func (x *XAIModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	apiConfig, cancelCall := modelStreamConfig(ctx, apiConfig)
 	defer cancelCall()
 	if sender == nil {
 		return fmt.Errorf("stream sender is required")
@@ -202,8 +205,8 @@ func (x *XAIModel) ChatStreamlyWithSender(name string, messages []Message, apiCo
 	}
 	return io.ErrUnexpectedEOF
 }
-func (x *XAIModel) ListModels(config *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(config)
+func (x *XAIModel) ListModels(ctx context.Context, config *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, config)
 	defer cancel()
 	resp, err := x.request(http.MethodGet, x.URLSuffix.Models, local, nil)
 	if err != nil {
@@ -217,8 +220,10 @@ func (x *XAIModel) ListModels(config *APIConfig) ([]ListModelResponse, error) {
 	return ParseListModel(config, x.Name(), names, err)
 }
 
-func (x *XAIModel) CheckConnection(config *APIConfig) error {
-	names, err := x.ListModels(config)
+func (x *XAIModel) CheckConnection(ctx context.Context, config *APIConfig) error {
+	config = config.withContext(ctx)
+
+	names, err := x.ListModels(ctx, config)
 	if err != nil {
 		return err
 	}

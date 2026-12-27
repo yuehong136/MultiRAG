@@ -61,7 +61,7 @@ func TestNewChatProviderRequestAndReasoningHTTP(t *testing.T) {
 			stop := []string{"stop"}
 			cfg := &ChatConfig{Stream: &yes, Thinking: &no, Temperature: &zero, MaxTokens: &maxTokens, TopP: &topP, Stop: &stop}
 			msgs := []Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "old"}, {Role: "assistant", Content: "prior"}, {Role: "user", Content: "question"}}
-			r, e := d.ChatWithMessages("model", msgs, &APIConfig{APIKey: stringPtr("key")}, cfg, nil)
+			r, e := d.ChatWithMessages(t.Context(), "model", msgs, &APIConfig{APIKey: stringPtr("key")}, cfg, nil)
 			wantReason := "separate"
 			if provider == "NovitaAI" {
 				wantReason = "inline\nseparate"
@@ -120,7 +120,7 @@ func TestNewChatProviderStreamsHTTP(t *testing.T) {
 					d, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": server.URL}, URLSuffix{Chat: "chat"})
 					var answer, reasoning strings.Builder
 					done := 0
-					err := d.ChatStreamlyWithSender("model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(a, r *string) error {
+					err := d.ChatStreamlyWithSender(t.Context(), "model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(a, r *string) error {
 						if a != nil {
 							if *a == "[DONE]" {
 								done++
@@ -141,7 +141,7 @@ func TestNewChatProviderStreamsHTTP(t *testing.T) {
 					}
 					marker := errors.New("sender failed")
 					if test.valid {
-						e := d.ChatStreamlyWithSender("model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(a, r *string) error { return marker })
+						e := d.ChatStreamlyWithSender(t.Context(), "model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(a, r *string) error { return marker })
 						if !errors.Is(e, marker) {
 							t.Fatal(e)
 						}
@@ -168,7 +168,7 @@ func TestNewProviderCancellationAndUnsupported(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
 				defer cancel()
 				done := 0
-				err := d.ChatStreamlyWithSender("model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil, func(a, r *string) error {
+				err := d.ChatStreamlyWithSender(ctx, "model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil, func(a, r *string) error {
 					if a != nil && *a == "[DONE]" {
 						done++
 					}
@@ -179,30 +179,30 @@ func TestNewProviderCancellationAndUnsupported(t *testing.T) {
 				}
 			}
 			if provider == "LongCat" {
-				if _, e := discoveredModelNames(d.ListModels(nil)); e == nil {
+				if _, e := discoveredModelNames(d.ListModels(t.Context(), nil)); e == nil {
 					t.Fatal("discovery")
 				}
-				if e := d.CheckConnection(nil); e == nil {
+				if e := d.CheckConnection(t.Context(), nil); e == nil {
 					t.Fatal("connection")
 				}
 			}
 			if provider == "NovitaAI" || provider == "LongCat" {
 				if provider == "LongCat" {
-					if _, e := d.Embed(nil, nil, nil, nil, nil); e == nil {
+					if _, e := d.Embed(t.Context(), nil, nil, nil, nil, nil); e == nil {
 						t.Fatal("embedding")
 					}
-				} else if data, e := d.Embed(nil, nil, nil, nil, nil); e != nil || data == nil || len(data) != 0 {
+				} else if data, e := d.Embed(t.Context(), nil, nil, nil, nil, nil); e != nil || data == nil || len(data) != 0 {
 					t.Fatal("empty Novita embedding", data, e)
 				}
 				if provider == "LongCat" {
-					if _, e := d.Rerank(nil, "", nil, nil, nil, nil); e == nil {
+					if _, e := d.Rerank(t.Context(), nil, "", nil, nil, nil, nil); e == nil {
 						t.Fatal("rerank")
 					}
-				} else if data, e := d.Rerank(nil, "", nil, nil, nil, nil); e != nil || data == nil || len(data.Data) != 0 {
+				} else if data, e := d.Rerank(t.Context(), nil, "", nil, nil, nil, nil); e != nil || data == nil || len(data.Data) != 0 {
 					t.Fatal("empty Novita rerank", data, e)
 				}
 			}
-			if _, e := d.Balance(nil); e == nil {
+			if _, e := d.Balance(t.Context(), nil); e == nil {
 				t.Fatal("balance")
 			}
 			if _, ok := d.(OCRDriver); ok != (provider == "Mistral") {
@@ -232,17 +232,17 @@ func TestMistralNovitaDiscoveryHTTP(t *testing.T) {
 			defer fixture.Close()
 			d, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": fixture.URL + "/instance/"}, URLSuffix{Models: "models"})
 			api := &APIConfig{APIKey: stringPtr("key")}
-			names, e := discoveredModelNames(d.ListModels(api))
+			names, e := discoveredModelNames(d.ListModels(t.Context(), api))
 			if e != nil || !reflect.DeepEqual(names, []string{"callable-model"}) {
 				t.Fatal(names, e)
 			}
-			if e := d.CheckConnection(api); e != nil {
+			if e := d.CheckConnection(t.Context(), api); e != nil {
 				t.Fatal(e)
 			}
-			if _, e := discoveredModelNames(d.ListModels(nil)); e == nil {
+			if _, e := discoveredModelNames(d.ListModels(t.Context(), nil)); e == nil {
 				t.Fatal("missing key accepted")
 			}
-			if _, e := discoveredModelNames(d.ListModels(&APIConfig{APIKey: stringPtr("key"), Region: stringPtr("unknown")})); e == nil {
+			if _, e := discoveredModelNames(d.ListModels(t.Context(), &APIConfig{APIKey: stringPtr("key"), Region: stringPtr("unknown")})); e == nil {
 				t.Fatal("unknown region accepted")
 			}
 			if calls != 2 {

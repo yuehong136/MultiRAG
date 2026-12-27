@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -98,12 +99,14 @@ func openRouterEmbeddingCredentials(raw string) (string, []string, error) {
 	return key, order, nil
 }
 
-func (o *OpenRouterModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (o *OpenRouterModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	(*TokenUsage)(nil).report(modelUsage)
 	if len(texts) == 0 {
 		return []EmbeddingData{}, nil
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	if err := local.Context.Err(); err != nil {
 		return nil, err
@@ -134,12 +137,14 @@ func (o *OpenRouterModel) Embed(name *string, texts []string, api *APIConfig, co
 	return embedHTTPWithConfig(o.httpClient, o.BaseURL, o.URLSuffix.Embedding, name, inputs, local, config, options)
 }
 
-func (o *OpenRouterModel) Rerank(name *string, query string, texts []string, api *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (o *OpenRouterModel) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	api = api.withContext(ctx)
+
 	return rerankHTTP(o.httpClient, o.BaseURL, o.URLSuffix.Rerank, name, query, texts, api, rerankConfig, map[string]any{"return_documents": nil})
 }
 
-func (o *OpenRouterModel) Balance(api *APIConfig) (map[string]interface{}, error) {
-	local, cancel := modelCallConfig(api)
+func (o *OpenRouterModel) Balance(ctx context.Context, api *APIConfig) (map[string]interface{}, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	response, err := o.request(http.MethodGet, o.URLSuffix.Balance, local, nil)
 	if err != nil {
@@ -173,8 +178,10 @@ func (o *OpenRouterModel) Balance(api *APIConfig) (map[string]interface{}, error
 	return map[string]interface{}{"total_credits": credits, "total_usage": usage, "balance": balance, "currency": "USD"}, nil
 }
 
-func (o *OpenRouterModel) CheckConnection(api *APIConfig) error {
-	_, err := o.Balance(api)
+func (o *OpenRouterModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := o.Balance(ctx, api)
 	return err
 }
 

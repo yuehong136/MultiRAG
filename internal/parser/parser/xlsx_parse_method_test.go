@@ -31,18 +31,18 @@ func TestSpreadsheetLocalMethodAliases(t *testing.T) {
 		setup := map[string]any{"parse_method": method, "output_format": "html"}
 		xlsx := NewXLSXParser()
 		xlsx.ConfigureFromSetup(setup)
-		sheets := xlsx.ParseWithResult("two.xlsx", workbook.Bytes())
+		sheets := xlsx.ParseWithResult(t.Context(), "two.xlsx", workbook.Bytes())
 		if sheets.Err != nil || strings.Count(sheets.HTML, "<table") != 2 || !strings.Contains(sheets.HTML, "First title") || !strings.Contains(sheets.HTML, "Second title") || !strings.Contains(sheets.HTML, ">11<") || !strings.Contains(sheets.HTML, ">22<") {
 			t.Fatalf("spreadsheet %q: %s %v", method, sheets.HTML, sheets.Err)
 		}
 		csv := NewCSVParser()
 		csv.ConfigureFromSetup(setup)
-		if rows := csv.ParseWithResult("one.csv", []byte("city,code\nBeijing,10\n")); rows.Err != nil || !strings.Contains(rows.HTML, "Beijing") {
+		if rows := csv.ParseWithResult(t.Context(), "one.csv", []byte("city,code\nBeijing,10\n")); rows.Err != nil || !strings.Contains(rows.HTML, "Beijing") {
 			t.Fatalf("CSV %q: %+v", method, rows)
 		}
 		xls := NewXLSParser()
 		xls.ConfigureFromSetup(setup)
-		if row := xls.ParseWithResult("bad.xls", []byte("invalid")); row.Err == nil || strings.Contains(row.Err.Error(), "unsupported spreadsheet parse method") {
+		if row := xls.ParseWithResult(t.Context(), "bad.xls", []byte("invalid")); row.Err == nil || strings.Contains(row.Err.Error(), "unsupported spreadsheet parse method") {
 			t.Fatalf("invalid legacy workbook must reach local decoder: %+v", row)
 		}
 	}
@@ -54,7 +54,7 @@ func TestSpreadsheetLocalMethodAliases(t *testing.T) {
 func TestCSVVariableRowWidthsPreserveCells(t *testing.T) {
 	p := NewCSVParser()
 	p.ConfigureFromSetup(map[string]any{"parse_method": "PaddleOCR"})
-	got := p.ParseWithResult("data.csv", []byte("a,b\nonly\n1,2,3\n4,\"a,b\"\n"))
+	got := p.ParseWithResult(t.Context(), "data.csv", []byte("a,b\nonly\n1,2,3\n4,\"a,b\"\n"))
 	if got.Err != nil {
 		t.Fatal(got.Err)
 	}

@@ -40,7 +40,7 @@ func TestRemainingDriverPoolReuseAndCredentialIsolation(t *testing.T) {
 			}
 			for i, driver := range []ModelDriver{first.driver, second.driver} {
 				key := fmt.Sprint(i)
-				result, err := driver.ChatWithMessages("served", []Message{{Role: "user", Content: "question"}}, &APIConfig{APIKey: &key}, nil, nil)
+				result, err := driver.ChatWithMessages(t.Context(), "served", []Message{{Role: "user", Content: "question"}}, &APIConfig{APIKey: &key}, nil, nil)
 				if err != nil || result == nil || *result.Answer != "answer" {
 					t.Fatal(result, err)
 				}
@@ -50,7 +50,7 @@ func TestRemainingDriverPoolReuseAndCredentialIsolation(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			_, err := first.driver.ChatWithMessages("served", []Message{{Role: "user", Content: "question"}}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil)
+			_, err := first.driver.ChatWithMessages(ctx, "served", []Message{{Role: "user", Content: "question"}}, &APIConfig{APIKey: stringPtr("key"), Context: ctx}, nil, nil)
 			if !errors.Is(err, context.Canceled) || len(addresses) != 2 {
 				t.Fatal("cancellation", err, addresses)
 			}
@@ -79,7 +79,7 @@ func TestRemainingChatStrictFramingAndJSON(t *testing.T) {
 				driver := remainingPoolDrivers(srv.URL)[provider].driver
 				api := &APIConfig{APIKey: stringPtr("key")}
 				if mode == "bad-json" {
-					if r, e := driver.ChatWithMessages("served", []Message{{Role: "user", Content: "q"}}, api, nil, nil); e == nil || r != nil {
+					if r, e := driver.ChatWithMessages(t.Context(), "served", []Message{{Role: "user", Content: "q"}}, api, nil, nil); e == nil || r != nil {
 						t.Fatal(r, e)
 					}
 					return
@@ -89,7 +89,7 @@ func TestRemainingChatStrictFramingAndJSON(t *testing.T) {
 				api.Context = ctx
 				frames := []string{}
 				sentinel := errors.New("sender failed")
-				err := driver.ChatStreamlyWithSender("served", []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(content, _ *string) error {
+				err := driver.ChatStreamlyWithSender(ctx, "served", []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(content, _ *string) error {
 					if content != nil {
 						frames = append(frames, *content)
 					}
@@ -160,15 +160,18 @@ func TestDummyMethodsNeverSucceed(t *testing.T) {
 	name, message := "model", "q"
 	for _, call := range []func() error{
 		func() error {
-			_, e := d.ChatWithMessages(name, []Message{{Role: "user", Content: message}}, nil, nil, nil)
+			_, e := d.ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: message}}, nil, nil, nil)
 			return e
 		},
-		func() error { _, e := d.Embed(&name, []string{message}, nil, nil, nil); return e },
-		func() error { _, e := d.Rerank(&name, message, []string{message}, nil, nil, nil); return e },
-		func() error { _, e := discoveredModelNames(d.ListModels(nil)); return e },
-		func() error { _, e := d.Balance(nil); return e },
+		func() error { _, e := d.Embed(t.Context(), &name, []string{message}, nil, nil, nil); return e },
 		func() error {
-			return d.ChatStreamlyWithSender(name, nil, nil, nil, nil, func(*string, *string) error { t.Error("stub emitted success"); return nil })
+			_, e := d.Rerank(t.Context(), &name, message, []string{message}, nil, nil, nil)
+			return e
+		},
+		func() error { _, e := discoveredModelNames(d.ListModels(t.Context(), nil)); return e },
+		func() error { _, e := d.Balance(t.Context(), nil); return e },
+		func() error {
+			return d.ChatStreamlyWithSender(t.Context(), name, nil, nil, nil, nil, func(*string, *string) error { t.Error("stub emitted success"); return nil })
 		},
 	} {
 		if err := call(); err == nil || !strings.Contains(err.Error(), "not") && !strings.Contains(err.Error(), "unsupported") {

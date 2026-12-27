@@ -86,9 +86,9 @@ func (dao *APITokenDAO) GetUserByAPITokenContext(ctx context.Context, token stri
 
 // GetByBeta returns at most two candidates so duplicate or ambiguous credentials
 // can never pick an arbitrary tenant. Public detail links are stored as digests.
-func (dao *APITokenDAO) GetByBeta(beta string) ([]*entity.APIToken, error) {
+func (dao *APITokenDAO) GetByBeta(ctx context.Context, beta string) ([]*entity.APIToken, error) {
 	var tokens []*entity.APIToken
-	query := DB.Where("beta = ? OR token = ?", beta, beta)
+	query := DB.WithContext(ctx).Where("beta = ? OR token = ?", beta, beta)
 	if strings.HasPrefix(beta, "sbd_") {
 		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(beta)))
 		query = query.Or("source = ? AND description = ?", "search_detail", digest)

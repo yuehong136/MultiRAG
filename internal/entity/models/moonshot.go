@@ -37,7 +37,9 @@ func (m *MoonshotModel) Name() string {
 	return "moonshot"
 }
 
-func (m *MoonshotModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+func (m *MoonshotModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	defer func() { reportReply(modelUsage, reply, callErr) }()
 	return m.chat(modelName, messages, apiConfig, modelConfig)
 }
@@ -124,7 +126,7 @@ func (m *MoonshotModel) chat(modelName string, messages []Message, apiConfig *AP
 	if err != nil {
 		return nil, err
 	}
-	local, cancel := modelCallConfig(apiConfig)
+	local, cancel := modelCallConfig(requestContext(apiConfig), apiConfig)
 	defer cancel()
 	resp, err := m.requestChat(body, local)
 	if err != nil {
@@ -156,8 +158,8 @@ func (m *MoonshotModel) chat(modelName string, messages []Message, apiConfig *AP
 	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent}, nil
 }
 
-func (m *MoonshotModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
-	apiConfig, cancelCall := modelStreamConfig(apiConfig)
+func (m *MoonshotModel) ChatStreamlyWithSender(parent context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
+	apiConfig, cancelCall := modelStreamConfig(parent, apiConfig)
 	defer cancelCall()
 	if sender == nil {
 		return fmt.Errorf("stream sender is required")
@@ -255,7 +257,9 @@ func (m *MoonshotModel) ChatStreamlyWithSender(modelName string, messages []Mess
 	return io.ErrUnexpectedEOF
 }
 
-func (m *MoonshotModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (m *MoonshotModel) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	suffix := m.URLSuffix.Embedding
 	if suffix == "" {
 		suffix = "embeddings"
@@ -291,8 +295,8 @@ func (m *MoonshotModel) get(suffix string, api *APIConfig) (*http.Response, erro
 	return resp, nil
 }
 
-func (m *MoonshotModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(api)
+func (m *MoonshotModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := m.get(m.URLSuffix.Models, local)
 	if err != nil {
@@ -306,8 +310,8 @@ func (m *MoonshotModel) ListModels(api *APIConfig) ([]ListModelResponse, error) 
 	return ParseListModel(api, m.Name(), names, err)
 }
 
-func (m *MoonshotModel) Balance(api *APIConfig) (map[string]interface{}, error) {
-	local, cancel := modelCallConfig(api)
+func (m *MoonshotModel) Balance(ctx context.Context, api *APIConfig) (map[string]interface{}, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := m.get(m.URLSuffix.Balance, local)
 	if err != nil {
@@ -333,11 +337,13 @@ func (m *MoonshotModel) Balance(api *APIConfig) (map[string]interface{}, error) 
 	return map[string]interface{}{"balance": amount, "currency": "CNY"}, nil
 }
 
-func (m *MoonshotModel) CheckConnection(apiConfig *APIConfig) error {
-	_, err := m.ListModels(apiConfig)
+func (m *MoonshotModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
+	apiConfig = apiConfig.withContext(ctx)
+
+	_, err := m.ListModels(ctx, apiConfig)
 	return err
 }
 
-func (m *MoonshotModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (m *MoonshotModel) Rerank(ctx context.Context, modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("%s: rerank is not supported", m.Name())
 }

@@ -52,9 +52,9 @@ func TestGiteeOCRInputsAndFailures(t *testing.T) {
 		var result *OCRResponse
 		var err error
 		if url {
-			result, err = driver.OCRURL(&name, "https://example.com/image.png", api, nil, nil)
+			result, err = driver.OCRURL(t.Context(), &name, "https://example.com/image.png", api, nil, nil)
 		} else {
-			result, err = driver.OCRFile(&name, []byte("image bytes"), api, nil, nil)
+			result, err = driver.OCRFile(t.Context(), &name, []byte("image bytes"), api, nil, nil)
 		}
 		if err != nil || result.Text == nil || *result.Text != "识别🙂" {
 			t.Fatalf("%v %v", result, err)
@@ -62,19 +62,19 @@ func TestGiteeOCRInputsAndFailures(t *testing.T) {
 	}
 	before := calls.Load()
 	for _, bad := range []string{"", "file:///tmp/a", "https://user:pass@example.com/a", "https://example.com/a#fragment"} {
-		if _, err := driver.OCRURL(&name, bad, api, nil, nil); err == nil {
+		if _, err := driver.OCRURL(t.Context(), &name, bad, api, nil, nil); err == nil {
 			t.Fatal("invalid URL accepted")
 		}
 	}
-	if _, err := driver.OCRFile(&name, nil, api, nil, nil); err == nil {
+	if _, err := driver.OCRFile(t.Context(), &name, nil, api, nil, nil); err == nil {
 		t.Fatal("empty file accepted")
 	}
-	if _, err := driver.OCRFile(&name, []byte("x"), nil, nil, nil); err == nil {
+	if _, err := driver.OCRFile(t.Context(), &name, []byte("x"), nil, nil, nil); err == nil {
 		t.Fatal("missing key accepted")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := driver.OCRFile(&name, []byte("x"), &APIConfig{APIKey: &key, Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) {
+	if _, err := driver.OCRFile(ctx, &name, []byte("x"), &APIConfig{APIKey: &key, Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if calls.Load() != before {
@@ -82,12 +82,12 @@ func TestGiteeOCRInputsAndFailures(t *testing.T) {
 	}
 	for _, raw := range []string{`{}`, `{"text_result":null}`, `{"text_result":"x","error":"failed"}`, `{"text_result":"x"} {}`} {
 		response = raw
-		if _, err := driver.OCRFile(&name, []byte("image bytes"), api, nil, nil); err == nil {
+		if _, err := driver.OCRFile(t.Context(), &name, []byte("image bytes"), api, nil, nil); err == nil {
 			t.Fatal("malformed provider success", raw)
 		}
 	}
 	response = `{"text_result":""}`
-	if r, err := driver.OCRFile(&name, []byte("image bytes"), api, nil, nil); err != nil || r.Text == nil || *r.Text != "" {
+	if r, err := driver.OCRFile(t.Context(), &name, []byte("image bytes"), api, nil, nil); err != nil || r.Text == nil || *r.Text != "" {
 		t.Fatal("blank page rejected", err)
 	}
 }

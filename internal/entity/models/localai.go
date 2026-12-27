@@ -121,12 +121,14 @@ func (m localAIMessage) reasoning() *string {
 	}
 	return nil
 }
-func (l *LocalAIModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (l *LocalAIModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	api = api.withContext(ctx)
+
 	body, err := localAIChatBody(name, messages, config, false)
 	if err != nil {
 		return nil, err
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := l.request(local, body)
 	if err != nil {
@@ -155,7 +157,9 @@ func (l *LocalAIModel) ChatWithMessages(name string, messages []Message, api *AP
 	return &ChatResponse{Answer: message.Content, ReasoningContent: message.reasoning()}, nil
 }
 
-func (l *LocalAIModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+func (l *LocalAIModel) ChatStreamlyWithSender(parent context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	api = api.withContext(parent)
+
 	if sender == nil {
 		return fmt.Errorf("sender is required")
 	}
@@ -289,18 +293,28 @@ func (l *LocalAIModel) ChatStreamlyWithSender(name string, messages []Message, a
 	}
 	return io.ErrUnexpectedEOF
 }
-func (l *LocalAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (l *LocalAIModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	return embedHTTPWithConfig(l.httpClient, l.BaseURL, l.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{optionalAPIKey: true})
 }
-func (l *LocalAIModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (l *LocalAIModel) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	api = api.withContext(ctx)
+
 	return rerankHTTP(l.httpClient, l.BaseURL, l.URLSuffix.Rerank, name, query, texts, api, config, map[string]any{"return_documents": nil}, rerankHTTPOptions{optionalAPIKey: true})
 }
-func (l *LocalAIModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
+func (l *LocalAIModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	api = api.withContext(ctx)
+
 	names, err := listProviderModels(l.httpClient, l.BaseURL, l.URLSuffix.Models, api, false)
 	return ParseListModel(api, l.Name(), names, err)
 }
-func (l *LocalAIModel) CheckConnection(api *APIConfig) error { _, err := l.ListModels(api); return err }
-func (l *LocalAIModel) Balance(api *APIConfig) (map[string]interface{}, error) {
+func (l *LocalAIModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+	_, err := l.ListModels(ctx, api)
+	return err
+}
+func (l *LocalAIModel) Balance(ctx context.Context, api *APIConfig) (map[string]interface{}, error) {
 	return nil, fmt.Errorf("%w: LocalAI balance", ErrUnsupportedCapability)
 }
 

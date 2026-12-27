@@ -31,7 +31,7 @@ func TestZhipuAIChatUsesConfiguredRegionURL(t *testing.T) {
 	apiKey := "test-key"
 	message := "hello"
 
-	response, err := model.ChatWithMessages(
+	response, err := model.ChatWithMessages(t.Context(),
 		modelName, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &apiKey, Region: &region},
 		&ChatConfig{}, nil,
 	)
@@ -58,7 +58,7 @@ func TestZhipuAIChatReturnsThinkingContent(t *testing.T) {
 
 	apiKey, modelName, message, thinking := "key", "glm-test", "hello", true
 	model := NewZhipuAIModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat/completions"})
-	response, err := model.ChatWithMessages(modelName, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &apiKey}, &ChatConfig{Thinking: &thinking}, nil)
+	response, err := model.ChatWithMessages(t.Context(), modelName, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &apiKey}, &ChatConfig{Thinking: &thinking}, nil)
 	if err != nil {
 		t.Fatalf("Chat() error = %v", err)
 	}
@@ -88,7 +88,7 @@ func TestZhipuAIEmbeddingUsesConfiguredRegionURL(t *testing.T) {
 	modelName := "embedding-test"
 	apiKey := "test-key"
 
-	embeddings, err := embeddingVectorsForTest(model.Embed(
+	embeddings, err := embeddingVectorsForTest(model.Embed(t.Context(),
 		&modelName,
 		[]string{"hello"},
 		&APIConfig{APIKey: &apiKey, Region: &region},
@@ -132,7 +132,7 @@ func TestZhipuAIStreamUsesConfiguredRegionURL(t *testing.T) {
 		return nil
 	}
 
-	err := model.ChatStreamlyWithSender(
+	err := model.ChatStreamlyWithSender(t.Context(),
 		modelName, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &apiKey, Region: &region},
 		&ChatConfig{Stream: &stream},
 		nil, sender,
@@ -155,7 +155,7 @@ func TestZhipuAIRejectsUnknownRegion(t *testing.T) {
 	apiKey := "test-key"
 	message := "hello"
 
-	_, err := model.ChatWithMessages(
+	_, err := model.ChatWithMessages(t.Context(),
 		modelName, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &apiKey, Region: &region},
 		&ChatConfig{}, nil,
 	)
@@ -173,7 +173,7 @@ func TestZhipuAIStreamSendsReasoningBeforeContent(t *testing.T) {
 	model := NewZhipuAIModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat/completions"})
 	key, name, message, stream := "test-key", "glm-test", "hello", true
 	var events []string
-	err := model.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, &ChatConfig{Stream: &stream}, nil, func(content, reason *string) error {
+	err := model.ChatStreamlyWithSender(t.Context(), name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, &ChatConfig{Stream: &stream}, nil, func(content, reason *string) error {
 		if reason != nil {
 			events = append(events, "r:"+*reason)
 		}

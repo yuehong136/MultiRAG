@@ -118,7 +118,7 @@ func maybeDispatchDOCXVision(ctx context.Context,
 			if cfg.Context == nil {
 				cfg.Context = ctx
 			}
-			resp, err := visionChatInvoker(driver, modelName, messages, &cfg)
+			resp, err := visionChatInvoker(ctx, driver, modelName, messages, &cfg)
 			if err != nil {
 				return
 			}
@@ -301,12 +301,12 @@ func extractDOCXVisionAnswer(resp *modelModule.ChatResponse) string {
 	return strings.TrimSpace(*resp.Answer)
 }
 
-func defaultVisionChatInvoker(
+func defaultVisionChatInvoker(ctx context.Context,
 	driver modelModule.ModelDriver,
 	modelName string,
 	messages []modelModule.Message,
 	apiConfig *modelModule.APIConfig,
 ) (*modelModule.ChatResponse, error) {
 	vision := true
-	return driver.ChatWithMessages(modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision}, nil)
+	return driver.ChatWithMessages(ctx, modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision}, nil)
 }

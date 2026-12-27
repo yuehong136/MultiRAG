@@ -698,11 +698,7 @@ func parsePDFWithDeepDocOptions(ctx context.Context, filename string, data []byt
 	return res
 }
 
-func (p *PDFParser) ParseWithResult(filename string, data []byte) ParseResult {
-	return p.ParseWithResultContext(context.Background(), filename, data)
-}
-
-func (p *PDFParser) ParseWithResultContext(ctx context.Context, filename string, data []byte) ParseResult {
+func (p *PDFParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 	if err := ctx.Err(); err != nil {
 		return ParseResult{Err: err}
 	}

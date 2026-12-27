@@ -3,6 +3,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -85,34 +86,42 @@ func (x *XunFeiModel) driverForModel(name string) *openAIChatDriver {
 	return &d
 }
 
-func (x *XunFeiModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (x *XunFeiModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	api = api.withContext(ctx)
+
 	local, err := sparkAPIConfig(api)
 	if err != nil {
 		return nil, err
 	}
-	return x.driverForModel(name).ChatWithMessages(name, messages, local, config, modelUsage)
+	return x.driverForModel(name).ChatWithMessages(ctx, name, messages, local, config, modelUsage)
 }
 
-func (x *XunFeiModel) ChatStreamlyWithSender(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, send func(*string, *string) error) error {
+func (x *XunFeiModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, send func(*string, *string) error) error {
+	api = api.withContext(ctx)
+
 	local, err := sparkAPIConfig(api)
 	if err != nil {
 		return err
 	}
-	return x.driverForModel(name).ChatStreamlyWithSender(name, messages, local, config, modelUsage, send)
+	return x.driverForModel(name).ChatStreamlyWithSender(ctx, name, messages, local, config, modelUsage, send)
 }
 
 // Spark exposes no models endpoint in this catalog. This is local discovery,
 // not credential verification; CheckConnection performs an authenticated call.
-func (x *XunFeiModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
+func (x *XunFeiModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	api = api.withContext(ctx)
+
 	if err := requestContext(api).Err(); err != nil {
 		return nil, err
 	}
 	return ParseListModel(api, x.Name(), []string{"spark-x"}, nil)
 }
 
-func (x *XunFeiModel) CheckConnection(api *APIConfig) error {
+func (x *XunFeiModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
 	limit := 1
-	_, err := x.ChatWithMessages("Spark-Lite", []Message{{Role: "user", Content: "Hi"}}, api, &ChatConfig{MaxTokens: &limit}, nil)
+	_, err := x.ChatWithMessages(ctx, "Spark-Lite", []Message{{Role: "user", Content: "Hi"}}, api, &ChatConfig{MaxTokens: &limit}, nil)
 	return err
 }
 

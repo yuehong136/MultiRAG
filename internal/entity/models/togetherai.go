@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -35,8 +36,8 @@ func togetherAIChatBody(name string, messages []Message, config *ChatConfig, str
 	return body, nil
 }
 
-func (t *TogetherAIModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(api)
+func (t *TogetherAIModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := t.request(http.MethodGet, t.URLSuffix.Models, local, nil)
 	if err != nil {
@@ -61,12 +62,16 @@ func (t *TogetherAIModel) ListModels(api *APIConfig) ([]ListModelResponse, error
 	return ParseListModel(api, t.Name(), names, nil)
 }
 
-func (t *TogetherAIModel) CheckConnection(api *APIConfig) error {
-	_, err := t.ListModels(api)
+func (t *TogetherAIModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := t.ListModels(ctx, api)
 	return err
 }
 
-func (t *TogetherAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (t *TogetherAIModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	return embedHTTPWithConfig(t.httpClient, t.BaseURL, t.URLSuffix.Embedding, name, texts, api, config)
 }
 

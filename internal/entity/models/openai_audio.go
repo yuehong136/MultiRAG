@@ -2,6 +2,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -133,8 +134,8 @@ func decodeAudioTranscription(resp *http.Response, format string, api *APIConfig
 	return &ASRResponse{Text: &text}, nil
 }
 
-func (o *OpenAIModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
-	local, cancel := modelLongOpConfig(api)
+func (o *OpenAIModel) TranscribeAudio(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, format, err := openAIASRRequest(o.httpClient, o.BaseURL, o.URLSuffix.ASR, name, audio, local, config, false)
 	if err != nil {
@@ -144,11 +145,13 @@ func (o *OpenAIModel) TranscribeAudio(name *string, audio []byte, api *APIConfig
 	return decodeAudioTranscription(resp, format, local)
 }
 
-func (o *OpenAIModel) TranscribeAudioWithSender(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage, send func(*ASRResponse) error) error {
+func (o *OpenAIModel) TranscribeAudioWithSender(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage, send func(*ASRResponse) error) error {
+	api = api.withContext(ctx)
+
 	if send == nil {
 		return fmt.Errorf("ASR sender required")
 	}
-	local, cancel := modelStreamConfig(api)
+	local, cancel := modelStreamConfig(ctx, api)
 	defer cancel()
 	resp, format, err := openAIASRRequest(o.httpClient, o.BaseURL, o.URLSuffix.ASR, name, audio, local, config, true)
 	if err != nil {
@@ -257,12 +260,14 @@ func openAIAudioSpeechBody(name *string, text string, config *TTSConfig, stream 
 	}
 	return body, format, mode, nil
 }
-func (o *OpenAIModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+func (o *OpenAIModel) AudioSpeech(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+	api = api.withContext(ctx)
+
 	body, format, _, err := openAIAudioSpeechBody(name, text, config, false)
 	if err != nil {
 		return nil, err
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(o.httpClient, o.BaseURL, o.URLSuffix.TTS, local, body, "")
 	if err != nil {
@@ -278,7 +283,9 @@ func (o *OpenAIModel) AudioSpeech(name *string, text string, api *APIConfig, con
 	}
 	return result, nil
 }
-func (o *OpenAIModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+func (o *OpenAIModel) AudioSpeechWithSender(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
+	api = api.withContext(ctx)
+
 	if send == nil {
 		return fmt.Errorf("speech sender required")
 	}
@@ -286,7 +293,7 @@ func (o *OpenAIModel) AudioSpeechWithSender(name *string, text string, api *APIC
 	if err != nil {
 		return err
 	}
-	local, cancel := modelStreamConfig(api)
+	local, cancel := modelStreamConfig(ctx, api)
 	defer cancel()
 	accept := ""
 	if mode == "sse" {

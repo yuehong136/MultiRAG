@@ -63,9 +63,9 @@ func TestClaudeSamplingOutgoingHTTP(t *testing.T) {
 				var response *ChatResponse
 				var err error
 				if bedrock {
-					response, err = NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{}).ChatWithMessages(name, []Message{{Role: "user", Content: "q"}}, bedrockTestAPI(), config, nil)
+					response, err = NewBedrockModel(map[string]string{"default": server.URL}, URLSuffix{}).ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: "q"}}, bedrockTestAPI(), config, nil)
 				} else {
-					response, err = NewAnthropicModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "messages"}).ChatWithMessages(name, []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("fixture")}, config, nil)
+					response, err = NewAnthropicModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "messages"}).ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("fixture")}, config, nil)
 				}
 				if err != nil || response == nil || *response.Answer != "answer" {
 					t.Fatal(response, err)

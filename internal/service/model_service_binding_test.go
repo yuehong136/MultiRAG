@@ -112,16 +112,16 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vector, err := embeddingVectorsForTest(embedding.Embed([]string{"q"}))
+	vector, err := embeddingVectorsForTest(embedding.Embed(t.Context(), []string{"q"}))
 	if err != nil || !reflect.DeepEqual(vector, [][]float64{{1, 2}}) {
 		t.Fatalf("vector=%v, error=%v", vector, err)
 	}
-	queryVectors, err := embeddingVectorsForTest(embedding.Embed([]string{"question"}))
+	queryVectors, err := embeddingVectorsForTest(embedding.Embed(t.Context(), []string{"question"}))
 	if err != nil || !reflect.DeepEqual(queryVectors, [][]float64{{1, 2}}) {
 		t.Fatalf("bound query=%v error=%v", queryVectors, err)
 	}
 	queryVector := queryVectors[0]
-	expression, err := nlp.NewRetrievalService(nil).GetVector("question", embedding, 7, 0.4)
+	expression, err := nlp.NewRetrievalService(nil).GetVector(t.Context(), "question", embedding, 7, 0.4)
 	if err != nil || expression.VectorColumnName != "q_2_vec" || !reflect.DeepEqual(expression.EmbeddingData, queryVector) {
 		t.Fatalf("bound retrieval expression=%v error=%v", expression, err)
 	}
@@ -129,7 +129,7 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scores, err := rerank.Rerank("q", []string{"doc"})
+	scores, err := rerank.Rerank(t.Context(), "q", []string{"doc"})
 	if err != nil || !reflect.DeepEqual(scores, []float64{0.8}) {
 		t.Fatalf("scores=%v, error=%v", scores, err)
 	}
@@ -138,7 +138,7 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, err := chat.Chat("system", []map[string]string{{"role": "user", "content": "q"}}, nil)
+	answer, err := chat.Chat(t.Context(), "system", []map[string]string{{"role": "user", "content": "q"}}, nil)
 	if err != nil || answer != "answer" {
 		t.Fatalf("answer=%q, error=%v", answer, err)
 	}
@@ -146,7 +146,7 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	volcExpression, err := nlp.NewRetrievalService(nil).GetVector("question", volcEmbedding, 7, 0.4)
+	volcExpression, err := nlp.NewRetrievalService(nil).GetVector(t.Context(), "question", volcEmbedding, 7, 0.4)
 	if err != nil || volcExpression.VectorColumnName != "q_2_vec" || !reflect.DeepEqual(volcExpression.EmbeddingData, []float64{1, 2}) {
 		t.Fatalf("VolcEngine bound retrieval expression=%v error=%v", volcExpression, err)
 	}
@@ -183,7 +183,7 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := embeddingVectorsForTest(legacy.Embed([]string{"q"})); err != nil {
+	if _, err := embeddingVectorsForTest(legacy.Embed(t.Context(), []string{"q"})); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&entity.TenantModelProvider{ID: "legacy-openai", TenantID: "legacy", ProviderName: "OpenAI"}).Error; err != nil {
@@ -193,7 +193,7 @@ func TestModelBindingScratchPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing default instance compatibility: %v", err)
 	}
-	if _, err := embeddingVectorsForTest(legacy.Embed([]string{"q"})); err != nil {
+	if _, err := embeddingVectorsForTest(legacy.Embed(t.Context(), []string{"q"})); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.GetEmbeddingModel("legacy", legacyName+"@missing@OpenAI"); err == nil {
@@ -248,7 +248,7 @@ func TestEmbeddingUsesResolvedBoundName(t *testing.T) {
 	key, name := "key", "resolved-name"
 	driver := models.NewSiliconFlowModel(map[string]string{"default": server.URL}, models.URLSuffix{Embedding: "embeddings"})
 	bound := models.NewEmbeddingModel(driver, &name, &models.APIConfig{APIKey: &key})
-	vectors, err := embeddingVectorsForTest(bound.Embed([]string{"q"}))
+	vectors, err := embeddingVectorsForTest(bound.Embed(t.Context(), []string{"q"}))
 	if err != nil || !reflect.DeepEqual(vectors, [][]float64{{1, 2}}) {
 		t.Fatalf("vectors=%v error=%v", vectors, err)
 	}

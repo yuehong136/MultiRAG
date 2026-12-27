@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"github.com/gin-gonic/gin"
@@ -24,7 +25,7 @@ type inventoryProbe struct {
 func (p *inventoryProbe) CreateModelDriver(string, map[string]string, models.URLSuffix) (models.ModelDriver, error) {
 	return p, nil
 }
-func (p *inventoryProbe) ChatWithMessages(name string, _ []models.Message, api *models.APIConfig, chat *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
+func (p *inventoryProbe) ChatWithMessages(ctx context.Context, name string, _ []models.Message, api *models.APIConfig, chat *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
 	p.calls.Add(1)
 	if *api.APIKey != "private-key" || name != "dual" || chat.Vision == nil || !*chat.Vision {
 		return nil, errors.New("unexpected vision request")
@@ -33,7 +34,7 @@ func (p *inventoryProbe) ChatWithMessages(name string, _ []models.Message, api *
 	return &models.ChatResponse{Answer: &text}, nil
 }
 
-func (p *inventoryProbe) AudioSpeech(name *string, _ string, api *models.APIConfig, _ *models.TTSConfig, _ *common.ModelUsage) (*models.TTSResponse, error) {
+func (p *inventoryProbe) AudioSpeech(ctx context.Context, name *string, _ string, api *models.APIConfig, _ *models.TTSConfig, _ *common.ModelUsage) (*models.TTSResponse, error) {
 	p.calls.Add(1)
 	if *api.APIKey != "private-key" || *name != "retire" {
 		return nil, errors.New("unexpected speech request")

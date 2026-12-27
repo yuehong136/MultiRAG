@@ -12,7 +12,7 @@ import (
 
 type audioDriver struct{ models.ModelDriver }
 
-func (audioDriver) TranscribeAudio(_ *string, b []byte, _ *models.APIConfig, _ *models.ASRConfig, _ *common.ModelUsage) (*models.ASRResponse, error) {
+func (audioDriver) TranscribeAudio(ctx context.Context, _ *string, b []byte, _ *models.APIConfig, _ *models.ASRConfig, _ *common.ModelUsage) (*models.ASRResponse, error) {
 	s := "heard " + string(b)
 	return &models.ASRResponse{Text: &s}, nil
 }
@@ -44,7 +44,7 @@ type videoDescriptionDriver struct {
 	calls  int
 }
 
-func (v *videoDescriptionDriver) ChatWithMessages(_ string, _ []models.Message, _ *models.APIConfig, _ *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
+func (v *videoDescriptionDriver) ChatWithMessages(ctx context.Context, _ string, _ []models.Message, _ *models.APIConfig, _ *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
 	v.calls++
 	return &models.ChatResponse{Answer: &v.answer}, nil
 }

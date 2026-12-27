@@ -160,7 +160,7 @@ func RerankByModel(
 	if rerankModel == nil || rerankModel.ModelDriver == nil {
 		return nil, nil, nil, fmt.Errorf("rerank model is required")
 	}
-	modelSim, err := rerankModel.Rerank(query, docs)
+	modelSim, err := rerankModel.Rerank(ctx, query, docs)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("rerank model: %w", err)
 	}

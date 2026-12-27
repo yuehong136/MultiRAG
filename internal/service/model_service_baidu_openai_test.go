@@ -80,13 +80,13 @@ func TestBaiduOpenAICatalogBoundCapabilitiesHTTP(t *testing.T) {
 				}
 				bound := models.NewEmbeddingModel(driver, &name, api)
 				bound.EmbeddingConfig = &models.EmbeddingConfig{Query: true, Dimension: 2}
-				vectors, err := embeddingVectorsForTest(bound.Embed([]string{"a", "b"}))
+				vectors, err := embeddingVectorsForTest(bound.Embed(t.Context(), []string{"a", "b"}))
 				if err != nil || !reflect.DeepEqual(vectors, [][]float64{{0, 1}, {1, 0}}) {
 					t.Fatal(vectors, err)
 				}
 				if providerName == "BaiduYiyan" {
 					reranker := "qwen3-reranker-4b"
-					scores, err := models.NewRerankModel(driver, &reranker, api).Rerank("q", []string{"a", "b"})
+					scores, err := models.NewRerankModel(driver, &reranker, api).Rerank(t.Context(), "q", []string{"a", "b"})
 					if err != nil || !reflect.DeepEqual(scores, []float64{0, 0.8}) {
 						t.Fatal(scores, err)
 					}
@@ -94,13 +94,13 @@ func TestBaiduOpenAICatalogBoundCapabilitiesHTTP(t *testing.T) {
 				chatName := "deepseek-v3.2"
 				chat := models.NewChatModel(driver, &chatName, api)
 				messages := []models.Message{{Role: "user", Content: "q"}}
-				if _, err := chat.ChatWithMessages(messages, nil, nil); err != nil {
+				if _, err := chat.ChatWithMessages(t.Context(), messages, nil, nil); err != nil {
 					t.Fatal(err)
 				}
-				if err := chat.ChatStreamlyWithSender(messages, nil, nil, func(*string, *string) error { return nil }); err != nil {
+				if err := chat.ChatStreamlyWithSender(t.Context(), messages, nil, nil, func(*string, *string) error { return nil }); err != nil {
 					t.Fatal(err)
 				}
-				if err := driver.CheckConnection(api); err != nil {
+				if err := driver.CheckConnection(t.Context(), api); err != nil {
 					t.Fatal(err)
 				}
 				expectedCalls := int32(4)

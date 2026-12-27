@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"strings"
@@ -8,7 +9,9 @@ import (
 	"multirag/internal/common"
 )
 
-func (o *OpenRouterModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+func (o *OpenRouterModel) AudioSpeech(ctx context.Context, name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
+	api = api.withContext(ctx)
+
 	body, format, err := speechInput(name, text, config)
 	if err != nil {
 		return nil, err
@@ -21,7 +24,7 @@ func (o *OpenRouterModel) AudioSpeech(name *string, text string, api *APIConfig,
 	if config != nil && config.Voice != "" {
 		body["voice"] = config.Voice
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(o.httpClient, o.BaseURL, o.URLSuffix.TTS, local, body, "")
 	if err != nil {
@@ -40,7 +43,9 @@ func (o *OpenRouterModel) AudioSpeech(name *string, text string, api *APIConfig,
 
 var _ TTSDriver = (*OpenRouterModel)(nil)
 
-func (o *OpenRouterModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+func (o *OpenRouterModel) TranscribeAudio(ctx context.Context, name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
+	api = api.withContext(ctx)
+
 	if name == nil || strings.TrimSpace(*name) == "" {
 		return nil, fmt.Errorf("ASR model required")
 	}
@@ -85,7 +90,7 @@ func (o *OpenRouterModel) TranscribeAudio(name *string, audio []byte, api *APICo
 	}
 	body["model"] = *name
 	body["input_audio"] = map[string]any{"data": base64.StdEncoding.EncodeToString(audio), "format": format}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	resp, err := mediaJSONRequest(o.httpClient, o.BaseURL, o.URLSuffix.ASR, local, body, "")
 	if err != nil {

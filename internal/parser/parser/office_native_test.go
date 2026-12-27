@@ -28,7 +28,7 @@ func TestOfficeNativeExtraction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		parsed := p.ParseWithResult(name, data)
+		parsed := p.ParseWithResult(t.Context(), name, data)
 		if parsed.Err != nil || parsed.Office == nil {
 			t.Errorf("%s extraction failed: %v", name, parsed.Err)
 			continue

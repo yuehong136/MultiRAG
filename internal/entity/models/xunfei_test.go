@@ -44,11 +44,11 @@ func TestXunFeiAliasesBundleAndThinkingHTTP(t *testing.T) {
 			key := `{"spark_api_password":" password ","spark_app_id":"app","spark_api_secret":"secret"}`
 			api := &APIConfig{APIKey: &key}
 			config := &ChatConfig{Thinking: anthropicTestPtr(false)}
-			response, err := d.ChatWithMessages(name, []Message{{Role: "user", Content: "q"}}, api, config, nil)
+			response, err := d.ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: "q"}}, api, config, nil)
 			if err != nil || response == nil || *response.Answer != "answer" {
 				t.Fatal(response, err)
 			}
-			if err := d.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: "q"}}, api, config, nil, func(*string, *string) error { return nil }); err != nil {
+			if err := d.ChatStreamlyWithSender(t.Context(), name, []Message{{Role: "user", Content: "q"}}, api, config, nil, func(*string, *string) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 			if calls != 2 || api.Context != nil || !strings.Contains(*api.APIKey, "spark_app_id") || d.URLSuffix.Chat != "v2/chat/completions" {
@@ -71,16 +71,16 @@ func TestXunFeiCheckConnectionAndStaticDiscovery(t *testing.T) {
 	}))
 	defer fixture.Close()
 	d := NewXunFeiModel(map[string]string{"default": fixture.URL}, URLSuffix{Chat: "v2/chat/completions"})
-	names, err := discoveredModelNames(d.ListModels(nil))
+	names, err := discoveredModelNames(d.ListModels(t.Context(), nil))
 	if err != nil || !reflect.DeepEqual(names, []string{"spark-x"}) || calls != 0 {
 		t.Fatal(names, err, calls)
 	}
-	if err := d.CheckConnection(&APIConfig{APIKey: stringPtr("key")}); err != nil || calls != 1 {
+	if err := d.CheckConnection(t.Context(), &APIConfig{APIKey: stringPtr("key")}); err != nil || calls != 1 {
 		t.Fatal(err, calls)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if names, err := discoveredModelNames(d.ListModels(&APIConfig{Context: ctx})); !errors.Is(err, context.Canceled) || names != nil {
+	if names, err := discoveredModelNames(d.ListModels(ctx, &APIConfig{Context: ctx})); !errors.Is(err, context.Canceled) || names != nil {
 		t.Fatal(names, err)
 	}
 }
@@ -91,10 +91,10 @@ func TestXunFeiRejectsInvalidCredentialsAndProviderCode(t *testing.T) {
 	d.httpClient.Transport = lmStudioTransportFunc(func(r *http.Request) (*http.Response, error) { calls++; return nil, errors.New("unexpected request") })
 	for _, key := range []string{"", " ", "{bad", `{}`, `{"spark_api_password":null}`, `{"spark_api_password":42}`, `{"spark_api_password":" "}`} {
 		api := &APIConfig{APIKey: &key}
-		if response, err := d.ChatWithMessages("spark-x", []Message{{Role: "user", Content: "q"}}, api, nil, nil); err == nil || response != nil || strings.Contains(err.Error(), key) && key != "" && key != " " {
+		if response, err := d.ChatWithMessages(t.Context(), "spark-x", []Message{{Role: "user", Content: "q"}}, api, nil, nil); err == nil || response != nil || strings.Contains(err.Error(), key) && key != "" && key != " " {
 			t.Fatal(response, err)
 		}
-		if err := d.CheckConnection(api); err == nil {
+		if err := d.CheckConnection(t.Context(), api); err == nil {
 			t.Fatal("invalid key accepted")
 		}
 	}
@@ -113,11 +113,11 @@ func TestXunFeiRejectsInvalidCredentialsAndProviderCode(t *testing.T) {
 		}))
 		d := NewXunFeiModel(map[string]string{"default": fixture.URL}, URLSuffix{Chat: "chat"})
 		api := &APIConfig{APIKey: stringPtr("key")}
-		if result, err := d.ChatWithMessages("spark-x", []Message{{Role: "user", Content: "q"}}, api, nil, nil); err == nil || result != nil {
+		if result, err := d.ChatWithMessages(t.Context(), "spark-x", []Message{{Role: "user", Content: "q"}}, api, nil, nil); err == nil || result != nil {
 			t.Fatal(result, err)
 		}
 		done := 0
-		if err := d.ChatStreamlyWithSender("spark-x", []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(c, r *string) error {
+		if err := d.ChatStreamlyWithSender(t.Context(), "spark-x", []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(c, r *string) error {
 			if c != nil && *c == "[DONE]" {
 				done++
 			}
@@ -127,10 +127,10 @@ func TestXunFeiRejectsInvalidCredentialsAndProviderCode(t *testing.T) {
 		}
 		fixture.Close()
 	}
-	if _, err := d.Embed(nil, nil, nil, nil, nil); err == nil {
+	if _, err := d.Embed(t.Context(), nil, nil, nil, nil, nil); err == nil {
 		t.Fatal("unsupported embedding")
 	}
-	if _, err := d.Balance(nil); err == nil {
+	if _, err := d.Balance(t.Context(), nil); err == nil {
 		t.Fatal("unsupported balance")
 	}
 	if _, ok := any(d).(TTSDriver); ok {

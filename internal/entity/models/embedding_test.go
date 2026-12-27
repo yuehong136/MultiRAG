@@ -50,23 +50,23 @@ func TestSiliconFlowBoundEmbeddingsBatchOrderAndRerank(t *testing.T) {
 	key, name, region := "key", "Qwen/model", "fixture"
 	config := &APIConfig{APIKey: &key, Region: &region}
 	model := NewEmbeddingModel(driver, &name, config)
-	vectors, err := embeddingVectorsForTest(model.Embed(make([]string, 33)))
+	vectors, err := embeddingVectorsForTest(model.Embed(t.Context(), make([]string, 33)))
 	if err != nil || len(vectors) != 33 || !reflect.DeepEqual(vectors[0], []float64{1, 2}) || !reflect.DeepEqual(batches, []int{32, 1}) {
 		t.Fatalf("vectors=%v batches=%v error=%v", vectors, batches, err)
 	}
-	query, err := embeddingVectorsForTest(model.Embed([]string{"question"}))
+	query, err := embeddingVectorsForTest(model.Embed(t.Context(), []string{"question"}))
 	if err != nil || !reflect.DeepEqual(query, [][]float64{{1, 2}}) {
 		t.Fatalf("query=%v error=%v", query, err)
 	}
 	rerank := NewRerankModel(driver, &name, config)
-	scores, err := rerank.Rerank("q", []string{"first", "second"})
+	scores, err := rerank.Rerank(t.Context(), "q", []string{"first", "second"})
 	if err != nil || !reflect.DeepEqual(scores, []float64{0.1, 0.9}) {
 		t.Fatalf("scores=%v error=%v", scores, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	config.Context = ctx
-	if _, err := embeddingVectorsForTest(model.Embed([]string{"q"})); !errors.Is(err, context.Canceled) {
+	if _, err := embeddingVectorsForTest(model.Embed(ctx, []string{"q"})); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel error=%v", err)
 	}
 }
@@ -92,9 +92,9 @@ func TestSiliconFlowMalformedEmbeddingAndRerank(t *testing.T) {
 			config := &APIConfig{APIKey: &key}
 			var err error
 			if test.path == "embeddings" {
-				_, err = embeddingVectorsForTest(driver.Embed(&name, []string{"q"}, config, nil, nil))
+				_, err = embeddingVectorsForTest(driver.Embed(t.Context(), &name, []string{"q"}, config, nil, nil))
 			} else {
-				_, err = NewRerankModel(driver, &name, config).Rerank("q", []string{"doc"})
+				_, err = NewRerankModel(driver, &name, config).Rerank(t.Context(), "q", []string{"doc"})
 			}
 			if err == nil {
 				t.Fatal("malformed response accepted")
@@ -123,7 +123,7 @@ func TestBoundChatPreservesHistoryAndGenerationConfig(t *testing.T) {
 	key, name, thinking := "key", "doubao", true
 	model := NewChatModel(driver, &name, &APIConfig{APIKey: &key})
 	model.ModelConfig.Thinking = &thinking
-	answer, err := model.Chat("system", []map[string]string{{"role": "user", "content": "user"}, {"role": "assistant", "content": "assistant"}, {"role": "user", "content": "question"}}, map[string]interface{}{"max_tokens": float64(42), "thinking": false})
+	answer, err := model.Chat(t.Context(), "system", []map[string]string{{"role": "user", "content": "user"}, {"role": "assistant", "content": "assistant"}, {"role": "user", "content": "question"}}, map[string]interface{}{"max_tokens": float64(42), "thinking": false})
 	if err != nil || answer != "answer" {
 		t.Fatalf("answer=%q error=%v", answer, err)
 	}
@@ -143,9 +143,9 @@ func TestSiliconFlowRejectsDuplicateIndexesAndDimensions(t *testing.T) {
 			config := &APIConfig{APIKey: &key}
 			var err error
 			if test.path == "embeddings" {
-				_, err = embeddingVectorsForTest(driver.Embed(&name, []string{"a", "b"}, config, nil, nil))
+				_, err = embeddingVectorsForTest(driver.Embed(t.Context(), &name, []string{"a", "b"}, config, nil, nil))
 			} else {
-				_, err = NewRerankModel(driver, &name, config).Rerank("q", []string{"a", "b"})
+				_, err = NewRerankModel(driver, &name, config).Rerank(t.Context(), "q", []string{"a", "b"})
 			}
 			if err == nil {
 				t.Fatal("ambiguous provider results accepted")

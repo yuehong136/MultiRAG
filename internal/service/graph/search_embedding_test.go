@@ -30,9 +30,9 @@ type kgObservedHTTPEmbedding struct {
 	context   context.Context
 }
 
-func (d *kgObservedHTTPEmbedding) Embed(name *string, texts []string, api *models.APIConfig, cfg *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
+func (d *kgObservedHTTPEmbedding) Embed(ctx context.Context, name *string, texts []string, api *models.APIConfig, cfg *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	d.query, d.dimension, d.context = cfg.Query, cfg.Dimension, api.Context
-	return d.ModelDriver.Embed(name, texts, api, cfg, nil)
+	return d.ModelDriver.Embed(ctx, name, texts, api, cfg, nil)
 }
 
 func kgRecordEmbeddingInput(t *testing.T, journal *testsupport.CaseJournal, endpoint, modelName, question string, dimension int) {

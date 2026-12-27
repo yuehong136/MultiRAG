@@ -642,7 +642,7 @@ func (c *testIndex) IncrementChunkNum(docID, kbID string, n, tokens int, duratio
 
 type fixtureEmbedder struct{ models.ModelDriver }
 
-func (fixtureEmbedder) Embed(_ *string, texts []string, _ *models.APIConfig, _ *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
+func (fixtureEmbedder) Embed(ctx context.Context, _ *string, texts []string, _ *models.APIConfig, _ *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	rows := make([]models.EmbeddingData, len(texts))
 	for i := range rows {
 		rows[i] = models.EmbeddingData{Index: i, Embedding: []float64{1, .5}, TokenCount: 7}

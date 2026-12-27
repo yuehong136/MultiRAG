@@ -42,7 +42,7 @@ func testProviderBalanceInstances(t *testing.T, providerName, suffix, body strin
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := driver.Balance(api)
+			got, err := driver.Balance(t.Context(), api)
 			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Fatal(got, err)
 			}

@@ -425,7 +425,7 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 		if err != nil || bound.APIConfig.RegisteredModelID != multiID {
 			t.Fatal("embedding registry identity", err)
 		}
-		if data, err := bound.Embed([]string{"test"}); err != nil || len(data) != 1 || len(data[0].Embedding) != 2 {
+		if data, err := bound.Embed(t.Context(), []string{"test"}); err != nil || len(data) != 1 || len(data[0].Embedding) != 2 {
 			t.Fatal("registered embedding", err)
 		}
 		if err := db.Model(&entity.Tenant{}).Where("id=?", "owner").Updates(map[string]any{"llm_id": "stale", "embd_id": "stale"}).Error; err != nil {

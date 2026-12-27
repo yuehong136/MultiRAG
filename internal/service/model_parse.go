@@ -12,11 +12,11 @@ import (
 
 const documentParseType = entity.ModelTypeDocumentParse
 
-func (m *ModelProviderService) ParseFile(provider, instance, name, user string, content []byte, documentURL string, api *models.APIConfig) (*models.ParseTask, common.ErrorCode, error) {
+func (m *ModelProviderService) ParseFile(ctx context.Context, provider, instance, name, user string, content []byte, documentURL string, api *models.APIConfig) (*models.ParseTask, common.ErrorCode, error) {
 	if err := models.ValidateParseInput(content, documentURL); err != nil {
 		return nil, common.CodeBadRequest, err
 	}
-	driver, resolved, cancel, code, err := m.mediaModel(provider, instance, name, user, documentParseType, api)
+	driver, resolved, cancel, code, err := m.mediaModel(ctx, provider, instance, name, user, documentParseType, api)
 	if err != nil {
 		return nil, code, err
 	}
@@ -28,7 +28,7 @@ func (m *ModelProviderService) ParseFile(provider, instance, name, user string, 
 	if !ok {
 		return nil, common.CodeNotImplemented, fmt.Errorf("%w: file parse", models.ErrUnsupportedCapability)
 	}
-	result, err := parser.ParseFile(&name, content, documentURL, resolved, nil)
+	result, err := parser.ParseFile(mediaContext(resolved), &name, content, documentURL, resolved, nil)
 	if err == nil {
 		err = mediaContext(resolved).Err()
 	}
@@ -42,14 +42,14 @@ func (m *ModelProviderService) ParseFile(provider, instance, name, user string, 
 	return result, common.CodeSuccess, nil
 }
 
-func (m *ModelProviderService) userTaskReader(provider, instance, user string, api *models.APIConfig) (models.TaskReader, *models.APIConfig, common.ErrorCode, error) {
+func (m *ModelProviderService) userTaskReader(ctx context.Context, provider, instance, user string, api *models.APIConfig) (models.TaskReader, *models.APIConfig, common.ErrorCode, error) {
 	if strings.TrimSpace(provider) == "" || strings.TrimSpace(instance) == "" || strings.Contains(provider+instance, "@") {
 		return nil, nil, common.CodeBadRequest, fmt.Errorf("invalid provider instance")
 	}
 	if m.providerManager == nil {
 		return nil, nil, common.CodeServerError, fmt.Errorf("model providers are not initialized")
 	}
-	tenants, err := m.userTenantDAO.GetByUserIDAndRole(user, "owner")
+	tenants, err := m.userTenantDAO.GetByUserIDAndRoleWithContext(ctx, user, "owner")
 	if err != nil {
 		return nil, nil, common.CodeServerError, err
 	}
@@ -72,18 +72,18 @@ func (m *ModelProviderService) userTaskReader(provider, instance, user string, a
 	if !ok {
 		return nil, nil, common.CodeNotImplemented, fmt.Errorf("%w: tasks", models.ErrUnsupportedCapability)
 	}
-	resolved.Context = mediaContext(api)
+	resolved.Context = ctx
 	return reader, resolved, common.CodeSuccess, nil
 }
 
-func (m *ModelProviderService) ListProviderTasks(provider, instance, user string, api *models.APIConfig) ([]models.ParseTask, common.ErrorCode, error) {
-	ctx, cancel := context.WithTimeout(mediaContext(api), 120*time.Second)
+func (m *ModelProviderService) ListProviderTasks(parent context.Context, provider, instance, user string, api *models.APIConfig) ([]models.ParseTask, common.ErrorCode, error) {
+	ctx, cancel := context.WithTimeout(parent, 120*time.Second)
 	defer cancel()
-	reader, resolved, code, err := m.userTaskReader(provider, instance, user, &models.APIConfig{Context: ctx})
+	reader, resolved, code, err := m.userTaskReader(ctx, provider, instance, user, &models.APIConfig{Context: ctx})
 	if err != nil {
 		return nil, code, err
 	}
-	result, err := reader.ListTasks(resolved)
+	result, err := reader.ListTasks(ctx, resolved)
 	if err == nil {
 		err = ctx.Err()
 	}
@@ -102,17 +102,17 @@ func (m *ModelProviderService) ListProviderTasks(provider, instance, user string
 	return result, common.CodeSuccess, nil
 }
 
-func (m *ModelProviderService) ShowProviderTask(provider, instance, id, user string, api *models.APIConfig) (*models.ParseTask, common.ErrorCode, error) {
+func (m *ModelProviderService) ShowProviderTask(parent context.Context, provider, instance, id, user string, api *models.APIConfig) (*models.ParseTask, common.ErrorCode, error) {
 	if err := models.ValidateTaskID(id); err != nil {
 		return nil, common.CodeBadRequest, err
 	}
-	ctx, cancel := context.WithTimeout(mediaContext(api), 120*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 120*time.Second)
 	defer cancel()
-	reader, resolved, code, err := m.userTaskReader(provider, instance, user, &models.APIConfig{Context: ctx})
+	reader, resolved, code, err := m.userTaskReader(ctx, provider, instance, user, &models.APIConfig{Context: ctx})
 	if err != nil {
 		return nil, code, err
 	}
-	result, err := reader.ShowTask(id, resolved)
+	result, err := reader.ShowTask(ctx, id, resolved)
 	if err == nil {
 		err = ctx.Err()
 	}

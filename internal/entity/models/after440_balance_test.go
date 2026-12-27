@@ -31,7 +31,7 @@ func TestNovitaBalanceNativeScaleAndRawFailures(t *testing.T) {
 			}))
 			defer srv.Close()
 			d := NewNovitaModel(map[string]string{"default": "http://invalid.invalid", "custom": srv.URL}, URLSuffix{Balance: "custom/balance"})
-			result, err := d.Balance(&APIConfig{APIKey: stringPtr("key"), Region: stringPtr("custom")})
+			result, err := d.Balance(t.Context(), &APIConfig{APIKey: stringPtr("key"), Region: stringPtr("custom")})
 			if test.valid {
 				if err != nil || result["balance"] != test.want || result["currency"] != "USD" {
 					t.Fatal(result, err)
@@ -49,7 +49,7 @@ func TestMoonshotStrictGETResponses(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 			defer srv.Close()
 			m := NewMoonshotModel(map[string]string{"default": srv.URL}, URLSuffix{Models: "models"})
-			if result, err := discoveredModelNames(m.ListModels(&APIConfig{APIKey: stringPtr("key")})); err == nil || result != nil {
+			if result, err := discoveredModelNames(m.ListModels(t.Context(), &APIConfig{APIKey: stringPtr("key")})); err == nil || result != nil {
 				t.Fatal(result, err)
 			}
 		})
@@ -66,10 +66,10 @@ func TestMoonshotStrictGETResponses(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := NewMoonshotModel(map[string]string{"default": srv.URL}, URLSuffix{Models: "models", Balance: "balance"})
-	if result, err := discoveredModelNames(m.ListModels(&APIConfig{APIKey: stringPtr("key"), Region: stringPtr("")})); err != nil || result == nil || len(result) != 0 {
+	if result, err := discoveredModelNames(m.ListModels(t.Context(), &APIConfig{APIKey: stringPtr("key"), Region: stringPtr("")})); err != nil || result == nil || len(result) != 0 {
 		t.Fatal(result, err)
 	}
-	if result, err := m.Balance(&APIConfig{APIKey: stringPtr("key")}); err != nil || result["balance"] != float64(0) {
+	if result, err := m.Balance(t.Context(), &APIConfig{APIKey: stringPtr("key")}); err != nil || result["balance"] != float64(0) {
 		t.Fatal(result, err)
 	}
 	if m.httpClient.Timeout != 0 {
@@ -91,11 +91,11 @@ func TestAfter440BalanceAndDiscoveryGETCancellation(t *testing.T) {
 				var err error
 				switch kind {
 				case "novita-balance":
-					_, err = NewNovitaModel(map[string]string{"default": srv.URL}, URLSuffix{Balance: "balance"}).Balance(api)
+					_, err = NewNovitaModel(map[string]string{"default": srv.URL}, URLSuffix{Balance: "balance"}).Balance(ctx, api)
 				case "moonshot-balance":
-					_, err = NewMoonshotModel(map[string]string{"default": srv.URL}, URLSuffix{Balance: "balance"}).Balance(api)
+					_, err = NewMoonshotModel(map[string]string{"default": srv.URL}, URLSuffix{Balance: "balance"}).Balance(ctx, api)
 				case "moonshot-models":
-					_, err = NewMoonshotModel(map[string]string{"default": srv.URL}, URLSuffix{Models: "models"}).ListModels(api)
+					_, err = NewMoonshotModel(map[string]string{"default": srv.URL}, URLSuffix{Models: "models"}).ListModels(ctx, api)
 				}
 				done <- err
 			}()
@@ -137,7 +137,7 @@ func TestMoonshotActiveAndStalledStreamLifecycle(t *testing.T) {
 			defer srv.Close()
 			m := NewMoonshotModel(map[string]string{"default": srv.URL}, URLSuffix{Chat: "chat"})
 			m.streamIdleTimeout = 50 * time.Millisecond
-			err := m.ChatStreamlyWithSender("kimi", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(*string, *string) error { return nil })
+			err := m.ChatStreamlyWithSender(t.Context(), "kimi", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil, func(*string, *string) error { return nil })
 			if active && err != nil || !active && !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal(err)
 			}

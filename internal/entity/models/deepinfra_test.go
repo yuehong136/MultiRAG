@@ -47,17 +47,17 @@ func TestDeepInfraDiscoveryAndBalanceHTTP(t *testing.T) {
 			var err error
 			if test.path == "models/list" {
 				var names []string
-				names, err = discoveredModelNames(d.ListModels(api))
+				names, err = discoveredModelNames(d.ListModels(t.Context(), api))
 				if test.valid && names == nil || !test.valid && names != nil {
 					t.Fatal(names, err)
 				}
 			} else {
 				var balance map[string]any
-				balance, err = d.Balance(api)
+				balance, err = d.Balance(t.Context(), api)
 				if test.valid && (balance == nil || balance["currency"] != "USD") || !test.valid && balance != nil {
 					t.Fatal(balance, err)
 				}
-				if err := d.CheckConnection(api); (err == nil) != test.valid || calls != 2 {
+				if err := d.CheckConnection(t.Context(), api); (err == nil) != test.valid || calls != 2 {
 					t.Fatal("connection must check authenticated balance", err, calls)
 				}
 			}
@@ -146,27 +146,27 @@ func TestDeepInfraMediaHTTP(t *testing.T) {
 	defer fixture.Close()
 	d := NewDeepInfraModel(map[string]string{"default": fixture.URL}, URLSuffix{ASR: "v1/audio/transcriptions", TTS: "v1/text-to-speech"})
 	api := &APIConfig{APIKey: stringPtr("key")}
-	result, err := d.TranscribeAudio(stringPtr("asr"), audio, api, &ASRConfig{Format: "mp3", Language: []string{"en"}, Prompt: "context", Params: map[string]any{"temperature": 0}}, nil)
+	result, err := d.TranscribeAudio(t.Context(), stringPtr("asr"), audio, api, &ASRConfig{Format: "mp3", Language: []string{"en"}, Prompt: "context", Params: map[string]any{"temperature": 0}}, nil)
 	if err != nil || result == nil || *result.Text != "transcription" {
 		t.Fatal(result, err)
 	}
 	config := &TTSConfig{Voice: "voice_id", Format: "wav", Params: map[string]any{"speed": 0, "voice_id": "ignored"}}
-	speech, err := d.AudioSpeech(stringPtr("tts"), "hello", api, config, nil)
+	speech, err := d.AudioSpeech(t.Context(), stringPtr("tts"), "hello", api, config, nil)
 	if err != nil || speech == nil || !reflect.DeepEqual(speech.Audio, audio) || speech.Format != "wav" {
 		t.Fatal(speech, err)
 	}
 	var output []byte
-	err = d.AudioSpeechWithSender(stringPtr("tts"), "hello", api, config, nil, func(chunk *TTSResponse) error { output = append(output, chunk.Audio...); return nil })
+	err = d.AudioSpeechWithSender(t.Context(), stringPtr("tts"), "hello", api, config, nil, func(chunk *TTSResponse) error { output = append(output, chunk.Audio...); return nil })
 	if err != nil || !reflect.DeepEqual(output, audio) {
 		t.Fatal(output, err)
 	}
 	marker := errors.New("sender failed")
-	if err := d.AudioSpeechWithSender(stringPtr("tts"), "hello", api, config, nil, func(*TTSResponse) error { return marker }); !errors.Is(err, marker) {
+	if err := d.AudioSpeechWithSender(t.Context(), stringPtr("tts"), "hello", api, config, nil, func(*TTSResponse) error { return marker }); !errors.Is(err, marker) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if result, err := d.AudioSpeech(stringPtr("tts"), "hello", &APIConfig{APIKey: stringPtr("key"), Context: ctx}, config, nil); !errors.Is(err, context.Canceled) || result != nil {
+	if result, err := d.AudioSpeech(ctx, stringPtr("tts"), "hello", &APIConfig{APIKey: stringPtr("key"), Context: ctx}, config, nil); !errors.Is(err, context.Canceled) || result != nil {
 		t.Fatal(result, err)
 	}
 }
@@ -188,11 +188,11 @@ func TestDeepInfraMediaRejectsFailuresHTTP(t *testing.T) {
 			d := NewDeepInfraModel(map[string]string{"default": fixture.URL}, URLSuffix{TTS: "tts"})
 			api := &APIConfig{APIKey: stringPtr("key")}
 			config := &TTSConfig{Voice: "voice", Format: "wav"}
-			result, err := d.AudioSpeech(stringPtr("tts"), "hello", api, config, nil)
+			result, err := d.AudioSpeech(t.Context(), stringPtr("tts"), "hello", api, config, nil)
 			if err == nil || result != nil || strings.Contains(err.Error(), "private-body") {
 				t.Fatal(result, err)
 			}
-			if err := d.AudioSpeechWithSender(stringPtr("tts"), "hello", api, config, nil, func(*TTSResponse) error { return nil }); err == nil {
+			if err := d.AudioSpeechWithSender(t.Context(), stringPtr("tts"), "hello", api, config, nil, func(*TTSResponse) error { return nil }); err == nil {
 				t.Fatal("bad stream succeeded")
 			}
 		})
@@ -200,7 +200,7 @@ func TestDeepInfraMediaRejectsFailuresHTTP(t *testing.T) {
 	for _, body := range []string{`{}`, `{"text":null}`, `{"error":"private-body"}`, `{"text":"ok","code":1}`, `{"text":42}`, `{"text":"ok"} {}`} {
 		fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 		d := NewDeepInfraModel(map[string]string{"default": fixture.URL}, URLSuffix{ASR: "asr"})
-		result, err := d.TranscribeAudio(stringPtr("asr"), []byte{1}, &APIConfig{APIKey: stringPtr("key")}, nil, nil)
+		result, err := d.TranscribeAudio(t.Context(), stringPtr("asr"), []byte{1}, &APIConfig{APIKey: stringPtr("key")}, nil, nil)
 		fixture.Close()
 		if err == nil || result != nil || strings.Contains(err.Error(), "private-body") {
 			t.Fatal(result, err)
@@ -213,14 +213,14 @@ func TestDeepInfraMediaPreflight(t *testing.T) {
 	calls := 0
 	d.httpClient.Transport = lmStudioTransportFunc(func(r *http.Request) (*http.Response, error) { calls++; return nil, errors.New("unexpected request") })
 	for _, config := range []*TTSConfig{nil, {}, {Voice: "../voice"}, {Voice: "voice", Params: map[string]any{"voice_id": 42}}, {Voice: "voice", Params: map[string]any{"output_format": "unknown"}}, {Voice: "voice", Params: map[string]any{"model": "wrong"}}} {
-		if result, err := d.AudioSpeech(stringPtr("tts"), "hello", &APIConfig{APIKey: stringPtr("key")}, config, nil); err == nil || result != nil {
+		if result, err := d.AudioSpeech(t.Context(), stringPtr("tts"), "hello", &APIConfig{APIKey: stringPtr("key")}, config, nil); err == nil || result != nil {
 			t.Fatal(result, err)
 		}
 	}
-	if err := d.AudioSpeechWithSender(stringPtr("tts"), "hello", nil, nil, nil, nil); err == nil {
+	if err := d.AudioSpeechWithSender(t.Context(), stringPtr("tts"), "hello", nil, nil, nil, nil); err == nil {
 		t.Fatal("missing sender")
 	}
-	if result, err := d.TranscribeAudio(stringPtr("asr"), nil, nil, nil, nil); err == nil || result != nil {
+	if result, err := d.TranscribeAudio(t.Context(), stringPtr("asr"), nil, nil, nil, nil); err == nil || result != nil {
 		t.Fatal(result, err)
 	}
 	if calls != 0 {
@@ -246,14 +246,14 @@ func TestDeepInfraEmbeddingMinimumDimension(t *testing.T) {
 	d := NewDeepInfraModel(map[string]string{"default": fixture.URL}, URLSuffix{Embedding: "embeddings"})
 	api := &APIConfig{APIKey: stringPtr("key")}
 	for _, size := range []int{-1, 1, 31} {
-		if result, err := d.Embed(stringPtr("model"), []string{"q"}, api, &EmbeddingConfig{Dimension: size}, nil); err == nil || result != nil {
+		if result, err := d.Embed(t.Context(), stringPtr("model"), []string{"q"}, api, &EmbeddingConfig{Dimension: size}, nil); err == nil || result != nil {
 			t.Fatal(result, err)
 		}
 	}
 	if calls != 0 {
 		t.Fatal("invalid dimensions made HTTP request")
 	}
-	if result, err := d.Embed(stringPtr("model"), []string{"q"}, api, &EmbeddingConfig{Dimension: 32}, nil); err != nil || len(result) != 1 || len(result[0].Embedding) != 32 || dimension != 32 || calls != 1 {
+	if result, err := d.Embed(t.Context(), stringPtr("model"), []string{"q"}, api, &EmbeddingConfig{Dimension: 32}, nil); err != nil || len(result) != 1 || len(result[0].Embedding) != 32 || dimension != 32 || calls != 1 {
 		t.Fatal(result, err, dimension, calls)
 	}
 }

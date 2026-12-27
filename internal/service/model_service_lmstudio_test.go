@@ -79,12 +79,12 @@ func TestLMStudioConfiguredInstanceHTTPIsolation(t *testing.T) {
 			bound := models.NewChatModel(driver, &test.name, api)
 			bound.ModelConfig.Thinking = &off
 			history := []models.Message{{Role: "system", Content: "rules"}, {Role: "assistant", Content: "previous"}, {Role: "user", Content: "q"}}
-			response, err := bound.ChatWithMessages(history, nil, nil)
+			response, err := bound.ChatWithMessages(t.Context(), history, nil, nil)
 			if err != nil || response == nil || *response.Answer != test.name || *response.ReasoningContent != "reason" {
 				t.Fatal(response, err)
 			}
 			var frames []string
-			err = bound.ChatStreamlyWithSender(history, nil, nil, func(c, r *string) error {
+			err = bound.ChatStreamlyWithSender(t.Context(), history, nil, nil, func(c, r *string) error {
 				if r != nil {
 					frames = append(frames, *r)
 				}
@@ -96,7 +96,7 @@ func TestLMStudioConfiguredInstanceHTTPIsolation(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(frames, []string{"reason", test.name, "[DONE]"}) {
 				t.Fatal(frames, err)
 			}
-			names, err := driver.ListModels(api)
+			names, err := driver.ListModels(t.Context(), api)
 			if err != nil || (len(names) != 1 || names[0].Name != test.name) || calls.Load() != 3 {
 				t.Fatal(names, err, calls.Load())
 			}

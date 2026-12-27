@@ -62,54 +62,54 @@ func TestGiteeParseTaskContract(t *testing.T) {
 		content []byte
 		url     string
 	}{{[]byte("document bytes"), ""}, {nil, "https://files.invalid/doc.pdf"}} {
-		r, err := driver.ParseFile(&model, input.content, input.url, api, nil)
+		r, err := driver.ParseFile(t.Context(), &model, input.content, input.url, api, nil)
 		if err != nil || r.TaskID != "job-1" || r.Status != "pending" || len(r.Segments) != 0 {
 			t.Fatal(r, err)
 		}
 	}
-	if tasks, err := driver.ListTasks(api); err != nil || len(tasks) != 1 || tasks[0].TaskID != listID || tasks[0].Status != status || tasks[0].Segments != nil {
+	if tasks, err := driver.ListTasks(t.Context(), api); err != nil || len(tasks) != 1 || tasks[0].TaskID != listID || tasks[0].Status != status || tasks[0].Segments != nil {
 		t.Fatal("task list must contain only summaries", err)
 	}
 	listID = key
-	if _, err := driver.ListTasks(api); err == nil || strings.Contains(err.Error(), key) {
+	if _, err := driver.ListTasks(t.Context(), api); err == nil || strings.Contains(err.Error(), key) {
 		t.Fatal("accepted or exposed a reflected provider credential")
 	}
 	listID = "job-1"
-	if r, err := driver.ShowTask("job-1", api); err != nil || r.Status != "pending" {
+	if r, err := driver.ShowTask(t.Context(), "job-1", api); err != nil || r.Status != "pending" {
 		t.Fatal(r, err)
 	}
 	status = "success"
-	if r, err := driver.ShowTask("job-1", api); err != nil || len(r.Segments) != 2 {
+	if r, err := driver.ShowTask(t.Context(), "job-1", api); err != nil || len(r.Segments) != 2 {
 		t.Fatal(r, err)
 	}
 	for _, bad := range []string{`{}`, `{"status":"pending"}`, `{"task_id":"job-1"}`, `{"task_id":"job-1","status":"failed"}`, `{"task_id":"job-1","status":"unknown"}`, `{"error":"private-provider-body"}`} {
 		submit = bad
-		if _, err := driver.ParseFile(&model, []byte("document bytes"), "", api, nil); err == nil || strings.Contains(err.Error(), "private-provider-body") {
+		if _, err := driver.ParseFile(t.Context(), &model, []byte("document bytes"), "", api, nil); err == nil || strings.Contains(err.Error(), "private-provider-body") {
 			t.Fatal("bad submit accepted/leaked", err)
 		}
 	}
 	for _, state := range []string{"failed", "cancelled", "unknown"} {
 		status = state
-		if _, err := driver.ShowTask("job-1", api); err == nil {
+		if _, err := driver.ShowTask(t.Context(), "job-1", api); err == nil {
 			t.Fatal("bad task state accepted", state)
 		}
 	}
 	status = "success"
 	for _, bad := range []string{`{}`, `{"segments":[]}`, `{"segments":[{"index":1,"content":"one"},{"index":1,"content":"two"}]}`, `{"segments":[{"index":1,"content":""}]}`, `{"segments":[{"content":"one"}]}`, `{"segments":[{"index":null,"content":"one"}]}`, `{"segments":[{"index":0,"content":null}]}`} {
 		output = bad
-		if _, err := driver.ShowTask("job-1", api); err == nil {
+		if _, err := driver.ShowTask(t.Context(), "job-1", api); err == nil {
 			t.Fatal("invalid result accepted")
 		}
 	}
 	output = `{"segments":[{"index":2,"content":"two"},{"index":0,"content":"zero"},{"index":1,"content":"one"}]}`
-	if result, err := driver.ShowTask("job-1", api); err != nil || len(result.Segments) != 3 || result.Segments[0].Index != 0 || result.Segments[1].Index != 1 || result.Segments[2].Index != 2 {
+	if result, err := driver.ShowTask(t.Context(), "job-1", api); err != nil || len(result.Segments) != 3 || result.Segments[0].Index != 0 || result.Segments[1].Index != 1 || result.Segments[2].Index != 2 {
 		t.Fatal("legal zero or stable segment order lost", result, err)
 	}
 	before := calls
-	if _, err := driver.ShowTask("../secret", api); err == nil {
+	if _, err := driver.ShowTask(t.Context(), "../secret", api); err == nil {
 		t.Fatal("unsafe task ID accepted")
 	}
-	if _, err := driver.ParseFile(&model, []byte("x"), "https://files.invalid/x", api, nil); err == nil {
+	if _, err := driver.ParseFile(t.Context(), &model, []byte("x"), "https://files.invalid/x", api, nil); err == nil {
 		t.Fatal("ambiguous input accepted")
 	}
 	if before != calls {
@@ -117,7 +117,7 @@ func TestGiteeParseTaskContract(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := driver.ListTasks(&APIConfig{APIKey: &key, Context: ctx}); err == nil {
+	if _, err := driver.ListTasks(ctx, &APIConfig{APIKey: &key, Context: ctx}); err == nil {
 		t.Fatal("cancelled request succeeded")
 	}
 }
@@ -134,13 +134,13 @@ func TestGiteeTaskDeadlineAndHTTPFailure(t *testing.T) {
 	}))
 	defer srv.Close()
 	d := NewGiteeModel(map[string]string{"default": srv.URL}, URLSuffix{Tasks: "failed"})
-	if _, err := d.ListTasks(&APIConfig{APIKey: &key}); err == nil || strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "private-body") {
+	if _, err := d.ListTasks(t.Context(), &APIConfig{APIKey: &key}); err == nil || strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "private-body") {
 		t.Fatal("HTTP failure lost/leaked", err)
 	}
 	d.URLSuffix.Tasks = "wait"
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	if _, err := d.ListTasks(&APIConfig{APIKey: &key, Context: ctx}); err == nil {
+	if _, err := d.ListTasks(ctx, &APIConfig{APIKey: &key, Context: ctx}); err == nil {
 		t.Fatal("deadline ignored")
 	}
 }

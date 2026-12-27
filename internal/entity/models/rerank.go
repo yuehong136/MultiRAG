@@ -74,7 +74,7 @@ func rerankHTTP(client *http.Client, urls map[string]string, suffix string, name
 	if suffix == "" {
 		return nil, fmt.Errorf("rerank endpoint is not configured")
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(requestContext(api), api)
 	defer cancel()
 	base, err := resolveModelBaseURL(urls, local.Region)
 	if err != nil {

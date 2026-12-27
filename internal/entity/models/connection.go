@@ -13,7 +13,7 @@ func checkBearerEndpointConnection(
 	apiConfig *APIConfig,
 	providerName string,
 ) error {
-	apiConfig, cancel := modelCallConfig(apiConfig)
+	apiConfig, cancel := modelCallConfig(requestContext(apiConfig), apiConfig)
 	defer cancel()
 	if apiConfig == nil || apiConfig.APIKey == nil || strings.TrimSpace(*apiConfig.APIKey) == "" {
 		return fmt.Errorf("API key is required for %s", providerName)

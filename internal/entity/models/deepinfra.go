@@ -3,6 +3,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -43,15 +44,17 @@ func deepInfraChatBody(name string, messages []Message, config *ChatConfig, stre
 	return body, nil
 }
 
-func (d *DeepInfraModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (d *DeepInfraModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	if len(texts) > 0 && config != nil && config.Dimension > 0 && config.Dimension < 32 {
 		return nil, fmt.Errorf("deepinfra: requested embedding dimension must be at least 32")
 	}
 	return embedHTTPWithConfig(d.httpClient, d.BaseURL, d.URLSuffix.Embedding, name, texts, api, config)
 }
 
-func (d *DeepInfraModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(api)
+func (d *DeepInfraModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	local.APIKey = nil
 	resp, err := d.request(http.MethodGet, d.URLSuffix.Models, local, nil)
@@ -83,8 +86,8 @@ func (d *DeepInfraModel) ListModels(api *APIConfig) ([]ListModelResponse, error)
 	return ParseListModel(api, d.Name(), names, nil)
 }
 
-func (d *DeepInfraModel) Balance(api *APIConfig) (map[string]any, error) {
-	local, cancel := modelCallConfig(api)
+func (d *DeepInfraModel) Balance(ctx context.Context, api *APIConfig) (map[string]any, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := d.request(http.MethodGet, d.URLSuffix.Balance, local, nil)
 	if err != nil {
@@ -115,6 +118,10 @@ func (d *DeepInfraModel) Balance(api *APIConfig) (map[string]any, error) {
 
 // A public model list proves discovery only. Check authenticated account data
 // to validate the configured credential without running paid inference.
-func (d *DeepInfraModel) CheckConnection(api *APIConfig) error { _, err := d.Balance(api); return err }
+func (d *DeepInfraModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+	_, err := d.Balance(ctx, api)
+	return err
+}
 
 var _ ModelDriver = (*DeepInfraModel)(nil)

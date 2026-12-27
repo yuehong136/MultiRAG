@@ -94,7 +94,7 @@ func parsePDFWithOpenDataLoader(ctx context.Context, filename string, data []byt
 	}
 	for _, source := range []any{document["md_content"], payload["md_text"], response} {
 		if md := stringValue(source); strings.TrimSpace(md) != "" {
-			return parseMinerUMarkdownResult(filename, md, parser.OutputFormat, 1)
+			return parseMinerUMarkdownResult(ctx, filename, md, parser.OutputFormat, 1)
 		}
 	}
 	return ParseResult{Err: fmt.Errorf("parser: OpenDataLoader returned no parsed content")}

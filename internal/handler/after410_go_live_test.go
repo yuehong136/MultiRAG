@@ -583,7 +583,7 @@ func TestAfter410GoHTTPCLIAndSQL(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		scores, err := bound.Rerank("query", []string{"one", "two"})
+		scores, err := bound.Rerank(t.Context(), "query", []string{"one", "two"})
 		if err != nil || len(scores) != 2 || scores[0] != 0 || scores[1] != .8 {
 			t.Fatal("input-order score mapping lost", scores, err)
 		}

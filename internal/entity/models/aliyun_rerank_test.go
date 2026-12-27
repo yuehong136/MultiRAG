@@ -41,7 +41,7 @@ func TestAliyunRerankHTTPOrderAndPayload(t *testing.T) {
 	key, name, region := "fixture", "qwen3-rerank", "office"
 	api := &APIConfig{APIKey: &key, Region: &region}
 	bound := NewRerankModel(driver, &name, api)
-	scores, err := bound.Rerank("query", []string{"zero", "one", "two"})
+	scores, err := bound.Rerank(t.Context(), "query", []string{"zero", "one", "two"})
 	if err != nil || !reflect.DeepEqual(scores, []float64{0, 0.2, 0.7}) || calls.Load() != 1 {
 		t.Fatal(scores, err, calls.Load())
 	}
@@ -69,7 +69,7 @@ func TestAliyunRerankInvalidResponsesHTTP(t *testing.T) {
 			defer server.Close()
 			driver := NewAliyunModel(map[string]string{"default": server.URL}, URLSuffix{Rerank: "compatible-api/v1/reranks"})
 			key, name := "fixture", "qwen3-rerank"
-			scores, err := NewRerankModel(driver, &name, &APIConfig{APIKey: &key}).Rerank("q", []string{"one", "two"})
+			scores, err := NewRerankModel(driver, &name, &APIConfig{APIKey: &key}).Rerank(t.Context(), "q", []string{"one", "two"})
 			if err == nil || scores != nil || strings.Contains(err.Error(), "private-body") {
 				t.Fatal("invalid response yielded scores or exposed provider body", scores, err)
 			}
@@ -83,7 +83,7 @@ func TestAliyunRerankEmptyInputAndPreflight(t *testing.T) {
 	defer server.Close()
 	driver := NewAliyunModel(map[string]string{"default": server.URL}, URLSuffix{Rerank: "compatible-api/v1/reranks"})
 	key, name, unknown := "fixture", "qwen3-rerank", "missing"
-	if scores, err := NewRerankModel(driver, nil, nil).Rerank("", nil); err != nil || scores == nil || len(scores) != 0 || calls.Load() != 0 {
+	if scores, err := NewRerankModel(driver, nil, nil).Rerank(t.Context(), "", nil); err != nil || scores == nil || len(scores) != 0 || calls.Load() != 0 {
 		t.Fatal(scores, err, calls.Load())
 	}
 	for _, test := range []struct {
@@ -92,12 +92,12 @@ func TestAliyunRerankEmptyInputAndPreflight(t *testing.T) {
 	}{
 		{nil, &APIConfig{APIKey: &key}}, {stringPtr(" "), &APIConfig{APIKey: &key}}, {&name, nil}, {&name, &APIConfig{}}, {&name, &APIConfig{APIKey: stringPtr(" ")}}, {&name, &APIConfig{APIKey: &key, Region: &unknown}},
 	} {
-		if scores, err := NewRerankModel(driver, test.model, test.api).Rerank("q", []string{"d"}); err == nil || scores != nil {
+		if scores, err := NewRerankModel(driver, test.model, test.api).Rerank(t.Context(), "q", []string{"d"}); err == nil || scores != nil {
 			t.Fatal(scores, err)
 		}
 	}
 	for _, d := range []*AliyunModel{NewAliyunModel(nil, URLSuffix{Rerank: "compatible-api/v1/reranks"}), NewAliyunModel(map[string]string{"default": server.URL}, URLSuffix{})} {
-		if _, err := NewRerankModel(d, &name, &APIConfig{APIKey: &key}).Rerank("q", []string{"d"}); err == nil {
+		if _, err := NewRerankModel(d, &name, &APIConfig{APIKey: &key}).Rerank(t.Context(), "q", []string{"d"}); err == nil {
 			t.Fatal("missing URL/suffix accepted")
 		}
 	}
@@ -135,7 +135,7 @@ func TestAliyunRerankCancelHTTP(t *testing.T) {
 			}
 			driver := NewAliyunModel(map[string]string{"default": server.URL}, URLSuffix{Rerank: "compatible-api/v1/reranks"})
 			key, name := "fixture", "qwen3-rerank"
-			scores, err := NewRerankModel(driver, &name, &APIConfig{APIKey: &key, Context: ctx}).Rerank("q", []string{"d"})
+			scores, err := NewRerankModel(driver, &name, &APIConfig{APIKey: &key, Context: ctx}).Rerank(ctx, "q", []string{"d"})
 			if !errors.Is(err, context.Canceled) || scores != nil {
 				t.Fatal(scores, err)
 			}

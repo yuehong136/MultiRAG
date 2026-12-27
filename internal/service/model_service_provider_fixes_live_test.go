@@ -451,7 +451,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					vectors, err := bound.Embed([]string{"a", "b"})
+					vectors, err := bound.Embed(t.Context(), []string{"a", "b"})
 					if err != nil || len(vectors) != 2 || vectors[0].Embedding[0] != 0 {
 						t.Fatal(vectors, err)
 					}
@@ -467,7 +467,7 @@ func TestProviderFixesHTTPCLIAndSQL(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					scores, err := bound.Rerank("q", []string{"a", "b"})
+					scores, err := bound.Rerank(t.Context(), "q", []string{"a", "b"})
 					if err != nil || len(scores) != 2 || scores[0] != 0 || scores[1] != 2 {
 						t.Fatal("bound index reconstruction", scores, err)
 					}

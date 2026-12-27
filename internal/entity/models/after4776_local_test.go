@@ -46,7 +46,7 @@ func TestAfter4776OllamaNativeEmbedding(t *testing.T) {
 	for i := range texts {
 		texts[i] = "text"
 	}
-	result, err := driver.Embed(&name, texts, nil, &EmbeddingConfig{Dimension: 2, Query: true}, nil)
+	result, err := driver.Embed(t.Context(), &name, texts, nil, &EmbeddingConfig{Dimension: 2, Query: true}, nil)
 	if err != nil || len(result) != 35 || calls.Load() != 2 {
 		t.Fatal(result, err, calls.Load())
 	}
@@ -55,7 +55,7 @@ func TestAfter4776OllamaNativeEmbedding(t *testing.T) {
 			t.Fatal(v)
 		}
 	}
-	if empty, err := driver.Embed(nil, nil, nil, nil, nil); err != nil || empty == nil || len(empty) != 0 {
+	if empty, err := driver.Embed(t.Context(), nil, nil, nil, nil, nil); err != nil || empty == nil || len(empty) != 0 {
 		t.Fatal(empty, err)
 	}
 }
@@ -66,7 +66,7 @@ func TestAfter4776OllamaRawFailures(t *testing.T) {
 			defer server.Close()
 			name := "m"
 			driver := NewOllamaModel(map[string]string{"default": server.URL}, URLSuffix{Embedding: "api/embed"})
-			if value, err := driver.Embed(&name, []string{"x"}, nil, &EmbeddingConfig{Dimension: 2}, nil); err == nil || value != nil || strings.Contains(err.Error(), "private-secret") {
+			if value, err := driver.Embed(t.Context(), &name, []string{"x"}, nil, &EmbeddingConfig{Dimension: 2}, nil); err == nil || value != nil || strings.Contains(err.Error(), "private-secret") {
 				t.Fatal(value, err)
 			}
 		})
@@ -74,7 +74,7 @@ func TestAfter4776OllamaRawFailures(t *testing.T) {
 	for _, body := range []string{`{"models":[{"name":"m"},{"name":"m"}]}`, `{"models":[]} {}`} {
 		server := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 		driver := NewOllamaModel(map[string]string{"default": server.URL}, URLSuffix{Models: "api/tags"})
-		if names, err := discoveredModelNames(driver.ListModels(nil)); err == nil || names != nil {
+		if names, err := discoveredModelNames(driver.ListModels(t.Context(), nil)); err == nil || names != nil {
 			t.Fatal(names, err)
 		}
 		server.Close()
@@ -93,7 +93,7 @@ func TestAfter4776OCRPreflightNoHTTP(t *testing.T) {
 		}{
 			{&name, nil, &APIConfig{APIKey: &key}}, {nil, []byte("image"), &APIConfig{APIKey: &key}}, {&blank, []byte("image"), &APIConfig{APIKey: &key}}, {&name, []byte("image"), nil}, {&name, []byte("image"), &APIConfig{}}, {&name, []byte("image"), &APIConfig{APIKey: &blank}},
 		} {
-			if result, err := driver.OCRFile(input.name, input.content, input.api, nil, nil); err == nil || result != nil {
+			if result, err := driver.OCRFile(t.Context(), input.name, input.content, input.api, nil, nil); err == nil || result != nil {
 				t.Fatal(result, err)
 			}
 		}
@@ -111,7 +111,7 @@ func TestAfter4776OllamaStreamCancelBetweenChannels(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	content := false
-	err := driver.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, &APIConfig{Context: ctx}, nil, nil, func(c, r *string) error {
+	err := driver.ChatStreamlyWithSender(ctx, "m", []Message{{Role: "user", Content: "q"}}, &APIConfig{Context: ctx}, nil, nil, func(c, r *string) error {
 		if r != nil {
 			cancel()
 		}
@@ -130,7 +130,7 @@ func TestAfter4776OllamaIdleStream(t *testing.T) {
 	defer server.Close()
 	driver := NewOllamaModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "api/chat"})
 	driver.streamIdleTimeout = 40 * time.Millisecond
-	err := driver.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(*string, *string) error { return nil })
+	err := driver.ChatStreamlyWithSender(t.Context(), "m", []Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(*string, *string) error { return nil })
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestAfter4776OllamaLargeNDJSONAndEmptyCatalog(t *testing.T) {
 	}))
 	driver := NewOllamaModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "api/chat", Models: "api/tags"})
 	var got string
-	err := driver.ChatStreamlyWithSender("m", []Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(c, r *string) error {
+	err := driver.ChatStreamlyWithSender(t.Context(), "m", []Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(c, r *string) error {
 		if c != nil && *c != "[DONE]" {
 			got += *c
 		}
@@ -156,7 +156,7 @@ func TestAfter4776OllamaLargeNDJSONAndEmptyCatalog(t *testing.T) {
 	if err != nil || got != answer {
 		t.Fatal("large NDJSON lost", len(got), err)
 	}
-	if names, err := discoveredModelNames(driver.ListModels(nil)); err != nil || names == nil || len(names) != 0 {
+	if names, err := discoveredModelNames(driver.ListModels(t.Context(), nil)); err != nil || names == nil || len(names) != 0 {
 		t.Fatal(names, err)
 	}
 }

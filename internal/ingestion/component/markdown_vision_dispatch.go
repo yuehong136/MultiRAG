@@ -123,7 +123,7 @@ func maybeDispatchMarkdownVision(ctx context.Context,
 			}
 
 			messages := buildVisionMessages(prompt, item.imageB64)
-			resp, err := visionChatInvoker(driver, modelName, messages, apiConfig)
+			resp, err := visionChatInvoker(ctx, driver, modelName, messages, apiConfig)
 			if err != nil {
 				return
 			}

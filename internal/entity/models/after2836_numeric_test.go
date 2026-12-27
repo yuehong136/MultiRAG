@@ -80,7 +80,7 @@ func TestAfter2836EmbeddingHTTPAndBatches(t *testing.T) {
 			for i := range texts {
 				texts[i] = strings.Repeat("x", i+1)
 			}
-			result, err := driver.Embed(stringPtr("served"), texts, &APIConfig{APIKey: &p.key}, &EmbeddingConfig{Query: true, Dimension: 2}, nil)
+			result, err := driver.Embed(t.Context(), stringPtr("served"), texts, &APIConfig{APIKey: &p.key}, &EmbeddingConfig{Query: true, Dimension: 2}, nil)
 			if err != nil || len(result) != 33 || requests.Load() != 2 {
 				t.Fatal(result, err, requests.Load())
 			}
@@ -89,12 +89,12 @@ func TestAfter2836EmbeddingHTTPAndBatches(t *testing.T) {
 					t.Fatal("indexed reconstruction or legal zero lost", data)
 				}
 			}
-			if result, err := driver.Embed(nil, nil, nil, nil, nil); err != nil || result == nil || len(result) != 0 || requests.Load() != 2 {
+			if result, err := driver.Embed(t.Context(), nil, nil, nil, nil, nil); err != nil || result == nil || len(result) != 0 || requests.Load() != 2 {
 				t.Fatal("empty inputs must be empty without HTTP", result, err)
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			if _, err := driver.Embed(stringPtr("served"), []string{"x"}, &APIConfig{APIKey: &p.key, Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) {
+			if _, err := driver.Embed(ctx, stringPtr("served"), []string{"x"}, &APIConfig{APIKey: &p.key, Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) {
 				t.Fatal("cancellation lost", err)
 			}
 		})
@@ -126,7 +126,7 @@ func TestAfter2836EmbeddingRejectsMalformed(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/key=%s/%d", p.name, p.key, i), func(t *testing.T) {
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, response) }))
 				defer srv.Close()
-				if _, err := p.driver(srv.URL).Embed(stringPtr("served"), []string{"x", "y"}, &APIConfig{APIKey: &p.key}, &EmbeddingConfig{Dimension: 2}, nil); err == nil || strings.Contains(err.Error(), "private-secret") {
+				if _, err := p.driver(srv.URL).Embed(t.Context(), stringPtr("served"), []string{"x", "y"}, &APIConfig{APIKey: &p.key}, &EmbeddingConfig{Dimension: 2}, nil); err == nil || strings.Contains(err.Error(), "private-secret") {
 					t.Fatal("invalid vectors accepted or private body leaked", err)
 				}
 			})
@@ -160,19 +160,19 @@ func TestAfter2836RerankHTTPAndTopN(t *testing.T) {
 				}))
 				defer srv.Close()
 				driver := p.driver(srv.URL)
-				result, err := driver.Rerank(stringPtr("served"), "q", []string{"x", "y"}, &APIConfig{APIKey: &p.key}, config, nil)
+				result, err := driver.Rerank(t.Context(), stringPtr("served"), "q", []string{"x", "y"}, &APIConfig{APIKey: &p.key}, config, nil)
 				if err != nil || len(result.Data) != top || result.Data[top-1].Index != 1 || result.Data[top-1].RelevanceScore != 0 || top == 2 && result.Data[0].Index != 0 {
 					t.Fatal("top_n, zero or sorting lost", result, err)
 				}
-				if result, err := driver.Rerank(nil, "", nil, nil, nil, nil); err != nil || result == nil || result.Data == nil || len(result.Data) != 0 || requests.Load() != 1 {
+				if result, err := driver.Rerank(t.Context(), nil, "", nil, nil, nil, nil); err != nil || result == nil || result.Data == nil || len(result.Data) != 0 || requests.Load() != 1 {
 					t.Fatal("empty inputs invoked provider", result, err)
 				}
-				if _, err := driver.Rerank(stringPtr("served"), "q", []string{"x"}, &APIConfig{APIKey: &p.key}, &RerankConfig{TopN: -1}, nil); err == nil || requests.Load() != 1 {
+				if _, err := driver.Rerank(t.Context(), stringPtr("served"), "q", []string{"x"}, &APIConfig{APIKey: &p.key}, &RerankConfig{TopN: -1}, nil); err == nil || requests.Load() != 1 {
 					t.Fatal("negative top_n accepted", err)
 				}
 				ctx, cancel := context.WithCancel(context.Background())
 				cancel()
-				if _, err := driver.Rerank(stringPtr("served"), "q", []string{"x"}, &APIConfig{APIKey: &p.key, Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) {
+				if _, err := driver.Rerank(ctx, stringPtr("served"), "q", []string{"x"}, &APIConfig{APIKey: &p.key, Context: ctx}, nil, nil); !errors.Is(err, context.Canceled) {
 					t.Fatal("cancellation lost", err)
 				}
 			})
@@ -201,7 +201,7 @@ func TestAfter2836RerankRejectsMalformed(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/key=%s/%d", p.name, p.key, i), func(t *testing.T) {
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, response) }))
 				defer srv.Close()
-				if _, err := p.driver(srv.URL).Rerank(stringPtr("served"), "q", []string{"x", "y"}, &APIConfig{APIKey: &p.key}, nil, nil); err == nil || strings.Contains(err.Error(), "private-secret") {
+				if _, err := p.driver(srv.URL).Rerank(t.Context(), stringPtr("served"), "q", []string{"x", "y"}, &APIConfig{APIKey: &p.key}, nil, nil); err == nil || strings.Contains(err.Error(), "private-secret") {
 					t.Fatal("invalid scores accepted or private body leaked", err)
 				}
 			})
@@ -244,13 +244,13 @@ func TestAfter2836VectorFailuresAndInflightCancellation(t *testing.T) {
 					var err error
 					if method == "embedding" {
 						var data []EmbeddingData
-						data, err = p.driver(srv.URL).Embed(stringPtr("served"), []string{"a", "b"}, api, nil, nil)
+						data, err = p.driver(srv.URL).Embed(ctx, stringPtr("served"), []string{"a", "b"}, api, nil, nil)
 						if data != nil {
 							t.Fatal("partial embedding returned", data)
 						}
 					} else {
 						var data *RerankResponse
-						data, err = p.driver(srv.URL).Rerank(stringPtr("served"), "q", []string{"a", "b"}, api, nil, nil)
+						data, err = p.driver(srv.URL).Rerank(ctx, stringPtr("served"), "q", []string{"a", "b"}, api, nil, nil)
 						if data != nil {
 							t.Fatal("partial rerank returned", data)
 						}
@@ -287,7 +287,7 @@ func TestAfter2836VectorFailuresAndInflightCancellation(t *testing.T) {
 				json.NewEncoder(w).Encode(map[string]any{"data": data})
 			}))
 			defer srv.Close()
-			data, err := p.driver(srv.URL).Embed(stringPtr("served"), make([]string, 33), &APIConfig{APIKey: &p.key}, nil, nil)
+			data, err := p.driver(srv.URL).Embed(t.Context(), stringPtr("served"), make([]string, 33), &APIConfig{APIKey: &p.key}, nil, nil)
 			if err == nil || data != nil || calls.Load() != 2 {
 				t.Fatal("later batch failure leaked partial vectors", data, err, calls.Load())
 			}

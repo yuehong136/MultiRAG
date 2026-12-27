@@ -79,7 +79,7 @@ func TestPDFParser_ParseWithResult_OpenDataLoaderJSONIntegration(t *testing.T) {
 		"sanitize":                 sanitize,
 	})
 
-	res := pdf.ParseWithResult("sample.pdf", []byte("%PDF-1.4\nmock"))
+	res := pdf.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF-1.4\nmock"))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -108,7 +108,7 @@ func TestPDFParser_ParseWithResult_OpenDataLoaderMarkdownFallback(t *testing.T) 
 		"output_format":            "markdown",
 		"opendataloader_apiserver": server.URL,
 	})
-	res := pdf.ParseWithResult("sample.pdf", []byte("%PDF-1.4\nmock"))
+	res := pdf.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF-1.4\nmock"))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -121,7 +121,7 @@ func TestPDFParser_ParseWithResult_OpenDataLoaderRequiresAPIServer(t *testing.T)
 	t.Setenv("OPENDATALOADER_APISERVER", "")
 	pdf := NewPDFParser()
 	pdf.ConfigureFromSetup(map[string]any{"parse_method": "OpenDataLoader"})
-	res := pdf.ParseWithResult("sample.pdf", []byte("%PDF-1.4\nmock"))
+	res := pdf.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF-1.4\nmock"))
 	if res.Err == nil || !strings.Contains(res.Err.Error(), "opendataloader_apiserver") {
 		t.Fatalf("error = %v, want opendataloader_apiserver context", res.Err)
 	}
@@ -181,7 +181,7 @@ func TestOpenDataLoaderDoclingContract(t *testing.T) {
 			defer server.Close()
 			pdf := NewPDFParser()
 			pdf.ConfigureFromSetup(map[string]any{"parse_method": "OpenDataLoader", "output_format": "json", "opendataloader_apiserver": server.URL})
-			result := pdf.ParseWithResult("sample.pdf", []byte("%PDF"))
+			result := pdf.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF"))
 			if result.Err != nil || len(result.JSON) != 3 {
 				t.Fatalf("unexpected result %+v", result)
 			}
@@ -224,7 +224,7 @@ func TestOpenDataLoaderTableAndFallback(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, test.body) }))
 		pdf := NewPDFParser()
 		pdf.ConfigureFromSetup(map[string]any{"parse_method": "OpenDataLoader", "output_format": "markdown", "opendataloader_apiserver": server.URL})
-		res := pdf.ParseWithResult("sample.pdf", []byte("%PDF"))
+		res := pdf.ParseWithResult(t.Context(), "sample.pdf", []byte("%PDF"))
 		server.Close()
 		if (res.Err != nil) != test.wantErr || !test.wantErr && !strings.Contains(res.Markdown, "# fallback") {
 			t.Fatalf("response %s -> %+v", test.body, res)

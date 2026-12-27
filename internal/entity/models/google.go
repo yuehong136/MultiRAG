@@ -178,7 +178,9 @@ func (g *GoogleModel) generate(modelName string, contents []*genai.Content, apiC
 }
 
 // ChatWithMessages preserves roles, system instructions and text/image content.
-func (g *GoogleModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	if strings.TrimSpace(modelName) == "" {
 		return nil, errors.New("Google model name is required")
 	}
@@ -189,7 +191,9 @@ func (g *GoogleModel) ChatWithMessages(modelName string, messages []Message, api
 	return g.generate(modelName, contents, apiConfig, config, generation)
 }
 
-func (g *GoogleModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+func (g *GoogleModel) ChatStreamlyWithSender(parent context.Context, modelName string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	apiConfig = apiConfig.withContext(parent)
+
 	if err := ValidateMessages(messages); err != nil {
 		return err
 	}
@@ -303,7 +307,9 @@ func (t googleResponseTransport) RoundTrip(request *http.Request) (*http.Respons
 }
 
 // Embed uses the SDK's batchEmbedContents endpoint and retains provider order.
-func (g *GoogleModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (g *GoogleModel) Embed(parent context.Context, modelName *string, texts []string, apiConfig *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	apiConfig = apiConfig.withContext(parent)
+
 	if len(texts) == 0 {
 		return []EmbeddingData{}, nil
 	}
@@ -376,11 +382,13 @@ func (g *GoogleModel) Embed(modelName *string, texts []string, apiConfig *APICon
 	}
 	return embeddingData(vectors), nil
 }
-func (g *GoogleModel) Balance(apiConfig *APIConfig) (map[string]interface{}, error) {
+func (g *GoogleModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {
 	return nil, errors.New("Google balance lookup is unsupported")
 }
 
-func (g *GoogleModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, error) {
+func (g *GoogleModel) ListModels(parent context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
+	apiConfig = apiConfig.withContext(parent)
+
 	ctx, cancel := googleContext(apiConfig)
 	defer cancel()
 	client, err := g.client(ctx, apiConfig)
@@ -411,12 +419,14 @@ func (g *GoogleModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, err
 		token = page.NextPageToken
 	}
 }
-func (g *GoogleModel) CheckConnection(apiConfig *APIConfig) error {
-	_, err := g.ListModels(apiConfig)
+func (g *GoogleModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
+	apiConfig = apiConfig.withContext(ctx)
+
+	_, err := g.ListModels(ctx, apiConfig)
 	return err
 }
 
-func (m *GoogleModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (m *GoogleModel) Rerank(ctx context.Context, modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("%s: rerank is not supported", m.Name())
 }
 

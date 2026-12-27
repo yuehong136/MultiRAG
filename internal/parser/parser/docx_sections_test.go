@@ -35,7 +35,7 @@ func TestDOCXSectionsPreserveOrderAndMetadata(t *testing.T) {
  <w:tbl/><w:p><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:r><w:t>Next</w:t></w:r></w:p>
  <w:p><w:r><a:blip r:embed="bad"/><a:blip r:embed="ext"/><a:blip r:embed="miss"/><a:blip r:link="fig"/></w:r></w:p>`)
 	p.ConfigureFromSetup(map[string]any{"output_format": "json"})
-	res := p.ParseWithResult("report.docx", data)
+	res := p.ParseWithResult(t.Context(), "report.docx", data)
 	if res.Err != nil || res.OutputFormat != "json" || res.Markdown != "" || res.Office == nil || res.File["name"] != "report.docx" || res.File["backend"] != Builtin {
 		t.Fatalf("parse result %+v", res)
 	}
@@ -63,7 +63,7 @@ func TestDOCXSectionsPreserveOrderAndMetadata(t *testing.T) {
 		t.Fatalf("figures: %v", figures)
 	}
 	p.ConfigureFromSetup(map[string]any{"output_format": "json", "flatten_media_to_text": true})
-	flat := p.ParseWithResult("report.docx", data)
+	flat := p.ParseWithResult(t.Context(), "report.docx", data)
 	if flat.Err != nil || len(flat.JSON) != len(want) {
 		t.Fatalf("flattened: %+v", flat)
 	}
@@ -73,7 +73,7 @@ func TestDOCXSectionsPreserveOrderAndMetadata(t *testing.T) {
 		}
 	}
 	p.ConfigureFromSetup(map[string]any{"output_format": "markdown"})
-	md := p.ParseWithResult("report.docx", data)
+	md := p.ParseWithResult(t.Context(), "report.docx", data)
 	if md.Err != nil || md.OutputFormat != "markdown" || len(md.JSON) != 0 || !strings.Contains(md.Markdown, "Intro") || len(md.File["figures"].([]map[string]any)) != 3 {
 		t.Fatalf("markdown: %+v", md)
 	}
@@ -83,7 +83,7 @@ func TestDOCXSectionsEmptyInvalidAndLimits(t *testing.T) {
 	p := NewDOCXParser()
 	p.libType = Builtin
 	p.ConfigureFromSetup(map[string]any{"output_format": "JSON"})
-	blank := p.ParseWithResult("empty.docx", docxBodyFixture(t, "<w:p/>"))
+	blank := p.ParseWithResult(t.Context(), "empty.docx", docxBodyFixture(t, "<w:p/>"))
 	if blank.Err != nil || len(blank.JSON) != 1 || blank.JSON[0]["text"] != "" || blank.JSON[0]["doc_type_kwd"] != "text" {
 		t.Fatalf("blank: %+v", blank)
 	}
@@ -92,7 +92,7 @@ func TestDOCXSectionsEmptyInvalidAndLimits(t *testing.T) {
 		officeFixture(t, map[string]string{"word/document.xml": "<document/>"}),
 		officeFixture(t, map[string]string{"word/document.xml": "<document><body/></document>", "word/_rels/document.xml.rels": "<bad>"}),
 	} {
-		got := p.ParseWithResult("broken.docx", data)
+		got := p.ParseWithResult(t.Context(), "broken.docx", data)
 		if got.Err == nil || len(got.JSON) != 0 || got.OutputFormat != "" {
 			t.Errorf("partial invalid document: %+v", got)
 		}
@@ -123,7 +123,7 @@ func TestDOCXListParagraphsAndTextBoxInReadingOrder(t *testing.T) {
 	}
 	data := docxBodyFixture(t, para("Before")+number("First")+number("Second")+number("Third")+
 		"<w:p>"+run("Before box")+"<mc:AlternateContent><mc:Choice>"+box("Line 1")+"</mc:Choice><mc:Fallback>"+box("Duplicate")+"</mc:Fallback></mc:AlternateContent>"+run("After box")+"</w:p>"+para("End"))
-	result := p.ParseWithResult("list.docx", data)
+	result := p.ParseWithResult(t.Context(), "list.docx", data)
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}

@@ -62,11 +62,11 @@ func TestLocalConnectionInstanceIsolationHTTP(t *testing.T) {
 						return
 					}
 					for range 4 {
-						if err := driver.CheckConnection(config); err != nil {
+						if err := driver.CheckConnection(t.Context(), config); err != nil {
 							t.Error(err)
 							return
 						}
-						if got, err := driver.ListModels(config); err != nil || (len(got) != 1 || got[0].Name != id) {
+						if got, err := driver.ListModels(t.Context(), config); err != nil || (len(got) != 1 || got[0].Name != id) {
 							t.Error(got, err)
 							return
 						}
@@ -77,7 +77,7 @@ func TestLocalConnectionInstanceIsolationHTTP(t *testing.T) {
 			if provider.ModelDriver != catalog || !reflect.DeepEqual(provider.URL, map[string]string{"default": server.URL + "/catalog"}) {
 				t.Fatal("provider global state changed")
 			}
-			if _, err := catalog.ListModels(nil); err != nil {
+			if _, err := catalog.ListModels(t.Context(), nil); err != nil {
 				t.Fatal("catalog driver became unusable", err)
 			}
 		})

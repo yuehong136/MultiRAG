@@ -289,7 +289,7 @@ func TestQAChunker_MarkdownRendersHTML(t *testing.T) {
 
 func TestQAChunkerQuotedRecords(t *testing.T) {
 	const source = "first,one\n\"second,\nquestion\",\"two\t\"\"words\"\"\ncontinued\"\nthird,three"
-	parsed := parser.NewCSVParser().ParseWithResult("questions.csv", []byte(source))
+	parsed := parser.NewCSVParser().ParseWithResult(t.Context(), "questions.csv", []byte(source))
 	if parsed.Err != nil {
 		t.Fatal(parsed.Err)
 	}

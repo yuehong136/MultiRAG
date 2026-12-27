@@ -53,7 +53,7 @@ func TestGoogleChatSDKRequestAndThoughtSeparation(t *testing.T) {
 			name, message, api := googleTestConfig()
 			region := "custom"
 			api.Region = &region
-			response, err := g.ChatWithMessages(name, []Message{{Role: "user", Content: message}}, api, &ChatConfig{Thinking: &thinking}, nil)
+			response, err := g.ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: message}}, api, &ChatConfig{Thinking: &thinking}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -78,7 +78,7 @@ func TestGoogleEmptyChatResponses(t *testing.T) {
 			defer server.Close()
 			g := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
 			name, message, api := googleTestConfig()
-			if result, err := g.ChatWithMessages(name, []Message{{Role: "user", Content: message}}, api, nil, nil); err == nil || result != nil {
+			if result, err := g.ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: message}}, api, nil, nil); err == nil || result != nil {
 				t.Fatalf("empty reply returned success: %v %v", result, err)
 			}
 		})
@@ -112,14 +112,14 @@ func TestGoogleStreamingEmptyChunksOrderAndCallbackFailure(t *testing.T) {
 		}
 		return nil
 	}
-	if err := g.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, api, &ChatConfig{Thinking: &thinking}, nil, sender); err != nil {
+	if err := g.ChatStreamlyWithSender(t.Context(), name, []Message{{Role: "user", Content: message}}, api, &ChatConfig{Thinking: &thinking}, nil, sender); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(events, []string{"r:reason", "a:answer", "a:[DONE]"}) {
 		t.Fatalf("events %v", events)
 	}
 	failed := errors.New("callback failed")
-	if err := g.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, api, nil, nil, func(*string, *string) error { return failed }); !errors.Is(err, failed) {
+	if err := g.ChatStreamlyWithSender(t.Context(), name, []Message{{Role: "user", Content: message}}, api, nil, nil, func(*string, *string) error { return failed }); !errors.Is(err, failed) {
 		t.Fatalf("callback error %v", err)
 	}
 }
@@ -143,11 +143,11 @@ func TestGoogleModelPaginationAndConnection(t *testing.T) {
 	defer server.Close()
 	g := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
 	_, _, api := googleTestConfig()
-	names, err := discoveredModelNames(g.ListModels(api))
+	names, err := discoveredModelNames(g.ListModels(t.Context(), api))
 	if err != nil || !reflect.DeepEqual(names, []string{"models/first", "models/second"}) {
 		t.Fatalf("names %v err %v", names, err)
 	}
-	if err := g.CheckConnection(api); err != nil {
+	if err := g.CheckConnection(t.Context(), api); err != nil {
 		t.Fatal(err)
 	}
 	if requests.Load() != 4 {
@@ -173,7 +173,7 @@ func TestGooglePageErrorsAndEmptyListing(t *testing.T) {
 			defer server.Close()
 			g := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
 			_, _, api := googleTestConfig()
-			names, err := discoveredModelNames(g.ListModels(api))
+			names, err := discoveredModelNames(g.ListModels(t.Context(), api))
 			if mode == "empty" {
 				if err != nil || names == nil || len(names) != 0 {
 					t.Fatalf("empty %v %v", names, err)
@@ -206,14 +206,14 @@ func TestGoogleErrorsAreSafeAndCancellationReachesTransport(t *testing.T) {
 	defer server.Close()
 	g := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
 	name, message, api := googleTestConfig()
-	if _, err := g.ChatWithMessages(name, []Message{{Role: "user", Content: message}}, api, nil, nil); err == nil || strings.Contains(err.Error(), "fixture-key") || !strings.Contains(err.Error(), "401") {
+	if _, err := g.ChatWithMessages(t.Context(), name, []Message{{Role: "user", Content: message}}, api, nil, nil); err == nil || strings.Contains(err.Error(), "fixture-key") || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("unsafe error %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	api.Context = ctx
 	done := make(chan error, 1)
 	go func() {
-		done <- g.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, api, nil, nil, func(*string, *string) error { return nil })
+		done <- g.ChatStreamlyWithSender(ctx, name, []Message{{Role: "user", Content: message}}, api, nil, nil, func(*string, *string) error { return nil })
 	}()
 	select {
 	case <-started:
@@ -241,20 +241,20 @@ func TestGoogleValidationAndUnsupportedCapabilities(t *testing.T) {
 	name, message, api := googleTestConfig()
 	blank := "  "
 	for _, config := range []*APIConfig{nil, {}, {APIKey: &blank}} {
-		if _, err := discoveredModelNames(g.ListModels(config)); err == nil {
+		if _, err := discoveredModelNames(g.ListModels(t.Context(), config)); err == nil {
 			t.Fatal("missing key accepted")
 		}
 	}
-	if _, err := g.ChatWithMessages("", []Message{{Role: "user", Content: message}}, api, nil, nil); err == nil {
+	if _, err := g.ChatWithMessages(t.Context(), "", []Message{{Role: "user", Content: message}}, api, nil, nil); err == nil {
 		t.Fatal("empty model accepted")
 	}
-	if _, err := g.ChatWithMessages(name, nil, api, nil, nil); err == nil {
+	if _, err := g.ChatWithMessages(t.Context(), name, nil, api, nil, nil); err == nil {
 		t.Fatal("empty history accepted")
 	}
-	if err := g.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, api, nil, nil, nil); err == nil {
+	if err := g.ChatStreamlyWithSender(t.Context(), name, []Message{{Role: "user", Content: message}}, api, nil, nil, nil); err == nil {
 		t.Fatal("nil sender accepted")
 	}
-	if values, err := g.Balance(api); err == nil || values != nil {
+	if values, err := g.Balance(t.Context(), api); err == nil || values != nil {
 		t.Fatal("unsupported balance succeeded")
 	}
 }
@@ -276,7 +276,7 @@ func TestGoogleChatWithMessagesPreservesRolesAndSystemInstruction(t *testing.T) 
 	defer server.Close()
 	g := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
 	_, _, api := googleTestConfig()
-	reply, err := g.ChatWithMessages("gemini-test", []Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "hello"}, {Role: "assistant", Content: "old"}}, api, nil, nil)
+	reply, err := g.ChatWithMessages(t.Context(), "gemini-test", []Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "hello"}, {Role: "assistant", Content: "old"}}, api, nil, nil)
 	if err != nil || reply == nil || reply.Answer == nil || *reply.Answer != "reply" {
 		t.Fatalf("reply %v %v", reply, err)
 	}
@@ -299,7 +299,7 @@ func TestGoogleBaseURLRegionAndFallback(t *testing.T) {
 			g := NewGoogleModel(urls, URLSuffix{})
 			_, _, api := googleTestConfig()
 			api.Region = &region
-			if err := g.CheckConnection(api); err != nil {
+			if err := g.CheckConnection(t.Context(), api); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -331,7 +331,7 @@ func TestGoogleHistorySenderPreservesRolesAndContext(t *testing.T) {
 	api.Region = &region
 	history := []Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "old"}, {Role: "assistant", Content: "previous"}, {Role: "user", Content: "question"}}
 	var frames []string
-	err := model.ChatStreamlyWithSender("gemini-test", history, api, nil, nil, func(content, reason *string) error {
+	err := model.ChatStreamlyWithSender(t.Context(), "gemini-test", history, api, nil, nil, func(content, reason *string) error {
 		if content != nil {
 			frames = append(frames, *content)
 		}
@@ -343,10 +343,10 @@ func TestGoogleHistorySenderPreservesRolesAndContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	api.Context = ctx
-	if _, err := model.ChatWithMessages("gemini-test", history, api, nil, nil); !errors.Is(err, context.Canceled) {
+	if _, err := model.ChatWithMessages(ctx, "gemini-test", history, api, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("history cancellation=%v", err)
 	}
-	if err := model.ChatStreamlyWithSender("gemini-test", history, api, nil, nil, func(*string, *string) error { return nil }); !errors.Is(err, context.Canceled) {
+	if err := model.ChatStreamlyWithSender(ctx, "gemini-test", history, api, nil, nil, func(*string, *string) error { return nil }); !errors.Is(err, context.Canceled) {
 		t.Fatalf("history stream cancellation=%v", err)
 	}
 }
@@ -375,7 +375,7 @@ func TestGoogleMultimodalStreamAndTruncation(t *testing.T) {
 		g := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
 		_, _, api := googleTestConfig()
 		done := false
-		err := g.ChatStreamlyWithSender("gemini-test", multimodalFixture(), api, nil, nil, func(c, r *string) error {
+		err := g.ChatStreamlyWithSender(t.Context(), "gemini-test", multimodalFixture(), api, nil, nil, func(c, r *string) error {
 			if c != nil && *c == "[DONE]" {
 				done = true
 			}

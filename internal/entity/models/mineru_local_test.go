@@ -62,20 +62,20 @@ func TestMinerULocalMultipartAndResult(t *testing.T) {
 			}
 			base["default"] = "http://changed.invalid"
 			api := &APIConfig{APIKey: &key}
-			task, err := driver.(FileParser).ParseFile(nil, []byte("%PDF-local"), "", api, nil)
+			task, err := driver.(FileParser).ParseFile(t.Context(), nil, []byte("%PDF-local"), "", api, nil)
 			if err != nil || task.TaskID != "job-1" || task.Status != "pending" || len(task.Segments) != 0 {
 				t.Fatal(task, err)
 			}
 			reader := driver.(TaskReader)
-			task, err = reader.ShowTask("job-1", api)
+			task, err = reader.ShowTask(t.Context(), "job-1", api)
 			if err != nil || task.Status != "running" || len(task.Segments) != 0 {
 				t.Fatal("pending represented as document", task, err)
 			}
-			task, err = reader.ShowTask("job-1", api)
+			task, err = reader.ShowTask(t.Context(), "job-1", api)
 			if err != nil || task.Status != "success" || !reflect.DeepEqual(task.Segments, []TaskSegment{{1, "first🙂"}, {2, "last"}}) {
 				t.Fatal(task, err)
 			}
-			if _, err := reader.ListTasks(api); !errors.Is(err, ErrUnsupportedCapability) {
+			if _, err := reader.ListTasks(t.Context(), api); !errors.Is(err, ErrUnsupportedCapability) {
 				t.Fatal("task listing falsely supported", err)
 			}
 		})
@@ -95,7 +95,7 @@ func TestMinerULocalRejectsInvalidResponses(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, test.response) }))
 			defer srv.Close()
 			m := NewMinerULocalModel(map[string]string{"default": srv.URL}, URLSuffix{DocumentParse: "file_parse"})
-			if _, err := m.ParseFile(nil, []byte("pdf"), "", nil, nil); err == nil || strings.Contains(err.Error(), "private-secret") {
+			if _, err := m.ParseFile(t.Context(), nil, []byte("pdf"), "", nil, nil); err == nil || strings.Contains(err.Error(), "private-secret") {
 				t.Fatal("accepted invalid response or leaked body", err)
 			}
 		})
@@ -105,7 +105,7 @@ func TestMinerULocalRejectsInvalidResponses(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, raw) }))
 			defer srv.Close()
 			m := NewMinerULocalModel(map[string]string{"default": srv.URL}, URLSuffix{Task: "tasks"})
-			if _, err := m.ShowTask("job-1", nil); err == nil {
+			if _, err := m.ShowTask(t.Context(), "job-1", nil); err == nil {
 				t.Fatal("invalid result accepted")
 			}
 		})
@@ -121,21 +121,21 @@ func TestMinerULocalInputCancellationAndHTTP(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := NewMinerULocalModel(map[string]string{"default": srv.URL}, URLSuffix{DocumentParse: "file_parse", Task: "tasks"})
-	if _, err := m.ParseFile(nil, nil, "", nil, nil); err == nil {
+	if _, err := m.ParseFile(t.Context(), nil, nil, "", nil, nil); err == nil {
 		t.Fatal("empty file accepted")
 	}
-	if _, err := m.ParseFile(nil, []byte("pdf"), "https://files.invalid/a.pdf", nil, nil); !errors.Is(err, ErrUnsupportedCapability) {
+	if _, err := m.ParseFile(t.Context(), nil, []byte("pdf"), "https://files.invalid/a.pdf", nil, nil); !errors.Is(err, ErrUnsupportedCapability) {
 		t.Fatal(err)
 	}
-	if _, err := m.ShowTask("../job", nil); err == nil || calls.Load() != 0 {
+	if _, err := m.ShowTask(t.Context(), "../job", nil); err == nil || calls.Load() != 0 {
 		t.Fatal("invalid input caused request", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := m.ParseFile(nil, []byte("pdf"), "", &APIConfig{Context: ctx}, nil); !errors.Is(err, context.Canceled) {
+	if _, err := m.ParseFile(ctx, nil, []byte("pdf"), "", &APIConfig{Context: ctx}, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancellation lost", err)
 	}
-	if _, err := m.ShowTask("job-1", nil); err == nil || strings.Contains(err.Error(), "private-secret") {
+	if _, err := m.ShowTask(t.Context(), "job-1", nil); err == nil || strings.Contains(err.Error(), "private-secret") {
 		t.Fatal("HTTP error or private body leaked", err)
 	}
 }
@@ -149,7 +149,7 @@ func TestMinerULocalAcceptedResponseMustBeObject(t *testing.T) {
 			}))
 			defer srv.Close()
 			m := NewMinerULocalModel(map[string]string{"default": srv.URL}, URLSuffix{Task: "tasks"})
-			if _, err := m.ShowTask("job-1", nil); err == nil {
+			if _, err := m.ShowTask(t.Context(), "job-1", nil); err == nil {
 				t.Fatal("malformed accepted response became pending")
 			}
 		})

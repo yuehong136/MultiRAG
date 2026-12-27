@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -48,24 +49,32 @@ func jieKouAIModelName(name *string) *string {
 	return &value
 }
 
-func (j *JieKouAIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (j *JieKouAIModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	return embedHTTPWithConfig(j.httpClient, j.BaseURL, j.URLSuffix.Embedding, jieKouAIModelName(name), texts, api, config)
 }
 
-func (j *JieKouAIModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (j *JieKouAIModel) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+	api = api.withContext(ctx)
+
 	if len(texts) > 0 && strings.TrimSpace(query) == "" {
 		return nil, fmt.Errorf("jiekouai: rerank query is required")
 	}
 	return rerankHTTP(j.httpClient, j.BaseURL, j.URLSuffix.Rerank, jieKouAIModelName(name), strings.TrimSpace(query), texts, api, config, map[string]any{"return_documents": nil})
 }
 
-func (j *JieKouAIModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
+func (j *JieKouAIModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	api = api.withContext(ctx)
+
 	names, err := listStrictHostedModels(j.openAIChatDriver, api)
 	return ParseListModel(api, j.Name(), names, err)
 }
 
-func (j *JieKouAIModel) CheckConnection(api *APIConfig) error {
-	_, err := j.ListModels(api)
+func (j *JieKouAIModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := j.ListModels(ctx, api)
 	return err
 }
 

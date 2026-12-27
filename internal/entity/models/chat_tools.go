@@ -94,7 +94,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 		var resp *ChatResponse
 		err := retryToolModel(ctx, cm.ToolConfig.MaxRetries, nil, func() error {
 			var callErr error
-			resp, callErr = cm.ModelDriver.ChatWithMessages(*cm.ModelName, history, cm.APIConfig, &cfg, nil)
+			resp, callErr = cm.ModelDriver.ChatWithMessages(ctx, *cm.ModelName, history, cm.APIConfig, &cfg, nil)
 			return callErr
 		})
 		if err != nil {
@@ -135,7 +135,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 	var resp *ChatResponse
 	err := retryToolModel(ctx, cm.ToolConfig.MaxRetries, nil, func() error {
 		var callErr error
-		resp, callErr = cm.ModelDriver.ChatWithMessages(*cm.ModelName, history, cm.APIConfig, &cfg, nil)
+		resp, callErr = cm.ModelDriver.ChatWithMessages(ctx, *cm.ModelName, history, cm.APIConfig, &cfg, nil)
 		return callErr
 	})
 	if err != nil {
@@ -200,7 +200,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		err := retryToolModel(ctx, cm.ToolConfig.MaxRetries, &outputStarted, func() error {
 			tcs = nil
 			cfg.UsageResult = nil
-			return cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, nil, func(delta *string, reason *string) error {
+			return cm.ModelDriver.ChatStreamlyWithSender(ctx, *cm.ModelName, history, cm.APIConfig, &cfg, nil, func(delta *string, reason *string) error {
 				if reason != nil && *reason != "" || delta != nil && *delta != "" && *delta != "[DONE]" {
 					outputStarted = true
 				}
@@ -280,7 +280,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 	cfg.collectUsage = true
 	cfg.UsageResult = nil
 	var fallback strings.Builder
-	err := cm.ModelDriver.ChatStreamlyWithSender(*cm.ModelName, history, cm.APIConfig, &cfg, nil, func(delta, reason *string) error {
+	err := cm.ModelDriver.ChatStreamlyWithSender(ctx, *cm.ModelName, history, cm.APIConfig, &cfg, nil, func(delta, reason *string) error {
 		if reason != nil {
 			fallback.WriteString(*reason)
 		}

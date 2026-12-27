@@ -2,6 +2,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -104,7 +105,9 @@ func (r *mineruLocalResponse) validate() error {
 	return nil
 }
 
-func (m *MinerULocalModel) ParseFile(name *string, content []byte, documentURL string, api *APIConfig, modelUsage *common.ModelUsage) (*ParseTask, error) {
+func (m *MinerULocalModel) ParseFile(ctx context.Context, name *string, content []byte, documentURL string, api *APIConfig, modelUsage *common.ModelUsage) (*ParseTask, error) {
+	api = api.withContext(ctx)
+
 	if documentURL != "" {
 		return nil, fmt.Errorf("%w: local MinerU requires file bytes", ErrUnsupportedCapability)
 	}
@@ -133,7 +136,7 @@ func (m *MinerULocalModel) ParseFile(name *string, content []byte, documentURL s
 	if err := w.Close(); err != nil {
 		return nil, err
 	}
-	local, cancel := modelLongOpConfig(api)
+	local, cancel := modelLongOpConfig(ctx, api)
 	defer cancel()
 	var response mineruLocalResponse
 	if _, err := m.request(http.MethodPost, m.URLSuffix.DocumentParse, local, &body, w.FormDataContentType(), &response); err != nil {
@@ -155,18 +158,20 @@ func (m *MinerULocalModel) ParseFile(name *string, content []byte, documentURL s
 	return task, nil
 }
 
-func (m *MinerULocalModel) ListTasks(*APIConfig) ([]ParseTask, error) {
+func (m *MinerULocalModel) ListTasks(context.Context, *APIConfig) ([]ParseTask, error) {
 	return nil, fmt.Errorf("%w: local MinerU task listing", ErrUnsupportedCapability)
 }
 
-func (m *MinerULocalModel) ShowTask(id string, api *APIConfig) (*ParseTask, error) {
+func (m *MinerULocalModel) ShowTask(ctx context.Context, id string, api *APIConfig) (*ParseTask, error) {
+	api = api.withContext(ctx)
+
 	if err := ValidateTaskID(id); err != nil {
 		return nil, err
 	}
 	if m.URLSuffix.Task == "" {
 		return nil, fmt.Errorf("local MinerU task endpoint is missing")
 	}
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	var response mineruLocalResponse
 	status, err := m.request(http.MethodGet, joinModelURL(m.URLSuffix.Task, id+"/result"), local, nil, "", &response)

@@ -4,6 +4,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -67,7 +68,9 @@ func (a *AnthropicModel) request(method, suffix string, api *APIConfig, body any
 	return resp, nil
 }
 
-func (a *AnthropicModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (a *AnthropicModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	api = api.withContext(ctx)
+
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("anthropic: model name is required")
 	}
@@ -103,7 +106,7 @@ func (a *AnthropicModel) ChatWithMessages(name string, messages []Message, api *
 		}
 	}
 	applyClaudeSamplingPolicy(name, body)
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := a.request(http.MethodPost, a.URLSuffix.Chat, local, body)
 	if err != nil {
@@ -287,8 +290,8 @@ func anthropicImageSource(source map[string]any) (map[string]any, error) {
 	}
 }
 
-func (a *AnthropicModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(api)
+func (a *AnthropicModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	resp, err := a.request(http.MethodGet, a.URLSuffix.Models, local, nil)
 	if err != nil {
@@ -320,8 +323,10 @@ func (a *AnthropicModel) ListModels(api *APIConfig) ([]ListModelResponse, error)
 	return ParseListModel(api, a.Name(), names, nil)
 }
 
-func (a *AnthropicModel) CheckConnection(api *APIConfig) error {
-	_, err := a.ListModels(api)
+func (a *AnthropicModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := a.ListModels(ctx, api)
 	return err
 }
 

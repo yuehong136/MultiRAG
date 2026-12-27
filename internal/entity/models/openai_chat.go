@@ -171,7 +171,7 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	if err != nil {
 		return nil, err
 	}
-	local, cancel := modelCallConfig(apiConfig)
+	local, cancel := modelCallConfig(requestContext(apiConfig), apiConfig)
 	defer cancel()
 	resp, err := d.request(http.MethodPost, d.URLSuffix.Chat, local, body)
 	if err != nil {
@@ -272,19 +272,23 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	}
 	return &ChatResponse{Answer: answer, ReasoningContent: reasoning, Usage: extractUsageFromMap(result.Usage)}, nil
 }
-func (d *openAIChatDriver) ChatWithMessages(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+func (d *openAIChatDriver) ChatWithMessages(ctx context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	apiConfig = apiConfig.withContext(ctx)
+
 	defer func() { reportReply(modelUsage, reply, callErr) }()
 	return d.chat(name, messages, apiConfig, config)
 }
 
-func (d *openAIChatDriver) ChatStreamlyWithSender(name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
+func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
+	apiConfig = apiConfig.withContext(parent)
+
 	results := resetToolStream(config, modelUsage)
 	defer func() {
 		if streamErr != nil {
 			resetToolStream(results, modelUsage)
 		}
 	}()
-	apiConfig, cancelCall := modelStreamConfig(apiConfig)
+	apiConfig, cancelCall := modelStreamConfig(parent, apiConfig)
 	defer cancelCall()
 	if sender == nil {
 		return fmt.Errorf("stream sender is required")
@@ -549,8 +553,8 @@ type openAIStreamChoice struct {
 	Delta        *openAIStreamDelta `json:"delta"`
 }
 
-func (d *openAIChatDriver) ListModels(config *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(config)
+func (d *openAIChatDriver) ListModels(ctx context.Context, config *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, config)
 	defer cancel()
 	resp, err := d.request(http.MethodGet, d.URLSuffix.Models, local, nil)
 	if err != nil {
@@ -609,17 +613,19 @@ func (s *activeModelStream) Read(raw []byte) (int, error) {
 func rejectModelRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // These capabilities are deliberately unavailable in this driver batch.
-func (d *openAIChatDriver) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (d *openAIChatDriver) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return nil, fmt.Errorf("%w: %s embedding", ErrUnsupportedCapability, d.provider)
 }
-func (d *openAIChatDriver) Rerank(name *string, query string, texts []string, api *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
+func (d *openAIChatDriver) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return nil, fmt.Errorf("%w: %s rerank", ErrUnsupportedCapability, d.provider)
 }
-func (d *openAIChatDriver) Balance(api *APIConfig) (map[string]interface{}, error) {
+func (d *openAIChatDriver) Balance(ctx context.Context, api *APIConfig) (map[string]interface{}, error) {
 	return nil, fmt.Errorf("%w: %s balance", ErrUnsupportedCapability, d.provider)
 }
-func (d *openAIChatDriver) CheckConnection(api *APIConfig) error {
-	_, err := d.ListModels(api)
+func (d *openAIChatDriver) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+
+	_, err := d.ListModels(ctx, api)
 	return err
 }
 

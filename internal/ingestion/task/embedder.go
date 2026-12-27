@@ -44,7 +44,7 @@ func (e tokenizerEmbedder) Encode(ctx context.Context, texts []string) ([]compon
 	config := *bound.APIConfig
 	config.Context = ctx
 	bound.APIConfig = &config
-	data, err := bound.Embed(texts)
+	data, err := bound.Embed(ctx, texts)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -90,8 +90,8 @@ func init() {
 }
 
 // getEmbeddingDimension encodes a test string to determine vector dimension.
-func getEmbeddingDimension(model *models.EmbeddingModel) (int, error) {
-	embeds, err := model.Embed([]string{"ok"})
+func getEmbeddingDimension(ctx context.Context, model *models.EmbeddingModel) (int, error) {
+	embeds, err := model.Embed(ctx, []string{"ok"})
 	if err != nil {
 		return 0, fmt.Errorf("test encode failed: %w", err)
 	}
@@ -100,14 +100,14 @@ func getEmbeddingDimension(model *models.EmbeddingModel) (int, error) {
 	}
 	return len(embeds[0].Embedding), nil
 }
-func encodeTexts(model *models.EmbeddingModel, texts []string) ([][]float64, int, error) {
+func encodeTexts(ctx context.Context, model *models.EmbeddingModel, texts []string) ([][]float64, int, error) {
 	if model == nil || model.ModelDriver == nil {
 		return nil, 0, fmt.Errorf("embedding model unavailable")
 	}
 	if model.MaxTokens > 0 {
 		texts = TruncateTexts(texts, model.MaxTokens)
 	}
-	embeds, err := model.Embed(texts)
+	embeds, err := model.Embed(ctx, texts)
 	if err != nil {
 		return nil, 0, err
 	}

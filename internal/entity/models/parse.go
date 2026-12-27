@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -10,12 +11,12 @@ import (
 
 // FileParser submits an asynchronous parse job. A pending job is never a parsed document.
 type FileParser interface {
-	ParseFile(*string, []byte, string, *APIConfig, *common.ModelUsage) (*ParseTask, error)
+	ParseFile(context.Context, *string, []byte, string, *APIConfig, *common.ModelUsage) (*ParseTask, error)
 }
 
 type TaskReader interface {
-	ListTasks(*APIConfig) ([]ParseTask, error)
-	ShowTask(string, *APIConfig) (*ParseTask, error)
+	ListTasks(context.Context, *APIConfig) ([]ParseTask, error)
+	ShowTask(context.Context, string, *APIConfig) (*ParseTask, error)
 }
 
 type TaskSegment struct {

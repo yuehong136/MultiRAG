@@ -175,13 +175,13 @@ func checkWithoutInference(ctx context.Context, config *models.APIConfig, driver
 
 // A catalog probe only checks the connection, never an individual model.
 // Use the same deadline and safe error surface for new and stored connections.
-func probeProviderConnection(ctx context.Context, config *models.APIConfig, check func(*models.APIConfig) error) (common.ErrorCode, error) {
+func probeProviderConnection(ctx context.Context, config *models.APIConfig, check func(context.Context, *models.APIConfig) error) (common.ErrorCode, error) {
 	probe, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	config.Context = probe
 	err := probe.Err()
 	if err == nil {
-		err = check(config)
+		err = check(probe, config)
 	}
 	var transport net.Error
 	switch {

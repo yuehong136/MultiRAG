@@ -405,7 +405,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 						t.Fatal("bound Bedrock", err)
 					}
 					t.Logf("Bedrock selected region %s", *bound.APIConfig.Region)
-					response, err := bound.Chat("", []map[string]string{{"role": "user", "content": "q"}}, nil)
+					response, err := bound.Chat(t.Context(), "", []map[string]string{{"role": "user", "content": "q"}}, nil)
 					if err != nil || response != "answer-Bedrock-"+instance {
 						t.Fatal("Bedrock real service facade", response, err)
 					}

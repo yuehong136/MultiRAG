@@ -808,7 +808,7 @@ func TestBatchGoAPI(t *testing.T) {
 		}))
 		cfg.UserDefaultLLM.DefaultModels.EmbeddingModel = server.ModelConfig{Name: "text-embedding-3-small", Factory: "OpenAI", APIKey: "owned-default-secret", BaseURL: embeddingHTTP.URL + "/v1"}
 		execSQL("ALTER TABLE t_ai_files ADD CONSTRAINT g_reject_root CHECK (name != '/')")
-		_, code, err := us.Register(&service.RegisterRequest{Email: "rollback@owned.invalid", Nickname: "rollback", Password: base64.StdEncoding.EncodeToString(encrypted)})
+		_, code, err := us.Register(t.Context(), &service.RegisterRequest{Email: "rollback@owned.invalid", Nickname: "rollback", Password: base64.StdEncoding.EncodeToString(encrypted)})
 		if err == nil || code != common.CodeServerError {
 			t.Fatal("registration SQL failure accepted")
 		}
@@ -839,7 +839,7 @@ func TestBatchGoAPI(t *testing.T) {
 		if err != nil {
 			t.Fatal("registered default chat cannot resolve", err)
 		}
-		answer, err := chat.Chat("", []map[string]string{{"role": "user", "content": "hello"}}, nil)
+		answer, err := chat.Chat(t.Context(), "", []map[string]string{{"role": "user", "content": "hello"}}, nil)
 		if err != nil || answer != "default works" {
 			t.Fatal("registered default chat cannot run", err, answer)
 		}
@@ -851,14 +851,14 @@ func TestBatchGoAPI(t *testing.T) {
 		if err != nil {
 			t.Fatal("second owner same-key default did not resolve", err)
 		}
-		if answer, err := secondChat.Chat("", []map[string]string{{"role": "user", "content": "hello"}}, nil); err != nil || answer != "default works" {
+		if answer, err := secondChat.Chat(t.Context(), "", []map[string]string{{"role": "user", "content": "hello"}}, nil); err != nil || answer != "default works" {
 			t.Fatal("second owner same-key default cannot run", err)
 		}
 		embedding, err := resolver.GetEmbeddingModel(createdID, "")
 		if err != nil {
 			t.Fatal("registered default embedding cannot resolve", err)
 		}
-		vectors, err := embedding.Embed([]string{"hello"})
+		vectors, err := embedding.Embed(t.Context(), []string{"hello"})
 		if err != nil || len(vectors) != 1 {
 			t.Fatal("registered default embedding cannot run", err)
 		}

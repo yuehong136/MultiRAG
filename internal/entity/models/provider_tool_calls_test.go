@@ -85,18 +85,18 @@ func TestHostedAgentToolFailures(t *testing.T) {
 			stale := []map[string]any{{"id": "old"}}
 			config := &ChatConfig{Tools: []map[string]any{{"type": "function", "function": map[string]any{"name": "find"}}}, ToolChoice: stringPtr("required"), ToolCallsResult: &stale, UsageResult: &TokenUsage{}}
 			msgs := []Message{{Role: "user", Content: "q"}}
-			if _, err := d.ChatWithMessages(tc.name, msgs, api, config, nil); err == nil {
+			if _, err := d.ChatWithMessages(t.Context(), tc.name, msgs, api, config, nil); err == nil {
 				t.Fatal("accepted malformed tool arguments")
 			}
 			sender := func(*string, *string) error { t.Error("incomplete stream was published"); return nil }
-			if err := d.ChatStreamlyWithSender(tc.name, msgs, api, config, nil, sender); err == nil || stale != nil || config.UsageResult != nil {
+			if err := d.ChatStreamlyWithSender(t.Context(), tc.name, msgs, api, config, nil, sender); err == nil || stale != nil || config.UsageResult != nil {
 				t.Fatal("truncated tool result escaped", err, stale, config.UsageResult)
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 			api.Context = ctx
 			stale = []map[string]any{{"id": "old"}}
-			if err := d.ChatStreamlyWithSender(tc.name, msgs, api, config, nil, sender); !errors.Is(err, context.Canceled) || stale != nil {
+			if err := d.ChatStreamlyWithSender(ctx, tc.name, msgs, api, config, nil, sender); !errors.Is(err, context.Canceled) || stale != nil {
 				t.Fatal("cancellation lost", err, stale)
 			}
 		})

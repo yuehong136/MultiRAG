@@ -13,7 +13,7 @@ import (
 func TestDOCXParser_ParseWithResult_CGOMinimalDocument(t *testing.T) {
 	p := NewDOCXParser()
 	data := minimalDOCX(t, "Hello from DOCX parser")
-	res := p.ParseWithResult("sample.docx", data)
+	res := p.ParseWithResult(t.Context(), "sample.docx", data)
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -28,7 +28,7 @@ func TestDOCXParser_ParseWithResult_CGOMinimalDocument(t *testing.T) {
 func TestDOCXParserCGOSections(t *testing.T) {
 	p := NewDOCXParser()
 	p.ConfigureFromSetup(map[string]any{"output_format": "json"})
-	res := p.ParseWithResult("sample.docx", minimalDOCX(t, "Native heading"))
+	res := p.ParseWithResult(t.Context(), "sample.docx", minimalDOCX(t, "Native heading"))
 	if res.Err != nil || res.OutputFormat != "json" || len(res.JSON) != 1 || res.JSON[0]["text"] != "Native heading" ||
 		res.File["backend"] != OfficeOxide || res.Office == nil || res.Office.Text == "" {
 		t.Fatalf("native JSON result: %+v", res)
@@ -41,7 +41,7 @@ func TestDOCXParserCGOSections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sample := p.ParseWithResult("sample.docx", data)
+	sample := p.ParseWithResult(t.Context(), "sample.docx", data)
 	if sample.Err != nil || len(sample.JSON) < 1 || sample.JSON[0]["text"] == "" || sample.File["backend"] != OfficeOxide {
 		t.Fatalf("sample.docx: %v, sections=%d", sample.Err, len(sample.JSON))
 	}

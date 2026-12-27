@@ -3,6 +3,7 @@
 package models
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"net/http"
@@ -28,12 +29,14 @@ func cometAPIChatBody(name string, messages []Message, config *ChatConfig, strea
 	return openAIChatBody(name, messages, config, stream)
 }
 
-func (c *CometAPIModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (c *CometAPIModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	return embedHTTPWithConfig(c.httpClient, c.BaseURL, c.URLSuffix.Embedding, name, texts, api, config)
 }
 
-func (c *CometAPIModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
-	local, cancel := modelCallConfig(api)
+func (c *CometAPIModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	// Comet's public catalog does not require tenant credentials.
 	local.APIKey = nil
@@ -64,7 +67,9 @@ func (c *CometAPIModel) ListModels(api *APIConfig) ([]ListModelResponse, error) 
 	return ParseListModel(api, c.Name(), names, nil)
 }
 
-func (c *CometAPIModel) Balance(api *APIConfig) (map[string]any, error) {
+func (c *CometAPIModel) Balance(ctx context.Context, api *APIConfig) (map[string]any, error) {
+	api = api.withContext(ctx)
+
 	if api == nil || api.APIKey == nil || strings.TrimSpace(*api.APIKey) == "" {
 		return nil, fmt.Errorf("cometapi: API key is required")
 	}
@@ -82,7 +87,7 @@ func (c *CometAPIModel) Balance(api *APIConfig) (map[string]any, error) {
 	query := parsed.Query()
 	query.Set("key", strings.TrimSpace(*api.APIKey))
 	parsed.RawQuery = query.Encode()
-	local, cancel := modelCallConfig(api)
+	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
 	req, err := http.NewRequestWithContext(requestContext(local), http.MethodGet, parsed.String(), nil)
 	if err != nil {
@@ -128,6 +133,10 @@ func (c *CometAPIModel) Balance(api *APIConfig) (map[string]any, error) {
 	return result, nil
 }
 
-func (c *CometAPIModel) CheckConnection(api *APIConfig) error { _, err := c.Balance(api); return err }
+func (c *CometAPIModel) CheckConnection(ctx context.Context, api *APIConfig) error {
+	api = api.withContext(ctx)
+	_, err := c.Balance(ctx, api)
+	return err
+}
 
 var _ ModelDriver = (*CometAPIModel)(nil)

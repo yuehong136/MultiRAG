@@ -704,7 +704,7 @@ func exerciseResumeTemplate(t *testing.T, apiKey, baseURL, model string) {
 
 type templateMediaDriver struct{ models.ModelDriver }
 
-func (templateMediaDriver) TranscribeAudio(_ *string, body []byte, _ *models.APIConfig, _ *models.ASRConfig, _ *common.ModelUsage) (*models.ASRResponse, error) {
+func (templateMediaDriver) TranscribeAudio(ctx context.Context, _ *string, body []byte, _ *models.APIConfig, _ *models.ASRConfig, _ *common.ModelUsage) (*models.ASRResponse, error) {
 	if string(body) != "mock recording" {
 		return nil, fmt.Errorf("unexpected audio")
 	}
@@ -712,7 +712,7 @@ func (templateMediaDriver) TranscribeAudio(_ *string, body []byte, _ *models.API
 	return &models.ASRResponse{Text: &text}, nil
 }
 
-func (templateMediaDriver) ChatWithMessages(_ string, messages []models.Message, _ *models.APIConfig, cfg *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
+func (templateMediaDriver) ChatWithMessages(ctx context.Context, _ string, messages []models.Message, _ *models.APIConfig, cfg *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
 	if len(messages) != 1 || cfg.Vision == nil || !*cfg.Vision {
 		return nil, fmt.Errorf("missing vision message")
 	}

@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -38,7 +39,7 @@ func TestStructuredRerankTopNHTTP(t *testing.T) {
 				}))
 				driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": server.URL}, URLSuffix{Rerank: "rerank"})
 				key, name := "fixture", "m"
-				response, err := driver.Rerank(&name, "q", []string{"a", "b", "c"}, &APIConfig{APIKey: &key}, config, nil)
+				response, err := driver.Rerank(t.Context(), &name, "q", []string{"a", "b", "c"}, &APIConfig{APIKey: &key}, config, nil)
 				server.Close()
 				if err != nil || len(response.Data) != top {
 					t.Fatal(response, err)
@@ -71,12 +72,12 @@ func TestStructuredRerankValidation(t *testing.T) {
 	// Bound retrieval always reconstructs full input order even when provider order differs.
 	response := &RerankResponse{Data: []RerankResult{{Index: 1, RelevanceScore: .7}, {Index: 0, RelevanceScore: 0}}}
 	bound := NewRerankModel(&structuredRerankFixture{response: response}, nil, nil)
-	scores, err := bound.Rerank("q", []string{"zero", "one"})
+	scores, err := bound.Rerank(t.Context(), "q", []string{"zero", "one"})
 	if err != nil || !reflect.DeepEqual(scores, []float64{0, .7}) {
 		t.Fatal(scores, err)
 	}
 	bound.ModelDriver = &structuredRerankFixture{}
-	if _, err := bound.Rerank("q", []string{"d"}); err == nil {
+	if _, err := bound.Rerank(t.Context(), "q", []string{"d"}); err == nil {
 		t.Fatal("nil result accepted")
 	}
 }
@@ -86,6 +87,6 @@ type structuredRerankFixture struct {
 	response *RerankResponse
 }
 
-func (d *structuredRerankFixture) Rerank(_ *string, _ string, _ []string, _ *APIConfig, _ *RerankConfig, _ *common.ModelUsage) (*RerankResponse, error) {
+func (d *structuredRerankFixture) Rerank(ctx context.Context, _ *string, _ string, _ []string, _ *APIConfig, _ *RerankConfig, _ *common.ModelUsage) (*RerankResponse, error) {
 	return d.response, nil
 }

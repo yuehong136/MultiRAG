@@ -52,7 +52,7 @@ import (
 
 // TTSDispatcher is the model service method used to synthesize speech.
 type TTSDispatcher interface {
-	AudioSpeech(provider, instance, name, user, text string, api *modelModule.APIConfig, config *modelModule.TTSConfig) (*modelModule.TTSResponse, common.ErrorCode, error)
+	AudioSpeech(ctx context.Context, provider, instance, name, user, text string, api *modelModule.APIConfig, config *modelModule.TTSConfig) (*modelModule.TTSResponse, common.ErrorCode, error)
 }
 
 // NewTTSDispatchFunc translates Canvas voice settings into the existing model
@@ -103,7 +103,7 @@ func NewTTSDispatchFunc(d TTSDispatcher, defaultModel func(context.Context, stri
 		if req.Lang != "" {
 			ttsConfig.Params = map[string]any{"lang": req.Lang}
 		}
-		resp, code, err := d.AudioSpeech(provider, instance, name, req.TenantID, req.Text, apiConfig, ttsConfig)
+		resp, code, err := d.AudioSpeech(ctx, provider, instance, name, req.TenantID, req.Text, apiConfig, ttsConfig)
 		if err != nil {
 			return nil, fmt.Errorf("audio: TTS model-provider dispatch: %w", err)
 		}

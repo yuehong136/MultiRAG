@@ -17,6 +17,7 @@
 package handler
 
 import (
+	"context"
 	"fmt"
 	"multirag/internal/common"
 	"multirag/internal/entity"
@@ -82,10 +83,10 @@ func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 
 		// Get user by access token; fall back to API token authentication
 		authViaAPIToken := false
-		user, code, err := h.userService.GetUserByToken(token)
+		user, code, err := h.userService.GetUserByToken(c.Request.Context(), token)
 		if err != nil || code != common.CodeSuccess || user == nil || user.ID == "" {
 			authViaAPIToken = true
-			user, code, err = h.userService.GetUserByAPIToken(token)
+			user, code, err = h.userService.GetUserByAPIToken(c.Request.Context(), token)
 			// Scope beta credentials to these two exact file routes. The
 			// upload authorizes its path owner before parsing multipart data.
 			if (attachment || upload) && (err != nil || code != common.CodeSuccess || user == nil) {
@@ -97,7 +98,7 @@ func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 					}
 				}
 				if agentID != "" {
-					user, code, err = h.userService.GetUserByBotToken(token, "", agentID)
+					user, code, err = h.userService.GetUserByBotToken(c.Request.Context(), token, "", agentID)
 					if err == nil && code == common.CodeSuccess && user != nil {
 						c.Set("bot_beta", true)
 						authViaAPIToken = false
@@ -144,7 +145,7 @@ func (h *AuthHandler) SystemAdminMiddleware() gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": common.CodeUnauthorized, "message": "Authentication required"})
 			return
 		}
-		user, _, err := h.userService.GetUserByToken(token)
+		user, _, err := h.userService.GetUserByToken(c.Request.Context(), token)
 		if err != nil || user == nil {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": common.CodeUnauthorized, "message": "Invalid session"})
 			return
@@ -165,9 +166,9 @@ func (h *AuthHandler) SystemAdminMiddleware() gin.HandlerFunc {
 }
 
 type userTokenResolver interface {
-	GetUserByToken(authorization string) (*entity.User, common.ErrorCode, error)
-	GetUserByAPIToken(authorization string) (*entity.User, common.ErrorCode, error)
-	GetUserByBotToken(authorization, dialogID, agentID string) (*entity.User, common.ErrorCode, error)
+	GetUserByToken(ctx context.Context, authorization string) (*entity.User, common.ErrorCode, error)
+	GetUserByAPIToken(ctx context.Context, authorization string) (*entity.User, common.ErrorCode, error)
+	GetUserByBotToken(ctx context.Context, authorization, dialogID, agentID string) (*entity.User, common.ErrorCode, error)
 }
 
 // BetaAuthMiddleware accepts a signed user session or the bot's beta credential.
@@ -181,9 +182,9 @@ func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		u, code, err := h.userService.GetUserByToken(auth)
+		u, code, err := h.userService.GetUserByToken(c.Request.Context(), auth)
 		if err != nil || code != common.CodeSuccess {
-			u, code, err = h.userService.GetUserByBotToken(auth, c.Param("dialog_id"), c.Param("agent_id"))
+			u, code, err = h.userService.GetUserByBotToken(c.Request.Context(), auth, c.Param("dialog_id"), c.Param("agent_id"))
 			if err == nil && code == common.CodeSuccess {
 				c.Set("bot_beta", true)
 			}
@@ -212,7 +213,7 @@ func (h *AuthHandler) SharedReadAuthMiddleware(account gin.HandlerFunc) gin.Hand
 			return
 		}
 		if len(parts) == 2 && strings.Count(parts[1], ".") != 2 {
-			user, code, err := h.userService.GetUserByBotToken(auth, "", "")
+			user, code, err := h.userService.GetUserByBotToken(c.Request.Context(), auth, "", "")
 			if err == nil && code == common.CodeSuccess && user != nil && user.ID != "" {
 				if user.IsSuperuser != nil && *user.IsSuperuser || !local.IsAdminAvailable() {
 					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": common.CodeForbidden, "message": "Access denied"})

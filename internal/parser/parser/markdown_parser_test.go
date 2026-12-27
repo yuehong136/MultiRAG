@@ -13,7 +13,7 @@ func TestMarkdownParser_ParseWithResult_Basic(t *testing.T) {
 		t.Fatalf("NewMarkdownParser: %v", err)
 	}
 	md := "# Hello\n\nThis is a paragraph.\n\n* List item 1\n* List item 2\n\n```go\nfunc main() {}\n```\n"
-	res := p.ParseWithResult("test.md", []byte(md))
+	res := p.ParseWithResult(t.Context(), "test.md", []byte(md))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -34,7 +34,7 @@ func TestMarkdownParser_ParseWithResult_Basic(t *testing.T) {
 
 func TestMarkdownParser_ParseWithResult_EmptyInput(t *testing.T) {
 	p, _ := NewMarkdownParser(GoMarkdown)
-	res := p.ParseWithResult("empty.md", []byte(""))
+	res := p.ParseWithResult(t.Context(), "empty.md", []byte(""))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -50,7 +50,7 @@ func TestMarkdownParser_ParseWithResult_ImageDataURI(t *testing.T) {
 	pixelB64 := base64.StdEncoding.EncodeToString([]byte("fake-png-data"))
 	md := "Some text with an image\n![test](data:image/png;base64," + pixelB64 + ")\n"
 	_ = pixelPNG
-	res := p.ParseWithResult("test.md", []byte(md))
+	res := p.ParseWithResult(t.Context(), "test.md", []byte(md))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -73,7 +73,7 @@ func TestMarkdownParser_ParseWithResult_ImageDataURI(t *testing.T) {
 func TestMarkdownParser_ParseWithResult_NoImage(t *testing.T) {
 	p, _ := NewMarkdownParser(GoMarkdown)
 	md := "# Title\n\nJust some text, no images here.\n\nMore text."
-	res := p.ParseWithResult("test.md", []byte(md))
+	res := p.ParseWithResult(t.Context(), "test.md", []byte(md))
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}

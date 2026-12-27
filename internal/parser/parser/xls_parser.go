@@ -43,11 +43,10 @@ func (p *XLSParser) ConfigureFromSetup(setup map[string]any) {
 	}
 }
 
-func (p *XLSParser) ParseWithResult(filename string, data []byte) ParseResult {
-	return p.ParseWithResultContext(context.Background(), filename, data)
-}
-
-func (p *XLSParser) ParseWithResultContext(ctx context.Context, filename string, data []byte) ParseResult {
+func (p *XLSParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
+	if err := ctx.Err(); err != nil {
+		return ParseResult{Err: err}
+	}
 	method := normalizeXLSXParseMethod(p.ParseMethod)
 	switch method {
 	case "tcadp":
@@ -58,7 +57,7 @@ func (p *XLSParser) ParseWithResultContext(ctx context.Context, filename string,
 			p.OutputFormat,
 		)
 	case "", "excelize":
-		return spreadsheetResult(p.officeParser.ParseWithResult(filename, data), p.OutputFormat)
+		return spreadsheetResult(p.officeParser.ParseWithResult(ctx, filename, data), p.OutputFormat)
 	default:
 		return ParseResult{Err: fmt.Errorf("unsupported spreadsheet parse method: %q", p.ParseMethod)}
 	}

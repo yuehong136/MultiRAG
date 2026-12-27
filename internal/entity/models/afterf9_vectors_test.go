@@ -45,7 +45,7 @@ func TestAfterf9EmbeddingBatchAndProviderIdentity(t *testing.T) {
 			for i := range texts {
 				texts[i] = strings.Repeat("x", i+1)
 			}
-			data, err := bound.Embed(texts)
+			data, err := bound.Embed(t.Context(), texts)
 			if err != nil || len(data) != 33 || calls.Load() != 2 {
 				t.Fatal(data, err, calls.Load())
 			}
@@ -54,7 +54,7 @@ func TestAfterf9EmbeddingBatchAndProviderIdentity(t *testing.T) {
 					t.Fatal(item)
 				}
 			}
-			if empty, err := driver.Embed(nil, nil, nil, nil, nil); err != nil || empty == nil || len(empty) != 0 || calls.Load() != 2 {
+			if empty, err := driver.Embed(t.Context(), nil, nil, nil, nil, nil); err != nil || empty == nil || len(empty) != 0 || calls.Load() != 2 {
 				t.Fatal(empty, err)
 			}
 		})
@@ -67,7 +67,7 @@ func TestAfterf9EmbeddingRejectsRawMalformed(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%d", provider, i), func(t *testing.T) {
 				srv := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 				defer srv.Close()
-				result, err := afterf9Driver(t, provider, srv.URL).Embed(stringPtr("served"), []string{"a", "b"}, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: 2}, nil)
+				result, err := afterf9Driver(t, provider, srv.URL).Embed(t.Context(), stringPtr("served"), []string{"a", "b"}, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: 2}, nil)
 				if err == nil || result != nil || strings.Contains(err.Error(), "private-secret") {
 					t.Fatal(result, err)
 				}
@@ -102,9 +102,9 @@ func TestAfterf9VectorsCancelHTTP(t *testing.T) {
 				api := &APIConfig{APIKey: stringPtr("key"), Context: ctx}
 				var err error
 				if method == "embedding" {
-					_, err = d.Embed(stringPtr("served"), []string{"a"}, api, nil, nil)
+					_, err = d.Embed(ctx, stringPtr("served"), []string{"a"}, api, nil, nil)
 				} else {
-					_, err = d.Rerank(stringPtr("served"), "q", []string{"a"}, api, nil, nil)
+					_, err = d.Rerank(ctx, stringPtr("served"), "q", []string{"a"}, api, nil, nil)
 				}
 				if !errors.Is(err, context.Canceled) {
 					t.Fatal(err)
@@ -124,7 +124,7 @@ func TestAfterf9AstraflowRerankMalformed(t *testing.T) {
 		t.Run(body, func(t *testing.T) {
 			srv := afterf9Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 			defer srv.Close()
-			result, err := afterf9Driver(t, "Astraflow", srv.URL).Rerank(stringPtr("served"), "q", []string{"a"}, &APIConfig{APIKey: stringPtr("key")}, nil, nil)
+			result, err := afterf9Driver(t, "Astraflow", srv.URL).Rerank(t.Context(), stringPtr("served"), "q", []string{"a"}, &APIConfig{APIKey: stringPtr("key")}, nil, nil)
 			if err == nil || result != nil || strings.Contains(err.Error(), "private-secret") {
 				t.Fatal(result, err)
 			}

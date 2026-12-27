@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"time"
 
 	"multirag/internal/common"
@@ -33,6 +34,8 @@ func validatedHostedChatBody(name string, messages []Message, config *ChatConfig
 
 var _ ModelDriver = (*HunyuanModel)(nil)
 
-func (h *HunyuanModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+func (h *HunyuanModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	api = api.withContext(ctx)
+
 	return embedHTTPWithConfig(h.httpClient, h.BaseURL, h.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{rejectNonzeroCode: true})
 }

@@ -15,7 +15,7 @@ func TestPDFParser_ParseWithResult_CGOFixture(t *testing.T) {
 
 	data := testpdf.Build("MultiRAG portable PDF fixture")
 	pdf := NewPDFParser()
-	res := pdf.ParseWithResult("Doc1.pdf", data)
+	res := pdf.ParseWithResult(t.Context(), "Doc1.pdf", data)
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -41,7 +41,7 @@ func TestPDFParser_ParseWithResult_CGOFixtureMarkdown(t *testing.T) {
 	pdf := NewPDFParser()
 	pdf.ConfigureFromSetup(map[string]any{"output_format": "markdown"})
 
-	res := pdf.ParseWithResult("Doc1.pdf", data)
+	res := pdf.ParseWithResult(t.Context(), "Doc1.pdf", data)
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
@@ -60,7 +60,7 @@ func TestPDFParser_ParseWithResult_CGOFixturePlainText(t *testing.T) {
 	data := testpdf.Build("MultiRAG portable PDF fixture")
 	pdf := NewPDFParser()
 	pdf.ConfigureFromSetup(map[string]any{"parse_method": "plain_text"})
-	res := pdf.ParseWithResult("Doc1.pdf", data)
+	res := pdf.ParseWithResult(t.Context(), "Doc1.pdf", data)
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
