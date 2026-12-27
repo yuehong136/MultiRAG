@@ -429,3 +429,13 @@ func TestParserComponent_PDFLayoutRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestEmailStructuredByDefault(t *testing.T) {
+	p, err := NewParserComponent(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.(*ParserComponent).Setups["email"]["output_format"]; got != "json" {
+		t.Fatalf("email default %#v", got)
+	}
+}
