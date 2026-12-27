@@ -720,3 +720,24 @@ def test_session_invalid_page_rejects_before_database(client: Any, monkeypatch: 
     response = client.get("/api/v1/chats/chat-1/sessions", params={"page": page})
     assert response.status_code == 422
     assert calls == []
+
+
+def test_comparison_requires_own_history_and_no_saved_session() -> None:
+    from pydantic import ValidationError
+
+    data = {"question": "Compare", "chat_id": "app"}
+    request = chat_api.SessionCompletionRequest
+    request.model_rebuild(_types_namespace=vars(chat_api))
+    assert request(**data).store_history_messages is True
+    ephemeral = {**data, "store_history_messages": False, "pass_all_history_messages": True}
+    assert request(**ephemeral).store_history_messages is False
+    for updates in (
+        {"session_id": "stored"},
+        {"conversation_id": "stored"},
+        {"pass_all_history_messages": False},
+        {"store_history": False},
+        {"store_history_messages": "false"},
+        {"store_history_messages": None},
+    ):
+        with pytest.raises(ValidationError):
+            request(**{**ephemeral, **updates})

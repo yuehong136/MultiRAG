@@ -99,6 +99,7 @@ type ChatCompletionsRequest struct {
 	Question               string                   `json:"question,omitempty"`
 	Files                  []interface{}            `json:"files,omitempty"`
 	LLMID                  string                   `json:"llm_id,omitempty"`
+	StoreHistoryMessages   *bool                    `json:"store_history_messages,omitempty"`
 	PassAllHistoryMessages *bool                    `json:"pass_all_history_messages,omitempty"`
 	PassAllHistory         *bool                    `json:"pass_all_history,omitempty"`
 	Legacy                 bool                     `json:"legacy,omitempty"`
@@ -198,6 +199,11 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 	if req.PassAllHistoryMessages != nil {
 		passAll = *req.PassAllHistoryMessages
 	}
+	storeHistory := req.StoreHistoryMessages == nil || *req.StoreHistoryMessages
+	if !storeHistory && (!passAll || req.SessionID != "") {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Temporary chats require full history and no session ID.")
+		return
+	}
 	var sender func(string) error
 	config["stream"] = req.Stream == nil || *req.Stream
 	if req.Stream == nil || *req.Stream {
@@ -216,7 +222,7 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 			return c.Request.Context().Err()
 		}
 	}
-	result, err := h.chatSessionService.ChatCompletions(c.Request.Context(), user.ID, req.ChatID, req.SessionID, req.Messages, req.Question, req.Files, req.LLMID, config, passAll, req.Legacy, sender)
+	result, err := h.chatSessionService.ChatCompletions(c.Request.Context(), user.ID, req.ChatID, req.SessionID, req.Messages, req.Question, req.Files, req.LLMID, config, passAll, storeHistory, req.Legacy, sender)
 	if err != nil {
 		if c.Request.Context().Err() != nil {
 			return

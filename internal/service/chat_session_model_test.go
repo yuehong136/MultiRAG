@@ -215,7 +215,19 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"max_tokens":128,"stop":["END","DONE"]}`), &config); err != nil {
 		t.Fatal(err)
 	}
-	result, err := svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "sync-session", messages, "", nil, "", config, true, false, nil)
+	t.Run("ephemeral-chat-requires-full-history", func(t *testing.T) {
+		before := requests.Load()
+		for _, input := range []struct {
+			id   string
+			full bool
+		}{{"", false}, {"sync-session", true}} {
+			_, err := svc.ChatCompletions(context.Background(), "session-tenant", "session-dialog", input.id, messages, "", nil, "", config, input.full, false, false, nil)
+			if err != ErrRetrievalArgument || requests.Load() != before {
+				t.Fatalf("invalid comparison reached provider: %v", err)
+			}
+		}
+	})
+	result, err := svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "sync-session", messages, "", nil, "", config, true, true, false, nil)
 	if err != nil || result["answer"] != "answer" {
 		t.Fatalf("completion %#v %v", result, err)
 	}
@@ -236,7 +248,7 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	}
 	var frames []string
 	streamConfig := map[string]interface{}{"thinking": false, "temperature": 0.0, "stream": true}
-	_, err = svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "stream-session", messages, "", nil, "", streamConfig, true, false, func(data string) error { frames = append(frames, data); return nil })
+	_, err = svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "stream-session", messages, "", nil, "", streamConfig, true, true, false, func(data string) error { frames = append(frames, data); return nil })
 	// REST separates think markers, reasoning text and visible answer deltas.
 	if err != nil || len(frames) != 7 || frames[6] != `data: {"code":0,"data":true,"message":""}`+"\n\n" {
 		t.Fatal(err, frames)
@@ -261,7 +273,7 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 		}
 	}
 	before := readStored("embedded-session")
-	if _, err := svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "embedded-session", messages, "", nil, name, config, true, false, nil); err != nil {
+	if _, err := svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "embedded-session", messages, "", nil, name, config, true, true, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if readStored("embedded-session") == before || !strings.Contains(readStored("embedded-session"), "answer") {
@@ -303,7 +315,7 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 				want = "alternate stream"
 				sender = func(frame string) error { seen = append(seen, frame); return nil }
 			}
-			_, err := svc.ChatCompletions(t.Context(), actor, "session-dialog", "embedded-session", messages, "", nil, modelID, map[string]any{"stream": stream}, true, false, sender)
+			_, err := svc.ChatCompletions(t.Context(), actor, "session-dialog", "embedded-session", messages, "", nil, modelID, map[string]any{"stream": stream}, true, true, false, sender)
 			if err != nil || !strings.Contains(readStored("embedded-session"), want) {
 				t.Fatalf("model ID override stream=%t err=%v", stream, err)
 			}
@@ -316,7 +328,7 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 			if err := db.Model(&entity.TenantModel{}).Where("id=?", modelID).Updates(change).Error; err != nil {
 				t.Fatal(err)
 			}
-			if _, err := svc.ChatCompletions(t.Context(), actor, "session-dialog", "embedded-session", messages, "", nil, modelID, config, true, false, nil); err == nil {
+			if _, err := svc.ChatCompletions(t.Context(), actor, "session-dialog", "embedded-session", messages, "", nil, modelID, config, true, true, false, nil); err == nil {
 				t.Fatal("invalid binding accepted", change)
 			}
 		}
@@ -333,7 +345,7 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	}
 	wantErr := errors.New("sender failed")
 	before = readStored("failed-session")
-	_, err = svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "failed-session", messages, "", nil, "", streamConfig, true, false, func(string) error { return wantErr })
+	_, err = svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "failed-session", messages, "", nil, "", streamConfig, true, true, false, func(string) error { return wantErr })
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("sender error=%v", err)
 	}
@@ -342,7 +354,7 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	}
 	reasoningOnly.Store(true)
 	frames = nil
-	_, err = svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "failed-session", messages, "", nil, "", streamConfig, true, false, func(frame string) error { frames = append(frames, frame); return nil })
+	_, err = svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "failed-session", messages, "", nil, "", streamConfig, true, true, false, func(frame string) error { frames = append(frames, frame); return nil })
 	if err == nil || len(frames) != 3 || !strings.Contains(frames[0], `"start_to_think":true`) || !strings.Contains(frames[1], `"answer":"thought"`) || !strings.Contains(frames[2], `"end_to_think":true`) || readStored("failed-session") != before {
 		t.Fatal("unbalanced or persisted reasoning-only stream", err, frames)
 	}
@@ -350,19 +362,19 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	count := requests.Load()
-	if _, err := svc.ChatCompletions(ctx, "session-user", "session-dialog", "failed-session", messages, "", nil, "", config, true, false, nil); !errors.Is(err, context.Canceled) {
+	if _, err := svc.ChatCompletions(ctx, "session-user", "session-dialog", "failed-session", messages, "", nil, "", config, true, true, false, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation=%v", err)
 	}
 	if requests.Load() != count {
 		t.Fatal("cancelled completion contacted provider")
 	}
-	if _, err := svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "failed-session", messages, "", nil, "kimi-k2.5@fixture@Other", config, true, false, nil); err == nil {
+	if _, err := svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "failed-session", messages, "", nil, "kimi-k2.5@fixture@Other", config, true, true, false, nil); err == nil {
 		t.Fatal("foreign provider silently accepted")
 	}
 	if err := db.Create(&entity.TenantModel{ID: "session-disabled", ProviderID: "session-provider", InstanceID: "session-instance", ModelName: "kimi-k2.5", ModelType: int(entity.ModelTypeChat), Status: "disabled"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "failed-session", messages, "", nil, "", config, true, false, nil); err == nil {
+	if _, err := svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "failed-session", messages, "", nil, "", config, true, true, false, nil); err == nil {
 		t.Fatal("disabled model accepted")
 	}
 	if requests.Load() != count {
@@ -379,7 +391,7 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames = nil
-	_, err = svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "failed-session", messages, "", nil, "", streamConfig, true, false, func(data string) error { frames = append(frames, data); return nil })
+	_, err = svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "failed-session", messages, "", nil, "", streamConfig, true, true, false, func(data string) error { frames = append(frames, data); return nil })
 	if err == nil || !strings.Contains(err.Error(), "owned write failure") || len(frames) == 0 || strings.Contains(frames[len(frames)-1], `"data":true`) || readStored("failed-session") != before {
 		t.Fatalf("write failure falsely succeeded: %v %#v", err, frames)
 	}
@@ -422,7 +434,7 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	}))
 	defer imageProvider.Close()
 	provider.URL["fixture"] = imageProvider.URL
-	result, err = svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "sync-session", imageHistory, "", nil, "", config, true, false, nil)
+	result, err = svc.ChatCompletions(context.Background(), "session-user", "session-dialog", "sync-session", imageHistory, "", nil, "", config, true, true, false, nil)
 	if err != nil || result["answer"] != "image answer" {
 		t.Fatalf("image completion %v %v", result, err)
 	}
@@ -434,16 +446,16 @@ func TestChatSessionScratchPostgres(t *testing.T) {
 	}
 	before = readStored("sync-session")
 	// An unauthorized session must still be rejected before any provider call.
-	if _, err := svc.ChatCompletions(t.Context(), "unauthorized", "session-dialog", "sync-session", imageHistory, "", nil, "", streamConfig, true, false, func(string) error { t.Fatal("unauthorized stream emitted data"); return nil }); !errors.Is(err, ErrChatSessionAccessDenied) || readStored("sync-session") != before || imageCalls.Load() != 1 {
+	if _, err := svc.ChatCompletions(t.Context(), "unauthorized", "session-dialog", "sync-session", imageHistory, "", nil, "", streamConfig, true, true, false, func(string) error { t.Fatal("unauthorized stream emitted data"); return nil }); !errors.Is(err, ErrChatSessionAccessDenied) || readStored("sync-session") != before || imageCalls.Load() != 1 {
 		t.Fatal("unauthorized stream changed state or contacted provider", err)
 	}
 	// The shared model driver now streams multimodal history. A non-SSE
 	// response to a streaming request must not overwrite a committed answer.
-	if _, err := svc.ChatCompletions(t.Context(), "session-user", "session-dialog", "sync-session", imageHistory, "", nil, "", streamConfig, true, false, func(string) error { t.Fatal("invalid stream emitted data"); return nil }); err == nil || readStored("sync-session") != before || imageCalls.Load() != 2 {
+	if _, err := svc.ChatCompletions(t.Context(), "session-user", "session-dialog", "sync-session", imageHistory, "", nil, "", streamConfig, true, true, false, func(string) error { t.Fatal("invalid stream emitted data"); return nil }); err == nil || readStored("sync-session") != before || imageCalls.Load() != 2 {
 		t.Fatal("invalid provider stream changed state or was accepted", err)
 	}
 	frames = nil
-	if _, err := svc.ChatCompletions(t.Context(), "session-user", "session-dialog", "sync-session", imageHistory, "", nil, "", streamConfig, true, false, func(data string) error { frames = append(frames, data); return nil }); err != nil || len(frames) < 2 || !strings.Contains(frames[len(frames)-2], `"final":true`) || !strings.Contains(frames[len(frames)-1], `"data":true`) || imageCalls.Load() != 3 {
+	if _, err := svc.ChatCompletions(t.Context(), "session-user", "session-dialog", "sync-session", imageHistory, "", nil, "", streamConfig, true, true, false, func(data string) error { frames = append(frames, data); return nil }); err != nil || len(frames) < 2 || !strings.Contains(frames[len(frames)-2], `"final":true`) || !strings.Contains(frames[len(frames)-1], `"data":true`) || imageCalls.Load() != 3 {
 		t.Fatal("multimodal stream failed", frames, err)
 	}
 	if err := json.Unmarshal([]byte(readStored("sync-session")), &stored); err != nil || len(stored) != 4 || !reflect.DeepEqual(stored[2]["content"], imageParts) || stored[3]["content"] != "vision stream" {
