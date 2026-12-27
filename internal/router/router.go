@@ -17,14 +17,15 @@
 package router
 
 import (
-	filesvc "multirag/internal/service/file"
+	"strings"
 
 	"github.com/gin-gonic/gin"
-	"strings"
 
 	"multirag/internal/common"
 	"multirag/internal/handler"
 	"multirag/internal/service"
+	datasetsvc "multirag/internal/service/dataset"
+	filesvc "multirag/internal/service/file"
 )
 
 // Router router
@@ -87,7 +88,6 @@ func NewRouter(
 	botHandler *handler.BotHandler,
 ) *Router {
 	return &Router{
-		componentsHandler:  handler.NewComponentsHandler(service.NewComponentsService()),
 		agentHandler:       agentHandler,
 		botHandler:         botHandler,
 		openaiChatHandler:  openaiChatHandler,
@@ -174,8 +174,21 @@ func (r *Router) Setup(engine *gin.Engine) {
 	if r.mcpHandler == nil {
 		r.mcpHandler = handler.NewMCPHandler(service.NewMCPService())
 	}
-	if r.agentHandler == nil {
-		r.agentHandler = handler.NewAgentHandler(service.NewAgentService())
+	if r.mcpServerHandler == nil {
+		datasets := datasetsvc.NewDatasetService()
+		r.mcpServerHandler = handler.NewMCPServerHandler(datasets.ListMCPDatasets, service.NewChatService().ListMCPChats, datasets.MCPRetrieval)
+	}
+	if r.componentsHandler == nil {
+		r.componentsHandler = handler.NewComponentsHandler(service.NewComponentsService())
+	}
+	if r.agentHandler == nil || r.botHandler == nil {
+		agents := service.NewAgentService()
+		if r.agentHandler == nil {
+			r.agentHandler = handler.NewAgentHandler(agents)
+		}
+		if r.botHandler == nil {
+			r.botHandler = handler.NewBotHandler(service.NewBotService(agents, service.NewChatSessionService()))
+		}
 	}
 	if r.fileCommitHandler == nil {
 		r.fileCommitHandler = handler.NewFileCommitHandler(filesvc.NewFileCommitService())
@@ -220,11 +233,14 @@ func (r *Router) Setup(engine *gin.Engine) {
 		shared.POST("/searchbots/retrieval_test", r.searchbotHandler.RetrievalTest)
 		shared.POST("/searchbots/ask", r.searchbotHandler.Ask)
 		shared.POST("/searchbots/mindmap", r.searchbotHandler.MindMap)
-		if r.botHandler != nil {
-			beta := public.Group("", r.authHandler.BetaAuthMiddleware())
-			RegisterChatbotRoutes(beta.Group("/chatbots"), r.botHandler)
-			RegisterAgentbotRoutes(beta.Group("/agentbots"), r.botHandler)
-		}
+		beta := public.Group("", r.authHandler.BetaAuthMiddleware())
+		chatbots := beta.Group("/chatbots")
+		chatbots.POST("/:dialog_id/completions", r.botHandler.ChatbotCompletion)
+		chatbots.GET("/:dialog_id/info", r.botHandler.ChatbotInfo)
+		agentbots := beta.Group("/agentbots")
+		agentbots.POST("/:agent_id/completions", r.botHandler.AgentbotCompletion)
+		agentbots.GET("/:agent_id/inputs", r.botHandler.AgentbotInputs)
+		agentbots.GET("/:agent_id/logs/:message_id", r.botHandler.GetAgentbotLogs)
 		public.POST("/auth/login", r.userHandler.Login)
 		public.POST("/auth/password/forgot/captcha", r.userHandler.ForgotCaptcha)
 		public.POST("/auth/password/forgot/otp", r.userHandler.ForgotSendOTP)
@@ -254,9 +270,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 	authorized.Use(r.authHandler.AuthMiddleware())
 	{
 		authorized.GET("/api/v1/plugin/tools", r.pluginHandler.ListLLMTools)
-		if r.mcpServerHandler != nil {
-			authorized.POST("/api/v1/mcp", r.mcpServerHandler.HandleMCP)
-		}
+		// Embedded tools require an account or API key, never a bot share token.
+		authorized.POST("/api/v1/mcp", r.mcpServerHandler.HandleMCP)
 		authorized.GET("/api/v1/mcp/servers", r.mcpHandler.ListMCPServers)
 		authorized.POST("/api/v1/mcp/servers", r.mcpHandler.CreateMCPServer)
 		authorized.POST("/api/v1/mcp/servers/import", r.mcpHandler.ImportMCPServers)
@@ -315,10 +330,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 		// API v1 route group
 		v1 := authorized.Group("/api/v1")
-		if r.componentsHandler != nil {
-			v1.GET("/components", r.componentsHandler.Get)
-		}
 		{
+			v1.GET("/components", r.componentsHandler.Get)
 			v1.POST("/chat/completions", r.chatSessionHandler.ChatCompletions)
 			v1.POST("/chat/recommendation", r.chatHandler.Recommendation)
 			v1.POST("/chat/mindmap", r.chatHandler.MindMap)
