@@ -105,6 +105,9 @@ func (l *LMStudioModel) chat(name string, messages []Message, apiConfig *APIConf
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if body["tools"] != nil {
+		return decodeIndexedToolResponse(resp.Body, local, body["tools"])
+	}
 	var result aliyunChatResponse
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("lmstudio: decode response: %w", err)
@@ -153,6 +156,9 @@ func (l *LMStudioModel) ChatStreamlyWithSender(ctx context.Context, name string,
 		return err
 	}
 	defer resp.Body.Close()
+	if body["tools"] != nil {
+		return readIndexedToolStream(resp.Body, apiConfig, false, sender, config, modelUsage)
+	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	receivedAnswer := false

@@ -53,7 +53,12 @@ func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCh
 			return nil, fmt.Errorf("%w: missing or conflicting tool binding", ErrUnsupportedCapability)
 		}
 		switch m.inner.ModelDriver.(type) {
-		case *AliyunModel, *HuaweiCloudModel, *QiniuModel, *SiliconFlowModel, *JinaModel:
+		case *AliyunModel, *HuaweiCloudModel, *QiniuModel, *SiliconFlowModel, *JinaModel,
+			*AI302Model, *AstraflowModel, *AvianModel, *BaichuanModel, *CometAPIModel, *DeepInfraModel,
+			*FuturMixModel, *GPUStackModel, *GroqModel, *HuggingFaceModel, *HunyuanModel, *JieKouAIModel,
+			*LMStudioModel, *LocalAIModel, *LongCatModel, *MistralModel, *ModelScopeModel, *N1NModel,
+			*NovitaModel, *NVIDIAModel, *OpenRouterModel, *OrcaRouterModel, *PPIOModel, *StepFunModel,
+			*TogetherAIModel, *TokenHubModel, *TokenPonyModel, *UpstageModel, *VLLMModel, *XAIModel, *XunFeiModel:
 			// A catalog entry must explicitly opt into tool calling.
 			if info := m.inner.APIConfig.ModelInfo; info != nil && info.Tools == nil {
 				return nil, fmt.Errorf("%w: model does not declare tool calling", ErrUnsupportedCapability)
@@ -146,6 +151,20 @@ func toolCallsFromInternal(calls []map[string]any) ([]schema.ToolCall, error) {
 		out = append(out, schema.ToolCall{ID: id, Type: "function", Function: schema.FunctionCall{Name: name, Arguments: args}})
 	}
 	return out, nil
+}
+
+func validateBoundToolCalls(calls []map[string]any, tools any) ([]schema.ToolCall, error) {
+	parsed, err := toolCallsFromInternal(calls)
+	if err != nil {
+		return nil, err
+	}
+	bound := boundToolNames(tools)
+	for _, call := range parsed {
+		if !bound[call.Function.Name] {
+			return nil, fmt.Errorf("model requested an unbound tool")
+		}
+	}
+	return parsed, nil
 }
 
 // WithThinking selects the provider's reasoning mode for this invocation.

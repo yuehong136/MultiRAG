@@ -96,6 +96,9 @@ func (x *XAIModel) chat(name string, messages []Message, apiConfig *APIConfig, c
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if body["tools"] != nil {
+		return decodeIndexedToolResponse(resp.Body, local, body["tools"])
+	}
 	var result aliyunChatResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("xai: decode response: %w", err)
@@ -130,6 +133,9 @@ func (x *XAIModel) ChatStreamlyWithSender(ctx context.Context, name string, mess
 		return err
 	}
 	defer resp.Body.Close()
+	if body["tools"] != nil {
+		return readIndexedToolStream(resp.Body, apiConfig, false, sender, config, modelUsage)
+	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	receivedAnswer := false
