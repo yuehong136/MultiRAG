@@ -238,7 +238,7 @@ func (s *DatasetService) TraceIndex(ctx context.Context, datasetID, userID, inde
 	if _, ok := indexTypeToTaskType[indexType]; !ok {
 		return nil, common.CodeDataError, fmt.Errorf("Invalid index type '%s'. Must be one of [graph raptor mindmap]", indexType)
 	}
-	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeDataError, coresvc.ErrDatasetAccessDenied
 	}
@@ -300,7 +300,7 @@ func (s *DatasetService) DeleteIndex(ctx context.Context, userID, datasetID, ind
 		}
 		datasetID = strings.ReplaceAll(parsed.String(), "-", "")
 	}
-	authorized, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	authorized, err := s.kbDAO.GetReadableByID(ctx, dao.DB, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return common.CodeForbidden, coresvc.ErrDatasetAccessDenied
 	}

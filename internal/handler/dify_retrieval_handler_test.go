@@ -45,14 +45,14 @@ type difyTestDependencies struct {
 	authorizeFn func(context.Context)
 }
 
-func (d *difyTestDependencies) GetReadableByID(ctx context.Context, id, user string) (*entity.Knowledgebase, error) {
+func (d *difyTestDependencies) GetReadableByID(ctx context.Context, _ *gorm.DB, id, user string) (*entity.Knowledgebase, error) {
 	d.calls = append(d.calls, "authorize:"+id+":"+user)
 	if d.authorizeFn != nil {
 		d.authorizeFn(ctx)
 	}
 	return d.kb, d.readError
 }
-func (d *difyTestDependencies) GetByIDContext(context.Context, string) (*entity.Knowledgebase, error) {
+func (d *difyTestDependencies) GetByID(context.Context, *gorm.DB, string) (*entity.Knowledgebase, error) {
 	d.calls = append(d.calls, "exists")
 	return d.kb, d.existsErr
 }

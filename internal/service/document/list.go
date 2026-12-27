@@ -51,7 +51,7 @@ func (s *DocumentService) ListDocumentsByDatasetIDWithOptions(ctx context.Contex
 	if page < 1 || pageSize < 1 || pageSize > 100 || page > (math.MaxInt/pageSize) || len(opts.Keywords) > 1024 {
 		return nil, common.CodeBadRequest, fmt.Errorf("invalid document pagination or keywords")
 	}
-	kb, err := s.kbDAO.GetReadableByID(ctx, id, user)
+	kb, err := s.kbDAO.GetReadableByID(ctx, s.db, id, user)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, common.CodeForbidden, coresvc.ErrDatasetAccessDenied

@@ -87,6 +87,16 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		return
 	}
 
+	if c.Query("type") == "filter" {
+		data, err := h.datasetsService.ListDatasetFilters(c.Request.Context(), user.ID)
+		if err != nil {
+			common.ErrorWithCode(c, common.CodeServerError, "Database operation failed")
+			return
+		}
+		common.SuccessNoMessage(c, data)
+		return
+	}
+
 	page := 1
 	if pageStr := c.Query("page"); pageStr != "" {
 		if p, err := strconv.Atoi(pageStr); err == nil && p > 0 {
@@ -213,7 +223,7 @@ func (h *DatasetsHandler) CreateDataset(c *gin.Context) {
 		return
 	}
 
-	result, code, err := h.datasetsService.CreateDataset(&req, user.ID)
+	result, code, err := h.datasetsService.CreateDataset(c.Request.Context(), &req, user.ID)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
 		return
@@ -246,7 +256,7 @@ func (h *DatasetsHandler) DeleteDatasets(c *gin.Context) {
 		ids = *req.IDs
 	}
 
-	result, code, err := h.datasetsService.DeleteDatasets(ids, req.DeleteAll, user.ID)
+	result, code, err := h.datasetsService.DeleteDatasets(c.Request.Context(), ids, req.DeleteAll, user.ID)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
 		return

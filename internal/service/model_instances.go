@@ -257,7 +257,7 @@ func (m *ModelProviderService) userInstanceChatModel(ctx context.Context, provid
 	if len(tenants) == 0 {
 		return nil, common.CodeNotFound, fmt.Errorf("user has no tenants")
 	}
-	bound, err := m.GetChatModelWithContext(ctx, tenants[0].TenantID, modelName+"@"+instanceName+"@"+providerName)
+	bound, err := m.GetChatModel(ctx, tenants[0].TenantID, modelName+"@"+instanceName+"@"+providerName)
 	if err != nil {
 		return nil, common.CodeDataError, err
 	}

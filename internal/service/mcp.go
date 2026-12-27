@@ -135,7 +135,7 @@ func (s *MCPService) CreateMCPServer(ctx context.Context, tenantID string, req C
 	if err := authorizeMCPManagement(db, tenantID, false); err != nil {
 		return nil, mcpDiscoveryCode(err), errors.New("MCP server unavailable.")
 	}
-	if taken, err := s.mcpServerDAO.NameTaken(db, tenantID, server.Name, ""); err != nil {
+	if taken, err := s.mcpServerDAO.NameTaken(ctx, db, tenantID, server.Name, ""); err != nil {
 		return nil, common.CodeServerError, errors.New("Unable to check MCP name.")
 	} else if taken {
 		return nil, common.CodeDataError, ErrMCPDuplicateName
@@ -147,7 +147,7 @@ func (s *MCPService) CreateMCPServer(ctx context.Context, tenantID string, req C
 		if err := authorizeMCPManagement(tx, tenantID, true); err != nil {
 			return err
 		}
-		taken, err := s.mcpServerDAO.LockAndCheckName(tx, tenantID, server.Name, "")
+		taken, err := s.mcpServerDAO.LockAndCheckName(ctx, tx, tenantID, server.Name, "")
 		if err != nil {
 			return err
 		}
@@ -332,7 +332,7 @@ func (s *MCPService) GetMCPServer(ctx context.Context, tenantID, mcpID string) (
 			return err
 		}
 		var err error
-		row, err = s.mcpServerDAO.GetByIDAndTenant(tx, mcpID, tenantID)
+		row, err = s.mcpServerDAO.GetByIDAndTenant(ctx, tx, mcpID, tenantID)
 		return err
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, errTenantMemberDenied) {

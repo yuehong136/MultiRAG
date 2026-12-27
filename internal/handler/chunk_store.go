@@ -55,7 +55,7 @@ func (h *ChunkStoreHandler) CreateChunkStore(c *gin.Context) {
 	}
 
 	// Check authorization
-	if !h.store.Accessible(req.KBID, user.ID) {
+	if !h.store.Accessible(c.Request.Context(), req.KBID, user.ID) {
 		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "No authorization.")
 		return
 	}
@@ -98,7 +98,7 @@ func (h *ChunkStoreHandler) DeleteChunkStore(c *gin.Context) {
 	}
 
 	// Check authorization
-	if !h.store.Accessible(req.KBID, user.ID) {
+	if !h.store.Accessible(c.Request.Context(), req.KBID, user.ID) {
 		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "No authorization.")
 		return
 	}

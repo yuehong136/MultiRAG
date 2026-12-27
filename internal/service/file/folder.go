@@ -93,7 +93,7 @@ func (s *FileService) ListFiles(ctx context.Context, tenantID, pfID string, page
 			fileInfo.KbsInfo = []map[string]interface{}{}
 		} else {
 			// Get KB info for non-folder files
-			kbsInfo, err := s.file2DocumentDAO.GetKBInfoByFileID(file.ID)
+			kbsInfo, err := s.file2DocumentDAO.GetKBInfoByFileID(ctx, dao.DB, file.ID)
 			if err != nil {
 				kbsInfo = []map[string]interface{}{}
 			}

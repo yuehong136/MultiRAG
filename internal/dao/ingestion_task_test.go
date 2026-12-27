@@ -27,7 +27,7 @@ func TestIngestionTaskDAOUpdateStatusIfCurrentSucceeds(t *testing.T) {
 		t.Fatalf("create task: %v", err)
 	}
 
-	updated, err := NewIngestionTaskDAO().UpdateStatusIfCurrent(db, "task-1", common.IngestionTaskCreated, common.IngestionTaskRunning)
+	updated, err := NewIngestionTaskDAO().UpdateStatusIfCurrent(t.Context(), db, "task-1", common.IngestionTaskCreated, common.IngestionTaskRunning)
 	if err != nil {
 		t.Fatalf("UpdateStatusIfCurrent failed: %v", err)
 	}
@@ -35,7 +35,7 @@ func TestIngestionTaskDAOUpdateStatusIfCurrentSucceeds(t *testing.T) {
 		t.Fatal("expected update to succeed")
 	}
 
-	reloaded, err := NewIngestionTaskDAO().GetByID(db, "task-1")
+	reloaded, err := NewIngestionTaskDAO().GetByID(t.Context(), db, "task-1")
 	if err != nil {
 		t.Fatalf("reload task: %v", err)
 	}
@@ -67,11 +67,11 @@ func TestIngestionTaskDAOCreateRejectsExistingTerminalTask(t *testing.T) {
 			if err := db.Create(task).Error; err != nil {
 				t.Fatalf("create task: %v", err)
 			}
-			_, err := NewIngestionTaskDAO().Create(db, &entity.IngestionTask{ID: "task-2", UserID: "user-1", DocumentID: "doc-1", DatasetID: "kb-1", Status: common.IngestionTaskCreated})
+			_, err := NewIngestionTaskDAO().Create(t.Context(), db, &entity.IngestionTask{ID: "task-2", UserID: "user-1", DocumentID: "doc-1", DatasetID: "kb-1", Status: common.IngestionTaskCreated})
 			if err == nil {
 				t.Fatal("expected Create to reject duplicate document task")
 			}
-			reloaded, err := NewIngestionTaskDAO().GetByID(db, "task-1")
+			reloaded, err := NewIngestionTaskDAO().GetByID(t.Context(), db, "task-1")
 			if err != nil {
 				t.Fatalf("reload task: %v", err)
 			}
@@ -117,7 +117,7 @@ func TestIngestionTaskDAOUpdateStatusIfCurrentRejectsMismatchedStatus(t *testing
 		t.Fatalf("create task: %v", err)
 	}
 
-	updated, err := NewIngestionTaskDAO().UpdateStatusIfCurrent(db, "task-1", common.IngestionTaskCreated, common.IngestionTaskRunning)
+	updated, err := NewIngestionTaskDAO().UpdateStatusIfCurrent(t.Context(), db, "task-1", common.IngestionTaskCreated, common.IngestionTaskRunning)
 	if err != nil {
 		t.Fatalf("UpdateStatusIfCurrent failed: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestIngestionTaskDAOUpdateStatusIfCurrentRejectsMismatchedStatus(t *testing
 		t.Fatal("expected update to be rejected")
 	}
 
-	reloaded, err := NewIngestionTaskDAO().GetByID(db, "task-1")
+	reloaded, err := NewIngestionTaskDAO().GetByID(t.Context(), db, "task-1")
 	if err != nil {
 		t.Fatalf("reload task: %v", err)
 	}

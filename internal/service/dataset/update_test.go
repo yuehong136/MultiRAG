@@ -139,7 +139,7 @@ func TestDatasetCompilationTimesAndDocumentDefaults(t *testing.T) {
 	if _, ok := row["skill_task_finish_at"]; ok {
 		t.Fatal("pending skill has a completion time")
 	}
-	detail, err := (&dao.KnowledgebaseDAO{}).GetDetail(tagKB)
+	detail, err := (&dao.KnowledgebaseDAO{}).GetDetail(t.Context(), dao.DB, tagKB)
 	if err != nil || detail.ArtifactTaskID == nil || *detail.ArtifactTaskID != artifact || detail.SkillTaskID == nil || *detail.SkillTaskID != skill || detail.ArtifactTaskFinishAt == nil || detail.SkillTaskFinishAt != nil {
 		t.Fatal("joined task projection", err)
 	}
@@ -214,7 +214,7 @@ func TestDatasetPipelineConfigLifecycle(t *testing.T) {
 	s := NewDatasetService()
 	mode := 2
 	create := func(id string) (map[string]any, common.ErrorCode, error) {
-		return s.CreateDataset(&coresvc.CreateDatasetRequest{Name: "kb-" + id, ParseType: &mode, PipelineID: &id, ParserConfig: map[string]any{
+		return s.CreateDataset(t.Context(), &coresvc.CreateDatasetRequest{Name: "kb-" + id, ParseType: &mode, PipelineID: &id, ParserConfig: map[string]any{
 			"Parser:1":    map[string]any{"pdf": map[string]any{"remove_toc": false}},
 			"Extractor:1": map[string]any{"llm_id": "a@b@east@OpenAI"}, "extra": true,
 		}}, "owner")
@@ -317,7 +317,7 @@ func TestDatasetPipelineConfigLifecycle(t *testing.T) {
 		{"builtin", &builtin, book, bad, true},
 		{"canvas", &canvas, bad, ids[0], true},
 	} {
-		got, code, err := s.CreateDataset(&coresvc.CreateDatasetRequest{Name: tc.name, ParseType: tc.mode, ParserID: &tc.parser, PipelineID: &tc.pipeline}, "owner")
+		got, code, err := s.CreateDataset(t.Context(), &coresvc.CreateDatasetRequest{Name: tc.name, ParseType: tc.mode, ParserID: &tc.parser, PipelineID: &tc.pipeline}, "owner")
 		if (err == nil) != tc.valid || (code == 0) != tc.valid {
 			t.Fatalf("%s: %d %v", tc.name, code, err)
 		}
@@ -412,7 +412,7 @@ func TestDatasetFlatChildControlsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := NewDatasetService()
-	row, code, err := service.CreateDataset(&coresvc.CreateDatasetRequest{Name: "child-controls", ParserConfig: map[string]any{"enable_children": true, "children_delimiter": "。", "chunk_token_num": 320}}, "owner")
+	row, code, err := service.CreateDataset(t.Context(), &coresvc.CreateDatasetRequest{Name: "child-controls", ParserConfig: map[string]any{"enable_children": true, "children_delimiter": "。", "chunk_token_num": 320}}, "owner")
 	if err != nil || code != 0 {
 		t.Fatal(err, code)
 	}

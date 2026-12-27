@@ -303,7 +303,7 @@ func (s *DatasetService) datasetUpdateFields(ctx context.Context, req coresvc.Up
 		if emb == kb.EmbdID && kb.TenantEmbdID != nil {
 			_, err = models.GetEmbeddingModelByIDWithContext(ctx, kb.TenantID, *kb.TenantEmbdID)
 		} else {
-			model, bindErr := models.GetEmbeddingModelWithContext(ctx, kb.TenantID, emb)
+			model, bindErr := models.GetEmbeddingModel(ctx, kb.TenantID, emb)
 			err = bindErr
 			updates["tenant_embd_id"] = nil
 			if model != nil && model.APIConfig != nil && model.APIConfig.RegisteredModelID != "" {

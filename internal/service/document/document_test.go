@@ -543,7 +543,7 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 	if err := f.DB.Take(&settling, "id=?", "live-native").Error; err != nil || settling.Status != common.IngestionTaskStopping {
 		t.Fatal(settling.Status, err)
 	}
-	if err := coresvc.NewIngestionTaskService().MarkStopped(f.DB, &settling); err != nil {
+	if err := coresvc.NewIngestionTaskService().MarkStopped(t.Context(), f.DB, &settling); err != nil {
 		t.Fatal(err)
 	}
 	if result, code, err := chunks.StopParsing(ctx, actor, kb, stop); err == nil || code != common.CodeDataError || result.Data["error_code"] != "DOC_STOP_PARSING_INVALID_STATE" {

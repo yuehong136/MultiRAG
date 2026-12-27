@@ -39,6 +39,7 @@ import (
 
 // RetrievalService provides retrieval search functionality
 type RetrievalService struct {
+	db          *gorm.DB
 	docEngine   engine.DocEngine
 	documentDAO documentReader
 	kbDAO       knowledgebaseReader
@@ -49,12 +50,20 @@ type documentReader interface {
 }
 
 type knowledgebaseReader interface {
-	GetExistingIDs(context.Context, []string) ([]string, error)
+	GetExistingIDs(context.Context, *gorm.DB, []string) ([]string, error)
 }
 
 // NewRetrievalService creates a new RetrievalService with the given doc engine
 func NewRetrievalService(docEngine engine.DocEngine) *RetrievalService {
-	return &RetrievalService{docEngine: docEngine, documentDAO: dao.NewDocumentDAO(), kbDAO: dao.NewKnowledgebaseDAO()}
+	return &RetrievalService{db: dao.DB, docEngine: docEngine, documentDAO: dao.NewDocumentDAO(), kbDAO: dao.NewKnowledgebaseDAO()}
+}
+
+// WithDB scopes both document and dataset existence checks to this call.
+// The shared service retains its original connection for concurrent searches.
+func (s *RetrievalService) WithDB(db *gorm.DB) *RetrievalService {
+	scoped := *s
+	scoped.db = db
+	return &scoped
 }
 
 // RetrievalRequest request for retrieval search
@@ -920,7 +929,7 @@ func (s *RetrievalService) pruneDeletedChunks(ctx context.Context, result *Retri
 		if s.documentDAO == nil {
 			return nil, fmt.Errorf("document reader is not initialized")
 		}
-		docs, err := s.documentDAO.GetByIDs(ctx, dao.DB, docIDs)
+		docs, err := s.documentDAO.GetByIDs(ctx, s.db, docIDs)
 		if err != nil {
 			return nil, fmt.Errorf("document existence lookup: %w", err)
 		}
@@ -935,7 +944,7 @@ func (s *RetrievalService) pruneDeletedChunks(ctx context.Context, result *Retri
 		if s.kbDAO == nil {
 			return nil, fmt.Errorf("dataset reader is not initialized")
 		}
-		ids, err := s.kbDAO.GetExistingIDs(ctx, summaryKBIDs)
+		ids, err := s.kbDAO.GetExistingIDs(ctx, s.db, summaryKBIDs)
 		if err != nil {
 			return nil, fmt.Errorf("dataset existence lookup: %w", err)
 		}

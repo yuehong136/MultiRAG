@@ -62,7 +62,7 @@ func (s *AttachmentService) GetStorageAddress(ctx context.Context, fileID string
 		return nil, err
 	}
 	// Get file2document mapping
-	f2d, err := s.file2DocumentDAO.GetByFileID(fileID)
+	f2d, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
 	if err != nil || len(f2d) == 0 {
 		return nil, fmt.Errorf("file2document mapping not found")
 	}
@@ -173,7 +173,7 @@ func (s *AttachmentService) GetFileContents(ctx context.Context, actor string, f
 			if err != nil {
 				return nil, nil, err
 			}
-			if _, err := dao.NewKnowledgebaseDAO().GetReadableByID(ctx, linked.Bucket, actor); err != nil {
+			if _, err := dao.NewKnowledgebaseDAO().GetReadableByID(ctx, dao.DB, linked.Bucket, actor); err != nil {
 				return nil, nil, ErrDatasetAccessDenied
 			}
 			address = *linked

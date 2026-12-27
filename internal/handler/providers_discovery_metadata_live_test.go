@@ -449,7 +449,7 @@ func TestSupportedDiscoveryMetadataHTTPAndSQL(t *testing.T) {
 			t.Fatalf("dimension=%d HTTP=%d result=%#v error=%v", dimension, resp.StatusCode, output, err)
 		}
 	}
-	bound, err := svc.GetEmbeddingModel("owner-tenant", "namespace/raw@one@GiteeAI")
+	bound, err := svc.GetEmbeddingModel(t.Context(), "owner-tenant", "namespace/raw@one@GiteeAI")
 	if err != nil {
 		t.Fatal(err)
 	}

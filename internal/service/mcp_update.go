@@ -91,12 +91,12 @@ func (s *MCPService) UpdateMCPServer(ctx context.Context, userID, id string, req
 		if err := authorizeMCPManagement(db, userID, false); err != nil {
 			return nil, mcpDiscoveryCode(err), errors.New("MCP server unavailable.")
 		}
-		previous, err = s.mcpServerDAO.GetByIDAndTenant(db, id, userID)
+		previous, err = s.mcpServerDAO.GetByIDAndTenant(ctx, db, id, userID)
 		if err != nil {
 			return nil, mcpDiscoveryCode(err), errors.New("MCP server unavailable.")
 		}
 		if req.Name != nil {
-			if taken, err := s.mcpServerDAO.NameTaken(db, userID, *req.Name, id); err != nil {
+			if taken, err := s.mcpServerDAO.NameTaken(ctx, db, userID, *req.Name, id); err != nil {
 				return nil, common.CodeServerError, errors.New("Unable to check MCP name.")
 			} else if taken {
 				return nil, common.CodeArgumentError, ErrMCPDuplicateName
@@ -140,7 +140,7 @@ func (s *MCPService) UpdateMCPServer(ctx context.Context, userID, id string, req
 			return errMCPConnectionChanged
 		}
 		if req.Name != nil {
-			taken, err := s.mcpServerDAO.LockAndCheckName(tx, userID, *req.Name, id)
+			taken, err := s.mcpServerDAO.LockAndCheckName(ctx, tx, userID, *req.Name, id)
 			if err != nil {
 				return err
 			}

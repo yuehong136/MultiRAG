@@ -228,7 +228,7 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	if _, e := svc.GetChatModel("batch-b-owner", "vision@0@Mistral"); e != nil {
+	if _, e := svc.GetChatModel(t.Context(), "batch-b-owner", "vision@0@Mistral"); e != nil {
 		t.Fatal("vision chat rejected", e)
 	}
 	for _, typ := range []entity.ModelType{entity.ModelTypeChat, entity.ModelTypeEmbedding} {
@@ -242,7 +242,7 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 	if e := db.Create(&entity.TenantLLM{TenantID: "batch-b-legacy", LLMFactory: "Mistral", LLMName: &legacyName, APIKey: &key, APIBase: &base, Status: "1"}).Error; e != nil {
 		t.Fatal(e)
 	}
-	if _, e := svc.GetEmbeddingModel("batch-b-legacy", "mistral-embed@Mistral"); e != nil {
+	if _, e := svc.GetEmbeddingModel(t.Context(), "batch-b-legacy", "mistral-embed@Mistral"); e != nil {
 		t.Fatal("catalog legacy capability", e)
 	}
 	snapshot := func() string {

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -14,7 +15,7 @@ import (
 
 func loadIngestionTask(t *testing.T, id string) *entity.IngestionTask {
 	t.Helper()
-	task, err := dao.NewIngestionTaskDAO().GetByID(dao.DB, id)
+	task, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), dao.DB, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +41,7 @@ func TestIngestionTaskServiceCreateForDocumentsPublishesTaskMessages(t *testing.
 	svc := NewIngestionTaskService()
 	svc.SetTaskPublisher(publisher)
 
-	err := svc.CreateForDocuments(dao.DB, []*entity.IngestionTask{{DocumentID: "doc-1", DatasetID: "kb-1", UserID: "user-1", Status: common.IngestionTaskCreated}})
+	err := svc.CreateForDocuments(t.Context(), dao.DB, []*entity.IngestionTask{{DocumentID: "doc-1", DatasetID: "kb-1", UserID: "user-1", Status: common.IngestionTaskCreated}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +55,7 @@ func TestIngestionTaskServiceCreateForDocumentsPublishesTaskMessages(t *testing.
 	if msg.TaskType != common.TaskTypeIngestionTask {
 		t.Fatalf("task type = %q, want %q", msg.TaskType, common.TaskTypeIngestionTask)
 	}
-	task, err := dao.NewIngestionTaskDAO().GetByID(dao.DB, msg.TaskID)
+	task, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), dao.DB, msg.TaskID)
 	if err != nil {
 		t.Fatalf("load task: %v", err)
 	}
@@ -71,7 +72,7 @@ func TestIngestionTaskServiceListByUserFiltersDataset(t *testing.T) {
 
 	svc := NewIngestionTaskService()
 	datasetID := "kb-1"
-	tasks, err := svc.ListByUser("user-1", &datasetID, 0, 0)
+	tasks, err := svc.ListByUser(t.Context(), "user-1", &datasetID, 0, 0)
 	if err != nil {
 		t.Fatalf("ListByUser failed: %v", err)
 	}
@@ -110,7 +111,7 @@ func TestIngestionTaskServiceRequestStopManyRejectsOtherUsersTask(t *testing.T) 
 	if _, err := svc.RequestStopMany(t.Context(), []string{"task-1"}, &userID); err == nil {
 		t.Fatal("expected RequestStopMany to reject non-owner")
 	}
-	task, err := dao.NewIngestionTaskDAO().GetByID(dao.DB, "task-1")
+	task, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), dao.DB, "task-1")
 	if err != nil {
 		t.Fatalf("load task: %v", err)
 	}
@@ -149,7 +150,7 @@ func TestIngestionTaskServiceRemoveManyRemovesOwnedTasks(t *testing.T) {
 	if len(result) != 1 || result[0]["remove"] != "success" {
 		t.Fatalf("unexpected remove result: %+v", result)
 	}
-	if _, err := dao.NewIngestionTaskDAO().GetByID(dao.DB, "task-1"); err == nil {
+	if _, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), dao.DB, "task-1"); err == nil {
 		t.Fatal("task should be removed")
 	}
 }
@@ -212,7 +213,7 @@ func TestIngestionTaskServiceRequestStopTransitionsCreatedTaskToStopped(t *testi
 
 	svc := NewIngestionTaskService()
 	task := loadIngestionTask(t, "task-1")
-	err := svc.RequestStop(dao.DB, task)
+	err := svc.RequestStop(t.Context(), dao.DB, task)
 	if err != nil {
 		t.Fatalf("RequestStop failed: %v", err)
 	}
@@ -226,10 +227,10 @@ func TestIngestionTaskServiceMarkCompletedRejectsNonRunningTask(t *testing.T) {
 	ingestiondb.InsertTask(t, "task-1", "user-1", "doc-1", "kb-1")
 
 	svc := NewIngestionTaskService()
-	if err := svc.MarkCompleted(dao.DB, loadIngestionTask(t, "task-1")); err == nil {
+	if err := svc.MarkCompleted(t.Context(), dao.DB, loadIngestionTask(t, "task-1")); err == nil {
 		t.Fatal("expected MarkCompleted to reject non-running task")
 	}
-	task, err := dao.NewIngestionTaskDAO().GetByID(dao.DB, "task-1")
+	task, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), dao.DB, "task-1")
 	if err != nil {
 		t.Fatalf("load task: %v", err)
 	}
@@ -246,10 +247,10 @@ func TestIngestionTaskServiceMarkCompletedUpdatesTaskStatus(t *testing.T) {
 	}
 
 	svc := NewIngestionTaskService()
-	if err := svc.MarkCompleted(dao.DB, loadIngestionTask(t, "task-1")); err != nil {
+	if err := svc.MarkCompleted(t.Context(), dao.DB, loadIngestionTask(t, "task-1")); err != nil {
 		t.Fatalf("MarkCompleted failed: %v", err)
 	}
-	task, err := dao.NewIngestionTaskDAO().GetByID(dao.DB, "task-1")
+	task, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), dao.DB, "task-1")
 	if err != nil {
 		t.Fatalf("load task: %v", err)
 	}
@@ -266,10 +267,10 @@ func TestIngestionTaskServiceMarkFailedUpdatesTaskStatus(t *testing.T) {
 	}
 
 	svc := NewIngestionTaskService()
-	if err := svc.MarkFailed(dao.DB, loadIngestionTask(t, "task-1")); err != nil {
+	if err := svc.MarkFailed(t.Context(), dao.DB, loadIngestionTask(t, "task-1")); err != nil {
 		t.Fatalf("MarkFailed failed: %v", err)
 	}
-	task, err := dao.NewIngestionTaskDAO().GetByID(dao.DB, "task-1")
+	task, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), dao.DB, "task-1")
 	if err != nil {
 		t.Fatalf("load task: %v", err)
 	}
@@ -286,7 +287,7 @@ func TestIngestionTaskServiceNewTaskStatusConflictErrorLoadsActualStatus(t *test
 	}
 
 	svc := NewIngestionTaskService()
-	err := svc.newTaskStatusConflictError(dao.DB, "task-1", common.IngestionTaskCreated, common.IngestionTaskRunning)
+	err := svc.newTaskStatusConflictError(t.Context(), dao.DB, "task-1", common.IngestionTaskCreated, common.IngestionTaskRunning)
 	var conflictErr *TaskStatusConflictError
 	if !errors.As(err, &conflictErr) {
 		t.Fatalf("expected TaskStatusConflictError, got %T", err)
@@ -301,7 +302,7 @@ func TestIngestionTaskServiceMarkCompletedReturnsTaskIDInTransitionError(t *test
 	ingestiondb.InsertTask(t, "task-1", "user-1", "doc-1", "kb-1")
 
 	svc := NewIngestionTaskService()
-	err := svc.MarkCompleted(dao.DB, loadIngestionTask(t, "task-1"))
+	err := svc.MarkCompleted(t.Context(), dao.DB, loadIngestionTask(t, "task-1"))
 	var transitionErr *InvalidTaskTransitionError
 	if !errors.As(err, &transitionErr) {
 		t.Fatalf("expected InvalidTaskTransitionError, got %T", err)
@@ -337,7 +338,7 @@ func TestIngestionTaskServiceCreateAndEnqueueRetriesTerminalTask(t *testing.T) {
 				t.Fatalf("set terminal status: %v", err)
 			}
 
-			task, err := svc.CreateAndEnqueue(dao.DB, &entity.IngestionTask{
+			task, err := svc.CreateAndEnqueue(t.Context(), dao.DB, &entity.IngestionTask{
 				DocumentID: "doc-1",
 				UserID:     "user-1",
 				DatasetID:  "kb-1",
@@ -355,7 +356,7 @@ func TestIngestionTaskServiceCreateAndEnqueueRetriesTerminalTask(t *testing.T) {
 			if len(publisher.messages) != 1 || publisher.messages[0].TaskID != "task-1" {
 				t.Fatalf("unexpected published messages: %+v", publisher.messages)
 			}
-			reloaded, err := dao.NewIngestionTaskDAO().GetByID(dao.DB, "task-1")
+			reloaded, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), dao.DB, "task-1")
 			if err != nil {
 				t.Fatalf("reload task: %v", err)
 			}
@@ -373,7 +374,7 @@ func TestIngestionTaskServiceCreateAndEnqueueRejectsActiveExistingTask(t *testin
 	svc := NewIngestionTaskService()
 	svc.SetTaskPublisher(publisher)
 
-	_, err := svc.CreateAndEnqueue(dao.DB, &entity.IngestionTask{DocumentID: "doc-1", UserID: "user-1", DatasetID: "kb-1", Status: common.IngestionTaskCreated})
+	_, err := svc.CreateAndEnqueue(t.Context(), dao.DB, &entity.IngestionTask{DocumentID: "doc-1", UserID: "user-1", DatasetID: "kb-1", Status: common.IngestionTaskCreated})
 	if err == nil {
 		t.Fatal("expected CreateAndEnqueue to reject existing created task")
 	}
@@ -388,7 +389,7 @@ func TestIngestionTaskServiceCreateAndEnqueueRollsBackNewTaskOnPublishFailure(t 
 	svc := NewIngestionTaskService()
 	svc.SetTaskPublisher(publisher)
 
-	_, err := svc.CreateAndEnqueue(dao.DB, &entity.IngestionTask{
+	_, err := svc.CreateAndEnqueue(t.Context(), dao.DB, &entity.IngestionTask{
 		DocumentID: "doc-1",
 		UserID:     "user-1",
 		DatasetID:  "kb-1",
@@ -397,7 +398,7 @@ func TestIngestionTaskServiceCreateAndEnqueueRollsBackNewTaskOnPublishFailure(t 
 	if err == nil || err.Error() != "publish failed" {
 		t.Fatalf("expected publish failure, got %v", err)
 	}
-	task, getErr := dao.NewIngestionTaskDAO().GetByDocumentID(dao.DB, "doc-1")
+	task, getErr := dao.NewIngestionTaskDAO().GetByDocumentID(t.Context(), dao.DB, "doc-1")
 	if getErr != nil {
 		t.Fatalf("reload task by document id: %v", getErr)
 	}
@@ -417,7 +418,7 @@ func TestIngestionTaskServiceCreateAndEnqueueRollsBackRetriedTaskOnPublishFailur
 	svc := NewIngestionTaskService()
 	svc.SetTaskPublisher(publisher)
 
-	_, err := svc.CreateAndEnqueue(dao.DB, &entity.IngestionTask{
+	_, err := svc.CreateAndEnqueue(t.Context(), dao.DB, &entity.IngestionTask{
 		DocumentID: "doc-1",
 		UserID:     "user-1",
 		DatasetID:  "kb-1",
@@ -426,7 +427,7 @@ func TestIngestionTaskServiceCreateAndEnqueueRollsBackRetriedTaskOnPublishFailur
 	if err == nil || err.Error() != "publish failed" {
 		t.Fatalf("expected publish failure, got %v", err)
 	}
-	reloaded, getErr := dao.NewIngestionTaskDAO().GetByID(dao.DB, "task-1")
+	reloaded, getErr := dao.NewIngestionTaskDAO().GetByID(t.Context(), dao.DB, "task-1")
 	if getErr != nil {
 		t.Fatalf("reload task: %v", getErr)
 	}
@@ -441,14 +442,14 @@ func TestIngestionTaskServiceRemoveDeletesOwnedTask(t *testing.T) {
 
 	userID := "user-1"
 	svc := NewIngestionTaskService()
-	info, err := svc.Remove("task-1", &userID)
+	info, err := svc.Remove(t.Context(), "task-1", &userID)
 	if err != nil {
 		t.Fatalf("Remove failed: %v", err)
 	}
 	if info == nil || info.TaskID != "task-1" {
 		t.Fatalf("unexpected task info: %+v", info)
 	}
-	if _, err := dao.NewIngestionTaskDAO().GetByID(dao.DB, "task-1"); err == nil {
+	if _, err := dao.NewIngestionTaskDAO().GetByID(t.Context(), dao.DB, "task-1"); err == nil {
 		t.Fatal("task should be removed")
 	}
 }
@@ -460,24 +461,24 @@ func TestIngestionTaskServiceRejectsStaleAttempts(t *testing.T) {
 	svc.SetTaskPublisher(publisher)
 	task := ingestiondb.InsertTask(t, "t", "user-1", "doc-1", "kb-1")
 	stale := *task
-	if err := svc.RequestStop(db, task); err != nil {
+	if err := svc.RequestStop(t.Context(), db, task); err != nil {
 		t.Fatal(err)
 	}
 	var conflict *TaskStatusConflictError
-	if err := svc.transition(db, &stale, common.IngestionTaskRunning); !errors.As(err, &conflict) || conflict.ActualCurrent != common.IngestionTaskStopped {
+	if err := svc.transition(t.Context(), db, &stale, common.IngestionTaskRunning); !errors.As(err, &conflict) || conflict.ActualCurrent != common.IngestionTaskStopped {
 		t.Fatal(err)
 	}
 	for _, bad := range []*entity.IngestionTask{
 		{DocumentID: "doc-1", DatasetID: "kb-1", UserID: "stranger", Status: common.IngestionTaskCreated},
 		{DocumentID: "doc-1", DatasetID: "other", UserID: "user-1", Status: common.IngestionTaskCreated},
 	} {
-		if _, err := svc.CreateAndEnqueue(db, bad); !errors.Is(err, common.ErrTaskNotFound) {
+		if _, err := svc.CreateAndEnqueue(t.Context(), db, bad); !errors.Is(err, common.ErrTaskNotFound) {
 			t.Fatal(err)
 		}
 	}
 	var attempts []string
 	for range 2 {
-		retried, err := svc.CreateAndEnqueue(db, &entity.IngestionTask{DocumentID: "doc-1", DatasetID: "kb-1", UserID: "user-1", Status: common.IngestionTaskCreated})
+		retried, err := svc.CreateAndEnqueue(t.Context(), db, &entity.IngestionTask{DocumentID: "doc-1", DatasetID: "kb-1", UserID: "user-1", Status: common.IngestionTaskCreated})
 		if err != nil || retried.ID != "t" {
 			t.Fatal(retried, err)
 		}
@@ -495,7 +496,7 @@ func TestIngestionTaskServiceRejectsStaleAttempts(t *testing.T) {
 		if err != nil || running.Status != common.IngestionTaskRunning {
 			t.Fatal(running, err)
 		}
-		if err := svc.MarkFailed(db, running); err != nil {
+		if err := svc.MarkFailed(t.Context(), db, running); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -508,7 +509,7 @@ func TestIngestionTaskServiceBatchRollback(t *testing.T) {
 	svc.SetTaskPublisher(publisher)
 	ingestiondb.InsertTask(t, "t", "user-1", "doc-1", "kb-1")
 	err := db.Transaction(func(tx *gorm.DB) error {
-		return svc.CreateForDocuments(tx, []*entity.IngestionTask{
+		return svc.CreateForDocuments(t.Context(), tx, []*entity.IngestionTask{
 			{DocumentID: "doc-2", DatasetID: "kb-1", UserID: "user-1", Status: common.IngestionTaskCreated},
 			{DocumentID: "doc-1", DatasetID: "kb-1", UserID: "user-1", Status: common.IngestionTaskCreated},
 		})
@@ -537,7 +538,7 @@ func TestIngestionTaskServiceStopDeliveryAndRetry(t *testing.T) {
 	publisher := &recordingTaskPublisher{}
 	svc.SetTaskPublisher(publisher)
 	enqueue := func() *entity.IngestionTask {
-		task, err := svc.CreateAndEnqueue(db, &entity.IngestionTask{UserID: "user-1", DatasetID: "kb-1", DocumentID: "doc", Status: common.IngestionTaskCreated})
+		task, err := svc.CreateAndEnqueue(t.Context(), db, &entity.IngestionTask{UserID: "user-1", DatasetID: "kb-1", DocumentID: "doc", Status: common.IngestionTaskCreated})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -629,8 +630,8 @@ func TestIngestionTaskServiceTerminalWritesAreIdempotent(t *testing.T) {
 		if err := db.Create(rec).Error; err != nil {
 			t.Fatal(err)
 		}
-		for _, mark := range []func(*gorm.DB, *entity.IngestionTask) error{svc.MarkCompleted, svc.MarkStopped, svc.MarkFailed} {
-			if err := mark(db, rec); err != nil {
+		for _, mark := range []func(context.Context, *gorm.DB, *entity.IngestionTask) error{svc.MarkCompleted, svc.MarkStopped, svc.MarkFailed} {
+			if err := mark(t.Context(), db, rec); err != nil {
 				t.Fatal(err)
 			}
 			if got := loadIngestionTask(t, rec.ID).Status; got != status {
@@ -699,7 +700,7 @@ func TestIngestionTaskServiceFirstClaimPreservesHistoryAndTerminalDocuments(t *t
 		if err := db.Take(&actual, "id=?", docID).Error; err != nil || actual.Progress != 0.45 || *actual.ProgressMsg != "in flight" {
 			t.Fatal(actual, err)
 		}
-		if err := svc.MarkCompleted(db, claim); err != nil {
+		if err := svc.MarkCompleted(t.Context(), db, claim); err != nil {
 			t.Fatal(err)
 		}
 		terminal, err := svc.StartRunning(t.Context(), msg)

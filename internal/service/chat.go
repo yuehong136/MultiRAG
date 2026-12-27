@@ -102,7 +102,7 @@ func (s *ChatService) getDatasetNamesAndIDs(ctx context.Context, kbIDs entity.JS
 		if !ok {
 			continue
 		}
-		kb, err := s.kbDAO.GetByIDContext(ctx, kbIDStr)
+		kb, err := s.kbDAO.GetByID(ctx, dao.DB, kbIDStr)
 		if err != nil || kb == nil {
 			continue
 		}
@@ -457,7 +457,7 @@ func (s *ChatService) validateCreateDatasetIDs(ctx context.Context, value interf
 	}
 
 	for _, datasetID := range normalizedIDs {
-		kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, tenantID)
+		kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, datasetID, tenantID)
 		if err != nil {
 			return nil, fmt.Errorf("you don't own the dataset %s", datasetID)
 		}

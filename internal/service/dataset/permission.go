@@ -40,7 +40,7 @@ func (s *DatasetService) GetKnowledgebaseByID(ctx context.Context, datasetID str
 	if err != nil {
 		return nil, err
 	}
-	return s.kbDAO.GetByIDContext(ctx, normalizedID)
+	return s.kbDAO.GetByID(ctx, dao.DB, normalizedID)
 }
 
 // CheckKBTeamPermission mirrors Python check_kb_team_permission.

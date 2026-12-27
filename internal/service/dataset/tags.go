@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"multirag/internal/dao"
 	"sort"
 	"strings"
 	"time"
@@ -48,7 +49,7 @@ func (s *DatasetService) AggregateTags(ctx context.Context, datasetIDs []string,
 		if seen[id] {
 			continue
 		}
-		kb, err := s.kbDAO.GetReadableByID(ctx, id, userID)
+		kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, id, userID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, common.CodeForbidden, coresvc.ErrDatasetAccessDenied
 		}
@@ -183,7 +184,7 @@ func (s *DatasetService) ListTags(ctx context.Context, datasetID, userID string,
 	}
 	datasetID = normalizedID
 
-	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeForbidden, coresvc.ErrDatasetAccessDenied
 	}
@@ -245,7 +246,7 @@ func (s *DatasetService) RenameTag(ctx context.Context, datasetID, userID, fromT
 	if fromTag == "" || toTag == "" {
 		return nil, common.CodeArgumentError, errors.New("from_tag and to_tag must not be empty")
 	}
-	kb, err := s.kbDAO.GetReadableByID(ctx, datasetID, userID)
+	kb, err := s.kbDAO.GetReadableByID(ctx, dao.DB, datasetID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeForbidden, coresvc.ErrDatasetAccessDenied
 	}

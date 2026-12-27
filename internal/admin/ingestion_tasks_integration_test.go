@@ -255,10 +255,10 @@ func TestAdminIngestionOperationsIntegration(t *testing.T) {
 	}
 	wrong := "other"
 	d := dao.NewIngestionTaskDAO()
-	if _, err = d.Delete("finished", &wrong); err == nil {
+	if _, err = d.Delete(t.Context(), dao.DB, "finished", &wrong); err == nil {
 		t.Fatal("owner check passed")
 	}
-	files, err := d.Delete("finished", nil)
+	files, err := d.Delete(t.Context(), dao.DB, "finished", nil)
 	if err != nil || strings.Join(files.FilesToDelete, ",") != "a,b" {
 		t.Fatal(files, err)
 	}

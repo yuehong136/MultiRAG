@@ -117,12 +117,12 @@ type UpdateConfigRequest struct {
 }
 
 // UpdateConfig updates the search configuration for a tenant
-func (s *SkillSearchService) UpdateConfig(req *UpdateConfigRequest) (map[string]interface{}, common.ErrorCode, error) {
+func (s *SkillSearchService) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (map[string]interface{}, common.ErrorCode, error) {
 	req.SpaceID = normalizeSpaceID(req.SpaceID)
 	if req.FieldConfig == (entity.FieldConfig{}) {
 		req.FieldConfig = entity.DefaultFieldConfig()
 	}
-	if _, err := s.modelProvider.GetEmbeddingModel(req.TenantID, req.EmbdID); err != nil {
+	if _, err := s.modelProvider.GetEmbeddingModel(ctx, req.TenantID, req.EmbdID); err != nil {
 		return nil, common.CodeDataError, err
 	}
 	// Validate vector_similarity_weight
@@ -682,7 +682,7 @@ func (s *SkillSearchService) getEmbedding(ctx context.Context, text, embdID, ten
 		return nil, fmt.Errorf("embedding model ID not configured")
 	}
 
-	embeddingModel, err := s.modelProvider.GetEmbeddingModel(tenantID, embdID)
+	embeddingModel, err := s.modelProvider.GetEmbeddingModel(ctx, tenantID, embdID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get embedding model: %w", err)
 	}

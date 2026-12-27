@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"gorm.io/gorm"
 	"math"
 	"net/http"
 	"reflect"
@@ -30,7 +31,7 @@ type kgReader struct {
 	cancel context.CancelFunc
 }
 
-func (r *kgReader) GetReadableByID(ctx context.Context, id, user string) (*entity.Knowledgebase, error) {
+func (r *kgReader) GetReadableByID(ctx context.Context, _ *gorm.DB, id, user string) (*entity.Knowledgebase, error) {
 	r.calls++
 	if r.cancel != nil {
 		r.cancel()

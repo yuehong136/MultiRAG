@@ -151,7 +151,7 @@ dependencies = [
     "pyobvector==0.2.22",
     "pyodbc>=5.2.0,<6.0.0",
     "pypandoc>=1.16",
-    "pypdf>=6.10.2",
+    "pypdf>=6.14.2",
     "python-calamine>=0.4.0",
     "python-docx>=1.1.2,<2.0.0",
     "python-pptx>=1.0.2,<2.0.0",
@@ -288,6 +288,9 @@ constraint-dependencies = [
     "sentence-transformers==5.6.0",
     # Keep the transitive runtime on the same fresh index as its wrapper.
     "fastmcp-slim>=4.2.11,<5",
+    # Keep the parser and sanitizer used by readability-lxml above their fixed floors.
+    "lxml>=6.1.1",
+    "lxml-html-clean>=0.4.5",
     # CVE-2026-30922: pyasn1 < 0.6.3 ASN.1 解码无界递归 DoS（CVSS 7.5）；
     # 依赖图内无任何 <0.6.3 上界的冲突方，constraint 即可钳住（曾误放 override，
     # 那会抹掉 pyasn1-modules 的 <0.7.0 上界，未来 0.7 破坏版会静默越界）

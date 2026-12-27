@@ -486,7 +486,7 @@ func (s *SearchService) PrepareCompletion(ctx context.Context, userID, searchID 
 	if err := ValidateAskRequest(&plan.Request); err != nil {
 		return nil, err
 	}
-	if err := (&dao.KnowledgebaseDAO{}).CheckReadableIDs(ctx, plan.Request.KBIDs, userID); err != nil {
+	if err := (&dao.KnowledgebaseDAO{}).CheckReadableIDs(ctx, dao.DB, plan.Request.KBIDs, userID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrSearchbotAccessDenied
 		}

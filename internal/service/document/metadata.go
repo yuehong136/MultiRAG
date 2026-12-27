@@ -44,7 +44,7 @@ func (s *DocumentService) readableMetadataKB(ctx context.Context, kbID, userID s
 	if s.db == nil || s.kbDAO == nil {
 		return nil, fmt.Errorf("metadata SQL is unavailable")
 	}
-	kb, err := s.kbDAO.GetReadableByID(ctx, kbID, userID)
+	kb, err := s.kbDAO.GetReadableByID(ctx, s.db, kbID, userID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, coresvc.ErrDatasetAccessDenied
 	}

@@ -55,8 +55,8 @@ func BuildMetadataIndexName(tenantID string) string {
 }
 
 // GetTenantIDByKBID retrieves tenant ID from knowledge base ID
-func (s *MetadataService) GetTenantIDByKBID(kbID string) (string, error) {
-	kb, err := s.kbDAO.GetByID(kbID)
+func (s *MetadataService) GetTenantIDByKBID(ctx context.Context, kbID string) (string, error) {
+	kb, err := s.kbDAO.GetByID(ctx, dao.DB, kbID)
 	if err != nil {
 		return "", fmt.Errorf("knowledgebase not found: %w", err)
 	}
@@ -64,11 +64,11 @@ func (s *MetadataService) GetTenantIDByKBID(kbID string) (string, error) {
 }
 
 // GetTenantIDByKBIDs retrieves tenant ID from the first knowledge base ID in the list
-func (s *MetadataService) GetTenantIDByKBIDs(kbIDs []string) (string, error) {
+func (s *MetadataService) GetTenantIDByKBIDs(ctx context.Context, kbIDs []string) (string, error) {
 	if len(kbIDs) == 0 {
 		return "", fmt.Errorf("no kb_ids provided")
 	}
-	kb, err := s.kbDAO.GetByID(kbIDs[0])
+	kb, err := s.kbDAO.GetByID(ctx, dao.DB, kbIDs[0])
 	if err != nil {
 		return "", fmt.Errorf("knowledgebase not found: %w", err)
 	}

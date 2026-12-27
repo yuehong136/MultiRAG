@@ -343,7 +343,7 @@ func (s *MCPService) ImportMCPServers(ctx context.Context, userID string, req Im
 				if len([]byte(row.Name)) > mcpServerNameLimit {
 					return errors.New("MCP name conflict.")
 				}
-				taken, err := s.mcpServerDAO.LockAndCheckName(tx, userID, row.Name, "")
+				taken, err := s.mcpServerDAO.LockAndCheckName(ctx, tx, userID, row.Name, "")
 				if err != nil {
 					return err
 				}

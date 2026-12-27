@@ -139,7 +139,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	}
 	before := snapshot()
 	svc := service.NewModelProviderServiceWithCatalog(pm, nil)
-	bound, err := svc.GetEmbeddingModel("tenant", registeredName+"@primary@GiteeAI")
+	bound, err := svc.GetEmbeddingModel(t.Context(), "tenant", registeredName+"@primary@GiteeAI")
 	if err != nil || *bound.ModelName != registeredName || bound.APIConfig.ModelInfo.MaxTokens != 4000 ||
 		bound.MaxDimension == nil || *bound.MaxDimension != 1024 || bound.Dimensions == nil {
 		t.Fatalf("registered model lost its callable ID, tenant limit or shared dimensions: %v", err)

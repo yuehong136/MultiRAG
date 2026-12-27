@@ -38,16 +38,16 @@ func (s *DocumentService) ListIngestionTasks(ctx context.Context, userID string,
 	}
 	tasks := coresvc.NewIngestionTaskService()
 	if datasetID == nil {
-		return tasks.ListByUser(userID, nil, page, pageSize)
+		return tasks.ListByUser(ctx, userID, nil, page, pageSize)
 	}
 	if strings.TrimSpace(*datasetID) == "" {
 		return nil, coresvc.ErrDatasetAccessDenied
 	}
-	if _, err := s.kbDAO.GetReadableByID(ctx, *datasetID, userID); err != nil {
+	if _, err := s.kbDAO.GetReadableByID(ctx, s.db, *datasetID, userID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, coresvc.ErrDatasetAccessDenied
 		}
 		return nil, err
 	}
-	return tasks.ListByUser(userID, datasetID, page, pageSize)
+	return tasks.ListByUser(ctx, userID, datasetID, page, pageSize)
 }
