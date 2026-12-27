@@ -410,7 +410,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 			}
 			counter.tx, counter.doc = tx, &doc
 			s.logCreateFunc = func(log *entity.PipelineOperationLog) error { return tx.Create(log).Error }
-			if err := service.NewIngestionTaskService().MarkCompleted(tx, &current); err != nil {
+			if err := service.NewIngestionTaskService().MarkCompleted(ctx, tx, &current); err != nil {
 				return err
 			}
 			if err := tx.Model(&doc).Updates(map[string]any{"run": entity.TaskStatusDone, "progress": 1, "progress_msg": "Indexing done"}).Error; err != nil {

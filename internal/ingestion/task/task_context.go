@@ -152,7 +152,7 @@ func Load(ctx context.Context, docID string) (*TaskContext, error) {
 		return nil, fmt.Errorf("error when load document %s : %w", docID, err)
 	}
 
-	kb, err := dao.NewKnowledgebaseDAO().GetByIDContext(ctx, doc.KbID)
+	kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, dao.DB, doc.KbID)
 	if err != nil || kb == nil {
 		return nil, fmt.Errorf("error when load knowledgebase %s: %w", doc.KbID, err)
 	}
@@ -186,7 +186,7 @@ func LoadTaskContext(ctx context.Context, taskID string) (*TaskContext, error) {
 		return nil, fmt.Errorf("document %s for task %s: %w", task.DocID, taskID, err)
 	}
 
-	kb, err := dao.NewKnowledgebaseDAO().GetByIDContext(ctx, doc.KbID)
+	kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, dao.DB, doc.KbID)
 	if err != nil || kb == nil {
 		return nil, fmt.Errorf("knowledgebase %s for doc %s: %w", doc.KbID, doc.ID, err)
 	}

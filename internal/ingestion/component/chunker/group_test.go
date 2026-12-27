@@ -72,7 +72,7 @@ func TestGroupTitleChunker_InvokeEmptyInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGroupTitleChunker: %v", err)
 	}
-	out, err := c.Invoke(context.Background(), map[string]any{})
+	out, err := c.Invoke(context.Background(), nil, map[string]any{})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestGroupTitleChunker_Headings_ASCII(t *testing.T) {
 		t.Fatalf("NewGroupTitleChunker: %v", err)
 	}
 	input := "# Heading One\nBody line under H1.\nAnother body line.\n# Heading Two\nBody under second H1."
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name": "doc.md",
 		"text": input,
 	})
@@ -119,7 +119,7 @@ func TestGroupTitleChunker_RootChunkAsHeading_StillSingleGroup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGroupTitleChunker: %v", err)
 	}
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name": "doc.md",
 		"text": "Body without any heading here.\nMore body.",
 	})
@@ -166,7 +166,7 @@ func TestGroupChunker_StructuredMetadata(t *testing.T) {
 		{"text": "body line", "doc_type_kwd": "text"},
 		{"text": "an image caption", "doc_type_kwd": "image", "img_id": "img-9"},
 	}
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"name":          "doc",
 		"output_format": "chunks",
 		"chunks":        items,
@@ -206,7 +206,7 @@ func TestGroupTitleChunker_InvokeDeterministic(t *testing.T) {
 	var firstLen int
 	var firstTexts []string
 	for run := 0; run < 10; run++ {
-		out, err := c.Invoke(context.Background(), inputs)
+		out, err := c.Invoke(context.Background(), nil, inputs)
 		if err != nil {
 			t.Fatalf("Invoke run %d: %v", run, err)
 		}
@@ -252,7 +252,7 @@ func TestTitleChunkerUntaggedFormats(t *testing.T) {
 			{map[string]any{}, ""},
 		} {
 			tc.input["name"] = "note.md"
-			out, err := c.Invoke(t.Context(), tc.input)
+			out, err := c.Invoke(t.Context(), nil, tc.input)
 			rows, ok := out["chunks"].([]map[string]any)
 			if err != nil || !ok || out["_ERROR"] != nil {
 				t.Fatalf("%s: %v, %v", method, out, err)

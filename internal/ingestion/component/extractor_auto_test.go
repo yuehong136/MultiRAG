@@ -15,7 +15,7 @@ func TestExtractorDisabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, chunks := range [][]map[string]any{{}, {{"text": "existing"}}} {
-		out, err := c.Invoke(t.Context(), map[string]any{"chunks": chunks})
+		out, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": chunks})
 		if err != nil || !reflect.DeepEqual(out["chunks"], chunks) || inv.Calls() != 0 {
 			t.Fatalf("unexpected output %v: %v", out, err)
 		}
@@ -30,7 +30,7 @@ func TestExtractorAutoTerms(t *testing.T) {
 		t.Fatal(err)
 	}
 	orig := []map[string]any{{"text": "  ", "content_with_weight": "body"}, {"text": "keep", "important_kwd": []string{}, "question_kwd": []string{"saved"}}, {"text": ""}}
-	out, err := c.Invoke(t.Context(), map[string]any{"chunks": orig})
+	out, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": orig})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestExtractorAutoAndCustom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := c.Invoke(t.Context(), map[string]any{"chunks": []map[string]any{{"content_with_weight": "paragraph"}}})
+	out, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": []map[string]any{{"content_with_weight": "paragraph"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestExtractorAutoFailureLeavesSourceUntouched(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := []map[string]any{{"text": "body"}}
-	if _, err := c.Invoke(t.Context(), map[string]any{"chunks": source}); !errors.Is(err, failure) || len(source[0]) != 1 {
+	if _, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": source}); !errors.Is(err, failure) || len(source[0]) != 1 {
 		t.Fatal(err, source)
 	}
 }
@@ -93,7 +93,7 @@ func TestExtractorRejectsMalformedInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, input := range []any{"text", []any{map[string]any{"text": "first"}, false}, []map[string]any{nil}} {
-		if _, err := c.Invoke(t.Context(), map[string]any{"chunks": input, "json": []any{}}); err == nil {
+		if _, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": input, "json": []any{}}); err == nil {
 			t.Fatalf("silently discarded malformed chunks %#v", input)
 		}
 	}
@@ -111,7 +111,7 @@ func TestExtractorUsesRequestLanguage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := c.Invoke(t.Context(), map[string]any{"lang": "Dutch", "chunks": []map[string]any{{"text": "source"}}})
+	out, err := c.Invoke(t.Context(), nil, map[string]any{"lang": "Dutch", "chunks": []map[string]any{{"text": "source"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestExtractorContentPriorityAcrossPrompts(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := []map[string]any{{"content_with_weight": "canonical $1", "text": "wrong"}}
-	got, err := node.Invoke(t.Context(), map[string]any{"chunks": source})
+	got, err := node.Invoke(t.Context(), nil, map[string]any{"chunks": source})
 	if err != nil {
 		t.Fatal(err)
 	}

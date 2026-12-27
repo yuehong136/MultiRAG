@@ -48,6 +48,8 @@ import (
 	"strings"
 	"sync"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/agent/runtime"
 	deepdoctype "multirag/internal/deepdoc/parser/type"
 	"multirag/internal/ingestion/component/globals"
@@ -141,9 +143,9 @@ func (c *TokenChunkerComponent) Outputs() map[string]string { return ChunkerOutp
 //
 // Timeout: honours ctx cancellation only — there is no inner @timeout
 // decorator equivalent (plan §8 R1).
-func (c *TokenChunkerComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *TokenChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	return runtime.TrackElapsed(ComponentNameTokenChunker, func() (map[string]any, error) {
-		out, err := c.invoke(ctx, inputs)
+		out, err := c.invoke(ctx, db, inputs)
 		if err != nil || (!c.param.DropDuplicates && !c.param.DropEmpty) {
 			return out, err
 		}
@@ -173,7 +175,7 @@ func (c *TokenChunkerComponent) Invoke(ctx context.Context, inputs map[string]an
 	})
 }
 
-func (c *TokenChunkerComponent) invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *TokenChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	if inputs == nil {
 		return emptyOutputs(), nil
 	}
@@ -230,7 +232,7 @@ func (c *TokenChunkerComponent) invoke(ctx context.Context, inputs map[string]an
 		// refs) so image/table sections are cropped on demand rather
 		// than carried through the wire. Best-effort: a nil engine
 		// simply skips cropping.
-		engine, engErr := newPDFEngineFromUpstream(ctx, upstream)
+		engine, engErr := newPDFEngineFromUpstream(ctx, db, upstream)
 		if engErr != nil {
 			slog.Warn("TokenChunker: could not open PDF for on-demand cropping", "err", engErr)
 		}

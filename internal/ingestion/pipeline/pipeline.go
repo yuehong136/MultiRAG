@@ -32,6 +32,7 @@ import (
 	_ "multirag/internal/agent/component"
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
+	"multirag/internal/dao"
 	redis2 "multirag/internal/engine/redis"
 	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/utility"
@@ -459,6 +460,9 @@ func (p *Pipeline) Run(ctx context.Context, inputs, overrideParams map[string]an
 		if name != "Begin" && (!ok || (domain != runtime.CategoryIngestion && domain != runtime.CategoryShared)) {
 			return nil, fmt.Errorf("pipeline: component %q is not an ingestion component", id)
 		}
+	}
+	if runtime.ComponentDB(ctx) == nil {
+		ctx = runtime.WithComponentDB(ctx, dao.DB)
 	}
 	ctx = canvas.WithIngestion(ctx)
 	compileCtx := ctx

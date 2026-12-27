@@ -8,57 +8,21 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
-	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/parser/testpdf"
 	"multirag/internal/service"
 )
 
-func pdfBindingDB(t *testing.T) *gorm.DB {
-	t.Helper()
-	dsn := os.Getenv("MULTIRAG_GO_PDF_DSN")
-	if dsn == "" {
-		return withFileComponentTestDB(t)
-	}
-	u, err := url.Parse(dsn)
-	if err != nil || !strings.HasPrefix(u.Path, "/multirag_test_") || u.Hostname() != "127.0.0.1" {
-		t.Fatal("requires owned scratch PDF database")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatal("connect PDF database")
-	}
-	pool, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := dao.DB
-	dao.DB = db
-	t.Cleanup(func() {
-		dao.DB = old
-		if err := pool.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	if err := db.AutoMigrate(&entity.Document{}, &entity.File{}, &entity.File2Document{}); err != nil {
-		t.Fatal(err)
-	}
-	return db
-}
-
 func TestDispatch_PDFVisionRegisteredBinding(t *testing.T) {
-	db := pdfBindingDB(t)
+	db := documentComponentDB(t, os.Getenv("MULTIRAG_GO_PDF_DSN"))
 	st := withMemoryStorage(t)
 	if err := db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
@@ -112,7 +76,7 @@ func TestDispatch_PDFVisionRegisteredBinding(t *testing.T) {
 	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
 	invoke := func(id string) (map[string]any, error) {
 		c.Setups["pdf"]["parse_method"] = "model:" + id
-		return c.Invoke(ctx, map[string]any{"doc_id": "doc", "name": "input.pdf", "tenant_id": "other", "file_type": "pdf"})
+		return c.Invoke(ctx, db, map[string]any{"doc_id": "doc", "name": "input.pdf", "tenant_id": "other", "file_type": "pdf"})
 	}
 	for i, name := range names {
 		id := fmt.Sprintf("%032x", i+1)
@@ -234,7 +198,7 @@ func checkRegisteredOCR(t *testing.T, db *gorm.DB, ctx context.Context) {
 			setup["layout_recognizer"] = "previous@MinerU"
 			setup["output_format"] = "markdown"
 			invoke := func(ctx context.Context) (map[string]any, error) {
-				return c.Invoke(ctx, map[string]any{"doc_id": "doc", "name": "input.pdf", "tenant_id": "other", "file_type": "pdf"})
+				return c.Invoke(ctx, db, map[string]any{"doc_id": "doc", "name": "input.pdf", "tenant_id": "other", "file_type": "pdf"})
 			}
 			out, err := invoke(ctx)
 			expected := int32(1)

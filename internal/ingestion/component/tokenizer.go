@@ -34,6 +34,8 @@ import (
 
 	"go.uber.org/zap"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 	"multirag/internal/entity"
@@ -202,7 +204,7 @@ func (c *TokenizerComponent) Outputs() map[string]string {
 	}
 }
 
-func (c *TokenizerComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	name := globals.GlobalOrInput(ctx, inputs, "name", "")
 	if name != "" {
 		inputs = cloneInputs(inputs)
@@ -233,7 +235,7 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, inputs map[string]any) 
 
 	if contains(c.param.SearchMethod, "embedding") {
 		var tokenCount int
-		chunks, tokenCount, err = c.embedChunks(ctx, name, chunks)
+		chunks, tokenCount, err = c.embedChunks(ctx, db, name, chunks)
 		if err != nil {
 			return nil, err
 		}
@@ -248,7 +250,7 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, inputs map[string]any) 
 	return out, nil
 }
 
-func (c *TokenizerComponent) embedChunks(ctx context.Context, name string, chunks []schema.ChunkDoc) ([]schema.ChunkDoc, int, error) {
+func (c *TokenizerComponent) embedChunks(ctx context.Context, db *gorm.DB, name string, chunks []schema.ChunkDoc) ([]schema.ChunkDoc, int, error) {
 	if len(chunks) == 0 {
 		return chunks, 0, nil
 	}
@@ -263,7 +265,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, name string, chunk
 	var kb *entity.Knowledgebase
 	if scope, scoped := ctx.Value(taskDocumentKey{}).(taskDocument); scoped {
 		var err error
-		_, kb, err = lookupDocument(ctx, scope.documentID)
+		_, kb, err = lookupDocument(ctx, db, scope.documentID)
 		if err != nil {
 			return nil, 0, err
 		}

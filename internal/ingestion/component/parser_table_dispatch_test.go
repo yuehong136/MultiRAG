@@ -20,7 +20,7 @@ func TestTableDispatchDelimitedStructuredOutput(t *testing.T) {
 		{"rows.tsv", "tsv", "\nitem\titem\titem_2\nkeep\tsecret\t001\n"},
 		{"rows.TSV", "", "\nitem\titem\titem_2\nkeep\tsecret\t001\n"},
 	} {
-		out, err := p.Invoke(context.Background(), map[string]any{"name": tc.name, "file_type": tc.hint, "binary": []byte(tc.body)})
+		out, err := p.Invoke(context.Background(), nil, map[string]any{"name": tc.name, "file_type": tc.hint, "binary": []byte(tc.body)})
 		if err != nil {
 			t.Fatal(err)
 		}

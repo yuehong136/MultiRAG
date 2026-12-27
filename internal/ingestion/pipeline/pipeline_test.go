@@ -27,6 +27,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/agent/canvas"
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
@@ -44,7 +46,7 @@ type mockCanvasStage struct {
 	calls  int
 }
 
-func (m *mockCanvasStage) Invoke(_ context.Context, inputs map[string]any) (map[string]any, error) {
+func (m *mockCanvasStage) Invoke(_ context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	m.called = true
 	m.calls++
 	out := cloneMapOrEmpty(inputs)
@@ -161,7 +163,7 @@ func TestNewPipelineFromDSLUnwrapsTemplateDSL(t *testing.T) {
 
 type errCanvasStage struct{}
 
-func (e *errCanvasStage) Invoke(_ context.Context, _ map[string]any) (map[string]any, error) {
+func (e *errCanvasStage) Invoke(_ context.Context, _ *gorm.DB, _ map[string]any) (map[string]any, error) {
 	return nil, &stageError{Stage: "p.RunErrStage", Reason: "intentional"}
 }
 func (e *errCanvasStage) Parallelism() int           { return 1 }
@@ -182,7 +184,7 @@ type factorySentinelStage struct {
 	marker string
 }
 
-func (s *factorySentinelStage) Invoke(_ context.Context, inputs map[string]any) (map[string]any, error) {
+func (s *factorySentinelStage) Invoke(_ context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	out := cloneMapOrEmpty(inputs)
 	out["marker"] = s.marker
 	return out, nil
@@ -390,12 +392,12 @@ type oneShotErrStage struct {
 	attempts int
 }
 
-func (s *oneShotErrStage) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (s *oneShotErrStage) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	s.attempts++
 	if s.attempts == 1 {
 		return nil, errors.New("simulated terminal failure")
 	}
-	return s.mockCanvasStage.Invoke(ctx, inputs)
+	return s.mockCanvasStage.Invoke(ctx, db, inputs)
 }
 
 // A redelivery of the same attempt can recover a persisted checkpoint.

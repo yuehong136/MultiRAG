@@ -192,7 +192,7 @@ func TestBuiltinDocumentChildDelimiters(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := c.Invoke(t.Context(), map[string]any{"name": "fixture.txt", "output_format": "text", "text": text})
+		out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "fixture.txt", "output_format": "text", "text": text})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -229,7 +229,7 @@ func TestBuiltinDocumentChildNewlineAndTemplateIsolation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				out, err := c.Invoke(t.Context(), map[string]any{"name": "fixture.txt", "output_format": "text", "text": text})
+				out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "fixture.txt", "output_format": "text", "text": text})
 				if err != nil {
 					t.Fatal(err)
 				}

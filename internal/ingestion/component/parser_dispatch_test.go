@@ -58,7 +58,7 @@ func TestDispatch_OutputFormatValidation_Allowed(t *testing.T) {
 	// Defaults already include markdown → {text, json}.
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("# Title\n\nbody\n"),
 		"doc_id":    "doc.md",
 		"file_type": "md",
@@ -112,7 +112,7 @@ func TestDispatch_OutputFormatValidation_Rejection(t *testing.T) {
 	// returns a FileType whose string form matches the setup key.
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("# Title\n"),
 		"file_type": "md",
 	})
@@ -138,7 +138,7 @@ func TestDispatch_TextPageMode_NoFileType(t *testing.T) {
 	setups := defaultSetups()
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary": []byte("plain content\n"),
 		"doc_id": "unknown",
 	})
@@ -163,7 +163,7 @@ func TestDispatch_SupportedFamilyFailure_HardErrors(t *testing.T) {
 	setups := defaultSetups()
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("PDF payload as bytes (not a real PDF — stub test)\n"),
 		"file_type": "pdf",
 	})
@@ -322,7 +322,7 @@ func TestDispatch_PDFUnsupportedParseMethod_HardErrors(t *testing.T) {
 	setups["pdf"]["parse_method"] = "CustomVLM"
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	_, err := c.Invoke(context.Background(), map[string]any{
+	_, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "bad.pdf",
@@ -400,7 +400,7 @@ func TestDispatch_PDFVisionJSON_UsesTenantAwareModel(t *testing.T) {
 	setups["pdf"]["output_format"] = "json"
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "vision.pdf",
@@ -461,7 +461,7 @@ func TestDispatch_PDFVisionJSON_PreservesEmptyPages(t *testing.T) {
 	setups["pdf"]["output_format"] = "json"
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "vision.pdf",
@@ -501,7 +501,7 @@ func TestDispatch_PDFMinerUMarkdown_UsesConfiguredBackend(t *testing.T) {
 	setups["pdf"]["mineru_apiserver"] = server.URL
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "sample.pdf",
@@ -541,7 +541,7 @@ func TestDispatch_PDFPaddleOCRMarkdown_UsesConfiguredBackend(t *testing.T) {
 	setups["pdf"]["paddleocr_api_key"] = "paddle-secret"
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "sample.pdf",
@@ -590,7 +590,7 @@ func TestDispatch_PDFDoclingMarkdown_UsesConfiguredBackend(t *testing.T) {
 	setups["pdf"]["docling_api_key"] = "doc-secret"
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "sample.pdf",
@@ -628,7 +628,7 @@ func TestDispatch_PDFOpenDataLoaderMarkdown_UsesConfiguredBackend(t *testing.T) 
 	setups["pdf"]["opendataloader_apiserver"] = server.URL
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "sample.pdf",
@@ -662,7 +662,7 @@ func TestDispatch_PDFSoMarkMarkdown_UsesConfiguredBackend(t *testing.T) {
 	setups["pdf"]["somark_base_url"] = server.URL
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "sample.pdf",
@@ -698,7 +698,7 @@ func TestDispatch_PDFTCADPMarkdown_UsesConfiguredBackend(t *testing.T) {
 	setups["pdf"]["tcadp_apiserver"] = server.URL
 	c := &ParserComponent{Param: param, Setups: setups}
 
-	out, err := c.Invoke(context.Background(), map[string]any{
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
 		"binary":    []byte("%PDF-1.4"),
 		"file_type": "pdf",
 		"name":      "sample.pdf",
@@ -729,7 +729,7 @@ func tcadpZipFixtureForComponent(t *testing.T) []byte {
 func TestDispatch_InvalidBinaryFails(t *testing.T) {
 	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
 	for _, format := range []string{"pdf", "docx", "pptx", "xlsx"} {
-		out, err := c.Invoke(context.Background(), map[string]any{"binary": []byte("invalid file"), "file_type": format})
+		out, err := c.Invoke(context.Background(), nil, map[string]any{"binary": []byte("invalid file"), "file_type": format})
 		if err == nil || out != nil {
 			t.Errorf("%s: invalid data accepted: %#v", format, out)
 		}
@@ -741,7 +741,7 @@ func TestDispatch_PDFScopedCredentialsCannotOverrideWorker(t *testing.T) {
 	for _, key := range []string{"docling_server_url", "somark_api_key", "paddleocr_base_url", "tcadp_apiserver", "opendataloader_api_key", "mineru_apiserver"} {
 		setups := defaultSetups()
 		setups["pdf"][key] = "untrusted"
-		if _, handled, err := maybeDispatchPDFVision(ctx, utility.FileTypePDF, "sample.pdf", nil, nil, setups); err == nil || !handled || strings.Contains(err.Error(), "untrusted") {
+		if _, handled, err := maybeDispatchPDFVision(ctx, nil, utility.FileTypePDF, "sample.pdf", nil, nil, setups); err == nil || !handled || strings.Contains(err.Error(), "untrusted") {
 			t.Fatalf("%s override not rejected cleanly: %v", key, err)
 		}
 	}
@@ -803,7 +803,7 @@ func TestDispatchDOCXSections(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		return c.Invoke(ctx, inputs)
+		return c.Invoke(ctx, nil, inputs)
 	}
 	out, err := invoke(nil)
 	if err != nil || out["output_format"] != "json" || out["markdown"] != nil {
@@ -886,7 +886,7 @@ func TestDispatchMediaFamilySettings(t *testing.T) {
 					}
 				}
 				input["binary"] = []byte("content")
-				if out, err := parser.Invoke(t.Context(), input); err == nil || out != nil || !strings.Contains(err.Error(), "output_format") || !strings.Contains(err.Error(), tc.family) {
+				if out, err := parser.Invoke(t.Context(), nil, input); err == nil || out != nil || !strings.Contains(err.Error(), "output_format") || !strings.Contains(err.Error(), tc.family) {
 					t.Fatalf("family policy not applied before dispatch: %v %v", out, err)
 				}
 			}
@@ -905,7 +905,7 @@ func TestDispatchHTMLAndMarkdownParserSettings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, err := c.Invoke(t.Context(), map[string]any{"name": name, "binary": []byte(source)})
+			out, err := c.Invoke(t.Context(), nil, map[string]any{"name": name, "binary": []byte(source)})
 			if err != nil {
 				t.Fatal(err)
 			}

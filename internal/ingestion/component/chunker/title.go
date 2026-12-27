@@ -59,6 +59,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"gorm.io/gorm"
+
 	"multirag/internal/agent/runtime"
 	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
@@ -464,7 +466,7 @@ func (c *TitleChunkerComponent) Inputs() map[string]string { return ChunkerInput
 func (c *TitleChunkerComponent) Outputs() map[string]string { return ChunkerOutputs }
 
 // Invoke delegates to the chosen strategy (group or hierarchy).
-func (c *TitleChunkerComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *TitleChunkerComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	if inputs == nil {
 		inputs = map[string]any{}
 	}

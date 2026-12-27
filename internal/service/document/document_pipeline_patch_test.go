@@ -72,7 +72,7 @@ func TestDocumentPipelinePatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := c.Invoke(t.Context(), map[string]any{"name": "fixture.txt", "output_format": "text", "text": "abc@@xyz"})
+	result, err := c.Invoke(t.Context(), nil, map[string]any{"name": "fixture.txt", "output_format": "text", "text": "abc@@xyz"})
 	if err != nil {
 		t.Fatal(err)
 	}

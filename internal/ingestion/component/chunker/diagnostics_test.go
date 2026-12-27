@@ -22,7 +22,7 @@ func TestStageDiagnosticsTitleBoundaries(t *testing.T) {
 			t.Fatal(err)
 		}
 		for size, text := range []string{"", "# First\nprivate-content"} {
-			out, err := c.Invoke(t.Context(), map[string]any{"name": "private-document.md", "output_format": "markdown", "markdown": text})
+			out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "private-document.md", "output_format": "markdown", "markdown": text})
 			if err != nil || out["_ERROR"] != nil {
 				t.Fatalf("title: %v %v", out, err)
 			}

@@ -48,7 +48,7 @@ func TestParserMediaPromptByFamily(t *testing.T) {
 				t.Fatal(err)
 			}
 			input := map[string]any{"name": tc.filename, "binary": []byte("payload")}
-			out, err := parser.Invoke(ctx, input)
+			out, err := parser.Invoke(ctx, nil, input)
 			if err != nil || len(driver.messages) != 1 || driver.messages[0].Role != "user" || out["text"] != "description" {
 				t.Fatal("dispatch", err, len(driver.messages), out)
 			}
@@ -63,14 +63,14 @@ func TestParserMediaPromptByFamily(t *testing.T) {
 			}
 			cancelled, cancel := context.WithCancel(ctx)
 			cancel()
-			if _, err := parser.Invoke(cancelled, input); err == nil || len(driver.messages) != 1 {
+			if _, err := parser.Invoke(cancelled, nil, input); err == nil || len(driver.messages) != 1 {
 				t.Fatalf("cancelled dispatch: calls=%d err=%v", len(driver.messages), err)
 			}
 			input["tenant_id"] = "other"
-			if _, err := parser.Invoke(ctx, input); err == nil || len(driver.messages) != 1 {
+			if _, err := parser.Invoke(ctx, nil, input); err == nil || len(driver.messages) != 1 {
 				t.Fatal("cross-tenant media dispatch", err)
 			}
-			if _, err := parser.Invoke(t.Context(), input); err == nil || len(driver.messages) != 1 {
+			if _, err := parser.Invoke(t.Context(), nil, input); err == nil || len(driver.messages) != 1 {
 				t.Fatal("unbound media dispatch", err)
 			}
 		})
