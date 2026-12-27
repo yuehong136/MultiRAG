@@ -12,8 +12,8 @@ import (
 
 func TestAddPositions_Basic(t *testing.T) {
 	chunk := map[string]any{}
-	// [pn=0, left=100, right=50, top=200, bottom=150]
-	positions := []float64{0, 100, 50, 200, 150}
+	// [pn=1, left=100, right=50, top=200, bottom=150]
+	positions := []float64{1, 100, 50, 200, 150}
 	AddPositions(chunk, positions)
 
 	pageNum, ok := chunk["page_num_int"].([]int)
@@ -36,8 +36,8 @@ func TestAddPositions_Basic(t *testing.T) {
 func TestAddPositions_MultiplePositions(t *testing.T) {
 	chunk := map[string]any{}
 	positions := []float64{
-		0, 100, 50, 200, 150, // pn=0, left=100, right=50, top=200, bottom=150
-		1, 200, 60, 300, 250, // pn=1, left=200, right=60, top=300, bottom=250
+		1, 100, 50, 200, 150, // pn=1, left=100, right=50, top=200, bottom=150
+		2, 200, 60, 300, 250, // pn=2, left=200, right=60, top=300, bottom=250
 	}
 	AddPositions(chunk, positions)
 
@@ -80,13 +80,23 @@ func TestAddPositions_PartialPositions(t *testing.T) {
 	}
 }
 
-func TestAddPositions_PageNumOffset(t *testing.T) {
+func TestAddPositions_AlreadyOneBased(t *testing.T) {
 	chunk := map[string]any{}
-	positions := []float64{5, 100, 50, 200, 150} // pn=5 → 5+1=6
+	positions := []float64{5, 100, 50, 200, 150} // pn=5 stays 5
 	AddPositions(chunk, positions)
 
 	pageNum := chunk["page_num_int"].([]int)
-	if pageNum[0] != 6 {
-		t.Errorf("page_num_int = %d, want 6 (5+1)", pageNum[0])
+	if pageNum[0] != 5 {
+		t.Errorf("page_num_int = %d, want 5", pageNum[0])
+	}
+}
+
+func TestAddPositionsIgnoresInvalidPages(t *testing.T) {
+	for _, page := range []float64{-1, 0, 1.4} {
+		chunk := map[string]any{}
+		AddPositions(chunk, []float64{page, 1, 3, 4, 6})
+		if _, ok := chunk["position_int"]; ok {
+			t.Errorf("invalid page %v produced %v", page, chunk)
+		}
 	}
 }

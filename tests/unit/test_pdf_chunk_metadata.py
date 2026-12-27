@@ -1,6 +1,13 @@
 import asyncio
+from io import BytesIO
 from types import SimpleNamespace
+from typing import Any
 
+import pytest
+from PIL import Image
+from reportlab.pdfgen import canvas as pdf_canvas
+
+from core.flow.parser import pdf_chunk_metadata as metadata
 from core.flow.parser.pdf_chunk_metadata import (
     PDF_POSITIONS_KEY,
     build_pdf_position_fields,
@@ -92,3 +99,34 @@ def test_restore_pdf_text_previews_safely_skips_without_positions_or_blob():
     asyncio.run(restore_pdf_text_previews(chunks, upstream, canvas))
 
     assert chunks == [{"text": "alpha", PDF_POSITIONS_KEY: [[1, 1, 2, 3, 4]]}]
+
+
+@pytest.mark.asyncio
+async def test_restore_pdf_previews_decode_selected_absolute_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = BytesIO()
+    writer = pdf_canvas.Canvas(pdf, pagesize=(200, 200))
+    colors = [(1, 0, 0), (0, 1, 0), (1, 1, 0), (0, 0, 1)]
+    for color in colors:
+        writer.setFillColorRGB(*color)
+        writer.rect(0, 0, 200, 200, stroke=0, fill=1)
+        writer.showPage()
+    writer.save()
+    images: dict[str, bytes] = {}
+
+    def put(*, bucket: str, fnm: str, binary: bytes) -> None:
+        images[f"{bucket}-{fnm}"] = binary
+
+    monkeypatch.setattr(metadata, "_fetch_source_blob", lambda *_: pdf.getvalue())
+    monkeypatch.setattr(metadata, "task_image_writer", lambda _: put)
+    chunks: list[dict[str, Any]] = [{"text": f"Page {page}", PDF_POSITIONS_KEY: [[page, 20, 120, 55, 95]]} for page in (1, 2, 4, 1, 5)]
+    await restore_pdf_text_previews(chunks, SimpleNamespace(name="slides.pdf"), SimpleNamespace())
+    assert len(images) == 3
+    for idx, chunk in enumerate(chunks[:3]):
+        with Image.open(BytesIO(images[chunk["img_id"]])) as preview:
+            preview.load()
+            assert preview.format == "JPEG"
+            pixel = preview.getpixel((30, preview.height // 2))
+            assert pixel.index(max(pixel)) == idx
+    assert chunks[0]["img_id"] == chunks[3]["img_id"]
+    assert "img_id" not in chunks[-1]
+    assert all("image" not in chunk for chunk in chunks)

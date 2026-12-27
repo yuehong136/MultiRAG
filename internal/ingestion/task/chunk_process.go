@@ -180,19 +180,24 @@ func processChunkPositions(ck map[string]any) {
 			if json.Unmarshal(data, &groups) != nil {
 				return
 			}
-			positions = nil
+			// Standard parser rows already carry absolute, one-based pages.
+			positions = make([]float64, 0, len(groups)*5)
 			for _, group := range groups {
-				if len(group) != 5 {
-					return
+				if len(group) == 5 {
+					positions = append(positions, group...)
 				}
-				// Nested PDF boxes already carry absolute, one-based pages.
-				// AddPositions also consumes legacy, zero-based flat arrays.
-				positions = append(positions, max(group[0]-1, 0))
-				positions = append(positions, group[1:]...)
 			}
+			AddPositions(ck, positions)
+			return
 		}
 	}
-	AddPositions(ck, positions)
+	// Historical flat arrays use zero-based pages. Upgrade only that shape,
+	// without mutating a slice that can also be retained by a checkpoint.
+	legacy := append([]float64(nil), positions...)
+	for i := 0; i < len(legacy); i += 5 {
+		legacy[i]++
+	}
+	AddPositions(ck, legacy)
 }
 
 // AggregateTableDocMetadata reads the original scalar cells, not tokenized text.

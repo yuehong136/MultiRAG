@@ -60,6 +60,12 @@ func maybeDispatchDOCXVision(ctx context.Context, db *gorm.DB,
 	if fileType != utility.FileTypeDOCX {
 		return dispatched, false, nil
 	}
+	return enhanceDocumentFigures(ctx, db, dispatched, inputs, "")
+}
+
+// enhanceDocumentFigures schedules only sections that already carry an image.
+// Applying results after all calls finish keeps cancellation atomic.
+func enhanceDocumentFigures(ctx context.Context, db *gorm.DB, dispatched parserDispatchResult, inputs map[string]any, modelID string) (parserDispatchResult, bool, error) {
 	if dispatched.Err != nil || (dispatched.OutputFormat != "markdown" && dispatched.OutputFormat != "json") {
 		return dispatched, false, nil
 	}
@@ -76,8 +82,23 @@ func maybeDispatchDOCXVision(ctx context.Context, db *gorm.DB,
 	if err := ctx.Err(); err != nil {
 		return dispatched, false, err
 	}
-	// Resolve the tenant's IMAGE2TEXT model.
-	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+	var driver modelModule.ModelDriver
+	var apiConfig *modelModule.APIConfig
+	var modelName string
+	var err error
+	if modelID != "" {
+		// The caller-supplied tenant must never establish authorization.
+		owner, _ := ctx.Value(mediaTenantKey{}).(string)
+		if owner != tenantID {
+			return dispatched, false, nil
+		}
+		if modelModule.IsRegisteredModelID(modelID) {
+			modelID = "model:" + modelID
+		}
+		driver, modelName, apiConfig, err = resolvePDFVisionModel(ctx, db, owner, modelID)
+	} else {
+		driver, modelName, apiConfig, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+	}
 	if err != nil || driver == nil || apiConfig == nil {
 		// Vision is optional. Preserve document content without a model.
 		return dispatched, false, ctx.Err()
@@ -286,7 +307,10 @@ func docxVisionPromptsBaseDir() (string, error) {
 }
 
 func buildVisionMessages(prompt, imageBase64 string) []modelModule.Message {
-	dataURI := "data:image/png;base64," + imageBase64
+	dataURI := strings.TrimSpace(imageBase64)
+	if !strings.HasPrefix(dataURI, "data:image/") {
+		dataURI = "data:image/png;base64," + dataURI
+	}
 	return []modelModule.Message{{
 		Role: "user",
 		Content: []interface{}{
