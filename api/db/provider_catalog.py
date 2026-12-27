@@ -25,7 +25,7 @@ def provider_urls(name: str) -> dict[str, str]:
         return dict(HUAWEI_URLS)
     if name == "Tongyi-Qianwen":
         return dict(TONGYI_URLS)
-    if name not in {"PaddleOCR", "SoMark"}:
+    if name not in {"PaddleOCR", "SoMark", "Mistral OCR"}:
         return {}
     factory: dict[str, Any] = next((item for item in settings.FACTORY_LLM_INFOS if item["name"] == name), {})
     url = factory.get("url")

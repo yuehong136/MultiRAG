@@ -1996,12 +1996,22 @@
                     "tags": "TEXT EMBEDDING,8k",
                     "max_tokens": 8192,
                     "mdl_type": "embedding"
-                },
+                }
+            ]
+        },
+        {
+            "name": "Mistral OCR",
+            "logo": "",
+            "url": "https://api.mistral.ai/v1",
+            "tags": "OCR",
+            "status": "1",
+            "rank": "930",
+            "llm": [
                 {
                     "llm_name": "mistral-ocr-latest",
-                    "tags": "LLM,IMAGE2TEXT,131k",
-                    "max_tokens": 131000,
-                    "mdl_type": "image2text"
+                    "tags": "OCR",
+                    "max_tokens": 8192,
+                    "mdl_type": "ocr"
                 }
             ]
         },

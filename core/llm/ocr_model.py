@@ -22,6 +22,7 @@ from os import PathLike
 from typing import Any, cast
 
 from deepdoc.parser.mineru_parser import MinerUParser
+from deepdoc.parser.mistral_parser import MistralParser
 from deepdoc.parser.opendataloader_parser import OpenDataLoaderParser
 from deepdoc.parser.paddleocr_parser import SUPPORTED_PADDLEOCR_ALGORITHMS, AlgorithmType, PaddleOCRParser, ParseResult
 from deepdoc.parser.somark_parser import SoMarkParser
@@ -87,6 +88,53 @@ class MinerUOcrModel(Base, MinerUParser):
             **kwargs,
         )
         return sections, tables
+
+
+class MistralOcrModel(Base, MistralParser):
+    _FACTORY_NAME = "Mistral OCR"
+
+    def __init__(self, key: str | dict[str, Any], model_name: str = "mistral-ocr-latest", **kwargs: Any) -> None:
+        Base.__init__(self, key, model_name, **kwargs)
+        # Environment credentials enter through a tenant-bound registration.
+        # Never silently use a process key for a missing tenant credential.
+        if isinstance(key, dict):
+            config = dict(key)
+        elif key.lstrip().startswith(("{", "[")):
+            try:
+                config = json.loads(key)
+            except ValueError:
+                raise ValueError("Invalid Mistral OCR configuration") from None
+            if not isinstance(config, dict):
+                raise ValueError("Invalid Mistral OCR configuration")
+        else:
+            config = {"api_key": key}
+        nested = config.get("api_key")
+        if isinstance(nested, dict):
+            del config["api_key"]
+            config.update(nested)
+
+        def option(name: str, default: Any) -> Any:
+            field = f"mistral_ocr_{name}"
+            return config.get(field, config.get(field.upper(), kwargs.get(field, kwargs.get(field.upper(), default))))
+
+        secret = config.get("api_key", option("api_key", ""))
+        base = kwargs.get("base_url") or "https://api.mistral.ai/v1"
+        endpoint = option("base_url", base)
+        fmt = option("table_format", "html")
+        keep = str(option("keep_header_footer", 0)).strip().lower()
+        if not all(isinstance(value, str) and value.strip() for value in (secret, endpoint, fmt)):
+            raise ValueError("Mistral OCR requires an API key and endpoint")
+        if base.rstrip("/") != "https://api.mistral.ai/v1" and endpoint.rstrip("/") != base.rstrip("/"):
+            raise ValueError("Conflicting Mistral OCR endpoints")
+        if fmt.strip().lower() not in {"html", "markdown"} or keep not in {"1", "true", "yes", "on", "0", "false", "no", "off"}:
+            raise ValueError("Invalid Mistral OCR options")
+        MistralParser.__init__(self, endpoint, secret, model=model_name, table_format=fmt, keep_header_footer=keep in {"1", "true", "yes", "on"})
+
+    def check_available(self) -> tuple[bool, str]:
+        return self.check_installation()
+
+    def parse_pdf(self, filepath: str | PathLike[str], binary: bytes | BytesIO | bytearray | None = None, **kwargs: Any) -> tuple[list[tuple], list[Any]]:
+        return MistralParser.parse_pdf(self, filepath, binary=binary, **kwargs)
 
 
 class PaddleOCROcrModel(Base, PaddleOCRParser):

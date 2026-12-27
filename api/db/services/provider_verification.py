@@ -348,6 +348,11 @@ async def verify_model(provider: str, key: str, base_url: str, declaration: Mode
             elif capability == "ocr":
 
                 def recognize() -> bool:
+                    if provider == "Mistral OCR":
+                        # This adapter performs one authenticated models request.
+                        # A synthetic PDF would start a billable document job.
+                        available, _ = model.check_installation()
+                        return bool(available)
                     from PIL import Image, ImageDraw
 
                     data = io.BytesIO()

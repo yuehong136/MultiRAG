@@ -3362,3 +3362,60 @@ def test_tool_provider_instances_keep_endpoint_and_model_identity(http: tuple[An
         assert len(calls) == 4
         assert client.get(endpoint + "/primary/connection", params={"model_id": ids[1]}).status_code >= 400
         assert len(calls) == 4
+
+
+def test_mistral_ocr_uses_one_authenticated_check_per_operation(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from common.app_config import get_factory_llm_infos
+
+    client, owner, engine, _module = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    use_owned_provider_probe(monkeypatch, ResourceJournal("mistral-ocr-probe"))
+    calls: list[tuple[str, bool]] = []
+    blocked = False
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            calls.append(("unexpected billed OCR", False))
+            self.send_error(403)
+
+        def do_GET(self) -> None:
+            calls.append((self.path, self.headers.get("Authorization") == "Bearer fixture-ocr"))
+            self.send_response(401 if blocked else 200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"error":"private supplier fixture-ocr"}' if blocked else b'{"data":[]}')
+
+    endpoint = "/api/v1/providers/Mistral%20OCR"
+    model = "mistral-ocr-latest"
+    with registered_provider(Provider, "mistral-ocr-auth") as target:
+        url = target + "/private/v1"
+        monkeypatch.setenv("MISTRAL_OCR_BASE_URL", url)
+        key = json.dumps({"api_key": "fixture-ocr", "mistral_ocr_table_format": "html", "mistral_ocr_keep_header_footer": False})
+        payload = {"api_key": key, "base_url": url, "model_ids": [model]}
+        draft = client.post(endpoint + "/connection", json=payload)
+        assert draft.status_code == 200 and draft.json()["data"]["verified"] is True and "fixture-ocr" not in draft.text
+        assert calls == [("/private/v1/models", True)]
+        with Session(engine) as db:
+            assert db.scalar(select(TenantModelInstance)) is None
+        created = client.post(endpoint + "/instances", json={**payload, "instance_name": "saved"})
+        assert created.status_code == 200 and "fixture-ocr" not in created.text
+        with Session(engine) as db:
+            row = db.scalars(select(TenantModel).where(TenantModel.model_name == model)).one()
+            assert row.model_types == ["ocr"] and row.max_tokens == 8192 and row.extra["verify"] == "success"
+            assert db.get(TenantModelProvider, row.provider_id).tenant_id == owner
+            instance = db.get(TenantModelInstance, row.instance_id)
+            assert instance.base_url == url and json.loads(instance.api_key) == json.loads(key)
+            reference = row.id
+        saved = endpoint + "/instances/saved/connection"
+        checked = client.get(saved, params={"model_id": reference})
+        assert checked.status_code == 200 and checked.json()["data"]["verified"] is True
+        assert calls == [("/private/v1/models", True)] * 3
+        blocked = True
+        failed = client.get(saved, params={"model_id": reference})
+        assert failed.status_code == 400 and "fixture-ocr" not in failed.text and "private supplier" not in failed.text
+        assert calls == [("/private/v1/models", True)] * 4
+        with Session(engine) as db:
+            assert db.get(TenantModel, reference).extra["verify"] == "fail"

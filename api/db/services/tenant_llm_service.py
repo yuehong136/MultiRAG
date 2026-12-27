@@ -27,6 +27,8 @@ from common.asyncio_utils import finish_owned_work
 from common.constants import (
     MINERU_DEFAULT_CONFIG,
     MINERU_ENV_KEYS,
+    MISTRAL_OCR_DEFAULT_CONFIG,
+    MISTRAL_OCR_ENV_KEYS,
     OPENDATALOADER_DEFAULT_CONFIG,
     OPENDATALOADER_ENV_KEYS,
     PADDLEOCR_DEFAULT_CONFIG,
@@ -363,7 +365,7 @@ class TenantLLMService(CommonService):
         return config if found else None
 
     @classmethod
-    def _ensure_ocr_from_env(cls, db: Session, tenant_id: str, provider: str, config: dict[str, Any] | None) -> str | None:
+    def _ensure_ocr_from_env(cls, db: Session, tenant_id: str, provider: str, config: dict[str, Any] | None, *, model_name: str | None = None, max_tokens: int = 0) -> str | None:
         """Register env OCR in the caller's transaction."""
         if not config:
             return None
@@ -376,13 +378,13 @@ class TenantLLMService(CommonService):
             return None
         rows = db.execute(model_records().where(TenantModelProvider.tenant_id == tenant_id, TenantModelProvider.provider_name == provider).order_by(TenantModel.id)).all()
         for model, instance, _ in rows:
-            if "ocr" not in model.model_types:
+            if "ocr" not in model.model_types or (model_name is not None and model.model_name != model_name):
                 continue
             try:
                 payload = json.loads(instance.api_key or "{}")
             except (TypeError, ValueError):
                 continue
-            if isinstance(payload, dict) and (payload == config if provider == "SoMark" else all(payload.get(key, value) == value for key, value in config.items())):
+            if isinstance(payload, dict) and (payload == config if provider in {"SoMark", "Mistral OCR"} else all(payload.get(key, value) == value for key, value in config.items())):
                 return model.id if model.status == instance.status == "active" else None
         if stored_provider is None:
             stored_provider = TenantModelProvider(id=uuid4().hex, tenant_id=tenant_id, provider_name=provider, status="active")
@@ -390,14 +392,17 @@ class TenantLLMService(CommonService):
             db.flush()
         used_names = set(db.scalars(select(TenantModelInstance.instance_name).where(TenantModelInstance.provider_id == stored_provider.id)))
         index = 1
-        name = f"{provider.lower()}-from-env-{index}"
+        prefix = provider.lower().replace(" ", "-")
+        name = f"{prefix}-from-env-{index}"
         while name in used_names:
             index += 1
-            name = f"{provider.lower()}-from-env-{index}"
+            name = f"{prefix}-from-env-{index}"
         instance = TenantModelInstance(id=uuid4().hex, provider_id=stored_provider.id, instance_name=name, api_key=json.dumps(config), base_url="", region="", status="active")
         db.add(instance)
         db.flush()
-        model = TenantModel(provider_id=stored_provider.id, instance_id=instance.id, model_name=name, model_type=MODEL_TYPE_BITS["ocr"], status="active", extra={"max_tokens": 0})
+        model = TenantModel(
+            provider_id=stored_provider.id, instance_id=instance.id, model_name=model_name or name, model_type=MODEL_TYPE_BITS["ocr"], status="active", extra={"max_tokens": max_tokens}
+        )
         db.add(model)
         db.flush()
         return model.id
@@ -405,6 +410,13 @@ class TenantLLMService(CommonService):
     @classmethod
     def ensure_mineru_from_env(cls, db: Session, tenant_id: str) -> str | None:
         return cls._ensure_ocr_from_env(db, tenant_id, "MinerU", cls._collect_ocr_env_config(MINERU_ENV_KEYS, MINERU_DEFAULT_CONFIG))
+
+    @classmethod
+    def ensure_mistral_ocr_from_env(cls, db: Session, tenant_id: str) -> str | None:
+        config = cls._collect_ocr_env_config(MISTRAL_OCR_ENV_KEYS, MISTRAL_OCR_DEFAULT_CONFIG)
+        if not config or not config.get("MISTRAL_OCR_API_KEY", "").strip():
+            return None
+        return cls._ensure_ocr_from_env(db, tenant_id, "Mistral OCR", config, model_name="mistral-ocr-latest", max_tokens=8192)
 
     @classmethod
     def ensure_paddleocr_from_env(cls, db: Session, tenant_id: str) -> str | None:
@@ -423,7 +435,7 @@ class TenantLLMService(CommonService):
 
     @classmethod
     def ensure_ocr_models_from_env(cls, db: Session, tenant_id: str) -> None:
-        for ensure in (cls.ensure_mineru_from_env, cls.ensure_paddleocr_from_env, cls.ensure_opendataloader_from_env, cls.ensure_somark_from_env):
+        for ensure in (cls.ensure_mineru_from_env, cls.ensure_mistral_ocr_from_env, cls.ensure_paddleocr_from_env, cls.ensure_opendataloader_from_env, cls.ensure_somark_from_env):
             ensure(db, tenant_id)
 
 
