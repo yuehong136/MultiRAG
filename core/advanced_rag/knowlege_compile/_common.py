@@ -54,6 +54,27 @@ from core.prompts.generator import INPUT_UTILIZATION, gen_json, split_chunks
 # ---------------------------------------------------------------------------
 
 
+def knowledge_compile_gen_conf(chat: Any, gen_conf: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Keep compilation calls short without mutating the shared model or chat defaults."""
+    options = dict(gen_conf or {})
+    config = getattr(chat, "model_config", None)
+    info = config if isinstance(config, dict) else {}
+    name = str(info.get("llm_name") or getattr(chat, "llm_name", "")).casefold()
+    if "deepseek-v4" in name:
+        body = options.get("extra_body")
+        options["extra_body"] = {**(body if isinstance(body, dict) else {}), "thinking": {"type": "disabled"}}
+    elif "qwen3" in name:
+        # Preview releases require thinking. The driver maps this flag to the
+        # native switch or compatible chat-template options as appropriate.
+        options.pop("thinking", None)
+        options["enable_thinking"] = "-preview" in name
+    elif info.get("llm_factory") in {"OpenAI", "Azure-OpenAI"} and name.split("/")[-1] in {"gpt-6-sol", "gpt-6-luna"}:
+        # Other OpenAI-compatible endpoints (including GPT-6.2 and 6.3)
+        # may reject "none". Do not add a parameter to unknown models.
+        options["reasoning_effort"] = "none"
+    return options
+
+
 def stable_row_id(*parts: Any) -> str:
     """xxh64 hexdigest of ``":".join(parts)`` — stable per part tuple, used
     as the ES row id when we want idempotent upserts.
@@ -659,7 +680,7 @@ async def _resolve_ambiguous_pairs(
 
         try:
             res = await asyncio.wait_for(
-                gen_json(system_prompt, user_prompt, chat_mdl, gen_conf={"temperature": 0.0}),
+                gen_json(system_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.0})),
                 timeout=llm_timeout,
             )
         except TimeoutError:
@@ -814,6 +835,7 @@ __all__ = [
     "encode",
     "ensure_llm_bundle",
     "find_vec_field",
+    "knowledge_compile_gen_conf",
     "make_input_budget",
     # New engines
     "normalize_key",

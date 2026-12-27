@@ -28,7 +28,7 @@ import xxhash
 
 from common.doc_store.doc_store_base import MatchDenseExpr, OrderByExpr
 from common.misc_utils import thread_pool_exec
-from core.advanced_rag.knowlege_compile._common import encode, tokenize_for_search
+from core.advanced_rag.knowlege_compile._common import encode, knowledge_compile_gen_conf, tokenize_for_search
 from core.utils.compilation_index import CompilationIndex
 from core.utils.compilation_store import current_store, similarity
 
@@ -217,7 +217,7 @@ async def _llm_merge(chat_mdl: Any, cluster_desc: str, doc_summary: str) -> str:
     if cluster_desc == doc_summary:
         return cluster_desc
     prompt = f"Merge the following descriptions of the same topic in 1-3 sentences. Return only the merged text.\nExisting: {cluster_desc}\nNew: {doc_summary}"
-    merged = await chat_mdl.async_chat("", [{"role": "user", "content": prompt}], gen_conf={"temperature": 0.1})
+    merged = await chat_mdl.async_chat("", [{"role": "user", "content": prompt}], gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1}))
     if not merged or not merged.strip() or merged.startswith("**ERROR**"):
         raise ValueError("Navigation summary merge failed")
     return merged.strip()
@@ -227,7 +227,7 @@ async def _llm_create_summary(chat_mdl: Any, doc_summaries: list[str]) -> str:
     if len(doc_summaries) == 1:
         return doc_summaries[0]
     prompt = "Summarize the common topic of these excerpts in 1-3 sentences. Return only the summary.\n" + "\n---\n".join(doc_summaries)
-    summary = await chat_mdl.async_chat("", [{"role": "user", "content": prompt}], gen_conf={"temperature": 0.1})
+    summary = await chat_mdl.async_chat("", [{"role": "user", "content": prompt}], gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1}))
     if not summary or not summary.strip() or summary.startswith("**ERROR**"):
         raise ValueError("Navigation summary generation failed")
     return summary.strip()
