@@ -145,3 +145,52 @@ func TestWriteChatbotRunEvent(t *testing.T) {
 		}
 	}
 }
+
+func TestChatbotPrivateReasoningCannotBecomeAnAnswer(t *testing.T) {
+	for _, test := range []struct{ typed, inline, want string }{
+		{"provider only", "", ""},
+		{"", "<think>unfinished", ""},
+		{"provider thought", "<think>nested thought</think>gogo", "gogo"},
+		{"provider thought", "visible<think>unfinished", "visible"},
+	} {
+		var public strings.Builder
+		var parser ThinkStreamState
+		var snapshots AnswerFrame
+		var starts, ends int
+		stream := botStream{sessionID: "S", messageID: "M", send: func(frame ChatbotSSEFrame) error {
+			if frame.StartToThink {
+				starts++
+			}
+			if frame.EndToThink {
+				ends++
+			}
+			if (frame.StartToThink || frame.EndToThink) && frame.Data != "" {
+				t.Fatal("thinking markers must not disclose text")
+			}
+			if starts != ends && frame.Data != "" {
+				t.Fatal("private text in public answer")
+			}
+			public.WriteString(frame.Data)
+			return nil
+		}}
+		snapshots.ReasoningContent = test.typed
+		if err := stream.receive(snapshots); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range test.inline {
+			shown, hidden := parser.Feed(string(r))
+			snapshots.Answer += shown
+			snapshots.ReasoningContent += hidden
+			if err := stream.receive(snapshots); err != nil {
+				t.Fatal(err)
+			}
+		}
+		parser.Finish()
+		if err := stream.emit(FlushRemaining(&stream.state)); err != nil {
+			t.Fatal(err)
+		}
+		if starts == 0 || starts != ends || public.String() != test.want || stream.state.answer != test.want {
+			t.Errorf("expected %q, public %q, starts/ends=%d/%d", test.want, public.String(), starts, ends)
+		}
+	}
+}
