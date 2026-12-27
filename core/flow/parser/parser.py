@@ -107,7 +107,9 @@ def _pdf_method(conf: dict[str, Any]) -> str:
 
 def _pdf_selection(method: str, conf: dict[str, Any]) -> list[list[int]]:
     ranges = normalize_pdf_pages(conf.get("pages"))
-    if ranges and ranges != [[1, MAXIMUM_PAGE_NUMBER]] and (method.lower() in {"mineru", "docling", "opendataloader", "somark", "paddleocr"} or is_tcadp_method(method)):
+    normalized = method.strip().lower()
+    whole_file = normalized in {"mineru", "docling", "opendataloader", "somark", "paddleocr"} or normalized.endswith(("@mineru", "@opendataloader", "@somark", "@paddleocr")) or is_tcadp_method(method)
+    if ranges and ranges != [[1, MAXIMUM_PAGE_NUMBER]] and whole_file:
         raise ValueError("This PDF parser cannot restrict pages before uploading the document.")
     return ranges
 
