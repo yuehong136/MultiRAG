@@ -39,6 +39,7 @@ import (
 	"gorm.io/gorm"
 	modelModule "multirag/internal/entity/models"
 
+	"multirag/internal/entity"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/utility"
 )
@@ -928,6 +929,71 @@ func TestDispatchHTMLAndMarkdownParserSettings(t *testing.T) {
 					t.Errorf("markdown on=%v: %#v", on, items)
 				}
 			}
+		}
+	}
+}
+
+func TestDispatchSlidesRejectsTaskCredentials(t *testing.T) {
+	t.Setenv("TCADP_APISERVER", "")
+	db := documentComponentDB(t, "")
+	for _, q := range []string{
+		"CREATE TABLE t_ai_knowledgebases(id text, tenant_id text, permission text, created_by text, status text)",
+		"INSERT INTO t_ai_knowledgebases VALUES('kb','tenant','team','owner','1')",
+		"CREATE TABLE t_ai_tenants(id text,status text)",
+		"INSERT INTO t_ai_tenants VALUES('tenant','1')",
+		"CREATE TABLE t_ai_user_tenants(tenant_id text,user_id text,status text,role text)",
+		"INSERT INTO t_ai_user_tenants VALUES('tenant','reader','1','normal')",
+	} {
+		if err := db.Exec(q).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := withMemoryStorage(t)
+	ctx := WithTaskDocument(t.Context(), "reader", "kb", "doc", nil)
+	docID, fallback, status := "doc", "fallback", "1"
+	if err := db.Create(&entity.Document{ID: docID, KbID: "kb", Location: &fallback, Status: &status, ParserConfig: entity.JSONMap{}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put("kb", fallback, []byte("previous")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, field := range []string{"tcadp_apiserver", "tcadp_api_key"} {
+		instance, err := NewParserComponent(map[string]any{"slides": map[string]any{"parse_method": "tcadp parser", field: "untrusted", "output_format": "json"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"deck.ppt", "deck.pptx"} {
+			_, err := instance.Invoke(ctx, db, map[string]any{"doc_id": docID, "name": name})
+			if err == nil || !strings.Contains(err.Error(), "scoped slides") || strings.Contains(err.Error(), "untrusted") {
+				t.Fatalf("%s %s: %v", name, field, err)
+			}
+		}
+	}
+}
+
+func TestDispatchSlidesTCADP(t *testing.T) {
+	body := tcadpZipFixtureForComponent(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			fmt.Fprintf(w, "{\"DocumentRecognizeResultUrl\":\"http://%s/zip\"}", r.Host)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	c, err := NewParserComponent(map[string]any{"slides": map[string]any{"output_format": "json", "parse_method": "tcadp parser", "tcadp_apiserver": server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"deck.ppt", "deck.pptx"} {
+		got, err := c.Invoke(t.Context(), nil, map[string]any{"name": name, "file_type": "slides", "binary": []byte("document")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, _ := got["json"].([]map[string]any)
+		if len(rows) != 1 || rows[0]["text"] != "Hello TCADP" || rows[0]["positions"] != nil {
+			t.Fatalf("%s: %#v", name, got)
 		}
 	}
 }

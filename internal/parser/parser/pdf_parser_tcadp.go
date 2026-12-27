@@ -1,8 +1,6 @@
 package parser
 
 import (
-	"multirag/internal/common"
-
 	"archive/zip"
 	"bytes"
 	"context"
@@ -13,32 +11,49 @@ import (
 	"net/url"
 	"strings"
 
+	"multirag/internal/common"
 	"multirag/internal/utility"
 )
 
 func parsePDFWithTCADP(ctx context.Context, filename string, data []byte, parser *PDFParser) ParseResult {
+	return parseTCADP(ctx, filename, data, "PDF", tcadpConfig{
+		server: parser.TCADPAPIServer, apiKey: parser.TCADPAPIKey,
+		tableResult: parser.TCADPTableResultType, markdownImage: parser.TCADPMarkdownImageResponseType,
+		outputFormat: parser.OutputFormat,
+	})
+}
+
+type tcadpConfig struct {
+	server, apiKey, tableResult, markdownImage, outputFormat string
+}
+
+// All file types use identical authentication, download and bounded ZIP handling.
+func parseTCADP(ctx context.Context, filename string, data []byte, fileType string, cfg tcadpConfig) ParseResult {
+	if err := ctx.Err(); err != nil {
+		return ParseResult{Err: err}
+	}
 	if len(data) == 0 {
 		return emptyPDFResult(filename)
 	}
-	baseURL := strings.TrimSpace(parser.TCADPAPIServer)
+	baseURL := strings.TrimSpace(cfg.server)
 	if baseURL == "" {
 		baseURL = strings.TrimSpace(common.GetEnv(common.EnvTCADPAPIServer))
 	}
 	if baseURL == "" {
 		return ParseResult{Err: fmt.Errorf("parser: TCADP requires tcadp_apiserver or TCADP_APISERVER")}
 	}
-	apiKey := strings.TrimSpace(parser.TCADPAPIKey)
-	if strings.TrimSpace(apiKey) == "" && strings.TrimSpace(parser.TCADPAPIServer) == "" {
+	apiKey := strings.TrimSpace(cfg.apiKey)
+	if strings.TrimSpace(apiKey) == "" && strings.TrimSpace(cfg.server) == "" {
 		apiKey = strings.TrimSpace(common.GetEnv(common.EnvTCADPAPIKey))
 	}
 	requestBody := map[string]any{
-		"file_type":              "PDF",
+		"file_type":              fileType,
 		"file_base64":            base64.StdEncoding.EncodeToString(data),
 		"file_start_page_number": 1,
 		"file_end_page_number":   1000,
 		"config": map[string]any{
-			"TableResultType":           parser.TCADPTableResultType,
-			"MarkdownImageResponseType": parser.TCADPMarkdownImageResponseType,
+			"TableResultType":           cfg.tableResult,
+			"MarkdownImageResponseType": cfg.markdownImage,
 		},
 	}
 	resp, err := postPDFJSON(ctx, strings.TrimRight(baseURL, "/")+"/reconstruct_document", bearer(apiKey), requestBody)
@@ -96,7 +111,7 @@ func parsePDFWithTCADP(ctx context.Context, filename string, data []byte, parser
 	if err != nil {
 		return ParseResult{Err: err}
 	}
-	return pdfItemsToResult(filename, items, parser.OutputFormat, pageCount)
+	return pdfItemsToResult(filename, items, cfg.outputFormat, pageCount)
 }
 
 func tcadpItemsFromZip(zipBytes []byte) ([]map[string]any, int, error) {
@@ -144,10 +159,13 @@ func tcadpItemsFromZip(zipBytes []byte) ([]map[string]any, int, error) {
 		if err != nil {
 			return nil, 0, err
 		}
-		items = append(items, tcadpAnyToItems(raw)...)
-		if pages := collectPDFPageNumbers(raw); len(pages) > pageCount {
-			pageCount = len(pages)
+		rows := tcadpAnyToItems(raw)
+		for _, row := range rows {
+			if page, ok := row["page_number"].(int); ok {
+				pageCount = max(pageCount, page)
+			}
 		}
+		items = append(items, rows...)
 	}
 	if len(items) == 0 {
 		return nil, 0, fmt.Errorf("parser: TCADP zip contained no supported content")
@@ -166,6 +184,20 @@ func tcadpAnyToItems(raw any) []map[string]any {
 	case map[string]any:
 		text := strings.TrimSpace(stringValue(v["content"]))
 		contentType := strings.ToLower(strings.TrimSpace(stringValue(v["type"])))
+		emit := func(content, docType, layout string) []map[string]any {
+			row := map[string]any{"text": content, "layout": layout, "doc_type_kwd": docType}
+			for _, key := range []string{"page_number", "page_num", "page_no", "page_index", "page_idx", "page"} {
+				n := numberValue(v[key])
+				if page := int(n); page > 0 && float64(page) == n {
+					// Canonical nested positions are one-based. A flat slice
+					// here would be interpreted as a historical engine index.
+					row["page_number"] = page
+					row["positions"] = [][]any{{page, 0, 0, 0, 0}}
+					break
+				}
+			}
+			return []map[string]any{row}
+		}
 		switch contentType {
 		case "table":
 			if text == "" {
@@ -174,23 +206,23 @@ func tcadpAnyToItems(raw any) []map[string]any {
 			if text == "" {
 				return nil
 			}
-			return []map[string]any{{"text": text, "doc_type_kwd": "table", "layout": "table"}}
+			return emit(text, "table", "table")
 		case "image":
 			caption := strings.TrimSpace(stringValue(v["caption"]))
 			if caption == "" {
 				caption = "[Image]"
 			}
-			return []map[string]any{{"text": caption, "doc_type_kwd": "image", "layout": "figure"}}
+			return emit(caption, "image", "figure")
 		case "equation":
 			if text == "" {
 				return nil
 			}
-			return []map[string]any{{"text": "$$" + text + "$$", "doc_type_kwd": "text", "layout": "equation"}}
+			return emit("$$"+text+"$$", "text", "equation")
 		default:
 			if text == "" {
 				return nil
 			}
-			return []map[string]any{{"text": text, "doc_type_kwd": "text", "layout": "text"}}
+			return emit(text, "text", "text")
 		}
 	}
 	return nil

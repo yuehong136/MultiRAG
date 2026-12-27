@@ -334,3 +334,18 @@ def test_mistral_suffix_preserves_full_reference_without_hijacking_vision() -> N
         pipeline_parser(value, pages=[[2, 2]])
     raw = "pixtral@instance@Mistral"
     assert flow.resolve_pdf_parser("owner", raw) == (raw, None)
+
+
+def test_pdf_tcadp_pipeline_retains_sparse_page_numbers(monkeypatch: pytest.MonkeyPatch) -> None:
+    remote = Mock(outlines=[], page_images=[])
+    remote.parse_pdf.return_value = ([("intro", "text", "@@1\t0\t0\t0\t0##"), ("data", "table", "@@7\t0\t0\t0\t0##"), ("unplaced", "text", "")], [])
+    monkeypatch.setattr(flow, "TCADPParser", Mock(return_value=remote))
+    parser = pipeline_parser("tcadp")
+    parser._pdf("source.pdf", b"pdf")
+    assert remote.parse_pdf.call_args.kwargs["parse_method"] == "pipeline"
+    rows = parser.output("json")
+    assert [row["doc_type_kwd"] for row in rows] == ["text", "table", "text"]
+    assert [row.get("page_number") for row in rows] == [1, 7, None]
+    assert rows[1]["positions"] == [[7, 0, 0, 0, 0]]
+    assert "positions" not in rows[-1]
+    assert parser.output("file")["page_count"] == 7

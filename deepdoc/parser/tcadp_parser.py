@@ -21,7 +21,6 @@ import re
 import shutil
 import tempfile
 import time
-import traceback
 import types
 import zipfile
 from collections.abc import Callable
@@ -66,7 +65,9 @@ class TencentCloudAPIClient:
         # Instantiate the client object for the product to be requested, clientProfile is optional
         self.client = lkeap_client.LkeapClient(self.cred, region, self.clientProfile)
 
-    def reconstruct_document_sse(self, file_type, file_url=None, file_base64=None, file_start_page=1, file_end_page=1000, config=None):
+    def reconstruct_document_sse(
+        self, file_type: str, file_url: str | None = None, file_base64: str | None = None, file_start_page: int | None = 1, file_end_page: int | None = 1000, config: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
         """Call document parsing API using official SDK"""
         try:
             # Instantiate a request object, each interface corresponds to a request object
@@ -82,7 +83,7 @@ class TencentCloudAPIClient:
             # According to Tencent Cloud API documentation, either FileUrl or FileBase64 parameter must be provided, if both are provided only FileUrl will be used
             if file_url:
                 params["FileUrl"] = file_url
-                logging.info(f"[TCADP] Using file URL: {file_url}")
+                logging.info("[TCADP] Using file URL")
             elif file_base64:
                 params["FileBase64"] = file_base64
                 logging.info(f"[TCADP] Using Base64 data, length: {len(file_base64)} characters")
@@ -102,11 +103,9 @@ class TencentCloudAPIClient:
             if isinstance(resp, types.GeneratorType):  # Streaming response
                 logging.info("[TCADP] Detected streaming response")
                 for event in resp:
-                    logging.info(f"[TCADP] Received event: {event}")
                     if event.get("data"):
                         try:
                             data_dict = json.loads(event["data"])
-                            logging.info(f"[TCADP] Parsed data: {data_dict}")
 
                             if data_dict.get("Progress") == "100":
                                 parser_result = data_dict
@@ -120,12 +119,12 @@ class TencentCloudAPIClient:
                                 if failed_pages:
                                     logging.warning("[TCADP] Failed parsing pages:")
                                     for page in failed_pages:
-                                        logging.warning(f"[TCADP]   Page number: {page.get('PageNumber')}, Error: {page.get('ErrorMsg')}")
+                                        logging.warning("[TCADP] Page failed: %s", page.get("PageNumber"))
 
                                 # Check if there is a download link
                                 download_url = data_dict.get("DocumentRecognizeResultUrl")
                                 if download_url:
-                                    logging.info(f"[TCADP] Got download link: {download_url}")
+                                    logging.info("[TCADP] Result available")
                                 else:
                                     logging.warning("[TCADP] No download link obtained")
 
@@ -136,17 +135,17 @@ class TencentCloudAPIClient:
                                 logging.info(f"[TCADP] Progress: {progress}%")
                         except json.JSONDecodeError as e:
                             logging.error(f"[TCADP] Failed to parse JSON data: {e}")
-                            logging.error(f"[TCADP] Raw data: {event.get('data')}")
+
                             continue
                     else:
-                        logging.info(f"[TCADP] Event without data: {event}")
+                        logging.info("[TCADP] Event without data")
             else:  # Non-streaming response
                 logging.info("[TCADP] Detected non-streaming response")
                 if hasattr(resp, "data") and resp.data:
                     try:
                         data_dict = json.loads(resp.data)
                         parser_result = data_dict
-                        logging.info(f"[TCADP] JSON parsing successful: {parser_result}")
+                        logging.info("[TCADP] JSON parsing successful")
                     except json.JSONDecodeError as e:
                         logging.error(f"[TCADP] JSON parsing failed: {e}")
                         return None
@@ -157,14 +156,14 @@ class TencentCloudAPIClient:
             return parser_result
 
         except TencentCloudSDKException as err:
-            logging.error(f"[TCADP] Tencent Cloud SDK error: {err}")
+            logging.error("[TCADP] Tencent Cloud SDK error: %s", type(err).__name__)
             return None
         except Exception as e:
-            logging.error(f"[TCADP] Unknown error: {e}")
-            logging.error(f"[TCADP] Error stack trace: {traceback.format_exc()}")
+            logging.error("[TCADP] Unknown error: %s", type(e).__name__)
+
             return None
 
-    def download_result_file(self, download_url, output_dir):
+    def download_result_file(self, download_url: str, output_dir: str) -> str | None:
         """Download parsing result file"""
         if not download_url:
             logging.warning("[TCADP] No downloadable result file")
@@ -189,7 +188,7 @@ class TencentCloudAPIClient:
             return file_path
 
         except Exception as e:
-            logging.error(f"[TCADP] Failed to download file: {e}")
+            logging.error("[TCADP] Failed to download file: %s", type(e).__name__)
             try:
                 if "file_path" in locals() and os.path.exists(file_path):
                     os.unlink(file_path)
@@ -276,13 +275,15 @@ class TCADPParser(RAGFlowPdfParser):
                 file_data = f.read()
                 return base64.b64encode(file_data).decode("utf-8")
 
-    def _extract_content_from_zip(self, zip_path: str) -> list[dict[str, Any]]:
+    def _extract_content_from_zip(self, zip_path: str, *, strict: bool = False) -> list[dict[str, Any]]:
         """Extract parsing results from downloaded ZIP file"""
         results = []
 
         try:
             with zipfile.ZipFile(zip_path, "r") as zip_file:
                 members = zip_file.infolist()
+                if strict and sum(member.file_size for member in members) > 64 << 20:
+                    raise RuntimeError("Result archive exceeds the size limit")
                 for member in members:
                     name = member.filename.replace("\\", "/")
                     if member.is_dir():
@@ -312,12 +313,38 @@ class TCADPParser(RAGFlowPdfParser):
                             results.append({"type": "text", "content": content, "file": name})
 
         except Exception as e:
-            self.logger.error(f"[TCADP] Failed to extract ZIP file content: {e}")
+            if strict:
+                raise RuntimeError("[TCADP] Invalid result archive") from None
+            self.logger.error("[TCADP] Failed to extract ZIP file content: %s", type(e).__name__)
 
         return results
 
+    @staticmethod
+    def _pipeline_section(item: dict[str, Any]) -> tuple[str, str, str] | None:
+        kind = str(item.get("type") or "text").strip().lower()
+        text = str(item.get("content") or "").strip()
+        if kind == "image":
+            text = str(item.get("caption") or "").strip() or "[Image]"
+        elif kind == "table" and not text:
+            table = item.get("table_data")
+            if isinstance(table, dict):
+                text = "\n".join(" | ".join(str(cell) for cell in row) for row in (table.get("rows") or []) if isinstance(row, list)).strip()
+        elif kind == "equation" and text:
+            text = f"$${text}$$"
+        if not text:
+            return None
+        tag = ""
+        for key in ("page_number", "page_num", "page_no", "page_index", "page_idx", "page"):
+            page = item.get(key)
+            if isinstance(page, (int, float)) and not isinstance(page, bool) and page > 0 and (isinstance(page, int) or page.is_integer()):
+                tag = f"@@{int(page)}\t0\t0\t0\t0##"
+                break
+        return text, kind, tag
+
     def _parse_content_to_sections(self, content_data: list[dict[str, Any]], parse_method: str = "raw") -> list[tuple[str, ...]]:
         """Convert parsing results to sections format"""
+        if parse_method == "pipeline":
+            return [row for item in content_data if isinstance(item, dict) and (row := self._pipeline_section(item))]
         sections = []
 
         for item in content_data:
@@ -351,7 +378,7 @@ class TCADPParser(RAGFlowPdfParser):
 
             if section_text.strip():
                 # TCADP's text fallback supplies no page coordinates.
-                if parse_method in {"manual", "pipeline"}:
+                if parse_method == "manual":
                     sections.append((section_text, content_type, ""))
                 else:
                     sections.append((section_text, content_type if parse_method == "paper" else ""))
@@ -397,7 +424,7 @@ class TCADPParser(RAGFlowPdfParser):
     ) -> tuple[list[tuple[str, ...]], list[Any]]:
         """Parse PDF document"""
 
-        self.outlines = extract_pdf_outlines(binary if binary else filepath)
+        self.outlines = extract_pdf_outlines(binary if binary else filepath) if file_type == "PDF" else []
         temp_file = None
         created_tmp_dir = False
 
@@ -474,7 +501,7 @@ class TCADPParser(RAGFlowPdfParser):
                 raise RuntimeError("[TCADP] No parsing result download link obtained")
 
             if callback:
-                callback(0.6, f"[TCADP] Parsing result download link: {download_url}")
+                callback(0.6, "[TCADP] Result available for download")
 
             # Set output directory
             if output_dir:
@@ -497,7 +524,7 @@ class TCADPParser(RAGFlowPdfParser):
                 callback(0.8, f"[TCADP] Parsing result downloaded: {zip_filename}")
 
             # Extract ZIP file content
-            content_data = self._extract_content_from_zip(zip_path)
+            content_data = self._extract_content_from_zip(zip_path, strict=parse_method == "pipeline")
             self.logger.info(f"[TCADP] Extracted {len(content_data)} content blocks")
 
             if callback:
@@ -505,7 +532,10 @@ class TCADPParser(RAGFlowPdfParser):
 
             # Convert to sections and tables format
             sections = self._parse_content_to_sections(content_data, parse_method)
-            tables = self._parse_content_to_tables(content_data)
+            # Pipeline rows include their tables in document order.
+            tables = [] if parse_method == "pipeline" else self._parse_content_to_tables(content_data)
+            if parse_method == "pipeline" and not sections:
+                raise RuntimeError("[TCADP] No supported content in result archive")
 
             self.logger.info(f"[TCADP] Parsing completed: {len(sections)} sections, {len(tables)} tables")
 

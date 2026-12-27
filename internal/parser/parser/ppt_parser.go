@@ -3,9 +3,9 @@ package parser
 import "multirag/internal/utility"
 
 type PPTParser struct {
-	officeParser
+	slideParser
 }
 
 func NewPPTParser() *PPTParser {
-	return &PPTParser{officeParser{format: utility.FileTypePPT, libType: OfficeOxide, builtin: nil}}
+	return &PPTParser{slideParser{officeParser: officeParser{format: utility.FileTypePPT, libType: OfficeOxide, builtin: nil}}}
 }
