@@ -3,9 +3,11 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
-## 2026-12-28 · 第十八批派发
+## 2026-12-28 · 第十八批本地组合验收
 
-从 `bcf1570ba42fb4d4733420ca9f5289112cf157bf` 到 `9bec8d12bb1266dd6db540acffaea8b46c18c011` [派发 20 项](batch-after-d9e359d4.md)，拆为 74 个子项。此前连续本地验收到 `d9e359d481cc523be1732d78c44f348c42e6d291`。本批另行验收。
+[第十八批](batch-after-d9e359d4.md)从 `bcf1570ba42fb4d4733420ca9f5289112cf157bf` 到 `9bec8d12bb1266dd6db540acffaea8b46c18c011`，共 20 项、74 个子项。累计连续本地验收 360 项、795 个子项，252 项核对固定 Web。受验后端 `4f553348b2a9cd2617a746e2c0b9294448be2bb5`，固定 Web `5d0ca6a65d4fa19f656ff51112bb5fbb87a2cd24`。
+
+知识库拥有者筛选覆盖所有可见页，分隔符配置可实时预览。模型设置支持 AIMLAPI 授权和 Mistral OCR 实例，摄取和检索链路补齐事务与取消验证。
 
 ## 2026-12-28 · 第十七批本地组合验收
 
