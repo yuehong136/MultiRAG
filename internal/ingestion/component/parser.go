@@ -14,63 +14,10 @@
 //  limitations under the License.
 //
 
-// Package component — Parser component (Phase 2.2 of
-// port-rag-flow-pipeline-to-go.md §4).
-//
-// SCOPE (honest):
-//
-//   - WHAT IS PORTED:
-//
-//   - The component's lifecycle contract: NewParserComponent /
-//     Invoke / Inputs / Outputs and registration under
-//     runtime.CategoryIngestion.
-//
-//   - Per-page parallelism is delegated to the parser backends
-//     (e.g. internal/deepdoc/parser/pdf fans out one worker per
-//     page and assembles the results in page order). This
-//     component only reshapes the parser output into the
-//     schema.Page layout and keeps the deterministic, page-number
-//     sorted merge contract (plan §8 R8) that the downstream
-//     chunker / tokenizer rely on for stable chunk IDs.
-//
-//   - Progress (start/done callback) and elapsed-time stamping
-//     (_created_time / _elapsed_time) are owned by the canvas
-//     framework (internal/agent/canvas/node_body.go realComponentBody),
-//     which wraps every component Invoke. This component does not call
-//     those helpers itself. See internal/agent/runtime/helpers.go.
-//
-//   - WHAT IS NOT YET PORTED:
-//
-//   - The Python component dispatches to 13 file-format branches
-//     (pdf, markdown, text&code, html, spreadsheet, slides, doc,
-//     docx, image, audio, video, email, epub) — see parser.py
-//     function_map at line ~1273. The Go counterparts in
-//     internal/parser/parser/ are SKELETONS that print to
-//     stdout and return nil. The cgo-gated office variants
-//     (docx, doc, ppt, pptx, xls, xlsx) call office_oxide but
-//     discard the result.
-//
-//   - Until the parser package returns real data, the Go Parser
-//     component uses a "raw text" fallback: it treats the input
-//     binary as UTF-8 and slices it into 1 page (or N pages
-//     when the upstream signals a page boundary with a literal
-//     "\f" form feed). This is the conservative, observable
-//     behaviour until the real format dispatch lands.
-//
-//   - The Python side's "image2id" pipeline (parser.py:1317-1329)
-//     that uploads embedded images to MinIO is not replicated —
-//     the schema layer carries images as opaque map values, and
-//     the upload step is the responsibility of a separate
-//     side-effect component (out of scope for Phase 2.2).
-//
-//   - The Python _param.check() business validation
-//     (parse_method whitelist, output_format whitelist, etc.) is
-//     not replicated. The component trusts the param block
-//     passed in at construction time; invalid values surface as
-//     runtime errors in the chosen parser branch.
-//
-//   - NO PERSISTENCE: parsed pages live only in the per-run
-//     output map, exactly as the schema.Page type is intended.
+// Package component implements ingestion nodes. Parser validates the selected
+// output format and converts structured results to deterministic page order.
+// Parsing parallelism belongs to the backends, timing to the canvas, and
+// image persistence to the storage stage. Unknown formats use the text fallback.
 package component
 
 import (
@@ -78,15 +25,18 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"multirag/internal/utility"
 	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
+
 	"multirag/internal/agent/runtime"
+	"multirag/internal/common"
 	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
+	"multirag/internal/utility"
 )
 
 const ComponentNameParser = "Parser"
@@ -418,10 +368,8 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 			return nil, dispatched.Err
 		}
 
-		// DOCX vision figure enhancement: enrich the markdown
-		// with LLM-generated descriptions of embedded images.
-		// Mirrors Python's vision_figure_parser_docx_wrapper_naive.
-		dispatched, _, visionErr = maybeDispatchDOCXVision(ctx, fileTypeExt, dispatched, inputs, c.Setups)
+		// Enrich the matching JSON sections or explicit Markdown output.
+		dispatched, _, visionErr = maybeDispatchDOCXVision(ctx, fileTypeExt, dispatched, inputs)
 		if visionErr != nil {
 			return nil, visionErr
 		}
@@ -462,11 +410,16 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 	//    otherwise we slice the binary on ASCII form-feed and
 	//    treat the input as text pages.
 	var pages [][]byte
-	var dispatchedPages []schema.Page
+	var parsed []schema.Page
 	switch {
 	case dispatched.Err == nil && dispatched.OutputFormat == "json" && len(dispatched.JSON) > 0:
-		dispatchedPages = jsonItemsToPages(dispatched.JSON)
-		pages = pagesFromDispatch(dispatchedPages)
+		items := jsonItemsToPages(dispatched.JSON)
+		if fileTypeExt == utility.FileTypeDOCX {
+			// A byte round trip would discard the headings, media and table types.
+			parsed = items
+		} else {
+			pages = pagesFromDispatch(items)
+		}
 	case dispatched.Err == nil && dispatched.OutputFormat != "":
 		var text string
 		switch dispatched.OutputFormat {
@@ -491,7 +444,11 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 	//    this component only reshapes the parser output. The DETERMINISTIC
 	//    MERGE (plan §8 R8) keeps pages sorted by PageNumber so the
 	//    downstream chunker / tokenizer get stable chunk IDs.
-	parsed, err := buildPagesFromBytes(ctx, pages, dispatched.DocType)
+	if parsed == nil {
+		parsed, err = buildPagesFromBytes(ctx, pages, dispatched.DocType)
+	} else {
+		err = ctx.Err()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("Parser: %w", err)
 	}
@@ -515,6 +472,8 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 	// forwards only this explicit output to the next node, so shared
 	// fields must live in Globals.
 	globals.PublishGlobals(ctx, out)
+	format, _ := out["output_format"].(string)
+	common.Debug("parser stage output", zap.String("component", ComponentNameParser), zap.String("output_format", format), zap.Int("json_items", len(dispatched.JSON)))
 	// Progress (_created_time / _elapsed_time stamping, start/done
 	// callbacks) is owned by the canvas framework (realComponentBody),
 	// not by this component, so we return the work result directly.

@@ -769,3 +769,68 @@ func TestDispatch_PDFVisionNoPartialOutputOnFailure(t *testing.T) {
 		t.Fatalf("partial result after model failure: %v, %v", result, err)
 	}
 }
+
+func TestDispatchDOCXSections(t *testing.T) {
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	for name, data := range map[string]string{
+		"[Content_Types].xml": `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+		"_rels/.rels":         `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
+		"word/document.xml": `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Before</w:t></w:r></w:p>
+        <w:p><w:r><w:drawing><a:blip r:embed="rId2"/></w:drawing></w:r></w:p>
+        <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Table</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>`,
+		"word/_rels/document.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/img.png"/></Relationships>`,
+		"word/media/img.png":           "one",
+	} {
+		w, err := z.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	driver := &docxTestModel{}
+	ctx := bindDOCXTestModel(t, driver)
+	inputs := map[string]any{"name": "report.docx", "binary": buf.Bytes()}
+	invoke := func(config map[string]any) (map[string]any, error) {
+		c, err := NewParserComponent(config)
+		if err != nil {
+			return nil, err
+		}
+		return c.Invoke(ctx, inputs)
+	}
+	out, err := invoke(nil)
+	if err != nil || out["output_format"] != "json" || out["markdown"] != nil {
+		t.Fatalf("docx: %#v %v", out, err)
+	}
+	items := out["json"].([]map[string]any)
+	pages := out["pages"].([]schema.Page)
+	file := out["file"].(map[string]any)
+	if len(items) != 3 || len(pages) != 3 || file["name"] != "report.docx" || len(file["figures"].([]map[string]any)) != 1 || driver.calls.Load() != 1 {
+		t.Fatalf("output %+v, calls=%d", out, driver.calls.Load())
+	}
+	for i, kind := range []string{"text", "image", "table"} {
+		if items[i]["doc_type_kwd"] != kind || pages[i]["doc_type_kwd"] != kind || pages[i]["page_number"] != i || pages[i]["text"] != items[i]["text"] {
+			t.Errorf("item %d: %v %v", i, pages[i], items[i])
+		}
+	}
+	if pages[0]["ck_type"] != "heading" || pages[1]["image"] != "b25l" || pages[1]["text"] != "First" || !strings.Contains(pages[2]["text"].(string), "<td>Table</td>") {
+		t.Errorf("typed pages: %v", pages)
+	}
+	flat, err := invoke(map[string]any{"docx": map[string]any{"flatten_media_to_text": true}})
+	if err != nil || flat["json"].([]map[string]any)[1]["doc_type_kwd"] != "text" || driver.calls.Load() != 1 {
+		t.Errorf("flattened %+v %v", flat, err)
+	}
+	md, err := invoke(map[string]any{"setups": map[string]any{"docx": map[string]any{"output_format": "markdown"}}})
+	if err != nil || md["output_format"] != "markdown" || md["json"] != nil || !strings.Contains(md["markdown"].(string), "First") || driver.calls.Load() != 2 {
+		t.Errorf("markdown %+v %v", md, err)
+	}
+	if out, err = invoke(map[string]any{"docx": map[string]any{"output_format": "html"}}); err == nil || out != nil {
+		t.Error("unsupported output accepted")
+	}
+}

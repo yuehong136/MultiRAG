@@ -27,6 +27,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
+	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
 	"multirag/internal/router"
@@ -63,7 +64,17 @@ func (s *afterFFAbsentDocumentIndex) MetadataStoreExists(ctx context.Context, te
 	return false, nil
 }
 
-// TestAfterFFDocumentsJWTHTTPAndSQL exercises the actual registered DELETE route
+func (s *afterFFAbsentDocumentIndex) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(req.IndexNames) != 1 || req.IndexNames[0] != service.BuildMetadataIndexName(s.tenant) || len(req.KbIDs) != 1 || req.KbIDs[0] != s.dataset {
+		return nil, errors.New("unexpected document metadata search scope")
+	}
+	return &types.SearchResult{}, nil
+}
+
+// TestAfterFFDocumentsJWTHTTPAndSQL exercises the registered GET and DELETE routes
 // with signed users, PostgreSQL, and independently observed Redis lease state.
 // Source-less documents keep this test focused on route and authority contracts;
 // storage and worker failure paths have their own lifecycle tests.
@@ -137,7 +148,7 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 
 	suffix := runID[:12]
 	owner, other, member, inactive := "gfd-own-"+suffix, "gfd-oth-"+suffix, "gfd-mem-"+suffix, "gfd-off-"+suffix
-	kb, otherKB := "gfd-kb-"+suffix, "gfd-okb-"+suffix
+	kb, otherKB := runID, "gfd-okb-"+suffix
 	a, b, foreign := "gfd-a-"+suffix, "gfd-b-"+suffix, "gfd-x-"+suffix
 	leaseKey := "graphrag:writer:" + owner + ":" + kb
 	journal.Event("reserve-Redis-key", map[string]any{"address": redisAddress, "db": cfg.Redis.DB, "key": leaseKey})
@@ -323,6 +334,39 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 		}
 		tokens[id] = token
 	}
+	t.Run("list chunk method before deletion", func(t *testing.T) {
+		before := snapshot()
+		req, err := http.NewRequest(http.MethodGet, live.URL+"/api/v1/datasets/"+kb+"/documents?id="+a, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tokens[owner])
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var result struct {
+			Code *common.ErrorCode `json:"code"`
+			Data struct {
+				Docs []map[string]any `json:"docs"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil || resp.StatusCode != http.StatusOK || result.Code == nil {
+			t.Fatalf("invalid document list envelope: http=%d err=%v", resp.StatusCode, err)
+		}
+		if *result.Code != common.CodeSuccess || len(result.Data.Docs) != 1 {
+			t.Fatalf("document list failed: code=%v docs=%d", *result.Code, len(result.Data.Docs))
+		}
+		var parserID string
+		if err := read.QueryRow("SELECT parser_id FROM t_ai_documents WHERE id=$1 AND kb_id=$2", a, kb).Scan(&parserID); err != nil {
+			t.Fatal(err)
+		}
+		doc := result.Data.Docs[0]
+		if doc["id"] != a || doc["chunk_method"] != parserID || doc["parser_id"] != parserID || snapshot() != before {
+			t.Fatal("document list did not reflect the stored parser or modified data")
+		}
+	})
 	type responseEnvelope struct {
 		Message string            `json:"message"`
 		Code    *common.ErrorCode `json:"code"`

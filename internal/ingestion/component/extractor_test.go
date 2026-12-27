@@ -181,56 +181,12 @@ func TestExtractorComponent_Invoke_LLMError(t *testing.T) {
 	}
 }
 
-// TestExtractorComponent_Invoke_UnknownProvider asserts the
-// production (eino) chat invoker handles an unregistered driver
-// without panicking, per plan §8 Q1 ("48/56 providers covered;
-// the Extractor is provider-agnostic via llm_id; the 8 missing
-// are edge cases that do not block Phase 2.5").
-//
-// Design note: every other test in this file drives the
-// invoker through the production Component.Invoke path with a
-// canned-response invoker installed via SetExtractorChatInvoker
-// (the test seam). That seam accepts a pre-resolved driver
-// path; it cannot model the eino factory's default-branch
-// behaviour for an unknown driver. This test exercises the
-// production chat-invoker directly to pin that branch — the
-// production code path the real Extractor will hit when the
-// DSL references a provider that is not in the 48/56 covered
-// set.
-//
-// The contract under test:
-//   - The call MUST NOT panic.
-//   - On unknown driver, the factory's default branch routes to
-//     a DummyModel that returns a deterministic error string
-//     (we assert the error contains that sentinel so future
-//     maintainers see the wiring goes through the factory,
-//     not bypassed by a hand-rolled default).
 func TestExtractorComponent_Invoke_UnknownProvider(t *testing.T) {
 	inv := &einoExtractorChatInvoker{}
-	resp, err := inv.Chat(context.Background(), extractorChatRequest{
-		Driver:    "definitely-not-a-real-provider-xyz",
-		ModelName: "anything",
-	})
-	// Either an error is returned OR a non-nil response is produced
-	// by the DummyModel fallback. The contract is "no panic"; both
-	// of these outcomes are acceptable. We only fail the test if
-	// BOTH error and response are empty (which would indicate a
-	// silent no-op).
-	if err == nil && resp == nil {
-		t.Fatal("production invoker returned nil error AND nil response for unknown driver — silent no-op")
-	}
-	// When an error IS returned, it must mention the driver name so
-	// operators can correlate the failure back to the DSL config.
-	if err != nil {
-		// Acceptable error patterns for an unknown driver:
-		//   - mentions the driver name (correlatable for operators)
-		//   - "no driver"/"unknown" sentinels (typed error)
-		//   - "not implemented" (the eino dummy model fallback path)
-		if !strings.Contains(err.Error(), "definitely-not-a-real-provider-xyz") &&
-			!strings.Contains(err.Error(), "no driver") &&
-			!strings.Contains(err.Error(), "unknown") &&
-			!strings.Contains(err.Error(), "not implemented") {
-			t.Errorf("unknown-driver error should mention the driver name or a typed/typed-sentinel substring; got: %v", err)
+	for _, driver := range []string{"", "dummy", "definitely-not-a-real-provider-xyz"} {
+		resp, err := inv.Chat(t.Context(), extractorChatRequest{Driver: driver, ModelName: "anything"})
+		if resp != nil || err == nil || !strings.Contains(err.Error(), driver) {
+			t.Fatalf("driver %q returned %v, %v", driver, resp, err)
 		}
 	}
 }

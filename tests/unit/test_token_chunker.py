@@ -53,3 +53,34 @@ async def test_title_to_token_keeps_chapter_output_when_raw_json_is_forwarded(gr
     out = await TokenChunker(graph, "token", token).invoke(**chapters)
     assert "_ERROR" not in out
     assert out["chunks"] == [{"text": "\n".join(chapter["text"] for chapter in chapters["chunks"])}]
+
+
+@pytest.mark.parametrize(
+    ("delimiters", "children", "want"),
+    [
+        (["|"], [], ["a|b||c"]),
+        (["`|``||`", "."], [], ["a|", "b||", "c"]),
+        # naive_merge prefixes the merged paragraph with a newline. The
+        # child split preserves both the first segment and its parent verbatim.
+        (["."], ["|", "||"], ["\na|", "b||", "c"]),
+    ],
+)
+async def test_token_custom_boundaries(graph: Graph, delimiters: list[str], children: list[str], want: list[str]) -> None:
+    settings = TokenChunkerParam()
+    settings.delimiter_mode = "delimiter"
+    settings.delimiters = delimiters
+    settings.children_delimiters = children
+    output = await TokenChunker(graph, "token", settings).invoke(name="doc.md", output_format="markdown", markdown="a|b||c")
+    assert "_ERROR" not in output
+    assert [row["text"] for row in output["chunks"]] == want
+    if children:
+        assert all(row["mom"] == "\na|b||c" for row in output["chunks"])
+
+
+async def test_token_delimiter_respects_non_text(graph: Graph) -> None:
+    settings = TokenChunkerParam()
+    settings.delimiters = ["`|`"]
+    rows = [{"text": "|||"}, {"text": "a|b"}, {"doc_type_kwd": "table", "text": "<td>a|b</td>"}]
+    out = await TokenChunker(graph, "token", settings).invoke(name="note.pdf", output_format="json", json=rows)
+    assert "_ERROR" not in out
+    assert [(row["text"], row["doc_type_kwd"]) for row in out["chunks"]] == [("a|", "text"), ("b", "text"), ("<td>a|b</td>", "table")]

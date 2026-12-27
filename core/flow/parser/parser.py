@@ -13,6 +13,7 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 import asyncio
+import base64
 import io
 import json
 import logging
@@ -20,6 +21,7 @@ import os
 import random
 import re
 from copy import copy, deepcopy
+from email.message import EmailMessage
 from typing import Any
 
 import numpy as np
@@ -65,6 +67,33 @@ from deepdoc.parser import ExcelParser, HtmlParser, TxtParser
 from deepdoc.parser.docling_parser import DoclingParser
 from deepdoc.parser.pdf_parser import PlainParser, RAGFlowPdfParser, VisionParser
 from deepdoc.parser.tcadp_parser import TCADPParser
+
+_logger = logging.getLogger(__name__)
+
+
+def _decode_email_part(part: EmailMessage) -> str:
+    """Decode MIME transfer encoding once, then apply the leaf's charset."""
+    if part.get("Content-Transfer-Encoding", "").strip().lower() == "base64":
+        # Permit MIME folding but keep malformed content intact. The default
+        # lenient decoder can silently discard invalid bytes.
+        original = part.get_payload()
+        if not isinstance(original, str):
+            return ""
+        try:
+            payload = base64.b64decode(re.sub(r"[ \t\r\n]", "", original), validate=True)
+        except ValueError:
+            return original
+    else:
+        payload = part.get_payload(decode=True)
+    if not isinstance(payload, bytes):
+        return ""
+    for charset in (part.get_content_charset(), "utf-8", "gb2312", "gbk", "gb18030"):
+        if charset:
+            try:
+                return payload.decode(charset)
+            except (UnicodeError, LookupError):
+                continue
+    return payload.decode("latin1")
 
 
 def _pdf_method(conf: dict[str, Any]) -> str:
@@ -1117,6 +1146,7 @@ class Parser(ProcessBase):
                             "image": image,
                             "doc_type_kwd": "text" if flatten_media_to_text or image is None else "image",
                             "layout_type": "title" if is_heading else "figure" if image is not None else "text",
+                            **({"ck_type": "heading"} if is_heading else {}),
                         }
                     )
                 if table_html:
@@ -1135,7 +1165,7 @@ class Parser(ProcessBase):
                 callback=self.callback,
             )
 
-            self.set_output("json", sections)
+            self.set_output("json", sections or [{"text": "", "doc_type_kwd": "text"}])
         elif conf.get("output_format") == "markdown":
             markdown_text = docx_parser.to_markdown(name, binary=blob)
             if parser_flag(conf.get("remove_toc")):
@@ -1350,7 +1380,7 @@ class Parser(ProcessBase):
 
         self.set_output("text", txt)
 
-    def _email(self, name, blob, **kwargs):
+    def _email(self, name: str, blob: bytes, **kwargs: Any) -> None:
         self.callback(random.randint(1, 5) / 100.0, "Start to work on an email.")
 
         email_content = {}
@@ -1359,7 +1389,7 @@ class Parser(ProcessBase):
         target_fields = conf["fields"]
 
         _, ext = os.path.splitext(name)
-        if ext == ".eml":
+        if ext.lower() == ".eml":
             # handle eml file
             from email import policy
             from email.parser import BytesParser
@@ -1374,57 +1404,30 @@ class Parser(ProcessBase):
                 # get metadata
                 elif header.lower() not in ["from", "to", "cc", "bcc", "date", "subject"]:
                     email_content["metadata"][header.lower()] = value
-            # get body
+            body_text: list[str] = []
+            body_html: list[str] = []
+            attachments: list[dict[str, Any]] = []
+
+            def collect(part: EmailMessage) -> None:
+                if part.get_content_disposition() == "attachment":
+                    if "attachments" in target_fields:
+                        attachments.append({"filename": part.get_filename(), "payload": _decode_email_part(part)})
+                    return
+                if part.get_content_maintype() == "multipart" and part.is_multipart():
+                    for child in part.iter_parts():
+                        collect(child)
+                elif "body" in target_fields:
+                    if part.get_content_type() == "text/plain":
+                        body_text.append(_decode_email_part(part))
+                    elif part.get_content_type() == "text/html":
+                        body_html.append(_decode_email_part(part))
+
+            if "body" in target_fields or "attachments" in target_fields:
+                collect(msg)
             if "body" in target_fields:
-                body_text, body_html = [], []
-
-                def _add_content(m, content_type):
-                    def _decode_payload(payload, charset, target_list):
-                        try:
-                            target_list.append(payload.decode(charset))
-                        except (UnicodeDecodeError, LookupError):
-                            for enc in ["utf-8", "gb2312", "gbk", "gb18030", "latin1"]:
-                                try:
-                                    target_list.append(payload.decode(enc))
-                                    break
-                                except UnicodeDecodeError:
-                                    continue
-                            else:
-                                target_list.append(payload.decode("utf-8", errors="ignore"))
-
-                    if content_type == "text/plain":
-                        payload = msg.get_payload(decode=True)
-                        charset = msg.get_content_charset() or "utf-8"
-                        _decode_payload(payload, charset, body_text)
-                    elif content_type == "text/html":
-                        payload = msg.get_payload(decode=True)
-                        charset = msg.get_content_charset() or "utf-8"
-                        _decode_payload(payload, charset, body_html)
-                    elif "multipart" in content_type:
-                        if m.is_multipart():
-                            for part in m.iter_parts():
-                                _add_content(part, part.get_content_type())
-
-                _add_content(msg, msg.get_content_type())
-
                 email_content["text"] = "\n".join(body_text)
                 email_content["text_html"] = "\n".join(body_html)
-            # get attachment
             if "attachments" in target_fields:
-                attachments = []
-                for part in msg.iter_attachments():
-                    content_disposition = part.get("Content-Disposition")
-                    if content_disposition:
-                        dispositions = content_disposition.strip().split(";")
-                        if dispositions[0].lower() == "attachment":
-                            filename = part.get_filename()
-                            payload = part.get_payload(decode=True).decode(part.get_content_charset())
-                            attachments.append(
-                                {
-                                    "filename": filename,
-                                    "payload": payload,
-                                }
-                            )
                 email_content["attachments"] = attachments
         else:
             # handle msg file
@@ -1497,7 +1500,7 @@ class Parser(ProcessBase):
         else:
             self.set_output("text", "\n".join(s for s in sections if s))
 
-    async def _invoke(self, **kwargs):
+    async def _invoke(self, **kwargs: Any) -> None:
         function_map = {
             "pdf": self._pdf,
             "markdown": self._markdown,
@@ -1556,3 +1559,5 @@ class Parser(ProcessBase):
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
+        if not outs.get("_ERROR") and outs.get("output_format") in ("json", "markdown", "text", "html"):
+            _logger.debug("parser stage output output_format=%s json_items=%d", outs["output_format"], len(tasks))

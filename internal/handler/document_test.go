@@ -942,7 +942,7 @@ func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
 				}
 				for i, id := range test.want {
 					row := docs[i].(map[string]any)
-					if row["id"] != id || row["meta_fields"] == nil {
+					if row["id"] != id || row["meta_fields"] == nil || row["parser_id"] != "naive" || row["chunk_method"] != row["parser_id"] {
 						t.Fatalf("%s: %#v", test.query, row)
 					}
 				}

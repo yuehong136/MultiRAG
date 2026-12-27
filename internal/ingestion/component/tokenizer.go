@@ -32,7 +32,10 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
+
 	"multirag/internal/agent/runtime"
+	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
@@ -210,6 +213,7 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, inputs map[string]any) 
 		return nil, err
 	}
 	chunks := chunksFromTokenizerUpstream(upstream)
+	common.Debug("tokenizer stage", zap.String("component", ComponentNameTokenizer), zap.Int("input_chunks", len(chunks)))
 	name = upstream.Name
 	titleStem := titleExtRE.ReplaceAllString(name, "")
 
@@ -239,6 +243,7 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, inputs map[string]any) 
 		return nil, err
 	}
 
+	common.Debug("tokenizer stage", zap.String("component", ComponentNameTokenizer), zap.Int("output_chunks", len(chunks)))
 	return out, nil
 }
 

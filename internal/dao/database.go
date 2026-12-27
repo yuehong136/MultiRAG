@@ -124,7 +124,7 @@ func InitDB(migrateDB bool) error {
 	}
 	common.Info("Database connected successfully")
 
-	_, err := loadModelProviderManager()
+	_, err := LoadModelProviderManager()
 	if err != nil {
 		return fmt.Errorf("failed to load model providers: %w", err)
 	}
@@ -243,14 +243,16 @@ func GetDB() *gorm.DB {
 
 // GetModelProviderManager get model provider manager instance
 func GetModelProviderManager() *modelModule.ProviderManager {
-	manager, err := loadModelProviderManager()
+	manager, err := LoadModelProviderManager()
 	if err != nil {
 		common.Fatal("Failed to load model providers", zap.Error(err))
 	}
 	return manager
 }
 
-func loadModelProviderManager() (*modelModule.ProviderManager, error) {
+// LoadModelProviderManager shares the catalog without terminating a worker
+// when configuration is unavailable.
+func LoadModelProviderManager() (*modelModule.ProviderManager, error) {
 	modelProviderManagerMu.Lock()
 	defer modelProviderManagerMu.Unlock()
 	if modelProviderManager != nil {

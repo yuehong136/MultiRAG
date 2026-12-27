@@ -60,29 +60,36 @@ In an ingestion canvas set `delimiter_mode` to `length` on TokenChunker and use
 `chunk_size`, `overlap`, `drop_empty` and `drop_duplicates`. Structured text
 windows stay inside each input item. Images and tables keep their own identity.
 
-`parser.GetParser(utility.GetFileType(filename), config)` requires `lib_type`.
-The CLI consumes the structured result of `ParseWithResult`. `builtin` supports body
-paragraph/table-cell text in DOCX, presentation-order slide text in PPTX, and
-worksheet values in XLSX (shared/inline strings, coordinates and cached formula
-values). It does not calculate formulas, recognize images, preserve Office
-layout or reproduce rich text formatting. Blank content in a valid document can
-produce empty text. Malformed archives and unavailable parts fail explicitly.
-Input is capped at 32 MiB; builtin ZIP expansion, cumulative part reads and
-combined Text/Markdown output each at 64 MiB, with at most 4096 ZIP entries.
-Repeated part and shared-string references remain valid within those budgets.
+`parser.GetParser(utility.GetFileType(filename))` selects the parser for a
+local file. The optional CLI config must be an empty JSON object. For Office
+documents the CLI returns the format, backend, plain text and Markdown from
+`ParseWithResult`. A regular build uses the builtin DOCX, PPTX and XLSX
+readers. They extract paragraphs and table cell text, presentation-order
+slides, and worksheet values (including shared strings and cached formula
+results). They do not evaluate formulas or reproduce rich text formatting.
 
-`PARSE FILE` also routes `.md` to the `go_markdown` AST parser and
-`.html`/`.htm` to the `official` HTML tree parser. Text documents use the paragraph parser. The format selects the backend.
-When a config file is supplied for these formats, it must contain `lib_type`.
+In the ingestion pipeline, DOCX defaults to `output_format: json`. Both
+Office backends use the bounded DOCX document part to emit paragraphs,
+headings (`ck_type: heading`), embedded figures and escaped HTML tables in
+reading order. The same fields survive in `pages`. Linked images are ignored.
+An empty document produces one empty text section. A bound vision model may
+add a description to an image section. With `flatten_media_to_text`, sections
+keep their data but use the text type and skip vision. Select
+`output_format: markdown` to receive Markdown with optional figure descriptions.
+
+Input is capped at 32 MiB. ZIP expansion, cumulative part reads and builtin
+text/Markdown output are bounded at 64 MiB each with at most 4096 entries.
+The DOCX section pass also bounds its reads and output, including repeated
+media and figure context. Malformed documents fail explicitly.
+
+`PARSE FILE` routes `.md` to the `go_markdown` AST parser and `.html` or
+`.htm` to the `official` HTML tree parser. Text uses the paragraph parser.
 The CLI enforces the same 32 MiB read limit for all local formats.
 
-The CLI defaults to `office_oxide` for Office, delegating extraction to the pinned
-native binding. Supply a config with `"lib_type":"builtin"` to use pure Go. Build
-with `-tags office_oxide` and the header/library prefix selected in `build.sh`.
-Missing native builds, unsupported formats, open failures, text failures and
-Markdown failures are errors. DOC/PPT/XLS support depends on the native library
-and the actual input, and must be validated with real files. PDF parsing uses the DeepDoc adapter when built with native PDF support.
-Unknown configuration keys are errors.
+Build with `-tags office_oxide` and the header/library prefix selected in
+`build.sh` to enable the pinned native binding, including DOC/PPT/XLS.
+Missing native support and extraction failures are errors. PDF parsing uses
+the DeepDoc adapter when built with native PDF support.
 
 Native verification requires a registered fixture directory containing
 `sample.doc`, `sample.docx`, `sample.xls`, `sample.xlsx`, `sample.ppt` and

@@ -104,7 +104,9 @@ func buildSectionIDs(levels []int, targetLevel int) []int {
 // record-buckets for the merge pass).
 func invokeGroup(_ context.Context, inputs map[string]any, p *titleChunkerParam) (map[string]any, error) {
 	records := extractLineRecords(inputs)
+	plain := isPlainTextFormat(inputs)
 	if len(records) == 0 {
+		logTitleChunks("group", nil, 0, 0, plain)
 		return emptyOutputs(), nil
 	}
 	ctx := newLevelContext(records, p)
@@ -120,7 +122,8 @@ func invokeGroup(_ context.Context, inputs map[string]any, p *titleChunkerParam)
 	secIDs := buildSectionIDs(levels, targetLevel)
 
 	groups := groupRecords(records, secIDs, p)
-	chunks := buildChunksFromRecordGroups(groups, p, isPlainTextFormat(inputs))
+	chunks := buildChunksFromRecordGroups(groups, p, plain)
+	logTitleChunks("group", levels, len(groups), len(chunks), plain)
 	if len(chunks) == 0 {
 		return emptyOutputs(), nil
 	}
@@ -262,7 +265,7 @@ func extractLineRecords(inputs map[string]any) []lineRecord {
 	if docs := chunksFromInputs(inputs); docs != nil {
 		return recordsFromStructured(docs)
 	}
-	text, _ := stringFromInputs(inputs, "text", "content")
+	text, _ := stringFromInputs(inputs, "text", "content", "markdown", "html")
 	return lineRecordsFromText(text)
 }
 

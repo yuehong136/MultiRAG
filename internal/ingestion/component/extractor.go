@@ -31,8 +31,11 @@ import (
 	"time"
 
 	eschema "github.com/cloudwego/eino/schema"
+	"go.uber.org/zap"
 
 	"multirag/internal/agent/runtime"
+	"multirag/internal/common"
+	"multirag/internal/dao"
 	"multirag/internal/entity/models"
 	"multirag/internal/ingestion/component/schema"
 )
@@ -225,52 +228,39 @@ func getExtractorChatInvoker() extractorChatInvoker {
 	return defaultExtractorChatInvoker
 }
 
-// einoExtractorChatInvoker is the production seam. It dispatches
-// through the entity/models factory (which knows 48 of 56
-// providers) and returns the assistant text via
-// models.EinoChatModel.Generate. An unknown provider falls
-// through to NewDummyModel in the factory's default branch — we
-// surface that as a typed "no driver for %q" wrap so callers can
-// decide whether to retry, route around, or log.
+// Standalone calls use the catalog. Task calls bind through the dataset's
+// authorized resolver in ExtractorComponent.call instead.
 type einoExtractorChatInvoker struct{}
 
 // Chat implements extractorChatInvoker for the production path.
 func (e *einoExtractorChatInvoker) Chat(ctx context.Context, req extractorChatRequest) (*extractorChatResponse, error) {
-	if req.ModelName == "" {
-		return nil, fmt.Errorf("extractor: chat: model_name is required")
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	driver := strings.ToLower(strings.TrimSpace(req.Driver))
-	modelName := req.ModelName
-	if driver == "" && modelName != "" {
+	driver, modelName := strings.TrimSpace(req.Driver), strings.TrimSpace(req.ModelName)
+	if driver == "" {
 		if bare, provider, ok := extractorDriverPair(modelName); ok {
-			driver = provider
-			modelName = bare
+			driver, modelName = strings.TrimSpace(provider), strings.TrimSpace(bare)
 		}
 	}
-	if driver == "" {
-		driver = "dummy"
+	if modelName == "" {
+		return nil, fmt.Errorf("extractor: chat: model_name is required")
 	}
-	var baseURL map[string]string
-	if req.BaseURL != "" {
-		baseURL = map[string]string{"default": req.BaseURL}
-	}
-	urlSuffix := extractorChatURLSuffixFor(driver)
-	d, err := models.NewModelFactory().CreateModelDriver(driver, baseURL, urlSuffix)
-	if err != nil {
-		return nil, fmt.Errorf("extractor: resolve driver %q: %w", driver, err)
-	}
-	if _, dummy := d.(*models.DummyModel); d == nil || dummy {
+	if driver == "" || strings.EqualFold(driver, "dummy") {
 		return nil, fmt.Errorf("extractor: no driver for %q", driver)
+	}
+	catalog, err := dao.LoadModelProviderManager()
+	if err != nil {
+		return nil, fmt.Errorf("extractor: load providers: %w", err)
+	}
+	d, err := catalog.GetPreconfiguredDriver(driver, req.BaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("extractor: resolve driver: %w", err)
 	}
 	apiKey := req.APIKey
 	cfg := &models.APIConfig{APIKey: &apiKey}
 	cm := models.NewChatModel(d, &modelName, cfg)
 	wrapper := models.NewEinoChatModel(cm, nil)
-	// Honour ctx cancel up front so the caller's WithTimeout(...)
-	// is observed even when the driver layer doesn't take a ctx.
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	out, err := wrapper.Generate(ctx, toExtractorEinoMessages(req.Messages))
 	if err != nil {
 		return nil, err
@@ -291,19 +281,6 @@ func extractorDriverPair(s string) (string, string, bool) {
 		name = name[:instance]
 	}
 	return name, provider, true
-}
-
-// extractorChatURLSuffixFor matches
-// internal/agent/component/llm.go:chatURLSuffixFor — anthropic
-// uses v1/messages, everything else falls through to the openai-
-// compatible chat/completions default.
-func extractorChatURLSuffixFor(driver string) models.URLSuffix {
-	switch strings.ToLower(driver) {
-	case "anthropic":
-		return models.URLSuffix{Chat: "v1/messages"}
-	default:
-		return models.URLSuffix{Chat: "chat/completions"}
-	}
 }
 
 // toExtractorEinoMessages converts eschema.Message → *eschema.Message
@@ -444,6 +421,7 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, inputs map[string]any) 
 	if err != nil {
 		return nil, err
 	}
+	common.Debug("extractor stage", zap.String("component", componentNameExtractor), zap.Int("input_chunks", len(in.chunks)))
 	if in.fieldName == "toc" {
 		// TODO(parity-gap): _build_TOC is not ported yet — surface
 		// a clear error rather than silently emitting empty chunks.
@@ -486,6 +464,7 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, inputs map[string]any) 
 	}); err != nil {
 		return nil, fmt.Errorf("extractor: %w", err)
 	}
+	common.Debug("extractor stage", zap.String("component", componentNameExtractor), zap.Int("output_chunks", len(in.chunks)))
 	// Run-level metadata (name, tenant_id, kb_id, ...) is read by
 	// downstream components from the workflow-wide CanvasState.Globals
 	// bag (seeded at pipeline start), so it is not re-emitted here.
