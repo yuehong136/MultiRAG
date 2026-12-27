@@ -18,6 +18,7 @@ package utility
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -235,8 +236,17 @@ func (c *HTTPClient) Post(path string, body []byte) (*http.Response, error) {
 
 // PostJSON performs a POST request with JSON content type
 func (c *HTTPClient) PostJSON(path string, body []byte) (*http.Response, error) {
-	c.SetHeader("Content-Type", "application/json")
-	return c.Post(path, body)
+	return c.PostJSONContext(context.Background(), path, body)
+}
+
+// PostJSONContext applies cancellation and content type to this request only.
+func (c *HTTPClient) PostJSONContext(ctx context.Context, path string, body []byte) (*http.Response, error) {
+	req, err := c.prepareRequest(http.MethodPost, c.GetFullURL(path), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	return c.httpClient.Do(req.WithContext(ctx))
 }
 
 // Put performs a PUT request

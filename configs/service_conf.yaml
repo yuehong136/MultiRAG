@@ -5,6 +5,9 @@
 #   真实凭据一律放以下两处（优先级：环境变量 > local > 本文件）：
 #     1. configs/local.service_conf.yaml（gitignored，按顶层 section 整体替换——覆盖必须写全该 section 字段）
 #     2. 环境变量 MULTIRAG_<SECTION>__<FIELD>（如 MULTIRAG_POSTGRESQL__PASSWORD）
+general:
+  # Go API、摄取和同步进程的管理端心跳检查间隔（秒）
+  heartbeat_interval: 3
 multirag:
   # multirag服务的监听地址（0.0.0.0 供 docker 端口映射；本机开发可在 local 覆盖）
   host: 0.0.0.0

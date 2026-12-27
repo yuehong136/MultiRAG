@@ -1,10 +1,17 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
+	"multirag/internal/server"
+	"multirag/internal/server/local"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -84,5 +91,78 @@ func TestAdminModeAndRedirectDiagnostics(t *testing.T) {
 		if rec.Code != http.StatusMovedPermanently || strings.Contains(log.String(), "sensitive-test-value") || strings.Contains(log.String(), "/admin/status/") != debug {
 			t.Fatalf("unexpected redirect or diagnostic for mode %q", configured)
 		}
+	}
+}
+
+func TestHeartbeatShutdownJoinsInflightReport(t *testing.T) {
+	for _, exit := range []string{"signal", "server error"} {
+		t.Run(exit, func(t *testing.T) {
+			parent, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			local.SetAdminStatus(1, "pending")
+			var calls atomic.Int32
+			entered, exited := make(chan struct{}), make(chan struct{})
+			stop := scheduleHeartbeat(parent, time.Millisecond, func(ctx context.Context) error {
+				if calls.Add(1) == 1 {
+					return nil
+				}
+				close(entered)
+				<-ctx.Done()
+				close(exited)
+				return ctx.Err()
+			})
+			defer stop()
+			select {
+			case <-entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("expected two heartbeats")
+			}
+			if local.GetAdminStatus().Status != 0 {
+				t.Fatal("successful heartbeat did not reach the service")
+			}
+			if exit == "signal" {
+				cancel()
+				select {
+				case <-exited:
+				case <-time.After(2 * time.Second):
+					t.Fatal("signal left heartbeat active")
+				}
+			}
+			stop()
+			select {
+			case <-exited:
+			default:
+				t.Fatal("stop returned before heartbeat completed")
+			}
+			if calls.Load() != 2 || local.GetAdminStatus().Status != 0 {
+				t.Fatal("shutdown changed the last valid status")
+			}
+		})
+	}
+}
+
+func TestAPIReportsBindFailure(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg server.Config
+	cfg.General.HeartbeatInterval = time.Second
+	cfg.Server.Host = "127.0.0.1"
+	cfg.Server.Port, err = strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	err = serveAPI(ctx, &cfg, "reserved-port", gin.New())
+	var op *net.OpError
+	if !errors.As(err, &op) || op.Op != "listen" {
+		t.Fatalf("listener collision did not reach caller: %v", err)
 	}
 }

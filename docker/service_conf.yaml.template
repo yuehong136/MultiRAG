@@ -1,4 +1,7 @@
 # 配置文件用于定义各种服务的连接和认证信息，以确保应用程序能正确地与这些服务通信。
+general:
+  # Go API、摄取和同步进程的管理端心跳检查间隔（秒）
+  heartbeat_interval: ${MULTIRAG_GENERAL__HEARTBEAT_INTERVAL:-3}
 multirag:
   # multirag服务的监听地址
   host: ${MULTIRAG_HOST:-0.0.0.0}
