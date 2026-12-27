@@ -66,7 +66,7 @@ func TestBaiduOpenAICatalogBoundCapabilitiesHTTP(t *testing.T) {
 					}
 				}))
 				defer server.Close()
-				extra, err := encodeProviderInstanceExtra("office", server.URL+"/instance/v2/")
+				extra, err := EncodeProviderInstanceExtra("office", server.URL+"/instance/v2/")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -94,10 +94,10 @@ func TestBaiduOpenAICatalogBoundCapabilitiesHTTP(t *testing.T) {
 				chatName := "deepseek-v3.2"
 				chat := models.NewChatModel(driver, &chatName, api)
 				messages := []models.Message{{Role: "user", Content: "q"}}
-				if _, err := chat.ChatWithMessages(messages, nil); err != nil {
+				if _, err := chat.ChatWithMessages(messages, nil, nil); err != nil {
 					t.Fatal(err)
 				}
-				if err := chat.ChatStreamlyWithSender(messages, nil, func(*string, *string) error { return nil }); err != nil {
+				if err := chat.ChatStreamlyWithSender(messages, nil, nil, func(*string, *string) error { return nil }); err != nil {
 					t.Fatal(err)
 				}
 				if err := driver.CheckConnection(api); err != nil {

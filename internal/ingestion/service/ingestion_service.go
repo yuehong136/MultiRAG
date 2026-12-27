@@ -1,9 +1,12 @@
 package service
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,7 +53,7 @@ type Ingestor struct {
 func NewIngestor(name string, maxConcurrency int) *Ingestor {
 	ctx, cancel := context.WithCancel(context.Background())
 	if maxConcurrency < 1 {
-		maxConcurrency = 1
+		maxConcurrency = runtime.NumCPU()
 	}
 	ing := &Ingestor{
 		done:              make(chan struct{}),
@@ -149,7 +152,7 @@ func (e *Ingestor) processMessage(handle common.TaskHandle) {
 		resolve(false)
 		return
 	}
-	if task == nil || task.Status == common.IngestionTaskCompleted || task.Status == common.IngestionTaskStopped || task.Status == common.IngestionTaskFailed {
+	if task == nil || service.IsTerminalIngestionStatus(task.Status) {
 		resolve(true)
 		return
 	}
@@ -159,7 +162,11 @@ func (e *Ingestor) processMessage(handle common.TaskHandle) {
 	}
 	key := claimID(task)
 	if !e.claimTask(key) {
-		resolve(true)
+		// This may be the owning worker's delivery after an expired lease.
+		// A premature Ack here would also settle that worker's message.
+		if err := handle.InProgress(); err != nil {
+			common.Error("renew duplicate ingestion delivery", err)
+		}
 		return
 	}
 	select {
@@ -285,39 +292,18 @@ func (e *Ingestor) finishTask(tc *taskpkg.TaskContext, status string, cause erro
 		// Keep the same document, dataset, task lock order as the producer.
 		// A rejected or stale delivery must never mutate another tenant's row.
 		record := tc.IngestionTask
-		if status != common.IngestionTaskCompleted && record.Schema != nil && record.UserID != "" {
-			var doc entity.Document
+		var doc entity.Document
+		var updateDocument bool
+		if record.Schema != nil && record.UserID != "" {
 			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND kb_id=? AND run=? AND status=?", record.DocumentID, record.DatasetID, entity.TaskStatusRunning, "1").Take(&doc).Error
 			if err == nil {
-				_, accessErr := service.AuthorizeDocumentDelete(tx, record.DatasetID, record.UserID, true)
+				_, accessErr := docsvc.AuthorizeDocumentDelete(tx, record.DatasetID, record.UserID, true)
 				if accessErr == nil {
-					run := entity.TaskStatusFail
-					if status == common.IngestionTaskStopped {
-						run = entity.TaskStatusCancel
-					}
-					msg := "Document ingestion " + status
-					if status == common.IngestionTaskStopped {
-						msg = "Task stopped by user."
-					}
-					if errors.Is(cause, context.DeadlineExceeded) {
-						msg = "Task timed out."
-					}
-					if doc.ProgressMsg != nil && *doc.ProgressMsg != "" {
-						msg = *doc.ProgressMsg + "\n" + msg
-					}
-					if err := tx.Model(&doc).Updates(map[string]any{"run": run, "progress": -1, "progress_msg": msg}).Error; err != nil {
-						return err
-					}
-				} else if !errors.Is(accessErr, service.ErrDocumentDeleteForbidden) {
+					updateDocument = true
+				} else if !errors.Is(accessErr, docsvc.ErrDocumentDeleteForbidden) {
 					return accessErr
 				}
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
-			}
-		}
-		if cause != nil {
-			log := &entity.IngestionTaskLog{TaskID: tc.IngestionTask.ID, AttemptID: record.AttemptID, Checkpoint: entity.JSONMap{"error": cause.Error()}}
-			if err := tx.Create(log).Error; err != nil {
 				return err
 			}
 		}
@@ -327,6 +313,38 @@ func (e *Ingestor) finishTask(tc *taskpkg.TaskContext, status string, cause erro
 		}
 		if current.AttemptID != record.AttemptID {
 			return errors.New("superseded ingestion attempt")
+		}
+		if service.IsTerminalIngestionStatus(current.Status) {
+			return nil
+		}
+		if current.Status == common.IngestionTaskStopping {
+			status = common.IngestionTaskStopped
+			cause = nil
+		}
+		if updateDocument && status != common.IngestionTaskCompleted {
+			run := entity.TaskStatusFail
+			if status == common.IngestionTaskStopped {
+				run = entity.TaskStatusCancel
+			}
+			msg := "Document ingestion " + status
+			if status == common.IngestionTaskStopped {
+				msg = "Task stopped by user."
+			}
+			if errors.Is(cause, context.DeadlineExceeded) {
+				msg = "Task timed out."
+			}
+			if doc.ProgressMsg != nil && *doc.ProgressMsg != "" {
+				msg = *doc.ProgressMsg + "\n" + msg
+			}
+			if err := tx.Model(&doc).Updates(map[string]any{"run": run, "progress": -1, "progress_msg": msg}).Error; err != nil {
+				return err
+			}
+		}
+		if cause != nil {
+			log := &entity.IngestionTaskLog{TaskID: tc.IngestionTask.ID, AttemptID: record.AttemptID, Checkpoint: entity.JSONMap{"error": cause.Error()}}
+			if err := tx.Create(log).Error; err != nil {
+				return err
+			}
 		}
 		switch status {
 		case common.IngestionTaskCompleted:
@@ -359,14 +377,27 @@ func (e *Ingestor) ackOrNack(taskCtx *taskpkg.TaskContext, ack bool) error {
 	return err
 }
 
-func (e *Ingestor) settleMessage(taskCtx *taskpkg.TaskContext, body func(context.Context) bool) (terminal bool) {
-	stop := e.startHeartbeat(taskCtx)
+func (e *Ingestor) settleMessage(tc *taskpkg.TaskContext, body func(context.Context) bool) (terminal bool) {
+	stop := e.startHeartbeat(tc)
 	defer func() {
-		stop() // stop heartbeat (and wait) before ack/nack
-		e.ackOrNack(taskCtx, terminal)
+		if recover() != nil {
+			// Do not persist arbitrary panic payloads. The terminal transaction
+			// also refuses to overwrite a concurrent stop or a newer attempt.
+			failure := errors.New("ingestion worker panicked")
+			common.Error("run ingestion task", failure)
+			e.finishTask(tc, common.IngestionTaskFailed, failure)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		settled, err := e.ingestionTaskService.DeliverySettled(ctx, tc.IngestionTask)
+		if err != nil {
+			common.Error("read committed ingestion status", err)
+		}
+		terminal = err == nil && settled
+		stop()
+		e.ackOrNack(tc, terminal)
 	}()
-	terminal = body(taskCtx.Ctx)
-	return
+	return body(tc.Ctx)
 }
 
 func (e *Ingestor) startHeartbeat(taskCtx *taskpkg.TaskContext) func() {

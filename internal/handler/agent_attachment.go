@@ -61,13 +61,19 @@ func (h *AgentHandler) streamAgentAttachment(c *gin.Context, inline bool) {
 		return
 	}
 	id := c.Param("attachment_id")
-	blob, err := h.fileService.DownloadAttachment(c.Request.Context(), user.ID, id)
+	var blob []byte
+	var err error
+	if c.GetBool("bot_beta") {
+		blob, err = h.fileService.DownloadSharedAttachment(c.Request.Context(), user.ID, c.Query("agent_id"), c.Query("session_id"), id)
+	} else {
+		blob, err = h.fileService.DownloadAttachment(c.Request.Context(), user.ID, id)
+	}
 	if errors.Is(err, service.ErrAgentFileUnavailable) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
 	if err != nil {
-		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Unable to download attachment.")
+		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, "Unable to download attachment.")
 		return
 	}
 	meta := attachmentRequestMeta(c)

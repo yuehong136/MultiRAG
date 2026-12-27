@@ -17,12 +17,15 @@
 package router
 
 import (
-	"github.com/gin-gonic/gin"
 	"strings"
+
+	"github.com/gin-gonic/gin"
 
 	"multirag/internal/common"
 	"multirag/internal/handler"
 	"multirag/internal/service"
+	datasetsvc "multirag/internal/service/dataset"
+	filesvc "multirag/internal/service/file"
 )
 
 // Router router
@@ -34,6 +37,7 @@ type Router struct {
 	documentHandler      *handler.DocumentHandler
 	datasetsHandler      *handler.DatasetsHandler
 	systemHandler        *handler.SystemHandler
+	statsHandler         *handler.StatsHandler
 	chunkStoreHandler    *handler.ChunkStoreHandler
 	chunkHandler         *handler.ChunkHandler
 	openaiChatHandler    *handler.OpenAIChatHandler
@@ -66,6 +70,7 @@ func NewRouter(
 	documentHandler *handler.DocumentHandler,
 	datasetsHandler *handler.DatasetsHandler,
 	systemHandler *handler.SystemHandler,
+	statsHandler *handler.StatsHandler,
 	chunkStoreHandler *handler.ChunkStoreHandler,
 	chunkHandler *handler.ChunkHandler,
 	chatHandler *handler.ChatHandler,
@@ -83,7 +88,6 @@ func NewRouter(
 	botHandler *handler.BotHandler,
 ) *Router {
 	return &Router{
-		componentsHandler:  handler.NewComponentsHandler(service.NewComponentsService()),
 		agentHandler:       agentHandler,
 		botHandler:         botHandler,
 		openaiChatHandler:  openaiChatHandler,
@@ -93,6 +97,7 @@ func NewRouter(
 		documentHandler:    documentHandler,
 		datasetsHandler:    datasetsHandler,
 		systemHandler:      systemHandler,
+		statsHandler:       statsHandler,
 		chunkStoreHandler:  chunkStoreHandler,
 		chunkHandler:       chunkHandler,
 		chatHandler:        chatHandler,
@@ -169,11 +174,24 @@ func (r *Router) Setup(engine *gin.Engine) {
 	if r.mcpHandler == nil {
 		r.mcpHandler = handler.NewMCPHandler(service.NewMCPService())
 	}
-	if r.agentHandler == nil {
-		r.agentHandler = handler.NewAgentHandler(service.NewAgentService())
+	if r.mcpServerHandler == nil {
+		datasets := datasetsvc.NewDatasetService()
+		r.mcpServerHandler = handler.NewMCPServerHandler(datasets.ListMCPDatasets, service.NewChatService().ListMCPChats, datasets.MCPRetrieval)
+	}
+	if r.componentsHandler == nil {
+		r.componentsHandler = handler.NewComponentsHandler(service.NewComponentsService())
+	}
+	if r.agentHandler == nil || r.botHandler == nil {
+		agents := service.NewAgentService()
+		if r.agentHandler == nil {
+			r.agentHandler = handler.NewAgentHandler(agents)
+		}
+		if r.botHandler == nil {
+			r.botHandler = handler.NewBotHandler(service.NewBotService(agents, service.NewChatSessionService()))
+		}
 	}
 	if r.fileCommitHandler == nil {
-		r.fileCommitHandler = handler.NewFileCommitHandler(service.NewFileCommitService())
+		r.fileCommitHandler = handler.NewFileCommitHandler(filesvc.NewFileCommitService())
 	}
 	if r.searchbotHandler == nil {
 		models := service.NewModelProviderService()
@@ -201,6 +219,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 	public := engine.Group("/api/v1")
 	{
 		public.GET("/system/ping", r.systemHandler.Ping)
+		public.GET("/language", r.systemHandler.Language)
+		public.GET("/pipelines", handler.ListPipelines)
+		public.GET("/pipelines/:id", handler.GetPipeline)
 		public.GET("/system/healthz", r.systemHandler.Healthz)
 		public.GET("/system/config", r.systemHandler.GetConfig)
 		public.GET("/system/version", r.systemHandler.GetVersion)
@@ -212,27 +233,22 @@ func (r *Router) Setup(engine *gin.Engine) {
 		shared.POST("/searchbots/retrieval_test", r.searchbotHandler.RetrievalTest)
 		shared.POST("/searchbots/ask", r.searchbotHandler.Ask)
 		shared.POST("/searchbots/mindmap", r.searchbotHandler.MindMap)
-		if r.botHandler != nil {
-			beta := public.Group("", r.authHandler.BetaAuthMiddleware())
-			RegisterChatbotRoutes(beta.Group("/chatbots"), r.botHandler)
-			RegisterAgentbotRoutes(beta.Group("/agentbots"), r.botHandler)
-		}
+		beta := public.Group("", r.authHandler.BetaAuthMiddleware())
+		chatbots := beta.Group("/chatbots")
+		chatbots.POST("/:dialog_id/completions", r.botHandler.ChatbotCompletion)
+		chatbots.GET("/:dialog_id/info", r.botHandler.ChatbotInfo)
+		agentbots := beta.Group("/agentbots")
+		agentbots.POST("/:agent_id/completions", r.botHandler.AgentbotCompletion)
+		agentbots.GET("/:agent_id/inputs", r.botHandler.AgentbotInputs)
+		agentbots.GET("/:agent_id/logs/:message_id", r.botHandler.GetAgentbotLogs)
 		public.POST("/auth/login", r.userHandler.Login)
 		public.POST("/auth/password/forgot/captcha", r.userHandler.ForgotCaptcha)
 		public.POST("/auth/password/forgot/otp", r.userHandler.ForgotSendOTP)
 		public.POST("/auth/password/forgot/otp/verify", r.userHandler.ForgotVerifyOTP)
 		public.POST("/auth/password/reset", r.userHandler.ForgotResetPassword)
 		public.POST("/users", r.userHandler.Register)
-		public.GET("/auth/login/channels", r.userHandler.GetLoginChannels)
-		public.GET("/auth/login/:channel", r.userHandler.OAuthLogin)
-		public.GET("/auth/oauth/:channel/callback", r.userHandler.OAuthCallback)
-		public.GET("/auth/oauth/callback", unavailableAuthFeature)
-		public.GET("/auth/icbc/callback", unavailableAuthFeature)
-		public.GET("/auth/azure/callback", unavailableAuthFeature)
-		public.GET("/auth/azure/login", unavailableAuthFeature)
-		public.POST("/auth/register/captcha", unavailableAuthFeature)
-		public.POST("/auth/register/otp", unavailableAuthFeature)
-		public.POST("/auth/register/otp/verify", unavailableAuthFeature)
+		r.registerLoginRoutes(public)
+		RegisterEENoAuthRouter(public, r)
 		public.GET("/connectors/google-drive/oauth/web/callback", r.connectorHandler.GoogleDriveWebOAuthCallback)
 		public.GET("/connectors/gmail/oauth/web/callback", r.connectorHandler.GmailWebOAuthCallback)
 		public.GET("/connectors/box/oauth/web/callback", r.connectorHandler.BoxWebOAuthCallback)
@@ -254,9 +270,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 	authorized.Use(r.authHandler.AuthMiddleware())
 	{
 		authorized.GET("/api/v1/plugin/tools", r.pluginHandler.ListLLMTools)
-		if r.mcpServerHandler != nil {
-			authorized.POST("/api/v1/mcp", r.mcpServerHandler.HandleMCP)
-		}
+		// Embedded tools require an account or API key, never a bot share token.
+		authorized.POST("/api/v1/mcp", r.mcpServerHandler.HandleMCP)
 		authorized.GET("/api/v1/mcp/servers", r.mcpHandler.ListMCPServers)
 		authorized.POST("/api/v1/mcp/servers", r.mcpHandler.CreateMCPServer)
 		authorized.POST("/api/v1/mcp/servers/import", r.mcpHandler.ImportMCPServers)
@@ -283,8 +298,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 		authorized.POST("/api/v1/connectors/google/oauth/web/result", r.connectorHandler.PollGoogleWebOAuthResult)
 		authorized.POST("/api/v1/connectors/box/oauth/web/start", r.connectorHandler.StartBoxWebOAuth)
 		authorized.POST("/api/v1/connectors/box/oauth/web/result", r.connectorHandler.PollBoxWebOAuthResult)
-		authorized.GET("/api/v1/connectors/", r.connectorHandler.ListConnectors)
-		authorized.POST("/api/v1/connectors/", r.connectorHandler.CreateConnector)
+		authorized.GET("/api/v1/connectors", r.connectorHandler.ListConnectors)
+		authorized.POST("/api/v1/connectors", r.connectorHandler.CreateConnector)
 		authorized.PATCH("/api/v1/connectors/:connector_id", r.connectorHandler.UpdateConnector)
 		authorized.GET("/api/v1/connectors/:connector_id", r.connectorHandler.GetConnector)
 		authorized.GET("/api/v1/connectors/:connector_id/logs", r.connectorHandler.ListLogs)
@@ -315,13 +330,13 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 		// API v1 route group
 		v1 := authorized.Group("/api/v1")
-		if r.componentsHandler != nil {
-			v1.GET("/components", r.componentsHandler.Get)
-		}
 		{
+			v1.GET("/components", r.componentsHandler.Get)
 			v1.POST("/chat/completions", r.chatSessionHandler.ChatCompletions)
 			v1.POST("/chat/recommendation", r.chatHandler.Recommendation)
 			v1.POST("/chat/mindmap", r.chatHandler.MindMap)
+			v1.POST("/chat/audio/speech", r.chatHandler.ChatAudioSpeech)
+			v1.POST("/chat/audio/transcription", r.chatHandler.ChatAudioTranscription)
 			v1.POST("/openai/:chat_id/chat/completions", r.openaiChatHandler.OpenAIChatCompletions)
 			v1.POST("/tasks/:task_id/cancel", r.taskHandler.Cancel)
 			v1.PATCH("/tasks/:task_id", r.taskHandler.Update)
@@ -337,7 +352,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// Document routes
 			documents := v1.Group("/documents")
 			{
-				documents.POST("", r.documentHandler.CreateDocument)
 				documents.POST("/upload", r.documentHandler.UploadInfo)
 				documents.POST("/ingest", r.documentHandler.Ingest)
 				documents.GET("", r.documentHandler.ListDocuments)
@@ -511,7 +525,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			{
 				system.GET("/configs", r.systemHandler.GetConfigs)
 				system.GET("/status", r.systemHandler.GetStatus)
-				system.GET("/stats", r.systemHandler.GetStats)
+				system.GET("/stats", r.statsHandler.GetStats)
 				for _, path := range []string{"/keys", "/tokens"} {
 					system.GET(path, r.systemHandler.ListAPIKeys)
 					system.POST(path, r.systemHandler.CreateKey)
@@ -603,7 +617,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 	engine.NoRoute(handler.HandleNoRoute)
 }
 
-// These edition-specific endpoints must not issue credentials or disclose account data.
-func unavailableAuthFeature(c *gin.Context) {
-	common.ResponseWithHttpCodeData(c, 501, common.CodeNotImplemented, nil, "Feature unavailable")
+func (r *Router) registerLoginRoutes(public *gin.RouterGroup) {
+	public.GET("/auth/login/channels", r.userHandler.GetLoginChannels)
+	public.GET("/auth/login/:channel", r.userHandler.OAuthLogin)
 }

@@ -6,11 +6,13 @@ import (
 	"math"
 	"strings"
 	"unicode/utf8"
+
+	"multirag/internal/common"
 )
 
 // Embed uses InvokeModel; Converse has no embedding operation. Resolve signing
 // credentials once for the whole call, including Titan's single-input requests.
-func (b *BedrockModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (b *BedrockModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	if len(texts) == 0 {
 		return []EmbeddingData{}, nil
 	}
@@ -102,7 +104,7 @@ func (b *BedrockModel) Embed(name *string, texts []string, api *APIConfig, confi
 			Embeddings json.RawMessage `json:"embeddings"`
 			Error      json.RawMessage `json:"error"`
 		}
-		decodeErr := decodeBedrockJSON(resp.Body, &response)
+		decodeErr := decodeStrictModelJSON(resp.Body, &response)
 		resp.Body.Close()
 		if err := requestContext(local).Err(); err != nil {
 			return nil, err

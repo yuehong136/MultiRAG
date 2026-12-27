@@ -112,6 +112,9 @@ type ChatInvoker interface {
 // dispatch a chat call. Driver / APIKey / ModelName are kept here so the
 // invoker can wire the right provider without the component caring.
 type ChatInvokeRequest struct {
+	// Set only for direct, untransformed terminal answers. Auxiliary model
+	// calls (summaries, grounding, structured retries) never inherit this.
+	emit             runtime.MessageEmitter
 	Thinking         string
 	Driver           string
 	ModelName        string
@@ -184,7 +187,24 @@ func resolveChatModel(ctx context.Context, modelID string) (model.ToolCallingCha
 	if !ok || resolve == nil {
 		return nil, fmt.Errorf("authorized model resolver: %w", ErrNotImplemented)
 	}
-	return resolve(ctx, modelID)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		return nil, &ParamError{Field: "model_id", Reason: "required"}
+	}
+	resolved, err := resolve(ctx, modelID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if resolved == nil {
+		return nil, fmt.Errorf("authorized model resolver returned no chat model")
+	}
+	return resolved, nil
 }
 
 type einoChatInvoker struct{}
@@ -218,7 +238,12 @@ func (e *einoChatInvoker) Invoke(ctx context.Context, req ChatInvokeRequest) (*C
 	if req.MaxTokens != nil {
 		options = append(options, model.WithMaxTokens(*req.MaxTokens))
 	}
-	out, err := chatModel.Generate(ctx, toEinoMessages(req.Messages), options...)
+	var out *schema.Message
+	if req.emit != nil {
+		out, err = streamModelAnswer(ctx, chatModel, toEinoMessages(req.Messages), req.emit, options...)
+	} else {
+		out, err = chatModel.Generate(ctx, toEinoMessages(req.Messages), options...)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -230,6 +255,52 @@ func (e *einoChatInvoker) Invoke(ctx context.Context, req ChatInvokeRequest) (*C
 		resp.Tokens = out.ResponseMeta.Usage.TotalTokens
 	}
 	return resp, nil
+}
+
+// streamModelAnswer drains the existing Eino reader exactly once. The same
+// chunks feed the live consumer and the completed component value, including
+// structured tool calls and token metadata. Closing also cancels the driver.
+func streamModelAnswer(ctx context.Context, chat model.ToolCallingChatModel, input []*schema.Message, emit runtime.MessageEmitter, opts ...model.Option) (*schema.Message, error) {
+	reader, err := chat.Stream(ctx, input, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if reader == nil {
+		return nil, fmt.Errorf("model returned no stream")
+	}
+	defer reader.Close()
+	var chunks []*schema.Message
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		msg, err := reader.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if msg == nil {
+			continue
+		}
+		if msg.Role != "" && msg.Role != schema.Assistant {
+			return nil, fmt.Errorf("unexpected model stream role")
+		}
+		if msg.Content != "" || msg.ReasoningContent != "" {
+			if err := emit(msg.Content, msg.ReasoningContent); err != nil {
+				return nil, err
+			}
+		}
+		chunks = append(chunks, msg)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(chunks) == 0 {
+		return nil, fmt.Errorf("model returned no response")
+	}
+	return schema.ConcatMessages(chunks)
 }
 
 // fitLLMMessages runs after prompt expansion, history, files and retry text
@@ -378,7 +449,7 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 	msgs := buildMessagesWithImages(p.SystemPrompt, p.UserPrompt, p.VisualFiles)
 	if p.MessageHistoryWindowSize > 0 {
 		if state, _, _ := runtime.GetStateFromContext[*runtime.CanvasState](ctx); state != nil {
-			msgs = prependHistory(msgs, state.HistorySnapshot(), p.MessageHistoryWindowSize)
+			msgs = prependHistory(msgs, state.PriorHistorySnapshot(), p.MessageHistoryWindowSize)
 		}
 	}
 	inv := chatInvokerFor(ctx)
@@ -393,6 +464,9 @@ func (c *LLMComponent) Invoke(ctx context.Context, inputs map[string]any) (map[s
 		ModelName: p.ModelID, Messages: msgs, Thinking: p.Thinking,
 		Temperature: p.Temperature, TopP: p.TopP, MaxTokens: p.MaxTokens,
 		PresencePenalty: p.PresencePenalty, FrequencyPenalty: p.FrequencyPenalty,
+	}
+	if !p.JSONOutput && p.OutputStructure == nil {
+		request.emit = runtime.MessageEmitterFromContext(ctx)
 	}
 	resp, err := inv.Invoke(ctx, request)
 	if err != nil {
@@ -737,10 +811,7 @@ func mergeLLMParam(base LLMParam, inputs map[string]any) LLMParam {
 	if v, ok := stringFrom(inputs, "base_url"); ok {
 		p.BaseURL = v
 	}
-	if v, ok := floatFrom(inputs, "temperature"); ok {
-		f := v
-		p.Temperature = &f
-	}
+	p.Temperature = mergeTemperature(p.Temperature, inputs)
 	if v, ok := intFrom(inputs, "max_tokens"); ok {
 		i := v
 		p.MaxTokens = &i
@@ -879,6 +950,40 @@ func resolvePrompt(ctx context.Context, text string) (string, error) {
 	return runtime.ResolveTemplateAuto(text, state)
 }
 
+// Imported Web graphs can carry temperature as a decimal string. Keep
+// that conversion local so other numeric options keep their strict types.
+func temperatureFrom(inputs map[string]any) (float64, bool) {
+	if s, ok := inputs["temperature"].(string); ok {
+		return floatFrom(map[string]any{"temperature": json.Number(strings.TrimSpace(s))}, "temperature")
+	}
+	return floatFrom(inputs, "temperature")
+}
+
+func mergeTemperature(base *float64, inputs map[string]any) *float64 {
+	if enabled, set := boolFrom(inputs, "temperatureEnabled"); set && !enabled {
+		return nil
+	}
+	if value, ok := temperatureFrom(inputs); ok {
+		return &value
+	}
+	return base
+}
+
+func validateTemperature(inputs map[string]any) error {
+	if _, present := inputs["temperatureEnabled"]; present {
+		if _, ok := boolFrom(inputs, "temperatureEnabled"); !ok {
+			return &ParamError{Field: "temperatureEnabled", Reason: "must be a boolean"}
+		}
+	}
+	if _, present := inputs["temperature"]; present {
+		value, ok := temperatureFrom(inputs)
+		if !ok || value < 0 || value > 2 {
+			return &ParamError{Field: "temperature", Reason: "must be a finite number between 0 and 2"}
+		}
+	}
+	return nil
+}
+
 func validateLLMOptions(inputs map[string]any) error {
 	for _, field := range []string{"presence_penalty", "frequency_penalty"} {
 		if raw := inputs[field]; raw != nil {
@@ -888,11 +993,8 @@ func validateLLMOptions(inputs map[string]any) error {
 			}
 		}
 	}
-	if _, present := inputs["temperature"]; present {
-		value, ok := floatFrom(inputs, "temperature")
-		if !ok || value < 0 || value > 2 {
-			return &ParamError{Field: "temperature", Reason: "must be a finite number between 0 and 2"}
-		}
+	if err := validateTemperature(inputs); err != nil {
+		return err
 	}
 	if _, present := inputs["max_tokens"]; present {
 		value, ok := intFrom(inputs, "max_tokens")

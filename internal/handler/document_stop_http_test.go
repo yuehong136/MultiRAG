@@ -1,6 +1,8 @@
 package handler
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -18,7 +20,7 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/server"
-	"multirag/internal/service"
+
 	"multirag/internal/testsupport"
 
 	"github.com/gin-gonic/gin"
@@ -151,8 +153,8 @@ func (f *documentStopHTTPFixture) snapshot() string {
 
 func TestDocumentStopHTTPRealSQLRedis(t *testing.T) {
 	f := newDocumentStopHTTPFixture(t)
-	documents := &service.DocumentService{}
-	documents.SetDocumentStopService(service.NewDocumentStopService(f.db, f.redis))
+	documents := &docsvc.DocumentService{}
+	documents.SetDocumentStopService(docsvc.NewDocumentStopService(f.db, f.redis))
 	h := NewDocumentHandler(documents)
 	router := gin.New()
 	// Only request identity is controlled. Handler authorization, transaction,

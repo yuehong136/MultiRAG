@@ -1,6 +1,9 @@
 package handler_test
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -19,7 +22,7 @@ import (
 	"multirag/internal/router"
 	"multirag/internal/server"
 	"multirag/internal/server/local"
-	"multirag/internal/service"
+
 	"multirag/internal/service/chunk"
 	"multirag/internal/tokenizer"
 
@@ -55,7 +58,7 @@ func TestDocumentStatusLiveServer(t *testing.T) {
 	if configPath == "" {
 		t.Skip("live harness is driven by the Python scratch integration fixture")
 	}
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(configPath)
@@ -122,8 +125,8 @@ func TestDocumentStatusLiveServer(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	engine := gin.New()
 	engine.Use(gin.Recovery())
-	documentHandler := handler.NewDocumentHandler(service.NewDocumentStatusService(db, store, cfg.EngineType))
-	appRouter := router.NewRouter(handler.NewAuthHandler(), nil, nil, documentHandler, handler.NewDatasetsHandler(service.NewDatasetService(), store), nil, nil, handler.NewChunkHandler(chunk.NewChunkService(store), nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	documentHandler := handler.NewDocumentHandler(docsvc.NewDocumentStatusService(db, store, cfg.EngineType))
+	appRouter := router.NewRouter(handler.NewAuthHandler(), nil, nil, documentHandler, handler.NewDatasetsHandler(datasetsvc.NewDatasetService(), store), nil, nil, nil, handler.NewChunkHandler(chunk.NewChunkService(store), nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	appRouter.Setup(engine)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

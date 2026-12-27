@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -43,7 +44,7 @@ func TestVolcEngineChatAndDiscovery(t *testing.T) {
 	}
 	key, name, message, region, thinking := `{"ark_api_key":"key","endpoint_id":"ep"}`, "doubao", "question", "fixture", true
 	config := &APIConfig{APIKey: &key, Region: &region}
-	response, err := driver.ChatWithMessages(name, []Message{{Role: "user", Content: message}}, config, &ChatConfig{Thinking: &thinking})
+	response, err := driver.ChatWithMessages(name, []Message{{Role: "user", Content: message}}, config, &ChatConfig{Thinking: &thinking}, nil)
 	if err != nil || response == nil || *response.Answer != "answer" || *response.ReasoningContent != "reason" {
 		t.Fatalf("response = %#v, %v", response, err)
 	}
@@ -54,7 +55,7 @@ func TestVolcEngineChatAndDiscovery(t *testing.T) {
 	if err := driver.CheckConnection(config); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := embeddingVectorsForTest(driver.Embed(&name, []string{"q"}, config, nil)); err == nil {
+	if _, err := embeddingVectorsForTest(driver.Embed(&name, []string{"q"}, config, nil, nil)); err == nil {
 		t.Fatal("unsupported embedding succeeded")
 	}
 }
@@ -85,7 +86,7 @@ func TestVolcEngineStreamContracts(t *testing.T) {
 			driver := NewVolcEngine(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat"})
 			key, name, message := "key", "doubao", "question"
 			var frames []string
-			err := driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, func(content, reason *string) error {
+			err := driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, nil, func(content, reason *string) error {
 				if reason != nil {
 					frames = append(frames, "reason:"+*reason)
 				}
@@ -115,20 +116,20 @@ func TestVolcEngineValidationSenderErrorAndCancellation(t *testing.T) {
 	driver := NewVolcEngine(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat"})
 	key, name, message := "key", "doubao", "question"
 	failure := errors.New("sender failed")
-	err := driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, func(*string, *string) error { return failure })
+	err := driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, nil, func(*string, *string) error { return failure })
 	if !errors.Is(err, failure) {
 		t.Fatalf("error = %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err = driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key, Context: ctx}, nil, func(*string, *string) error { return nil })
+	err = driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key, Context: ctx}, nil, nil, func(*string, *string) error { return nil })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel error = %v", err)
 	}
-	if _, err := driver.ChatWithMessages("", []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil); err == nil {
+	if _, err := driver.ChatWithMessages("", []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, nil); err == nil {
 		t.Fatal("empty model name accepted")
 	}
-	if _, err := driver.ChatWithMessages(name, []Message{{Role: "user", Content: message}}, nil, nil); err == nil {
+	if _, err := driver.ChatWithMessages(name, []Message{{Role: "user", Content: message}}, nil, nil, nil); err == nil {
 		t.Fatal("missing key accepted")
 	}
 	if _, err := volcEngineBody(name, []Message{{Role: "user", Content: message}}, &ChatConfig{Thinking: func() *bool { v := true; return &v }(), Effort: func() *string { v := "invalid"; return &v }()}, false); err == nil {
@@ -145,7 +146,7 @@ func TestVolcEngineLargeStreamDelta(t *testing.T) {
 	driver := NewVolcEngine(map[string]string{"default": server.URL}, URLSuffix{Chat: "chat"})
 	key, name, message := "key", "doubao", "q"
 	var got string
-	err := driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, func(content, reason *string) error {
+	err := driver.ChatStreamlyWithSender(name, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, nil, nil, func(content, reason *string) error {
 		if content != nil && *content != "[DONE]" {
 			got += *content
 		}
@@ -154,7 +155,7 @@ func TestVolcEngineLargeStreamDelta(t *testing.T) {
 	if err != nil || got != answer {
 		t.Fatalf("large delta: len=%d error=%v", len(got), err)
 	}
-	if _, err := driver.chat(name, nil, &APIConfig{APIKey: &key}, nil); err == nil {
+	if _, err := driver.ChatWithMessages(name, nil, &APIConfig{APIKey: &key}, nil, nil); err == nil {
 		t.Fatal("empty messages accepted")
 	}
 }
@@ -181,5 +182,113 @@ func TestVolcEngineEffortMapping(t *testing.T) {
 		if err != nil || body["thinking"].(map[string]string)["type"] != "disabled" || body["reasoning_effort"] != nil {
 			t.Fatalf("disabled: %v %v", body, err)
 		}
+	}
+}
+
+func TestVolcEngineCredentialRoutes(t *testing.T) {
+	for _, tc := range []struct{ name, stored, chatModel string }{
+		{"raw", "ark-fixture", "discovered"},
+		{"web", `{"api_key":"ark-fixture","endpoint_id":"ep-web"}`, "ep-web"},
+		{"legacy", `{"ark_api_key":"ark-fixture","ep_id":"ep-older"}`, "ep-older"},
+		{"both", `{"ark_api_key":"ark-fixture","api_key":"ark-fixture","ep_id":"ep-both","endpoint_id":"ep-both"}`, "ep-both"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seen atomic.Int32
+			peer := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer ark-fixture" {
+					t.Error("expected a single raw bearer key")
+				}
+				seen.Add(1)
+				if r.Method == http.MethodGet {
+					switch r.URL.Path {
+					case "/regional/models":
+						fmt.Fprint(w, `{"data":[{"id":"discovered","owned_by":"vendor"}]}`)
+					case "/regional/files":
+						fmt.Fprint(w, `{"data":[]}`)
+					default:
+						t.Error("unexpected GET", r.URL.Path)
+					}
+					return
+				}
+				var req struct {
+					Model  string
+					Stream bool
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					return
+				}
+				switch r.URL.Path {
+				case "/regional/chat":
+					if req.Model != tc.chatModel {
+						t.Error("wrong chat endpoint", req.Model)
+					}
+					if req.Stream {
+						fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"yes\"}}]}\n\ndata: [DONE]\n\n")
+					} else {
+						fmt.Fprint(w, `{"choices":[{"message":{"content":"yes"}}]}`)
+					}
+				case "/regional/embedding":
+					if req.Model != "embed" {
+						t.Error("chat endpoint overrode embedding")
+					}
+					fmt.Fprint(w, `{"data":{"embedding":[0,1]}}`)
+				default:
+					t.Error("unexpected POST", r.URL.Path)
+				}
+			}))
+			d := NewVolcEngine(map[string]string{"beijing": peer.URL + "/regional/"}, URLSuffix{Models: "models", Files: "files", Chat: "chat", Embedding: "embedding"})
+			original := tc.stored
+			api := &APIConfig{APIKey: &tc.stored, Region: stringPtr("beijing")}
+			if err := d.CheckConnection(api); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := d.ListModels(api)
+			if err != nil || len(rows) != 1 || rows[0].Name != "discovered" || !reflect.DeepEqual(rows[0].ModelTypes, []string{"chat"}) {
+				t.Fatal(rows, err)
+			}
+			input := []Message{{Role: "user", Content: "question"}}
+			reply, err := d.ChatWithMessages(rows[0].Name, input, api, nil, nil)
+			if err != nil || *reply.Answer != "yes" {
+				t.Fatal(reply, err)
+			}
+			var deltas []string
+			err = d.ChatStreamlyWithSender(rows[0].Name, input, api, nil, nil, func(content, reason *string) error {
+				if content != nil {
+					deltas = append(deltas, *content)
+				}
+				return nil
+			})
+			if err != nil || !reflect.DeepEqual(deltas, []string{"yes", "[DONE]"}) {
+				t.Fatal(deltas, err)
+			}
+			if values, err := d.Embed(stringPtr("embed"), []string{"hello"}, api, nil, nil); err != nil || len(values) != 1 {
+				t.Fatal(err)
+			}
+			if seen.Load() != 5 || tc.stored != original {
+				t.Fatal("requests or shared API key changed")
+			}
+		})
+	}
+}
+
+func TestVolcEngineInvalidEnvelopeDoesNotReachNetwork(t *testing.T) {
+	var seen atomic.Int32
+	peer := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen.Add(1); w.WriteHeader(400) }))
+	d := NewVolcEngine(map[string]string{"default": peer.URL}, URLSuffix{Models: "models", Files: "files", Chat: "chat", Embedding: "embedding"})
+	for _, raw := range []string{
+		"", " key ", "line\r\nsecret", "[]", "null", `"secret"`, `{"api_key":`, `{"endpoint_id":"key"}`,
+		`{"api_key":"secret","ark_api_key":"other"}`, `{"api_key":"secret","api_key":"duplicate"}`,
+		`{"api_key":"secret","ep_id":"first","endpoint_id":"other"}`, `{"api_key":"secret","endpoint_id":""}`,
+		`{"api_key":"secret","ep_id":false}`, `{"api_key":["secret"]}`, `{"api_key":"secret","ark_api_key":null}`,
+		`{"api_key":"secret"}{ }`, `{"api_key":"secret\nmore"}`,
+	} {
+		api := &APIConfig{APIKey: &raw}
+		if rows, err := d.ListModels(api); err == nil || rows != nil || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("invalid or unsafe result %v", err)
+		}
+	}
+	if seen.Load() != 0 {
+		t.Fatal("bad credential reached provider")
 	}
 }

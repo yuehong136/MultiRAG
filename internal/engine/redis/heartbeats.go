@@ -9,7 +9,7 @@ import (
 )
 
 // TaskExecutorHeartbeats reads a bounded window without changing worker keys.
-func (r *RedisClient) TaskExecutorHeartbeats(ctx context.Context) (map[string][]string, error) {
+func (r *Client) TaskExecutorHeartbeats(ctx context.Context) (map[string][]string, error) {
 	if r == nil || r.client == nil {
 		return nil, fmt.Errorf("redis unavailable")
 	}

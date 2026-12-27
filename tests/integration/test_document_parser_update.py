@@ -605,11 +605,22 @@ def test_real_http_authorization_and_no_effects(parser_api: dict[str, Any], role
     assert snapshot(parser_api) == before
 
 
+def test_general_alias_does_not_reset_existing_naive_generation(parser_api: dict[str, Any]) -> None:
+    before = snapshot(parser_api)
+    result = patch(parser_api, {"chunk_method": "general"})["data"]
+    assert result["chunk_method"] == "naive" and result["state"] == "DONE" and result["chunk_count"] == 2
+    after = snapshot(parser_api)
+    for key in ("index", "objects", "queue"):
+        assert after[key] == before[key]
+    for model in (Knowledgebase, Task):
+        assert after["sql"][model.__tablename__] == before["sql"][model.__tablename__]
+
+
 @pytest.mark.parametrize(
     "payload,status",
     [
         ({"pipeline_id": None}, 422),
-        ({"chunk_method": "general"}, 400),
+        ({"chunk_method": "knowledge_graph"}, 400),
         ({"pipeline_id": "INVALID"}, 400),
         ({"pipeline_id": "a" * 32, "chunk_method": "paper"}, 400),
         ({"parser_config": {"ext": {}}}, 422),
@@ -726,6 +737,104 @@ def test_failed_restore_retains_durable_material_and_retry_restores_exact_state(
     for model in [Knowledgebase, Task, File, File2Document, DocumentMetadata]:
         assert after["sql"][model.__tablename__] == before["sql"][model.__tablename__]
     assert not REDIS_CONN.REDIS.exists(recovery_key(env["docs"]["a"]))
+
+
+def test_pipeline_switch_uses_only_selected_node_parameters(parser_api: dict[str, Any]) -> None:
+    env = parser_api
+    original, replacement = env["canvas"], uuid4().hex
+    env["parser_record"]["manifest"]["canvas"].append(replacement)
+    save(env["parser_record_path"], env["parser_record"])
+    doc_id = env["docs"]["a"]
+    old = {"Parser": {"text&code": {"suffix": ["txt"], "output_format": "json"}}, "TokenChunker": {"chunk_token_size": 64}}
+    current = {"Parser": {"text&code": {"suffix": ["txt"], "output_format": "text"}}, "TokenChunker": {"chunk_token_size": 128}}
+    with Session(env["engine"]) as db:
+        graph = db.get_one(UserCanvas, original)
+        db.add(UserCanvas(id=replacement, user_id=graph.user_id, title="Second dataflow", canvas_category="dataflow_canvas", permission="team", dsl=copy.deepcopy(graph.dsl)))
+        kb = db.get_one(Knowledgebase, env["ids"]["kb"])
+        kb.pipeline_id, kb.parser_config = original, {**current, "llm_id": "dataset", "chunk_token_num": 256, "dataset_only": {}}
+        doc = db.get_one(Document, doc_id)
+        retained = {**doc.parser_config, "table_column_overrides": {"table_column_mode": "manual", "table_column_roles": {"title": "both"}}, "OldOnly:1": {"enabled": True}}
+        doc.pipeline_id, doc.parser_config = original, {**retained, **old}
+        db.commit()
+
+    assert patch(env, {"pipeline_id": original})["data"]["parser_config"] == {**retained, **old}
+    before = snapshot(env)
+    assert patch(env, {"pipeline_id": replacement, "parser_config": old}, status=422)["code"] == "DOCUMENT_UPDATE_VALIDATION"
+    assert snapshot(env) == before
+    switched = patch(env, {"pipeline_id": replacement, "parser_config": {"chunk_token_num": 768}})["data"]
+    expected = {**retained, "chunk_token_num": 768}
+    assert switched["parser_config"] == _read_metadata_document(env)["parser_config"] == expected
+    with Session(env["engine"]) as db:
+        doc = db.get_one(Document, doc_id)
+        assert doc.pipeline_id == replacement and doc.parser_config == expected
+        # Losing access to the old pipeline must not prevent switching to a permitted one.
+        db.get_one(UserCanvas, replacement).user_id = env["ids"]["other"]
+        db.commit()
+    assert patch(env, {"pipeline_id": replacement}, status=404)["code"] == "DOCUMENT_UPDATE_UNAVAILABLE"
+    restored = patch(env, {"pipeline_id": original, "parser_config": {"delimiter": "|"}})["data"]
+    expected = {**expected, **current, "delimiter": "|"}
+    assert restored["parser_config"] == _read_metadata_document(env)["parser_config"] == expected
+    with Session(env["engine"]) as db:
+        doc = db.get_one(Document, doc_id)
+        assert doc.pipeline_id == original and doc.parser_config == expected
+        assert db.get_one(Knowledgebase, env["ids"]["kb"]).parser_config["llm_id"] == "dataset"
+
+
+def test_pipeline_switch_rejects_invalid_default_node_snapshot(parser_api: dict[str, Any]) -> None:
+    env = parser_api
+    for invalid in [{"File": {"name": "other.txt"}}, {"Parser": []}, {"TokenChunker": {"outputs": {}}}]:
+        with Session(env["engine"]) as db:
+            kb = db.get_one(Knowledgebase, env["ids"]["kb"])
+            kb.pipeline_id, kb.parser_config = env["canvas"], invalid
+            db.get_one(Document, env["docs"]["a"]).pipeline_id = ""
+            db.commit()
+        before = snapshot(env)
+        assert patch(env, {"pipeline_id": env["canvas"]}, status=400)["code"] == "DOCUMENT_UPDATE_INVALID"
+        assert snapshot(env) == before
+
+
+def test_pipeline_switch_rejects_ambiguous_global_settings(parser_api: dict[str, Any]) -> None:
+    env = parser_api
+    with Session(env["engine"]) as db:
+        canvas = db.get_one(UserCanvas, env["canvas"])
+        dsl = copy.deepcopy(canvas.dsl)
+        nodes = dsl["components"]
+        nodes["metadata"] = nodes.pop("Parser")
+        nodes["File"]["downstream"] = nodes["TokenChunker"]["upstream"] = ["metadata"]
+        canvas.dsl = dsl
+        db.commit()
+    before = snapshot(env)
+    payload = {"pipeline_id": env["canvas"], "parser_config": {"metadata": {"type": "object", "properties": {}}}}
+    assert patch(env, payload, status=400)["code"] == "DOCUMENT_UPDATE_INVALID"
+    assert snapshot(env) == before
+
+
+def test_non_parser_patches_preserve_pipeline_and_history_until_explicit_switch(parser_api: dict[str, Any]) -> None:
+    env = parser_api
+    doc_id = env["docs"]["a"]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(Document).where(Document.id == doc_id).values(pipeline_id=env["canvas"]))
+        db.commit()
+    before = snapshot(env)
+    for payload in [{"name": "published.txt"}, {"meta_fields": {"score": 0}}, {"enabled": True}]:
+        data = patch(env, payload)["data"]
+        assert data["pipeline_id"] == env["canvas"] and data["chunk_count"] == 2 and data["state"] == "DONE"
+        with Session(env["engine"]) as db:
+            assert db.get_one(Document, doc_id).pipeline_id == env["canvas"]
+        current = snapshot(env)
+        assert current["sql"][Task.__tablename__] == before["sql"][Task.__tablename__]
+        assert current["objects"] == before["objects"] and current["queue"] == before["queue"]
+        assert current["index"]["foreign"] == before["index"]["foreign"]
+        assert [row["id"] for row in current["index"]["kb"]["rows"]] == [row["id"] for row in before["index"]["kb"]["rows"]]
+    data = patch(env, {"chunk_method": "naive"})["data"]
+    assert data["pipeline_id"] == "" and data["chunk_count"] == 0 and data["state"] == "UNSTART"
+    with Session(env["engine"]) as db:
+        assert db.get_one(Document, doc_id).pipeline_id == ""
+    after = snapshot(env)
+    assert not document_history(settings.docStoreConn, env["collections"]["kb"], env["ids"]["kb"], doc_id)
+    assert after["index"]["foreign"] == before["index"]["foreign"]
+    assert env["storage"].get_bytes(env["ids"]["kb"], "history.png") is None
+    assert env["storage"].get_bytes(env["ids"]["kb"], "shared.png") is not None
 
 
 def test_rename_and_enabled_preserve_full_native_history_and_shared_sources(parser_api: dict[str, Any]) -> None:
@@ -1867,7 +1976,7 @@ def test_orphan_list_keeps_dataset_filters_counts_sort_and_pages(parser_api: dic
     save(env["parser_record_path"], env["parser_record"])
 
 
-def test_template_switch_without_counts_retires_navigation_and_pipeline(parser_api: dict[str, Any]) -> None:
+def test_template_switch_without_counts_keeps_navigation_and_pipeline_until_reset(parser_api: dict[str, Any]) -> None:
     from uuid import uuid4
 
     from pymilvus import MilvusClient
@@ -1896,8 +2005,60 @@ def test_template_switch_without_counts_retires_navigation_and_pipeline(parser_a
         patch(env, {"parser_config": {GROUP_FIELD: [group]}})
         with Session(env["engine"]) as db:
             source = db.get(Document, doc)
-            assert source.pipeline_id == "" and source.parser_config[GROUP_FIELD] == [group]
+            assert source.pipeline_id == env["canvas"] and source.parser_config[GROUP_FIELD] == [group]
+            assert db.get(CompilationRow, (tenant, kb, nav)) is not None
+        assert reader.get(index.collection, ids=manifest["parts"], output_fields=["parent_kwd"], consistency_level="Strong")[0]["parent_kwd"] == "root"
+        patch(env, {"pipeline_id": "", "parser_config": {GROUP_FIELD: []}})
+        with Session(env["engine"]) as db:
+            source = db.get_one(Document, doc)
+            assert source.pipeline_id == "" and source.parser_config[GROUP_FIELD] == []
             assert db.get(CompilationRow, (tenant, kb, nav)) is None
         assert not reader.get(index.collection, ids=manifest["parts"], output_fields=["parent_kwd"], consistency_level="Strong")
     finally:
         reader.close()
+
+
+def test_template_patch_preserves_original_chunks_vectors_and_counts(parser_api: dict[str, Any]) -> None:
+    from api.db.db_models import CompilationTemplateGroup
+    from api.db.services.compilation_template_group_service import GROUP_FIELD
+
+    env = parser_api
+    tenant, kb, doc = env["ids"]["owner"], env["ids"]["kb"], env["docs"]["a"]
+    old, new, foreign = uuid4().hex, uuid4().hex, uuid4().hex
+    with Session(env["engine"]) as db:
+        for group, owner in [(old, tenant), (new, tenant), (foreign, env["ids"]["other"])]:
+            db.add(CompilationTemplateGroup(id=group, tenant_id=owner, name=group, scope="file", templates=[{"name": "Tree", "id": uuid4().hex, "kind": "tree", "config": {}}]))
+        source = db.get_one(Document, doc)
+        source.parser_config = {**source.parser_config, "ext": {GROUP_FIELD: old}}
+        source.token_num = db.get_one(Knowledgebase, kb).token_num = 41
+        db.commit()
+    before = snapshot(env)
+    assert all(len(row["q_768_vec"]) == 768 for row in before["index"]["kb"]["rows"])
+    patch(env, {"parser_config": {GROUP_FIELD: [foreign]}}, status=400)
+    assert snapshot(env) == before
+    for payload, expected in [
+        ({"parser_config": {GROUP_FIELD: [" " + new, new]}}, [new]),
+        ({"parser_config": {GROUP_FIELD: []}}, []),
+        ({"chunk_method": "naive", "parser_config": {GROUP_FIELD: old}}, [old]),
+    ]:
+        data = patch(env, payload)["data"]
+        assert data["parser_config"][GROUP_FIELD] == expected and data["run"] == "DONE"
+        assert data["chunk_count"] == 2 and data["token_count"] == 41
+        with Session(env["engine"]) as db:
+            source = db.get_one(Document, doc)
+            assert source.parser_config[GROUP_FIELD] == expected and source.parser_config["unknown"] == [0]
+            assert source.pipeline_id is None and (source.chunk_num, source.token_num, source.process_duration) == (2, 41, 7)
+        current = snapshot(env)
+        for name in ("index", "objects", "queue", "redis_states"):
+            assert current[name] == before[name]
+        for model in (Knowledgebase, Task):
+            assert current["sql"][model.__tablename__] == before["sql"][model.__tablename__]
+    switched = patch(env, {"chunk_method": "book", "parser_config": {GROUP_FIELD: [new]}})["data"]
+    assert switched["run"] == "UNSTART" and switched["chunk_count"] == switched["token_count"] == 0
+    with Session(env["engine"]) as db:
+        source, dataset = db.get_one(Document, doc), db.get_one(Knowledgebase, kb)
+        assert source.parser_id == "book" and source.parser_config[GROUP_FIELD] == [new]
+        assert (source.chunk_num, source.token_num, dataset.chunk_num, dataset.token_num) == (0, 0, 1, 0)
+    after = snapshot(env)
+    assert not any(row["doc_id"] == doc for row in after["index"]["kb"]["rows"])
+    assert after["index"]["foreign"] == before["index"]["foreign"]

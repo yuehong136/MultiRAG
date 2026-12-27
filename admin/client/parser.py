@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Any
 
 from lark import Transformer
@@ -55,6 +56,10 @@ sql_command: login_user
            | ping_server
            | live_server
            | health_server
+           | list_user_operation_logs
+           | stats_user
+           | stats_users
+           | stats_summary
            | show_users_plan_summary
            | show_users_plan_quota
            | ping_dependency
@@ -277,6 +282,14 @@ login_user: LOGIN USER quoted_string ";"
 ping_server: PING ";"
 live_server: "LIVE"i ";"
 health_server: "HEALTH"i ";"
+list_user_operation_logs: LIST USER QUOTED_STRING "LOGS"i NUMBER? ";"
+stats_user: "STATS"i "USER"i QUOTED_STRING stats_from? stats_to? STATS_BUCKET? ";"
+stats_users: "STATS"i "USERS"i stats_top? stats_from? stats_to? ";"
+stats_summary: "STATS"i "SUMMARY"i stats_from? stats_to? ";"
+stats_from: "FROM"i QUOTED_STRING
+stats_to: "TO"i QUOTED_STRING
+stats_top: "TOP"i NUMBER
+STATS_BUCKET: "HOUR"i | "DAY"i | "MONTH"i
 show_users_plan_summary: SHOW USERS "PLAN"i SUMMARY ";"
 show_users_plan_quota: SHOW USERS "PLAN"i "QUOTA"i NUMBER ";"
 ping_dependency: PING DEPENDENCY ";"
@@ -575,6 +588,54 @@ class MultiRAGCLITransformer(Transformer):
 
     def health_server(self, items: list[object]) -> dict[str, str]:
         return {"type": "health_server"}
+
+    def list_user_operation_logs(self, items: list[Any]) -> dict[str, Any]:
+        name = str(items[2])[1:-1]
+        raw = str(items[3]) if len(items) > 3 else "7"
+        if not name.strip() or len(raw) > 19 or not 0 < int(raw) <= 2**63 - 1:
+            raise ValueError("Expected a user name and positive days")
+        return {"type": "list_user_operation_logs", "user_name": name, "days": int(raw)}
+
+    def stats_from(self, items: list[Any]) -> tuple[str, str]:
+        return "from", str(items[0])[1:-1]
+
+    def stats_to(self, items: list[Any]) -> tuple[str, str]:
+        return "to", str(items[0])[1:-1]
+
+    def stats_top(self, items: list[Any]) -> tuple[str, int]:
+        top = int(items[0])
+        if not 0 < top <= 2**63 - 1:
+            raise ValueError("Expected a positive TOP count")
+        return "top", top
+
+    @staticmethod
+    def _stats_params(items: list[Any]) -> dict[str, Any]:
+        params = dict(items)
+        start = params.get("from", "")
+        end = params.get("to", "")
+        if len(start) == 10:
+            start += " 00:00:00"
+        if len(end) == 10:
+            end += " 23:59:59"
+        if start and end and start > end:
+            raise ValueError("Invalid statistics range")
+        for bound in (start, end):
+            if bound and datetime.strptime(bound, "%Y-%m-%d %H:%M:%S").isoformat(sep=" ") != bound:
+                raise ValueError("Invalid statistics date")
+        return params
+
+    def stats_user(self, items: list[Any]) -> dict[str, Any]:
+        user_name = str(items[0])[1:-1]
+        if not user_name.strip():
+            raise ValueError("User name is required")
+        granularity = str(items.pop()).upper() if len(items) > 1 and isinstance(items[-1], str) else "HOUR"
+        return {"type": "stats_user", "user_name": user_name, "granularity": granularity, **self._stats_params(items[1:])}
+
+    def stats_users(self, items: list[Any]) -> dict[str, Any]:
+        return {"type": "stats_users", "top": 10, **self._stats_params(items)}
+
+    def stats_summary(self, items: list[Any]) -> dict[str, Any]:
+        return {"type": "stats_summary", **self._stats_params(items)}
 
     def show_users_plan_summary(self, items: list[object]) -> dict[str, str]:
         return {"type": "show_users_plan_summary"}

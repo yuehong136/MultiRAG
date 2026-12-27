@@ -223,7 +223,7 @@ CGO_ENABLED=1 go build -o /absolute/path/to/owned-bin/multirag-cli ./cmd/multira
 
 `./build.sh --run --config /absolute/path/to/go.yaml` 构建后启动 API、管理服务和 ingestor。
 任一进程退出时，脚本停止并等待其他子进程，返回先退出进程的状态。
-私有 Go 配置需要连接独立 NATS JetStream 并设置 `task_executor.message_queue_type: nats`。
+私有 Go 配置需要连接独立 NATS JetStream 并设置 `ingestor.mq_type: nats`。
 启动就绪仍需检查服务端点。
 
 ### 本地服务与 CLI

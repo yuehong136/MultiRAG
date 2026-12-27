@@ -290,3 +290,28 @@ func TestMetadataGeneratedJSONRequiresConditionsArray(t *testing.T) {
 		}
 	}
 }
+
+func TestMetadataNegativeOperatorsKeepMixedBucketMatches(t *testing.T) {
+	metadata := common.MetaData{"choice": {"a": {"mixed", "single"}, "b": {"mixed", "other"}}, "flag": {"yes": {"missing", "mixed"}}}
+	for _, op := range []string{"≠", "not in", "not contains"} {
+		condition := MetaFilterCondition{Key: "choice", Op: op, Value: "a"}
+		if op == "not in" {
+			condition.Value = []string{"a"}
+		}
+		flag := MetaFilterCondition{Key: "flag", Op: "in", Value: []string{"yes"}}
+		for _, tc := range []struct {
+			logic   string
+			filters []MetaFilterCondition
+			want    []string
+		}{
+			{"and", []MetaFilterCondition{condition}, []string{"mixed", "other"}},
+			{"and", []MetaFilterCondition{condition, flag}, []string{"mixed"}},
+			{"or", []MetaFilterCondition{condition, flag}, []string{"missing", "mixed", "other"}},
+		} {
+			got, empty, err := ApplyMetaDataFilterChecked(t.Context(), manualMetadataConfig(tc.filters, tc.logic), metadata, "", nil, nil)
+			if err != nil || empty || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("%s %s: got %v, empty %t, error %v", op, tc.logic, got, empty, err)
+			}
+		}
+	}
+}

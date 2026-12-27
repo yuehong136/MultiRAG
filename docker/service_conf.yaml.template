@@ -148,9 +148,37 @@ redis:
   password: '${REDIS_PASSWORD:-}'
   host: '${REDIS_HOST:-redis}:6379'
 
+clickhouse:
+  enabled: ${CLICKHOUSE_ENABLED:-false}
+  host: '${CLICKHOUSE_HOST:-clickhouse}'
+  port: ${CLICKHOUSE_TCP_PORT:-9000}
+  http_port: ${CLICKHOUSE_HTTP_PORT:-8123}
+  user: '${CLICKHOUSE_USER:-multirag}'
+  password: '${CLICKHOUSE_PASSWORD:-}'
+  database: '${CLICKHOUSE_DATABASE:-multirag}'
+  secure: ${CLICKHOUSE_SECURE:-false}
+
+# Optional Go API and admin tracing for the jaeger profile (OTLP/HTTP).
+otel:
+  enabled: ${OTEL_ENABLED:-false}
+  host: '${OTEL_HOST:-jaeger}'
+  port: ${OTEL_PORT:-4318}
+  secure: false
+  sample_ratio: 1.0
+  stdout: false
+
+# The Python worker exports over gRPC only when explicitly enabled.
+observability:
+  enabled: ${OBSERVABILITY_ENABLED:-false}
+  otlp_endpoint: '${OBSERVABILITY_OTLP_ENDPOINT:-http://jaeger:4317}'
+
 file_syncer:
   max_concurrent_syncs: 4
   sync_interval: 3
+
+# Go ingestion uses NATS independently of the Python Redis worker.
+ingestor:
+  mq_type: 'nats'
 
 task_executor:
   message_queue_type: 'redis'

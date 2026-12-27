@@ -77,7 +77,7 @@ func deleteCoreTree(ctx context.Context, tenant, id string) error {
 		}
 	}
 	if row.Location != nil && *row.Location != "" {
-		_, store := skillCoreResources()
+		_, store := SkillCoreResources()
 		if store == nil {
 			return fmt.Errorf("storage unavailable")
 		}

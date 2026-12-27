@@ -17,6 +17,7 @@
 package parser
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -153,5 +154,66 @@ func TestEmailParser_Multipart(t *testing.T) {
 	}
 	if v, ok := item["text_html"].(string); !ok || !strings.Contains(v, "HTML body") {
 		t.Errorf("text_html: got %q", v)
+	}
+}
+
+func TestEmailTransferEncoding(t *testing.T) {
+	raw := strings.Join([]string{
+		"Content-Type: multipart/mixed; boundary=outer", "",
+		"--outer", "Content-Type: multipart/alternative; boundary=inner", "",
+		"--inner", "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: Base64", "",
+		"6YKu", "5Lu2",
+		"--inner", "Content-Type: text/html; charset=iso-8859-1", "Content-Transfer-Encoding: quoted-printable", "",
+		"<p>caf=E9=", "=3D41</p>", "--inner--",
+		"--outer", "Content-Type: text/plain", "Content-Transfer-Encoding: base64",
+		"Content-Disposition: attachment; filename=note.txt", "", "bm90ZQ==",
+		"--outer", "Content-Type: text/plain; charset=gb2312", "Content-Transfer-Encoding: quoted-printable",
+		"Content-Disposition: attachment; filename=zh.txt", "", "=D6=D0=CE=C4",
+		"--outer", "Content-Type: application/octet-stream", "Content-Transfer-Encoding: base64",
+		"Content-Disposition: attachment; filename=empty.bin", "", "",
+		"--outer--",
+	}, "\r\n")
+
+	for _, fields := range [][]string{{"body", "attachments"}, {"body"}, {"attachments"}} {
+		p := NewEmailParser()
+		p.ConfigureFromSetup(map[string]any{"fields": fields, "output_format": "json"})
+		result := p.ParseWithResult("test.EML", []byte(raw))
+		if result.Err != nil || len(result.JSON) != 1 {
+			t.Fatalf("%v: %v", fields, result.Err)
+		}
+		row := result.JSON[0]
+		if slices.Contains(fields, "body") {
+			if row["text"] != "邮件" || row["text_html"] != "<p>café=41</p>" {
+				t.Fatalf("wrong body for %v: %#v", fields, row)
+			}
+		} else if row["text"] != nil || row["text_html"] != nil {
+			t.Fatal("body returned despite field selection")
+		}
+		if slices.Contains(fields, "attachments") {
+			attachments, ok := row["attachments"].([]map[string]any)
+			if !ok || len(attachments) != 3 || attachments[0]["filename"] != "note.txt" || attachments[0]["payload"] != "note" || attachments[1]["payload"] != "中文" || attachments[2]["payload"] != "" {
+				t.Fatalf("wrong attachments for %v: %#v", fields, row["attachments"])
+			}
+		} else if row["attachments"] != nil {
+			t.Fatal("attachments returned despite field selection")
+		}
+	}
+}
+
+func TestEmailSinglePartTransferEncoding(t *testing.T) {
+	p := NewEmailParser()
+	p.ConfigureFromSetup(map[string]any{"fields": []string{"body"}, "output_format": "text"})
+	for _, tc := range []struct{ encoding, body, want string }{
+		{"base64", "6YKu\r\n5Lu2", "邮件"},
+		{"base64", "6YK u\t5Lu2", "邮件"},
+		{"quoted-printable", "A=20B=3D41", "A B=41"},
+		{"8bit", "邮件", "邮件"},
+		{"base64", "bm90ZQ==!", "bm90ZQ==!"},
+	} {
+		raw := "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: " + tc.encoding + "\r\n\r\n" + tc.body
+		result := p.ParseWithResult("body.eml", []byte(raw))
+		if result.Err != nil || result.Text != "text:"+tc.want+"\n" {
+			t.Errorf("%s: got %q, err %v", tc.encoding, result.Text, result.Err)
+		}
 	}
 }

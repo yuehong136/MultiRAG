@@ -117,6 +117,7 @@ def test_retrieval_and_thinking_survive_completion_and_history_readback(
     references = {"chunks": [{"chunk_id": "chunk-1", "doc_id": "doc-1", "docnm_kwd": "Fixture source", "content_with_weight": "Evidence"}], "doc_aggs": []}
 
     async def controlled_chat(*args: Any, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        assert type(kwargs.get("reasoning")) is int and kwargs["reasoning"] == 4
         for message in ("<START_DEEP_RESEARCH><br/>", "lookup<br/>", "<END_DEEP_RESEARCH><br/>"):
             yield _deep_research_event_payload(message)
         yield {"answer": "", "start_to_think": True, "reference": {}, "final": False}
@@ -136,7 +137,7 @@ def test_retrieval_and_thinking_survive_completion_and_history_readback(
         response = requests.post(
             f"{env['base']}/api/v1/chat/completions",
             headers=headers,
-            json={"chat_id": chat_id, "session_id": session_id, "messages": [{"role": "user", "content": "Fixture question"}], "stream": True},
+            json={"chat_id": chat_id, "session_id": session_id, "messages": [{"role": "user", "content": "Fixture question"}], "stream": True, "reasoning": 4},
             timeout=30,
         )
         assert response.status_code == 200 and response.headers["content-type"].startswith("text/event-stream")

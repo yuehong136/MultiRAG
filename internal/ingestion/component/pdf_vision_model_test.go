@@ -107,9 +107,9 @@ func TestDispatch_PDFVisionRegisteredBinding(t *testing.T) {
 	}
 	ctx := WithTaskDocument(t.Context(), "reader", "kb", "doc", nil)
 	ctx = WithPDFVisionModelResolver(ctx, service.ResolveIngestionPDFModel)
-	c := &ParserComponent{Param: schema.ParserParam{}.Defaults()}
+	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
 	invoke := func(id string) (map[string]any, error) {
-		c.Param.Setups["pdf"]["parse_method"] = "model:" + id
+		c.Setups["pdf"]["parse_method"] = "model:" + id
 		return c.Invoke(ctx, map[string]any{"doc_id": "doc", "name": "input.pdf", "tenant_id": "other", "file_type": "pdf"})
 	}
 	for i, name := range names {

@@ -18,6 +18,7 @@ package dao
 
 import (
 	"context"
+	"errors"
 	"gorm.io/gorm"
 	"multirag/internal/entity"
 	"strings"
@@ -56,11 +57,21 @@ func TenantProviderByName(db *gorm.DB, tenantID, providerName string) *gorm.DB {
 		Where("provider_name=? OR (lower(provider_name)=? AND (?)=1)", name, folded, matches)
 }
 
-// GetByTenantIDAndProviderName get the providers by tenant ID and provider name
-func (dao *TenantModelProviderDAO) GetByTenantIDAndProviderName(tenantID, providerName string) (*entity.TenantModelProvider, error) {
+// LookupTenantProvider accepts a registration ID or a name. ID precedence
+// applies only within the selected tenant. Runtime model names keep their
+// separate, name-only resolution through TenantProviderByName.
+func LookupTenantProvider(tx *gorm.DB, tenantID, selector string, provider *entity.TenantModelProvider) error {
+	selector = strings.TrimSpace(selector)
+	err := tx.Session(&gorm.Session{}).Where("tenant_id = ? AND id = ?", tenantID, selector).Take(provider).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return TenantProviderByName(tx, tenantID, selector).Take(provider).Error
+	}
+	return err
+}
+
+func (dao *TenantModelProviderDAO) GetByTenantSelector(tenantID, selector string) (*entity.TenantModelProvider, error) {
 	var provider entity.TenantModelProvider
-	err := TenantProviderByName(DB, tenantID, providerName).Take(&provider).Error
-	if err != nil {
+	if err := LookupTenantProvider(DB, tenantID, selector, &provider); err != nil {
 		return nil, err
 	}
 	return &provider, nil
@@ -76,15 +87,6 @@ func (dao *TenantModelProviderDAO) DeleteByTenantID(tenantID string) (int64, err
 func (dao *TenantModelProviderDAO) DeleteByTenantIDAndProviderName(tenantID, providerName string) (int64, error) {
 	result := DB.Unscoped().Where("tenant_id = ? AND provider_name = ?", tenantID, providerName).Delete(&entity.TenantModelProvider{})
 	return result.RowsAffected, result.Error
-}
-
-// ListByID list tenant model providers by ID
-func (dao *TenantModelProviderDAO) ListByID(id string) ([]string, error) {
-	var providerNames []string
-	err := DB.Model(&entity.TenantModelProvider{}).
-		Where("tenant_id = ?", id).
-		Pluck("provider_name", &providerNames).Error
-	return providerNames, err
 }
 
 func (d *TenantModelProviderDAO) GetByTenantIDWithContext(ctx context.Context, tenant string) ([]*entity.TenantModelProvider, error) {

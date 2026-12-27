@@ -731,8 +731,10 @@ int32_t RAGAnalyzer::Load() {
                     throw std::runtime_error("Invalid dictionary format");
                 int32_t freq = std::stoi(results[1]);
                 freq = int32_t(std::log(float(freq) / DENOMINATOR) + 0.5);
-                int32_t pos_idx = pos_table_->GetPOSIndex(results[2]);
-                int value = Encode(freq, pos_idx);
+                const int32_t pos_idx = pos_table_->GetPOSIndex(results[2]);
+                // Dictionaries may contain extra tags (e.g. eng). Encoding
+                // the lookup sentinel would give Darts a negative value.
+                int value = Encode(freq, pos_idx < 0 ? 0 : pos_idx);
                 trie_->Add(results[0], value);
                 std::string rkey = RKey(results[0]);
                 trie_->Add(rkey, Encode(1, 0));

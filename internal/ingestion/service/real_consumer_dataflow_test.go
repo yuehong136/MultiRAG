@@ -3,11 +3,14 @@
 package service
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +24,6 @@ import (
 	redisengine "multirag/internal/engine/redis"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
-	taskpkg "multirag/internal/ingestion/task"
 	"multirag/internal/parser/testpdf"
 	"multirag/internal/server"
 	app "multirag/internal/service"
@@ -106,6 +108,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	defer storage.GetStorageFactory().SetStorage(old)
 	active, owner, kb, id, canvas := "1", utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID()
 	pdfName, pdfLoc := "report.pdf", "uploaded"
+	const tableName, tableLoc, rowText = "table.tsv", "sheet-source", "- title: shared"
 	name, loc, text := "report.txt", "saved", "authorized document content"
 	if err := tokenizer.Init(&tokenizer.PoolConfig{DictPath: filepath.Join(utility.GetProjectRoot(), "resource")}); err != nil {
 		t.Fatal(err)
@@ -117,12 +120,30 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		var body struct {
 			Inputs []string `json:"inputs"`
 		}
-		if r.Method != "POST" || r.URL.Path != "/embed" || r.Header.Get("Authorization") != "" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Inputs) != 1 || body.Inputs[0] != text && body.Inputs[0] != name && body.Inputs[0] != pdfName {
+		if r.Method != "POST" || r.URL.Path != "/embed" || r.Header.Get("Authorization") != "" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Inputs) == 0 {
+			t.Error("invalid embedding envelope")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if body.Inputs[0] == rowText {
+			vectors := make([][]int, len(body.Inputs))
+			for i, input := range body.Inputs {
+				if input != rowText {
+					t.Error("metadata column entered the embedding request", input)
+				}
+				vectors[i] = []int{0, 1}
+			}
+			if err := json.NewEncoder(w).Encode(vectors); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		if len(body.Inputs) != 1 || body.Inputs[0] != text && body.Inputs[0] != name && body.Inputs[0] != pdfName && body.Inputs[0] != tableName {
 			t.Error("bad embedding request", r.URL.Path, body.Inputs)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if body.Inputs[0] == name || body.Inputs[0] == pdfName {
+		if body.Inputs[0] == name || body.Inputs[0] == pdfName || body.Inputs[0] == tableName {
 			_, _ = w.Write([]byte("[[1,0]]"))
 			return
 		}
@@ -137,7 +158,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		t.Fatal("bucket collision")
 	}
 
-	journal.Event("reserve-ingestion", map[string]any{"owner": owner, "bucket": kb, "keys": []string{loc, pdfLoc}, "db": cfg.Database.Database, "es": endpoint})
+	journal.Event("reserve-ingestion", map[string]any{"owner": owner, "bucket": kb, "keys": []string{loc, pdfLoc, tableLoc}, "db": cfg.Database.Database, "es": endpoint})
 	defer func() {
 		if err := store.RemoveBucket(kb); err != nil || store.BucketExists(kb) {
 			t.Error("bucket cleanup", err)
@@ -162,7 +183,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		&entity.UserTenant{ID: utility.GenerateUUID(), TenantID: owner, UserID: owner, Role: "owner", Status: &active},
 		&entity.Knowledgebase{ID: kb, TenantID: owner, CreatedBy: owner, Name: "fixture", PipelineID: &canvas, EmbdID: model + "@Builtin", Status: &active, ParserConfig: entity.JSONMap{}},
 		&entity.Document{ID: id, KbID: kb, Name: &name, Location: &loc, Type: "doc", ParserID: "naive", Status: &active, ParserConfig: entity.JSONMap{"enable_metadata": true, "built_in_metadata": []any{map[string]any{"key": "file_name"}, map[string]any{"key": "update_time"}}}},
-		&entity.UserCanvas{ID: canvas, UserID: owner, DSL: dsl, Permission: "me", CanvasCategory: "agent_canvas"},
+		&entity.UserCanvas{ID: canvas, UserID: owner, DSL: dsl, Permission: "me", CanvasCategory: "dataflow_canvas"},
 	} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
@@ -181,8 +202,8 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	docs := app.NewDocumentService()
-	request := &app.IngestDocumentRequest{DocIDs: []string{id}, Run: "1"}
+	docs := docsvc.NewDocumentService()
+	request := &docsvc.IngestDocumentRequest{DocIDs: []string{id}, Run: "1"}
 	if _, err := docs.Ingest(t.Context(), "another", request); err == nil {
 		t.Fatal("unauthorized dispatch accepted")
 	}
@@ -192,6 +213,9 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	var task entity.IngestionTask
 	if err := db.Where("document_id=?", id).Take(&task).Error; err != nil {
 		t.Fatal(err)
+	}
+	if signature, ok := task.Schema["binding_digest"].(string); !ok || len(signature) != 64 || task.Schema["parser_config"] != nil {
+		t.Fatal("missing document binding or exposed unredacted settings")
 	}
 	wait := func() {
 		t.Helper()
@@ -253,7 +277,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	if err != nil || metadata["file_name"] != name || metadata["update_time"] == nil {
 		t.Fatal(metadata, err)
 	}
-	rawChunk, err := engine.Get().GetChunk(t.Context(), "multirag_"+owner, taskpkg.ChunkID(text, id), []string{kb})
+	rawChunk, err := engine.Get().GetChunk(t.Context(), "multirag_"+owner, common.ChunkID(id, text), []string{kb})
 	chunk, ok := rawChunk.(map[string]any)
 	if err != nil || !ok || chunk["doc_id"] != id || chunk["content_with_weight"] != text || chunk["q_2_vec"] == nil {
 		t.Fatalf("chunk=%v err=%v", rawChunk, err)
@@ -262,13 +286,13 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	// A separate manual run has a new task id. Its output replaces the same
 	// indexed row. Switch to a real tokenizer terminal to check its own
 	// dataset binding, token usage and vector persistence on the same data.
-	const tokenized = `{"components":{"file":{"obj":{"component_name":"File","params":{}},"downstream":["parse"]},"parse":{"obj":{"component_name":"Parser","params":{}},"upstream":["file"],"downstream":["tok"]},"tok":{"obj":{"component_name":"Tokenizer","params":{"search_method":["full_text","embedding"],"setups":{"embedding_model":"owned-tei@Builtin"}}},"upstream":["parse"]}},"path":["file","parse","tok"]}`
+	const tokenized = `{"components":{"file":{"obj":{"component_name":"File","params":{}},"downstream":["parse"]},"parse":{"obj":{"component_name":"Parser","params":{}},"upstream":["file"],"downstream":["tok"]},"tok":{"obj":{"component_name":"Tokenizer","params":{"search_method":["full_text","embedding"],"setups":{"embedding_model":"unregistered@Builtin"}}},"upstream":["parse"]}},"path":["file","parse","tok"]}`
 	override := utility.GenerateUUID()
 	var overrideDSL entity.JSONMap
 	if err := json.Unmarshal([]byte(tokenized), &overrideDSL); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&entity.UserCanvas{ID: override, UserID: owner, DSL: overrideDSL, Permission: "me", CanvasCategory: "agent_canvas"}).Error; err != nil {
+	if err := db.Create(&entity.UserCanvas{ID: override, UserID: owner, DSL: overrideDSL, Permission: "me", CanvasCategory: "dataflow_canvas"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Model(&entity.Document{}).Where("id=?", id).Update("pipeline_id", " "+override[:30]+" ").Error; err != nil {
@@ -277,10 +301,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	if _, err := docs.Ingest(t.Context(), owner, request); err == nil {
 		t.Fatal("missing canvas was replaced by dataset pipeline")
 	}
-	// Only the explicit tokenizer setup resolves to a registered model.
-	if err := db.Model(&entity.Knowledgebase{}).Where("id=?", kb).Update("embd_id", "unregistered@Builtin").Error; err != nil {
-		t.Fatal(err)
-	}
+	// The stale setup is unregistered. Only the dataset binding can produce the vector.
 	if err := db.Model(&entity.Document{}).Where("id=?", id).Update("pipeline_id", override).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +310,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	}
 	wait()
 	tokens += int64(tokenizer.NumTokensFromString(name))
-	rawChunk, err = engine.Get().GetChunk(t.Context(), "multirag_"+owner, taskpkg.ChunkID(text, id), []string{kb})
+	rawChunk, err = engine.Get().GetChunk(t.Context(), "multirag_"+owner, common.ChunkID(id, text), []string{kb})
 	chunk, ok = rawChunk.(map[string]any)
 	if err != nil || !ok {
 		t.Fatal("read tokenizer output", err)
@@ -309,9 +330,6 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		t.Fatal("expected two distinct runs", runs, err)
 	}
 	t.Log("manual reparse replaced the indexed row with a weighted title/content vector and updated token totals")
-	if err := db.Model(&entity.Knowledgebase{}).Where("id=?", kb).Update("embd_id", model+"@Builtin").Error; err != nil {
-		t.Fatal(err)
-	}
 	plain := utility.GenerateUUID()
 	empty := ""
 	if err := db.Create(&entity.Document{ID: plain, KbID: kb, Name: &pdfName, Location: &pdfLoc, Type: "pdf", ParserID: "one", PipelineID: &empty, Status: &active, ParserConfig: entity.JSONMap{"chunk_token_num": 128}}).Error; err != nil {
@@ -377,7 +395,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	if err := db.Where("id=?", kb).Take(&dataset).Error; err != nil || dataset.ChunkNum != 2 || dataset.TokenNum != tokens+retried.TokenNum {
 		t.Fatal("dataset counts on retry", err)
 	}
-	rawChunk, err = engine.Get().GetChunk(t.Context(), "multirag_"+owner, taskpkg.ChunkID(text, plain), []string{kb})
+	rawChunk, err = engine.Get().GetChunk(t.Context(), "multirag_"+owner, common.ChunkID(plain, text), []string{kb})
 	chunk, ok = rawChunk.(map[string]any)
 	if err != nil || !ok || chunk["doc_id"] != plain || chunk["content_with_weight"] != text || chunk["q_2_vec"] == nil {
 		t.Fatalf("template chunk=%v err=%v", rawChunk, err)
@@ -413,6 +431,86 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	t.Log("dense retrieval returned both documents and filtered search excluded another dataset")
 	t.Logf("bundled PDF template SQL failure rolled back, retry persisted one chunk, dataset tokens=%d", dataset.TokenNum)
 
+	// Same payload and override as the Python worker. Only matching visible
+	// columns enter text; row coordinates disambiguate identical index content.
+	if err := store.Put(kb, tableLoc, []byte("title\ttitle\ttitle_2\nshared\t001\tred\nshared\t002\tblue\n")); err != nil {
+		t.Fatal(err)
+	}
+	tableID, tableFlow := utility.GenerateUUID(), utility.GenerateUUID()
+	tableDSL, err := docsvc.BuiltinDocumentDSL(&entity.Document{ParserID: "table"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.UserCanvas{ID: tableFlow, UserID: owner, Permission: "me", CanvasCategory: "dataflow_canvas", DSL: tableDSL}).Error; err != nil {
+		t.Fatal(err)
+	}
+	parserKey := ""
+	for key := range tableDSL["components"].(map[string]any) {
+		if strings.HasPrefix(key, "Parser:") {
+			parserKey = key
+		}
+	}
+	if parserKey == "" {
+		t.Fatal("table parser missing")
+	}
+	sheet := map[string]any{"output_format": "json", "column_mode": "manual", "suffix": []any{"tsv"}, "column_roles": map[string]any{"title": "indexing", "title_3": "metadata", "title_2": "metadata"}}
+	flat := entity.JSONMap{"table_column_mode": "manual", "table_column_roles": sheet["column_roles"]}
+	builtin := common.ExtractPipelineDefaults(tableDSL)[parserKey].(map[string]any)["spreadsheet"].(map[string]any)
+	builtin["column_mode"] = "manual"
+	builtin["column_roles"] = flat["table_column_roles"]
+	legacyFlow := utility.GenerateUUID()
+	legacy := common.DeepMergeMaps(nil, tableDSL)
+	legacySheet := legacy["components"].(map[string]any)[parserKey].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)["spreadsheet"].(map[string]any)
+	legacySheet["output_format"] = "html"
+	if err := db.Create(&entity.UserCanvas{ID: legacyFlow, UserID: owner, Permission: "me", CanvasCategory: "dataflow_canvas", DSL: legacy}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id, parser, flow string
+		config           entity.JSONMap
+		want             map[string]any
+	}{
+		{tableID, "naive", tableFlow, entity.JSONMap{parserKey: map[string]any{"spreadsheet": sheet}}, sheet},
+		{utility.GenerateUUID(), "naive", legacyFlow, flat, builtin},
+		{utility.GenerateUUID(), "table", "", flat, builtin},
+	} {
+		tableID := tc.id
+		tableFile, tableSource := tableName, tableLoc
+		if err := db.Create(&entity.Document{ID: tableID, KbID: kb, Name: &tableFile, Location: &tableSource, Type: "doc", ParserID: tc.parser, PipelineID: &tc.flow, Status: &active, ParserConfig: tc.config}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, code, err := docs.ParseChunks(t.Context(), owner, kb, &app.ParseFileRequest{DocumentIDs: []string{tableID}}); err != nil || code != 0 {
+			t.Fatal(code, err)
+		}
+		wait()
+		var tableDoc entity.Document
+		if err := db.Where("id=?", tableID).Take(&tableDoc).Error; err != nil || tableDoc.Run == nil || *tableDoc.Run != "3" || tableDoc.ChunkNum != 2 {
+			var tasks []entity.IngestionTask
+			db.Where("document_id=?", tableID).Find(&tasks)
+			t.Fatalf("table ingestion did not commit two rows: %v %d %+v", err, tableDoc.ChunkNum, tasks)
+		}
+		for _, key := range []string{"0:1", "0:2"} {
+			chunkID := common.ChunkID(tableID, "\x00table:"+key+"\x00"+rowText)
+			raw, err := engine.Get().GetChunk(t.Context(), "multirag_"+owner, chunkID, []string{kb})
+			row, ok := raw.(map[string]any)
+			if err != nil || !ok || row["doc_id"] != tableID || row["content_with_weight"] != rowText || row["__table_row_key__"] != nil || row["q_2_vec"] == nil {
+				t.Fatal(key, err, row)
+			}
+		}
+		columns, err := docs.GetDocumentMetadataByID(t.Context(), tableID, owner)
+		if err != nil || !reflect.DeepEqual(columns, map[string]any{"title_3": []any{"001", "002"}, "title_2": []any{"red", "blue"}}) {
+			t.Fatalf("table columns = %#v, error = %v", columns, err)
+		}
+		var snapshot entity.PipelineOperationLog
+		if err := db.Where("document_id=?", tableID).Take(&snapshot).Error; err != nil {
+			t.Fatal(err)
+		}
+		if got := common.ExtractPipelineDefaults(snapshot.DSL)[parserKey].(map[string]any)["spreadsheet"]; !reflect.DeepEqual(got, tc.want) {
+			t.Fatal("wrong replay snapshot", got)
+		}
+		t.Logf("verified TSV rows, duplicate headers, vectors, metadata and replay parameters for %s, builtin=%v, flat=%v", tc.parser, tc.flow == "", tc.config["table_column_mode"] != nil)
+	}
+
 	if useResume {
 		// Select a built-in parser while a dataset canvas is configured. A
 		// subsequent explicit NULL must restore inheritance.
@@ -423,17 +521,17 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		parser := "naive"
 		for _, tc := range []struct {
 			field string
-			req   app.UpdateDatasetDocumentRequest
+			req   docsvc.UpdateDatasetDocumentRequest
 			want  string
 		}{
-			{"parser_id", app.UpdateDatasetDocumentRequest{ParserID: &parser}, ""},
-			{"pipeline_id", app.UpdateDatasetDocumentRequest{}, canvas},
+			{"parser_id", docsvc.UpdateDatasetDocumentRequest{ParserID: &parser}, ""},
+			{"pipeline_id", docsvc.UpdateDatasetDocumentRequest{}, canvas},
 		} {
 			if _, code, err := docs.UpdateDatasetDocument(t.Context(), owner, kb, newID, &tc.req, map[string]bool{tc.field: true}); err != nil || code != 0 {
 				t.Fatal(tc.field, code, err)
 			}
 			var stored entity.Document
-			if err := db.Where("id=?", newID).First(&stored).Error; err != nil || app.ResolveIngestionPipelineID(&stored, &dataset) != tc.want {
+			if err := db.Where("id=?", newID).First(&stored).Error; err != nil || docsvc.ResolveIngestionPipelineID(&stored, &dataset) != tc.want {
 				t.Fatalf("%s selection failed: stored=%v err=%v", tc.field, stored.PipelineID, err)
 			}
 		}

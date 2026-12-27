@@ -23,7 +23,7 @@ func (h *ProviderHandler) AddModel(c *gin.Context) {
 	}
 	var requests []service.ModelRequest
 	if batch, ok := fields["models"]; ok {
-		for _, key := range []string{"model_name", "model_type", "model_types", "max_tokens", "max_dimension", "dimensions", "thinking"} {
+		for _, key := range []string{"model_name", "model_type", "model_types", "max_tokens", "max_dimension", "dimensions", "thinking", "extra"} {
 			if _, mixed := fields[key]; mixed {
 				common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Mixed model declaration shapes")
 				return
@@ -57,7 +57,7 @@ func (h *ProviderHandler) AddModel(c *gin.Context) {
 			return
 		}
 	}
-	code, err = h.modelProviderService.AddModel(c.Request.Context(), &service.AddModelRequest{ProviderName: c.Param("provider_name"), InstanceName: c.Param("instance_name"), Models: requests}, user.ID)
+	models, code, err := h.modelProviderService.AddModel(c.Request.Context(), &service.AddModelRequest{ProviderName: c.Param("provider_name"), InstanceName: c.Param("instance_name"), Models: requests}, user.ID)
 	if err != nil {
 		message := err.Error()
 		if code == common.CodeServerError {
@@ -66,7 +66,11 @@ func (h *ProviderHandler) AddModel(c *gin.Context) {
 		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
-	common.SuccessNoData(c, "success")
+	if _, batch := fields["models"]; batch {
+		common.SuccessWithData(c, models, "success")
+		return
+	}
+	common.SuccessWithData(c, models[0], "success")
 }
 
 func prepareCustomModelRequest(request *service.ModelRequest, provider, instance string) error {

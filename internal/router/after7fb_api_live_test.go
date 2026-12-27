@@ -108,7 +108,7 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 	if err != nil || number < 1 || number > 65535 {
 		t.Fatal("exact loopback port required")
 	}
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	setup, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
@@ -122,7 +122,7 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 	defer func() { dao.DB = previous }()
 	tables := []any{&entity.User{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Tenant{}, &entity.TenantLLM{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.File{}, &entity.File2Document{}, &entity.Task{}, &entity.MCPServer{}}
 	names := []string{"t_ai_users", "t_ai_user_tenants", "t_ai_api_tokens", "t_ai_tenants", "t_ai_tenant_llms", "t_ai_connectors", "t_ai_connector2kb", "t_ai_sync_logs", "t_ai_knowledgebases", "t_ai_documents", "t_ai_files", "t_ai_file2documents", "t_ai_tasks", "t_ai_mcp_server"}
-	fixture.Event("reserve-fixtures", map[string]any{"tables": names, "scope": "entire owned scratch database", "users": []string{"owner", "member", "admin", "disabled", "foreign"}, "connectors": []string{"connector", "foreign"}, "datasets": []string{"kb", "unbound", "foreign"}})
+	fixture.Event("reserve-fixtures", map[string]any{"tables": names, "scope": "entire owned scratch database", "users": []string{"owner", "member", "admin", "disabled", "foreign", "extra", "invited"}, "connectors": []string{"connector", "foreign", "mine"}, "datasets": []string{"kb", "unbound", "foreign"}})
 	if err = setup.AutoMigrate(tables...); err != nil {
 		t.Fatal(err)
 	}
@@ -143,13 +143,16 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, id := range []string{"owner", "member", "admin", "disabled", "foreign"} {
+	for _, id := range []string{"owner", "member", "admin", "disabled", "foreign", "extra", "invited"} {
 		must(&entity.User{ID: id, Email: id + "@example.invalid", Nickname: id, Status: &active, Password: &hash, IsActive: true, IsAuthenticated: true})
-		must(&entity.Tenant{ID: id})
+		must(&entity.Tenant{ID: id, Status: &active})
 	}
-	for _, r := range []struct{ id, role, status string }{{"member", "normal", active}, {"admin", "admin", active}, {"disabled", "normal", inactive}} {
+	must(&entity.UserTenant{ID: "owner", UserID: "owner", TenantID: "owner", Role: "owner", Status: &active, InvitedBy: "owner"})
+	for _, r := range []struct{ id, role, status string }{{"member", "normal", active}, {"admin", "admin", active}, {"disabled", "normal", inactive}, {"invited", "invite", active}} {
 		must(&entity.UserTenant{ID: r.id, UserID: r.id, TenantID: "owner", Role: r.role, Status: &r.status})
 	}
+	must(&entity.Connector{ID: "mine", TenantID: "member", Name: "mine", Source: "rest-api", InputType: "poll", Status: "5", Config: entity.JSONMap{"token": "private-secret"}})
+	must(&entity.UserTenant{ID: "extra-team", UserID: "member", TenantID: "extra", Role: "normal", Status: &active})
 	for _, id := range []string{"connector", "foreign"} {
 		tenant := "owner"
 		if id == "foreign" {
@@ -205,6 +208,8 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 		hash := sha256.Sum256([]byte(strings.Join(parts, "\n")))
 		return hex.EncodeToString(hash[:])
 	}
+	// Load the catalog before switching to the private key directory.
+	dao.GetModelProviderManager()
 	t.Chdir(private)
 	fixture.Event("reserve-private-key", map[string]any{"path": filepath.Join(private, "configs/private.pem")})
 	if err = os.MkdirAll("configs", 0700); err != nil {
@@ -245,7 +250,15 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 	index := &after7fbEngine{}
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	(&Router{authHandler: handler.NewAuthHandler(), userHandler: handler.NewUserHandler(users), tenantHandler: handler.NewTenantHandler(service.NewTenantService(), users), connectorHandler: handler.NewConnectorHandler(service.NewConnectorService(index), users), systemHandler: handler.NewSystemHandler(service.NewSystemService())}).Setup(app)
+	mcpService := service.NewMCPServiceWithDiscovery(func(_ context.Context, opts utility.FetchOptions) ([]utility.Tool, error) {
+		saved := opts.URL == "https://never-connect.invalid/mcp" && opts.ServerType == "sse" && opts.Headers["Authorization"] == "private-secret" && opts.Variables["token"] == "private-secret"
+		concurrent := opts.URL == "http://never-connect.invalid" && opts.ServerType == "streamable-http"
+		if !saved && !concurrent {
+			return nil, errors.New("unexpected MCP discovery request")
+		}
+		return []utility.Tool{{Name: "sample"}}, nil
+	})
+	(&Router{mcpHandler: handler.NewMCPHandler(mcpService), authHandler: handler.NewAuthHandler(), userHandler: handler.NewUserHandler(users), tenantHandler: handler.NewTenantHandler(service.NewTenantService(), users), connectorHandler: handler.NewConnectorHandler(service.NewConnectorService(index), users), systemHandler: handler.NewSystemHandler(service.NewSystemService())}).Setup(app)
 	fixture.Event("reserve-listener", map[string]any{"address": address})
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
@@ -266,7 +279,13 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 	}()
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 8 * time.Second}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   8 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	trap := &connectorOutboundTrap{}
 	oldTransport := http.DefaultTransport
 	http.DefaultTransport = trap
@@ -326,7 +345,7 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 			}
 		})
 	}
-	connectorPath := "/api/v1/connectors/"
+	connectorPath := "/api/v1/connectors"
 	run("unauth-create", "", "POST", connectorPath, `{"name":"x","source":"rest-api","config":{}}`, false, nil)
 	for i, body := range []string{`{}`, `{"name":"x","source":"rest-api","config":null}`, `{"name":"x","source":"rest-api","config":{},"refresh_freq":-1}`, `{"name":"x","source":"rest-api","config":{},"tenant_id":"foreign"}`, `{"name":"x","source":"rest-api","config":{},"refresh_freq":1.5}`} {
 		run(fmt.Sprint("invalid-create-", i), "owner", "POST", connectorPath, body, false, nil)
@@ -338,16 +357,42 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 		}
 	})
 
-	run("list-owned-and-joined", "member", "GET", connectorPath, "", true, func(result map[string]any) {
-		rows := result["data"].([]any)
-		if len(rows) != 2 {
-			t.Fatal(rows)
-		}
-	})
+	for _, path := range []string{connectorPath, "/v1/connector/list"} {
+		run("list-owned-member"+path, "member", "GET", path+"?tenant_id=owner", "", true, func(result map[string]any) {
+			rows := result["data"].([]any)
+			if len(rows) != 1 {
+				t.Error("joined connectors leaked into the personal list", rows)
+				return
+			}
+			row := rows[0].(map[string]any)
+			if len(row) != 4 || row["id"] != "mine" || row["name"] != "mine" || row["source"] != "rest-api" || row["status"] != "5" {
+				t.Error(row)
+			}
+		})
+		run("list-invited"+path, "invited", "GET", path, "", true, func(result map[string]any) {
+			if rows := result["data"].([]any); len(rows) != 0 {
+				t.Error(rows)
+			}
+		})
+		run("list-owner"+path, "owner", "GET", path, "", true, func(result map[string]any) {
+			rows := result["data"].([]any)
+			if len(rows) != 2 {
+				t.Error(rows)
+			}
+			for _, row := range rows {
+				if name := row.(map[string]any)["name"]; name != "connector" && name != "saved" {
+					t.Error(row)
+				}
+			}
+		})
+		run("list-unauthenticated"+path, "", "GET", path, "", false, nil)
+	}
+	run("list-member-detail-still-authorized", "member", "GET", connectorPath+"/connector", "", true, nil)
+	run("list-foreign-detail-denied", "foreign", "GET", connectorPath+"/connector", "", false, nil)
 	run("list-disabled-membership", "disabled", "GET", connectorPath, "", true, func(result map[string]any) {
 		rows := result["data"].([]any)
 		if len(rows) != 0 {
-			t.Fatal(rows)
+			t.Error(rows)
 		}
 	})
 
@@ -382,12 +427,6 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 	run("password-without-old", "owner", "PATCH", settings, `{"nickname":"bad","new_password":"invalid"}`, false, nil)
 	run("password-wrong", "owner", "PATCH", settings, `{"nickname":"bad","password":"`+encrypt("wrong-password")+`","new_password":"`+encrypt("new-password")+`"}`, false, nil)
 	run("password-malformed", "owner", "PATCH", settings, `{"password":"invalid"}`, false, nil)
-	run("password-success", "owner", "PATCH", settings, `{"password":"`+encrypt("old-password")+`","new_password":"`+encrypt("new-password")+`"}`, true, func(_ map[string]any) {
-		var stored string
-		if err := readback.QueryRow("SELECT password FROM t_ai_users WHERE id='owner'").Scan(&stored); err != nil || !common.VerifyPassword("new-password", stored) {
-			t.Fatal("password readback", err)
-		}
-	})
 	for i, body := range []string{`{"email":"other@example.invalid"}`, `{"nickname":null}`, `{"nickname":"a","nickname":"b"}`} {
 		run(fmt.Sprint("settings-invalid-", i), "owner", "PATCH", settings, body, false, nil)
 	}
@@ -443,28 +482,28 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 		j.Event("independent-SQL-readback", map[string]any{"count": count, "successes": successes.Load()})
 	})
 	for _, actor := range []string{"foreign", "disabled"} {
-		run("logs-denied-"+actor, actor, "GET", connectorPath+"connector/logs", "", false, nil)
-		run("delete-denied-"+actor, actor, "DELETE", connectorPath+"connector", "", false, nil)
-		run("rebuild-denied-"+actor, actor, "POST", connectorPath+"connector/rebuild", `{"kb_id":"kb"}`, false, nil)
+		run("logs-denied-"+actor, actor, "GET", connectorPath+"/connector/logs", "", false, nil)
+		run("delete-denied-"+actor, actor, "DELETE", connectorPath+"/connector", "", false, nil)
+		run("rebuild-denied-"+actor, actor, "POST", connectorPath+"/connector/rebuild", `{"kb_id":"kb"}`, false, nil)
 	}
 	for i, query := range []string{"page_size=101", "page_size=0", "page=-1", "page=1&page=2", "page_size=", "page_size=1.5", "page_size=%20", "page=%09"} {
-		run(fmt.Sprint("logs-pagination-", i), "owner", "GET", connectorPath+"connector/logs?"+query, "", false, nil)
+		run(fmt.Sprint("logs-pagination-", i), "owner", "GET", connectorPath+"/connector/logs?"+query, "", false, nil)
 	}
-	run("logs-private-hidden-member", "member", "GET", connectorPath+"connector/logs?page_size=100", "", true, func(result map[string]any) {
+	run("logs-private-hidden-member", "member", "GET", connectorPath+"/connector/logs?page_size=100", "", true, func(result map[string]any) {
 		data := result["data"].(map[string]any)
 		if data["total"] != float64(0) || len(data["logs"].([]any)) != 0 {
 			t.Fatal(data)
 		}
 	})
-	run("logs-owner", "owner", "GET", connectorPath+"connector/logs?page_size=100", "", true, func(result map[string]any) {
+	run("logs-owner", "owner", "GET", connectorPath+"/connector/logs?page_size=100", "", true, func(result map[string]any) {
 		data := result["data"].(map[string]any)
 		if data["total"] != float64(1) {
 			t.Fatal(data)
 		}
 	})
-	run("rebuild-private-dataset-member", "member", "POST", connectorPath+"connector/rebuild", `{"kb_id":"kb"}`, false, nil)
+	run("rebuild-private-dataset-member", "member", "POST", connectorPath+"/connector/rebuild", `{"kb_id":"kb"}`, false, nil)
 	for _, kb := range []string{"foreign", "unbound"} {
-		run("rebuild-binding-"+kb, "owner", "POST", connectorPath+"connector/rebuild", `{"kb_id":"`+kb+`"}`, false, nil)
+		run("rebuild-binding-"+kb, "owner", "POST", connectorPath+"/connector/rebuild", `{"kb_id":"`+kb+`"}`, false, nil)
 	}
 	t.Run("rebuild-index-failure", func(t *testing.T) {
 		j := testsupport.NewCase(t)
@@ -472,14 +511,14 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 		index.fail.Store(true)
 		defer index.fail.Store(false)
 		before := snapshot(t)
-		_, result := request(t, "owner", "POST", connectorPath+"connector/rebuild", `{"kb_id":"kb"}`)
+		_, result := request(t, "owner", "POST", connectorPath+"/connector/rebuild", `{"kb_id":"kb"}`)
 		after := snapshot(t)
 		if result["code"] == float64(0) || before != after {
 			t.Fatal(result, "SQL changed on index failure")
 		}
 		j.Event("independent-SQL-readback", map[string]any{"before": before, "after": after})
 	})
-	run("rebuild-success", "owner", "POST", connectorPath+"connector/rebuild", `{"kb_id":"kb"}`, true, func(_ map[string]any) {
+	run("rebuild-success", "owner", "POST", connectorPath+"/connector/rebuild", `{"kb_id":"kb"}`, true, func(_ map[string]any) {
 		var docs, logs int
 		readback.QueryRow("SELECT count(*) FROM t_ai_documents WHERE id='doc'").Scan(&docs)
 		readback.QueryRow("SELECT count(*) FROM t_ai_sync_logs WHERE connector_id='connector' AND status='5' AND from_beginning='1'").Scan(&logs)
@@ -514,14 +553,14 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 		}
 		defer setup.Callback().Delete().Remove("after7fb-delete-fault")
 		before := snapshot(t)
-		_, result := request(t, "owner", "DELETE", connectorPath+"connector", "")
+		_, result := request(t, "owner", "DELETE", connectorPath+"/connector", "")
 		after := snapshot(t)
 		if result["code"] == float64(0) || before != after {
 			t.Fatal(result, "partial SQL mutation")
 		}
 		j.Event("independent-SQL-readback", map[string]any{"before": before, "after": after})
 	})
-	run("delete-success", "owner", "DELETE", connectorPath+"connector", "", true, func(_ map[string]any) {
+	run("delete-success", "owner", "DELETE", connectorPath+"/connector", "", true, func(_ map[string]any) {
 		var count int
 		readback.QueryRow("SELECT count(*) FROM t_ai_connector2kb WHERE connector_id='connector'").Scan(&count)
 		if count != 0 {
@@ -530,6 +569,18 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 		readback.QueryRow("SELECT count(*) FROM t_ai_sync_logs WHERE connector_id='connector' AND status='5'").Scan(&count)
 		if count != 0 {
 			t.Fatal("scheduled logs remain")
+		}
+	})
+	// Changing the password revokes this login. Finish all authenticated requests first.
+	run("password-success", "owner", "PATCH", settings, `{"password":"`+encrypt("old-password")+`","new_password":"`+encrypt("new-password")+`"}`, true, func(_ map[string]any) {
+		var stored string
+		if err := readback.QueryRow("SELECT password FROM t_ai_users WHERE id='owner'").Scan(&stored); err != nil || !common.VerifyPassword("new-password", stored) {
+			t.Fatal("password readback", err)
+		}
+	})
+	run("password-revokes-owner", "owner", "GET", connectorPath, "", false, func(result map[string]any) {
+		if result["code"] != float64(http.StatusUnauthorized) {
+			t.Fatal("expected the previous login to be invalidated", result["code"])
 		}
 	})
 	t.Run("health-partial", func(t *testing.T) {

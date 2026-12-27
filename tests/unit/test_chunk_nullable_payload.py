@@ -16,8 +16,21 @@ def test_nullable_chunk_payload_preserves_defaults_and_disabled_zero(client: Any
 
     payload = module._chunk_payload("chunk", row)
 
-    assert payload == module.Chunk(id="chunk", document_id="doc", available=expected).model_dump()
+    assert payload == module.Chunk(id="chunk", dataset_id="kb", document_id="doc", available=expected).model_dump()
     assert module._chunk_payload("chunk", {}) == module.Chunk(id="chunk").model_dump()
+
+
+@pytest.mark.parametrize("source", [{"kb_id": "kb"}, {"kb_id": ["kb"]}, {"dataset_id": "kb"}, {"dataset_id": ["kb"]}])
+def test_chunk_identity_stays_scoped_to_one_dataset(client: Any, source: dict[str, Any]) -> None:
+    module = sys.modules["api.apps.restful_apis.chunk"]
+    row = {**source, "doc_id": "doc", "id": "chunk"}
+    assert module._chunk_in_scope(row, "kb", "doc", "chunk")
+    assert module._chunk_payload("chunk", row)["dataset_id"] == "kb"
+    assert not module._chunk_in_scope(row, "other", "doc", "chunk")
+    mixed = {**row, "kb_id": ["kb", "other"]}
+    assert not module._chunk_in_scope(mixed, "kb", "doc", "chunk")
+    with pytest.raises(ValidationError):
+        module._chunk_payload("chunk", mixed)
 
 
 def test_non_null_malformed_chunk_fields_still_fail_validation(client: Any) -> None:

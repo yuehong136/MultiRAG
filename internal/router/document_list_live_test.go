@@ -1,6 +1,8 @@
 package router
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -27,7 +29,6 @@ import (
 	"multirag/internal/handler"
 	"multirag/internal/server"
 	"multirag/internal/server/local"
-	"multirag/internal/service"
 )
 
 func TestDocumentListHTTPCLIAndSQL(t *testing.T) {
@@ -42,7 +43,7 @@ func TestDocumentListHTTPCLIAndSQL(t *testing.T) {
 	if err != nil || !strings.HasPrefix(strings.TrimPrefix(address.Path, "/"), "multirag_after9d_b_docs_") {
 		t.Fatal("unowned database")
 	}
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(t.TempDir(), "docs.yaml")
@@ -156,7 +157,7 @@ func TestDocumentListHTTPCLIAndSQL(t *testing.T) {
 	}
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
-	(&Router{authHandler: handler.NewAuthHandler(), documentHandler: handler.NewDocumentHandler(service.NewDocumentService())}).Setup(app)
+	(&Router{authHandler: handler.NewAuthHandler(), documentHandler: handler.NewDocumentHandler(docsvc.NewDocumentService())}).Setup(app)
 	httpServer := httptest.NewServer(app)
 	defer httpServer.Close()
 	request := func(id, query, actor string) map[string]any {

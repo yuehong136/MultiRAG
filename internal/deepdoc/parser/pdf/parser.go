@@ -163,7 +163,10 @@ func (p *Parser) processPage(ctx context.Context, engine pdf.PDFEngine, pg int,
 	medianH := util.MedianCharHeight(chars)
 	medianW := util.MedianCharWidth(chars)
 	isEnglish := util.DetectEnglishPage(chars, p.SampleChars)
-	isScanNoise := util.IsScanNoise(util.FullTextFromChars(map[int][]pdf.TextChar{pg: chars}))
+	pageText := util.FullTextFromChars(map[int][]pdf.TextChar{pg: chars})
+	// Short words can trip the scan heuristic before IsGarbledPage runs.
+	// Keep unsupported scripts unless the extractor emitted placeholder glyphs.
+	isScanNoise := util.IsScanNoise(pageText) && (util.PdfOxideUnmappedGarbled(pageText) || util.OcrCanRepresent(pageText))
 
 	if err := ctx.Err(); err != nil {
 		return pageResult{
@@ -474,9 +477,8 @@ func (p *Parser) buildLayout(ctx context.Context,
 	boxes = lyt.TextMerge(boxes, medianHeights)
 	result.Metrics.BoxesTextMerge = len(boxes)
 
-	// FinalReadingOrderMerge sorts page → column (ColID) → top → x0, which
-	// is the correct multi-column reading order. NaiveVerticalMerge preserves
-	// this column-major order (it buckets by ColID before merging).
+	// Preserve column-major content order while NaiveVerticalMerge promotes a
+	// page-leading title isolated in its own column.
 	boxes = lyt.FinalReadingOrderMerge(boxes)
 
 	boxes = lyt.NaiveVerticalMerge(boxes, medianHeights, medianWidths, pageEnglish)

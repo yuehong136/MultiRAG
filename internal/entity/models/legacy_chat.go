@@ -6,24 +6,133 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"multirag/internal/common"
 )
+
+// Only explicitly supplied sampling controls are shared between providers.
+func boundChatBody(modelName string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {
+	if modelName == "" {
+		return nil, fmt.Errorf("model name is required")
+	}
+	if err := ValidateMessages(messages); err != nil {
+		return nil, err
+	}
+	body := map[string]interface{}{
+		"model":    modelName,
+		"messages": messages,
+		"stream":   stream,
+	}
+	if config == nil {
+		return body, nil
+	}
+	if config.MaxTokens != nil {
+		body["max_tokens"] = *config.MaxTokens
+	}
+	if config.Temperature != nil {
+		body["temperature"] = *config.Temperature
+	}
+	if config.TopP != nil {
+		body["top_p"] = *config.TopP
+	}
+	if config.DoSample != nil {
+		body["do_sample"] = *config.DoSample
+	}
+	if config.Stop != nil {
+		body["stop"] = *config.Stop
+	}
+	addBoundChatTools(body, config, stream)
+	return body, nil
+}
+
+func thinkingChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {
+	body, err := boundChatBody(name, messages, config, stream)
+	if err != nil {
+		return nil, err
+	}
+	if config != nil && config.Thinking != nil {
+		mode := "disabled"
+		if *config.Thinking {
+			mode = "enabled"
+		}
+		body["thinking"] = map[string]string{"type": mode}
+	}
+	return body, nil
+}
+
+// Decoder state is local to one HTTP response. Providers that stream tool IDs
+// in fragments opt in without weakening the single-ID check on other drivers.
+type legacyChatDecoder struct {
+	fragmentedIDs bool
+	boundTools    map[string]bool
+	strictUsage   bool
+	requestID     string
+	beforeDone    func(hasCalls bool) error
+}
+
+func (d *legacyChatDecoder) usage(raw, id json.RawMessage) (*TokenUsage, error) {
+	if !d.strictUsage {
+		return extractUsageFromMap(raw), nil
+	}
+	var requestID string
+	if len(id) > 0 && json.Unmarshal(id, &requestID) != nil {
+		return nil, fmt.Errorf("invalid model request ID")
+	}
+	if requestID != "" {
+		d.requestID = requestID
+	}
+	var usage *replyUsage
+	if len(raw) > 0 && json.Unmarshal(raw, &usage) != nil {
+		return nil, fmt.Errorf("invalid token usage")
+	}
+	return usage.counts()
+}
+
+// Plain sampling options may be reused by concurrent callers. Only a tool
+// binding or an explicit result receiver opts into request-local writeback.
+func resetToolStream(config *ChatConfig, usage *common.ModelUsage) *ChatConfig {
+	(*TokenUsage)(nil).report(usage)
+	if config == nil || (config.Tools == nil && config.ToolCallsResult == nil && !config.collectUsage && config.UsageResult == nil) {
+		return nil
+	}
+	config.UsageResult = nil
+	if config.ToolCallsResult != nil {
+		*config.ToolCallsResult = nil
+	}
+	return config
+}
 
 // The legacy provider payload builders keep their own thinking options, while
 // their responses share one bounded, typed OpenAI text contract.
 func decodeLegacyChatResponse(reader io.Reader) (*ChatResponse, error) {
+	return decodeLegacyChatWithTools(reader, false)
+}
+
+func decodeLegacyChatWithTools(reader io.Reader, allowTools bool) (*ChatResponse, error) {
+	return new(legacyChatDecoder).decode(reader, allowTools)
+}
+
+func (d *legacyChatDecoder) decode(reader io.Reader, allowTools bool) (*ChatResponse, error) {
 	var response struct {
+		minimaxStatus
 		Choices []*struct {
 			FinishReason *string `json:"finish_reason"`
 			Message      *struct {
-				Content   *string `json:"content"`
-				Reasoning *string `json:"reasoning_content"`
+				ToolCalls []map[string]any `json:"tool_calls"`
+				Content   *string          `json:"content"`
+				Reasoning *string          `json:"reasoning_content"`
 			} `json:"message"`
 		} `json:"choices"`
-		Error json.RawMessage `json:"error"`
-		Code  json.RawMessage `json:"code"`
+		Usage     json.RawMessage `json:"usage"`
+		RequestID json.RawMessage `json:"request_id"`
+		Error     json.RawMessage `json:"error"`
+		Code      json.RawMessage `json:"code"`
 	}
 	if err := decodeBoundedModelJSON(reader, &response); err != nil {
 		return nil, fmt.Errorf("invalid model chat response")
+	}
+	if err := response.minimaxStatus.err(); err != nil {
+		return nil, err
 	}
 	if modelResponseHasError(response.Error) {
 		return nil, fmt.Errorf("provider returned a chat error")
@@ -35,6 +144,18 @@ func decodeLegacyChatResponse(reader io.Reader) (*ChatResponse, error) {
 		return nil, fmt.Errorf("model chat response has no choices")
 	}
 	for _, choice := range response.Choices {
+		if choice != nil && choice.Message != nil && len(choice.Message.ToolCalls) > 0 {
+			if !allowTools || choice.FinishReason != nil && *choice.FinishReason != "tool_calls" && *choice.FinishReason != "stop" {
+				return nil, fmt.Errorf("unexpected tool call response")
+			}
+			if _, err := toolCallsFromInternal(choice.Message.ToolCalls); err != nil {
+				return nil, err
+			}
+			if choice.Message.Content == nil {
+				choice.Message.Content = new(string)
+			}
+			continue
+		}
 		if choice == nil || choice.Message == nil || choice.Message.Content == nil || strings.TrimSpace(*choice.Message.Content) == "" {
 			return nil, fmt.Errorf("model chat response has no text answer")
 		}
@@ -42,8 +163,12 @@ func decodeLegacyChatResponse(reader io.Reader) (*ChatResponse, error) {
 			return nil, err
 		}
 	}
+	counts, err := d.usage(response.Usage, response.RequestID)
+	if err != nil {
+		return nil, err
+	}
 	message := response.Choices[0].Message
-	return &ChatResponse{Answer: message.Content, ReasoningContent: message.Reasoning}, nil
+	return &ChatResponse{Answer: message.Content, ReasoningContent: message.Reasoning, ToolCalls: message.ToolCalls, Usage: counts}, nil
 }
 
 func modelResponseHasError(raw json.RawMessage) bool {
@@ -53,22 +178,139 @@ func modelResponseHasError(raw json.RawMessage) bool {
 // readLegacyChatStream requires complete SSE frames and validates every event
 // before delivering its content. A provider terminal, a visible text answer and
 // successful sender calls are all required before forwarding [DONE].
-func readLegacyChatStream(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error) error {
+func readLegacyChatStream(reader io.Reader, api *APIConfig, requireDone bool, config *ChatConfig, usage *common.ModelUsage, sender func(*string, *string) error) error {
+	var results *ChatConfig
+	if config != nil && config.collectUsage {
+		results = &ChatConfig{}
+	}
+	err := readLegacyChatWithTools(reader, api, requireDone, sender, results, usage)
+	if results != nil {
+		config.UsageResult = results.UsageResult
+	}
+	return err
+}
+
+func readLegacyChatWithTools(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error, config *ChatConfig, modelUsage *common.ModelUsage) error {
+	return new(legacyChatDecoder).stream(reader, api, requireDone, sender, config, modelUsage)
+}
+
+// readIndexedToolStream accepts identity fragments only while their function
+// names are still incomplete. Other providers keep their own ID contracts.
+func readIndexedToolStream(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error, config *ChatConfig, usage *common.ModelUsage) error {
+	var decoder legacyChatDecoder
+	if config != nil && config.Tools != nil {
+		decoder.boundTools = boundToolNames(config.Tools)
+	}
+	return decoder.stream(reader, api, requireDone, sender, config, usage)
+}
+
+// IDs have no standard delimiter. Once a name identifies a bound tool,
+// another ID for the same index is a conflict, not a continuation.
+func (d *legacyChatDecoder) continuesName(current, part string) bool {
+	if d.boundTools[current] {
+		return false
+	}
+	prefix := current + part
+	for name := range d.boundTools {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *legacyChatDecoder) appendToolDelta(current *openAIToolDelta, part openAIToolDelta) error {
+	if part.Type != "" && part.Type != "function" {
+		return fmt.Errorf("unsupported streamed tool call type")
+	}
+	name := part.Function.Name
+	if d.boundTools != nil {
+		if current.Function.Name == name && d.boundTools[name] {
+			name = ""
+		}
+		if current.ID == part.ID {
+			part.ID = ""
+		}
+		changingID := part.ID != "" && current.ID != ""
+		changingName := name != "" && current.Function.Name != ""
+		if (changingID || changingName) && !d.continuesName(current.Function.Name, name) {
+			return fmt.Errorf("conflicting streamed tool identity")
+		}
+	} else if !d.fragmentedIDs && current.ID != "" && part.ID != "" {
+		if current.ID != part.ID {
+			return fmt.Errorf("conflicting streamed tool call ID")
+		}
+		part.ID = ""
+	}
+	current.ID += part.ID
+	current.Function.Name += name
+	current.Function.Arguments += part.Function.Arguments
+	return nil
+}
+
+func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone bool, sender func(*string, *string) error, config *ChatConfig, modelUsage *common.ModelUsage) error {
+	var counts *TokenUsage
+	counts.report(modelUsage)
+	if config != nil {
+		config.UsageResult = nil
+	}
 	if sender == nil {
 		return fmt.Errorf("model stream sender is required")
 	}
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	receivedAnswer, finished := false, false
+	var toolChoice int
+	var calls map[int]*openAIToolDelta
+	if config != nil && config.Tools != nil {
+		calls = make(map[int]*openAIToolDelta)
+	}
+	toolFinish := false
 	complete := func() error {
 		if err := requestContext(api).Err(); err != nil {
 			return err
 		}
-		if !receivedAnswer {
+		if toolFinish && len(calls) == 0 {
+			return fmt.Errorf("missing streamed tool calls")
+		}
+		var result []map[string]any
+		if len(calls) > 0 {
+			result = make([]map[string]any, 0, len(calls))
+			for i := 0; i < len(calls); i++ {
+				call := calls[i]
+				if call == nil {
+					return fmt.Errorf("missing streamed tool call index")
+				}
+				if d.boundTools != nil && !d.boundTools[call.Function.Name] {
+					return fmt.Errorf("incomplete or unbound streamed tool name")
+				}
+				result = append(result, map[string]any{"id": call.ID, "type": "function", "function": map[string]any{"name": call.Function.Name, "arguments": call.Function.Arguments}})
+			}
+			if _, err := toolCallsFromInternal(result); err != nil {
+				return err
+			}
+		} else if !receivedAnswer {
 			return fmt.Errorf("model stream returned no text answer")
 		}
-		done := "[DONE]"
-		return sender(&done, nil)
+		if d.beforeDone != nil {
+			if err := d.beforeDone(len(result) > 0); err != nil {
+				return err
+			}
+		}
+		if err := requestContext(api).Err(); err != nil {
+			return err
+		}
+		if err := finishUsageStream(config, counts, modelUsage, sender); err != nil {
+			return err
+		}
+		if len(result) > 0 {
+			if config.ToolCallsResult == nil {
+				config.ToolCallsResult = &result
+			} else {
+				*config.ToolCallsResult = result
+			}
+		}
+		return nil
 	}
 	for {
 		if err := requestContext(api).Err(); err != nil {
@@ -94,19 +336,29 @@ func readLegacyChatStream(reader io.Reader, api *APIConfig, requireDone bool, se
 			return complete()
 		}
 		var event struct {
-			Choices *[]*openAIStreamChoice `json:"choices"`
-			Error   json.RawMessage        `json:"error"`
-			Usage   json.RawMessage        `json:"usage"`
-			Code    json.RawMessage        `json:"code"`
+			minimaxStatus
+			Choices   *[]*openAIStreamChoice `json:"choices"`
+			Error     json.RawMessage        `json:"error"`
+			Usage     json.RawMessage        `json:"usage"`
+			RequestID json.RawMessage        `json:"request_id"`
+			Code      json.RawMessage        `json:"code"`
 		}
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
 			return fmt.Errorf("invalid model stream event")
+		}
+		if err := event.minimaxStatus.err(); err != nil {
+			return err
 		}
 		if modelResponseHasError(event.Error) {
 			return fmt.Errorf("provider returned a stream error")
 		}
 		if err := validateModelResponseCode(event.Code); err != nil {
 			return err
+		}
+		if usage, err := d.usage(event.Usage, event.RequestID); err != nil {
+			return err
+		} else if usage != nil {
+			counts = usage
 		}
 		if event.Choices == nil {
 			return fmt.Errorf("model stream event is missing choices")
@@ -123,8 +375,12 @@ func readLegacyChatStream(reader io.Reader, api *APIConfig, requireDone bool, se
 			if choice == nil {
 				return fmt.Errorf("invalid model stream choice")
 			}
-			if err := validateStrictChatFinish(choice.FinishReason); err != nil {
+			if calls != nil && choice.FinishReason != nil && *choice.FinishReason == "tool_calls" {
+				toolFinish = true
+			} else if err := validateStrictChatFinish(choice.FinishReason); err != nil {
 				return err
+			} else if choice.FinishReason != nil && *choice.FinishReason == "length" && (len(calls) > 0 || choice.Delta != nil && len(choice.Delta.ToolCalls) > 0) {
+				return fmt.Errorf("truncated tool call")
 			}
 			if choice.Delta == nil && (choice.FinishReason == nil || *choice.FinishReason == "") {
 				return fmt.Errorf("invalid model stream delta")
@@ -144,6 +400,24 @@ func readLegacyChatStream(reader io.Reader, api *APIConfig, requireDone bool, se
 		choice := (*event.Choices)[0]
 		if choice.Delta != nil {
 			delta := choice.Delta
+			for _, fragment := range delta.ToolCalls {
+				if calls == nil || finished || fragment.Index == nil || *fragment.Index < 0 || *fragment.Index >= 128 {
+					return fmt.Errorf("unexpected tool call fragment")
+				}
+				if len(calls) > 0 && toolChoice != choice.Index {
+					return fmt.Errorf("conflicting streamed tool choice")
+				}
+				toolChoice = choice.Index
+				index := *fragment.Index
+				current := calls[index]
+				if current == nil {
+					current = &openAIToolDelta{}
+					calls[index] = current
+				}
+				if err := d.appendToolDelta(current, fragment); err != nil {
+					return err
+				}
+			}
 			if delta.Reasoning != nil && *delta.Reasoning != "" {
 				if err := sender(nil, delta.Reasoning); err != nil {
 					return err
@@ -167,4 +441,38 @@ func readLegacyChatStream(reader io.Reader, api *APIConfig, requireDone bool, se
 		}
 		finished = finished || choice.FinishReason != nil && *choice.FinishReason != ""
 	}
+}
+
+// addBoundChatTools leaves the normal provider sampling defaults intact.
+func addBoundChatTools(body map[string]any, config *ChatConfig, stream bool) {
+	if config == nil || config.Tools == nil {
+		return
+	}
+	body["tools"] = config.Tools
+	choice := "auto"
+	if config.ToolChoice != nil {
+		choice = *config.ToolChoice
+	}
+	body["tool_choice"] = choice
+	if stream {
+		config.UsageResult = nil
+		if config.ToolCallsResult != nil {
+			*config.ToolCallsResult = nil
+		}
+	}
+}
+
+func decodeBoundToolResponse(reader io.Reader, api *APIConfig) (*ChatResponse, error) {
+	response, err := decodeLegacyChatWithTools(reader, true)
+	if ctxErr := requestContext(api).Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	if response.ReasoningContent != nil {
+		reason := strings.TrimPrefix(*response.ReasoningContent, "\n")
+		response.ReasoningContent = &reason
+	}
+	return response, nil
 }

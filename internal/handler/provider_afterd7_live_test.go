@@ -52,7 +52,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 		projectRoot = "."
 	}
 	t.Chdir(projectRoot)
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {
@@ -118,7 +118,7 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 	app := gin.New()
 	app.Use(gin.Recovery())
 	svc := service.NewModelProviderService()
-	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil, nil, nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil, nil, nil)
 	routes.Setup(app)
 	api := httptest.NewServer(app)
 	t.Cleanup(func() { afterD7CloseListener(t, api) })

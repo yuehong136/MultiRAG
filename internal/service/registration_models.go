@@ -85,6 +85,7 @@ func InitializeAdminTenantModels(tx *gorm.DB, tenant *entity.Tenant, models serv
 // All rows and default references participate in the registration transaction.
 func InitializeTenantModels(tx *gorm.DB, tenant *entity.Tenant, models server.DefaultModelsConfig) error {
 	providers := map[string]string{}
+	var tts, ocr string
 	entries := []struct {
 		typ       string
 		config    server.ModelConfig
@@ -96,13 +97,11 @@ func InitializeTenantModels(tx *gorm.DB, tenant *entity.Tenant, models server.De
 		{"rerank", models.RerankModel, &tenant.RerankID, &tenant.TenantRerankID},
 		{"asr", models.ASRModel, &tenant.ASRID, &tenant.TenantASRID},
 		{"image2text", models.Image2TextModel, &tenant.Img2TxtID, &tenant.TenantImg2TxtID},
-		{"tts", models.TTSModel, &tenant.TTSID, &tenant.TenantTTSID},
-		{"ocr", models.OCRModel, &tenant.OCRID, &tenant.TenantOCRID},
+		{"tts", models.TTSModel, &tts, &tenant.TenantTTSID},
+		{"ocr", models.OCRModel, &ocr, &tenant.TenantOCRID},
 	}
 	for _, entry := range entries {
 		cfg := entry.config
-		*entry.target = ""
-		*entry.reference = nil
 		if cfg.Name == "" && cfg.Factory == "" {
 			continue
 		}
@@ -146,7 +145,7 @@ func InitializeTenantModels(tx *gorm.DB, tenant *entity.Tenant, models server.De
 			}
 			providers[cfg.Factory] = providerID
 		}
-		extra, err := encodeProviderInstanceExtra("default", cfg.BaseURL)
+		extra, err := EncodeProviderInstanceExtra("default", cfg.BaseURL)
 		if err != nil {
 			return err
 		}
@@ -167,6 +166,14 @@ func InitializeTenantModels(tx *gorm.DB, tenant *entity.Tenant, models server.De
 		}
 
 		*entry.target = cfg.Name + "@" + instance.InstanceName + "@" + cfg.Factory
+	}
+	// An absent optional selector remains SQL NULL, not a placeholder or
+	// a pointer to an empty string. Older empty selectors are still readable.
+	if tts != "" {
+		tenant.TTSID = &tts
+	}
+	if ocr != "" {
+		tenant.OCRID = &ocr
 	}
 	return tx.Model(tenant).Select("llm_id", "embd_id", "rerank_id", "asr_id", "img2txt_id", "tts_id", "ocr_id", "tenant_llm_id", "tenant_embd_id", "tenant_rerank_id", "tenant_asr_id", "tenant_img2txt_id", "tenant_tts_id", "tenant_ocr_id").Updates(tenant).Error
 }

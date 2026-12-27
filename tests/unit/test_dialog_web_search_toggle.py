@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from functools import partial
@@ -13,7 +14,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-import core.advanced_rag.tree_structured_query_decomposition_retrieval as deep_research_module
+import core.advanced_rag.agentic_rag as deep_research_module
 from api.db.db_models import Dialog
 from api.db.services import dialog_service
 from api.db.services.llm_service import LLMBundle
@@ -24,7 +25,7 @@ class _GenerationReached(RuntimeError):
 
 
 class _ReasonerConstructed(RuntimeError):
-    """Stop a chat pipeline after recording the DeepResearcher contract."""
+    """Stop a chat pipeline after recording the RAGTools contract."""
 
 
 class _DeepResearchBundle(LLMBundle):
@@ -139,6 +140,7 @@ def dialog_pipeline_stubs(monkeypatch: pytest.MonkeyPatch) -> _PipelineProbe:
         classmethod(fake_langfuse_keys),
     )
     monkeypatch.setattr(dialog_service, "get_models", fake_get_models)
+    monkeypatch.setattr(dialog_service, "_research_sources", lambda _db, dialog, _depth: {key: (dialog.tenant_id, []) for key in dialog.kb_ids})
     monkeypatch.setattr(
         dialog_service.KnowledgebaseService,
         "get_field_map",
@@ -269,7 +271,7 @@ async def test_deep_researcher_web_retrieval_requires_capability(
         }
 
     monkeypatch.setattr(deep_research_module, "Tavily", TavilySpy)
-    reasoner = deep_research_module.TreeStructuredQueryDecompositionRetrieval(
+    reasoner = deep_research_module.RAGTools(
         _DeepResearchBundle(),
         {"tavily_api_key": api_key},
         partial(retrieve_from_kb),
@@ -303,7 +305,7 @@ async def test_deep_researcher_defaults_web_retrieval_off(
             return {"chunks": [], "doc_aggs": []}
 
     monkeypatch.setattr(deep_research_module, "Tavily", TavilySpy)
-    reasoner = deep_research_module.TreeStructuredQueryDecompositionRetrieval(
+    reasoner = deep_research_module.RAGTools(
         _DeepResearchBundle(),
         {"tavily_api_key": "tavily-key"},
     )
@@ -314,7 +316,7 @@ async def test_deep_researcher_defaults_web_retrieval_off(
 
 
 async def test_deep_researcher_accumulates_retrieval_totals() -> None:
-    reasoner = deep_research_module.TreeStructuredQueryDecompositionRetrieval(
+    reasoner = deep_research_module.RAGTools(
         _DeepResearchBundle(),
         {},
     )
@@ -329,7 +331,7 @@ async def test_deep_researcher_accumulates_retrieval_totals() -> None:
         "doc_aggs": [{"doc_id": "new-doc"}],
     }
 
-    await reasoner._async_update_chunk_info(chunk_info, new_info)
+    reasoner.merge(chunk_info, new_info)
 
     assert chunk_info["total"] == 5
     assert [chunk["chunk_id"] for chunk in chunk_info["chunks"]] == ["existing", "new"]
@@ -339,7 +341,7 @@ async def test_deep_researcher_accumulates_retrieval_totals() -> None:
 async def test_deep_researcher_always_emits_end_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    reasoner = deep_research_module.TreeStructuredQueryDecompositionRetrieval(
+    reasoner = deep_research_module.RAGTools(
         _DeepResearchBundle(),
         {},
     )
@@ -367,7 +369,7 @@ async def test_deep_researcher_always_emits_end_marker(
 async def test_deep_research_event_bridge_emits_one_ordered_stream(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    reasoner = deep_research_module.TreeStructuredQueryDecompositionRetrieval(
+    reasoner = deep_research_module.RAGTools(
         _DeepResearchBundle(),
         {},
     )
@@ -406,7 +408,7 @@ async def test_deep_research_event_bridge_emits_one_ordered_stream(
 async def test_deep_research_event_bridge_propagates_failure_after_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    reasoner = deep_research_module.TreeStructuredQueryDecompositionRetrieval(
+    reasoner = deep_research_module.RAGTools(
         _DeepResearchBundle(),
         {},
     )
@@ -444,7 +446,7 @@ async def test_deep_research_event_bridge_propagates_failure_after_end(
 async def test_deep_research_event_bridge_cancels_on_early_close(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    reasoner = deep_research_module.TreeStructuredQueryDecompositionRetrieval(
+    reasoner = deep_research_module.RAGTools(
         _DeepResearchBundle(),
         {},
     )
@@ -481,7 +483,7 @@ async def test_deep_research_event_bridge_cancels_on_early_close(
 def test_sync_event_bridge_cancels_on_early_close(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    reasoner = deep_research_module.TreeStructuredQueryDecompositionRetrieval(
+    reasoner = deep_research_module.RAGTools(
         _DeepResearchBundle(),
         {},
     )
@@ -528,9 +530,9 @@ def test_chat_without_retrieval_source_continues_to_generation(
     gate_calls = _patch_web_search_decision(monkeypatch, False)
 
     def fail_reasoner(*args: Any, **kwargs: Any) -> NoReturn:
-        raise AssertionError("DeepResearcher should not run without a retrieval source")
+        raise AssertionError("RAGTools should not run without a retrieval source")
 
-    monkeypatch.setattr(dialog_service, "DeepResearcher", fail_reasoner)
+    monkeypatch.setattr(dialog_service, "RAGTools", fail_reasoner)
 
     with pytest.raises(_GenerationReached):
         list(
@@ -567,7 +569,7 @@ def test_sync_chat_reasoning_uses_shared_event_bridge(
         await callback("<END_DEEP_RESEARCH>")
 
     monkeypatch.setattr(
-        deep_research_module.TreeStructuredQueryDecompositionRetrieval,
+        deep_research_module.RAGTools,
         "research",
         fake_research,
     )
@@ -623,9 +625,9 @@ async def test_async_chat_without_retrieval_source_continues_to_generation(
     gate_calls = _patch_web_search_decision(monkeypatch, False)
 
     def fail_reasoner(*args: Any, **kwargs: Any) -> NoReturn:
-        raise AssertionError("DeepResearcher should not run without a retrieval source")
+        raise AssertionError("RAGTools should not run without a retrieval source")
 
-    monkeypatch.setattr(dialog_service, "DeepResearcher", fail_reasoner)
+    monkeypatch.setattr(dialog_service, "RAGTools", fail_reasoner)
 
     with pytest.raises(_GenerationReached):
         async for _answer in dialog_service.async_chat(
@@ -737,7 +739,7 @@ def test_chat_reasoner_receives_explicit_web_search_decision(
         captured["tavily_api_key"] = prompt_config.get("tavily_api_key")
         raise _ReasonerConstructed
 
-    monkeypatch.setattr(dialog_service, "DeepResearcher", build_reasoner)
+    monkeypatch.setattr(dialog_service, "RAGTools", build_reasoner)
 
     with pytest.raises(_ReasonerConstructed):
         list(
@@ -781,7 +783,7 @@ async def test_async_chat_reasoner_receives_explicit_web_search_decision(
         captured["tavily_api_key"] = prompt_config.get("tavily_api_key")
         raise _ReasonerConstructed
 
-    monkeypatch.setattr(dialog_service, "DeepResearcher", build_reasoner)
+    monkeypatch.setattr(dialog_service, "RAGTools", build_reasoner)
 
     with pytest.raises(_ReasonerConstructed):
         async for _answer in dialog_service.async_chat(
@@ -883,6 +885,7 @@ def test_deep_research_uses_retrieval_envelopes(message: str, answer: str) -> No
     }
 
 
+@pytest.mark.parametrize("requested, expected_depth", [(True, 3), (1, 1), (2, 2), (4, 4)])
 @pytest.mark.parametrize("asynchronous", [False, True])
 async def test_deep_research_final_answer_keeps_independent_history(
     monkeypatch: pytest.MonkeyPatch,
@@ -890,6 +893,8 @@ async def test_deep_research_final_answer_keeps_independent_history(
     async_db: AsyncSession,
     dialog_pipeline_stubs: _PipelineProbe,
     asynchronous: bool,
+    requested: int | bool,
+    expected_depth: int,
 ) -> None:
     from api.db.services.conversation_service import structure_answer
 
@@ -901,6 +906,7 @@ async def test_deep_research_final_answer_keeps_independent_history(
         depth: int = 3,
         callback: Any = None,
     ) -> None:
+        assert depth == expected_depth
         await callback("<START_DEEP_RESEARCH>")
         await callback("lookup")
         await callback("<END_DEEP_RESEARCH>")
@@ -911,7 +917,7 @@ async def test_deep_research_final_answer_keeps_independent_history(
     async def async_streamly(self: Any, *args: Any, **kwargs: Any) -> AsyncIterator[str]:
         yield "<think>reason</think>Answer [ID:0]"
 
-    monkeypatch.setattr(deep_research_module.TreeStructuredQueryDecompositionRetrieval, "research", research)
+    monkeypatch.setattr(deep_research_module.RAGTools, "research", research)
     monkeypatch.setattr(_PipelineBundle, "chat_streamly", chat_streamly)
     monkeypatch.setattr(_PipelineBundle, "async_chat_streamly_delta", async_streamly)
     if asynchronous:
@@ -921,7 +927,7 @@ async def test_deep_research_final_answer_keeps_independent_history(
                 dialog_pipeline_stubs.dialog,
                 dialog_pipeline_stubs.messages,
                 async_db,
-                reasoning=True,
+                reasoning=requested,
                 stream=True,
             )
         ]
@@ -933,7 +939,7 @@ async def test_deep_research_final_answer_keeps_independent_history(
                     dialog_pipeline_stubs.dialog,
                     dialog_pipeline_stubs.messages,
                     db,
-                    reasoning=True,
+                    reasoning=requested,
                     stream=True,
                 )
             )
@@ -972,7 +978,7 @@ async def test_nonstreaming_research_does_not_emit_progress(
     async def generate(self: Any, *args: Any, **kwargs: Any) -> str:
         return "<think>reason</think>Answer"
 
-    monkeypatch.setattr(deep_research_module.TreeStructuredQueryDecompositionRetrieval, "research", research)
+    monkeypatch.setattr(deep_research_module.RAGTools, "research", research)
     monkeypatch.setattr(_PipelineBundle, "async_chat", generate)
     events = [
         event
@@ -1099,6 +1105,11 @@ def test_chat_knowledge_answer(db: Session, dialog_pipeline_stubs: _PipelineProb
     case, supplied, prompts = knowledge_answer_case
     events = list(dialog_service.chat(dialog_pipeline_stubs.dialog, dialog_pipeline_stubs.messages, db, stream=stream, **supplied))
     _assert_knowledge_answer(events, case, prompts)
+    if case == "configured":
+        assert [event["final"] for event in events] == ([False, True] if stream else [True])
+        if stream:
+            assert events[0] == {"answer": "no evidence", "reference": {}, "final": False}
+        assert "### Query:" in events[-1]["prompt"]
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -1106,5 +1117,165 @@ async def test_async_chat_knowledge_answer(async_db: AsyncSession, dialog_pipeli
     case, supplied, prompts = knowledge_answer_case
     events = [event async for event in dialog_service.async_chat(dialog_pipeline_stubs.dialog, dialog_pipeline_stubs.messages, async_db, stream=stream, **supplied)]
     _assert_knowledge_answer(events, case, prompts)
+    if case == "configured":
+        assert [event["final"] for event in events] == ([False, True] if stream else [True])
+        if stream:
+            assert events[0] == {"answer": "no evidence", "reference": {}, "final": False}
+        assert "### Query:" in events[-1]["prompt"]
     if stream:
         assert events[-1]["final"] is True
+
+
+@pytest.mark.parametrize(
+    "setting,requested,expected",
+    [(True, 0, 0), (False, 1, 1), (True, 2, 2), (None, 3, 3), (True, 4, 4), (True, None, 3), (True, False, 3), (False, True, 3), (False, None, 0), (2, None, 2)],
+)
+def test_per_turn_research_depth(setting: object, requested: object, expected: int) -> None:
+    assert dialog_service._research_depth(setting, requested) == expected
+
+
+@pytest.mark.parametrize("depth,expected_lookups,expected_plans", [(1, 1, 0), (2, 4, 1), (3, 5, 1), (4, 7, 1)])
+async def test_research_depth_bounds_real_retrieval_and_planning(monkeypatch: pytest.MonkeyPatch, depth: int, expected_lookups: int, expected_plans: int) -> None:
+    lookups: list[str] = []
+    checks: list[str] = []
+    plans: list[str] = []
+
+    async def retrieve(question: str, **options: Any) -> dict[str, Any]:
+        lookups.append(question)
+        return {"total": 1, "chunks": [{"chunk_id": question, "kb_id": "kb", "doc_id": "doc", "content_with_weight": question}], "doc_aggs": []}
+
+    async def decide(system: str, data: dict[str, Any]) -> str:
+        if "Classify" in system:
+            return '{"requires_decomposition":true}'
+        if "Plan evidence" in system:
+            plans.append(data["question"])
+            return json.dumps({"claims": [{"query": f"q.{i}"} for i in range(20)]})
+        if "Collect sources" in system:
+            return json.dumps({"tool": "hybrid_search", "arguments": {"query": data["query"]}})
+        assert "Check whether" in system
+        checks.append(data["question"])
+        return '{"supported":[],"missing":[]}'
+
+    reasoner = deep_research_module.RAGTools(_PipelineBundle(), {}, partial(retrieve, kb_ids=["kb"], kb_names=["name"], tenant_id=["tenant"]))
+    monkeypatch.setattr(reasoner, "ask", decide)
+    result: dict[str, Any] = {"total": 0, "chunks": [], "doc_aggs": []}
+    events = [event async for event in dialog_service._deep_research_events(reasoner, result, "q", depth=depth)]
+    assert events[0].startswith("<START_DEEP_RESEARCH>") and events[-1].startswith("<END_DEEP_RESEARCH>")
+    assert len(lookups) == len(result["chunks"]) == result["total"] == expected_lookups
+    assert len(plans) == len(checks) == expected_plans
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_explicit_zero_uses_ordinary_retrieval_without_changing_chat(
+    monkeypatch: pytest.MonkeyPatch,
+    db: Session,
+    async_db: AsyncSession,
+    dialog_pipeline_stubs: _PipelineProbe,
+    asynchronous: bool,
+) -> None:
+    dialog = dialog_pipeline_stubs.dialog
+    dialog.prompt_config["reasoning"] = True
+    messages = dialog_pipeline_stubs.messages
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("an explicit zero must override the persisted switch")
+
+    monkeypatch.setattr(dialog_service, "RAGTools", unexpected)
+    with pytest.raises(_GenerationReached):
+        if asynchronous:
+            async for _ in dialog_service.async_chat(dialog, messages, async_db, reasoning=0, stream=False):
+                pass
+        else:
+            await asyncio.to_thread(lambda: list(dialog_service.chat(dialog, messages, db, reasoning=0, stream=False)))
+    assert dialog.prompt_config["reasoning"] is True
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("selected", [False, True])
+async def test_research_both_entrypoints_plan_and_cite_without_sql_shortcut(
+    monkeypatch: pytest.MonkeyPatch,
+    db: Session,
+    async_db: AsyncSession,
+    dialog_pipeline_stubs: _PipelineProbe,
+    asynchronous: bool,
+    selected: bool,
+) -> None:
+    from core.prompts.generator import kb_prompt
+
+    scope = {"doc_ids": "source"} if selected else {}
+    probe = dialog_pipeline_stubs
+    probe.messages.insert(0, {"role": "assistant", "content": "<retrieving>obsolete search</retrieving>Previous [ID:9]"})
+    monkeypatch.setattr(dialog_service, "kb_prompt", kb_prompt)
+    monkeypatch.setattr(dialog_service.KnowledgebaseService, "get_field_map", lambda *_: {"value": "Value"})
+    queries: list[str] = []
+    prompts: list[str] = []
+
+    async def reject_sql(*args: Any, **kwargs: Any) -> NoReturn:
+        raise AssertionError("Reasoning must not short-circuit on an unrelated table")
+
+    async def retrieve(**kwargs: Any) -> dict[str, Any]:
+        queries.append(kwargs["question"])
+        assert kwargs["kb_ids"] == ["kb-1"] and kwargs["tenant_id"] == ["tenant-unit"]
+        assert kwargs["doc_ids"] == (["source"] if selected else None) and kwargs["search_mode"] == {"sparse": {}}
+        chunk = {"kb_id": "kb-1", "doc_id": "source", "docnm_kwd": "source.txt", "chunk_id": "retained", "content_with_weight": "blue notebook", "vector": [0.42]}
+        return {"chunks": [chunk], "doc_aggs": [{"doc_id": "source"}], "total": 1}
+
+    def respond(self: Any, system: str, history: list[dict[str, Any]], config: dict[str, Any], **kwargs: Any) -> str:
+        prompts.append(system)
+        assert "obsolete search" not in str(history) and "[ID:9]" not in str(history)
+        if "Classify this retrieval" in system:
+            assert kwargs["allow_tools"] is False
+            return '{"question_type":"comparative","requires_decomposition":true}'
+        if "Plan evidence" in system:
+            return '{"claims":[{"question":"What colour?","query":"colour"}]}'
+        if "Check whether" in system:
+            return '{"supported":[0],"evidence":[0],"missing":[]}'
+        assert "blue notebook" in system and "Previous" in str(history) and history[-1]["content"] == "question"
+        return "Blue [ID:0]"
+
+    async def respond_async(self: Any, *args: Any, **kwargs: Any) -> str:
+        return respond(self, *args, **kwargs)
+
+    monkeypatch.setattr(dialog_service.settings.retriever, "retrieval", retrieve)
+    monkeypatch.setattr(dialog_service, "use_sql", reject_sql)
+    monkeypatch.setattr(_PipelineBundle, "chat", respond)
+    monkeypatch.setattr(_PipelineBundle, "async_chat", respond_async)
+    if asynchronous:
+        result = [event async for event in dialog_service.async_chat(probe.dialog, probe.messages, async_db, stream=False, reasoning=2, **scope)]
+    else:
+        result = await asyncio.to_thread(lambda: list(dialog_service.chat(probe.dialog, probe.messages, db, stream=False, reasoning=2, **scope)))
+    assert queries == ["question", "colour"] and len(prompts) == 4
+    assert len(result) == 1 and result[0]["answer"] == "Blue [ID:0]"
+    assert len(result[0]["reference"]["chunks"]) == 1 and "vector" not in result[0]["reference"]["chunks"][0]
+
+
+def test_research_citation_pool_matches_the_excerpt_budget() -> None:
+    chunks = [{"doc_id": value, "docnm_kwd": "source", "content_with_weight": "word " * 500} for value in ("first", "second")]
+    data: dict[str, Any] = {"chunks": chunks, "doc_aggs": [{"doc_id": "first"}, {"doc_id": "second"}]}
+    sent = dialog_service._research_knowledge(data, 180)
+    assert len(sent) == 1 and dialog_service.num_tokens_from_string(sent[0]) <= 117 and "word" in sent[0]
+    assert len(data["chunks"]) == 1 and data["doc_aggs"] == [{"doc_id": "first"}]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("doc_ids", ["d1,d2", ""])
+async def test_chat_document_scope_blocks_unfiltered_table_toc_and_graph(
+    dialog_pipeline_stubs: _PipelineProbe, monkeypatch: pytest.MonkeyPatch, db: Session, async_db: AsyncSession, asynchronous: bool, doc_ids: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    probe = dialog_pipeline_stubs
+    probe.dialog.prompt_config.update(toc_enhance=True, use_kg=True, empty_response="No selected document matched.")
+    fetch = AsyncMock(return_value={"chunks": [], "doc_aggs": []})
+    sql = AsyncMock(side_effect=AssertionError("unscoped table query"))
+    monkeypatch.setattr(dialog_service, "use_sql", sql)
+    monkeypatch.setattr(dialog_service.KnowledgebaseService, "get_field_map", classmethod(lambda *_: {"raw": "string"}))
+    monkeypatch.setattr(dialog_service, "label_question", lambda *_: {})
+    monkeypatch.setattr(dialog_service.settings, "retriever", SimpleNamespace(retrieval=fetch, retrieval_by_children=lambda chunks, *_: chunks))
+    if asynchronous:
+        responses = [item async for item in dialog_service.async_chat(probe.dialog, probe.messages, async_db, stream=False, doc_ids=doc_ids, internet=False)]
+    else:
+        responses = await asyncio.to_thread(lambda: list(dialog_service.chat(probe.dialog, probe.messages, db, stream=False, doc_ids=doc_ids, internet=False)))
+    assert len(responses) == 1 and responses[0]["answer"] == "No selected document matched."
+    assert fetch.await_count == 1 and fetch.call_args.kwargs["doc_ids"] == (["d1", "d2"] if doc_ids else [])
+    sql.assert_not_awaited()

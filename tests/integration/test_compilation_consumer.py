@@ -3,20 +3,80 @@
 import json
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from typing import Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from api.db.db_models import CompilationRow, CompilationVersion
+from api.db.db_models import CompilationRow, CompilationVersion, Knowledgebase, Task, UserTenant
 from api.db.joint_services import tenant_model_service
 from core.utils.compilation_index import CompilationIndex
+from tests.support.compiled_skills import compiled_skills as compiled_skills
+from tests.support.compiled_skills import published_skills, skill_parts
+from tests.support.dataset_search_http import request
 from tests.support.dataset_search_http import search_api as search_api
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
 from tests.support.web_consumer import tsx_runner
+
+
+def test_wiki_topics_count_published_articles_before_pagination(search_api: dict[str, Any]) -> None:
+    env = search_api
+    kb, owner = env["dataset"], env["owners"][0]
+    added: list[str] = []
+
+    def add(topic: str | None, page_type: str, *, kind: str = "artifact_page", tenant: str = owner, domain: str = "artifact", title: str = "") -> None:
+        row_id = uuid4().hex
+        added.append(row_id)
+        db.add(
+            CompilationRow(
+                id=row_id,
+                kb_id=kb,
+                tenant_id=tenant,
+                doc_id=kb,
+                kind=kind,
+                domain=domain,
+                payload={"topic_kwd": topic, "page_type_kwd": page_type, "title_kwd": title, "slug_kwd": "topic/" + title if title else ""},
+            )
+        )
+
+    def topics(page: int) -> dict[str, Any]:
+        response = request(env, "GET", "/artifacts_topics", params={"page": page, "page_size": 1})
+        assert response.status_code == 200, response.text
+        return response.json()["data"]
+
+    with Session(env["engine"]) as db:
+        try:
+            add("empty", "topic", kind="artifact_page_topic", title="legacy")
+            add("empty", "topic", title="Landing")
+            add("empty", "entity", tenant=env["owners"][1])
+            add("empty", "entity", domain="structure")
+            add(None, "concept")
+            add(" ", "concept")
+            db.commit()
+            assert topics(1) == {"total": 0, "items": []}
+            add("Orchard", "topic", title="Fruit")
+            add("Orchard", "topic", title="Fruit")
+            add("Orchard", "concept")
+            add("Orchard", "entity")
+            add("boats", "entity")
+            add("zebra", "concept")
+            add("zebra", "topic", title="Apple")
+            db.commit()
+            assert topics(1) == {"total": 3, "items": [{"topic": "Orchard", "title": "Fruit", "slug": "topic/Fruit", "page_count": 2}]}
+            assert topics(2) == {"total": 3, "items": [{"topic": "zebra", "title": "Apple", "slug": "topic/Apple", "page_count": 1}]}
+            assert topics(3) == {"total": 3, "items": [{"topic": "boats", "title": "boats", "slug": "boats", "page_count": 1}]}
+            assert topics(4) == {"total": 3, "items": []}
+            assert request({**env, "dataset": env["foreign"]}, "GET", "/artifacts_topics").status_code in (403, 404)
+        finally:
+            db.rollback()
+            db.execute(delete(CompilationRow).where(CompilationRow.kb_id == kb, CompilationRow.id.in_(added)))
+            db.commit()
 
 
 @pytest.mark.external_consumer
@@ -64,6 +124,21 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
         {"id": uuid4().hex, "compile_kwd": "skill_all", "skill_with_weight": json.dumps(tree)},
         {"id": uuid4().hex, "compile_kwd": "artifact_page_topic", "topic_kwd": "Solar System", "slug_kwd": "topic/solar-system", "title_kwd": "Solar System", "content_with_weight": "Solar System"},
     ]
+
+    for page_type in ("concept", "entity"):
+        inputs.append(
+            {
+                "id": uuid4().hex,
+                "compile_kwd": "artifact_page",
+                "title_kwd": page_type.title(),
+                "page_type_kwd": page_type,
+                "slug_kwd": page_type + "/earth",
+                "topic_kwd": "Solar System",
+                "content_with_weight": "Earth",
+                "outlinks_int": 0,
+                "source_doc_ids": [env["doc"]],
+            }
+        )
 
     class Embedding:
         def encode_queries(self, text: str) -> tuple[list[float], int]:
@@ -170,3 +245,140 @@ def test_web_raptor_structure_read_and_delete(search_api: dict[str, Any]) -> Non
             db.execute(delete(CompilationRow).where(CompilationRow.kb_id == kb, CompilationRow.domain == "raptor"))
             db.commit()
         index.remove(receipts)
+
+
+def test_delete_compiled_skill_branch_and_last_root(compiled_skills: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = compiled_skills
+    kb, tenant = env["dataset"], env["owners"][0]
+    original = {part for page in env["published"] for part in page["parts"]}
+    assert skill_parts(env) == original
+    assert request(env, "GET", "/skills").json()["data"]["can_delete"] is True
+    assert request({**env, "dataset": env["foreign"]}, "DELETE", "/skills").status_code == 404
+    assert request(env, "DELETE", env["branch"], token="invalid").status_code in (401, 403)
+    with Session(env["engine"]) as db:
+        membership = update(UserTenant).where(UserTenant.user_id == tenant, UserTenant.tenant_id == tenant)
+        db.execute(membership.values(role="normal"))
+        db.commit()
+        assert request(env, "GET", "/skills").json()["data"]["can_delete"] is False
+        assert request(env, "DELETE", env["branch"]).status_code == 404
+        db.execute(membership.values(role="owner"))
+        progress = update(Task).where(Task.id == env["task"])
+        db.execute(progress.values(progress=0.5))
+        db.commit()
+        assert request(env, "DELETE", "/skills").status_code == 409
+        assert request(env, "DELETE", env["branch"]).status_code == 409
+        db.execute(progress.values(progress=1))
+        db.commit()
+    assert skill_parts(env) == original
+
+    # Pause a read after it acquired the old page key. Retire that key with
+    # another HTTP request, then resume: neither a stale page nor a 500.
+    reading, resume = Event(), Event()
+    read = CompilationIndex.read
+
+    def delayed(index: CompilationIndex, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if rows[0].get("skill_kwd") == "unrelated-name":
+            reading.set()
+            assert resume.wait(10)
+        return read(index, rows)
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(1) as pool:
+        patch.setattr(CompilationIndex, "read", delayed)
+        fetch = pool.submit(request, env, "GET", "/skills/unrelated-name")
+        try:
+            assert reading.wait(10)
+            assert request(env, "DELETE", env["branch"]).json()["data"] == {"deleted": 2}
+        finally:
+            resume.set()
+        stale = fetch.result(timeout=10)
+        assert stale.status_code == 200 and stale.json()["data"] is None
+    assert request(env, "DELETE", env["branch"]).json()["data"] == {"deleted": 0}
+    assert request(env, "GET", env["branch"]).json()["data"] is None
+    tree = request(env, "GET", "/skills").json()["data"]["skill_with_weight"]
+    assert [r["skill_kwd"] for r in tree] == ["root", "alternate"]
+    assert [r["skill_kwd"] for r in tree[0]["children_kwd"]] == ["root/北 #1-more"]
+    page = request(env, "GET", "/skills/root").json()["data"]
+    assert page["children_kwd"] == ["root/北 #1-more"]
+    assert "- **root/北 #1/**" not in page["md_with_weight"] and "- **root/北 #1-more/**" in page["md_with_weight"]
+    current = published_skills(env)
+    receipt = next(row for row in current if row["compile_kwd"] == "skill_all")
+    assert receipt["input_document_ids"] == [env["doc"]]
+    assert receipt["method_generation"] == env["published"][-1]["method_generation"]
+    assert skill_parts(env) == {part for body in current for part in body["parts"]}
+    with Session(env["engine"]) as db:
+        dataset = db.get(Knowledgebase, kb)
+        assert dataset and dataset.skill_task_id == env["task"] and dataset.skill_task_finish_at
+    assert request(env, "DELETE", "/skills/root").json()["data"] == {"deleted": 2}
+    assert request(env, "GET", "/any_skill").json()["data"] == {"has": True}
+    assert request(env, "DELETE", "/skills/alternate").json()["data"] == {"deleted": 2}
+    assert request(env, "GET", "/any_skill").json()["data"] == {"has": False}
+    assert request(env, "GET", "/skills").json()["data"] is None
+    assert not published_skills(env) and not published_skills(env, "skill_retired") and not skill_parts(env)
+    with Session(env["engine"]) as db:
+        dataset = db.get(Knowledgebase, kb)
+        assert dataset and dataset.skill_task_id is None and dataset.skill_task_finish_at is None
+
+
+def test_skill_deletion_compensates_failure_and_drains_retirement(compiled_skills: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    env = compiled_skills
+    original = skill_parts(env)
+    original_ids = {row["id"] for row in env["published"]}
+
+    def fail_verify(index: CompilationIndex, rows: list[dict[str, Any]]) -> None:
+        raise RuntimeError("injected index verification failure")
+
+    async def fail_commit(db: AsyncSession) -> None:
+        await db.flush()
+        raise RuntimeError("injected SQL commit failure")
+
+    for target, name, fail in [(CompilationIndex, "_verify", fail_verify), (AsyncSession, "commit", fail_commit)]:
+        with monkeypatch.context() as patch:
+            patch.setattr(target, name, fail)
+            rejected = request(env, "DELETE", env["branch"])
+            assert rejected.status_code == 503 and "injected" not in rejected.text
+        assert skill_parts(env) == original
+        assert {row["id"] for row in published_skills(env)} == original_ids
+        assert not published_skills(env, "skill_retired")
+        assert request(env, "GET", env["branch"]).json()["data"]["md_with_weight"].endswith("長" * 18000)
+
+    # If COMMIT reached SQL before its acknowledgement was lost, the new
+    # immutable keys are now active. Compensation must not delete them.
+    commit = AsyncSession.commit
+
+    async def lost_acknowledgement(db: AsyncSession) -> None:
+        await commit(db)
+        raise RuntimeError("lost commit acknowledgement")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncSession, "commit", lost_acknowledgement)
+        assert request(env, "DELETE", env["branch"]).status_code == 503
+    published = published_skills(env)
+    assert len(published) == 4 and len(published_skills(env, "skill_retired")) == 1
+    assert request(env, "GET", "/skills/root").json()["data"]["children_kwd"] == ["root/北 #1-more"]
+    assert request(env, "DELETE", env["branch"]).json()["data"] == {"deleted": 0}
+    original = {key for row in published for key in row["parts"]}
+    assert skill_parts(env) == original
+
+    # An acknowledged physical delete with no effect must not count as
+    # success. The SQL pointer swap is durable, including a cleanup receipt.
+    with monkeypatch.context() as patch:
+        patch.setattr(CompilationIndex, "remove", lambda *_: None)
+        assert request(env, "DELETE", "/skills").status_code == 503
+    assert not published_skills(env) and skill_parts(env) == original
+    (receipt,) = published_skills(env, "skill_retired")
+    assert set(receipt) == {"parts"} and set(receipt["parts"]) == original
+    assert request(env, "GET", "/skills").json()["data"] is None
+    # A new compilation can publish the same logical names before a retry.
+    # Drain precisely the old immutable keys and leave the new tree intact.
+    index = env["index"]
+    restored = index.write(index.read(published))
+    with Session(env["engine"]) as db:
+        for entry in restored:
+            db.add(CompilationRow(id=entry["id"], kb_id=env["dataset"], tenant_id=env["owners"][0], doc_id=env["dataset"], kind=entry["compile_kwd"], domain="skill", payload=entry))
+        db.commit()
+    assert request(env, "DELETE", "/skills").json()["data"] == {"deleted": 0}
+    assert not published_skills(env, "skill_retired")
+    assert skill_parts(env) == {key for entry in restored for key in entry["parts"]}
+    assert request(env, "GET", "/skills").json()["data"]["skill_with_weight"]
+    assert request(env, "DELETE", "/skills").json()["data"] == {"deleted": 4}
+    assert not published_skills(env) and not published_skills(env, "skill_retired") and not skill_parts(env)

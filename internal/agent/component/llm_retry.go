@@ -117,6 +117,13 @@ func (r *retryInvoker) Invoke(ctx context.Context, req ChatInvokeRequest) (*Chat
 	if r.inner == nil {
 		return nil, fmt.Errorf("component: retryInvoker: nil inner")
 	}
+	started := false
+	if emit := req.emit; emit != nil {
+		req.emit = func(content, reasoning string) error {
+			started = true
+			return emit(content, reasoning)
+		}
+	}
 	delay := r.initialDelay
 	var lastErr error
 	for attempt := 0; attempt <= r.maxRetries; attempt++ {
@@ -128,7 +135,8 @@ func (r *retryInvoker) Invoke(ctx context.Context, req ChatInvokeRequest) (*Chat
 			return resp, nil
 		}
 		lastErr = err
-		if attempt == r.maxRetries {
+		// A retry after a visible delta would duplicate the first attempt.
+		if started || attempt == r.maxRetries {
 			break
 		}
 		// Honour ctx cancellation during backoff. A short-circuited

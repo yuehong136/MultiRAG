@@ -182,13 +182,8 @@ func buildSubWorkflow(
 	// the loop could never terminate on a condition that watches the
 	// counter.
 	//
-	// "First time" is detected by checking whether the loop's state
-	// bucket already holds the variable: a missing bucket entry
-	// (GetVar returns nil with no error) means the loop has not yet
-	// seeded; any non-nil value means the body already wrote it on
-	// a prior iteration. This is safe even for "zero-init" loop
-	// variables (number→0, string→"") because Go's typed zero
-	// values are non-nil when stored back through SetVar.
+	// Use the execution's checkpointed iteration, not the previous value
+	// of a variable. A nested Loop can start afresh inside its parent.
 	//
 	// input_mode dispatch (per agent/component/loop.py:60-77):
 	//   "constant"  → use the literal value from the DSL
@@ -204,11 +199,10 @@ func buildSubWorkflow(
 			if err != nil || state == nil {
 				return in, nil
 			}
+			if workflowx.LoopIteration(ctx) > 1 {
+				return in, nil
+			}
 			for k, spec := range initValues {
-				existing, _ := state.GetVar(loopID + "@" + k)
-				if existing != nil {
-					continue
-				}
 				v := spec.Value
 				if spec.InputMode == "variable" {
 					ref, _ := spec.Value.(string)
@@ -259,7 +253,11 @@ func buildSubWorkflow(
 				}
 				item, _ := st.GetVar("item")
 				index, _ := st.GetVar("index")
-				return map[string]any{"__cpn_id__": cpnID, "item": item, "index": index}, nil
+				out := map[string]any{"__cpn_id__": cpnID, "item": item, "index": index}
+				if iteration := workflowx.LoopIteration(ctx); strings.EqualFold(name, "LoopItem") && iteration > 0 {
+					out["_loop_iteration"] = iteration
+				}
+				return out, nil
 			}
 		default:
 			body, err = buildNodeBody(ctx, cpnID, name, c.Components[cpnID].Obj.Params)
@@ -796,7 +794,7 @@ func isNilOp(op string) bool {
 }
 
 // readMaxLoopCount returns the configured `maximum_loop_count` for the
-// Loop. 0 means "infinite" (no cap, only condition-driven termination).
+// Loop. A non-positive value keeps the default runaway-loop safety guard.
 func readMaxLoopCount(params map[string]any) int {
 	v, ok := params["maximum_loop_count"]
 	if !ok {

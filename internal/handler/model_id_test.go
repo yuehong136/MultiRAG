@@ -1,6 +1,8 @@
 package handler
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+
 	modelModule "multirag/internal/entity/models"
 
 	"context"
@@ -101,7 +103,7 @@ func modelIDScratchDB(t *testing.T) (*gorm.DB, *sql.DB, *testsupport.CaseJournal
 
 func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 	db, read, j := modelIDScratchDB(t)
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.TenantLLM{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}, &entity.Chat{}, &entity.Memory{}, &entity.Knowledgebase{}, &entity.Connector{}, &entity.Connector2Kb{}); err != nil {
@@ -437,7 +439,7 @@ func TestModelIDConsumersHTTPCLIAndSQL(t *testing.T) {
 		if _, err := chats.PatchChat("owner", chat["id"].(string), map[string]any{"llm_id": byName}); err != nil {
 			t.Fatal("chat named selection", err)
 		}
-		datasets := service.NewDatasetService()
+		datasets := datasetsvc.NewDatasetService()
 		dataset, code, err := datasets.CreateDataset(&service.CreateDatasetRequest{Name: "default-kb"}, "owner")
 		if err != nil || code != common.CodeSuccess {
 			t.Fatal("dataset default identity", dataset, err)

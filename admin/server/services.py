@@ -3,7 +3,7 @@ import os
 import re
 from typing import Any
 
-from config import SERVICE_CONFIGS, BaseConfig
+from config import SERVICE_CONFIGS, BaseConfig, ClickHouseServiceConfig, TracingServiceConfig
 from sandbox_service import SandboxMgr as SandboxMgr
 from sqlalchemy.orm import Session
 
@@ -15,7 +15,7 @@ from api.db.services.api_service import APITokenService
 from api.db.services.canvas_service import UserCanvasService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.system_settings_service import SystemSettingsService
-from api.db.services.user_service import TenantService, UserListFilter, UserTenantService
+from api.db.services.user_service import ExternalPasswordResetError, TenantService, UserListFilter, UserTenantService
 from api.utils import health_utils
 from api.web_login.feishu_settings import SETTING_PREFIX as FEISHU_SETTING_PREFIX
 from common.constants import ActiveEnum
@@ -146,8 +146,10 @@ class UserMgr:
         if UserService.verify_password(new_password, usr.password):
             return "Same password, no need to update!"
 
-        # update password (传入原始密码，update_user_password 内部会自动哈希)
-        UserService.update_user_password(db, usr.id, new_password)
+        try:
+            UserService.update_user_password(db, usr.id, new_password)
+        except ExternalPasswordResetError as exc:
+            raise AdminException(str(exc), 409) from exc
         return "Password updated successfully!"
 
     @staticmethod
@@ -344,8 +346,13 @@ class ServiceMgr:
 
         # 调用健康检查函数获取状态和详细信息
         try:
-            detail_func = getattr(health_utils, service_config.detail_func_name)
-            health_info = detail_func(service_config.host, service_config.port) if service_config.detail_func_name == "get_nats_info" else detail_func()
+            if isinstance(service_config, TracingServiceConfig):
+                health_info = health_utils.check_tracing_alive(service_config.host, service_config.port, service_config.secure)
+            elif isinstance(service_config, ClickHouseServiceConfig):
+                health_info = health_utils.check_olap_alive(service_config.connection)
+            else:
+                detail_func = getattr(health_utils, service_config.detail_func_name)
+                health_info = detail_func(service_config.host, service_config.port) if service_config.detail_func_name == "get_nats_info" else detail_func()
 
             # 设置状态
             if "status" in health_info:

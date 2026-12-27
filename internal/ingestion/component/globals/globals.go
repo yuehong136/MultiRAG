@@ -53,10 +53,7 @@ func canvasStateFromContext(ctx context.Context) *runtime.CanvasState {
 // depends on (e.g. TokenChunker drops `name`, which Tokenizer consumes for
 // title embedding). Storing the shared fields in CanvasState.Globals restores
 // the Python behaviour without mutating every component output.
-// The embedding-model id is intentionally NOT a global: it is a
-// Tokenizer-scoped setup (params["setups"]["embedding_model"]). Keeping it out
-// of the shared bag prevents another component (e.g. one expecting a chat
-// model) from misreading a generic "model_id" global as its own.
+// The authorized dataset supplies the embedding model, outside the DSL and shared globals.
 var GlobalMetadataKeys = []string{
 	"name",
 	"doc_id",

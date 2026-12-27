@@ -11,21 +11,24 @@ import json
 import logging
 import os
 import re
+import shutil
 import tempfile
 from collections import Counter
-from collections.abc import AsyncIterator, Generator
-from contextlib import aclosing
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator
+from contextlib import aclosing, closing
 from copy import deepcopy
 from types import SimpleNamespace
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
-from starlette.concurrency import iterate_in_threadpool
+from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
+from starlette.formparsers import MultiPartException
+from starlette.types import Message
 
 from api.apps.restful_apis._generation_params import GenerationParameters, GenerationValidationRoute, merge_generation_config, pop_generation_config
 from api.apps.services.app_list_scope import resolve_list_owner_ids
@@ -35,7 +38,7 @@ from api.db.joint_services.tenant_model_service import get_model_config_by_type_
 from api.db.model_contract import parse_model_id
 from api.db.services.chunk_feedback_service import ChunkFeedbackService
 from api.db.services.conversation_service import ConversationService, structure_answer
-from api.db.services.dialog_service import DialogService, async_chat, gen_mindmap, valid_chat_top_k
+from api.db.services.dialog_service import DialogService, _research_depth, async_chat, gen_mindmap, valid_chat_top_k
 from api.db.services.file_service import FileService, RuntimeAttachmentError, RuntimeUploadCleanupError
 from api.db.services.knowledgebase_service import EmbeddingModelMismatchError, KnowledgebaseService
 from api.db.services.llm_service import LLMBundle
@@ -44,7 +47,7 @@ from api.db.services.search_service import SearchService
 from api.db.services.tenant_llm_service import TenantLLMService
 from api.db.services.user_service import TenantService, UserTenantService
 from api.identity.principal import Principal
-from api.utils.agent_streaming import AgentStreamingResponse, sound_response
+from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import async_current_tenant_id, async_current_user, check_duplicate_ids, get_error_data_result, get_result
 from api.utils.chat_json import sanitize_chat_json
 from api.utils.dataset_search import normalize_search_mode, search_mode_response, validate_search_config
@@ -56,7 +59,43 @@ from common.misc_utils import get_uuid
 from core.prompts.generator import chunks_format
 from core.prompts.template import load_prompt
 
-router = APIRouter(route_class=GenerationValidationRoute)
+_AUDIO_FILE_LIMIT = 20 << 20
+_AUDIO_STREAM_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+
+
+class _ChatRoute(GenerationValidationRoute):
+    """Bound audio bodies before FastAPI decodes JSON or spools uploads."""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+        multipart = self.path.endswith("/chat/audio/transcription")
+        if not multipart and not self.path.endswith("/chat/audio/speech"):
+            return handler
+        limit = (64 << 20) if multipart else (1 << 20)
+
+        async def bounded(request: Request) -> Response:
+            remaining = limit
+            length = request.headers.get("content-length")
+            if length and (not length.isdecimal() or len(length) > 10 or int(length) > limit):
+                raise HTTPException(413, "Audio request too large")
+
+            async def receive() -> Message:
+                nonlocal remaining
+                message = await request.receive()
+                remaining -= len(message.get("body", b""))
+                if remaining < 0:
+                    if multipart:
+                        # Make Starlette close any already spooled files.
+                        raise MultiPartException("Audio request too large")
+                    raise HTTPException(413, "Audio request too large")
+                return message
+
+            return await handler(Request(request.scope, receive))
+
+        return bounded
+
+
+router = APIRouter(route_class=_ChatRoute)
 logger = logging.getLogger(__name__)
 
 
@@ -156,9 +195,14 @@ class SessionCompletionRequest(GenerationParameters):
     session_id: str | None = None
     conversation_id: str | None = None
     pass_all_history_messages: StrictBool = False
+    store_history_messages: StrictBool = Field(True, description="Set false for temporary comparisons with complete client history and no saved session.")
+    thinking: StrictBool | None = None
     stream: StrictBool = True
     legacy: bool = Field(False, description="Stream accumulated answer snapshots with inline thinking tags.")
     internet: StrictBool | None = None
+    reasoning: Annotated[int, Field(strict=True, ge=0, le=4)] | StrictBool | None = Field(
+        None, description="Maximum retrieval depth for this turn (0 disables research). Booleans retain the legacy enable switch."
+    )
     audio_output: Literal["configured", "none"] = Field("configured", description="`none` answers with text only, whatever the chat's text-to-speech setting says.")
 
     @field_validator("legacy", mode="before")
@@ -179,6 +223,10 @@ class SessionCompletionRequest(GenerationParameters):
             raise ValueError("`session_id` and `conversation_id` must identify the same session.")
         if "pass_all_history" in (self.model_extra or {}):
             raise ValueError("Use `pass_all_history_messages`.")
+        if "store_history" in (self.model_extra or {}):
+            raise ValueError("Use `store_history_messages`.")
+        if not self.store_history_messages and (self.session_id or self.conversation_id or not self.pass_all_history_messages):
+            raise ValueError("Temporary chats require full history and no session ID.")
         for message in self.messages or []:
             if not isinstance(message.get("role"), str) or message["role"] not in {"system", "user", "assistant"} or not isinstance(message.get("content"), str):
                 raise ValueError("Every message must have a supported role and string content.")
@@ -223,6 +271,11 @@ def _error(message: str, retcode: RetCode = RetCode.DATA_ERROR):
     if retcode == RetCode.AUTHENTICATION_ERROR:
         return get_result(data=False, retcode=retcode, retmsg=message)
     return get_error_data_result(retcode=retcode, retmsg=message)
+
+
+def _chat_access_denied() -> JSONResponse:
+    # Chat management explicitly returns false. Session errors omit data.
+    return JSONResponse(content={"code": RetCode.AUTHENTICATION_ERROR, "message": "No authorization.", "data": False})
 
 
 def _model_to_dict(chat: Any) -> dict[str, Any]:
@@ -351,15 +404,15 @@ def _has_knowledge_placeholder(prompt_config: dict[str, Any] | None) -> bool:
 def _normalize_name(name: Any, *, required: bool) -> tuple[str | None, str | None]:
     if name is None:
         if required:
-            return None, "`name` is required"
+            return None, "`name` is required."
         return None, None
     if not isinstance(name, str):
-        return None, "chat name must be a string"
+        return None, "Chat name must be a string."
     name = name.strip()
     if not name:
-        return None, "`name` is required" if required else "`name` cannot be empty"
+        return None, "`name` is required." if required else "`name` cannot be empty."
     if len(name.encode("utf-8")) > 255:
-        return None, f"chat name length is {len(name.encode('utf-8'))} which is larger than 255"
+        return None, f"Chat name length is {len(name.encode('utf-8'))} which is larger than 255."
     return name, None
 
 
@@ -371,9 +424,24 @@ def _reject_legacy_payload(req: dict[str, Any]) -> str | None:
     return f"Unsupported legacy chat payload fields: {fields}. Use icon, llm_id, llm_setting, prompt_config, and do_refer."
 
 
-def _normalize_do_refer(req: dict[str, Any]) -> None:
-    if isinstance(req.get("do_refer"), bool):
-        req["do_refer"] = "1" if req["do_refer"] else "0"
+def _normalize_chat_retrieval_fields(req: dict[str, Any]) -> str | None:
+    for key in ("similarity_threshold", "vector_similarity_weight", "top_n"):
+        if key not in req:
+            continue
+        value = req[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return f"Invalid {key}"
+        if key == "top_n":
+            if not 0 <= value < 2**31 or int(value) != value:
+                return "Invalid top_n"
+            req[key] = int(value)
+        elif not 0 <= value <= 1:
+            return f"Invalid {key}"
+    if "do_refer" in req:
+        if req["do_refer"] not in (0, 1, "0", "1"):
+            return "Invalid do_refer"
+        req["do_refer"] = "1" if req["do_refer"] in (1, "1") else "0"
+    return None
 
 
 def _normalize_search_mode_field(req: dict[str, Any]) -> str | None:
@@ -449,16 +517,18 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     if err := _reject_legacy_payload(req):
         return False, err
 
+    if err := _normalize_chat_retrieval_fields(req):
+        return False, err
     if "top_k" in req and not valid_chat_top_k(req["top_k"]):
         return False, "`top_k` must be an integer between 1 and 2048."
 
     if req.get("meta_data_filter") is None:
         req["meta_data_filter"] = {}
     elif not isinstance(req["meta_data_filter"], dict):
-        return False, "`meta_data_filter` should be an object"
+        return False, "`meta_data_filter` should be an object."
 
     if req.get("tenant_id"):
-        return False, "`tenant_id` must not be provided"
+        return False, "`tenant_id` must not be provided."
 
     name, err = _normalize_name(req.get("name"), required=True)
     if err:
@@ -496,24 +566,24 @@ def _prepare_create_payload(db: Session, tenant_id: str, req: dict[str, Any]) ->
     req.setdefault("rerank_id", "")
     req.setdefault("similarity_threshold", 0.1)
     req.setdefault("vector_similarity_weight", 0.3)
+    req.setdefault("do_refer", "1")
 
     if req.get("rerank_id"):
         err = _validate_rerank_id(db, tenant_id, req.get("rerank_id"))
         if err:
             return False, err
 
-    if req.get("prompt_config") is not None and not isinstance(req["prompt_config"], dict):
-        return False, "`prompt_config` should be an object"
+    if "prompt_config" in req and not isinstance(req["prompt_config"], dict):
+        return False, "`prompt_config` should be an object."
     try:
         resolve_reference_metadata_preferences(None, req.get("prompt_config"))
     except ValueError as exc:
         return False, str(exc)
     _apply_prompt_defaults(req)
 
-    if DialogService.query(db, name=req["name"], tenant_id=tenant_id, status=StatusEnum.VALID.value):
-        return False, "duplicated chat name in creating chat"
+    if DialogService.name_conflicts(db, tenant_id, req["name"]):
+        return False, "Duplicated chat name in creating chat."
 
-    _normalize_do_refer(req)
     req = ensure_tenant_model_id_for_params(db, tenant_id, req)
     req = _filter_persisted(req)
     req["id"] = get_uuid()
@@ -532,6 +602,9 @@ def _prepare_update_payload(
     if err := _reject_legacy_payload(req):
         return False, err
 
+    if not merge_nested and req.get("tenant_id"):
+        return False, "`tenant_id` must not be provided."
+
     current_chat = DialogService.get_by_id(db, chat_id)
     if not current_chat:
         return False, "chat not found"
@@ -539,7 +612,9 @@ def _prepare_update_payload(
     if req.get("meta_data_filter", current.get("meta_data_filter")) is None:
         req["meta_data_filter"] = {}
     elif "meta_data_filter" in req and not isinstance(req["meta_data_filter"], dict):
-        return False, "`meta_data_filter` should be an object"
+        return False, "`meta_data_filter` should be an object."
+    if err := _normalize_chat_retrieval_fields(req):
+        return False, err
     if "top_k" in req and not valid_chat_top_k(req["top_k"]):
         value = req["top_k"]
         if type(value) is not int or not 2048 < value <= 10000 or value != current.get("top_k"):
@@ -553,6 +628,8 @@ def _prepare_update_payload(
             return False, err
         if name is not None:
             req["name"] = name
+        else:
+            req.pop("name")
 
     if "dataset_ids" in req:
         kb_ids = _validate_dataset_ids(db, tenant_id, req.pop("dataset_ids"))
@@ -584,8 +661,8 @@ def _prepare_update_payload(
             return False, err
 
     if "prompt_config" in req:
-        if req["prompt_config"] is not None and not isinstance(req["prompt_config"], dict):
-            return False, "`prompt_config` should be an object"
+        if not isinstance(req["prompt_config"], dict):
+            return False, "`prompt_config` should be an object."
         try:
             resolve_reference_metadata_preferences(None, req["prompt_config"])
         except ValueError as exc:
@@ -600,15 +677,9 @@ def _prepare_update_payload(
         llm_setting.update(req.get("llm_setting") or {})
         req["llm_setting"] = llm_setting
 
-    if (
-        "name" in req
-        and req.get("name")
-        and req["name"].lower() != (current.get("name") or "").lower()
-        and DialogService.query(db, name=req["name"], tenant_id=tenant_id, status=StatusEnum.VALID.value)
-    ):
-        return False, "duplicated chat name"
+    if "name" in req and req["name"] != current.get("name") and DialogService.name_conflicts(db, tenant_id, req["name"], exclude_id=chat_id):
+        return False, "Duplicated chat name."
 
-    _normalize_do_refer(req)
     req = ensure_tenant_model_id_for_params(db, tenant_id, req)
     return True, _filter_persisted(req)
 
@@ -724,17 +795,9 @@ async def get_chat(
 ):
     def _get(s: Session) -> Response:
         try:
-            tenants = UserTenantService.query(s, user_id=tenant_id)
-            for tenant in tenants:
-                if DialogService.query(s, tenant_id=tenant.tenant_id, id=chat_id, status=StatusEnum.VALID.value):
-                    break
-            else:
-                if not _owned_chat_exists(s, tenant_id, chat_id):
-                    return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
-
-            chat = DialogService.get_by_id(s, chat_id)
-            if not chat:
-                return _error("chat not found")
+            chat = DialogService.get_visible_by_id(s, tenant_id, chat_id)
+            if chat is None:
+                return _chat_access_denied()
             return get_result(data=build_chat_response(s, chat))
         except Exception as e:
             logger.exception(e)
@@ -752,7 +815,7 @@ async def update_chat(
 ):
     def _update(s: Session) -> Response:
         if not _owned_chat_exists(s, tenant_id, chat_id):
-            return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
+            return _chat_access_denied()
         try:
             ok, payload = _prepare_update_payload(s, tenant_id, chat_id, request.model_dump(exclude_unset=True), merge_nested=False)
             if not ok:
@@ -779,7 +842,7 @@ async def patch_chat(
 ):
     def _patch(s: Session) -> Response:
         if not _owned_chat_exists(s, tenant_id, chat_id):
-            return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
+            return _chat_access_denied()
         try:
             ok, payload = _prepare_update_payload(s, tenant_id, chat_id, request.model_dump(exclude_unset=True), merge_nested=True)
             if not ok:
@@ -814,7 +877,7 @@ async def delete_chat(
 ) -> Response:
     try:
         if not await db.run_sync(lambda s: _delete_owned_chat(s, principal.tenant_id, chat_id)):  # TODO(async-phase4)
-            return _error("No authorization.", RetCode.AUTHENTICATION_ERROR)
+            return _chat_access_denied()
         return get_result(data=True)
     except SQLAlchemyError as exc:
         logger.error("Failed to delete chat (%s)", type(exc).__name__)
@@ -883,95 +946,165 @@ async def tts(
     request: TTSRequest,
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
-):
+) -> Response:
+    if not request.text.strip():
+        return _error("Text is required")
     try:
         tts_config = await db.run_sync(lambda s: get_tenant_default_model_by_type(s, tenant_id, LLMType.TTS))  # TODO(async-phase4)
-    except Exception as e:
-        return _error(str(e))
-
-    tts_mdl = await db.run_sync(lambda s: LLMBundle(s, tenant_id, tts_config))  # TODO(async-phase4)
-    tts_mdl.db = None  # run_sync 的 facade 不得逸出 greenlet（AGENTS.md 规约）
+        tts_mdl = await db.run_sync(lambda s: LLMBundle(s, tenant_id, tts_config))  # TODO(async-phase4)
+    except Exception as exc:
+        logger.warning("TTS model unavailable (%s)", type(exc).__name__)
+        return _error("Speech synthesis is unavailable")
+    tts_mdl.db = None
+    await db.rollback()
 
     def stream_audio() -> Generator[bytes, None, None]:
-        try:
-            for txt in tts_mdl.speech_parts(request.text):
-                yield from tts_mdl.tts(txt)
-        except Exception as e:
-            yield (
-                "data:"
-                + json.dumps(
-                    {"code": 500, "message": str(e), "data": {"answer": "**ERROR**: " + str(e)}},
-                    ensure_ascii=False,
-                )
-            ).encode("utf-8")
+        for txt in tts_mdl.speech_parts(request.text):
+            try:
+                for chunk in tts_mdl.tts(txt):
+                    if isinstance(chunk, bytes) and chunk:
+                        yield chunk
+            except Exception as exc:
+                # A failed clause must not corrupt the MP3 stream with a JSON error.
+                logger.warning("Speech segment failed (%s)", type(exc).__name__)
 
-    # TTS 同步流式产物逐项在线程池拉取，不阻塞事件循环；听者离开时立即关闭
-    resp = sound_response(stream_audio())
-    resp.headers["Cache-Control"] = "no-cache"
-    resp.headers["Connection"] = "keep-alive"
-    resp.headers["X-Accel-Buffering"] = "no"
-    return resp
+    audio = stream_audio()
+    first = await run_in_threadpool(next, audio, None)
+    if not first:
+        return _error("Speech synthesis produced no audio")
+
+    async def chunks(start: bytes) -> AsyncIterator[bytes]:
+        yield start
+        async for block in iterate_in_threadpool(audio):
+            yield block
+
+    async def close() -> None:
+        await run_in_threadpool(audio.close)
+
+    return AgentStreamingResponse(chunks(first), media_type="audio/mpeg", headers=_AUDIO_STREAM_HEADERS, close_callback=close)
+
+
+def _transcript_events(model: LLMBundle, path: str, form_stream: bool) -> Generator[str, None, None]:
+    def event(data: dict[str, Any]) -> str:
+        return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    # Existing query clients understand delta/partial + final. The multipart
+    # stream emits partial text followed by one done marker instead.
+    emitted = ""
+    received_text = False
+    try:
+        with closing(model.stream_transcription(path)) as events:
+            for item in events:
+                kind, text = item.get("event"), item.get("text")
+                if kind == "error" or not isinstance(text, str):
+                    break
+                if kind == "final":
+                    if not text.strip():
+                        break
+                    if form_stream:
+                        extra = text.removeprefix(emitted)
+                        if extra:
+                            yield event({"event": "partial", "text": extra})
+                        yield event({"event": "done", "text": "[DONE]"})
+                    else:
+                        yield event(item)
+                    return
+                if text and kind in {"partial", "delta"}:
+                    received_text = received_text or bool(text.strip())
+                    if form_stream:
+                        # Some ASR drivers send cumulative partials, others deltas.
+                        extra = text.removeprefix(emitted)
+                        if extra:
+                            emitted += extra
+                            yield event({"event": "partial", "text": extra})
+                    else:
+                        yield event(item)
+            else:
+                # Some drivers finish normally after their last delta. Only the
+                # multipart protocol needs an extra terminator in that case.
+                if received_text:
+                    if form_stream:
+                        yield event({"event": "done", "text": "[DONE]"})
+                    return
+    except Exception as exc:
+        logger.warning("Speech recognition stream failed (%s)", type(exc).__name__)
+    yield event({"event": "error", "text": "Speech recognition failed"})
 
 
 @router.post("/chat/audio/transcription", summary="Transcribe audio")
 async def transcription(
+    request: Request,
     file: UploadFile = File(...),
-    stream: str = "false",
+    stream: str | None = None,
+    form_stream: str | None = Form(None, alias="stream"),
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
-    stream_mode = stream.lower() == "true"
-    allowed_exts = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".webm", ".opus", ".wma"}
+    fields = await request.form()
+    if len(fields.getlist("file")) != 1 or len(fields.getlist("stream")) > 1 or len(request.query_params.getlist("stream")) > 1:
+        return _error("Expected one audio file and at most one stream option")
+    if stream is not None and form_stream is not None and stream.lower() != form_stream.lower():
+        return _error("Conflicting stream options")
+    stream_mode = (form_stream or stream or "false").lower()
+    if stream_mode not in {"true", "false"}:
+        return _error("Invalid stream option")
 
-    filename = file.filename or ""
-    suffix = os.path.splitext(filename)[-1].lower()
-    if suffix not in allowed_exts:
-        return _error(f"Unsupported audio format: {suffix}. Allowed: {', '.join(sorted(allowed_exts))}")
+    suffix = os.path.splitext(file.filename or "")[-1].lower()
+    if suffix not in {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".webm", ".opus", ".wma"}:
+        return _error("Unsupported audio format")
+    if file.size is None or not 0 < file.size <= _AUDIO_FILE_LIMIT:
+        return _error("Expected a nonempty audio file up to 20 MiB")
+    try:
+        asr_config = await db.run_sync(lambda s: get_tenant_default_model_by_type(s, tenant_id, LLMType.SPEECH2TEXT))  # TODO(async-phase4)
+        asr_mdl = await db.run_sync(lambda s: LLMBundle(s, tenant_id, asr_config))  # TODO(async-phase4)
+    except Exception as exc:
+        logger.warning("ASR model unavailable (%s)", type(exc).__name__)
+        if isinstance(exc, LookupError):
+            return _error("No default speech2text model is available.")
+        return _error("Speech recognition is unavailable")
+    asr_mdl.db = None
+    await db.rollback()
 
     fd, temp_audio_path = tempfile.mkstemp(suffix=suffix)
-    os.close(fd)
     stream_owns_file = False
     try:
-        content = await file.read()
-        with open(temp_audio_path, "wb") as temp_file:
-            temp_file.write(content)
-
-        try:
-            asr_config = await db.run_sync(lambda s: get_tenant_default_model_by_type(s, tenant_id, LLMType.SPEECH2TEXT))  # TODO(async-phase4)
-        except Exception as e:
-            return _error(str(e))
-
-        asr_mdl = await db.run_sync(lambda s: LLMBundle(s, tenant_id, asr_config))  # TODO(async-phase4)
-        asr_mdl.db = None  # run_sync 的 facade 不得逸出 greenlet（AGENTS.md 规约）
-        if not stream_mode:
-            # ASR 同步 HTTP 不持有 Session，工作线程执行
-            text = await asyncio.to_thread(asr_mdl.transcription, temp_audio_path)
-            return get_result(data={"text": text})
-
-        async def event_stream():
+        with os.fdopen(fd, "wb") as dest:
+            await run_in_threadpool(shutil.copyfileobj, file.file, dest)
+        if stream_mode == "false":
             try:
-                # 同步 ASR 流逐项经线程池拉取（局部、不持有 Session 的第三方 IO 桥接）
-                async for evt in iterate_in_threadpool(asr_mdl.stream_transcription(temp_audio_path)):
-                    yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
-            except Exception as e:
-                yield f"data: {json.dumps({'event': 'error', 'text': str(e)}, ensure_ascii=False)}\n\n"
-            finally:
-                try:
-                    os.remove(temp_audio_path)
-                except Exception as e:
-                    logging.error("Failed to remove temp audio file: %s", str(e))
+                text = await run_in_threadpool(asr_mdl.transcription, temp_audio_path)
+                if text.strip():
+                    return get_result(data={"text": text})
+            except Exception as exc:
+                logger.warning("Speech recognition failed (%s)", type(exc).__name__)
+            return _error("Speech recognition failed")
 
-        response = StreamingResponse(event_stream(), media_type="text/event-stream")
+        events = _transcript_events(asr_mdl, temp_audio_path, form_stream is not None)
+
+        closed = False
+
+        async def close() -> None:
+            nonlocal closed
+            if not closed:
+                try:
+                    await run_in_threadpool(events.close)
+                finally:
+                    os.unlink(temp_audio_path)
+                    closed = True
+
+        async def frames() -> AsyncIterator[str]:
+            async for frame in iterate_in_threadpool(events):
+                yield frame
+            # Finish cleanup before the HTTP end-of-body reaches the client.
+            # The close callback also covers disconnects before the first frame.
+            await close()
+
+        response = AgentStreamingResponse(frames(), media_type="text/event-stream", headers=_AUDIO_STREAM_HEADERS, close_callback=close)
         stream_owns_file = True
         return response
     finally:
         if not stream_owns_file:
-            try:
-                os.remove(temp_audio_path)
-            except FileNotFoundError:
-                pass
-            except Exception as e:
-                logging.error("Failed to remove temp audio file: %s", str(e))
+            os.unlink(temp_audio_path)
 
 
 def _search_configuration(s: Session, search_id: str, tenant_id: str) -> tuple[str, dict[str, Any]]:
@@ -1385,7 +1518,7 @@ async def session_completion(
     """聊天补全统一入口。
 
     - 无 chat_id:直连 LLM 聊天(临时默认 dialog,不落库);
-    - 有 chat_id 无 session_id:自动创建会话;
+    - 有 chat_id 无 session_id:默认自动创建会话。临时对比需完整传入历史及 store_history_messages=false，不写入会话;
     - 两者齐全:在既有会话上补全;
     - 仅有 session_id:参数错误。
     - 默认追加最新 user 消息;显式 pass_all_history_messages 使用提交的分支历史。
@@ -1412,6 +1545,7 @@ async def session_completion(
     session_id = session_id or req.pop("conversation_id", "") or ""
     req.pop("conversation_id", None)
     pass_all_history_messages = req.pop("pass_all_history_messages", False)
+    store_history = req.pop("store_history_messages", True)
     # Identity is always resolved from the request's authenticated credential.
     req.pop("user_id", None)
     chat_model_id = req.pop("llm_id", "")
@@ -1420,6 +1554,8 @@ async def session_completion(
     text_only = req.pop("audio_output", "configured") == "none"
 
     chat_model_config = pop_generation_config(req)
+    if (thinking := req.pop("thinking", None)) is not None:
+        chat_model_config["thinking"] = "enabled" if thinking else "disabled"
 
     if session_id and not chat_id:
         return _error("`chat_id` is required when `session_id` is provided.")
@@ -1442,7 +1578,7 @@ async def session_completion(
             else:
                 # user_id 一律取认证身份,不收 body(会话归属可被伪造)
                 conv = await db.run_sync(lambda s: _create_session_for_completion(s, chat_id, dialog, tenant_id))  # TODO(async-phase4)
-                session_id = conv.id
+                session_id = conv.id if store_history else ""
             if session_id and not new_session:
                 stored_session = deepcopy(_model_to_dict(conv))
                 stored_session["message"] = _stored_session_messages(stored_session.get("message"))
@@ -1502,7 +1638,7 @@ async def session_completion(
             return formatted
 
         async def persist_answer() -> None:
-            if conv is None:
+            if not store_history or conv is None:
                 return
             payload = conv.to_dict()
             if new_session:
@@ -1554,14 +1690,21 @@ async def session_completion(
                 raise
             except Exception as e:
                 await db.rollback()
-                logger.exception(e)
+                # A search tool may report the provider URL, query or private
+                # excerpts in its exception. Keep these out of logs and SSE.
+                if _research_depth((dialog.prompt_config or {}).get("reasoning"), req.get("reasoning")):
+                    logger.error("Research request failed (%s)", type(e).__name__)
+                    detail = "Research request failed."
+                else:
+                    logger.exception(e)
+                    detail = str(e)
                 yield (
                     "data:"
                     + json.dumps(
                         {
                             "code": 500,
-                            "message": str(e),
-                            "data": {"answer": "**ERROR**: " + str(e), "reference": []},
+                            "message": detail,
+                            "data": {"answer": "**ERROR**: " + detail, "reference": []},
                         },
                         ensure_ascii=False,
                     )

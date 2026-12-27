@@ -30,17 +30,129 @@ from common.connection_utils import timeout
 from common.exceptions import ToolError
 from common.ssrf_guard import assert_host_is_safe
 
+_SQL_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+_POSTGRES_DOLLAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
+_SQL_CHUNK_ID = re.compile(r"\[ID:[0-9]+\]")
+_SQL_FENCE = re.compile(r"\A```(?:sql)?\s*(.*?)\s*```\Z", flags=re.IGNORECASE | re.DOTALL)
+_READ_SQL = frozenset({"SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN"})
+_WRITE_SQL = frozenset(
+    """
+    INSERT UPDATE DELETE REPLACE MERGE TRUNCATE CREATE DROP ALTER RENAME GRANT REVOKE
+    LOCK UNLOCK CALL EXEC EXECUTE COPY VACUUM ANALYZE SET RESET USE KILL LOAD CHECKPOINT
+    BEGIN COMMIT ROLLBACK START SHUTDOWN INTO OUTFILE DUMPFILE FOR PRAGMA
+    """.split()
+)
+
+
+def _invalid_sql() -> ToolError:
+    return ToolError("ExeSQL accepts read-only queries only. Check every statement, quote and comment.", code="invalid_arguments")
+
+
+def _quoted_sql_end(text: str, start: int, quote: str, *, backslash: bool = False) -> int:
+    i = start + 1
+    while i < len(text):
+        if backslash and text[i] == "\\":
+            i += 2
+        elif text[i] != quote:
+            i += 1
+        elif text.startswith(quote * 2, i):
+            i += 2
+        else:
+            return i + 1
+    raise _invalid_sql()
+
+
+def _sql_comment_end(text: str, start: int, *, nested: bool) -> int:
+    depth = 1
+    i = start + 2
+    while i < len(text):
+        if nested and text.startswith("/*", i):
+            depth += 1
+            i += 2
+        elif text.startswith("*/", i):
+            depth -= 1
+            i += 2
+            if depth == 0:
+                return i
+        else:
+            i += 1
+    raise _invalid_sql()
+
+
+def _mask_sql_literals_and_comments(text: str, db_type: str) -> str:
+    """Leave executable characters at their original offsets for validation and splitting."""
+    mysql = db_type in {"mysql", "mariadb", "oceanbase"}
+    postgres = db_type == "postgres"
+    mssql = db_type == "mssql"
+    masked = list(text)
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if (mysql and ch == "#") or (text.startswith("--", i) and (not mysql or i + 2 == len(text) or text[i + 2] <= " ")):
+            end = i + 1
+            while end < len(text) and text[end] not in "\r\n":
+                end += 1
+        elif text.startswith("/*", i):
+            if mysql and text.startswith(("/*!", "/*M!"), i):
+                raise _invalid_sql()
+            end = _sql_comment_end(text, i, nested=postgres or mssql)
+        elif ch in {"'", '"'} or (mysql and ch == "`"):
+            pg_escape = postgres and ch == "'" and i > 0 and text[i - 1] in "Ee" and (i == 1 or not (text[i - 2].isalnum() or text[i - 2] in "_$"))
+            end = _quoted_sql_end(text, i, ch, backslash=mysql or pg_escape)
+        elif mssql and ch == "[":
+            end = _quoted_sql_end(text, i, "]")
+        elif postgres and ch == "$" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] in "_$")) and (match := _POSTGRES_DOLLAR.match(text, i)):
+            end = text.find(match.group(), match.end())
+            if end == -1:
+                raise _invalid_sql()
+            end += len(match.group())
+        else:
+            i += 1
+            continue
+        masked[i:end] = " " * (end - i)
+        i = end
+    return "".join(masked)
+
+
+def _validated_sql_statements(sql: str, db_type: str) -> list[str]:
+    """Reject the entire batch before DNS resolution or opening any driver."""
+    text = sql.strip()
+    if fence := _SQL_FENCE.fullmatch(text):
+        text = fence.group(1)
+    masked = _mask_sql_literals_and_comments(text, db_type)
+    # Remove citation markers only in executable text, preserving quoted data.
+    markers = list(_SQL_CHUNK_ID.finditer(masked))
+    if markers:
+        cleaned = list(text)
+        for marker in markers:
+            cleaned[marker.start() : marker.end()] = " " * len(marker.group())
+        text = "".join(cleaned)
+        masked = _SQL_CHUNK_ID.sub(lambda m: " " * len(m.group()), masked)
+    statements = []
+    start = 0
+    for boundary in re.finditer(r";|\Z", masked):
+        fragment = masked[start : boundary.start()]
+        if fragment.strip():
+            words = [word.upper() for word in _SQL_WORD.findall(fragment)]
+            if not words or words[0] not in _READ_SQL or not _WRITE_SQL.isdisjoint(words):
+                raise _invalid_sql()
+            statements.append(text[start : boundary.start()].strip())
+        start = boundary.end()
+    if not statements:
+        raise _invalid_sql()
+    return statements
+
 
 class ExeSQLParam(ToolParamBase):
     """
     Define the ExeSQL component parameters.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.meta: ToolMeta = {
             "name": "execute_sql",
-            "description": "This is a tool that can execute SQL.",
-            "parameters": {"sql": {"type": "string", "description": "The SQL needs to be executed.", "default": "{sys.query}", "required": True}},
+            "description": "Run read-only SQL queries on the configured database.",
+            "parameters": {"sql": {"type": "string", "description": "Read-only SQL statements to execute.", "default": "{sys.query}", "required": True}},
         }
         super().__init__()
         self.db_type = "mysql"
@@ -57,9 +169,13 @@ class ExeSQLParam(ToolParamBase):
         self.check_empty(self.username, "database username")
         self.check_empty(self.host, "IP Address")
         self.check_positive_integer(self.port, "IP Port")
+        if self.port > 65535:
+            raise ValueError("IP Port must be at most 65535.")
         if self.db_type != "trino":
             self.check_empty(self.password, "Database password")
         self.check_positive_integer(self.max_records, "Maximum number of records")
+        if self.max_records > 10000:
+            raise ValueError("Maximum number of records must be at most 10000.")
         if self.database == "rag_flow":
             if self.host == "ragflow-mysql":
                 raise ValueError("For the security reason, it does not support database named rag_flow.")
@@ -95,36 +211,51 @@ class ExeSQL(ToolBase, ABC):
                 return [convert_decimals(item) for item in obj]
             return obj
 
-        sql = kwargs.get("sql")
-        if not sql:
+        for key, empty in (("json", []), ("formalized_content", "")):
+            if key in self._param.outputs:
+                self.set_output(key, empty)
+        self._param.outputs.pop("_ERROR", None)
+        sql = kwargs.get("sql", self._param.sql)
+        if not isinstance(sql, str) or not sql.strip():
             raise ToolError("SQL for `ExeSQL` MUST not be empty.", code="invalid_arguments")
 
         if self.check_if_canceled("ExeSQL processing"):
             return
 
-        vars = self.get_input_elements_from_text(sql)
-        args = {}
-        for k, o in vars.items():
-            args[k] = o["value"]
-            if not isinstance(args[k], str):
-                try:
-                    args[k] = json.dumps(args[k], ensure_ascii=False)
-                except Exception:
-                    args[k] = str(args[k])
-            self.set_input_value(k, args[k])
-        sql = self.string_format(sql, args)
+        # Canvas.get_input already resolved the node's saved template. A model
+        # argument or a resolved value may itself contain braces as SQL data.
+        if "sql" not in kwargs:
+            values = self.get_input_elements_from_text(sql)
+            args = {}
+            for key, item in values.items():
+                value = item["value"]
+                if value is None:
+                    raise ToolError("ExeSQL template contains an unresolved variable.", code="invalid_arguments")
+                args[key] = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+            sql = self.string_format(sql, args)
+        self.set_input_value("sql", sql)
 
         if self.check_if_canceled("ExeSQL processing"):
             return
 
         # The execution path must enforce the same public-host policy as the
         # connection probe. Dial the validated IP to prevent DNS rebinding.
+        sqls = _validated_sql_statements(sql, self._param.db_type)
         safe_host = assert_host_is_safe(self._param.host)
-        sqls = sql.split(";")
         if self._param.db_type in ["mysql", "mariadb"]:
-            db = pymysql.connect(db=self._param.database, user=self._param.username, host=safe_host, port=self._param.port, password=self._param.password)
+            db = pymysql.connect(
+                db=self._param.database, user=self._param.username, host=safe_host, port=self._param.port, password=self._param.password, init_command="SET SESSION TRANSACTION READ ONLY"
+            )
         elif self._param.db_type == "oceanbase":
-            db = pymysql.connect(db=self._param.database, user=self._param.username, host=safe_host, port=self._param.port, password=self._param.password, charset="utf8mb4")
+            db = pymysql.connect(
+                db=self._param.database,
+                user=self._param.username,
+                host=safe_host,
+                port=self._param.port,
+                password=self._param.password,
+                charset="utf8mb4",
+                init_command="SET SESSION TRANSACTION READ ONLY",
+            )
         elif self._param.db_type == "postgres":
             db = psycopg2.connect(dbname=self._param.database, user=self._param.username, host=safe_host, port=self._param.port, password=self._param.password)
         elif self._param.db_type == "mssql":
@@ -136,7 +267,7 @@ class ExeSQL(ToolBase, ABC):
                 r"UID=" + self._param.username + ";"
                 r"PWD=" + self._param.password
             )
-            db = pyodbc.connect(conn_str)
+            db = pyodbc.connect(conn_str, readonly=True)
         elif self._param.db_type == "trino":
             try:
                 trino = import_module("trino")
@@ -188,16 +319,6 @@ class ExeSQL(ToolBase, ABC):
                     if self.check_if_canceled("ExeSQL processing"):
                         return
 
-                    single_sql = single_sql.replace("```", "").strip()
-                    if not single_sql:
-                        continue
-                    single_sql = re.sub(r"\[ID:[0-9]+\]", "", single_sql)
-
-                    if re.match(r"^(insert|update|delete)\b", single_sql, flags=re.IGNORECASE):
-                        message = "For security reasons, INSERT, UPDATE, and DELETE statements are not supported."
-                        sql_res.append({"content": message})
-                        formalized_content.append(message)
-                        continue
                     try:
                         stmt = ibm_db.exec_immediate(conn, single_sql)
                         rows = []
@@ -237,6 +358,8 @@ class ExeSQL(ToolBase, ABC):
             self.set_output("formalized_content", "\n\n".join(formalized_content))
             return self.output("formalized_content")
         try:
+            if self._param.db_type == "postgres":
+                db.set_session(readonly=True)
             cursor = db.cursor()
         except Exception as e:
             with contextlib.suppress(Exception):
@@ -250,14 +373,6 @@ class ExeSQL(ToolBase, ABC):
                 if self.check_if_canceled("ExeSQL processing"):
                     return
 
-                single_sql = single_sql.replace("```", "").strip()
-                if not single_sql:
-                    continue
-                single_sql = re.sub(r"\[ID:[0-9]+\]", "", single_sql)
-                if re.match(r"^(insert|update|delete)\b", single_sql, flags=re.IGNORECASE):
-                    sql_res.append({"content": "For security reasons, INSERT, UPDATE, and DELETE statements are not supported."})
-                    formalized_content.append("For security reasons, INSERT, UPDATE, and DELETE statements are not supported.")
-                    continue
                 try:
                     cursor.execute(single_sql)
                     if cursor.rowcount == 0:

@@ -13,13 +13,15 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 import asyncio
+import base64
 import io
 import json
 import logging
 import os
 import random
 import re
-from copy import copy
+from copy import copy, deepcopy
+from email.message import EmailMessage
 from typing import Any
 
 import numpy as np
@@ -53,6 +55,7 @@ from core.flow.parser.schema import ParserFromUpstream
 from core.flow.parser.utils import (
     enhance_media_sections_with_vision,
     extract_word_outlines,
+    is_tcadp_method,
     remove_toc,
     remove_toc_pdf,
     remove_toc_word,
@@ -65,9 +68,39 @@ from deepdoc.parser.docling_parser import DoclingParser
 from deepdoc.parser.pdf_parser import PlainParser, RAGFlowPdfParser, VisionParser
 from deepdoc.parser.tcadp_parser import TCADPParser
 
+_logger = logging.getLogger(__name__)
+
+
+def _decode_email_part(part: EmailMessage) -> str:
+    """Decode MIME transfer encoding once, then apply the leaf's charset."""
+    if part.get("Content-Transfer-Encoding", "").strip().lower() == "base64":
+        # Permit MIME folding but keep malformed content intact. The default
+        # lenient decoder can silently discard invalid bytes.
+        original = part.get_payload()
+        if not isinstance(original, str):
+            return ""
+        try:
+            payload = base64.b64decode(re.sub(r"[ \t\r\n]", "", original), validate=True)
+        except ValueError:
+            return original
+    else:
+        payload = part.get_payload(decode=True)
+    if not isinstance(payload, bytes):
+        return ""
+    for charset in (part.get_content_charset(), "utf-8", "gb2312", "gbk", "gb18030"):
+        if charset:
+            try:
+                return payload.decode(charset)
+            except (UnicodeError, LookupError):
+                continue
+    return payload.decode("latin1")
+
 
 def _pdf_method(conf: dict[str, Any]) -> str:
-    raw = (conf.get("parse_method") or conf.get("layout_recognizer") or "").strip()
+    layout = (conf.get("layout_recognizer") or "").strip()
+    if layout.casefold().startswith("mineru") or "@mineru" in layout.casefold():
+        return "mineru"
+    raw = (conf.get("parse_method") or layout).strip()
     return {"plaintext": "plain_text", "plain text": "plain_text", "tcadp": "tcadp parser", "tcadp_parser": "tcadp parser"}.get(raw.lower(), raw)
 
 
@@ -177,6 +210,7 @@ class ParserParam(ProcessParamBase):
                     "xls",
                     "xlsx",
                     "csv",
+                    "tsv",
                 ],
             },
             "doc": {
@@ -264,6 +298,31 @@ class ParserParam(ProcessParamBase):
                 "output_format": "json",
             },
         }
+
+    def update(self, conf: dict[str, Any], allow_redundant: bool = False) -> "ParserParam":
+        """Load both saved setups and direct family parameters without mutating the graph."""
+        options = deepcopy(conf)
+        saved = options.pop("setups", {})
+        if not isinstance(saved, dict):
+            raise ValueError("Parser setups must be an object")
+        for family, defaults in self.setups.items():
+            # A run-level family replaces that entire branch of the saved DSL.
+            # Only parser defaults can fill missing keys in the replacement.
+            config = options.pop(family, saved.get(family, {}))
+            if not isinstance(config, dict):
+                raise ValueError(f"Parser {family} must be an object")
+            if family == "pdf" and config.get("layout_recognizer"):
+                defaults.pop("parse_method", None)
+            if family in {"audio", "video"} and "llm_id" in config:
+                config["vlm"] = {"llm_id": config["llm_id"]}
+            defaults.update(config)
+        super().update(options, allow_redundant)
+        return self
+
+    def as_dict(self) -> dict[str, Any]:
+        params = super().as_dict()
+        params.update(params.pop("setups"))
+        return params
 
     def check(self) -> None:
         for file_type, setup in self.setups.items():
@@ -592,7 +651,7 @@ class Parser(ProcessBase):
                     box["positions"] = [[position[0] + 1, position[1], position[2], position[3], position[4]] for position in positions]
                 bboxes.append(box)
 
-        elif parse_method.lower() == "tcadp parser":
+        elif is_tcadp_method(parse_method):
             table_result_type = conf.get("table_result_type", "1")
             markdown_image_response_type = conf.get("markdown_image_response_type", "1")
             pdf_parser = TCADPParser(
@@ -910,7 +969,7 @@ class Parser(ProcessBase):
         parse_method = conf.get("parse_method", "deepdoc")
 
         # Handle TCADP parser
-        if parse_method.lower() == "tcadp parser":
+        if is_tcadp_method(parse_method):
             table_result_type = conf.get("table_result_type", "1")
             markdown_image_response_type = conf.get("markdown_image_response_type", "1")
             tcadp_parser = TCADPParser(table_result_type=table_result_type, markdown_image_response_type=markdown_image_response_type)
@@ -971,6 +1030,10 @@ class Parser(ProcessBase):
                         md_content += table + "\n\n"
 
                 self.set_output("markdown", md_content)
+        elif conf.get("output_format") == "json" and conf.get("column_mode") in ("auto", "manual") and name.lower().endswith((".csv", ".tsv", ".xlsx")):
+            from core.flow.parser.table_rows import parse_table_rows
+
+            self.set_output("json", parse_table_rows(name, blob, conf))
         else:
             # Default DeepDOC parser
             spreadsheet_parser = ExcelParser()
@@ -1083,6 +1146,7 @@ class Parser(ProcessBase):
                             "image": image,
                             "doc_type_kwd": "text" if flatten_media_to_text or image is None else "image",
                             "layout_type": "title" if is_heading else "figure" if image is not None else "text",
+                            **({"ck_type": "heading"} if is_heading else {}),
                         }
                     )
                 if table_html:
@@ -1101,7 +1165,7 @@ class Parser(ProcessBase):
                 callback=self.callback,
             )
 
-            self.set_output("json", sections)
+            self.set_output("json", sections or [{"text": "", "doc_type_kwd": "text"}])
         elif conf.get("output_format") == "markdown":
             markdown_text = docx_parser.to_markdown(name, binary=blob)
             if parser_flag(conf.get("remove_toc")):
@@ -1117,18 +1181,14 @@ class Parser(ProcessBase):
         parse_method = conf.get("parse_method", "deepdoc")
 
         # Handle TCADP parser
-        if parse_method.lower() == "tcadp parser":
+        if is_tcadp_method(parse_method):
             table_result_type = conf.get("table_result_type", "1")
             markdown_image_response_type = conf.get("markdown_image_response_type", "1")
             tcadp_parser = TCADPParser(table_result_type=table_result_type, markdown_image_response_type=markdown_image_response_type)
             if not tcadp_parser.check_installation():
                 raise RuntimeError("TCADP parser not available. Please check Tencent Cloud API configuration.")
 
-            # Determine file type based on extension
-            if re.search(r"\.pptx?$", name, re.IGNORECASE):
-                file_type = "PPTX"
-            else:
-                file_type = "PPT"
+            file_type = "PPTX" if name.lower().endswith(".pptx") else "PPT"
 
             self.callback(0.2, f"Using TCADP parser for {file_type} file.")
 
@@ -1320,7 +1380,7 @@ class Parser(ProcessBase):
 
         self.set_output("text", txt)
 
-    def _email(self, name, blob, **kwargs):
+    def _email(self, name: str, blob: bytes, **kwargs: Any) -> None:
         self.callback(random.randint(1, 5) / 100.0, "Start to work on an email.")
 
         email_content = {}
@@ -1329,7 +1389,7 @@ class Parser(ProcessBase):
         target_fields = conf["fields"]
 
         _, ext = os.path.splitext(name)
-        if ext == ".eml":
+        if ext.lower() == ".eml":
             # handle eml file
             from email import policy
             from email.parser import BytesParser
@@ -1344,57 +1404,30 @@ class Parser(ProcessBase):
                 # get metadata
                 elif header.lower() not in ["from", "to", "cc", "bcc", "date", "subject"]:
                     email_content["metadata"][header.lower()] = value
-            # get body
+            body_text: list[str] = []
+            body_html: list[str] = []
+            attachments: list[dict[str, Any]] = []
+
+            def collect(part: EmailMessage) -> None:
+                if part.get_content_disposition() == "attachment":
+                    if "attachments" in target_fields:
+                        attachments.append({"filename": part.get_filename(), "payload": _decode_email_part(part)})
+                    return
+                if part.get_content_maintype() == "multipart" and part.is_multipart():
+                    for child in part.iter_parts():
+                        collect(child)
+                elif "body" in target_fields:
+                    if part.get_content_type() == "text/plain":
+                        body_text.append(_decode_email_part(part))
+                    elif part.get_content_type() == "text/html":
+                        body_html.append(_decode_email_part(part))
+
+            if "body" in target_fields or "attachments" in target_fields:
+                collect(msg)
             if "body" in target_fields:
-                body_text, body_html = [], []
-
-                def _add_content(m, content_type):
-                    def _decode_payload(payload, charset, target_list):
-                        try:
-                            target_list.append(payload.decode(charset))
-                        except (UnicodeDecodeError, LookupError):
-                            for enc in ["utf-8", "gb2312", "gbk", "gb18030", "latin1"]:
-                                try:
-                                    target_list.append(payload.decode(enc))
-                                    break
-                                except UnicodeDecodeError:
-                                    continue
-                            else:
-                                target_list.append(payload.decode("utf-8", errors="ignore"))
-
-                    if content_type == "text/plain":
-                        payload = msg.get_payload(decode=True)
-                        charset = msg.get_content_charset() or "utf-8"
-                        _decode_payload(payload, charset, body_text)
-                    elif content_type == "text/html":
-                        payload = msg.get_payload(decode=True)
-                        charset = msg.get_content_charset() or "utf-8"
-                        _decode_payload(payload, charset, body_html)
-                    elif "multipart" in content_type:
-                        if m.is_multipart():
-                            for part in m.iter_parts():
-                                _add_content(part, part.get_content_type())
-
-                _add_content(msg, msg.get_content_type())
-
                 email_content["text"] = "\n".join(body_text)
                 email_content["text_html"] = "\n".join(body_html)
-            # get attachment
             if "attachments" in target_fields:
-                attachments = []
-                for part in msg.iter_attachments():
-                    content_disposition = part.get("Content-Disposition")
-                    if content_disposition:
-                        dispositions = content_disposition.strip().split(";")
-                        if dispositions[0].lower() == "attachment":
-                            filename = part.get_filename()
-                            payload = part.get_payload(decode=True).decode(part.get_content_charset())
-                            attachments.append(
-                                {
-                                    "filename": filename,
-                                    "payload": payload,
-                                }
-                            )
                 email_content["attachments"] = attachments
         else:
             # handle msg file
@@ -1467,7 +1500,7 @@ class Parser(ProcessBase):
         else:
             self.set_output("text", "\n".join(s for s in sections if s))
 
-    async def _invoke(self, **kwargs):
+    async def _invoke(self, **kwargs: Any) -> None:
         function_map = {
             "pdf": self._pdf,
             "markdown": self._markdown,
@@ -1526,3 +1559,5 @@ class Parser(ProcessBase):
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
+        if not outs.get("_ERROR") and outs.get("output_format") in ("json", "markdown", "text", "html"):
+            _logger.debug("parser stage output output_format=%s json_items=%d", outs["output_format"], len(tasks))

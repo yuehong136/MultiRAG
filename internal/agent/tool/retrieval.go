@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/cloudwego/eino/components/tool"
@@ -52,10 +53,14 @@ const retrievalToolDescription = "This tool can be utilized for relevant content
 // accept both `query` (canonical) and `dataset_ids` / `use_kg` etc. to
 // match the Python ToolMeta field set.
 type retrievalArgs struct {
-	Query      string   `json:"query"`
-	DatasetIDs []string `json:"dataset_ids,omitempty"`
-	TopN       int      `json:"top_n,omitempty"`
-	UseKG      bool     `json:"use_kg,omitempty"`
+	Query                    string   `json:"query"`
+	DatasetIDs               []string `json:"dataset_ids,omitempty"`
+	KBIDs                    []string `json:"kb_ids,omitempty"`
+	TopN                     int      `json:"top_n,omitempty"`
+	TopK                     int      `json:"top_k,omitempty"`
+	KeywordsSimilarityWeight *float64 `json:"keywords_similarity_weight,omitempty"`
+	UseKG                    bool     `json:"use_kg,omitempty"`
+	SimilarityThreshold      float64  `json:"similarity_threshold,omitempty"`
 }
 
 // retrievalResult is the JSON shape returned to the model. The `_ERROR`
@@ -83,16 +88,28 @@ type chunkPayload struct {
 // dispatches to the registered RetrievalService via
 // SetRetrievalService. When no service is registered, the call
 // surfaces ErrRetrievalServiceMissing.
-type RetrievalTool struct{}
+type RetrievalTool struct {
+	defaults retrievalArgs
+}
 
 // NewRetrievalTool returns a RetrievalTool implementing eino's
 // tool.InvokableTool interface.
 func NewRetrievalTool() *RetrievalTool {
-	return &RetrievalTool{}
+	return NewRetrievalToolWithDefaults(retrievalArgs{})
 }
 
-// Info returns the tool's metadata for the chat model. The schema mirrors
-// the Python RetrievalParam ToolMeta (plan, field alignment).
+// NewRetrievalToolWithDefaults returns a RetrievalTool with node-level
+// defaults from the Agent tool configuration.
+func NewRetrievalToolWithDefaults(defaults retrievalArgs) *RetrievalTool {
+	if len(defaults.DatasetIDs) == 0 && len(defaults.KBIDs) != 0 {
+		defaults.DatasetIDs = append([]string(nil), defaults.KBIDs...)
+	}
+	defaults.DatasetIDs = slices.Clone(defaults.DatasetIDs)
+	return &RetrievalTool{defaults: defaults}
+}
+
+// Info exposes only the query to the model. Dataset scope and retrieval
+// settings belong to the configured tool, as in Python RetrievalParam.
 func (r *RetrievalTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	return &schema.ToolInfo{
 		Name: retrievalToolName,
@@ -102,22 +119,6 @@ func (r *RetrievalTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 				Type:     schema.String,
 				Desc:     "The keywords to search the dataset. The keywords should be the most important words/terms (including synonyms) from the original request.",
 				Required: true,
-			},
-			"dataset_ids": {
-				Type:     schema.Array,
-				ElemInfo: &schema.ParameterInfo{Type: schema.String},
-				Desc:     "Dataset IDs to search. Every dataset must be readable by the Canvas actor.",
-				Required: true,
-			},
-			"top_n": {
-				Type:     schema.Integer,
-				Desc:     "Number of top chunks to return. Defaults to 8 if omitted.",
-				Required: false,
-			},
-			"use_kg": {
-				Type:     schema.Boolean,
-				Desc:     "GraphRAG toggle. Not supported in Go Canvas (plan ); must be false.",
-				Required: false,
 			},
 		}),
 	}, nil
@@ -135,6 +136,25 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if args.TopN < 0 || args.TopN > 100 || args.TopK < 0 || args.SimilarityThreshold < 0 || args.SimilarityThreshold > 1 ||
+		args.KeywordsSimilarityWeight != nil && (*args.KeywordsSimilarityWeight < 0 || *args.KeywordsSimilarityWeight > 1) {
+		err := errors.New("retrieval: invalid search controls")
+		return stubJSON(retrievalResult{Error: err.Error()}), err
+	}
+	args = r.mergeDefaults(args)
+	// A model can narrow a saved set, but it cannot expand the graph's scope.
+	// The adapter still verifies every requested dataset against the actor.
+	if len(r.defaults.DatasetIDs) > 0 {
+		for _, id := range args.DatasetIDs {
+			if !slices.Contains(r.defaults.DatasetIDs, id) {
+				err := errors.New("retrieval: dataset is outside the configured selection")
+				return stubJSON(retrievalResult{Error: err.Error()}), err
+			}
+		}
+	}
 	if args.UseKG {
 		// Plan  + §9 Q3: GraphRAG is out of scope for the Go
 		// Canvas. Return the structured error so the model can react.
@@ -150,14 +170,11 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 	// via SetRetrievalService, the chunks flow through normally.
 	svc := GetRetrievalService()
 	chunks, err := svc.Search(ctx, RetrievalRequest{
-		Query:          args.Query,
-		DatasetIDs:     args.DatasetIDs,
-		TopN:           args.TopN,
-		UseKG:          args.UseKG,
-		UseRerank:      false, // future enhancement
-		RerankID:       "",
-		TOCEnhance:     false, // future enhancement
-		MetadataFilter: nil,   // future enhancement
+		Query:      args.Query,
+		DatasetIDs: args.DatasetIDs,
+		TopN:       args.TopN,
+		UseKG:      args.UseKG, TopK: args.TopK, KeywordsSimilarityWeight: args.KeywordsSimilarityWeight,
+		SimilarityThreshold: args.SimilarityThreshold, TenantID: retrievalTenantID(ctx),
 	})
 	if err != nil {
 		return stubJSON(retrievalResult{
@@ -181,25 +198,15 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 		FormalizedContent: renderChunks(chunks),
 		Chunks:            payload,
 	}
-	// Record chunks into canvas state so the Agent's post-stream
-	// citation grounding call can read them. The recording is
-	// best-effort — when the canvas state is not
-	// attached (e.g. unit tests), we skip silently.
-	if state, _, sErr := runtime.GetStateFromContext[*runtime.CanvasState](ctx); sErr == nil && state != nil && len(chunks) > 0 {
-		asMap := make([]map[string]any, 0, len(chunks))
-		for _, c := range chunks {
-			asMap = append(asMap, map[string]any{
-				"id":          c.ID,
-				"content":     c.Content,
-				"document_id": c.DocumentID,
-				"score":       c.Score,
-			})
-		}
-		state.SetRetrievalChunks(asMap)
-	}
 	result, err := stubJSONWithErr(out)
 	if err != nil {
 		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx); err == nil && state != nil && len(chunks) > 0 {
+		state.SetRetrievalReferences(referenceChunksFromRetrieval(chunks), referenceDocAggsFromRetrieval(chunks))
 	}
 	return result, nil
 }
@@ -235,4 +242,115 @@ func stubJSON(r retrievalResult) string {
 		return fmt.Sprintf(`{"_ERROR":"retrieval: marshal stub result: %s","stub":true}`, err)
 	}
 	return string(b)
+}
+
+func (r *RetrievalTool) mergeDefaults(args retrievalArgs) retrievalArgs {
+	if len(args.DatasetIDs) == 0 && len(args.KBIDs) != 0 {
+		args.DatasetIDs = append([]string(nil), args.KBIDs...)
+	}
+	if len(args.DatasetIDs) == 0 && len(r.defaults.DatasetIDs) != 0 {
+		args.DatasetIDs = append([]string(nil), r.defaults.DatasetIDs...)
+	}
+	if args.TopN <= 0 {
+		args.TopN = r.defaults.TopN
+	}
+	if args.TopK <= 0 {
+		args.TopK = r.defaults.TopK
+	}
+	if args.KeywordsSimilarityWeight == nil {
+		args.KeywordsSimilarityWeight = r.defaults.KeywordsSimilarityWeight
+	}
+	if args.SimilarityThreshold <= 0 {
+		args.SimilarityThreshold = r.defaults.SimilarityThreshold
+	}
+	args.UseKG = args.UseKG || r.defaults.UseKG
+	return args
+}
+
+func retrievalTenantID(ctx context.Context) string {
+	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	if err != nil || state == nil {
+		return ""
+	}
+	if tenantID, _ := state.GetSys("tenant_id").(string); tenantID != "" {
+		return tenantID
+	}
+	userID, _ := state.GetSys("user_id").(string)
+	return userID
+}
+
+func referenceChunksFromRetrieval(chunks []RetrievalChunk) []map[string]any {
+	out := make([]map[string]any, 0, len(chunks))
+	for idx, c := range chunks {
+		id := c.ID
+		if id == "" {
+			id = fmt.Sprint(idx)
+		}
+		chunk := map[string]any{
+			"id":                  id,
+			"chunk_id":            c.ID,
+			"content":             c.Content,
+			"content_with_weight": c.Content,
+			"document_id":         c.DocumentID,
+			"doc_id":              c.DocumentID,
+			"document_name":       c.DocumentName,
+			"docnm_kwd":           c.DocumentName,
+			"dataset_id":          c.DatasetID,
+			"kb_id":               c.DatasetID,
+			"image_id":            c.ImageID,
+			"img_id":              c.ImageID,
+			"score":               c.Score,
+			"similarity":          c.Score,
+			"term_similarity":     c.TermSimilarity,
+			"vector_similarity":   c.VectorSimilarity,
+		}
+		if c.URL != "" {
+			chunk["url"] = c.URL
+			chunk["document_url"] = c.URL
+		}
+		if c.Positions != nil {
+			chunk["positions"] = c.Positions
+			chunk["position_int"] = c.Positions
+		}
+		out = append(out, chunk)
+	}
+	return out
+}
+
+func referenceDocAggsFromRetrieval(chunks []RetrievalChunk) []map[string]any {
+	byDocID := make(map[string]map[string]any)
+	order := make([]string, 0, len(chunks))
+	for _, c := range chunks {
+		if c.DocumentID == "" && c.DocumentName == "" {
+			continue
+		}
+		key := c.DocumentID
+		if key == "" {
+			key = c.DocumentName
+		}
+		agg, exists := byDocID[key]
+		if !exists {
+			agg = map[string]any{
+				"count":    0,
+				"doc_id":   c.DocumentID,
+				"doc_name": c.DocumentName,
+			}
+			if c.URL != "" {
+				agg["url"] = c.URL
+			}
+			byDocID[key] = agg
+			order = append(order, key)
+		}
+		agg["count"] = agg["count"].(int) + 1
+	}
+
+	out := make([]map[string]any, 0, len(order))
+	for _, key := range order {
+		out = append(out, byDocID[key])
+	}
+	return out
+}
+
+func (r *RetrievalTool) InputForm() map[string]any {
+	return map[string]any{"query": map[string]any{"name": "Query", "type": "line"}}
 }

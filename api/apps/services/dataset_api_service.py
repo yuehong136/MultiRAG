@@ -17,10 +17,12 @@ import asyncio
 import json
 import logging
 import os
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import Select, delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -35,7 +37,8 @@ from api.db.services.pipeline_operation_log_service import PipelineOperationLogS
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, TaskService
 from api.db.services.user_service import TenantService, UserService
 from api.utils.api_utils import deep_merge, flatten_parent_child_config, get_parser_config, remap_dictionary_keys, verify_embedding_availability
-from api.utils.document_pipeline_validation import validate_document_pipeline
+from api.utils.builtin_pipelines import builtin_parser_error, canonical_parser_id, is_builtin_parser, parser_unavailable_reason
+from api.utils.document_pipeline_validation import pipeline_defaults, pipeline_definition, pipeline_node_parameters, pipeline_with_parameters, validate_document_pipeline
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
 from common import settings
 from common.constants import PAGERANK_FLD, FileSource, StatusEnum, TaskStatus
@@ -76,21 +79,10 @@ _INDEX_TYPE_TO_DISPLAY_NAME = {
 }
 
 
-def _tag_chunk_method_guard(parser_id: str | None) -> str | None:
-    """`tag` chunking 在 Infinity/Milvus 暂不支持（承接旧 web 守卫）。返回错误信息或 None。"""
-    if not parser_id or str(parser_id).lower() != "tag":
-        return None
-    if settings.DOC_ENGINE_INFINITY:
-        return "The chunking method Tag has not been supported by Infinity yet."
-    if os.environ.get("DOC_ENGINE", "milvus") == "milvus":
-        return "The chunking method Tag has not been supported by milvus yet."
-    return None
-
-
-def _validate_dataset_pipeline(db: Session, tenant_id: str, req: dict[str, Any]) -> None:
+def _dataset_pipeline(db: Session, tenant_id: str, req: dict[str, Any]) -> dict[str, Any] | None:
     value = req.get("pipeline_id")
     if value is None or value == "":
-        return
+        return None
     if not isinstance(value, str) or not value.strip():
         raise ValueError("Invalid dataset pipeline.")
     req["pipeline_id"] = value.strip()
@@ -99,8 +91,70 @@ def _validate_dataset_pipeline(db: Session, tenant_id: str, req: dict[str, Any])
         raise ValueError("Dataset pipeline is unavailable.")
     try:
         validate_document_pipeline(canvas.dsl)
+        return pipeline_definition(canvas.dsl)
     except Exception:
         raise ValueError("Dataset pipeline definition is invalid.") from None
+
+
+def _validate_config_size(config: dict[str, Any]) -> None:
+    if len(json.dumps(config, ensure_ascii=False)) > 65535:
+        raise ValueError("Parser config exceeds size limit (max 65,535 characters)")
+
+
+def _merge_pipeline_parameters(dsl: dict[str, Any], patch: dict[str, Any], previous: dict[str, Any] | None) -> dict[str, Any]:
+    """A partial edit starts with the same top-level values the worker would use."""
+    base = pipeline_defaults(dsl) if previous is None else dict(previous)
+    changes = deepcopy(patch)
+    for key, values in patch.items():
+        node = dsl["components"].get(key)
+        if node is None:
+            if ":" in key:
+                raise ValueError("Unknown dataset pipeline component.")
+            continue
+        if not isinstance(values, dict):
+            raise ValueError("Invalid dataset pipeline component parameters.")
+        obj = node["obj"]
+        component = obj["component_name"]
+        changes[key] = pipeline_node_parameters(component, changes[key])
+        if previous is None:
+            continue
+        stored = base.get(key, {})
+        if not isinstance(stored, dict):
+            raise ValueError("Invalid stored dataset pipeline component parameters.")
+        saved = pipeline_node_parameters(component, stored)
+        # Older datasets may not have captured this option. A present value,
+        # even an empty object, already replaces its entire canvas counterpart.
+        defaults = pipeline_node_parameters(component, obj["params"])
+        for field in changes[key]:
+            if field not in saved and field in defaults:
+                saved[field] = defaults[field]
+        base[key] = saved
+    return deep_merge(base, changes)
+
+
+def _pipeline_config(
+    db: Session,
+    tenant_id: str,
+    dsl: dict[str, Any],
+    patch: dict[str, Any],
+    *,
+    previous: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    config = _merge_pipeline_parameters(dsl, patch, previous)
+    extractors = [key for key, node in dsl["components"].items() if node["obj"]["component_name"] == "Extractor"]
+    if previous is None and extractors:
+        tenant = TenantService.get_by_id(db, tenant_id)
+        if not tenant:
+            raise ValueError("Tenant not found.")
+        model_id = tenant.tenant_llm_id or tenant.llm_id
+        for key in extractors:
+            if model_id and isinstance(config.get(key), dict):
+                config[key]["llm_id"] = model_id
+    try:
+        validate_document_pipeline(pipeline_with_parameters(dsl, config))
+    except Exception as exc:
+        raise ValueError("Dataset pipeline parameters are invalid.") from exc
+    return config
 
 
 def _validate_compilation_groups(db: Session, tenant_id: str, config: dict[str, Any]) -> None:
@@ -115,7 +169,7 @@ def _validate_compilation_groups(db: Session, tenant_id: str, config: dict[str, 
     resolve_templates(db, tenant_id, config, lock=True)
 
 
-def create_dataset(db: Session, tenant_id: str, req: dict) -> tuple[bool, Any]:
+def create_dataset(db: Session, tenant_id: str, req: dict[str, Any]) -> tuple[bool, Any]:
     """创建数据集。"""
     # 承接 ext：把前端塞进 ext 的旧 web 参数合并回 req
     ext_fields = req.pop("ext", None) or {}
@@ -133,32 +187,44 @@ def create_dataset(db: Session, tenant_id: str, req: dict) -> tuple[bool, Any]:
 
     req.update(ext_fields)
 
-    final_parser_id = parser_id or "naive"
-    if err := _tag_chunk_method_guard(final_parser_id):
+    extension_method = req.pop("chunk_method", None)
+    final_parser_id = req.pop("parser_id", extension_method or parser_id or "naive")
+    if not is_builtin_parser(final_parser_id):
+        return False, builtin_parser_error()
+    if err := parser_unavailable_reason(final_parser_id):
         return False, err
 
-    if KnowledgebaseService.get_or_none(db, name=req["name"], tenant_id=tenant_id, status=StatusEnum.VALID.value):
-        return False, f"Dataset name '{req['name']}' already exists"
+    name = req.pop("name").strip()
+    if KnowledgebaseService.name_exists(db, name=name, tenant_id=tenant_id):
+        return False, f"Dataset name '{name}' already exists"
 
     try:
-        _validate_dataset_pipeline(db, tenant_id, req)
-        parser_config = get_parser_config(final_parser_id, req.pop("parser_config", None))
+        dsl = _dataset_pipeline(db, tenant_id, req)
+        patch = req.pop("parser_config", None)
+        if patch is None:
+            patch = {}
+        if not isinstance(patch, dict):
+            raise ValueError("parser_config must be a JSON object")
+        parser_config = _pipeline_config(db, tenant_id, dsl, patch) if dsl else get_parser_config(final_parser_id, patch)
         _validate_compilation_groups(db, tenant_id, parser_config)
 
         # create_with_name 会自动处理 embd_id 默认值；剩余 req（avatar/description/permission + ext 透传字段）作为 kwargs
         e, payload = KnowledgebaseService.create_with_name(
             db=db,
-            name=req.pop("name"),
+            name=name,
             tenant_id=tenant_id,
             parser_id=final_parser_id,
             embd_id=embd_id,
-            parser_config=parser_config,
+            parser_config=None if dsl else parser_config,
             **req,
         )
         # 注意：create_with_name 失败时返回的是已构造好的 HTTP 响应（遗留实现），
         # 这里原样透传，由网关层识别 Response 后直接返回。
         if not e:
             return False, payload
+        if dsl:
+            payload["parser_config"] = parser_config
+        _validate_config_size(parser_config)
 
         # 用户显式指定了 embd_id 时校验可用性
         if embd_id:
@@ -167,8 +233,13 @@ def create_dataset(db: Session, tenant_id: str, req: dict) -> tuple[bool, Any]:
                 return False, err
 
         payload = ensure_tenant_model_id_for_params(db, tenant_id, payload)
-        if not KnowledgebaseService.save(db, **payload):
-            return False, "Create dataset error.(Database error)"
+        try:
+            if not KnowledgebaseService.save(db, **payload):
+                return False, "Create dataset error.(Database error)"
+        except IntegrityError as exc:
+            if KnowledgebaseService.is_name_conflict(exc):
+                return False, f"Dataset name '{name}' already exists"
+            raise
 
         k = KnowledgebaseService.get_by_id(db, payload["id"])
         if not k:
@@ -270,13 +341,72 @@ def _dataset_connectors(dataset_id: str, tenant_id: str) -> Select[Any]:
     )
 
 
+# Dataset indexes and metadata outlive a parser selection. Editing these
+# settings must also work when a previously selected canvas is unavailable.
+_DATASET_SETTINGS = frozenset({"llm_id", "raptor", "graphrag", "metadata", "built_in_metadata", "enable_metadata", GROUP_FIELD})
+
+
+def _update_dataset_parser(db: Session, tenant_id: str, req: dict[str, Any], *, current: str, builtin: str, stored: dict[str, Any]) -> None:
+    if current and req.get("parser_id") and not req.get("pipeline_id"):
+        req["pipeline_id"] = ""
+    patch = req.pop("parser_config", None)
+    if patch is None:
+        patch = {}
+    if not isinstance(patch, dict):
+        raise ValueError("parser_config must be a JSON object")
+    target = req.get("pipeline_id", current)
+    if target is not None and not isinstance(target, str):
+        raise ValueError("Invalid dataset pipeline.")
+    shared = {key: value for key, value in stored.items() if key in _DATASET_SETTINGS}
+    if "pipeline_id" not in req and "parser_id" not in req and patch.keys() <= _DATASET_SETTINGS:
+        if not patch:
+            return
+        config = deep_merge(stored, patch)
+    elif target:
+        selection = req if "pipeline_id" in req else {"pipeline_id": target}
+        dsl = _dataset_pipeline(db, tenant_id, selection)
+        if dsl is None:
+            raise ValueError("Invalid dataset pipeline.")
+        switched = selection["pipeline_id"] != current
+        if not switched and not patch:
+            return
+        if switched:
+            patch = deep_merge(shared, patch)
+        config = _pipeline_config(db, tenant_id, dsl, patch, previous=None if switched else stored)
+    else:
+        method = req.get("parser_id") or builtin
+        switched = bool(current) or canonical_parser_id(method) != canonical_parser_id(builtin)
+        if not switched and not patch:
+            return
+        patch.update(patch.pop("ext", {}) or {})
+        patch = flatten_parent_child_config(patch)
+        base = get_parser_config(method, shared if current else None) if switched else stored
+        config = deep_merge(base, patch)
+        if patch.get("parent_child") == {}:
+            config["parent_child"] = {}
+        if "table_column_roles" in patch:
+            config["table_column_roles"] = patch["table_column_roles"]
+    _validate_compilation_groups(db, tenant_id, config)
+    _validate_config_size(config)
+    req["parser_config"] = config
+
+
+def _locked_dataset(db: Session, tenant_id: str, dataset_id: str) -> Knowledgebase | None:
+    # The request writes the whole JSON column. Read the latest committed
+    # configuration after any concurrent editor releases this row.
+    return db.scalar(
+        select(Knowledgebase)
+        .where(Knowledgebase.id == dataset_id, Knowledgebase.tenant_id == tenant_id, Knowledgebase.status == StatusEnum.VALID.value)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
 def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, Any]) -> tuple[bool, Any]:
     """更新数据集。"""
     # 字段名转换
     if "embedding_model" in req:
         req["embd_id"] = req.pop("embedding_model")
-    if "chunk_method" in req:
-        req["parser_id"] = req.pop("chunk_method")
 
     # 承接 ext：合并前端塞进 ext 的旧 web 参数
     ext_fields = req.pop("ext", None) or {}
@@ -287,22 +417,27 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
         parser_cfg = apply_metadata_config(req.get("parser_config") or {}, auto_meta)
         req["parser_config"] = parser_cfg
 
+    if "chunk_method" in req:
+        req["parser_id"] = req.pop("chunk_method")
+    if "parser_config" in req:
+        # An explicit null or empty object takes precedence over the extension.
+        ext_fields.pop("parser_config", None)
     req.update(ext_fields)
 
     if not req:
         return False, "No properties were modified"
 
-    kb = KnowledgebaseService.get_or_none(db, id=dataset_id, tenant_id=tenant_id)
+    kb = _locked_dataset(db, tenant_id, dataset_id)
     if kb is None:
         return False, f"User '{tenant_id}' lacks permission for dataset '{dataset_id}'"
 
-    try:
-        _validate_dataset_pipeline(db, tenant_id, req)
-    except ValueError as exc:
-        return False, str(exc)
+    if "chunk_method" in req:
+        req["parser_id"] = req.pop("chunk_method")
+    if "parser_id" in req and not is_builtin_parser(req["parser_id"]):
+        return False, builtin_parser_error()
 
     # tag 守卫（parser_id 可能来自 chunk_method 或 ext）
-    if (pid := req.get("parser_id")) and (err := _tag_chunk_method_guard(pid)):
+    if (pid := req.get("parser_id")) and (err := parser_unavailable_reason(pid)):
         return False, err
 
     # 抽出 connectors，不写入 KB 表（仅在显式传入时绑定，避免误清空已有关联）
@@ -316,33 +451,14 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
         if len(ids) != len(connectors) or ids != set(owned):
             return False, "Invalid connectors"
 
-    if req.get("parser_config"):
-        parser_config = req["parser_config"]
-        parser_config.update(parser_config.pop("ext", {}) or {})
-        parser_config = flatten_parent_child_config(parser_config)
-        try:
-            _validate_compilation_groups(db, tenant_id, parser_config)
-        except ValueError as exc:
-            return False, str(exc)
-        req["parser_config"] = deep_merge(kb.parser_config, parser_config)
-        if parser_config.get("parent_child") == {}:
-            req["parser_config"]["parent_child"] = {}
-        if "table_column_roles" in parser_config:
-            req["parser_config"]["table_column_roles"] = parser_config["table_column_roles"]
+    try:
+        _update_dataset_parser(db, tenant_id, req, current=kb.pipeline_id or "", builtin=kb.parser_id, stored=kb.parser_config or {})
+    except ValueError as exc:
+        return False, str(exc)
 
-    if (chunk_method := req.get("parser_id")) and chunk_method != kb.parser_id:
-        if not req.get("parser_config"):
-            req["parser_config"] = get_parser_config(chunk_method, None)
-    elif "parser_config" in req and not req["parser_config"]:
-        del req["parser_config"]
-
-    # 从 pipeline dataset 切回普通 parser 时清空旧 pipeline_id；
-    # 我们 KB 模型无 parse_type 列，故无需处理 parse_type
-    if kb.pipeline_id and req.get("parser_id") and not req.get("pipeline_id"):
-        req["pipeline_id"] = ""
-
-    if "name" in req and req["name"].lower() != kb.name.lower():
-        if KnowledgebaseService.get_or_none(db, name=req["name"], tenant_id=tenant_id, status=StatusEnum.VALID.value):
+    if "name" in req:
+        req["name"] = req["name"].strip()
+        if KnowledgebaseService.name_exists(db, name=req["name"], tenant_id=tenant_id, exclude_id=kb.id):
             return False, f"Dataset name '{req['name']}' already exists"
 
     if "embd_id" in req:
@@ -352,30 +468,43 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
         if not ok:
             return False, err
 
-    if "pagerank" in req and req["pagerank"] != kb.pagerank:
-        if os.environ.get("DOC_ENGINE", "elasticsearch") == "infinity":
-            return False, "'pagerank' can only be set when doc_engine is elasticsearch"
+    if not req and not connectors_provided:
+        # An explicit empty parser patch succeeded without changing any data.
+        response_data = remap_dictionary_keys(kb.to_dict())
+        response_data["connectors"] = [dict(row) for row in db.execute(_dataset_connectors(kb.id, tenant_id)).mappings()]
+        return True, response_data
 
+    change_rank = "pagerank" in req and req["pagerank"] != kb.pagerank
+    if change_rank and os.environ.get("DOC_ENGINE", "elasticsearch") == "infinity":
+        return False, "'pagerank' can only be set when doc_engine is elasticsearch"
+
+    req = ensure_tenant_model_id_for_params(db, tenant_id, req)
+    if "name" in req and req["name"] != kb.name:
+        # Reserve the new name before touching the folder or search index. The
+        # folder and KB must roll back together if a concurrent writer wins.
+        old_name = kb.name
+        name = req.pop("name")
+        kb.name = name
+        try:
+            db.flush([kb])
+        except IntegrityError as exc:
+            db.rollback()
+            if KnowledgebaseService.is_name_conflict(exc):
+                return False, f"Dataset name '{name}' already exists"
+            raise
+        db.execute(
+            update(File)
+            .where(File.tenant_id == kb.tenant_id, File.source_type == FileSource.KNOWLEDGEBASE, File.type == "folder", File.name == old_name)
+            .values(name=kb.name, update_time=FileService.current_timestamp(), update_date=FileService.current_datetime())
+        )
+
+    if change_rank:
         if req["pagerank"] > 0:
             settings.docStoreConn.update({"kb_id": kb.id}, {PAGERANK_FLD: req["pagerank"]}, search.index_name(kb.tenant_id), kb.id)
         else:
             # Elasticsearch requires PAGERANK_FLD be non-zero!
             settings.docStoreConn.update({"kb_id": kb.id, "exists": PAGERANK_FLD}, {"remove": PAGERANK_FLD}, search.index_name(kb.tenant_id), kb.id)
 
-    if "name" in req and req["name"].lower() != kb.name.lower():
-        # 承接旧 web：知识库改名时同步重命名 File folder
-        FileService.filter_update(
-            db,
-            [
-                File.tenant_id == kb.tenant_id,
-                File.source_type == FileSource.KNOWLEDGEBASE,
-                File.type == "folder",
-                File.name == kb.name,
-            ],
-            {"name": req["name"]},
-        )
-
-    req = ensure_tenant_model_id_for_params(db, tenant_id, req)
     if not KnowledgebaseService.update_by_id(db, kb.id, req):
         return False, "Update dataset error.(Database error)"
 
@@ -417,7 +546,11 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
     keywords = args.get("keywords") or ""
     parser_id = args.get("parser_id")
     owner_ids = args.get("owner_ids") or []
-    include_parsing_status = args.get("include_parsing_status", False)
+    ips_arg = args.get("include_parsing_status", False)
+    if isinstance(ips_arg, str):
+        include_parsing_status = ips_arg.lower() not in ("false", "0", "")
+    else:
+        include_parsing_status = bool(ips_arg)
 
     if kb_id and not KnowledgebaseService.get_kb_by_id(db, kb_id, tenant_id):
         return False, f"User '{tenant_id}' lacks permission for dataset '{kb_id}'"

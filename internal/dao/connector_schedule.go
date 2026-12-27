@@ -11,6 +11,16 @@ import (
 	"multirag/internal/utility"
 )
 
+func connectorPruneEnabled(row *entity.Connector) bool {
+	return row.Config["sync_deleted_files"] == true && row.PruneFreq > 0
+}
+
+// Dispatch reads update_date. Keep the actual update_time for log ordering.
+func immediateConnectorClock() entity.BaseModel {
+	due := time.Unix(0, 0).UTC()
+	return entity.BaseModel{UpdateDate: &due}
+}
+
 // ScheduleConnectorTasks keeps authorization, binding checks and work creation atomic.
 // The caller owns the connector row lock, serializing concurrent schedule requests.
 func (dao *ConnectorDAO) ScheduleConnectorTasks(ctx context.Context, tx *gorm.DB, row *entity.Connector, userID string) error {
@@ -30,7 +40,7 @@ func (dao *ConnectorDAO) ScheduleConnectorTasks(ctx context.Context, tx *gorm.DB
 			return err
 		}
 		tasks := []string{connectorTaskTypeSync}
-		if row.Config["sync_deleted_files"] == true {
+		if connectorPruneEnabled(row) {
 			tasks = append(tasks, connectorTaskTypePrune)
 		}
 		for _, task := range tasks {
@@ -50,7 +60,7 @@ func scheduleConnectorTask(tx *gorm.DB, connectorID, kbID, taskType string) erro
 	if count > 0 {
 		return nil
 	}
-	var start *string
+	var start *time.Time
 	var total int64
 	if taskType == connectorTaskTypeSync {
 		var last entity.SyncLogs
@@ -59,11 +69,25 @@ func scheduleConnectorTask(tx *gorm.DB, connectorID, kbID, taskType string) erro
 			return err
 		}
 		if err == nil {
-			start = last.PollRangeEnd
+			if last.PollRangeEnd != nil {
+				cursor := last.PollRangeEnd.UTC()
+				start = &cursor
+			}
 			total = last.TotalDocsIndexed
 		}
 	}
 	now := time.Now().UTC()
 	beginning := "0"
-	return tx.Create(&entity.SyncLogs{ID: utility.GenerateToken(), ConnectorID: connectorID, KbID: kbID, TaskType: taskType, Status: string(entity.TaskStatusSchedule), FromBeginning: &beginning, TimeStarted: &now, PollRangeStart: start, ErrorMsg: "", TotalDocsIndexed: total}).Error
+	return tx.Create(&entity.SyncLogs{
+		BaseModel:        immediateConnectorClock(),
+		ID:               utility.GenerateToken(),
+		ConnectorID:      connectorID,
+		KbID:             kbID,
+		TaskType:         taskType,
+		Status:           string(entity.TaskStatusSchedule),
+		FromBeginning:    &beginning,
+		TimeStarted:      &now,
+		PollRangeStart:   start,
+		TotalDocsIndexed: total,
+	}).Error
 }

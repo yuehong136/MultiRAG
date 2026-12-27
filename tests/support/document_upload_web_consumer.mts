@@ -1,5 +1,10 @@
-/** Verify the installed one-file upload transport, its confirmation rule and retry selection. */
+/** Run the pinned Web upload queue, XHR transport and retry action against scratch HTTP. */
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 
 let raw = ''
@@ -7,78 +12,98 @@ for await (const chunk of process.stdin) raw += chunk
 const { base, token, dataset } = JSON.parse(raw)
 assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/)
 const root = process.env.WEB_COMPLETION_CHECKOUT
-const load = (name: string) => import(pathToFileURL(root + '/src/' + name + '.ts').href)
-const { apiClient } = await load('api/client')
-const { uploadDatasetDocument } = await load('api/knowledge-rest')
-const { confirmUpload } = await load('pages/knowledge/uploads/confirm-upload')
-apiClient.setAuthToken(token)
-
-const path = '/api/v1/datasets/' + dataset + '/documents'
-const receipts: number[] = []
-
-/** The product sends uploads with XHR for progress; Node has none, so carry it over real HTTP. */
-class NodeXHR {
-  status = 0
-  responseText = ''
-  timeout = 0
-  upload = { onprogress: null }
-  onload: (() => void) | null = null
-  onerror: (() => void) | null = null
-  ontimeout: (() => void) | null = null
-  onabort: (() => void) | null = null
-  #headers: Record<string, string> = {}
-  #target = ''
-
+assert.ok(root)
+const require = createRequire(pathToFileURL(root + '/package.json'))
+const { createServer } = await import(pathToFileURL(require.resolve('vite')).href)
+const { JSDOM } = require('jsdom')
+const dom = new JSDOM('', { url: base })
+const cacheDir = await mkdtemp(join(tmpdir(), 'upload-vite-'))
+let acceptedResponse: unknown
+const receipts: { name: string, status: number, code: number, message: string }[] = []
+class ScratchXHR extends dom.window.XMLHttpRequest {
   open(method: string, url: string) {
     const target = new URL(url, base)
     assert.equal(method, 'POST')
-    assert.equal(target.pathname, path)
-    this.#target = base + target.pathname + target.search
+    assert.equal(target.pathname, '/api/v1/datasets/' + dataset + '/documents')
+    super.open(method, base + target.pathname + target.search)
   }
-
-  setRequestHeader(name: string, value: string) {
-    this.#headers[name] = value
-  }
-
   send(body: FormData) {
-    assert.equal(body.getAll('file').length, 1)
-    fetch(this.#target, { method: 'POST', headers: this.#headers, body, redirect: 'error' }).then(
-      async (reply) => {
-        this.responseText = await reply.text()
-        this.status = reply.status
-        receipts.push(reply.status)
-        this.onload?.()
-      },
-      () => this.onerror?.(),
-    )
-  }
-
-  abort() {
-    throw new Error('Nothing here cancels an upload')
+    const files = body.getAll('file')
+    assert.equal(files.length, 1)
+    const name = (files[0] as File).name
+    this.addEventListener('load', () => {
+      const { code, message, data } = JSON.parse(this.responseText)
+      if (code === 0) acceptedResponse = data
+      receipts.push({ name, status: this.status, code, message })
+    })
+    super.send(body)
   }
 }
-
-Object.assign(globalThis, { XMLHttpRequest: NodeXHR })
+let vite
 try {
-  const valid = new File(['confirmed'], 'valid.txt')
-  const invalid = new File(['unsupported'], 'bad.exe')
-  const files = [valid, invalid]
-  const answers = await Promise.allSettled(files.map((file) => uploadDatasetDocument(dataset, file)))
-  const documents = answers.map((answer, index) =>
-    answer.status === 'fulfilled' ? confirmUpload(files[index], dataset, answer.value) : undefined,
-  )
-  assert.ok(documents[0])
-  assert.equal(documents[1], undefined)
-  assert.equal(answers[1].status, 'rejected')
-  assert.match(answers[1].reason.message, /bad\.exe/)
-  // The stored document proves its own file only.
-  assert.equal(confirmUpload(invalid, dataset, answers[0].value), undefined)
-  assert.equal(confirmUpload(valid, 'another-dataset', answers[0].value), undefined)
-  const unconfirmed = files.filter((_, index) => !documents[index])
-  assert.deepEqual(unconfirmed, [invalid])
-  await assert.rejects(() => uploadDatasetDocument(dataset, unconfirmed[0]), /bad\.exe/)
-  assert.deepEqual(receipts, [200, 200, 200])
-  console.log(JSON.stringify({ id: documents[0].id, receipts }))
+  vite = await createServer({
+    root,
+    cacheDir,
+    configFile: false,
+    resolve: { alias: { '@': root + '/src' } },
+    server: { middlewareMode: true, hmr: false, watch: null },
+    appType: 'custom',
+    logLevel: 'error',
+  })
+  const { apiClient } = await vite.ssrLoadModule(root + '/src/api/client.ts')
+  const { confirmUpload } = await vite.ssrLoadModule(root + '/src/pages/knowledge/uploads/confirm-upload.ts')
+  const queue = await vite.ssrLoadModule(root + '/src/pages/knowledge/uploads/upload-store.ts')
+  const { File, FormData } = dom.window
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, File, FormData, XMLHttpRequest: ScratchXHR })
+  apiClient.setAuthToken(token)
+  const unwatch = queue.watchUploads(dataset)
+  const waitForUploads = async () => {
+    const until = Date.now() + 15_000
+    while (queue.pendingFiles(dataset).length) {
+      assert.ok(Date.now() < until, 'upload queue did not settle')
+      await delay(10)
+    }
+    return queue.uploadStore.getState().items
+  }
+  try {
+    const valid = new File(['confirmed'], 'valid.txt')
+    const invalid = new File(['unsupported'], 'bad.exe')
+    queue.startUploads(dataset, [{ file: valid }, { file: invalid }], { parse: false })
+    const [confirmed, rejected] = await waitForUploads()
+    assert.equal(confirmed.file, valid)
+    assert.equal(confirmed.status, 'done')
+    assert.ok(confirmed.documentId)
+    assert.equal(rejected.file, invalid)
+    assert.equal(rejected.status, 'failed')
+    assert.equal(rejected.documentId, undefined)
+    assert.equal(receipts.length, 2)
+    // A successful response confirms only its own file and dataset.
+    assert.equal(confirmUpload(valid, dataset, acceptedResponse)?.id, confirmed.documentId)
+    assert.equal(confirmUpload(invalid, dataset, acceptedResponse), undefined)
+    assert.equal(confirmUpload(valid, 'another-dataset', acceptedResponse), undefined)
+    // The retry action is a no-op for a confirmed file, even when called directly.
+    queue.retryUpload(confirmed.id)
+    queue.retryUpload(rejected.id)
+    const [stored, retry] = await waitForUploads()
+    assert.equal(stored.documentId, confirmed.documentId)
+    assert.equal(stored.status, 'done')
+    assert.equal(retry.status, 'failed')
+    assert.equal(retry.documentId, undefined)
+    assert.deepEqual(receipts.map(r => r.status), [200, 200, 200])
+    assert.equal(receipts[2].name, invalid.name)
+    assert.deepEqual(receipts.filter(r => r.code === 0).map(r => r.name), [valid.name])
+    for (const response of receipts.filter(r => r.code !== 0)) {
+      assert.equal(response.name, invalid.name)
+      assert.equal(response.code, 500)
+      assert.match(response.message, /bad\.exe/)
+    }
+    console.log(JSON.stringify({ id: stored.documentId, receipts: receipts.map(r => r.status) }))
+  } finally {
+    unwatch()
+    queue.clearUploads()
+  }
 } finally {
-  Reflect.deleteProperty(globalThis, 'XMLHttpRequest')
+  await vite?.close()
+  dom.window.close()
+  await rm(cacheDir, { recursive: true, force: true })
 }

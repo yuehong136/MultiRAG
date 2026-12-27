@@ -24,7 +24,7 @@ def test_builtin_graphs_load_all_registered_nodes() -> None:
         ("One", "json", [{"text": "one"}, {"text": "two", "image": "img"}], [{"text": "one\ntwo", "doc_type_kwd": "text", "ck_type": "text", "image": "img"}]),
         ("Table", "json", [{"text": "row1"}, {"text": "row2"}], [{"text": "row1"}, {"text": "row2"}]),
         ("Presentation", "json", [{"text": "slide", "image": "img"}], [{"text": "slide", "image": "img"}]),
-        ("QA", "markdown", "# Parent\n## Child\nAnswer: detail", [{"content_with_weight": "Question: Parent\nChild\tAnswer: detail"}]),
+        ("QA", "markdown", "# Parent\n## Child\nAnswer: detail", [{"content_with_weight": "Question: Parent\nChild\tAnswer: <p>detail</p>"}]),
         ("QA", "html", "<table><tr><td>Question: one?</td><td>A: two</td></tr></table>", [{"content_with_weight": "Question: one?\tAnswer: two"}]),
         ("QA", "text", "Q: ask\tA: answer\nmore", [{"content_with_weight": "Question: ask\tAnswer: answer\nmore"}]),
         ("Tag", "text", "prefix\nbody\tone.two, three", [{"content_with_weight": "prefix\nbody", "tag_kwd": ["one_two", "three"]}]),
@@ -90,3 +90,148 @@ def test_legacy_empty_tokenizer_settings_only() -> None:
     params.setups = ["foreign"]
     with pytest.raises(ValueError, match="embedding model identifier"):
         params.check()
+
+
+@pytest.mark.parametrize("weight", [-0.01, 1.1, float("nan"), float("inf")])
+def test_tokenizer_rejects_bad_filename_weight(weight: float) -> None:
+    params = component_class("TokenizerParam")()
+    params.filename_embd_weight = weight
+    with pytest.raises(ValueError, match="Filename weight"):
+        params.check()
+
+
+@pytest.mark.parametrize("bad_call", [0, 1, 2])
+async def test_tokenizer_truncates_title_and_rejects_negative_usage(monkeypatch: pytest.MonkeyPatch, bad_call: int) -> None:
+    from contextlib import nullcontext
+
+    import numpy as np
+
+    from core.flow.tokenizer import tokenizer
+
+    calls: list[list[str]] = []
+
+    class Encoder:
+        max_length = 11
+
+        def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
+            calls.append(texts)
+            return np.ones((len(texts), 3)), -1 if len(calls) == bad_call else 2
+
+    graph = Pipeline({"components": {}}, tenant_id="owner")
+    params = tokenizer.TokenizerParam()
+    params.search_method = ["embedding"]
+    node = tokenizer.Tokenizer(graph, "Tokenizer", params)
+    monkeypatch.setattr(tokenizer, "db_connection", nullcontext)
+    monkeypatch.setattr(tokenizer, "get_tenant_default_model_by_type", lambda *args: {})
+    monkeypatch.setattr(tokenizer, "LLMBundle", lambda *args: Encoder())
+    chunks: list[dict[str, Any]] = [{"text": "world again"}]
+    if bad_call:
+        with pytest.raises(ValueError, match="token consumption"):
+            await node._embedding("hello there", chunks)
+        assert "q_3_vec" not in chunks[0] and len(calls) == bad_call
+    else:
+        result, tokens = await node._embedding("hello there", chunks)
+        assert calls == [["hello"], ["world"]]
+        assert result[0]["q_3_vec"] == [1.0] * 3 and tokens == 4
+
+
+async def test_full_text_tokenizer_normalizes_index_arrays() -> None:
+    graph = Pipeline({"components": {}}, tenant_id="owner")
+    graph.callback = lambda *args, **kwargs: None
+    params = component_class("TokenizerParam")()
+    params.search_method = ["full_text"]
+    row = {"text": "Test body", "questions": " Q1, Q2?\r\n \nQ3?\n", "keywords": 'first，second、third | second; "fourth"'}
+    result = await component_class("Tokenizer")(graph, "Tokenizer", params).invoke(name="doc", output_format="chunks", chunks=[row])
+    assert not result.get("_ERROR"), result
+    chunk = result["chunks"][0]
+    assert chunk["question_kwd"] == ["Q1, Q2?", "Q3?"]
+    assert chunk["important_kwd"] == ["first", "second", "third", "fourth"]
+    assert chunk["question_tks"] and chunk["important_tks"]
+
+
+@pytest.mark.parametrize(
+    ("lang", "fmt", "content", "expected"),
+    [
+        ("", "text", "A language model\tQ How does it work", "Question: A language model\tAnswer: Q How does it work"),
+        ("ENGLISH", "text", "QUESTION: Hello\tANSWER：world", "Question: Hello\tAnswer: world"),
+        ("Chinese", "text", "问题：谁？\t回答：我", "问题：谁？\t回答：我"),
+        ("", "markdown", "#Parent\n###Child\nANSWER: **text**", "Question: Parent\nChild\tAnswer: <p><strong>text</strong></p>"),
+    ],
+)
+async def test_qa_chunker_content(lang: str, fmt: str, content: str, expected: str) -> None:
+    graph = Pipeline({"components": {}}, tenant_id="owner", language="English")
+    params = component_class("QAChunkerParam")()
+    params.update({"lang": lang})
+    qa = component_class("QAChunker")(graph, "QAChunker", params)
+    result = await qa.invoke(name="doc", output_format=fmt, **{fmt: content})
+    assert not result.get("_ERROR")
+    assert [item["content_with_weight"] for item in result["chunks"]] == [expected]
+
+
+def test_qa_markdown_respects_fences_and_heading_depth() -> None:
+    from core.app.qa import rmPrefix
+    from core.flow.chunker.builtin import _markdown_pairs
+
+    assert rmPrefix("Assistant\tResponse") == "Response"
+    text = "#One\n```\n#Not a heading\n```\n#######Not a heading\n##Two\nnext"
+    assert list(_markdown_pairs(text)) == [("One", text.split("\n", 1)[1].split("\n##Two")[0]), ("One\nTwo", "next")]
+
+
+def test_pipeline_templates_keep_editor_and_executable_edges_in_sync() -> None:
+    templates = Path(__file__).parents[2] / "agent/templates"
+    files = sorted(templates.glob("ingestion_pipeline_*.json"))
+    assert len(files) == 14
+    files.extend(templates / f"{key}.json" for key in ("advanced_ingestion_pipeline", "chunk_summary", "title_chunker"))
+    auto = "Extractor:AutoExtractDefault"
+    seen_ids = set()
+    for path in files:
+        raw = json.loads(path.read_text())
+        assert raw["id"] not in seen_ids
+        seen_ids.add(raw["id"])
+        graph = raw["dsl"]["graph"]
+        nodes = raw["dsl"]["components"]
+        assert {n["id"] for n in graph["nodes"]} == set(nodes)
+        assert {(e["source"], e["target"]) for e in graph["edges"]} == {(key, target) for key, node in nodes.items() for target in node["downstream"]}
+        parser = next(n["obj"]["params"] for n in nodes.values() if n["obj"]["component_name"] == "Parser")
+        assert "setups" not in parser and set(parser) - {"outputs"}
+        if path.stem.startswith("ingestion_pipeline_"):
+            name = path.stem.removeprefix("ingestion_pipeline_")
+            assert (auto in nodes) == (name not in {"qa", "tag", "resume", "table"})
+        if auto in nodes:
+            params = nodes[auto]["obj"]["params"]
+            assert params["field_name"] == params["llm_id"] == ""
+            assert params["auto_keywords"] == params["auto_questions"] == 0
+            (before,) = nodes[auto]["upstream"]
+            (after,) = nodes[auto]["downstream"]
+            assert nodes[before]["downstream"] == [auto] and nodes[after]["upstream"] == [auto]
+            assert nodes[after]["obj"]["component_name"] == "Tokenizer"
+        if path.stem == "ingestion_pipeline_resume":
+            params = nodes["Extractor:ThreeDrinksAct"]["obj"]["params"]
+            assert params["field_name"] and params["auto_keywords"] == params["auto_questions"] == 0
+        runtime = Pipeline(raw["dsl"], tenant_id="owner")
+        assert set(runtime.components) == set(nodes)
+
+
+@pytest.mark.parametrize("fmt", ["html", "text"])
+async def test_qa_pipeline_quoted_records(monkeypatch: pytest.MonkeyPatch, fmt: str) -> None:
+    from core.flow.parser import parser as flow
+
+    text = 'first,one\n"second,\nquestion","two\t""words""\ncontinued"\nthird,three'
+    graph = Pipeline({"components": {}}, tenant_id="owner", language="English")
+    monkeypatch.setattr(graph, "callback", lambda *args, **kwargs: None)
+    payload = {"name": "questions.csv", "output_format": fmt, "text": text}
+    if fmt == "html":
+        monkeypatch.setattr(flow.FileService, "get_blob", lambda *_: text.encode())
+        param = flow.ParserParam().update({"spreadsheet": {"output_format": "html", "suffix": ["csv"]}})
+        param.check()
+        payload = await flow.Parser(graph, "Parser:sheet", param).invoke(name="questions.csv", file={"created_by": "owner", "id": "input"})
+        assert not payload.get("_ERROR"), payload.get("_ERROR")
+        assert payload["output_format"] == "html"
+    qa = component_class("QAChunker")(graph, "QAChunker", component_class("QAChunkerParam")())
+    result = await qa.invoke(**payload)
+    assert not result.get("_ERROR"), result.get("_ERROR")
+    assert [row["content_with_weight"] for row in result["chunks"]] == [
+        "Question: first\tAnswer: one",
+        'Question: second,\nquestion\tAnswer: two\t"words"\ncontinued',
+        "Question: third\tAnswer: three",
+    ]

@@ -10,30 +10,6 @@ import (
 	"strings"
 )
 
-type doclingChunk struct {
-	Text  string `json:"text"`
-	Chunk *struct {
-		Text string `json:"text"`
-	} `json:"chunk"`
-}
-
-type doclingDocument struct {
-	MDContent   string         `json:"md_content"`
-	TextContent string         `json:"text_content"`
-	JSONContent map[string]any `json:"json_content"`
-}
-
-type doclingResult struct {
-	Document *doclingDocument `json:"document"`
-	Result   *doclingDocument `json:"result"`
-}
-
-type doclingResponse struct {
-	Document  *doclingDocument  `json:"document"`
-	Documents []doclingDocument `json:"documents"`
-	Results   []doclingResult   `json:"results"`
-}
-
 func parsePDFWithDocling(ctx context.Context, filename string, data []byte, parser *PDFParser) ParseResult {
 	if len(data) == 0 {
 		return emptyPDFResult(filename)
@@ -59,32 +35,30 @@ func parsePDFWithDocling(ctx context.Context, filename string, data []byte, pars
 	payloads := []struct {
 		endpoint string
 		body     func() map[string]any
-		chunked  bool
 	}{
 		{
 			endpoint: "/v1/convert/source",
-			chunked:  true,
 			body:     func() map[string]any { return doclingChunkedPayload(filename, encoded, false) },
 		},
 		{
 			endpoint: "/v1alpha/convert/source",
-			chunked:  true,
 			body:     func() map[string]any { return doclingChunkedPayload(filename, encoded, true) },
 		},
 		{
 			endpoint: "/v1/convert/source",
-			chunked:  false,
 			body:     func() map[string]any { return doclingStandardPayload(filename, encoded, false) },
 		},
 		{
 			endpoint: "/v1alpha/convert/source",
-			chunked:  false,
 			body:     func() map[string]any { return doclingStandardPayload(filename, encoded, true) },
 		},
 	}
 
 	var lastErr error
 	for _, candidate := range payloads {
+		if err := ctx.Err(); err != nil {
+			return ParseResult{Err: err}
+		}
 		url := baseURL + candidate.endpoint
 		resp, err := postPDFJSON(ctx, url, auth, candidate.body())
 		if err != nil {
@@ -103,17 +77,9 @@ func parsePDFWithDocling(ctx context.Context, filename string, data []byte, pars
 			lastErr = fmt.Errorf("%s: HTTP %d", candidate.endpoint, resp.StatusCode)
 			continue
 		}
-		if candidate.chunked {
-			if res, ok := parseDoclingChunkedResult(filename, body, parser.OutputFormat); ok {
-				return res
-			}
-			lastErr = fmt.Errorf("%s: chunked response contained no usable text", candidate.endpoint)
-			continue
-		}
-		if res, ok := parseDoclingStandardResult(filename, body, parser.OutputFormat); ok {
-			return res
-		}
-		lastErr = fmt.Errorf("%s: standard response contained no parsed document", candidate.endpoint)
+		// Some servers silently ignore do_chunking and return a standard
+		// document on the first request. Never resubmit a successful conversion.
+		return parseDoclingResponse(filename, body, parser.OutputFormat)
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("Docling remote convert failed")
@@ -152,67 +118,67 @@ func doclingChunkedPayload(filename string, encoded string, alpha bool) map[stri
 	return payload
 }
 
-func parseDoclingChunkedResult(filename string, body []byte, outputFormat string) (ParseResult, bool) {
-	var chunks []doclingChunk
-	if err := json.Unmarshal(body, &chunks); err != nil {
-		var wrapped struct {
-			Results []doclingChunk `json:"results"`
-		}
-		if err := json.Unmarshal(body, &wrapped); err != nil {
-			return ParseResult{}, false
-		}
-		chunks = wrapped.Results
+func parseDoclingResponse(filename string, body []byte, outputFormat string) ParseResult {
+	var decoded any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return ParseResult{Err: fmt.Errorf("parser: malformed Docling response: %w", err)}
 	}
-	texts := make([]string, 0, len(chunks))
-	for _, chunk := range chunks {
-		text := strings.TrimSpace(chunk.Text)
-		if text == "" && chunk.Chunk != nil {
-			text = strings.TrimSpace(chunk.Chunk.Text)
+	payload, _ := decoded.(map[string]any)
+	for _, container := range []any{decoded, payload["results"], payload["chunks"]} {
+		chunks, _ := container.([]any)
+		texts := make([]string, 0, len(chunks))
+		for _, item := range chunks {
+			chunk, _ := item.(map[string]any)
+			text, _ := chunk["text"].(string)
+			if strings.TrimSpace(text) == "" {
+				nested, _ := chunk["chunk"].(map[string]any)
+				text, _ = nested["text"].(string)
+			}
+			if text = strings.TrimSpace(text); text != "" {
+				texts = append(texts, text)
+			}
 		}
-		if text != "" {
-			texts = append(texts, text)
+		if len(texts) > 0 {
+			return doclingTextsToResult(filename, texts, outputFormat, len(texts))
+		}
+	}
+	var documents []any
+	if doc, ok := payload["document"].(map[string]any); ok {
+		documents = []any{doc}
+	} else if docs, ok := payload["documents"].([]any); ok {
+		documents = docs
+	} else {
+		documents, _ = payload["results"].([]any)
+	}
+	var texts []string
+	markdown := false
+	for _, item := range documents {
+		doc, _ := item.(map[string]any)
+		if inner, ok := doc["document"].(map[string]any); ok {
+			doc = inner
+		} else if inner, ok := doc["result"].(map[string]any); ok {
+			doc = inner
+		}
+		md, _ := doc["md_content"].(string)
+		txt, _ := doc["text_content"].(string)
+		fallback, _ := doc["json_content"].(map[string]any)
+		if strings.TrimSpace(md) == "" && strings.TrimSpace(txt) == "" {
+			md, _ = fallback["md_content"].(string)
+		}
+		if md = strings.TrimSpace(md); md != "" {
+			markdown = true
+			texts = append(texts, md)
+		} else if txt = strings.TrimSpace(txt); txt != "" {
+			texts = append(texts, txt)
 		}
 	}
 	if len(texts) == 0 {
-		return ParseResult{}, false
+		return ParseResult{Err: fmt.Errorf("parser: Docling response contained no usable document or chunks")}
 	}
-	pageCount := 0
-	if len(texts) > 0 {
-		pageCount = len(texts)
+	if markdown {
+		return parseMinerUMarkdownResult(filename, strings.Join(texts, "\n\n"), outputFormat, len(documents))
 	}
-	return doclingTextsToResult(filename, texts, outputFormat, pageCount), true
-}
-
-func parseDoclingStandardResult(filename string, body []byte, outputFormat string) (ParseResult, bool) {
-	var payload doclingResponse
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return ParseResult{}, false
-	}
-	docs := make([]doclingDocument, 0, 1+len(payload.Documents)+len(payload.Results))
-	if payload.Document != nil {
-		docs = append(docs, *payload.Document)
-	}
-	docs = append(docs, payload.Documents...)
-	for _, result := range payload.Results {
-		switch {
-		case result.Document != nil:
-			docs = append(docs, *result.Document)
-		case result.Result != nil:
-			docs = append(docs, *result.Result)
-		}
-	}
-	for _, doc := range docs {
-		if md := strings.TrimSpace(doc.MDContent); md != "" {
-			return parseMinerUMarkdownResult(filename, md, outputFormat, len(docs)), true
-		}
-		if txt := strings.TrimSpace(doc.TextContent); txt != "" {
-			return doclingTextsToResult(filename, []string{txt}, outputFormat, len(docs)), true
-		}
-		if md, _ := doc.JSONContent["md_content"].(string); strings.TrimSpace(md) != "" {
-			return parseMinerUMarkdownResult(filename, md, outputFormat, len(docs)), true
-		}
-	}
-	return ParseResult{}, false
+	return doclingTextsToResult(filename, texts, outputFormat, len(documents))
 }
 
 func doclingTextsToResult(filename string, texts []string, outputFormat string, pageCount int) ParseResult {

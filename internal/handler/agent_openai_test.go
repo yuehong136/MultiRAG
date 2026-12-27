@@ -61,3 +61,46 @@ func TestAgentFilesWireShapes(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentOpenAIThinkingFrames(t *testing.T) {
+	events := func() <-chan service.AgentRunEvent {
+		ch := make(chan service.AgentRunEvent, 6)
+		for _, frame := range []map[string]any{{"start_to_think": true}, {"content": "plan"}, {"end_to_think": true}, {"content": "answer"}} {
+			ch <- service.AgentRunEvent{Event: "message", Data: frame}
+		}
+		ch <- service.AgentRunEvent{Event: "message_end", Data: map[string]any{"reference": map[string]any{"source": "file"}}}
+		ch <- service.AgentRunEvent{Event: "workflow_finished"}
+		close(ch)
+		return ch
+	}
+	const want = "<think>plan</think>answer"
+	result, code, errMsg := collectOpenAICompatCompletion(events(), "sid", "aid", 2)
+	if code != common.CodeSuccess || len(result.Choices) != 1 || result.Choices[0].Message.Content != want || result.Choices[0].Message.Reference == nil {
+		t.Fatal(code, errMsg, result)
+	}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("POST", "/", nil)
+	(&AgentHandler{}).streamOpenAICompat(c, events(), "sid", "aid", 2)
+	raw := w.Body.String()
+	if !strings.HasSuffix(raw, "data: [DONE]\n\n") || strings.Count(raw, "[DONE]") != 1 {
+		t.Fatal(raw)
+	}
+	var answer strings.Builder
+	for _, line := range strings.Split(raw, "\n") {
+		payload, ok := strings.CutPrefix(line, "data: ")
+		if !ok || payload == "[DONE]" {
+			continue
+		}
+		var chunk openAICompatStreamChunk
+		if err := json.Unmarshal([]byte(payload), &chunk); err != nil || len(chunk.Choices) != 1 {
+			t.Fatal(line)
+		}
+		if part, ok := chunk.Choices[0].Delta.Content.(string); ok {
+			answer.WriteString(part)
+		}
+	}
+	if answer.String() != want {
+		t.Fatal(answer.String())
+	}
+}

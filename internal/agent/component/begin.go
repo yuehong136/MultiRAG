@@ -14,19 +14,13 @@
 //  limitations under the License.
 //
 
-// Package component — Begin component (T3).
-//
-// Begin is the DSL entry node. It injects the request's `inputs` into
-// the shared *CanvasState.Sys namespace and passes the input map
-// through to its downstream unchanged. File-input handling
-// (FileService.get_files) handles `query`, `user_id`, and file
-// inputs alike.
 package component
 
 import (
 	"context"
 	"fmt"
 	"maps"
+	"strings"
 
 	"multirag/internal/agent/runtime"
 )
@@ -40,28 +34,39 @@ func mapsCopy(dst, src map[string]any) {
 
 const componentNameBegin = "Begin"
 
-// BeginComponent is the canvas entry node. The exported fields are
-// populated by the factory (registered via init) from the DSL params map.
-// ParamBase surface is intentionally omitted for P0 — Begin is trivial
-// and needs no validation beyond what the State writes perform.
+// BeginComponent is the canvas entry node. Its declared form fields are the
+// only fields that may use the initial question as their default.
 type BeginComponent struct {
-	name string
+	name        string
+	inputFields []string
 }
 
-// NewBeginComponent constructs a Begin component. It accepts the DSL params
-// map but does not retain it (Begin has no per-instance configuration).
-func NewBeginComponent(_ map[string]any) (Component, error) {
-	return &BeginComponent{name: componentNameBegin}, nil
+// NewBeginComponent collects field names without retaining the caller's DSL.
+func NewBeginComponent(params map[string]any) (Component, error) {
+	return &BeginComponent{name: componentNameBegin, inputFields: beginInputFields(params)}, nil
+}
+
+func beginInputFields(params map[string]any) []string {
+	declared, _ := params["inputs"].(map[string]any)
+	fields := make([]string, 0, len(declared))
+	for field := range declared {
+		switch field {
+		case "", "state", "user_id", "tenant_id", "webhook_payload":
+			continue
+		}
+		if !strings.HasPrefix(field, "__") {
+			fields = append(fields, field)
+		}
+	}
+	return fields
 }
 
 // Name returns the registered component name. Used by the registry and
 // the eino node-name injection in BuildWorkflow.
 func (b *BeginComponent) Name() string { return b.name }
 
-// Invoke writes inputs["query"] and (when present) inputs["user_id"] into
-// the shared *CanvasState.Sys namespace, then returns the input map as
-// outputs unchanged. The input map is shallow-copied to avoid aliasing
-// surprises across concurrent goroutines that share an inputs map.
+// Invoke preserves explicit values and only infers fields for the Begin form.
+// A subsequent UserFillUp must still interrupt and request a new answer.
 func (b *BeginComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
 	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
 	if err != nil {
@@ -75,7 +80,13 @@ func (b *BeginComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 	if current, _ := state.GetSys("user_id").(string); uid != "" && current != "" && current != uid {
 		return nil, fmt.Errorf("Begin: user_id does not match the authenticated run")
 	}
-	query, _ := inputs["query"].(string)
+	query, provided := inputs["query"]
+	if !provided {
+		query = state.GetSys("query")
+	}
+	if query == nil {
+		query = ""
+	}
 	state.SetSys("query", query)
 	if uid != "" {
 		state.SetSys("user_id", uid)
@@ -88,7 +99,44 @@ func (b *BeginComponent) Invoke(ctx context.Context, inputs map[string]any) (map
 	// Passthrough: a shallow copy keeps the caller's map un-aliased.
 	out := make(map[string]any, len(inputs))
 	mapsCopy(out, inputs)
+	submitted, _ := inputs["inputs"].(map[string]any)
+	if len(submitted) == 0 {
+		// RunAgent flattens submitted fields onto the root input. Those values
+		// already went through the HTTP form decoder, including opaque JSON.
+		for key := range inputs {
+			switch key {
+			case "query", "state", "user_id", "tenant_id", "webhook_payload", "inputs":
+				continue
+			}
+			return out, nil
+		}
+		if fields, ok := query.(map[string]any); ok {
+			submitted = fields
+		} else if len(b.inputFields) == 1 && query != "" {
+			field := b.inputFields[0]
+			if _, explicit := inputs[field]; !explicit {
+				out[field] = query
+			}
+		}
+	}
+	for _, field := range b.inputFields {
+		if _, explicit := inputs[field]; explicit && field != "query" {
+			continue
+		}
+		if value, ok := submitted[field]; ok {
+			out[field] = unwrapBeginInputValue(value)
+		}
+	}
 	return out, nil
+}
+
+func unwrapBeginInputValue(value any) any {
+	if wrapper, ok := value.(map[string]any); ok {
+		if _, hasValue := wrapper["value"]; hasValue {
+			return runtime.FormValue(wrapper)
+		}
+	}
+	return value
 }
 
 // Stream is a synchronous facade over Invoke for P0. SSE streaming of

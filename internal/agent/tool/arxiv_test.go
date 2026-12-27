@@ -210,3 +210,42 @@ func TestArxiv_FullRoundtrip(t *testing.T) {
 		t.Errorf("PDFURL = %q, want http://arxiv.org/pdf/2501.12345v1", env.Results[0].PDFURL)
 	}
 }
+
+func TestArxiv_ComponentReferencesAndDefaults(t *testing.T) {
+	t.Parallel()
+
+	built, err := BuildByName("arxiv", map[string]any{
+		"top_n":   float64(7),
+		"sort_by": "relevance",
+		"outputs": map[string]any{"json": map[string]any{}},
+	})
+	if err != nil {
+		t.Fatalf("BuildByName: %v", err)
+	}
+	arxiv := built.(*ArxivTool)
+	if arxiv.defaults.TopN != 7 || arxiv.defaults.SortBy != "relevance" {
+		t.Fatalf("defaults = %+v", arxiv.defaults)
+	}
+	spec := arxiv.ComponentSpec()
+	if query, ok := spec.InputForm["query"].(map[string]any); !ok || query["type"] != "line" {
+		t.Fatalf("query input form = %#v", spec.InputForm["query"])
+	}
+	envelope := map[string]any{"results": []any{map[string]any{
+		"title": "Paper", "summary": "Paper summary.", "pdf_url": "https://arxiv.org/pdf/1", "entry_id": "kept",
+	}}}
+	chunks, docAggs := arxiv.BuildReferences(context.Background(), envelope)
+	if len(chunks) != 1 || len(docAggs) != 1 || chunks[0]["content"] != "Paper summary." {
+		t.Fatalf("references = %#v / %#v", chunks, docAggs)
+	}
+	outputs := arxiv.BuildComponentOutputs(envelope)
+	results := outputs["json"].([]any)
+	if results[0].(map[string]any)["entry_id"] != "kept" {
+		t.Fatalf("json output = %#v", results)
+	}
+	if !strings.Contains(outputs["formalized_content"].(string), "Paper summary.") {
+		t.Fatalf("formalized_content = %q", outputs["formalized_content"])
+	}
+	if _, exists := envelope["chunks"]; exists {
+		t.Fatalf("output conversion mutated envelope: %#v", envelope)
+	}
+}

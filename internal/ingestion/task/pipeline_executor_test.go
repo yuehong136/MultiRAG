@@ -1,10 +1,14 @@
 package task
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	pipelinepkg "multirag/internal/ingestion/pipeline"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +20,6 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
-	"multirag/internal/service"
 )
 
 // =============================================================================
@@ -79,7 +82,7 @@ func TestPipelineExecutor_DefaultLoadDSL_UsesUserCanvas(t *testing.T) {
 	defer cleanup()
 
 	dslMap := entity.JSONMap{"dsl": map[string]any{"graph": map[string]any{"nodes": []any{}, "edges": []any{}}}}
-	if err := dao.NewUserCanvasDAO().Create(&entity.UserCanvas{ID: "canvas-1", UserID: "tenant-1", Permission: "me", CanvasCategory: "agent_canvas", DSL: dslMap}); err != nil {
+	if err := dao.NewUserCanvasDAO().Create(&entity.UserCanvas{ID: "canvas-1", UserID: "tenant-1", Permission: "me", CanvasCategory: "dataflow_canvas", DSL: dslMap}); err != nil {
 		t.Fatalf("create user canvas: %v", err)
 	}
 
@@ -246,7 +249,10 @@ func TestKB_Doc_Tenant_Accessors(t *testing.T) {
 func TestPipelineExecutor_ProcessChunks_WrapsProcessChunksForPipeline(t *testing.T) {
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0)
 	chunks := []map[string]any{{"text": "hello world"}}
-	meta := svc.processChunks(chunks)
+	meta, err := svc.processChunks(chunks)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Verify the wrapper method works correctly and chunks are processed
 	if chunks[0]["doc_id"] != "doc-1" {
@@ -497,7 +503,7 @@ func TestIncrementChunkNum_ProcessDuration(t *testing.T) {
 
 func TestRunDataflow_NilOutput(t *testing.T) {
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0)
-	err := svc.processOutput(context.Background(), nil)
+	err := svc.processOutput(context.Background(), time.Now(), nil)
 	if err == nil {
 		t.Error("nil output is not a successful parse")
 	}
@@ -507,7 +513,7 @@ func TestRunDataflow_EmptyOutput(t *testing.T) {
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithLogCreateFunc(
 		func(log *entity.PipelineOperationLog) error { return nil },
 	)
-	err := svc.processOutput(context.Background(), map[string]any{})
+	err := svc.processOutput(context.Background(), time.Now(), map[string]any{})
 	if err == nil {
 		t.Error("missing output is not a successful parse")
 	}
@@ -517,7 +523,7 @@ func TestRunDataflow_NormalizedEmpty(t *testing.T) {
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0, 0).WithChunkCounter(&stubChunkCounter{}).WithLogCreateFunc(
 		func(log *entity.PipelineOperationLog) error { return nil },
 	)
-	err := svc.processOutput(context.Background(), map[string]any{"markdown": ""})
+	err := svc.processOutput(context.Background(), time.Now(), map[string]any{"markdown": ""})
 	if err != nil {
 		t.Errorf("expected nil error for empty normalized output, got %v", err)
 	}
@@ -548,7 +554,7 @@ func TestRunDataflow_FullFlow(t *testing.T) {
 			{"text": "world"},
 		},
 	}
-	err := svc.processOutput(context.Background(), output)
+	err := svc.processOutput(context.Background(), time.Now(), output)
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
@@ -579,7 +585,7 @@ func TestRunDataflow_AlreadyHasVectors(t *testing.T) {
 			{"text": "hello", "q_2_vec": []float64{0.1, 0.2}},
 		},
 	}
-	err := svc.processOutput(context.Background(), output)
+	err := svc.processOutput(context.Background(), time.Now(), output)
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
@@ -590,7 +596,7 @@ func TestRunDataflow_ContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := svc.processOutput(ctx, map[string]any{
+	err := svc.processOutput(ctx, time.Now(), map[string]any{
 		"chunks": []map[string]any{{"text": "hello"}},
 	})
 	if err == nil {
@@ -639,6 +645,8 @@ func TestExtractDataflowPipelinePayload_ErrorsOnMultipleTerminals(t *testing.T) 
 }
 
 func TestPipelineExecutor_Run_MainFlowWithStubs(t *testing.T) {
+	counter := &stubChunkCounter{}
+	var runDuration time.Duration
 	stub := &stubDriver{}
 	logged := false
 	inserted := false
@@ -650,6 +658,9 @@ func TestPipelineExecutor_Run_MainFlowWithStubs(t *testing.T) {
 			return `{"nodes":[{"id":"n1"}],"edges":[]}`, "flow-corrected", nil
 		}).
 		WithRunPipelineFunc(func(ctx context.Context, dsl string) (map[string]any, string, error) {
+			started := time.Now()
+			time.Sleep(10 * time.Millisecond)
+			runDuration = time.Since(started)
 			return map[string]any{
 				"chunks": []map[string]any{
 					{"text": "hello world"},
@@ -664,7 +675,7 @@ func TestPipelineExecutor_Run_MainFlowWithStubs(t *testing.T) {
 			return nil, nil
 		}).
 		WithDocService(&stubDocService{}).
-		WithChunkCounter(&stubChunkCounter{}).
+		WithChunkCounter(counter).
 		WithProgressFunc(func(prog float64, msg string) {
 			progressCalls = append(progressCalls, prog)
 			progressMsgs = append(progressMsgs, msg)
@@ -680,6 +691,9 @@ func TestPipelineExecutor_Run_MainFlowWithStubs(t *testing.T) {
 	err := svc.Execute(context.Background())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if runDuration <= 0 || counter.lastDuration < runDuration.Seconds() {
+		t.Fatalf("process_duration %gs excludes pipeline execution %s", counter.lastDuration, runDuration)
 	}
 	if !inserted {
 		t.Fatal("expected insertChunks to be called")
@@ -770,7 +784,7 @@ func TestEmbedChunks_ErrorReportsNegativeProgressAndReturnsError(t *testing.T) {
 type stubDocService struct {
 	err       error
 	metaData  map[string]any
-	lastReq   *service.UpdateDocumentRequest
+	lastReq   *docsvc.UpdateDocumentRequest
 	lastDocID string
 }
 
@@ -784,7 +798,7 @@ type stubChunkCounter struct {
 	callCount    int
 }
 
-func (s *stubDocService) UpdateDocument(id string, req *service.UpdateDocumentRequest) error {
+func (s *stubDocService) UpdateDocument(id string, req *docsvc.UpdateDocumentRequest) error {
 	s.lastDocID = id
 	s.lastReq = req
 	return s.err
@@ -825,3 +839,109 @@ var (
 	_ docService   = (*stubDocService)(nil)
 	_ chunkCounter = (*stubChunkCounter)(nil)
 )
+
+func TestPipelineCanvasOwnershipAndSnapshot(t *testing.T) {
+	defer setupPipelineExecutorTestDB(t)()
+	task := makeTaskCtx()
+	svc := mustNewPipelineExecutor(t, task, "wrong", 0, 0)
+	for _, c := range []entity.UserCanvas{
+		{ID: "wrong", UserID: task.Tenant.ID, CanvasCategory: "agent_canvas", DSL: entity.JSONMap{}},
+		{ID: "foreign", UserID: "other", CanvasCategory: "dataflow_canvas", DSL: entity.JSONMap{}},
+	} {
+		if err := dao.NewUserCanvasDAO().Create(&c); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := svc.loadDSLFunc(t.Context(), c.ID); err == nil {
+			t.Fatal("accepted", c.ID)
+		}
+	}
+	task.IngestionTask.Schema = entity.JSONMap{"dsl": `{"components":{}}`}
+	if got, id, err := svc.loadDSLFunc(t.Context(), "task-1"); err != nil || id != "task-1" || got != `{"components":{}}` {
+		t.Fatal(got, id, err)
+	}
+	task.IngestionTask.Schema["dsl"] = "bad"
+	if _, _, err := svc.loadDSLFunc(t.Context(), "task-1"); err == nil {
+		t.Fatal("invalid task snapshot accepted")
+	}
+}
+
+func TestPipelineTableRowsKeepDistinctIdentityAndMetadataPrecedence(t *testing.T) {
+	counter := &stubChunkCounter{}
+	documents := &stubDocService{metaData: map[string]any{"owner": "manual"}}
+	task := makeTaskCtx()
+	task.Doc.Name = strPtr("records.csv")
+	var indexed []map[string]any
+	svc := mustNewPipelineExecutor(t, task, "flow-1", 0, 0).
+		WithDocService(documents).WithChunkCounter(counter).
+		WithInsertChunksFunc(func(_ context.Context, chunks []map[string]any, _ string, _ string) ([]string, error) {
+			indexed = append(indexed, chunks...)
+			return nil, nil
+		})
+	svc.spreadsheet = map[string]any{"column_mode": "auto", "column_roles": map[string]any{"internal": "indexing"}}
+	rows := []map[string]any{}
+	for _, key := range []string{"0:1", "0:2", "1:1"} {
+		rows = append(rows, map[string]any{"text": "same", "id": "client-choice", "q_2_vec": []float64{0.1, 0.2}, "__table_row_key__": key, "chunk_data": map[string]any{"internal": "skip", "visible": key, "owner": "row", "summary": "row", "zero": 0, "boolean": false}, "metadata": map[string]any{"summary": "extracted"}})
+	}
+	if err := svc.processOutput(t.Context(), time.Now(), map[string]any{"chunks": rows}); err != nil {
+		t.Fatal(err)
+	}
+	if counter.lastChunkNum != 3 || len(indexed) != 3 {
+		t.Fatal(counter.lastChunkNum, indexed)
+	}
+	seen := map[any]bool{}
+	for _, row := range indexed {
+		if seen[row["id"]] || row["id"] == "client-choice" || row["__table_row_key__"] != nil || row["chunk_data"] == nil {
+			t.Fatal(row)
+		}
+		seen[row["id"]] = true
+	}
+	got := documents.metaData
+	if got["owner"] != "manual" || got["internal"] != nil || !reflect.DeepEqual(got["visible"], []any{"0:1", "0:2", "1:1"}) || !reflect.DeepEqual(got["zero"], []any{0}) || !reflect.DeepEqual(got["boolean"], []any{false}) || !strings.Contains(fmt.Sprint(got["summary"]), "extracted") {
+		t.Fatal(got)
+	}
+}
+
+func TestPipelineQueuedRunRejectsChangedParametersAndDefinition(t *testing.T) {
+	defer setupPipelineExecutorTestDB(t)()
+	task := makeTaskCtx()
+	task.Doc.ParserConfig = entity.JSONMap{"Parser": map[string]any{"pdf": map[string]any{"remove_toc": false}}}
+	dsl := entity.JSONMap{"components": map[string]any{"saved": true}}
+	if err := dao.NewUserCanvasDAO().Create(&entity.UserCanvas{ID: "owned", UserID: task.Tenant.ID, CanvasCategory: "dataflow_canvas", DSL: dsl}); err != nil {
+		t.Fatal(err)
+	}
+	svc := mustNewPipelineExecutor(t, task, "owned", 0, 0)
+	load := func(id string, valid bool) {
+		t.Helper()
+		_, _, err := svc.loadDSLFunc(t.Context(), id)
+		if valid != (err == nil) {
+			t.Fatalf("load %s want valid=%v err=%v", id, valid, err)
+		}
+	}
+	digest, err := docsvc.IngestionBindingDigest(&task.Doc, "owned", dsl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.IngestionTask.Schema = entity.JSONMap{"pipeline_id": "owned", "binding_digest": digest}
+	load("owned", true)
+	original := task.Doc.ParserConfig
+	task.Doc.ParserConfig = entity.JSONMap{"Parser": map[string]any{"pdf": map[string]any{"remove_toc": true}}}
+	load("owned", false)
+	task.Doc.ParserConfig = original
+	task.Doc.Name = strPtr("replacement.pdf")
+	load("owned", false)
+	task.Doc.Name = strPtr("test-doc.pdf")
+	if err := dao.DB.Model(&entity.UserCanvas{}).Where("id=?", "owned").Update("dsl", entity.JSONMap{"components": map[string]any{}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	load("owned", false)
+	digest, err = docsvc.IngestionBindingDigest(&task.Doc, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.IngestionTask.Schema = entity.JSONMap{"parser_id": "naive", "dsl": dsl, "binding_digest": digest}
+	load("task-1", true)
+	task.Doc.ParserConfig = entity.JSONMap{}
+	load("task-1", false)
+	delete(task.IngestionTask.Schema, "binding_digest")
+	load("task-1", true)
+}

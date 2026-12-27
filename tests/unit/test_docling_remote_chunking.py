@@ -235,3 +235,28 @@ def test_docling_crop_skips_positions_outside_rendered_pages(tag: str, need_posi
         parser.page_images = [page]
 
         assert parser.crop(tag, need_position=need_position) == ((None, None) if need_position else None)
+
+
+def test_standard_request_can_return_native_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    def fake_post(url: str, *, json: dict[str, Any], timeout: int) -> _Response:
+        calls.append(url)
+        if len(calls) <= 2:
+            return _Response(422)
+        return _Response(200, {"chunks": [{"text": "one"}, {"chunk": {"text": "two"}}]})
+
+    monkeypatch.setattr(docling_parser.requests, "post", fake_post)
+    parser = docling_parser.DoclingParser(docling_server_url="http://docling")
+    assert parser._parse_pdf_remote("sample.pdf", binary=b"pdf") == ([("one", ""), ("two", "")], [])
+    assert len(calls) == 3
+
+
+def test_docling_timeout_is_not_an_empty_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_post(url: str, *, json: dict[str, Any], timeout: int) -> _Response:
+        raise docling_parser.requests.Timeout("read timed out")
+
+    monkeypatch.setattr(docling_parser.requests, "post", fake_post)
+    parser = docling_parser.DoclingParser(docling_server_url="http://docling")
+    with pytest.raises(RuntimeError, match=r"remote convert failed.*read timed out"):
+        parser._parse_pdf_remote("sample.pdf", binary=b"pdf")

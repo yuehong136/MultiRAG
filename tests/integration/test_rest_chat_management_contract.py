@@ -136,6 +136,18 @@ def test_list_pagination_sort_and_authorized_owners(rest_chat_contract: RestChat
     assert ctx.request("GET", f"/chats/{foreign['id']}", credential=credential).json()["code"] == 0
     for method, path, body in (("PATCH", f"/chats/{foreign['id']}", {"name": "denied"}), ("DELETE", f"/chats/{foreign['id']}", None)):
         assert ctx.request(method, path, credential=credential, json=body).json()["code"] == RetCode.AUTHENTICATION_ERROR
+    for role, status, tenant_status in (("normal", "0", "1"), ("invite", "1", "1"), ("normal", "1", "0")):
+        with Session(ctx.runtime["engine"]) as db:
+            db.execute(sa.update(UserTenant).where(UserTenant.id == membership_id).values(role=role, status=status))
+            db.execute(sa.update(Tenant).where(Tenant.id == other).values(status=tenant_status))
+            db.commit()
+        for selector in (foreign["id"], "unknown"):
+            rejected = ctx.request("GET", f"/chats/{selector}", credential=credential)
+            assert rejected.status_code == 200 and rejected.json() == {"code": RetCode.AUTHENTICATION_ERROR, "message": "No authorization.", "data": False}
+        assert ctx.request("GET", "/chats", credential=credential).json()["data"]["total"] == 5
+    with Session(ctx.runtime["engine"]) as db:
+        db.execute(sa.update(Tenant).where(Tenant.id == other).values(status="1"))
+        db.commit()
     assert ctx.snapshot() == before
 
 
@@ -531,3 +543,137 @@ def test_mcp_chat_discovery_only_returns_visible_metadata(rest_chat_contract: Re
 
     asyncio.run(inspect())
     assert ctx.snapshot() == before
+
+
+def test_concurrent_chat_list_and_bound_dataset_deletion(rest_chat_contract: RestChatContract, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.apps.services import dataset_api_service
+    from api.db.db_models import Knowledgebase
+
+    ctx = rest_chat_contract
+
+    @contextmanager
+    def scratch_db() -> Iterator[Session]:
+        with Session(ctx.runtime["engine"]) as db:
+            yield db
+
+    monkeypatch.setattr(dataset_api_service, "db_connection", scratch_db)
+    identifiers = {ctx.create_chat(name=f"list-{index}")["id"] for index in range(5)}
+    before = ctx.snapshot()
+
+    def read(_: int) -> set[str]:
+        response = ctx.request("GET", "/chats")
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+        data = response.json()["data"]
+        assert data["total"] == len(data["chats"]) == 5
+        return {c["id"] for c in data["chats"]}
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        assert list(pool.map(read, range(10))) == [identifiers] * 10
+    assert ctx.snapshot() == before
+    dataset = ctx.datasets["parsed"]
+    chat = ctx.create_chat(name="bound-before-delete", dataset_ids=[dataset])
+    assert chat["dataset_ids"] == [dataset] and chat["kb_names"] == ["parsed"]
+    removed = ctx.request("DELETE", "/datasets", json={"ids": [dataset]})
+    assert removed.status_code == 200 and removed.json()["code"] == 0, removed.text
+    with Session(ctx.runtime["engine"]) as db:
+        assert db.get(Knowledgebase, dataset) is None
+        assert db.get(Knowledgebase, ctx.datasets["unparsed"]) is not None
+    response = ctx.request("GET", "/chats", params={"keywords": chat["name"]})
+    assert response.status_code == 200 and response.json()["code"] == 0, response.text
+    assert response.json()["data"]["total"] == 1
+    (listed,) = response.json()["data"]["chats"]
+    assert listed["id"] == chat["id"] and listed["dataset_ids"] == [] and listed["kb_names"] == []
+    assert ctx.read_chat(chat["id"])["status"] == "1"
+
+
+def test_put_dataset_and_icon_roundtrip_with_model_and_prompt_settings(rest_chat_contract: RestChatContract) -> None:
+    ctx = rest_chat_contract
+    dataset = ctx.datasets["parsed"]
+    icon = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    chat = ctx.create_chat(name="before", llm_setting={"temperature": 0, "top_p": 1, "max_token": 1024})
+    assert chat["llm_setting"] == {"temperature": 0, "top_p": 1, "max_token": 1024}
+    settings = {"temperature": 1, "top_p": 0, "max_token": 0, "presence_penalty": -1, "frequency_penalty": 0}
+    prompt = {"system": "Use {knowledge}", "parameters": [{"key": "knowledge", "optional": True}], "empty_response": "", "prologue": "Welcome", "quote": False}
+    fields = {"name": "renamed", "icon": icon, "dataset_ids": [dataset], "llm_setting": settings, "prompt_config": prompt, "similarity_threshold": 0, "vector_similarity_weight": 1, "top_n": 1}
+    path = f"/chats/{chat['id']}"
+    for selected in ([dataset], []):
+        fields["dataset_ids"] = selected
+        updated = ctx.request("PUT", path, json=fields)
+        assert updated.status_code == 200 and updated.json()["code"] == 0, updated.text
+        read = ctx.request("GET", path)
+        assert read.status_code == 200 and read.json()["code"] == 0, read.text
+        data, row = read.json()["data"], ctx.read_chat(chat["id"])
+        for key, expected in fields.items():
+            assert data[key] == expected and row["kb_ids" if key == "dataset_ids" else key] == expected, key
+        assert data["kb_names"] == (["parsed"] if selected else [])
+        assert data["llm_id"] == ctx.model_id("chat")
+
+
+def test_chat_explicit_zero_name_scope_and_failures(rest_chat_contract: RestChatContract) -> None:
+    ctx = rest_chat_contract
+    zero = {"top_n": 0, "similarity_threshold": 0, "vector_similarity_weight": 0, "do_refer": "0"}
+    defaults = {"top_n": 6, "top_k": 1024, "similarity_threshold": 0.1, "vector_similarity_weight": 0.3, "do_refer": "1"}
+    created = ctx.create_chat(name="case name", **{**zero, "do_refer": False})
+    other = ctx.create_chat(name="next")
+    foreign = ctx.create_chat(credential="api_key", name="CASE NAME")
+    for row, expected in ((created, zero), (other, defaults), (foreign, defaults)):
+        target = f"/chats/{row['id']}"
+        credential = "api_key" if row is foreign else "jwt"
+        read = ctx.request("GET", target, credential=credential).json()["data"]
+        for source in (row, read, ctx.read_chat(row["id"])):
+            for key, value in expected.items():
+                if isinstance(value, float):
+                    assert source[key] == pytest.approx(value)
+                else:
+                    assert source[key] == value
+    items = ctx.request("GET", "/chats").json()["data"]
+    assert items["total"] == 2 and {item["id"] for item in items["chats"]} == {created["id"], other["id"]}
+    row = next(item for item in items["chats"] if item["id"] == created["id"])
+    assert all(row[key] == value for key, value in zero.items())
+
+    path = f"/chats/{other['id']}"
+    before = ctx.snapshot()
+    for method, payload, message in (
+        ("POST", {"name": "CASE NAME"}, "Duplicated chat name in creating chat."),
+        ("POST", {"name": "x", "tenant_id": "foreign"}, "`tenant_id` must not be provided."),
+        ("POST", {"name": "x", "prompt_config": None}, "`prompt_config` should be an object."),
+        ("PUT", {"name": "CASE NAME"}, "Duplicated chat name."),
+        ("PATCH", {"name": "Case Name "}, "Duplicated chat name."),
+        ("PUT", {"tenant_id": "foreign", "name": "unwritten"}, "`tenant_id` must not be provided."),
+        ("PUT", {"prompt_config": None}, "`prompt_config` should be an object."),
+        ("PATCH", {"meta_data_filter": []}, "`meta_data_filter` should be an object."),
+        ("PATCH", {"name": " "}, "`name` cannot be empty."),
+        ("POST", {"name": "x", "top_n": -1}, "Invalid top_n"),
+        ("PATCH", {"top_n": 1.5}, "Invalid top_n"),
+        ("PUT", {"top_k": 0}, "`top_k` must be an integer between 1 and 2048."),
+        ("PATCH", {"do_refer": "yes"}, "Invalid do_refer"),
+    ):
+        failed = ctx.request(method, "/chats" if method == "POST" else path, json=payload).json()
+        assert failed["code"] == RetCode.DATA_ERROR and failed["message"] == message, failed
+    for method in ("GET", "PUT", "PATCH", "DELETE"):
+        rejected = ctx.request(method, path, credential="api_key", json={"name": "other"}).json()
+        assert rejected["code"] == RetCode.AUTHENTICATION_ERROR and rejected["message"] == "No authorization." and rejected["data"] is False
+    assert ctx.snapshot() == before
+
+    response = ctx.request("PUT", path, json={"name": " NEXT ", **zero}).json()
+    assert response["code"] == 0 and response["data"]["name"] == "NEXT"
+    response = ctx.request("PATCH", path, json={"name": None, "tenant_id": "foreign", "do_refer": 0}).json()
+    assert response["code"] == 0 and response["data"]["name"] == "NEXT"
+    row = ctx.read_chat(other["id"])
+    assert row["tenant_id"] == other["tenant_id"] and all(row[key] == value for key, value in zero.items())
+    assert ctx.request("DELETE", path).json()["code"] == 0
+    assert ctx.create_chat(name="Next")["id"] != other["id"]
+
+
+def test_concurrent_chat_names_are_reserved_per_active_tenant(rest_chat_contract: RestChatContract) -> None:
+    ctx = rest_chat_contract
+    path = f"/chats/{ctx.create_chat(name='initial')['id']}"
+
+    def save(index: int) -> dict[str, Any]:
+        method, target = ("POST", "/chats") if index % 2 else ("PATCH", path)
+        return ctx.request(method, target, json={"name": "Name" if index % 2 else "NAME"}).json()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(save, range(2)))
+    assert sorted(body["code"] for body in results) == [0, RetCode.DATA_ERROR], results
+    assert sum(row["name"].lower() == "name" for row in ctx.snapshot()["chats"]) == 1

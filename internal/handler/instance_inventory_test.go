@@ -36,7 +36,7 @@ func TestInstanceInventoryScratch(t *testing.T) {
 	old := dao.DB
 	dao.DB = f.DB
 	t.Cleanup(func() { dao.DB = old })
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.DB.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {

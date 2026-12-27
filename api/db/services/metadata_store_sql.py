@@ -103,7 +103,8 @@ class SqlMetadataStore(MetadataStore):
             for key in removed:
                 current.pop(key, None)
             current.update(changes)
-            if current:
+            # The parser's private state outlives the last user-visible field.
+            if current or row.table_metadata_state:
                 row.meta_fields = current
             else:
                 db.delete(row)

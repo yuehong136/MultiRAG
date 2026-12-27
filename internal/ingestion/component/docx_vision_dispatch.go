@@ -14,16 +14,6 @@
 //  limitations under the License.
 //
 
-// DOCX vision figure dispatch: enriches the parse result with
-// LLM-generated descriptions of embedded images, mirroring
-// Python's vision_figure_parser_docx_wrapper_naive in
-// deepdoc/parser/figure_parser.py.
-//
-// Unlike the PDF vision path (which replaces dispatchParse
-// entirely), DOCX vision is a post-processing step: it takes
-// the already-parsed markdown + extracted figures and augments
-// the markdown text with vision model descriptions.
-
 package component
 
 import (
@@ -37,7 +27,6 @@ import (
 
 	"multirag/internal/entity"
 	modelModule "multirag/internal/entity/models"
-	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/utility"
 )
 
@@ -59,28 +48,17 @@ var (
 	docxVisionPromptMu    sync.RWMutex
 )
 
-// maybeDispatchDOCXVision checks whether the dispatch result for a
-// DOCX file contains embedded image figures and, when a vision
-// model is available, enriches the markdown with AI-generated
-// figure descriptions. It mirrors the Python flow:
-//
-//  1. naive_merge_docx  → chunks (text + images + context)
-//  2. vision_figure_parser_docx_wrapper_naive → LLM descriptions
-//
-// The function is called AFTER dispatchParse so the normal parse
-// path produces figures in dispatched.File["figures"].
-// It returns (result, handled, error). handled is true when the
-// dispatched result was modified.
+// maybeDispatchDOCXVision preserves the order of embedded figures. It writes
+// completed descriptions only after all optional vision requests finish.
 func maybeDispatchDOCXVision(ctx context.Context,
 	fileType utility.FileType,
 	dispatched parserDispatchResult,
 	inputs map[string]any,
-	setups map[string]schema.ParserSetup,
 ) (parserDispatchResult, bool, error) {
 	if fileType != utility.FileTypeDOCX {
 		return dispatched, false, nil
 	}
-	if dispatched.Err != nil || dispatched.OutputFormat != "markdown" {
+	if dispatched.Err != nil || (dispatched.OutputFormat != "markdown" && dispatched.OutputFormat != "json") {
 		return dispatched, false, nil
 	}
 	figs, hasFigures := extractDOCXFiguresFromDispatch(dispatched)
@@ -93,28 +71,38 @@ func maybeDispatchDOCXVision(ctx context.Context,
 		return dispatched, false, nil
 	}
 
+	if err := ctx.Err(); err != nil {
+		return dispatched, false, err
+	}
 	// Resolve the tenant's IMAGE2TEXT model.
 	driver, modelName, apiConfig, err := resolveTenantModelByType(ctx, tenantID, entity.ModelTypeImage2Text)
-	if err != nil {
-		// Model not available — skip vision enhancement silently,
-		// matching Python's try/except pass behaviour.
-		return dispatched, false, nil
+	if err != nil || driver == nil || apiConfig == nil {
+		// Vision is optional. Preserve document content without a model.
+		return dispatched, false, ctx.Err()
 	}
-
+	metadata, _ := dispatched.File["figures"].([]map[string]any)
 	descriptions := make([]string, len(figs))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, docxVisionConcurrency)
-
+	sem := make(chan struct{}, max(docxVisionConcurrency, 1))
 	for i, fig := range figs {
+		if ctx.Err() != nil {
+			break
+		}
+		sem <- struct{}{}
 		wg.Add(1)
 		go func(idx int, f map[string]any) {
 			defer wg.Done()
-			sem <- struct{}{}
 			defer func() { <-sem }()
-
+			if ctx.Err() != nil {
+				return
+			}
 			imageB64, _ := f["image"].(string)
-			ctxAbove, _ := f["context_above"].(string)
-			ctxBelow, _ := f["context_below"].(string)
+			source := f
+			if idx < len(metadata) && metadata[idx]["image"] == imageB64 {
+				source = metadata[idx]
+			}
+			ctxAbove, _ := source["context_above"].(string)
+			ctxBelow, _ := source["context_below"].(string)
 
 			if imageB64 == "" {
 				return
@@ -126,7 +114,11 @@ func maybeDispatchDOCXVision(ctx context.Context,
 			}
 
 			messages := buildVisionMessages(prompt, imageB64)
-			resp, err := visionChatInvoker(driver, modelName, messages, apiConfig)
+			cfg := *apiConfig
+			if cfg.Context == nil {
+				cfg.Context = ctx
+			}
+			resp, err := visionChatInvoker(driver, modelName, messages, &cfg)
 			if err != nil {
 				return
 			}
@@ -134,6 +126,24 @@ func maybeDispatchDOCXVision(ctx context.Context,
 		}(i, fig)
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return dispatched, false, err
+	}
+	if dispatched.OutputFormat == "json" {
+		changed := false
+		for i, description := range descriptions {
+			if description == "" {
+				continue
+			}
+			text, _ := figs[i]["text"].(string)
+			if text != "" {
+				text += "\n"
+			}
+			figs[i]["text"] = text + description
+			changed = true
+		}
+		return dispatched, changed, nil
+	}
 
 	// Insert each description at the figure's position in the markdown,
 	// matching Python's `chunks[idx]["text"] += description`.
@@ -142,36 +152,39 @@ func maybeDispatchDOCXVision(ctx context.Context,
 	// insertions don't shift later markers.
 	md := dispatched.Markdown
 	type indexedDesc struct {
-		idx  int
-		desc string
+		idx, order int
+		desc       string
 	}
 	var inserts []indexedDesc
 	for i, d := range descriptions {
 		if d = strings.TrimSpace(d); d == "" {
 			continue
 		}
-		if i >= len(figs) {
-			continue
-		}
 		marker, _ := figs[i]["marker"].(string)
 		if marker != "" {
 			if pos := strings.LastIndex(md, marker); pos >= 0 {
-				inserts = append(inserts, indexedDesc{idx: pos + len(marker), desc: d})
+				inserts = append(inserts, indexedDesc{order: i, idx: pos + len(marker), desc: d})
 				continue
 			}
 		}
 		// Fallback: try context_above as a search anchor.
 		if ctx, _ := figs[i]["context_above"].(string); ctx != "" {
 			if pos := strings.LastIndex(md, ctx); pos >= 0 {
-				inserts = append(inserts, indexedDesc{idx: pos + len(ctx), desc: d})
+				inserts = append(inserts, indexedDesc{order: i, idx: pos + len(ctx), desc: d})
 				continue
 			}
 		}
 		// No anchor found — append to end.
-		inserts = append(inserts, indexedDesc{idx: len(md), desc: "\n\n" + d})
+		inserts = append(inserts, indexedDesc{order: i, idx: len(md), desc: "\n\n" + d})
 	}
 	// Sort descending by position for stable insertion.
-	sort.Slice(inserts, func(a, b int) bool { return inserts[a].idx > inserts[b].idx })
+	sort.Slice(inserts, func(a, b int) bool {
+		// Apply coincident anchors in reverse source order as well.
+		if inserts[a].idx == inserts[b].idx {
+			return inserts[a].order > inserts[b].order
+		}
+		return inserts[a].idx > inserts[b].idx
+	})
 	for _, ins := range inserts {
 		desc := ins.desc
 		if !strings.HasPrefix(desc, "\n") {
@@ -181,25 +194,23 @@ func maybeDispatchDOCXVision(ctx context.Context,
 	}
 	dispatched.Markdown = md
 
-	return dispatched, true, nil
+	return dispatched, len(inserts) > 0, nil
 }
 
 func extractDOCXFiguresFromDispatch(dispatched parserDispatchResult) ([]map[string]any, bool) {
-	if dispatched.File == nil {
-		return nil, false
+	if dispatched.OutputFormat == "json" {
+		var targets []map[string]any
+		for _, item := range dispatched.JSON {
+			category, _ := item["doc_type_kwd"].(string)
+			image, _ := item["image"].(string)
+			if (category == "image" || category == "table") && strings.TrimSpace(image) != "" {
+				targets = append(targets, item)
+			}
+		}
+		return targets, len(targets) > 0
 	}
-	raw, ok := dispatched.File["figures"]
-	if !ok {
-		return nil, false
-	}
-	list, ok := raw.([]map[string]any)
-	if !ok {
-		return nil, false
-	}
-	if len(list) == 0 {
-		return nil, false
-	}
-	return list, true
+	list, _ := dispatched.File["figures"].([]map[string]any)
+	return list, len(list) > 0
 }
 
 // buildDOCXVisionPrompt loads the figure-describe prompt template
@@ -297,5 +308,5 @@ func defaultVisionChatInvoker(
 	apiConfig *modelModule.APIConfig,
 ) (*modelModule.ChatResponse, error) {
 	vision := true
-	return driver.ChatWithMessages(modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision})
+	return driver.ChatWithMessages(modelName, messages, apiConfig, &modelModule.ChatConfig{Vision: &vision}, nil)
 }

@@ -80,9 +80,9 @@ func TestPaddleOCRJobHTTPContract(t *testing.T) {
 			var result *OCRResponse
 			var err error
 			if input == "bytes" {
-				result, err = d.OCRFile(&name, []byte("PDF bytes"), &APIConfig{APIKey: &key}, nil)
+				result, err = d.OCRFile(&name, []byte("PDF bytes"), &APIConfig{APIKey: &key}, nil, nil)
 			} else {
-				result, err = d.OCRURL(&name, "https://files.invalid/document.pdf", &APIConfig{APIKey: &key}, nil)
+				result, err = d.OCRURL(&name, "https://files.invalid/document.pdf", &APIConfig{APIKey: &key}, nil, nil)
 			}
 			if err != nil || *result.Text != "page zero\n\npage one\n\nline two\nline three" || polls.Load() != 2 {
 				t.Fatal(result, err, polls.Load())
@@ -153,7 +153,7 @@ func TestPaddleOCRStrictJobFailures(t *testing.T) {
 			}))
 			base = srv.URL
 			d := NewPaddleOCRModel(map[string]string{"default": srv.URL}, URLSuffix{OCR: "jobs"})
-			if _, err := d.OCRFile(&name, []byte("bytes"), &APIConfig{APIKey: &key}, nil); err == nil || strings.Contains(err.Error(), "private-body") || strings.Contains(err.Error(), key) {
+			if _, err := d.OCRFile(&name, []byte("bytes"), &APIConfig{APIKey: &key}, nil, nil); err == nil || strings.Contains(err.Error(), "private-body") || strings.Contains(err.Error(), key) {
 				t.Fatal("job failure accepted/leaked", err)
 			}
 		})
@@ -173,11 +173,11 @@ func TestPaddleOCRBoundedPollingAndConfiguration(t *testing.T) {
 	d.pollInterval = time.Millisecond
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := d.OCRFile(&name, []byte("bytes"), &APIConfig{APIKey: &key, Context: ctx}, nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := d.OCRFile(&name, []byte("bytes"), &APIConfig{APIKey: &key, Context: ctx}, nil, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("Paddle deadline lost", err)
 	}
 	d.pollInterval = 0
-	if _, err := d.OCRFile(&name, []byte("bytes"), &APIConfig{APIKey: &key}, nil); err == nil || !strings.Contains(err.Error(), "limit") {
+	if _, err := d.OCRFile(&name, []byte("bytes"), &APIConfig{APIKey: &key}, nil, nil); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Fatal("polling bound lost", err)
 	}
 	for _, raw := range []string{`{bad`, `[]`, `{"api_key":null}`, `{"paddleocr_access_token":9}`, `{"paddleocr_access_token":"key","paddleocr_algorithm":"wrong"}`} {
@@ -310,7 +310,7 @@ func TestPaddleOCRImageImmediatePollingAndBackoff(t *testing.T) {
 	d := NewPaddleOCRModel(map[string]string{"default": paddleOCRBaseURL}, URLSuffix{OCR: "api/v2/ocr/jobs"})
 	d.pollInterval = 80 * time.Millisecond
 	png := []byte("\x89PNG\r\n\x1a\n")
-	result, err := d.OCRFile(&name, png, &APIConfig{APIKey: &credential}, nil)
+	result, err := d.OCRFile(&name, png, &APIConfig{APIKey: &credential}, nil, nil)
 	if err != nil || *result.Text != "image text" {
 		t.Fatal("image OCR failed", result, err)
 	}

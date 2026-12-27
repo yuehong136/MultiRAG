@@ -257,7 +257,7 @@ func TestMessage_ReportsUnavailableMemoryPersistence(t *testing.T) {
 	}
 	ctx := canvas.WithState(context.Background(), canvas.NewCanvasState("run", "task"))
 	out, err := node.Invoke(ctx, nil)
-	if err != nil || out["streamed_chunks"] != 1 || out["content"] != "message" || out["memory_error"] != ErrMemoryServiceMissing.Error() {
+	if err != nil || out["streamed_chunks"] != nil || out["content"] != "message" || out["memory_error"] != ErrMemoryServiceMissing.Error() {
 		t.Fatal(out, err)
 	}
 }

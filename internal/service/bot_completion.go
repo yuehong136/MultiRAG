@@ -14,22 +14,9 @@
 //  limitations under the License.
 //
 
-// bot_completion.go is the SSE envelope writer + ChatbotCompletion
-// service path for /api/v1/chatbots/<dialog_id>/completions. The wire
-// shape is dictated by the existing python
-// `api/db/services/conversation_service.py::async_iframe_completion`
-// — JS widgets reading the iframe SDK expect this exact envelope, so
-// any change to the frame keys is a wire-contract change.
-//
-// Frame shape (one JSON object per `data:` line):
-//
-//	{"code":0,"message":"","data":{"answer":"...","reference":{...},
-//	 "audio_binary":null,"id":"...","session_id":"..."}, ...}
-//
-// The final completion marker is `data: {"code":0,"message":"",
-// "data":true}` followed by the OpenAI-style `data: [DONE]` line
-// that the existing Go SSE writers emit on the production
-// /agents/chat/completions path.
+// Public chat SSE uses the same retrieval pipeline as ordinary conversations.
+// The handshake has no message ID. A turn emits incremental text followed by
+// one final reference frame, then the existing completion markers.
 
 package service
 
@@ -37,40 +24,50 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"multirag/internal/agent/runtime"
 	"net/http"
 	"strings"
 	"time"
 
+	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 	"multirag/internal/entity"
-	modelModule "multirag/internal/entity/models"
 	"multirag/internal/utility"
 )
 
-// ChatbotSSEFrame is one envelope pushed to the SSE writer by the
-// chatbot completion path. Err takes precedence over Data and is
-// rendered as a python-style {code:500, message:str(e),
-// data:{answer:"**ERROR**..."}} frame.
+// ChatbotSSEFrame contains only the public projection of an answer.
 type ChatbotSSEFrame struct {
-	Data      string         `json:"-"`
-	Reference map[string]any `json:"-"`
-	SessionID string         `json:"-"`
-	Done      bool           `json:"-"`
-	Err       error          `json:"-"`
+	Data         string
+	Reference    map[string]any
+	SessionID    string
+	MessageID    string
+	Final        bool
+	StartToThink bool
+	EndToThink   bool
+	Err          error
 }
 
-// WriteChatbotFrame emits one python-style SSE frame and flushes the
-// underlying http.ResponseWriter. The frame is `data: <json>\n\n`
-// and is byte-equivalent to the python side so the iframe SDK and
-// existing JS widgets keep working.
-//
-// Error frames sanitize the message — internal errors (gorm stack
-// frames, SQL details, storage paths) MUST NOT be echoed to the
-// client. The caller is expected to log the real error via
-// common.Error / zap before publishing the frame; only a generic
-// placeholder is rendered here. Mirrors the python
-// `api/db/services/conversation_service.py` error frame shape.
+// Payload keeps streamed and non-streamed responses on the same wire contract.
+func (f ChatbotSSEFrame) Payload() map[string]any {
+	if f.Reference == nil {
+		f.Reference = map[string]any{}
+	}
+	data := map[string]any{"answer": f.Data, "reference": f.Reference, "audio_binary": nil, "id": nil, "session_id": f.SessionID}
+	if f.MessageID != "" {
+		data["id"] = f.MessageID
+		// An omitted final flag means a legacy snapshot to the Web reader.
+		// Explicit deltas preserve repeated tokens such as "go" + "go".
+		data["final"] = f.Final
+	}
+	if f.StartToThink {
+		data["start_to_think"] = true
+	}
+	if f.EndToThink {
+		data["end_to_think"] = true
+	}
+	return data
+}
+
+// WriteChatbotFrame flushes each public frame. Never echo private failure details.
 func WriteChatbotFrame(w http.ResponseWriter, f ChatbotSSEFrame) error {
 	var payload map[string]any
 	if f.Err != nil {
@@ -84,17 +81,7 @@ func WriteChatbotFrame(w http.ResponseWriter, f ChatbotSSEFrame) error {
 			},
 		}
 	} else {
-		payload = map[string]any{
-			"code":    0,
-			"message": "",
-			"data": map[string]any{
-				"answer":       f.Data,
-				"reference":    f.Reference,
-				"audio_binary": nil,
-				"id":           nil,
-				"session_id":   f.SessionID,
-			},
-		}
+		payload = map[string]any{"code": 0, "message": "", "data": f.Payload()}
 	}
 	return writeSSEJSON(w, payload)
 }
@@ -139,17 +126,23 @@ func WriteDoneFrame(w http.ResponseWriter) error {
 // WriteChatbotRunEvent emits a typed canvas event. Shared bots must project
 // public fields before calling this writer, since workflow data is private.
 func WriteChatbotRunEvent(w http.ResponseWriter, ev AgentRunEvent) error {
-	switch ev.Event {
-	case "done":
-		if _, err := w.Write([]byte("data: [DONE]\n\n")); err != nil {
+	if ev.Event == "done" {
+		if _, err := w.Write([]byte("data:[DONE]\n\n")); err != nil {
 			return err
 		}
 		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
 		}
 		return nil
-	case "error", "cancelled":
-		return writeSSEJSON(w, map[string]any{"code": 500, "message": "an internal error occurred", "data": false})
+	}
+	if ev.Event == "error" || ev.Event == "cancelled" {
+		message := "an internal error occurred"
+		if ev.Event == "cancelled" {
+			message = "Task has been canceled"
+		}
+		// Both chat surfaces recognize cancellation from the public error envelope.
+		// Never expose the provider error or the private workflow data.
+		return writeSSEJSON(w, map[string]any{"event": "error", "session_id": ev.SessionID, "code": 500, "message": message, "data": false})
 	}
 	if ev.Data == nil {
 		ev.Data = map[string]any{}
@@ -157,135 +150,179 @@ func WriteChatbotRunEvent(w http.ResponseWriter, ev AgentRunEvent) error {
 	return writeSSEJSON(w, ev)
 }
 
-// ChatbotCompletion streams an SSE response for
-// /api/v1/chatbots/<dialog_id>/completions.
-//
-// Only terminal success may append a turn to the bound session.
-func (s *BotService) ChatbotCompletion(ctx context.Context, tenantID, dialogID string, req ChatbotCompletionRequest) (<-chan ChatbotSSEFrame, common.ErrorCode, error) {
-	dialog, err := s.chatDAO.GetBotDialog(ctx, tenantID, dialogID)
-	if err != nil || dialog == nil || dialog.TenantID != tenantID || tenantID == "" || dialog.Status == nil || *dialog.Status != common.StatusDialogValid {
-		return nil, common.CodeDataError, errors.New("No access to this chatbot.")
-	}
-	var session *entity.API4Conversation
-	if req.SessionID != "" {
-		session, err = s.api4ConversationDAO.GetBotSession(ctx, tenantID, dialogID, req.SessionID)
-		if err != nil {
-			return nil, common.CodeDataError, errors.New("Session not found.")
-		}
-		if strings.TrimSpace(req.Question) == "" {
-			return nil, common.CodeArgumentError, errors.New("Question required.")
-		}
-	} else {
-		source := "dialog"
-		seed, _ := json.Marshal([]map[string]any{{"role": "assistant", "content": stringFromMap(dialog.PromptConfig, "prologue"), "created_at": time.Now().Unix()}})
-		session = &entity.API4Conversation{ID: utility.GenerateUUID(), DialogID: dialogID, UserID: tenantID, Source: &source, Message: seed, Reference: json.RawMessage("[]")}
-	}
-	out := make(chan ChatbotSSEFrame, 4)
-	if req.SessionID == "" && strings.TrimSpace(req.Question) == "" {
-		if err = s.api4ConversationDAO.Create(ctx, session); err != nil {
-			return nil, common.CodeServerError, errors.New("Unable to start chatbot session.")
-		}
-		out <- ChatbotSSEFrame{Data: stringFromMap(dialog.PromptConfig, "prologue"), Reference: map[string]any{}, SessionID: session.ID}
-		out <- ChatbotSSEFrame{Done: true}
-		close(out)
-		return out, common.CodeSuccess, nil
-	}
-	if s.chatSessionService == nil {
-		return nil, common.CodeServerError, errors.New("Chat unavailable.")
-	}
-	turns, err := parseMessages(session.Message)
+// chatbotHistory retains only visible conversation text. Citation positions
+// in an old answer must not be resolved against a later retrieval result.
+func chatbotHistory(raw json.RawMessage) ([]map[string]any, error) {
+	turns, err := parseMessages(raw)
 	if err != nil {
-		return nil, common.CodeDataError, errors.New("Invalid session history.")
+		return nil, err
 	}
-	history := append([]map[string]any(nil), turns...)
-	history = append(history, map[string]any{"role": "user", "content": req.Question, "created_at": time.Now().Unix()})
-	go func() {
-		defer close(out)
-		send := func(f ChatbotSSEFrame) error {
-			select {
-			case out <- f:
-				return nil
-			case <-ctx.Done():
-				return ctx.Err()
+	messages := make([]map[string]any, 0, len(turns)+1)
+	for _, turn := range turns {
+		role, _ := turn["role"].(string)
+		content, _ := turn["content"].(string)
+		if role == "assistant" {
+			if len(messages) == 0 {
+				continue
 			}
-		}
-		// The pipeline owns model binding, retrieval, citation and private reasoning.
-		// Only the visible answer is projected to bot clients.
-		config := map[string]any{"quote": req.Quote}
-		if req.Internet != nil {
-			config["internet"] = *req.Internet
-		}
-		var stream func(AnswerFrame) error
-		lastVisible := ""
-		if req.Stream {
-			stream = func(frame AnswerFrame) error {
-				if frame.Answer == "" || frame.Answer == lastVisible {
-					return nil
-				}
-				lastVisible = frame.Answer
-				return send(ChatbotSSEFrame{Data: frame.Answer, Reference: map[string]any{}, SessionID: session.ID})
-			}
-		}
-		result, err := s.chatSessionService.AsyncChat(ctx, tenantID, dialog, history, config, stream)
-		if err == nil && ctx.Err() == nil {
-
-			turns = append(turns, history[len(history)-1], map[string]any{"role": "assistant", "content": result.Answer, "created_at": time.Now().Unix()})
-			session.Message, err = json.Marshal(turns)
-			if err == nil {
-				if req.SessionID == "" {
-					err = s.api4ConversationDAO.Create(ctx, session)
-				} else {
-					err = s.api4ConversationDAO.Update(ctx, session)
-				}
-			}
-		}
-		if err != nil || ctx.Err() != nil {
-			_ = send(ChatbotSSEFrame{Err: errors.New("Chatbot request failed.")})
-			return
-		}
-		if (lastVisible != "" && lastVisible == result.Answer) || send(ChatbotSSEFrame{Data: result.Answer, Reference: map[string]any{}, SessionID: session.ID}) == nil {
-			_ = send(ChatbotSSEFrame{Done: true})
-		}
-	}()
-	return out, common.CodeSuccess, nil
-}
-
-// historyToMessages reads the session.Message JSON array of
-// {role, content, ...} dicts and projects it onto modelModule.Message
-// for the LLM driver. Tolerates an empty / malformed Message column
-// by returning an empty slice — the caller appends the new user turn
-// so the LLM still receives the current prompt.
-func historyToMessages(raw json.RawMessage) []modelModule.Message {
-	if len(raw) == 0 {
-		return nil
-	}
-	var turns []map[string]any
-	if err := json.Unmarshal(raw, &turns); err != nil {
-		return nil
-	}
-	out := make([]modelModule.Message, 0, len(turns))
-	for _, t := range turns {
-		role, _ := t["role"].(string)
-		content, _ := t["content"].(string)
-		if role == "" || content == "" {
+			content, _ = cleanAnswerCitations(content, nil, false)
+		} else if role != "user" {
 			continue
 		}
-		out = append(out, modelModule.Message{Role: role, Content: content})
+		if strings.TrimSpace(content) == "" {
+			continue
+		}
+		messages = append(messages, map[string]any{"role": role, "content": content})
 	}
-	return out
+	return messages, nil
 }
 
-// historyFromMessages is the inverse projection — used to write the
-// updated turn list back to the api_4_conversation.Message column.
-func historyFromMessages(msgs []modelModule.Message) []map[string]any {
-	out := make([]map[string]any, 0, len(msgs))
-	now := time.Now().Unix()
-	for i, m := range msgs {
-		out = append(out, map[string]any{
-			"role":       m.Role,
-			"content":    m.Content,
-			"created_at": now + int64(i), // preserve order, monotonic
-		})
+type botTurn struct {
+	question string
+	askedAt  int64
+	result   ChatbotSSEFrame
+}
+
+func (turn botTurn) appendTo(current *entity.API4Conversation) error {
+	messages, err := parseMessages(current.Message)
+	if err != nil {
+		return err
 	}
-	return out
+	references, err := parseReferenceList(current.Reference)
+	if err != nil {
+		return err
+	}
+	result := turn.result
+	messages = append(messages,
+		map[string]any{"role": "user", "content": turn.question, "id": result.MessageID, "created_at": turn.askedAt},
+		map[string]any{"role": "assistant", "content": result.Data, "id": result.MessageID, "created_at": time.Now().Unix()},
+	)
+	if current.Message, err = json.Marshal(messages); err != nil {
+		return err
+	}
+	reference := result.Reference
+	if len(reference) == 0 {
+		reference = map[string]any{"chunks": []any{}, "doc_aggs": []any{}}
+	}
+	current.Reference, err = json.Marshal(append(references, reference))
+	return err
+}
+
+// botStream converts cumulative pipeline snapshots into deltas. Only the
+// boundaries of a thought are public. A decorated final answer must never
+// cause an append-only iframe to render its text a second time.
+type botStream struct {
+	state     ThinkStreamState
+	thinking  bool
+	sessionID string
+	messageID string
+	send      func(ChatbotSSEFrame) error
+}
+
+func (s *botStream) emit(deltas []ThinkDelta) error {
+	for _, delta := range deltas {
+		frame := ChatbotSSEFrame{SessionID: s.sessionID, MessageID: s.messageID}
+		if delta.Kind == ThinkDeltaMarker {
+			s.thinking = delta.Value == thinkOpen
+			frame.StartToThink = s.thinking
+			frame.EndToThink = !s.thinking
+		} else if s.thinking {
+			continue
+		} else {
+			frame.Data = delta.Value
+		}
+		if err := s.send(frame); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *botStream) receive(frame AnswerFrame) error {
+	return s.emit(NextThinkDelta(&s.state, frame, 0))
+}
+
+// ChatbotCompletion opens a session without generating, or runs a single
+// turn. Synchronous delivery lets the pipeline stop on a failed HTTP write.
+// Only the final reference frame is published after commit.
+func (s *BotService) ChatbotCompletion(ctx context.Context, tenantID, dialogID string, req ChatbotCompletionRequest, send func(ChatbotSSEFrame) error) (ChatbotSSEFrame, common.ErrorCode, error) {
+	var empty ChatbotSSEFrame
+	dialog, err := s.chatDAO.GetBotDialog(ctx, tenantID, dialogID)
+	if err != nil || dialog == nil || dialog.TenantID != tenantID || tenantID == "" || dialog.Status == nil || *dialog.Status != common.StatusDialogValid {
+		return empty, common.CodeDataError, errors.New("No access to this chatbot.")
+	}
+	var docIDs []string
+	if req.DocIDs != nil {
+		ids := strings.Split(*req.DocIDs, ",")
+		for i := range ids {
+			ids[i] = strings.TrimSpace(ids[i])
+		}
+		docIDs, err = vectorIDs(ids)
+		if err != nil {
+			return empty, common.CodeArgumentError, errors.New("Invalid document filter.")
+		}
+	}
+	if req.SessionID == "" {
+		source := "dialog"
+		prologue := stringFromMap(dialog.PromptConfig, "prologue")
+		seed, _ := json.Marshal([]map[string]any{{"role": "assistant", "content": prologue, "created_at": time.Now().Unix()}})
+		session := &entity.API4Conversation{ID: utility.GenerateUUID(), DialogID: dialogID, UserID: tenantID, Source: &source, Message: seed, Reference: json.RawMessage("[]")}
+		if err = s.api4ConversationDAO.Create(ctx, session); err != nil {
+			return empty, common.CodeServerError, errors.New("Unable to start chatbot session.")
+		}
+		return ChatbotSSEFrame{Data: prologue, SessionID: session.ID}, common.CodeSuccess, nil
+	}
+	session, err := s.api4ConversationDAO.GetBotSession(ctx, tenantID, dialogID, req.SessionID)
+	if err != nil {
+		return empty, common.CodeDataError, errors.New("Session not found.")
+	}
+	if strings.TrimSpace(req.Question) == "" {
+		return empty, common.CodeArgumentError, errors.New("Question required.")
+	}
+	if s.chatSessionService == nil {
+		return empty, common.CodeServerError, errors.New("Chat unavailable.")
+	}
+	history, err := chatbotHistory(session.Message)
+	if err != nil {
+		return empty, common.CodeDataError, errors.New("Invalid session history.")
+	}
+	messageID := utility.GenerateUUID()
+	question := map[string]any{"role": "user", "content": req.Question, "id": messageID}
+	if docIDs != nil {
+		question["doc_ids"] = docIDs
+	}
+	turn := botTurn{question: req.Question, askedAt: time.Now().Unix(), result: ChatbotSSEFrame{
+		SessionID: session.ID, MessageID: messageID, Final: true,
+	}}
+	config := map[string]any{"quote": req.Quote}
+	if req.Internet != nil {
+		config["internet"] = *req.Internet
+	}
+	if req.Reasoning != nil {
+		config["reasoning"] = req.Reasoning
+	}
+	var stream func(AnswerFrame) error
+	visible := botStream{sessionID: session.ID, messageID: turn.result.MessageID, send: send}
+	if req.Stream && send != nil {
+		stream = visible.receive
+	}
+	result, err := s.chatSessionService.AsyncChat(ctx, tenantID, dialog, append(history, question), config, stream)
+	if err == nil && stream != nil && ctx.Err() == nil {
+		err = visible.emit(FlushRemaining(&visible.state))
+	}
+	if err != nil || ctx.Err() != nil || strings.TrimSpace(result.Answer) == "" {
+		return empty, common.CodeServerError, errors.New("Chatbot request failed.")
+	}
+	turn.result.Data = result.Answer
+	turn.result.Reference = result.Reference
+	if visible.state.answer != "" {
+		turn.result.Data = visible.state.answer
+	}
+	if err = s.api4ConversationDAO.AppendBotTurn(ctx, tenantID, dialogID, session.ID, turn.appendTo); err != nil {
+		return empty, common.CodeServerError, errors.New("Unable to save chatbot turn.")
+	}
+	if visible.state.answer != "" {
+		turn.result.Data = ""
+	}
+	return turn.result, common.CodeSuccess, nil
 }

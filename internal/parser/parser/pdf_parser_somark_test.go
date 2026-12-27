@@ -105,6 +105,7 @@ func TestPDFParser_ParseWithResult_SoMarkMarkdownIntegration(t *testing.T) {
 
 func TestPDFParser_ParseWithResult_SoMarkRequiresBaseURL(t *testing.T) {
 	t.Setenv("SOMARK_BASE_URL", "")
+	t.Setenv("SOMARK_API_KEY", "")
 	pdf := NewPDFParser()
 	pdf.ConfigureFromSetup(map[string]any{"parse_method": "SoMark"})
 	pdf.SoMarkBaseURL = ""
@@ -137,5 +138,26 @@ func TestSoMarkSubmitMultipartShape(t *testing.T) {
 	}
 	if got := form.Value["api_key"][0]; got != "key" {
 		t.Fatalf("api_key = %q, want key", got)
+	}
+}
+
+func TestSoMarkEndpointPrecedence(t *testing.T) {
+	t.Setenv("SOMARK_BASE_URL", "")
+	t.Setenv("SOMARK_API_KEY", "operator-only")
+	p := NewPDFParser()
+	p.ConfigureFromSetup(map[string]any{"somark_api_key": "fixture-cloud"})
+	if base, key := soMarkEndpoint(p); base != "https://somark.cn/api/v1" || key != "fixture-cloud" {
+		t.Fatal("missing SaaS default")
+	}
+	t.Setenv("SOMARK_BASE_URL", "https://somark.ai/api/v1")
+	p = NewPDFParser()
+	if base, key := soMarkEndpoint(p); base != "https://somark.ai/api/v1" || key != "operator-only" {
+		t.Fatal("lost overseas environment")
+	}
+	for _, target := range []string{"https://somark.tech/api/v1", "https://private.invalid/api"} {
+		p.ConfigureFromSetup(map[string]any{"somark_base_url": target})
+		if base, key := soMarkEndpoint(p); base != target || key != "" {
+			t.Fatal("explicit address replaced or server credentials inherited")
+		}
 	}
 }

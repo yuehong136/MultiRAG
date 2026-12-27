@@ -54,8 +54,9 @@ func (c *captureSetupConfigurer) ConfigureFromSetup(setup map[string]any) {
 // allowed_output_format check and runs the structured dispatch.
 func TestDispatch_OutputFormatValidation_Allowed(t *testing.T) {
 	param := schema.ParserParam{}.Defaults()
+	setups := defaultSetups()
 	// Defaults already include markdown → {text, json}.
-	c := &ParserComponent{Param: param}
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary":    []byte("# Title\n\nbody\n"),
@@ -99,16 +100,17 @@ func TestDispatch_OutputFormatValidation_Allowed(t *testing.T) {
 // degrade.
 func TestDispatch_OutputFormatValidation_Rejection(t *testing.T) {
 	param := schema.ParserParam{}.Defaults()
+	setups := defaultSetups()
 	// Override the markdown setup to ask for an unsupported format.
 	// The key is "markdown" (the python-side family identifier),
 	// NOT "md" — utility.FileTypeMarkdown happens to be the string
 	// "md" but the setup key is the family name. resolveOutputFormat
 	// looks up setups[string(fileType)], so the fileType passed in
 	// here must match the setup key.
-	param.Setups["markdown"] = schema.ParserSetup{"output_format": "html"}
+	setups["markdown"] = schema.ParserSetup{"output_format": "html"}
 	// inputs["file_type"] must also be "markdown" so fileTypeFromInputs
 	// returns a FileType whose string form matches the setup key.
-	c := &ParserComponent{Param: param}
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	_, err := c.Invoke(context.Background(), map[string]any{
 		"binary":    []byte("# Title\n"),
@@ -133,7 +135,8 @@ func TestDispatch_OutputFormatValidation_Rejection(t *testing.T) {
 // a family hint.
 func TestDispatch_TextPageMode_NoFileType(t *testing.T) {
 	param := schema.ParserParam{}.Defaults()
-	c := &ParserComponent{Param: param}
+	setups := defaultSetups()
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary": []byte("plain content\n"),
@@ -157,7 +160,8 @@ func TestDispatch_TextPageMode_NoFileType(t *testing.T) {
 // silently degrading to text-page mode.
 func TestDispatch_SupportedFamilyFailure_HardErrors(t *testing.T) {
 	param := schema.ParserParam{}.Defaults()
-	c := &ParserComponent{Param: param}
+	setups := defaultSetups()
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	_, err := c.Invoke(context.Background(), map[string]any{
 		"binary":    []byte("PDF payload as bytes (not a real PDF — stub test)\n"),
@@ -205,6 +209,25 @@ func TestFileTypeFromInputs_ResolutionOrder(t *testing.T) {
 				t.Errorf("fileTypeFromInputs(%v) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestResolveSlidesContainer(t *testing.T) {
+	for _, tc := range []struct {
+		hint, name string
+		want       utility.FileType
+	}{
+		{"slides", "legacy.PPT", utility.FileTypePPT},
+		{"SLIDES", "slides.pptx", utility.FileTypePPTX},
+		{"slides", "untitled", utility.FileTypePPTX},
+		{"slides", "wrong.docx", utility.FileTypePPTX},
+		{"pptx", "legacy.ppt", utility.FileTypePPTX},
+		{"ppt", "new.pptx", utility.FileTypePPT},
+	} {
+		in := map[string]any{"file_type": tc.hint, "file": map[string]any{"name": tc.name}}
+		if got := resolveParserFileType(in, parserInputName(in, ""), defaultSetups()); got != tc.want {
+			t.Errorf("hint %q filename %q: got %q, want %q", tc.hint, tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -281,7 +304,7 @@ func TestResolveOutputFormat_DefaultsAndWhitelist(t *testing.T) {
 }
 
 func TestConfigureParserFromSetups_UsesPythonFamilySetup(t *testing.T) {
-	setups := schema.ParserParam{}.Defaults().Setups
+	setups := defaultSetups()
 	got := &captureSetupConfigurer{}
 
 	configureParserFromSetups(got, utility.FileTypePDF, setups)
@@ -294,8 +317,9 @@ func TestConfigureParserFromSetups_UsesPythonFamilySetup(t *testing.T) {
 
 func TestDispatch_PDFUnsupportedParseMethod_HardErrors(t *testing.T) {
 	param := schema.ParserParam{}.Defaults()
-	param.Setups["pdf"]["parse_method"] = "CustomVLM"
-	c := &ParserComponent{Param: param}
+	setups := defaultSetups()
+	setups["pdf"]["parse_method"] = "CustomVLM"
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	_, err := c.Invoke(context.Background(), map[string]any{
 		"binary":    []byte("%PDF-1.4"),
@@ -370,9 +394,10 @@ func TestDispatch_PDFVisionJSON_UsesTenantAwareModel(t *testing.T) {
 	}
 
 	param := schema.ParserParam{}.Defaults()
-	param.Setups["pdf"]["parse_method"] = "CustomVLM"
-	param.Setups["pdf"]["output_format"] = "json"
-	c := &ParserComponent{Param: param}
+	setups := defaultSetups()
+	setups["pdf"]["parse_method"] = "CustomVLM"
+	setups["pdf"]["output_format"] = "json"
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary":    []byte("%PDF-1.4"),
@@ -430,9 +455,10 @@ func TestDispatch_PDFVisionJSON_PreservesEmptyPages(t *testing.T) {
 	}
 
 	param := schema.ParserParam{}.Defaults()
-	param.Setups["pdf"]["parse_method"] = "CustomVLM"
-	param.Setups["pdf"]["output_format"] = "json"
-	c := &ParserComponent{Param: param}
+	setups := defaultSetups()
+	setups["pdf"]["parse_method"] = "CustomVLM"
+	setups["pdf"]["output_format"] = "json"
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary":    []byte("%PDF-1.4"),
@@ -468,10 +494,11 @@ func TestDispatch_PDFMinerUMarkdown_UsesConfiguredBackend(t *testing.T) {
 	defer server.Close()
 
 	param := schema.ParserParam{}.Defaults()
-	param.Setups["pdf"]["parse_method"] = "MinerU"
-	param.Setups["pdf"]["output_format"] = "markdown"
-	param.Setups["pdf"]["mineru_apiserver"] = server.URL
-	c := &ParserComponent{Param: param}
+	setups := defaultSetups()
+	setups["pdf"]["parse_method"] = "MinerU"
+	setups["pdf"]["output_format"] = "markdown"
+	setups["pdf"]["mineru_apiserver"] = server.URL
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary":    []byte("%PDF-1.4"),
@@ -506,11 +533,12 @@ func TestDispatch_PDFPaddleOCRMarkdown_UsesConfiguredBackend(t *testing.T) {
 	defer server.Close()
 
 	param := schema.ParserParam{}.Defaults()
-	param.Setups["pdf"]["parse_method"] = "PaddleOCR"
-	param.Setups["pdf"]["output_format"] = "markdown"
-	param.Setups["pdf"]["paddleocr_base_url"] = server.URL
-	param.Setups["pdf"]["paddleocr_api_key"] = "paddle-secret"
-	c := &ParserComponent{Param: param}
+	setups := defaultSetups()
+	setups["pdf"]["parse_method"] = "PaddleOCR"
+	setups["pdf"]["output_format"] = "markdown"
+	setups["pdf"]["paddleocr_base_url"] = server.URL
+	setups["pdf"]["paddleocr_api_key"] = "paddle-secret"
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary":    []byte("%PDF-1.4"),
@@ -554,11 +582,12 @@ func TestDispatch_PDFDoclingMarkdown_UsesConfiguredBackend(t *testing.T) {
 	defer server.Close()
 
 	param := schema.ParserParam{}.Defaults()
-	param.Setups["pdf"]["parse_method"] = "Docling"
-	param.Setups["pdf"]["output_format"] = "markdown"
-	param.Setups["pdf"]["docling_server_url"] = server.URL
-	param.Setups["pdf"]["docling_api_key"] = "doc-secret"
-	c := &ParserComponent{Param: param}
+	setups := defaultSetups()
+	setups["pdf"]["parse_method"] = "Docling"
+	setups["pdf"]["output_format"] = "markdown"
+	setups["pdf"]["docling_server_url"] = server.URL
+	setups["pdf"]["docling_api_key"] = "doc-secret"
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary":    []byte("%PDF-1.4"),
@@ -582,7 +611,7 @@ func TestDispatch_PDFDoclingMarkdown_UsesConfiguredBackend(t *testing.T) {
 
 func TestDispatch_PDFOpenDataLoaderMarkdown_UsesConfiguredBackend(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/file_parse" {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/convert/file" {
 			http.NotFound(w, r)
 			return
 		}
@@ -592,10 +621,11 @@ func TestDispatch_PDFOpenDataLoaderMarkdown_UsesConfiguredBackend(t *testing.T) 
 	defer server.Close()
 
 	param := schema.ParserParam{}.Defaults()
-	param.Setups["pdf"]["parse_method"] = "OpenDataLoader"
-	param.Setups["pdf"]["output_format"] = "markdown"
-	param.Setups["pdf"]["opendataloader_apiserver"] = server.URL
-	c := &ParserComponent{Param: param}
+	setups := defaultSetups()
+	setups["pdf"]["parse_method"] = "OpenDataLoader"
+	setups["pdf"]["output_format"] = "markdown"
+	setups["pdf"]["opendataloader_apiserver"] = server.URL
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary":    []byte("%PDF-1.4"),
@@ -625,10 +655,11 @@ func TestDispatch_PDFSoMarkMarkdown_UsesConfiguredBackend(t *testing.T) {
 	defer server.Close()
 
 	param := schema.ParserParam{}.Defaults()
-	param.Setups["pdf"]["parse_method"] = "SoMark"
-	param.Setups["pdf"]["output_format"] = "markdown"
-	param.Setups["pdf"]["somark_base_url"] = server.URL
-	c := &ParserComponent{Param: param}
+	setups := defaultSetups()
+	setups["pdf"]["parse_method"] = "SoMark"
+	setups["pdf"]["output_format"] = "markdown"
+	setups["pdf"]["somark_base_url"] = server.URL
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary":    []byte("%PDF-1.4"),
@@ -660,10 +691,11 @@ func TestDispatch_PDFTCADPMarkdown_UsesConfiguredBackend(t *testing.T) {
 	defer server.Close()
 
 	param := schema.ParserParam{}.Defaults()
-	param.Setups["pdf"]["parse_method"] = "TCADP parser"
-	param.Setups["pdf"]["output_format"] = "markdown"
-	param.Setups["pdf"]["tcadp_apiserver"] = server.URL
-	c := &ParserComponent{Param: param}
+	setups := defaultSetups()
+	setups["pdf"]["parse_method"] = "TCADP parser"
+	setups["pdf"]["output_format"] = "markdown"
+	setups["pdf"]["tcadp_apiserver"] = server.URL
+	c := &ParserComponent{Param: param, Setups: setups}
 
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"binary":    []byte("%PDF-1.4"),
@@ -694,7 +726,7 @@ func tcadpZipFixtureForComponent(t *testing.T) []byte {
 	return buf.Bytes()
 }
 func TestDispatch_InvalidBinaryFails(t *testing.T) {
-	c := &ParserComponent{Param: schema.ParserParam{}.Defaults()}
+	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
 	for _, format := range []string{"pdf", "docx", "pptx", "xlsx"} {
 		out, err := c.Invoke(context.Background(), map[string]any{"binary": []byte("invalid file"), "file_type": format})
 		if err == nil || out != nil {
@@ -706,7 +738,7 @@ func TestDispatch_InvalidBinaryFails(t *testing.T) {
 func TestDispatch_PDFScopedCredentialsCannotOverrideWorker(t *testing.T) {
 	ctx := WithTaskDocument(t.Context(), "reader", "kb", "doc", nil)
 	for _, key := range []string{"docling_server_url", "somark_api_key", "paddleocr_base_url", "tcadp_apiserver", "opendataloader_api_key", "mineru_apiserver"} {
-		setups := schema.ParserParam{}.Defaults().Setups
+		setups := defaultSetups()
 		setups["pdf"][key] = "untrusted"
 		if _, handled, err := maybeDispatchPDFVision(ctx, utility.FileTypePDF, "sample.pdf", nil, nil, setups); err == nil || !handled || strings.Contains(err.Error(), "untrusted") {
 			t.Fatalf("%s override not rejected cleanly: %v", key, err)
@@ -735,5 +767,70 @@ func TestDispatch_PDFVisionNoPartialOutputOnFailure(t *testing.T) {
 	result, err := dispatchPDFVision(t.Context(), "sample.pdf", nil, "tenant", "vision", schema.ParserSetup{"output_format": "markdown"})
 	if err == nil || result.Markdown != "" || result.JSON != nil || calls != 2 {
 		t.Fatalf("partial result after model failure: %v, %v", result, err)
+	}
+}
+
+func TestDispatchDOCXSections(t *testing.T) {
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	for name, data := range map[string]string{
+		"[Content_Types].xml": `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+		"_rels/.rels":         `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
+		"word/document.xml": `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Before</w:t></w:r></w:p>
+        <w:p><w:r><w:drawing><a:blip r:embed="rId2"/></w:drawing></w:r></w:p>
+        <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Table</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>`,
+		"word/_rels/document.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/img.png"/></Relationships>`,
+		"word/media/img.png":           "one",
+	} {
+		w, err := z.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	driver := &docxTestModel{}
+	ctx := bindDOCXTestModel(t, driver)
+	inputs := map[string]any{"name": "report.docx", "binary": buf.Bytes()}
+	invoke := func(config map[string]any) (map[string]any, error) {
+		c, err := NewParserComponent(config)
+		if err != nil {
+			return nil, err
+		}
+		return c.Invoke(ctx, inputs)
+	}
+	out, err := invoke(nil)
+	if err != nil || out["output_format"] != "json" || out["markdown"] != nil {
+		t.Fatalf("docx: %#v %v", out, err)
+	}
+	items := out["json"].([]map[string]any)
+	pages := out["pages"].([]schema.Page)
+	file := out["file"].(map[string]any)
+	if len(items) != 3 || len(pages) != 3 || file["name"] != "report.docx" || len(file["figures"].([]map[string]any)) != 1 || driver.calls.Load() != 1 {
+		t.Fatalf("output %+v, calls=%d", out, driver.calls.Load())
+	}
+	for i, kind := range []string{"text", "image", "table"} {
+		if items[i]["doc_type_kwd"] != kind || pages[i]["doc_type_kwd"] != kind || pages[i]["page_number"] != i || pages[i]["text"] != items[i]["text"] {
+			t.Errorf("item %d: %v %v", i, pages[i], items[i])
+		}
+	}
+	if pages[0]["ck_type"] != "heading" || pages[1]["image"] != "b25l" || pages[1]["text"] != "First" || !strings.Contains(pages[2]["text"].(string), "<td>Table</td>") {
+		t.Errorf("typed pages: %v", pages)
+	}
+	flat, err := invoke(map[string]any{"docx": map[string]any{"flatten_media_to_text": true}})
+	if err != nil || flat["json"].([]map[string]any)[1]["doc_type_kwd"] != "text" || driver.calls.Load() != 1 {
+		t.Errorf("flattened %+v %v", flat, err)
+	}
+	md, err := invoke(map[string]any{"setups": map[string]any{"docx": map[string]any{"output_format": "markdown"}}})
+	if err != nil || md["output_format"] != "markdown" || md["json"] != nil || !strings.Contains(md["markdown"].(string), "First") || driver.calls.Load() != 2 {
+		t.Errorf("markdown %+v %v", md, err)
+	}
+	if out, err = invoke(map[string]any{"docx": map[string]any{"output_format": "html"}}); err == nil || out != nil {
+		t.Error("unsupported output accepted")
 	}
 }

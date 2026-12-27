@@ -17,6 +17,7 @@
 import csv
 import logging
 import re
+from collections.abc import Iterator
 from copy import deepcopy
 from io import BytesIO
 from timeit import default_timer as timer
@@ -237,8 +238,23 @@ class Docx(DocxParser):
         return qai_list, tbls
 
 
-def rmPrefix(txt):
-    return re.sub(r"^(问题|答案|回答|user|assistant|Q|A|Question|Answer|问|答)[\t:： ]+", "", txt.strip(), flags=re.IGNORECASE)
+def qa_csv_rows(lines: list[str]) -> Iterator[tuple[int, list[str], str]]:
+    """Return the physical start, decoded fields and raw span of each QA record."""
+    # Quoted commas and tabs are data. Count candidate separators only in
+    # complete records, preferring tabs for ties as in the text chunker.
+    unquoted = re.sub(r'"(?:[^"]|"")*"', "", "\n".join(lines))
+    records = unquoted.split("\n")
+    delimiter = max(("\t", ","), key=lambda sep: sum(row.count(sep) == 1 for row in records))
+    reader = csv.reader((line + "\n" for line in lines), delimiter=delimiter)
+    start = 0
+    for row in reader:
+        end = reader.line_num
+        yield start, row, "\n".join(lines[start:end])
+        start = end
+
+
+def rmPrefix(txt: str) -> str:
+    return re.sub(r"^(问题|答案|回答|user|assistant|Q|A|Question|Answer|问|答)[ \t]*(?:[:：]|\t)[ \t]*", "", txt.strip(), flags=re.IGNORECASE)
 
 
 def beAdocPdf(d: Any, q: Any, a: Any, eng: Any, image: Any, poss: Any, language: str | None = None) -> dict[str, Any]:
@@ -346,21 +362,14 @@ def chunk(filename: Any, binary: Any = None, from_page: int = 0, to_page: int = 
     elif re.search(r"\.(csv)$", filename, re.IGNORECASE):
         callback(0.1, "Start to parse.")
         txt = get_text(filename, binary)
-        lines = txt.split("\n")
-        delimiter = "\t" if any("\t" in line for line in lines) else ","
-
+        lines = txt.splitlines()
         fails = []
         question, answer = "", ""
         res = []
-        reader = csv.reader((line + "\n" for line in lines), delimiter=delimiter)
-        prev_line_num = 0
-        for row in reader:
-            # A quoted cell may span multiple physical lines.
-            i = prev_line_num
-            prev_line_num = reader.line_num
+        for i, row, raw in qa_csv_rows(lines):
             if len(row) != 2:
                 if question:
-                    answer += "\n" + "\n".join(lines[i : reader.line_num])
+                    answer += "\n" + raw
                 else:
                     fails.append(str(i + 1))
             elif len(row) == 2:

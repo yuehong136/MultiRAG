@@ -3,7 +3,7 @@
 import json
 from typing import Any
 
-from sqlalchemy import Select, and_, select
+from sqlalchemy import Select, and_, func, select
 from sqlalchemy.orm import Session
 
 from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider
@@ -24,12 +24,57 @@ def _lookup_factory_llm_info(provider_name: str, pure_model_name: str, extra_fie
 ModelRecord = tuple[TenantModel, TenantModelInstance, TenantModelProvider]
 
 
-def model_records() -> Select[ModelRecord]:
+def model_records() -> Select[TenantModel, TenantModelInstance, TenantModelProvider]:
     return (
         select(TenantModel, TenantModelInstance, TenantModelProvider)
         .join(TenantModelInstance, and_(TenantModel.instance_id == TenantModelInstance.id, TenantModel.provider_id == TenantModelInstance.provider_id))
         .join(TenantModelProvider, TenantModel.provider_id == TenantModelProvider.id)
     )
+
+
+def extractor_model_id(db: Session, tenant_id: str, reference: str) -> str:
+    """Resolve a saved ingestion selector to one active tenant registration."""
+    reference = reference.strip()
+    if identifier := parse_model_id(reference.removeprefix("model:")):
+        return identifier
+    parts = reference.rsplit("@", 2)
+    if not tenant_id or len(parts) < 2 or not all(part.strip() for part in parts):
+        raise LookupError("Invalid extractor model reference")
+    name, provider_name = parts[0], parts[-1]
+    instance_name = parts[1] if len(parts) == 3 else "default"
+    providers = select(TenantModelProvider.id).where(TenantModelProvider.tenant_id == tenant_id)
+    provider_id = db.scalar(providers.where(TenantModelProvider.provider_name == provider_name))
+    if not provider_id:
+        matches = db.scalars(providers.where(func.lower(TenantModelProvider.provider_name) == provider_name.lower()).limit(2)).all()
+        if len(matches) != 1:
+            raise LookupError("Extractor provider unavailable")
+        provider_id = matches[0]
+    instances = select(TenantModelInstance.id).where(TenantModelInstance.provider_id == provider_id)
+    instance_id = db.scalar(instances.where(TenantModelInstance.instance_name == instance_name))
+    if not instance_id and instance_name == "default":
+        active = db.scalars(instances.where(TenantModelInstance.status == "active").limit(2)).all()
+        if len(active) == 1:
+            instance_id = active[0]
+    if not instance_id:
+        raise LookupError("Extractor instance unavailable or ambiguous")
+    query = (
+        model_records()
+        .with_only_columns(TenantModel.id)
+        .where(
+            TenantModelProvider.tenant_id == tenant_id,
+            TenantModelProvider.id == provider_id,
+            TenantModelProvider.status == "active",
+            TenantModelInstance.id == instance_id,
+            TenantModelInstance.status == "active",
+            TenantModel.model_name == name,
+            TenantModel.status == "active",
+            TenantModel.model_type.bitwise_and(MODEL_TYPE_BITS["chat"]) != 0,
+        )
+    )
+    matches = db.scalars(query.limit(2)).all()
+    if len(matches) != 1:
+        raise LookupError("Extractor chat model unavailable")
+    return matches[0]
 
 
 def model_for_id(db: Session, identifier: str, tenant_id: str | None = None, *, allowed_tenant_ids: set[str] | None = None) -> ModelRecord:

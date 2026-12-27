@@ -18,7 +18,7 @@ package handler
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -46,8 +46,8 @@ type botService interface {
 		ec common.ErrorCode, err error)
 	AgentbotCompletion(ctx context.Context, tenantID, agentID string, req service.AgentbotCompletionRequest) (
 		<-chan service.AgentRunEvent, common.ErrorCode, error)
-	ChatbotCompletion(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest) (
-		<-chan service.ChatbotSSEFrame, common.ErrorCode, error)
+	ChatbotCompletion(ctx context.Context, tenantID, dialogID string, req service.ChatbotCompletionRequest, send func(service.ChatbotSSEFrame) error) (
+		service.ChatbotSSEFrame, common.ErrorCode, error)
 }
 
 // NewBotHandler wires a BotHandler with the production BotService.
@@ -152,6 +152,8 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 			return
 		}
 	}
+	body.UserInput = agentFormInputs(body.UserInput)
+	body.Shared = c.GetBool("bot_beta")
 	events, ec, err := h.botService.AgentbotCompletion(
 		c.Request.Context(), user.ID, agentID, body)
 	if err != nil {
@@ -168,12 +170,29 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 		switch ev.Event {
 		case "message":
 			content, _ := ev.Data["content"].(string)
-			answer.WriteString(content)
+			if !body.Stream {
+				answer.WriteString(service.AgentMessageText(ev.Data))
+				continue
+			}
 
-			// The public stream must never include raw workflow data.
-			ev.Data = map[string]any{"content": content}
-			if body.Stream && service.WriteChatbotRunEvent(c.Writer, ev) != nil {
+			// Only the message and its reasoning boundaries are public. In
+			// particular, do not copy raw workflow inputs or tool metadata.
+			public := map[string]any{"content": content}
+			for _, key := range []string{"start_to_think", "end_to_think"} {
+				if ev.Data[key] == true {
+					public[key] = true
+				}
+			}
+			ev.Data = public
+			if service.WriteChatbotRunEvent(c.Writer, ev) != nil {
 				return
+			}
+		case "message_end":
+			if body.Stream {
+				ev.Data = map[string]any{}
+				if service.WriteChatbotRunEvent(c.Writer, ev) != nil {
+					return
+				}
 			}
 		case "workflow_finished", "done":
 			if body.Stream {
@@ -195,29 +214,23 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 				}
 				_ = service.WriteChatbotRunEvent(c.Writer, service.AgentRunEvent{Event: "done"})
 			} else {
-				data := gin.H{"session_id": ev.SessionID, "event": "user_inputs", "message_id": ev.MessageID, "waiting_for_user": agentWaitingForUser(ev)}
+				form := agentInputEventData(ev)
+				form["content"] = answer.String()
+				data := gin.H{"session_id": ev.SessionID, "event": "user_inputs", "message_id": ev.MessageID, "waiting_for_user": agentWaitingForUser(ev), "data": form}
 				common.SuccessWithData(c, data, "success")
 			}
 			return
 		case "error", "cancelled":
-			agentbotCompletionError(c, body.Stream)
+			agentbotCompletionError(c, body.Stream, ev)
 			return
 		}
 	}
-	agentbotCompletionError(c, body.Stream)
+	agentbotCompletionError(c, body.Stream, service.AgentRunEvent{Event: "error"})
 }
 
-func agentbotCompletionError(c *gin.Context, stream bool) {
+func agentbotCompletionError(c *gin.Context, stream bool, event service.AgentRunEvent) {
 	if stream {
-		_ = service.WriteChatbotRunEvent(c.Writer, service.AgentRunEvent{Event: "error"})
-		return
-	}
-	common.ResponseWithCodeData(c, common.CodeServerError, nil, "Completion failed.")
-}
-
-func botCompletionError(c *gin.Context, stream bool) {
-	if stream {
-		_ = service.WriteChatbotFrame(c.Writer, service.ChatbotSSEFrame{Err: errors.New("Completion failed.")})
+		_ = service.WriteChatbotRunEvent(c.Writer, event)
 		return
 	}
 	common.ResponseWithCodeData(c, common.CodeServerError, nil, "Completion failed.")
@@ -239,51 +252,69 @@ func (h *BotHandler) ChatbotCompletion(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "`dialog_id` is required.")
 		return
 	}
-	body := service.ChatbotCompletionRequest{Stream: true}
-	// ContentLength != 0 (not > 0) so chunked requests carrying a
-	// valid JSON body with ContentLength == -1 still bind. The old
-	// `> 0` guard silently dropped those payloads and the chatbot
-	// then ran with empty session_id/question.
+	var body struct {
+		service.ChatbotCompletionRequest
+		Internet  json.RawMessage `json:"internet"`
+		Reasoning json.RawMessage `json:"reasoning"`
+	}
+	body.Stream = true
 	if c.Request.ContentLength != 0 {
-		if err := bindObjectJSONNullable(c, &body, map[string]bool{"session_id": true, "question": true, "inputs": true, "internet": true, "files": true}); err != nil {
-			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid request: "+err.Error())
+		nullable := map[string]bool{"session_id": true, "question": true, "inputs": true, "internet": true, "reasoning": true, "doc_ids": true, "quote": true}
+		if err := bindObjectJSONNullable(c, &body, nullable); err != nil {
+			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid completion request")
 			return
 		}
 	}
-	frames, ec, err := h.botService.ChatbotCompletion(
-		c.Request.Context(), user.ID, dialogID, body)
+	req := body.ChatbotCompletionRequest
+	options, err := (&ChatCompletionsRequest{Reasoning: body.Reasoning}).retrievalConfig()
 	if err != nil {
-		common.ResponseWithCodeData(c, ec, nil, err.Error())
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
+		return
+	}
+	req.Reasoning = options["reasoning"]
+	switch string(body.Internet) {
+	case "", "null":
+	case "true", "1", "false", "0":
+		enabled := string(body.Internet) == "true" || string(body.Internet) == "1"
+		req.Internet = &enabled
+	default:
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "internet must be a boolean or 0 or 1")
+		return
+	}
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
+	c.Header("Cache-Control", "no-store")
+	write := func(frame service.ChatbotSSEFrame) error {
+		if !c.Writer.Written() {
+			c.Header("Content-Type", "text/event-stream")
+			c.Header("Connection", "keep-alive")
+		}
+		if err := service.WriteChatbotFrame(c.Writer, frame); err != nil {
+			cancel()
+			return err
+		}
+		return nil
+	}
+	result, ec, err := h.botService.ChatbotCompletion(ctx, user.ID, dialogID, req, write)
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		if ec != common.CodeServerError && !c.Writer.Written() {
+			common.ResponseWithCodeData(c, ec, nil, err.Error())
+		} else if body.Stream {
+			_ = write(service.ChatbotSSEFrame{Err: err})
+		} else {
+			common.ResponseWithCodeData(c, common.CodeServerError, nil, "Completion failed.")
+		}
 		return
 	}
 	if !body.Stream {
-		var result *service.ChatbotSSEFrame
-		for frame := range frames {
-			if frame.Err != nil {
-				break
-			}
-			if frame.Done && result != nil {
-				common.SuccessWithData(c, gin.H{"answer": result.Data, "session_id": result.SessionID, "reference": result.Reference, "audio_binary": nil, "id": nil}, "success")
-				return
-			}
-			result = &frame
-		}
-		botCompletionError(c, false)
+		common.SuccessWithData(c, result.Payload(), "success")
 		return
 	}
-	c.Writer.Header().Set("Content-Type", "text/event-stream")
-	c.Writer.Header().Set("Cache-Control", "no-store")
-	c.Writer.Header().Set("Connection", "keep-alive")
-	for f := range frames {
-		if f.Done {
-			if err := service.WriteDoneFrame(c.Writer); err != nil {
-				return
-			}
-			continue
-		}
-		if err := service.WriteChatbotFrame(c.Writer, f); err != nil {
-			return
-		}
+	if write(result) == nil {
+		_ = service.WriteDoneFrame(c.Writer)
 	}
 }
 

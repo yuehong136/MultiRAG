@@ -67,7 +67,7 @@ func TestBGPT_RegisteredFactory(t *testing.T) {
 
 func TestBGPT_InvokeAdaptsCanvasInputsAndOutputs(t *testing.T) {
 	fake := &fakeBGPTInvoker{}
-	c := &bgptComponent{inner: fake}
+	c := fixtureToolComponent("BGPT", fake, nil)
 
 	out, err := c.Invoke(context.Background(), map[string]any{
 		"query":     "  cancer therapy  ",

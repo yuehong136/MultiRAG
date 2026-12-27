@@ -70,8 +70,8 @@ type SyncLogs struct {
 	ErrorCount           int64      `gorm:"column:error_count;default:0" json:"error_count"`
 	FullExceptionTrace   *string    `gorm:"column:full_exception_trace;type:text" json:"full_exception_trace,omitempty"`
 	TimeStarted          *time.Time `gorm:"column:time_started;index" json:"time_started,omitempty"`
-	PollRangeStart       *string    `gorm:"column:poll_range_start;size:255;index" json:"poll_range_start,omitempty"`
-	PollRangeEnd         *string    `gorm:"column:poll_range_end;size:255;index" json:"poll_range_end,omitempty"`
+	PollRangeStart       *time.Time `gorm:"column:poll_range_start;index" json:"poll_range_start,omitempty"`
+	PollRangeEnd         *time.Time `gorm:"column:poll_range_end;index" json:"poll_range_end,omitempty"`
 	KbID                 string     `gorm:"column:kb_id;size:32;not null;index" json:"kb_id"`
 	BaseModel
 }
@@ -93,6 +93,8 @@ type ConnectorSyncLog struct {
 	DocsRemovedFromIndex int64      `gorm:"column:docs_removed_from_index" json:"docs_removed_from_index"`
 	ErrorMsg             string     `gorm:"column:error_msg" json:"error_msg"`
 	ErrorCount           int64      `gorm:"column:error_count" json:"error_count"`
+	PollRangeStart       *time.Time `gorm:"column:poll_range_start" json:"poll_range_start"`
+	PollRangeEnd         *time.Time `gorm:"column:poll_range_end" json:"poll_range_end"`
 	TimeStarted          *time.Time `gorm:"column:time_started" json:"time_started,omitempty"`
 	RefreshFreq          int64      `gorm:"column:refresh_freq" json:"refresh_freq"`
 	PruneFreq            int64      `gorm:"column:prune_freq" json:"prune_freq"`
@@ -113,6 +115,8 @@ func (c ConnectorSyncLog) MarshalJSON() ([]byte, error) {
 		DocsRemovedFromIndex int64   `json:"docs_removed_from_index"`
 		ErrorMsg             string  `json:"error_msg"`
 		ErrorCount           int64   `json:"error_count"`
+		PollRangeStart       *string `json:"poll_range_start"`
+		PollRangeEnd         *string `json:"poll_range_end"`
 		TimeStarted          *string `json:"time_started,omitempty"`
 		RefreshFreq          int64   `json:"refresh_freq"`
 		PruneFreq            int64   `json:"prune_freq"`
@@ -131,6 +135,8 @@ func (c ConnectorSyncLog) MarshalJSON() ([]byte, error) {
 		DocsRemovedFromIndex: c.DocsRemovedFromIndex,
 		ErrorMsg:             c.ErrorMsg,
 		ErrorCount:           c.ErrorCount,
+		PollRangeStart:       formatConnectorLogTime(c.PollRangeStart),
+		PollRangeEnd:         formatConnectorLogTime(c.PollRangeEnd),
 		TimeStarted:          formatConnectorLogTime(c.TimeStarted),
 		RefreshFreq:          c.RefreshFreq,
 		PruneFreq:            c.PruneFreq,

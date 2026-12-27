@@ -404,7 +404,7 @@ jobs:
           private = Path(os.environ['RUNNER_TEMP'])
           identity = os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']
           images = {'ci-go-afterdcf-es': 'elasticsearch:8.11.3',
-                    'ci-go-afterdcf-infinity': 'infiniflow/infinity:v0.7.0'}
+                    'ci-go-afterdcf-infinity': 'infiniflow/infinity:v0.7.2-x64-v3'}
           files = [private / 'go-afterdcf.json', private / 'go-afterdcf-infinity.json',
                    private / 'go-afterdcf-infinity.toml']
           journal = Journal(root / 'afterdcf-services.jsonl', create=True)
@@ -521,7 +521,7 @@ jobs:
           test "$router_rc" = 0
           REQUIRE_SERVICES=1 REST_DOCUMENT_RESOURCE_DIR="$PWD/.test-results/go/owned-cases" \
             MULTIRAG_AFTERFF_G_CONFIG="$RUNNER_TEMP/go-afterff.json" \
-            go test -race -count=1 -json -p 1 ./internal/admin ./internal/service \
+            go test -race -count=1 -json -p 1 ./internal/admin ./internal/service ./internal/service/document \
               -run "$AFTERFF_TESTS" | tee -a .test-results/go/tests.jsonl
           REQUIRE_SERVICES=1 MULTIRAG_AFTER10BBE_G_CONFIG="$RUNNER_TEMP/go-after10bbe.json" \
             go test -race -tags integration -count=1 -json ./internal/handler \

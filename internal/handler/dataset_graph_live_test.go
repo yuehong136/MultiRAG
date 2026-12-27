@@ -1,6 +1,8 @@
 package handler_test
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+
 	"context"
 	"encoding/json"
 	"fmt"
@@ -90,7 +92,7 @@ func TestDatasetGraphHTTPAndSQL(t *testing.T) {
 		}
 	})
 	t.Chdir(filepath.Join("..", ".."))
-	if err = common.Init("error", common.FileOutput{}); err != nil {
+	if err = common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	kind := server.EngineType(os.Getenv("MULTIRAG_ENGINE_LIVE_KIND"))
@@ -215,8 +217,8 @@ func TestDatasetGraphHTTPAndSQL(t *testing.T) {
 	app := gin.New()
 	app.Use(gin.Recovery())
 	counter := &countingGraphEngine{DocEngine: store}
-	datasets := handler.NewDatasetsHandler(service.NewDatasetService(), counter)
-	appRouter := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, datasets, nil, handler.NewChunkStoreHandler(service.NewChunkStoreService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	datasets := handler.NewDatasetsHandler(datasetsvc.NewDatasetService(), counter)
+	appRouter := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, datasets, nil, nil, handler.NewChunkStoreHandler(service.NewChunkStoreService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	appRouter.Setup(app)
 	httpServer := httptest.NewServer(app)
 	defer httpServer.Close()

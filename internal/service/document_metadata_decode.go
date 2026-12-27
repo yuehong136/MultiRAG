@@ -21,8 +21,8 @@ func decodeMetadataObject(raw []byte, object *map[string]interface{}) error {
 	return nil
 }
 
-// decodeDocumentMetadata is strict at document-list and reference boundaries.
-func decodeDocumentMetadata(value any) (map[string]any, error) {
+// DecodeDocumentMetadata is strict at document-list and reference boundaries.
+func DecodeDocumentMetadata(value any) (map[string]any, error) {
 	empty := func() map[string]any { return map[string]any{} }
 	decode := func(raw []byte) (map[string]any, error) {
 		var object map[string]any

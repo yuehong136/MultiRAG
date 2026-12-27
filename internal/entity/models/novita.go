@@ -2,7 +2,11 @@
 // Licensed under the Apache License, Version 2.0.
 package models
 
-import "strings"
+import (
+	"strings"
+
+	"multirag/internal/common"
+)
 
 // NovitaModel routes both separate reasoning_content and inline think tags.
 type NovitaModel struct{ *openAIChatDriver }
@@ -24,11 +28,11 @@ func novitaChatBody(name string, messages []Message, config *ChatConfig, stream 
 	return body, nil
 }
 
-func (n *NovitaModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (n *NovitaModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(n.httpClient, n.BaseURL, n.URLSuffix.Embedding, name, texts, api, config)
 }
 
-func (n *NovitaModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig) (*RerankResponse, error) {
+func (n *NovitaModel) Rerank(name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return rerankHTTP(n.httpClient, n.BaseURL, n.URLSuffix.Rerank, name, query, texts, api, config, map[string]any{"return_documents": nil})
 }
 

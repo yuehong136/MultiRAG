@@ -2,8 +2,10 @@ package parser
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -11,6 +13,7 @@ import (
 )
 
 type XLSXParser struct {
+	table map[string]any
 	officeParser
 	ParseMethod                    string
 	OutputFormat                   string
@@ -27,6 +30,7 @@ func (p *XLSXParser) ConfigureFromSetup(setup map[string]any) {
 	if p == nil || setup == nil {
 		return
 	}
+	p.table = tableSetup(setup)
 	if v, ok := setup["parse_method"].(string); ok && v != "" {
 		p.ParseMethod = v
 	}
@@ -49,12 +53,14 @@ func (p *XLSXParser) ConfigureFromSetup(setup map[string]any) {
 
 func normalizeXLSXParseMethod(raw string) string {
 	method := strings.ToLower(strings.TrimSpace(raw))
-	// Built-in templates use DeepDOC for local CSV and spreadsheet parsing.
-	if method == "deepdoc" {
-		return ""
-	}
-	if method == "tcadp parser" {
+	// A shared dataset setup can carry a PDF method into the spreadsheet
+	// branch. Only TCADP has a spreadsheet endpoint of its own.
+	pdfMethod := normalizePDFParseMethod(strings.TrimSuffix(method, " parser"))
+	if pdfMethod == "tcadp" {
 		return "tcadp"
+	}
+	if _, ok := supportedPDFParseMethods[pdfMethod]; ok {
+		return ""
 	}
 	return method
 }
@@ -75,6 +81,18 @@ func (p *XLSXParser) ParseWithResultContext(ctx context.Context, filename string
 		)
 	case "", "excelize":
 		backend := p.officeParser
+		if p.table != nil {
+			backend.libType = Builtin
+			backend.builtin = func(a *officeArchive) (*Result, error) {
+				return readXLSX(a, p.table)
+			}
+			result := backend.ParseWithResult(filename, data)
+			if result.Err == nil {
+				result.OutputFormat = "json"
+				result.JSON = result.Office.tableRows
+			}
+			return result
+		}
 		if p.OutputFormat == "html" {
 			// The built-in reader retains cell boundaries; the native Office
 			// backend only exposes a flattened Markdown string.
@@ -116,6 +134,22 @@ func (s richString) text() string {
 	return b.String()
 }
 func parseXLSX(a *officeArchive) (*Result, error) {
+	return readXLSX(a, nil)
+}
+
+type xlsxCell struct {
+	Ref    string     `xml:"r,attr"`
+	Type   string     `xml:"t,attr"`
+	Value  string     `xml:"v"`
+	Inline richString `xml:"is"`
+}
+
+type xlsxRow struct {
+	Ref   string     `xml:"r,attr"`
+	Cells []xlsxCell `xml:"c"`
+}
+
+func readXLSX(a *officeArchive, setup map[string]any) (*Result, error) {
 	var workbook struct {
 		XMLName xml.Name `xml:"workbook"`
 		Sheets  []struct {
@@ -142,24 +176,40 @@ func parseXLSX(a *officeArchive) (*Result, error) {
 	var plain, markdown strings.Builder
 	sheetCount := 0
 	var sheets [][][]string
-	for _, sheet := range workbook.Sheets {
+	projected := make([]map[string]any, 0)
+	var sharedText []string
+	if setup != nil {
+		for _, item := range shared.Items {
+			sharedText = append(sharedText, item.text())
+		}
+	}
+	remainingCells := maxTableCells
+	for sheetIndex, sheet := range workbook.Sheets {
 		target, err := resolvePart(a, rels, sheet.ID, "xl", "worksheet")
 		if err != nil {
 			return nil, err
 		}
 		var content struct {
-			XMLName xml.Name `xml:"worksheet"`
-			Rows    []struct {
-				Cells []struct {
-					Ref    string     `xml:"r,attr"`
-					Type   string     `xml:"t,attr"`
-					Value  string     `xml:"v"`
-					Inline richString `xml:"is"`
-				} `xml:"c"`
-			} `xml:"sheetData>row"`
+			XMLName xml.Name  `xml:"worksheet"`
+			Rows    []xlsxRow `xml:"sheetData>row"`
 		}
 		if err := a.decode(target, &content); err != nil {
 			return nil, err
+		}
+		if setup != nil {
+			items, err := xlsxTableRows(content.Rows, sharedText, sheetIndex, setup, &remainingCells)
+			if err != nil {
+				return nil, err
+			}
+			for _, item := range items {
+				encoded, err := json.Marshal(item)
+				if err != nil || len(encoded) > a.outputRemaining {
+					return nil, fmt.Errorf("Office cumulative output size exceeds limit")
+				}
+				a.outputRemaining -= len(encoded)
+			}
+			projected = append(projected, items...)
+			continue
 		}
 		if sheetCount > 0 {
 			if err := a.emit(&plain, "\n\n"); err != nil {
@@ -223,5 +273,129 @@ func parseXLSX(a *officeArchive) (*Result, error) {
 		}
 		sheetCount++
 	}
+	if setup != nil {
+		return &Result{tableRows: projected}, nil
+	}
 	return &Result{Text: plain.String(), Markdown: markdown.String(), sheets: sheets}, nil
+}
+
+// xlsxTableRows retains a row's physical position without expanding missing
+// rows. Only a present row's occupied span is materialized, under a workbook
+// budget independent of the coordinate limits.
+func xlsxTableRows(source []xlsxRow, shared []string, sheetIndex int, setup map[string]any, remainingCells *int) ([]map[string]any, error) {
+	var rows [][]any
+	var indices []int
+	last := 0
+	remainingText := maxExpandedBytes
+	for _, row := range source {
+		number := last + 1
+		if row.Ref != "" {
+			n, err := strconv.Atoi(row.Ref)
+			if err != nil || n <= last || n > maxTableRows {
+				return nil, fmt.Errorf("invalid XLSX row reference")
+			}
+			number = n
+		}
+		if len(row.Cells) > maxTableColumns {
+			return nil, fmt.Errorf("too many XLSX columns")
+		}
+		var values []any
+		for i, cell := range row.Cells {
+			col := len(values) + 1
+			if cell.Ref != "" {
+				x, y, err := xlsxCellPosition(cell.Ref)
+				if err != nil {
+					return nil, err
+				}
+				if i == 0 && row.Ref == "" {
+					number = y
+				}
+				if y != number || x < col {
+					return nil, fmt.Errorf("out-of-order XLSX cell reference")
+				}
+				col = x
+			}
+			growth := col - len(values)
+			if col > maxTableColumns || growth > *remainingCells {
+				return nil, fmt.Errorf("XLSX cell span exceeds worksheet limits")
+			}
+			*remainingCells -= growth
+			value, err := cell.scalar(shared)
+			if err != nil {
+				return nil, err
+			}
+			if text, ok := value.(string); ok {
+				remainingText -= len(text)
+				if remainingText < 0 {
+					return nil, fmt.Errorf("XLSX shared string expansion exceeds limit")
+				}
+			}
+			values = append(values, make([]any, growth)...)
+			values[col-1] = value
+		}
+		if number <= last || number > maxTableRows {
+			return nil, fmt.Errorf("invalid XLSX row position")
+		}
+		last = number
+		if len(values) > 0 {
+			rows = append(rows, values)
+			indices = append(indices, number-1)
+		}
+	}
+	return tableRows(rows, sheetIndex, setup, indices...)
+}
+
+// A1 coordinates are one-based. Reject invalid spans before slice allocation.
+func xlsxCellPosition(ref string) (int, int, error) {
+	column, i := 0, 0
+	for i < len(ref) && ref[i] >= 'A' && ref[i] <= 'Z' {
+		column = column*26 + int(ref[i]-'A') + 1
+		if column > maxTableColumns {
+			return 0, 0, fmt.Errorf("invalid XLSX column reference")
+		}
+		i++
+	}
+	row, err := strconv.Atoi(ref[i:])
+	if err != nil || column == 0 || row < 1 || row > maxTableRows {
+		return 0, 0, fmt.Errorf("invalid XLSX cell reference")
+	}
+	return column, row, nil
+}
+
+func (cell xlsxCell) scalar(shared []string) (any, error) {
+	switch cell.Type {
+	case "s":
+		i, err := strconv.Atoi(cell.Value)
+		if err != nil || i < 0 || i >= len(shared) {
+			return nil, fmt.Errorf("invalid XLSX shared string index")
+		}
+		return shared[i], nil
+	case "inlineStr":
+		return cell.Inline.text(), nil
+	case "str", "d":
+		return cell.Value, nil
+	case "b":
+		switch cell.Value {
+		case "1", "true":
+			return true, nil
+		case "0", "false":
+			return false, nil
+		}
+	case "", "n":
+		if n, err := strconv.ParseInt(cell.Value, 10, 64); err == nil {
+			// The chunk schema round-trips JSON numbers through float64.
+			if n > 1<<53-1 || n < -(1<<53-1) {
+				return cell.Value, nil
+			}
+			return n, nil
+		}
+		if v, err := strconv.ParseFloat(cell.Value, 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
+			if !strings.ContainsAny(cell.Value, ".eE") {
+				return cell.Value, nil
+			}
+			return v, nil
+		}
+	}
+	// Ignore error cells and formulas with no cached result.
+	return nil, nil
 }

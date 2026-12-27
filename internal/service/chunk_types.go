@@ -18,23 +18,21 @@ package service
 
 import (
 	"bytes"
-
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"gorm.io/gorm"
-	"multirag/internal/entity"
-	"multirag/internal/entity/models"
-	"multirag/internal/server"
 	"strings"
 
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
-
+	"multirag/internal/entity"
+	"multirag/internal/entity/models"
+	"multirag/internal/server"
 	"multirag/internal/service/graph"
 	"multirag/internal/service/nlp"
 )
@@ -63,7 +61,7 @@ func NewChunkServiceWithModels(provider *ModelProviderService, documentEngines .
 	return &ChunkService{
 		models:     provider,
 		docEngine:  store,
-		engineType: documentEngineType(store),
+		engineType: DocumentEngineType(store),
 
 		kbDAO: dao.NewKnowledgebaseDAO(),
 	}
@@ -264,7 +262,7 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 		return nil, err
 	}
 
-	embdID, err := validateDatasetEmbeddingModels(ctx, kbRecords, modelProvider, true)
+	embdID, err := ValidateDatasetEmbeddingModels(ctx, kbRecords, modelProvider, true)
 	if err != nil {
 		return nil, err
 	}
@@ -403,8 +401,8 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *RetrievalTestRequ
 		Question:               modifiedQuestion,
 		KbIDs:                  kbIDs,
 		DocIDs:                 docIDs,
-		Page:                   getPageNum(req.Page, 1),
-		PageSize:               getPageSize(req.Size, 30),
+		Page:                   common.CoalesceInt(req.Page, 1),
+		PageSize:               common.CoalesceInt(req.Size, 30),
 		Top:                    req.TopK,
 		SimilarityThreshold:    req.SimilarityThreshold,
 		VectorSimilarityWeight: req.VectorSimilarityWeight,
@@ -470,7 +468,7 @@ func emptyRetrievalTestResponse() *RetrievalTestResponse {
 
 func retrievalModelSelector(ctx context.Context, tenantID string, modelType entity.ModelType, reference *string, selector string) (string, error) {
 	if reference == nil {
-		if id, ok := registeredSelector(selector); ok {
+		if id, ok := RegisteredSelector(selector); ok {
 			reference = &id
 		} else if selector == "" || strings.Contains(selector, "@") {
 			return selector, nil
@@ -478,7 +476,7 @@ func retrievalModelSelector(ctx context.Context, tenantID string, modelType enti
 	}
 	query := dao.DB.WithContext(ctx).Where("tenant_id = ? AND status = ?", tenantID, "1")
 	if reference != nil {
-		if id, ok := registeredSelector(*reference); ok {
+		if id, ok := RegisteredSelector(*reference); ok {
 			if _, _, _, err := getModelInstanceAndProviderByID(dao.DB.WithContext(ctx), tenantID, id, modelType); err != nil {
 				return "", err
 			}
@@ -510,27 +508,12 @@ func retrievalModelSelector(ctx context.Context, tenantID string, modelType enti
 }
 
 // Helper functions
-
 // ptrString converts a pointer to a formatted string
 func ptrString[T any](p *T) string {
 	if p == nil {
 		return "<nil>"
 	}
 	return fmt.Sprintf("%v", *p)
-}
-
-func getPageNum(page *int, defaultVal int) int {
-	if page != nil && *page > 0 {
-		return *page
-	}
-	return defaultVal
-}
-
-func getPageSize(size *int, defaultVal int) int {
-	if size != nil && *size > 0 {
-		return *size
-	}
-	return defaultVal
 }
 
 // buildRetrievalTestResults preserves the local retrieval response mapper for callers that
@@ -577,11 +560,17 @@ type GetChunkResponse struct {
 }
 
 var ErrDocumentDisabled = errors.New("Enable the document before enabling its chunks.")
+
 var ErrChunkNotFound = errors.New("chunk not found in the requested document")
+
+// ErrListedChunkNotFound applies only after the dataset and document have been authorized.
+var ErrListedChunkNotFound = errors.New("requested chunk ID was not found")
+
 var ErrInvalidChunkScope = errors.New("dataset, document and chunk IDs are required")
 
 // ListChunksRequest request for listing chunks of a document
 type ListChunksRequest struct {
+	ChunkID      string `json:"id,omitempty"`
 	DatasetID    string `json:"dataset_id,omitempty"`
 	DocID        string `json:"doc_id" binding:"required"`
 	Page         *int   `json:"page,omitempty"`
@@ -744,34 +733,6 @@ func CheckDuplicateIDs(ids []string, kind string) ([]string, []string) {
 		}
 	}
 	return unique, duplicates
-}
-
-// StopParsing also removes indexed history, unlike documents/stop.
-func (s *ChunkService) StopParsing(ctx context.Context, userID, datasetID string, req StopParsingRequest) (*StopParsingResponse, common.ErrorCode, error) {
-	ids, duplicates := CheckDuplicateIDs(req.DocumentIDs, "document")
-	selected, err := normalizedDocumentDeleteIDs(ids, false)
-	if err != nil || len(selected) == 0 {
-		return nil, common.CodeDataError, errors.New("`document_ids` is required")
-	}
-	docs := NewDocumentService(s.docEngine)
-	docs.engineType = s.engineType
-	if _, err := AuthorizeDocumentDelete(docs.db.WithContext(ctx), datasetID, userID, false); err != nil {
-		if errors.Is(err, ErrDocumentDeleteForbidden) {
-			return nil, common.CodeDataError, fmt.Errorf("You don't own the dataset %s", datasetID)
-		}
-		return nil, common.CodeServerError, errors.New("Document authorization unavailable")
-	}
-	code, err := docs.applyDocumentRun(ctx, userID, map[string][]string{datasetID: selected}, documentRun{run: string(entity.TaskStatusCancel), clear: true, strictStop: true})
-	switch {
-	case errors.Is(err, ErrDocumentStopInactive):
-		return &StopParsingResponse{Data: map[string]any{"error_code": "DOC_STOP_PARSING_INVALID_STATE"}}, common.CodeDataError, errors.New("Can't stop parsing document that has not started or already completed")
-	case err != nil:
-		return nil, code, err
-	case len(duplicates) > 0:
-		return &StopParsingResponse{Message: fmt.Sprintf("Partially stopped %d documents with %d errors", len(ids), len(duplicates)), Data: map[string]any{"success_count": len(ids), "errors": duplicates}}, common.CodeSuccess, nil
-	default:
-		return nil, common.CodeSuccess, nil
-	}
 }
 
 // AddChunkRequest request for adding a chunk

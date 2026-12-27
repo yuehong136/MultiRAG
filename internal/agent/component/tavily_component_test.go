@@ -15,8 +15,8 @@ func TestTavilySearch_RegisteredRealComponentWithInputForm(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(TavilySearch): %v", err)
 	}
-	if _, ok := c.(*tavilySearchComponent); !ok {
-		t.Fatalf("New(TavilySearch) returned %T, want *tavilySearchComponent", c)
+	if _, ok := c.(*ToolBackedComponent); !ok {
+		t.Fatalf("New(TavilySearch) returned %T, want *ToolBackedComponent", c)
 	}
 	formGetter, ok := c.(interface{ GetInputForm() map[string]any })
 	if !ok {
@@ -37,8 +37,8 @@ func TestTavilyExtract_RegisteredWithInputForm(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(TavilyExtract): %v", err)
 	}
-	if _, ok := c.(*tavilyExtractComponent); !ok {
-		t.Fatalf("New(TavilyExtract) returned %T, want *tavilyExtractComponent", c)
+	if _, ok := c.(*ToolBackedComponent); !ok {
+		t.Fatalf("New(TavilyExtract) returned %T, want *ToolBackedComponent", c)
 	}
 	formGetter, ok := c.(interface{ GetInputForm() map[string]any })
 	if !ok {
@@ -59,12 +59,12 @@ func TestTavilySearch_StoresAPIKeyAndInjectsWhenInputOmitsIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(TavilySearch): %v", err)
 	}
-	tc, ok := c.(*tavilySearchComponent)
+	tc, ok := c.(*ToolBackedComponent)
 	if !ok {
-		t.Fatalf("New(TavilySearch) returned %T, want *tavilySearchComponent", c)
+		t.Fatalf("New(TavilySearch) returned %T, want *ToolBackedComponent", c)
 	}
-	if tc.apiKey != "tvly-stored" {
-		t.Fatalf("stored apiKey = %q, want tvly-stored", tc.apiKey)
+	if _, ok := tc.params["api_key"]; ok {
+		t.Fatal("credential leaked to invocation fields")
 	}
 
 	inputs := map[string]any{"query": ""}
@@ -81,7 +81,7 @@ func TestTavilySearch_DoesNotOverrideCallerAPIKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(TavilySearch): %v", err)
 	}
-	tc := c.(*tavilySearchComponent)
+	tc := c.(*ToolBackedComponent)
 
 	inputs := map[string]any{"query": "", "api_key": "tvly-call"}
 	if _, err := tc.Invoke(context.Background(), inputs); err != nil {
@@ -97,12 +97,12 @@ func TestTavilyExtract_StoresAPIKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(TavilyExtract): %v", err)
 	}
-	tc, ok := c.(*tavilyExtractComponent)
+	tc, ok := c.(*ToolBackedComponent)
 	if !ok {
-		t.Fatalf("New(TavilyExtract) returned %T, want *tavilyExtractComponent", c)
+		t.Fatalf("New(TavilyExtract) returned %T, want *ToolBackedComponent", c)
 	}
-	if tc.apiKey != "tvly-extract" {
-		t.Fatalf("stored apiKey = %q, want tvly-extract", tc.apiKey)
+	if _, ok := tc.params["api_key"]; ok {
+		t.Fatal("credential leaked to invocation fields")
 	}
 }
 
@@ -141,13 +141,14 @@ func TestTavilyAndBGPTCanvasCredentialsAndOutput(t *testing.T) {
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"results":[{"url":"https://example.org","title":"Document","content":"summary","raw_content":"full","abstract":"abstract"}]}`))}, nil
 			})})
-			switch c := component.(type) {
-			case *tavilySearchComponent:
-				c.inner = agenttool.NewTavilyToolWith(helper)
-			case *tavilyExtractComponent:
-				c.inner = agenttool.NewTavilyExtractToolWith(helper)
-			case *bgptComponent:
-				c.inner = agenttool.NewBGPTToolWith(helper).WithAPIKey("private-node")
+			c := component.(*ToolBackedComponent)
+			switch name {
+			case "TavilySearch":
+				c.tool = agenttool.NewTavilyToolWith(helper).WithAPIKey("private-node")
+			case "TavilyExtract":
+				c.tool = agenttool.NewTavilyExtractToolWith(helper).WithAPIKey("private-node")
+			case "BGPT":
+				c.tool = agenttool.NewBGPTToolWith(helper).WithAPIKey("private-node")
 			default:
 				t.Fatal("unexpected component")
 			}
@@ -171,7 +172,7 @@ func TestTavilyAndBGPTCanvasCredentialsAndOutput(t *testing.T) {
 				if err != nil || strings.Contains(string(raw), "private-") || len(result["json"].([]any)) != 1 {
 					t.Fatal("invalid result or leaked credential")
 				}
-				if name == "TavilySearch" && result["formalized_content"] != "Title: Document\nURL: https://example.org\nfull" {
+				if name == "TavilySearch" && result["formalized_content"] != "\nID: 237\n├── Title: Document\n├── URL: https://example.org\n└── Content:\nfull" {
 					t.Fatal("missing rendered evidence", result)
 				}
 			}

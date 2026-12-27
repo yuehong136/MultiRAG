@@ -45,7 +45,12 @@ func accessibleMemoryQuery(ctx context.Context, userID string) (*gorm.DB, error)
 		return nil, errors.New("memory SQL unavailable")
 	}
 
-	legacy, err := legacyMemoryQuery(dao.DB.WithContext(ctx))
+	return accessibleMemoryScope(dao.DB.WithContext(ctx), userID)
+}
+
+// Use the caller's transaction when checking membership after a row lock.
+func accessibleMemoryScope(db *gorm.DB, userID string) (*gorm.DB, error) {
+	legacy, err := legacyMemoryQuery(db)
 	if err != nil {
 		return nil, err
 	}

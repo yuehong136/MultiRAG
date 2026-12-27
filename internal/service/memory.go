@@ -410,7 +410,7 @@ func memoryTenantModelID(tx *gorm.DB, tenantID, selector string, explicitID *str
 	if selector == "" || selector != strings.TrimSpace(selector) || len(selector) > 128 {
 		return "", errMemoryModelUnavailable
 	}
-	id, registered := registeredSelector(selector)
+	id, registered := RegisteredSelector(selector)
 	if !registered && explicitID == nil && strings.Contains(selector, "@") {
 		name, instance, provider, err := splitModelInstance(selector)
 		if err != nil {
@@ -514,25 +514,37 @@ func memoryTenantModelID(tx *gorm.DB, tenantID, selector string, explicitID *str
 // Only the fields specified in the request will be updated (partial update)
 //
 // Parameters:
-//   - tenantID: The tenant ID for ownership verification
+//   - userID: The acting user, which may differ from the owner of a shared memory
 //   - memoryID: The ID of the memory to update
 //   - req: The update request with optional fields to update
 //
 // Returns:
 //   - *CreateMemoryResponse: The updated memory details
 //   - error: Error if validation fails or update fails
-func (s *MemoryService) UpdateMemory(ctx context.Context, tenantID string, memoryID string, req *UpdateMemoryRequest) (*CreateMemoryResponse, error) {
-	currentMemory, err := s.memoryDAO.GetByIDWithContext(ctx, memoryID)
+func (s *MemoryService) UpdateMemory(ctx context.Context, userID string, memoryID string, req *UpdateMemoryRequest) (*CreateMemoryResponse, error) {
+	if dao.DB == nil {
+		return nil, errors.New("memory SQL unavailable")
+	}
+	currentMemory, err := accessibleMemoryForUpdate(dao.DB.WithContext(ctx), userID, memoryID)
 	if err != nil {
-		return nil, fmt.Errorf("memory '%s' not found", memoryID)
+		return nil, err
 	}
-	if currentMemory.TenantID != tenantID {
-		return nil, ErrMemoryAccessDenied
-	}
+	ownerID := currentMemory.TenantID
 	if req == nil {
 		return nil, errors.New("memory update is required")
 	}
 	updateDict := make(map[string]interface{})
+
+	if req.Permissions != nil {
+		perm := TenantPermission(strings.ToLower(strings.TrimSpace(*req.Permissions)))
+		if userID != ownerID && string(perm) != currentMemory.Permissions {
+			return nil, ErrMemoryAccessDenied
+		}
+		if !validPermissions[perm] {
+			return nil, fmt.Errorf("unknown permission '%s'", *req.Permissions)
+		}
+		updateDict["permissions"] = string(perm)
+	}
 
 	if req.Name != nil {
 		memoryName := strings.TrimSpace(*req.Name)
@@ -553,7 +565,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, tenantID string, memor
 					}
 				}
 				return false
-			}, memoryName, tenantID)
+			}, memoryName, ownerID)
 			if lookupErr != nil {
 				return nil, errors.New("failed to check memory name")
 			}
@@ -562,14 +574,6 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, tenantID string, memor
 			}
 			updateDict["name"] = memoryName
 		}
-	}
-
-	if req.Permissions != nil {
-		perm := TenantPermission(strings.ToLower(strings.TrimSpace(*req.Permissions)))
-		if !validPermissions[perm] {
-			return nil, fmt.Errorf("unknown permission '%s'", *req.Permissions)
-		}
-		updateDict["permissions"] = string(perm)
 	}
 
 	if req.LLMID != nil {
@@ -668,12 +672,18 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, tenantID string, memor
 	}
 	// Appends hold a shared memory lock through their external writes. Do not
 	// let a message arrive between the emptiness check and the SQL mutation.
+	var saved entity.Memory
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var locked entity.Memory
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND tenant_id=?", memoryID, tenantID).Take(&locked).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND tenant_id=?", memoryID, ownerID).Take(&locked).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrMemoryAccessDenied
 			}
+			return err
+		}
+		// A revoked membership or a transition to managed storage may not
+		// change the memory row itself while this writer waits for its lock.
+		if _, err := accessibleMemoryForUpdate(tx, userID, memoryID); err != nil {
 			return err
 		}
 		if !reflect.DeepEqual(&locked, currentMemory) {
@@ -692,8 +702,14 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, tenantID string, memor
 		for key, kind := range map[string]entity.ModelType{"llm_id": entity.ModelTypeChat, "embd_id": entity.ModelTypeEmbedding} {
 			id, hasID := updateDict["tenant_"+key].(string)
 			selector, hasSelector := updateDict[key].(string)
-			_, opaque := registeredSelector(selector)
-			if !opaque && !models.IsRegisteredModelID(id) {
+			_, opaque := RegisteredSelector(selector)
+			if !hasID && !hasSelector {
+				continue
+			}
+			if userID != ownerID && !hasSelector {
+				return ErrMemoryAccessDenied
+			}
+			if userID == ownerID && !opaque && !models.IsRegisteredModelID(id) {
 				continue
 			}
 			if !hasSelector {
@@ -703,8 +719,11 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, tenantID string, memor
 			if hasID {
 				explicit = &id
 			}
-			resolved, err := memoryTenantModelID(tx, tenantID, selector, explicit, kind)
+			resolved, err := memoryTenantModelID(tx, ownerID, selector, explicit, kind)
 			if err != nil {
+				if userID != ownerID && errors.Is(err, errMemoryModelUnavailable) {
+					return ErrMemoryAccessDenied
+				}
 				return err
 			}
 			updateDict["tenant_"+key] = resolved
@@ -723,17 +742,15 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, tenantID string, memor
 			}
 		}
 
-		return s.memoryDAO.UpdateByID(tx, memoryID, updateDict)
+		if err := s.memoryDAO.UpdateByID(tx.Where("tenant_id = ?", ownerID), memoryID, updateDict); err != nil {
+			return err
+		}
+		return tx.Where("id = ? AND tenant_id = ?", memoryID, ownerID).Take(&saved).Error
 	})
 	if err != nil {
 		return nil, err
 	}
-	updatedMemory, err := s.memoryDAO.GetByID(memoryID)
-	if err != nil {
-		return nil, errors.New("failed to get updated memory")
-	}
-
-	return formatRetDataFromMemory(updatedMemory), nil
+	return formatRetDataFromMemory(&saved), nil
 }
 
 // DeleteMemory removes an owned legacy SQL memory. Managed memories and
@@ -757,7 +774,7 @@ func (s *MemoryService) DeleteMemory(ctx context.Context, userID, memoryID strin
 			}
 			return err
 		}
-		if err := authorizeLinkTenant(tx, userID, userID); err != nil {
+		if err := AuthorizeLinkTenant(tx, userID, userID); err != nil {
 			if errors.Is(err, ErrLinkUnavailable) {
 				return ErrMemoryUnavailable
 			}

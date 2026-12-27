@@ -1,4 +1,4 @@
-package service
+package service_test
 
 import (
 	"context"
@@ -19,6 +19,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
@@ -26,6 +27,8 @@ import (
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/server"
+	coresvc "multirag/internal/service"
+	datasetsvc "multirag/internal/service/dataset"
 	"multirag/internal/testsupport"
 )
 
@@ -68,7 +71,7 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	endpoint := url.URL{Scheme: "postgres", User: url.UserPassword(cfg.User, cfg.Password), Host: "127.0.0.1:5432", Path: cfg.Database, RawQuery: "sslmode=disable"}
-	tables := []string{"t_ai_knowledgebases", "t_ai_user_tenants"}
+	tables := []string{"t_ai_knowledgebases", "t_ai_user_tenants", "t_ai_tenants", "t_ai_users"}
 	journal.Event("reserve-schema-tables-before-AutoMigrate", map[string]any{"host": cfg.Host, "port": cfg.Port, "database": cfg.Database, "schema": "public", "tables": tables})
 	db, err := gorm.Open(postgres.Open(endpoint.String()), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
@@ -87,7 +90,7 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 		t.Fatal("independent SQL connection failed")
 	}
 	t.Cleanup(func() { _ = read.Close() })
-	if err := db.WithContext(ctx).AutoMigrate(&entity.Knowledgebase{}, &entity.UserTenant{}); err != nil {
+	if err := db.WithContext(ctx).AutoMigrate(&entity.Knowledgebase{}, &entity.UserTenant{}, &entity.Tenant{}, &entity.User{}); err != nil {
 		t.Fatal("owned schema setup failed")
 	}
 	for _, table := range tables {
@@ -100,7 +103,7 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 	tenants := []string{"after98_g_20261029_a", "after98_g_20261029_b", "after98_g_20261029_c"}
 	kbs := []string{"000000000000100080000000000000a1", "000000000000100080000000000000b1", "000000000000100080000000000000c1"}
 	members := []string{"after98-g-member-a", "after98-g-member-b"}
-	journal.Event("reserve-SQL-identities-before-INSERT", map[string]any{"tenant_ids": tenants, "dataset_ids": kbs, "user_ids": []string{reader, "after98-g-owner"}, "membership_ids": members})
+	journal.Event("reserve-SQL-identities-before-INSERT", map[string]any{"tenant_ids": tenants, "dataset_ids": kbs, "user_ids": append([]string{reader, "after98-g-owner"}, tenants...), "membership_ids": members})
 	t.Cleanup(func() {
 		cleanup, stop := context.WithTimeout(context.Background(), 15*time.Second)
 		defer stop()
@@ -109,6 +112,12 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 		}
 		if _, err := read.ExecContext(cleanup, "DELETE FROM t_ai_knowledgebases WHERE id IN ($1,$2,$3)", kbs[0], kbs[1], kbs[2]); err != nil {
 			t.Error("owned dataset cleanup failed")
+		}
+		if _, err := read.ExecContext(cleanup, "DELETE FROM t_ai_tenants WHERE id IN ($1,$2,$3)", tenants[0], tenants[1], tenants[2]); err != nil {
+			t.Error("owned tenant cleanup failed")
+		}
+		if _, err := read.ExecContext(cleanup, "DELETE FROM t_ai_users WHERE id IN ($1,$2,$3)", tenants[0], tenants[1], tenants[2]); err != nil {
+			t.Error("owned tenant user cleanup failed")
 		}
 		counts := map[string]int{}
 		for _, table := range tables {
@@ -124,6 +133,12 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 		journal.Event("SQL-cleanup-independent-readback", map[string]any{"database": cfg.Database, "counts": counts})
 	})
 	for i, kb := range kbs {
+		if err := db.WithContext(ctx).Create(&entity.User{ID: tenants[i], Email: tenants[i] + "@example.invalid", Status: &active}).Error; err != nil {
+			t.Fatal("tenant user INSERT failed")
+		}
+		if err := db.WithContext(ctx).Create(&entity.Tenant{ID: tenants[i], Status: &active}).Error; err != nil {
+			t.Fatal("tenant INSERT failed")
+		}
 		if err := db.WithContext(ctx).Create(&entity.Knowledgebase{ID: kb, TenantID: tenants[i], CreatedBy: "after98-g-owner", Permission: "team", Status: &active}).Error; err != nil {
 			t.Fatal("dataset INSERT failed")
 		}
@@ -134,7 +149,7 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 		}
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -166,7 +181,7 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 		cleanup, stop := context.WithTimeout(context.Background(), 20*time.Second)
 		defer stop()
 		for _, tenant := range owned {
-			index := BuildMetadataIndexName(tenant)
+			index := coresvc.BuildMetadataIndexName(tenant)
 			before := request(cleanup, http.MethodHead, "/"+index)
 			before.Body.Close()
 			if before.StatusCode == http.StatusOK {
@@ -186,7 +201,7 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 		}
 	})
 	for i, tenant := range tenants {
-		index := BuildMetadataIndexName(tenant)
+		index := coresvc.BuildMetadataIndexName(tenant)
 		row := map[string]any{"id": "shared-doc", "kb_id": kbs[i], "meta_fields": map[string]any{"author": "author-" + string(rune('a'+i)), "boolean": false, "number": 0, "empty": "", "labels": []string{"x", "y"}, "large": json.Number("9007199254740993")}}
 		input, _ := json.Marshal(row)
 		journal.Event("reserve-ES-index-and-logical-row-before-create", map[string]any{"endpoint": cfg.Elasticsearch.Hosts, "index": index, "kb_id": kbs[i], "document_id": "shared-doc", "inputSHA256": fmt.Sprintf("%x", sha256.Sum256(input))})
@@ -204,9 +219,9 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 		}
 	}
 	wrapped := &after98MetadataLiveEngine{DocEngine: store}
-	svc := &MetadataService{kbDAO: dao.NewKnowledgebaseDAO(), docEngine: wrapped}
+	svc := coresvc.NewMetadataService(wrapped)
 	chunks := []map[string]any{{"id": "chunk-a", "doc_id": "shared-doc", "kb_id": kbs[0], "document_metadata": map[string]any{"stale": true}}, {"id": "chunk-a2", "doc_id": "shared-doc", "kb_id": kbs[0]}, {"id": "chunk-b", "doc_id": "shared-doc", "kb_id": kbs[1]}, {"id": "missing", "doc_id": "missing-doc", "kb_id": kbs[0]}}
-	snapshot := referenceMetadataSnapshot(t, chunks)
+	snapshot := coresvc.ReferenceMetadataSnapshotForTest(t, chunks)
 	got, err := svc.EnrichChunksWithDocMetadata(ctx, chunks, reader, nil)
 	if err != nil || len(got) != 4 || wrapped.calls != 2 {
 		t.Fatal("real SQL/ES enrichment failed", err)
@@ -220,13 +235,13 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 		t.Fatal("missing document gained metadata")
 	}
 	got[0]["document_metadata"].(map[string]any)["labels"].([]any)[0] = "changed"
-	if got[1]["document_metadata"].(map[string]any)["labels"].([]any)[0] != "x" || snapshot != referenceMetadataSnapshot(t, chunks) {
+	if got[1]["document_metadata"].(map[string]any)["labels"].([]any)[0] != "x" || snapshot != coresvc.ReferenceMetadataSnapshotForTest(t, chunks) {
 		t.Fatal("enrichment copies aliased original or sibling")
 	}
 	for _, fields := range [][]string{{"author"}, {"absent"}, {}} {
 		before := wrapped.calls
 		got, err := svc.EnrichChunksWithDocMetadata(ctx, chunks, reader, fields)
-		if err != nil || snapshot != referenceMetadataSnapshot(t, chunks) {
+		if err != nil || snapshot != coresvc.ReferenceMetadataSnapshotForTest(t, chunks) {
 			t.Fatal("field selection changed input", err)
 		}
 		if len(fields) == 0 || fields[0] == "absent" {
@@ -259,12 +274,12 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 		t.Fatal("real typed metadata producer lost values", err)
 	}
 	for _, operand := range []json.Number{"9007199254740993", "9007199254740992"} {
-		ids, empty, err := ApplyMetaDataFilterChecked(ctx, manualMetadataConfig([]MetaFilterCondition{{Key: "large", Op: "=", Value: operand}}, "and"), directory, "q", nil, nil)
+		ids, empty, err := coresvc.ApplyMetaDataFilterChecked(ctx, coresvc.ManualMetadataConfigForTest([]coresvc.MetaFilterCondition{{Key: "large", Op: "=", Value: operand}}, "and"), directory, "q", nil, nil)
 		if err != nil || operand == "9007199254740993" && (empty || !reflect.DeepEqual(ids, []string{"shared-doc"})) || operand == "9007199254740992" && (!empty || !reflect.DeepEqual(ids, []string{"-999"})) {
 			t.Fatal("exact large numeric filter lost distinction")
 		}
 	}
-	flat, code, err := (&DatasetService{kbDAO: dao.NewKnowledgebaseDAO()}).FlattenMetadata(ctx, kbs[:2], reader, wrapped)
+	flat, code, err := datasetsvc.NewDatasetService().FlattenMetadata(ctx, kbs[:2], reader, wrapped)
 	if err != nil || code != common.CodeSuccess {
 		t.Fatal("active dataset metadata consumer rejected exact numbers", err)
 	}
@@ -275,8 +290,8 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 		}
 	}
 	journal.Event("dataset-metadata-consumer-independent-readback", map[string]any{"large": "9007199254740993", "zero": "0", "false": "false", "business_code": code})
-	consumer := NewChunkService(wrapped)
-	req := &RetrievalTestRequest{DatasetIDs: kbs[:2], Question: "q", Filter: manualMetadataConfig([]MetaFilterCondition{{Key: "author", Op: "=", Value: "absent"}}, "and")}
+	consumer := coresvc.NewChunkService(wrapped)
+	req := &coresvc.RetrievalTestRequest{DatasetIDs: kbs[:2], Question: "q", Filter: coresvc.ManualMetadataConfigForTest([]coresvc.MetaFilterCondition{{Key: "author", Op: "=", Value: "absent"}}, "and")}
 	if result, err := consumer.RetrievalTest(ctx, req, reader); err != nil || result == nil || result.Total != 0 {
 		t.Fatal("active no-match retrieval escaped early boundary", err)
 	}
@@ -286,11 +301,11 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 		t.Fatal("explicit empty scope performed retrieval IO")
 	}
 	req.DatasetIDs = []string{kbs[0], kbs[2]}
-	if _, err := consumer.RetrievalTest(ctx, req, reader); !errors.Is(err, ErrDatasetAccessDenied) || wrapped.calls != before {
+	if _, err := consumer.RetrievalTest(ctx, req, reader); !errors.Is(err, coresvc.ErrDatasetAccessDenied) || wrapped.calls != before {
 		t.Fatal("denied active scope reached ES")
 	}
 	for i, tenant := range tenants {
-		response := request(ctx, http.MethodGet, "/"+BuildMetadataIndexName(tenant)+"/_search?size=10")
+		response := request(ctx, http.MethodGet, "/"+coresvc.BuildMetadataIndexName(tenant)+"/_search?size=10")
 		var found struct {
 			Hits struct {
 				Hits []struct {
@@ -310,7 +325,7 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 		if row["id"] != "shared-doc" || row["kb_id"] != kbs[i] || fields["large"] != json.Number("9007199254740993") || fields["boolean"] != false || fields["number"] != json.Number("0") || fields["empty"] != "" {
 			t.Fatal("independent ES values changed")
 		}
-		journal.Event("ES-independent-document-readback", map[string]any{"index": BuildMetadataIndexName(tenant), "kb_id": kbs[i], "id": row["id"], "fields": fields})
+		journal.Event("ES-independent-document-readback", map[string]any{"index": coresvc.BuildMetadataIndexName(tenant), "kb_id": kbs[i], "id": row["id"], "fields": fields})
 	}
 	for i, kb := range kbs {
 		var tenant, owner, permission, status string
@@ -330,19 +345,19 @@ func TestAfter98MetadataSQLAndElasticsearch(t *testing.T) {
 			t.Fatal("forbidden SQL side effect")
 		}
 	}
-	journal.Event("SQL-independent-readback", map[string]any{"dataset_count": 3, "membership_count": 2, "unexpected_writes": 0, "denied_ES_calls": 0, "source_unchanged": snapshot == referenceMetadataSnapshot(t, chunks)})
+	journal.Event("SQL-independent-readback", map[string]any{"dataset_count": 3, "membership_count": 2, "unexpected_writes": 0, "denied_ES_calls": 0, "source_unchanged": snapshot == coresvc.ReferenceMetadataSnapshotForTest(t, chunks)})
 	// A real missing index after the first tenant succeeds must yield no partial result.
-	journal.Event("reserve-owned-index-drop-before-failure-case", map[string]any{"index": BuildMetadataIndexName(tenants[1])})
+	journal.Event("reserve-owned-index-drop-before-failure-case", map[string]any{"index": coresvc.BuildMetadataIndexName(tenants[1])})
 	if err := store.DropMetadataStore(ctx, tenants[1]); err != nil {
 		t.Fatal(err)
 	}
-	response := request(ctx, http.MethodHead, "/"+BuildMetadataIndexName(tenants[1]))
+	response := request(ctx, http.MethodHead, "/"+coresvc.BuildMetadataIndexName(tenants[1]))
 	response.Body.Close()
 	if response.StatusCode != http.StatusNotFound {
 		t.Fatal("failure fixture index still exists")
 	}
-	journal.Event("owned-index-dropped-before-failure-case", map[string]any{"index": BuildMetadataIndexName(tenants[1]), "status": response.StatusCode})
-	if got, err := svc.EnrichChunksWithDocMetadata(ctx, chunks, reader, nil); err == nil || got != nil || !strings.Contains(err.Error(), "search") || snapshot != referenceMetadataSnapshot(t, chunks) {
+	journal.Event("owned-index-dropped-before-failure-case", map[string]any{"index": coresvc.BuildMetadataIndexName(tenants[1]), "status": response.StatusCode})
+	if got, err := svc.EnrichChunksWithDocMetadata(ctx, chunks, reader, nil); err == nil || got != nil || !strings.Contains(err.Error(), "search") || snapshot != coresvc.ReferenceMetadataSnapshotForTest(t, chunks) {
 		t.Fatal("real storage failure yielded partial result or changed input")
 	}
 }

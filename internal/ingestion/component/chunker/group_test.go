@@ -18,6 +18,7 @@ package chunker
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"multirag/internal/agent/runtime"
@@ -225,6 +226,42 @@ func TestGroupTitleChunker_InvokeDeterministic(t *testing.T) {
 		for i := range chunks {
 			if firstTexts[i] != texts[i] {
 				t.Fatalf("run %d: chunk[%d] text changed", run, i)
+			}
+		}
+	}
+}
+
+func TestTitleChunkerUntaggedFormats(t *testing.T) {
+	for _, method := range []string{"group", "hierarchy"} {
+		c, err := NewTitleChunker(map[string]any{"method": method, "hierarchy": 1, "levels": [][]string{{"^# "}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			input map[string]any
+			want  string
+		}{
+			{map[string]any{"text": "first", "content": "old", "markdown": "stale"}, "first"},
+			{map[string]any{"content": "legacy", "markdown": "stale"}, "legacy"},
+			{map[string]any{"markdown": "    code()  ", "html": "stale"}, "    code()  "},
+			{map[string]any{"html": "  <pre>value</pre>"}, "  <pre>value</pre>"},
+			{map[string]any{"output_format": "html", "text": "stale", "html": "<b>new</b>"}, "<b>new</b>"},
+			{map[string]any{"output_format": "json", "json": []map[string]any{{"text": "item"}}, "markdown": "stale"}, "item"},
+			{map[string]any{"json": []map[string]any{}, "text": "stale"}, ""},
+			{map[string]any{"chunks": []map[string]any{}, "html": "stale"}, ""},
+			{map[string]any{}, ""},
+		} {
+			tc.input["name"] = "note.md"
+			out, err := c.Invoke(t.Context(), tc.input)
+			rows, ok := out["chunks"].([]map[string]any)
+			if err != nil || !ok || out["_ERROR"] != nil {
+				t.Fatalf("%s: %v, %v", method, out, err)
+			}
+			if tc.want == "" && len(rows) == 0 {
+				continue
+			}
+			if len(rows) != 1 || strings.TrimSuffix(rows[0]["text"].(string), "\n") != tc.want {
+				t.Errorf("%s %v: got %v; want %q", method, tc.input, rows, tc.want)
 			}
 		}
 	}

@@ -152,3 +152,23 @@ async def test_manual_membership_filter_uses_list_normalization(operator: str) -
     expected = {"doc1", "doc2"} if operator == "in" else {"doc3"}
     assert set(await apply_meta_data_filter(config, metas, "") or []) == expected
     assert await apply_meta_data_filter(config, {"product": {}}, "") == ["-999"]
+
+
+@pytest.mark.parametrize("status", ["None", "True", "False"])
+@pytest.mark.parametrize("operator", ["=", "≠"])
+def test_literal_keywords_still_match_ordinary_text(status: str, operator: str) -> None:
+    filters = [{"key": "status", "op": operator, "value": status.lower()}]
+    for cells in [{status: ["one"], "Active": ["two"]}, {"Active": ["two"], status: ["one"]}]:
+        assert meta_filter({"status": cells}, filters) == (["one"] if operator == "=" else ["two"])
+
+
+@pytest.mark.parametrize("threshold", ["5", 5])
+def test_literal_comparison_restarts_for_each_entry_and_condition(threshold: str | int) -> None:
+    filters = [{"key": "score", "op": ">", "value": threshold}, {"key": "state", "op": "=", "value": "none"}]
+    original = deepcopy(filters)
+    for scores in [{"5": ["a"], "10": ["b"]}, {"10": ["b"], "5": ["a"]}]:
+        metas = {"score": scores, "state": {"None": ["b", "c"]}}
+        assert meta_filter(metas, filters[:1]) == ["b"]
+        assert meta_filter(metas, filters) == ["b"]
+        assert set(meta_filter(metas, filters, logic="or")) == {"b", "c"}
+    assert filters == original

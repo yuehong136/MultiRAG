@@ -1,0 +1,245 @@
+package chunk
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+
+	"multirag/internal/dao"
+	"multirag/internal/engine"
+	"multirag/internal/engine/types"
+	"multirag/internal/service"
+)
+
+const listDatasetID = "0123456789abcdef0123456789abcdef"
+
+type listChunkStore struct {
+	engine.DocEngine
+	kind     engine.EngineType
+	searches []*types.SearchRequest
+	page     *types.SearchResult
+	ids      []string
+	row      any
+	failure  error
+}
+
+func (s *listChunkStore) Type() string { return string(s.kind) }
+
+func (s *listChunkStore) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	s.searches = append(s.searches, req)
+	return s.page, s.failure
+}
+
+func (s *listChunkStore) GetChunkForManagement(_ context.Context, index, id string, datasets []string) (any, error) {
+	if index != "multirag_tenant" || !reflect.DeepEqual(datasets, []string{listDatasetID}) {
+		return nil, errors.New("unexpected chunk scope")
+	}
+	s.ids = append(s.ids, id)
+	return s.row, s.failure
+}
+
+func setupChunkList(t *testing.T) (*ChunkService, *listChunkStore) {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.SetMaxOpenConns(1)
+	previous := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = previous; pool.Close() })
+	for _, query := range []string{
+		"CREATE TABLE t_ai_knowledgebases(id text,tenant_id text,status text,created_by text,permission text)",
+		"CREATE TABLE t_ai_tenants(id text,status text)",
+		"CREATE TABLE t_ai_user_tenants(tenant_id text,user_id text,role text,status text)",
+		"CREATE TABLE t_ai_documents(id text,kb_id text,status text,parser_id text,token_num integer,chunk_num integer)",
+		"INSERT INTO t_ai_tenants VALUES('tenant','1')",
+		"INSERT INTO t_ai_user_tenants VALUES('tenant','actor','owner','1'),('tenant','inactive','normal','0')",
+		"INSERT INTO t_ai_knowledgebases VALUES('" + listDatasetID + "','tenant','1','actor','team')",
+		"INSERT INTO t_ai_documents VALUES('doc','" + listDatasetID + "','1','manual',123,5),('other','foreign','1','manual',8,1),('deleted','" + listDatasetID + "','2','manual',0,0)",
+	} {
+		if err := db.Exec(query).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := &listChunkStore{kind: engine.EngineElasticsearch}
+	return &ChunkService{docEngine: store, kbDAO: dao.NewKnowledgebaseDAO()}, store
+}
+
+func listedRow(id string) map[string]any {
+	return map[string]any{
+		"id": id, "kb_id": []string{listDatasetID}, "doc_id": "doc",
+		"content_with_weight": "body", "available_int": int32(0),
+		"important_keywords": "raw,field", "important_kwd": []string{"decoded"}, "questions": "first\nsecond",
+		"img_id": "img", "position_int": [][]int{{1, 2, 3, 4, 5}},
+		"vector": []int{4}, "q_2_vec": []int{1, 2}, "a_sm_tks": "private", "content_tks_extra": "private",
+	}
+}
+
+func TestChunkListExactIDAndPagination(t *testing.T) {
+	s, store := setupChunkList(t)
+	store.page = &types.SearchResult{Total: 5, Chunks: []map[string]any{listedRow("first")}}
+	store.row = listedRow("last")
+	page, size, available := 9, 1, 1
+	req := &service.ListChunksRequest{DatasetID: listDatasetID, DocID: "doc", Size: &size}
+	check := func(wantID string, total int64) {
+		t.Helper()
+		got, err := s.List(t.Context(), req, "actor")
+		if err != nil || got.Total != total || len(got.Chunks) != 1 {
+			t.Fatalf("result=%+v err=%v", got, err)
+		}
+		for field, want := range map[string]any{
+			"id": "doc", "dataset_id": listDatasetID, "kb_id": listDatasetID,
+			"parser_id":   "manual",
+			"token_count": int64(123), "token_num": int64(123), "chunk_count": int64(5), "chunk_num": int64(5),
+		} {
+			if got.Doc[field] != want {
+				t.Fatalf("doc.%s=%v want %v", field, got.Doc[field], want)
+			}
+		}
+		if _, retired := got.Doc["chunk_method"]; retired {
+			t.Fatal("legacy parser key on chunk list")
+		}
+		row := got.Chunks[0]
+		for field, want := range map[string]any{
+			"id": wantID, "chunk_id": wantID, "document_id": "doc", "doc_id": "doc", "dataset_id": listDatasetID,
+			"content": "body", "content_with_weight": "body", "available": false, "available_int": int32(0),
+			"image_id": "img", "positions": [][]int{{1, 2, 3, 4, 5}},
+			"important_keywords": []string{"decoded"}, "important_kwd": []string{"decoded"},
+			"questions": []string{"first", "second"}, "question_kwd": []string{"first", "second"},
+		} {
+			if !reflect.DeepEqual(row[field], want) {
+				t.Fatalf("chunk.%s=%#v want %#v", field, row[field], want)
+			}
+		}
+		for _, key := range []string{"vector", "q_2_vec", "a_sm_tks", "content_tks_extra", "compile_kwd"} {
+			if _, ok := row[key]; ok {
+				t.Fatalf("private field %s returned", key)
+			}
+		}
+	}
+	check("first", 5)
+	initial := store.searches[0]
+	if initial.Offset != 0 || initial.Limit != 1 || !initial.IncludeUnavailable ||
+		!reflect.DeepEqual(initial.IndexNames, []string{"multirag_tenant"}) || !reflect.DeepEqual(initial.KbIDs, []string{listDatasetID}) ||
+		!reflect.DeepEqual(initial.Filter, map[string]any{"doc_id": "doc", "must_not": map[string]any{"exists": "compile_kwd"}}) {
+		t.Fatal(initial)
+	}
+	req.Page, req.Keywords, req.AvailableInt, req.ChunkID = &page, "not-in-content", &available, "last"
+	check("last", 1)
+	if len(store.searches) != 1 || !reflect.DeepEqual(store.ids, []string{"last"}) {
+		t.Fatal("exact ID must bypass search and use one management lookup")
+	}
+	req.ChunkID = ""
+	store.page = &types.SearchResult{Total: 0}
+	for _, kind := range []engine.EngineType{engine.EngineElasticsearch, engine.EngineInfinity} {
+		store.kind = kind
+		result, err := s.List(t.Context(), req, "actor")
+		if err != nil || result.Total != 0 || result.Chunks == nil || len(result.Chunks) != 0 {
+			t.Fatal(result, err)
+		}
+		filtered := store.searches[len(store.searches)-1]
+		wantFilter := map[string]any{"doc_id": "doc", "available_int": 1}
+		if kind == engine.EngineElasticsearch {
+			wantFilter["must_not"] = map[string]any{"exists": "compile_kwd"}
+		}
+		if filtered.Offset != 8 || filtered.Limit != 1 || !reflect.DeepEqual(filtered.Filter, wantFilter) || len(filtered.MatchExprs) != 1 {
+			t.Fatal(filtered)
+		}
+		match, ok := filtered.MatchExprs[0].(*types.MatchTextExpr)
+		if !ok || match.MatchingText != req.Keywords || !reflect.DeepEqual(match.Fields, []string{"content_ltks", "content_sm_ltks"}) {
+			t.Fatalf("%s keyword search: %+v", kind, filtered.MatchExprs)
+		}
+	}
+}
+
+func TestChunkListOptionalFields(t *testing.T) {
+	row := map[string]any{"id": "one", "doc_id": "doc", "content": "plain", "important_keywords": "a,b", "available_int": nil}
+	got, err := formatListedChunk(row, listDatasetID, "doc")
+	if err != nil || got["available"] != true || got["content"] != "plain" || !reflect.DeepEqual(got["important_keywords"], []string{"a", "b"}) || got["questions"] == nil || got["positions"] == nil {
+		t.Fatal(got, err)
+	}
+	row["available_int"] = "invalid"
+	if got, err := formatListedChunk(row, listDatasetID, "doc"); err == nil || got != nil {
+		t.Fatal("invalid availability exposed", got, err)
+	}
+}
+
+func TestChunkListScopeAndMissingRows(t *testing.T) {
+	s, store := setupChunkList(t)
+	req := &service.ListChunksRequest{DatasetID: listDatasetID, DocID: "doc", ChunkID: "target"}
+	detail := &service.GetChunkRequest{DatasetID: listDatasetID, DocumentID: "doc", ChunkID: "target"}
+	for _, tc := range []struct {
+		name, key string
+		value     any
+	}{
+		{"missing", "", nil}, {"empty id", "id", ""}, {"no id", "id", nil}, {"wrong id", "id", "another"},
+		{"wrong document", "doc_id", "other"}, {"wrong dataset", "kb_id", "foreign"}, {"multiple datasets", "kb_id", []string{listDatasetID, "foreign"}},
+		{"compiled", "compile_kwd", "wiki"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := listedRow("target")
+			if tc.key == "" {
+				row = nil
+			} else {
+				row[tc.key] = tc.value
+			}
+			store.row = row
+			if result, err := s.List(t.Context(), req, "actor"); result != nil || !errors.Is(err, service.ErrListedChunkNotFound) {
+				t.Fatal(result, err)
+			}
+			if result, err := s.Get(t.Context(), detail, "actor"); result != nil || !errors.Is(err, service.ErrChunkNotFound) {
+				t.Fatal(result, err)
+			}
+			if tc.name != "wrong id" {
+				store.page = &types.SearchResult{Total: 2, Chunks: []map[string]any{listedRow("ok"), row}}
+				page := *req
+				page.ChunkID = ""
+				if result, err := s.List(t.Context(), &page, "actor"); result != nil || !errors.Is(err, service.ErrChunkNotFound) {
+					t.Fatal(result, err)
+				}
+			}
+		})
+	}
+	store.row = nil
+	store.failure = errors.New("transport failed")
+	if result, err := s.List(t.Context(), req, "actor"); result != nil || !errors.Is(err, store.failure) {
+		t.Fatal(result, err)
+	}
+}
+
+func TestChunkListRejectsUnauthorizedBeforeStorage(t *testing.T) {
+	s, store := setupChunkList(t)
+	for _, tc := range []struct {
+		actor, dataset, doc string
+		want                error
+	}{
+		{"outsider", listDatasetID, "doc", service.ErrDatasetAccessDenied},
+		{"inactive", listDatasetID, "doc", service.ErrDatasetAccessDenied},
+		{"actor", "ffffffffffffffffffffffffffffffff", "doc", service.ErrDatasetAccessDenied},
+		{"actor", listDatasetID, "other", service.ErrChunkNotFound},
+		{"actor", listDatasetID, "deleted", service.ErrChunkNotFound},
+	} {
+		for _, id := range []string{"", "target"} {
+			req := &service.ListChunksRequest{DatasetID: tc.dataset, DocID: tc.doc, ChunkID: id}
+			if got, err := s.List(t.Context(), req, tc.actor); got != nil || !errors.Is(err, tc.want) {
+				t.Fatal(tc, got, err)
+			}
+		}
+		if got, err := s.Get(t.Context(), &service.GetChunkRequest{DatasetID: tc.dataset, DocumentID: tc.doc, ChunkID: "target"}, tc.actor); got != nil || !errors.Is(err, tc.want) {
+			t.Fatal(tc, got, err)
+		}
+	}
+	if len(store.searches) != 0 || len(store.ids) != 0 {
+		t.Fatal("unauthorized request reached storage")
+	}
+}

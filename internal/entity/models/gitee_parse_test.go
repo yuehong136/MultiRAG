@@ -62,7 +62,7 @@ func TestGiteeParseTaskContract(t *testing.T) {
 		content []byte
 		url     string
 	}{{[]byte("document bytes"), ""}, {nil, "https://files.invalid/doc.pdf"}} {
-		r, err := driver.ParseFile(&model, input.content, input.url, api)
+		r, err := driver.ParseFile(&model, input.content, input.url, api, nil)
 		if err != nil || r.TaskID != "job-1" || r.Status != "pending" || len(r.Segments) != 0 {
 			t.Fatal(r, err)
 		}
@@ -84,7 +84,7 @@ func TestGiteeParseTaskContract(t *testing.T) {
 	}
 	for _, bad := range []string{`{}`, `{"status":"pending"}`, `{"task_id":"job-1"}`, `{"task_id":"job-1","status":"failed"}`, `{"task_id":"job-1","status":"unknown"}`, `{"error":"private-provider-body"}`} {
 		submit = bad
-		if _, err := driver.ParseFile(&model, []byte("document bytes"), "", api); err == nil || strings.Contains(err.Error(), "private-provider-body") {
+		if _, err := driver.ParseFile(&model, []byte("document bytes"), "", api, nil); err == nil || strings.Contains(err.Error(), "private-provider-body") {
 			t.Fatal("bad submit accepted/leaked", err)
 		}
 	}
@@ -109,7 +109,7 @@ func TestGiteeParseTaskContract(t *testing.T) {
 	if _, err := driver.ShowTask("../secret", api); err == nil {
 		t.Fatal("unsafe task ID accepted")
 	}
-	if _, err := driver.ParseFile(&model, []byte("x"), "https://files.invalid/x", api); err == nil {
+	if _, err := driver.ParseFile(&model, []byte("x"), "https://files.invalid/x", api, nil); err == nil {
 		t.Fatal("ambiguous input accepted")
 	}
 	if before != calls {

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
@@ -35,6 +36,9 @@ func (e tokenizerEmbedder) MaxTokens() int { return e.model.MaxTokens }
 func (e tokenizerEmbedder) Encode(ctx context.Context, texts []string) ([]componentpkg.EmbeddingResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if e.model == nil || e.model.APIConfig == nil || e.model.ModelDriver == nil {
+		return nil, errors.New("missing embedding configuration")
 	}
 	bound := *e.model
 	config := *bound.APIConfig
@@ -60,11 +64,15 @@ func (e tokenizerEmbedder) Encode(ctx context.Context, texts []string) ([]compon
 }
 
 // newEmbedderResolver only accepts a dataset authorized by lookupDocument.
-// A DSL may select its embedding model, never the authorizing tenant or dataset.
+// An unbound dataset has no encoder. An explicit embedding request then
+// fails at the tokenizer, before any calls to a tenant default provider.
 func newEmbedderResolver(getEmbeddingModel func(context.Context, *entity.Knowledgebase) (*models.EmbeddingModel, error)) componentpkg.EmbedderResolver {
 	return func(ctx context.Context, kb *entity.Knowledgebase) (componentpkg.Embedder, error) {
 		if kb == nil || kb.ID == "" || kb.TenantID == "" {
 			return nil, errors.New("task dataset embedding unavailable")
+		}
+		if kb.TenantEmbdID == nil && strings.TrimSpace(kb.EmbdID) == "" {
+			return nil, nil
 		}
 		model, err := getEmbeddingModel(ctx, kb)
 		if err != nil {
@@ -103,15 +111,23 @@ func encodeTexts(model *models.EmbeddingModel, texts []string) ([][]float64, int
 	if err != nil {
 		return nil, 0, err
 	}
+	if len(embeds) != len(texts) {
+		return nil, 0, fmt.Errorf("vector count mismatch: %d vs %d", len(embeds), len(texts))
+	}
 	vecs := make([][]float64, len(embeds))
 	totalTokens := 0
 	for i, v := range embeds {
+		for _, value := range v.Embedding {
+			if math.IsNaN(value) || math.IsInf(value, 0) {
+				return nil, 0, errors.New("non-finite vector")
+			}
+		}
 		vecs[i] = v.Embedding
 		count := v.TokenCount
 		if count == 0 {
 			count = tokenizer.NumTokensFromString(texts[i])
 		}
-		if count > math.MaxInt-totalTokens {
+		if count < 0 || count > math.MaxInt-totalTokens {
 			return nil, 0, errors.New("embedding token count overflow")
 		}
 		totalTokens += count

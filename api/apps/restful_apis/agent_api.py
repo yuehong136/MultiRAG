@@ -33,7 +33,7 @@ from starlette.types import Message
 from api.apps import manager
 from api.apps.services.agent_background_tasks import start_agent_task
 from api.apps.services.agent_db_probe import DatabaseProbePolicyError, probe_database
-from api.apps.services.agent_file_auth import require_agent_file_user, require_agent_upload_owner
+from api.apps.services.agent_file_auth import read_agent_download, require_agent_file_user, require_agent_upload_owner
 from api.apps.services.canvas_replica_service import CanvasReplicaService
 from api.apps.services.document_file_http import DocumentFileRoute
 from api.db import CanvasCategory
@@ -2035,8 +2035,7 @@ def prompts(db: Session = Depends(get_db), user=Depends(manager)):
     )
 
 
-async def _stream_agent_attachment(principal: Principal, attachment_id: str, *, inline: bool, ext: str | None, mime_type: str | None, filename: str | None) -> Response:
-    data = await read_generated_attachment(principal, attachment_id)
+def _agent_attachment_response(data: bytes, *, inline: bool, ext: str | None, mime_type: str | None, filename: str | None) -> Response:
     if not data:
         raise DocumentFileUnavailable()
     content_type, suffix = resolve_attachment_content_type(ext, mime_type)
@@ -2045,17 +2044,15 @@ async def _stream_agent_attachment(principal: Principal, attachment_id: str, *, 
 
 
 async def preview_attachment(attachment_id: str, ext: str | None = None, mime_type: str | None = None, filename: str | None = None, principal: Principal = Depends(async_current_user)) -> Response:
-    return await _stream_agent_attachment(principal, attachment_id, inline=True, ext=ext, mime_type=mime_type, filename=filename)
+    return _agent_attachment_response(await read_generated_attachment(principal, attachment_id), inline=True, ext=ext, mime_type=mime_type, filename=filename)
 
 
-async def download_attachment(
-    attachment_id: str, disposition: str = "", ext: str | None = None, mime_type: str | None = None, filename: str | None = None, principal: Principal = Depends(async_current_user)
-) -> Response:
-    return await _stream_agent_attachment(principal, attachment_id, inline=disposition.lower() == "inline", ext=ext, mime_type=mime_type, filename=filename)
+async def download_attachment(data: bytes = Depends(read_agent_download), disposition: str = "", ext: str | None = None, mime_type: str | None = None, filename: str | None = None) -> Response:
+    return _agent_attachment_response(data, inline=disposition.lower() == "inline", ext=ext, mime_type=mime_type, filename=filename)
 
 
 router.add_api_route("/agents/attachments/{attachment_id}/preview", preview_attachment, methods=["GET"], route_class_override=DocumentFileRoute, summary="预览本人生成的附件")
-router.add_api_route("/agents/attachments/{attachment_id}/download", download_attachment, methods=["GET"], route_class_override=DocumentFileRoute, summary="下载本人生成的附件")
+router.add_api_route("/agents/attachments/{attachment_id}/download", download_attachment, methods=["GET"], route_class_override=DocumentFileRoute, summary="下载本人或已授权会话生成的附件")
 
 
 @router.get("/agents/download", summary="下载文件", response_description="成功下载文件")

@@ -11,6 +11,14 @@ const { apiClient } = await import(pathToFileURL(`${root}/src/api/client.ts`).hr
 const { knowledgeDocumentAPI } = await import(pathToFileURL(`${root}/src/api/knowledge-documents.ts`).href)
 const { knowledgeMetadataAPI } = await import(pathToFileURL(`${root}/src/api/knowledge-metadata.ts`).href)
 const { knowledgeTagAPI } = await import(pathToFileURL(`${root}/src/api/knowledge-tags.ts`).href)
+const { knowledgeRestConfig } = await import(pathToFileURL(`${root}/src/api/knowledge-config.ts`).href)
+// The UI reads a source via listChunks. Exercise the separate single-read
+// route with the same authenticated Web transport.
+const readOne = (dataset: string, document: string, chunk: string) =>
+  apiClient.get(
+    `/v1/datasets/${encodeURIComponent(dataset)}/documents/${encodeURIComponent(document)}/chunks/${encodeURIComponent(chunk)}`,
+    knowledgeRestConfig,
+  )
 const originalFetch = globalThis.fetch
 const responses: Array<{ method: string; path: string; http: number; code: number }> = []
 globalThis.fetch = async (input, options) => {
@@ -23,18 +31,58 @@ globalThis.fetch = async (input, options) => {
 }
 try {
   apiClient.setAuthToken(token)
-  const chunk = await knowledgeDocumentAPI.getChunk({ kb_id: ids.a, doc_id: 'doc-a', chunk_id: 'chunk-a' })
+  const scope = { kb_id: ids.a, doc_id: 'doc-a' }
+  const listed = await knowledgeDocumentAPI.listChunks({ ...scope, page: 1, size: 1, id: 'chunk-a' })
+  assert.equal(listed.total, 1)
+  assert.equal(listed.doc.id, scope.doc_id)
+  assert.equal(listed.doc.kb_id, scope.kb_id)
+  assert.equal(listed.doc.parser_id, 'naive')
+  assert.equal(listed.doc.token_num, 0)
+  assert.equal(listed.doc.chunk_num, 0)
+  assert.equal(listed.chunks.length, 1)
+  const chunk = listed.chunks[0]
   assert.equal(chunk.chunk_id, 'chunk-a')
   assert.equal(chunk.doc_id, 'doc-a')
   assert.equal(chunk.content_with_weight, 'body a')
   assert.equal(chunk.available_int, 0)
+  const exact = await readOne(ids.a, 'doc-a', 'chunk-a')
+  assert.equal(exact.id, chunk.chunk_id)
+  assert.equal(exact.doc_id, chunk.doc_id)
+  assert.equal(exact.kb_id, ids.a)
+  assert.equal(exact.content_with_weight, chunk.content_with_weight)
+  assert.equal(exact.available_int, 0)
+  assert.ok(!('q_2_vec' in exact))
+  const disabled = await knowledgeDocumentAPI.listChunks({ ...scope, id: 'chunk-a', available_int: 0 })
+  assert.equal(disabled.total, 1)
+  assert.deepEqual(disabled.chunks, [chunk])
   const metadata = await knowledgeMetadataAPI.getFlattened([ids.a, ids.b])
   assert.deepEqual(metadata.rank, { '0': ['doc-a', 'doc-b'] })
   assert.deepEqual(metadata.enabled, { false: ['doc-a', 'doc-b'] })
   await assert.rejects(() => knowledgeMetadataAPI.getFlattened([ids.a, ids.foreign]))
-  await assert.rejects(() => knowledgeDocumentAPI.getChunk({ kb_id: ids.a, doc_id: 'doc-b', chunk_id: 'chunk-a' }))
+  await assert.rejects(() => readOne(ids.a, 'doc-b', 'chunk-a'))
+  await assert.rejects(() => readOne(ids.foreign, 'doc-foreign', 'chunk-foreign'))
   await knowledgeTagAPI.delete(ids.a, ['web-remove'])
-  assert.deepEqual(responses.map(({ code }) => code), [0, 0, 403, 404, 0])
+  assert.deepEqual(responses.map(({ code }) => code), [0, 0, 0, 0, 403, 404, 403, 0])
+  assert.equal(new URL(responses[0].path, base).searchParams.get('id'), 'chunk-a')
+  assert.equal(new URL(responses[2].path, base).searchParams.get('available'), 'false')
+
+  const expected = ['batch-four', 'batch-one', 'batch-three', 'batch-two', 'chunk-a']
+  const paged: string[] = []
+  for (const page of [1, 2, 3]) {
+    const result = await knowledgeDocumentAPI.listChunks({ ...scope, page, size: 2 })
+    assert.equal(result.total, 5)
+    assert.equal(result.chunks.length, page === 3 ? 1 : 2)
+    for (const item of result.chunks) paged.push(item.chunk_id)
+  }
+  assert.deepEqual(paged.sort(), expected)
+  await Promise.all(Array.from({ length: 5 }, async () => {
+    for (let i = 0; i < 4; i++) {
+      const result = await knowledgeDocumentAPI.listChunks(scope)
+      assert.equal(result.total, 5)
+      assert.deepEqual(result.chunks.map((item: { chunk_id: string }) => item.chunk_id).sort(), expected)
+    }
+  }))
+  assert.equal(responses.length, 31)
   console.log(JSON.stringify({ passed: true, responses }))
 } finally {
   globalThis.fetch = originalFetch

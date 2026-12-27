@@ -49,84 +49,82 @@
                                 "value": ""
                             }
                         },
-                        "setups": {
-                            "doc": {
-                                "output_format": "json",
-                                "preprocess": "main_content",
-                                "suffix": [
-                                    "doc"
-                                ]
-                            },
-                            "docx": {
-                                "flatten_media_to_text": false,
-                                "output_format": "json",
-                                "preprocess": "main_content",
-                                "suffix": [
-                                    "docx"
-                                ],
-                                "vlm": {}
-                            },
-                            "html": {
-                                "output_format": "json",
-                                "preprocess": "main_content",
-                                "suffix": [
-                                    "htm",
-                                    "html"
-                                ]
-                            },
-                            "markdown": {
-                                "flatten_media_to_text": false,
-                                "output_format": "json",
-                                "preprocess": "main_content",
-                                "suffix": [
-                                    "md",
-                                    "markdown",
-                                    "mdx"
-                                ],
-                                "vlm": {}
-                            },
-                            "pdf": {
-                                "flatten_media_to_text": false,
-                                "output_format": "json",
-                                "parse_method": "DeepDOC",
-                                "preprocess": "main_content",
-                                "suffix": [
-                                    "pdf"
-                                ],
-                                "vlm": {}
-                            },
-                            "spreadsheet": {
-                                "flatten_media_to_text": false,
-                                "output_format": "html",
-                                "parse_method": "DeepDOC",
-                                "preprocess": "main_content",
-                                "suffix": [
-                                    "xls",
-                                    "xlsx",
-                                    "csv"
-                                ],
-                                "vlm": {}
-                            },
-                            "text&code": {
-                                "output_format": "json",
-                                "preprocess": "main_content",
-                                "suffix": [
-                                    "txt",
-                                    "py",
-                                    "js",
-                                    "java",
-                                    "c",
-                                    "cpp",
-                                    "h",
-                                    "php",
-                                    "go",
-                                    "ts",
-                                    "sh",
-                                    "cs",
-                                    "kt",
-                                    "sql"
-                                ]
-                            }
+                        "doc": {
+                            "output_format": "json",
+                            "preprocess": "main_content",
+                            "suffix": [
+                                "doc"
+                            ]
+                        },
+                        "docx": {
+                            "flatten_media_to_text": false,
+                            "output_format": "json",
+                            "preprocess": "main_content",
+                            "suffix": [
+                                "docx"
+                            ],
+                            "vlm": {}
+                        },
+                        "html": {
+                            "output_format": "json",
+                            "preprocess": "main_content",
+                            "suffix": [
+                                "htm",
+                                "html"
+                            ]
+                        },
+                        "markdown": {
+                            "flatten_media_to_text": false,
+                            "output_format": "json",
+                            "preprocess": "main_content",
+                            "suffix": [
+                                "md",
+                                "markdown",
+                                "mdx"
+                            ],
+                            "vlm": {}
+                        },
+                        "pdf": {
+                            "flatten_media_to_text": false,
+                            "output_format": "json",
+                            "parse_method": "DeepDOC",
+                            "preprocess": "main_content",
+                            "suffix": [
+                                "pdf"
+                            ],
+                            "vlm": {}
+                        },
+                        "spreadsheet": {
+                            "flatten_media_to_text": false,
+                            "output_format": "html",
+                            "parse_method": "DeepDOC",
+                            "preprocess": "main_content",
+                            "suffix": [
+                                "xls",
+                                "xlsx",
+                                "csv"
+                            ],
+                            "vlm": {}
+                        },
+                        "text&code": {
+                            "output_format": "json",
+                            "preprocess": "main_content",
+                            "suffix": [
+                                "txt",
+                                "py",
+                                "js",
+                                "java",
+                                "c",
+                                "cpp",
+                                "h",
+                                "php",
+                                "go",
+                                "ts",
+                                "sh",
+                                "cs",
+                                "kt",
+                                "sql"
+                            ]
                         }
                     }
                 },
@@ -136,7 +134,7 @@
             },
             "OneChunker:DryDrinksVisit": {
                 "downstream": [
-                    "Tokenizer:FrankWeeksListen"
+                    "Extractor:AutoExtractDefault"
                 ],
                 "obj": {
                     "component_name": "OneChunker",
@@ -168,8 +166,31 @@
                     }
                 },
                 "upstream": [
-                    "OneChunker:DryDrinksVisit"
+                    "Extractor:AutoExtractDefault"
                 ]
+            },
+            "Extractor:AutoExtractDefault": {
+                "upstream": [
+                    "OneChunker:DryDrinksVisit"
+                ],
+                "downstream": [
+                    "Tokenizer:FrankWeeksListen"
+                ],
+                "obj": {
+                    "component_name": "Extractor",
+                    "params": {
+                        "field_name": "",
+                        "outputs": {
+                            "chunks": {
+                                "type": "Array<Object>",
+                                "value": []
+                            }
+                        },
+                        "auto_keywords": 0,
+                        "auto_questions": 0,
+                        "llm_id": ""
+                    }
+                }
             }
         },
         "globals": {
@@ -192,10 +213,17 @@
                     "targetHandle": "end"
                 },
                 {
-                    "id": "xy-edge__OneChunker:DryDrinksVisitstart-Tokenizer:FrankWeeksListenend",
+                    "id": "xy-edge__OneChunker:DryDrinksVisitstart-Extractor:AutoExtractDefaultend",
                     "source": "OneChunker:DryDrinksVisit",
+                    "target": "Extractor:AutoExtractDefault",
                     "sourceHandle": "start",
+                    "targetHandle": "end"
+                },
+                {
+                    "id": "xy-edge__Extractor:AutoExtractDefaultstart-Tokenizer:FrankWeeksListenend",
+                    "source": "Extractor:AutoExtractDefault",
                     "target": "Tokenizer:FrankWeeksListen",
+                    "sourceHandle": "start",
                     "targetHandle": "end"
                 }
             ],
@@ -329,6 +357,30 @@
                     "type": "chunkerNode"
                 },
                 {
+                    "id": "Extractor:AutoExtractDefault",
+                    "type": "contextNode",
+                    "position": {
+                        "x": 916.9952409420641,
+                        "y": 195.39629819663406
+                    },
+                    "data": {
+                        "label": "Extractor",
+                        "name": "Extractor_0",
+                        "form": {
+                            "field_name": "",
+                            "outputs": {
+                                "chunks": {
+                                    "type": "Array<Object>",
+                                    "value": []
+                                }
+                            },
+                            "auto_keywords": 0,
+                            "auto_questions": 0,
+                            "llm_id": ""
+                        }
+                    }
+                },
+                {
                     "data": {
                         "form": {
                             "fields": "text",
@@ -348,7 +400,7 @@
                         "width": 200
                     },
                     "position": {
-                        "x": 916.9952409420641,
+                        "x": 1216.9952409420641,
                         "y": 195.39629819663406
                     },
                     "sourcePosition": "right",

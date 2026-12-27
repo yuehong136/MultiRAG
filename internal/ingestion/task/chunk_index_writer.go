@@ -24,6 +24,9 @@ import (
 )
 
 func (s *PipelineExecutor) insertChunks(ctx context.Context, chunks []map[string]any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	baseName := fmt.Sprintf("multirag_%s", s.taskCtx.Tenant.ID)
 	if engine.GetEngineType() == engine.EngineInfinity {
 		baseName += "_" + s.KB().Name

@@ -12,29 +12,29 @@ import (
 
 // encoding/json accepts duplicate and case-insensitive struct members. Reject
 // those ambiguities before decoding credentials or embedding provider data.
-func decodeBedrockJSON(reader io.Reader, target any) error {
+func decodeStrictModelJSON(reader io.Reader, target any) error {
 	raw, err := io.ReadAll(io.LimitReader(reader, MaxMediaBytes+1))
 	if err != nil {
 		return err
 	}
 	if len(raw) > MaxMediaBytes || !utf8.Valid(raw) {
-		return fmt.Errorf("bedrock: oversized JSON response")
+		return fmt.Errorf("oversized JSON response")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	if err := bedrockJSONValue(decoder, 0); err != nil {
-		return fmt.Errorf("bedrock: ambiguous or invalid JSON")
+	if err := strictModelJSONValue(decoder, 0); err != nil {
+		return fmt.Errorf("ambiguous or invalid JSON")
 	}
 	if _, err := decoder.Token(); err != io.EOF {
-		return fmt.Errorf("bedrock: trailing JSON data")
+		return fmt.Errorf("trailing JSON data")
 	}
 	if err := json.Unmarshal(raw, target); err != nil {
-		return fmt.Errorf("bedrock: invalid JSON schema")
+		return fmt.Errorf("invalid JSON schema")
 	}
 	return nil
 }
 
-func bedrockJSONValue(decoder *json.Decoder, depth int) error {
+func strictModelJSONValue(decoder *json.Decoder, depth int) error {
 	if depth > 128 {
 		return fmt.Errorf("JSON depth exceeded")
 	}
@@ -51,12 +51,12 @@ func bedrockJSONValue(decoder *json.Decoder, depth int) error {
 			if err != nil || !ok {
 				return fmt.Errorf("invalid JSON member")
 			}
-			folded := bedrockJSONMember(name)
+			folded := strictModelJSONMember(name)
 			if seen[folded] {
 				return fmt.Errorf("duplicate JSON member")
 			}
 			seen[folded] = true
-			if err := bedrockJSONValue(decoder, depth+1); err != nil {
+			if err := strictModelJSONValue(decoder, depth+1); err != nil {
 				return err
 			}
 		}
@@ -65,7 +65,7 @@ func bedrockJSONValue(decoder *json.Decoder, depth int) error {
 		}
 	case json.Delim('['):
 		for decoder.More() {
-			if err := bedrockJSONValue(decoder, depth+1); err != nil {
+			if err := strictModelJSONValue(decoder, depth+1); err != nil {
 				return err
 			}
 		}
@@ -79,7 +79,7 @@ func bedrockJSONValue(decoder *json.Decoder, depth int) error {
 }
 
 // Match encoding/json's Unicode simple-fold equivalence, including escaped keys.
-func bedrockJSONMember(name string) string {
+func strictModelJSONMember(name string) string {
 	var folded strings.Builder
 	for _, value := range name {
 		minimum := value

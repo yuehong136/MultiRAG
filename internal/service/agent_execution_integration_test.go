@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,10 +29,16 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	agenttool "multirag/internal/agent/tool"
 	"multirag/internal/common"
 	"multirag/internal/dao"
+	"multirag/internal/engine"
+	"multirag/internal/engine/types"
 	"multirag/internal/entity"
+	"multirag/internal/entity/models"
 	"multirag/internal/server"
+	"multirag/internal/service/nlp"
+	"multirag/internal/storage"
 	"multirag/internal/testsupport"
 	"multirag/internal/tokenizer"
 )
@@ -1029,5 +1037,826 @@ func TestAgentExecutionIntegrationDraftRollback(t *testing.T) {
 	assertAgentSuccess(t, code, err)
 	if f.versionCount(t, row.ID) != 2 || f.canvasRelease(t, row.ID) {
 		t.Fatal("retry lost the release or failed to save draft")
+	}
+}
+
+func TestAgentExecutionIntegrationSearchToDocument(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	svc := f.service()
+	f.journal.Event("reserve-search-test-endpoint", map[string]any{"host": "127.0.0.1", "port": 0})
+	search := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body["query"] != "find report" || r.Header.Get("X-API-Key") != "" || r.URL.Path != "/v1/search/public" {
+			t.Error("invalid search request")
+		}
+		_, _ = w.Write([]byte(`{"results":[{"title":"Example","url":"https://example.org","snippet":"source text","description":"unused"}]}`))
+	}))
+	t.Cleanup(func() {
+		search.Close()
+		f.journal.Event("closed-search-test-endpoint", map[string]any{"address": search.Listener.Addr().String()})
+	})
+	t.Setenv("KEENABLE_API_URL", search.URL)
+	store := newMemoryAgentUploadStore()
+	factory := storage.GetStorageFactory()
+	previous := factory.GetStorage()
+	factory.SetStorage(store)
+	t.Cleanup(func() { factory.SetStorage(previous) })
+
+	dsl := json.RawMessage(`{"version":1,"components":{
+		"begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["search"]},
+		"search":{"obj":{"component_name":"KeenableSearch","params":{"query":"{sys.query}"}},"upstream":["begin"],"downstream":["document"]},
+		"document":{"obj":{"component_name":"DocGenerator","params":{"output_format":"txt","filename":"report","content":"Search results {search@formalized_content}","add_timestamp":false}},"upstream":["search"],"downstream":["message"]},
+		"message":{"obj":{"component_name":"Message","params":{"content":["Ready{document@download}"]}},"upstream":["document"],"downstream":[]}
+	}}`)
+	row := f.create(t, svc, f.owner, dsl, "me")
+	sessionID := agentTestID()
+	key := agentSessionKey(f.owner, row.ID, sessionID)
+	f.journal.Event("reserve-agent-document-session", map[string]any{"table": "usr_ai.t_ai_api4conversations", "id": sessionID, "redis_key": key})
+	if count, err := f.redisRead.Exists(t.Context(), key).Result(); err != nil || count != 0 {
+		t.Fatal("session key must be absent before test")
+	}
+	f.keys = append(f.keys, key)
+	f.exec(t, `CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,dsl jsonb,round bigint DEFAULT 0,update_time bigint,update_date timestamptz)`)
+	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference) VALUES (?, ?, ?, 'agent','[]','[]')`, sessionID, row.ID, f.owner)
+	runID := f.reserveRun(t, svc)
+	events := f.run(t, svc, f.owner, row.ID, &AgentRunRequest{Query: "find report", sessionID: sessionID})
+	if f.record(t, runID).Status != "succeeded" {
+		t.Fatalf("workflow failed: %+v", events)
+	}
+	message := agentEvent(t, events, "message").Data
+	end := agentEvent(t, events, "message_end").Data
+	final, ok := agentEvent(t, events, "workflow_finished").Data["outputs"].(map[string]any)
+	if !ok || message["content"] != "Ready" || final["content"] != "Ready" {
+		t.Fatalf("unexpected workflow output: %v", events)
+	}
+	var docID string
+	for _, frame := range []map[string]any{message, end, final} {
+		files, ok := frame["downloads"].([]map[string]any)
+		if !ok || len(files) != 1 || files[0]["filename"] != "report.txt" || files[0]["bytes"] != nil || files[0]["content"] != nil {
+			t.Fatalf("unexpected downloads: %v", frame)
+		}
+		if docID != "" && docID != files[0]["doc_id"] {
+			t.Fatal("inconsistent attachment")
+		}
+		docID, _ = files[0]["doc_id"].(string)
+	}
+	for _, frame := range []map[string]any{message, end} {
+		ref, _ := frame["reference"].(map[string]any)
+		if ref["total"] != 1 || len(ref["chunks"].([]any)) != 1 || len(ref["doc_aggs"].([]any)) != 1 {
+			t.Fatalf("missing retrieval payload: %v", frame)
+		}
+	}
+	payload, err := store.Get(f.owner, docID)
+	if err != nil || !strings.Contains(string(payload), "source text") || strings.Contains(string(payload), "unused") {
+		t.Fatalf("stored text: %q err=%v", payload, err)
+	}
+	var content, file, source string
+	var total int
+	err = f.read.QueryRowContext(t.Context(), `SELECT message->1->>'content', message->1->'downloads'->0->>'doc_id', reference->0->'chunks'->0->>'url', (reference->0->>'total')::int FROM t_ai_api4conversations WHERE id=$1`, sessionID).Scan(&content, &file, &source, &total)
+	if err != nil || content != "Ready" || file != docID || source != "https://example.org" || total != 1 {
+		t.Fatalf("session readback: %q %q %q %d err=%v", content, file, source, total, err)
+	}
+	f.journal.Event("agent-document-readback", map[string]any{"message_end": true, "workflow_finished": true, "document": file, "references": total})
+}
+
+// Use the owned scratch reader at the dialer seam. PostgreSQL, the read-only
+// transaction, result scanning and independent readback are real.
+func TestAgentExecutionIntegrationExeSQL(t *testing.T) {
+	for _, write := range []bool{false, true} {
+		t.Run(fmt.Sprintf("function_write_%t", write), func(t *testing.T) {
+			f := newAgentExecutionFixture(t)
+			f.journal.Event("reserve-agent-sql-sequence", map[string]any{"sequence": "usr_ai.readonly_counter", "write": write})
+			f.exec(t, "CREATE SEQUENCE usr_ai.readonly_counter")
+			query := "SELECT 'a;b' AS note; SELECT $$second;value$$ AS value"
+			if write {
+				query = "SELECT nextval('usr_ai.readonly_counter')"
+			}
+			tool := agenttool.NewExeSQLTool(agenttool.ExeSQLConnParams{DBType: "postgres", Host: "db.example.invalid", Port: 5432, Username: "reader", Database: "fixture", SQL: query}).WithExeSQLDialer(func(driver, dsn string) (*sql.DB, error) {
+				if driver != "postgres" {
+					t.Fatal("unexpected driver")
+				}
+				return f.read, nil
+			})
+			raw, err := tool.InvokableRun(t.Context(), "{}")
+			if write {
+				if err == nil || !strings.Contains(err.Error(), "read-only transaction") {
+					t.Fatal("expected real read-only refusal")
+				}
+			} else {
+				var result struct {
+					Rows []map[string]any
+					Sets []struct{ Count int } `json:"result_sets"`
+				}
+				if err != nil || json.Unmarshal([]byte(raw), &result) != nil || len(result.Rows) != 2 || result.Rows[0]["note"] != "a;b" || result.Rows[1]["value"] != "second;value" || len(result.Sets) != 2 || result.Sets[0].Count != 1 || result.Sets[1].Count != 1 {
+					t.Fatal("SQL batch lost result boundaries")
+				}
+			}
+			var unchanged bool
+			if err := f.db.Raw("SELECT NOT is_called FROM usr_ai.readonly_counter").Scan(&unchanged).Error; err != nil || !unchanged {
+				t.Fatal("sequence changed unexpectedly")
+			}
+			f.journal.Event("agent-sql-sequence-readback", map[string]any{"unchanged": unchanged, "write": write})
+		})
+	}
+}
+
+// Only the document index is controlled. The Agent runner, knowledge base
+// permissions, document lookup, session persistence and Redis are real.
+type agentRetrievalEngine struct {
+	engine.DocEngine
+	requests []*types.SearchRequest
+}
+
+func (e *agentRetrievalEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	e.requests = append(e.requests, req)
+	return &types.SearchResult{Chunks: []map[string]any{{"id": "chunk-1", "doc_id": "doc-1", "kb_id": "kb-1", "docnm_kwd": "report", "content_ltks": "budget plan", "content_with_weight": "budget plan {sys.query} {{sys.query}}"}}, Total: 1}, nil
+}
+func (*agentRetrievalEngine) GetDocIDs(_ []map[string]any) []string { return []string{"chunk-1"} }
+func (*agentRetrievalEngine) GetFields(chunks []map[string]any, _ []string) map[string]map[string]any {
+	return map[string]map[string]any{"chunk-1": chunks[0]}
+}
+func (*agentRetrievalEngine) GetAggregation(_ []map[string]any, _ string) []map[string]any {
+	return nil
+}
+func (*agentRetrievalEngine) GetHighlight(_ []map[string]any, _ []string, _ string) map[string]string {
+	return nil
+}
+
+// Exercise the real tenant binding, provider catalog, Agent and scoped
+// retrieval. Only the external provider and document index are controlled.
+func TestAgentExecutionIntegrationAliyunRetrieval(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	svc := f.service()
+	svc.modelResolver = resolveAgentModel
+	if nlp.GetQueryBuilder() == nil {
+		if err := nlp.InitQueryBuilder(filepath.Join("..", "..", "resource", "wordnet")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	index := &agentRetrievalEngine{}
+	old := agenttool.GetRetrievalService()
+	agenttool.SetRetrievalService(agenttool.NewNLPRetrievalAdapterFromDeps(index))
+	t.Cleanup(func() { agenttool.SetRetrievalService(old) })
+	provider, instance, modelID := agentTestID(), agentTestID(), agentTestID()
+	sid := agentTestID()
+	f.journal.Event("reserve-qwen-chat", map[string]any{"tenant": f.owner, "provider": provider, "instance": instance, "model": modelID, "dataset": "kb-1", "document": "doc-1", "session": sid})
+	membership := agentTestID()
+	f.journal.Event("reserve-agent-membership", map[string]any{"id": membership, "user_id": f.owner, "tenant_id": f.owner, "role": "owner", "status": "1"})
+	f.exec(t, `INSERT INTO t_ai_user_tenants(id,user_id,tenant_id,role,status) VALUES(?,?,?,'owner','1')`, membership, f.owner, f.owner)
+	var calls atomic.Int32
+	server := registeredModelServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		round := calls.Add(1)
+		var body struct {
+			Model    string
+			Stream   bool
+			Choice   string `json:"tool_choice"`
+			Messages []models.Message
+			Tools    []struct {
+				Function struct {
+					Name       string
+					Parameters struct {
+						Properties map[string]any
+						Required   []string
+					}
+				}
+			}
+		}
+		if r.URL.Path != "/edge/compatible-mode/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer owned-test" || json.NewDecoder(r.Body).Decode(&body) != nil || body.Model != "qwen-flash" || len(body.Messages) == 0 || len(body.Tools) != 1 {
+			t.Error("wrong tenant endpoint, model, messages or tool count")
+			http.Error(w, "bad request", 400)
+			return
+		}
+		fn := body.Tools[0].Function
+		if fn.Name != "search_my_dateset" || len(fn.Parameters.Properties) != 1 || fn.Parameters.Properties["query"] == nil || strings.Join(fn.Parameters.Required, ",") != "query" {
+			t.Errorf("exposed unexpected retrieval arguments %#v", fn)
+		}
+		last := body.Messages[len(body.Messages)-1]
+		var answer map[string]any
+		reason := "stop"
+		switch round {
+		case 1:
+			if body.Choice != "auto" || last.Role != "user" || last.Content != "budget plan" {
+				t.Error("missing user prompt or initial tool choice")
+			}
+			call := map[string]any{"id": "search-1", "type": "function", "function": map[string]string{"name": fn.Name, "arguments": `{"query":"budget plan"}`}}
+			if body.Stream {
+				call["index"] = 0
+			}
+			answer = map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{call}}
+			reason = "tool_calls"
+		case 2:
+			if body.Choice != "none" || last.Role != "tool" || last.ToolCallID != "search-1" || !strings.Contains(fmt.Sprint(last.Content), "budget plan") || len(body.Messages) < 3 || len(body.Messages[len(body.Messages)-2].ToolCalls) != 1 {
+				t.Error("tool result or Qwen continuation missing")
+			}
+			answer = map[string]any{"role": "assistant", "content": "grounded result"}
+		default:
+			t.Error("unexpected provider call")
+			http.Error(w, "unexpected request", 400)
+			return
+		}
+		field := "message"
+		if body.Stream {
+			field = "delta"
+		}
+		wire, err := json.Marshal(map[string]any{"choices": []any{map[string]any{field: answer, "finish_reason": reason}}, "usage": map[string]any{"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if body.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", wire)
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(wire)
+		}
+	}))
+	defer server.Close()
+	extra, err := EncodeProviderInstanceExtra("default", server.URL+"/edge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}, &entity.API4Conversation{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []any{
+		&entity.TenantModelProvider{ID: provider, TenantID: f.owner, ProviderName: "Tongyi-Qianwen"},
+		&entity.TenantModelInstance{ID: instance, ProviderID: provider, InstanceName: "isolated", APIKey: "owned-test", Extra: extra},
+		&entity.TenantModel{ID: modelID, InstanceID: instance, ProviderID: provider, ModelName: "qwen-flash", ModelType: int(entity.ModelTypeChat)},
+	} {
+		if err := f.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.exec(t, `CREATE TABLE usr_ai.t_ai_knowledgebases(id varchar(32) PRIMARY KEY, tenant_id varchar(32), created_by varchar(32), status varchar(1), permission text, name text);
+ CREATE TABLE usr_ai.t_ai_documents(id varchar(32) PRIMARY KEY,kb_id varchar(32));`)
+	f.exec(t, `INSERT INTO t_ai_knowledgebases(id, tenant_id, created_by, status, permission, name) VALUES ('kb-1', ?, ?, '1','team','shared')`, f.owner, f.owner)
+	f.exec(t, `INSERT INTO t_ai_documents(id,kb_id) VALUES ('doc-1','kb-1')`)
+	dsl := json.RawMessage(fmt.Sprintf(`{"components":{
+ "begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["source"]},
+ "source":{"obj":{"component_name":"Agent","params":{"model_id":%q,"user_prompt":"{{sys.query}}","max_rounds":6,"tools":[{"component_name":"Retrieval","params":{"dataset_ids":["kb-1"],"top_n":3,"top_k":99}}]}},"upstream":["begin"],"downstream":["answer"]},
+ "answer":{"obj":{"component_name":"Message","params":{"content":["{{source@content}}"]}},"upstream":["source"],"downstream":[]}
+ }}`, modelID))
+	row := f.create(t, svc, f.owner, dsl, "me")
+	key := agentSessionKey(f.owner, row.ID, sid)
+	f.journal.Event("reserve-qwen-session", map[string]any{"key": key})
+	if count, err := f.redisRead.Exists(t.Context(), key).Result(); err != nil || count != 0 {
+		t.Fatal("expected fresh session")
+	}
+	f.keys = append(f.keys, key)
+	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference) VALUES (?, ?, ?, 'agent','[]','[]')`, sid, row.ID, f.owner)
+	run := f.reserveRun(t, svc)
+	out := f.run(t, svc, f.owner, row.ID, &AgentRunRequest{Query: "budget plan", sessionID: sid})
+	if f.record(t, run).Status != "succeeded" || calls.Load() != 2 || len(index.requests) != 1 || strings.Join(index.requests[0].KbIDs, ",") != "kb-1" || strings.Join(index.requests[0].IndexNames, ",") != "multirag_"+f.owner {
+		t.Fatalf("tool loop failed, model calls=%d index requests=%d events=%v", calls.Load(), len(index.requests), out)
+	}
+	check := func() {
+		t.Helper()
+		var ok bool
+		err := f.read.QueryRowContext(t.Context(), `SELECT round=1 AND jsonb_array_length(message)=2 AND message->1->>'content'='grounded result' AND reference->0->'chunks'->0->>'chunk_id'='chunk-1' FROM t_ai_api4conversations WHERE id=$1 AND user_id=$2`, sid, f.owner).Scan(&ok)
+		if err != nil || !ok {
+			t.Fatal("invalid persisted tool answer/references", err)
+		}
+	}
+	check()
+	f.exec(t, `UPDATE tenant_model SET extra='{"max_tokens":8192,"is_tools":false}' WHERE id=?`, modelID)
+	failed := f.reserveRun(t, svc)
+	rejected := f.run(t, svc, f.owner, row.ID, &AgentRunRequest{Query: "budget plan", sessionID: sid, previousRun: run})
+	msg := fmt.Sprint(agentEvent(t, rejected, "error").Data["message"])
+	if f.record(t, failed).Status != "failed" || msg == "" || strings.Contains(msg, "storage error") || strings.Contains(msg, "owned-test") || calls.Load() != 2 || len(index.requests) != 1 {
+		t.Fatalf("disabled tools reached execution or misclassified: %v", rejected)
+	}
+	check()
+}
+
+func TestAgentExecutionIntegrationRetrievalMessage(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	svc := f.service()
+	if nlp.GetQueryBuilder() == nil {
+		if err := nlp.InitQueryBuilder(filepath.Join("..", "..", "resource", "wordnet")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	index := &agentRetrievalEngine{}
+	previous := agenttool.GetRetrievalService()
+	agenttool.SetRetrievalService(agenttool.NewNLPRetrievalAdapterFromDeps(index))
+	t.Cleanup(func() { agenttool.SetRetrievalService(previous) })
+
+	dsl := json.RawMessage(`{"version":1,"components":{
+		"begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["search"]},
+		"search":{"obj":{"component_name":"Retrieval","params":{"dataset_ids":[],"kb_ids":["kb-1"],"top_n":3,"top_k":99}},"upstream":["begin"],"downstream":["message"]},
+		"message":{"obj":{"component_name":"Message","params":{"content":[""]}},"upstream":["search"],"downstream":[]}
+	}}`)
+	row := f.create(t, svc, f.owner, dsl, "team")
+	sessionID := agentTestID()
+	key := agentSessionKey(f.team, row.ID, sessionID)
+	f.journal.Event("reserve-agent-retrieval-fixture", map[string]any{
+		"tables":     []string{"usr_ai.t_ai_knowledgebases", "usr_ai.t_ai_documents", "usr_ai.t_ai_api4conversations"},
+		"dataset_id": "kb-1", "document_id": "doc-1", "session_id": sessionID, "redis_key": key,
+	})
+	if count, err := f.redisRead.Exists(t.Context(), key).Result(); err != nil || count != 0 {
+		t.Fatal("session key must be absent before test")
+	}
+	f.keys = append(f.keys, key)
+	f.exec(t, `CREATE TABLE usr_ai.t_ai_knowledgebases(id varchar(32) PRIMARY KEY, tenant_id varchar(32), created_by varchar(32), status varchar(1), permission text, name text);
+ CREATE TABLE usr_ai.t_ai_documents(id varchar(32) PRIMARY KEY,kb_id varchar(32));
+ CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,dsl jsonb,round bigint DEFAULT 0,update_time bigint,update_date timestamptz)`)
+	f.exec(t, `INSERT INTO t_ai_knowledgebases(id, tenant_id, created_by, status, permission, name) VALUES ('kb-1', ?, ?, '1','team','shared')`, f.owner, f.owner)
+	f.exec(t, `INSERT INTO t_ai_documents(id, kb_id) VALUES ('doc-1','kb-1')`)
+	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference) VALUES (?, ?, ?, 'agent','[]','[]')`, sessionID, row.ID, f.team)
+
+	runID := f.reserveRun(t, svc)
+	events := f.run(t, svc, f.team, row.ID, &AgentRunRequest{Query: "budget plan", sessionID: sessionID})
+	if f.record(t, runID).Status != "succeeded" {
+		t.Fatalf("retrieval failed: %+v", events)
+	}
+	if len(index.requests) != 1 || strings.Join(index.requests[0].IndexNames, ",") != "multirag_"+f.owner || strings.Join(index.requests[0].KbIDs, ",") != "kb-1" {
+		t.Fatalf("unexpected index scope: %+v", index.requests)
+	}
+	const want = "[ID:chunk-1] budget plan {sys.query} {{sys.query}}\n"
+	message := agentEvent(t, events, "message").Data
+	if message["content"] != want {
+		t.Fatalf("expected literal retrieved text, got %v", message["content"])
+	}
+	for _, frame := range []map[string]any{message, agentEvent(t, events, "message_end").Data} {
+		ref, _ := frame["reference"].(map[string]any)
+		if ref["total"] != 1 || len(ref["chunks"].([]any)) != 1 || len(ref["doc_aggs"].([]any)) != 1 {
+			t.Fatalf("unexpected references: %v", frame)
+		}
+	}
+	checkStoredTurn := func() {
+		t.Helper()
+		var content, id, doc, dataset, name, agg string
+		var messages, refs int
+		err := f.read.QueryRowContext(t.Context(), `SELECT jsonb_array_length(message),jsonb_array_length(reference),message->1->>'content',
+ reference->0->'chunks'->0->>'chunk_id',reference->0->'chunks'->0->>'doc_id',reference->0->'chunks'->0->>'dataset_id',
+ reference->0->'chunks'->0->>'document_name',reference->0->'doc_aggs'->0->>'doc_id' FROM t_ai_api4conversations WHERE id=$1`, sessionID).Scan(&messages, &refs, &content, &id, &doc, &dataset, &name, &agg)
+		if err != nil || messages != 2 || refs != 1 || content != want || id != "chunk-1" || doc != "doc-1" || dataset != "kb-1" || name != "report" || agg != doc {
+			t.Fatalf("session readback: %d/%d %q %q %q %q %q %q err=%v", messages, refs, content, id, doc, dataset, name, agg, err)
+		}
+	}
+	checkStoredTurn()
+
+	f.exec(t, `UPDATE t_ai_knowledgebases SET permission='me' WHERE id='kb-1'`)
+	// As in RunAgentChat, claim the next turn against the completed run.
+	previousRun, err := f.redisRead.Get(t.Context(), key).Result()
+	if err != nil || previousRun != runID {
+		t.Fatal("completed retrieval run not bound to its session")
+	}
+	failedID := f.reserveRun(t, svc)
+	events = f.run(t, svc, f.team, row.ID, &AgentRunRequest{Query: "budget plan", sessionID: sessionID, previousRun: previousRun})
+	if f.record(t, failedID).Status != "failed" || len(index.requests) != 1 {
+		t.Fatalf("revoked access reached document index: %v", events)
+	}
+	agentEvent(t, events, "error")
+	for _, event := range events {
+		if event.Event == "message" || event.Event == "message_end" {
+			t.Fatal("revoked dataset emitted a message")
+		}
+	}
+	checkStoredTurn()
+	f.journal.Event("agent-retrieval-readback", map[string]any{"references": 1, "index_calls": len(index.requests), "revocation_preserved_turn": true})
+}
+
+func TestAgentExecutionIntegrationCategorize(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	svc := f.service()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var req struct {
+			Model    string
+			Messages []struct{ Role, Content string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
+			req.Model != "fixture" || len(req.Messages) != 2 ||
+			req.Messages[0].Role != "system" || !strings.Contains(req.Messages[0].Content, `USER: "hello" -> Greeting`) ||
+			req.Messages[1].Role != "user" || !strings.Contains(req.Messages[1].Content, `USER: "hi"`) ||
+			r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Error("unexpected bound classification request")
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Greeting"}}]}`)
+	}))
+	defer server.Close()
+	svc.modelResolver = func(_ context.Context, tenant, id string) (model.ToolCallingChatModel, error) {
+		if tenant != f.team || id != "9007199254740993" {
+			return nil, errors.New("model unavailable")
+		}
+		name, key := "fixture", "fixture"
+		driver := models.NewOpenAIModel(map[string]string{"default": server.URL}, models.URLSuffix{Chat: "chat/completions"})
+		return models.NewEinoChatModel(models.NewChatModel(driver, &name, &models.APIConfig{APIKey: &key}), nil), nil
+	}
+	dsl := json.RawMessage(`{"components":{
+        "begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["categorize"]},
+        "categorize":{"obj":{"component_name":"Categorize","params":{
+            "llm_id":9007199254740993,"query":"sys.query","message_history_window_size":0,
+            "category_description":{"Greeting":{"description":"friendly","examples":["hello"],"to":["greeting"]},"Other":{"to":["other"]}}
+        }},"upstream":["begin"],"downstream":["greeting","other"]},
+        "greeting":{"obj":{"component_name":"Message","params":{"text":"selected {categorize@category_name}"}},"upstream":["categorize"],"downstream":[]},
+        "other":{"obj":{"component_name":"Message","params":{"text":"wrong branch"}},"upstream":["categorize"],"downstream":[]}
+    }}`)
+	row := f.create(t, svc, f.owner, dsl, "team")
+	runID := f.reserveRun(t, svc)
+	events := f.run(t, svc, f.team, row.ID, &AgentRunRequest{Query: "hi"})
+	if f.record(t, runID).Status != "succeeded" || requests.Load() != 1 {
+		t.Fatalf("classification run failed: %v", events)
+	}
+	if content := agentEvent(t, events, "message").Data["content"]; content != "selected Greeting" {
+		t.Fatalf("wrong branch: %v", content)
+	}
+	deniedID := f.reserveRun(t, svc)
+	f.run(t, svc, f.owner, row.ID, &AgentRunRequest{Query: "hi"})
+	if f.record(t, deniedID).Status != "failed" || requests.Load() != 1 {
+		t.Fatal("unavailable model did not fail before provider call")
+	}
+}
+
+// The real model adapter reads from a loopback provider blocked after the
+// first content delta. A final-response splitter cannot pass this test.
+func TestAgentExecutionIntegrationStreamingModel(t *testing.T) {
+	for _, kind := range []string{"LLM", "Agent"} {
+		for _, action := range []string{"success", "buffered", "provider-error", "cancel", "disconnect", "persist-error"} {
+			t.Run(kind+"/"+action, func(t *testing.T) {
+				events := runAgentStreamingModel(t, kind, action)
+				var text strings.Builder
+				endings, finished, failures, cancelled := 0, 0, 0, 0
+				for _, event := range events {
+					switch event.Event {
+					case "message":
+						text.WriteString(AgentMessageText(event.Data))
+					case "message_end":
+						endings++
+					case "workflow_finished":
+						finished++
+						if event.Data["outputs"] != "A[<think>想法</think>甲甲]" {
+							t.Fatal(event.Data)
+						}
+					case "error":
+						failures++
+					case "cancelled":
+						cancelled++
+					}
+				}
+				if action == "success" || action == "buffered" {
+					if text.String() != "A[<think>想法</think>甲甲]" || endings != 1 || finished != 1 || failures+cancelled != 0 {
+						t.Fatal(text.String(), endings, finished, failures, cancelled)
+					}
+				} else {
+					if finished+endings != 0 || !strings.HasPrefix(text.String(), "A[<think>想法</think>甲") {
+						t.Fatal(text.String(), endings, finished)
+					}
+					if action == "cancel" && cancelled != 1 || (action == "provider-error" || action == "persist-error") && failures != 1 {
+						t.Fatal(failures, cancelled)
+					}
+				}
+			})
+		}
+	}
+}
+
+func runAgentStreamingModel(t *testing.T, kind, action string) []AgentRunEvent {
+	t.Helper()
+	f := newAgentExecutionFixture(t)
+	svc := f.service()
+	provider, instance, modelID := agentTestID(), agentTestID(), agentTestID()
+	f.journal.Event("reserve-streaming-model-fixture", map[string]any{"tenant": f.owner, "provider": provider, "instance": instance, "model": modelID})
+	if kind == "Agent" {
+		if err := f.db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []any{
+			&entity.TenantModelProvider{ID: provider, TenantID: f.owner, ProviderName: "Moonshot"},
+			&entity.TenantModelInstance{ID: instance, InstanceName: "loopback", ProviderID: provider, APIKey: "fixture"},
+			&entity.TenantModel{ID: modelID, ProviderID: provider, InstanceID: instance, ModelName: "fixture", ModelType: int(entity.ModelTypeChat)},
+		} {
+			if err := f.db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	release, closed := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	var calls atomic.Int32
+	f.journal.Event("reserve-local-streaming-model", map[string]any{"host": "127.0.0.1", "port": 0})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) != 1 {
+			http.Error(w, "unexpected retry", 500)
+			return
+		}
+		defer close(closed)
+		var req struct {
+			Stream bool
+			Model  string
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Stream != (action != "buffered") || req.Model != "fixture" || r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Error("incorrect model request")
+			http.Error(w, "invalid fixture", 400)
+			return
+		}
+		if !req.Stream {
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","reasoning_content":"想法","content":"甲甲"}}]}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"reasoning_content":"想法","content":"甲"}}]}`+"\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-release:
+		case <-time.After(8 * time.Second):
+			t.Error("model blocked before live content was delivered")
+			return
+		}
+		if action == "provider-error" {
+			fmt.Fprint(w, "data: "+`{"error":{"message":"private fixture fault"}}`+"\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"content":"甲"},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+	}))
+	f.journal.Event("local-streaming-model-listening", map[string]any{"endpoint": server.URL})
+	defer func() {
+		unblock()
+		server.Close()
+		conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+		f.journal.Event("local-streaming-model-stopped", map[string]any{"absent": err != nil})
+		if err == nil {
+			conn.Close()
+			t.Error("model listener survived shutdown")
+		}
+	}()
+	svc.modelResolver = func(_ context.Context, tenant, id string) (model.ToolCallingChatModel, error) {
+		if tenant != f.owner || id != modelID {
+			return nil, errors.New("unexpected streaming model binding")
+		}
+		name, key := "fixture", "fixture"
+		driver := models.NewMoonshotModel(map[string]string{"default": server.URL}, models.URLSuffix{Chat: "chat/completions"})
+		return models.NewEinoChatModel(models.NewChatModel(driver, &name, &models.APIConfig{APIKey: &key}), nil), nil
+	}
+	dsl := json.RawMessage(fmt.Sprintf(`{"components":{
+ "begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["source"]},
+ "source":{"obj":{"component_name":%q,"params":{"model_id":%q,"user_prompt":"{{sys.query}}","max_rounds":3}},"upstream":["begin"],"downstream":["answer"]},
+ "answer":{"obj":{"component_name":"Message","params":{"content":["A[{{source@content}}]"]}},"upstream":["source"],"downstream":[]}
+ }}`, kind, modelID))
+	row := f.create(t, svc, f.owner, dsl, "me")
+	session := agentTestID()
+	key := agentSessionKey(f.owner, row.ID, session)
+	f.journal.Event("reserve-live-message-session", map[string]any{"table": "usr_ai.t_ai_api4conversations", "session": session, "redis_key": key})
+	if count, err := f.redisRead.Exists(t.Context(), key).Result(); err != nil || count != 0 {
+		t.Fatal("session key exists")
+	}
+	f.keys = append(f.keys, key)
+	f.exec(t, `CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,dsl jsonb,round bigint DEFAULT 0,update_time bigint,update_date timestamptz, reject_updates boolean NOT NULL, CHECK (NOT reject_updates OR message='[]'::jsonb))`)
+	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference,reject_updates) VALUES (?,?,?,'agent','[]','[]',?)`, session, row.ID, f.owner, action == "persist-error")
+	checkHistory := func(committed bool, replyID string) {
+		t.Helper()
+		var raw []byte
+		var refs, rounds int
+		if err := f.read.QueryRow("SELECT message,jsonb_array_length(reference),round FROM t_ai_api4conversations WHERE id=$1 AND user_id=$2", session, f.owner).Scan(&raw, &refs, &rounds); err != nil {
+			t.Fatal(err)
+		}
+		var messages []struct{ Role, Content, ID string }
+		if err := json.Unmarshal(raw, &messages); err != nil {
+			t.Fatal(err)
+		}
+		if committed {
+			if len(messages) != 2 || messages[0].Content != "check" || messages[1].Role != "assistant" || messages[1].Content != "A[<think>想法</think>甲甲]" || messages[1].ID != replyID || refs != 1 || rounds != 1 {
+				t.Fatal(messages, refs)
+			}
+		} else if len(messages) != 0 || refs != 0 || rounds != 0 {
+			t.Fatal("unexpected partial commit", messages, refs)
+		}
+	}
+	runID := f.reserveRun(t, svc)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	draft := false
+	events, code, err := svc.RunAgentChat(ctx, f.owner, row.ID, AgentChatRunRequest{SessionID: session, Query: "check", Buffered: action == "buffered", Release: &draft, RequireExistingSession: true})
+	assertAgentSuccess(t, code, err)
+	ensureAgentIntegrationRunCleanup(t, cancel, events, unblock)
+	var seen []AgentRunEvent
+	first := false
+	var messageID string
+	for event := range events {
+		if messageID == "" {
+			messageID = event.MessageID
+		}
+		if event.MessageID != messageID || event.RunID != runID || event.SessionID != session {
+			t.Fatal("unstable event identity")
+		}
+		seen = append(seen, event)
+		if !first && event.Event == "message" && event.Data["content"] == "甲" && action != "buffered" {
+			first = true
+			select {
+			case <-closed:
+				t.Fatal("provider already finished")
+			default:
+			}
+			checkHistory(false, "")
+			if f.record(t, runID).Status != "running" {
+				t.Fatal("response arrived after finalization")
+			}
+			switch action {
+			case "cancel":
+				if code, err := svc.CancelAgent(t.Context(), f.owner, row.ID, runID); err != nil || code != common.CodeSuccess {
+					t.Fatal(code, err)
+				}
+			case "disconnect":
+				cancel()
+			default:
+				unblock()
+			}
+		}
+	}
+	if !first && action != "buffered" {
+		t.Fatalf("no live delta: %+v", seen)
+	}
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("model request remained open")
+	}
+	if calls.Load() != 1 {
+		t.Fatal("model retried after visible data", calls.Load())
+	}
+	status := "succeeded"
+	switch action {
+	case "cancel", "disconnect":
+		status = "cancelled"
+	case "provider-error", "persist-error":
+		status = "failed"
+	}
+	if got := f.record(t, runID).Status; got != status {
+		t.Fatalf("status got %s want %s", got, status)
+	}
+	checkHistory(status == "succeeded", messageID)
+	if raw, err := json.Marshal(seen); err != nil || bytes.Contains(raw, []byte("private fixture fault")) {
+		t.Fatal("unsafe emitted error")
+	}
+	return seen
+}
+
+func TestAgentExecutionIntegrationSessionHistory(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	s := f.service()
+	ctx := t.Context()
+	template, err := decodeAgentDSL(agentMessageDSL("{{sys.history}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	template["history"] = []any{[]any{"user", "private question"}}
+	template["path"] = []any{"message"}
+	globals := template["globals"].(map[string]any)
+	globals["sys.history"] = []any{"user: private question"}
+	globals["sys.user_id"] = "private actor"
+	globals["sys.conversation_turns"] = 7
+	raw, err := json.Marshal(template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := f.create(t, s, f.owner, raw, "team")
+	published, code, err := s.PublishAgent(ctx, f.owner, row.ID)
+	assertAgentSuccess(t, code, err)
+	reserve := func(chat AgentChatRunRequest) AgentChatRunRequest {
+		t.Helper()
+		chat.EnsureSessionID()
+		key := agentSessionKey(f.owner, row.ID, chat.SessionID)
+		f.journal.Event("reserve-chat-history", map[string]any{"table": "usr_ai.t_ai_api4conversations", "session": chat.SessionID, "key": key})
+		if n, err := f.redisRead.Exists(ctx, key).Result(); err != nil || n != 0 {
+			t.Fatal("occupied chat key")
+		}
+		f.keys = append(f.keys, key)
+		return chat
+	}
+	first := reserve(AgentChatRunRequest{Query: "hi", Buffered: true})
+	if err := f.db.AutoMigrate(&entity.API4Conversation{}); err != nil {
+		t.Fatal(err)
+	}
+	run := func(chat AgentChatRunRequest, status string) []AgentRunEvent {
+		t.Helper()
+		runID := f.reserveRun(t, s)
+		stream, code, err := s.RunAgentChat(ctx, f.owner, row.ID, chat)
+		assertAgentSuccess(t, code, err)
+		events := collectAgentIntegrationEvents(t, ctx, stream)
+		r := f.record(t, runID)
+		if r.Status != status || r.SessionID != chat.SessionID {
+			t.Fatalf("status=%s events=%+v", r.Status, events)
+		}
+		return events
+	}
+	check := func(turns int) {
+		t.Helper()
+		var ok bool
+		err := f.read.QueryRowContext(ctx, `SELECT jsonb_array_length(message)=2*$1 AND jsonb_array_length(reference)=$1
+ AND jsonb_array_length(dsl->'history')=2*$1 AND jsonb_array_length(dsl#>'{globals,sys.history}')=2*$1
+ AND dsl#>>'{globals,exact_id}'='9007199254740993' AND dsl#>>'{globals,sys.user_id}'=$2
+ AND dsl#>>'{globals,sys.files}'='[]' AND (dsl#>>'{globals,sys.conversation_turns}')::int=$1 AND round=$1
+ AND dsl#>>'{history,0,1}'='hi' AND dsl#>>'{history,1,1,content}'=message->1->>'content'
+ AND version_title=$3 AND ($1=1 OR message->2->>'content'='again')
+ FROM t_ai_api4conversations WHERE id=$4 AND user_id=$2 AND dialog_id=$5 AND source='agent'`,
+			turns, f.owner, published.Title, first.SessionID, row.ID).Scan(&ok)
+		if err != nil || !ok {
+			t.Fatalf("invalid session after %d turns: %v", turns, err)
+		}
+	}
+	events := run(first, "succeeded")
+	if out := agentEvent(t, events, "workflow_finished").Data["outputs"]; out != `["user: hi"]` {
+		t.Fatal(out)
+	}
+	check(1)
+	key := agentSessionKey(f.owner, row.ID, first.SessionID)
+	f.journal.Event("expire-owned-chat-pointer", map[string]any{"key": key})
+	if n, err := f.redisRead.Del(ctx, key).Result(); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	f.exec(t, `UPDATE t_ai_api4conversations SET dsl=to_jsonb(dsl::text) WHERE id=?`, first.SessionID)
+	code, err = s.UpdateAgent(ctx, f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("replaced")})
+	assertAgentSuccess(t, code, err)
+	_, code, err = s.PublishAgent(ctx, f.owner, row.ID)
+	assertAgentSuccess(t, code, err)
+	next := AgentChatRunRequest{SessionID: first.SessionID, Query: "again", RequireExistingSession: true}
+	events = run(next, "succeeded")
+	var history []string
+	out := agentEvent(t, events, "workflow_finished").Data["outputs"].(string)
+	if json.Unmarshal([]byte(out), &history) != nil || len(history) != 3 || history[0] != "user: hi" || !strings.Contains(history[1], "assistant: {'content':") || history[2] != "user: again" {
+		t.Fatal(out)
+	}
+	check(2)
+	other := f.create(t, s, f.owner, agentMessageDSL("other"), "team")
+	for _, scope := range [][2]string{{f.team, row.ID}, {f.owner, other.ID}} {
+		stream, code, err := s.RunAgentChat(ctx, scope[0], scope[1], AgentChatRunRequest{SessionID: first.SessionID, Query: "blocked"})
+		if stream != nil || code != common.CodeNotFound || err == nil {
+			t.Fatalf("foreign scope: %v %v", code, err)
+		}
+	}
+	ephemeral := reserve(AgentChatRunRequest{SessionID: agentTestID(), Query: "no new row"})
+	run(ephemeral, "succeeded")
+	failed := reserve(AgentChatRunRequest{Query: "rollback"})
+	f.exec(t, `ALTER TABLE t_ai_api4conversations ADD CONSTRAINT reject_turn CHECK(message='[]'::jsonb) NOT VALID`)
+	agentEvent(t, run(failed, "failed"), "error")
+	agentEvent(t, run(next, "failed"), "error")
+	check(2)
+	var count int
+	if err := f.read.QueryRowContext(ctx, `SELECT count(*) FROM t_ai_api4conversations`).Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	f.journal.Event("session-history-readback", map[string]any{"turns": 2, "messages": 4, "redis_expired": true, "rollback": true})
+}
+
+func TestAgentExecutionIntegrationBeginAttachments(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	s := f.service()
+	factory := storage.GetStorageFactory()
+	old := factory.GetStorage()
+	factory.SetStorage(newMemoryAgentUploadStore())
+	t.Cleanup(func() { factory.SetStorage(old) })
+	f.journal.Event("reserve-begin-attachment-session", map[string]any{"table": "usr_ai.t_ai_api4conversations"})
+	if err := f.db.AutoMigrate(&entity.API4Conversation{}); err != nil {
+		t.Fatal(err)
+	}
+	dsl := func(layout string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"version":1,"components":{"begin":{"obj":{"component_name":"Begin","params":{"layout_recognize":%q}},"upstream":[],"downstream":["message"]},"message":{"obj":{"component_name":"Message","params":{"text":"{{sys.files}}"}},"upstream":["begin"],"downstream":[]}},"globals":{"sys.files":["stale"]}}`, layout))
+	}
+	row := f.create(t, s, f.owner, dsl("Plain Text"), "team")
+	files := agentUploadFileHeaders(t, string(agentAttachmentPDF("Attachment")))
+	files[0].Filename = "report.pdf"
+	files[0].Header.Set("Content-Type", "application/pdf")
+	t.Setenv("MAX_FILE_NUM_PER_USER", "")
+	raw, code, err := s.UploadFiles(t.Context(), f.team, row.ID, files)
+	assertAgentSuccess(t, code, err)
+	d := raw.(AgentUploadDescriptor)
+	refs := []map[string]any{{"id": d.ID, "name": d.Name, "created_by": d.CreatedBy, "mime_type": d.MIMEType, "created_at": d.CreatedAt}}
+	for _, tc := range []struct {
+		actor, agent string
+		code         common.ErrorCode
+	}{{f.owner, row.ID, common.CodeNotFound}, {f.team, f.create(t, s, f.owner, dsl("restricted-provider"), "team").ID, common.CodeNotImplemented}} {
+		f.reserveRun(t, s)
+		stream, code, err := s.RunAgent(t.Context(), tc.actor, tc.agent, &AgentRunRequest{Query: "invalid", uploads: refs})
+		if stream != nil || code != tc.code || err == nil {
+			t.Fatal("invalid attachment", code, err)
+		}
+	}
+	chat := AgentChatRunRequest{Files: refs, Query: "PDF"}
+	chat.EnsureSessionID()
+	key := agentSessionKey(f.team, row.ID, chat.SessionID)
+	f.journal.Event("reserve-begin-attachment-key", map[string]any{"key": key, "id": chat.SessionID})
+	if n, err := f.redisRead.Exists(t.Context(), key).Result(); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	f.keys = append(f.keys, key)
+	for i, req := range []AgentChatRunRequest{chat, {SessionID: chat.SessionID, Query: "next"}} {
+		f.reserveRun(t, s)
+		stream, code, err := s.RunAgentChat(t.Context(), f.team, row.ID, req)
+		assertAgentSuccess(t, code, err)
+		events := collectAgentIntegrationEvents(t, t.Context(), stream)
+		out := agentEvent(t, events, "workflow_finished").Data["outputs"].(string)
+		if i == 0 && (!strings.Contains(out, "Attachment") || strings.Contains(out, "stale")) || i == 1 && out != "[]" {
+			t.Fatal(i, out)
+		}
+		var clear bool
+		if err := f.read.QueryRowContext(t.Context(), `SELECT dsl#>'{globals,sys.files}'='[]'::jsonb FROM t_ai_api4conversations WHERE id=$1 AND user_id=$2`, chat.SessionID, f.team).Scan(&clear); err != nil || !clear {
+			t.Fatal(i, err)
+		}
 	}
 }

@@ -204,3 +204,32 @@ async def test_agent_mode_on_sdk_wire(monkeypatch: pytest.MonkeyPatch, provider:
         assert sent[0]["enable_thinking"] is (mode == "enabled")
     else:
         assert sent[0]["thinking"] == {"type": mode}
+
+
+@pytest.mark.parametrize("mode", [None, "disabled", "enabled"])
+async def test_qwen3_compatible_stream_thinking_on_sdk_wire(monkeypatch: pytest.MonkeyPatch, mode: str | None) -> None:
+    import json
+    from typing import Any
+
+    import httpx
+
+    from core.llm import ChatModel
+
+    sent: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "fixture.invalid"
+        sent.append(json.loads(request.content))
+        event = {"id": "answer", "model": "QwEn3-8b", "object": "chat.completion.chunk", "created": 1, "choices": [{"index": 0, "delta": {"content": "summary"}, "finish_reason": "stop"}]}
+        return httpx.Response(200, text=f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n", headers={"Content-Type": "text/event-stream"}, request=request)
+
+    intercept_chat(monkeypatch, respond)
+    model = ChatModel["OpenAI-API-Compatible"]("fixture", "QwEn3-8b", "https://fixture.invalid/v1", provider="OpenAI-API-Compatible", max_retries=0)
+    config: dict[str, Any] = {"temperature": 0}
+    if mode:
+        config["thinking"] = mode
+    parts = [item async for item in model.async_chat_streamly("system", [{"role": "user", "content": "Reply OK"}], config)]
+    assert "summary" in parts and len(sent) == 1
+    assert sent[0]["stream"] and sent[0]["temperature"] == 0
+    assert sent[0]["chat_template_kwargs"] == {"enable_thinking": mode == "enabled"}
+    assert "enable_thinking" not in sent[0] and "thinking" not in sent[0]

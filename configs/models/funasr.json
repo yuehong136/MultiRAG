@@ -1,0 +1,11 @@
+{
+  "name": "FunASR",
+  "tags": "SPEECH2TEXT",
+  "url": {"default": "http://localhost:8000/v1"},
+  "url_suffix": {
+    "models": "models",
+    "asr": "audio/transcriptions"
+  },
+  "class": "funasr",
+  "models": []
+}

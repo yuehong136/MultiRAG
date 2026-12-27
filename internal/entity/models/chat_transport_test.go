@@ -40,7 +40,7 @@ func TestSharedChatTransportPreservesCustomDefaultRoundTripper(t *testing.T) {
 	})
 	openAIChatTransport = newOpenAIChatTransport()
 	driver := NewNovitaModel(map[string]string{"default": "http://routing.invalid"}, URLSuffix{Embedding: "embeddings"})
-	data, err := driver.Embed(stringPtr("model"), []string{"q"}, &APIConfig{APIKey: stringPtr("fixture")}, &EmbeddingConfig{Dimension: 2})
+	data, err := driver.Embed(stringPtr("model"), []string{"q"}, &APIConfig{APIKey: stringPtr("fixture")}, &EmbeddingConfig{Dimension: 2}, nil)
 	if err != nil || len(data) != 1 || len(data[0].Embedding) != 2 || calls != 1 {
 		t.Fatal("actual provider request bypassed custom transport", data, err, calls)
 	}
@@ -81,7 +81,7 @@ func TestLongCatConstructorCustomDefaultTransport(t *testing.T) {
 		}
 		// Replacing the global default after startup must not reinterpret existing pools.
 		fallback := providerHTTPTransport()
-		if fallback.DialContext == nil || fallback.TLSHandshakeTimeout != 10*time.Second || fallback.ResponseHeaderTimeout != 60*time.Second || fallback.MaxIdleConnsPerHost != 10 {
+		if fallback.DialContext == nil || fallback.TLSHandshakeTimeout != 30*time.Second || fallback.ResponseHeaderTimeout != 60*time.Second || fallback.MaxIdleConnsPerHost != 10 {
 			t.Fatal("custom-default fallback lost deadlines")
 		}
 		fallback.CloseIdleConnections()
@@ -124,11 +124,26 @@ func TestLongCatCustomTransportRequestsAndIsolation(t *testing.T) {
 		t.Fatal("clients/pool isolation")
 	}
 	for _, m := range []*LongCatModel{first, second} {
-		if _, err := m.ChatWithMessages("model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil); err != nil {
+		if _, err := m.ChatWithMessages("model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if calls != 2 {
 		t.Fatal("custom transport bypassed", calls)
+	}
+}
+
+func TestModelTransportsAllowSlowHandshakeAndPreserveOverrides(t *testing.T) {
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	for _, tc := range []struct{ initial, want time.Duration }{{0, 30}, {10, 30}, {7, 7}, {45, 45}} {
+		standard := &http.Transport{TLSHandshakeTimeout: tc.initial * time.Second}
+		http.DefaultTransport = standard
+		for _, pool := range []*http.Transport{providerHTTPTransport(), newOpenAIChatTransport().(*http.Transport)} {
+			pool.CloseIdleConnections()
+			if pool.TLSHandshakeTimeout != tc.want*time.Second || standard.TLSHandshakeTimeout != tc.initial*time.Second || pool.ResponseHeaderTimeout != time.Minute {
+				t.Fatal("wrong model transport timeout", tc, pool.TLSHandshakeTimeout)
+			}
+		}
 	}
 }

@@ -25,6 +25,8 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // AliyunModel implements the DashScope OpenAI-compatible chat API.
@@ -67,39 +69,43 @@ func aliyunChatBody(modelName string, messages []Message, config *ChatConfig, st
 	if modelName == "" {
 		return nil, errors.New("aliyun: model name is required")
 	}
-	if err := ValidateMessages(messages); err != nil {
+	body, err := boundChatBody(modelName, messages, config, stream)
+	if err != nil {
 		return nil, err
 	}
-	apiMessages := messages
-
-	body := map[string]interface{}{
-		"model":       modelName,
-		"messages":    apiMessages,
-		"stream":      stream,
-		"temperature": 1,
+	if config == nil || config.Temperature == nil {
+		body["temperature"] = 1
 	}
-	if config == nil {
-		return body, nil
-	}
-	if config.MaxTokens != nil {
-		body["max_tokens"] = *config.MaxTokens
-	}
-	if config.Temperature != nil {
-		body["temperature"] = *config.Temperature
-	}
-	if config.TopP != nil {
-		body["top_p"] = *config.TopP
-	}
-	if config.DoSample != nil {
-		body["do_sample"] = *config.DoSample
-	}
-	if config.Stop != nil {
-		body["stop"] = *config.Stop
-	}
-	if config.Thinking != nil {
-		body["enable_thinking"] = *config.Thinking
+	if config != nil {
+		if config.Thinking != nil {
+			body["enable_thinking"] = *config.Thinking
+		}
+		if config.Tools != nil {
+			body["tool_choice"] = aliyunToolChoice(modelName, messages, config.ToolChoice)
+		}
 	}
 	return body, nil
+}
+
+// A Flash model can otherwise repeat the same tool call until the step limit.
+// Stop at the current turn so that earlier tool use cannot disable a new ask.
+func aliyunToolChoice(modelName string, messages []Message, configured *string) string {
+	if configured != nil && strings.TrimSpace(*configured) != "" && !strings.EqualFold(strings.TrimSpace(*configured), "auto") {
+		return *configured
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(modelName)), "qwen-flash") {
+		for i := len(messages) - 1; i >= 0; i-- {
+			switch messages[i].Role {
+			case "user":
+				return "auto"
+			case "tool":
+				if messages[i].ToolCallID != "" {
+					return "none"
+				}
+			}
+		}
+	}
+	return "auto"
 }
 
 func (m *AliyunModel) request(method, suffix string, config *APIConfig, body interface{}) (*http.Response, error) {
@@ -156,7 +162,7 @@ func (m *AliyunModel) chat(modelName string, messages []Message, apiConfig *APIC
 		return nil, err
 	}
 	defer resp.Body.Close()
-	response, err := decodeLegacyChatResponse(resp.Body)
+	response, err := decodeLegacyChatWithTools(resp.Body, chatConfig != nil && chatConfig.Tools != nil)
 	if ctxErr := requestContext(apiConfig).Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -171,13 +177,21 @@ func (m *AliyunModel) chat(modelName string, messages []Message, apiConfig *APIC
 }
 
 // ChatWithMessages sends role-tagged messages through the same chat endpoint.
-func (m *AliyunModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig) (*ChatResponse, error) {
+func (m *AliyunModel) ChatWithMessages(modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
+	defer func() { reportReply(modelUsage, reply, callErr) }()
 	return m.chat(modelName, messages, apiConfig, chatConfig)
 }
 
-func (m *AliyunModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig, sender func(*string, *string) error) error {
+func (m *AliyunModel) ChatStreamlyWithSender(modelName string, messages []Message, apiConfig *APIConfig, chatConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	apiConfig, cancelCall := modelStreamConfig(apiConfig)
 	defer cancelCall()
+	tools := chatConfig != nil && chatConfig.Tools != nil
+	if tools {
+		chatConfig.UsageResult = nil
+		if chatConfig.ToolCallsResult != nil {
+			*chatConfig.ToolCallsResult = nil
+		}
+	}
 	if sender == nil {
 		return fmt.Errorf("stream sender is required")
 	}
@@ -193,10 +207,16 @@ func (m *AliyunModel) ChatStreamlyWithSender(modelName string, messages []Messag
 		return err
 	}
 	defer resp.Body.Close()
-	return readLegacyChatStream(resp.Body, apiConfig, true, sender)
+	// Ordinary text requests keep the existing strict [DONE] requirement.
+	// Tool streams can also end with a complete finish_reason event.
+	var results *ChatConfig
+	if tools || chatConfig != nil && chatConfig.collectUsage {
+		results = chatConfig
+	}
+	return readLegacyChatWithTools(resp.Body, apiConfig, !tools, sender, results, modelUsage)
 }
 
-func (m *AliyunModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig) ([]EmbeddingData, error) {
+func (m *AliyunModel) Embed(modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig)
 }
 
@@ -210,9 +230,7 @@ func (m *AliyunModel) ListModels(apiConfig *APIConfig) ([]ListModelResponse, err
 	}
 	defer resp.Body.Close()
 	var result struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
+		Data   []ModelListItem `json:"data"`
 		Output struct {
 			Models []struct {
 				Name string `json:"model_name"`
@@ -250,6 +268,6 @@ func (m *AliyunModel) CheckConnection(apiConfig *APIConfig) error {
 }
 
 // Rerank returns validated indexed results, ordered by relevance.
-func (m *AliyunModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig) (*RerankResponse, error) {
+func (m *AliyunModel) Rerank(modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	return rerankHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Rerank, modelName, query, texts, apiConfig, rerankConfig, nil)
 }

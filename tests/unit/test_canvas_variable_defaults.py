@@ -93,6 +93,12 @@ def test_real_templates_with_legacy_empty_variables_reset(monkeypatch: pytest.Mo
     from core.flow.extractor.extractor import Extractor
 
     class ConfiguredModel:
+        max_length = 8192
+
+        async def async_chat(self, system: str, history: list[dict[str, Any]], config: dict[str, Any], **kwargs: Any) -> str:
+            assert "template input" in system or any("template input" in message["content"] for message in history)
+            return "generated"
+
         def bind_tools(self, session: Any, metadata: list[dict[str, Any]]) -> None:
             assert session is not None and metadata
 
@@ -109,7 +115,7 @@ def test_real_templates_with_legacy_empty_variables_reset(monkeypatch: pytest.Mo
     # boundaries; no missing-model exception is accepted as a passing reset.
     monkeypatch.setattr(llm, "db_connection", model_config_db)
     monkeypatch.setattr(llm, "resolve_model_type", model_types)
-    monkeypatch.setattr(llm, "get_model_config_by_type_and_name", lambda *args: {})
+    monkeypatch.setattr(llm, "get_model_config_by_type_and_name", lambda session, tenant_id, model_type, model_ref: {"id": model_ref})
     monkeypatch.setattr(llm, "get_tenant_default_model_by_type", lambda session, tenant_id, model_type: {"id": "a" * 32} if (tenant_id, model_type) == ("template-unit", "chat") else {})
     monkeypatch.setattr(llm, "LLMBundle", lambda *args, **kwargs: ConfiguredModel())
     monkeypatch.setattr(REDIS_CONN, "delete", lambda *args: None)
@@ -122,14 +128,33 @@ def test_real_templates_with_legacy_empty_variables_reset(monkeypatch: pytest.Mo
     assert normalized["variables"] == []
     canvas = Canvas(json.dumps(normalized), tenant_id="template-unit")
     assert set(canvas.components) == set(normalized["components"])
-    for component in canvas.components.values():
-        if isinstance(component["obj"], Extractor) and not component["obj"]._param.llm_id:
-            # It names no model, so it takes the tenant's default, and only once it runs.
-            assert component["obj"].chat_mdl is None
-            asyncio.run(component["obj"]._prepare_chat_model())
-            assert component["obj"]._model_selection[3]["config"] == {"id": "a" * 32}
-        if hasattr(component["obj"], "chat_mdl"):
-            assert isinstance(component["obj"].chat_mdl, ConfiguredModel)
+    for component_id, component in canvas.components.items():
+        node = component["obj"]
+        if isinstance(node, Extractor):
+            # The catalog binds an explicit llm_id. Older templates without
+            # that key resolve the tenant default only at execution time.
+            reference = "a" * 32 if "llm_id" in source["components"][component_id]["obj"]["params"] else ""
+            assert node._param.llm_id == reference
+            assert node.chat_mdl is None and node._model_selection is None
+            rows = [{"text": "template input"}]
+            if field := node._param.field_name:
+                for upstream in component["upstream"]:
+                    canvas.get_component_obj(upstream).set_output("chunks", rows)
+                result = asyncio.run(node.invoke(chunks=rows))
+                assert not result.get("_ERROR") and result["chunks"] == [{"text": "template input", field: "generated"}]
+            else:
+                # Disabled templates must pass through without resolving a model.
+                result = asyncio.run(node.invoke(chunks=rows))
+                assert not result.get("_ERROR") and result["chunks"] == rows
+                assert node.chat_mdl is None and node._model_selection is None
+                with monkeypatch.context() as enabled:
+                    enabled.setattr(node._param, "auto_keywords", 1)
+                    enriched = asyncio.run(node.invoke(chunks=rows))
+                assert not enriched.get("_ERROR") and enriched["chunks"][0]["important_kwd"] == ["generated"]
+            assert node._model_selection[:3] == ("template-unit", reference, "chat")
+            assert node._model_selection[3]["config"] == {"id": "a" * 32}
+        if hasattr(node, "chat_mdl"):
+            assert isinstance(node.chat_mdl, ConfiguredModel)
     for _ in range(2):
         canvas.reset()
         stored = json.loads(str(canvas))

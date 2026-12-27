@@ -15,9 +15,14 @@ from core.flow.parser.parser import ParserParam
 def test_parser_cleanup_flags_sql_save_reload(pg_scratch_engine: Engine) -> None:
     UserCanvas.__table__.create(pg_scratch_engine, checkfirst=True)
     canvas_id = uuid4().hex
+    # The runtime fills unconfigured families from defaults. SQL must keep the
+    # original four-family selection without synthesizing those extra entries.
+    defaults = ParserParam()
+    defaults.check()
+    families = ("pdf", "doc", "docx", "html")
     for enabled in (False, True, False):
         param = ParserParam()
-        param.setups = {kind: param.setups[kind] for kind in ("pdf", "doc", "docx", "html")}
+        param.setups = {kind: param.setups[kind] for kind in families}
         for setup in param.setups.values():
             setup.update(remove_header_footer=enabled, remove_toc=enabled)
         param.check()
@@ -36,6 +41,8 @@ def test_parser_cleanup_flags_sql_save_reload(pg_scratch_engine: Engine) -> None
         reloaded = ParserParam()
         reloaded.update(stored["components"]["Parser:cleanup"]["obj"]["params"])
         reloaded.check()
-        for setup in reloaded.setups.values():
+        assert reloaded.setups == {**defaults.setups, **param.setups}
+        for family in families:
+            setup = reloaded.setups[family]
             assert setup["remove_header_footer"] is enabled
             assert setup["remove_toc"] is enabled

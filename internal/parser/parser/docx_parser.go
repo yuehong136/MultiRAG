@@ -1,7 +1,6 @@
 package parser
 
 import (
-	"encoding/base64"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -13,10 +12,22 @@ import (
 
 type DOCXParser struct {
 	officeParser
+	structured   bool
+	flattenMedia bool
 }
 
 func NewDOCXParser() *DOCXParser {
-	return &DOCXParser{officeParser{format: utility.FileTypeDOCX, libType: DefaultOfficeBackend, builtin: parseDOCX}}
+	return &DOCXParser{officeParser: officeParser{format: utility.FileTypeDOCX, libType: DefaultOfficeBackend, builtin: parseDOCX}}
+}
+
+// ConfigureFromSetup selects the pipeline payload. Direct callers keep Markdown.
+func (p *DOCXParser) ConfigureFromSetup(setup map[string]any) {
+	if p == nil {
+		return
+	}
+	format, _ := setup["output_format"].(string)
+	p.structured = strings.EqualFold(format, "json")
+	p.flattenMedia, _ = setup["flatten_media_to_text"].(bool)
 }
 
 func parseDOCX(a *officeArchive) (*Result, error) {
@@ -103,86 +114,51 @@ func (p *DOCXParser) ParseWithResult(name string, data []byte) ParseResult {
 	if err != nil {
 		return ParseResult{Err: err}
 	}
-	const part = "word/_rels/document.xml.rels"
-	if a.files[part] == nil {
-		return out
-	}
-	var relationships struct {
-		Entries []struct {
-			ID     string `xml:"Id,attr"`
-			Target string `xml:"Target,attr"`
-			Mode   string `xml:"TargetMode,attr"`
-		} `xml:"Relationship"`
-	}
-	if err := a.decode(part, &relationships); err != nil {
+	targets, err := docxImageTargets(a)
+	if err != nil {
 		return ParseResult{Err: err}
 	}
+	if len(targets) == 0 && !p.structured {
+		return out
+	}
+	body, err := p.readBody(a, targets)
+	if err != nil {
+		return ParseResult{Err: err}
+	}
+	if len(body.figures) > 0 {
+		out.File["figures"] = body.figures
+	}
+	if p.structured {
+		out.OutputFormat, out.Markdown = "json", ""
+		out.JSON = body.items
+		if len(out.JSON) == 0 {
+			out.JSON = []map[string]any{{"text": "", "doc_type_kwd": "text"}}
+		}
+	}
+	return out
+}
+
+func docxImageTargets(a *officeArchive) (map[string]string, error) {
+	const part = "word/_rels/document.xml.rels"
+	if a.files[part] == nil {
+		return nil, nil
+	}
+	var rels relationships
+	if err := a.decode(part, &rels); err != nil {
+		return nil, err
+	}
 	targets := make(map[string]string)
-	for _, rel := range relationships.Entries {
-		if rel.Mode != "" && rel.Mode != "Internal" {
+	for _, rel := range rels.Items {
+		if rel.ID == "" || rel.Mode != "" && rel.Mode != "Internal" || rel.Type != "" && !strings.HasSuffix(rel.Type, "/image") {
 			continue
 		}
 		file := path.Join("word", rel.Target)
+		if path.IsAbs(rel.Target) {
+			file = strings.TrimPrefix(path.Clean(rel.Target), "/")
+		}
 		if strings.HasPrefix(file, "word/media/") && a.files[file] != nil {
 			targets[rel.ID] = file
 		}
 	}
-	if len(targets) == 0 {
-		return out
-	}
-	raw, err := a.read("word/document.xml")
-	if err != nil {
-		return ParseResult{Err: err}
-	}
-	dec := newOfficeXMLDecoder(raw)
-	var text strings.Builder
-	var figures []map[string]any
-	var positions []int
-	for {
-		token, err := dec.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return ParseResult{Err: err}
-		}
-		start, ok := token.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		switch start.Name.Local {
-		case "t":
-			var s string
-			if err := dec.DecodeElement(&s, &start); err != nil {
-				return ParseResult{Err: err}
-			}
-			text.WriteString(s)
-		case "blip":
-			for _, attr := range start.Attr {
-				file := targets[attr.Value]
-				if attr.Name.Local != "embed" || file == "" {
-					continue
-				}
-				img, err := a.read(file)
-				if err != nil {
-					return ParseResult{Err: err}
-				}
-				positions = append(positions, text.Len())
-				figures = append(figures, map[string]any{"image": base64.StdEncoding.EncodeToString(img)})
-			}
-		}
-	}
-	if len(figures) > 0 {
-		const window = 512
-		body := text.String()
-		for i, pos := range positions {
-			above := strings.ToValidUTF8(body[max(0, pos-window):pos], "")
-			below := strings.ToValidUTF8(body[pos:min(len(body), pos+window)], "")
-			figures[i]["context_above"] = above
-			figures[i]["context_below"] = below
-			figures[i]["marker"] = above
-		}
-		out.File["figures"] = figures
-	}
-	return out
+	return targets, nil
 }

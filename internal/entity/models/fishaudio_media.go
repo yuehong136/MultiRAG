@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"mime/multipart"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 func fishSpeechBody(name *string, text string, config *TTSConfig) (map[string]any, string, error) {
@@ -23,7 +25,7 @@ func fishSpeechBody(name *string, text string, config *TTSConfig) (map[string]an
 	}
 	return body, format, nil
 }
-func (f *FishAudioModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig) (*TTSResponse, error) {
+func (f *FishAudioModel) AudioSpeech(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
 	body, format, err := fishSpeechBody(name, text, config)
 	if err != nil {
 		return nil, err
@@ -44,7 +46,7 @@ func (f *FishAudioModel) AudioSpeech(name *string, text string, api *APIConfig, 
 	}
 	return result, nil
 }
-func (f *FishAudioModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, send func(*TTSResponse) error) error {
+func (f *FishAudioModel) AudioSpeechWithSender(name *string, text string, api *APIConfig, config *TTSConfig, modelUsage *common.ModelUsage, send func(*TTSResponse) error) error {
 	if send == nil {
 		return fmt.Errorf("speech sender is required")
 	}
@@ -112,7 +114,7 @@ func (f *FishAudioModel) AudioSpeechWithSender(name *string, text string, api *A
 	}
 	return nil
 }
-func (f *FishAudioModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig) (*ASRResponse, error) {
+func (f *FishAudioModel) TranscribeAudio(name *string, audio []byte, api *APIConfig, config *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
 	if name == nil || strings.TrimSpace(*name) == "" {
 		return nil, fmt.Errorf("model name is required")
 	}

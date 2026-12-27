@@ -187,6 +187,9 @@ nats:
   host: 'localhost'
   port: 4222
 
+ingestor:
+  mq_type: 'nats'
+
 file_syncer:
   max_concurrent_syncs: 4
   sync_interval: 3
@@ -198,6 +201,27 @@ task_executor:
   # ⚠ 9091 被 milvus healthz 占用，勿配到该口
   metrics_enabled: true
   metrics_port: 9464
+
+# Host ports of the optional clickhouse profile. The API uses 8123.
+# Supply the password through a local override before enabling admin probes.
+clickhouse:
+  enabled: false
+  host: 'localhost'
+  port: 9900
+  http_port: 18123
+  user: 'multirag'
+  password: ''
+  database: 'multirag'
+  secure: false
+
+# Go API and admin tracing (OTLP/HTTP) is independent of Python observability.
+otel:
+  enabled: false
+  host: 'localhost'
+  port: 4318
+  secure: false
+  sample_ratio: 1.0
+  stdout: false
 
 observability:
   # OTel 自动埋点开关（FastAPI/SQLAlchemy/Redis/httpx 四件套，初始化单点在

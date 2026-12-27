@@ -151,6 +151,45 @@ def start_session(env: dict[str, Any]) -> str:
     return identifier
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("prompt", "expected"), [({"prologue": "欢迎"}, "欢迎"), ({}, ""), ({"prologue": ""}, "")])
+def test_chatbot_first_request_only_opens_session(chatbot_http: dict[str, Any], stream: bool, prompt: dict[str, str], expected: str) -> None:
+    env = chatbot_http
+    dialog_id = env["dialog_id"]
+    actor = env["owners"][0]
+    with Session(env["engine"]) as writer:
+        dialog = writer.get(Dialog, dialog_id)
+        assert dialog is not None
+        dialog.prompt_config = prompt
+        dialog.tenant_llm_id = env["model_id"]
+        writer.commit()
+    response = env["client"].post(f"{env['base']}/api/v1/chatbots/{dialog_id}/completions", headers=env["headers"], json={"stream": stream, "question": "not sent"}, timeout=30)
+    assert response.status_code == 200, response.text
+    if not stream:
+        assert response.json()["code"] == 0 and isinstance(response.json()["data"], str)
+    events = sse_events(response.text if stream else response.json()["data"])
+    assert len(events) == (2 if stream else 1)
+    if stream:
+        assert events[-1]["data"] is True and events[-1]["code"] == 0
+    payload = events[0]["data"]
+    assert events[0]["code"] == 0 and payload["answer"] == expected and payload["session_id"]
+    assert payload["id"] is None and payload["audio_binary"] is None and payload["reference"] == {}
+    with Session(env["engine"]) as writer:
+        sync = list(conversation_service.iframe_completion(writer, dialog_id, "ignored", stream=stream, tenant_id=actor))
+        writer.commit()
+    assert len(sync) == 2
+    direct = sse_events("".join(sync))
+    assert direct[1]["data"] is True
+    plain = direct[0]["data"]
+    assert plain["session_id"] != payload["session_id"] and plain["answer"] == expected
+    with Session(env["engine"]) as reader:
+        for identifier in (plain["session_id"], payload["session_id"]):
+            row = reader.get(API4Conversation, identifier)
+            assert row is not None and row.dialog_id == dialog_id and row.source == "dialog" and row.user_id == actor
+            assert [(msg["role"], msg["content"]) for msg in row.message] == [("assistant", expected)]
+    assert not env["wire"]
+
+
 @pytest.mark.parametrize("selection", ["default_id", "binding", "binding_stale_name", "id_field"])
 @pytest.mark.parametrize("stream", [False, True])
 def test_chatbot_http_resolves_server_model_and_commits_answer(chatbot_http: dict[str, Any], selection: str, stream: bool) -> None:
@@ -177,7 +216,13 @@ def test_chatbot_http_resolves_server_model_and_commits_answer(chatbot_http: dic
         events = sse_events(response.text)
         assert all(event["code"] == 0 for event in events), response.text
         finals = [event["data"] for event in events if isinstance(event.get("data"), dict) and event["data"].get("final")]
-        assert len(finals) == 1 and finals[0]["answer"].endswith("answer"), response.text
+        assert len(finals) == 1 and finals[0]["answer"] == "" and finals[0]["reference"]["chunks"] == [], response.text
+        deltas = [event["data"] for event in events if isinstance(event.get("data"), dict) and not event["data"].get("final")]
+        assert "".join(frame["answer"] for frame in deltas) == "answer" and all(frame["reference"] == {} for frame in deltas)
+        assert finals[0]["id"] and all(frame["id"] == finals[0]["id"] and frame["session_id"] == identifier for frame in deltas)
+        assert [event["data"] for event in events if event["data"] is True] == [True]
+        assert any(frame.get("start_to_think") for frame in deltas)
+        assert "reason" not in response.text and "prompt" not in response.text
         assert any(event.get("data", {}).get("end_to_think") for event in events if isinstance(event.get("data"), dict))
     else:
         assert response.json()["code"] == 0 and response.json()["data"]["answer"] == "answer", response.text
@@ -270,6 +315,9 @@ def test_sync_iframe_snapshot_commits_complete_turn_or_preserves_prior_json(chat
             assert count == 1
             if failure:
                 raise RuntimeError("controlled generation failure")
+            if streaming:
+                yield {"answer": "<think>private</think>ans"}
+                yield {"answer": "<think>private</think>answer"}
             yield {"answer": "answer", "reference": {}, "final": True}
 
         monkeypatch.setattr(conversation_service, "chat", generate)
@@ -282,9 +330,87 @@ def test_sync_iframe_snapshot_commits_complete_turn_or_preserves_prior_json(chat
             assert frames
             if failure:
                 assert json.loads(frames[0].removeprefix("data:"))["code"] == 500
+            elif stream:
+                events = [json.loads(frame.removeprefix("data:"))["data"] for frame in frames]
+                assert events[-1] is True and [event["answer"] for event in events[:-1]] == ["ans", "wer", ""]
+                assert "private" not in "".join(frames)
     with Session(env["engine"]) as reader:
         saved = reader.get(API4Conversation, identifier)
         assert saved is not None
         assert [message["role"] for message in saved.message] == (["assistant"] if failure else ["assistant", "user", "assistant"])
         assert saved.message[-1]["content"] == ("Hello" if failure else "answer")
         assert not env["wire"]
+
+
+def test_shared_chat_uses_selected_documents_and_keeps_citations_out_of_history(chatbot_http: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from common import settings
+
+    env = chatbot_http
+    kb = env["kb_ids"][0]
+    owner = env["owners"][0]
+    dialog_id = env["dialog_id"]
+    prompt = {"system": "Follow the local policy. {knowledge}", "parameters": [{"key": "knowledge"}], "empty_response": "No evidence.", "prologue": "Hello", "quote": True, "refine_multiturn": False}
+    with Session(env["engine"]) as writer:
+        writer.execute(sa.update(Dialog).where(Dialog.id == dialog_id).values(kb_ids=[kb], tenant_llm_id=env["model_id"], prompt_config=prompt))
+        writer.commit()
+    seen: list[list[str]] = []
+
+    async def recall(query: str, filter_exp: str, embedding: Any, tenants: list[str], *args: Any, **kwargs: Any) -> dict[str, Any]:
+        assert tenants == [owner] and kwargs["kb_ids"] == [kb]
+        ids = kwargs["doc_ids"]
+        seen.append(ids)
+        if ids == ["foreign"]:
+            return {"total": 0, "chunks": [], "doc_aggs": []}
+        assert ids == ["allowed"]
+        chunk = {"chunk_id": "citation", "doc_id": "allowed", "kb_id": kb, "docnm_kwd": "guide.md", "content_with_weight": "Evidence from the local guide.", "vector": [1, 0]}
+        return {"total": 1, "chunks": [chunk], "doc_aggs": [{"doc_id": "allowed", "doc_name": "guide.md"}]}
+
+    monkeypatch.setattr(settings.retriever, "retrieval", recall)
+    sid = start_session(env)
+    with Session(env["engine"]) as writer:
+        writer.execute(
+            sa.update(API4Conversation)
+            .where(API4Conversation.id == sid)
+            .values(
+                message=[
+                    {"role": "assistant", "content": "Hello"},
+                    {"role": "system", "content": "ignored system"},
+                    {"role": "user", "content": "old"},
+                    {"role": "assistant", "content": "prior [ID:42]##17$$<think>private</think>"},
+                ],
+                round=1,
+                reference=[{}],
+            )
+        )
+        writer.commit()
+
+    def complete(**extra: Any) -> list[dict[str, Any]]:
+        response = env["client"].post(
+            f"{env['base']}/api/v1/chatbots/{dialog_id}/completions",
+            headers=env["headers"],
+            json={"stream": True, "session_id": sid, "question": "where?", "internet": 0, "reasoning": 0, **extra},
+            timeout=30,
+        )
+        assert response.status_code == 200, response.text
+        events = sse_events(response.text)
+        assert events[-1]["data"] is True and all(e["code"] == 0 for e in events), response.text
+        assert "private" not in response.text and "local policy" not in response.text and '"vector":' not in response.text
+        return [e["data"] for e in events[:-1]]
+
+    quoted = complete(doc_ids="allowed, allowed", quote=True)
+    assert quoted[-1]["final"] and quoted[-1]["answer"] == "" and all(not item["reference"] for item in quoted[:-1])
+    assert quoted[-1]["reference"]["chunks"][0]["id"] == "citation"
+    assert "".join(d["answer"] for d in quoted) == "answer"
+    body = env["wire"][0]["messages"]
+    assert len(body) == 4 and "Evidence from the local guide." in body[0]["content"] and "local policy" in body[0]["content"]
+    assert [m["content"].strip() for m in body[1:]] == ["old", "prior", "where?"]
+    unquoted = complete(doc_ids="allowed")
+    assert unquoted[-1]["reference"]["chunks"] == []
+    empty = complete(doc_ids="foreign", quote=True)
+    assert [item["answer"] for item in empty] == ["No evidence.", ""] and empty[-1]["final"] and not empty[-1]["reference"]["chunks"]
+    assert seen == [["allowed"], ["allowed"], ["foreign"]] and len(env["wire"]) == 2
+    with Session(env["engine"]) as reader:
+        row = reader.get(API4Conversation, sid)
+        assert row and row.round == 4 and row.reference and row.message
+        assert row.message[-1]["content"] == "No evidence." and row.message[-1]["id"] == empty[-1]["id"]
+        assert len(row.reference) == 4 and row.reference[1] == quoted[-1]["reference"] and not row.reference[2]["chunks"] and not row.reference[3]["chunks"]

@@ -20,7 +20,7 @@ import "strings"
 
 // ModelType represents the type of model as a bitmask, matching Python's
 // ModelTypeBinary enum (common/constants.py).
-// Bit flags (LSB->MSB): 1=chat, 2=embedding, 4=speech2text, 8=image2text, 16=rerank, 32=tts, 64=ocr.
+// Bit flags (LSB->MSB): 1=chat, 2=embedding, 4=asr, 8=vision, 16=rerank, 32=tts, 64=ocr.
 // A model can belong to multiple types simultaneously.
 type ModelType int
 
@@ -50,15 +50,22 @@ func (mt ModelType) Has(target ModelType) bool {
 	return int(mt)&int(target) != 0
 }
 
-// String returns the string representation of the model type.
-// For a single-bit value returns the corresponding name.
-// For multi-bit values returns comma-separated names (e.g. "chat,embedding").
+// String preserves persisted capability names used by numeric bindings.
 func (mt ModelType) String() string {
-	return strings.Join(mt.HumanReadable(), ",")
+	return strings.Join(mt.StoredNames(), ",")
 }
 
-// HumanReadable returns the string names of all model types in this bitmask.
+// StoredNames returns the identifiers used by instance metadata and its editor.
+func (mt ModelType) StoredNames() []string {
+	return mt.names("speech2text", "image2text")
+}
+
+// HumanReadable returns provider catalog labels for the public inventory.
 func (mt ModelType) HumanReadable() []string {
+	return mt.names("asr", "vision")
+}
+
+func (mt ModelType) names(asr, vision string) []string {
 	if mt == 0 {
 		return nil
 	}
@@ -70,10 +77,10 @@ func (mt ModelType) HumanReadable() []string {
 		parts = append(parts, "embedding")
 	}
 	if mt.Has(ModelTypeSpeech2Text) {
-		parts = append(parts, "speech2text")
+		parts = append(parts, asr)
 	}
 	if mt.Has(ModelTypeImage2Text) {
-		parts = append(parts, "image2text")
+		parts = append(parts, vision)
 	}
 	if mt.Has(ModelTypeRerank) {
 		parts = append(parts, "rerank")

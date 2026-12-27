@@ -78,7 +78,7 @@ func TestVolcEngineRequestedDimensionWire(t *testing.T) {
 				fmt.Fprint(w, `{"data":{"embedding":[1,2]}}`)
 			}))
 			driver := NewVolcEngine(map[string]string{"default": srv.URL}, URLSuffix{Embedding: "embed"})
-			result, err := driver.Embed(stringPtr("owner/real-id"), []string{"a", "b"}, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: dimension})
+			result, err := driver.Embed(stringPtr("owner/real-id"), []string{"a", "b"}, &APIConfig{APIKey: stringPtr("key")}, &EmbeddingConfig{Dimension: dimension}, nil)
 			want := []EmbeddingData{{Index: 0, Embedding: []float64{1, 2}}, {Index: 1, Embedding: []float64{1, 2}}}
 			if err != nil || calls != 2 || !reflect.DeepEqual(result, want) {
 				t.Fatal(result, calls, err)

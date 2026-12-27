@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"unicode"
+
+	"multirag/internal/common"
 )
 
 const MaxMediaBytes = 20 * 1024 * 1024
@@ -23,24 +25,24 @@ type DriverFactory interface {
 // Media capabilities are optional. A catalog model type does not imply a working driver.
 // Streaming adapters invoke sender synchronously and return any sender error.
 type ASRDriver interface {
-	TranscribeAudio(*string, []byte, *APIConfig, *ASRConfig) (*ASRResponse, error)
+	TranscribeAudio(*string, []byte, *APIConfig, *ASRConfig, *common.ModelUsage) (*ASRResponse, error)
 }
 type ASRStreamDriver interface {
-	TranscribeAudioWithSender(*string, []byte, *APIConfig, *ASRConfig, func(*ASRResponse) error) error
+	TranscribeAudioWithSender(*string, []byte, *APIConfig, *ASRConfig, *common.ModelUsage, func(*ASRResponse) error) error
 }
 type TTSDriver interface {
-	AudioSpeech(*string, string, *APIConfig, *TTSConfig) (*TTSResponse, error)
+	AudioSpeech(*string, string, *APIConfig, *TTSConfig, *common.ModelUsage) (*TTSResponse, error)
 }
 type TTSStreamDriver interface {
-	AudioSpeechWithSender(*string, string, *APIConfig, *TTSConfig, func(*TTSResponse) error) error
+	AudioSpeechWithSender(*string, string, *APIConfig, *TTSConfig, *common.ModelUsage, func(*TTSResponse) error) error
 }
 type OCRDriver interface {
-	OCRFile(*string, []byte, *APIConfig, *OCRConfig) (*OCRResponse, error)
+	OCRFile(*string, []byte, *APIConfig, *OCRConfig, *common.ModelUsage) (*OCRResponse, error)
 }
 
 // OCRURLDriver forwards an image URL to the provider without fetching it locally.
 type OCRURLDriver interface {
-	OCRURL(*string, string, *APIConfig, *OCRConfig) (*OCRResponse, error)
+	OCRURL(*string, string, *APIConfig, *OCRConfig, *common.ModelUsage) (*OCRResponse, error)
 }
 
 func ValidateOCRURL(value string) error {
@@ -62,10 +64,11 @@ type TTSResponse struct {
 	Format string `json:"format"`
 }
 type ASRConfig struct {
-	Params   map[string]any `json:"params,omitempty"`
-	Language []string       `json:"language,omitempty"`
-	Prompt   string         `json:"prompt,omitempty"`
-	Format   string         `json:"format,omitempty"`
+	uploadFormat string
+	Params       map[string]any `json:"params,omitempty"`
+	Language     []string       `json:"language,omitempty"`
+	Prompt       string         `json:"prompt,omitempty"`
+	Format       string         `json:"format,omitempty"`
 }
 type TTSConfig struct {
 	Params map[string]any `json:"params,omitempty"`
@@ -142,13 +145,24 @@ func ValidateSpeechText(text string) error {
 	return nil
 }
 
+// NewChatASRConfig preserves the uploaded file extension when forwarding the
+// recording. Explicit provider and CLI format options retain their own limits.
+func NewChatASRConfig(format string) (*ASRConfig, error) {
+	switch format {
+	case "wav", "mp3", "m4a", "aac", "flac", "ogg", "webm", "opus", "wma":
+		return &ASRConfig{Format: format, uploadFormat: format}, nil
+	default:
+		return nil, fmt.Errorf("unsupported audio format")
+	}
+}
+
 func ValidateASRConfig(config *ASRConfig) error {
 	if config != nil {
 		if _, err := CloneMediaParams(config.Params); err != nil {
 			return err
 		}
 	}
-	if config != nil && config.Format != "" && config.Format != "wav" && config.Format != "mp3" {
+	if config != nil && config.Format != "" && config.Format != "wav" && config.Format != "mp3" && config.Format != config.uploadFormat {
 		return fmt.Errorf("ASR format must be wav or mp3")
 	}
 	return nil

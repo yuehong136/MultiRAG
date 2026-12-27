@@ -23,6 +23,11 @@ import (
 )
 
 func TestModelTypeCapabilityMatrix(t *testing.T) {
+	for _, names := range [][]string{{"asr", "vision"}, {"speech2text", "image2text"}, {"speech2text", "asr", "vision"}} {
+		if mask := entity.ModelTypeFromStrings(names); mask != 12 || mask.String() != "speech2text,image2text" || strings.Join(mask.HumanReadable(), ",") != "asr,vision" {
+			t.Fatal(names, "unexpected capability mask", int(mask), mask.String())
+		}
+	}
 	for _, raw := range []string{"chat", "vision", "image2text", "embedding", "rerank", "tts", "asr", "speech2text", "ocr", "", "invalid"} {
 		for _, typ := range []entity.ModelType{entity.ModelTypeChat, entity.ModelTypeImage2Text, entity.ModelTypeEmbedding, entity.ModelTypeRerank, entity.ModelTypeTTS, entity.ModelTypeSpeech2Text, entity.ModelTypeOCR} {
 			normalized := raw
@@ -137,7 +142,7 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 					}
 				}))
 				t.Cleanup(fixture.Close)
-				extra, _ := encodeProviderInstanceExtra("office", fixture.URL+"/instance/")
+				extra, _ := EncodeProviderInstanceExtra("office", fixture.URL+"/instance/")
 				if e := db.Create(&entity.TenantModelInstance{ID: instance, ProviderID: providerID, InstanceName: fmt.Sprint(i), APIKey: instance, Status: "active", Extra: extra}).Error; e != nil {
 					t.Fatal(e)
 				}
@@ -186,12 +191,12 @@ func TestHostedProviderBindingScratchPostgres(t *testing.T) {
 					if name == "" {
 						t.Fatal("missing catalog chat entry")
 					}
-					r, code, e := svc.ChatToModelWithMessages(providerName, fmt.Sprint(i), name, "batch-b-owner", []models.Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "q"}}, nil, nil)
+					r, code, e := svc.ChatToModelWithMessages(providerName, fmt.Sprint(i), name, "batch-b-owner", []models.Message{{Role: "system", Content: "rules"}, {Role: "user", Content: "q"}}, nil, nil, nil)
 					if e != nil || code != common.CodeSuccess || *r.Answer != "answer" {
 						t.Fatal(r, code, e)
 					}
 					done := 0
-					code, e = svc.ChatToModelStreamWithSender(providerName, fmt.Sprint(i), name, "batch-b-owner", []models.Message{{Role: "user", Content: "q"}}, nil, nil, func(a, r *string) error {
+					code, e = svc.ChatToModelStreamWithSender(providerName, fmt.Sprint(i), name, "batch-b-owner", []models.Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(a, r *string) error {
 						if a != nil && *a == "[DONE]" {
 							done++
 						}

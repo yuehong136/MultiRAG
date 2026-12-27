@@ -379,6 +379,46 @@
                     "max_tokens": 8192
                 },
                 {
+                    "llm_name": "qwen3-vl-plus",
+                    "max_tokens": 260096,
+                    "mdl_type": [
+                        "image2text"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "qwen-tts-flash",
+                    "max_tokens": 8192,
+                    "mdl_type": [
+                        "tts"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "qwen-asr-flash",
+                    "max_tokens": 8192,
+                    "mdl_type": [
+                        "speech2text"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "fun-asr",
+                    "max_tokens": 8192,
+                    "mdl_type": [
+                        "speech2text"
+                    ],
+                    "is_tools": false
+                },
+                {
+                    "llm_name": "fun-asr-flash-2026-06-15",
+                    "max_tokens": 8192,
+                    "mdl_type": [
+                        "speech2text"
+                    ],
+                    "is_tools": false
+                },
+                {
                     "llm_name": "qwen-mt-flash",
                     "max_tokens": 8192,
                     "is_tools": false,
@@ -1540,7 +1580,7 @@
                 {
                     "llm_name": "kimi-k3",
                     "tags": "LLM,CHAT,1M,IMAGE2TEXT",
-                    "max_tokens": 1000000,
+                    "max_tokens": 1048576,
                     "mdl_type": "chat",
                     "is_tools": true
                 },
@@ -1967,7 +2007,7 @@
         {
             "name": "Bedrock",
             "logo": "",
-            "tags": "LLM,TEXT EMBEDDING",
+            "tags": "LLM,TEXT EMBEDDING,TEXT RE-RANK,IMAGE2TEXT",
             "status": "1",
             "llm": []
         },
@@ -3794,7 +3834,14 @@
             "logo": "",
             "tags": "OCR",
             "status": "1",
-            "llm": []
+            "llm": [
+                {
+                    "llm_name": "MinerU-model",
+                    "tags": "OCR",
+                    "max_tokens": 8192,
+                    "mdl_type": "ocr"
+                }
+            ]
         },
         {
             "name": "PaddleOCR",
@@ -3846,7 +3893,14 @@
             "logo": "",
             "tags": "OCR",
             "status": "1",
-            "llm": []
+            "llm": [
+                {
+                    "llm_name": "OpenDataLoader-model",
+                    "tags": "OCR",
+                    "max_tokens": 8192,
+                    "mdl_type": "ocr"
+                }
+            ]
         },
         {
             "name": "SoMark",
@@ -3855,7 +3909,14 @@
             "url": "https://somark.cn/api/v1",
             "status": "1",
             "rank": "930",
-            "llm": []
+            "llm": [
+                {
+                    "llm_name": "SoMark-model",
+                    "tags": "OCR",
+                    "max_tokens": 8192,
+                    "mdl_type": "ocr"
+                }
+            ]
         },
         {
             "name": "n1n",
@@ -3916,6 +3977,14 @@
                     "is_tools": true
                 }
             ]
+        },
+        {
+            "name": "FunASR",
+            "url": "http://localhost:8000/v1",
+            "logo": "",
+            "tags": "SPEECH2TEXT",
+            "status": "1",
+            "llm": []
         },
         {
             "name": "RAGcon",

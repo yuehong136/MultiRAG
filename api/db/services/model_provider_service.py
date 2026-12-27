@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import os
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -101,6 +100,10 @@ def supported_capabilities(provider_name: str) -> set[str]:
         from core.llm.new_api import CAPABILITIES
 
         capabilities.update(CAPABILITIES)
+    if provider_name == "FunASR":
+        capabilities.add("speech2text")
+    if provider_name == "RAGcon":
+        capabilities.update({"chat", "image2text", "embedding", "rerank", "speech2text", "tts"})
     if provider_name in {"MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"}:
         capabilities.add("ocr")
     return capabilities
@@ -166,15 +169,16 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
 
 
 def instance_projection(instance: TenantModelInstance, provider: TenantModelProvider) -> dict[str, Any]:
+    label = catalog_label(provider.provider_name)
     return {
         "id": instance.id,
         "provider_id": provider.id,
         "provider_name": provider.provider_name,
         "instance_name": instance.instance_name,
         "has_api_key": bool(instance.api_key),
-        "supports_balance": supports_balance(provider.provider_name),
+        "supports_balance": supports_balance(label),
         "base_url": instance.base_url,
-        "region": provider_transport(provider.provider_name, instance.api_key, instance.base_url, instance.region, stored=True)[2] if instance.api_key or instance.base_url or instance.region else "",
+        "region": provider_transport(label, instance.api_key, instance.base_url, instance.region, stored=True)[2] if instance.api_key or instance.base_url or instance.region else "",
         "status": instance.status,
     }
 
@@ -205,7 +209,7 @@ async def lock_owner(db: AsyncSession, tenant_id: str) -> Tenant:
     return owner
 
 
-def _catalog_selector(selector: str) -> str:
+def catalog_label(selector: str) -> str:
     """Keep the factory's spelling when a catalog label has a unique match."""
     selector = selector.strip()
     matches = {item["name"] for item in public_factories() if item["name"].lower() == selector.lower()}
@@ -230,7 +234,7 @@ async def _find_provider(db: AsyncSession, tenant_id: str, selector: str) -> Ten
 async def catalog_provider_name(db: AsyncSession, tenant_id: str, selector: str) -> str:
     """A public factory can be browsed before it has a tenant registration."""
     provider = await _find_provider(db, tenant_id, selector)
-    return provider.provider_name if provider is not None else _catalog_selector(selector)
+    return catalog_label(provider.provider_name if provider is not None else selector)
 
 
 async def provider_for_owner(db: AsyncSession, tenant_id: str, name: str) -> TenantModelProvider:
@@ -256,7 +260,7 @@ async def instance_for_owner(db: AsyncSession, tenant_id: str, provider_name: st
 
 async def add_provider(db: AsyncSession, tenant_id: str, name: str) -> dict[str, Any]:
     await lock_owner(db, tenant_id)
-    name = _catalog_selector(name)
+    name = catalog_label(name)
     if name not in {item["name"] for item in public_factories()}:
         raise LookupError("Provider not found")
     catalog(name)
@@ -265,7 +269,7 @@ async def add_provider(db: AsyncSession, tenant_id: str, name: str) -> dict[str,
         raise ModelConflict("Ambiguous provider name")
     if existing:
         provider = existing[0]
-        return {"id": provider.id, "name": provider.provider_name, "status": provider.status}
+        return {"id": provider.id, "name": name, "status": provider.status}
     provider = TenantModelProvider(id=uuid4().hex, tenant_id=tenant_id, provider_name=name, status="active")
     db.add(provider)
     await db.flush()
@@ -274,6 +278,8 @@ async def add_provider(db: AsyncSession, tenant_id: str, name: str) -> dict[str,
 
 def validate_video_model(provider: str, name: str, capabilities: Sequence[str]) -> None:
     """Only the supported video IDs have job adapters. Never probe or route them as chat."""
+    if provider == "FunASR" and list(capabilities) != ["speech2text"]:
+        raise ValueError("FunASR only supports speech transcription")
     if provider == "New API":
         from core.llm.new_api import CAPABILITIES, wire_name
 
@@ -293,7 +299,7 @@ def validate_video_model(provider: str, name: str, capabilities: Sequence[str]) 
 
 
 async def add_model(
-    db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool = False
+    db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool | None = None
 ) -> dict[str, Any]:
     await lock_owner(db, tenant_id)
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
@@ -306,14 +312,16 @@ async def add_model(
     return model_projection(model, instance, provider)
 
 
-def registered_model(provider: TenantModelProvider, instance: TenantModelInstance, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool = False) -> TenantModel:
+def registered_model(
+    provider: TenantModelProvider, instance: TenantModelInstance, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool | None = None
+) -> TenantModel:
     return TenantModel(
         provider_id=provider.id,
         instance_id=instance.id,
         model_name=registration.model_name,
         model_type=sum(MODEL_TYPE_BITS[capability] for capability in registration.model_types),
         status="active",
-        extra={**(extra or {}), **({"verify": "success"} if verified else {}), "max_tokens": registration.max_tokens, "is_tools": registration.is_tools},
+        extra={**(extra or {}), **({"verify": "success" if verified else "fail"} if verified is not None else {}), "max_tokens": registration.max_tokens, "is_tools": registration.is_tools},
     )
 
 
@@ -328,8 +336,9 @@ async def update_instance_models(db: AsyncSession, tenant_id: str, provider_name
     missing = set(request.model_name) - registered.keys()
     declarations = {}
     if missing:
-        region = provider_transport(provider.provider_name, instance.api_key, instance.base_url, instance.region, stored=True)[2]
-        declarations = {model.model_name: model for model in catalog(provider.provider_name, region) if model.model_name in missing}
+        label = catalog_label(provider.provider_name)
+        region = provider_transport(label, instance.api_key, instance.base_url, instance.region, stored=True)[2]
+        declarations = {model.model_name: model for model in catalog(label, region) if model.model_name in missing}
         if missing - declarations.keys():
             raise LookupError("Model not found")
 
@@ -358,7 +367,7 @@ async def update_instance_models(db: AsyncSession, tenant_id: str, provider_name
 def validate_key(provider_name: str, api_key: str) -> None:
     # Local servers and parser adapters may carry empty credentials. All other
     # structured provider envelopes are retained verbatim, without key echo.
-    optional = {"Ollama", "VLLM", "LocalAI", "LM-Studio", "Xinference", "ModelScope", "Builtin", "MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"}
+    optional = {"FunASR", "Ollama", "VLLM", "LocalAI", "LM-Studio", "Xinference", "ModelScope", "Builtin", "MinerU", "PaddleOCR", "OpenDataLoader", "SoMark"}
     if not api_key.strip() and provider_name not in optional:
         raise ValueError("API key is required for this provider")
     if api_key and api_key != api_key.strip():
@@ -390,7 +399,7 @@ def candidate_models(provider_name: str, request: ConnectionCandidate) -> list[M
     # Explicit selections and connection tests must always have a probe target.
     if not models and not (isinstance(request, InstanceInput) and request.model_ids is None):
         raise ValueError("Select a catalog model or supply a custom model for verification")
-    # Validate the entire candidate before a probe of its first model can incur a charge.
+    # Validate the entire candidate before any selected model can incur a charge.
     for model in models:
         validate_video_model(provider_name, model.model_name, model.model_types)
     return models
@@ -412,7 +421,7 @@ async def verify_candidate(db: AsyncSession, tenant_id: str, provider_name: str,
     if db.new or db.dirty or db.deleted:
         raise ValueError("Connection verification requires a clean transaction")
     provider = await _find_provider(db, tenant_id, provider_name)
-    name = provider.provider_name if provider is not None else provider_name
+    name = catalog_label(provider.provider_name if provider is not None else provider_name)
     return await _verify_registration(db, tenant_id, provider, name, request, candidate_models(name, request))
 
 
@@ -424,18 +433,22 @@ async def _verify_registration(
     request: ConnectionCandidate,
     models: list[ModelRegistration],
 ) -> dict[str, Any]:
-    from api.db.services.provider_verification import verify_model
+    from api.db.services.provider_verification import verify_models
 
-    probe = models[0]
-    if request.model_ids is None and request.custom_model is None and not request.custom_models and not (isinstance(request, InstanceInput) and request.model_info):
-        target = regional_provider(provider_name, request.region)
-        factory = next(item for item in settings.FACTORY_LLM_INFOS if item["name"] == target)
-        preferred = factory.get("default_probe_model")
-        if preferred is not None:
-            selected = next((model for model in models if model.model_name == preferred), None)
-            if selected is None:
+    # An implicit catalog may contain many costly models. Keep the configured
+    # single-model probe unless the caller explicitly selected a set.
+    selected = models
+    if request.model_ids is None and not (isinstance(request, InstanceInput) and request.model_info):
+        custom = [request.custom_model] if request.custom_model is not None else request.custom_models
+        if custom:
+            selected = custom
+        else:
+            target = regional_provider(provider_name, request.region)
+            factory = next(item for item in settings.FACTORY_LLM_INFOS if item["name"] == target)
+            preferred = factory.get("default_probe_model")
+            selected = models[:1] if preferred is None else [model for model in models if model.model_name == preferred]
+            if not selected:
                 raise ValueError("Default verification model is not in the provider catalog")
-            probe = selected
     owner = await db.get(Tenant, tenant_id)
     if owner is None or owner.status != "1":
         raise LookupError("Tenant not found")
@@ -447,7 +460,13 @@ async def _verify_registration(
     # external I/O; creation rechecks owner/status/uniqueness under its write lock.
     await db.rollback()
     key, base, _region = provider_transport(provider_name, request.api_key, request.base_url, request.region)
-    return await verify_model(provider_name, key, base, probe)
+    return await verify_models(provider_name, key, base, selected)
+
+
+def _verification_statuses(verification: dict[str, Any]) -> dict[str, bool]:
+    if not verification:
+        return {}
+    return {row["model_name"]: row["verified"] for row in verification.get("results", [verification]) if row.get("attempted", True)}
 
 
 async def instance_balance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str) -> dict[str, Any]:
@@ -637,10 +656,8 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     selector = provider_name
     existing = await _find_provider(db, tenant_id, selector)
     existing_id = existing.id if existing is not None else None
-    if existing is not None:
-        provider_name = existing.provider_name
-    else:
-        provider_name = _catalog_selector(provider_name)
+    stored_name = existing.provider_name if existing is not None else None
+    provider_name = catalog_label(stored_name if stored_name is not None else selector)
     draft = request.model_fields_set == {"instance_name"}
     if draft and provider_name not in {item["name"] for item in public_factories()}:
         raise LookupError("Provider not found")
@@ -656,7 +673,7 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     provider = await _find_provider(db, tenant_id, selector)
     if existing_id is not None and (provider is None or provider.id != existing_id):
         raise ModelConflict("Provider changed during verification")
-    if provider is not None and provider.provider_name != provider_name:
+    if provider is not None and provider.provider_name != (stored_name if stored_name is not None else provider_name):
         raise ModelConflict("Provider changed during verification")
     if provider is None:
         if await db.scalar(select(TenantModelProvider.id).where(TenantModelProvider.tenant_id == tenant_id, func.lower(TenantModelProvider.provider_name) == provider_name.lower())):
@@ -678,21 +695,22 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     )
     db.add(instance)
     await db.flush()
+    verified = _verification_statuses(verification)
     extras = {item.model_name: dict(item.extra) for item in request.model_info or []}
     for model in models:
-        await add_model(
-            db, tenant_id, provider.id, instance.id, model, extra=extras.get(model.model_name), verified=verification.get("verified") is True and verification.get("model_name") == model.model_name
-        )
+        await add_model(db, tenant_id, provider.id, instance.id, model, extra=extras.get(model.model_name), verified=verified.get(model.model_name))
     return instance_projection(instance, provider)
 
 
-async def _replace_model_inventory(db: AsyncSession, tenant_id: str, provider: TenantModelProvider, instance: TenantModelInstance, entries: list[InstanceModelInput], verified: str | None) -> None:
+async def _replace_model_inventory(
+    db: AsyncSession, tenant_id: str, provider: TenantModelProvider, instance: TenantModelInstance, entries: list[InstanceModelInput], verified: dict[str, bool]
+) -> None:
     rows = await db.scalars(select(TenantModel).where(TenantModel.provider_id == provider.id, TenantModel.instance_id == instance.id).order_by(TenantModel.id).with_for_update())
     existing = {model.model_name: model for model in rows}
     for entry in entries:
         model = existing.pop(entry.model_name, None)
         if model is None:
-            await add_model(db, tenant_id, provider.id, instance.id, entry.registration(), extra=dict(entry.extra), verified=entry.model_name == verified)
+            await add_model(db, tenant_id, provider.id, instance.id, entry.registration(), extra=dict(entry.extra), verified=verified.get(entry.model_name))
             continue
         mask = sum(MODEL_TYPE_BITS[kind] for kind in entry.model_type)
         if model.model_type & ~mask:
@@ -701,20 +719,20 @@ async def _replace_model_inventory(db: AsyncSession, tenant_id: str, provider: T
             model.model_type = mask
             model.extra = {**model.extra, "verify": "unknown"}
         model.extra = {**model.extra, **entry.extra, "max_tokens": entry.max_tokens}
-        if entry.model_name == verified:
-            model.extra = {**model.extra, "verify": "success"}
+        if entry.model_name in verified:
+            model.extra = {**model.extra, "verify": "success" if verified[entry.model_name] else "fail"}
     await delete_models(db, [(model, instance, provider) for model in existing.values()])
 
 
 async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, request: InstancePatch) -> dict[str, Any]:
-    verified = None
+    verified: dict[str, bool] = {}
     snapshot = None
     if request.model_info:
         provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
         for item in request.model_info:
             validate_video_model(provider.provider_name, item.model_name, item.model_type)
         if request.verify:
-            from api.db.services.provider_verification import verify_model
+            from api.db.services.provider_verification import verify_models
 
             if request.clear_api_key or (request.base_url is not None and request.base_url != instance.base_url and not request.api_key and instance.api_key):
                 raise ValueError("Supply credentials to verify a changed endpoint")
@@ -727,14 +745,14 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
                 request.region if request.region is not None else instance.region,
                 stored=not bool(request.api_key),
             )
-            probe = request.model_info[0].registration()
+            probes = [item.registration() for item in request.model_info]
             if db.new or db.dirty or db.deleted:
                 raise ValueError("Connection verification requires a clean transaction")
             await db.rollback()
-            result = await verify_model(name, key, base, probe)
-            if result.get("verified") is not True or result.get("model_name") != probe.model_name:
+            result = await verify_models(name, key, base, probes)
+            verified = _verification_statuses(result)
+            if not any(verified.get(model.model_name) for model in probes):
                 raise ValueError("Model verification failed")
-            verified = probe.model_name
     await lock_owner(db, tenant_id)
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
     if snapshot is not None and snapshot != (provider.id, instance.id, instance.api_key, instance.base_url, instance.region, instance.status, provider.status):
@@ -804,6 +822,60 @@ async def inventory_owner_name(db: AsyncSession, user_id: str, owner_id: str) ->
     return owner[0] or ""
 
 
+def _catalog_mask(provider: str, region: str, name: str) -> int:
+    # Match the historical provider spelling without guessing between two
+    # factories or between models whose identifiers differ only by case.
+    labels = [item["name"] for item in public_factories() if item["name"].casefold() == provider.strip().casefold()]
+    if len(labels) != 1:
+        return 0
+    try:
+        label = regional_provider(labels[0], region)
+    except ValueError:
+        return 0
+    factories = [item for item in settings.FACTORY_LLM_INFOS if item["name"] == label]
+    if len(factories) != 1:
+        return 0
+    entries = [item for item in factories[0].get("llm", []) if item["llm_name"].casefold() == name.casefold()]
+    if len(entries) != 1 or entries[0]["llm_name"] != name:
+        return 0
+    try:
+        registration, _ = _catalog_entries({"llm": entries})[0]
+    except ValueError:
+        # A partial or invalid declaration is not a safe migration.
+        return 0
+    return sum(MODEL_TYPE_BITS[kind] for kind in registration.model_types)
+
+
+async def repair_missing_model_types(db: AsyncSession, tenant_id: str, *, instance_id: str | None = None, model_id: str | None = None) -> bool:
+    """Repair historical zero masks using only the owning instance's local catalog."""
+    query = (
+        select(TenantModel, TenantModelProvider.provider_name, TenantModelInstance.region)
+        .join(TenantModelInstance, (TenantModel.instance_id == TenantModelInstance.id) & (TenantModel.provider_id == TenantModelInstance.provider_id))
+        .join(TenantModelProvider, TenantModel.provider_id == TenantModelProvider.id)
+        .where(TenantModelProvider.tenant_id == tenant_id, TenantModel.model_type == 0)
+        .order_by(TenantModel.provider_id, TenantModel.instance_id, TenantModel.id)
+        .with_for_update(of=TenantModel)
+    )
+    if instance_id is not None:
+        query = query.where(TenantModel.instance_id == instance_id)
+    if model_id is not None:
+        query = query.where(TenantModel.id == model_id)
+    # Row locks recheck the zero predicate after concurrent explicit edits.
+    # Do not guess by model name alone or import a different region's mask.
+    repaired = False
+    catalog_masks: dict[tuple[str, str, str], int] = {}
+    for model, provider, region in await db.execute(query):
+        key = (provider, region, model.model_name)
+        if key not in catalog_masks:
+            catalog_masks[key] = _catalog_mask(*key)
+        if catalog_masks[key]:
+            model.model_type = catalog_masks[key]
+            repaired = True
+    if repaired:
+        await db.flush()
+    return repaired
+
+
 async def models_for_owner(db: AsyncSession, tenant_id: str) -> list[ModelRecord]:
     query = model_records().where(TenantModelProvider.tenant_id == tenant_id)
     rows = [(row[0], row[1], row[2]) for row in (await db.execute(query)).all()]
@@ -871,10 +943,27 @@ async def _default_selection_instance(db: AsyncSession, tenant_id: str, model_pr
     return provider, active[0]
 
 
+def _builtin_embedding(owner: Tenant) -> dict[str, Any] | None:
+    name = settings.builtin_embedding_name()
+    if not name or len(name + "@Builtin") > 128 or not name.isprintable() or owner.status != StatusEnum.VALID.value:
+        return None
+    if not settings.builtin_embedding_endpoint(settings.EMBEDDING_CFG.get("base_url")):
+        return None
+    return {"model_type": "embedding", "model_id": "", "model_provider": "Builtin", "model_instance": "default", "model_name": name, "enable": True}
+
+
 async def set_default(db: AsyncSession, tenant_id: str, model_type: str, model_id: str, *, model_provider: str = "", model_instance: str = "", model_name: str = "") -> None:
     owner = await lock_owner(db, tenant_id)
     model_type = canonical_model_type(model_type)
     field = DEFAULT_MODEL_FIELDS[model_type]
+    if not model_id and model_provider == "Builtin":
+        builtin = _builtin_embedding(owner)
+        if not builtin or model_type != "embedding" or model_instance != "default" or model_name != builtin["model_name"]:
+            raise LookupError("Builtin model unavailable")
+        owner.embd_id = model_name + "@Builtin"
+        owner.tenant_embd_id = None
+        await db.flush()
+        return
     if model_id or model_name:
         query = model_records().where(TenantModelProvider.tenant_id == tenant_id)
         if model_id:
@@ -893,6 +982,9 @@ async def set_default(db: AsyncSession, tenant_id: str, model_type: str, model_i
         if row is None:
             raise LookupError("Model not found")
         model_id = row[0].id
+        if row[0].model_type == 0:
+            await repair_missing_model_types(db, tenant_id, model_id=model_id)
+            await db.refresh(row[0], attribute_names=["model_type"])
         try:
             model_config(*row, capability=model_type)
         except LookupError as exc:
@@ -902,13 +994,12 @@ async def set_default(db: AsyncSession, tenant_id: str, model_type: str, model_i
     await db.flush()
 
 
-async def defaults_for_owner(db: AsyncSession, tenant_id: str) -> dict[str, Any]:
-    from api.db.services.tenant_llm_service import TenantLLMService
-
+async def defaults_for_owner(db: AsyncSession, tenant_id: str, *, include_builtin: bool = False) -> dict[str, Any]:
     owner = await db.get(Tenant, tenant_id)
     if owner is None:
         raise LookupError("Tenant not found")
     rows = {model.id: (model, instance, provider) for model, instance, provider in await models_for_owner(db, tenant_id)}
+    builtin = _builtin_embedding(owner)
     models = []
     for capability, field in DEFAULT_MODEL_FIELDS.items():
         identifier = getattr(owner, "tenant_" + field)
@@ -925,20 +1016,12 @@ async def defaults_for_owner(db: AsyncSession, tenant_id: str) -> dict[str, Any]
                     "enable": capability in model.model_types and model_projection(*row)["effective_status"] == "active",
                 }
             )
-        elif identifier is None and capability == "embedding" and "tei-" in os.getenv("COMPOSE_PROFILES", ""):
-            name, provider_name = TenantLLMService.split_model_name_and_factory(getattr(owner, field) or "")
-            if name and name == os.getenv("TEI_MODEL", "") and provider_name in {None, "Builtin"}:
-                models.append(
-                    {
-                        "model_type": capability,
-                        "model_id": "",
-                        "model_provider": "Builtin",
-                        "model_instance": "default",
-                        "model_name": name,
-                        "enable": True,
-                    }
-                )
-    return {"models": models}
+        elif identifier is None and capability == "embedding" and builtin and settings.builtin_embedding_name(getattr(owner, field) or ""):
+            models.append(builtin)
+    result = {"models": models}
+    if include_builtin:
+        result["builtin_models"] = [builtin] if builtin else []
+    return result
 
 
 async def resolve_config(db: AsyncSession, tenant_id: str, model_id: str, model_type: str) -> dict[str, Any]:

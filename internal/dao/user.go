@@ -103,7 +103,11 @@ func (dao *UserDAO) Update(user *entity.User) error {
 // UpdateAccessToken update user's access token
 func (dao *UserDAO) UpdateAccessToken(user *entity.User, token string) error {
 	// A logout that began before a new login cannot revoke that later session.
-	return DB.Model(user).Where(map[string]any{"access_token": user.AccessToken}).Update("access_token", token).Error
+	// Keep GORM's update destination separate from the marker in WHERE.
+	// Mutating the loaded user would also change the pointed-to value before
+	// binding it, leaving the current session active even on a successful SQL call.
+	return DB.Model(&entity.User{}).Where("id = ?", user.ID).
+		Where(map[string]any{"access_token": user.AccessToken}).Update("access_token", token).Error
 }
 
 // UserListFilter is the validated administrator query. Status refers to

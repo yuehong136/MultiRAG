@@ -351,16 +351,24 @@ def test_saved_empty_and_explicit_model_resolution_without_config_mutation(rest_
 
     ctx = rest_chat_contract
     selected: list[str] = []
+    received: list[tuple[str, str, float, str]] = []
 
     class SelectedChat:
         def __init__(self, key: str, model: str, **kwargs: Any) -> None:
             assert key == "controlled"
+            self.model = model
             selected.append(model)
 
-        async def async_chat(self, *args: Any, **kwargs: Any) -> tuple[str, int]:
+        def record_branch(self, history: list[dict[str, Any]], gen_conf: dict[str, Any]) -> None:
+            if len(history) == 3:
+                received.append((self.model, history[1]["content"], gen_conf["temperature"], gen_conf["thinking"]))
+
+        async def async_chat(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
+            self.record_branch(history, gen_conf)
             return "selected", 0
 
-        async def async_chat_streamly(self, *args: Any, **kwargs: Any) -> Any:
+        async def async_chat_streamly(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> Any:
+            self.record_branch(history, gen_conf)
             yield "selected"
             yield 0
 
@@ -394,6 +402,27 @@ def test_saved_empty_and_explicit_model_resolution_without_config_mutation(rest_
         assert selected[-1] == expected
         assert ctx.read_chat(chat["id"]) == saved
     before = ctx.snapshot()
+    for model, temperature, thinking in (("saved", 0, False), ("override", 0.6, True), ("saved", 0, False)):
+        response = ctx.request(
+            "POST",
+            "/chat/completions",
+            json={
+                "chat_id": chat["id"],
+                "llm_id": ids[model],
+                "store_history_messages": False,
+                "pass_all_history_messages": True,
+                "stream": stream,
+                "temperature": temperature,
+                "thinking": thinking,
+                "messages": [{"role": "user", "content": "First"}, {"role": "assistant", "content": model}, {"role": "user", "content": "Next"}],
+            },
+        )
+        if stream:
+            assert sse_frames(response)[-1]["data"] is True, response.text
+        else:
+            assert response.json()["code"] == 0, response.text
+        assert ctx.snapshot() == before
+    assert received == [("saved", "saved", 0, "disabled"), ("override", "override", 0.6, "enabled"), ("saved", "saved", 0, "disabled")]
     calls = len(selected)
     denied = ctx.request("POST", "/chat/completions", json={"chat_id": chat["id"], "question": "deny", "llm_id": f"unknown@{ctx.factory}", "stream": stream})
     assert denied.json()["code"] != 0 and len(selected) == calls
@@ -615,3 +644,182 @@ def test_weighted_reference_survives_committed_session_and_reopen(rest_chat_cont
     assert chunk["content"] == "weighted text" and chunk["positions"] == [[0, 2]]
     assert chunk["similarity"] is None and chunk["vector_similarity"] is None and chunk["term_similarity"] == 0.25
     assert np.isnan(source["similarity"]) and np.isinf(source["vector_similarity"])
+
+
+@pytest.mark.parametrize(("stream", "legacy"), [(True, True), (True, False), (False, False)])
+def test_final_completion_replaces_partial_citations_and_commits_decorated_answer(rest_chat_contract: RestChatContract, monkeypatch: pytest.MonkeyPatch, stream: bool, legacy: bool) -> None:
+    import sys
+
+    ctx = rest_chat_contract
+    chat = ctx.create_chat(credential="jwt", prompt_config={"system": "Internal instructions", "parameters": []})
+    final = {
+        "answer": "Marigold ##0$$",
+        "reference": {
+            "chunks": [{"chunk_id": "source", "content_with_weight": "Marigold is a model.", "doc_id": "doc", "docnm_kwd": "paper.pdf"}],
+            "doc_aggs": [{"doc_id": "doc", "doc_name": "paper.pdf", "count": 1}],
+            "total": 1,
+        },
+        "prompt": "\n\n### Query:\nDescribe Marigold",
+        "audio_binary": "6162",
+        "created_at": 1781234567.0,
+        "final": True,
+    }
+
+    async def controlled_chat(*args: Any, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        if stream:
+            yield {"answer": "Marigold", "reference": {"chunks": [], "doc_aggs": []}, "final": False}
+        yield final
+
+    monkeypatch.setattr(sys.modules["api.apps.restful_apis.chat"], "async_chat", controlled_chat)
+    response = ctx.request("POST", "/chat/completions", credential="jwt", json={"chat_id": chat["id"], "question": "Describe Marigold", "stream": stream, "legacy": legacy})
+    assert response.status_code == 200
+    if stream:
+        frames = sse_frames(response)
+        assert len(frames) == 3 and frames[-1]["data"] is True
+        assert frames[0]["data"]["answer"] == "Marigold" and not frames[0]["data"]["reference"]["chunks"]
+        result = frames[-2]
+    else:
+        result = response.json()
+    assert isinstance(result, dict) and result["code"] == 0
+    data = result["data"]
+    assert all(data[key] == final[key] for key in ("answer", "final", "prompt", "audio_binary", "created_at"))
+    assert data["chat_id"] == chat["id"] and data["id"] and data["session_id"]
+    reference = data["reference"]
+    assert reference["chunks"][0]["content"] == "Marigold is a model."
+    assert reference["doc_aggs"] == final["reference"]["doc_aggs"] and reference["total"] == 1
+    saved = ctx.read_session(data["session_id"])
+    assert saved and saved["reference"][-1] == reference
+    assert saved["message"][-1]["content"] == final["answer"] and saved["message"][-1]["id"] == data["id"]
+    assert "prompt" not in saved["message"][-1] and "audio_binary" not in saved["message"][-1]
+    reopened = ctx.request("GET", f"/chats/{chat['id']}/sessions/{data['session_id']}", credential="jwt").json()
+    assert reopened["code"] == 0 and reopened["data"]["reference"][-1] == saved["reference"][-1]
+    assert reopened["data"]["messages"][-1]["content"] == final["answer"]
+
+
+@pytest.mark.parametrize("credential", ["jwt", "api_key"])
+def test_comparison_is_request_local_and_never_writes_session_history(rest_chat_contract: RestChatContract, credential: str) -> None:
+    ctx = rest_chat_contract
+    chat = ctx.create_chat(credential=credential, llm_setting={"temperature": 0.55}, prompt_config={"system": "Compare", "parameters": [], "refine_multiturn": False})
+    original = ctx.request("POST", f"/chats/{chat['id']}/sessions", credential=credential, json={}).json()["data"]
+    before = ctx.snapshot()
+    messages = [
+        {"role": "user", "content": "First question"},
+        {"role": "assistant", "content": "Only my reply"},
+        {"role": "user", "content": "Follow-up", "id": uuid4().hex},
+    ]
+    other = "api_key" if credential == "jwt" else "jwt"
+    request = {
+        "chat_id": chat["id"],
+        "messages": messages,
+        "llm_id": ctx.model_id("chat", credential=credential),
+        "pass_all_history_messages": True,
+        "store_history_messages": False,
+        "thinking": False,
+        "reasoning": 0,
+        "internet": False,
+        "temperature": 0,
+        "stream": False,
+    }
+    for update in ({"session_id": original["id"]}, {"conversation_id": original["id"]}, {"store_history_messages": 0}, {"pass_all_history_messages": False}):
+        response = ctx.request("POST", "/chat/completions", credential=credential, json={**request, **update})
+        assert response.status_code == 422, response.text
+    assert ctx.request("POST", "/chat/completions", credential=other, json=request).json()["code"] != 0
+    for update in ({"llm_id": ctx.model_id("chat", credential=other)}, {"files": [{"id": uuid4().hex}]}):
+        assert ctx.request("POST", "/chat/completions", credential=credential, json={**request, **update}).json()["code"] != 0
+    assert ctx.provider["calls"] == [] and ctx.snapshot() == before
+    for stream in (True, False):
+        response = ctx.request("POST", "/chat/completions", credential=credential, json={**request, "stream": stream})
+        if stream:
+            frames = sse_frames(response)
+            assert frames[-1]["data"] is True, frames
+            assert all(not frame["data"]["session_id"] for frame in frames[:-1])
+            answer = frames[-2]["data"]
+        else:
+            assert response.json()["code"] == 0, response.text
+            answer = response.json()["data"]
+        assert not answer["session_id"] and answer["chat_id"] == chat["id"] and answer["id"] == messages[-1]["id"]
+        assert ctx.snapshot() == before
+        call = ctx.provider["calls"][-1]
+        assert call["gen_conf"]["temperature"] == 0 and call["gen_conf"]["thinking"] == "disabled"
+        assert "store_history_messages" not in call["gen_conf"]
+        assert [msg["content"] for msg in call["history"]] == [msg["content"] for msg in messages]
+    ctx.provider["failure"] = True
+    failed = ctx.request("POST", "/chat/completions", credential=credential, json=request)
+    assert failed.json()["code"] != 0 and ctx.snapshot() == before
+
+
+@pytest.mark.parametrize("credential", ["jwt", "api_key"])
+def test_empty_search_returns_one_answer_across_completion_protocols(rest_chat_contract: RestChatContract, monkeypatch: pytest.MonkeyPatch, credential: str) -> None:
+    from api.db.db_models import Knowledgebase
+    from common import settings
+
+    ctx = rest_chat_contract
+    kb = ctx.datasets["parsed" if credential == "jwt" else "foreign"]
+    with Session(ctx.runtime["engine"]) as db:
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(embd_id=""))
+        db.commit()
+    searches: list[str] = []
+
+    async def empty_search(query: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        assert kwargs["kb_ids"] == [kb]
+        searches.append(query)
+        return {"total": 0, "chunks": [], "doc_aggs": []}
+
+    monkeypatch.setattr(settings.retriever, "retrieval", empty_search)
+    fallback = "No matching passages."
+    config = {"system": "Answer from {knowledge}", "parameters": [{"key": "knowledge"}], "empty_response": fallback, "refine_multiturn": False}
+    chat = ctx.create_chat(credential=credential, dataset_ids=[kb], prompt_config=config)
+    chat_id = chat["id"]
+    initial = ctx.snapshot()
+    question = "What does the document say?"
+    for invalid in (-1, 5, 1.5, "2", [], {}):
+        response = ctx.request("POST", "/chat/completions", credential=credential, json={"chat_id": chat_id, "question": question, "reasoning": invalid})
+        assert response.status_code == 422
+    assert ctx.snapshot() == initial and not ctx.provider["calls"] and not searches
+
+    for stream in (False, True):
+        for legacy in (False, True):
+            body = {"chat_id": chat_id, "question": question, "stream": stream, "legacy": legacy, "reasoning": 0}
+            response = ctx.request("POST", "/chat/completions", credential=credential, json=body)
+            assert response.status_code == 200
+            if stream:
+                events = sse_frames(response)
+                assert events[-1]["data"] is True and all(frame["code"] == 0 for frame in events), events
+                data = events[-2]["data"]
+                assert data["final"] and data["answer"] == (fallback if legacy else "")
+                assert "".join(frame["data"]["answer"] for frame in events[:-2]) == fallback
+            else:
+                result = response.json()
+                assert result["code"] == 0, result
+                data = result["data"]
+                assert data["answer"] == fallback
+            assert not data["reference"]["chunks"]
+            saved = ctx.read_session(data["session_id"])
+            assert saved and saved["message"][-1]["content"] == fallback
+            assert saved["message"][-1]["id"] == data["id"] and saved["reference"][-1] == data["reference"]
+
+        # The OpenAI surface emits only deltas. Its finish frame and usage must
+        # not append the session protocol's full answer a second time.
+        if credential == "api_key":
+            before = ctx.snapshot()
+            payload = {"model": "model", "messages": [{"role": "user", "content": question}], "stream": stream}
+            response = ctx.request("POST", f"/openai/{chat_id}/chat/completions", credential=credential, json=payload)
+            assert response.status_code == 200
+            if stream:
+                frames = sse_frames(response)
+                assert frames[-1] == "[DONE]" and frames[-2]["choices"][0]["finish_reason"] == "stop", frames
+                assert "".join(frame["choices"][0]["delta"].get("content") or "" for frame in frames[:-1]) == fallback
+                usage = frames[-2]["usage"]
+            else:
+                result = response.json()
+                assert result["choices"][0]["message"]["content"] == fallback
+                usage = result["usage"]
+            assert usage["completion_tokens"] == num_tokens_from_string(fallback)
+            assert ctx.snapshot() == before
+    assert len(searches) == (6 if credential == "api_key" else 4)
+    assert not ctx.provider["calls"] and ctx.snapshot()["chats"] == initial["chats"]
+
+    no_fallback = ctx.create_chat(credential=credential, dataset_ids=[kb], prompt_config={**config, "empty_response": ""})
+    response = ctx.request("POST", "/chat/completions", credential=credential, json={"chat_id": no_fallback["id"], "question": question, "stream": False})
+    assert response.json()["data"]["answer"] == "Controlled answer"
+    assert len(ctx.provider["calls"]) == 1

@@ -26,7 +26,8 @@ class Obj(SimpleNamespace):
         return dict(self.__dict__)
 
 
-def _install_common_fakes(monkeypatch):
+def _install_common_fakes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(chat_api.DialogService, "name_conflicts", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(chat_api, "get_uuid", lambda: "chat-new")
     monkeypatch.setattr(chat_api.KnowledgebaseService, "ensure_same_embedding_model", lambda *args, **kwargs: None)
     monkeypatch.setattr(chat_api.TenantService, "get_by_id", lambda _db, _tenant_id: Obj(llm_id="old-name", tenant_llm_id="chat-model"))
@@ -50,7 +51,6 @@ def _install_common_fakes(monkeypatch):
 def test_create_without_registered_default_does_not_store_a_display_name(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_common_fakes(monkeypatch)
     monkeypatch.setattr(chat_api.TenantService, "get_by_id", lambda *_: Obj(llm_id="stale", tenant_llm_id=None))
-    monkeypatch.setattr(chat_api.DialogService, "query", lambda *_args, **_kwargs: [])
     ok, payload = chat_api._prepare_create_payload(object(), "owner", {"name": "Empty"})
     assert ok and payload["llm_id"] == ""
 
@@ -67,7 +67,6 @@ def test_vision_capability_matches_for_validation_and_binding(monkeypatch: pytes
 
 def test_prepare_create_payload_accepts_restful_shape(monkeypatch):
     _install_common_fakes(monkeypatch)
-    monkeypatch.setattr(chat_api.DialogService, "query", lambda *_args, **_kwargs: [])
 
     ok, payload = chat_api._prepare_create_payload(
         object(),
@@ -142,10 +141,10 @@ def test_prepare_create_payload_treats_blank_name_as_required(monkeypatch: pytes
     )
 
     assert ok is False
-    assert message == "`name` is required"
+    assert message == "`name` is required."
 
 
-@pytest.mark.parametrize(("body", "message"), [({"name": "   "}, "`name` is required"), ({"name": "星" * 86}, "chat name length is 258 which is larger than 255")])
+@pytest.mark.parametrize(("body", "message"), [({"name": "   "}, "`name` is required."), ({"name": "星" * 86}, "Chat name length is 258 which is larger than 255.")])
 def test_chat_creation_returns_a_single_validation_response(client: Any, monkeypatch: pytest.MonkeyPatch, body: dict[str, str], message: str) -> None:
     monkeypatch.setattr(chat_api.DialogService, "save", lambda *_a, **_kw: pytest.fail("invalid chat persisted"))
     response = client.post("/api/v1/chats", json=body)
@@ -156,7 +155,6 @@ def test_chat_creation_returns_a_single_validation_response(client: Any, monkeyp
 
 def test_prepare_create_payload_allows_prompt_parameter_not_in_system(monkeypatch):
     _install_common_fakes(monkeypatch)
-    monkeypatch.setattr(chat_api.DialogService, "query", lambda *_args, **_kwargs: [])
 
     ok, payload = chat_api._prepare_create_payload(
         object(),
@@ -190,7 +188,6 @@ def test_patch_payload_merges_nested_settings(monkeypatch):
         llm_setting={"temperature": 0.1, "top_p": 0.3},
     )
     monkeypatch.setattr(chat_api.DialogService, "get_by_id", lambda _db, _chat_id: current)
-    monkeypatch.setattr(chat_api.DialogService, "query", lambda *_args, **_kwargs: [])
 
     ok, payload = chat_api._prepare_update_payload(
         object(),
@@ -222,7 +219,6 @@ def test_patch_payload_accepts_but_does_not_persist_tenant_id(monkeypatch):
         llm_setting={},
     )
     monkeypatch.setattr(chat_api.DialogService, "get_by_id", lambda _db, _chat_id: current)
-    monkeypatch.setattr(chat_api.DialogService, "query", lambda *_args, **_kwargs: [])
 
     ok, payload = chat_api._prepare_update_payload(
         object(),
@@ -281,7 +277,6 @@ def test_update_payload_allows_knowledge_placeholder_without_sources(monkeypatch
         llm_setting={},
     )
     monkeypatch.setattr(chat_api.DialogService, "get_by_id", lambda _db, _chat_id: current)
-    monkeypatch.setattr(chat_api.DialogService, "query", lambda *_args, **_kwargs: [])
 
     ok, payload = chat_api._prepare_update_payload(
         object(),
@@ -302,7 +297,6 @@ def test_update_payload_allows_knowledge_placeholder_without_sources(monkeypatch
 
 def test_create_payload_stores_documented_search_mode_in_retrieval_shape(monkeypatch):
     _install_common_fakes(monkeypatch)
-    monkeypatch.setattr(chat_api.DialogService, "query", lambda *_args, **_kwargs: [])
 
     ok, payload = chat_api._prepare_create_payload(
         object(),
@@ -319,7 +313,6 @@ def test_update_payload_stores_documented_search_mode_in_retrieval_shape(monkeyp
     _install_common_fakes(monkeypatch)
     current = Obj(id="chat-1", name="Old Bot", kb_ids=["kb-1"], prompt_config={"system": "Old"}, llm_setting={})
     monkeypatch.setattr(chat_api.DialogService, "get_by_id", lambda _db, _chat_id: current)
-    monkeypatch.setattr(chat_api.DialogService, "query", lambda *_args, **_kwargs: [])
 
     ok, payload = chat_api._prepare_update_payload(
         object(),
@@ -338,7 +331,6 @@ def test_update_payload_treats_null_llm_setting_as_no_overrides(monkeypatch, mer
     _install_common_fakes(monkeypatch)
     current = Obj(id="chat-1", name="Old Bot", kb_ids=[], prompt_config={"system": "Old"}, llm_setting={"temperature": 0.1})
     monkeypatch.setattr(chat_api.DialogService, "get_by_id", lambda _db, _chat_id: current)
-    monkeypatch.setattr(chat_api.DialogService, "query", lambda *_args, **_kwargs: [])
 
     ok, payload = chat_api._prepare_update_payload(object(), "tenant-1", "chat-1", {"llm_setting": None}, merge_nested=merge_nested)
 
@@ -357,7 +349,6 @@ def test_update_payload_treats_null_llm_setting_as_no_overrides(monkeypatch, mer
 )
 def test_create_payload_rejects_unusable_search_mode(monkeypatch, search_mode):
     _install_common_fakes(monkeypatch)
-    monkeypatch.setattr(chat_api.DialogService, "query", lambda *_args, **_kwargs: [])
 
     ok, message = chat_api._prepare_create_payload(
         object(),
@@ -729,3 +720,24 @@ def test_session_invalid_page_rejects_before_database(client: Any, monkeypatch: 
     response = client.get("/api/v1/chats/chat-1/sessions", params={"page": page})
     assert response.status_code == 422
     assert calls == []
+
+
+def test_comparison_requires_own_history_and_no_saved_session() -> None:
+    from pydantic import ValidationError
+
+    data = {"question": "Compare", "chat_id": "app"}
+    request = chat_api.SessionCompletionRequest
+    request.model_rebuild(_types_namespace=vars(chat_api))
+    assert request(**data).store_history_messages is True
+    ephemeral = {**data, "store_history_messages": False, "pass_all_history_messages": True}
+    assert request(**ephemeral).store_history_messages is False
+    for updates in (
+        {"session_id": "stored"},
+        {"conversation_id": "stored"},
+        {"pass_all_history_messages": False},
+        {"store_history": False},
+        {"store_history_messages": "false"},
+        {"store_history_messages": None},
+    ):
+        with pytest.raises(ValidationError):
+            request(**{**ephemeral, **updates})

@@ -368,3 +368,21 @@ func TestAskSSEPreparationErrorsStayJSONHTTP(t *testing.T) {
 		})
 	}
 }
+
+func TestParseMindMapMarkdownVisibleSections(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want string
+	}{
+		{" ```markdown\r\n# Title\r\n## Section\r\n- **Item**\r\n ```", `{"id":"Title","children":[{"id":"Section","children":[{"id":"Item","children":[]}]}]}`},
+		{"<think>\n# private\n</think>\n# A\n- x\n<THINK>second</THINK>\n# B\n- y", `{"id":"root","children":[{"id":"A","children":[{"id":"x","children":[]}]},{"id":"B","children":[{"id":"y","children":[]}]}]}`},
+		{"# Visible\n<think>\n# hidden", `{"id":"Visible","children":[]}`},
+		{"<think>\n# hidden", `{"id":"root","children":[]}`},
+		{" \r\n", `{"id":"root","children":[]}`},
+	} {
+		got, err := json.Marshal(parseMindMapMarkdown(tc.text))
+		if err != nil || string(got) != tc.want {
+			t.Fatalf("parse %q => %s, %v", tc.text, got, err)
+		}
+	}
+}

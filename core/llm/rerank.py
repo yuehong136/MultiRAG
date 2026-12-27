@@ -14,9 +14,11 @@
 #  limitations under the License.
 #
 import json
+import logging
 import os
 import re
 import threading
+import time
 from abc import ABC
 from collections.abc import Iterable, Mapping
 from numbers import Real
@@ -457,6 +459,90 @@ class CoHereRerank(Base):
         )
         rank = _rank_from_results(res.results, len(texts))
         return rank, token_count
+
+
+class BedrockRerank(Base):
+    """Bedrock Agent Runtime returns scores indexed within each request."""
+
+    _FACTORY_NAME = "Bedrock"
+    _MAX_DOC_CHARS = 32000
+    _MAX_SOURCES = 1000
+
+    def __init__(self, key: str, model_name: str, **kwargs: Any) -> None:
+        from contextlib import closing
+
+        import boto3
+
+        try:
+            credentials = json.loads(key)
+        except (TypeError, ValueError):
+            raise ValueError("Invalid Bedrock credentials") from None
+        if not isinstance(credentials, dict) or not credentials.get("auth_mode"):
+            raise ValueError("Bedrock auth_mode must be provided in the key")
+        mode = credentials["auth_mode"]
+        region = credentials.get("bedrock_region") or "us-east-1"
+        if not isinstance(region, str) or not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-[0-9]+", region):
+            raise ValueError("Invalid Bedrock region")
+        self.bedrock_region = region
+        self.model_name = model_name.removeprefix("bedrock/")
+        if not self.model_name:
+            raise ValueError("Missing Bedrock model name")
+        partition = "aws-cn" if region.startswith("cn-") else "aws-us-gov" if region.startswith("us-gov-") else "aws"
+        self.model_arn = f"arn:{partition}:bedrock:{region}::foundation-model/{self.model_name}"
+        self.doc_max_tokens = 2048 if self.model_name.startswith("cohere.") else 8192
+
+        options: dict[str, str] = {"region_name": region}
+        if mode == "access_key_secret":
+            if not all(isinstance(credentials.get(name), str) and credentials[name].strip() for name in ("bedrock_ak", "bedrock_sk")):
+                raise ValueError("Bedrock access_key_secret requires bedrock_ak and bedrock_sk")
+            options.update(aws_access_key_id=credentials["bedrock_ak"], aws_secret_access_key=credentials["bedrock_sk"])
+            if credentials.get("bedrock_session_token"):
+                options["aws_session_token"] = credentials["bedrock_session_token"]
+        elif mode == "iam_role":
+            arn = credentials.get("aws_role_arn")
+            if not isinstance(arn, str) or not arn.strip():
+                raise ValueError("Bedrock iam_role requires aws_role_arn")
+            with closing(boto3.client("sts", region_name=region)) as sts:
+                session = sts.assume_role(RoleArn=arn, RoleSessionName="BedrockSession")["Credentials"]
+            options.update(aws_access_key_id=session["AccessKeyId"], aws_secret_access_key=session["SecretAccessKey"], aws_session_token=session["SessionToken"])
+        elif mode not in ("assume_role", "default"):
+            raise ValueError("Unsupported Bedrock auth_mode")
+        self.client = boto3.client(service_name="bedrock-agent-runtime", **options)
+
+    def _compute_rank(self, query: str, texts: list[str]) -> tuple[np.ndarray, int]:
+        started = time.perf_counter()
+        query = query[: self._MAX_DOC_CHARS]
+        tokens = num_tokens_from_string(query)
+        rank = np.empty(len(texts), dtype=float)
+        for offset in range(0, len(texts), self._MAX_SOURCES):
+            batch = [truncate(t, self.doc_max_tokens)[: self._MAX_DOC_CHARS] for t in texts[offset : offset + self._MAX_SOURCES]]
+            tokens += sum(num_tokens_from_string(t) for t in batch)
+            request: dict[str, Any] = {
+                "queries": [{"type": "TEXT", "textQuery": {"text": query}}],
+                "sources": [{"type": "INLINE", "inlineDocumentSource": {"type": "TEXT", "textDocument": {"text": t}}} for t in batch],
+                "rerankingConfiguration": {
+                    "type": "BEDROCK_RERANKING_MODEL",
+                    "bedrockRerankingConfiguration": {"numberOfResults": len(batch), "modelConfiguration": {"modelArn": self.model_arn}},
+                },
+            }
+            results: list[Any] = []
+            cursors: set[str] = set()
+            while True:
+                response = self.client.rerank(**request)
+                page = _field(response, "results")
+                if not isinstance(page, list) or not page or len(results) + len(page) > len(batch):
+                    raise ValueError("Invalid Bedrock rerank results")
+                results.extend(page)
+                cursor = _field(response, "nextToken")
+                if not cursor:
+                    break
+                if not isinstance(cursor, str) or cursor in cursors or len(results) == len(batch):
+                    raise ValueError("Invalid Bedrock rerank pagination")
+                cursors.add(cursor)
+                request["nextToken"] = cursor
+            rank[offset : offset + len(batch)] = _rank_from_results(results, len(batch), "relevanceScore")
+        logging.info("Bedrock rerank finished region=%s sources=%d tokens=%d elapsed=%.3fs", self.bedrock_region, len(texts), tokens, time.perf_counter() - started)
+        return rank, tokens
 
 
 class TogetherAIRerank(Base):

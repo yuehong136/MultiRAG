@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // MinerULocalModel submits document bytes to a tenant's local MinerU service.
@@ -102,7 +104,7 @@ func (r *mineruLocalResponse) validate() error {
 	return nil
 }
 
-func (m *MinerULocalModel) ParseFile(name *string, content []byte, documentURL string, api *APIConfig) (*ParseTask, error) {
+func (m *MinerULocalModel) ParseFile(name *string, content []byte, documentURL string, api *APIConfig, modelUsage *common.ModelUsage) (*ParseTask, error) {
 	if documentURL != "" {
 		return nil, fmt.Errorf("%w: local MinerU requires file bytes", ErrUnsupportedCapability)
 	}

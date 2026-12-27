@@ -8,6 +8,7 @@ import sqlalchemy as sa
 
 from agent.tools import exesql
 from agent.tools.exesql import ExeSQL, ExeSQLParam
+from common.exceptions import ToolError
 from tests.support.database import scratch_database
 from tests.support.resource_journal import ResourceJournal
 
@@ -52,19 +53,33 @@ def test_read_only_permission_error_recovers_without_mutation(monkeypatch: pytes
     journal = ResourceJournal("exesql-postgres-readonly")
     with scratch_database(tmp_path) as engine:
         monkeypatch.setattr(exesql, "assert_host_is_safe", lambda host: engine.url.host)
-        real_connect = exesql.psycopg2.connect
-
-        def connect(**kwargs: Any) -> Any:
-            return real_connect(**kwargs, options="-c default_transaction_read_only=on")
-
-        monkeypatch.setattr(exesql.psycopg2, "connect", connect)
+        journal.event("reserve-sql", database=engine.url.database, table="forbidden_exesql_write", expected_creation=False, sequence="readonly_counter")
+        with engine.begin() as setup:
+            setup.execute(sa.text("CREATE SEQUENCE readonly_counter"))
         tool = PostgreSQLTool(engine.url)
-        journal.event("reserve-sql", database=engine.url.database, table="forbidden_exesql_write", expected_creation=False)
-        tool._invoke(sql="SELECT 1 AS value;CREATE TABLE forbidden_exesql_write (id int);SELECT 2 AS value")
+        with pytest.raises(ToolError, match="read-only"):
+            tool._invoke(sql="SELECT 1 AS value;CREATE TABLE forbidden_exesql_write (id int);SELECT 2 AS value")
+        assert not tool.output("json")
+        # A syntactically read-only query can still call a database function
+        # that requires a write. Exercise the real driver's read-only session.
+        tool._invoke(sql="SELECT 1 AS value;SELECT nextval('readonly_counter');SELECT 2 AS value")
         results = tool.output("json")
         assert results[0] == [{"value": 1}] and results[2] == [{"value": 2}]
         assert "read-only transaction" in results[1]["content"]
         with engine.connect() as independent:
             absent = independent.scalar(sa.text("SELECT to_regclass('public.forbidden_exesql_write')")) is None
-        assert absent
-        journal.event("assertions", real_postgres_readonly=True, denied_table_absent=absent)
+            unused = independent.scalar(sa.text("SELECT NOT is_called FROM readonly_counter"))
+        assert absent and unused
+        journal.event("assertions", real_postgres_readonly=True, denied_table_absent=absent, sequence_unchanged=unused)
+
+
+def test_configured_sql_preserves_literal_semicolons_and_ignores_connection_overrides(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, postgres_service: None) -> None:
+    journal = ResourceJournal("exesql-postgres-configured")
+    with scratch_database(tmp_path) as engine:
+        monkeypatch.setattr(exesql, "assert_host_is_safe", lambda host: engine.url.host)
+        tool = PostgreSQLTool(engine.url)
+        tool._param.sql = "SELECT current_database() AS db, 'a;b' AS value; /* ; */ SELECT $doc$second;value$doc$ AS value"
+        tool._invoke(database="other", host="other")
+        assert tool.output("json") == [[{"db": engine.url.database, "value": "a;b"}], [{"value": "second;value"}]]
+        assert "second;value" in tool.output("formalized_content")
+        journal.event("assertions", real_postgres=True, connection_override_ignored=True, quoted_semicolons=True)

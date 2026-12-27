@@ -251,21 +251,18 @@ def test_move_rename_duplicate_name(monkeypatch, db):
     assert "Duplicated file name" in msg
 
 
-def test_move_pure_rename_syncs_document_name(monkeypatch, db):
-    """纯重命名（无 dest）：更新文件名并同步关联文档名（ragflow 行为增强）。"""
-    f = _file(id="f1", name="old.txt", type="1", parent_id="pf1")
+@pytest.mark.parametrize("move", [False, True])
+def test_move_rename_uses_the_same_link_transaction(db: Session, monkeypatch: pytest.MonkeyPatch, move: bool) -> None:
+    f = File(id="f1", name="old.txt", type="1", parent_id="pf1", tenant_id="t1")
+    dest = File(id="dst", name="folder", type=svc.FileType.FOLDER.value, tenant_id="t1") if move else None
     monkeypatch.setattr(svc.FileService, "get_by_ids", lambda d, ids: [f])
+    monkeypatch.setattr(svc.FileService, "get_by_id", lambda d, fid: dest)
     monkeypatch.setattr(svc, "check_file_team_permission", lambda d, fo, uid: True)
     monkeypatch.setattr(svc.FileService, "query", lambda d, **kw: [])
-    file_updates, doc_updates = [], []
-    monkeypatch.setattr(svc.FileService, "update_by_id", lambda d, fid, upd: (file_updates.append((fid, upd)), True)[1])
-    monkeypatch.setattr(svc.File2DocumentService, "get_by_file_id", lambda d, fid: [types.SimpleNamespace(document_id="doc1")])
-    monkeypatch.setattr(svc.DocumentService, "update_by_id", lambda d, did, upd: (doc_updates.append((did, upd)), True)[1])
-
-    ok, res = svc.move_files(db, "t1", ["f1"], new_name="new.txt")
-    assert ok is True and res is True
-    assert file_updates == [("f1", {"name": "new.txt"})]
-    assert doc_updates == [("doc1", {"name": "new.txt"})]
+    calls = []
+    monkeypatch.setattr(svc, "_rename_file", lambda *args: calls.append(args))
+    assert svc.move_files(db, "t1", ["f1"], dest_file_id="dst" if move else None, new_name="new.txt") == (True, True)
+    assert calls == [(db, f, dest, "new.txt")]
 
 
 def test_move_to_folder_triggers_storage_move(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:

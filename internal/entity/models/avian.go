@@ -33,9 +33,7 @@ func (a *AvianModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	var entries *[]struct {
-		ID string `json:"id"`
-	}
+	var entries *[]ModelListItem
 	if err := decodeBoundedModelJSON(resp.Body, &entries); err != nil || entries == nil {
 		return nil, fmt.Errorf("avian: invalid model list")
 	}

@@ -17,6 +17,8 @@
 package task
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"fmt"
 	"strings"
@@ -27,7 +29,6 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"multirag/internal/service"
 )
 
 // TaskLog represents a task execution log entry.
@@ -99,7 +100,7 @@ func LoadFromIngestionTask(ingestionTask *entity.IngestionTask) (*TaskContext, e
 	if err != nil || doc == nil || doc.KbID != ingestionTask.DatasetID || doc.Status == nil || *doc.Status != "1" {
 		return nil, fmt.Errorf("task document unavailable")
 	}
-	kb, err := service.AuthorizeDocumentDelete(dao.DB, doc.KbID, ingestionTask.UserID, false)
+	kb, err := docsvc.AuthorizeDocumentDelete(dao.DB, doc.KbID, ingestionTask.UserID, false)
 	if err != nil {
 		return nil, err
 	}
@@ -107,9 +108,25 @@ func LoadFromIngestionTask(ingestionTask *entity.IngestionTask) (*TaskContext, e
 	if err != nil || tenant == nil || tenant.Status == nil || *tenant.Status != "1" {
 		return nil, fmt.Errorf("task tenant unavailable")
 	}
-	pipelineID := service.ResolveIngestionPipelineID(doc, kb)
-	if expected, ok := ingestionTask.Schema["pipeline_id"].(string); ok && strings.TrimSpace(expected) != pipelineID {
-		return nil, fmt.Errorf("document pipeline changed")
+	pipelineID := docsvc.ResolveIngestionPipelineID(doc, kb)
+	if expected, exists := ingestionTask.Schema["pipeline_id"]; exists {
+		id, ok := expected.(string)
+		if !ok || strings.TrimSpace(id) == "" || strings.TrimSpace(id) != pipelineID {
+			return nil, fmt.Errorf("document pipeline changed")
+		}
+	}
+	if expected, exists := ingestionTask.Schema["parser_id"]; exists {
+		id, ok := expected.(string)
+		if !ok || pipelineID != "" || common.CanonicalParserID(id) != common.CanonicalParserID(doc.ParserID) {
+			return nil, fmt.Errorf("document parser changed")
+		}
+	}
+	if pipelineID == "" && len(ingestionTask.Schema) == 0 {
+		dsl, err := docsvc.BuiltinDocumentDSL(doc)
+		if err != nil {
+			return nil, err
+		}
+		ingestionTask.Schema = entity.JSONMap{"dsl": dsl, "parser_id": doc.ParserID}
 	}
 	if ingestionTask.Schema["dsl"] != nil || ingestionTask.Schema["pipeline"] != nil {
 		pipelineID = ingestionTask.ID
@@ -145,7 +162,7 @@ func Load(docID string) (*TaskContext, error) {
 		return nil, fmt.Errorf("error when load tenant %s: %w", kb.TenantID, err)
 	}
 
-	pipelineID := service.ResolveIngestionPipelineID(doc, kb)
+	pipelineID := docsvc.ResolveIngestionPipelineID(doc, kb)
 
 	return &TaskContext{
 		TaskType:   "dataflow",
@@ -179,7 +196,7 @@ func LoadTaskContext(taskID string) (*TaskContext, error) {
 		return nil, fmt.Errorf("tenant %s for kb %s: %w", kb.TenantID, kb.ID, err)
 	}
 
-	pipelineID := service.ResolveIngestionPipelineID(doc, kb)
+	pipelineID := docsvc.ResolveIngestionPipelineID(doc, kb)
 
 	return &TaskContext{
 		TaskType:     task.TaskType,

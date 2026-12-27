@@ -28,7 +28,7 @@ func TestExplicitMigrationScratchPostgres(t *testing.T) {
 		t.Skip("requires owned migration database")
 	}
 	t.Chdir("../..")
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {

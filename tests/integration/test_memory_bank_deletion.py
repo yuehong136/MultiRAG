@@ -8,7 +8,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from api.db.db_models import Memory, Task, UserTenant
+from api.db.db_models import Memory, Task, Tenant, UserTenant
 from api.db.memory_revision_models import ManagedMemoryState, MemoryEntry, MemoryEntryRevision, MemoryMutationOperation, MemoryPublicationOutbox, MemoryRevisionSource, MemorySourceState
 from api.db.memory_writer_models import MemoryWriterAdmission, MemoryWriterFence
 from memory.revisions.deletion import MemoryDeletionService
@@ -29,6 +29,7 @@ async def bank(deletion_engine: sa.Engine) -> AsyncIterator[dict[str, Any]]:
     engine = create_async_engine(deletion_engine.url)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     async with factory() as db, db.begin():
+        db.add(Tenant(id="owner", name="Deletion scratch", status="1", llm_id="", embd_id="", asr_id="", img2txt_id="", parser_ids="naive"))
         db.add(
             Memory(
                 id="bank",
@@ -223,6 +224,19 @@ async def test_unfinished_source_attempt_blocks_until_it_really_finishes(bank: d
         async with bank["factory"]() as writer, writer.begin():
             await writer.execute(sa.update(MemoryPublicationOutbox).where(MemoryPublicationOutbox.id == "old").values(receipt={"active_attempts": [], "finished_attempts": ["old-token"]}))
         assert (await service.reconcile_operation("bank", "delete", storage=storage))["status"] == "ready"
+
+
+async def test_inactive_tenant_blocks_member_delete_before_mutation(bank: dict[str, Any]) -> None:
+    async with bank["factory"]() as writer, writer.begin():
+        await writer.execute(sa.update(Tenant).where(Tenant.id == "owner").values(status="0"))
+    async with bank["factory"]() as db:
+        with pytest.raises(RevisionNotFound, match="memory_not_found"):
+            await MemoryDeletionService(db, actor_id="member").request_delete("bank", operation_id="blocked-delete")
+    async with bank["factory"]() as reader:
+        assert (await reader.get(Tenant, "owner")).status == "0"
+        assert (await reader.get(UserTenant, "member")).status == "1"
+        assert (await reader.get(ManagedMemoryState, "bank")).state == "active"
+        assert await reader.get(MemoryMutationOperation, ("bank", "blocked-delete")) is None
 
 
 async def test_deleted_operation_uses_tombstone_and_current_team_membership(bank: dict[str, Any]) -> None:

@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
+
+	"multirag/internal/common"
 )
 
 // BuiltinModel calls the explicitly configured TEI embedding endpoint. It has
@@ -22,8 +25,14 @@ type BuiltinModel struct {
 func NewBuiltinModel(baseURL, model string) (*BuiltinModel, error) {
 	baseURL, model = strings.TrimSpace(baseURL), strings.TrimSpace(model)
 	parsed, err := url.Parse(baseURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || model == "" {
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || model == "" {
 		return nil, fmt.Errorf("builtin requires an explicit HTTP(S) endpoint and model")
+	}
+	if port := parsed.Port(); port != "" {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || number == 0 {
+			return nil, fmt.Errorf("builtin requires a valid HTTP(S) port")
+		}
 	}
 	endpoint := strings.TrimRight(baseURL, "/")
 	if !strings.HasSuffix(endpoint, "/embed") {
@@ -37,7 +46,7 @@ func NewBuiltinModel(baseURL, model string) (*BuiltinModel, error) {
 
 func (b *BuiltinModel) Name() string { return "Builtin" }
 
-func (b *BuiltinModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (b *BuiltinModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	if name == nil || *name != b.model {
 		return nil, fmt.Errorf("builtin model does not match the configured TEI model")
 	}
@@ -123,7 +132,7 @@ func (b *BuiltinModel) ListModels(api *APIConfig) ([]ListModelResponse, error) {
 }
 
 func (b *BuiltinModel) CheckConnection(api *APIConfig) error {
-	_, err := b.Embed(&b.model, []string{"test"}, api, nil)
+	_, err := b.Embed(&b.model, []string{"test"}, api, nil, nil)
 	return err
 }
 

@@ -1,8 +1,10 @@
 package parser
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -158,5 +160,50 @@ func TestPDFParser_ParseWithResult_DoclingRequiresServerURL(t *testing.T) {
 	}
 	if !strings.Contains(res.Err.Error(), "docling_server_url") {
 		t.Fatalf("error = %q, want docling_server_url context", res.Err.Error())
+	}
+}
+
+func TestDoclingResponseShapeOverridesRequest(t *testing.T) {
+	for _, test := range []struct {
+		name, payload, want string
+		reject              int32
+	}{
+		{"standard", `{"document":{"text_content":"body"}}`, "body", 0},
+		{"empty chunks", `{"chunks":[],"document":{"text_content":"body"}}`, "body", 0},
+		{"bad results", `{"results":"bad","document":{"text_content":"body"}}`, "body", 0},
+		{"multiple", `{"results":[{"result":{"text_content":"A"}},{"document":{"text_content":"B"}}]}`, "A\n\nB", 0},
+		{"native", `{"results":[],"chunks":[null,{"text":false},{"text":" A "},{"chunk":{"text":"B"}}]}`, "A\n\nB", 0},
+		{"standard request native response", `[{"text":"A"}]`, "A", 2},
+		{"empty", `{"chunks":[]}`, "", 0},
+		{"invalid", `{"results":[false,{"chunk":{"text":7}}]}`, "", 0},
+		{"malformed", `{`, "", 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) <= test.reject {
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					return
+				}
+				_, _ = w.Write([]byte(test.payload))
+			}))
+			defer srv.Close()
+			pdf := NewPDFParser()
+			pdf.ConfigureFromSetup(map[string]any{"parse_method": "Docling", "output_format": "markdown", "docling_server_url": srv.URL})
+			got := pdf.ParseWithResult("sample.pdf", []byte("pdf"))
+			if (got.Err != nil) != (test.want == "") || got.Markdown != test.want || calls.Load() != test.reject+1 {
+				t.Fatalf("text=%q error=%v calls=%d", got.Markdown, got.Err, calls.Load())
+			}
+		})
+	}
+}
+
+func TestDoclingCancelledBeforeDispatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	pdf := NewPDFParser()
+	pdf.DoclingServerURL = "http://127.0.0.1"
+	if result := parsePDFWithDocling(ctx, "doc.pdf", []byte("pdf"), pdf); !errors.Is(result.Err, context.Canceled) {
+		t.Fatalf("unexpected result: %v", result.Err)
 	}
 }

@@ -17,6 +17,8 @@
 package handler
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,7 +40,7 @@ import (
 
 // DatasetsHandler handles the RESTful dataset endpoints.
 type DatasetsHandler struct {
-	datasetsService       *service.DatasetService
+	datasetsService       *datasetsvc.DatasetService
 	documentEngine        func() engine.DocEngine
 	searchDatasetsService searchDatasetsService
 	searchDatasetService  searchDatasetService
@@ -59,7 +61,7 @@ type listDatasetsExt struct {
 }
 
 // NewDatasetsHandler creates a new datasets handler.
-func NewDatasetsHandler(datasetsService *service.DatasetService, documentEngines ...engine.DocEngine) *DatasetsHandler {
+func NewDatasetsHandler(datasetsService *datasetsvc.DatasetService, documentEngines ...engine.DocEngine) *DatasetsHandler {
 	getter := engine.Get
 	if len(documentEngines) > 0 {
 		getter = func() engine.DocEngine { return documentEngines[0] }
@@ -113,7 +115,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 	parserID := ""
 	var ownerIDs []string
 
-	// ext keeps the same compatibility payload as the Python REST API.
+	// Direct query fields take precedence over the same filter in ext.
 	if extStr := c.Query("ext"); extStr != "" {
 		var ext listDatasetsExt
 		if err := json.Unmarshal([]byte(extStr), &ext); err != nil {
@@ -125,7 +127,27 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		ownerIDs = ext.OwnerIDs
 	}
 
+	if value, ok := c.GetQuery("keywords"); ok {
+		keywords = value
+	}
+	if value, ok := c.GetQuery("parser_id"); ok {
+		parserID = value
+	}
+	if values, ok := c.GetQueryArray("owner_ids"); ok {
+		ownerIDs = values
+	}
+	var includeParsingStatus bool
+	switch strings.ToLower(c.Query("include_parsing_status")) {
+	case "1", "true", "t", "yes", "y", "on":
+		includeParsingStatus = true
+	case "", "0", "false", "f", "no", "n", "off":
+	default:
+		common.ErrorWithCode(c, common.CodeDataError, "Invalid include_parsing_status")
+		return
+	}
+
 	data, total, code, err := h.datasetsService.ListDatasets(
+		c.Request.Context(),
 		c.Query("id"),
 		c.Query("name"),
 		page,
@@ -136,6 +158,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		ownerIDs,
 		parserID,
 		user.ID,
+		includeParsingStatus,
 	)
 	if err != nil {
 		common.ErrorWithCode(c, code, err.Error())
@@ -149,6 +172,22 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 	})
 }
 
+// Fail explicitly instead of applying a default when an old client attempts
+// to select a parser through the retired field.
+func bindDatasetWrite(c *gin.Context, req any) error {
+	var keys map[string]json.RawMessage
+	if err := c.ShouldBindBodyWithJSON(&keys); err != nil {
+		return err
+	}
+	if _, retired := keys["chunk_method"]; retired {
+		return fmt.Errorf("Use parser_id for builtin parsers")
+	}
+	if update, ok := req.(*service.UpdateDatasetRequest); ok {
+		_, update.ParserConfigProvided = keys["parser_config"]
+	}
+	return c.ShouldBindBodyWithJSON(req)
+}
+
 // CreateDataset handles POST /api/v1/datasets.
 func (h *DatasetsHandler) CreateDataset(c *gin.Context) {
 	user, errorCode, errorMessage := GetUser(c)
@@ -158,7 +197,7 @@ func (h *DatasetsHandler) CreateDataset(c *gin.Context) {
 	}
 
 	var req service.CreateDatasetRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindDatasetWrite(c, &req); err != nil {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}
@@ -499,7 +538,7 @@ func (h *DatasetsHandler) UpdateDataset(c *gin.Context) {
 	}
 
 	var req service.UpdateDatasetRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindDatasetWrite(c, &req); err != nil {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, err.Error())
 		return
 	}

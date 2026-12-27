@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -35,10 +36,14 @@ func deletionNames(names []string) ([]string, error) {
 // Hold the active tenant and its provider throughout the mutation. Creation
 // and deletion serialize on the provider before locking individual instances.
 func (m *ModelProviderService) mutateOwnedModelResources(providerName, userID string, operation func(*gorm.DB, *entity.TenantModelProvider) error) (common.ErrorCode, error) {
+	return m.mutateOwnedModelResourcesWithContext(context.Background(), providerName, userID, operation)
+}
+
+func (m *ModelProviderService) mutateOwnedModelResourcesWithContext(ctx context.Context, providerName, userID string, operation func(*gorm.DB, *entity.TenantModelProvider) error) (common.ErrorCode, error) {
 	if strings.TrimSpace(providerName) == "" || strings.TrimSpace(userID) == "" {
 		return common.CodeBadRequest, fmt.Errorf("provider and user are required")
 	}
-	err := dao.DB.Transaction(func(tx *gorm.DB) error {
+	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var owner entity.UserTenant
 		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("user_id = ? AND role = ? AND status = ?", userID, "owner", "1").First(&owner).Error; err != nil {
 			return err
@@ -48,7 +53,7 @@ func (m *ModelProviderService) mutateOwnedModelResources(providerName, userID st
 			return err
 		}
 		var provider entity.TenantModelProvider
-		if err := dao.TenantProviderByName(tx.Clauses(clause.Locking{Strength: "UPDATE"}), owner.TenantID, providerName).Take(&provider).Error; err != nil {
+		if err := dao.LookupTenantProvider(tx.Clauses(clause.Locking{Strength: "UPDATE"}), owner.TenantID, providerName, &provider); err != nil {
 			return err
 		}
 		return operation(tx, &provider)

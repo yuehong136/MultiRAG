@@ -463,24 +463,37 @@ func redactHTTPError(err error) error {
 	return err
 }
 
-// decodeToolJSON requires one complete object and propagates provider error
-// envelopes without returning their potentially credential-bearing text.
-func decodeToolJSON(r io.Reader, out any) error {
+// readToolObject bounds the body before inspecting an optional provider error.
+// The error may contain credentials. Callers must not echo it to the user.
+func readToolObject(r io.Reader) ([]byte, json.RawMessage, error) {
 	payload, err := io.ReadAll(io.LimitReader(r, maxToolResponseBytes+1))
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if len(payload) > maxToolResponseBytes {
-		return errors.New("response body exceeds limit")
+		return nil, nil, errors.New("response body exceeds limit")
 	}
 	var fields map[string]json.RawMessage
 	if err = json.Unmarshal(payload, &fields); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if fields == nil {
-		return errors.New("provider returned a non-object response")
+		return nil, nil, errors.New("provider returned a non-object response")
 	}
 	if raw, ok := fields["error"]; ok && string(raw) != "null" {
+		return payload, raw, nil
+	}
+	return payload, nil, nil
+}
+
+// decodeToolJSON requires one complete object and propagates provider error
+// envelopes without returning their potentially credential-bearing text.
+func decodeToolJSON(r io.Reader, out any) error {
+	payload, raw, err := readToolObject(r)
+	if err != nil {
+		return err
+	}
+	if raw != nil {
 		return errors.New("provider reported an error")
 	}
 	return json.Unmarshal(payload, out)

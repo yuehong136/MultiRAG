@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.orm import Session
 
+from common.exceptions import TaskCanceledException
 from core.svr import task_executor
 
 
@@ -130,8 +131,10 @@ async def test_pre_toc_exits_do_not_allocate_a_pool(db: Session, monkeypatch: py
     assert lifecycle.inserted == []
 
 
+@pytest.mark.parametrize("parser", ["naive", "general"])
 @pytest.mark.parametrize("toc_enabled", [True, False])
-async def test_real_toc_and_worker_completion_close_only_owned_pool(db: Session, lifecycle: Lifecycle, toc_enabled: bool) -> None:
+async def test_real_toc_and_worker_completion_close_only_owned_pool(db: Session, lifecycle: Lifecycle, parser: str, toc_enabled: bool) -> None:
+    lifecycle.task["parser_id"] = parser
     lifecycle.task["parser_config"]["toc_extraction"] = toc_enabled
     await task_executor.do_handle_task(db, lifecycle.task)
     assert len(lifecycle.pools) == int(toc_enabled)
@@ -347,3 +350,69 @@ async def test_worker_ack_and_terminal_bookkeeping_follow_toc_shutdown(monkeypat
     assert task_executor.DONE_TASKS == int(not toc_failure)
     assert task_executor.FAILED_TASKS == int(toc_failure)
     lifecycle.assert_closed()
+
+
+@pytest.mark.parametrize("stage", ["storage", "parser", "parent", "chunk", "analysis"])
+async def test_cancellation_is_not_reported_as_a_chunking_error(db: Session, monkeypatch: pytest.MonkeyPatch, stage: str) -> None:
+    error = TaskCanceledException("canceled")
+    events: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def stop(*args: Any, **kwargs: Any) -> None:
+        raise error
+
+    def callback(*args: Any, **kwargs: Any) -> None:
+        events.append((args, kwargs))
+        if stage == "analysis":
+            raise error
+
+    task = {
+        "id": "task",
+        "doc_id": "doc",
+        "kb_id": "kb",
+        "tenant_id": "tenant",
+        "size": 3,
+        "name": "input.txt",
+        "location": "source",
+        "parser_id": "naive",
+        "parser_config": {},
+        "from_page": 0,
+        "to_page": 1,
+    }
+    with pytest.raises(TaskCanceledException) as caught:
+        if stage in {"storage", "parser"}:
+            monkeypatch.setattr(task_executor.File2DocumentService, "get_storage_address", lambda *args, **kwargs: ("kb", "source"))
+            monkeypatch.setattr(task_executor, "get_storage_binary", AsyncMock(side_effect=error if stage == "storage" else None, return_value=b"abc"))
+            monkeypatch.setitem(task_executor.FACTORY, "naive", SimpleNamespace(chunk=stop))
+            await task_executor.build_chunks(task, callback, db)
+        elif stage == "analysis":
+            await task_executor.run_analyze_v2_task(task, None, None, 2, db, callback)
+        else:
+            monkeypatch.setattr(task_executor, "insert_source_chunks", stop)
+            monkeypatch.setattr(db, "get_bind", lambda: None)
+            monkeypatch.setattr(task_executor, "convert_data_types", lambda row, schema: row)
+            chunks = [{"id": "chunk", "mom": "parent" if stage == "parent" else ""}]
+            await task_executor.insert_chunks(db, "task", "tenant", "kb", chunks, callback, "index", {})
+    assert caught.value is error
+    if stage == "analysis":
+        assert len(events) == 1 and events[0][1]["prog"] == 0.05
+    else:
+        assert not events
+
+
+@pytest.mark.parametrize("stage", ["probe", "embedding", "graphrag"])
+async def test_model_cancellation_keeps_original_signal(db: Session, monkeypatch: pytest.MonkeyPatch, lifecycle: Lifecycle, stage: str) -> None:
+    error = TaskCanceledException("canceled")
+    if stage == "probe":
+        monkeypatch.setattr(task_executor, "_worker_embedding_config", lambda *args: (_ for _ in ()).throw(error))
+    elif stage == "embedding":
+        monkeypatch.setattr(task_executor, "embedding", AsyncMock(side_effect=error))
+    else:
+        from core.graphrag.general import index as graph_index
+
+        lifecycle.task["task_type"] = stage
+        monkeypatch.setattr(graph_index, "run_graphrag_for_kb", AsyncMock(side_effect=error))
+    with pytest.raises(TaskCanceledException) as caught:
+        await task_executor.do_handle_task(db, lifecycle.task)
+    assert caught.value is error
+    assert lifecycle.pools == lifecycle.inserted == []
+    assert all(-1 not in args and kwargs.get("prog") != -1 for args, kwargs in lifecycle.progress)

@@ -174,7 +174,43 @@ func (v *VariableAggregatorComponent) Invoke(ctx context.Context, inputs map[str
 	// replaces the FIRST group's variables, or a list of group dicts
 	// replaces all groups entirely. The latter is the common case
 	// because the engine passes one item per group.
-	if override, ok := inputs["variables"].([]any); ok && len(override) > 0 {
+	var values map[string]any
+	raw, supplied := inputs["variables"]
+	_, forwarded := inputs["__cpn_id__"]
+	if supplied && !forwarded {
+		raw, err = decodeFormJSON("variables", raw)
+		if err != nil {
+			return nil, err
+		}
+		switch input := raw.(type) {
+		case map[string]any:
+			values = input
+		case []any:
+			var first map[string]any
+			if len(input) > 0 {
+				first, _ = input[0].(map[string]any)
+			}
+			if first["group_name"] == nil && first["groups"] == nil {
+				if len(groups) != 1 {
+					return nil, &ParamError{Field: "variables", Reason: "use a reference map for multiple groups"}
+				}
+				out := map[string]any{}
+				for _, item := range input {
+					if err := validateNumericTree(item, 0); err != nil {
+						return nil, err
+					}
+					if isTruthy(item) {
+						out[groups[0]["group_name"].(string)] = item
+						break
+					}
+				}
+				return out, nil
+			}
+		default:
+			return nil, &ParamError{Field: "variables", Reason: "expected an array or a reference map"}
+		}
+	}
+	if override, ok := raw.([]any); ok && len(override) > 0 {
 		if first, ok := override[0].(map[string]any); ok {
 			if _, hasGroups := first["groups"]; hasGroups {
 				// shape: [{groups: [...]}] — flatten outer wrapper
@@ -209,14 +245,27 @@ func (v *VariableAggregatorComponent) Invoke(ctx context.Context, inputs map[str
 			continue
 		}
 		selectors := toMapSlice(g["variables"])
+		if raw, ok := g["variables"].([]any); ok {
+			selectors = nil
+			for _, item := range raw {
+				if ref, ok := item.(string); ok {
+					selectors = append(selectors, map[string]any{"value": ref})
+				} else if entry, ok := item.(map[string]any); ok {
+					selectors = append(selectors, entry)
+				}
+			}
+		}
 		for _, sel := range selectors {
 			ref, _ := sel["value"].(string)
 			if ref == "" {
 				continue
 			}
-			val, err := state.GetVar(ref)
-			if err != nil {
-				continue
+			val := values[ref]
+			if values == nil {
+				val, err = state.GetVar(ref)
+				if err != nil {
+					continue
+				}
 			}
 			if err := validateNumericTree(val, 0); err != nil {
 				return nil, fmt.Errorf("VariableAggregator: invalid numeric value: %w", err)
@@ -241,6 +290,16 @@ func (v *VariableAggregatorComponent) Stream(ctx context.Context, inputs map[str
 	ch <- out
 	close(ch)
 	return ch, nil
+}
+
+// GetInputForm returns the runtime input form consumed by the debug UI.
+func (v *VariableAggregatorComponent) GetInputForm() map[string]any {
+	return map[string]any{
+		"variables": map[string]any{
+			"name": "Variables",
+			"type": "line",
+		},
+	}
 }
 
 // Inputs returns the public parameter surface. The "variables" key

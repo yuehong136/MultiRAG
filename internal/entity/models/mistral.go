@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // MistralModel shares the hosted chat transport and strict indexed embeddings.
@@ -18,7 +20,7 @@ func NewMistralModel(urls map[string]string, suffix URLSuffix) *MistralModel {
 	return &MistralModel{d}
 }
 
-func (m *MistralModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig) ([]EmbeddingData, error) {
+func (m *MistralModel) Embed(name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, name, texts, api, config, embeddingHTTPOptions{dimensionField: "output_dimension"})
 }
 

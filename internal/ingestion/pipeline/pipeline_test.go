@@ -18,14 +18,21 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"multirag/internal/agent/canvas"
 	"multirag/internal/agent/runtime"
+	"multirag/internal/common"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -81,7 +88,7 @@ func TestPipelineRunHappyPath(t *testing.T) {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
 
-	out, err := pipe.Run(context.Background(), map[string]any{"name": "doc-canvas"})
+	out, err := pipe.Run(context.Background(), map[string]any{"name": "doc-canvas"}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -102,7 +109,7 @@ func TestPipelineRunHappyPath(t *testing.T) {
 
 func TestPipelineRunNilPipeline(t *testing.T) {
 	var p *Pipeline
-	if _, err := p.Run(context.Background(), nil); err == nil {
+	if _, err := p.Run(context.Background(), nil, nil); err == nil {
 		t.Fatal("expected error for nil pipeline")
 	}
 }
@@ -127,7 +134,7 @@ func TestPipelineRunStageErrorBubbles(t *testing.T) {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
 
-	if _, err := pipe.Run(context.Background(), map[string]any{"name": "x"}); err == nil {
+	if _, err := pipe.Run(context.Background(), map[string]any{"name": "x"}, nil); err == nil {
 		t.Fatal("expected stage error")
 	}
 }
@@ -166,7 +173,7 @@ func TestIngestionCannotRunAgentTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pipe.Run(t.Context(), nil); err == nil {
+	if _, err := pipe.Run(t.Context(), nil, nil); err == nil {
 		t.Fatal("agent tool accepted in ingestion DSL")
 	}
 }
@@ -244,7 +251,7 @@ func TestPipelineRun_InstanceFactoryOverridesDefaultFactory(t *testing.T) {
 		return &factorySentinelStage{marker: "instance"}, nil
 	})
 
-	out, err := pipe.Run(context.Background(), map[string]any{"name": "doc"})
+	out, err := pipe.Run(context.Background(), map[string]any{"name": "doc"}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -298,7 +305,7 @@ func TestPipelineRun_TaskScopedFactoriesDoNotLeakAcrossConcurrentPipelines(t *te
 	results := make(chan result, 2)
 	run := func(pipe *Pipeline) {
 		defer wg.Done()
-		out, err := pipe.Run(context.Background(), map[string]any{"name": "doc"})
+		out, err := pipe.Run(context.Background(), map[string]any{"name": "doc"}, nil)
 		if err != nil {
 			results <- result{err: err}
 			return
@@ -359,7 +366,7 @@ func TestPipelineRunResumableAutoResumes(t *testing.T) {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
 
-	out, err := pipe.Run(context.Background(), map[string]any{"name": "doc-resume"})
+	out, err := pipe.Run(context.Background(), map[string]any{"name": "doc-resume"}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -375,6 +382,73 @@ func TestPipelineRunResumableAutoResumes(t *testing.T) {
 	}
 	if out == nil {
 		t.Fatal("expected non-nil output")
+	}
+}
+
+type oneShotErrStage struct {
+	mockCanvasStage
+	attempts int
+}
+
+func (s *oneShotErrStage) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	s.attempts++
+	if s.attempts == 1 {
+		return nil, errors.New("simulated terminal failure")
+	}
+	return s.mockCanvasStage.Invoke(ctx, inputs)
+}
+
+// A redelivery of the same attempt can recover a persisted checkpoint.
+// The terminal stage failed after the last non-terminal stage completed.
+func TestPipelineRunResumableCrossRunResume(t *testing.T) {
+	ctx := t.Context()
+	store := newMemCheckpointStore()
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	tracker := canvas.NewRunTrackerWithClient(client, time.Hour)
+	first := &mockCanvasStage{output: map[string]any{"parsed": true}}
+	last := &oneShotErrStage{mockCanvasStage: mockCanvasStage{output: map[string]any{"finished": true}}}
+	const taskID = "cross-run"
+	pipe, err := NewPipelineFromDSL([]byte(`{"components":{
+		"begin":{"obj":{"component_name":"Begin","params":{}},"downstream":["input"]},
+		"input":{"obj":{"component_name":"Parser","params":{}},"upstream":["begin"],"downstream":["output"]},
+		"output":{"obj":{"component_name":"Tokenizer","params":{}},"upstream":["input"]}
+	},"path":["begin","input","output"],"graph":{"nodes":[]}}`), taskID, WithCheckPointStore(store), WithRunTracker(tracker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipe.WithComponentFactory(func(name string, _ map[string]any) (runtime.Component, error) {
+		switch name {
+		case "Begin":
+			return &mockCanvasStage{}, nil
+		case "Parser":
+			return first, nil
+		case "Tokenizer":
+			return last, nil
+		}
+		return nil, fmt.Errorf("unexpected component %s", name)
+	})
+	inputs := map[string]any{"name": "redelivery"}
+	if _, err := pipe.Run(ctx, inputs, nil); err == nil || first.calls != 1 || last.attempts != 1 || last.calls != 0 {
+		t.Fatalf("first delivery err=%v first=%d terminal=%d/%d", err, first.calls, last.calls, last.attempts)
+	}
+	if raw, ok, err := store.Get(ctx, taskID); err != nil || !ok || len(raw) == 0 {
+		t.Fatalf("missing checkpoint after failed delivery: ok=%v err=%v", ok, err)
+	}
+	if id, ok, err := tracker.GetInterruptID(ctx, taskID); err != nil || !ok || id == "" {
+		t.Fatalf("missing interrupt after failed delivery: ok=%v err=%v", ok, err)
+	}
+	result, err := pipe.Run(ctx, inputs, nil)
+	output, _ := result["output"].(map[string]any)
+	if err != nil || first.calls != 1 || last.attempts != 2 || last.calls != 1 || output["finished"] != true {
+		t.Fatalf("redelivery err=%v first=%d terminal=%d/%d output=%v", err, first.calls, last.calls, last.attempts, output)
+	}
+	if _, ok, err := store.Get(ctx, taskID); err != nil || ok {
+		t.Fatalf("checkpoint retained after success: ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := tracker.GetInterruptID(ctx, taskID); err != nil || ok {
+		t.Fatalf("interrupt retained after success: ok=%v err=%v", ok, err)
 	}
 }
 
@@ -398,7 +472,7 @@ func TestPipelineRun_RequireResumeRejectsWithoutStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
-	_, err = pipe.Run(context.Background(), map[string]any{"name": "doc"})
+	_, err = pipe.Run(context.Background(), map[string]any{"name": "doc"}, nil)
 	if !errors.Is(err, ErrResumeUnavailable) {
 		t.Fatalf("expected ErrResumeUnavailable, got %v", err)
 	}
@@ -460,7 +534,7 @@ func TestPipelineRunForwardsProgressToSink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
-	if _, err := pipe.Run(context.Background(), map[string]any{"name": "doc-sink"}); err != nil {
+	if _, err := pipe.Run(context.Background(), map[string]any{"name": "doc-sink"}, nil); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -553,7 +627,7 @@ func TestRunPlain_WithTracker_Success(t *testing.T) {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
 
-	_, err = pipe.Run(context.Background(), map[string]any{"name": "doc"})
+	_, err = pipe.Run(context.Background(), map[string]any{"name": "doc"}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -584,8 +658,221 @@ func TestRunPlain_WithTracker_Error(t *testing.T) {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
 
-	_, err = pipe.Run(context.Background(), map[string]any{"name": "doc"})
+	_, err = pipe.Run(context.Background(), map[string]any{"name": "doc"}, nil)
 	if err == nil {
 		t.Fatal("expected stage error, got nil")
+	}
+}
+
+func TestPipelineRunOverrideParamsIsolation(t *testing.T) {
+	pipe, err := NewPipelineFromDSL([]byte(`{
+        "components":{
+            "begin":{"obj":{"component_name":"Begin","params":{}},"downstream":["stage"]},
+            "stage":{"obj":{"component_name":"Tokenizer","params":{"embedding_model":"saved","nested":[{"value":"saved"}]}},"upstream":["begin"]}
+        },
+        "path":["begin","stage"],"graph":{"nodes":[]}
+    }`), "task-override")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipe.WithComponentFactory(func(name string, params map[string]any) (runtime.Component, error) {
+		if name == "Begin" {
+			return &mockCanvasStage{}, nil
+		}
+		choice := params["embedding_model"].(string)
+		nested := params["nested"].([]any)[0].(map[string]any)
+		marker := choice + ":" + nested["value"].(string)
+		nested["value"] = "changed"
+		if choice == "fail" {
+			return nil, errors.New("factory failed")
+		}
+		return &factorySentinelStage{marker: marker}, nil
+	})
+	inputs := map[string]any{"name": "doc"}
+	nested := map[string]any{"value": "request"}
+	override := map[string]any{"stage": map[string]any{"embedding_model": "fail", "nested": []any{nested}}}
+	if _, err := pipe.Run(t.Context(), inputs, override); err == nil || !strings.Contains(err.Error(), "factory failed") {
+		t.Fatalf("factory error = %v", err)
+	}
+	if nested["value"] != "request" {
+		t.Fatal("failed compile mutated overrides")
+	}
+	override["stage"].(map[string]any)["embedding_model"] = "temporary"
+	for _, tt := range []struct {
+		override map[string]any
+		want     string
+	}{{override, "temporary:request"}, {nil, "saved:saved"}, {nil, "saved:saved"}, {override, "temporary:request"}} {
+		out, err := pipe.Run(t.Context(), inputs, tt.override)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := out["stage"].(map[string]any)["marker"]; got != tt.want {
+			t.Fatalf("marker = %v, want %v", got, tt.want)
+		}
+	}
+	// An imported canvas can be reused concurrently with independent datasets.
+	// Share the override map too: only the compiled stage may mutate its copy.
+	t.Run("concurrent", func(t *testing.T) {
+		for i := range 8 {
+			t.Run(fmt.Sprint(i), func(t *testing.T) {
+				t.Parallel()
+				params, want := override, "temporary:request"
+				if i%2 == 0 {
+					params, want = nil, "saved:saved"
+				}
+				out, err := pipe.Run(t.Context(), inputs, params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := out["stage"].(map[string]any)["marker"]; got != want {
+					t.Fatalf("marker = %v, want %v", got, want)
+				}
+			})
+		}
+	})
+	if nested["value"] != "request" {
+		t.Fatal("concurrent runs mutated overrides")
+	}
+}
+
+func TestDocumentParametersWarnOnStaleNodes(t *testing.T) {
+	core, entries := observer.New(zap.WarnLevel)
+	original := common.Logger
+	common.Logger = zap.New(core)
+	t.Cleanup(func() { common.Logger = original })
+
+	const dsl = `{"components":{"parse":{"obj":{"component_name":"Parser","params":{}}}}}`
+	settings := map[string]any{"llm_id": "secret", "table_column_mode": "auto", "parse": map[string]any{}}
+	if _, err := ResolveDocumentParameters(dsl, settings, ""); err != nil || entries.Len() != 0 {
+		t.Fatal("valid configuration warned", err, entries.Len())
+	}
+	settings["private-title"] = map[string]any{"body": "secret"}
+	settings["Parser:removed"] = map[string]any{}
+	params, err := ResolveDocumentParameters(dsl, settings, "")
+	if err != nil || len(params.Overrides) != 0 || entries.Len() != 1 {
+		t.Fatal(err, params.Overrides, entries.Len())
+	}
+	entry := entries.All()[0]
+	if !reflect.DeepEqual(entry.ContextMap(), map[string]any{"count": int64(2)}) || strings.Contains(entry.Message, "secret") || strings.Contains(entry.Message, "private-title") {
+		t.Fatal("unexpected fields in pipeline diagnostic", entry)
+	}
+}
+
+func TestDocumentParametersReplaceTopLevelOnly(t *testing.T) {
+	const original = `{"dsl":{"components":{
+ "begin":{"obj":{"component_name":"Begin","params":{}},"downstream":["parser_0"]},
+ "parser_0":{"obj":{"component_name":"Parser","params":{"pdf":{"parse_method":"naive","output_format":"one"},"doc":{"output_format":"one"}}},"upstream":["begin"],"downstream":["sink"]},
+ "sink":{"obj":{"component_name":"Tokenizer","params":{"other":[2,3]}},"upstream":["parser_0"]}
+ },"path":[],"graph":{"nodes":[]}}}`
+	pdf := map[string]any{"output_format": "two"}
+	patch := map[string]any{"parser_0": map[string]any{"pdf": pdf, "docx": map[string]any{"output_format": "one"}}, "metadata": false, "llm_id": "unused", "other-node": 123}
+	resolved, err := ResolveDocumentParameters(original, patch, "")
+	if err != nil || len(resolved.Overrides) != 1 {
+		t.Fatal(resolved, err)
+	}
+	var stored map[string]any
+	if err = json.Unmarshal([]byte(resolved.Snapshot), &stored); err != nil {
+		t.Fatal(err)
+	}
+	components := stored["dsl"].(map[string]any)["components"].(map[string]any)
+	want := map[string]any{"pdf": pdf, "doc": map[string]any{"output_format": "one"}, "docx": map[string]any{"output_format": "one"}}
+	if got := components["parser_0"].(map[string]any)["obj"].(map[string]any)["params"]; !reflect.DeepEqual(got, want) {
+		t.Fatal(got)
+	}
+	pipe, err := NewPipelineFromDSL([]byte(original), "doc-override")
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	pipe.WithComponentFactory(func(name string, params map[string]any) (runtime.Component, error) {
+		if name == "Parser" {
+			called = true
+			if !reflect.DeepEqual(params, want) {
+				t.Fatalf("factory parameters=%#v", params)
+			}
+			params["pdf"].(map[string]any)["output_format"] = "changed"
+		}
+		return &mockCanvasStage{output: map[string]any{"x": true}}, nil
+	})
+	if _, err = pipe.Run(t.Context(), map[string]any{"name": "example"}, resolved.Overrides); err != nil || !called {
+		t.Fatal("component override", called, err)
+	}
+	if pdf["output_format"] != "two" || pipe.canvas.Components["parser_0"].Obj.Params["pdf"].(map[string]any)["output_format"] != "one" {
+		t.Fatal("mutated source")
+	}
+	for _, invalid := range []map[string]any{{"begin": map[string]any{}}, {"sink": false}, {"parser_0": map[string]any{"outputs": map[string]any{}}}} {
+		if _, err := ResolveDocumentParameters(original, invalid, ""); err == nil {
+			t.Fatal("accepted", invalid)
+		}
+	}
+}
+
+func TestDocumentParametersBindChatAndReplaceColumnRoles(t *testing.T) {
+	const source = `{"components":{
+ "P":{"obj":{"component_name":"Parser","params":{"spreadsheet":{"output_format":"json","column_mode":"manual","column_names":["old"],"column_roles":{"old":"indexing"}}}}},
+ "E":{"obj":{"component_name":"Extractor","params":{"auto_questions":2,"llm_id":""}}},
+ "named":{"obj":{"component_name":"Extractor","params":{"llm_id":"selected"}}}
+ }}`
+	value, err := ResolveDocumentParameters(source, map[string]any{"table_column_mode": "auto", "table_column_roles": map[string]any{"city": "metadata"}}, "tenant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value.Spreadsheet["column_mode"] != "auto" || value.Spreadsheet["column_names"] != nil || !reflect.DeepEqual(value.Spreadsheet["column_roles"], map[string]any{"city": "metadata"}) {
+		t.Fatal(value.Spreadsheet)
+	}
+	if value.Overrides["E"].(map[string]any)["llm_id"] != "tenant" || value.Overrides["named"] != nil {
+		t.Fatal(value.Overrides)
+	}
+	replay, err := ResolveDocumentParameters(value.Snapshot, nil, "")
+	if err != nil || len(replay.Overrides) != 0 || replay.Snapshot != value.Snapshot || !reflect.DeepEqual(replay.Spreadsheet, value.Spreadsheet) {
+		t.Fatal(replay, err)
+	}
+}
+
+func TestDocumentParametersPromoteOnlyTableInputs(t *testing.T) {
+	const source = `{"components":{
+ "P":{"downstream":["sink"],"obj":{"component_name":"Parser","params":{"pdf":{"parse_method":"deepdoc","output_format":"json"},"spreadsheet":{"output_format":"html"}}}},
+ "sink":{"obj":{"component_name":"TableChunker","params":{}}}
+ }}`
+	config := map[string]any{"P": map[string]any{"setups": map[string]any{"pdf": map[string]any{"output_format": "markdown"}}}, "table_column_mode": "manual", "table_column_roles": map[string]any{"id": "metadata"}}
+	for _, kind := range []string{"QAChunker", "TableChunker", "TokenChunker"} {
+		dsl := strings.Replace(source, "TableChunker", kind, 1)
+		baseline, err := ResolveDocumentParameters(dsl, nil, "")
+		if err != nil || baseline.Spreadsheet != nil || baseline.Snapshot != dsl {
+			t.Fatal("unconfigured HTML changed", kind, err)
+		}
+		actual, err := ResolveDocumentParameters(dsl, config, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		patch := actual.Overrides["P"].(map[string]any)
+		if !reflect.DeepEqual(patch["pdf"], map[string]any{"output_format": "markdown"}) || patch["setups"] != nil {
+			t.Fatal("legacy document settings lost", patch)
+		}
+		if kind != "TableChunker" {
+			if actual.Spreadsheet != nil || patch["spreadsheet"] != nil {
+				t.Fatal("changed non-table input", kind)
+			}
+			continue
+		}
+		if actual.Spreadsheet["output_format"] != "json" || !reflect.DeepEqual(actual.Spreadsheet["column_roles"], config["table_column_roles"]) {
+			t.Fatal("missing column projection", actual)
+		}
+		replay, err := ResolveDocumentParameters(actual.Snapshot, nil, "")
+		if err != nil || len(replay.Overrides) != 0 || !reflect.DeepEqual(replay.Spreadsheet, actual.Spreadsheet) {
+			t.Fatal("cannot replay projected sheet", replay, err)
+		}
+	}
+	for _, method := range []string{"TCADP", " tcadp parser ", "TCADP_PARSER"} {
+		dsl := strings.Replace(source, `"html"`, `"html","parse_method":"`+method+`"`, 1)
+		actual, err := ResolveDocumentParameters(dsl, config, "")
+		if err != nil || actual.Spreadsheet != nil {
+			t.Fatal("changed external reader", method, err)
+		}
+	}
+	for _, bad := range []any{[]any{}, map[string]any{"outputs": map[string]any{}}} {
+		if _, err := ResolveDocumentParameters(source, map[string]any{"P": map[string]any{"setups": bad}}, ""); err == nil {
+			t.Fatal("accepted invalid parser setup")
+		}
 	}
 }

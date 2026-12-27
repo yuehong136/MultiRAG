@@ -1,0 +1,65 @@
+from copy import deepcopy
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from core.flow.extractor import extractor
+from core.flow.pipeline import Pipeline
+
+
+def node(**params: Any) -> extractor.Extractor:
+    graph = Pipeline({"components": {}}, tenant_id="owner", language="English")
+    graph.callback = lambda *args, **kwargs: None
+    config = extractor.ExtractorParam()
+    config.update(params)
+    config.check()
+    return extractor.Extractor(graph, "Extractor:test", config)
+
+
+@pytest.mark.parametrize("params", [{}, {"auto_keywords": 0, "auto_questions": 0, "llm_id": "saved"}])
+async def test_disabled_extractor_passes_through_without_model_lookup(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> None:
+    monkeypatch.setattr(extractor.Extractor, "_load_chat_model", lambda _: pytest.fail("disabled model lookup"))
+    source = [{"content_with_weight": "body", "metadata": {"color": "blue"}}]
+    component = node(**params)
+    result = await component.invoke(chunks=source)
+    assert result["chunks"] == source and result["chunks"][0] is not source[0]
+    assert result["chunks"][0]["metadata"] is not source[0]["metadata"]
+    assert (await node(**params).invoke(chunks=[]))["chunks"] == []
+
+
+async def test_auto_extractions_use_weighted_text_preserve_values_and_limit_terms(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = AsyncMock(side_effect=["<think>discard</think>word、topic; word, extra", "One, two?\n \nSecond?\nThird?"])
+    model = SimpleNamespace(max_length=2048, async_chat=calls)
+    monkeypatch.setattr(extractor.Extractor, "_load_chat_model", lambda _: (model, None))
+    source = [{"text": " ", "content_with_weight": "body"}, {"text": "kept", "important_kwd": [], "question_kwd": ["saved"]}, {"text": ""}]
+    initial = deepcopy(source)
+    result = await node(auto_keywords=2, auto_questions=2).invoke(chunks=source)
+    assert result.get("_ERROR") is None
+    first, kept, empty = result["chunks"]
+    assert source == initial and kept == source[1] and empty == source[2]
+    assert first["important_kwd"] == ["word", "topic"] and first["question_kwd"] == ["One, two?", "Second?"]
+    assert first["important_tks"] and first["question_tks"]
+    assert calls.await_count == 2 and all("body" in call.args[0] and call.args[-1] == {"temperature": 0.2} for call in calls.await_args_list)
+
+
+async def test_extractor_existing_fields_and_empty_text_never_resolve_a_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(extractor.Extractor, "_load_chat_model", lambda _: pytest.fail("unneeded model lookup"))
+    source = [{"text": "body", "important_kwd": ["existing"]}, {"text": " "}]
+    result = await node(auto_keywords=3, llm_id="unused").invoke(chunks=source)
+    assert result["chunks"] == source and "_ERROR" not in result
+
+
+async def test_failed_generation_does_not_mutate_upstream_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = SimpleNamespace(max_length=2048, async_chat=AsyncMock(side_effect=["first", RuntimeError("offline")]))
+    monkeypatch.setattr(extractor.Extractor, "_load_chat_model", lambda _: (model, None))
+    source = [{"text": "content"}]
+    result = await node(auto_keywords=1, auto_questions=1).invoke(chunks=source)
+    assert "offline" in result["_ERROR"] and source == [{"text": "content"}]
+
+
+@pytest.mark.parametrize("value", [-1, 0.5, "1", True, None])
+def test_auto_counts_are_nonnegative_integers(value: Any) -> None:
+    with pytest.raises(ValueError, match="auto_questions"):
+        node(auto_questions=value)

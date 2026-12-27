@@ -133,6 +133,8 @@ class Graph:
         self.task_id = task_id if task_id else get_uuid()
         self.artifact_owner_id = run_context.principal.platform_user_id if run_context is not None and run_context.principal is not None else tenant_id
         self.artifact_session_id: str | None = None
+        # Only a document actually written in this run may become a shared download.
+        self.generated_attachment_ids: set[str] = set()
         # The files tools made for the run's user in this run, as ``keep_run_file`` notes them.
         self.run_files: list[dict[str, Any]] = []
         self.custom_header = custom_header
@@ -274,7 +276,7 @@ class Graph:
             pass
 
     def get_value_with_variable(self, value: str) -> Any:
-        pat = re.compile(ComponentBase.variable_ref_patt)
+        pat = ComponentBase.variable_ref_patt_re
         out_parts = []
         last = 0
 
@@ -440,7 +442,7 @@ class Canvas(Graph):
                     if is_assigner and key == "parameter" and value.get("operator") == "set" and isinstance(item, str):
                         # VariableAssigner.set only reads braced substitutions.
                         # A bare component name is stored literally.
-                        for match in re.finditer(ComponentBase.variable_ref_patt, item):
+                        for match in ComponentBase.variable_ref_patt_re.finditer(item):
                             yield from references(match.group(1))
                     else:
                         yield from references(item)
@@ -481,7 +483,7 @@ class Canvas(Graph):
             self.globals.setdefault("sys.file_refs", [])
             if "sys.history" not in self.globals:
                 self.globals["sys.history"] = []
-            if "sys.date" not in self.globals:
+            if not str(self.globals.get("sys.date") or "").strip():
                 self.globals["sys.date"] = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d %H:%M:%S")
         else:
             self.globals = {
@@ -1363,7 +1365,7 @@ class Canvas(Graph):
         except Exception as e:
             logging.error("Canvas runtime operation failed kind=%s", type(e).__name__)
 
-    def add_reference(self, chunks: list[object], doc_infos: list[object]):
+    def add_reference(self, chunks: list[dict[str, Any]], doc_infos: list[dict[str, Any]]) -> None:
         if not self.retrieval:
             self.retrieval = [{"chunks": {}, "doc_aggs": {}}]
 
@@ -1376,6 +1378,8 @@ class Canvas(Graph):
         for doc in doc_infos:
             if doc["doc_name"] not in r["doc_aggs"]:
                 r["doc_aggs"][doc["doc_name"]] = doc
+        if r["chunks"] or r["doc_aggs"]:
+            r["total"] = len(r["chunks"])
 
     def get_reference(self):
         if not self.retrieval:

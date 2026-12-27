@@ -1,0 +1,165 @@
+package pdf
+
+import (
+	"context"
+	"image"
+	"math"
+	"testing"
+
+	tbl "multirag/internal/deepdoc/parser/pdf/table"
+	pdf "multirag/internal/deepdoc/parser/pdf/type"
+	util "multirag/internal/deepdoc/parser/pdf/util"
+)
+
+type orientationScoringDoc struct{}
+
+func (d *orientationScoringDoc) DLA(_ context.Context, _ image.Image) ([]pdf.DLARegion, error) {
+	return nil, nil
+}
+
+func (d *orientationScoringDoc) TSR(_ context.Context, _ image.Image) ([]pdf.TSRCell, error) {
+	return nil, nil
+}
+
+func (d *orientationScoringDoc) OCRDetect(_ context.Context, img image.Image) ([]pdf.OCRBox, error) {
+	regions := 1
+	if img.Bounds().Dy() > img.Bounds().Dx() {
+		regions = 5
+	}
+	boxes := make([]pdf.OCRBox, regions)
+	for i := range boxes {
+		x0 := float64((i + 1) * 10)
+		boxes[i] = pdf.OCRBox{
+			X0: x0, Y0: 10,
+			X1: x0 + 5, Y1: 10,
+			X2: x0 + 5, Y2: 30,
+			X3: x0, Y3: 30,
+		}
+	}
+	return boxes, nil
+}
+
+func (d *orientationScoringDoc) OCRRecognize(_ context.Context, _ image.Image) ([]pdf.OCRText, error) {
+	return nil, nil
+}
+
+func (d *orientationScoringDoc) Health() bool { return true }
+
+type staticTableBuilder struct {
+	cells []pdf.TSRCell
+}
+
+func (b *staticTableBuilder) Name() string { return "static" }
+
+func (b *staticTableBuilder) DetectCells(_ context.Context, _ image.Image) ([]pdf.TSRCell, error) {
+	return append([]pdf.TSRCell(nil), b.cells...), nil
+}
+
+func (b *staticTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
+	if len(cells) == 0 {
+		return nil
+	}
+	return [][]pdf.TSRCell{{cells[0]}}
+}
+
+func TestProcessOneTable_AutoRotateNormalizesCellBounds(t *testing.T) {
+	autoRotate := true
+	cfg := pdf.DefaultParserConfig()
+	cfg.AutoRotateTables = &autoRotate
+	cfg.SkipOCR = true
+	p := NewParser(cfg)
+
+	pageImg := image.NewRGBA(image.Rect(0, 0, 320, 220))
+	boxes := []pdf.TextBox{
+		{X0: 10, X1: 60, Top: 10, Bottom: 30, Text: "cell", LayoutType: pdf.LayoutTypeTable},
+	}
+	match := tbl.TableMatch{
+		Region: pdf.DLARegion{X0: 10, Y0: 10, X1: 210, Y1: 110, Label: pdf.LayoutTypeTable},
+		BoxIdx: []int{0},
+	}
+	builder := &staticTableBuilder{
+		cells: []pdf.TSRCell{
+			{X0: 10, Y0: 20, X1: 60, Y1: 80, Label: "table row"},
+		},
+	}
+
+	item := p.processOneTable(context.Background(), pageImg, boxes, 0, &orientationScoringDoc{}, builder, match, pdf.DlaScale)
+	if len(item.Cells) != 1 {
+		t.Fatalf("cells = %d, want 1", len(item.Cells))
+	}
+
+	got := item.Cells[0]
+	if got.X0 != 20 || got.Y0 != 79 || got.X1 != 80 || got.Y1 != 129 {
+		t.Fatalf("got cell bounds %+v, want (20,79)-(80,129) in the 240x140 crop", got)
+	}
+
+	// Auto-rotate must return axis-aligned (non-inverted) bounds — the core
+	// "normalize" invariant. Asserting this instead of absolute pixels makes
+	// the test immune to TSR crop margin / crop-size changes.
+	if got.X0 >= got.X1 || got.Y0 >= got.Y1 {
+		t.Fatalf("cell bounds are inverted: (%.0f,%.0f,%.0f,%.0f)", got.X0, got.Y0, got.X1, got.Y1)
+	}
+
+	// Rotation is area-preserving: the processed cell keeps the input cell's
+	// area (50*60 = 3000) regardless of crop size or rotation angle.
+	const inW, inH = 50.0, 60.0
+	gotW, gotH := got.X1-got.X0, got.Y1-got.Y0
+	if math.Abs(gotW*gotH-inW*inH) > 1e-6 {
+		t.Errorf("cell area = %.0f, want %.0f (rotation preserves area)", gotW*gotH, inW*inH)
+	}
+
+	// The cell must stay inside the cropped image. Crop bounds are derived
+	// from the shared TSRRegionMarginPx constant, so they track margin changes.
+	cropX0 := math.Max(0, match.Region.X0-util.TSRRegionMarginPx)
+	cropY0 := math.Max(0, match.Region.Y0-util.TSRRegionMarginPx)
+	cropX1 := math.Min(float64(pageImg.Bounds().Dx()), match.Region.X1+util.TSRRegionMarginPx)
+	cropY1 := math.Min(float64(pageImg.Bounds().Dy()), match.Region.Y1+util.TSRRegionMarginPx)
+	if got.X0 < cropX0-1 || got.Y0 < cropY0-1 || got.X1 > cropX1+1 || got.Y1 > cropY1+1 {
+		t.Errorf("cell (%.0f,%.0f,%.0f,%.0f) outside crop (%.0f,%.0f,%.0f,%.0f)",
+			got.X0, got.Y0, got.X1, got.Y1, cropX0, cropY0, cropX1, cropY1)
+	}
+}
+
+// TestProcessOneTable_CropOffUsesFixedMargin locks the parity contract that
+// the TSR crop offset is a fixed margin (TSRRegionMarginPx = 10pt * DlaScale =
+// 30px), not a proportional percentage of the region. processOneTable computes
+// cropOffX = max(0, region.X0 - TSRRegionMarginPx); for a region whose X0/Y0
+// lie beyond the margin the offsets must equal region.X - 30 (nonzero), which
+// is exactly the inverse of CropImageRegion's forward 30px expansion. The
+// pre-fix code used w*0.03/h*0.03 here, diverging from Python.
+func TestProcessOneTable_CropOffUsesFixedMargin(t *testing.T) {
+	cfg := pdf.DefaultParserConfig()
+	cfg.SkipOCR = true
+	p := NewParser(cfg)
+
+	pageImg := image.NewRGBA(image.Rect(0, 0, 320, 220))
+	boxes := []pdf.TextBox{
+		{X0: 10, X1: 60, Top: 10, Bottom: 30, Text: "cell", LayoutType: pdf.LayoutTypeTable},
+	}
+	// Region beyond TSRRegionMarginPx (30px), with distinct X/Y origins so a
+	// regression that uses the wrong origin for CropOffY is caught. Offset
+	// must be region.X - 30 (nonzero), not the old proportional w*0.03 and
+	// not clamped to 0.
+	const regionX0, regionY0 = 100.0, 140.0
+	match := tbl.TableMatch{
+		Region: pdf.DLARegion{X0: regionX0 + 0.8, Y0: regionY0 + 0.2, X1: 210, Y1: 200, Label: pdf.LayoutTypeTable},
+		BoxIdx: []int{0},
+	}
+	builder := &staticTableBuilder{
+		cells: []pdf.TSRCell{
+			{X0: 10, Y0: 20, X1: 60, Y1: 80, Label: "table row"},
+		},
+	}
+
+	item := p.processOneTable(context.Background(), pageImg, boxes, 0, &orientationScoringDoc{}, builder, match, pdf.DlaScale)
+
+	// CropImageRegion truncates subpixel offsets at the raster boundary.
+	const wantOffX = regionX0 - util.TSRRegionMarginPx // 100 - 30 = 70
+	const wantOffY = regionY0 - util.TSRRegionMarginPx // 140 - 30 = 110
+	if item.CropOffX != wantOffX {
+		t.Errorf("cropOffX = %v, want %v (region.X0 - fixed 30px margin)", item.CropOffX, wantOffX)
+	}
+	if item.CropOffY != wantOffY {
+		t.Errorf("cropOffY = %v, want %v (region.Y0 - fixed 30px margin)", item.CropOffY, wantOffY)
+	}
+}

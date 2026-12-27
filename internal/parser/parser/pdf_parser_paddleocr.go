@@ -49,7 +49,7 @@ func parsePDFWithPaddleOCR(ctx context.Context, filename string, data []byte, pa
 
 	resp, err := driver.OCRFile(&algorithm, data, apiConfig, &models.OCRConfig{
 		Algorithm: algorithm,
-	})
+	}, nil)
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: PaddleOCR OCRFile: %w", err)}
 	}

@@ -43,6 +43,12 @@ func (s *ChatPipelineService) AsyncChat(ctx context.Context, userID string, dial
 	if dialog == nil || len(messages) == 0 || messages[len(messages)-1]["role"] != "user" {
 		return AnswerFrame{}, ErrRetrievalArgument
 	}
+	if config["audio_output"] == "none" && dialog.PromptConfig != nil {
+		turn := *dialog
+		turn.PromptConfig = maps.Clone(dialog.PromptConfig)
+		turn.PromptConfig["tts"] = false
+		dialog = &turn
+	}
 	timer := common.NewTimer()
 	timer.Start()
 	tracer := LangfuseClientFromTenant(ctx, dialog.TenantID)
@@ -97,7 +103,7 @@ func (s *ChatPipelineService) AsyncChat(ctx context.Context, userID string, dial
 				return AnswerFrame{}, err
 			}
 		} else {
-			response, err := model.ChatWithMessages(history, settings)
+			response, err := model.ChatWithMessages(history, settings, nil)
 			if err != nil {
 				return AnswerFrame{}, err
 			}
@@ -119,7 +125,22 @@ func (s *ChatPipelineService) AsyncChat(ctx context.Context, userID string, dial
 	if err != nil {
 		return AnswerFrame{}, err
 	}
-	return s.attachSpeech(ctx, dialog, AnswerFrame{Answer: answer, ReasoningContent: knowledge.researchProgress + reasoning, Reference: refs})
+	frame := AnswerFrame{Answer: answer, ReasoningContent: knowledge.researchProgress + reasoning, Reference: refs}
+	if knowledge.emptyAnswer != nil && sender != nil {
+		if err := sendEmptyRetrievalAnswer(ctx, frame, sender); err != nil {
+			return AnswerFrame{}, err
+		}
+	}
+	return s.attachSpeech(ctx, dialog, frame)
+}
+
+// sendEmptyRetrievalAnswer emits a single visible snapshot before the final
+// reference-bearing frame. No provider has produced a delta for this answer.
+func sendEmptyRetrievalAnswer(ctx context.Context, frame AnswerFrame, sender func(AnswerFrame) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return sender(AnswerFrame{Answer: frame.Answer, ReasoningContent: frame.ReasoningContent, Reference: map[string]interface{}{}})
 }
 
 // attachSpeech uses the configured dialog owner's TTS binding. A missing optional
@@ -147,7 +168,7 @@ func (s *ChatPipelineService) attachSpeech(ctx context.Context, dialog *entity.C
 		local = *api
 	}
 	local.Context = ctx
-	out, err := speech.AudioSpeech(&name, text, &local, &models.TTSConfig{Format: "mp3"})
+	out, err := speech.AudioSpeech(&name, text, &local, &models.TTSConfig{Format: "mp3"}, nil)
 	if err != nil {
 		common.Warn("Optional speech synthesis failed", zap.Error(err))
 	} else if out != nil {
@@ -352,7 +373,8 @@ func (s *ChatPipelineService) buildGenConf(dialog *entity.Chat, config map[strin
 
 	// Override with request config
 	for k, v := range config {
-		if k == "toolcall_session" || k == "tools" || k == "knowledge" || k == "internet" || k == "metadata_condition" {
+		switch k {
+		case "toolcall_session", "tools", "knowledge", "internet", "metadata_condition", "quote", "reasoning", "audio_output":
 			continue
 		}
 		genConf[k] = v
@@ -399,7 +421,7 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 		texts, images := []string{}, []string{}
 		if entries, ok := parseFileDicts(files); ok {
 			var err error
-			texts, images, err = NewFileService().GetFileContents(ctx, actor, entries, false)
+			texts, images, err = NewAttachmentService().GetFileContents(ctx, actor, entries, false)
 			if err != nil {
 				return nil, err
 			}
@@ -624,12 +646,13 @@ func (s *ChatPipelineService) completionKnowledge(ctx context.Context, actor str
 		}
 		return &nlp.RetrievalResult{Chunks: res.Chunks, DocAggs: res.DocAggs, Total: res.Total}, nil
 	}
-	if reasoning, _ := dialog.PromptConfig["reasoning"].(bool); reasoning {
+	if depth := researchDepth(dialog.PromptConfig["reasoning"], config["reasoning"]); depth > 0 {
 		model, err := s.completionModel(ctx, dialog)
 		if err != nil {
 			return nil, err
 		}
 		dr := NewDeepResearcher(model, dialog.PromptConfig, retrieve, web)
+		dr.maxDepth = depth
 		info := map[string]interface{}{"chunks": []map[string]interface{}{}, "total": int64(0), "doc_aggs": []interface{}{}}
 		researchCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -1434,7 +1457,7 @@ func chatForSQL(
 		models.Message{Role: "user", Content: userPrompt},
 	}
 	resp, err := chatModel.ModelDriver.ChatWithMessages(
-		modelName, msgs, chatModel.APIConfig, cfg,
+		modelName, msgs, chatModel.APIConfig, cfg, nil,
 	)
 	if err != nil {
 		return "", err

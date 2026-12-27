@@ -82,6 +82,9 @@ whisper-1（2027-02-26 停用）暂保留现有接口兼容。tts-1 等三个旧
 两种入口共用 [`ToolHistoryMixin`](./chat_model/tool_history.py)。同一轮的所有工具调用
 写入一条 assistant 消息，随后按调用 ID 写入每条 tool 结果，包括失败结果。
 非流式 SDK 工具调用没有 `index`，历史写入不能要求该字段存在。
+异步流式调用按从零开始的连续 `index` 组装，整批校验通过后再执行工具。
+索引缺失或不合法时返回索引错误。未绑定的函数名或冲突的调用身份也会中止整批，
+不回放已收到的流，不执行同批中的其他工具。
 同步调用保留顺序执行，异步调用保留现有并发执行和同步 session 的线程池桥接。
 
 DeepSeek 的工具调用 assistant 消息携带 `reasoning_content`，供下一轮请求使用。
@@ -357,6 +360,17 @@ uv run --no-sync pytest tests/unit/test_qwen_rerank_contract.py -q
 选项使用 AWS 默认凭据链。`bedrock_region` 缺省或为空时为 `us-east-1`。
 STS 凭据按调用获取并关闭客户端，避免持有过期 session token。
 
+## Bedrock 重排
+
+选择 Bedrock 的重排类型，手工填写所在区域可用的基础模型 ID，例如 `amazon.rerank-v1:0`。
+认证方式和区域沿用图像描述的配置。重排要求显式填写认证模式，调用 `bedrock-agent-runtime` 的 `rerank`。
+连接验证使用一条短查询和一条短文档，保存后由租户实例创建同一适配器。
+
+每次最多 1,000 条文档，按分页令牌读取完整结果，并按每批的原始序号还原顺序。
+查询和单条文档最多 32,000 个字符，文档另有本地 token 上限，Cohere 为 2,048，其余为 8,192。
+用量按送出的查询和文档在本地估算。缺少、重复或越界的序号以及无效分数都会令请求失败。
+空查询和空文档列表不发请求。
+
 ## HTTP 超时与重排错误
 
 活动模型模块中的直接 HTTP 调用均有有界超时：embedding / rerank 通常 30 秒，
@@ -393,6 +407,15 @@ Redis 失败按原路径合成，损坏缓存、空音频、非法音频块及�
 `tests/integration/test_tts_cache.py`；受控供应商结果不代表真实模型音质或供应商可用性。
 
 ## 模型发现
+
+FunASR 是自建的 OpenAI 兼容语音服务，默认地址为 `http://localhost:8000/v1`，部署在容器中时需填写后端可达的地址。
+发现返回的每个部署名都登记为 `speech2text`，无密钥的实例只在请求时发送占位值 `funasr`。
+RAGcon 默认使用 `https://connect.ragcon.com/v1`，从远端获取候选，按名称推断对话、视觉、嵌入、重排、转写或合成能力。
+两者都会在实际转写时使用保存的连接地址。
+
+通义千问的 `fun-asr-flash-*` 使用所选区域的原生多模态接口，支持带扩展名的音频 URL、文件和音频数据 URI。
+本地内容按 Base64 编码后最多 10 MiB。流式结果按累计文本处理，最终事件只取最后一次有效文本。
+其他通义转写模型继续经 DashScope SDK 调用。
 
 ### 已有连接的模型刷新
 

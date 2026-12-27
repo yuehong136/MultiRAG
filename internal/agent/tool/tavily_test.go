@@ -340,3 +340,102 @@ func TestTavilyRegistryCredentialScopeAndFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestTavily_ComponentReferencesAndOutputs(t *testing.T) {
+	t.Parallel()
+
+	tavily := NewTavilyTool()
+	spec := tavily.ComponentSpec()
+	for key, name := range map[string]string{
+		"query": "Query", "topic": "Topic", "include_domains": "Include domains", "exclude_domains": "Exclude domains",
+	} {
+		field, ok := spec.InputForm[key].(map[string]any)
+		if !ok || field["name"] != name || field["type"] != "line" {
+			t.Fatalf("%s input form = %#v", key, spec.InputForm[key])
+		}
+	}
+	envelope := map[string]any{"results": []any{map[string]any{
+		"title":       "RAGFlow",
+		"url":         "https://ragflow.io",
+		"raw_content": "raw article",
+		"content":     "fallback article",
+		"score":       float64(0.75),
+		"custom":      "preserved",
+	}}}
+	chunks, docAggs := tavily.BuildReferences(context.Background(), envelope)
+	if len(chunks) != 1 || len(docAggs) != 1 {
+		t.Fatalf("references = %#v / %#v", chunks, docAggs)
+	}
+	if chunks[0]["content"] != "raw article" || chunks[0]["similarity"] != float64(0.75) || docAggs[0]["doc_name"] != "RAGFlow" {
+		t.Fatalf("reference metadata = %#v / %#v", chunks[0], docAggs[0])
+	}
+	outputs := tavily.BuildComponentOutputs(envelope)
+	results, ok := outputs["json"].([]any)
+	if !ok || len(results) != 1 || results[0].(map[string]any)["custom"] != "preserved" {
+		t.Fatalf("json output = %#v", outputs["json"])
+	}
+	rendered, _ := outputs["formalized_content"].(string)
+	for _, want := range []string{"Title: RAGFlow", "URL: https://ragflow.io", "raw article"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("formalized_content missing %q: %q", want, rendered)
+		}
+	}
+	if _, exists := envelope["chunks"]; exists {
+		t.Fatalf("output conversion mutated envelope: %#v", envelope)
+	}
+}
+
+func TestTavilyExtract_ComponentContract(t *testing.T) {
+	t.Parallel()
+
+	tavily := NewTavilyExtractTool()
+	spec := tavily.ComponentSpec()
+	for _, input := range []string{"urls", "extract_depth", "format"} {
+		if _, ok := spec.Inputs[input]; !ok {
+			t.Fatalf("component inputs missing %s: %#v", input, spec.Inputs)
+		}
+	}
+	if _, ok := spec.Outputs["json"]; !ok {
+		t.Fatalf("component outputs missing json: %#v", spec.Outputs)
+	}
+	for key, name := range map[string]string{
+		"urls": "URLs", "extract_depth": "Extract depth", "format": "Format",
+	} {
+		field, ok := spec.InputForm[key].(map[string]any)
+		if !ok || field["name"] != name || field["type"] != "line" {
+			t.Fatalf("%s input form = %#v", key, spec.InputForm[key])
+		}
+	}
+
+	envelope := map[string]any{
+		"results": []any{map[string]any{
+			"url":         "https://example.com",
+			"raw_content": "content",
+			"custom":      "preserved",
+		}},
+	}
+	outputs := tavily.BuildComponentOutputs(envelope)
+	results, ok := outputs["json"].([]any)
+	if !ok || len(results) != 1 || results[0].(map[string]any)["custom"] != "preserved" {
+		t.Fatalf("component outputs = %#v", outputs)
+	}
+	if _, exists := envelope["chunks"]; exists {
+		t.Fatalf("component output conversion mutated envelope: %#v", envelope)
+	}
+}
+
+func TestTavilyConfiguredInvocationIsolation(t *testing.T) {
+	search, err := BuildByName("tavily", map[string]any{"api_key": "node"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extract, err := BuildByName("tavily_extract", map[string]any{"api_key": "node"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := search.(*TavilyTool)
+	e := extract.(*TavilyExtractTool)
+	if s.WithAPIKey("invocation").defaults.APIKey != "invocation" || e.WithAPIKey("invocation").defaults.APIKey != "invocation" || s.defaults.APIKey != "node" || e.defaults.APIKey != "node" {
+		t.Fatal("credential isolation failed")
+	}
+}

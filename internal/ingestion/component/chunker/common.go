@@ -23,10 +23,34 @@ import (
 	"sort"
 	"strings"
 
+	"go.uber.org/zap"
+
 	"multirag/internal/agent/runtime"
+	"multirag/internal/common"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/tokenizer"
 )
+
+// Summarize boundaries without logging user content or constructing a
+// histogram on the normal processing path.
+func logTitleChunks(variant string, levels []int, groups, chunks int, plain bool) {
+	event := common.Logger.Check(zap.DebugLevel, "chunker stage")
+	if event == nil {
+		return
+	}
+	body := 0
+	headings := make(map[int]int)
+	for _, level := range levels {
+		if level < bodyLevel {
+			headings[level]++
+		} else {
+			body++
+		}
+	}
+	event.Write(zap.String("component", "Chunker"), zap.String("variant", variant),
+		zap.Int("records", len(levels)), zap.Int("body_level", body), zap.Any("heading_levels", headings),
+		zap.Int("groups", groups), zap.Int("chunks", chunks), zap.Bool("plain_text", plain))
+}
 
 // newChunkerByName dispatches the DSL name to a typed constructor.
 // Centralised here so each chunker file only needs an init() that
@@ -105,53 +129,49 @@ func stringListFromAny(in []any) []string {
 // regex / split helpers
 // ---------------------------------------------------------------------------
 
-// compileDelimPattern joins all delimiter entries into a single
-// alternation. Entries wrapped in backticks are treated as regex
-// literals and regex-escaped; plain strings are simply regex-escaped.
-// Longer patterns win (matches python `sorted(set, key=len, reverse=True)`).
+// Only nonempty backtick-delimited literals override token-size merging.
+// As in Python, delimiters can be stored together or across list entries.
+var customDelimiter = regexp.MustCompile("`([^`]+)`")
+
 func compileDelimPattern(delims []string) *regexp.Regexp {
-	var custom []string
-	var plain []string
-	for _, d := range delims {
-		if d == "" {
-			continue
-		}
-		if strings.HasPrefix(d, "`") && strings.HasSuffix(d, "`") && len(d) >= 2 {
-			custom = append(custom, regexp.QuoteMeta(d[1:len(d)-1]))
-		} else {
-			plain = append(plain, regexp.QuoteMeta(d))
-		}
+	matches := customDelimiter.FindAllStringSubmatch(strings.Join(delims, ""), -1)
+	literals := make([]string, 0, len(matches))
+	for _, match := range matches {
+		literals = append(literals, match[1])
 	}
-	all := append(plain, custom...)
-	if len(all) == 0 {
-		return nil
-	}
-	sort.SliceStable(all, func(i, j int) bool { return len(all[i]) > len(all[j]) })
-	return regexp.MustCompile(strings.Join(all, "|"))
+	return compileLiteralPattern(literals)
 }
 
-// splitKeepingDelim is the Go equivalent of python's
-// `re.split((pattern), text, flags=re.DOTALL)` with the matched
-// delimiter preserved (alternation keeps the original delimiter text
-// in the output stream so the rebuilding at token_chunker.py:88-93
-// stays lossy-free).
+// Child delimiters are already literals and never use the backtick syntax.
+func compileLiteralPattern(delims []string) *regexp.Regexp {
+	seen := make(map[string]bool, len(delims))
+	escaped := make([]string, 0, len(delims))
+	for _, d := range delims {
+		if d != "" && !seen[d] {
+			escaped = append(escaped, regexp.QuoteMeta(d))
+			seen[d] = true
+		}
+	}
+	if len(escaped) == 0 {
+		return nil
+	}
+	sort.SliceStable(escaped, func(i, j int) bool { return len(escaped[i]) > len(escaped[j]) })
+	return regexp.MustCompile(strings.Join(escaped, "|"))
+}
+
+// Keep the delimiter attached to the preceding nonempty segment, as in
+// _split_text_by_pattern. Delimiters alone must not become search results.
 func splitKeepingDelim(text string, pattern *regexp.Regexp) []string {
 	if pattern == nil {
 		return []string{text}
 	}
-	idxs := pattern.FindAllStringSubmatchIndex(text, -1)
-	if len(idxs) == 0 {
-		return []string{text}
-	}
 	var out []string
 	cursor := 0
-	for _, idx := range idxs {
-		start, end := idx[0], idx[1]
-		if start > cursor {
-			out = append(out, text[cursor:start])
+	for _, span := range pattern.FindAllStringIndex(text, -1) {
+		if span[0] > cursor {
+			out = append(out, text[cursor:span[1]])
 		}
-		out = append(out, text[start:end])
-		cursor = end
+		cursor = span[1]
 	}
 	if cursor < len(text) {
 		out = append(out, text[cursor:])

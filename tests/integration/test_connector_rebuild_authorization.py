@@ -5,6 +5,7 @@ import os
 import subprocess
 from collections.abc import Iterator
 from contextlib import ExitStack
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, NoReturn
@@ -289,6 +290,8 @@ def _assert_rebuild_readback(env: dict[str, Any], role: str) -> None:
         assert reader.get(SyncLogs, env["auth_logs"]["target"]) is None
         logs = list(reader.scalars(sa.select(SyncLogs).where(SyncLogs.connector_id == env["auth_connector"], SyncLogs.kb_id == env["kb"])))
         assert len(logs) == 1 and logs[0].status == TaskStatus.SCHEDULE and logs[0].from_beginning == "1"
+        assert logs[0].update_time > 0 and logs[0].update_date == datetime(1970, 1, 1)
+        assert any(row["id"] == logs[0].id for row in SyncLogsService.list_due_sync_tasks(reader))
         assert reader.get(Connector, env["auth_connector"]).status == TaskStatus.SCHEDULE
         assert reader.get(Knowledgebase, env["kb"]).doc_num == 1
         for name in ["neighbor", "foreign", "unbound"]:
@@ -384,3 +387,89 @@ try {
     assert result_data["success"] and len(result_data["calls"]) == 3
     _assert_rebuild_readback(env, "Web owner")
     env["record"]["connector_authorization"]["web_consumer"] = result_data
+
+
+def _seed_personal_connectors(env: dict[str, Any]) -> dict[str, list[str]]:
+    owner, member = env["owners"]
+    with Session(env["engine"]) as db:
+        db.get(Connector, env["auth_neighbor"]).tenant_id = member
+        db.commit()
+    with env["engine"].connect() as reader:
+        own = {user: sorted(reader.scalars(sa.select(Connector.id).where(Connector.tenant_id == user))) for user in (owner, member)}
+    assert env["auth_neighbor"] in own[member] and env["auth_connector"] in own[owner]
+    return own
+
+
+def test_personal_connector_lists_are_narrower_than_authorized_detail(connector_authorization_api: dict[str, Any]) -> None:
+    env = connector_authorization_api
+    owner, member = env["owners"]
+    own = _seed_personal_connectors(env)
+    before = _snapshot(env)
+    routes = ["/api/v1/connectors", "/v1/connector/list"]
+    for route in routes:
+        assert requests.get(env["base"] + route, timeout=30).status_code == 401
+    for role, status in [("invite", "1"), ("normal", "0"), ("normal", "1")]:
+        _set_membership(env, role, status)
+        for user, token in [(owner, env["jwt"]), (member, env["auth_guest_jwt"])]:
+            for route in routes:
+                response = requests.get(env["base"] + route, headers={"Authorization": f"Bearer {token}"}, params={"tenant_id": owner}, timeout=30)
+                assert response.status_code == 200 and response.json()["retcode"] == RetCode.SUCCESS
+                rows = response.json()["data"]
+                assert sorted(row["id"] for row in rows) == own[user]
+                assert all(set(row) == {"id", "name", "source", "status"} for row in rows)
+        assert _snapshot(env) == before
+
+
+@pytest.mark.external_consumer
+def test_real_web_personal_connector_list_and_shared_detail(connector_authorization_api: dict[str, Any], tmp_path: Path) -> None:
+    env = connector_authorization_api
+    member = env["owners"][1]
+    own = _seed_personal_connectors(env)
+    _set_membership(env, "normal")
+    before = _snapshot(env)
+    checkout = Path(os.environ.get("WEB_DATASET_CHECKOUT", str(Path(__file__).resolve().parents[3] / "web"))).resolve()
+    runner = tsx_runner(checkout)
+    assert runner.is_file(), "Installed Web consumer is required"
+    script = tmp_path / "connector-personal-list.mts"
+    script.write_text(
+        """import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const input = JSON.parse(process.env.CONNECTOR_AUTH_INPUT!)
+const { createDatasourceConnectorAPI } = await import(pathToFileURL(input.checkout + '/src/api/datasource.ts').href)
+const { apiClient } = await import(pathToFileURL(input.checkout + '/src/api/client.ts').href)
+const client = createDatasourceConnectorAPI(input.base)
+const paths: string[] = []
+const originalFetch = globalThis.fetch
+globalThis.fetch = async (url, init) => {
+  const target = new URL(String(url))
+  assert.equal(target.origin, input.base)
+  assert.equal(init?.method, 'GET')
+  paths.push(target.pathname)
+  return originalFetch(url, init)
+}
+try {
+  apiClient.setAuthToken(input.token)
+  const rows = await client.list()
+  assert.deepEqual(rows.map(item => item.id).sort(), input.ids)
+  assert.ok(rows.every(item => !('config' in item)))
+  assert.equal((await client.get(input.shared)).id, input.shared)
+  assert.deepEqual(paths, ['/api/v1/connectors', '/api/v1/connectors/' + input.shared])
+  console.log(JSON.stringify({ paths, count: rows.length }))
+} finally {
+  globalThis.fetch = originalFetch
+  apiClient.setAuthToken(null)
+}
+"""
+    )
+    payload = {"checkout": str(checkout), "token": env["auth_guest_jwt"], "base": env["base"], "shared": env["auth_connector"], "ids": own[member]}
+    result = subprocess.run(
+        [str(runner), "--tsconfig", str(checkout / "tsconfig.app.json"), str(script)],
+        cwd=checkout,
+        env={**os.environ, "CONNECTOR_AUTH_INPUT": json.dumps(payload)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _snapshot(env) == before
+    env["record"]["connector_authorization"]["personal_list"] = json.loads(result.stdout.strip().splitlines()[-1])

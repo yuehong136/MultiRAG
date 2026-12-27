@@ -412,6 +412,8 @@ def test_modelmeta_registry_loads_only_metadata_module_and_surfaces_failure(monk
             "OpenAI-API-Compatible": "OpenAIAPICompatible",
             "New API": "NewAPI",
             "VLLM": "VLLM",
+            "FunASR": "FunASR",
+            "RAGcon": "RAGcon",
             "LM-Studio": "LMStudio",
             "Xinference": "Xinference",
             "LocalAI": "LocalAI",

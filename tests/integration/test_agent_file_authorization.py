@@ -600,3 +600,90 @@ def test_llm_receives_owned_uploads_once_then_clears_next_turn(agent_files: dict
     with Session(env["engine"]) as db:
         conversation = db.get(API4Conversation, session_id)
         assert conversation is not None and conversation.round == 2 and conversation.message[-1]["content"] == "received"
+
+
+def test_shared_documents_require_matching_session_and_generation(agent_files: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from agent.component.docs_generator import DocGenerator
+
+    env = agent_files
+    agent = env["agents"]["private"]
+    headers = {"Authorization": f"Bearer {env['beta']['owner']}"}
+    dsl = message_dsl("{DocGenerator:report@download}")
+    dsl["components"]["begin"]["downstream"] = ["DocGenerator:report"]
+    dsl["components"]["begin"]["obj"]["params"]["prologue"] = "start"
+    dsl["components"]["Message:answer"]["upstream"] = ["DocGenerator:report"]
+    dsl["components"]["DocGenerator:report"] = {
+        "obj": {"component_name": "DocGenerator", "params": {"output_format": "txt", "filename": "Report", "content": "{sys.query}"}},
+        "upstream": ["begin"],
+        "downstream": ["Message:answer"],
+    }
+    with Session(env["engine"]) as writer:
+        writer.get(UserCanvas, agent).dsl = dsl
+        writer.execute(sa.update(APIToken).where(APIToken.beta == env["beta"]["owner"]).values(dialog_id=agent, source="agent"))
+        writer.commit()
+    monkeypatch.setattr(DocGenerator, "_default_output_directory", str(tmp_path / "generated"))
+
+    def run(text: str) -> tuple[str, str]:
+        response = requests.post(f"{env['base']}/api/v1/agentbots/{agent}/completions", headers=headers, json={"query": text, "stream": False}, timeout=45)
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+        result = response.json()["data"]
+        session = result["session_id"]
+        doc = result["data"]["downloads"][0]["doc_id"]
+        assert "shared" not in result["data"]["downloads"][0]
+        with Session(env["engine"]) as reader:
+            row = reader.get(API4Conversation, session)
+            assert row.dialog_id == agent and row.source == "agent"
+            assert row.message[-1]["downloads"][0]["shared"] is True and row.message[-1]["downloads"][0]["doc_id"] == doc
+        return session, doc
+
+    first, doc = run("First document")
+    second, other = run("Second document")
+    assert first != second and doc != other
+    url = f"{env['base']}/api/v1/agents/attachments/{doc}/download"
+    legacy = f"{env['base']}/api/v1/agentbots/{agent}/attachments/{doc}"
+    params = {"agent_id": agent, "session_id": first, "ext": "txt", "filename": "report.txt"}
+    for credential in [env["jwts"][0], env["keys"][0], env["beta"]["owner"]]:
+        response = requests.get(url, headers={"Authorization": f"Bearer {credential}"}, params=params, timeout=15)
+        assert response.status_code == 200 and b"First document" in response.content
+        assert response.headers["Cache-Control"] == "no-store" and response.headers["X-Content-Type-Options"] == "nosniff"
+        assert response.headers["Content-Disposition"].startswith("attachment")
+    assert requests.get(legacy, headers=headers, params={"session_id": first, "ext": "txt"}, timeout=15).content == response.content
+    # A descriptor alone, even if supplied as the content of a message, is
+    # not the trusted note a successful generation in this session writes.
+    with Session(env["engine"]) as writer:
+        row = writer.get(API4Conversation, second)
+        row.message = [*row.message, {"role": "assistant", "downloads": [{"doc_id": doc}]}, {"role": "user", "downloads": [{"doc_id": doc, "shared": True}]}]
+        writer.commit()
+    before = snapshot(env)
+    reader = env["storage"].get_bytes
+    lookups: list[str] = []
+
+    def observe_get(namespace: str, key: str) -> bytes:
+        lookups.append(key)
+        return reader(namespace, key)
+
+    monkeypatch.setattr(env["storage"], "get_bytes", observe_get)
+    for path, query, status in [
+        (url, {}, 401),
+        (url, {**params, "session_id": second}, 404),
+        (url, {**params, "agent_id": env["agents"]["team"]}, 401),
+        (url, {**params, "session_id": uuid4().hex}, 404),
+        (url, {**params, "session_id": [first, second]}, 401),
+        (url.replace(doc, other), params, 404),
+        (url.replace("/download", "/preview"), params, 401),
+        (legacy, {}, 404),
+        (legacy, {"session_id": second}, 404),
+    ]:
+        denied = requests.get(path, headers=headers, params=query, timeout=15)
+        assert denied.status_code == status
+        assert denied.headers["Cache-Control"] == "no-store" and denied.headers["X-Content-Type-Options"] == "nosniff"
+    for key in ("duplicate", "orphan", "collision", "foreign"):
+        response = requests.get(url, headers={"Authorization": f"Bearer {env['beta'][key]}"}, params=params, timeout=15)
+        assert response.status_code in {401, 403}
+    assert not lookups and before == snapshot(env)
+    with Session(env["engine"]) as writer:
+        writer.execute(sa.update(APIToken).where(APIToken.beta == env["beta"]["owner"]).values(beta=None))
+        writer.commit()
+    assert requests.get(url, headers=headers, params=params, timeout=15).status_code == 401
+    assert not lookups
+    assert not list((tmp_path / "generated").glob("*"))

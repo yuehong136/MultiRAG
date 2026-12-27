@@ -30,7 +30,7 @@ func applyPDFPostProcess(result *deepdoctype.ParseResult, opts pdfPostProcessOpt
 		reorderPDFMultiColumn(result, opts.pageWidth, opts.zoom)
 	}
 	if opts.removeTOC {
-		removePDFTOCByOutlines(result, result.Outlines)
+		applyRemoveTOC(result)
 	}
 	normalizePDFLayoutTypes(result)
 	if opts.removeHeaderFooter {
@@ -81,6 +81,58 @@ func assignPDFDocTypeKeywords(result *deepdoctype.ParseResult, flatten bool) {
 			section.DocTypeKwd = "text"
 		}
 	}
+}
+
+// applyRemoveTOC bounds the text fallback to pages before the first
+// bookmark. An outline starting on page one is authoritative.
+func applyRemoveTOC(result *deepdoctype.ParseResult) {
+	if len(result.Outlines) > 0 && result.Outlines[0].PageNumber == 1 {
+		removePDFTOCByOutlines(result, result.Outlines)
+		return
+	}
+	end := len(result.Sections)
+	if len(result.Outlines) > 0 && result.Outlines[0].PageNumber > 1 {
+		page := result.Outlines[0].PageNumber
+		for i, section := range result.Sections {
+			if firstSectionPage(section) >= page {
+				end = i
+				break
+			}
+		}
+	}
+	front := removePDFTOC(result.Sections[:end])
+	result.Sections = append(front, result.Sections[end:]...)
+}
+
+func removePDFTOC(sections []deepdoctype.Section) []deepdoctype.Section {
+	kept := sections[:0]
+	for i := 0; i < len(sections); {
+		title, _, _ := strings.Cut(sections[i].Text, "@@")
+		if !pdfTOCTitlePattern.MatchString(strings.TrimSpace(title)) {
+			kept = append(kept, sections[i])
+			i++
+			continue
+		}
+		i++
+		for i < len(sections) && strings.TrimSpace(sections[i].Text) == "" {
+			i++
+		}
+		if i == len(sections) {
+			break
+		}
+		// The first listed title recurs at the start of the body. Compare
+		// characters, not bytes, so different CJK titles remain distinct.
+		first := []rune(strings.TrimSpace(sections[i].Text))
+		prefix := string(first[:min(3, len(first))])
+		i++
+		for j := i; j < min(len(sections), i+128); j++ {
+			if strings.HasPrefix(strings.TrimSpace(sections[j].Text), prefix) {
+				i = j
+				break
+			}
+		}
+	}
+	return kept
 }
 
 func removePDFTOCByOutlines(result *deepdoctype.ParseResult, outlines []deepdoctype.Outline) {

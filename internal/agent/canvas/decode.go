@@ -60,26 +60,14 @@ func DecodeFromDSL(raw map[string]any) (*Canvas, error) {
 		normalized["retrieval"] = current
 	}
 	if entries, ok := normalized["history"].([]any); ok {
-		history := slices.Clone(entries)
-		for i, entry := range entries {
-			pair, ok := entry.([]any)
-			if !ok {
-				continue
-			}
-			if len(pair) != 2 {
-				return nil, fmt.Errorf("Invalid agent history turn.")
-			}
-			role, ok := pair[0].(string)
-			if !ok {
-				return nil, fmt.Errorf("Invalid agent history role.")
-			}
-			content, err := canvasHistoryContent(pair[1])
-			if err != nil {
-				return nil, err
-			}
-			history[i] = map[string]any{"role": role, "content": content}
+		history, err := decodeHistory(entries)
+		if err != nil {
+			return nil, err
 		}
 		normalized["history"] = history
+	}
+	if entries, ok := normalized["memory"].([]any); ok {
+		normalized["memory"] = decodeMemory(entries)
 	}
 
 	components := make(map[string]any, len(rawComps))
@@ -139,4 +127,95 @@ func canvasHistoryContent(value any) (any, error) {
 	}
 	encoded, err := json.Marshal(commands)
 	return string(encoded), err
+}
+
+func decodeHistory(items []any) ([]map[string]any, error) {
+	history := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		var role string
+		var payload any
+		switch value := item.(type) {
+		case []any: // Persisted Canvas shape: [role, payload].
+			if len(value) < 2 {
+				continue
+			}
+			role, _ = value[0].(string)
+			payload = value[1]
+		case map[string]any: // Runtime shape: {role, content/payload}.
+			role, _ = value["role"].(string)
+			if preserved, exists := value["payload"]; exists {
+				payload = preserved
+			} else {
+				payload = value["content"]
+			}
+		default:
+			continue
+		}
+		if role == "" {
+			continue
+		}
+		content, err := canvasHistoryContent(payload)
+		if err != nil {
+			return nil, err
+		}
+		history = append(history, map[string]any{
+			"role":    role,
+			"content": content,
+			"payload": payload,
+		})
+	}
+	return history, nil
+}
+
+// decodeMemory restores [user, assistant, tool summary] entries.
+func decodeMemory(items []any) []map[string]any {
+	memory := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		switch value := item.(type) {
+		case []any: // [[user_query, assistant_response, tool_summary], ...]
+			if len(value) < 3 {
+				continue
+			}
+			memory = append(memory, map[string]any{
+				"user":      value[0],
+				"assistant": value[1],
+				"summary":   value[2],
+			})
+		case map[string]any:
+			memory = append(memory, map[string]any{
+				"user":      value["user"],
+				"assistant": value["assistant"],
+				"summary":   value["summary"],
+			})
+		}
+	}
+	return memory
+}
+
+// EncodeHistory converts runtime conversation entries back to the Python DSL
+// list-of-pairs shape: [[role, payload], ...].
+func EncodeHistory(history []map[string]any) []any {
+	out := make([]any, 0, len(history))
+	for _, entry := range history {
+		role, _ := entry["role"].(string)
+		if role == "" {
+			continue
+		}
+		payload, exists := entry["payload"]
+		if !exists {
+			payload = entry["content"]
+		}
+		out = append(out, []any{role, payload})
+	}
+	return out
+}
+
+// EncodeMemory converts runtime tool-call memory back to Python's
+// [[user, assistant, summary], ...] DSL shape.
+func EncodeMemory(memory []map[string]any) []any {
+	out := make([]any, 0, len(memory))
+	for _, entry := range memory {
+		out = append(out, []any{entry["user"], entry["assistant"], entry["summary"]})
+	}
+	return out
 }

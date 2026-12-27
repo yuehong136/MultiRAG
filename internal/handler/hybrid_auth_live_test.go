@@ -1,6 +1,8 @@
 package handler_test
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+
 	"context"
 	"net"
 	"net/http"
@@ -30,7 +32,7 @@ func TestHybridAuthLiveServer(t *testing.T) {
 		t.Skip("requires owned Python scratch harness")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {
@@ -58,7 +60,7 @@ func TestHybridAuthLiveServer(t *testing.T) {
 	app := gin.New()
 	app.Use(gin.Recovery())
 	users := service.NewUserService()
-	appRouter := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(users), handler.NewTenantHandler(service.NewTenantService(), users), nil, handler.NewDatasetsHandler(service.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, handler.NewChatSessionHandler(service.NewChatSessionService(), users), nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	appRouter := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(users), handler.NewTenantHandler(service.NewTenantService(), users), nil, handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, handler.NewChatSessionHandler(service.NewChatSessionService(), users), nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	appRouter.Setup(app)
 	adminHandler := admin.NewHandler(admin.NewService())
 	adminApp := gin.New()

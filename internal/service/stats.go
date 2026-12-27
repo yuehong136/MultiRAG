@@ -3,13 +3,24 @@ package service
 import (
 	"context"
 	"errors"
+	"time"
+
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
-	"time"
 )
 
+// StatsService aggregates API usage for a user's own chats or a readable canvas.
+type StatsService struct {
+	userTenantDAO *dao.UserTenantDAO
+}
+
+func NewStatsService() *StatsService {
+	return &StatsService{userTenantDAO: dao.NewUserTenantDAO()}
+}
+
 type StatPoint [2]any
+
 type StatsResponse struct {
 	PV      []StatPoint `json:"pv"`
 	UV      []StatPoint `json:"uv"`
@@ -29,7 +40,7 @@ type conversationStatsRow struct {
 }
 
 // GetStats scopes aggregates to the owned tenant or one readable agent.
-func (s *SystemService) GetStats(ctx context.Context, userID string, from, to time.Time, canvasID *string) (*StatsResponse, common.ErrorCode, error) {
+func (s *StatsService) GetStats(ctx context.Context, userID string, from, to time.Time, canvasID *string) (*StatsResponse, common.ErrorCode, error) {
 	if userID == "" {
 		return nil, common.CodeAuthenticationError, errors.New("No authorization.")
 	}
@@ -42,7 +53,7 @@ func (s *SystemService) GetStats(ctx context.Context, userID string, from, to ti
 		if *canvasID == "" {
 			return nil, common.CodeArgumentError, errors.New("canvas_id is required")
 		}
-		owners, err := dao.NewUserTenantDAO().GetTenantIDsByUserID(userID)
+		owners, err := s.userTenantDAO.GetTenantIDsByUserID(userID)
 		if err != nil {
 			return nil, common.CodeServerError, errors.New("Unable to read agents.")
 		}
@@ -54,7 +65,7 @@ func (s *SystemService) GetStats(ctx context.Context, userID string, from, to ti
 		}
 		query = query.Where("a.source = ? AND a.dialog_id = ?", "agent", *canvasID)
 	} else {
-		query = query.Joins("JOIN t_ai_dialogs AS d ON d.id = a.dialog_id").Where("d.tenant_id = ? AND a.source IS NULL", userID)
+		query = query.Joins("JOIN t_ai_dialogs AS d ON d.id = a.dialog_id").Where("d.tenant_id = ? AND (a.source IS NULL OR a.source IN ?)", userID, []string{"dialog", "", "none"})
 	}
 	var rows []conversationStatsRow
 	dayExpression := "date_trunc('day', a.create_date AT TIME ZONE 'UTC')"

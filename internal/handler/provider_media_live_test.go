@@ -70,7 +70,7 @@ func (d *controlledMediaDriver) check(api *models.APIConfig) error {
 	}
 	return nil
 }
-func (d *controlledMediaDriver) TranscribeAudio(_ *string, audio []byte, api *models.APIConfig, config *models.ASRConfig) (*models.ASRResponse, error) {
+func (d *controlledMediaDriver) TranscribeAudio(_ *string, audio []byte, api *models.APIConfig, config *models.ASRConfig, _ *common.ModelUsage) (*models.ASRResponse, error) {
 	if err := d.check(api); err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func (d *controlledMediaDriver) TranscribeAudio(_ *string, audio []byte, api *mo
 	}
 	return &models.ASRResponse{Text: mediaText("transcribed-" + d.instance)}, nil
 }
-func (d *controlledMediaDriver) TranscribeAudioWithSender(_ *string, audio []byte, api *models.APIConfig, _ *models.ASRConfig, send func(*models.ASRResponse) error) error {
+func (d *controlledMediaDriver) TranscribeAudioWithSender(_ *string, audio []byte, api *models.APIConfig, _ *models.ASRConfig, _ *common.ModelUsage, send func(*models.ASRResponse) error) error {
 	if err := d.check(api); err != nil {
 		return err
 	}
@@ -111,7 +111,7 @@ func (d *controlledMediaDriver) TranscribeAudioWithSender(_ *string, audio []byt
 	}
 	return send(&models.ASRResponse{Text: mediaText(d.instance)})
 }
-func (d *controlledMediaDriver) AudioSpeech(_ *string, text string, api *models.APIConfig, _ *models.TTSConfig) (*models.TTSResponse, error) {
+func (d *controlledMediaDriver) AudioSpeech(_ *string, text string, api *models.APIConfig, _ *models.TTSConfig, _ *common.ModelUsage) (*models.TTSResponse, error) {
 	if err := d.check(api); err != nil {
 		return nil, err
 	}
@@ -123,7 +123,7 @@ func (d *controlledMediaDriver) AudioSpeech(_ *string, text string, api *models.
 	}
 	return &models.TTSResponse{Audio: []byte("controlled-audio-" + d.instance), Format: "wav"}, nil
 }
-func (d *controlledMediaDriver) AudioSpeechWithSender(_ *string, text string, api *models.APIConfig, _ *models.TTSConfig, send func(*models.TTSResponse) error) error {
+func (d *controlledMediaDriver) AudioSpeechWithSender(_ *string, text string, api *models.APIConfig, _ *models.TTSConfig, _ *common.ModelUsage, send func(*models.TTSResponse) error) error {
 	if err := d.check(api); err != nil {
 		return err
 	}
@@ -146,7 +146,7 @@ func (d *controlledMediaDriver) AudioSpeechWithSender(_ *string, text string, ap
 	}
 	return send(&models.TTSResponse{Audio: []byte(d.instance), Format: format})
 }
-func (d *controlledMediaDriver) OCRFile(_ *string, content []byte, api *models.APIConfig, _ *models.OCRConfig) (*models.OCRResponse, error) {
+func (d *controlledMediaDriver) OCRFile(_ *string, content []byte, api *models.APIConfig, _ *models.OCRConfig, _ *common.ModelUsage) (*models.OCRResponse, error) {
 	if err := d.check(api); err != nil {
 		return nil, err
 	}
@@ -175,7 +175,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 	}
 	t.Log("owned-test-process", os.Getpid())
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {
@@ -268,7 +268,7 @@ func TestMediaHTTPCLIAndSQL(t *testing.T) {
 	serve := func(name string, svc *service.ModelProviderService) *httptest.Server {
 		app := gin.New()
 		app.Use(gin.Recovery())
-		r := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil, nil, nil)
+		r := router.NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, svc), nil, nil, nil, nil)
 		r.Setup(app)
 		api := newOwnedOptInHTTPServer(t, name, app)
 		t.Log("owned-http-resource", api.URL)

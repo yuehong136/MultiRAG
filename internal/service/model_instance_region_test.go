@@ -23,7 +23,7 @@ func TestInstanceModelDriverRejectsUnknownRegionBeforeConstruction(t *testing.T)
 	provider := &models.Provider{Name: "vllm", URL: map[string]string{"default": "https://default.invalid/v1", "eu": "https://eu.invalid/v1"}}
 	for _, region := range []string{"unknown", "US", "missing"} {
 		t.Run(region, func(t *testing.T) {
-			raw, err := encodeProviderInstanceExtra(region, "")
+			raw, err := EncodeProviderInstanceExtra(region, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -48,7 +48,7 @@ func TestInstanceModelDriverUsesSelectedRegionOrExplicitEndpoint(t *testing.T) {
 		{"override", "custom-region", "https://instance.invalid/v1", "https://instance.invalid/v1", "custom-region"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			raw, err := encodeProviderInstanceExtra(test.region, test.override)
+			raw, err := EncodeProviderInstanceExtra(test.region, test.override)
 			if err != nil {
 				t.Fatal(err)
 			}

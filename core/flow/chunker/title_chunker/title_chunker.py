@@ -13,6 +13,8 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
+from typing import Any
+
 from core.flow.base import ProcessBase
 from core.flow.chunker.title_chunker.group_chunker import GroupTitleChunker
 from core.flow.chunker.title_chunker.hierarchy_chunker import HierarchyTitleChunker
@@ -22,7 +24,21 @@ from core.flow.chunker.title_chunker.schema import TitleChunkerFromUpstream
 class TitleChunker(ProcessBase):
     component_name = "TitleChunker"
 
-    async def _invoke(self, **kwargs):
+    async def invoke(self, **kwargs: Any) -> dict[str, Any]:
+        # Normalize old canvas inputs before ProcessBase forwards them to the
+        # next node. A declared format, including an empty list, always wins.
+        if kwargs.get("output_format") is None:
+            if "content" in kwargs:
+                content = kwargs.pop("content")
+                if kwargs.get("text") is None:
+                    kwargs["text"] = content
+            for key in ("chunks", "json", "text", "markdown", "html"):
+                if kwargs.get(key) is not None:
+                    kwargs["output_format"] = key
+                    break
+        return await super().invoke(**kwargs)
+
+    async def _invoke(self, **kwargs: Any) -> None:
         try:
             from_upstream = TitleChunkerFromUpstream.model_validate(kwargs)
         except Exception as e:

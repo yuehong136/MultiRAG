@@ -12,7 +12,8 @@ from uuid import uuid4
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from sqlalchemy import select
+from sqlalchemy import column, func, select, true
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -138,6 +139,18 @@ def resolve_templates(db: Session, tenant_id: str, config: dict[str, Any], *, lo
             templates.append(template)
     validate_combination(templates)
     return deepcopy(templates)
+
+
+async def saved_template_names(db: AsyncSession, tenant_id: str, template_ids: set[str]) -> dict[str, str]:
+    """Resolve published child IDs even when a pipeline left no parser group binding."""
+    if not template_ids:
+        return {}
+    children = func.jsonb_array_elements(Group.templates).table_valued(column("value", JSONB)).lateral()
+    key = children.c.value["id"].astext
+    name = children.c.value["name"].astext
+    # Legacy duplicate IDs must not select a different group's name arbitrarily.
+    query = select(key, func.min(name)).select_from(Group).join(children, true()).where(Group.tenant_id == tenant_id, key.in_(template_ids)).group_by(key).having(func.count() == 1)
+    return {identity: label for identity, label in await db.execute(query) if isinstance(identity, str) and isinstance(label, str) and label.strip()}
 
 
 def resolve_pipeline_templates(db: Session, tenant_id: str, groups: list[str], *, lock: bool = False) -> list[dict[str, Any]]:

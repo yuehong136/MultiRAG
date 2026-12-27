@@ -300,26 +300,33 @@ func (dao *IngestionTaskLogDAO) MirrorProgress(taskID, documentID, attemptID str
 		Updates(map[string]any{"progress": min(0.99, progress.Percent/100), "progress_msg": message}).Error
 }
 
-// LockDocumentIngestions protects the document deletion from active Go
-// consumers. The caller holds the dataset and document locks; job logs
-// follow the existing audit retention policy. Python-only deployments may
-// have no Go ingestion table.
-func LockDocumentIngestions(tx *gorm.DB, datasetID string, docIDs []string, retire bool) error {
+var ErrDocumentIngestionActive = errors.New("document ingestion is still active")
+
+// IngestionTablePresent distinguishes Python-only deployments from a failed
+// probe. A failed probe must never allow an unfenced reset or cancellation.
+func IngestionTablePresent(tx *gorm.DB) (bool, error) {
 	var present bool
+	var query string
 	switch tx.Dialector.Name() {
 	case "postgres":
-		if err := tx.Raw("SELECT to_regclass('ingestion_task') IS NOT NULL").Scan(&present).Error; err != nil {
-			return err
-		}
+		query = "SELECT to_regclass('ingestion_task') IS NOT NULL"
 	case "mysql":
-		if err := tx.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='ingestion_task')").Scan(&present).Error; err != nil {
-			return err
-		}
+		query = "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='ingestion_task')"
+	case "sqlite":
+		query = "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='ingestion_task')"
 	default:
-		return errors.New("ingestion task authority probe unavailable")
+		return false, errors.New("ingestion task authority probe unavailable")
 	}
-	if !present {
-		return nil
+	err := tx.Raw(query).Scan(&present).Error
+	return present, err
+}
+
+// LockDocumentIngestions protects deletion and fresh parses from active
+// workers. The caller holds the dataset and document locks. Keep audit logs.
+func LockDocumentIngestions(tx *gorm.DB, datasetID string, docIDs []string, retire bool) error {
+	present, err := IngestionTablePresent(tx)
+	if err != nil || !present {
+		return err
 	}
 	var jobs []entity.IngestionTask
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status").Where("dataset_id=? AND document_id IN ?", datasetID, docIDs).Order("id").Find(&jobs).Error; err != nil {
@@ -327,7 +334,7 @@ func LockDocumentIngestions(tx *gorm.DB, datasetID string, docIDs []string, reti
 	}
 	for _, job := range jobs {
 		if !slices.Contains(removableIngestionStatuses(), job.Status) {
-			return errors.New("document ingestion is still active")
+			return ErrDocumentIngestionActive
 		}
 	}
 	if !retire || len(jobs) == 0 {

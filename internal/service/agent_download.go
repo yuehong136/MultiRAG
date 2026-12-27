@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"time"
 
+	"multirag/internal/dao"
+	"multirag/internal/entity"
 	"multirag/internal/storage"
 )
 
@@ -18,7 +20,7 @@ var runtimeUploadID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // DownloadAgentFile restores server-written authority from the caller's namespace.
 // A request can name an upload ID, never an object location or another owner.
-func (s *FileService) DownloadAgentFile(ctx context.Context, userID, fileID string) ([]byte, error) {
+func (s *AttachmentService) DownloadAgentFile(ctx context.Context, userID, fileID string) ([]byte, error) {
 	return downloadAgentFile(ctx, userID, fileID, storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage()))
 }
 
@@ -37,7 +39,7 @@ func readAgentUpload(ctx context.Context, userID, fileID string, store storage.S
 	if userID == "" || !runtimeUploadID.MatchString(fileID) {
 		return metadata, nil, ErrAgentFileUnavailable
 	}
-	checker, ok := store.(agentUploadObjectChecker)
+	checker, ok := store.(AgentUploadObjectChecker)
 	if !ok || store == nil {
 		return metadata, nil, fmt.Errorf("runtime upload storage is unavailable")
 	}
@@ -98,7 +100,7 @@ func readAgentUpload(ctx context.Context, userID, fileID string, store storage.S
 
 // DownloadAttachment reads a generated file in the authenticated caller's
 // namespace. These objects have no upload descriptor or "-downloads" suffix.
-func (s *FileService) DownloadAttachment(ctx context.Context, userID, id string) ([]byte, error) {
+func (s *AttachmentService) DownloadAttachment(ctx context.Context, userID, id string) ([]byte, error) {
 	if userID == "" || !runtimeUploadID.MatchString(id) {
 		return nil, ErrAgentFileUnavailable
 	}
@@ -114,4 +116,30 @@ func (s *FileService) DownloadAttachment(ctx context.Context, userID, id string)
 		return nil, ErrAgentFileUnavailable
 	}
 	return blob, err
+}
+
+// DownloadSharedAttachment authorizes the session before any object lookup.
+// Only the server can mark a document shared after checking its generation.
+func (s *AttachmentService) DownloadSharedAttachment(ctx context.Context, owner, agentID, sessionID, id string) ([]byte, error) {
+	if owner == "" || agentID == "" || sessionID == "" || !runtimeUploadID.MatchString(id) {
+		return nil, ErrAgentFileUnavailable
+	}
+	pattern, err := json.Marshal([]map[string]any{{"role": "assistant", "downloads": []map[string]any{{"doc_id": id, "shared": true}}}})
+	if err != nil {
+		return nil, err
+	}
+	db := dao.DB.WithContext(ctx)
+	var count int64
+	owned := db.Model(&entity.UserCanvas{}).Select("id").Where("id = ? AND user_id = ?", agentID, owner)
+	err = db.Model(&entity.API4Conversation{}).
+		Where("id = ? AND dialog_id IN (?) AND source = ?", sessionID, owned, "agent").
+		Where("message @> ?::jsonb", string(pattern)).
+		Count(&count).Error
+	if err != nil {
+		return nil, err
+	}
+	if count != 1 {
+		return nil, ErrAgentFileUnavailable
+	}
+	return s.DownloadAttachment(ctx, owner, id)
 }

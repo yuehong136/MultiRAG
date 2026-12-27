@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -139,7 +140,7 @@ func TestAgentGeneratedPreviewFromDebug(t *testing.T) {
 	t.Cleanup(func() { factory.SetStorage(previous) })
 	cv := beginCanvas()
 	obj := cv.DSL["components"].(map[string]any)["begin"].(map[string]any)["obj"].(map[string]any)
-	obj["component_name"] = "DocsGenerator"
+	obj["component_name"] = "DocGenerator"
 	obj["params"] = map[string]any{"output_format": "markdown", "content": "report", "add_timestamp": false}
 	h := NewAgentHandler(nil)
 	h.loader = &fakeCanvasLoader{canvas: cv}
@@ -151,11 +152,17 @@ func TestAgentGeneratedPreviewFromDebug(t *testing.T) {
 		Data struct {
 			ID       string         `json:"doc_id"`
 			Preview  string         `json:"preview_url"`
-			Download map[string]any `json:"download"`
+			Download string         `json:"download"`
+			Info     map[string]any `json:"download_info"`
+			Stored   bool
 		}
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.Code != 0 {
 		t.Fatal(w.Body.String(), err)
+	}
+	var descriptor map[string]any
+	if err := json.Unmarshal([]byte(result.Data.Download), &descriptor); err != nil || !result.Data.Stored || !reflect.DeepEqual(descriptor, result.Data.Info) || descriptor["download"] != descriptor["url"] || descriptor["doc_id"] != result.Data.ID || descriptor["bytes"] != nil {
+		t.Fatalf("unexpected attachment metadata %s: %v", w.Body.String(), err)
 	}
 	id := result.Data.ID
 	preview, err := url.Parse(result.Data.Preview)
@@ -174,7 +181,7 @@ func TestAgentGeneratedPreviewFromDebug(t *testing.T) {
 			Downloads []map[string]any
 		}
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &message); err != nil || len(message.Data.Downloads) != 1 || message.Data.Downloads[0]["preview_url"] != result.Data.Preview || !strings.Contains(message.Data.Content, "complete") || strings.Contains(message.Data.Content, "map[") {
+	if err := json.Unmarshal(w.Body.Bytes(), &message); err != nil || len(message.Data.Downloads) != 1 || message.Data.Downloads[0]["preview_url"] != result.Data.Preview || !strings.Contains(message.Data.Content, "complete") || strings.Contains(message.Data.Content, "map[") || strings.Contains(message.Data.Content, result.Data.ID) || message.Data.Downloads[0]["size"] != descriptor["size"] {
 		t.Fatalf("Message lost generated download: %s", w.Body.String())
 	}
 	download, err := url.Parse(message.Data.Downloads[0]["url"].(string))

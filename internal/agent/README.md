@@ -84,27 +84,36 @@ UserFillUp 通过 Eino 原生 interrupt/resume 恢复，已完成的前驱不会
 
 引擎支持 DAG、Switch/Categorize 分支、Loop 和 Parallel 子图。编辑器保存的 Iteration 在运行副本中展开为 Parallel。每项在独立状态上运行，按输入顺序汇总输出。子图可以嵌套，Loop 支持 ExitLoop，UserFillUp 可在子图中暂停和恢复。无效拓扑和通用循环在编译阶段报错。
 
-Retrieval、TavilySearch、ExeSQL 使用实际工具适配器。Retrieval 由 Go 服务接入经过
+Retrieval、TavilySearch、Keenable、ExeSQL 使用实际工具适配器。Retrieval 由 Go 服务接入经过
 鉴权的数据集关键词检索，混合检索和 GraphRAG 属于后续接线。CodeExec 工具可独立验证，
 Canvas 的 CodeExec 使用配置的隔离沙箱，按节点声明验证输出类型。Browser 使用 Canvas 所属租户的兼容聊天模型进行结构化提取。AkShare、Jin10、Wencai 的未支持路径会报告错误。
 LLM 支持已授权模型、Top P、历史窗口、有限重试和 JSON 顶层字段校验。
 模型桥接的工具调用、多模态及额外模板参数按实际能力报告错误。
 
-DocsGenerator 生成 DOCX 和文本格式的真实字节。PDF 需要可用字体和对应渲染支持。
-产物尚未接入对象存储和下载流程。Go 运行入口支持 SSE 文本和受控音频结果。
-字段级文件内容解析、生产会话持久化、记忆写入、Webhook 及日志查询仍由既有 Python 路径承载。
+DocGenerator 与历史名称 DocsGenerator 共用生成器。PDF 按字体度量排版，
+拉丁字体可设置 `MULTIRAG_PDF_LATIN_FONT_PATH`，中文依次检查 `MULTIRAG_PDF_FONT_PATH`、
+`MULTIRAG_PDF_CJK_FONT_PATH` 和系统候选字体。字形缺失会报错。
+服务入口提供可信的附件所有者，写入对象存储并读回成功后才发布下载元数据。
+消息终态与会话保存去重的附件。分享页下载提交 `agent_id` 和 `session_id`，
+只读取对应助手消息中已提交的生成物。离线执行未提供所有者时不生成虚假的下载地址。
+Keenable 从保存配置和当前运行变量取值，当前轮次的引用写入消息及会话。
+
+编辑器保存的子 Agent 可用作工具。委派只接受声明的提示、推理和上下文字符串，
+最多嵌套八层。子节点按自己的模型引用重新解析租户配置，不能从调用参数传入凭据。
+邮件节点可从当前轮次解析日期、收件人、标题和正文，使用现有 SMTP 传输。
+
+Go 运行入口支持 SSE 文本和受控音频结果。生产部署仍使用 Python 执行与持久化路径。
 
 HTTP 工具与 Invoke/Browser 使用有界响应、超时、公共地址校验和 DNS pinning，
-禁止代理与重定向。SQL 工具使用只读事务，保留字面量并拒绝非查询语句。
+禁止代理与重定向。ExeSQL 的连接配置与运行 SQL 分开。执行前检查整批语句，保留字面量，在只读事务中查询并回滚。
 工具凭据没有自动从 tenant secret store 注入；不能将部署环境的共享密钥当作 tenant 凭据。
 
-OTel provider/handler 是可显式配置的库，默认不导出，不修改全局 provider；
-尚未建立真实 collector 和生产 tracing 验收。接线和验证需要单独的明确配置。
+Harness 的 `telemetry` 中间件使用进程的全局 OpenTelemetry tracer provider。未配置 provider 时不会导出 span。
 
 ## 验证入口
 
 按 [开发细则](../../docs/development.md#go-并行实现的本地验证) 使用已登记的运行器。
-核心定向包为 `./internal/agent/...`、`./internal/observability/otel`，公共链验证覆盖
+核心定向包为 `./internal/agent/...`、`./internal/harness/core/middlewares/telemetry`，公共链验证覆盖
 `./internal/service`、`./internal/handler`、`./internal/router`。
 SQL/Redis 专项使用全新的 scratch 数据库与随机独占 key，检查独立读回、事务失败和清理。
 本机 race、受控 HTTP 和存储合同通过不替代远程 `ci-required`、真实供应商或生产验收。

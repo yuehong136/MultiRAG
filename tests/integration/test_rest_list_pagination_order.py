@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from typing import Any
+from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
@@ -27,13 +28,17 @@ MODELS = [Knowledgebase, Dialog, UserCanvas, Search, MCPServer, Memory, Conversa
 def pagination_rows(tmp_path_factory: pytest.TempPathFactory, postgres_service: None) -> Iterator[dict[str, Any]]:
     journal = ResourceJournal("rest-list-pagination-tied-keys-fixture")
     owner, outsider = journal.run_id, journal.run_id[::-1]
-    membership = "a" + journal.run_id[1:]
     rows = [{"id": journal.run_id[:24] + f"{index:08x}", "name": "keep-alpha" if index % 2 == 0 else "keep-beta", "create_time": 1700000000000, "update_time": 1700000000000} for index in range(205)]
+    # Keep the same two names tied across page boundaries. Each tenant can
+    # host one active pair. The last tenant holds the invalid-permission row.
+    dataset_tenants = [owner, *(uuid4().hex for _ in rows[::2])]
+    users = [*dataset_tenants, outsider]
+    memberships = [{"id": uuid4().hex, "tenant_id": tenant, "user_id": owner, "role": "owner" if tenant == owner else "normal", "invited_by": tenant} for tenant in dataset_tenants]
     peer = {**rows[0], "id": journal.run_id[:24] + f"{205:08x}"}
     parent, other_parent = rows[0]["id"], peer["id"]
     by_model: dict[Any, list[dict[str, Any]]] = {
         Knowledgebase: [
-            {**row, "tenant_id": owner, "created_by": owner, "parser_id": "naive" if index % 3 == 0 else "manual", "embd_id": "scratch", "permission": "me", "status": "1"}
+            {**row, "tenant_id": dataset_tenants[index // 2], "created_by": owner, "parser_id": "naive" if index % 3 == 0 else "manual", "embd_id": "scratch", "permission": "me", "status": "1"}
             for index, row in enumerate(rows)
         ],
         Dialog: [{**row, "tenant_id": owner, "llm_id": "scratch"} for row in rows],
@@ -93,30 +98,45 @@ def pagination_rows(tmp_path_factory: pytest.TempPathFactory, postgres_service: 
                 foreign["created_by"] = outsider
         records.append(foreign)
     by_model[Knowledgebase].extend(
-        [{**by_model[Knowledgebase][0], "id": journal.run_id[:24] + f"{206 + index:08x}", **change} for index, change in enumerate([{"status": "0"}, {"permission": "unknown"}])]
+        [
+            {**by_model[Knowledgebase][0], "id": journal.run_id[:24] + f"{206 + index:08x}", **change}
+            for index, change in enumerate([{"status": "0"}, {"permission": "unknown", "tenant_id": dataset_tenants[-1]}])
+        ]
     )
     with scratch_database(tmp_path_factory.mktemp("rest-list-pagination")) as engine:
         journal.event(
             "reserve-sql",
             database=engine.url.database,
-            users=[owner, outsider],
-            tenants=[owner, outsider],
-            memberships=[membership],
+            users=users,
+            tenants=users,
+            memberships=[row["id"] for row in memberships],
             models={model.__tablename__: [row["id"] for row in records] for model, records in by_model.items()},
         )
         with engine.begin() as db:
-            db.execute(sa.insert(User), [{"id": user, "email": user + "@pagination.test", "nickname": "pagination", "password": "unused"} for user in (owner, outsider)])
-            db.execute(sa.insert(Tenant), [{"id": user, "name": "pagination", "llm_id": "", "embd_id": "", "asr_id": "", "img2txt_id": "", "parser_ids": "naive"} for user in (owner, outsider)])
-            db.execute(sa.insert(UserTenant), {"id": membership, "tenant_id": owner, "user_id": owner, "role": "owner", "invited_by": owner})
+            db.execute(sa.insert(User), [{"id": user, "email": user + "@pagination.test", "nickname": "pagination", "password": "unused"} for user in users])
+            db.execute(sa.insert(Tenant), [{"id": user, "name": "pagination", "llm_id": "", "embd_id": "", "asr_id": "", "img2txt_id": "", "parser_ids": "naive"} for user in users])
+            db.execute(sa.insert(UserTenant), memberships)
             for model, records in by_model.items():
-                # All205 update_time values remain identical; scramble insertion
+                # All 205 update_time values remain identical; scramble insertion
                 # order so its incidental SQL order cannot satisfy the contract.
                 db.execute(sa.insert(model), [records[(index * 73) % 205] for index in range(205)] + records[205:])
         with engine.connect() as independent:
             for model in MODELS:
                 assert independent.scalar(sa.select(sa.func.count(sa.distinct(model.update_time))).where(model.id.in_([row["id"] for row in rows]))) == 1
+            dataset_names = independent.execute(sa.select(Knowledgebase.name, sa.func.count()).where(Knowledgebase.id.in_([row["id"] for row in rows])).group_by(Knowledgebase.name))
+            assert dict(dataset_names.tuples().all()) == {"keep-alpha": 103, "keep-beta": 102}
             before = {model.__tablename__: list(independent.execute(sa.select(model.__table__).order_by(model.id))) for model in MODELS}
-        yield {"engine": engine, "owner": owner, "outsider": outsider, "rows": rows, "by_model": by_model, "parent": parent, "other_parent": other_parent, "journal": journal}
+        yield {
+            "engine": engine,
+            "dataset_tenants": dataset_tenants,
+            "owner": owner,
+            "outsider": outsider,
+            "rows": rows,
+            "by_model": by_model,
+            "parent": parent,
+            "other_parent": other_parent,
+            "journal": journal,
+        }
         with engine.connect() as independent:
             after = {model.__tablename__: list(independent.execute(sa.select(model.__table__).order_by(model.id))) for model in MODELS}
         assert after == before
@@ -127,11 +147,13 @@ def fetch(env: dict[str, Any], method: str, page: int, orderby: str, descending:
     owner = env["owner"]
     with Session(env["engine"]) as db:
         if method == "datasets":
-            return KnowledgebaseService.get_list(db, [owner], owner, page, 100, orderby, descending, filters.get("id"), filters.get("name"), filters.get("keywords"), filters.get("parser_id"))
+            return KnowledgebaseService.get_list(
+                db, env["dataset_tenants"], owner, page, 100, orderby, descending, filters.get("id"), filters.get("name"), filters.get("keywords"), filters.get("parser_id")
+            )
         if method == "dataset_tenant":
-            return KnowledgebaseService.get_by_tenant_ids(db, [owner], owner, page, 100, orderby, descending, filters.get("keywords"), filters.get("parser_id"))
+            return KnowledgebaseService.get_by_tenant_ids(db, env["dataset_tenants"], owner, page, 100, orderby, descending, filters.get("keywords"), filters.get("parser_id"))
         if method == "dataset_offset":
-            return KnowledgebaseService.get_by_tenant_ids_by_offset(db, [owner], owner, (page - 1) * 100, 100, orderby, descending), None
+            return KnowledgebaseService.get_by_tenant_ids_by_offset(db, env["dataset_tenants"], owner, (page - 1) * 100, 100, orderby, descending), None
         if method == "chats":
             return DialogService.get_by_tenant_ids(
                 db, [owner], owner, page, 100, orderby, descending, keywords=filters.get("keywords"), id=filters.get("id"), name=filters.get("name"), owner_ids_only=True
@@ -254,7 +276,7 @@ def test_memory_fixed_descending_order_and_narrowing_filters(pagination_rows: di
 def test_lists_preserve_tenant_and_parent_namespaces(pagination_rows: dict[str, Any]) -> None:
     env = pagination_rows
     owned = {row["id"] for row in env["rows"]}
-    outsider = {**env, "owner": env["outsider"]}
+    outsider = {**env, "owner": env["outsider"], "dataset_tenants": [env["outsider"]]}
     for method in ["datasets", "dataset_tenant", "chats", "agents", "searches", "mcp"]:
         rows, _ = fetch(outsider, method, 1, "update_time", True)
         assert owned.isdisjoint(row["id"] for row in rows)

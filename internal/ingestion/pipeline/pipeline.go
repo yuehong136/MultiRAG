@@ -21,7 +21,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
+	"strings"
 	"time"
 
 	"multirag/internal/agent/canvas"
@@ -30,8 +32,10 @@ import (
 	"multirag/internal/common"
 	redis2 "multirag/internal/engine/redis"
 	"multirag/internal/ingestion/component/globals"
+	"multirag/internal/utility"
 
 	"github.com/cloudwego/eino/compose"
+	"go.uber.org/zap"
 )
 
 // Pipeline is a compiled ingestion canvas plus task-scoped metadata.
@@ -147,6 +151,172 @@ func NewPipelineFromDSL(dsl []byte, taskID string, opts ...PipelineOption) (*Pip
 	return p, nil
 }
 
+// DocumentParameters carries a single execution's overrides and the effective
+// definition for its operation log. Compile receives the original canvas.
+type DocumentParameters struct {
+	Overrides   map[string]any
+	Snapshot    string
+	Spreadsheet map[string]any
+}
+
+// ResolveDocumentParameters selects component IDs from a mixed document
+// configuration. Global dataset options must never reach the component factory.
+func ResolveDocumentParameters(dsl string, config map[string]any, modelID string) (DocumentParameters, error) {
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(dsl), &raw); err != nil {
+		return DocumentParameters{}, fmt.Errorf("decode document pipeline: %w", err)
+	}
+	graph, err := unwrapCanvasDSL(raw)
+	if err != nil {
+		return DocumentParameters{}, err
+	}
+	components, _ := graph["components"].(map[string]any)
+	// Documents can outlive the graph they were configured against. Never log
+	// user-controlled keys or values, which may include text and credentials.
+	unknown := 0
+	for id := range config {
+		if _, present := components[id]; present {
+			continue
+		}
+		if common.IsDocumentParserSetting(id) {
+			continue
+		}
+		unknown++
+	}
+	if unknown > 0 {
+		common.Warn("Ignoring parser configuration keys absent from the pipeline", zap.Int("count", unknown))
+	}
+	selected := DocumentParameters{Snapshot: dsl, Overrides: make(map[string]any)}
+	sheets := 0
+	for id, item := range components {
+		node, _ := item.(map[string]any)
+		obj, _ := node["obj"].(map[string]any)
+		params, _ := obj["params"].(map[string]any)
+		name, _ := obj["component_name"].(string)
+		patch := make(map[string]any)
+		if value, present := config[id]; present {
+			supplied, ok := value.(map[string]any)
+			if !ok || supplied == nil || name == "File" || name == "Begin" {
+				return DocumentParameters{}, fmt.Errorf("invalid document parameters for %q", id)
+			}
+			if _, found := supplied["outputs"]; found {
+				return DocumentParameters{}, fmt.Errorf("cannot override outputs of %q", id)
+			}
+			patch = common.DeepMergeMaps(nil, supplied)
+			if name == "Parser" {
+				if raw, ok := patch["setups"]; ok {
+					legacy, valid := raw.(map[string]any)
+					if !valid {
+						return DocumentParameters{}, fmt.Errorf("invalid parser setups for %q", id)
+					}
+					if _, found := legacy["outputs"]; found {
+						return DocumentParameters{}, fmt.Errorf("cannot override outputs of %q", id)
+					}
+					common.FlattenParserSetups(patch)
+				}
+			}
+		}
+		if params == nil {
+			params = make(map[string]any)
+		}
+		maps.Copy(params, patch)
+		switch name {
+		case "Extractor":
+			if saved, _ := params["llm_id"].(string); saved == "" && modelID != "" {
+				patch["llm_id"] = modelID
+				params["llm_id"] = modelID
+			}
+		case "Parser":
+			direct, _ := params["spreadsheet"].(map[string]any)
+			wasStructured := direct["output_format"] == "json"
+			if sheet := documentSpreadsheet(params, config, tableChunkerOnly(node, components)); sheet != nil {
+				sheets++
+				selected.Spreadsheet = sheet
+				if !wasStructured || hasTableSelection(config) {
+					params["spreadsheet"] = sheet
+					patch["spreadsheet"] = sheet
+				}
+			}
+		}
+		if len(patch) != 0 {
+			selected.Overrides[id] = patch
+			obj["params"] = params
+		}
+	}
+	if sheets != 1 {
+		selected.Spreadsheet = nil
+	}
+	if len(selected.Overrides) > 0 {
+		encoded, err := json.Marshal(raw)
+		if err != nil {
+			return DocumentParameters{}, fmt.Errorf("encode document pipeline: %w", err)
+		}
+		selected.Snapshot = string(encoded)
+	}
+	return selected, nil
+}
+
+func hasTableSelection(config map[string]any) bool {
+	for _, key := range []string{"table_column_mode", "table_column_names", "table_column_roles"} {
+		if _, ok := config[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func tableChunkerOnly(node, components map[string]any) bool {
+	downstream, _ := node["downstream"].([]any)
+	if len(downstream) != 1 {
+		return false
+	}
+	id, ok := downstream[0].(string)
+	if !ok {
+		return false
+	}
+	target, _ := components[id].(map[string]any)
+	obj, _ := target["obj"].(map[string]any)
+	return obj["component_name"] == "TableChunker"
+}
+
+func documentSpreadsheet(params, config map[string]any, tableOnly bool) map[string]any {
+	sheet, ok := params["spreadsheet"].(map[string]any)
+	if !ok {
+		setups, _ := params["setups"].(map[string]any)
+		sheet, _ = setups["spreadsheet"].(map[string]any)
+	}
+	method, _ := sheet["parse_method"].(string)
+	switch strings.ToLower(strings.TrimSpace(method)) {
+	case "tcadp", "tcadp_parser", "tcadp parser":
+		return nil
+	}
+	if sheet == nil {
+		return nil
+	}
+	selected := hasTableSelection(config)
+	configured := sheet["column_mode"] == "auto" || sheet["column_mode"] == "manual"
+	// Older table graphs used HTML. Preserve the cells and their roles before
+	// HTML rendering, but never change the input type of a different consumer.
+	if tableOnly && (configured || selected) {
+		sheet["output_format"] = "json"
+	} else if sheet["output_format"] != "json" || !configured {
+		return nil
+	}
+	if selected {
+		// Flat document-level column choices replace the selection as a unit.
+		for _, key := range []string{"column_mode", "column_names", "column_roles"} {
+			delete(sheet, key)
+			if value, present := config["table_"+key]; present {
+				sheet[key] = value
+			}
+		}
+		if _, set := sheet["column_mode"]; !set {
+			sheet["column_mode"] = "auto"
+		}
+	}
+	return sheet
+}
+
 // WithComponentFactory installs an instance-scoped factory override for this
 // pipeline. It is used during canvas compilation so one pipeline run can
 // construct task-specific component instances without mutating the process-wide
@@ -202,22 +372,13 @@ func cloneMapOrEmpty(m map[string]any) map[string]any {
 var defaultCheckpointTTL = 24 * time.Hour
 
 // Run executes the ingestion graph, resuming an existing checkpoint if present.
-func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, setups ...map[string]any) (map[string]any, error) {
+// overrideParams replaces top-level parameters by component ID for this run.
+func (p *Pipeline) Run(ctx context.Context, inputs, overrideParams map[string]any) (map[string]any, error) {
 	if p == nil {
 		return nil, fmt.Errorf("pipeline: Run on nil pipeline")
 	}
 	if p.canvas == nil {
 		return nil, fmt.Errorf("pipeline: canvas is nil")
-	}
-	// runSetups, when non-nil, overrides components' DSL-baked
-	// `params["setups"]` at compile time. It is keyed by cpnID; each
-	// component is merged only with its own entry, and within that entry a
-	// top-level key fully replaces the base entry for that key (see
-	// canvas.mergeSetups). It is variadic so existing callers that pass
-	// only (ctx, inputs) keep working.
-	var runSetups map[string]any
-	if len(setups) > 0 {
-		runSetups = setups[0]
 	}
 	if runtime.DefaultFactory() == nil {
 		runtime.InstallDefaultRegistryFactory()
@@ -255,9 +416,9 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, setups ...map
 			canvas.WithInterruptAfterNonTerminalCpn(),
 		)
 	}
-	// Run-level setups (keyed by cpnID) override the DSL-baked component
-	// setups at compile time (higher priority; see canvas.WithSetupOverrides).
-	compileOpts = append(compileOpts, canvas.WithSetupOverrides(runSetups))
+	if overrideParams != nil {
+		compileOpts = append(compileOpts, canvas.WithOverrideParams(overrideParams))
+	}
 	compiled, err := canvas.Compile(compileCtx, p.canvas, compileOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: Run: compile canvas: %w", err)
@@ -337,17 +498,19 @@ func (p *Pipeline) runPlain(runCtx context.Context, current map[string]any, comp
 	if err != nil {
 		if errors.Is(runCtx.Err(), context.Canceled) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			if tracker != nil {
-				_ = tracker.MarkCancelled(runCtx, p.runID())
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(runCtx), 5*time.Second)
+				defer cancel()
+				utility.BestEffort("record pipeline cancellation", func() error { return tracker.MarkCancelled(cleanupCtx, p.runID()) })
 			}
 			return current, fmt.Errorf("pipeline: run cancelled: %w", runCtx.Err())
 		}
 		if tracker != nil {
-			_ = tracker.MarkFailed(runCtx, p.runID(), "pipeline failed")
+			utility.BestEffort("record pipeline failure", func() error { return tracker.MarkFailed(runCtx, p.runID(), "pipeline failed") })
 		}
 		return current, fmt.Errorf("pipeline: run canvas workflow: %w", err)
 	}
 	if tracker != nil {
-		_ = tracker.MarkSucceeded(runCtx, p.runID())
+		utility.BestEffort("record pipeline success", func() error { return tracker.MarkSucceeded(runCtx, p.runID()) })
 	}
 	return finalizeResult(current, out, runState), nil
 }
@@ -361,16 +524,15 @@ func (p *Pipeline) runResumable(ctx context.Context, runCtx context.Context, cur
 	const maxResumeRounds = 1000
 	for round := 0; round < maxResumeRounds; round++ {
 		// TOP: recover the pending interrupt (crash recovery or in-process).
-		resumeID := ""
-		if tracker != nil {
+		// A failed tracker write must not replace a newer local interrupt
+		// with an earlier persisted one. Read Redis only on crash recovery.
+		resumeID := localInterruptID
+		if resumeID == "" && tracker != nil {
 			if id, ok, err := tracker.GetInterruptID(ctx, cpID); err != nil && ctx.Err() == nil {
 				return current, fmt.Errorf("read interrupt: %w", err)
 			} else if ok && id != "" {
 				resumeID = id
 			}
-		}
-		if resumeID == "" {
-			resumeID = localInterruptID
 		}
 		invokeCtx := runCtx
 		if resumeID != "" {
@@ -382,7 +544,7 @@ func (p *Pipeline) runResumable(ctx context.Context, runCtx context.Context, cur
 		if invokeErr == nil {
 			p.cleanupCheckpoint(ctx, store, tracker, cpID)
 			if tracker != nil {
-				_ = tracker.MarkSucceeded(ctx, cpID)
+				utility.BestEffort("record resumed pipeline success", func() error { return tracker.MarkSucceeded(ctx, cpID) })
 			}
 			return finalizeResult(current, out, runState), nil
 		}
@@ -393,14 +555,14 @@ func (p *Pipeline) runResumable(ctx context.Context, runCtx context.Context, cur
 			defer cancel()
 			p.cleanupCheckpoint(cleanupCtx, store, tracker, cpID)
 			if tracker != nil {
-				_ = tracker.MarkCancelled(cleanupCtx, cpID)
+				utility.BestEffort("record resumed pipeline cancellation", func() error { return tracker.MarkCancelled(cleanupCtx, cpID) })
 			}
 			return current, fmt.Errorf("pipeline: run cancelled: %w", ctx.Err())
 		}
 
 		if !canvas.IsInterruptError(invokeErr) {
 			if tracker != nil {
-				_ = tracker.MarkFailed(ctx, cpID, "pipeline failed")
+				utility.BestEffort("record resumed pipeline failure", func() error { return tracker.MarkFailed(ctx, cpID, "pipeline failed") })
 			}
 			return current, fmt.Errorf("pipeline: run canvas workflow: %w", invokeErr)
 		}
@@ -431,7 +593,7 @@ func (p *Pipeline) cleanupCheckpoint(ctx context.Context, store canvas.CheckPoin
 		}
 	}
 	if tracker != nil {
-		_ = tracker.ClearInterruptID(ctx, cpID)
+		utility.BestEffort("clear pipeline interrupt", func() error { return tracker.ClearInterruptID(ctx, cpID) })
 	}
 }
 

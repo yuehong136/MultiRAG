@@ -43,10 +43,15 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 	if err := f.handler.catalog.LoadAllModels(filepath.Join("..", "..", "configs", "all_models.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}); err != nil {
+	if err := f.db.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}); err != nil {
 		t.Fatal(err)
 	}
 	active := "1"
+	for _, id := range []string{"owned", "other"} {
+		if err := f.db.Create(&entity.Tenant{ID: id, Status: &active}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := f.db.Create(&entity.UserTenant{ID: "membership", UserID: "admin", TenantID: "owned", Role: "owner", Status: &active}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -55,8 +60,11 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	data := f.request(t, "GET", "/providers/", "", f.client.AdminServerClient.LoginToken, 200)["data"].([]any)
-	if len(data) != 1 || data[0].(map[string]any)["name"] != "OpenAI" {
+	if err := f.db.Create(&entity.TenantModelInstance{ID: "instance", ProviderID: "one", InstanceName: "primary"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	data := f.request(t, "GET", "/providers", "", f.client.AdminServerClient.LoginToken, 200)["data"].([]any)
+	if len(data) != 1 || data[0].(map[string]any)["name"] != "OpenAI" || data[0].(map[string]any)["has_instance"] != true {
 		t.Fatal("configured providers not tenant scoped", data)
 	}
 	root := t.TempDir()
@@ -76,7 +84,7 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 	}
 	write("configs/private.pem", pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	write("configs/public.pem", pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(&key.PublicKey)}))
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	path := os.Getenv("MULTIRAG_GO_ADMIN_NATS_CONFIG")
@@ -84,10 +92,10 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := server.GetConfig()
-	if cfg.Nats.Host != "127.0.0.1" || cfg.TaskExecutor.MessageQueueType != "nats" {
+	if cfg.Nats.Host != "127.0.0.1" || cfg.Ingestor.MQType != "nats" {
 		t.Fatal("owned loopback NATS required")
 	}
-	if err := engine.InitMessageQueueEngine("nats"); err != nil {
+	if err := engine.InitMessageQueueEngine(cfg.Ingestor.MQType); err != nil {
 		t.Fatal(err)
 	}
 	queue := engine.GetMessageQueueEngine()
@@ -186,8 +194,17 @@ func TestAdminIngestionCLIExecutable(t *testing.T) {
 		{"MQ SHOW", "message_count", 0},
 		{"SHOW ROLE 'staff'", "not supported", 1},
 		{"LIST USERS", "member@example.invalid", 0},
+		{"LIST USERS ACTIVE", "member@example.invalid", 0},
+		{"LIST USERS STORAGE TOP 3", "not supported", 1},
+		{"LIST USERS QUOTA 0", "not supported", 1},
 		{"SHOW USER 'member@example.invalid'", "member@example.invalid", 0},
 		{"SHOW TASKS SUMMARY", "Show ingestion tasks summary", 1},
+		{"LIST USER 'member+test@example.invalid' LOGS", "not supported", 1},
+		{"LIST USER 'member+test@example.invalid' LOGS 30", "not supported", 1},
+		{"LIST USER 'member+test@example.invalid' LOGS 0", "positive days", 1},
+		{"STATS USER 'member@example.invalid' DAY", "not supported", 1},
+		{"STATS USERS TOP 3", "not supported", 1},
+		{"STATS SUMMARY", "not supported", 1},
 		{"LIST INGESTION TASKS", "cli-job", 0},
 		{"REMOVE USER 'member@example.invalid' INGESTION TASKS 'CREATED'", "not supported", 1},
 		{"STOP INGESTION TASKS 'cli-job'", "STOPPED", 0},

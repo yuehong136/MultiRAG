@@ -25,7 +25,7 @@ func isolateLog(t *testing.T) {
 	t.Chdir(t.TempDir())
 	orig := GetLevel()
 	t.Cleanup(func() {
-		if err := Init(orig, FileOutput{}); err != nil {
+		if err := Init(orig, FileOutput{}, ""); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -34,7 +34,7 @@ func isolateLog(t *testing.T) {
 func TestLoggerFileAndFailedReconfiguration(t *testing.T) {
 	isolateLog(t)
 	captured := Logger.With(zap.String("scope", "captured"))
-	if err := Init("info", FileOutput{Path: "service/main.log", Compress: ResolveCompress(nil)}); err != nil {
+	if err := Init("info", FileOutput{Path: "service/main.log", Compress: ResolveCompress(nil)}, ""); err != nil {
 		t.Fatal(err)
 	}
 	f := output.file
@@ -43,7 +43,7 @@ func TestLoggerFileAndFailedReconfiguration(t *testing.T) {
 	}
 	captured.Info("start")
 	for _, path := range []string{"../outside", "service", "service/main.log/blocked"} {
-		if Init("error", FileOutput{Path: path}) == nil || GetLevel() != "info" || f != output.file {
+		if Init("error", FileOutput{Path: path}, "") == nil || GetLevel() != "info" || f != output.file {
 			t.Fatal("failed to reject invalid path or retain previous sink", path)
 		}
 	}
@@ -62,7 +62,7 @@ func TestLoggerFileAndFailedReconfiguration(t *testing.T) {
 			t.Fatal(msg, " missing")
 		}
 	}
-	if err := Init("info", FileOutput{}); err != nil {
+	if err := Init("info", FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	Info("stdout-only")
@@ -83,7 +83,7 @@ func TestLoggerRotation(t *testing.T) {
 			if err := os.WriteFile(old, []byte("expired"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := Init("info", FileOutput{Path: "service.log", Compress: ResolveCompress(&compress), MaxSize: 1, MaxBackups: 1, MaxAge: 1}); err != nil {
+			if err := Init("info", FileOutput{Path: "service.log", Compress: ResolveCompress(&compress), MaxSize: 1, MaxBackups: 1, MaxAge: 1}, ""); err != nil {
 				t.Fatal(err)
 			}
 			// Fill only the file sink; the next real zap record must rotate it.
@@ -131,7 +131,7 @@ func TestLoggerRotation(t *testing.T) {
 func TestGinLoggerOutput(t *testing.T) {
 	if os.Getenv("MULTIRAG_LOGGER_CHILD") == "http" {
 		gin.SetMode(gin.ReleaseMode)
-		if err := Init("info", FileOutput{Path: "http.log"}); err != nil {
+		if err := Init("info", FileOutput{Path: "http.log"}, ""); err != nil {
 			t.Fatal(err)
 		}
 		engine := gin.New()
@@ -183,7 +183,7 @@ func TestGinLoggerOutput(t *testing.T) {
 		if len(parts) != 4 || parts[1] != level || parts[2] != "HTTP request" {
 			t.Fatal("log shape", lines[i])
 		}
-		if _, err := time.Parse("2006-01-02T15:04:05.000Z07:00", parts[0]); err != nil {
+		if _, err := time.Parse("2006-01-02 15:04:05.000-07:00", parts[0]); err != nil {
 			t.Fatal(err)
 		}
 		var fields map[string]any
@@ -218,7 +218,7 @@ func TestLoggerConcurrentOutput(t *testing.T) {
 		wg.Go(func() {
 			for j := 0; j < 12; j++ {
 				if j == 0 {
-					if err := Init("info", FileOutput{Path: "parallel.log"}); err != nil {
+					if err := Init("info", FileOutput{Path: "parallel.log"}, ""); err != nil {
 						t.Error(err)
 					}
 				}

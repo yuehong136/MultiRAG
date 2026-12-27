@@ -17,8 +17,6 @@
 package task
 
 import (
-	"encoding/base64"
-	"errors"
 	"regexp"
 	"testing"
 )
@@ -264,169 +262,19 @@ func TestPrepareDocs_PageRank(t *testing.T) {
 	}
 }
 
-func TestUploadChunkImages_WithImage(t *testing.T) {
-	imgBase64 := base64.StdEncoding.EncodeToString([]byte("fake image"))
-	sections := []map[string]any{
-		{"text": "Has image", "doc_type_kwd": "text", "img_id": "", "image": imgBase64},
-	}
-	chunks := PrepareDocs(sections, testDocID, testKBID, testDocName, 0)
-
-	var putBucket, putFnm string
-	putFn := func(bucket, fnm string, binary []byte) error {
-		putBucket = bucket
-		putFnm = fnm
-		if len(binary) == 0 {
-			t.Error("Put called with empty binary")
+func TestPrepareDocsChunkIDs(t *testing.T) {
+	// Python hashes the UTF-8 bytes of the text followed by the document ID.
+	for _, tc := range []struct{ doc, text, want string }{
+		{"doc-1", "", "037fe13bd80c56aa"},
+		{"", "content", "6c5b191a31c5a9fc"},
+		{"", "", "ef46db3751d8e999"},
+		{"doc-1", "content", "24f90e6f0122fda0"},
+		{"文档-甲", "内容🙂", "467b33e841016e43"},
+	} {
+		chunks := PrepareDocs([]map[string]any{{"text": tc.text}}, tc.doc, testKBID, testDocName, 0)
+		if len(chunks) != 1 || chunks[0].ID != tc.want {
+			t.Errorf("PrepareDocs(%q, %q) = %v, want ID %s", tc.doc, tc.text, chunks, tc.want)
 		}
-		return nil
-	}
-
-	if err := UploadChunkImages(sections, chunks, testKBID, putFn); err != nil {
-		t.Fatalf("UploadChunkImages failed: %v", err)
-	}
-
-	expectedImgID := testKBID + "-" + chunks[0].ID
-	if chunks[0].ImgID != expectedImgID {
-		t.Errorf("ImgID = %q, want %q", chunks[0].ImgID, expectedImgID)
-	}
-	if putBucket != testKBID {
-		t.Errorf("put bucket = %q, want %q", putBucket, testKBID)
-	}
-	if putFnm != chunks[0].ID {
-		t.Errorf("put fnm = %q, want %q", putFnm, chunks[0].ID)
-	}
-}
-
-func TestUploadChunkImages_PresetImgID(t *testing.T) {
-	sections := []map[string]any{
-		{"text": "Has preset img_id", "doc_type_kwd": "text", "img_id": "preset-id-123", "image": "should-be-ignored"},
-	}
-	chunks := PrepareDocs(sections, testDocID, testKBID, testDocName, 0)
-
-	callCount := 0
-	putFn := func(bucket, fnm string, binary []byte) error {
-		callCount++
-		return nil
-	}
-
-	if err := UploadChunkImages(sections, chunks, testKBID, putFn); err != nil {
-		t.Fatalf("UploadChunkImages failed: %v", err)
-	}
-
-	if chunks[0].ImgID != "preset-id-123" {
-		t.Errorf("ImgID = %q, want %q", chunks[0].ImgID, "preset-id-123")
-	}
-	if callCount != 0 {
-		t.Errorf("expected 0 Put calls (preset img_id), got %d", callCount)
-	}
-}
-
-func TestUploadChunkImages_NoImage(t *testing.T) {
-	sections := []map[string]any{
-		{"text": "No image", "doc_type_kwd": "text", "img_id": ""},
-	}
-	chunks := PrepareDocs(sections, testDocID, testKBID, testDocName, 0)
-
-	callCount := 0
-	putFn := func(bucket, fnm string, binary []byte) error {
-		callCount++
-		return nil
-	}
-
-	if err := UploadChunkImages(sections, chunks, testKBID, putFn); err != nil {
-		t.Fatalf("UploadChunkImages failed: %v", err)
-	}
-
-	if chunks[0].ImgID != "" {
-		t.Errorf("ImgID = %q, want empty string", chunks[0].ImgID)
-	}
-	if callCount != 0 {
-		t.Errorf("expected 0 Put calls, got %d", callCount)
-	}
-}
-
-func TestUploadChunkImages_Mixed(t *testing.T) {
-	imgBase64 := base64.StdEncoding.EncodeToString([]byte("img1"))
-	sections := []map[string]any{
-		{"text": "Img1", "doc_type_kwd": "text", "img_id": "", "image": imgBase64},
-		{"text": "No img", "doc_type_kwd": "text", "img_id": ""},
-		{"text": "Preset", "doc_type_kwd": "text", "img_id": "preset-001"},
-	}
-	chunks := PrepareDocs(sections, testDocID, testKBID, testDocName, 0)
-
-	var callCount int
-	putFn := func(bucket, fnm string, binary []byte) error {
-		callCount++
-		return nil
-	}
-
-	if err := UploadChunkImages(sections, chunks, testKBID, putFn); err != nil {
-		t.Fatalf("UploadChunkImages failed: %v", err)
-	}
-
-	if callCount != 1 {
-		t.Errorf("expected 1 Put call, got %d", callCount)
-	}
-	if chunks[0].ImgID != testKBID+"-"+chunks[0].ID {
-		t.Errorf("chunk[0] ImgID = %q, want %q", chunks[0].ImgID, testKBID+"-"+chunks[0].ID)
-	}
-	if chunks[1].ImgID != "" {
-		t.Errorf("chunk[1] ImgID = %q, want empty", chunks[1].ImgID)
-	}
-	if chunks[2].ImgID != "preset-001" {
-		t.Errorf("chunk[2] ImgID = %q, want 'preset-001'", chunks[2].ImgID)
-	}
-}
-
-func TestUploadChunkImages_InvalidBase64(t *testing.T) {
-	sections := []map[string]any{
-		{"text": "Bad image", "doc_type_kwd": "text", "img_id": "", "image": "!!!not-base64!!!"},
-	}
-	chunks := PrepareDocs(sections, testDocID, testKBID, testDocName, 0)
-
-	putFn := func(bucket, fnm string, binary []byte) error {
-		return nil
-	}
-
-	if err := UploadChunkImages(sections, chunks, testKBID, putFn); err == nil {
-		t.Fatal("expected error for invalid base64, got nil")
-	}
-}
-
-func TestUploadChunkImages_PutError(t *testing.T) {
-	imgBase64 := base64.StdEncoding.EncodeToString([]byte("img"))
-	sections := []map[string]any{
-		{"text": "Put fails", "doc_type_kwd": "text", "img_id": "", "image": imgBase64},
-	}
-	chunks := PrepareDocs(sections, testDocID, testKBID, testDocName, 0)
-
-	putFn := func(bucket, fnm string, binary []byte) error {
-		return errors.New("storage unavailable")
-	}
-
-	if err := UploadChunkImages(sections, chunks, testKBID, putFn); err == nil {
-		t.Fatal("expected error for put failure, got nil")
-	}
-}
-
-func TestChunkID_NotPanic(t *testing.T) {
-	// Edge cases: empty content
-	_ = ChunkID("", testDocID)
-	_ = ChunkID("content", "")
-	_ = ChunkID("", "")
-	// All should not panic
-}
-
-func TestChunkID_PreservesLeadingZero(t *testing.T) {
-	content := ""
-	docID := "doc-1"
-	got := ChunkID(content, docID)
-	want := "037fe13bd80c56aa"
-	if got != want {
-		t.Fatalf("ChunkID(%q, %q) = %q, want %q", content, docID, got, want)
-	}
-	if len(got) != 16 {
-		t.Fatalf("ChunkID length = %d, want 16", len(got))
 	}
 }
 

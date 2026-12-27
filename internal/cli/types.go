@@ -167,6 +167,7 @@ const (
 	TokenStart
 	TokenIngestor
 	TokenLog
+	TokenLogs
 	TokenLevel
 	TokenDebug
 	TokenInfo
@@ -193,11 +194,15 @@ const (
 	TokenInactive
 	TokenAnalyze
 	TokenSummary
+	TokenStats
 	TokenStorage
 	TokenQuota
 	TokenTree
 	TokenOrphan
 	TokenDays
+	TokenHour
+	TokenDay
+	TokenMonth
 	TokenWindow
 	TokenActivity
 	TokenData

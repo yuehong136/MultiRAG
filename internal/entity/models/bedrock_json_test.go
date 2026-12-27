@@ -20,12 +20,12 @@ func TestBedrockJSONRejectsAmbiguousMembers(t *testing.T) {
 		`{"embedding":"` + string([]byte{255}) + `"}`,
 	} {
 		var target any
-		if err := decodeBedrockJSON(strings.NewReader(raw), &target); err == nil {
+		if err := decodeStrictModelJSON(strings.NewReader(raw), &target); err == nil {
 			t.Fatal("ambiguous JSON accepted")
 		}
 	}
 	var target any
-	if err := decodeBedrockJSON(strings.NewReader(`{"a":[{"key":0},{"key":1}]}`), &target); err != nil {
+	if err := decodeStrictModelJSON(strings.NewReader(`{"a":[{"key":0},{"key":1}]}`), &target); err != nil {
 		t.Fatal("members in separate objects conflicted", err)
 	}
 }
@@ -49,7 +49,7 @@ func TestBedrockEmbeddingOversizePrecedesCredentialAndHTTP(t *testing.T) {
 		{strings.Repeat("&", MaxMediaBytes/6)},
 		{"a" + strings.Repeat("\u2028", MaxMediaBytes/6)},
 	} {
-		data, err := NewBedrockModel(nil, URLSuffix{}).Embed(&model, texts, nil, nil)
+		data, err := NewBedrockModel(nil, URLSuffix{}).Embed(&model, texts, nil, nil, nil)
 		if err == nil || data != nil || !strings.Contains(err.Error(), "oversized embedding request") {
 			t.Fatal("preflight failed to reject before credential I/O", err)
 		}

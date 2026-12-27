@@ -7,16 +7,18 @@ from contextlib import aclosing, suppress
 from copy import deepcopy
 from datetime import datetime
 from functools import partial
+from itertools import batched
 from timeit import default_timer as timer
-from typing import Any, Literal
+from typing import Any, Literal, overload
 from uuid import UUID
 
 from langfuse import Langfuse, LangfuseGeneration
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Dialog
+from api.db import UserTenantRole
+from api.db.db_models import CompilationRow, Dialog, Document, Knowledgebase, Tenant, UserTenant
 from api.db.joint_services.tenant_model_service import detached_bundle, get_model_config_by_id, get_model_config_by_type_and_name, get_tenant_default_model_by_type, resolve_model_type
 from api.db.services.common_service import CommonService
 from api.db.services.doc_metadata_service import DocMetadataService
@@ -34,9 +36,10 @@ from common.metadata_utils import apply_meta_data_filter
 from common.string_utils import remove_redundant_spaces
 from common.text_utils import normalize_arabic_digits
 from common.time_utils import current_timestamp, datetime_format
-from common.token_utils import num_tokens_from_string
-from core.advanced_rag import DeepResearcher
+from common.token_utils import num_tokens_from_string, truncate
+from core.advanced_rag import RAGTools
 from core.advanced_rag.knowlege_compile.mind_map_extractor import MindMapExtractor
+from core.advanced_rag.knowlege_compile.wiki import WIKI_PAGE_COMPILE_KWD
 from core.app.tag import label_question
 from core.nlp.search import index_name
 from core.prompts.generator import ASK_SUMMARY, PROMPT_JINJA_ENV, chunks_format, citation_prompt, cross_languages, full_question, kb_prompt, keyword_extraction, message_fit_in
@@ -136,33 +139,180 @@ def sync_async_generator(async_gen: AsyncGenerator[Any, None]) -> Generator[Any,
         loop.close()
 
 
+def _research_depth(configured: object, requested: object) -> int:
+    """An explicit level overrides the chat. Legacy switches only opt in."""
+    if type(requested) is int and 0 <= requested <= 4:
+        return requested
+    if type(configured) is int and 1 <= configured <= 4:
+        return configured
+    return 3 if requested is True or configured is True else 0
+
+
+def _research_sources(db: Session, dialog: Any, depth: int) -> dict[str, tuple[str, list[dict[str, Any]]]]:
+    """Snapshot authorized dataset bindings before any model work or parallel search."""
+    if not dialog.kb_ids:
+        return {}
+    bindings: dict[str, tuple[str, list[dict[str, Any]]]] = {
+        kb_id: (tenant_id, [])
+        for kb_id, tenant_id in db.execute(
+            select(Knowledgebase.id, Knowledgebase.tenant_id).where(Knowledgebase.id.in_(dialog.kb_ids), KnowledgebaseService._visibility_and_status_filter(dialog.tenant_id))
+        )
+    }
+    if set(bindings) != set(dialog.kb_ids):
+        raise PermissionError("Chat dataset unavailable")
+    if depth < 3:
+        return bindings
+    # Only committed publications may guide the research tools. The worker's
+    # staging index is never a source. Raw rows do not enter an LLM prompt.
+    live = select(Document.id).where(Document.kb_id == CompilationRow.kb_id, Document.status == "1")
+    rows = db.execute(
+        select(CompilationRow.kb_id, CompilationRow.doc_id, CompilationRow.kind, CompilationRow.payload, CompilationRow.id)
+        .where(
+            tuple_(CompilationRow.kb_id, CompilationRow.tenant_id).in_([(key, value[0]) for key, value in bindings.items()]),
+            ((CompilationRow.domain == "artifact") & (CompilationRow.kind == WIKI_PAGE_COMPILE_KWD))
+            | ((CompilationRow.domain == "structure") & (CompilationRow.kind == "dataset_nav") & (CompilationRow.doc_id == CompilationRow.kb_id))
+            | (((CompilationRow.domain == "structure") | ((CompilationRow.domain == "raptor") & (CompilationRow.kind == "raptor_graph"))) & CompilationRow.doc_id.in_(live)),
+        )
+        .order_by(CompilationRow.kb_id, CompilationRow.kind, CompilationRow.id)
+        .limit(2048)
+    )
+    # Cluster manifests are keyed by dataset rather than by a document.
+    # Require all their members to be live in that same dataset. The source
+    # retrieval checks document status and membership again after routing.
+    clusters: list[tuple[str, list[str], dict[str, Any]]] = []
+    for kb, doc, kind, payload, row_id in rows.tuples():
+        if payload.get("kb_id", kb) != kb or payload.get("compile_kwd") != kind or (kind != WIKI_PAGE_COMPILE_KWD and payload.get("doc_id") != doc):
+            raise PermissionError("Invalid compiled document scope")
+        if kind == "dataset_nav":
+            if payload.get("id") != row_id or payload.get("tenant_id", bindings[kb][0]) != bindings[kb][0]:
+                raise PermissionError("Invalid dataset navigation scope")
+            if doc == kb:
+                members = payload.get("doc_ids_kwd")
+                if isinstance(members, str):
+                    members = [members]
+                if isinstance(members, list) and members and all(isinstance(value, str) and value for value in members):
+                    clusters.append((kb, members, payload))
+                continue
+        bindings[kb][1].append(payload)
+    required = {(kb, doc) for kb, members, _ in clusters for doc in members}
+    live_docs: set[tuple[str, str]] = set()
+    for batch in batched(required, 1024):
+        stmt = select(Document.kb_id, Document.id).where(tuple_(Document.kb_id, Document.id).in_(batch), Document.status == "1")
+        live_docs.update((kb, doc) for kb, doc in db.execute(stmt))
+    for kb, members, payload in clusters:
+        if all((kb, doc) in live_docs for doc in members):
+            bindings[kb][1].append(payload)
+    return bindings
+
+
+def _research_tools(
+    dialog: Any,
+    messages: list[dict[str, Any]],
+    chat_mdl: Any,
+    retriever: Any,
+    kbs: list[Any],
+    embd_mdl: Any,
+    rerank_mdl: Any,
+    field_map: dict[str, str],
+    filter_exp: str,
+    attachments: list[str] | None,
+    rank_feature: dict[str, Any] | None,
+    sources: dict[str, tuple[str, list[dict[str, Any]]]],
+    use_web_search: bool,
+) -> RAGTools:
+    ids = [kb.id for kb in kbs]
+    names = [kb.name for kb in kbs]
+    tenants = [kb.tenant_id for kb in kbs]
+    if set(ids) != set(sources) or any(sources[kb.id][0] != kb.tenant_id for kb in kbs):
+        raise PermissionError("Chat dataset binding changed")
+    lookup = (
+        partial(
+            retriever.retrieval,
+            filter_exp=filter_exp,
+            embd_mdl=embd_mdl,
+            tenant_id=tenants,
+            kb_names=names,
+            kb_ids=ids,
+            page=1,
+            page_size=dialog.top_n,
+            similarity_threshold=dialog.similarity_threshold,
+            vector_similarity_weight=dialog.vector_similarity_weight,
+            doc_ids=attachments,
+            search_mode=_retrieval_search_mode(dialog) if embd_mdl is not None else {"sparse": {}},
+            top=_retrieval_top_k(dialog),
+            aggs=True,
+            rerank_mdl=rerank_mdl,
+            rank_feature=rank_feature,
+        )
+        if kbs
+        else None
+    )
+    tables = [kb for kb in kbs if (getattr(kb, "parser_config", None) or {}).get("field_map")]
+    sql = None
+    if field_map and tables and not dialog.meta_data_filter and not filter_exp and attachments is None:
+        sql = partial(
+            use_sql,
+            field_map=field_map,
+            tenant_id=[kb.tenant_id for kb in tables],
+            kb_names=[kb.name for kb in tables],
+            chat_mdl=chat_mdl,
+            kb_ids=[kb.id for kb in tables],
+            research=True,
+        )
+    return RAGTools(
+        chat_mdl, dialog.prompt_config, lookup, reader_id=dialog.tenant_id, internet_enabled=use_web_search, messages=messages, sql=sql, compilation={key: value[1] for key, value in sources.items()}
+    )
+
+
+def _research_knowledge(kbinfos: dict[str, Any], max_tokens: int) -> list[str]:
+    """Only the source prefix shown to the model may be cited or returned."""
+    budget = int(max_tokens * 0.65)
+    visible: list[str] = []
+    for excerpt in kb_prompt(kbinfos, max_tokens):
+        size = num_tokens_from_string(excerpt)
+        if size > budget:
+            if not visible:
+                clipped = truncate(excerpt, budget)
+                if clipped.partition("└── Content:")[2].strip():
+                    visible.append(clipped)
+            break
+        visible.append(excerpt)
+        budget -= size
+    del kbinfos["chunks"][len(visible) :]
+    presented = {chunk["doc_id"] for chunk in kbinfos["chunks"]}
+    kbinfos["doc_aggs"] = [row for row in kbinfos["doc_aggs"] if row["doc_id"] in presented]
+    return visible
+
+
 async def _deep_research_events(
-    reasoner: DeepResearcher,
+    reasoner: RAGTools,
     kbinfos: dict[str, Any],
     question: str,
+    *,
+    depth: int = 3,
 ) -> AsyncGenerator[str, None]:
-    """Bridge DeepResearcher callbacks into one ordered async event stream."""
-    queue: asyncio.Queue[str] = asyncio.Queue()
+    """Bridge request-local progress, including failure before the first callback."""
+    queue: asyncio.Queue[str | None] = asyncio.Queue()
 
     async def callback(message: str) -> None:
-        await queue.put(message + "<br/>")
+        queue.put_nowait(message + "<br/>")
 
-    task = asyncio.create_task(reasoner.research(kbinfos, question, question, callback=callback))
-    reached_end = False
+    async def drive() -> None:
+        try:
+            await reasoner.research(kbinfos, question, question, depth=depth, callback=callback)
+        finally:
+            queue.put_nowait(None)
+
+    task = asyncio.create_task(drive())
     try:
-        while True:
-            message = await queue.get()
-            is_end = message.startswith("<END_DEEP_RESEARCH>")
-            reached_end = reached_end or is_end
-            yield message
-            if is_end:
-                break
+        while (event := await queue.get()) is not None:
+            yield event
+        await task
     finally:
-        if not reached_end and task.cancel():
+        if not task.done():
+            task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
-        else:
-            await task
 
 
 def valid_chat_top_k(value: object) -> bool:
@@ -183,7 +333,7 @@ def _retrieval_search_mode(dialog: Any) -> dict[str, Any] | None:
 
 
 def _deep_research_event_payload(message: str) -> dict[str, Any]:
-    """Convert a DeepResearcher callback message to the chat stream contract."""
+    """Convert a RAGTools callback message to the chat stream contract."""
     if message.startswith("<START_DEEP_RESEARCH>"):
         return {"answer": "<retrieving>", "reference": {}, "audio_binary": None, "final": False}
     if message.startswith("<END_DEEP_RESEARCH>"):
@@ -193,6 +343,30 @@ def _deep_research_event_payload(message: str) -> dict[str, Any]:
 
 class DialogService(CommonService):
     model = Dialog
+
+    @classmethod
+    def get_visible_by_id(cls, db: Session, user_id: str, chat_id: str) -> Dialog | None:
+        """Resolve the active owner or team scope in the same query as the requested chat."""
+        valid = StatusEnum.VALID.value
+        member = select(UserTenant.id).where(
+            UserTenant.tenant_id == Dialog.tenant_id,
+            UserTenant.user_id == user_id,
+            UserTenant.status == valid,
+            UserTenant.role.in_([UserTenantRole.OWNER.value, UserTenantRole.ADMIN.value, UserTenantRole.NORMAL.value]),
+        )
+        return db.scalar(
+            select(Dialog).join(Tenant, Tenant.id == Dialog.tenant_id).where(Dialog.id == chat_id, Dialog.status == valid, Tenant.status == valid, (Dialog.tenant_id == user_id) | member.exists())
+        )
+
+    @classmethod
+    def name_conflicts(cls, db: Session, tenant_id: str, name: str, *, exclude_id: str | None = None) -> bool:
+        """Serialize creates and renames under the same tenant until request commit."""
+        valid = StatusEnum.VALID.value
+        db.execute(select(Tenant.id).where(Tenant.id == tenant_id, Tenant.status == valid).with_for_update()).scalar_one()
+        query = select(Dialog.id).where(Dialog.tenant_id == tenant_id, Dialog.status == valid, func.lower(Dialog.name) == func.lower(name))
+        if exclude_id is not None:
+            query = query.where(Dialog.id != exclude_id)
+        return db.scalar(query.limit(1).with_for_update()) is not None
 
     @classmethod
     def save(cls, db: Session, **kwargs):
@@ -580,13 +754,24 @@ def get_detached_models(db: Session, dialog: Dialog) -> tuple[list[Any], LLMBund
     return result
 
 
-def split_file_attachments(files: list[dict] | None, raw: bool = False) -> tuple[list[str], list[str] | list[bytes]]:
+@overload
+def split_file_attachments(files: list[dict[str, Any]] | None, raw: Literal[False] = False) -> tuple[list[str], list[str]]: ...
+
+
+@overload
+def split_file_attachments(files: list[dict[str, Any]] | None, raw: Literal[True]) -> tuple[list[str], list[bytes]]: ...
+
+
+def split_file_attachments(files: list[dict[str, Any]] | None, raw: bool = False) -> tuple[list[str], list[str] | list[bytes]]:
     if not files:
         return [], []
 
     text_attachments = []
     if raw:
-        file_contents, image_files = FileService.get_files(files, raw=True)
+        raw_files = FileService.get_files(files, raw=True)
+        if not isinstance(raw_files, tuple):
+            raise TypeError("Raw attachment data unavailable")
+        file_contents, image_files = raw_files
         for content in file_contents:
             if not isinstance(content, str):
                 content = str(content)
@@ -758,6 +943,9 @@ def chat(
     assert messages[-1]["role"] == "user", "The last content of this conversation is not from user."
     use_web_search = _should_use_web_search(dialog.prompt_config, kwargs.get("internet"))
     has_retrieval_source = bool(dialog.kb_ids) or use_web_search
+    depth = _research_depth(dialog.prompt_config.get("reasoning"), kwargs.get("reasoning"))
+    sources = _research_sources(db, dialog, depth) if depth else {}
+    report_prompt = ""
     logging.debug(
         "web_search kb=%s tavily=%s internet=%r enabled=%s",
         bool(dialog.kb_ids),
@@ -816,8 +1004,8 @@ def chat(
     attachments_ = ""
     if "doc_ids" in messages[-1]:
         attachments = [doc_id for doc_id in messages[-1]["doc_ids"] if doc_id]
-    image_attachments = []
-    image_files = []
+    image_attachments: list[str] = []
+    image_files: list[bytes] = []
     if "files" in messages[-1]:
         if llm_type == "chat":
             text_attachments, image_attachments = split_file_attachments(messages[-1]["files"])
@@ -828,8 +1016,9 @@ def chat(
     prompt_config = dialog.prompt_config
     metadata_preferences = resolve_reference_metadata_preferences(kwargs, prompt_config)
     field_map = KnowledgebaseService.get_field_map(db, dialog.kb_ids)
-    # 如果字段映射存在，尝试使用SQL检索答案
-    if field_map:
+    # SQL, TOC and graph retrieval cannot constrain their results to selected documents.
+    scoped_documents = attachments is not None
+    if field_map and not depth and not scoped_documents:
         logging.debug(f"Use SQL to retrieval:{questions[-1]}")
         ans = asyncio.run(use_sql(questions[-1], field_map, kb_tenant_ids, kb_names, chat_mdl, prompt_config.get("quote", True), dialog.kb_ids))
         if ans:
@@ -884,35 +1073,17 @@ def chat(
 
     thought = ""
     retrieval_trace = ""
-    kbinfos = {"total": 0, "chunks": [], "doc_aggs": []}
-    knowledges = []
+    kbinfos: dict[str, Any] = {"total": 0, "chunks": [], "doc_aggs": []}
+    knowledges: list[str] = []
 
     # 检查prompt_config中是否包含"knowledge"参数，以决定是否进行知识检索
     if "knowledge" in param_keys and has_retrieval_source:
         tenant_ids = list({kb.tenant_id for kb in kbs})
         knowledges = []
-        if prompt_config.get("reasoning", False) or kwargs.get("reasoning"):
-            reasoner = DeepResearcher(
-                chat_mdl,
-                prompt_config,
-                partial(
-                    retriever.retrieval,
-                    filter_exp="",
-                    embd_mdl=embd_mdl,
-                    tenant_id=kb_tenant_ids,
-                    kb_names=kb_names,
-                    page=1,
-                    page_size=dialog.top_n,
-                    similarity_threshold=0.2,
-                    vector_similarity_weight=0.3,
-                    doc_ids=attachments,
-                    search_mode=_retrieval_search_mode(dialog) if embd_mdl is not None else {"sparse": {}},
-                    kb_ids=[kb.id for kb in kbs],
-                ),
-                internet_enabled=use_web_search,
-            )
-
-            research_events = sync_async_generator(_deep_research_events(reasoner, kbinfos, questions[-1]))
+        if depth:
+            rank_feature = label_question(db, " ".join(questions), kbs) if kbs else None
+            reasoner = _research_tools(dialog, messages, chat_mdl, retriever, kbs, embd_mdl, rerank_mdl, field_map, filter_exp, attachments, rank_feature, sources, use_web_search)
+            research_events = sync_async_generator(_deep_research_events(reasoner, kbinfos, questions[-1], depth=depth))
             try:
                 for message in research_events:
                     if stream:
@@ -922,7 +1093,8 @@ def chat(
             finally:
                 research_events.close()
             enrich_reference_metadata(db, kbinfos["chunks"], metadata_preferences)
-            knowledges = kb_prompt(kbinfos, max_tokens)
+            knowledges = _research_knowledge(kbinfos, max_tokens)
+            report_prompt = reasoner.report_prompt()
         else:
             if kbs:
                 kbinfos = asyncio.run(
@@ -945,7 +1117,7 @@ def chat(
                         kb_ids=[kb.id for kb in kbs],
                     )
                 )
-                if prompt_config.get("toc_enhance"):
+                if prompt_config.get("toc_enhance") and not scoped_documents:
                     cks = asyncio.run(retriever.retrieval_by_toc(" ".join(questions), kbinfos["chunks"], tenant_ids, kb_names, chat_mdl, dialog.top_n))
                     if cks:
                         kbinfos["chunks"] = cks
@@ -955,7 +1127,7 @@ def chat(
                 tav_res = tav.retrieve_chunks(" ".join(questions))
                 kbinfos["chunks"].extend(tav_res["chunks"])
                 kbinfos["doc_aggs"].extend(tav_res["doc_aggs"])
-            if prompt_config.get("use_kg"):
+            if prompt_config.get("use_kg") and not scoped_documents:
                 kg_chat_model_config = get_tenant_default_model_by_type(db, dialog.tenant_id, LLMType.CHAT)
                 ck = asyncio.run(
                     settings.kg_retriever.retrieval(
@@ -977,24 +1149,33 @@ def chat(
     retrieval_ts = timer()
     if has_retrieval_source and _empty_response_applies(knowledges, attachments_, image_attachments, image_files) and prompt_config.get("empty_response"):
         empty_res = prompt_config["empty_response"]
-        yield {"answer": retrieval_trace + empty_res, "reference": kbinfos, "prompt": "\n\n### Query:\n%s" % " ".join(questions), "audio_binary": tts(tts_mdl, empty_res)}
-        return {"answer": prompt_config["empty_response"], "reference": kbinfos}
+        snapshot = retrieval_trace + empty_res
+        if stream:
+            yield {"answer": snapshot, "reference": {}, "final": False}
+        yield {"answer": snapshot, "reference": kbinfos, "prompt": "\n\n### Query:\n%s" % " ".join(questions), "audio_binary": tts(tts_mdl, empty_res), "final": True}
+        return {"answer": empty_res, "reference": kbinfos}
 
     knowledge_text = "\n\n------\n\n".join(knowledges)
     if knowledge_text:
         kwargs["knowledge"] = "\n------\n" + knowledge_text
     else:
         kwargs.setdefault("knowledge", "")
-    gen_conf = dialog.llm_setting or {}  # chats saved by PUT before it normalized null
+    gen_conf = dict(dialog.llm_setting or {})  # chats saved by PUT before it normalized null
 
     system_content = prompt_config["system"].format(**kwargs) + attachments_
     if knowledge_text and "{knowledge}" not in prompt_config["system"]:
         system_content += kwargs["knowledge"]
+    if report_prompt:
+        system_content += "\n" + report_prompt
     msg = [{"role": "system", "content": system_content}]
     prompt4citation = ""
     if knowledges and (prompt_config.get("quote", True) and kwargs.get("quote", True)):
         prompt4citation = citation_prompt()
-    msg.extend([{"role": m["role"], "content": re.sub(r"##\d+\$\$", "", m["content"])} for m in messages if m["role"] != "system"])
+    if report_prompt:
+        msg.extend(reasoner.history)
+        msg.append({"role": "user", "content": reasoner.user_question})
+    else:
+        msg.extend([{"role": m["role"], "content": re.sub(r"##\d+\$\$", "", m["content"])} for m in messages if m["role"] != "system"])
     used_token_count, msg = message_fit_in(msg, int(max_tokens * 0.95))
     if llm_type == "chat" and image_attachments:
         convert_last_user_msg_to_multimodal(msg, image_attachments, factory)
@@ -1010,7 +1191,11 @@ def chat(
     def decorate_answer(answer: str) -> dict[str, Any]:
         nonlocal embd_mdl, prompt_config, knowledges, kwargs, kbinfos, prompt, retrieval_ts, questions, langfuse_generation
 
-        refs = []
+        if report_prompt:
+            _require_search_answer(answer)
+            if answer.rsplit("</think>", 1)[-1].lstrip().startswith("**ERROR**"):
+                raise RuntimeError("Research answer generation failed")
+        refs: list[Any] | dict[str, Any] = []
         ans = answer.split("</think>")
         think = ""
         if len(ans) == 2:
@@ -1020,7 +1205,7 @@ def chat(
         if knowledges and (prompt_config.get("quote", True) and kwargs.get("quote", True)):
             idx = set()
             normalized_answer = normalize_arabic_digits(answer) or ""
-            if embd_mdl and not CITATION_MARKER_PATTERN.search(normalized_answer):
+            if embd_mdl and not CITATION_MARKER_PATTERN.search(normalized_answer) and all(c.get("vector") for c in kbinfos["chunks"]):
                 asyncio.run(_hydrate_chunk_vectors(retriever, kbinfos["chunks"], kbs))
                 answer, idx = retriever.insert_citations(
                     answer,
@@ -1047,8 +1232,8 @@ def chat(
             # 删除引用文献中的向量信息
             refs = deepcopy(kbinfos)
             for c in refs["chunks"]:
-                if c.get("vector"):
-                    del c["vector"]
+                c.pop("vector", None)
+                c.pop("_citation_vector_chunk_id", None)
 
         # 如果回答中包含无效API key的提示，添加设置API key的提示
         if answer.lower().find("invalid key") >= 0 or answer.lower().find("invalid api") >= 0:
@@ -1175,6 +1360,10 @@ async def async_chat(
     assert messages[-1]["role"] == "user", "The last content of this conversation is not from user."
     use_web_search = _should_use_web_search(dialog.prompt_config, kwargs.get("internet"))
     has_retrieval_source = bool(dialog.kb_ids) or use_web_search
+    depth = _research_depth(dialog.prompt_config.get("reasoning"), kwargs.get("reasoning"))
+    sources = await db.run_sync(_research_sources, dialog, depth) if depth else {}  # TODO(async-phase4)
+    reasoner = None
+    report_prompt = ""
     logging.debug(
         "web_search kb=%s tavily=%s internet=%r enabled=%s",
         bool(dialog.kb_ids),
@@ -1236,8 +1425,8 @@ async def async_chat(
     attachments_ = ""
     if "doc_ids" in messages[-1]:
         attachments = [doc_id for doc_id in messages[-1]["doc_ids"] if doc_id]
-    image_attachments = []
-    image_files = []
+    image_attachments: list[str] = []
+    image_files: list[bytes] = []
     if "files" in messages[-1]:
         if llm_type == "chat":
             text_attachments, image_attachments = split_file_attachments(messages[-1]["files"])
@@ -1249,8 +1438,9 @@ async def async_chat(
     metadata_preferences = resolve_reference_metadata_preferences(kwargs, prompt_config)
     field_map = await db.run_sync(lambda s: KnowledgebaseService.get_field_map(s, dialog.kb_ids))  # TODO(async-phase4)
     logging.debug(f"field_map retrieved: {field_map}")
-    # 如果字段映射存在，尝试使用SQL检索答案
-    if field_map:
+    # SQL, TOC and graph retrieval cannot constrain their results to selected documents.
+    scoped_documents = attachments is not None
+    if field_map and not depth and not scoped_documents:
         logging.debug(f"Use SQL to retrieval:{questions[-1]}")
         ans = await use_sql(questions[-1], field_map, kb_tenant_ids, kb_names, chat_mdl, prompt_config.get("quote", True), dialog.kb_ids)
         # For aggregate queries (COUNT, SUM, etc.), chunks may be empty but answer is still valid
@@ -1310,36 +1500,18 @@ async def async_chat(
 
     thought = ""
     retrieval_trace = ""
-    kbinfos = {"total": 0, "chunks": [], "doc_aggs": []}
-    knowledges = []
+    kbinfos: dict[str, Any] = {"total": 0, "chunks": [], "doc_aggs": []}
+    knowledges: list[str] = []
 
     # 检查prompt_config中是否包含"knowledge"参数，以决定是否进行知识检索
     if "knowledge" in param_keys and has_retrieval_source:
         logging.debug("Proceeding with retrieval")
         tenant_ids = list({kb.tenant_id for kb in kbs})
         knowledges = []
-        if prompt_config.get("reasoning", False) or kwargs.get("reasoning"):
-            reasoner = DeepResearcher(
-                chat_mdl,
-                prompt_config,
-                partial(
-                    retriever.retrieval,
-                    filter_exp="",
-                    embd_mdl=embd_mdl,
-                    tenant_id=kb_tenant_ids,
-                    kb_names=kb_names,
-                    page=1,
-                    page_size=dialog.top_n,
-                    similarity_threshold=0.2,
-                    vector_similarity_weight=0.3,
-                    doc_ids=attachments,
-                    search_mode=_retrieval_search_mode(dialog) if embd_mdl is not None else {"sparse": {}},
-                    kb_ids=[kb.id for kb in kbs],
-                ),
-                internet_enabled=use_web_search,
-            )
-
-            async with aclosing(_deep_research_events(reasoner, kbinfos, questions[-1])) as research_events:
+        if depth:
+            rank_feature = await db.run_sync(lambda s: label_question(s, " ".join(questions), kbs)) if kbs else None  # TODO(async-phase4)
+            reasoner = _research_tools(dialog, messages, chat_mdl, retriever, kbs, embd_mdl, rerank_mdl, field_map, filter_exp, attachments, rank_feature, sources, use_web_search)
+            async with aclosing(_deep_research_events(reasoner, kbinfos, questions[-1], depth=depth)) as research_events:
                 async for message in research_events:
                     if stream:
                         payload = _deep_research_event_payload(message)
@@ -1367,7 +1539,7 @@ async def async_chat(
                     search_mode=_retrieval_search_mode(dialog) if embd_mdl is not None else {"sparse": {}},
                     kb_ids=[kb.id for kb in kbs],
                 )
-                if prompt_config.get("toc_enhance"):
+                if prompt_config.get("toc_enhance") and not scoped_documents:
                     cks = await retriever.retrieval_by_toc(" ".join(questions), kbinfos["chunks"], tenant_ids, kb_names, chat_mdl, dialog.top_n)
                     if cks:
                         kbinfos["chunks"] = cks
@@ -1377,7 +1549,7 @@ async def async_chat(
                 tav_res = tav.retrieve_chunks(" ".join(questions))
                 kbinfos["chunks"].extend(tav_res["chunks"])
                 kbinfos["doc_aggs"].extend(tav_res["doc_aggs"])
-            if prompt_config.get("use_kg"):
+            if prompt_config.get("use_kg") and not scoped_documents:
                 # TODO(async-phase4): 遗留同步 service 经 run_sync 桥接
                 kg_chat_mdl = await db.run_sync(
                     lambda s: detached_bundle(
@@ -1394,14 +1566,21 @@ async def async_chat(
                     kbinfos["chunks"].insert(0, ck)
 
     await enrich_reference_metadata_async(db, kbinfos["chunks"], metadata_preferences)
-    knowledges = kb_prompt(kbinfos, max_tokens)
+    if reasoner is not None:
+        knowledges = _research_knowledge(kbinfos, max_tokens)
+        report_prompt = reasoner.report_prompt()
+    else:
+        knowledges = kb_prompt(kbinfos, max_tokens)
 
     logging.debug("{}->{}".format(" ".join(questions), "\n->".join(knowledges)))
 
     retrieval_ts = timer()
     if has_retrieval_source and _empty_response_applies(knowledges, attachments_, image_attachments, image_files) and prompt_config.get("empty_response"):
         empty_res = prompt_config["empty_response"]
-        yield {"answer": retrieval_trace + empty_res, "reference": kbinfos, "prompt": "\n\n### Query:\n%s" % " ".join(questions), "audio_binary": await read_aloud(tts_mdl, empty_res), "final": True}
+        snapshot = retrieval_trace + empty_res
+        if stream:
+            yield {"answer": empty_res, "reference": {}, "final": False}
+        yield {"answer": snapshot, "reference": kbinfos, "prompt": "\n\n### Query:\n%s" % " ".join(questions), "audio_binary": await read_aloud(tts_mdl, empty_res), "final": True}
         return
 
     knowledge_text = "\n\n------\n\n".join(knowledges)
@@ -1409,16 +1588,22 @@ async def async_chat(
         kwargs["knowledge"] = "\n------\n" + knowledge_text
     else:
         kwargs.setdefault("knowledge", "")
-    gen_conf = dialog.llm_setting or {}  # chats saved by PUT before it normalized null
+    gen_conf = dict(dialog.llm_setting or {})  # chats saved by PUT before it normalized null
 
     system_content = prompt_config["system"].format(**kwargs) + attachments_
     if knowledge_text and "{knowledge}" not in prompt_config["system"]:
         system_content += kwargs["knowledge"]
+    if report_prompt:
+        system_content += "\n" + report_prompt
     msg = [{"role": "system", "content": system_content}]
     prompt4citation = ""
     if knowledges and (prompt_config.get("quote", True) and kwargs.get("quote", True)):
         prompt4citation = citation_prompt()
-    msg.extend([{"role": m["role"], "content": re.sub(r"##\d+\$\$", "", m["content"])} for m in messages if m["role"] != "system"])
+    if reasoner is not None:
+        msg.extend(reasoner.history)
+        msg.append({"role": "user", "content": reasoner.user_question})
+    else:
+        msg.extend([{"role": m["role"], "content": re.sub(r"##\d+\$\$", "", m["content"])} for m in messages if m["role"] != "system"])
     used_token_count, msg = message_fit_in(msg, int(max_tokens * 0.95))
     if llm_type == "chat" and image_attachments:
         convert_last_user_msg_to_multimodal(msg, image_attachments, factory)
@@ -1432,7 +1617,11 @@ async def async_chat(
     async def decorate_answer(answer: str) -> dict[str, Any]:
         nonlocal embd_mdl, prompt_config, knowledges, kwargs, kbinfos, prompt, retrieval_ts, questions, langfuse_generation
 
-        refs = []
+        if report_prompt:
+            _require_search_answer(answer)
+            if answer.rsplit("</think>", 1)[-1].lstrip().startswith("**ERROR**"):
+                raise RuntimeError("Research answer generation failed")
+        refs: list[Any] | dict[str, Any] = []
         ans = answer.split("</think>")
         think = ""
         if len(ans) == 2:
@@ -1441,7 +1630,8 @@ async def async_chat(
 
         if knowledges and (prompt_config.get("quote", True) and kwargs.get("quote", True)):
             idx = set()
-            if embd_mdl and not re.search(r"\[ID:([0-9]+)\]", answer):
+            normalized_answer = normalize_arabic_digits(answer) or ""
+            if embd_mdl and not CITATION_MARKER_PATTERN.search(normalized_answer) and all(c.get("vector") for c in kbinfos["chunks"]):
                 await _hydrate_chunk_vectors(retriever, kbinfos["chunks"], kbs)
                 answer, idx = retriever.insert_citations(
                     answer,
@@ -1452,7 +1642,7 @@ async def async_chat(
                     vtweight=dialog.vector_similarity_weight,
                 )
             else:
-                for match in re.finditer(r"\[ID:([0-9]+)\]", answer):
+                for match in CITATION_MARKER_PATTERN.finditer(normalized_answer):
                     i = int(match.group(1))
                     if i < len(kbinfos["chunks"]):
                         idx.add(i)
@@ -1467,8 +1657,8 @@ async def async_chat(
 
             refs = deepcopy(kbinfos)
             for c in refs["chunks"]:
-                if c.get("vector"):
-                    del c["vector"]
+                c.pop("vector", None)
+                c.pop("_citation_vector_chunk_id", None)
 
         if answer.lower().find("invalid key") >= 0 or answer.lower().find("invalid api") >= 0:
             answer += " Please set LLM API-Key in 'User Setting -> Model providers -> API-Key'"
@@ -1554,7 +1744,7 @@ async def async_chat(
                         yield {"answer": "", "reference": {}, "audio_binary": sound, "final": False}
                 voice.read(speech.rest())
                 full_answer = last_state.full_text if last_state else ""
-                if full_answer:
+                if full_answer or report_prompt:
                     final = await decorate_answer(_extract_visible_answer(thought + full_answer))
                     # Keep retrieval outside model reasoning and retain it in persisted history.
                     final["answer"] = retrieval_trace + final["answer"]
@@ -1592,7 +1782,7 @@ def _sql_reference_chunk(columns: list[dict[str, Any]], row: list[Any], kb_ids: 
 
 
 async def use_sql(
-    question: str, field_map: dict[str, str], tenant_id: str | list[str], kb_names: list[str], chat_mdl: Any, quota: bool = True, kb_ids: list[str] | None = None
+    question: str, field_map: dict[str, str], tenant_id: str | list[str], kb_names: list[str], chat_mdl: Any, quota: bool = True, kb_ids: list[str] | None = None, *, research: bool = False
 ) -> dict[str, Any] | None:
     # Snapshot and validate the entire scope before prompts, SQL interpolation or
     # model calls. Keep the stored ID representation (including compact hex).
@@ -1610,6 +1800,9 @@ async def use_sql(
 
     # Construct the full table name
     base_table = index_name(tenant_id, kb_names)
+    # Milvus SQL accepts one physical collection, not the Python repr of a list.
+    if doc_engine == "milvus" and isinstance(base_table, list) and len(base_table) == 1:
+        base_table = base_table[0]
     if doc_engine == "infinity" and kb_ids and len(kb_ids) == 1:
         table_name = f"{base_table}_{kb_ids[0]}"
         logging.debug(f"use_sql: Using Infinity table name: {table_name}")
@@ -1776,7 +1969,7 @@ Write SQL using exact field names above. Include doc_id, docnm_kwd for data quer
             sql = row_count_override
         else:
             prompt = custom_user_prompt if custom_user_prompt is not None else user_prompt
-            sql = await chat_mdl.async_chat(sys_prompt, [{"role": "user", "content": prompt}], {"temperature": 0.06})
+            sql = await chat_mdl.async_chat(sys_prompt, [{"role": "user", "content": prompt}], {"temperature": 0.06}, **({"allow_tools": False} if research else {}))
         sql = normalize_sql(sql)
         sql = add_kb_filter(sql)
 
@@ -2368,7 +2561,7 @@ def ask(db: Session, question: str, kb_ids: list[str], tenant_id: str, chat_llm_
         return {"answer": answer, "reference": refs}
 
     answer = ""
-    for ans in chat_mdl.chat_streamly(sys_prompt, msg, {"temperature": 0.1}):
+    for ans in chat_mdl.chat_streamly(sys_prompt, msg, {"temperature": 0.1, "thinking": "disabled"}):
         answer = ans
         yield {"answer": answer, "reference": {}}
     _require_search_answer(answer)
@@ -2494,7 +2687,12 @@ async def async_ask(
     if llm_setting is not None and not isinstance(llm_setting, dict):
         raise ValueError("Invalid search generation configuration.")
     gen_conf = {key: value for key, value in (llm_setting or {}).items() if key in {"temperature", "top_p", "presence_penalty", "frequency_penalty", "max_tokens"} and value is not None}
-    stream_iter = chat_mdl.async_chat_streamly_delta(sys_prompt, msg, gen_conf or {"temperature": 0.1})
+    # Keep the output budget for the visible summary. Providers may still
+    # emit reasoning, so keep parsing the stream boundaries below.
+    if not gen_conf:
+        gen_conf["temperature"] = 0.1
+    gen_conf["thinking"] = "disabled"
+    stream_iter = chat_mdl.async_chat_streamly_delta(sys_prompt, msg, gen_conf)
     last_state = None
     async for kind, value, state in _stream_with_think_delta(stream_iter):
         last_state = state
@@ -2530,6 +2728,16 @@ async def gen_mindmap(db: AsyncSession, question: str, kb_ids: list[str], tenant
 
     embd_mdl = await db.run_sync(lambda s: _dataset_embedding(s, kbs, detached=True))  # TODO(async-phase4)
     chat_id = search_config.get("chat_id", "")
+    if chat_id != "":
+        from api.db.db_models import TenantModel
+        from api.db.model_contract import parse_model_id
+
+        if parse_model_id(chat_id) is None:
+            raise ValueError("Invalid search model reference.")
+        # Only a deleted registration may select the owner's default. A
+        # tenant-scoped lookup can also miss foreign or inactive bindings.
+        if await db.scalar(select(TenantModel.id).where(TenantModel.id == chat_id)) is None:
+            chat_id = ""
     if chat_id:
         chat_model_config = await db.run_sync(lambda s: get_model_config_by_type_and_name(s, tenant_id, LLMType.CHAT.value, chat_id))  # TODO(async-phase4)
     else:

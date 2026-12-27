@@ -908,3 +908,42 @@ func TestFigureCitationAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyRetrievalAnswerStream(t *testing.T) {
+	frame := AnswerFrame{Answer: "no matching documents", Reference: map[string]any{"chunks": []any{}}}
+	var state ThinkStreamState
+	var answer strings.Builder
+	consume := func(f AnswerFrame) error {
+		for _, part := range NextThinkDelta(&state, f, 1) {
+			answer.WriteString(part.Value)
+		}
+		return nil
+	}
+	calls := 0
+	if err := sendEmptyRetrievalAnswer(t.Context(), frame, func(f AnswerFrame) error {
+		calls++
+		if f.Answer != frame.Answer || len(f.Reference) != 0 {
+			t.Fatal("expected text before references")
+		}
+		return consume(f)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := consume(frame); err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range FlushRemaining(&state) {
+		answer.WriteString(part.Value)
+	}
+	if calls != 1 || answer.String() != frame.Answer || len(frame.Reference) != 1 {
+		t.Fatalf("calls=%d text=%q", calls, answer.String())
+	}
+	if err := sendEmptyRetrievalAnswer(t.Context(), frame, func(AnswerFrame) error { return context.Canceled }); err != context.Canceled {
+		t.Fatal("sender failure dropped")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := sendEmptyRetrievalAnswer(ctx, frame, func(AnswerFrame) error { t.Fatal("sent after cancellation"); return nil }); err != context.Canceled {
+		t.Fatal("cancel dropped")
+	}
+}

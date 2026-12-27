@@ -26,6 +26,7 @@ import copy
 import ipaddress
 import json
 import os
+import re
 from functools import lru_cache
 from typing import Any, Literal, Self
 from urllib.parse import urlsplit
@@ -110,6 +111,32 @@ class RedisConfig(_Section):
     username: str = ""
     password: str = ""
     host: str = "127.0.0.1:6379"
+
+
+def is_service_host(host: str) -> bool:
+    """Only a bare DNS name, container name or IP can appear in service inventory."""
+    if not host or host == "-" or "%" in host:
+        return False
+    if ":" in host:
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return False
+        return True
+    return re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.?", host) is not None
+
+
+class ClickHouseConfig(_Section):
+    """Optional analytics database. The admin process probes its HTTP interface."""
+
+    enabled: bool = False
+    host: str = "localhost"
+    port: int = 9900
+    http_port: int = 18123
+    user: str = "multirag"
+    password: SecretStr = SecretStr("")
+    database: str = "multirag"
+    secure: bool = False
 
 
 class MinioConfig(_Section):
@@ -785,6 +812,21 @@ class ObservabilityConfig(_Section):
     # （内网自部署 Langfuse 在此显式放行）
     langfuse_allowed_hosts: list[str] = []
 
+    def grpc_target(self) -> tuple[str, int, bool]:
+        """Return the exporter's host, port and TLS flag without ever logging a raw URL."""
+        endpoint = self.otlp_endpoint
+        try:
+            url = urlsplit(endpoint if "://" in endpoint else "//" + endpoint)
+            if url.scheme in ("", "http", "https") and url.username is None and url.hostname and is_service_host(url.hostname) and url.port:
+                # Match the SDK's trace-specific override, general override and
+                # scheme fallback. An explicit HTTPS endpoint always uses TLS.
+                override = os.environ.get("OTEL_EXPORTER_OTLP_TRACES_INSECURE", os.environ.get("OTEL_EXPORTER_OTLP_INSECURE"))
+                insecure = override.lower() == "true" if override is not None else url.scheme == "http"
+                return url.hostname, url.port, url.scheme == "https" or not insecure
+        except ValueError:
+            raise ValueError("Invalid observability.otlp_endpoint") from None
+        raise ValueError("Invalid observability.otlp_endpoint")
+
 
 def _is_loopback_host(host: str) -> bool:
     if host.rstrip(".").lower() == "localhost":
@@ -1293,6 +1335,7 @@ class AppConfig(BaseModel):
     postgresql: PostgresConfig = PostgresConfig()
     vastbase: VastbaseConfig = VastbaseConfig()
     redis: RedisConfig = RedisConfig()
+    clickhouse: ClickHouseConfig = ClickHouseConfig()
     minio: MinioConfig = MinioConfig()
     s3: S3LikeConfig = S3LikeConfig()
     oss: S3LikeConfig = S3LikeConfig()

@@ -80,3 +80,18 @@ func TestTableChunker_EmptyRows(t *testing.T) {
 		t.Errorf("got %d chunks, want 0", len(chunks))
 	}
 }
+
+func TestTableChunkerSparseTail(t *testing.T) {
+	rows := make([]map[string]any, 258)
+	for i := range rows {
+		rows[i] = map[string]any{"content_with_weight": "- score: 0", "doc_type_kwd": "table"}
+	}
+	rows[257]["notes_raw"] = "Handle with care"
+	chunks := tableChunksOf(t, map[string]any{"name": "sheet.csv", "output_format": "json", "json": rows})
+	if len(chunks) != len(rows) || chunks[257]["notes_raw"] != "Handle with care" {
+		t.Fatalf("sparse tail was lost in %d emitted rows", len(chunks))
+	}
+	if _, ok := chunks[0]["notes_raw"]; ok {
+		t.Fatal("added a missing field to an earlier row")
+	}
+}

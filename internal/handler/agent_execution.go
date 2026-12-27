@@ -15,7 +15,6 @@ import (
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
 	"multirag/internal/service"
-	"multirag/internal/utility"
 )
 
 // Agent execution uses a strict body so unsupported Python session options
@@ -218,7 +217,7 @@ func writeAgentEventStream(c *gin.Context, events <-chan service.AgentRunEvent, 
 				maps.Copy(event.Data, agentInputEventData(event))
 			}
 		}
-		if completionSession != "" {
+		if completionSession != "" || event.Event == "done" {
 			return service.WriteChatbotRunEvent(c.Writer, event)
 		}
 		raw, err := runtime.SafeJSONMarshal(event)
@@ -235,13 +234,13 @@ func writeAgentEventStream(c *gin.Context, events <-chan service.AgentRunEvent, 
 		if c.Request.Context().Err() != nil || writeEvent(event) != nil {
 			return
 		}
-		if completionSession != "" && (event.Event == "error" || event.Event == "cancelled" || event.Event == "done") {
+		if event.Event == "error" || event.Event == "cancelled" || event.Event == "done" {
 			return
 		}
 		emitted = true
 	}
-	if completionSession != "" && c.Request.Context().Err() == nil {
-		if !emitted {
+	if c.Request.Context().Err() == nil {
+		if !emitted && completionSession != "" {
 			event := service.AgentRunEvent{SessionID: completionSession, CreatedAt: time.Now().Unix(), Data: map[string]any{}}
 			if writeEvent(event) != nil {
 				return
@@ -292,18 +291,19 @@ func (h *AgentHandler) ResetAgent(c *gin.Context) {
 }
 
 type agentChatCompletionsRequest struct {
-	AgentID      string           `json:"agent_id"`
-	Question     string           `json:"question"`
-	Query        string           `json:"query"`
-	SessionID    string           `json:"session_id"`
-	Messages     []map[string]any `json:"messages"`
-	OpenAICompat bool             `json:"openai-compatible"`
-	Stream       bool             `json:"stream"`
-	ReturnTrace  bool             `json:"return_trace"`
-	Model        string           `json:"model"`
-	Files        agentFiles       `json:"files"`
-	Inputs       map[string]any   `json:"inputs"`
-	Release      *bool            `json:"release"`
+	AudioOutput  service.AgentAudioOutput `json:"audio_output"`
+	AgentID      string                   `json:"agent_id"`
+	Question     string                   `json:"question"`
+	Query        string                   `json:"query"`
+	SessionID    string                   `json:"session_id"`
+	Messages     []map[string]any         `json:"messages"`
+	OpenAICompat bool                     `json:"openai-compatible"`
+	Stream       bool                     `json:"stream"`
+	ReturnTrace  bool                     `json:"return_trace"`
+	Model        string                   `json:"model"`
+	Files        agentFiles               `json:"files"`
+	Inputs       map[string]any           `json:"inputs"`
+	Release      *bool                    `json:"release"`
 }
 
 // agentFiles carries the uploaded file references for a canvas run. The
@@ -341,6 +341,22 @@ func (f *agentFiles) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Both chat surfaces accept Web form descriptors. Unwrap only the
+// outer field before either a Begin or an interrupted UserFillUp consumes it.
+func agentFormInputs(inputs map[string]any) map[string]any {
+	values := maps.Clone(inputs)
+	for name, field := range inputs {
+		if desc, ok := field.(map[string]any); ok {
+			if _, exists := desc["value"]; exists {
+				values[name] = runtime.FormValue(desc)
+			} else if _, typed := desc["type"]; typed {
+				values[name] = nil
+			}
+		}
+	}
+	return values
+}
+
 func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	user, code, msg := GetUser(c)
 	if code != common.CodeSuccess {
@@ -348,7 +364,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		return
 	}
 	var req agentChatCompletionsRequest
-	if err := bindAgentRequest(c, &req, map[string]bool{"session_id": true, "files": true}, "agent_id", "question", "query", "session_id", "messages", "openai-compatible", "stream", "return_trace", "model", "files", "inputs", "release"); err != nil || req.AgentID == "" {
+	if err := bindAgentRequest(c, &req, map[string]bool{"session_id": true, "files": true}, "agent_id", "question", "query", "session_id", "messages", "openai-compatible", "stream", "return_trace", "model", "files", "inputs", "release", "audio_output"); err != nil || req.AgentID == "" {
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid agent completion request.")
 		return
 	}
@@ -363,28 +379,15 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	}
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
-	run := service.AgentChatRunRequest{SessionID: req.SessionID, Query: question, Files: req.Files, Release: req.Release}
+	run := service.AgentChatRunRequest{Buffered: !req.Stream, AudioOutput: req.AudioOutput, SessionID: req.SessionID, Query: question, Files: req.Files, Release: req.Release}
 	if req.OpenAICompat {
 		run.RequireExistingSession = req.SessionID != ""
-		if run.SessionID == "" {
-			run.SessionID = utility.GenerateToken()
-		}
+		run.EnsureSessionID()
 		h.handleOpenAICompat(c, ctx, user.ID, req.AgentID, run, req.Stream)
 		return
 	}
-	for name, field := range req.Inputs {
-		if desc, ok := field.(map[string]any); ok {
-			if _, exists := desc["value"]; exists {
-				req.Inputs[name] = runtime.FormValue(desc)
-			} else if _, typed := desc["type"]; typed {
-				req.Inputs[name] = nil
-			}
-		}
-	}
-	run.Inputs = req.Inputs
-	if run.SessionID == "" {
-		run.SessionID = utility.GenerateToken()
-	}
+	run.Inputs = agentFormInputs(req.Inputs)
+	run.EnsureSessionID()
 	events, code, err := h.agentService.RunAgentChat(ctx, user.ID, req.AgentID, run)
 	if err != nil {
 		common.ResponseWithCodeData(c, code, nil, err.Error())
@@ -413,19 +416,16 @@ func writeAgentAnswer(c *gin.Context, events <-chan service.AgentRunEvent, sessi
 			common.ResponseWithCodeData(c, common.CodeServerError, nil, "Agent execution did not complete.")
 			return
 		case "message":
-			text, _ := event.Data["content"].(string)
-			content.WriteString(text)
+			content.WriteString(service.AgentMessageText(event.Data))
 			if final.Event == "" {
 				final = event
 			}
 		case "message_end":
 			final = event
 		case "waiting_for_user", "user_inputs":
-			if final.Event != "message_end" {
-				final = event
-				final.Event = "user_inputs"
-				final.Data = agentInputEventData(event)
-			}
+			final = event
+			final.Event = "user_inputs"
+			final.Data = agentInputEventData(event)
 		case "node_finished":
 			outputs, _ := event.Data["outputs"].(map[string]any)
 			id, _ := event.Data["component_id"].(string)

@@ -1,13 +1,15 @@
 package handler_test
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"multirag/internal/common"
 	"multirag/internal/entity"
-	"multirag/internal/service"
+
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +17,7 @@ import (
 
 func TestGetMCPServerHTTP(t *testing.T) {
 	f := newDatasetAPIFixture(t)
-	f.serve(t, service.NewDocumentService())
+	f.serve(t, docsvc.NewDocumentService())
 	secret := patchTestID()
 	serverID := patchTestID()
 	row := entity.MCPServer{ID: serverID, TenantID: f.owner, Name: "private", URL: "https://test.invalid/private?state=" + secret, ServerType: "streamable-http", Headers: entity.JSONMap{"Authorization": secret}, Variables: entity.JSONMap{"authorization_token": secret, "private_option": secret, "tools": map[string]any{"weather": map[string]any{"enabled": true}}}}

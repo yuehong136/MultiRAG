@@ -30,12 +30,17 @@ from agent.component.base import ComponentBase, ComponentParamBase
 from common.exceptions import TaskCanceledException, ToolError, UnknownToolOutcome, tool_failure_text
 from common.mcp_tool_call_conn import MCP_TOOL_CALL_TIMEOUT, MCPToolBinding, MCPToolCallSession, ToolCallSession, mcp_call_outcome
 from common.misc_utils import get_uuid, hash_str2int, thread_pool_exec
+from common.token_utils import num_tokens_from_string
 from core.prompts.generator import kb_prompt
 
 # A tool's arguments and its error are shown to whoever builds the Agent, cut to what a row can show.
 # 2 KB is what upstream RAGFlow's chat stream gives a tool's arguments.
 _ARGS_LIMIT = 2048
 _ERROR_LIMIT = 500
+_REFERENCE_TOKEN_BUDGET = 200_000
+# These search providers count complete reference blocks, including titles
+# and URLs. The remaining tools use the content-only budget of kb_prompt.
+_COMPLETE_REFERENCE_TOOLS = frozenset({"BGPT", "Google", "GoogleScholar", "SearXNG", "Wikipedia"})
 # The ``error_code`` of a failure no tool author wrote a message for.
 INTERNAL_ERROR = "internal_error"
 # The ``error_code`` of an MCP tool call its server answered with an error, or could not be reached for.
@@ -363,7 +368,14 @@ class ToolBase(ComponentBase):
         self.set_output("_elapsed_time", time.perf_counter() - self.output("_created_time"))
         return res
 
-    def _retrieve_chunks(self, res_list: list, get_title, get_url, get_content, get_score=None):
+    def _retrieve_chunks(
+        self,
+        res_list: list[Any],
+        get_title: Callable[[Any], Any],
+        get_url: Callable[[Any], Any],
+        get_content: Callable[[Any], str | None],
+        get_score: Callable[[Any], float] | None = None,
+    ) -> None:
         chunks = []
         aggs = []
         for r in res_list:
@@ -381,7 +393,15 @@ class ToolBase(ComponentBase):
             chunks.append({"chunk_id": id, "content": content, "doc_id": id, "docnm_kwd": title, "similarity": score, "url": url})
             aggs.append({"doc_name": title, "doc_id": id, "count": 1, "url": url})
         self._canvas.add_reference(chunks, aggs)
-        self.set_output("formalized_content", "\n".join(kb_prompt({"chunks": chunks, "doc_aggs": aggs}, 200000, True)))
+        blocks = kb_prompt({"chunks": chunks, "doc_aggs": aggs}, _REFERENCE_TOKEN_BUDGET, True)
+        if self.component_name in _COMPLETE_REFERENCE_TOOLS:
+            used = 0
+            for index, block in enumerate(blocks):
+                used += num_tokens_from_string(block)
+                if used > _REFERENCE_TOKEN_BUDGET * 0.97:
+                    blocks = blocks[:index]
+                    break
+        self.set_output("formalized_content", "\n".join(blocks))
 
     def thoughts(self) -> str:
         return self._canvas.get_component_name(self._id) + " is running..."

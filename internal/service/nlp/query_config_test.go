@@ -4,6 +4,8 @@ import (
 	"multirag/internal/entity/models"
 	"sync"
 	"testing"
+
+	"multirag/internal/common"
 )
 
 type queryConfigDriver struct {
@@ -12,7 +14,7 @@ type queryConfigDriver struct {
 	original *models.EmbeddingConfig
 }
 
-func (d *queryConfigDriver) Embed(_ *string, _ []string, _ *models.APIConfig, cfg *models.EmbeddingConfig) ([]models.EmbeddingData, error) {
+func (d *queryConfigDriver) Embed(_ *string, _ []string, _ *models.APIConfig, cfg *models.EmbeddingConfig, _ *common.ModelUsage) ([]models.EmbeddingData, error) {
 	if cfg == nil || !cfg.Query || cfg.Dimension != 2 || cfg == d.original {
 		d.t.Error("query configuration is not an isolated copy")
 	}

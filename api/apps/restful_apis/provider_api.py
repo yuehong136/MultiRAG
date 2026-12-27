@@ -2,7 +2,9 @@
 
 import asyncio
 import re
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -38,10 +40,12 @@ from api.db.services import instance_model_catalog
 from api.db.services import model_provider_service as service
 from api.db.services.image_capabilities import image_capabilities
 from api.db.services.provider_model_resolution import model_records
+from api.db.services.provider_verification import ModelVerificationFailed
 from api.model_catalog import all_models_router, show_provider_model
 from api.utils.api_utils import Principal, async_current_user
 from common.asyncio_utils import finish_owned_work
 from common.constants import canonical_model_type
+from common.token_utils import AgentRunUsage, agent_run_usage
 from core.llm import ImageGenerationModel
 from core.llm.model_meta import DiscoveryError
 
@@ -81,6 +85,10 @@ def result(data: Any = None) -> dict[str, Any]:
 
 def failure(status: int, message: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": status, "message": message})
+
+
+def probe_failure(error: ModelVerificationFailed) -> HTTPException:
+    return HTTPException(status_code=400, detail={"code": 400, "message": str(error), "data": {"results": error.results}})
 
 
 def page(items: list[Any], request: Request) -> dict[str, Any]:
@@ -127,6 +135,19 @@ def flag(request: Request, name: str) -> bool:
     return bool(values and values[0] == "true")
 
 
+@asynccontextmanager
+async def inventory_read(db: AsyncSession, owner: str | None, *, instance_id: str | None = None) -> AsyncIterator[None]:
+    """Commit repairs only after successful request validation and projection."""
+    try:
+        repaired = owner is not None and await service.repair_missing_model_types(db, owner, instance_id=instance_id)
+        yield
+        if repaired:
+            await db.commit()
+    except SQLAlchemyError:
+        await db.rollback()
+        raise failure(500, "Model inventory operation failed") from None
+
+
 async def write(db: AsyncSession, operation: Callable[[], Awaitable[Any]]) -> dict[str, Any]:
     try:
         data = await operation()
@@ -146,6 +167,9 @@ async def write(db: AsyncSession, operation: Callable[[], Awaitable[Any]]) -> di
     except LookupError:
         await db.rollback()
         raise failure(404, "Requested model resource not found") from None
+    except ModelVerificationFailed as error:
+        await db.rollback()
+        raise probe_failure(error) from None
     except ValueError as error:
         await db.rollback()
         raise failure(400, str(error)) from None
@@ -159,11 +183,14 @@ async def write(db: AsyncSession, operation: Callable[[], Awaitable[Any]]) -> di
 
 @router.get("/providers")
 async def providers(request: Request, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
-    configured = set(
-        await db.scalars(
-            select(TenantModelProvider.provider_name).join(TenantModelInstance, TenantModelInstance.provider_id == TenantModelProvider.id).where(TenantModelProvider.tenant_id == user.id).distinct()
-        )
-    )
+    has_instance = select(TenantModelInstance.id).where(TenantModelInstance.provider_id == TenantModelProvider.id).exists()
+    query = select(TenantModelProvider, has_instance).where(TenantModelProvider.tenant_id == user.id)
+    rows = (await db.execute(query)).all()
+    variants = Counter(row.provider_name.lower() for row, _ in rows)
+    # A catalog label is a usable selector only for a unique registration.
+    # Historical variants must remain separately addressable by exact name.
+    labels = {row.id: service.catalog_label(row.provider_name) if variants[row.provider_name.lower()] == 1 else row.provider_name for row, _ in rows}
+    configured = {labels[row.id] for row, active in rows if active}
     if flag(request, "available"):
         items = [
             {
@@ -175,19 +202,19 @@ async def providers(request: Request, db: AsyncSession = Depends(get_async_db), 
             for factory in public_factories()
         ]
     else:
-        rows = (await db.scalars(select(TenantModelProvider).where(TenantModelProvider.tenant_id == user.id).order_by(TenantModelProvider.provider_name))).all()
         known = {factory["name"] for factory in public_factories()}
         stored_types = await service.provider_capabilities_for_owner(db, user.id)
         items = []
-        for row in rows:
-            catalog_types = service.supported_capabilities(row.provider_name) if row.provider_name in known else set()
+        for row, _ in rows:
+            label = labels[row.id]
+            catalog_types = service.supported_capabilities(label) if label in known else set()
             items.append(
                 {
                     "id": row.id,
-                    "name": row.provider_name,
+                    "name": label,
                     "status": row.status,
                     "model_types": sorted(catalog_types | stored_types.get(row.provider_name, set())),
-                    **({"url": provider_urls(row.provider_name)} if provider_urls(row.provider_name) else {}),
+                    **({"url": provider_urls(label)} if provider_urls(label) else {}),
                 }
             )
     for item in items:
@@ -242,7 +269,13 @@ async def instances(provider_name: str, request: Request, db: AsyncSession = Dep
         provider = await service.provider_for_owner(db, user.id, provider_name)
     except LookupError:
         raise failure(404, "Provider not found") from None
-    rows = (await db.scalars(select(TenantModelInstance).where(TenantModelInstance.provider_id == provider.id).order_by(TenantModelInstance.instance_name))).all()
+    rows = (
+        await db.scalars(
+            select(TenantModelInstance)
+            .where(TenantModelInstance.provider_id == provider.id)
+            .order_by(TenantModelInstance.create_time.desc().nulls_last(), TenantModelInstance.instance_name, TenantModelInstance.id)
+        )
+    ).all()
     return page([service.instance_projection(instance, provider) for instance in rows], request)
 
 
@@ -271,6 +304,8 @@ async def discover_models(
 async def connection(provider_name: str, body: ConnectionCandidate, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     try:
         return result(await service.verify_candidate(db, user.id, provider_name, body))
+    except ModelVerificationFailed as error:
+        raise probe_failure(error) from None
     except LookupError:
         raise failure(404, "Requested model resource not found") from None
     except ValueError as error:
@@ -372,10 +407,14 @@ async def instance_models(provider_name: str, instance_name: str, request: Reque
         raise failure(404, "Instance not found") from None
     if flag(request, "supported"):
         region = service.instance_projection(instance, _provider)["region"]
-        return catalog_page(regional_provider(_provider.provider_name, region), service.catalog(_provider.provider_name, region), request)
+        label = service.catalog_label(_provider.provider_name)
+        return catalog_page(regional_provider(label, region), service.catalog(label, region), request)
     ranks = model_ranks()
     owner_name = await model_owner_name(db, user.id, user.id)
-    return page([listed_model(service.model_projection(*row), user.id, owner_name, ranks) for row in await service.models_for_owner(db, user.id) if row[1].id == instance.id], request)
+    async with inventory_read(db, user.id, instance_id=instance.id):
+        return page(
+            [listed_model(service.model_projection(*row), user.id, owner_name, ranks) for row in await service.models_for_owner(db, user.id) if row[1].id == instance.id and row[0].model_type], request
+        )
 
 
 @router.put("/providers/{provider_name}/instances/{instance_name}/models")
@@ -419,7 +458,12 @@ async def patch_model(
                 model.model_type = mask
                 model.extra = {**model.extra, "verify": "unknown"}
         if body.max_tokens is not None or body.extra:
-            model.extra = {**model.extra, **(body.extra or {}), **({"max_tokens": body.max_tokens} if body.max_tokens is not None else {})}
+            metadata = dict(model.extra)
+            if body.extra:
+                metadata.update(body.extra.items())
+            if body.max_tokens is not None:
+                metadata["max_tokens"] = body.max_tokens
+            model.extra = metadata
         await db.flush()
         return listed_model(service.model_projection(*row), user.id, owner.name or "", model_ranks())
 
@@ -479,6 +523,10 @@ async def chat_to_model(
 
     if body.stream:
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    # The model instance can be shared. Limit accounting to this call and
+    # restore the enclosing run even on provider failure or cancellation.
+    local = AgentRunUsage(tenant_id=user.id, session_id=None, user_id=user.id)
+    token = agent_run_usage.set(local)
     try:
         async with llm_bundle_scope():
             bundle = await finish_owned_work(asyncio.to_thread(LLMBundle.from_prepared, prepared))
@@ -487,7 +535,13 @@ async def chat_to_model(
             raise RuntimeError("Model rejected the message")
     except Exception:
         raise failure(502, "Model chat failed") from None
-    return result({"answer": answer, "reasoning_content": ""})
+    finally:
+        agent_run_usage.reset(token)
+        usage = local.snapshot()
+        calls = usage.pop("calls")
+        if calls and (parent := agent_run_usage.get()) is not None:
+            parent.record(usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"], calls=calls)
+    return result({"answer": answer, "reasoning_content": "", **({"usage": usage} if calls else {})})
 
 
 @router.delete("/providers/{provider_name}/instances/{instance_name}/models")
@@ -505,9 +559,10 @@ async def delete_models(provider_name: str, instance_name: str, body: DropModels
 
 
 @router.get("/models/default")
-async def default_models(db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
+async def default_models(request: Request, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     try:
-        return result(await service.defaults_for_owner(db, user.id))
+        async with inventory_read(db, user.id):
+            return result(await service.defaults_for_owner(db, user.id, include_builtin=flag(request, "include_builtin")))
     except LookupError:
         raise failure(404, "Tenant not found") from None
 
@@ -530,5 +585,8 @@ async def models(request: Request, db: AsyncSession = Depends(get_async_db), use
     owner_name = await model_owner_name(db, user.id, owner)
     active = active or owner != user.id
     ranks = model_ranks()
-    items = [listed_model(service.model_projection(*row), owner, owner_name, ranks) for row in await service.models_for_owner(db, owner)]
-    return page([item for item in items if (not active or item["effective_status"] == "active") and (not capabilities or capabilities[0] in item["model_types"])], request)
+    # Shared inventories are strictly read-only. Rows without any known
+    # capability are not valid selections, but stay available for correction.
+    async with inventory_read(db, user.id if owner == user.id else None):
+        items = [listed_model(service.model_projection(*row), owner, owner_name, ranks) for row in await service.models_for_owner(db, owner) if row[0].model_type]
+        return page([item for item in items if (not active or item["effective_status"] == "active") and (not capabilities or capabilities[0] in item["model_types"])], request)

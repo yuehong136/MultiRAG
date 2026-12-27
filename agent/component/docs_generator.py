@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import logging
@@ -16,6 +17,7 @@ from agent.component.base import ComponentParamBase
 from api.utils.api_utils import timeout
 from api.utils.file_response import agent_attachment_preview_path
 from common import settings
+from common.asyncio_utils import finish_owned_work
 from common.misc_utils import get_uuid
 
 from .message import Message
@@ -62,8 +64,17 @@ class DocGeneratorParam(ComponentParamBase):
             "size": {"value": 0, "type": "number"},
         }
 
+    def update(self, conf: dict[str, Any], allow_redundant: bool = False) -> "DocGeneratorParam":
+        normalized = conf.copy()
+        for key in ("header", "footer", "watermark"):
+            if key in normalized:
+                normalized.setdefault(f"{key}_text", normalized.pop(key))
+        return super().update(normalized, allow_redundant)
+
     def check(self) -> None:
-        self.check_empty(self.content, "[DocGenerator] Content")
+        # The debugger may supply content at invocation time.
+        if not isinstance(self.content, str):
+            raise ValueError("[DocGenerator] Content must be text")
         self.check_valid_value(
             self.output_format,
             "[DocGenerator] Output format",
@@ -99,6 +110,11 @@ class DocGenerator(Message, ABC):
             }
         }
 
+    async def _invoke_async(self, **kwargs: Any) -> None:
+        # Canvas and the component debugger prefer the async entry point.
+        # Wait for file cleanup and storage completion even on cancellation.
+        await finish_owned_work(asyncio.to_thread(self._invoke, **kwargs))
+
     @timeout(int(os.environ.get("COMPONENT_EXEC_TIMEOUT", 10 * 60)))
     def _invoke(self, **kwargs: Any) -> dict[str, Any]:
         file_path = None
@@ -107,6 +123,8 @@ class DocGenerator(Message, ABC):
         self.set_output("size", 0)
         try:
             content = self._resolve_content(kwargs)
+            if not content.strip():
+                raise ValueError("[DocGenerator] Content is empty")
             output_format = self._param.output_format or "pdf"
 
             try:
@@ -135,6 +153,8 @@ class DocGenerator(Message, ABC):
                 file_size = len(file_bytes)
                 doc_id = get_uuid()
                 settings.STORAGE_IMPL.put(self._canvas.artifact_owner_id, doc_id, file_bytes)
+                if isinstance(generated := getattr(self._canvas, "generated_attachment_ids", None), set):
+                    generated.add(doc_id)
 
                 logging.info(
                     "Successfully generated %s: %s (Size: %s bytes)",
@@ -171,7 +191,14 @@ class DocGenerator(Message, ABC):
                 os.remove(file_path)
 
     def _resolve_content(self, kwargs: dict[str, Any]) -> str:
-        content = self._param.content or kwargs.get("content", "") or ""
+        candidates = (kwargs.get("content"), self._param.content, kwargs.get("query"), kwargs.get("output"), kwargs.get("text"))
+        content = next((value for value in candidates if isinstance(value, str) and value.strip()), "")
+        if not content:
+            # Canvas supplies named inputs only. A blank node between Begin
+            # and Message can also consume the current turn's query directly.
+            query = self._canvas.get_variable_value("sys.query")
+            if isinstance(query, str):
+                return self._strip_thinking(query)
         logging.info("Starting document generation, content length: %s chars", len(content))
 
         if content:
@@ -179,7 +206,7 @@ class DocGenerator(Message, ABC):
             def _replace_variable(match_obj: re.Match[str]) -> str:
                 match = match_obj.group(1)
                 try:
-                    var_value = self._canvas.get_variable_value(match)
+                    var_value = kwargs[match] if match in kwargs else self._canvas.get_variable_value(match)
                     if var_value is None:
                         return ""
                     if isinstance(var_value, partial):
@@ -189,8 +216,7 @@ class DocGenerator(Message, ABC):
                         return resolved_content
                     return self._stringify_message_value(var_value, fallback_to_str=True)
                 except Exception as e:
-                    logging.warning("Error resolving variable %s: %s", match, str(e))
-                    return f"[ERROR: {e!s}]"
+                    raise ValueError(f"[DocGenerator] Cannot resolve variable {match}") from e
 
             content = re.sub(
                 self.variable_ref_patt,
@@ -426,7 +452,9 @@ class DocGenerator(Message, ABC):
         reader = PdfReader(file_path)
         writer = PdfWriter()
 
-        for page_number, page in enumerate(reader.pages, start=1):
+        for page_number, original in enumerate(reader.pages, start=1):
+            # pypdf requires a writer-owned page before merging content.
+            page = writer.add_page(original)
             overlay_page = self._build_pdf_overlay_page(
                 float(page.mediabox.width),
                 float(page.mediabox.height),
@@ -434,13 +462,15 @@ class DocGenerator(Message, ABC):
             )
             if overlay_page is not None:
                 page.merge_page(overlay_page)
-            writer.add_page(page)
 
         temp_file = f"{file_path}.overlay"
-        with open(temp_file, "wb") as f:
-            writer.write(f)
-
-        os.replace(temp_file, file_path)
+        try:
+            with open(temp_file, "wb") as f:
+                writer.write(f)
+            os.replace(temp_file, file_path)
+        finally:
+            if os.path.exists(temp_file):
+                os.remove(temp_file)
         with open(file_path, "rb") as f:
             file_bytes = f.read()
         return file_path, file_bytes
@@ -600,6 +630,7 @@ class DocGenerator(Message, ABC):
         return f"Generating {self._param.output_format.upper()} document with markdown conversion..."
 
     def _generate_pdf(self, content: str) -> tuple[str, bytes]:
+        file_path = None
         try:
             engine = self._select_pdf_engine()
             header_path = self._write_temp_tex(self._build_pdf_heading_overrides())
@@ -621,7 +652,9 @@ class DocGenerator(Message, ABC):
                     os.remove(header_path)
             return self._apply_pdf_overlay(file_path)
         except Exception as e:
-            raise Exception(f"PDF generation failed: {e!s}")
+            if file_path and os.path.exists(file_path):
+                os.remove(file_path)
+            raise Exception(f"PDF generation failed: {e!s}") from e
 
     def _generate_docx(self, content: str) -> tuple[str, bytes]:
         try:
@@ -653,3 +686,9 @@ class DocGenerator(Message, ABC):
             return self._generate_pandoc_text_output(content, "html", "html")
         except Exception as e:
             raise Exception(f"HTML generation failed: {e!s}")
+
+
+# Both DSL spellings are registered by agent.component. Keep the original
+# component IDs so references in a mixed canvas cannot collide.
+DocsGenerator = DocGenerator
+DocsGeneratorParam = DocGeneratorParam

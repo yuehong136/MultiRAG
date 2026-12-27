@@ -1,6 +1,9 @@
 package handler
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,7 +41,7 @@ func (s *datasetIDStoreProbe) GetChunk(_ context.Context, _ string, _ string, _ 
 // external-store boundary. No fake success or provider credentials are used.
 func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 	db, read, journal := modelIDScratchDB(t)
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.AutoMigrate(&entity.Tenant{}, &entity.User{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.UserCanvas{}, &entity.Connector{}, &entity.Connector2Kb{}); err != nil {
@@ -56,7 +59,7 @@ func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	datasets := service.NewDatasetService()
+	datasets := datasetsvc.NewDatasetService()
 	created, code, err := datasets.CreateDataset(&service.CreateDatasetRequest{Name: "new random dataset"}, "dataset-owner")
 	if err != nil || code != common.CodeSuccess {
 		t.Fatal("actual CreateDataset", code, err)
@@ -76,7 +79,7 @@ func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 	if row, code, err := datasets.GetDataset(t.Context(), id, "dataset-owner"); err != nil || code != 0 || row["id"] != id {
 		t.Fatal("GET rejected generated v4", row, code, err)
 	}
-	rows, total, code, err := datasets.ListDatasets(id, "", 1, 30, "create_time", true, "", nil, "", "dataset-owner")
+	rows, total, code, err := datasets.ListDatasets(t.Context(), id, "", 1, 30, "create_time", true, "", nil, "", "dataset-owner", false)
 	if err != nil || code != 0 || total != 1 || len(rows) != 1 || rows[0]["id"] != id {
 		t.Fatal("list rejected generated v4", rows, total, code, err)
 	}
@@ -104,12 +107,12 @@ func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 	if err := db.Create(&entity.Document{ID: docID, KbID: id, ParserID: "naive", ParserConfig: entity.JSONMap{}, CreatedBy: "dataset-owner", Type: "doc", Name: &docName, Status: &active}).Error; err != nil {
 		t.Fatal(err)
 	}
-	documents := service.NewDocumentService(nil)
+	documents := docsvc.NewDocumentService(nil)
 	if page, code, err := documents.ListDocumentsByDatasetIDWithOptions(t.Context(), "dataset-owner", dao.DocumentListOptions{KbID: id}, 1, 30); err != nil || code != 0 || page.Total != 1 || len(page.Docs) != 1 {
 		t.Fatal("document listing rejected v4", page, code, err)
 	}
 	failedIndex := &datasetIDStoreProbe{}
-	indexedDocuments := service.NewDocumentService(failedIndex)
+	indexedDocuments := docsvc.NewDocumentService(failedIndex)
 	if page, code, err := indexedDocuments.ListDocumentsByDatasetIDWithOptions(t.Context(), "dataset-owner", dao.DocumentListOptions{KbID: id, ForFilter: true}, 1, 30); err == nil || code != common.CodeServerError || page != nil || failedIndex.searches != 1 {
 		t.Fatal("failed index returned partial metadata counts", page, code, err)
 	}
@@ -139,7 +142,7 @@ func TestRandomDatasetIDSQLLifecycleAndConsumerAuthorization(t *testing.T) {
 	}
 	_, code, err = datasets.GetDataset(t.Context(), id, "dataset-other")
 	denied("GET", code, err)
-	_, _, code, err = datasets.ListDatasets(id, "", 1, 30, "create_time", true, "", nil, "", "dataset-other")
+	_, _, code, err = datasets.ListDatasets(t.Context(), id, "", 1, 30, "create_time", true, "", nil, "", "dataset-other", false)
 	denied("list", code, err)
 	rename = "forbidden"
 	_, code, err = datasets.UpdateDataset(t.Context(), id, "dataset-other", service.UpdateDatasetRequest{Name: &rename}, nil)

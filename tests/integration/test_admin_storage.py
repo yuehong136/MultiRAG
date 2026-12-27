@@ -76,11 +76,59 @@ def test_admin_probes_and_scoped_listing(sandbox_admin_runtime: tuple[Any, dict[
                 shell = cli.MultiRAGCLI()
                 shell.multirag_client = cli.MultiRAGClient(client, "admin")
                 capsys.readouterr()
+                # Keep probes deterministic here; the client, authentication, inventory
+                # and list/detail routes all run unchanged against this listener.
+                with monkeypatch.context() as patch:
+                    config = importlib.import_module("config")
+                    patch.setattr(
+                        config,
+                        "read_config",
+                        lambda _: {
+                            "clickhouse": {"enabled": True, "password": "private-key"},
+                            "observability": {"enabled": True},
+                            "redis": {"host": "localhost:6379", "db": 3},
+                            "nats": {"host": "localhost", "port": 4223},
+                        },
+                    )
+                    patch.setattr(config.SERVICE_CONFIGS, "configs", config.load_configurations("service_conf.yaml"))
+                    patch.setattr(health_utils, "check_olap_alive", lambda _: {"status": "alive", "server_version": "26.5.5.8"})
+                    patch.setattr(health_utils, "check_tracing_alive", lambda *_: {"status": "timeout"})
+                    patch.setattr(health_utils, "get_redis_info", lambda: {"status": "alive"})
+                    patch.setattr(health_utils, "get_nats_info", lambda *_: {"status": "timeout"})
+                    for path in (
+                        "services",
+                        "services/0",
+                        "services/1",
+                        "services/2",
+                        "services/3",
+                        "service_types/olap",
+                        "service_types/tracing",
+                        "service_types/cache",
+                        "service_types/message_queue",
+                    ):
+                        for denied in ({}, headers["user"]):
+                            assert http.get("/api/v1/admin/" + path, headers=denied).status_code in (401, 403)
+                        response = client.request("GET", "admin/" + path, use_api_base=True, auth_kind="admin")
+                        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+                        assert "private-key" not in response.text and "connection" not in response.text
+                    capsys.readouterr()
+                    shell.execute_command(shell.parse_command("LIST SERVICES;"))
+                    listing = capsys.readouterr().out
+                    assert all(word in listing for word in ("clickhouse", "olap", "jaeger", "tracing", "alive", "timeout", "redis", "cache", "nats", "message_queue"))
+                    for number, expected in enumerate(("Service clickhouse is alive", "Service jaeger is timeout", "Service redis is alive", "Service nats is timeout")):
+                        shell.execute_command(shell.parse_command(f"SHOW SERVICE {number};"))
+                        assert expected in capsys.readouterr().out
                 for target in ("STORE", "CACHE", "ENGINE", "MQ"):
                     shell.execute_command(shell.parse_command(f"ping {target};"))
                     assert capsys.readouterr().out.strip() == "SUCCESS"
                 shell.execute_command(shell.parse_command("LIST BUCKET 'first' OBJECTS;"))
                 assert capsys.readouterr().out.strip() == '["dir/first"]'
+                shell.execute_command(shell.parse_command("LIST USERS;"))
+                listing = capsys.readouterr().out
+                assert "admin@sandbox.invalid" in listing and "user@sandbox.invalid" in listing
+                assert "access_token" not in listing and "password" not in listing
+                for unsupported in ("LIST USERS QUOTA 0;", "LIST USERS STORAGE TOP 3;"):
+                    assert shell.parse_command(unsupported)["type"] == "error"
                 for command in ("SHOW USERS PLAN SUMMARY;", "SHOW USERS PLAN QUOTA 0;", "SHOW USERS PLAN QUOTA 100;"):
                     with pytest.raises(RuntimeError, match="not supported"):
                         shell.execute_command(shell.parse_command(command))
@@ -148,6 +196,44 @@ def test_admin_cannot_toggle_own_activation(sandbox_admin_runtime: tuple[Any, di
         assert reader.get(User, "owned-sandbox-user").is_active is False
 
 
+def test_admin_password_reset_respects_account_kind(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine]) -> None:
+    from api.db import UserAccountKind
+    from api.db.db_models import User
+    from api.db.services.user_service import UserService
+
+    http, headers, sessions, _ = sandbox_admin_runtime
+    with sessions() as writer:
+        for kind in UserAccountKind:
+            writer.add(User(id=kind.value, email=f"{kind.value}@example.invalid", nickname=kind.value, account_kind=kind.value, password=None, access_token="unchanged", status="1"))
+        writer.commit()
+
+    def stored(kind: str) -> tuple[str | None, str | None, str]:
+        with sessions() as reader:
+            row = reader.get(User, kind)
+            return row.password, row.access_token, row.account_kind
+
+    for kind in ("local", "hybrid", "external"):
+        path = f"/api/v1/admin/users/{kind}@example.invalid/password"
+        payload = {"new_password": uuid4().hex}
+        original = stored(kind)
+        for denied in ({}, headers["user"]):
+            assert http.put(path, headers=denied, json=payload).status_code in (401, 403)
+        assert stored(kind) == original
+        response = http.put(path, headers=headers["admin"], json=payload)
+        assert payload["new_password"] not in response.text
+        if kind == "external":
+            assert response.json()["code"] == 409
+            assert stored(kind) == original
+            continue
+        assert response.json()["code"] == 0
+        saved = stored(kind)
+        assert UserService.verify_password(payload["new_password"], saved[0])
+        assert saved[1] is not None and saved[1].startswith("INVALID_") and saved[2] == kind
+        repeat = http.put(path, headers=headers["admin"], json=payload)
+        assert repeat.json()["code"] == 0 and "Same password" in repeat.json()["message"]
+        assert stored(kind) == saved
+
+
 def test_admin_enterprise_routes_require_admin_without_echoing_input(sandbox_admin_runtime: tuple[Any, dict[str, dict[str, str]], Any, Engine]) -> None:
     http, headers, _, _ = sandbox_admin_runtime
     for method, target in (
@@ -211,8 +297,25 @@ def test_admin_user_list_and_version(sandbox_admin_runtime: tuple[Any, dict[str,
             assert row["is_current"] == (want == "admin@sandbox.invalid")
             assert "password" not in row and "access_token" not in row
     for code, queries in [
-        (400, ["page=-1", "page_size=0", "page=1&page=1", "page=9223372036854775807&page_size=10", "quota=101", "quota=-1", "days=bad", "top=", "order=email%20desc", "sort=unknown", "status=other"]),
-        (501, ["role=staff", "plan=pro", "top=10", "quota=100", "days=1", "order=documents"]),
+        (
+            400,
+            [
+                "page=-1",
+                "page_size=0",
+                "page=1&page=1",
+                "page=9223372036854775807&page_size=10",
+                "quota=101",
+                "quota=-1",
+                "quota=",
+                "quota=0&quota=0",
+                "days=bad",
+                "top=",
+                "order=email%20desc",
+                "sort=unknown",
+                "status=other",
+            ],
+        ),
+        (501, ["role=staff", "plan=pro", "top=10", "quota=0", "quota=100", "days=1", "order=documents"]),
     ]:
         for query in queries:
             response = http.get(path + "?" + query, headers=auth)

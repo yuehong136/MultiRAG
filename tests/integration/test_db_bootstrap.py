@@ -9,6 +9,7 @@
 因此这里验证"fresh-install 引导 + 迁移链结构完整性"，而非空库全量上行。
 """
 
+import logging
 import runpy
 import sys
 import uuid
@@ -165,6 +166,18 @@ def test_fresh_install_is_stamped_to_head(bootstrapped_engine, alembic_cfg):
     with bootstrapped_engine.connect() as conn:
         version = conn.execute(sa.text("SELECT version_num FROM usr_ai.alembic_version")).scalar_one()
     assert version == head
+
+
+def test_embedded_stamp_preserves_application_logging(bootstrapped_engine: sa.Engine, alembic_cfg: Config, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An embedded migration must not replace the host's log handlers or mute existing loggers."""
+    logger = logging.getLogger("multirag.bootstrap.audit")
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        logger.info("before stamp")
+        with bootstrapped_engine.begin() as connection:
+            monkeypatch.setitem(alembic_cfg.attributes, "connection", connection)
+            command.stamp(alembic_cfg, "head")
+        logger.info("after stamp")
+    assert [record.getMessage() for record in caplog.records if record.name == logger.name] == ["before stamp", "after stamp"]
 
 
 @pytest.fixture

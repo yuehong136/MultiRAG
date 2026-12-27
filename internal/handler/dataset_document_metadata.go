@@ -1,9 +1,10 @@
 package handler
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+
 	"github.com/gin-gonic/gin"
 	"multirag/internal/common"
-	"multirag/internal/service"
 )
 
 func (h *DatasetsHandler) UpdateDocumentMetadataConfig(c *gin.Context) {
@@ -12,7 +13,7 @@ func (h *DatasetsHandler) UpdateDocumentMetadataConfig(c *gin.Context) {
 		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
-	var req service.DocumentMetadataConfigRequest
+	var req datasetsvc.DocumentMetadataConfigRequest
 	if err := bindExactObjectJSON(c, &req, "metadata"); err != nil {
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid document metadata configuration.")
 		return

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"github.com/gin-gonic/gin"
-	"multirag/internal/common"
-	"multirag/internal/service"
 	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"multirag/internal/common"
+	docsvc "multirag/internal/service/document"
 )
 
 func (h *DocumentHandler) DeleteDocuments(c *gin.Context) {
@@ -26,6 +28,12 @@ func (h *DocumentHandler) DeleteDocuments(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid document deletion request")
 		return
 	}
+	for key := range fields {
+		if key != "ids" && key != "delete_all" {
+			common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid document deletion request")
+			return
+		}
+	}
 	var ids []string
 	raw, hasIDs := fields["ids"]
 	if hasIDs {
@@ -41,17 +49,21 @@ func (h *DocumentHandler) DeleteDocuments(c *gin.Context) {
 			return
 		}
 	}
-	if deleteAll && hasIDs || !deleteAll && !hasIDs {
-		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Provide ids or delete_all exclusively")
+	if deleteAll && hasIDs {
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "should not provide both ids and delete_all")
+		return
+	}
+	if !deleteAll && len(ids) == 0 {
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "should either provide doc ids or set delete_all(true)")
 		return
 	}
 	deleted, err := h.documentService.DeleteDocuments(c.Request.Context(), datasetID, user.ID, ids, deleteAll)
 	if err != nil {
 		code = common.CodeServerError
-		if errors.Is(err, service.ErrDocumentDeleteForbidden) {
+		if errors.Is(err, docsvc.ErrDocumentDeleteForbidden) {
 			code = common.CodeForbidden
 		}
-		if errors.Is(err, service.ErrInvalidDocumentDeleteRequest) {
+		if errors.Is(err, docsvc.ErrInvalidDocumentDeleteRequest) {
 			code = common.CodeBadRequest
 		}
 		if deleted > 0 {

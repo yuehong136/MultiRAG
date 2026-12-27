@@ -92,7 +92,7 @@ func TestWikipedia_InvokeParamsBakedAtConstruct(t *testing.T) {
 		Transport: componentRewriteHostTransport(srv.URL),
 	})
 	inner := agenttool.NewWikipediaToolWithParams(helper, 2, "en")
-	c := &wikipediaComponent{inner: inner}
+	c := fixtureToolComponent("Wikipedia", inner, nil)
 	out, err := c.Invoke(context.Background(), map[string]any{"query": "rag"})
 	if err != nil {
 		t.Fatalf("Invoke errored: %v", err)

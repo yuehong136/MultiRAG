@@ -17,6 +17,8 @@
 package task
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,6 +37,7 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
+	componentpkg "multirag/internal/ingestion/component"
 	pipelinepkg "multirag/internal/ingestion/pipeline"
 	"multirag/internal/service"
 	"multirag/internal/storage"
@@ -62,19 +65,20 @@ type defaultChunkCounter struct {
 }
 
 func (d *defaultDocService) GetDocumentMetadataByID(id string) (map[string]any, error) {
-	return service.NewDocumentService().GetDocumentMetadataByID(d.ctx, id, d.userID)
+	return docsvc.NewDocumentService().GetDocumentMetadataByID(d.ctx, id, d.userID)
 }
 func (d *defaultDocService) SetDocumentMetadata(id string, meta map[string]any) error {
-	return service.NewDocumentService().SetDocumentMetadata(d.ctx, id, d.userID, meta)
+	return docsvc.NewDocumentService().SetDocumentMetadata(d.ctx, id, d.userID, meta)
 }
 func (d *defaultChunkCounter) IncrementChunkNum(docID, kbID string, chunkNum, tokenConsumption int, duration float64) error {
 	if d.tx == nil || d.doc == nil || d.doc.ID != docID || d.doc.KbID != kbID {
 		return fmt.Errorf("missing ingestion transaction")
 	}
-	return service.NewDocumentService().ApplyDocumentCounts(d.tx, d.doc, int64(chunkNum), int64(tokenConsumption), duration)
+	return docsvc.NewDocumentService().ApplyDocumentCounts(d.tx, d.doc, int64(chunkNum), int64(tokenConsumption), duration)
 }
 
 type PipelineExecutor struct {
+	spreadsheet        map[string]any
 	sink               pipelinepkg.ProgressSink
 	pipelineDSL        string
 	taskCtx            *TaskContext
@@ -160,8 +164,8 @@ func NewPipelineExecutor(
 			return service.IngestionEmbeddingModel(taskCtx.Ctx, &taskCtx.KB)
 		},
 	}
-	svc.loadDSLFunc = svc.defaultLoadDSL
-	svc.runPipelineFunc = svc.defaultRunPipeline
+	svc.loadDSLFunc = svc.loadDSLFromCanvas
+	svc.runPipelineFunc = svc.runPipelineWithDSL
 	return svc, nil
 }
 
@@ -214,6 +218,7 @@ func (s *PipelineExecutor) Execute(ctx context.Context) error {
 		return err
 	}
 
+	start := time.Now()
 	dsl, correctedID, err := s.loadDSLFunc(ctx, s.dataflowID)
 	if err != nil {
 		return err
@@ -231,12 +236,11 @@ func (s *PipelineExecutor) Execute(ctx context.Context) error {
 		return nil
 	}
 	s.pipelineDSL = pipelineDSL
-	return s.processOutput(ctx, pipelineOutput)
+	return s.processOutput(ctx, start, pipelineOutput)
 }
 
 // processOutput validates the terminal payload before any external write.
-func (s *PipelineExecutor) processOutput(ctx context.Context, output map[string]any) error {
-	start := time.Now()
+func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, output map[string]any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -252,9 +256,9 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, output map[string]
 			return fmt.Errorf("ingestion pipeline produced no usable output")
 		}
 	}
-	tokenCount := GetEmbeddingTokenConsumption(output)
-	if tokenCount < 0 {
-		return errors.New("negative embedding token count")
+	tokenCount, err := GetEmbeddingTokenConsumption(output)
+	if err != nil {
+		return err
 	}
 	images := make(chunkImages)
 	dimension := 0
@@ -265,7 +269,12 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, output map[string]
 			return fmt.Errorf("invalid text for chunk %d", i)
 		}
 		// Never accept identities or storage references selected by a canvas.
-		chunk["id"] = ChunkID(text, s.Doc().ID)
+		key, _ := chunk["__table_row_key__"].(string)
+		delete(chunk, "__table_row_key__")
+		if key != "" && s.spreadsheet != nil {
+			text = "\x00table:" + key + "\x00" + text
+		}
+		chunk["id"] = common.ChunkID(s.Doc().ID, text)
 		delete(chunk, "content_with_weight")
 		if err := images.collect(chunk, s.KB().ID); err != nil {
 			return err
@@ -325,7 +334,15 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, output map[string]
 			}
 		}
 	}
-	metadata := s.processChunks(chunks)
+	metadata, err := s.processChunks(chunks)
+	if err != nil {
+		return err
+	}
+	for key, value := range s.tableMetadata(chunks) {
+		if _, present := metadata[key]; !present {
+			metadata[key] = value
+		}
+	}
 	// IDs are content-addressed. Index duplicate sections once and count the
 	// distinct stored rows. Keep all extraction results in merged metadata.
 	seen := map[string]bool{}
@@ -370,14 +387,14 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, output map[string]
 		if t == nil || t.UserID == "" || t.ID == "" || t.DocumentID != s.Doc().ID || t.DatasetID != s.KB().ID || engine.Get() == nil {
 			return errors.New("missing ingestion persistence context")
 		}
-		store := service.NewDocumentService()
+		store := docsvc.NewDocumentService()
 		err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			var doc entity.Document
 			lock := clause.Locking{Strength: "UPDATE"}
 			if err := tx.Clauses(lock).Where("id=? AND kb_id=? AND status=?", t.DocumentID, t.DatasetID, "1").Take(&doc).Error; err != nil {
 				return err
 			}
-			kb, err := service.AuthorizeDocumentDelete(tx, t.DatasetID, t.UserID, true)
+			kb, err := docsvc.AuthorizeDocumentDelete(tx, t.DatasetID, t.UserID, true)
 			if err != nil {
 				return err
 			}
@@ -438,6 +455,9 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 	prog := 0.8
 	var allVects [][]float64
 	for i := 0; i < len(texts); i += batchSize {
+		if err := ctx.Err(); err != nil {
+			return nil, tokenConsumption, err
+		}
 		end := i + batchSize
 		if end > len(texts) {
 			end = len(texts)
@@ -466,7 +486,7 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 		}
 		tokenConsumption += tc
 		prog += delta
-		s.progress(prog, fmt.Sprintf("%d / %d", i+1, len(texts)/batchSize))
+		s.progress(prog, fmt.Sprintf("%d / %d", end, len(texts)))
 	}
 	if len(allVects) != len(chunks) {
 		return nil, 0, fmt.Errorf("vector count mismatch: %d vs %d", len(allVects), len(chunks))
@@ -480,7 +500,7 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 	return chunks, tokenConsumption, nil
 }
 
-func (s *PipelineExecutor) processChunks(chunks []map[string]any) map[string]any {
+func (s *PipelineExecutor) processChunks(chunks []map[string]any) (map[string]any, error) {
 	return ProcessChunksForPipeline(
 		chunks,
 		s.taskCtx.Doc.ID,
@@ -593,4 +613,196 @@ var matchQVec = regexp.MustCompile(`^q_\d+_vec$`)
 func (s *PipelineExecutor) WithProgressSink(sink pipelinepkg.ProgressSink) *PipelineExecutor {
 	s.sink = sink
 	return s
+}
+
+func (s *PipelineExecutor) checkIngestionBinding(pipelineID string, dsl entity.JSONMap) error {
+	task := s.taskCtx.IngestionTask
+	if task == nil {
+		return nil
+	}
+	expected, exists := task.Schema["binding_digest"]
+	if !exists {
+		// Deliveries published before binding checks keep their prior semantics.
+		return nil
+	}
+	actual, err := docsvc.IngestionBindingDigest(s.Doc(), pipelineID, dsl)
+	if err != nil {
+		return err
+	}
+	if expected != actual {
+		return errors.New("document ingestion binding changed")
+	}
+	return nil
+}
+
+func (s *PipelineExecutor) loadDSLFromCanvas(ctx context.Context, dataflowID string) (string, string, error) {
+	if s == nil || s.taskCtx == nil {
+		return "", "", fmt.Errorf("pipeline executor: nil task context")
+	}
+	if dataflowID == "" {
+		return "", "", fmt.Errorf("pipeline executor: empty dataflow id")
+	}
+	if t := s.taskCtx.IngestionTask; t != nil {
+		for _, key := range []string{"pipeline", "dsl"} {
+			value, ok := t.Schema[key]
+			if !ok {
+				continue
+			}
+			if err := s.checkIngestionBinding("", nil); err != nil {
+				return "", "", err
+			}
+			var raw []byte
+			switch v := value.(type) {
+			case []byte:
+				raw = v
+			case string:
+				raw = []byte(v)
+			default:
+				var err error
+				raw, err = json.Marshal(v)
+				if err != nil {
+					return "", "", err
+				}
+			}
+			if !json.Valid(raw) {
+				return "", "", errors.New("invalid ingestion DSL")
+			}
+			return string(raw), dataflowID, nil
+		}
+	}
+	if s.taskCtx.TaskType != "replay" && s.taskCtx.TaskType != "dataflow_rerun" {
+		var canvas entity.UserCanvas
+		err := dao.DB.WithContext(ctx).Where("id=? AND user_id=? AND canvas_category=?", dataflowID, s.Tenant().ID, "dataflow_canvas").Take(&canvas).Error
+		if err != nil {
+			return "", "", fmt.Errorf("load dataflow canvas %s: %w", dataflowID, err)
+		}
+		if err := s.checkIngestionBinding(dataflowID, canvas.DSL); err != nil {
+			return "", "", err
+		}
+		if canvas.Title != nil {
+			title := []rune(*canvas.Title)
+			value := string(title[:min(32, len(title))])
+			s.pipelineTitle = &value
+		}
+		raw, err := json.Marshal(canvas.DSL)
+		if err != nil {
+			return "", "", fmt.Errorf("marshal canvas dsl %s: %w", dataflowID, err)
+		}
+		return string(raw), dataflowID, nil
+	}
+	var pipelineLog entity.PipelineOperationLog
+	if err := dao.DB.WithContext(ctx).Where("id=? AND tenant_id=? AND kb_id=? AND document_id=?", dataflowID, s.Tenant().ID, s.KB().ID, s.Doc().ID).First(&pipelineLog).Error; err != nil {
+		return "", "", fmt.Errorf("load pipeline log %s: %w", dataflowID, err)
+	}
+	raw, err := json.Marshal(pipelineLog.DSL)
+	if err != nil {
+		return "", "", fmt.Errorf("marshal pipeline log dsl %s: %w", dataflowID, err)
+	}
+	correctedID := dataflowID
+	if pipelineLog.PipelineID != nil && *pipelineLog.PipelineID != "" {
+		correctedID = *pipelineLog.PipelineID
+	}
+	return string(raw), correctedID, nil
+}
+
+func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (map[string]any, string, error) {
+	if s == nil || s.taskCtx == nil {
+		return nil, dsl, fmt.Errorf("pipeline executor: nil task context")
+	}
+
+	if t := s.taskCtx.IngestionTask; t != nil {
+		ctx = componentpkg.WithTaskDocument(ctx, t.UserID, t.DatasetID, t.DocumentID, service.ResolveIngestionModel)
+		ctx = componentpkg.WithMediaModelResolver(ctx, s.taskCtx.Tenant.ID, service.ResolveIngestionMediaModel)
+		ctx = componentpkg.WithPDFVisionModelResolver(ctx, service.ResolveIngestionPDFModel)
+	}
+	// Use doc ID as pipeline ID if available, otherwise a placeholder
+	options := []pipelinepkg.PipelineOption{pipelinepkg.WithProgressSink(s.sink)}
+	pipelineID := "pipeline_" + s.taskCtx.Doc.ID
+	if s.taskCtx.IngestionTask != nil && s.taskCtx.IngestionTask.ID != "" {
+		pipelineID = s.taskCtx.IngestionTask.ID
+		options = append(options, pipelinepkg.WithDocumentAttempt(s.taskCtx.Doc.ID, s.taskCtx.IngestionTask.AttemptID))
+	}
+	pipe, err := pipelinepkg.NewPipelineFromDSL([]byte(dsl), pipelineID, options...)
+	if err != nil {
+		return nil, dsl, fmt.Errorf("compile pipeline dsl: %w", err)
+	}
+	inputs := map[string]any{}
+	if s.taskCtx.Doc.ID != "" {
+		inputs["doc_id"] = s.taskCtx.Doc.ID
+	}
+	if s.taskCtx.File != nil {
+		inputs["file"] = s.taskCtx.File
+	}
+	inputs["tenant_id"] = s.taskCtx.Tenant.ID
+	inputs["kb_id"] = s.taskCtx.KB.ID
+	ctx = componentpkg.WithEmbeddingBatchSize(ctx, s.embeddingBatchSize)
+
+	// A replay uses its saved effective definition, not today's document settings.
+	config := map[string]any(s.Doc().ParserConfig)
+	modelID := s.Tenant().LLMID
+	if id := s.Tenant().TenantLLMID; id != nil && models.IsRegisteredModelID(*id) {
+		modelID = *id
+	}
+	if job := s.taskCtx.IngestionTask; job != nil && job.Schema["parser_id"] != nil {
+		// BuiltinDocumentDSL already projected the native parser settings.
+		// A previous custom graph may have used the same node IDs.
+		config = map[string]any{}
+		for _, key := range []string{"table_column_mode", "table_column_roles", "table_column_names"} {
+			if value, ok := s.Doc().ParserConfig[key]; ok {
+				config[key] = value
+			}
+		}
+	}
+	if s.taskCtx.TaskType == "replay" || s.taskCtx.TaskType == "dataflow_rerun" || s.Doc().ID == CanvasDebugDocID {
+		config, modelID = nil, ""
+	}
+	parameters, err := pipelinepkg.ResolveDocumentParameters(dsl, config, modelID)
+	if err != nil {
+		return nil, dsl, err
+	}
+	s.spreadsheet = parameters.Spreadsheet
+	output, err := pipe.Run(ctx, inputs, parameters.Overrides)
+	if err != nil {
+		return nil, dsl, err
+	}
+	payload, err := pipelinepkg.ExtractPayload(dsl, output)
+	if err != nil {
+		return nil, dsl, err
+	}
+	return payload, parameters.Snapshot, nil
+}
+
+func (s *PipelineExecutor) tableMetadata(chunks []map[string]any) map[string]any {
+	sheet := s.spreadsheet
+	if sheet == nil {
+		return nil
+	}
+	names := sheet["column_names"]
+	if sheet["column_mode"] == "auto" && (names == nil || emptyNames(names)) {
+		found := make(map[string]bool)
+		var columns []string
+		for _, chunk := range chunks {
+			row, _ := chunk["chunk_data"].(map[string]any)
+			for key := range row {
+				if !found[key] {
+					found[key] = true
+					columns = append(columns, key)
+				}
+			}
+		}
+		names = columns
+	}
+	return AggregateTableDocMetadata(chunks, map[string]any{
+		"table_column_mode": sheet["column_mode"], "table_column_roles": sheet["column_roles"], "table_column_names": names,
+	})
+}
+
+func emptyNames(value any) bool {
+	switch names := value.(type) {
+	case []any:
+		return len(names) == 0
+	case []string:
+		return len(names) == 0
+	}
+	return false
 }

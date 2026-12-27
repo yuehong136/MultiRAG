@@ -19,6 +19,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+
+	"multirag/internal/common"
 )
 
 // BedrockModel uses signed Converse requests and binary event streams.
@@ -55,7 +57,7 @@ func parseBedrockKey(api *APIConfig) (*bedrockKey, string, error) {
 	if len(*api.APIKey) > 65536 {
 		return nil, "", fmt.Errorf("bedrock: credential JSON exceeds limit")
 	}
-	if err := decodeBedrockJSON(strings.NewReader(*api.APIKey), &key); err != nil {
+	if err := decodeStrictModelJSON(strings.NewReader(*api.APIKey), &key); err != nil {
 		return nil, "", fmt.Errorf("bedrock: invalid credential JSON schema")
 	}
 	switch key.AuthMode {
@@ -306,7 +308,7 @@ func validBedrockStop(reason string) error {
 	}
 	return fmt.Errorf("bedrock: missing, failed or unsupported stop reason")
 }
-func (b *BedrockModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig) (*ChatResponse, error) {
+func (b *BedrockModel) ChatWithMessages(name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	body, err := bedrockChatBody(name, messages, config)
 	if err != nil {
 		return nil, err

@@ -23,8 +23,10 @@
 import importlib
 import logging
 import os
+import re
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 from common import bootstrap, resources
 from common.app_config import get_app_config, get_factory_llm_infos
@@ -148,9 +150,38 @@ def _resolved_cfg(kind: str) -> dict[str, str]:
     return get_app_config().user_default_llm.resolved_model(kind).as_dict()
 
 
+def _tei_enabled() -> bool:
+    profiles = re.split(r"[,\s]+", os.getenv("COMPOSE_PROFILES", ""))
+    return any(profile.startswith("tei-") and len(profile) > 4 for profile in profiles)
+
+
+def builtin_embedding_name(reference: str | None = None) -> str:
+    """Match a configured shared TEI model without splitting its revision suffix."""
+    name = os.getenv("TEI_MODEL", "").strip()
+    if not name or not _tei_enabled():
+        return ""
+    if reference is None or reference in {name + "@Builtin", name + "@default@Builtin"}:
+        return name
+    if reference == name and not name.startswith("model:") and not re.fullmatch(r"[0-9a-f]{32}|[1-9][0-9]*", name):
+        return name
+    return ""
+
+
+def builtin_embedding_endpoint(base_url: str | None) -> str:
+    """Return a TEI base URL without paths added by the embedding driver."""
+    value = (base_url or "").strip()
+    try:
+        url = urlsplit(value)
+        if not url.hostname or url.scheme not in {"http", "https"} or url.username is not None or url.port == 0 or url.query or url.fragment:
+            return ""
+    except ValueError:
+        return ""
+    return value.rstrip("/").removesuffix("/embed")
+
+
 def _embedding_mdl() -> str:
     model = get_app_config().user_default_llm.resolved_model("embedding_model").model
-    if "tei-" in os.getenv("COMPOSE_PROFILES", ""):
+    if _tei_enabled():
         return os.getenv("TEI_MODEL", model or "Qwen/Qwen3-Embedding-0.6B")
     return model
 

@@ -201,7 +201,7 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 		invokeCtx = h.agentService.WithAgentModels(invokeCtx, user.ID)
 	}
 
-	outputs, err := comp.Invoke(invokeCtx, inputs)
+	outputs, err := runtime.TrackElapsed(name, func() (map[string]any, error) { return comp.Invoke(invokeCtx, inputs) })
 	if err != nil {
 		jsonInternalError(c, err)
 		return

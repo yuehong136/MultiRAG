@@ -13,6 +13,7 @@ from api.db.db_models import Knowledgebase
 from api.db.services.document_service import DocumentService
 from api.db.services.file_service import FileService
 from api.db.services.knowledgebase_service import KnowledgebaseService
+from api.utils.document_parser_mode import media_parser
 from common.constants import RetCode
 
 _PATH = "/api/v1/datasets/kb1/documents"
@@ -184,5 +185,5 @@ def test_empty_mode_rejects_duplicate_without_creating_file(db, monkeypatch):
 
 
 @pytest.mark.parametrize(("name", "expected"), [("deck.PPTX", "presentation"), ("message.EmL", "email"), ("note.txt", "manual")])
-def test_upload_parser_suffix_is_case_insensitive(name: str, expected: str) -> None:
-    assert FileService.get_parser("doc", name, "manual") == expected
+def test_builtin_worker_reader_suffix_is_case_insensitive(name: str, expected: str) -> None:
+    assert (media_parser("doc", name) or "manual") == expected

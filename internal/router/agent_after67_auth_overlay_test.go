@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -152,7 +153,25 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	parsed, err := url.Parse(cfg.AdminDSN)
-	if err != nil || parsed.Host != "127.0.0.1:5432" || cfg.PGEndpoint != parsed.Host {
+	if err != nil || cfg.PGEndpoint != parsed.Host {
+		t.Fatal("explicit TCP endpoint required")
+	}
+	// An isolated service may use a dynamic port. Match the independent
+	// execution fixture and keep non-loopback PostgreSQL endpoints forbidden.
+	if parsed.Host != "127.0.0.1:5432" {
+		var fixture struct {
+			PostgreSQL struct {
+				Host string
+				Port int
+			}
+		}
+		file, readErr := os.ReadFile(os.Getenv("MULTIRAG_AGENT_EXECUTION_CONFIG"))
+		pg := &fixture.PostgreSQL
+		if readErr != nil || json.Unmarshal(file, &fixture) != nil || pg.Host != "127.0.0.1" || pg.Port < 1 || pg.Port > 65535 || parsed.Host != net.JoinHostPort(pg.Host, strconv.Itoa(pg.Port)) {
+			t.Fatal("isolated endpoint mismatch")
+		}
+	}
+	if !strings.HasPrefix(cfg.Minio.Host, "127.0.0.1:") {
 		t.Fatal("explicit TCP endpoint required")
 	}
 	admin, err := sql.Open("pgx", cfg.AdminDSN)
@@ -238,6 +257,7 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 			t.Fatal("seed API token")
 		}
 		credentialsByAlias["api-"+id] = token
+		credentialsByAlias["beta-"+id] = beta
 		if id == "owner" {
 			credentialsByAlias["beta"] = beta
 		}
@@ -251,6 +271,27 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 	}
 	if err = db.Model(&entity.User{}).Where("id = ?", "disabled").Update("is_active", false).Error; err != nil {
 		t.Fatal(err)
+	}
+	for _, alias := range []string{"collision", "duplicate", "sibling"} {
+		key := "agent-key-" + uuid.NewString()
+		beta := "beta-" + uuid.NewString()
+		record := entity.APIToken{TenantID: "owner", Token: key, Beta: &beta}
+		switch alias {
+		case "collision":
+			record.Token = beta
+		case "duplicate":
+			if err = db.Create(&entity.APIToken{TenantID: "foreign", Token: "agent-key-" + uuid.NewString(), Beta: &beta}).Error; err != nil {
+				t.Fatal("seed duplicate")
+			}
+		case "sibling":
+			id, src := "private", "agent"
+			record.DialogID = &id
+			record.Source = &src
+		}
+		if err = db.Create(&record).Error; err != nil {
+			t.Fatal("seed beta boundary")
+		}
+		credentialsByAlias[alias] = beta
 	}
 	credentialsByAlias["invalid"] = "invalid"
 	credentialsByAlias["wrong-signature"], err = utility.SignUserJWT("owner", "wrong-owned-signing-key")
@@ -328,7 +369,7 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	// Use the real public constructor and the actual Setup fallback AgentHandler.
-	r := NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	r := NewRouter(handler.NewAuthHandler(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r.Setup(engine)
 	for _, expected := range []string{"GET /api/v1/agents/:agent_id/versions", "GET /api/v1/agents/:agent_id/versions/:version_id", "POST /api/v1/agents/:agent_id/upload"} {
 		registered := 0
@@ -489,14 +530,16 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 		status int
 		code   common.ErrorCode
 	}{
-		{"", 401, common.CodeUnauthorized}, {"invalid", 401, common.CodeUnauthorized}, {"wrong-signature", 401, common.CodeUnauthorized}, {"expired", 401, common.CodeUnauthorized}, {"disabled", 401, common.CodeUnauthorized}, {"api-disabled", 401, common.CodeUnauthorized}, {"session-revoked", 401, common.CodeUnauthorized}, {"beta", 401, common.CodeUnauthorized}, {"super", 403, common.CodeForbidden}, {"api-super", 403, common.CodeForbidden},
+		{"", 401, common.CodeUnauthorized}, {"invalid", 401, common.CodeUnauthorized}, {"wrong-signature", 401, common.CodeUnauthorized}, {"expired", 401, common.CodeUnauthorized}, {"disabled", 401, common.CodeUnauthorized}, {"api-disabled", 401, common.CodeUnauthorized}, {"session-revoked", 401, common.CodeUnauthorized}, {"beta", 401, common.CodeUnauthorized}, {"collision", 401, common.CodeUnauthorized}, {"duplicate", 401, common.CodeUnauthorized}, {"sibling", 401, common.CodeUnauthorized}, {"super", 403, common.CodeForbidden}, {"api-super", 403, common.CodeForbidden},
 	} {
 		t.Run("auth-"+entry.alias, func(t *testing.T) {
 			beforeCalls := store.callCount()
 			for _, path := range []string{listPath, listPath + "/v2"} {
 				checkHTTP(request("GET", path, entry.alias, nil, ""), entry.status, entry.code)
 			}
-			checkHTTP(request("POST", "/api/v1/agents/shared/upload", entry.alias, strings.NewReader("not parsed"), "multipart/form-data; boundary=x"), entry.status, entry.code)
+			if entry.alias != "beta" {
+				checkHTTP(request("POST", "/api/v1/agents/shared/upload", entry.alias, strings.NewReader("not parsed"), "multipart/form-data; boundary=x"), entry.status, entry.code)
+			}
 			if countObjects() != 0 || snapshot() != beforeSQL || store.callCount() != beforeCalls {
 				t.Fatal("authentication denial changed SQL/storage or reached storage")
 			}
@@ -524,8 +567,19 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 		}
 		return body, w.FormDataContentType()
 	}
-	for _, actor := range []string{"owner", "normal", "admin", "api-owner", "api-normal", "api-admin"} {
+	for _, alias := range []string{"beta-normal", "beta-admin", "beta-foreign"} {
+		beforeCalls := store.callCount()
+		body, ct := multipartBody([]string{"denied"})
+		check(request("POST", "/api/v1/agents/shared/upload", alias, body, ct), common.CodeOperatingError)
+		if countObjects() != 0 || snapshot() != beforeSQL || store.callCount() != beforeCalls {
+			t.Fatal("non-owner beta reached storage")
+		}
+	}
+	for _, actor := range []string{"owner", "normal", "admin", "api-owner", "api-normal", "api-admin", "beta"} {
 		actorID := strings.TrimPrefix(actor, "api-")
+		if actor == "beta" {
+			actorID = "owner"
+		}
 		body, ct := multipartBody([]string{"one", "two"})
 		v := request("POST", "/api/v1/agents/shared/upload", actor, body, ct)
 		check(v, common.CodeSuccess)
@@ -606,6 +660,14 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 	body, ct = multipartBody([]string{"first", "second"})
 	check(request("POST", "/api/v1/agents/shared/upload", "normal", body, ct), common.CodeServerError)
 	if countObjects() != baseline || objectsDigest() != beforeFailureObjects {
+		t.Fatal("failed batch changed persisted objects")
+	}
+	store.mu.Lock()
+	store.failAt = store.puts + 4
+	store.mu.Unlock()
+	body, ct = multipartBody([]string{"first", "second"})
+	check(request("POST", "/api/v1/agents/shared/upload", "beta", body, ct), common.CodeServerError)
+	if countObjects() != baseline || objectsDigest() != beforeFailureObjects {
 		t.Fatal("failed batch left keys or changed prior object bytes/descriptors")
 	}
 	store.mu.Lock()
@@ -632,6 +694,6 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 	if err = read.QueryRow("SELECT count(*) FROM t_ai_files").Scan(&fileCount); err != nil || fileCount != 0 {
 		t.Fatal("runtime upload entered File tree", err)
 	}
-	journal.Event("acceptance-readback", map[string]any{"database": name, "version_count": 3, "router_registered_routes": 3, "JWT_API_success_principals": 6, "public_beta_granted_principal": false, "ordinary_file_rows": fileCount, "object_count": baseline, "failed_batch_residue": 0, "denial_side_effects": 0, "denial_storage_calls": 0, "http_principal": "actual Router.Setup/AuthMiddleware JWT and API token", "store": "real MinIO"})
-	t.Log("final Router.Setup/JWT/API real HTTP+PostgreSQL+MinIO: owner/normal/admin, auth+business denials, beta rejected, stable published summaries, version binding, actor-owned repeated/single uploads, exact persisted-write compensation and independent SQL/blob/descriptor readback")
+	journal.Event("acceptance-readback", map[string]any{"database": name, "version_count": 3, "router_registered_routes": 3, "JWT_API_success_principals": 6, "beta_upload_owner_only": true, "ordinary_file_rows": fileCount, "object_count": baseline, "failed_batch_residue": 0, "denial_side_effects": 0, "denial_storage_calls": 0, "http_principal": "actual Router.Setup/AuthMiddleware JWT and API token", "store": "real MinIO"})
+	t.Log("final Router.Setup/JWT/API real HTTP+PostgreSQL+MinIO: owner/normal/admin, auth+business denials, beta limited to owner uploads, stable published summaries, version binding, actor-owned repeated/single uploads, exact persisted-write compensation and independent SQL/blob/descriptor readback")
 }

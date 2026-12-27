@@ -1,6 +1,8 @@
 package router_test
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	modelModule "multirag/internal/entity/models"
 
 	"bytes"
@@ -153,7 +155,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	}
 	// Use the configured explicit signing key and existing server variable setup.
 	// Running this case alone keeps the global test configuration isolated.
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal("initialize stdout logger")
 	}
 	cfg := writePrivate("server.yaml", []byte("multirag:\n  secret_key: catalog-owned-test-signing-key-32-characters\n"))
@@ -247,7 +249,7 @@ func TestCatalogActualAuthHTTPAndSQL(t *testing.T) {
 	t.Cleanup(func() { local.SetAdminStatus(oldLicense.Status, oldLicense.Reason) })
 	gin.SetMode(gin.ReleaseMode)
 	userService := service.NewUserService()
-	userRouter := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(userService), nil, handler.NewDocumentHandler(service.NewDocumentService(nil)), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, handler.NewConnectorHandler(service.NewConnectorService(nil), userService), nil, nil, nil, handler.NewProviderHandler(userService, modelService), nil, nil, nil, nil)
+	userRouter := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(userService), nil, handler.NewDocumentHandler(docsvc.NewDocumentService(nil)), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, handler.NewConnectorHandler(service.NewConnectorService(nil), userService), nil, nil, nil, handler.NewProviderHandler(userService, modelService), nil, nil, nil, nil)
 	userRouter.SetModelHandler(modelHandler)
 	userEngine := gin.New()
 	userRouter.Setup(userEngine)

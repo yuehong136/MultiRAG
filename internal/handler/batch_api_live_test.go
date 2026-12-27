@@ -1,6 +1,8 @@
 package handler_test
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
+
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -28,6 +30,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"multirag/internal/admin"
+	"multirag/internal/cli"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -70,7 +73,7 @@ func TestBatchGoAPI(t *testing.T) {
 		root = "."
 	}
 	t.Chdir(root)
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {
@@ -158,7 +161,7 @@ func TestBatchGoAPI(t *testing.T) {
 	cs := service.NewConnectorService()
 	readEngine := &batchGReadEngine{}
 	chunkService := chunkservice.NewChunkService(readEngine)
-	routes := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(us), handler.NewTenantHandler(ts, us), nil, handler.NewDatasetsHandler(service.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), handler.NewChunkStoreHandler(service.NewChunkStoreService()), handler.NewChunkHandler(chunkService, us), handler.NewChatHandler(service.NewChatService(), us), nil, nil, nil, handler.NewConnectorHandler(cs, us), handler.NewSearchHandler(service.NewSearchService(), us), nil, nil, nil, nil, nil, nil, nil)
+	routes := router.NewRouter(handler.NewAuthHandler(), handler.NewUserHandler(us), handler.NewTenantHandler(ts, us), nil, handler.NewDatasetsHandler(datasetsvc.NewDatasetService()), handler.NewSystemHandler(service.NewSystemService()), handler.NewStatsHandler(service.NewStatsService()), handler.NewChunkStoreHandler(service.NewChunkStoreService()), handler.NewChunkHandler(chunkService, us), handler.NewChatHandler(service.NewChatService(), us), nil, nil, nil, handler.NewConnectorHandler(cs, us), handler.NewSearchHandler(service.NewSearchService(), us), nil, handler.NewMemoryHandler(service.NewMemoryService()), nil, nil, nil, nil, nil)
 	routes.SetMCPHandler(handler.NewMCPHandler(service.NewMCPServiceWithDiscovery(func(ctx context.Context, opts utility.FetchOptions) ([]utility.Tool, error) {
 		if opts.URL != "https://example.invalid/mcp" || opts.Headers["Authorization"] != "secret-header" || opts.ServerType != "sse" {
 			return nil, fmt.Errorf("unexpected MCP discovery request")
@@ -238,6 +241,79 @@ func TestBatchGoAPI(t *testing.T) {
 			t.Fatal("identity rejection mutated rows")
 		}
 	})
+	t.Run("AuthOperationAudit", func(t *testing.T) {
+		const login, logout = "/api/v1/auth/login", "/api/v1/auth/logout"
+		const id, email, password = "g-audit", "audit@owned.invalid", "test-only-password"
+		hash, err := common.HashPassword(password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		user := entity.User{ID: id, Email: email, Nickname: id, Status: &active, IsActive: true, IsAuthenticated: true, Password: &hash}
+		if err := dao.DB.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { execSQL("DELETE FROM t_ai_users WHERE id='g-audit'") })
+		encrypted, err := cli.EncryptPassword(password, []byte(cli.DefaultPublicKeyPEM))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf(`{"username":%q,"password":%q}`, email, encrypted)
+		logs := observeAuthOperations(t)
+		check("POST", login, "", `{"username":"unknown@owned.invalid","password":"secret"}`, common.CodeAuthenticationError)
+		checkAuthOperation(t, logs, login, "", "denied", 200, common.CodeAuthenticationError, "@owned.invalid", "secret")
+		execSQL("ALTER TABLE t_ai_users ADD CONSTRAINT reject_audit_login CHECK (id <> 'g-audit' OR access_token IS NULL)")
+		if result := check("POST", login, "", body, common.CodeServerError); result["message"] != common.CodeServerError.Message() {
+			t.Fatal("login disclosed the persistence error")
+		}
+		checkAuthOperation(t, logs, login, "", "error", 200, common.CodeServerError, email, password, encrypted, "reject_audit_login")
+		execSQL("ALTER TABLE t_ai_users DROP CONSTRAINT reject_audit_login")
+		var rotated bool
+		if err := read.QueryRow("SELECT access_token IS NOT NULL FROM t_ai_users WHERE id=$1", id).Scan(&rotated); err != nil || rotated {
+			t.Fatal("failed login rotated session", err)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), "POST", api.URL+login, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		response, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		raw, err := io.ReadAll(response.Body)
+		var result map[string]any
+		token := response.Header.Get("Authorization")
+		if err != nil || response.StatusCode != 200 || json.Unmarshal(raw, &result) != nil || result["code"] != float64(0) || token == "" {
+			t.Fatal("login failed or duplicate response")
+		}
+		checkAuthOperation(t, logs, login, id, "success", 200, common.CodeSuccess, email, password, encrypted, token)
+		tokens[id] = token
+		defer delete(tokens, id)
+		execSQL("ALTER TABLE t_ai_users ADD CONSTRAINT reject_audit_logout CHECK (id <> 'g-audit' OR access_token NOT LIKE 'INVALID_%')")
+		if result := check("POST", logout, id, "", common.CodeServerError); result["message"] != common.CodeServerError.Message() {
+			t.Fatal("logout disclosed the persistence error")
+		}
+		checkAuthOperation(t, logs, logout, id, "error", 200, common.CodeServerError, email, password, encrypted, token, "reject_audit_logout")
+		execSQL("ALTER TABLE t_ai_users DROP CONSTRAINT reject_audit_logout")
+		check("POST", logout, id, "", common.CodeSuccess)
+		checkAuthOperation(t, logs, logout, id, "success", 200, common.CodeSuccess, email, password, encrypted, token)
+		var revoked string
+		if err := read.QueryRow("SELECT access_token FROM t_ai_users WHERE id=$1", id).Scan(&revoked); err != nil || !strings.HasPrefix(revoked, "INVALID_") {
+			t.Fatal("logout did not revoke session", err)
+		}
+		for _, identity := range []string{id, "", "g-admin"} {
+			status, value, _ := request("POST", logout, identity, "")
+			expected := common.CodeUnauthorized
+			if identity == "g-admin" {
+				expected = common.CodeForbidden
+			}
+			if status != int(expected) || value["code"] != float64(expected) {
+				t.Fatal("invalid logout status")
+			}
+			checkAuthOperation(t, logs, logout, "", "denied", status, expected, email, password, encrypted, token)
+		}
+	})
 	t.Run("JWT", func(t *testing.T) {
 		for _, path := range []string{"/api/v1/agents", "/api/v1/system/status", "/api/v1/tenants/g-owner/users"} {
 			status, _, _ := request("GET", path, "", "")
@@ -289,7 +365,16 @@ func TestBatchGoAPI(t *testing.T) {
 		execSQL("ALTER TABLE t_ai_knowledgebases DROP CONSTRAINT g_reject_metadata")
 	})
 	t.Run("ConnectorsExistingContract", func(t *testing.T) {
-		value := check("POST", "/api/v1/connectors/", "g-owner", `{"name":"owned connector","source":"rest_api","config":{"credentials":{"key":"source-secret"}},"refresh_freq":0,"prune_freq":0}`, 0)
+		kb := entity.Knowledgebase{ID: "g-kb-rebuild", TenantID: "g-owner", CreatedBy: "g-owner", Name: "rebuild", Permission: "team", Status: &active}
+		if err := dao.DB.Create(&kb).Error; err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := dao.DB.Delete(&kb).Error; err != nil {
+				t.Error(err)
+			}
+		})
+		value := check("POST", "/api/v1/connectors", "g-owner", `{"name":"owned connector","source":"rest_api","config":{"credentials":{"key":"source-secret"},"sync_deleted_files":true},"refresh_freq":0,"prune_freq":0}`, 0)
 		id := value["data"].(map[string]any)["id"].(string)
 		_, _, raw := request("GET", "/api/v1/connectors/"+id, "g-member", "")
 		if strings.Contains(raw, "source-secret") || strings.Contains(raw, "credentials") {
@@ -302,22 +387,56 @@ func TestBatchGoAPI(t *testing.T) {
 		}
 		before := snapshot("t_ai_connectors")
 		check("DELETE", "/api/v1/connectors/"+id, "g-other", "", common.CodeAuthenticationError)
-		check("POST", "/api/v1/connectors/"+id+"/rebuild", "g-invite", `{"kb_id":"g-kb-team"}`, common.CodeAuthenticationError)
+		check("POST", "/api/v1/connectors/"+id+"/rebuild", "g-invite", `{"kb_id":"g-kb-rebuild"}`, common.CodeAuthenticationError)
 		if before != snapshot("t_ai_connectors") {
 			t.Fatal("denial changed connectors")
 		}
-		if err := dao.DB.Create(&entity.Connector2Kb{ID: "g-binding", ConnectorID: id, KbID: "g-kb-team"}).Error; err != nil {
+		if err := dao.DB.Create(&entity.Connector2Kb{ID: "g-binding", ConnectorID: id, KbID: "g-kb-rebuild"}).Error; err != nil {
 			t.Fatal(err)
 		}
-		check("POST", "/api/v1/connectors/"+id+"/rebuild", "g-owner", `{"kb_id":"g-kb-team"}`, 0)
+		check("POST", "/api/v1/connectors/"+id+"/rebuild", "g-owner", `{"kb_id":"g-kb-rebuild"}`, 0)
 		var n int
 		if err := read.QueryRow("SELECT count(*) FROM t_ai_sync_logs WHERE connector_id=$1 AND status='5'", id).Scan(&n); err != nil || n != 1 {
 			t.Fatal("rebuild schedule", n, err)
+		}
+		if err := read.QueryRow("SELECT count(*) FROM t_ai_sync_logs WHERE connector_id=$1 AND task_type='sync' AND from_beginning='1' AND update_date=to_timestamp(0) AND update_time>0", id).Scan(&n); err != nil || n != 1 {
+			t.Fatal("rebuild must dispatch immediately", n, err)
 		}
 		check("DELETE", "/api/v1/connectors/"+id, "g-owner", "", 0)
 		if err := read.QueryRow("SELECT count(*) FROM t_ai_connectors WHERE id=$1", id).Scan(&n); err != nil || n != 0 {
 			t.Fatal("delete readback", n, err)
 		}
+	})
+	t.Run("TeamMemoryUpdate", func(t *testing.T) {
+		const path = "/api/v1/memories/g-memory"
+		for _, row := range []entity.Memory{
+			{ID: "g-memory", Name: "shared", TenantID: "g-owner", Permissions: "team"},
+			{ID: "g-private", Name: "private", TenantID: "g-owner", Permissions: "me"},
+		} {
+			if err := dao.DB.Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := snapshot("t_ai_memories")
+		for _, actor := range []string{"g-invite", "g-inactive", "g-other"} {
+			check("PUT", path, actor, `{"description":"denied"}`, common.CodeForbidden)
+		}
+		check("PUT", path, "g-member", `{"permissions":"me","name":"denied"}`, common.CodeForbidden)
+		check("PUT", "/api/v1/memories/g-private", "g-member", `{"description":"denied"}`, common.CodeForbidden)
+		if snapshot("t_ai_memories") != before {
+			t.Fatal("denied memory edit wrote rows")
+		}
+		result := check("PUT", path, "g-member", `{"permissions":"team","description":"allowed","name":"private"}`, common.CodeSuccess)
+		if data := result["data"].(map[string]any); data["tenant_id"] != "g-owner" || data["name"] != "private(1)" || data["description"] != "allowed" {
+			t.Fatal("wrong shared memory update", data)
+		}
+		check("PUT", path, "g-owner", `{"permissions":"me"}`, common.CodeSuccess)
+		check("PUT", path, "g-member", `{"description":"no longer allowed"}`, common.CodeForbidden)
+		var n int
+		if err := read.QueryRow("SELECT count(*) FROM t_ai_memories WHERE id='g-memory' AND tenant_id='g-owner' AND permissions='me' AND name='private(1)' AND description='allowed'").Scan(&n); err != nil || n != 1 {
+			t.Fatal("memory update readback", n, err)
+		}
+		execSQL("DELETE FROM t_ai_memories WHERE id IN ('g-memory','g-private')")
 	})
 	t.Run("AgentRerunRetired", func(t *testing.T) {
 		for _, path := range []string{"/api/v1/agents/rerun", "/v1/canvas/rerun"} {
@@ -586,10 +705,26 @@ func TestBatchGoAPI(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		for id, permission := range map[string]string{"g-stats-shared": "team", "g-stats-private": "me"} {
+			if err := dao.DB.Create(&entity.UserCanvas{ID: id, UserID: "g-owner", Permission: permission, CanvasCategory: "agent_canvas", DSL: entity.JSONMap{}}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
 		day := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
 		agent := "agent"
-		for _, row := range []entity.API4Conversation{{ID: "g-stat-1", DialogID: "g-owner", UserID: "u1", Tokens: 1000, Duration: 0, BaseModel: entity.BaseModel{CreateDate: &day}}, {ID: "g-stat-2", DialogID: "g-other", UserID: "u2", Tokens: 9000, BaseModel: entity.BaseModel{CreateDate: &day}}, {ID: "g-stat-a", DialogID: "g-a", UserID: "u1", Source: &agent, Tokens: 2000, Duration: 2, BaseModel: entity.BaseModel{CreateDate: &day}}} {
+		for _, row := range []entity.API4Conversation{{ID: "g-stat-1", DialogID: "g-owner", UserID: "u1", Tokens: 1000, Duration: 0, BaseModel: entity.BaseModel{CreateDate: &day}}, {ID: "g-stat-2", DialogID: "g-other", UserID: "u2", Tokens: 9000, BaseModel: entity.BaseModel{CreateDate: &day}}, {ID: "g-stat-a", DialogID: "g-stats-shared", UserID: "u1", Source: &agent, Tokens: 2000, Duration: 2, BaseModel: entity.BaseModel{CreateDate: &day}}} {
 			if err := dao.DB.Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Chatbot sessions are written with source=dialog. Older writers used
+		// NULL, the empty string or none. An unrelated source must not leak in.
+		nextDay := day.AddDate(0, 0, 1)
+		for i, source := range []string{"dialog", "", "none", "agent"} {
+			if err := dao.DB.Create(&entity.API4Conversation{
+				ID: fmt.Sprintf("g-stat-source-%d", i), DialogID: "g-owner", UserID: "u1",
+				Source: &source, Tokens: 1000, Duration: 2, BaseModel: entity.BaseModel{CreateDate: &nextDay},
+			}).Error; err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -598,13 +733,23 @@ func TestBatchGoAPI(t *testing.T) {
 		if data["pv"].([]any)[0].([]any)[1] != float64(1) || data["tokens"].([]any)[0].([]any)[1] != float64(1) || data["speed"].([]any)[0].([]any)[1] != float64(0) {
 			t.Fatal("tenant or zero stats", data)
 		}
-		value = check("GET", "/api/v1/system/stats?from_date=2026-10-20&to_date=2026-10-20&canvas_id=g-a", "g-member", "", 0)
+		value = check("GET", "/api/v1/system/stats?from_date=2026-10-20&to_date=2026-10-21", "g-owner", "", 0)
+		data = value["data"].(map[string]any)
+		if len(data["pv"].([]any)) != 2 || data["pv"].([]any)[1].([]any)[1] != float64(3) || data["uv"].([]any)[1].([]any)[1] != float64(1) || data["speed"].([]any)[1].([]any)[1] != float64(500) {
+			t.Fatal("unexpected chatbot daily counts", data)
+		}
+		for _, caller := range []string{"g-invite", "g-inactive"} {
+			check("GET", "/api/v1/system/stats?canvas_id=g-stats-shared", caller, "", common.CodeAuthenticationError)
+		}
+		check("GET", "/api/v1/system/stats?canvas_id=g-stats-private", "g-member", "", common.CodeAuthenticationError)
+		check("GET", "/api/v1/system/stats?from_date=2026-10-22&to_date=2026-10-20", "g-owner", "", common.CodeArgumentError)
+		value = check("GET", "/api/v1/system/stats?from_date=2026-10-20&to_date=2026-10-20&canvas_id=g-stats-shared", "g-member", "", 0)
 		if value["data"].(map[string]any)["tokens"].([]any)[0].([]any)[1] != float64(2) {
 			t.Fatal("agent stats missing")
 		}
-		check("GET", "/api/v1/system/stats?canvas_id=g-a", "g-other", "", common.CodeAuthenticationError)
+		check("GET", "/api/v1/system/stats?canvas_id=g-stats-shared", "g-other", "", common.CodeAuthenticationError)
 		check("GET", "/api/v1/system/stats?from_date=bad", "g-owner", "", common.CodeArgumentError)
-		check("GET", "/api/v1/system/stats?canvas_id=&canvas_id=g-a", "g-owner", "", common.CodeArgumentError)
+		check("GET", "/api/v1/system/stats?canvas_id=&canvas_id=g-stats-shared", "g-owner", "", common.CodeArgumentError)
 	})
 	t.Run("RegistrationAtomicDefaults", func(t *testing.T) {
 		keyData, err := os.ReadFile("configs/private.pem")

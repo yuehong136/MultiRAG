@@ -124,7 +124,7 @@ func InitDB(migrateDB bool) error {
 	}
 	common.Info("Database connected successfully")
 
-	_, err := loadModelProviderManager()
+	_, err := LoadModelProviderManager()
 	if err != nil {
 		return fmt.Errorf("failed to load model providers: %w", err)
 	}
@@ -169,6 +169,7 @@ func migrateDatabase() error {
 		&entity.APIToken{},
 		&entity.API4Conversation{},
 		&entity.Knowledgebase{},
+		&entity.CompilationVersion{},
 		&entity.Document{},
 		&entity.UserCanvas{},
 		&entity.CanvasTemplate{},
@@ -242,14 +243,16 @@ func GetDB() *gorm.DB {
 
 // GetModelProviderManager get model provider manager instance
 func GetModelProviderManager() *modelModule.ProviderManager {
-	manager, err := loadModelProviderManager()
+	manager, err := LoadModelProviderManager()
 	if err != nil {
 		common.Fatal("Failed to load model providers", zap.Error(err))
 	}
 	return manager
 }
 
-func loadModelProviderManager() (*modelModule.ProviderManager, error) {
+// LoadModelProviderManager shares the catalog without terminating a worker
+// when configuration is unavailable.
+func LoadModelProviderManager() (*modelModule.ProviderManager, error) {
 	modelProviderManagerMu.Lock()
 	defer modelProviderManagerMu.Unlock()
 	if modelProviderManager != nil {
@@ -273,8 +276,56 @@ func findModelConfigDir() (string, error) {
 	return "", errors.New("configs/models not found")
 }
 
+// Keep the MySQL mapping in sync with the explicit migration. Otherwise
+// AutoMigrate would narrow LONGTEXT and rewrite VARCHAR to TEXT on each boot.
+type mysqlTenantLLM struct {
+	entity.TenantLLM
+	APIKey *string `gorm:"column:api_key;size:8192"`
+}
+
 // autoMigrateSafely tolerates known schema drift before manual migrations.
 func autoMigrateSafely(db *gorm.DB, model any) error {
+	if _, ok := model.(*entity.TenantLLM); ok {
+		// Resolve historic composite keys before AutoMigrate can add a new
+		// identity column or rewrite existing IDs behind the migration.
+		if db.Dialector.Name() == "mysql" {
+			if err := migrateTenantModelKey(db); err != nil {
+				return err
+			}
+			model = &mysqlTenantLLM{}
+		}
+		if err := migrateTenantLLMPrimaryKey(db); err != nil {
+			return err
+		}
+	}
+	if _, ok := model.(*entity.SyncLogs); ok && db.Dialector.Name() == "postgres" && db.Migrator().HasTable(model) {
+		// Pre-timestamp Go databases used varchar cursors. Convert both in
+		// one transaction: invalid checkpoints must abort, never restart a
+		// sync from the beginning. Legacy values without an offset were UTC.
+		return db.Transaction(func(tx *gorm.DB) error {
+			cols, err := tx.Migrator().ColumnTypes(model)
+			if err != nil {
+				return err
+			}
+			for _, col := range cols {
+				name := col.Name()
+				if name != "poll_range_start" && name != "poll_range_end" {
+					continue
+				}
+				switch col.DatabaseTypeName() {
+				case "varchar", "text", "timestamp":
+					if err := tx.Exec("SET LOCAL TIME ZONE 'UTC'").Error; err != nil {
+						return err
+					}
+					sql := fmt.Sprintf("ALTER TABLE t_ai_sync_logs ALTER COLUMN %s TYPE timestamptz USING NULLIF(btrim(%s::text), '')::timestamptz", name, name)
+					if err := tx.Exec(sql).Error; err != nil {
+						return fmt.Errorf("convert %s: %w", name, err)
+					}
+				}
+			}
+			return tx.AutoMigrate(model)
+		})
+	}
 	if _, ok := model.(*entity.TenantModel); ok {
 		if err := migrateModelCapabilities(db); err != nil {
 			return err

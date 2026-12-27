@@ -23,7 +23,7 @@
 //   - JSON (pdf, docx) → delimiter-based on structured text sections
 //
 // Every Q&A pair becomes a single chunk with content_with_weight
-// formatted as "Question: {q}\tAnswer: {a}".
+// with a localized question and answer separated by a tab.
 package chunker
 
 import (
@@ -34,6 +34,9 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/gomarkdown/markdown"
+	"github.com/gomarkdown/markdown/parser"
+
 	"multirag/internal/agent/runtime"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/tokenizer"
@@ -41,9 +44,15 @@ import (
 
 const ComponentNameQAChunker = "QAChunker"
 
-type qaChunkerParam struct{}
+type qaChunkerParam struct {
+	Lang string `json:"lang,omitempty"`
+}
 
-func (p *qaChunkerParam) Update(conf map[string]any) {}
+func (p *qaChunkerParam) Update(conf map[string]any) {
+	if lang, ok := conf["lang"].(string); ok {
+		p.Lang = strings.TrimSpace(lang)
+	}
+}
 
 func (qaChunkerParam) Defaults() qaChunkerParam { return qaChunkerParam{} }
 
@@ -86,12 +95,20 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 		}, nil
 	}
 
+	qPrefix, aPrefix := "问题：", "回答："
+	eng := strings.EqualFold(c.param.Lang, "english") || c.param.Lang == ""
+	if eng {
+		qPrefix, aPrefix = "Question: ", "Answer: "
+	}
+
 	var qaPairs []qaPair
+	var isMarkdown bool
 	switch upstream.OutputFormat {
 	case schema.PayloadFormatHTML:
 		qaPairs = extractQATable(stringPtrVal(upstream.HTMLResult))
 	case schema.PayloadFormatMarkdown:
 		qaPairs = extractQAMarkdown(stringPtrVal(upstream.MarkdownResult))
+		isMarkdown = true
 	case schema.PayloadFormatText:
 		qaPairs = extractQAText(stringPtrVal(upstream.TextResult))
 	default:
@@ -102,8 +119,12 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 	for _, pair := range qaPairs {
 		contentLTKS, _ := tokenizer.Tokenize(pair.Question)
 		contentSMLTKS, _ := tokenizer.FineGrainedTokenize(contentLTKS)
+		answer := rmQAPrefix(pair.Answer)
+		if isMarkdown {
+			answer = renderMarkdown(answer)
+		}
 		chunk := schema.ChunkDoc{
-			ContentWithWeight: fmt.Sprintf("Question: %s\tAnswer: %s", rmQAPrefix(pair.Question), rmQAPrefix(pair.Answer)),
+			ContentWithWeight: fmt.Sprintf("%s%s\t%s%s", qPrefix, rmQAPrefix(pair.Question), aPrefix, answer),
 			DocType:           "text",
 			ContentLtks:       contentLTKS,
 			ContentSmLtks:     contentSMLTKS,
@@ -114,15 +135,20 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 	return chunkOutputs(chunks), nil
 }
 
+func renderMarkdown(s string) string {
+	mdParser := parser.NewWithExtensions(parser.CommonExtensions | parser.Tables)
+	return strings.TrimSpace(string(markdown.ToHTML([]byte(s), mdParser, nil)))
+}
+
 type qaPair struct {
 	Question string
 	Answer   string
 }
 
-var rmQAPrefixRe = regexp.MustCompile(`^(问题|答案|回答|user|assistant|Q|A|Question|Answer|问|答)[\t:： ]+`)
+var rmQAPrefixRe = regexp.MustCompile(`(?i)^(问题|答案|回答|user|assistant|Q|A|Question|Answer|问|答)[ \t]*(?:[:：]|\t)[ \t]*`)
 
 func rmQAPrefix(txt string) string {
-	return strings.TrimSpace(rmQAPrefixRe.ReplaceAllString(txt, ""))
+	return strings.TrimSpace(rmQAPrefixRe.ReplaceAllString(strings.TrimSpace(txt), ""))
 }
 
 func stringPtrVal(s *string) string {
@@ -136,8 +162,8 @@ func stringPtrVal(s *string) string {
 // HTML / spreadsheet QA extraction
 // ---------------------------------------------------------------------------
 
-var htmlTR = regexp.MustCompile(`(?i)<tr[^>]*>(.*?)</tr>`)
-var htmlTD = regexp.MustCompile(`(?i)<t[dh][^>]*>(.*?)</t[dh]>`)
+var htmlTR = regexp.MustCompile(`(?is)<tr[^>]*>(.*?)</tr>`)
+var htmlTD = regexp.MustCompile(`(?is)<t[dh][^>]*>(.*?)</t[dh]>`)
 var htmlTag = regexp.MustCompile(`<[^>]+>`)
 
 func extractQATable(htmlStr string) []qaPair {
@@ -167,15 +193,14 @@ func extractQATable(htmlStr string) []qaPair {
 // Markdown QA extraction
 // ---------------------------------------------------------------------------
 
-var mdHeading = regexp.MustCompile(`^(#{1,6})\s+`)
-
 func extractQAMarkdown(md string) []qaPair {
 	if md == "" {
 		return nil
 	}
 	lines := strings.Split(md, "\n")
 	var pairs []qaPair
-	var questionStack, levelStack []string
+	var questionStack []string
+	var levelStack []int
 	var answer []string
 	codeBlock := false
 
@@ -198,17 +223,16 @@ func extractQAMarkdown(md string) []qaPair {
 			continue
 		}
 
-		m := mdHeading.FindStringSubmatch(line)
-		if m == nil || len(m[1]) > 6 {
+		level := len(line) - len(strings.TrimLeft(line, "#"))
+		if level == 0 || level > 6 || strings.TrimSpace(line[level:]) == "" {
 			answer = append(answer, line)
 			continue
 		}
 
 		flushAnswer()
-		level := m[1]
-		question := strings.TrimSpace(line[len(m[0]):])
+		question := strings.TrimSpace(line[level:])
 
-		for len(levelStack) > 0 && len(level) <= len(levelStack[len(levelStack)-1]) {
+		for len(levelStack) > 0 && level <= levelStack[len(levelStack)-1] {
 			questionStack = questionStack[:len(questionStack)-1]
 			levelStack = levelStack[:len(levelStack)-1]
 		}
@@ -223,33 +247,38 @@ func extractQAMarkdown(md string) []qaPair {
 // Text / delimiter-based QA extraction (txt, csv)
 // ---------------------------------------------------------------------------
 
+var quotedQAField = regexp.MustCompile(`"(?:[^"]|"")*"`)
+
 func extractQAText(text string) []qaPair {
 	if text == "" {
 		return nil
 	}
-	lines := strings.Split(text, "\n")
-
-	delimiter := detectDelimiter(lines)
-
+	// Embedded newlines and separators in quoted fields must not influence
+	// the delimiter vote. Read complete records, not individual lines.
+	delimiter := detectDelimiter(strings.Split(quotedQAField.ReplaceAllString(text, ""), "\n"))
+	reader := csv.NewReader(strings.NewReader(text))
+	reader.Comma = rune(delimiter[0])
+	reader.FieldsPerRecord = -1
+	reader.LazyQuotes = true
 	var pairs []qaPair
 	var question, answer string
-
-	for _, line := range lines {
-		if strings.TrimSpace(line) == "" {
-			continue
+	for {
+		start := reader.InputOffset()
+		parts, err := reader.Read()
+		if err != nil {
+			break
 		}
-		parts := splitQA(line, delimiter)
 		if len(parts) != 2 {
 			if question != "" {
-				answer += "\n" + line
+				line := strings.Trim(text[start:reader.InputOffset()], "\r\n")
+				answer += "\n" + strings.ReplaceAll(line, "\r\n", "\n")
 			}
 			continue
 		}
 		if question != "" && answer != "" {
 			pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer)})
 		}
-		question = parts[0]
-		answer = parts[1]
+		question, answer = parts[0], parts[1]
 	}
 	if question != "" {
 		pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer)})

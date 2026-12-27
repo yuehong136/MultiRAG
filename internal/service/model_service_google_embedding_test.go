@@ -66,7 +66,7 @@ func TestGoogleEmbeddingCatalogConfiguredInstancesHTTP(t *testing.T) {
 				fmt.Fprint(w, `{"embeddings":[{"values":[0,1]},{"values":[2,0]}]}`)
 			}))
 			defer server.Close()
-			extra, err := encodeProviderInstanceExtra("office", server.URL+"/"+instance)
+			extra, err := EncodeProviderInstanceExtra("office", server.URL+"/"+instance)
 			if err != nil {
 				t.Fatal(err)
 			}

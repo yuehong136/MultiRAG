@@ -1,6 +1,8 @@
 package router
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"bytes"
 	"context"
 	"image"
@@ -65,7 +67,7 @@ func TestSharedReaderAndSearchScope(t *testing.T) {
 	}
 	probe := &sharedRetrievalProbe{owner: f.owner, dataset: kb}
 	f.router.searchbotHandler = handler.NewSearchbotHandler(nil, probe)
-	f.router.documentHandler = handler.NewDocumentHandler(service.NewDocumentService())
+	f.router.documentHandler = handler.NewDocumentHandler(docsvc.NewDocumentService())
 	call := f.serve(t)
 	for _, auth := range []string{f.beta, f.jwt, f.key, bound, "", "invalid"} {
 		ok := auth == f.beta || auth == f.jwt || auth == f.key

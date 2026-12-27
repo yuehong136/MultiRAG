@@ -253,18 +253,27 @@ func (l *ListOperationsComponent) Name() string { return l.name }
 // the configured operation. The transformed list is returned at
 // outputs["result"], with outputs["first"] / outputs["last"] set to
 // the first / last element of the result (or nil for an empty result).
-func (l *ListOperationsComponent) Invoke(ctx context.Context, _ map[string]any) (map[string]any, error) {
-	state, _, serr := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
-	if serr != nil {
-		return nil, fmt.Errorf("ListOperations: %w", serr)
-	}
-	if state == nil {
-		return nil, fmt.Errorf("ListOperations: nil canvas state")
-	}
-
-	raw, serr := state.GetVar(l.param.Query)
-	if serr != nil {
-		return nil, fmt.Errorf("ListOperations: query %q: %w", l.param.Query, serr)
+func (l *ListOperationsComponent) Invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	raw, supplied := inputs["query"]
+	_, forwarded := inputs["__cpn_id__"]
+	if supplied && !forwarded {
+		var err error
+		raw, err = decodeFormJSON("query", raw)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+		if err != nil {
+			return nil, fmt.Errorf("ListOperations: %w", err)
+		}
+		if state == nil {
+			return nil, fmt.Errorf("ListOperations: nil canvas state")
+		}
+		raw, err = state.GetVar(l.param.Query)
+		if err != nil {
+			return nil, fmt.Errorf("ListOperations: query %q: %w", l.param.Query, err)
+		}
 	}
 	items, ok := raw.([]any)
 	if !ok {
@@ -324,6 +333,16 @@ func (l *ListOperationsComponent) Stream(ctx context.Context, inputs map[string]
 	ch <- out
 	close(ch)
 	return ch, nil
+}
+
+// GetInputForm returns the runtime input form consumed by the debug UI.
+func (l *ListOperationsComponent) GetInputForm() map[string]any {
+	return map[string]any{
+		"query": map[string]any{
+			"name": "Query",
+			"type": "line",
+		},
+	}
 }
 
 // Inputs returns the public parameter surface (declared so the editor

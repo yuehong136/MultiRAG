@@ -186,6 +186,10 @@ def test_complete_snapshot_over_ten_thousand_and_candidate_pruning(infinity_meta
         assert set(DocMetadataService.filter_doc_ids_by_meta_pushdown(db, env["kb_ids"][:2], filters) or []) == wanted
         aggregate = DocMetadataService.get_flatted_meta_by_kbs(db, env["kb_ids"][:2])
         assert set(meta_filter(aggregate, [{"key": "x", "op": "=", "value": "12"}])) == wanted
+        either = [*filters, {"key": "tag", "op": "not in", "value": ["Alice"]}]
+        expected = set(meta_filter(aggregate, either, "or"))
+        assert wanted < expected
+        assert set(DocMetadataService.filter_doc_ids_by_meta_pushdown(db, env["kb_ids"][:2], either, "or") or []) == expected
     query = build_infinity_filter([{"key": "x", "op": "in", "value": [False]}], "and", env["kb_ids"][:2])
     candidates = table.output(["id"]).filter(query).to_result()[0]["id"]
     assert len(candidates) < len(wanted)
@@ -233,3 +237,50 @@ def test_feedback_scopes_integer_updates_to_the_live_chunk(infinity_metadata: di
     table.insert({"id": "b", "kb_id": kb, "pagerank_fea": 42})
     assert not store.adjust_chunk_pagerank_fea("b", base, kb, 1)
     assert sorted(table.output(["pagerank_fea"]).filter("id = 'b'").to_result()[0]["pagerank_fea"]) == [17, 42]
+
+
+async def test_multivalue_negatives_keep_every_matching_document(infinity_metadata: dict[str, Any]) -> None:
+    env = infinity_metadata
+    kb_ids = env["kb_ids"][:2]
+    rows = [
+        ("mixed", {"choice": ["a", "b"], "flag": "yes"}),
+        ("single", {"choice": "a"}),
+        ("other", {"choice": "b"}),
+        ("missing", {"flag": "yes"}),
+        ("empty", {"choice": []}),
+    ]
+    database = env["reader"].get_database(env["name"])
+    for index, (identifier, fields) in enumerate(rows):
+        table = database.get_table(env["indexes"][index % 2])
+        table.insert({"id": identifier, "kb_id": kb_ids[index % 2], "meta_fields": json.dumps(fields)})
+    table.insert({"id": "out_of_scope", "kb_id": env["kb_ids"][2], "meta_fields": '{"choice":["a","b"],"flag":"yes"}'})
+    before = env["snapshot"]()
+    baseline = aggregate_metadata_rows(rows)
+    with Session(env["engine"]) as db:
+        stored = DocMetadataService.get_flatted_meta_by_kbs(db, kb_ids)
+    engine = create_async_engine(env["engine"].url, poolclass=NullPool)
+    try:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            for op, value in [("≠", "a"), ("not in", ["a"]), ("not contains", "a")]:
+                negative = {"key": "choice", "op": op, "value": value}
+                flag = {"key": "flag", "op": "in", "value": ["yes"]}
+                for filters, logic, expected in [
+                    ([negative], "and", {"mixed", "other"}),
+                    ([negative, flag], "and", {"mixed"}),
+                    ([negative, flag], "or", {"mixed", "other", "missing"}),
+                ]:
+                    assert set(meta_filter(baseline, filters, logic)) == expected
+                    loader = AsyncMock(return_value=stored)
+                    actual = await apply_meta_data_filter(
+                        {"method": "manual", "manual": filters, "logic": logic},
+                        metadata_filterer=lambda f, l: DocMetadataService.filter_doc_ids_by_meta_pushdown_async(session, kb_ids, f, l),
+                        metas_loader=loader,
+                    )
+                    assert set(actual or []) == expected, (op, logic, actual)
+                    if op == "≠":
+                        loader.assert_awaited_once()
+                    else:
+                        loader.assert_not_awaited()
+        assert env["snapshot"]() == before
+    finally:
+        await engine.dispose()

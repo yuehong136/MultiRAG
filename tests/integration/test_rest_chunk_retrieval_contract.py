@@ -170,10 +170,30 @@ def test_list_paging_keyword_get_and_concurrent_updates(rest_chunk_contract: Res
     chunks = [ctx.add(f"contract marker{i}") for i in range(5)]
     ctx.wait_for_count(5)
     ids = {row["id"] for row in chunks}
+    assert all(row["dataset_id"] == ctx.env["dataset"] and row["document_id"] == ctx.env["doc"] for row in chunks)
     paged = [ctx.request("GET", params={"page": page, "page_size": 2}).json()["data"] for page in (1, 2, 3, 4)]
     assert all(page["total"] == 5 for page in paged), paged
     assert [len(page["chunks"]) for page in paged] == [2, 2, 1, 0]
     assert {chunk["id"] for page in paged for chunk in page["chunks"]} == ids
+    # A source reference addresses one exact chunk, even if it is not on
+    # the first page or would have been excluded from a normal search.
+    selected = paged[1]["chunks"][0]
+    assert selected["dataset_id"] == ctx.env["dataset"] and selected["document_id"] == ctx.env["doc"]
+    before = ctx.snapshot()
+    for query in ({}, {"id": ""}):
+        result = ctx.request("GET", params=query).json()["data"]
+        assert result["total"] == 5
+        assert {row["id"] for row in result["chunks"]} == ids
+    by_id = ctx.request("GET", params={"id": selected["id"], "page_size": 1, "keywords": "unmatchedword", "available": False}).json()["data"]
+    assert by_id["total"] == 1 and by_id["chunks"] == [selected]
+    doc = by_id["doc"]
+    assert doc["id"] == ctx.env["doc"] and doc["dataset_id"] == ctx.env["dataset"]
+    assert doc["chunk_count"] == 5 and doc["token_count"] == before["document"]["token_num"]
+    assert doc["chunk_method"] == before["document"]["parser_id"]
+    direct = ctx.request("GET", ctx.path + "/" + selected["id"]).json()["data"]
+    assert direct["id"] == selected["id"] and direct["doc_id"] == doc["id"]
+    assert direct["content_with_weight"] == selected["content"]
+    assert ctx.snapshot() == before
     exact = ctx.request("GET", params={"keywords": "marker1"}).json()["data"]
     assert exact["total"] == 1 and exact["chunks"][0]["id"] == chunks[1]["id"]
     assert ctx.request("GET", params={"keywords": "unmatchedword"}).json()["data"]["total"] == 0
@@ -182,9 +202,10 @@ def test_list_paging_keyword_get_and_concurrent_updates(rest_chunk_contract: Res
         for value in values:
             assert ctx.request("GET", params={field: value}).status_code == 422
         assert ctx.snapshot() == before
-    for suffix, params in (("/missing", {}), ("", {"id": "missing"})):
+    for suffix, params, message in (("/missing", {}, "Chunk not found!"), ("", {"id": "missing"}, f"Chunk not found: {ctx.env['dataset']}/missing")):
         response = ctx.request("GET", ctx.path + suffix, params=params)
-        assert response.json()["code"] == 102
+        assert response.status_code == 200
+        assert response.json()["code"] == 102 and response.json()["message"] == message
 
     def read(_: int) -> dict[str, Any]:
         return ctx.request("GET").json()["data"]
@@ -193,7 +214,7 @@ def test_list_paging_keyword_get_and_concurrent_updates(rest_chunk_contract: Res
         return ctx.request("PATCH", ctx.path + "/" + chunks[i % 5]["id"], json={"content": f"contract update {i}"}).json()
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        assert all(result["total"] == 5 for result in pool.map(read, range(8)))
+        assert all(result["total"] == 5 for result in pool.map(read, range(20)))
         assert all(result["code"] == 0 for result in pool.map(update, range(12)))
     assert {row["pk"] for row in ctx.native()} == ids
     assert all(row["content_with_weight"].startswith("contract update ") for row in ctx.native())
@@ -316,3 +337,24 @@ def test_dify_prunes_sql_document_deleted_after_native_retrieval(rest_chunk_cont
     response = ctx.request("POST", "/dify/retrieval", credential="sdk_token", json={"knowledge_id": ctx.env["dataset"], "query": "contract"})
     assert response.status_code == 200 and response.json() == {"records": []}, response.text
     assert ctx.snapshot()["document"] is None and len(ctx.native()) == 1
+
+
+def test_single_and_batch_delete_disappear_from_retrieval_without_dropping_survivors(rest_chunk_contract: RestChunkContract) -> None:
+    ctx = rest_chunk_contract
+    ids = [ctx.add(f"contract recall marker {index}")["id"] for index in range(5)]
+    assert len(set(ids)) == 5
+
+    def assert_visible(expected: list[str]) -> None:
+        ctx.wait_for_count(len(expected))
+        result = ctx.retrieve(question="contract recall marker")
+        assert result.status_code == 200 and result.json()["code"] == 0, result.text
+        chunks = result.json()["data"]["chunks"]
+        assert len(chunks) == len(expected) and {c["id"] for c in chunks} == set(expected)
+        assert {c["pk"] for c in ctx.native()} == set(expected)
+        ctx.assert_count(len(expected))
+
+    assert_visible(ids)
+    for deleted, survivors in ((ids[:1], ids[1:]), (ids[1:4], ids[4:])):
+        response = ctx.request("DELETE", json={"chunk_ids": deleted})
+        assert response.status_code == 200 and response.json()["code"] == 0, response.text
+        assert_visible(survivors)

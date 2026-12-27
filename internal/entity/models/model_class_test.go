@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+
+	"multirag/internal/common"
 )
 
 type modelClassChatDriver struct {
@@ -12,7 +14,7 @@ type modelClassChatDriver struct {
 	class *string
 }
 
-func (d *modelClassChatDriver) ChatWithMessages(_ string, _ []Message, _ *APIConfig, config *ChatConfig) (*ChatResponse, error) {
+func (d *modelClassChatDriver) ChatWithMessages(_ string, _ []Message, _ *APIConfig, config *ChatConfig, _ *common.ModelUsage) (*ChatResponse, error) {
 	d.class = config.ModelClass
 	return &ChatResponse{Answer: stringPtr("answer")}, nil
 }
@@ -75,7 +77,7 @@ func TestChatConsumersUseModelClass(t *testing.T) {
 					config.ModelClass = &test.class
 				}
 				key, message := "fixture-key", "question"
-				response, err := driver.ChatWithMessages(test.model, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, config)
+				response, err := driver.ChatWithMessages(test.model, []Message{{Role: "user", Content: message}}, &APIConfig{APIKey: &key}, config, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

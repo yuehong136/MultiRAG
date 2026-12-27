@@ -90,7 +90,7 @@ func TestNVIDIASiliconFlowEmbeddingConfiguredInstancesHTTP(t *testing.T) {
 					json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
 				}))
 				defer server.Close()
-				extra, err := encodeProviderInstanceExtra("office", server.URL+"/"+instance+"/v1/")
+				extra, err := EncodeProviderInstanceExtra("office", server.URL+"/"+instance+"/v1/")
 				if err != nil {
 					t.Fatal(err)
 				}

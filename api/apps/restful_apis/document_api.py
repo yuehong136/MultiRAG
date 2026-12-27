@@ -154,6 +154,8 @@ class UpdateDocumentRequest(DocumentUpdatePatch):
 
 
 class DeleteDocumentsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     ids: list[str] | None = None
     delete_all: StrictBool = False
 
@@ -666,7 +668,7 @@ async def delete_documents(
     request: DeleteDocumentsRequest,
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
-):
+) -> Response:
     """删除数据集中的文档（web 会话与 API token 统一入口）。
 
     - ``ids`` 与 ``delete_all=true`` 互斥，且必须提供其一。
@@ -681,7 +683,7 @@ async def delete_documents(
         doc_ids = request.ids or []
         if not request.delete_all and not doc_ids:
             return get_error_data_result(retmsg=f"should either provide doc ids or set delete_all(true), dataset: {dataset_id}.")
-        if doc_ids and request.delete_all:
+        if request.delete_all and "ids" in request.model_fields_set:
             return get_error_data_result(retmsg=f"should not provide both doc ids and delete_all(true), dataset: {dataset_id}.")
 
         dataset_doc_ids = {doc.id for doc in DocumentService.query(s, kb_id=dataset_id)}

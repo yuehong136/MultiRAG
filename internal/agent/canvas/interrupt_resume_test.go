@@ -396,3 +396,35 @@ func TestNativeUserFillUpKeepsOrdinaryFormOpaque(t *testing.T) {
 		t.Fatalf("ordinary form did not produce native interrupt: %v", err)
 	}
 }
+
+func TestUserFillUpInterruptRebuildsNestedFieldsAndTips(t *testing.T) {
+	params := map[string]any{
+		"enable_tips": true,
+		"tips":        "Confirm {{ Agent:question@content }} / {sys.query}",
+		"inputs":      map[string]any{"age": map[string]any{"type": "line", "options": []any{"first", "second"}}},
+	}
+	body := UserFillUpNodeBody("UserFillUp:age", params)
+	original := "literal {sys.query}" + "\\1"
+	for round, question := range []string{original, "second", "", "fourth"} {
+		state := NewCanvasState("run", "task")
+		state.SetSys("query", "1")
+		if question != "" {
+			state.SetVar("Agent:question", "content", question)
+		}
+		params["enable_tips"] = round != 3
+		out, err := body(WithState(t.Context(), state), nil)
+		raw, ok := compose.IsInterruptRerunError(err)
+		if out != nil || !ok {
+			t.Fatalf("round %d did not wait: %v, %v", round, out, err)
+		}
+		event := raw.(map[string]any)
+		if tips, exists := event["tips"]; (round == 3 && exists) || (round != 3 && tips != "Confirm "+question+" / 1") {
+			t.Fatalf("round %d tips %v", round, tips)
+		}
+		options := event["inputs"].(map[string]any)["age"].(map[string]any)["options"].([]any)
+		if options[0] != "first" {
+			t.Fatalf("previous submission leaked into round %d: %v", round, options)
+		}
+		options[0] = "changed"
+	}
+}

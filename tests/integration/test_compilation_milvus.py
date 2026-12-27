@@ -94,7 +94,10 @@ async def test_structural_dedup_uses_native_similarity_and_template_scope(compil
     with stage.activate():
 
         async def dedup(row: dict[str, Any]) -> str:
-            return await structure._struct_es_dedup_one(row, None, model, index.tenant_id, kb, 0.95)
+            stats = await structure.merge_compiled_structures([row], None, model, index.tenant_id, kb, 0.95)
+            assert stats["graphs"] == 1 and stats["duplicates_dropped"] == 0
+            assert stats["inserted"] + stats["updated"] == 1
+            return "inserted" if stats["inserted"] else "updated"
 
         assert await dedup(doc) == "inserted"
         assert await dedup({**doc, "id": "other", "compilation_template_ids": ["t2"]}) == "inserted"
@@ -102,7 +105,8 @@ async def test_structural_dedup_uses_native_similarity_and_template_scope(compil
         assert await dedup({**doc, "id": "near", "source_chunk_ids": ["c2"], "q_2_vec": [0.999, 0.001]}) == "updated"
         judge.assert_awaited_once()
         assert stage.rows["first"]["source_chunk_ids"] == ["c1", "c2"]
-        assert set(stage.rows) == {"first", "other", "far"}
+        assert {key for key, row in stage.rows.items() if row["knowledge_graph_kwd"] == "entity"} == {"first", "other", "far"}
+        assert {row["compilation_template_ids"][0] for row in stage.rows.values() if row["knowledge_graph_kwd"] == "graph"} == {"t1", "t2"}
     assert env["reader"].query(env["collection"], filter=f'kb_id == "{kb}"', output_fields=["count(*)"], consistency_level="Strong")[0]["count(*)"] == 1
 
 
@@ -159,3 +163,101 @@ def test_current_mapping_mixed_vectors_and_bm25(compiled: tuple[CompilationIndex
         env["record"]["mapped_absent"] = not reader.has_collection(name)
         env["save"]()
         assert env["record"]["mapped_absent"]
+
+
+@pytest.mark.parametrize("failure", ["cancel", "search", "staging"])
+async def test_interrupted_merge_drains_native_work_and_removes_private_keys(compiled: tuple[CompilationIndex, dict[str, Any]], monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    import asyncio
+    from threading import Event
+
+    index, env = compiled
+    kb = index.kb_id
+    doc = {
+        "id": "first",
+        "compile_kwd": "list",
+        "content_with_weight": '{"name":"one"}',
+        "compilation_template_ids": ["t"],
+        "source_chunk_ids": ["c1"],
+        "knowledge_graph_kwd": "entity",
+        "doc_id": env["doc"],
+        "q_2_vec": [1.0, 0.0],
+    }
+    stage = CompilationStore(index.tenant_id, kb, [], [doc], index=index)
+    ready, release, finished = Event(), Event(), Event()
+    rank = index.rank
+
+    def wait(*args: Any) -> Any:
+        try:
+            ready.set()
+            assert release.wait(15)
+            if failure == "search":
+                raise RuntimeError("controlled search failure")
+            return rank(*args)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(index, "rank", wait)
+    if failure == "staging":
+        monkeypatch.setattr(stage, "insert", lambda *_: ["rejected"])
+        monkeypatch.setattr(structure, "gen_json", AsyncMock(return_value={"duplicated": False}))
+    with stage.activate():
+        job = asyncio.create_task(structure.merge_compiled_structures([{**doc, "id": "next"}], None, None, index.tenant_id, kb))
+        try:
+            assert await asyncio.to_thread(ready.wait, 8)
+            if failure == "cancel":
+                job.cancel()
+                await asyncio.sleep(0)
+                assert not job.done()
+            release.set()
+            with pytest.raises(asyncio.CancelledError if failure == "cancel" else RuntimeError):
+                await job
+            assert finished.is_set() and list(stage.rows) == ["first"]
+        finally:
+            release.set()
+            await asyncio.gather(job, return_exceptions=True)
+    rows = env["reader"].query(index.collection, filter=f'kb_id == "{kb}"', output_fields=["pk"], consistency_level="Strong")
+    assert [r["pk"] for r in rows] == [env["source"]]
+
+
+def test_search_stages_vector_heads_and_reclaims_expired_snapshots(compiled: tuple[CompilationIndex, dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+    index, env = compiled
+    kb = index.kb_id
+    row = {
+        "id": "large",
+        "compile_kwd": "artifact_page",
+        "doc_id": env["doc"],
+        "content_with_weight": "page" * 44000,
+        "q_2_vec": [1.0, 0.0],
+    }
+    stage = CompilationStore(index.tenant_id, kb, [], [row, {**row, "id": "other", "doc_id": "other"}], index=index)
+    query = MatchDenseExpr("q_2_vec", [1.0, 0.0], "float", "cosine", 1)
+
+    def read() -> list[dict[str, Any]]:
+        return stage.search([], [], {"doc_id": [env["doc"]]}, [query], OrderByExpr(), 0, 1, kb, [kb])
+
+    def heads() -> list[dict[str, Any]]:
+        return list(env["reader"].query(env["collection"], filter=f'kb_id == "{kb}" && compile_kwd is not null', output_fields=["pk", "compile_payload"], consistency_level="Strong"))
+
+    cleanup = index.remove
+    removed: list[list[str]] = []
+
+    def lose_first_ack(rows: list[dict[str, Any]]) -> None:
+        cleanup(rows)
+        removed.append([part for item in rows for part in item["parts"]])
+        if len(removed) == 1:
+            raise TimeoutError("Lost acknowledgment")
+
+    monkeypatch.setattr(index, "remove", lose_first_ack)
+    with stage.activate():
+        assert read()[0]["content_with_weight"] == row["content_with_weight"]
+        (initial,) = heads()
+        assert "content_with_weight" not in initial["compile_payload"] and len(initial["compile_payload"]) < 500
+        assert read()[0]["id"] == row["id"] and heads() == [initial]
+        stage.insert([{**row, "content_with_weight": "changed"}], kb, kb)
+        assert read()[0]["content_with_weight"] == "changed"
+        (new,) = heads()
+        assert new["pk"] != initial["pk"] and removed == [[initial["pk"]]] * 2
+        assert stage.delete({"id": row["id"]}, kb, kb) == 1
+        assert read() == [] and heads() == []
+        assert removed[-1] == [new["pk"]]
+    assert not heads()

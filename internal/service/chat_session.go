@@ -97,7 +97,7 @@ func (s *ChatSessionService) ListChatSessions(userID string, dialogID string) (*
 // ChatCompletions runs direct, first-turn and continuation requests through
 // one pipeline. A nil sender selects JSON. A stream is successful only after
 // persistence and the final data:true frame.
-func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID, sessionID string, messages []map[string]any, question string, files []any, llmID string, config map[string]any, passAllHistory, legacy bool, sender func(string) error) (map[string]any, error) {
+func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID, sessionID string, messages []map[string]any, question string, files []any, llmID string, config map[string]any, passAllHistory, storeHistory, legacy bool, sender func(string) error) (map[string]any, error) {
 	if ctx == nil || !exactVectorID(userID) {
 		return nil, ErrChatSessionAccessDenied
 	}
@@ -108,7 +108,7 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 	if err != nil {
 		return nil, err
 	}
-	if sessionID != "" && chatID == "" {
+	if (sessionID != "" && chatID == "") || (!storeHistory && (!passAllHistory || sessionID != "")) {
 		return nil, ErrRetrievalArgument
 	}
 	var session *entity.ChatSession
@@ -127,7 +127,7 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 			if dialog.TenantID != userID {
 				return nil, ErrChatSessionAccessDenied
 			}
-			session, err = s.createSessionForCompletion(chatID, dialog, userID)
+			session, err = s.createSessionForCompletion(chatID, dialog, userID, storeHistory)
 			if err != nil {
 				return nil, err
 			}
@@ -223,16 +223,6 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 		}
 		return ctx.Err()
 	}
-	structureAnswer := func(frame AnswerFrame) map[string]any {
-		data := map[string]any{"answer": frame.Answer, "reference": frame.Reference, "id": messageID, "session_id": sessionID, "final": frame.Final}
-		if chatID != "" {
-			data["chat_id"] = chatID
-		}
-		if frame.Audio != nil {
-			data["audio_binary"] = frame.Audio
-		}
-		return data
-	}
 	var emit func(AnswerFrame) error
 	var state ThinkStreamState
 	var snapshot strings.Builder
@@ -244,7 +234,7 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 				deltas = append(deltas, FlushRemaining(&state)...)
 			}
 			for _, d := range deltas {
-				data := structureAnswer(frame)
+				data := sessionAnswer(frame, messageID, sessionID, chatID, nil, 0)
 				if legacy {
 					snapshot.WriteString(d.Value)
 					data["answer"] = snapshot.String()
@@ -285,13 +275,14 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 		}
 	}
 	frame.Final = true
-	result := structureAnswer(frame)
+	createdAt := time.Now().Unix()
+	result := sessionAnswer(frame, messageID, sessionID, chatID, incoming[len(incoming)-1]["content"], createdAt)
 	if frame.ReasoningContent != "" {
 		result["reasoning_content"] = frame.ReasoningContent
 	}
-	if session != nil {
+	if session != nil && storeHistory {
 		references[len(references)-1] = frame.Reference
-		if err := s.persistCompletion(ctx, userID, session, history, frame.Answer, messageID, references, newSession); err != nil {
+		if err := s.persistCompletion(ctx, userID, session, history, frame.Answer, messageID, createdAt, references, newSession); err != nil {
 			return nil, err
 		}
 	}
@@ -305,6 +296,23 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 		return nil, err
 	}
 	return nil, sendData(true)
+}
+
+// sessionAnswer never exposes the resolved system prompt, tool context or
+// attachment contents. Only the current request's text is public query data.
+func sessionAnswer(frame AnswerFrame, messageID, sessionID, chatID string, content any, createdAt int64) map[string]any {
+	data := map[string]any{"answer": frame.Answer, "reference": frame.Reference, "id": messageID, "session_id": sessionID, "final": frame.Final}
+	if chatID != "" {
+		data["chat_id"] = chatID
+	}
+	if frame.Audio != nil || frame.Final {
+		data["audio_binary"] = frame.Audio
+	}
+	if frame.Final {
+		data["prompt"] = "\n\n### Query:\n" + completionQuestion(content)
+		data["created_at"] = createdAt
+	}
+	return data
 }
 
 func (s *ChatSessionService) normalizeCompletionMessages(messages []map[string]any, question string, files []any) ([]map[string]any, string, error) {
@@ -390,8 +398,13 @@ func (s *ChatSessionService) buildDefaultCompletionDialog(tenantID string) *enti
 }
 
 // createSessionForCompletion mirrors Python _create_session_for_completion.
-func (s *ChatSessionService) createSessionForCompletion(chatID string, dialog *entity.Chat, userID string) (*entity.ChatSession, error) {
-	newID := utility.GenerateUUID()
+func (s *ChatSessionService) createSessionForCompletion(chatID string, dialog *entity.Chat, userID string, storeHistory bool) (*entity.ChatSession, error) {
+	// A comparison only needs a request-local history. Never advertise a
+	// session ID that a second request could try to resume.
+	var newID string
+	if storeHistory {
+		newID = utility.GenerateUUID()
+	}
 	name := "New session"
 
 	prologue := "Hi! I'm your assistant. What can I do for you?"
@@ -419,11 +432,11 @@ func (s *ChatSessionService) createSessionForCompletion(chatID string, dialog *e
 }
 
 // persistCompletion commits the answer and its citations together after successful generation.
-func (s *ChatSessionService) persistCompletion(ctx context.Context, actor string, session *entity.ChatSession, messages []map[string]interface{}, answer, messageID string, reference []interface{}, newSession bool) error {
+func (s *ChatSessionService) persistCompletion(ctx context.Context, actor string, session *entity.ChatSession, messages []map[string]interface{}, answer, messageID string, createdAt int64, reference []interface{}, newSession bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	stored := append(messages, map[string]any{"role": "assistant", "content": answer, "id": messageID, "created_at": time.Now().Unix()})
+	stored := append(messages, map[string]any{"role": "assistant", "content": answer, "id": messageID, "created_at": createdAt})
 	raw, err := json.Marshal(stored)
 	if err != nil {
 		return err
@@ -1041,7 +1054,7 @@ func (s *ChatSessionService) removeSessionUploadFiles(tx *gorm.DB, owner string,
 		return nil
 	}
 	store := storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage())
-	checker, ok := store.(agentUploadObjectChecker)
+	checker, ok := store.(AgentUploadObjectChecker)
 	if !ok {
 		return ErrAgentUploadCleanup
 	}

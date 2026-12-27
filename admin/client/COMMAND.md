@@ -37,6 +37,35 @@ In single-command mode both commands work without login. An unhealthy dependency
 `SHOW USERS PLAN SUMMARY;` and `SHOW USERS PLAN QUOTA 50;` require an admin login.
 The quota must be an integer from 0 through 100. The community server returns HTTP 501 for both plan queries.
 
+### Admin operation logs
+
+After an admin login, use `LIST USER 'member@example.invalid' LOGS;` for
+the last seven days. A positive integer selects a different window, as in
+`LIST USER 'member@example.invalid' LOGS 30;`. The community server records
+authentication events in application logs. It returns HTTP 501 for this
+enterprise query and the CLI exits with an error.
+
+### Admin token statistics
+
+These commands require an authenticated administrator. The community server
+returns HTTP 501 and the CLI reports an unsupported operation with a nonzero
+exit status. An unsupported report does not mean that usage was zero.
+
+```sql
+STATS USER 'member@example.invalid' FROM '2026-10-01' TO '2026-10-31' DAY;
+STATS USERS TOP 5 FROM '2026-10-01 12:00:00' TO '2026-10-31';
+STATS SUMMARY;
+```
+
+- `STATS USER` requires a quoted user name. Its optional last argument is
+  `HOUR` (default), `DAY`, or `MONTH`.
+- `STATS USERS` requests the top 10 users by default. Supply a positive
+  integer after `TOP` to request a different number.
+- All three accept optional `FROM` and `TO` clauses in that order. Use UTC
+  dates (`YYYY-MM-DD`) or timestamps (`YYYY-MM-DD HH:MM:SS`). A date-only
+  end includes the last second of the day. The default start is midnight
+  seven days ago and the default end is the current time.
+
 ### show_current_user
 
 **Description**  

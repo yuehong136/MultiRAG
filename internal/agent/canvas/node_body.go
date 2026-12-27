@@ -5,6 +5,7 @@ package canvas
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/cloudwego/eino/compose"
@@ -14,65 +15,31 @@ import (
 
 type nodeBodyFn = func(ctx context.Context, in map[string]any) (map[string]any, error)
 
-// ctxKeySetupOverrides carries the run-level setups override map into
-// BuildWorkflow so a component's `params["setups"]` can be merged with it
-// at compile time. The map is keyed by cpnID; each component only sees the
-// entry for its own id (an arbitrary string-keyed map). It mirrors the ctx
-// plumbing used for the per-run component factory
-// (componentFactoryFromContext): the override is threaded through
-// canvas.Compile → BuildWorkflow → buildNodeBody without the canvas
-// package ever importing the ingestion layer.
-type ctxKeySetupOverrides struct{}
+// ctxKeyOverrideParams carries per-component parameters from Compile to buildNodeBody.
+type ctxKeyOverrideParams struct{}
 
-// withSetupOverrides attaches a run-level setups override map to ctx. It is
-// a no-op when m is nil so callers can pass a possibly-nil run parameter
-// straight through.
-func withSetupOverrides(ctx context.Context, m map[string]any) context.Context {
+func withOverrideParams(ctx context.Context, m map[string]any) context.Context {
 	if m == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, ctxKeySetupOverrides{}, m)
+	return context.WithValue(ctx, ctxKeyOverrideParams{}, m)
 }
 
-func setupOverridesFromContext(ctx context.Context) map[string]any {
-	m, _ := ctx.Value(ctxKeySetupOverrides{}).(map[string]any)
+func overrideParamsFromContext(ctx context.Context) map[string]any {
+	m, _ := ctx.Value(ctxKeyOverrideParams{}).(map[string]any)
 	return m
 }
 
-// applySetupOverrides returns a clone of params with the per-component
-// setups override (already resolved for this cpnID by the caller) merged
-// into params["setups"]. The override wins on top-level key collisions. The
-// original params map is never mutated — the merge result is a fresh map —
-// because the params come from the shared *Canvas and a per-run override
-// must not leak into the next Run on the same Pipeline.
-func applySetupOverrides(params, cpnOverride map[string]any) map[string]any {
+// applyOverrideParams replaces whole top-level values without changing the
+// shared canvas. buildNodeBody isolates nested values before calling the factory.
+func applyOverrideParams(params, cpnOverride map[string]any) map[string]any {
 	if len(cpnOverride) == 0 {
 		return params
 	}
-	out := make(map[string]any, len(params)+1)
-	for k, v := range params {
-		out[k] = v
-	}
-	base, _ := out["setups"].(map[string]any)
-	out["setups"] = mergeSetups(base, cpnOverride)
+	out := make(map[string]any, len(params)+len(cpnOverride))
+	maps.Copy(out, params)
+	maps.Copy(out, cpnOverride)
 	return out
-}
-
-// mergeSetups merges a component-level setups map (base) with a run-level
-// override map. The maps are arbitrary string-keyed maps; when the same
-// top-level key exists in both, the override value wins (a full replacement
-// of that entry). The merge is shallow: only the top-level key-value pairs
-// are considered. (The Parser component happens to use file-type keys such
-// as "pdf"/"docx" as one example, but that is not required by this merge.)
-func mergeSetups(base, override map[string]any) map[string]any {
-	merged := make(map[string]any, len(base)+len(override))
-	for k, v := range base {
-		merged[k] = v
-	}
-	for k, ov := range override {
-		merged[k] = ov
-	}
-	return merged
 }
 
 func buildNodeBody(ctx context.Context, cpnID, name string, params map[string]any) (nodeBodyFn, error) {
@@ -80,11 +47,11 @@ func buildNodeBody(ctx context.Context, cpnID, name string, params map[string]an
 	case "parallel", "loopitem", "iterationitem", "iteration":
 		return nil, fmt.Errorf("canvas: component %q (%s): %w", cpnID, name, runtime.ErrNotImplemented)
 	}
-	if overrides := setupOverridesFromContext(ctx); len(overrides) > 0 {
+	if overrides := overrideParamsFromContext(ctx); len(overrides) > 0 {
 		// overrides is keyed by cpnID; a component only sees its own
 		// entry. Components absent from the map are left untouched.
 		if cpnOverride, ok := overrides[cpnID].(map[string]any); ok && len(cpnOverride) > 0 {
-			params = applySetupOverrides(params, cpnOverride)
+			params = applyOverrideParams(params, cpnOverride)
 		}
 	}
 	if isLegacyNoOp(name) {
@@ -100,7 +67,9 @@ func buildNodeBody(ctx context.Context, cpnID, name string, params map[string]an
 	if factory == nil {
 		return nil, fmt.Errorf("canvas: no component factory registered for %q (%s)", cpnID, name)
 	}
-	comp, err := factory(name, params)
+	// A factory may normalize nested values, even on a failed compile. Keep
+	// the saved canvas and caller-owned overrides reusable across runs.
+	comp, err := factory(name, runtime.CloneComponentParams(params))
 	if err != nil {
 		return nil, fmt.Errorf("canvas: component %q (%s): factory: %w", cpnID, name, err)
 	}
@@ -131,6 +100,13 @@ func realComponentBody(cpnID, componentClass string, comp runtime.Component) nod
 			out, invokeErr = comp.Invoke(callCtx, in)
 			if invokeErr != nil {
 				return invokeErr
+			}
+			// ExeSQL and Email expose tool errors as node outputs for single-step inspection.
+			// A workflow must still fail before any downstream work runs.
+			if componentClass == "ExeSQL" || componentClass == "Email" {
+				if msg, _ := out["_ERROR"].(string); msg != "" {
+					return fmt.Errorf("%s: %s", componentClass, msg)
+				}
 			}
 			return callCtx.Err()
 		})

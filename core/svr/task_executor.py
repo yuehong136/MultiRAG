@@ -63,7 +63,7 @@ from common.metadata_utils import build_metadata_config, turn2jsonschema, update
 from common.misc_utils import thread_pool_exec
 from common.signal_utils import start_tracemalloc_and_snapshot, stop_tracemalloc
 from common.string_utils import split_and_sanitize_terms, truncate_utf8_bytes
-from common.token_utils import num_tokens_from_string, truncate
+from common.token_utils import embedding_token_count, num_tokens_from_string, truncate
 from common.versions import get_multirag_version
 from core.app import audio, book, email, laws, manual, naive, one, paper, picture, presentation, qa, resume, table, tag
 from core.graphrag.utils import chat_limiter, get_llm_cache, get_tags_from_cache, set_llm_cache, set_tags_to_cache
@@ -721,6 +721,8 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
         if binary is None:
             raise FileNotFoundError("Source file not found: storage returned no content.")
         logging.info("From minio({}) {}/{}".format(timer() - st, task["location"], task["name"]))
+    except TaskCanceledException:
+        raise
     except FileNotFoundError:
         progress_callback(-1, "Source file not found: storage returned no content. Please upload the file again.")
         logging.warning("Source file missing for document %s", task["doc_id"])
@@ -743,6 +745,7 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
         # writable while storing previews and indexing the resulting chunks.
         progress_callback(prog=min(prog, 0.7) if prog is not None else None, msg=msg)
 
+    discovery: dict[str, Any] = {}
     try:
         async with chunk_limiter:
             cks = await thread_pool_exec(
@@ -757,6 +760,7 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
                 parser_config=merge_table_parser_config_from_kb(task),
                 tenant_id=task["tenant_id"],
                 table_metadata_carrier=task["parser_id"].lower() == "table",
+                **({"table_discovery": discovery} if task["parser_id"].lower() == "table" else {}),
             )
         logging.info("Chunking({}) {}/{}".format(timer() - st, task["location"], task["name"]))
     except TaskCanceledException:
@@ -768,6 +772,7 @@ async def build_chunks(task: dict[str, Any], progress_callback: Callable[..., An
 
     if task["parser_id"].lower() == "table":
         task["table_metadata"] = collect_table_metadata(cks)
+        task["table_discovery"] = discovery
     outline = cks[0].pop("__outline__", None) if cks else None
     for ck in cks[1:]:
         ck.pop("__outline__", None)
@@ -1357,7 +1362,8 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
     from api.db.services.canvas_service import UserCanvasService
     from api.db.services.document_task_service import base_task_digest
     from api.utils.document_parser_mode import document_pipeline_digest, resolve_pipeline_id
-    from core.flow.pipeline import Pipeline
+    from core.flow.pipeline import Pipeline, document_pipeline_dsl, pipeline_table_metadata
+    from core.flow.tokenizer.tokenizer import Tokenizer, finalize_index_terms
 
     task_start_ts = timer()
     dataflow_id = task["dataflow_id"]
@@ -1385,6 +1391,7 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
                 raise LookupError("Document pipeline binding changed.")
             if binding.digest and base_task_digest(binding.digest) != document_pipeline_digest(dataflow_id, dsl, binding.parser_config, binding.name):
                 raise LookupError("Document pipeline definition changed.")
+            dsl = document_pipeline_dsl(dsl, binding.parser_config, task.get("tenant_llm_id") or task.get("llm_id"))
     else:
         pipeline_log = PipelineOperationLogService.get_by_id(db, dataflow_id)
         if not pipeline_log or (pipeline_log.tenant_id, pipeline_log.kb_id, pipeline_log.document_id) != (task["tenant_id"], task_dataset_id, doc_id):
@@ -1404,12 +1411,20 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
     log_dsl = json.dumps(definition, ensure_ascii=False)
     selected, payload = _pipeline_payload(output)
     chunks, embedding_token_consumption = _normalize_pipeline_output_chunks(output)
+    try:
+        embedding_token_consumption = embedding_token_count(embedding_token_consumption)
+    except ValueError:
+        set_progress(db, task_id, prog=-1, msg="Invalid embedding token consumption.")
+        await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
+        return
 
     if not chunks:
         # Empty parser results are valid. A failed component returns {} and
         # must not be promoted to success by a final progress update.
         empty_result = payload == [] if selected in ("chunks", "json") else bool(selected) and payload == ""
         if empty_result:
+            if pipeline_table_metadata(definition, task.get("name") or "", []) is not None:
+                await finish_status_write(asyncio.to_thread(write_task_table_metadata, db.get_bind(), task_id, doc_id, task_dataset_id, {}))
             await _compile_document(db, task)
             set_progress(db, task_id, prog=1, msg="Dataflow finished with zero chunks.")
         else:
@@ -1425,7 +1440,7 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
                 raise ValueError("Invalid pipeline chunk")
             if "text" not in chunk and isinstance(chunk.get("content_with_weight"), str):
                 chunk["text"] = chunk["content_with_weight"]
-            if not isinstance(chunk.get("text"), str):
+            if not isinstance(chunk.get("text"), str) or not chunk["text"].strip():
                 raise ValueError("Missing pipeline text")
             fields = [key for key in chunk if re.fullmatch(r"q_[0-9]+_vec", key)]
             if len(fields) > 1:
@@ -1462,10 +1477,14 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
             delta = 0.20 / (len(texts) // settings.EMBEDDING_BATCH_SIZE + 1)
             prog = 0.8
             for i in range(0, len(texts), settings.EMBEDDING_BATCH_SIZE):
+                batch = texts[i : i + settings.EMBEDDING_BATCH_SIZE]
                 async with embed_limiter:
-                    vts, c = await thread_pool_exec(batch_encode, texts[i : i + settings.EMBEDDING_BATCH_SIZE])
+                    vts, c = await thread_pool_exec(batch_encode, batch)
+                vts = np.asarray(vts)
+                if vts.ndim != 2 or len(vts) != len(batch) or not vts.size or not np.isfinite(vts).all():
+                    raise ValueError("Invalid pipeline embedding batch")
                 vects_batches.append(vts)
-                embedding_token_consumption += c
+                embedding_token_consumption = embedding_token_count(c, embedding_token_consumption)
                 prog += delta
                 if i % (len(texts) // settings.EMBEDDING_BATCH_SIZE / 100 + 1) == 1:
                     set_progress(db, task_id, prog=prog, msg=f"{i + 1} / {len(texts) // settings.EMBEDDING_BATCH_SIZE}")
@@ -1489,6 +1508,9 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
         await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
         return
 
+    table_metadata = pipeline_table_metadata(definition, task["name"], chunks)
+    path = getattr(pipeline, "path", [])
+    tokenizer_ran = bool(path) and isinstance(pipeline.get_component_obj(path[-1]), Tokenizer)
     metadata = {}
     for ck in chunks:
         ck["doc_id"] = doc_id
@@ -1496,28 +1518,14 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
         ck["docnm_kwd"] = task["name"]
         ck["create_time"] = str(datetime.now()).replace("T", " ")[:19]
         ck["create_timestamp_flt"] = datetime.now().timestamp()
-        if not ck.get("id"):
+        row_key = ck.pop(TABLE_ROW_KEY, None)
+        if table_metadata is not None and row_key is not None:
+            # Equal text can carry different metadata or occur on two sheets.
+            identity = f"\x00table:{row_key}\x00{ck['text']}{doc_id}"
+            ck["id"] = xxhash.xxh64(identity.encode("utf-8")).hexdigest()
+        elif not ck.get("id"):
             ck["id"] = xxhash.xxh64((ck["text"] + str(ck["doc_id"])).encode("utf-8")).hexdigest()
-        if "questions" in ck:
-            if "question_tks" not in ck:
-                ck["question_kwd"] = ck["questions"].split("\n")
-                ck["question_tks"] = rag_tokenizer.for_language(task.get("language")).tokenize(str(ck["questions"]))
-            del ck["questions"]
-        if "keywords" in ck:
-            if "important_tks" not in ck:
-                ck["important_kwd"] = split_and_sanitize_terms(
-                    ck["keywords"],
-                    split_pattern=r"[,，;；、\n\r|]+",
-                    max_term_bytes=256,
-                    max_terms=4096,
-                )
-                ck["important_tks"] = rag_tokenizer.for_language(task.get("language")).tokenize(" ".join(ck["important_kwd"]))
-            del ck["keywords"]
-        if "summary" in ck:
-            if "content_ltks" not in ck:
-                ck["content_ltks"] = rag_tokenizer.for_language(task.get("language")).tokenize(str(ck["summary"]))
-                ck["content_sm_ltks"] = rag_tokenizer.for_language(task.get("language")).fine_grained_tokenize(ck["content_ltks"])
-            del ck["summary"]
+        finalize_index_terms(ck, tokenizer_ran=tokenizer_ran, language=task.get("language"))
         if "metadata" in ck:
             metadata = update_metadata_to(metadata, ck["metadata"])
             del ck["metadata"]
@@ -1548,6 +1556,10 @@ async def run_dataflow(db: Session, task: dict[str, Any], *, encoder: _PipelineE
     if not e:
         await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, doc_id, task_dataset_id, dataflow_id, log_dsl))
         return
+
+    if table_metadata is not None:
+        contribution = {key: values for key, values in table_metadata.items() if key not in metadata and key not in built_in}
+        await finish_status_write(asyncio.to_thread(write_task_table_metadata, db.get_bind(), task_id, doc_id, task_dataset_id, contribution))
 
     time_cost = timer() - start_ts
     task_time_cost = timer() - task_start_ts
@@ -2861,6 +2873,8 @@ async def run_analyze_v2_task(
 
                 logging.info(f"Extracted {field_name}: {metadata[field_name]}")
 
+            except TaskCanceledException:
+                raise
             except Exception as e:
                 logging.exception(f"Failed to extract {field_name}: {e}")
                 metadata[field_name] = None
@@ -2900,6 +2914,8 @@ async def run_analyze_v2_task(
 
         return result
 
+    except TaskCanceledException:
+        raise
     except Exception as e:
         logging.exception(f"analyze_v2 task {task_id} failed: {e}")
         if callback:
@@ -2986,6 +3002,8 @@ async def insert_chunks(
         converted_batch = [convert_data_types(m, schema) for m in mother_batch]
         try:
             await finish_status_write(asyncio.create_task(asyncio.to_thread(insert_source_chunks, db.get_bind(), converted_batch, collection_name, task_dataset_id, task_id)))
+        except TaskCanceledException:
+            raise
         except Exception:
             logging.exception("Insert mother chunks failed")
             progress_callback(-1, msg="Source chunk insertion failed.")
@@ -3018,6 +3036,8 @@ async def insert_chunks(
             await finish_status_write(asyncio.create_task(asyncio.to_thread(insert_source_chunks, db.get_bind(), converted_batch, collection_name, task_dataset_id, task_id)))
             successful_inserts.append({"insert_count": len(converted_batch)})
 
+        except TaskCanceledException:
+            raise
         except Exception:
             # 如果出现异常，记录失败并进行删除回滚
             failed_inserts.extend(chunk_batch)
@@ -3113,7 +3133,7 @@ async def _compile_document(
         if compile_structure:
             from core.svr.knowledge_compilation import run_compilation
 
-            await run_compilation(db, task, "structure", pipeline_templates=pipeline_templates, shard_ready=True)
+            await run_compilation(db, task, "structure", pipeline_templates=pipeline_templates, shard_ready=True, progress=lambda msg: set_progress(db, task["id"], msg=msg))
 
     with claim_finalizer(db, task):
         outcomes = await asyncio.gather(compile_templates(), summarize(), return_exceptions=True)
@@ -3223,6 +3243,8 @@ async def do_handle_task(db: Session, task: Any) -> None:
 
             # 执行分析任务
             await run_analyze_v2_task(task, chat_model, embedding_model, vector_size, db, callback=progress_callback_sse)
+        except TaskCanceledException:
+            raise
         except Exception as e:
             logging.exception(f"analyze_v2 task {task_id} failed: {e}")
             progress_callback_sse(prog=-1, msg=f"任务失败: {e!s}")
@@ -3269,13 +3291,21 @@ async def do_handle_task(db: Session, task: Any) -> None:
         return
 
     if task_type not in {"raptor", "graphrag", "mindmap"} and not task_type.startswith("dataflow"):
+        from api.utils.document_parser_mode import media_parser
+
+        # Keep the saved builtin and its settings intact. The Python worker
+        # dispatches media to a dedicated reader only for this execution.
+        if reader := media_parser(task.get("type") or "", task.get("name") or ""):
+            task["parser_id"] = reader
         task["llm_id"] = doc_task_llm_id
         start_ts = timer()
         chunks = await build_chunks(task, progress_callback, db)
         logging.info(f"Build document {task_document_name}: {timer() - start_ts:.2f}s")
         if not chunks:
             if task["parser_id"].lower() == "table":
-                await finish_status_write(asyncio.to_thread(write_task_table_metadata, db.get_bind(), task_id, task_doc_id, task_dataset_id, task.get("table_metadata", {})))
+                await finish_status_write(
+                    asyncio.to_thread(write_task_table_metadata, db.get_bind(), task_id, task_doc_id, task_dataset_id, task.get("table_metadata", {}), discovery=task.get("table_discovery"))
+                )
             await _compile_document(db, task)
             progress_callback(1.0, msg=f"No chunk built from {task_document_name}")
             return
@@ -3286,6 +3316,8 @@ async def do_handle_task(db: Session, task: Any) -> None:
         embedding_model = LLMBundle(db, task_tenant_id, embd_model_config, lang=task_language)
         vts, _ = embedding_model.encode(["ok"])
         vector_size = len(vts[0])
+    except TaskCanceledException:
+        raise
     except Exception as e:
         error_message = f"Fail to bind embedding model: {e!s}"
         progress_callback(-1, msg=error_message)
@@ -3402,7 +3434,7 @@ async def do_handle_task(db: Session, task: Any) -> None:
         progress_message = f"Embedding chunks ({timer() - start_ts:.2f}s)"
         logging.info(progress_message)
         progress_callback(msg=progress_message)
-        needs_toc = task["parser_id"].lower() == "naive" and task["parser_config"].get("toc_extraction", False)
+        needs_toc = task["parser_id"].lower() in {"naive", "general"} and task["parser_config"].get("toc_extraction", False)
 
     if task_type == "raptor":
         collection_name = search.index_name_one(task_tenant_id, kb_name)
@@ -3441,7 +3473,9 @@ async def do_handle_task(db: Session, task: Any) -> None:
             return
 
         if task["parser_id"].lower() == "table":
-            await finish_status_write(asyncio.to_thread(write_task_table_metadata, db.get_bind(), task_id, task_doc_id, task_dataset_id, task.get("table_metadata", {})))
+            await finish_status_write(
+                asyncio.to_thread(write_task_table_metadata, db.get_bind(), task_id, task_doc_id, task_dataset_id, task.get("table_metadata", {}), discovery=task.get("table_discovery"))
+            )
 
         logging.info(f"Indexing doc({task_document_name}), page({task_from_page}-{task_to_page}), chunks({len(chunks)}), elapsed: {timer() - start_ts:.2f}")
 

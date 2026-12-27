@@ -6,17 +6,20 @@ import json
 import os
 import subprocess
 import threading
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
+from sqlalchemy import delete, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from api.apps.services import connector_oauth_service as oauth
-from api.db.db_models import get_db
+from api.db.db_models import Connector, get_db
 from common.constants import RetCode
 from common.data_source.config import DocumentSource
 from common.data_source.google_util.auth import get_google_oauth_creds
@@ -244,3 +247,85 @@ def test_box_oauth_http_replay_and_owner(oauth_api: dict[str, Any], prefix: str,
     assert sorted(item["retcode"] for item in results) == sorted([RetCode.RUNNING, RetCode.SUCCESS])
     assert next(item["data"] for item in results if item["retcode"] == 0) == {"credentials": client | {"access_token": "scratch-access", "refresh_token": "scratch-refresh"}}
     assert not cache.exists(state_key, result_key)
+
+
+@pytest.mark.parametrize("source", ["gmail", "google_drive"])
+def test_google_connector_private_settings(oauth_api: dict[str, Any], source: str) -> None:
+    from api import apps
+
+    env = oauth_api
+    url = f"{env['base']}/api/v1/connectors"
+    headers = {"Authorization": f"Bearer {env['jwt']}"}
+    other = apps.manager.create_access_token(data={"sub": env["owners"][1]})
+
+    def credentials(suffix: str) -> dict[str, str]:
+        return {"google_primary_admin": "private-admin@example.test", "google_tokens": "private-" + suffix, "authentication_method": "uploaded"}
+
+    def public(result: requests.Response, configured: bool = True) -> dict[str, Any]:
+        assert result.status_code == 200 and result.json()["retcode"] == 0
+        if "private-" in result.text:
+            pytest.fail("connector response contained credentials")
+        data: dict[str, Any] = result.json()["data"]
+        assert "credentials" not in data["config"] and data["credentials_configured"] is configured
+        return data
+
+    config = {"sync_deleted_files": False, "credentials": credentials("first")}
+    created = requests.post(url, headers=headers, json={"name": "Google", "source": source, "config": config}, timeout=10)
+    identifier = created.json()["data"]["id"]
+    detail = f"{url}/{identifier}"
+
+    def stored() -> dict[str, Any]:
+        with Session(env["engine"]) as db:
+            row = db.get(Connector, identifier)
+            assert row is not None and row.source == source and row.tenant_id == env["owners"][0]
+            return dict(row.config)
+
+    def patch(config: dict[str, Any]) -> requests.Response:
+        return requests.patch(detail, headers=headers, json={"config": config}, timeout=12)
+
+    try:
+        assert public(created)["config"] == {"sync_deleted_files": False}
+        assert public(requests.get(detail, headers=headers, timeout=10))["id"] == identifier
+        assert public(requests.get(f"{env['base']}/v1/connector/{identifier}", headers=headers, timeout=10))["id"] == identifier
+        listing = requests.get(url, headers=headers, timeout=10)
+        assert listing.json()["retcode"] == 0 and "private-" not in listing.text
+        assert any(row["id"] == identifier and "config" not in row for row in listing.json()["data"])
+        for method in ("GET", "PATCH"):
+            denied = requests.request(method, detail, headers={"Authorization": f"Bearer {other}"}, json={"config": {"credentials": {}}}, timeout=10)
+            assert denied.json()["retcode"] != 0 and "private-" not in denied.text
+        assert stored() == config
+
+        # A worker refreshes tokens before the pending PATCH obtains its row lock.
+        rotated = credentials("rotated")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with Session(env["engine"]) as db, db.begin():
+                row = db.get(Connector, identifier, with_for_update=True)
+                assert row is not None
+                row.config = {**config, "credentials": rotated}
+                db.flush()
+                pending = pool.submit(patch, {"sync_deleted_files": True})
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    with env["engine"].connect() as reader:
+                        if reader.scalar(
+                            text("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE '%t_ai_connectors%FOR UPDATE%')")
+                        ):
+                            break
+                    time.sleep(0.01)
+                else:
+                    pytest.fail("connector PATCH did not wait for rotation")
+            assert public(pending.result(timeout=12))["config"] == {"sync_deleted_files": True}
+        assert stored() == {"sync_deleted_files": True, "credentials": rotated}
+        replaced = {"credentials": credentials("replaced")}
+        public(patch(replaced))
+        assert stored() == replaced
+        for empty in ({}, {"google_tokens": "  "}, {"google_primary_admin": "private-admin"}):
+            public(patch({"credentials": empty}), False)
+            public(patch({"sync_deleted_files": False}), False)
+            assert stored() == {"sync_deleted_files": False, "credentials": empty}
+        public(patch({"credentials": {"google_service_account_key": "private-account"}}))
+        assert stored()["credentials"] == {"google_service_account_key": "private-account"}
+    finally:
+        with Session(env["engine"]) as db:
+            db.execute(delete(Connector).where(Connector.id == identifier))
+            db.commit()

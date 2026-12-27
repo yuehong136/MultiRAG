@@ -30,6 +30,10 @@ class UserListFilter:
     limit: int | None = None
 
 
+class ExternalPasswordResetError(ValueError):
+    """Only accounts with local authentication may set a password."""
+
+
 class UserService(CommonService):
     model = User
 
@@ -191,9 +195,9 @@ class UserService(CommonService):
     def update_user_password(cls, db: Session, user_id: str, new_password: str) -> None:
         """更新用户密码"""
         try:
-            account_kind = db.scalar(select(cls.model.account_kind).where(cls.model.id == user_id))
+            account_kind = db.scalar(select(cls.model.account_kind).where(cls.model.id == user_id).with_for_update())
             if account_kind == UserAccountKind.EXTERNAL.value:
-                raise ValueError("External-only users cannot reset a local password")
+                raise ExternalPasswordResetError("External-only users cannot reset a local password")
             current_ts = current_timestamp()
             current_date = datetime_format(datetime.now())
             stmt = (

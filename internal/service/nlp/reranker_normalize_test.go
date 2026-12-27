@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"multirag/internal/entity/models"
+
+	"multirag/internal/common"
 )
 
 func TestNormalizeRerankScoresContract(t *testing.T) {
@@ -58,7 +60,7 @@ type capturedReranker struct {
 	cancel context.CancelFunc
 }
 
-func (d *capturedReranker) Rerank(_ *string, _ string, texts []string, _ *models.APIConfig, _ *models.RerankConfig) (*models.RerankResponse, error) {
+func (d *capturedReranker) Rerank(_ *string, _ string, texts []string, _ *models.APIConfig, _ *models.RerankConfig, _ *common.ModelUsage) (*models.RerankResponse, error) {
 	d.texts = append([]string(nil), texts...)
 	if d.cancel != nil {
 		d.cancel()

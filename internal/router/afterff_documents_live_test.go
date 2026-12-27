@@ -1,6 +1,8 @@
 package router_test
 
 import (
+	docsvc "multirag/internal/service/document"
+
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -25,6 +27,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
+	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/handler"
 	"multirag/internal/router"
@@ -61,7 +64,17 @@ func (s *afterFFAbsentDocumentIndex) MetadataStoreExists(ctx context.Context, te
 	return false, nil
 }
 
-// TestAfterFFDocumentsJWTHTTPAndSQL exercises the actual registered DELETE route
+func (s *afterFFAbsentDocumentIndex) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(req.IndexNames) != 1 || req.IndexNames[0] != service.BuildMetadataIndexName(s.tenant) || len(req.KbIDs) != 1 || req.KbIDs[0] != s.dataset {
+		return nil, errors.New("unexpected document metadata search scope")
+	}
+	return &types.SearchResult{}, nil
+}
+
+// TestAfterFFDocumentsJWTHTTPAndSQL exercises the registered GET and DELETE routes
 // with signed users, PostgreSQL, and independently observed Redis lease state.
 // Source-less documents keep this test focused on route and authority contracts;
 // storage and worker failure paths have their own lifecycle tests.
@@ -74,9 +87,9 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 		}
 		t.Skip("requires owned afterff G config")
 	}
-	address := "127.0.0.1:43853"
+	address := "127.0.0.1:0"
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {
@@ -91,8 +104,13 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 		t.Fatal("fixture runtime signing variables unavailable")
 	}
 	cfg := server.GetConfig()
-	if cfg.Database.Host != "127.0.0.1" || cfg.Database.Port != 5432 || cfg.Database.Database != "multirag_batch_g_afterff_20261028" || cfg.Database.Schema != "usr_ai" {
-		t.Fatal("exact owned PostgreSQL target required")
+	// Bind the fixture to this run's disposable services before opening either connection.
+	runID := os.Getenv("MULTIRAG_RUN_ID")
+	if _, err := uuid.Parse(runID); err != nil || len(runID) != 32 ||
+		cfg.Database.Host != "127.0.0.1" || cfg.Database.Port <= 1024 || cfg.Database.Port == 5432 ||
+		cfg.Database.Database != "multirag_batch_g_afterff_"+runID || cfg.Database.Schema != "usr_ai" ||
+		cfg.Redis.Host != "127.0.0.1" || cfg.Redis.Port <= 1024 || cfg.Redis.Port == 6379 || cfg.Redis.DB != 1 {
+		t.Fatal("run-specific PostgreSQL and Redis fixtures required")
 	}
 	journal.Event("reserve-schema-before-SQL", map[string]any{"database": cfg.Database.Database, "schema": cfg.Database.Schema, "host": cfg.Database.Host, "port": cfg.Database.Port})
 	if err := dao.InitDB(true); err != nil {
@@ -128,13 +146,9 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 		t.Fatal("independent Redis unavailable")
 	}
 
-	suffix := os.Getenv("MULTIRAG_RUN_ID")
-	if len(suffix) < 12 {
-		suffix = strings.ReplaceAll(uuid.NewString(), "-", "")
-	}
-	suffix = suffix[:12]
+	suffix := runID[:12]
 	owner, other, member, inactive := "gfd-own-"+suffix, "gfd-oth-"+suffix, "gfd-mem-"+suffix, "gfd-off-"+suffix
-	kb, otherKB := "gfd-kb-"+suffix, "gfd-okb-"+suffix
+	kb, otherKB := runID, "gfd-okb-"+suffix
 	a, b, foreign := "gfd-a-"+suffix, "gfd-b-"+suffix, "gfd-x-"+suffix
 	leaseKey := "graphrag:writer:" + owner + ":" + kb
 	journal.Event("reserve-Redis-key", map[string]any{"address": redisAddress, "db": cfg.Redis.DB, "key": leaseKey})
@@ -273,10 +287,10 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 	local.SetAdminStatus(0, "owned afterff document fixture")
 	t.Cleanup(func() { local.SetAdminStatus(oldAdmin.Status, oldAdmin.Reason) })
 	index := &afterFFAbsentDocumentIndex{tenant: owner, dataset: kb}
-	documents := service.NewDocumentService(index)
-	documents.SetDocumentDeleteService(service.NewDocumentDeleteService(dao.DB, redisClient, index, nil, server.EngineElasticsearch))
+	documents := docsvc.NewDocumentService(index)
+	documents.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(dao.DB, redisClient, index, nil, server.EngineElasticsearch))
 	app := gin.New()
-	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(documents), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
+	router.NewRouter(handler.NewAuthHandler(), nil, nil, handler.NewDocumentHandler(documents), nil, handler.NewSystemHandler(service.NewSystemService()), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil).Setup(app)
 	found := false
 	for _, route := range app.Routes() {
 		if route.Method == http.MethodDelete && route.Path == "/api/v1/documents/:id" {
@@ -294,6 +308,8 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal("exact document fixture listener unavailable")
 	}
+	address = listener.Addr().String()
+	journal.Event("listener-bound", map[string]any{"address": address})
 	live := &httptest.Server{Listener: listener, Config: &http.Server{Handler: app}}
 	live.Start()
 	t.Cleanup(func() {
@@ -318,9 +334,43 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 		}
 		tokens[id] = token
 	}
+	t.Run("list chunk method before deletion", func(t *testing.T) {
+		before := snapshot()
+		req, err := http.NewRequest(http.MethodGet, live.URL+"/api/v1/datasets/"+kb+"/documents?id="+a, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tokens[owner])
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var result struct {
+			Code *common.ErrorCode `json:"code"`
+			Data struct {
+				Docs []map[string]any `json:"docs"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil || resp.StatusCode != http.StatusOK || result.Code == nil {
+			t.Fatalf("invalid document list envelope: http=%d err=%v", resp.StatusCode, err)
+		}
+		if *result.Code != common.CodeSuccess || len(result.Data.Docs) != 1 {
+			t.Fatalf("document list failed: code=%v docs=%d", *result.Code, len(result.Data.Docs))
+		}
+		var parserID string
+		if err := read.QueryRow("SELECT parser_id FROM t_ai_documents WHERE id=$1 AND kb_id=$2", a, kb).Scan(&parserID); err != nil {
+			t.Fatal(err)
+		}
+		doc := result.Data.Docs[0]
+		if doc["id"] != a || doc["chunk_method"] != parserID || doc["parser_id"] != parserID || snapshot() != before {
+			t.Fatal("document list did not reflect the stored parser or modified data")
+		}
+	})
 	type responseEnvelope struct {
-		Code *common.ErrorCode `json:"code"`
-		Data *struct {
+		Message string            `json:"message"`
+		Code    *common.ErrorCode `json:"code"`
+		Data    *struct {
 			Deleted int `json:"deleted"`
 		} `json:"data"`
 	}
@@ -359,31 +409,36 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 		}
 		assertNoLease()
 	}
-	denied := func(actor, body string, want common.ErrorCode) {
+	denied := func(actor, body string, want common.ErrorCode) string {
 		t.Helper()
 		before := snapshot()
 		status, result := request(actor, body)
 		if status != http.StatusOK || *result.Code != want || snapshot() != before {
-			t.Fatal("rejected document selection changed SQL or returned the wrong business code")
+			t.Fatalf("rejected selection %q returned status=%d code=%d, want %d, SQL unchanged=%t", body, status, *result.Code, want, snapshot() == before)
 		}
 		assertNoLease()
+		return result.Message
 	}
 	for _, actor := range []string{other, member} {
 		denied(actor, `{"ids":["`+a+`"]}`, common.CodeForbidden)
-		denied(actor, `{"ids":[]}`, common.CodeForbidden)
+		denied(actor, `{"delete_all":true}`, common.CodeForbidden)
 	}
-	for _, body := range []string{"", `{}`, `null`, `[]`, `{"ids":null}`, `{"ids":true}`, `{"ids":[true]}`, `{"ids":"wrong"}`, `{"ids":[""]}`, `{"ids":[" "]}`, `{"delete_all":false}`, `{"delete_all":null}`, `{"delete_all":"true"}`, `{"ids":[],"delete_all":true}`, `{"ids":["` + a + `"],"delete_all":true}`} {
+	for _, body := range []string{"", `null`, `[]`, `{"ids":null}`, `{"ids":true}`, `{"ids":[true]}`, `{"ids":"wrong"}`, `{"ids":[""]}`, `{"ids":[" "]}`, `{"delete_all":null}`, `{"delete_all":"true"}`, `{"doc_ids":[],"delete_all":true}`, `{"ids":null,"delete_all":true}`, `{"delete_all":false,"delete_all":true}`} {
 		denied(owner, body, common.CodeBadRequest)
+	}
+	for _, body := range []string{`{}`, `{"ids":[]}`, `{"delete_all":false}`, `{"ids":[],"delete_all":false}`} {
+		if got := denied(owner, body, common.CodeDataError); got != "should either provide doc ids or set delete_all(true)" {
+			t.Fatalf("unexpected missing selection message: %q", got)
+		}
+	}
+	for _, body := range []string{`{"ids":[],"delete_all":true}`, `{"ids":["` + a + `"],"delete_all":true}`} {
+		if got := denied(owner, body, common.CodeDataError); got != "should not provide both ids and delete_all" {
+			t.Fatalf("unexpected conflicting selection message: %q", got)
+		}
 	}
 	denied(owner, `{"ids":["unknown-`+suffix+`"]}`, common.CodeForbidden)
 	denied(owner, `{"ids":["`+a+`","`+foreign+`"]}`, common.CodeForbidden)
-	before := snapshot()
-	status, result := request(owner, `{"ids":[]}`)
-	if status != http.StatusOK || *result.Code != common.CodeSuccess || result.Data == nil || result.Data.Deleted != 0 || snapshot() != before {
-		t.Fatal("explicit empty ids broadened deletion or skipped authorization")
-	}
-	assertNoLease()
-	status, result = request(owner, `{"ids":["`+a+`","`+a+`"]}`)
+	status, result := request(owner, `{"ids":["`+a+`","`+a+`"]}`)
 	if status != http.StatusOK || *result.Code != common.CodeSuccess || result.Data == nil || result.Data.Deleted != 1 {
 		t.Fatal("duplicate document ids were not deleted once")
 	}
@@ -415,11 +470,11 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 	if err := read.QueryRow("SELECT doc_num FROM t_ai_knowledgebases WHERE id=$1", otherKB).Scan(&docNum); err != nil || docNum != 1 {
 		t.Fatal("foreign dataset count changed")
 	}
-	before = snapshot()
+	before := snapshot()
 	status, result = request(owner, `{"delete_all":true}`)
 	if status != http.StatusOK || *result.Code != common.CodeSuccess || result.Data == nil || result.Data.Deleted != 0 || snapshot() != before {
 		t.Fatal("empty delete_all was not a deterministic no-op")
 	}
 	assertNoLease()
-	journal.Event("document-route-contract-readback", map[string]any{"dataset_id": kb, "deleted_ids": []string{a, b}, "foreign_document": foreign, "foreign_dataset": otherKB, "explicit_empty": 0, "duplicate_selection_deleted": 1, "delete_all_deleted": 1, "foreign_preserved": true, "lease_key": leaseKey, "lease_absent": true, "external_store_absence_controlled": true})
+	journal.Event("document-route-contract-readback", map[string]any{"dataset_id": kb, "deleted_ids": []string{a, b}, "foreign_document": foreign, "foreign_dataset": otherKB, "explicit_empty_rejected": true, "duplicate_selection_deleted": 1, "delete_all_deleted": 1, "foreign_preserved": true, "lease_key": leaseKey, "lease_absent": true, "external_store_absence_controlled": true})
 }

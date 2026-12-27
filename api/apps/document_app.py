@@ -1,7 +1,6 @@
 import json
 import logging
 import pathlib
-import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -40,7 +39,7 @@ from api.utils.document_upload import UploadDocumentsManifest, UploadManifestVal
 from api.utils.file_utils import filename_type, thumbnail
 from api.utils.web_utils import html2pdf, is_valid_url
 from common import settings
-from common.constants import VALID_TASK_STATUS, ParserType, RetCode
+from common.constants import VALID_TASK_STATUS, RetCode
 from common.metadata_utils import convert_conditions, meta_filter, turn2jsonschema
 from common.misc_utils import get_uuid, thread_pool_exec
 from core.nlp import rag_tokenizer, search
@@ -215,10 +214,6 @@ class DocumentFilter(BaseModel):
 
 class ChangeAuthRequest(BaseModel):
     doc_id: str = Field(..., description="文档ID")
-
-
-class RemoveRequest(BaseModel):
-    doc_id: list[str] = Field(..., description="文档ID列表")
 
 
 class RenameRequest(BaseModel):
@@ -723,12 +718,6 @@ def web_crawl(request_body: WebCrawlRequest, db: Session = Depends(get_db), user
             "thumbnail": thumbnail(filename, blob),
             "suffix": Path(filename).suffix.lstrip("."),
         }
-        if doc["type"] == FileType.VISUAL:
-            doc["parser_id"] = ParserType.PICTURE.value
-        if re.search(r"\.(ppt|pptx|pages)$", filename):
-            doc["parser_id"] = ParserType.PRESENTATION.value
-        if re.search(r"\.(eml)$", filename):
-            doc["parser_id"] = ParserType.EMAIL.value
         DocumentService.insert(db, doc)
         FileService.add_file_from_kb(db, doc, kb_folder["id"], kb.tenant_id, actor_id=user.id)
     except Exception as e:
@@ -1651,32 +1640,6 @@ def change_auth(
         return construct_json_result(data=True)
     except Exception as e:
         return construct_json_result(code=RetCode.ARGUMENT_ERROR, message=str(e))
-
-
-# ---------------------------------------------------------------------------
-# [Deprecated] 文档删除已收编到 DELETE /api/v1/datasets/{dataset_id}/documents，
-# 该 RESTful 端点是 web 会话与 API token 的统一入口。本路由仅为前端等既有消费方
-# 保留，待其全部迁移后移除。
-# ---------------------------------------------------------------------------
-@router.post("/rm", summary="[Deprecated] 删除文档（请改用 DELETE /api/v1/datasets/{dataset_id}/documents）", response_description="成功删除文档", deprecated=True)
-def rm(request_body: RemoveRequest, db: Session = Depends(get_db), user: Any = Depends(manager)) -> Response:
-    """兼容 Web 删除：接受非 UUID 文档 ID，重复项只处理一次。
-
-    全批文档必须存在，且用户有权访问各文档所属的有效 dataset，才调用删除服务。
-    此入口无 dataset 参数，允许跨有权限的 dataset 删除；需要固定 dataset 范围时
-    使用 REST 入口。预检失败返回 retcode=109；后续跨存储清理不保证原子性。
-    """
-    doc_ids = list(dict.fromkeys(request_body.doc_id))
-
-    for doc_id in doc_ids:
-        if not DocumentService.accessible4deletion(db, doc_id, user.id):
-            return get_json_result(data=False, retmsg="No authorization.", retcode=RetCode.AUTHENTICATION_ERROR)
-    errors = FileService.delete_docs(db, doc_ids, user.id)
-
-    if errors:
-        return construct_json_result(data=False, message=errors, code=RetCode.SERVER_ERROR)
-
-    return construct_json_result(data=True)
 
 
 @router.post("/rename", summary="[Deprecated] 重命名文档", response_description="成功重命名文档", deprecated=True)

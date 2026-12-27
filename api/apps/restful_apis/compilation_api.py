@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -15,12 +14,15 @@ from sqlalchemy.orm import load_only
 from api.apps.restful_apis.file_commit_api import CommitRoute, success
 from api.db.db_models import CompilationRow as Row
 from api.db.db_models import Document, Knowledgebase, Task, get_async_db
-from api.db.services.compilation_service import dataset, document_mark, page_payload, page_version
+from api.db.services.compilation_service import can_write_dataset, dataset, document_mark, page_payload, page_version
+from api.db.services.compilation_template_group_service import saved_template_names
+from api.db.services.compiled_skill_service import delete_skills
 from api.db.services.file_commit_service import CommitError
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
 from api.utils.api_utils import async_current_tenant_id
 from common.constants import TaskStatus
 from common.misc_utils import thread_pool_exec
+from core.advanced_rag.knowlege_compile.wiki import WIKI_PAGE_COMPILE_KWD
 from core.utils.compilation_index import CompilationIndex
 
 router = APIRouter(prefix="/datasets/{dataset_id}", route_class=CommitRoute)
@@ -87,7 +89,7 @@ async def navigation(db: DB, kb: Read) -> Data:
 
 @router.get("/any_artifact")
 async def has_artifact(db: DB, kb: Read) -> Data:
-    return success({"has": bool(await db.scalar(select(Row.id).where(*_scope(kb), Row.kind == "artifact_page").limit(1)))})
+    return success({"has": bool(await db.scalar(select(Row.id).where(*_scope(kb), Row.kind == WIKI_PAGE_COMPILE_KWD).limit(1)))})
 
 
 async def _skill_root(kb: Knowledgebase, db: DB) -> Data | None:
@@ -111,11 +113,33 @@ async def _live_skills(kb: Knowledgebase, user: User, db: DB, root: Data) -> boo
     return current.keys() == ids and (not marks or marks == current)
 
 
+async def _skill_content(db: DB, kb: Knowledgebase, user: User, root: Data, manifest: Data) -> Data | None:
+    try:
+        row = (await _read(kb, [manifest]))[0]
+    except KeyError as error:
+        # A concurrent edit may have retired the selected immutable parts
+        # between reading their SQL manifest and loading the body.
+        if root != await _skill_root(kb, db):
+            return None
+        raise CommitError(503, "Compiled skill data unavailable") from error
+    return row if await _live_skills(kb, user, db, root) else None
+
+
 @router.get("/any_skill")
 async def has_skill(db: DB, kb: Read, user: User, response: Response) -> Data:
     response.headers["Cache-Control"] = "private, no-store"
     root = await _skill_root(kb, db)
     return success({"has": bool(root and await _live_skills(kb, user, db, root))})
+
+
+@router.delete("/skills")
+async def clear_skills(db: DB, kb: Write) -> Data:
+    return success({"deleted": await delete_skills(db, kb, None)})
+
+
+@router.delete("/skills/{skill_kwd:path}")
+async def delete_skill_page(db: DB, kb: Write, skill_kwd: str) -> Data:
+    return success({"deleted": await delete_skills(db, kb, skill_kwd)})
 
 
 @router.get("/skills")
@@ -124,10 +148,10 @@ async def skills(db: DB, kb: Read, user: User, response: Response) -> Data:
     root = await _skill_root(kb, db)
     if not root:
         return success(None)
-    row = (await _read(kb, [root]))[0]
-    if not await _live_skills(kb, user, db, root):
+    row = await _skill_content(db, kb, user, root, root)
+    if not row:
         return success(None)
-    return success({**{k: row[k] for k in ("id", "kb_id", "doc_id", "compile_kwd")}, "skill_with_weight": json.loads(row["skill_with_weight"])})
+    return success({**{k: row[k] for k in ("id", "kb_id", "doc_id", "compile_kwd")}, "skill_with_weight": json.loads(row["skill_with_weight"]), "can_delete": await can_write_dataset(db, kb.id, user)})
 
 
 @router.get("/skills/{skill_kwd:path}")
@@ -137,24 +161,50 @@ async def skill(db: DB, kb: Read, skill_kwd: str, user: User, response: Response
     found = await db.scalar(select(Row.payload).where(*_scope(kb), Row.domain == "skill", Row.kind == "skill", Row.payload["skill_kwd"].astext == skill_kwd))
     if not root or not found:
         return success(None)
-    row = (await _read(kb, [found]))[0]
-    if not await _live_skills(kb, user, db, root):
+    row = await _skill_content(db, kb, user, root, found)
+    if not row:
         return success(None)
     return success({k: row[k] for k in ("id", "kb_id", "doc_id", "compile_kwd", "skill_kwd", "depth_int", "children_kwd", "source_doc_ids", "md_with_weight")})
 
 
 @router.get("/artifacts_topics")
 async def list_wiki_topics(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int = Query(200, ge=1, le=1000)) -> Data:
-    query = select(Row.payload).where(*_scope(kb), Row.kind == "artifact_page_topic")
-    total = await db.scalar(select(func.count()).select_from(query.subquery()))
-    query = query.order_by(Row.payload["topic_kwd"].astext, Row.id).offset((page - 1) * page_size).limit(page_size)
-    rows = await _read(kb, list(await db.scalars(query)))
-    return success({"total": total, "items": [{"topic": r["topic_kwd"], "title": r["title_kwd"], "slug": r["slug_kwd"]} for r in rows]})
+    # Only published article manifests contribute. A landing page can name a
+    # folder, but it does not prove the folder contains any articles.
+    scope = (*_scope(kb), Row.domain == "artifact", Row.kind == WIKI_PAGE_COMPILE_KWD)
+    topic = Row.payload["topic_kwd"].astext
+    page_type = Row.payload["page_type_kwd"].astext
+    counts = (
+        select(topic.label("topic"), func.count().label("page_count"))
+        .where(*scope, page_type.in_(("concept", "entity")), func.jsonb_typeof(Row.payload["topic_kwd"]) == "string", func.btrim(topic) != "")
+        .group_by(topic)
+        .subquery()
+    )
+    total = await db.scalar(select(func.count()).select_from(counts))
+    if not total:
+        return success({"total": 0, "items": []})
+    landing = (
+        select(topic.label("topic"), Row.payload["title_kwd"].astext.label("title"), Row.payload["slug_kwd"].astext.label("slug"))
+        .where(*scope, page_type == "topic")
+        .distinct(topic)
+        .order_by(topic, Row.id)
+        .subquery()
+    )
+    title = func.coalesce(func.nullif(landing.c.title, ""), counts.c.topic)
+    slug = func.coalesce(func.nullif(landing.c.slug, ""), counts.c.topic)
+    query = (
+        select(counts.c.topic, title.label("title"), slug.label("slug"), counts.c.page_count)
+        .outerjoin(landing, landing.c.topic == counts.c.topic)
+        .order_by(counts.c.page_count.desc(), func.lower(title), counts.c.topic)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    return success({"total": total, "items": [dict(row) for row in (await db.execute(query)).mappings()]})
 
 
 @router.get("/artifacts")
 async def artifacts(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int = Query(200, ge=1, le=1000), page_type: str | None = None, topic: str | None = None) -> Data:
-    query = select(Row.payload).where(*_scope(kb), Row.kind == "artifact_page")
+    query = select(Row.payload).where(*_scope(kb), Row.kind == WIKI_PAGE_COMPILE_KWD)
     if page_type and page_type.strip():
         query = query.where(Row.payload["page_type_kwd"].astext == page_type.strip())
     if topic and topic.strip():
@@ -166,7 +216,7 @@ async def artifacts(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int
 
 @router.get("/artifacts/graph")
 async def artifact_graph(db: DB, kb: Read, node: str = "") -> Data:
-    query = select(Row.payload).where(*_scope(kb), Row.kind == "artifact_page")
+    query = select(Row.payload).where(*_scope(kb), Row.kind == WIKI_PAGE_COMPILE_KWD)
     if node:
         seed = await db.scalar(query.where(Row.payload["slug_kwd"].astext == node))
         if not seed:
@@ -216,7 +266,7 @@ async def clear_artifacts(db: DB, kb: Write) -> Data:
 
 async def _page(db: DB, kb: Knowledgebase, page_type: str, slug: str) -> Row:
     full = slug if slug.startswith(page_type + "/") else f"{page_type}/{slug}"
-    row = await db.scalar(select(Row).where(*_scope(kb), Row.kind == "artifact_page", Row.payload["page_type_kwd"].astext == page_type, Row.payload["slug_kwd"].astext.in_([full, slug])))
+    row = await db.scalar(select(Row).where(*_scope(kb), Row.kind == WIKI_PAGE_COMPILE_KWD, Row.payload["page_type_kwd"].astext == page_type, Row.payload["slug_kwd"].astext.in_([full, slug])))
     if not row:
         raise CommitError(404, "Artifact not found")
     return row
@@ -247,7 +297,6 @@ async def edit_artifact(db: DB, kb: Write, user: User, page_type: str, slug: str
     old = page["content_with_weight"]
     rendered, links = _wiki_transform_links(body.content_md, kb.id)
     if old != rendered:
-        links = list(dict.fromkeys([*links, *re.findall(r"\]\(artifact/" + re.escape(kb.id) + r"/([^)]+)\)", rendered)]))
         page = {
             **{k: v for k, v in page.items() if not k.endswith("_vec")},
             "content_with_weight": rendered,
@@ -296,14 +345,19 @@ async def structure(db: DB, kb: Read, document_id: str) -> Data:
     if document_id != GRAPH_RAPTOR_FAKE_DOC_ID:
         await _document(db, kb, document_id)
         match = or_(match, and_(Row.domain == "structure", Row.payload["knowledge_graph_kwd"].astext == "graph"))
-    rows = await db.scalars(select(Row.payload).where(*_scope(kb), Row.doc_id == document_id, match).order_by(Row.domain == "raptor", Row.payload["template_order"].as_integer(), Row.id))
+    query = select(Row.payload).where(*_scope(kb), Row.doc_id == document_id, match).order_by(Row.domain == "raptor", Row.payload["template_order"].as_integer(), Row.id)
+    structures = await _read(kb, list(await db.scalars(query)))
+    template_ids = {row["compilation_template_ids"][0] for row in structures if row["compile_kwd"] != "raptor_graph"}
+    names = await saved_template_names(db, kb.tenant_id, template_ids)
     templates = []
-    for row in await _read(kb, list(rows)):
+    for row in structures:
         graph = json.loads(row["content_with_weight"])
         if row["compile_kwd"] == "raptor_graph":
-            templates.append({"template_id": "raptor", "template_name": "RAPTOR Summary", "kind": "raptor", **graph})
+            templates.append({**graph, "template_id": "raptor", "template_name": "RAPTOR Summary", "kind": "raptor"})
         else:
-            templates.append({"template_id": row["compilation_template_ids"][0], "template_name": row["template_name"], "kind": row["compilation_template_kind_kwd"], **graph})
+            key = row["compilation_template_ids"][0]
+            label = names.get(key) or row.get("template_name") or key
+            templates.append({**graph, "template_id": key, "template_name": label, "kind": row["compilation_template_kind_kwd"]})
     return success({"templates": templates})
 
 

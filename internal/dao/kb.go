@@ -18,12 +18,25 @@ package dao
 
 import (
 	"context"
-	"gorm.io/gorm"
-	"multirag/internal/entity"
-	"path"
-	"strconv"
+	"errors"
 	"strings"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
+	"gorm.io/gorm"
+
+	"multirag/internal/entity"
 )
+
+// IsDuplicateKeyErr handles both translated GORM errors and untranslated
+// driver errors returned by callers that open their own database sessions.
+func IsDuplicateKeyErr(err error) bool {
+	var pg *pgconn.PgError
+	var my *mysql.MySQLError
+	return errors.Is(err, gorm.ErrDuplicatedKey) ||
+		(errors.As(err, &pg) && pg.Code == "23505") ||
+		(errors.As(err, &my) && my.Number == 1062)
+}
 
 // KnowledgebaseDAO knowledge base data access object
 type KnowledgebaseDAO struct{}
@@ -101,7 +114,7 @@ func (dao *KnowledgebaseDAO) GetExistingIDs(ctx context.Context, ids []string) (
 // GetByName retrieves a knowledge base by name and tenant ID
 func (dao *KnowledgebaseDAO) GetByName(name, tenantID string) (*entity.Knowledgebase, error) {
 	var kb entity.Knowledgebase
-	err := DB.Where("name = ? AND tenant_id = ? AND status = ?", name, tenantID, string(entity.StatusValid)).First(&kb).Error
+	err := DB.Where("LOWER(name) = LOWER(?) AND tenant_id = ? AND status = ?", name, tenantID, string(entity.StatusValid)).First(&kb).Error
 	if err != nil {
 		return nil, err
 	}
@@ -165,20 +178,26 @@ func (dao *KnowledgebaseDAO) Count(filters map[string]interface{}) (int64, error
 
 // GetByTenantIDs retrieves knowledge bases by tenant IDs with pagination
 // This matches the Python get_by_tenant_ids method
-func (dao *KnowledgebaseDAO) GetByTenantIDs(tenantIDs []string, userID string, pageNumber, itemsPerPage int, orderby string, desc bool, keywords, parserID string) ([]*entity.KnowledgebaseListItem, int64, error) {
+func (dao *KnowledgebaseDAO) GetByTenantIDs(ctx context.Context, tenantIDs []string, userID string, pageNumber, itemsPerPage int, orderby string, desc bool, id, name, keywords, parserID string) ([]*entity.KnowledgebaseListItem, int64, error) {
 	var kbs []*entity.KnowledgebaseListItem
 	var total int64
 
-	query := DB.Model(&entity.Knowledgebase{}).
+	query := DB.WithContext(ctx).Model(&entity.Knowledgebase{}).
 		Select(`t_ai_knowledgebases.id, t_ai_knowledgebases.avatar, t_ai_knowledgebases.name,
 			t_ai_knowledgebases.language, t_ai_knowledgebases.description, t_ai_knowledgebases.tenant_id,
 			t_ai_knowledgebases.permission, t_ai_knowledgebases.doc_num, t_ai_knowledgebases.token_num,
 			t_ai_knowledgebases.chunk_num, t_ai_knowledgebases.parser_id, t_ai_knowledgebases.embd_id,
 			t_ai_users.nickname, t_ai_users.avatar as tenant_avatar, t_ai_knowledgebases.update_time`).
 		Joins("LEFT JOIN t_ai_users ON t_ai_knowledgebases.tenant_id = t_ai_users.id").
-		Where("((t_ai_knowledgebases.tenant_id IN ? AND t_ai_knowledgebases.permission = ?) OR t_ai_knowledgebases.tenant_id = ?) AND t_ai_knowledgebases.status = ?",
-			tenantIDs, string(entity.TenantPermissionTeam), userID, string(entity.StatusValid))
+		Where("t_ai_knowledgebases.id IN (?)", readableKnowledgebases(ctx, userID).Select("id")).
+		Where("t_ai_knowledgebases.tenant_id IN ? OR t_ai_knowledgebases.tenant_id = ?", tenantIDs, userID)
 
+	if id != "" {
+		query = query.Where("t_ai_knowledgebases.id = ?", id)
+	}
+	if name != "" {
+		query = query.Where("t_ai_knowledgebases.name = ?", name)
+	}
 	if keywords != "" {
 		query = query.Where("LOWER(t_ai_knowledgebases.name) LIKE ?", "%"+strings.ToLower(keywords)+"%")
 	}
@@ -188,9 +207,9 @@ func (dao *KnowledgebaseDAO) GetByTenantIDs(tenantIDs []string, userID string, p
 	}
 
 	if desc {
-		query = query.Order("t_ai_knowledgebases." + orderby + " DESC")
+		query = query.Order("t_ai_knowledgebases." + orderby + " DESC, t_ai_knowledgebases.id DESC")
 	} else {
-		query = query.Order("t_ai_knowledgebases." + orderby + " ASC")
+		query = query.Order("t_ai_knowledgebases." + orderby + " ASC, t_ai_knowledgebases.id ASC")
 	}
 
 	if err := query.Count(&total).Error; err != nil {
@@ -239,6 +258,8 @@ func (dao *KnowledgebaseDAO) GetDetail(kbID string) (*entity.KnowledgebaseDetail
 			t_ai_knowledgebases.graphrag_task_id, t_ai_knowledgebases.graphrag_task_finish_at,
 			t_ai_knowledgebases.raptor_task_id, t_ai_knowledgebases.raptor_task_finish_at,
 			t_ai_knowledgebases.mindmap_task_id, t_ai_knowledgebases.mindmap_task_finish_at,
+			t_ai_knowledgebases.artifact_task_id, t_ai_knowledgebases.artifact_task_finish_at,
+			t_ai_knowledgebases.skill_task_id, t_ai_knowledgebases.skill_task_finish_at,
 			t_ai_knowledgebases.create_time, t_ai_knowledgebases.update_time`).
 		Joins("LEFT JOIN t_ai_user_canvases ON t_ai_knowledgebases.pipeline_id = t_ai_user_canvases.id").
 		Where("t_ai_knowledgebases.id = ? AND t_ai_knowledgebases.status = ?", kbID, string(entity.StatusValid)).
@@ -270,54 +291,6 @@ func (dao *KnowledgebaseDAO) Accessible4Deletion(kbID, userID string) bool {
 		return false
 	}
 	return count > 0
-}
-
-// DuplicateName generates a unique name by appending parentheses if name already exists
-// This matches the Python duplicate_name function behavior
-func (dao *KnowledgebaseDAO) DuplicateName(name, tenantID string) string {
-	const maxRetries = 1000
-
-	currentName := name
-	for retries := 0; retries < maxRetries; retries++ {
-		var count int64
-		err := DB.Model(&entity.Knowledgebase{}).
-			Where("LOWER(name) = ? AND tenant_id = ? AND status = ?", strings.ToLower(currentName), tenantID, string(entity.StatusValid)).
-			Count(&count).Error
-		if err != nil || count == 0 {
-			return currentName
-		}
-
-		suffix := path.Ext(currentName)
-		stem := strings.TrimSuffix(currentName, suffix)
-		mainPart, counter := splitNameCounter(stem)
-		nextCounter := 1
-		if counter > 0 {
-			nextCounter = counter + 1
-		}
-
-		currentName = mainPart + "(" + strconv.Itoa(nextCounter) + ")" + suffix
-	}
-
-	return currentName
-}
-
-func splitNameCounter(name string) (string, int) {
-	if !strings.HasSuffix(name, ")") {
-		return name, 0
-	}
-
-	leftBracketIndex := strings.LastIndex(name, "(")
-	if leftBracketIndex < 0 || leftBracketIndex >= len(name)-1 {
-		return name, 0
-	}
-
-	counterValue := name[leftBracketIndex+1 : len(name)-1]
-	counter, err := strconv.Atoi(counterValue)
-	if err != nil {
-		return name, 0
-	}
-
-	return strings.TrimRight(name[:leftBracketIndex], " "), counter
 }
 
 // AtomicIncreaseDocNumByID atomically increments the document count

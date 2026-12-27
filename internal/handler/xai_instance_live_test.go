@@ -24,7 +24,7 @@ func TestXAIInstanceLiveHTTPAndSQL(t *testing.T) {
 		t.Skip("requires owned provider scratch database")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}); err != nil {
+	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.FromConfigFile(config); err != nil {
@@ -42,6 +42,9 @@ func TestXAIInstanceLiveHTTPAndSQL(t *testing.T) {
 	}
 	defer pool.Close()
 	active := "1"
+	if err := dao.DB.Create(&entity.Tenant{ID: "xai-tenant", Status: &active}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := dao.DB.Create(&entity.UserTenant{ID: "xai-owner", UserID: "xai-owner", TenantID: "xai-tenant", Role: "owner", InvitedBy: "xai-owner", Status: &active}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -84,12 +87,12 @@ func TestXAIInstanceLiveHTTPAndSQL(t *testing.T) {
 		if _, err := svc.CheckProviderConnection("xAI", instance, "xai-owner"); err != nil {
 			t.Fatal(err)
 		}
-		response, code, err := svc.ChatToModelWithMessages("xAI", instance, "grok-test", "xai-owner", []models.Message{{Role: "user", Content: "question"}}, nil, nil)
+		response, code, err := svc.ChatToModelWithMessages("xAI", instance, "grok-test", "xai-owner", []models.Message{{Role: "user", Content: "question"}}, nil, nil, nil)
 		if err != nil || code != common.CodeSuccess || *response.Answer != fmt.Sprintf("answer-%d", i) {
 			t.Fatal(response, err)
 		}
 		var frames []string
-		code, err = svc.ChatToModelStreamWithSender("xAI", instance, "grok-test", "xai-owner", []models.Message{{Role: "user", Content: "q"}}, nil, nil, func(c, r *string) error {
+		code, err = svc.ChatToModelStreamWithSender("xAI", instance, "grok-test", "xai-owner", []models.Message{{Role: "user", Content: "q"}}, nil, nil, nil, func(c, r *string) error {
 			if c != nil {
 				frames = append(frames, *c)
 			}

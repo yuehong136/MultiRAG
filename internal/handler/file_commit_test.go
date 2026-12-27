@@ -1,9 +1,11 @@
 package handler
 
 import (
+	filesvc "multirag/internal/service/file"
+
 	"github.com/gin-gonic/gin"
 	"multirag/internal/entity"
-	"multirag/internal/service"
+
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -20,7 +22,7 @@ func TestFileCommitRoutesAndStrictPayload(t *testing.T) {
 			c.Set("user", &entity.User{ID: "owner"})
 		}
 	})
-	RegisterFileCommitRoutes(g, NewFileCommitHandler(service.NewFileCommitService()))
+	RegisterFileCommitRoutes(g, NewFileCommitHandler(filesvc.NewFileCommitService()))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/folders/f/commits", nil))
 	if !strings.Contains(w.Body.String(), "User not found") {
@@ -44,19 +46,19 @@ func TestFileCommitFullStateDiffAndTree(t *testing.T) {
 		next[k] = v
 	}
 	next["added"] = entity.SnapshotEntry{Name: "b", ParentID: "root", Type: "file", Hash: "b", Size: 1, Status: "1"}
-	diff := service.DiffSnapshotStates(old, next)
+	diff := filesvc.DiffSnapshotStates(old, next)
 	if len(diff) != 1 || diff[0].FileID != "added" || diff[0].Operation != "add" {
 		t.Fatalf("false deletion in diff: %+v", diff)
 	}
 	e := next["folder"]
 	e.Name = "new"
 	next["folder"] = e
-	tree, err := service.SnapshotTree(old, "root")
+	tree, err := filesvc.SnapshotTree(old, "root")
 	if err != nil || tree["name"] != "root" {
 		t.Fatal(tree, err)
 	}
 	delete(next, "folder")
-	if _, err := service.SnapshotTree(next, "root"); err == nil {
+	if _, err := filesvc.SnapshotTree(next, "root"); err == nil {
 		t.Fatal("accepted broken ancestry")
 	}
 }

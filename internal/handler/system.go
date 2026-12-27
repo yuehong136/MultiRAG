@@ -96,6 +96,11 @@ func (h *SystemHandler) GetConfigs(c *gin.Context) {
 	common.SuccessWithData(c, config, "success")
 }
 
+// Language identifies the runtime that supplies the parser catalog.
+func (h *SystemHandler) Language(c *gin.Context) {
+	common.SuccessWithData(c, map[string]string{"language": "go"}, "success")
+}
+
 // GetVersion get MultiRAG version
 // @Summary Get MultiRAG Version
 // @Description Get the current version of the application

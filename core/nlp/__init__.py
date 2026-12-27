@@ -917,35 +917,34 @@ def add_positions(d, poss):
     d["top_int"] = top_int
 
 
-def remove_contents_table(sections, eng=False):
+def remove_contents_table(sections: list[Any], eng: bool = False) -> None:
+    def text(index: int) -> str:
+        section = sections[index]
+        return (section if isinstance(section, str) else section[0]).strip()
+
     i = 0
     while i < len(sections):
-
-        def get(i):
-            nonlocal sections
-            return (sections[i] if isinstance(sections[i], str) else sections[i][0]).strip()
-
-        if not re.match(r"(contents|目录|目次|table of contents|致谢|acknowledge)$", re.sub(r"( | |\u3000)+", "", get(i).split("@@")[0], flags=re.IGNORECASE)):
+        title = re.sub(r"[ \u3000]+", "", text(i).split("@@")[0]).lower()
+        if title not in {"contents", "目录", "目次", "tableofcontents", "致谢", "acknowledge"}:
             i += 1
             continue
-        sections.pop(i)
-        if i >= len(sections):
+        start = i
+        i += 1
+        while i < len(sections) and not text(i):
+            i += 1
+        if i == len(sections):
+            del sections[start:]
             break
-        prefix = get(i)[:3] if not eng else " ".join(get(i).split()[:2])
-        while not prefix:
-            sections.pop(i)
-            if i >= len(sections):
-                break
-            prefix = get(i)[:3] if not eng else " ".join(get(i).split()[:2])
-        sections.pop(i)
-        if i >= len(sections) or not prefix:
-            break
+        first = text(i)
+        prefix = " ".join(first.split()[:2]) if eng else first[:3]
+        i += 1
+        # The title is literal document text, including brackets and other punctuation.
         for j in range(i, min(i + 128, len(sections))):
-            if not re.match(prefix, get(j)):
-                continue
-            for _ in range(i, j):
-                sections.pop(i)
-            break
+            if text(j).startswith(prefix):
+                i = j
+                break
+        del sections[start:i]
+        i = start
 
 
 def make_colon_as_title(sections):
