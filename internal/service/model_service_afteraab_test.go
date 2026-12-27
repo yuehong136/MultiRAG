@@ -217,7 +217,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 	if err != nil || modernBound.APIConfig.Context != t.Context() || modernBound.ModelName == nil || *modernBound.ModelName != modernName || modernBound.APIConfig.APIKey == nil || *modernBound.APIConfig.APIKey != "private-key-owner" {
 		t.Fatal("modern SQL binding lost request context or tenant credentials")
 	}
-	storedModern, err := dao.NewTenantModelDAO().GetModelByProviderIDAndInstanceIDAndModelNameWithContext(t.Context(), "m-provider-owner", "m-instance-owner", modernName)
+	storedModern, err := dao.NewTenantModelDAO().GetModelByProviderIDAndInstanceIDAndModelName(t.Context(), dao.DB, "m-provider-owner", "m-instance-owner", modernName)
 	if err != nil || storedModern.ID != "m-model-owner" {
 		t.Fatal("context DAO did not preserve provider and instance scope")
 	}
@@ -451,7 +451,7 @@ func TestAfteraabModelBindingsSQLHTTP(t *testing.T) {
 		return err
 	})
 	deny("canceled context DAO", func() error {
-		_, err := dao.NewTenantModelDAO().GetModelByProviderIDAndInstanceIDAndModelNameWithContext(ctx, "m-provider-owner", "m-instance-owner", modernName)
+		_, err := dao.NewTenantModelDAO().GetModelByProviderIDAndInstanceIDAndModelName(ctx, dao.DB, "m-provider-owner", "m-instance-owner", modernName)
 		if !errors.Is(err, context.Canceled) {
 			return nil
 		}

@@ -261,7 +261,7 @@ func (s *UserService) GetUserByBotToken(ctx context.Context, authorization, dial
 	default:
 		return nil, common.CodeUnauthorized, denied
 	}
-	if _, err := dao.NewTenantDAO().GetByIDWithContext(ctx, row.TenantID); err != nil {
+	if _, err := dao.NewTenantDAO().GetByID(ctx, dao.DB, row.TenantID); err != nil {
 		return nil, common.CodeUnauthorized, denied
 	}
 	if dialogID == "" && agentID == "" {

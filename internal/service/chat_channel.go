@@ -141,7 +141,7 @@ func (s *ChatChannelService) accessible(ctx context.Context, userID, channelID s
 	if channel.TenantID == userID {
 		return channel, true, nil
 	}
-	if _, err := s.tenantDAO.GetByIDWithContext(ctx, channel.TenantID); err != nil {
+	if _, err := s.tenantDAO.GetByID(ctx, dao.DB, channel.TenantID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, false, nil
 		}

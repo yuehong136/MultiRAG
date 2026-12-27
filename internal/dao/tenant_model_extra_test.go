@@ -94,7 +94,7 @@ func TestTenantModelExtraScratchPostgres(t *testing.T) {
 		}
 	})
 	modelDAO, instanceDAO := NewTenantModelDAO(), NewTenantModelInstanceDAO()
-	legacy, err := modelDAO.GetByID("legacy")
+	legacy, err := modelDAO.GetByID(t.Context(), DB, "legacy")
 	if err != nil || legacy.Extra != "{}" || legacy.ModelName != "existing" || legacy.Status != "disabled" || legacy.ModelType != int(entity.ModelTypeChat) {
 		t.Fatalf("legacy row was not preserved: model=%+v, error=%v", legacy, err)
 	}
@@ -143,35 +143,35 @@ func TestTenantModelExtraScratchPostgres(t *testing.T) {
 				var got any
 				if test.table == "tenant_model" {
 					model := &entity.TenantModel{ID: id, ModelName: id, ProviderID: "provider", InstanceID: id, ModelType: int(entity.ModelTypeChat), Extra: extra}
-					if err := modelDAO.Create(model); err != nil {
+					if err := modelDAO.Create(t.Context(), DB, model); err != nil {
 						t.Fatal(err)
 					}
-					got, err = modelDAO.GetByID(id)
+					got, err = modelDAO.GetByID(t.Context(), DB, id)
 					if err != nil {
 						t.Fatal(err)
 					}
-					byName, err := modelDAO.GetModelByProviderIDAndInstanceIDAndModelName("provider", id, id)
+					byName, err := modelDAO.GetModelByProviderIDAndInstanceIDAndModelName(t.Context(), DB, "provider", id, id)
 					if err != nil || byName.Extra != want {
 						t.Fatalf("model name lookup: model=%+v, error=%v", byName, err)
 					}
-					models, err := modelDAO.GetModelsByInstanceID(id)
+					models, err := modelDAO.GetModelsByInstanceID(t.Context(), DB, id)
 					if err != nil || len(models) != 1 || models[0].Extra != want {
 						t.Fatalf("model list: models=%+v, error=%v", models, err)
 					}
 				} else {
 					instance := &entity.TenantModelInstance{ID: id, InstanceName: id, ProviderID: id, APIKey: "fixture-" + id, Extra: extra}
-					if err := instanceDAO.Create(instance); err != nil {
+					if err := instanceDAO.Create(t.Context(), DB, instance); err != nil {
 						t.Fatal(err)
 					}
-					got, err = instanceDAO.GetByID(id)
+					got, err = instanceDAO.GetByID(t.Context(), DB, id)
 					if err != nil {
 						t.Fatal(err)
 					}
-					byName, err := instanceDAO.GetByProviderSelector(id, id)
+					byName, err := instanceDAO.GetByProviderSelector(t.Context(), DB, id, id)
 					if err != nil || byName.Extra != want {
 						t.Fatalf("instance name lookup: instance=%+v, error=%v", byName, err)
 					}
-					instances, err := instanceDAO.GetAllInstancesByProviderID(id)
+					instances, err := instanceDAO.GetAllInstancesByProviderID(t.Context(), DB, id)
 					if err != nil || len(instances) != 1 || instances[0].Extra != want {
 						t.Fatalf("instance list: instances=%+v, error=%v", instances, err)
 					}

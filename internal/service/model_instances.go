@@ -178,11 +178,6 @@ func (m *ModelProviderService) AddCustomModel(request *ModelRequest, userID stri
 	return code, err
 }
 
-func (m *ModelProviderService) instanceModelDefinition(provider *models.Provider, providerID, instanceID, name string) (*models.Model, error) {
-	model, _, err := m.instanceModelDefinitionWithContext(context.Background(), provider, providerID, instanceID, name)
-	return model, err
-}
-
 func (m *ModelProviderService) catalogModelDefinition(provider *models.Provider, name string) (*models.Model, error) {
 	model, err := m.providerManager.GetModelByName(provider.Name, name)
 	if err != nil {
@@ -197,8 +192,8 @@ func (m *ModelProviderService) catalogModelDefinition(provider *models.Provider,
 	return model, nil
 }
 
-func (m *ModelProviderService) instanceModelDefinitionWithContext(ctx context.Context, provider *models.Provider, providerID, instanceID, name string) (*models.Model, string, error) {
-	stored, err := m.modelDAO.GetModelByProviderIDAndInstanceIDAndModelNameWithContext(ctx, providerID, instanceID, name)
+func (m *ModelProviderService) instanceModelDefinition(ctx context.Context, db *gorm.DB, provider *models.Provider, providerID, instanceID, name string) (*models.Model, string, error) {
+	stored, err := m.modelDAO.GetModelByProviderIDAndInstanceIDAndModelName(ctx, db, providerID, instanceID, name)
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, "", err

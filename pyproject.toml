@@ -291,6 +291,8 @@ constraint-dependencies = [
     # Keep the parser and sanitizer used by readability-lxml above their fixed floors.
     "lxml>=6.1.1",
     "lxml-html-clean>=0.4.5",
+    # Keep transitive tokenizer dependencies above the NLTK 3.10 security floor.
+    "nltk>=3.10.0",
     # CVE-2026-30922: pyasn1 < 0.6.3 ASN.1 解码无界递归 DoS（CVSS 7.5）；
     # 依赖图内无任何 <0.6.3 上界的冲突方，constraint 即可钳住（曾误放 override，
     # 那会抹掉 pyasn1-modules 的 <0.7.0 上界，未来 0.7 破坏版会静默越界）

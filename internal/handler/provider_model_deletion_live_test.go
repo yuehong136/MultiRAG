@@ -64,7 +64,7 @@ func exerciseModelDeletion(t *testing.T, svc *service.ModelProviderService, db *
 	if _, err := svc.GetEmbeddingModel(t.Context(), "owner-tenant", "multi@local-0@vllm"); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := svc.ListInstanceModels("vllm", "local-0", "owner")
+	rows, err := svc.ListInstanceModels(t.Context(), "vllm", "local-0", "owner")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func exerciseCatalogDeletionRace(t *testing.T, svc *service.ModelProviderService
 	if _, code, err := svc.AlterModel("Gemini", "catalog", "gemini-2.5-flash", "owner", "", map[string]any{"status": "inactive"}); code != common.CodeSuccess || err != nil {
 		t.Fatalf("catalog disable %d %v", code, err)
 	}
-	if code, err := svc.DropInstanceModels("Gemini", "catalog", "owner", nil, []string{"gemini-2.5-flash"}); code != common.CodeBadRequest || err == nil {
+	if code, err := svc.DropInstanceModels(t.Context(), "Gemini", "catalog", "owner", nil, []string{"gemini-2.5-flash"}); code != common.CodeBadRequest || err == nil {
 		t.Fatalf("catalog marker deletion %d %v", code, err)
 	}
 	if _, err := svc.GetChatModel(t.Context(), "owner-tenant", "gemini-2.5-flash@catalog@Gemini"); err == nil {

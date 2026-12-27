@@ -284,7 +284,7 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 		t.Fatal("foreign/inactive numeric fixture creation failed")
 	}
 	foreignSelector, inactiveSelector := foreignName+"@OpenAI", inactiveName+"@OpenAI"
-	if row, err := service.NewTenantLLMService().GetAPIKey(ownerID, foreignSelector); err == nil || row != nil {
+	if row, err := service.NewTenantLLMService().GetAPIKey(t.Context(), ownerID, foreignSelector); err == nil || row != nil {
 		t.Fatal("numeric lookup crossed tenant boundary")
 	}
 	var memoryCountBefore int

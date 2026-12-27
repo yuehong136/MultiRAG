@@ -20,7 +20,7 @@ func (m *ModelProviderService) userInferenceModel(ctx context.Context, provider,
 		if err != nil {
 			return nil, nil, common.CodeNotFound, err
 		}
-		driver, selected, resolved, err := m.getRegisteredModelConfigByID(ctx, tenantID, api.RegisteredModelID, typ)
+		driver, selected, resolved, err := m.getRegisteredModelConfigByID(ctx, dao.DB, tenantID, api.RegisteredModelID, typ)
 		if err != nil {
 			return nil, nil, common.CodeNotFound, err
 		}
@@ -36,7 +36,7 @@ func (m *ModelProviderService) userInferenceModel(ctx context.Context, provider,
 		if err != nil {
 			return nil, nil, common.CodeNotFound, err
 		}
-		driver, selected, resolved, err := m.getModelConfigByID(ctx, tenantID, fmt.Sprint(*api.ModelID), typ, nil)
+		driver, selected, resolved, err := m.getModelConfigByID(ctx, dao.DB, tenantID, fmt.Sprint(*api.ModelID), typ, nil)
 		if err != nil {
 			return nil, nil, common.CodeNotFound, err
 		}
@@ -55,7 +55,7 @@ func (m *ModelProviderService) userInferenceModel(ctx context.Context, provider,
 	if len(tenants) == 0 {
 		return nil, nil, common.CodeNotFound, fmt.Errorf("user has no tenants")
 	}
-	driver, _, resolved, err := m.getModelConfigWithContext(ctx, tenants[0].TenantID, name+"@"+instance+"@"+provider, typ)
+	driver, _, resolved, err := m.getModelConfig(ctx, dao.DB, tenants[0].TenantID, name+"@"+instance+"@"+provider, typ)
 	if err != nil {
 		return nil, nil, common.CodeDataError, err
 	}
@@ -119,7 +119,7 @@ func activeOwnedModelTenant(ctx context.Context, userID string) (string, error) 
 	if err := dao.DB.WithContext(ctx).Where("user_id = ? AND role = ? AND status = ?", userID, "owner", "1").First(&owner).Error; err != nil {
 		return "", err
 	}
-	if err := requireActiveModelTenant(ctx, owner.TenantID); err != nil {
+	if err := requireActiveModelTenant(ctx, dao.DB, owner.TenantID); err != nil {
 		return "", err
 	}
 	return owner.TenantID, nil

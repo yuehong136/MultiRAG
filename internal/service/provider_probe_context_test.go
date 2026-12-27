@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -16,13 +19,48 @@ import (
 // provider inventories without bypassing the real inference request.
 type discoveryDriver struct {
 	models.ModelDriver
-	remote []models.ListModelResponse
-	lists  int
+	remote  []models.ListModelResponse
+	lists   int
+	failure error
 }
 
 func (d *discoveryDriver) ListModels(ctx context.Context, api *models.APIConfig) ([]models.ListModelResponse, error) {
 	d.lists++
+	if d.failure != nil {
+		return nil, d.failure
+	}
 	return d.remote, ctx.Err()
+}
+
+func TestProviderDiscoveryFailureIsRedacted(t *testing.T) {
+	logs, rec := observer.New(zap.WarnLevel)
+	previous := common.Logger
+	common.Logger = zap.New(logs)
+	t.Cleanup(func() { common.Logger = previous })
+	driver := &discoveryDriver{}
+	api := &models.APIConfig{}
+	for _, tc := range []struct {
+		failure error
+		reason  string
+	}{
+		{errors.New("private endpoint and response"), "provider"},
+		{fmt.Errorf("private endpoint: %w", context.DeadlineExceeded), "timeout"},
+		{context.Canceled, "canceled"},
+	} {
+		driver.failure = tc.failure
+		result, code, err := verifyProviderModel(t.Context(), driver, api, "private label", nil)
+		if result != nil || code != common.CodeDataError || err == nil || err.Error() != "No available model to verify." {
+			t.Fatal("unexpected discovery response")
+		}
+		entries := rec.TakeAll()
+		if len(entries) != 1 || entries[0].Message != "Failed to list remote models" || len(entries[0].Context) != 1 || entries[0].ContextMap()["reason"] != tc.reason {
+			t.Fatal("expected a single classified warning without raw upstream fields")
+		}
+	}
+	driver.failure = nil
+	if _, code, err := verifyProviderModel(t.Context(), driver, api, "example", nil); err == nil || code != common.CodeDataError || rec.Len() != 0 {
+		t.Fatal("an empty catalog must not log a transport failure")
+	}
 }
 
 func TestProviderDiscoverySingleProbe(t *testing.T) {

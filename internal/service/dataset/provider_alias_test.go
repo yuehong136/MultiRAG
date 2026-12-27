@@ -36,11 +36,11 @@ func TestRegisteredProviderAliases(t *testing.T) {
 		t.Fatal(code, err)
 	}
 	for _, selector := range []string{"SiliconFlow", "SILICONFLOW", " siliconflow "} {
-		rows, _, err := svc.ListProviderInstances(selector, "owner")
+		rows, _, err := svc.ListProviderInstances(t.Context(), selector, "owner")
 		if err != nil || len(rows) != 1 || rows[0]["instance_name"] != "one" {
 			t.Fatal(rows, err)
 		}
-		if _, _, err := svc.ListProviderInstances(selector, "foreign"); err == nil {
+		if _, _, err := svc.ListProviderInstances(t.Context(), selector, "foreign"); err == nil {
 			t.Fatal("unowned provider")
 		}
 	}
@@ -60,7 +60,7 @@ func TestRegisteredProviderAliases(t *testing.T) {
 			t.Fatal("registration mutated a historical row", stored, err)
 		}
 	}
-	if rows, _, err := svc.ListProviderInstances(name, "owner"); err != nil || len(rows) != 1 {
+	if rows, _, err := svc.ListProviderInstances(t.Context(), name, "owner"); err != nil || len(rows) != 1 {
 		t.Fatal(rows, err)
 	}
 	if code, err := svc.AddModelProvider("SiliconFlow", "owner"); code != common.CodeSuccess || err != nil {
@@ -83,7 +83,7 @@ func TestRegisteredProviderAliases(t *testing.T) {
 	if code, err := svc.AddModelProvider("SiliconFlow", "owner"); code != common.CodeConflict || err == nil {
 		t.Fatal("ambiguous registration accepted", code, err)
 	}
-	if rows, _, err := svc.ListProviderInstances(name, "owner"); err != nil || len(rows) != 0 {
+	if rows, _, err := svc.ListProviderInstances(t.Context(), name, "owner"); err != nil || len(rows) != 0 {
 		t.Fatal("exact identity lost", rows, err)
 	}
 	if _, err := svc.DeleteModelProvider("owner", "siliconflow"); err == nil {
@@ -92,7 +92,7 @@ func TestRegisteredProviderAliases(t *testing.T) {
 	if _, err := svc.DeleteModelProvider("owner", name); err != nil {
 		t.Fatal(err)
 	}
-	if rows, _, err := svc.ListProviderInstances("SiliconFlow", "owner"); err != nil || len(rows) != 1 {
+	if rows, _, err := svc.ListProviderInstances(t.Context(), "SiliconFlow", "owner"); err != nil || len(rows) != 1 {
 		t.Fatal(rows, err)
 	}
 }

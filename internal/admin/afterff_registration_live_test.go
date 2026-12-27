@@ -282,15 +282,15 @@ func TestAfterFFAdminRegistrationSQL(t *testing.T) {
 	}
 
 	tenants := service.NewTenantService()
-	resolvedDefault, err := tenants.GetDefaultModelName(userID, entity.ModelTypeSpeech2Text)
+	resolvedDefault, err := tenants.GetDefaultModelName(t.Context(), userID, entity.ModelTypeSpeech2Text)
 	if err != nil || resolvedDefault != selector {
 		t.Fatal("admin ASR default could not be selected")
 	}
-	provider, instance, name, enabled, err := tenants.GetModelInfo(userID, selector, entity.ModelTypeSpeech2Text.String())
+	provider, instance, name, enabled, err := tenants.GetModelInfo(t.Context(), userID, selector, entity.ModelTypeSpeech2Text.String())
 	if err != nil || !enabled || provider == nil || instance == nil || name == nil || *provider != "Groq" || *instance != "default-asr" || *name != "whisper-large-v3" {
 		t.Fatal("catalog-backed zero ASR resolution failed")
 	}
-	listed, err := service.NewModelProviderService().ListInstanceModels("Groq", "default-asr", userID)
+	listed, err := service.NewModelProviderService().ListInstanceModels(t.Context(), "Groq", "default-asr", userID)
 	if err != nil {
 		t.Fatal("initialized ASR inventory could not be read")
 	}

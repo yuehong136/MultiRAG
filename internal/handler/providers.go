@@ -234,7 +234,7 @@ func (h *ProviderHandler) ListProviderInstances(c *gin.Context) {
 
 	userID := c.GetString("user_id")
 
-	instances, errorCode, err := h.modelProviderService.ListProviderInstances(providerName, userID)
+	instances, errorCode, err := h.modelProviderService.ListProviderInstances(c.Request.Context(), providerName, userID)
 	if err != nil || errorCode != common.CodeSuccess {
 		common.ErrorWithCode(c, errorCode, err.Error())
 		return
@@ -259,7 +259,7 @@ func (h *ProviderHandler) ShowProviderInstance(c *gin.Context) {
 	userID := c.GetString("user_id")
 
 	// Get tenant ID from user
-	instance, errorCode, err := h.modelProviderService.ShowProviderInstance(providerName, instanceName, userID)
+	instance, errorCode, err := h.modelProviderService.ShowProviderInstance(c.Request.Context(), providerName, instanceName, userID)
 	if err != nil || errorCode != common.CodeSuccess {
 		common.ErrorWithCode(c, errorCode, err.Error())
 		return
@@ -442,7 +442,7 @@ func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
 		page.respond(c, models)
 		return
 	}
-	models, err := h.modelProviderService.ListInstanceModels(providerName, instanceName, c.GetString("user_id"))
+	models, err := h.modelProviderService.ListInstanceModels(c.Request.Context(), providerName, instanceName, c.GetString("user_id"))
 	if modelRepairFailed(c, err) {
 		return
 	}
@@ -547,7 +547,7 @@ func (h *ProviderHandler) DropInstanceModels(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "model_ids or models is required")
 		return
 	}
-	code, err := h.modelProviderService.DropInstanceModels(c.Param("provider_name"), c.Param("instance_name"), user.ID, req.ModelIDs, req.Models)
+	code, err := h.modelProviderService.DropInstanceModels(c.Request.Context(), c.Param("provider_name"), c.Param("instance_name"), user.ID, req.ModelIDs, req.Models)
 	if err != nil {
 		message := err.Error()
 		if code == common.CodeServerError {
