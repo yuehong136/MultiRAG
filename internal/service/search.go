@@ -92,7 +92,11 @@ func (s *SearchService) ListSearches(userID string, keywords string, page, pageS
 	// Convert to response format
 	searchApps := make([]map[string]interface{}, len(searches))
 	for i, search := range searches {
-		searchApps[i] = s.toSearchAppResponse(search)
+		searchApps[i] = s.toSearchAppResponse(&search.Search)
+		searchApps[i]["nickname"] = ownerDisplayName(search.Nickname, search.TenantID)
+		if search.TenantAvatar != nil {
+			searchApps[i]["tenant_avatar"] = *search.TenantAvatar
+		}
 	}
 
 	return &ListSearchAppsResponse{

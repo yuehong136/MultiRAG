@@ -419,6 +419,11 @@ def test_memory_selector_shares_retrieval_space_and_distinguishes_quantization(m
         rows = data["memory_list"]
         assert len({row["embd_id"] for row in rows}) == 2
         assert {row["id"] for row in rows} == {team, personal}
+        listed = {row["id"]: row for row in rows}
+        assert listed[personal]["llm_id"] == "auth-chat@fixture@controlled"
+        assert listed[personal]["embd_id"].endswith("@fixture@controlled")
+        assert listed[team]["llm_id"] == env["model_ids"]["owner-chat"]
+        assert listed[team]["embd_id"] == env["model_ids"]["owner-embedding"]
         with Session(env["engine"]) as db:
             keys = embedding_space_keys(db, [(row["tenant_id"], row["tenant_embd_id"], row["embd_id"]) for row in rows])
         assert len(keys) == len({row["embedding_space"] for row in rows})
@@ -432,6 +437,15 @@ def test_memory_selector_shares_retrieval_space_and_distinguishes_quantization(m
         db.commit()
     different = visible()
     assert different[team] == same[team] != different[personal]
+    with Session(env["engine"]) as db:
+        saved = db.get(Memory, personal)
+        assert saved and saved.llm_id == env["model_ids"]["member-chat"] and saved.embd_id == env["model_ids"]["member-embedding"]
+        saved.tenant_llm_id = env["model_ids"]["member-embedding"]
+        saved.tenant_embd_id = env["model_ids"]["foreign-embedding"]
+        db.commit()
+    row = next(row for row in request(env, "GET", "/memories")["data"]["memory_list"] if row["id"] == personal)
+    assert row["llm_id"] == env["model_ids"]["member-chat"]
+    assert row["embd_id"] == env["model_ids"]["member-embedding"]
 
 
 def test_memory_description_retains_name_and_rename_ignores_other_tenants(memory_api: dict[str, Any]) -> None:

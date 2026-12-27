@@ -234,10 +234,7 @@ async def list_searches(
     principal: Principal = Depends(async_current_user),
 ) -> Response:
     try:
-        requested = owner_ids if owner_ids is not None else owner_id
-        if requested is not None:
-            requested = [part.strip() for value in requested for part in value.split(",") if part.strip()]
-        owners = await resolve_list_owner_ids(db, principal.platform_user_id, requested)
+        owners = await resolve_list_owner_ids(db, principal.platform_user_id, owner_ids if owner_ids is not None else owner_id)
         success, result, retcode = await db.run_sync(  # TODO(async-phase4)
             lambda s: _list_searches(
                 s,

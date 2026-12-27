@@ -154,7 +154,7 @@ class SearchService(CommonService):
                 User.nickname,
                 User.avatar.label("tenant_avatar"),
             )
-            .join(User, cls.model.tenant_id == User.id)
+            .outerjoin(User, and_(cls.model.tenant_id == User.id, User.status == StatusEnum.VALID.value))
             .filter(and_(tenant_scope, cls.model.status == StatusEnum.VALID.value))
         )
 
@@ -194,7 +194,7 @@ class SearchService(CommonService):
                 "status": result.status,
                 "update_time": result.update_time,
                 "create_time": result.create_time,
-                "nickname": result.nickname,
+                "nickname": (result.nickname or "").strip() or result.tenant_id,
                 "tenant_avatar": result.tenant_avatar,
             }
             search_list.append(search_dict)

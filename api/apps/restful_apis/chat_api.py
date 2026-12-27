@@ -764,11 +764,12 @@ async def list_chats(
     orderby: str = Query("create_time", description="Sort field"),
     desc: bool = Query(True, description="Sort descending"),
     owner_ids: list[str] | None = Query(None, description="Filter active member tenant IDs; omitted selects all authorized tenants"),
+    owner_id: list[str] | None = Query(None, description="Alias for owner_ids"),
     db: AsyncSession = Depends(get_async_db),
     principal: Principal = Depends(async_current_user),
 ) -> Response:
     try:
-        owners = await resolve_list_owner_ids(db, principal.platform_user_id, owner_ids)
+        owners = await resolve_list_owner_ids(db, principal.platform_user_id, owner_ids if owner_ids is not None else owner_id)
     except PermissionError as exc:
         return _error(str(exc), RetCode.OPERATING_ERROR)
     except Exception as exc:

@@ -55,6 +55,7 @@ func NewChatHandler(chatService *service.ChatService, userService *service.UserS
 // @Accept json
 // @Produce json
 // @Param keywords query string false "search keywords"
+// @Param owner_ids query []string false "owner IDs"
 // @Param page query int false "page number"
 // @Param page_size query int false "items per page"
 // @Param orderby query string false "order by field (default: create_time)"
@@ -94,7 +95,7 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 	}
 
 	// List chats - default to valid status "1" (same as Python StatusEnum.VALID.value)
-	result, err := h.chatService.ListChats(userID, "1", keywords, page, pageSize, orderby, desc)
+	result, err := h.chatService.ListChats(userID, "1", keywords, page, pageSize, orderby, desc, getOwnerIDs(c))
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
