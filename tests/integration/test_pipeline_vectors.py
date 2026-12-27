@@ -515,6 +515,8 @@ def test_builtin_pipeline_to_milvus(request: pytest.FixtureRequest, ingest_api: 
     selected: list[list[int]] = []
     if template == "mistral_pdf":
         from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider
+        from core.flow.chunker.builtin import PresentationChunker
+        from core.flow.chunker.schema import TokenChunkerFromUpstream
         from deepdoc.parser.mistral_parser import MistralParser
         from tests.support.registered_model import register_model
 
@@ -538,6 +540,20 @@ def test_builtin_pipeline_to_milvus(request: pytest.FixtureRequest, ingest_api: 
             if node["obj"]["component_name"] == "OneChunker":
                 node["obj"]["component_name"] = "PresentationChunker"
 
+        # Preserve the real page payload while simulating partial upstream chunks.
+        # The embedding-only path must discard empty slots and number actual rows.
+        split = PresentationChunker.split
+
+        def sparse_pages(chunker: PresentationChunker, data: TokenChunkerFromUpstream) -> list[dict[str, Any]]:
+            pages = split(chunker, data)
+            assert len(pages) == 3
+            return [{}, dict(pages[0], chunk_order_int=9), {"text": "  "}, pages[1], pages[2]]
+
+        monkeypatch.setattr(PresentationChunker, "split", sparse_pages)
+        for node in dsl["components"].values():
+            if node["obj"]["component_name"] == "Tokenizer":
+                node["obj"]["params"]["search_method"] = ["embedding"]
+
         def recognize(parser: MistralParser, method: str, path: str, action: str, **options: Any) -> dict[str, Any]:
             assert method == "POST" and path == "/ocr" and parser.api_key == "fixture-key"
             pages = options["json"]["pages"]
@@ -560,10 +576,13 @@ def test_builtin_pipeline_to_milvus(request: pytest.FixtureRequest, ingest_api: 
         db.commit()
     env["storage_adapter"].put(kb, "b.txt", data)
 
+    calls: list[list[str]] = []
+
     class Encoder:
         max_length = 512
 
         def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
+            calls.append(texts)
             return np.array([[1.0] * 768 for _ in texts], dtype=np.float32), len(texts)
 
     def resolve(db: Session, owner: str, kind: str, ref: str) -> dict[str, Any]:
@@ -595,6 +614,9 @@ def test_builtin_pipeline_to_milvus(request: pytest.FixtureRequest, ingest_api: 
         rows = sorted(index_snapshot(env), key=lambda row: row["content_with_weight"])
         assert [row["content_with_weight"] for row in rows] == ["PAGE1", "PAGE2", "PAGE4"]
         assert [row["page_num_int"] for row in rows] == [[1], [2], [4]]
+        assert [row["chunk_order_int"] for row in rows] == [0, 1, 2]
+        assert [text for batch in calls for text in batch if text.startswith("PAGE")] == ["PAGE1", "PAGE2", "PAGE4"]
+        assert all(text.strip() for batch in calls for text in batch)
         for row in rows:
             assert "_pdf_positions" not in row and "positions" not in row
             np.testing.assert_allclose(row["q_768_vec"], [1.0] * 768)
