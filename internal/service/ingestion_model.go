@@ -112,6 +112,34 @@ func ResolveIngestionPDFModel(ctx context.Context, tenantID, modelID string) (mo
 	return provider.getModelConfigWithContext(ctx, tenantID, modelID, entity.ModelTypeImage2Text)
 }
 
+// ResolveIngestionPDFOCR binds an OCR parser to the exact tenant instance.
+// Registered image models keep using the vision resolver. No registered
+// selection may silently fall back to server credentials or another tenant.
+func ResolveIngestionPDFOCR(ctx context.Context, tenantID, id string) (method, endpoint, key string, err error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", "", err
+	}
+	unavailable := errors.New("registered PDF model unavailable")
+	if tenantID == "" || !models.IsRegisteredModelID(id) {
+		return "", "", "", unavailable
+	}
+	if err := requireActiveModelTenant(ctx, tenantID); err != nil {
+		return "", "", "", err
+	}
+	stored, instance, provider, err := getModelInstanceAndProviderByID(dao.DB.WithContext(ctx), tenantID, id, entity.ModelTypeOCR|entity.ModelTypeImage2Text)
+	if err != nil {
+		return "", "", "", unavailable
+	}
+	if !entity.ModelType(stored.ModelType).Has(entity.ModelTypeOCR) {
+		return "", "", "", nil
+	}
+	extra, err := decodeProviderInstanceExtra(instance.Extra)
+	if err != nil || extra.BaseURL == "" || provider.ProviderName == "" {
+		return "", "", "", unavailable
+	}
+	return strings.ToLower(provider.ProviderName), extra.BaseURL, instance.APIKey, nil
+}
+
 // ResolveIngestionMediaModel uses the active tenant's registered default.
 func ResolveIngestionMediaModel(ctx context.Context, tenantID string, t entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
 	if t != entity.ModelTypeImage2Text && t != entity.ModelTypeSpeech2Text {

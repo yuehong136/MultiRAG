@@ -3,6 +3,7 @@
 package component
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -107,6 +108,7 @@ func TestDispatch_PDFVisionRegisteredBinding(t *testing.T) {
 	}
 	ctx := WithTaskDocument(t.Context(), "reader", "kb", "doc", nil)
 	ctx = WithPDFVisionModelResolver(ctx, service.ResolveIngestionPDFModel)
+	ctx = WithPDFOCRModelResolver(ctx, service.ResolveIngestionPDFOCR)
 	c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
 	invoke := func(id string) (map[string]any, error) {
 		c.Setups["pdf"]["parse_method"] = "model:" + id
@@ -127,6 +129,7 @@ func TestDispatch_PDFVisionRegisteredBinding(t *testing.T) {
 			t.Fatal("missing page or coordinates")
 		}
 	}
+	checkRegisteredOCR(t, db, ctx)
 	// Set every guard independently. A text value in the integer model_type
 	// column fails before authorization on PostgreSQL and can hide a broken
 	// ownership or membership check behind a scan error on SQLite.
@@ -158,6 +161,134 @@ func TestDispatch_PDFVisionRegisteredBinding(t *testing.T) {
 			if out, err := invoke(id); err == nil || out != nil || int(calls.Load()) != len(names) {
 				t.Fatal("unauthorized document or model accepted")
 			}
+		})
+	}
+}
+
+func checkRegisteredOCR(t *testing.T, db *gorm.DB, ctx context.Context) {
+	t.Helper()
+	for i, provider := range []string{"PaddleOCR", "OpenDataLoader", "MinerU", "SoMark"} {
+		t.Run(provider, func(t *testing.T) {
+			var calls, other atomic.Int32
+			var fail atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if fail.Load() {
+					http.Error(w, "private provider diagnostic", http.StatusServiceUnavailable)
+					return
+				}
+				if provider != "SoMark" && r.Header.Get("Authorization") != "Bearer selected" {
+					t.Error("wrong instance token")
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/layout-parsing":
+					fmt.Fprint(w, `{"errorCode":0,"result":{"layoutParsingResults":[{"markdown":{"text":"Selected"}}]}}`)
+				case "/v1/convert/file":
+					fmt.Fprint(w, `{"json_doc":null,"md_text":"Selected"}`)
+				case "/file_parse":
+					fmt.Fprint(w, `{"data":{"task_id":"task-3"}}`)
+				case "/tasks/task-3/result":
+					fmt.Fprint(w, `{"results":{"doc":{"md_content":"Selected"}}}`)
+				case "/parse/async":
+					if r.FormValue("api_key") != "selected" {
+						t.Error("wrong form credential")
+					}
+					fmt.Fprint(w, `{"code":0,"data":{"task_id":"task-4"}}`)
+				case "/parse/async_check":
+					fmt.Fprint(w, `{"code":0,"data":{"status":"SUCCESS","result":{"outputs":{"json":{"pages":[{"blocks":[{"type":"text","content":"Selected"}]}]}}}}}`)
+				default:
+					t.Error("unexpected parser route")
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { other.Add(1); http.Error(w, "unexpected", 500) }))
+			defer fallback.Close()
+			pid := "provider-" + provider
+			if err := db.Create(&entity.TenantModelProvider{ID: pid, TenantID: "tenant", ProviderName: provider}).Error; err != nil {
+				t.Fatal(err)
+			}
+			var id, instance string
+			for n, serverURL := range []string{fallback.URL, server.URL} {
+				id = fmt.Sprintf("%032x", 100+i*2+n)
+				instance = fmt.Sprintf("instance-%d-%d", i, n)
+				key := []string{"first", "selected"}[n]
+				extra, err := service.EncodeProviderInstanceExtra("default", serverURL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, row := range []any{
+					&entity.TenantModelInstance{ID: instance, ProviderID: pid, InstanceName: key, APIKey: key, Status: "active", Extra: extra},
+					&entity.TenantModel{ID: id, ProviderID: pid, InstanceID: instance, ModelName: "same-name", Status: "active", ModelType: int(entity.ModelTypeOCR), Extra: `{"model_types":["ocr"]}`},
+				} {
+					if err := db.Create(row).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: defaultSetups()}
+			setup := c.Setups["pdf"]
+			setup["parse_method"] = id
+			setup["layout_recognizer"] = "previous@MinerU"
+			setup["output_format"] = "markdown"
+			invoke := func(ctx context.Context) (map[string]any, error) {
+				return c.Invoke(ctx, map[string]any{"doc_id": "doc", "name": "input.pdf", "tenant_id": "other", "file_type": "pdf"})
+			}
+			out, err := invoke(ctx)
+			expected := int32(1)
+			if provider == "MinerU" || provider == "SoMark" {
+				expected = 2
+			}
+			if err != nil || out == nil || !strings.Contains(fmt.Sprint(out["markdown"]), "Selected") || calls.Load() != expected || other.Load() != 0 {
+				t.Fatalf("binding failed: %v requests %d/%d", err, calls.Load(), other.Load())
+			}
+			data, err := json.Marshal([]any{out, setup})
+			if err != nil || strings.Contains(string(data), "selected") || strings.Contains(string(data), server.URL) || setup["parse_method"] != id {
+				t.Fatal("binding leaked or mutated parser settings")
+			}
+			deny := func(ctx context.Context) {
+				t.Helper()
+				count := calls.Load()
+				if out, err := invoke(ctx); err == nil || out != nil || calls.Load() != count || other.Load() != 0 {
+					t.Errorf("rejected parser reached an endpoint or returned data")
+				}
+			}
+			setup["mineru_apiserver"] = fallback.URL
+			deny(ctx)
+			delete(setup, "mineru_apiserver")
+			setup["pages"] = []any{[]any{2, 2}}
+			deny(ctx)
+			delete(setup, "pages")
+			cancelCtx, cancel := context.WithCancel(ctx)
+			cancel()
+			deny(cancelCtx)
+			setup["parse_method"] = strings.Repeat("f", 32)
+			deny(ctx)
+			setup["parse_method"] = "model:" + id
+			fail.Store(true)
+			if out, err = invoke(ctx); err == nil || calls.Load() != expected+1 || other.Load() != 0 || out != nil || strings.Contains(err.Error(), "private provider diagnostic") || strings.Contains(err.Error(), server.URL) {
+				t.Errorf("provider error leaked or succeeded")
+			}
+			update := func(sql string, args ...any) {
+				t.Helper()
+				if q := db.Exec(sql, args...); q.Error != nil || q.RowsAffected != 1 {
+					t.Fatalf("fixture update: %v, %d", q.Error, q.RowsAffected)
+				}
+			}
+			update("UPDATE tenant_model SET status='inactive' WHERE id=?", id)
+			deny(ctx)
+			update("UPDATE tenant_model SET status='active',model_type=? WHERE id=?", int(entity.ModelTypeChat), id)
+			deny(ctx)
+			update("UPDATE tenant_model SET model_type=? WHERE id=?", int(entity.ModelTypeOCR), id)
+			update("UPDATE tenant_model_instance SET status='inactive' WHERE id=?", instance)
+			deny(ctx)
+			update("UPDATE tenant_model_instance SET status='active' WHERE id=?", instance)
+			update("UPDATE tenant_model_provider SET tenant_id='other' WHERE id=?", pid)
+			deny(ctx)
+			update("UPDATE tenant_model_provider SET tenant_id='tenant',provider_name=? WHERE id=?", "unknown-"+provider, pid)
+			deny(ctx)
 		})
 	}
 }

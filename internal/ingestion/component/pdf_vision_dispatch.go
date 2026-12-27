@@ -3,6 +3,7 @@ package component
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +32,14 @@ var (
 	pdfVisionPromptCache   = make(map[string]string)
 	pdfVisionPromptCacheMu sync.RWMutex
 )
+
+type pdfOCRResolverKey struct{}
+type pdfOCRResolver func(context.Context, string, string) (method, endpoint, key string, err error)
+
+// WithPDFOCRModelResolver injects the worker's tenant-scoped OCR binding.
+func WithPDFOCRModelResolver(ctx context.Context, resolve pdfOCRResolver) context.Context {
+	return context.WithValue(ctx, pdfOCRResolverKey{}, resolve)
+}
 
 type pdfVisionResolverKey struct{}
 type pdfVisionResolver func(context.Context, string, string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error)
@@ -97,6 +106,41 @@ func maybeDispatchPDFVision(
 		return parserDispatchResult{}, true, fmt.Errorf(
 			`Parser: pdf parse_method %q requires tenant_id to resolve IMAGE2TEXT model`, modelID)
 	}
+	if id := strings.TrimPrefix(modelID, "model:"); modelModule.IsRegisteredModelID(id) {
+		resolve, _ := ctx.Value(pdfOCRResolverKey{}).(pdfOCRResolver)
+		if resolve == nil {
+			return parserDispatchResult{}, true, fmt.Errorf("missing tenant PDF model resolver")
+		}
+		method, endpoint, key, err := resolve(ctx, tenantID, id)
+		if err != nil {
+			return parserDispatchResult{}, true, err
+		}
+		if method != "" {
+			// Credentials belong to this invocation only. The reusable DSL,
+			// logs and file metadata keep the public selection.
+			private := maps.Clone(setup)
+			private["parse_method"] = method
+			switch method {
+			case "mineru", "opendataloader":
+				private[method+"_apiserver"] = endpoint
+			case "somark", "paddleocr":
+				private[method+"_base_url"] = endpoint
+			default:
+				return parserDispatchResult{}, true, fmt.Errorf("unsupported registered PDF parser")
+			}
+			private[method+"_api_key"] = key
+			res := dispatchParse(ctx, fileType, filename, binary, map[string]schema.ParserSetup{"pdf": private})
+			if err := ctx.Err(); err != nil {
+				return parserDispatchResult{}, true, err
+			}
+			if res.Err != nil {
+				return parserDispatchResult{}, true, fmt.Errorf("registered PDF parser failed")
+			}
+			res.File["parse_method"] = modelID
+			return res, true, nil
+		}
+		modelID = "model:" + id
+	}
 	res, err := dispatchPDFVision(ctx, filename, binary, tenantID, modelID, setup)
 	if err != nil {
 		return parserDispatchResult{}, true, err
@@ -108,8 +152,12 @@ func resolvePDFVisionModelID(setup schema.ParserSetup) (string, bool) {
 	if setup == nil {
 		return "", false
 	}
-	// MinerU may include an instance name or a deployment suffix. In
-	// either spelling the PDF backend, not a vision model, owns the input.
+	// An explicit registered ID must reach tenant authorization, even if
+	// a saved setup still contains a previous MinerU layout.
+	if raw, _ := setup["parse_method"].(string); modelModule.IsRegisteredModelID(strings.TrimPrefix(strings.TrimSpace(raw), "model:")) {
+		return strings.TrimSpace(raw), true
+	}
+	// Older layouts can name a MinerU instance or a deployment suffix.
 	layout, _ := setup["layout_recognizer"].(string)
 	normalized := strings.ToLower(strings.TrimSpace(layout))
 	if strings.HasPrefix(normalized, "mineru") || strings.Contains(normalized, "@mineru") {
