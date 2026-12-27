@@ -1,7 +1,9 @@
+from typing import Any
+
+from core.llm import ChatModel, SupportedLiteLLMProvider
 from core.llm.chat_model.models.gptturbo import GptTurbo
 from core.llm.chat_model.models.ollama_chat import OllamaChat
 from core.llm.chat_model.models.qwen_chat import QWenChat
-from core.llm.chat_model.models.zhipu_chat import ZhipuChat
 
 
 class ChatFactory:
@@ -27,19 +29,19 @@ class ChatFactory:
         self.model_name = model_name
         self.base_url = base_url
 
-    def get_chat_instance(self):
+    def get_chat_instance(self) -> Any:
         """
         根据模型名称创建并返回相应的聊天机器人实例。
 
-        如果模型名称以"glm"开头，返回ZhipuChat实例，以此类推。
+        GLM 共享生产注册表中的智谱对话驱动。
         如果模型名称不被支持，则抛出ValueError异常。
 
         返回:
         - 聊天机器人实例，具体类型取决于模型名称。
         """
         if self.model_name.startswith("glm"):
-            # 根据模型名称创建并返回ZhipuChat实例
-            return ZhipuChat(self.key, self.model_name, self.base_url)
+            provider = SupportedLiteLLMProvider.ZHIPU_AI
+            return ChatModel[provider](self.key, self.model_name, self.base_url, provider=provider)
         elif self.model_name.startswith("gpt"):
             return GptTurbo(self.key, self.model_name, self.base_url)
         elif self.model_name.endswith("b"):
