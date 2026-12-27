@@ -194,3 +194,23 @@ func ResolveIngestionMistralOCR(ctx context.Context, db *gorm.DB, tenantID, sele
 	}
 	return ocr, name, config, nil
 }
+
+// ResolveIngestionPaddleOCR binds an explicit image OCR ID to the task tenant.
+func ResolveIngestionPaddleOCR(ctx context.Context, db *gorm.DB, tenantID, id string) (*models.PaddleOCRModel, string, *models.APIConfig, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", nil, err
+	}
+	unavailable := errors.New("PaddleOCR registration unavailable")
+	if db == nil || tenantID == "" || !models.IsRegisteredModelID(id) {
+		return nil, "", nil, unavailable
+	}
+	if err := requireActiveModelTenant(ctx, db, tenantID); err != nil {
+		return nil, "", nil, err
+	}
+	driver, name, config, err := NewModelProviderService().getRegisteredModelConfigByID(ctx, db, tenantID, id, entity.ModelTypeOCR)
+	ocr, ok := driver.(*models.PaddleOCRModel)
+	if err != nil || !ok || ocr == nil || config == nil || config.TenantID != tenantID || config.RegisteredModelID != id || config.ProviderName != "PaddleOCR" || name == "" {
+		return nil, "", nil, unavailable
+	}
+	return ocr, name, config, nil
+}

@@ -65,9 +65,17 @@ func maybeDispatchVideo(ctx context.Context, fileType utility.FileType, binary [
 	return parserDispatchResult{}, true, fmt.Errorf("Parser: video parsing: %w", modelModule.ErrUnsupportedCapability)
 }
 
+type paddleOCRResolver func(context.Context, *gorm.DB, string, string) (*modelModule.PaddleOCRModel, string, *modelModule.APIConfig, error)
+type paddleOCRResolverKey struct{}
+
+// WithPaddleOCRResolver attaches the task's tenant-aware OCR model lookup.
+func WithPaddleOCRResolver(ctx context.Context, resolve paddleOCRResolver) context.Context {
+	return context.WithValue(ctx, paddleOCRResolverKey{}, resolve)
+}
+
 // Image dispatch: OCR + IMAGE2TEXT vision describe ---
 // Mirrors Python's rag/app/picture.py:chunk() image branch:
-//   1. Try PaddleOCR if layout_recognize is "@PaddleOCR"
+//   1. Try a registered PaddleOCR model or a legacy @PaddleOCR setting
 //   2. Fallback to local ONNX OCR (DeepDoc /predict/ocr endpoint)
 //   3. If OCR text is short (≤32 chars or ≤32 English words),
 //      also call IMAGE2TEXT VLM describe()
@@ -102,16 +110,29 @@ func maybeDispatchImage(ctx context.Context, db *gorm.DB,
 	// --- Phase 1: OCR ---
 	var ocrText string
 
-	// Step 1a: Try PaddleOCR if layout_recognize is set to PaddleOCR.
-	// Mirrors Python's picture.py:_try_paddleocr_image().
-	layoutRecognize := getStringOr(setup, "layout_recognize", "")
-	if layoutRecognize != "" {
-		recognizer, _ := normalizeLayoutRecognizer(layoutRecognize)
-		if recognizer == "PaddleOCR" {
-			if txt, err := runPaddleOCRImage(ctx, binary, filename); err == nil && txt != "" {
-				ocrText = txt
-			}
+	// An explicit registration must never resolve to the server's default
+	// credentials. Only an authorized model's OCR failure may fall back.
+	selector := strings.TrimSpace(getStringOr(setup, "layout_recognize", ""))
+	id, prefixed := strings.CutPrefix(selector, "model:")
+	if prefixed || modelModule.IsRegisteredModelID(id) {
+		owner, _ := ctx.Value(mediaTenantKey{}).(string)
+		resolve, _ := ctx.Value(paddleOCRResolverKey{}).(paddleOCRResolver)
+		if owner != tenantID || resolve == nil || !modelModule.IsRegisteredModelID(id) {
+			return parserDispatchResult{}, true, fmt.Errorf("Parser: invalid image OCR binding")
 		}
+		driver, name, api, err := resolve(ctx, db, owner, id)
+		if err != nil || driver == nil || name == "" || api == nil || api.RegisteredModelID != id || api.TenantID != owner || api.ProviderName != "PaddleOCR" {
+			if ctx.Err() != nil {
+				return parserDispatchResult{}, true, ctx.Err()
+			}
+			return parserDispatchResult{}, true, fmt.Errorf("Parser: registered PaddleOCR model unavailable")
+		}
+		ocrText, _ = parser.ParseRegisteredPaddleOCRImage(ctx, binary, driver, name, api)
+	} else if recognizer, _ := normalizeLayoutRecognizer(selector); strings.EqualFold(recognizer, "PaddleOCR") {
+		ocrText, _ = parser.ParsePaddleOCRImage(ctx, binary)
+	}
+	if err := ctx.Err(); err != nil {
+		return parserDispatchResult{}, true, err
 	}
 
 	// Step 1b: Fallback to local ONNX OCR (DeepDoc /predict/ocr).
@@ -309,13 +330,6 @@ func imageMIME(filename string) string {
 }
 
 // --- OCR helpers for picture dispatch ---
-
-// runPaddleOCRImage tries PaddleOCR remote API for image text extraction.
-// Mirrors Python's picture.py:_try_paddleocr_image() which creates a
-// PaddleOCRParser and calls parse_image().
-func runPaddleOCRImage(ctx context.Context, binary []byte, filename string) (string, error) {
-	return parser.ParsePaddleOCRImage(ctx, binary)
-}
 
 // runLocalImageOCR uses the DeepDoc inference service (/predict/ocr) to
 // detect and recognize text in an image. Mirrors Python's

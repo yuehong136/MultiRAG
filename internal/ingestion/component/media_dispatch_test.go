@@ -3,7 +3,10 @@ package component_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"gorm.io/gorm"
@@ -87,5 +90,64 @@ func TestParserMediaPromptByFamily(t *testing.T) {
 				t.Fatal("unbound media dispatch", err)
 			}
 		})
+	}
+}
+
+func TestParserMediaRejectsUnresolvedOCR(t *testing.T) {
+	t.Setenv(common.EnvDeepDocURL, "")
+	t.Setenv(common.EnvTensorrtDLAServer, "")
+	t.Setenv(common.EnvPaddleOCRAccessToken, "")
+	driver := new(mediaPromptDriver)
+	ctx := component.WithMediaModelResolver(t.Context(), "owner", func(context.Context, *gorm.DB, string, entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
+		return driver, "vision", &models.APIConfig{}, nil
+	})
+	for _, selector := range []string{strings.Repeat("f", 32), "model:invalid"} {
+		parser, err := component.NewParserComponent(map[string]any{"image": map[string]any{"output_format": "text", "parse_method": "vision", "layout_recognize": selector}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := parser.Invoke(ctx, nil, map[string]any{"name": "image.png", "binary": []byte("payload")})
+		if err == nil || out != nil || len(driver.messages) > 0 {
+			t.Fatal("unresolved explicit OCR selector reached fallback")
+		}
+	}
+}
+
+func TestParserMediaPaddleFailureAndCancellation(t *testing.T) {
+	t.Setenv(common.EnvDeepDocURL, "")
+	t.Setenv(common.EnvTensorrtDLAServer, "")
+	var calls atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Error(w, "provider secret", http.StatusServiceUnavailable)
+	}))
+	defer mock.Close()
+	id := strings.Repeat("a", 32)
+	driver := new(mediaPromptDriver)
+	parser, err := component.NewParserComponent(map[string]any{"image": map[string]any{"output_format": "text", "parse_method": "vision", "layout_recognize": id}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := map[string]any{"name": "image.png", "binary": []byte("payload")}
+	for _, cancelled := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(t.Context())
+		ctx = component.WithMediaModelResolver(ctx, "owner", func(context.Context, *gorm.DB, string, entity.ModelType) (models.ModelDriver, string, *models.APIConfig, error) {
+			return driver, "vision", &models.APIConfig{}, nil
+		})
+		ctx = component.WithPaddleOCRResolver(ctx, func(_ context.Context, _ *gorm.DB, owner, selector string) (*models.PaddleOCRModel, string, *models.APIConfig, error) {
+			if cancelled {
+				cancel()
+			}
+			return models.NewPaddleOCRModel(map[string]string{"default": mock.URL}, models.URLSuffix{OCR: "/jobs"}), "PP-OCRv6", &models.APIConfig{APIKey: new("selected"), RegisteredModelID: selector, TenantID: owner, ProviderName: "PaddleOCR"}, nil
+		})
+		out, err := parser.Invoke(ctx, nil, input)
+		cancel()
+		if cancelled {
+			if !errors.Is(err, context.Canceled) || out != nil || calls.Load() != 0 || len(driver.messages) != 0 {
+				t.Fatalf("cancelled OCR: %v", err)
+			}
+		} else if err != nil || out == nil || calls.Load() != 1 || len(driver.messages) != 1 {
+			t.Fatalf("authorized OCR failure should allow fallback: calls=%d VLM=%d err=%v", calls.Load(), len(driver.messages), err)
+		}
 	}
 }
