@@ -38,7 +38,11 @@ func TestDocumentPipelinePatch(t *testing.T) {
 	kb := &entity.Knowledgebase{TenantID: "owner", PipelineID: &target, ParserConfig: entity.JSONMap{"read": legacy(map[string]any{"output_format": "text", "remove_toc": true})}}
 	doc := &entity.Document{PipelineID: &target, ParserConfig: entity.JSONMap{"raptor": map[string]any{"do_raptor": true}, "retired": true}}
 	edit := func(flow *string, patch map[string]any) (entity.JSONMap, error) {
-		return documentPipelineSwitch(db, kb, doc, &UpdateDatasetDocumentRequest{PipelineID: flow, ParserConfig: patch}, map[string]bool{"pipeline_id": flow != nil, "parser_config": true})
+		var mode *int
+		if flow != nil {
+			mode = new(2)
+		}
+		return documentPipelineSwitch(db, kb, doc, &UpdateDatasetDocumentRequest{ParseType: mode, PipelineID: flow, ParserConfig: patch})
 	}
 	changes := map[string]any{
 		"read":     family(map[string]any{"remove_toc": false}),

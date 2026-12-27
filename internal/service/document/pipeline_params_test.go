@@ -20,8 +20,10 @@ func TestPipelineSelectionModes(t *testing.T) {
 		invalid                  bool
 	}{
 		{nil, nil, nil, nil, nil, false},
-		{nil, &id, nil, &id, nil, false},
-		{nil, nil, &flow, nil, &flow, false},
+		{nil, &id, nil, nil, nil, true},
+		{nil, nil, &flow, nil, nil, true},
+		{&builtin, nil, nil, nil, nil, true},
+		{&builtin, &empty, &flow, nil, nil, true},
 		{nil, &id, &flow, nil, nil, true},
 		{&builtin, &id, &flow, &id, nil, false},
 		{&canvas, &id, &flow, nil, &flow, false},

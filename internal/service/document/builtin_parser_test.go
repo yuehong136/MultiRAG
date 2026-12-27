@@ -21,12 +21,12 @@ func TestBuiltinParserContract(t *testing.T) {
 			t.Errorf("dataset parser %s: %v", got, err)
 		}
 	}
-	for _, id := range []string{"", "unknown", "knowledge_graph", "NAIVE"} {
+	for _, id := range []string{"", "unknown", "knowledge_graph", "tag", "NAIVE"} {
 		if err := coresvc.ValidateParserID(id); err == nil || !strings.Contains(err.Error(), "general") {
 			t.Errorf("parser %s: %v", id, err)
 		}
 		for _, key := range []string{"chunk_method", "parser_id"} {
-			_, err := (&DocumentService{}).validateDatasetDocumentUpdate(nil, &entity.Document{}, &UpdateDatasetDocumentRequest{ParserID: &id}, map[string]bool{key: true})
+			_, err := (&DocumentService{}).validateDatasetDocumentUpdate(nil, &entity.Document{}, &UpdateDatasetDocumentRequest{ParseType: new(1), ParserID: &id}, map[string]bool{key: true})
 			if err == nil {
 				t.Errorf("accepted %s %s", key, id)
 			}
@@ -88,7 +88,7 @@ func TestBuiltinParserContractRejectsConflictsAndHonorsMedia(t *testing.T) {
 	for file, id := range map[string]string{"talk.MP3": "audio", "slides.PPTX": "presentation", "image.png": "picture", "scan.aViF": "picture", "scan.HEIC": "picture", "a.apng": "picture", "video.mp4": "picture", "msg.eml": "email"} {
 		for _, key := range []string{"chunk_method", "parser_id"} {
 			for _, candidate := range []string{id, basic} {
-				_, err := service.validateDatasetDocumentUpdate(nil, &entity.Document{Name: &file}, &UpdateDatasetDocumentRequest{ParserID: &candidate}, map[string]bool{key: true})
+				_, err := service.validateDatasetDocumentUpdate(nil, &entity.Document{Name: &file}, &UpdateDatasetDocumentRequest{ParseType: new(1), ParserID: &candidate}, map[string]bool{key: true})
 				if (err == nil) != (key == "parser_id" && candidate == id) {
 					t.Fatalf("%s %s %s: %v", file, key, candidate, err)
 				}

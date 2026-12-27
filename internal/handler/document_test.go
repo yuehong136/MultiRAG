@@ -191,7 +191,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 		&entity.Knowledgebase{ID: kb, TenantID: f.owner, Name: "patch", CreatedBy: f.owner, Status: &status, TokenNum: 20, ChunkNum: 8},
 		&entity.Knowledgebase{ID: foreignKB, TenantID: f.other, Name: "other", CreatedBy: f.other, Status: &status},
 		&entity.Document{ID: doc, KbID: kb, ParserID: "naive", Type: "doc", CreatedBy: f.owner, Name: &name, Location: &name, Suffix: "pdf", Status: &status, Run: &run, TokenNum: 10, ChunkNum: 2, Progress: 1, ProcessDuration: 3, ParserConfig: entity.JSONMap{"raptor": map[string]any{"enabled": true}, "keep": "v"}},
-		&entity.Document{ID: sibling, KbID: kb, ParserID: "naive", Type: "doc", CreatedBy: f.owner, Name: &otherName, Suffix: "pdf", Status: &status, ParserConfig: entity.JSONMap{}},
+		&entity.Document{ID: sibling, KbID: kb, ParserID: "tag", Type: "doc", CreatedBy: f.owner, Name: &otherName, Suffix: "pdf", Status: &status, ParserConfig: entity.JSONMap{}},
 		&entity.File{ID: file, ParentID: kb, TenantID: f.owner, CreatedBy: f.owner, Name: name, Location: &name, Type: "doc"},
 		&entity.File2Document{ID: patchTestID(), FileID: &file, DocumentID: &doc},
 	} {
@@ -271,11 +271,21 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 		patch(body, common.CodeDataError)
 	}
 	for _, body := range []string{
-		`{"pipeline_id":"pipeline-one","parser_id":"paper","chunk_method":"manual"}`,
-		`{"pipeline_id":"pipeline-foreign","parser_id":"paper"}`,
-		`{"parser_id":"qa","chunk_method":"book"}`,
-		`{"pipeline_id":"pipeline-foreign"}`,
-		`{"pipeline_id":"missing"}`,
+		`{"pipeline_id":"pipeline-one"}`,
+		`{"parser_id":"qa"}`,
+		`{"pipeline_id":null}`,
+		`{"parse_type":null}`,
+		`{"parse_type":1}`,
+		`{"parse_type":2}`,
+		`{"parse_type":1,"parser_id":" "}`,
+		`{"parse_type":1,"parser_id":"tag"}`,
+		`{"parse_type":2,"pipeline_id":""}`,
+		`{"parse_type":3,"pipeline_id":"pipeline-one"}`,
+		`{"parse_type":2,"pipeline_id":"pipeline-one","parser_id":"paper","chunk_method":"manual"}`,
+		`{"parse_type":2,"pipeline_id":"pipeline-foreign","parser_id":"paper"}`,
+		`{"parse_type":1,"parser_id":"qa","chunk_method":"book"}`,
+		`{"parse_type":2,"pipeline_id":"pipeline-foreign"}`,
+		`{"parse_type":2,"pipeline_id":"missing"}`,
 	} {
 		patch(body, common.CodeDataError)
 	}
@@ -360,7 +370,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	f.journal.Event("rename-status-metadata-readback", map[string]any{"linked_names_matched": true, "chunk_titles_and_disabled_status": true, "enabled_again": true, "replaced_then_cleared": true, "failed_write_rolled_back": true})
 	blockIndex(true)
 	before = snapshot()
-	patch(`{"pipeline_id":"pipeline-one"}`, common.CodeServerError)
+	patch(`{"parse_type":2,"pipeline_id":"pipeline-one"}`, common.CodeServerError)
 	blockIndex(false)
 	bytes, readErr := objects.Get(kb, "page-image")
 	fallback, fallbackErr := objects.Get(kb, "chunk-two")
@@ -379,7 +389,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 		t.Fatal("object fault fixture unavailable")
 	}
 	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, rejected, server.EngineElasticsearch))
-	patch(`{"pipeline_id":"pipeline-one"}`, common.CodeServerError)
+	patch(`{"parse_type":2,"pipeline_id":"pipeline-one"}`, common.CodeServerError)
 	receipt := fmt.Sprintf("document-reparse-images:%q:%q:%q", f.owner, kb, doc)
 	remainingKeys, err := runtime.SCard(ctx, receipt).Result()
 	if err != nil || remainingKeys != 2 || before != snapshot() || len(chunks(doc)) != 0 || !objects.ObjExist(kb, "page-image") || !objects.ObjExist(kb, "chunk-two") {
@@ -389,7 +399,7 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	svc = docsvc.NewDocumentService(index)
 	svc.SetDocumentDeleteService(docsvc.NewDocumentDeleteService(f.db, runtime, index, objects, server.EngineElasticsearch))
 	f.serve(t, svc)
-	reply = patch(`{"pipeline_id":"pipeline-one","parser_id":"paper","parser_config":{"read":{"pdf":{"remove_toc":false}},"split":{"chunk_token_size":128}}}`, 0)["data"].(map[string]any)
+	reply = patch(`{"parse_type":2,"pipeline_id":"pipeline-one","parser_id":"paper","parser_config":{"read":{"pdf":{"remove_toc":false}},"split":{"chunk_token_size":128}}}`, 0)["data"].(map[string]any)
 	if reply["pipeline_id"] != "pipeline-one" || reply["parser_id"] != "" || reply["chunk_method"] != nil {
 		t.Fatal("custom pipeline missing from document PATCH response")
 	}
@@ -432,18 +442,18 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 		t.Fatal("metadata update lost the selected pipeline")
 	}
 	f.journal.Event("document-parser-preserved", map[string]any{"pipeline_id": pipeline, "metadata_only": true})
-	const chooseBuiltin = `{"parser_id":"qa"}`
+	const chooseBuiltin = `{"parse_type":1,"parser_id":"qa"}`
 	builtin := patch(chooseBuiltin, 0)
 	f.journal.Event("document-parser-choice", map[string]any{"selection": "builtin", "request": chooseBuiltin, "response": builtin})
 	reply = builtin["data"].(map[string]any)
 	if reply["parser_id"] != "qa" || reply["pipeline_id"] != "" {
 		t.Fatal("builtin selection did not override the custom pipeline")
 	}
-	reply = patch(`{"parser_id":"book"}`, 0)["data"].(map[string]any)
+	reply = patch(`{"parse_type":1,"parser_id":"book"}`, 0)["data"].(map[string]any)
 	if reply["parser_id"] != "book" || reply["pipeline_id"] != "" {
 		t.Fatal("parser_id selection did not preserve the builtin override")
 	}
-	reply = patch(`{"parser_id":"manual"}`, 0)["data"].(map[string]any)
+	reply = patch(`{"parse_type":1,"parser_id":"manual"}`, 0)["data"].(map[string]any)
 	if reply["parser_id"] != "manual" || len(reply["parser_config"].(map[string]any)) == 0 {
 		t.Fatal("builtin parser defaults lost")
 	}
@@ -478,8 +488,15 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	if outcomes[0] != 1 || outcomes[float64(common.CodeDataError)] != 1 {
 		t.Fatal("concurrent rename results", outcomes)
 	}
+	// Historical tag rows can be renamed, but cannot be selected for reparse again.
+	siblingPath := "/api/v1/datasets/" + kb + "/documents/" + sibling
+	f.request(t, "PATCH", siblingPath, f.ownerKey, `{"parse_type":1,"parser_id":"tag"}`, 200, common.CodeDataError)
+	f.request(t, "PATCH", siblingPath, f.otherKey, `{"parse_type":1,"parser_id":"qa"}`, 200, common.CodeDataError)
+	if err := f.read.QueryRow("SELECT parser_id FROM t_ai_documents WHERE id=$1", sibling).Scan(&method); err != nil || method != "tag" || len(chunks(sibling)) != 1 {
+		t.Fatal("legacy parser or chunks changed before explicit migration", method, err)
+	}
 	// SQL counters may be zero even when the document index contains a row.
-	f.request(t, "PATCH", "/api/v1/datasets/"+kb+"/documents/"+sibling, f.ownerKey, `{"parser_id":"qa"}`, 200, 0)
+	f.request(t, "PATCH", "/api/v1/datasets/"+kb+"/documents/"+sibling, f.ownerKey, `{"parse_type":1,"parser_id":"qa"}`, 200, 0)
 	if len(chunks(sibling)) != 0 || !objects.ObjExist(kb, name) {
 		t.Fatal("zero-counter reparse left chunks or deleted the sibling source")
 	}

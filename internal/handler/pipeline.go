@@ -6,7 +6,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"multirag/internal/common"
 	"multirag/internal/ingestion/pipeline"
-	"multirag/internal/service"
 )
 
 // ListPipelines serves static builtins only. User canvases require tenant access.
@@ -19,12 +18,7 @@ func ListPipelines(c *gin.Context) {
 	if registry == nil {
 		return
 	}
-	items := registry.List()
-	for i := range items.BuiltinPipelines {
-		row := &items.BuiltinPipelines[i]
-		row.Enabled = service.ParserEnabled(row.ParserID)
-	}
-	common.SuccessWithData(c, items, "success")
+	common.SuccessWithData(c, registry.List(), "success")
 }
 
 // GetPipeline serves one public definition, never a tenant canvas.

@@ -16,7 +16,7 @@ def test_public_pipeline_catalog_and_parser_contract(client: Any) -> None:
     assert response.status_code == 200 and response.json()["code"] == 0
     catalog = response.json()["data"]
     assert catalog == client.get("/api/v1/pipelines").json()["data"]
-    expected = sorted("general qa resume manual table paper book laws presentation picture one audio email tag".split())
+    expected = sorted("general qa resume manual table paper book laws presentation picture one audio email".split())
     assert set(catalog) == {"canvas", "total"}
     assert catalog["total"] == len(expected)
     assert [entry["id"] for entry in catalog["canvas"]] == expected
@@ -68,11 +68,12 @@ def test_missing_or_malformed_pipeline_fails_closed(client: Any, tmp_path: Path,
         builtin_pipelines._registry.cache_clear()
 
 
-@pytest.mark.parametrize(("engine", "enabled"), [("milvus", False), ("infinity", False), ("elasticsearch", True)])
-def test_enabled_reflects_engine_without_mutating_catalog(client: Any, monkeypatch: pytest.MonkeyPatch, engine: str, enabled: bool) -> None:
+@pytest.mark.parametrize("engine", ["milvus", "infinity", "elasticsearch"])
+def test_retired_parser_is_absent_on_every_engine(client: Any, monkeypatch: pytest.MonkeyPatch, engine: str) -> None:
     monkeypatch.setenv("DOC_ENGINE", engine)
     rows = client.get("/api/v1/pipelines").json()["data"]["canvas"]
-    assert {item["id"]: item["enabled"] for item in rows} == {item["id"]: enabled if item["id"] == "tag" else True for item in rows}
+    assert len(rows) == 13 and all(item["id"] != "tag" and item["enabled"] is True for item in rows)
+    assert client.get("/api/v1/pipelines/tag").json()["code"] != 0
 
 
 @pytest.mark.parametrize("request_type", [CreateDatasetRequest, UpdateDatasetRequest])

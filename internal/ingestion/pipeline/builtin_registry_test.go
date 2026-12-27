@@ -16,7 +16,7 @@ func TestBuiltinRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := []string{"audio", "book", "email", "general", "laws", "manual", "one", "paper", "picture", "presentation", "qa", "resume", "table", "tag"}
+	expected := []string{"audio", "book", "email", "general", "laws", "manual", "one", "paper", "picture", "presentation", "qa", "resume", "table"}
 	if !slices.Equal(r.Refs(), expected) || !r.IsValid("naive") {
 		t.Fatal(r.Refs())
 	}
@@ -104,7 +104,7 @@ func assertPipelineFamilies(t *testing.T, entry BuiltinPipeline) {
 	}
 	const auto = "Extractor:AutoExtractDefault"
 	n, exists := dsl.Components[auto]
-	want := !slices.Contains([]string{"qa", "resume", "table", "tag"}, entry.ParserID)
+	want := !slices.Contains([]string{"qa", "resume", "table"}, entry.ParserID)
 	if exists != want {
 		t.Fatalf("unexpected automatic extractor in %s: %t", entry.ParserID, exists)
 	}

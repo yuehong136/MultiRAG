@@ -58,7 +58,6 @@ const (
 	ParserTypeOne          ParserType = "one"
 	ParserTypeAudio        ParserType = "audio"
 	ParserTypeEmail        ParserType = "email"
-	ParserTypeTag          ParserType = "tag"
 )
 
 // TaskStatus represents the status of a processing task

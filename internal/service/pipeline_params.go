@@ -27,14 +27,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/pipeline"
-	"multirag/internal/server"
 )
-
-// ParserEnabled mirrors the production document engine restriction on tags.
-func ParserEnabled(id string) bool {
-	cfg := server.GetConfig()
-	return id != "tag" || cfg == nil || (cfg.DocEngine.Type != server.EngineMilvus && cfg.DocEngine.Type != server.EngineInfinity)
-}
 
 func ValidateParserID(id string) error {
 	r, err := pipeline.DefaultRegistry()
@@ -47,9 +40,6 @@ func ValidateParserID(id string) error {
 			return fmt.Errorf("Input should be '%s'", refs[0])
 		}
 		return fmt.Errorf("Input should be '%s' or '%s'", strings.Join(refs[:len(refs)-1], "', '"), refs[len(refs)-1])
-	}
-	if !ParserEnabled(id) {
-		return errors.New("The chunking method Tag is unsupported by this document engine.")
 	}
 	return nil
 }
@@ -123,32 +113,6 @@ func ValidateDatasetEmbeddingModels(ctx context.Context, kbs []*entity.Knowledge
 		}
 	}
 	return first, nil
-}
-
-// SelectDatasetParser resolves the mode before validating either selector. A
-// form may post both fields when it switches between a builtin and a canvas.
-func SelectDatasetParser(mode *int, parser, canvas *string) (*string, *string, error) {
-	if mode == nil {
-		if parser != nil && canvas != nil {
-			return nil, nil, errors.New("parser_id and pipeline_id are mutually exclusive")
-		}
-		return parser, canvas, nil
-	}
-	switch *mode {
-	case 1:
-		if parser == nil {
-			fallback := "naive"
-			parser = &fallback
-		}
-		return parser, nil, nil
-	case 2:
-		if canvas == nil || strings.TrimSpace(*canvas) == "" {
-			return nil, nil, errors.New("pipeline_id is required for a canvas")
-		}
-		return nil, canvas, nil
-	default:
-		return nil, nil, errors.New("parse_type must be 1 or 2")
-	}
 }
 
 // Filter only the component portion of mixed parser_config. Do not copy

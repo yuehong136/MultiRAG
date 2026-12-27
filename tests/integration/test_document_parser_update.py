@@ -605,6 +605,26 @@ def test_real_http_authorization_and_no_effects(parser_api: dict[str, Any], role
     assert snapshot(parser_api) == before
 
 
+def test_retired_tag_requires_explicit_authorized_document_switch(parser_api: dict[str, Any]) -> None:
+    env = parser_api
+    with env["engine"].begin() as conn:
+        conn.execute(sa.update(Document).where(Document.id == env["docs"]["a"]).values(parser_id="tag"))
+    before = snapshot(env)
+    patch(env, {"chunk_method": "tag"}, status=400)
+    patch(env, {"chunk_method": "book"}, role="outsider", status=404)
+    assert snapshot(env) == before
+    kept = patch(env, {"meta_fields": {"source": "legacy"}})["data"]
+    assert kept["chunk_method"] == "tag" and kept["chunk_count"] == 2
+    after = snapshot(env)
+    assert after["objects"] == before["objects"] and after["queue"] == before["queue"]
+    assert after["sql"][Task.__tablename__] == before["sql"][Task.__tablename__]
+    saved = patch(env, {"chunk_method": "book"})["data"]
+    assert saved["chunk_method"] == "book" and saved["chunk_count"] == 0 and saved["state"] == "UNSTART"
+    with Session(env["engine"]) as db:
+        assert db.get_one(Document, env["docs"]["a"]).parser_id == "book"
+    assert not document_history(settings.docStoreConn, env["collections"]["kb"], env["ids"]["kb"], env["docs"]["a"])
+
+
 def test_general_alias_does_not_reset_existing_naive_generation(parser_api: dict[str, Any]) -> None:
     before = snapshot(parser_api)
     result = patch(parser_api, {"chunk_method": "general"})["data"]

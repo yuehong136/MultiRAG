@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from api.utils.document_pipeline_validation import validate_document_pipeline
-from common import settings
 
 _TEMPLATES = Path(__file__).resolve().parents[2] / "agent" / "templates"
 _PREFIX = "ingestion_pipeline_"
@@ -46,19 +45,8 @@ def _registry() -> dict[str, dict[str, Any]]:
     return catalog
 
 
-def parser_unavailable_reason(parser_id: str | None) -> str | None:
-    """`tag` chunking 在 Infinity/Milvus 暂不支持（承接旧 web 守卫）。返回错误信息或 None。"""
-    if not parser_id or str(parser_id).lower() != "tag":
-        return None
-    if settings.DOC_ENGINE_INFINITY:
-        return "The chunking method Tag has not been supported by Infinity yet."
-    if settings.DOC_ENGINE == "milvus":
-        return "The chunking method Tag has not been supported by milvus yet."
-    return None
-
-
 def list_builtin_pipelines() -> list[dict[str, Any]]:
-    return [{**{k: v for k, v in item.items() if k != "dsl"}, "enabled": parser_unavailable_reason(parser_id) is None} for parser_id, item in _registry().items()]
+    return [{**{k: v for k, v in item.items() if k != "dsl"}, "enabled": True} for item in _registry().values()]
 
 
 def builtin_pipeline_dsl(pipeline_id: str) -> dict[str, Any] | None:

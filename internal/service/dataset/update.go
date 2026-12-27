@@ -288,9 +288,6 @@ func (s *DatasetService) datasetUpdateFields(ctx context.Context, req coresvc.Up
 			return nil, err
 		}
 		updates["pipeline_id"] = pipeline
-		if pipeline == nil && !provided && kb.ParserID == "" {
-			updates["parser_id"] = "naive"
-		}
 	} else if provided && kb.PipelineID != nil {
 		updates["pipeline_id"] = (*string)(nil)
 	}

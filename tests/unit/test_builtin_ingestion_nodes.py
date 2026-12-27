@@ -15,7 +15,12 @@ def test_builtin_graphs_load_all_registered_nodes() -> None:
         raw = json.loads(template.read_text())
         graph = Pipeline(raw["dsl"], tenant_id="owner")
         loaded.update(node["obj"].component_name for node in graph.components.values())
-    assert {"OneChunker", "TagChunker", "QAChunker", "TableChunker", "PresentationChunker", "TitleChunker", "TokenChunker"} <= loaded
+    assert "TagChunker" not in loaded
+    # A saved user canvas may still contain the retired template's chunker.
+    saved = json.loads((templates / "ingestion_pipeline_qa.json").read_text().replace("QAChunker", "TagChunker"))
+    custom = Pipeline(saved["dsl"], tenant_id="owner")
+    assert "TagChunker" in {node["obj"].component_name for node in custom.components.values()}
+    assert {"OneChunker", "QAChunker", "TableChunker", "PresentationChunker", "TitleChunker", "TokenChunker"} <= loaded
 
 
 @pytest.mark.parametrize(
@@ -180,7 +185,8 @@ def test_qa_markdown_respects_fences_and_heading_depth() -> None:
 def test_pipeline_templates_keep_editor_and_executable_edges_in_sync() -> None:
     templates = Path(__file__).parents[2] / "agent/templates"
     files = sorted(templates.glob("ingestion_pipeline_*.json"))
-    assert len(files) == 14
+    assert len(files) == 13
+    assert not (templates / "ingestion_pipeline_tag.json").exists()
     files.extend(templates / f"{key}.json" for key in ("advanced_ingestion_pipeline", "chunk_summary", "title_chunker"))
     auto = "Extractor:AutoExtractDefault"
     seen_ids = set()
@@ -196,7 +202,7 @@ def test_pipeline_templates_keep_editor_and_executable_edges_in_sync() -> None:
         assert "setups" not in parser and set(parser) - {"outputs"}
         if path.stem.startswith("ingestion_pipeline_"):
             name = path.stem.removeprefix("ingestion_pipeline_")
-            assert (auto in nodes) == (name not in {"qa", "tag", "resume", "table"})
+            assert (auto in nodes) == (name not in {"qa", "resume", "table"})
         if auto in nodes:
             params = nodes[auto]["obj"]["params"]
             assert params["field_name"] == params["llm_id"] == ""

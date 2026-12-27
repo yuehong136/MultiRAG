@@ -45,6 +45,7 @@ import (
 
 type UpdateDatasetDocumentRequest struct {
 	Name         *string        `json:"name"`
+	ParseType    *int           `json:"parse_type"`
 	ParserID     *string        `json:"parser_id"`
 	ChunkCount   *int64         `json:"chunk_count"`
 	TokenCount   *int64         `json:"token_count"`
@@ -86,10 +87,6 @@ type UpdateDatasetDocumentResponse struct {
 	UpdateDate      *time.Time             `json:"update_date,omitempty"`
 }
 
-func selectsCanvas(req *UpdateDatasetDocumentRequest) bool {
-	return req.PipelineID != nil && strings.TrimSpace(*req.PipelineID) != ""
-}
-
 func (s *DocumentService) validateDatasetDocumentUpdate(tx *gorm.DB, doc *entity.Document, req *UpdateDatasetDocumentRequest, present map[string]bool) (common.ErrorCode, error) {
 	if req == nil {
 		return common.CodeDataError, errors.New("Invalid request payload")
@@ -118,12 +115,15 @@ func (s *DocumentService) validateDatasetDocumentUpdate(tx *gorm.DB, doc *entity
 	if present["chunk_method"] {
 		return common.CodeDataError, errors.New("Use parser_id for builtin parsers")
 	}
-	if present["parser_id"] && !selectsCanvas(req) {
-		value := req.ParserID
-		if value == nil {
-			return common.CodeDataError, errors.New("A builtin parser is required")
-		}
-		id := strings.TrimSpace(*value)
+	if req.ParseType == nil && (present["parse_type"] || present["parser_id"] || present["pipeline_id"]) {
+		return common.CodeDataError, errors.New("parse_type is required when selecting a parser")
+	}
+	parser, _, err := coresvc.SelectDatasetParser(req.ParseType, req.ParserID, req.PipelineID)
+	if err != nil {
+		return common.CodeDataError, err
+	}
+	if parser != nil {
+		id := strings.TrimSpace(*parser)
 		if err := coresvc.ValidateParserID(id); err != nil {
 			return common.CodeDataError, err
 		}
@@ -325,7 +325,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 			code = validationCode
 			return err
 		}
-		switchedConfig, err := documentPipelineSwitch(tx, &kb, doc, req, present)
+		switchedConfig, err := documentPipelineSwitch(tx, &kb, doc, req)
 		if err != nil {
 			if errors.Is(err, ErrPipelineUnavailable) || errors.Is(err, errDocumentPipelineConfig) {
 				code = common.CodeDataError
@@ -350,11 +350,11 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 		config := req.ParserConfig
 		reset := false
 		switch {
-		case present["pipeline_id"] && selectsCanvas(req):
+		case req.ParseType != nil && *req.ParseType == 2:
 			updates["pipeline_id"] = strings.TrimSpace(*req.PipelineID)
 			updates["parser_id"] = ""
 			reset = ResolveIngestionPipelineID(doc, &kb) != strings.TrimSpace(*req.PipelineID)
-		case present["parser_id"] && req.ParserID != nil && strings.TrimSpace(*req.ParserID) != "":
+		case req.ParseType != nil && *req.ParseType == 1:
 			parserID := strings.TrimSpace(*req.ParserID)
 			changed := common.CanonicalParserID(parserID) != common.CanonicalParserID(doc.ParserID)
 			if changed || ResolveIngestionPipelineID(doc, &kb) != "" {
@@ -362,20 +362,6 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 			}
 			updates["pipeline_id"] = ""
 			reset = changed || ResolveIngestionPipelineID(doc, &kb) != ""
-		case present["pipeline_id"]:
-			var next *string
-			if req.PipelineID != nil {
-				empty := ""
-				next = &empty
-			}
-			before := ResolveIngestionPipelineID(doc, &kb)
-			selected := *doc
-			selected.PipelineID = next
-			reset = before != ResolveIngestionPipelineID(&selected, &kb)
-			if ResolveIngestionPipelineID(&selected, &kb) != "" {
-				updates["parser_id"] = ""
-			}
-			updates["pipeline_id"] = next
 		}
 		if switchedConfig != nil {
 			updates["parser_config"] = switchedConfig
@@ -384,11 +370,8 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 			if id, ok := updates["parser_id"].(string); ok {
 				selected.ParserID = id
 			}
-			switch v := updates["pipeline_id"].(type) {
-			case string:
+			if v, ok := updates["pipeline_id"].(string); ok {
 				selected.PipelineID = &v
-			case *string:
-				selected.PipelineID = v
 			}
 			if ResolveIngestionPipelineID(&selected, &kb) == "" {
 				if selected.ParserID == "" {
@@ -550,12 +533,12 @@ var errDocumentPipelineConfig = errors.New("Invalid document pipeline parameters
 
 // Only a different, nonempty canvas can inherit stale per-node overrides.
 // The old canvas might have been deleted. Inspect only the authorized target.
-func documentPipelineSwitch(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, req *UpdateDatasetDocumentRequest, present map[string]bool) (entity.JSONMap, error) {
-	if present["parser_id"] && !selectsCanvas(req) {
+func documentPipelineSwitch(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, req *UpdateDatasetDocumentRequest) (entity.JSONMap, error) {
+	if req.ParseType != nil && *req.ParseType == 1 {
 		return nil, nil
 	}
 	selected := *doc
-	if present["pipeline_id"] {
+	if req.ParseType != nil && *req.ParseType == 2 {
 		selected.PipelineID = req.PipelineID
 	}
 	target := ResolveIngestionPipelineID(&selected, kb)
@@ -572,7 +555,7 @@ func documentPipelineSwitch(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.D
 			}
 		}
 		if !componentEdit {
-			if present["pipeline_id"] {
+			if req.ParseType != nil && *req.ParseType == 2 {
 				return nil, requireOwnedPipeline(tx, kb.TenantID, target)
 			}
 			return nil, nil
