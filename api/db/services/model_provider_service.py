@@ -155,6 +155,10 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
         # Keep suggestions in the preset view, out of the live inventory.
         if provider_name == "FunASR":
             merged.clear()
+        if provider_name == "NVIDIA":
+            # Presets describe capabilities but do not grant access to a NIM.
+            # The live ID set is authoritative even for saved connections.
+            merged = {item.name: merged[item.name] for item in remote if item.name in merged}
         for metadata in remote:
             item = DiscoveredModel(
                 model_name=metadata.name,
@@ -174,6 +178,8 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
                 item.features = list(dict.fromkeys([*item.features, *preset.features]))
                 item.is_tools = "is_tools" in item.features
                 item.max_tokens = max(item.max_tokens, preset.max_tokens)
+            elif provider_name == "NVIDIA" and (preset := merged.get(item.model_name)):
+                item = preset.model_copy(update={"source": "remote"})
             elif preserve_presets and item.model_name in merged:
                 continue
             merged[item.model_name] = item

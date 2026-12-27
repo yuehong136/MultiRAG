@@ -412,6 +412,8 @@ def test_modelmeta_registry_loads_only_metadata_module_and_surfaces_failure(monk
             "aimlapi.com": "AIMLAPI",
             "OpenAI-API-Compatible": "OpenAIAPICompatible",
             "New API": "NewAPI",
+            "NVIDIA": "NVIDIA",
+            "GreenPT": "GreenPT",
             "VLLM": "VLLM",
             "FunASR": "FunASR",
             "RAGcon": "RAGcon",

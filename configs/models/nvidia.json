@@ -12,31 +12,11 @@
   "class": "nvidia",
   "models": [
     {
-      "name": "abacusai/dracarys-llama-3.1-70b-instruct",
-      "max_tokens": 131072,
-      "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
       "name": "baai/bge-m3",
       "max_tokens": 8192,
       "model_types": [
         "embedding"
       ]
-    },
-    {
-      "name": "bytedance/seed-oss-36b-instruct",
-      "max_tokens": 32768,
-      "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
     },
     {
       "name": "deepseek-ai/deepseek-v4-flash",
@@ -59,50 +39,15 @@
       }
     },
     {
-      "name": "deepseek-ai/deepseek-v3.2",
-      "max_tokens": 131072,
+      "name": "google/diffusiongemma-26b-a4b-it",
+      "max_tokens": 262144,
       "model_types": [
         "chat"
-      ],
-      "thinking": {
-        "default_value": true,
-        "clear_thinking": true
-      }
-    },
-    {
-      "name": "deepseek-ai/deepseek-v3.1",
-      "max_tokens": 131072,
-      "model_types": [
-        "chat"
-      ],
-      "thinking": {
-        "default_value": true,
-        "clear_thinking": true
-      }
-    },
-    {
-      "name": "google/codegemma-7b",
-      "max_tokens": 8192,
-      "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
-      "name": "google/gemma-2-2b-it",
-      "max_tokens": 8192,
-      "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
+      ]
     },
     {
       "name": "google/gemma-4-31b-it",
-      "max_tokens": 131072,
+      "max_tokens": 262144,
       "model_types": [
         "chat"
       ],
@@ -111,21 +56,36 @@
       }
     },
     {
-      "name": "google/gemma-7b",
-      "max_tokens": 8192,
-      "model_types": [
-        "chat"
-      ]
-    },
-    {
-      "name": "ibm/granite-3.3-8b-instruct",
+      "name": "meta/llama-3.1-70b-instruct",
       "max_tokens": 131072,
       "model_types": [
         "chat"
       ]
     },
     {
-      "name": "meta/llama-3.1-405b-instruct",
+      "name": "meta/llama-3.1-8b-instruct",
+      "max_tokens": 131072,
+      "model_types": [
+        "chat"
+      ]
+    },
+    {
+      "name": "meta/llama-3.2-11b-vision-instruct",
+      "max_tokens": 131072,
+      "model_types": [
+        "chat",
+        "vision"
+      ]
+    },
+    {
+      "name": "meta/llama-3.2-1b-instruct",
+      "max_tokens": 131072,
+      "model_types": [
+        "chat"
+      ]
+    },
+    {
+      "name": "meta/llama-3.2-3b-instruct",
       "max_tokens": 131072,
       "model_types": [
         "chat"
@@ -143,90 +103,29 @@
       }
     },
     {
-      "name": "meta/llama-4-maverick-17b-128e-instruct",
+      "name": "meta/llama-3.3-70b-instruct",
+      "max_tokens": 131072,
+      "model_types": [
+        "chat"
+      ]
+    },
+    {
+      "name": "meta/llama-guard-4-12b",
+      "max_tokens": 131072,
+      "model_types": [
+        "chat"
+      ]
+    },
+    {
+      "name": "minimaxai/minimax-m3",
       "max_tokens": 1048576,
       "model_types": [
         "chat"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
-      "name": "microsoft/phi-4-mini-flash-reasoning",
-      "max_tokens": 131072,
-      "model_types": [
-        "chat"
-      ],
-      "thinking": {
-        "default_value": true,
-        "clear_thinking": true
-      }
-    },
-    {
-      "name": "minimaxai/minimax-m2.1",
-      "max_tokens": 204800,
-      "model_types": [
-        "chat"
       ]
-    },
-    {
-      "name": "minimaxai/minimax-m2.5",
-      "max_tokens": 204800,
-      "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
-      "name": "minimaxai/minimax-m2.7",
-      "max_tokens": 204800,
-      "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
-      "name": "mistralai/devstral-2-123b-instruct-2512",
-      "max_tokens": 131072,
-      "model_types": [
-        "chat"
-      ]
-    },
-    {
-      "name": "mistralai/magistral-small-2506",
-      "max_tokens": 131072,
-      "model_types": [
-        "chat"
-      ]
-    },
-    {
-      "name": "mistralai/mistral-7b-instruct-v0.3",
-      "max_tokens": 32768,
-      "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
-      "name": "mistralai/mistral-large-3-675b-instruct-2512",
-      "max_tokens": 131072,
-      "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
     },
     {
       "name": "mistralai/mistral-medium-3.5-128b",
-      "max_tokens": 131072,
+      "max_tokens": 262144,
       "model_types": [
         "chat",
         "vision"
@@ -246,24 +145,6 @@
       }
     },
     {
-      "name": "mistralai/mixtral-8x22b-instruct",
-      "max_tokens": 65536,
-      "model_types": [
-        "chat"
-      ]
-    },
-    {
-      "name": "moonshotai/kimi-k2.5",
-      "max_tokens": 262144,
-      "model_types": [
-        "chat"
-      ],
-      "thinking": {
-        "default_value": true,
-        "clear_thinking": true
-      }
-    },
-    {
       "name": "moonshotai/kimi-k2.6",
       "max_tokens": 262144,
       "model_types": [
@@ -275,75 +156,36 @@
       }
     },
     {
-      "name": "moonshotai/kimi-k2-instruct",
-      "max_tokens": 131072,
+      "name": "nvidia/embed-qa-4",
+      "max_tokens": 512,
       "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
+        "embedding"
+      ]
     },
     {
-      "name": "moonshotai/kimi-k2-instruct-0905",
-      "max_tokens": 131072,
+      "name": "nvidia/ising-calibration-1.5-31b",
+      "max_tokens": 8192,
       "model_types": [
         "chat"
       ]
     },
     {
-      "name": "moonshotai/kimi-k2-thinking",
-      "max_tokens": 131072,
-      "model_types": [
-        "chat"
-      ],
-      "thinking": {
-        "default_value": true,
-        "clear_thinking": true
-      },
-      "tools": {
-        "support": true
-      }
-    },
-    {
-      "name": "nvidia/gliner-pii",
-      "max_tokens": 4096,
-      "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
-      "name": "nvidia/llama-3.1-nemoguard-8b-content-safety",
-      "max_tokens": 131072,
-      "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
-      "name": "nvidia/llama-3.1-nemoguard-8b-topic-control",
-      "max_tokens": 131072,
-      "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
       "name": "nvidia/llama-3.1-nemotron-nano-8b-v1",
-      "max_tokens": 8192,
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ],
       "tools": {
         "support": true
       }
+    },
+    {
+      "name": "nvidia/llama-3.1-nemotron-nano-vl-8b-v1",
+      "max_tokens": 131072,
+      "model_types": [
+        "chat",
+        "vision"
+      ]
     },
     {
       "name": "nvidia/llama-3.1-nemotron-safety-guard-8b-v3",
@@ -356,20 +198,6 @@
       }
     },
     {
-      "name": "nvidia/llama-3.1-nemotron-ultra-253b-v1",
-      "max_tokens": 131072,
-      "model_types": [
-        "chat"
-      ],
-      "thinking": {
-        "default_value": true,
-        "clear_thinking": true
-      },
-      "tools": {
-        "support": true
-      }
-    },
-    {
       "name": "nvidia/llama-3.2-nemoretriever-1b-vlm-embed-v1",
       "max_tokens": 8192,
       "model_types": [
@@ -377,10 +205,31 @@
       ]
     },
     {
+      "name": "nvidia/llama-3.2-nemoretriever-500m-rerank-v2",
+      "max_tokens": 131072,
+      "model_types": [
+        "rerank"
+      ]
+    },
+    {
       "name": "nvidia/llama-3.2-nv-embedqa-1b-v2",
       "max_tokens": 8192,
       "model_types": [
         "embedding"
+      ]
+    },
+    {
+      "name": "nvidia/llama-3.2-nv-rerankqa-1b-v1",
+      "max_tokens": 512,
+      "model_types": [
+        "rerank"
+      ]
+    },
+    {
+      "name": "nvidia/llama-3.2-nv-rerankqa-1b-v2",
+      "max_tokens": 4096,
+      "model_types": [
+        "rerank"
       ]
     },
     {
@@ -399,19 +248,19 @@
       "model_types": [
         "chat"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
-      },
-      "tools": {
-        "support": true
       }
     },
     {
-      "name": "nvidia/nemoguard-jailbreak-detect",
-      "max_tokens": 4096,
+      "name": "nvidia/nemotron-3-embed-1b",
+      "max_tokens": 8192,
       "model_types": [
-        "chat"
+        "embedding"
       ]
     },
     {
@@ -431,17 +280,17 @@
         "chat",
         "vision"
       ],
+      "tools": {
+        "support": true
+      },
       "thinking": {
         "default_value": true,
         "clear_thinking": true
-      },
-      "tools": {
-        "support": true
       }
     },
     {
       "name": "nvidia/nemotron-3-super-120b-a12b",
-      "max_tokens": 131072,
+      "max_tokens": 262144,
       "model_types": [
         "chat"
       ],
@@ -450,7 +299,21 @@
       }
     },
     {
-      "name": "nvidia/nemotron-content-safety-reasoning-4b",
+      "name": "nvidia/nemotron-3-ultra-550b-a55b",
+      "max_tokens": 262144,
+      "model_types": [
+        "chat"
+      ]
+    },
+    {
+      "name": "nvidia/nemotron-3.5-content-safety",
+      "max_tokens": 8192,
+      "model_types": [
+        "chat"
+      ]
+    },
+    {
+      "name": "nvidia/nemotron-mini-4b-instruct",
       "max_tokens": 8192,
       "model_types": [
         "chat"
@@ -460,18 +323,23 @@
       }
     },
     {
-      "name": "nvidia/nemotron-mini-4b-instruct",
-      "max_tokens": 4096,
+      "name": "nvidia/nemotron-nano-12b-v2-vl",
+      "max_tokens": 8192,
       "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
+        "chat",
+        "vision"
+      ]
     },
     {
       "name": "nvidia/nv-embed-v1",
       "max_tokens": 32768,
+      "model_types": [
+        "embedding"
+      ]
+    },
+    {
+      "name": "nvidia/nv-embedcode-7b-v1",
+      "max_tokens": 8192,
       "model_types": [
         "embedding"
       ]
@@ -498,13 +366,6 @@
       ]
     },
     {
-      "name": "nvidia/llama-3.2-nv-rerankqa-1b-v2",
-      "max_tokens": 4096,
-      "model_types": [
-        "rerank"
-      ]
-    },
-    {
       "name": "nvidia/nvidia-nemotron-nano-9b-v2",
       "max_tokens": 131072,
       "model_types": [
@@ -515,17 +376,7 @@
       }
     },
     {
-      "name": "nvidia/riva-translate-4b-instruct-v1.1",
-      "max_tokens": 4096,
-      "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
-      "name": "nvidia/usdcode",
+      "name": "nvidia/riva-translate-4b-instruct-v2",
       "max_tokens": 8192,
       "model_types": [
         "chat"
@@ -542,46 +393,18 @@
       }
     },
     {
-      "name": "qwen/qwen2.5-coder-7b-instruct",
-      "max_tokens": 32768,
+      "name": "openai/gpt-oss-20b",
+      "max_tokens": 131072,
       "model_types": [
         "chat"
       ]
     },
     {
-      "name": "qwen/qwen3.5-122b-a10b",
-      "max_tokens": 131072,
-      "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
-      "name": "qwen/qwen3-235b-a22b",
-      "max_tokens": 131072,
-      "model_types": [
-        "chat"
-      ],
-      "thinking": {
-        "default_value": true,
-        "clear_thinking": true
-      }
-    },
-    {
-      "name": "qwen/qwen3-coder-480b-a35b-instruct",
+      "name": "poolside/laguna-xs-2.1",
       "max_tokens": 262144,
       "model_types": [
         "chat"
-      ],
-      "thinking": {
-        "default_value": true,
-        "clear_thinking": true
-      },
-      "tools": {
-        "support": true
-      }
+      ]
     },
     {
       "name": "snowflake/arctic-embed-l",
@@ -591,46 +414,25 @@
       ]
     },
     {
-      "name": "z-ai/glm-5",
-      "max_tokens": 131072,
+      "name": "stepfun-ai/step-3.7-flash",
+      "max_tokens": 32768,
       "model_types": [
         "chat"
-      ],
-      "thinking": {
-        "default_value": true,
-        "clear_thinking": true
-      },
-      "tools": {
-        "support": true
-      }
+      ]
     },
     {
-      "name": "z-ai/glm-5.1",
-      "max_tokens": 131072,
+      "name": "thinkingmachines/inkling",
+      "max_tokens": 8192,
       "model_types": [
         "chat"
-      ],
-      "thinking": {
-        "default_value": true,
-        "clear_thinking": true
-      },
-      "tools": {
-        "support": true
-      }
+      ]
     },
     {
-      "name": "z-ai/glm4.7",
-      "max_tokens": 131072,
+      "name": "z-ai/glm-5.2",
+      "max_tokens": 1000000,
       "model_types": [
         "chat"
-      ],
-      "thinking": {
-        "default_value": true,
-        "clear_thinking": true
-      },
-      "tools": {
-        "support": true
-      }
+      ]
     }
   ]
 }

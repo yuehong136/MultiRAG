@@ -1,12 +1,14 @@
 """Read-only model discovery with bounded I/O and explicit failure semantics."""
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -322,6 +324,104 @@ class OpenAIAPICompatible(Base):
                 return result
         except TimeoutError:
             raise DiscoveryError("Model discovery timed out") from None
+
+
+class NVIDIA(OpenAIAPICompatible):
+    _FACTORY_NAME = "NVIDIA"
+    _CATALOG_URL = "https://api.ngc.nvidia.com/v2/search/catalog/resources/ENDPOINT"
+    _PAGE_SIZE = 500
+
+    @staticmethod
+    def _publisher(value: str) -> str:
+        return value.strip().lower().replace("_", "-")
+
+    @classmethod
+    def _active_endpoint(cls, item: dict[str, Any], today: date) -> tuple[str, str] | None:
+        labels = item.get("labels")
+        attributes = item.get("attributes", [])
+        if not isinstance(labels, list) or not isinstance(attributes, list):
+            return None
+        free = False
+        publisher = ""
+        for label in labels:
+            if not isinstance(label, dict):
+                continue
+            if label.get("key") == "nimType" and isinstance(values := label.get("values"), list):
+                free = "Free Endpoint" in values
+            if label.get("key") == "publisher" and isinstance(values := label.get("unresolvedValues"), list) and values and isinstance(values[0], str):
+                publisher = cls._publisher(values[0])
+        name = item.get("displayName") or item.get("name")
+        if not free or not publisher or not isinstance(name, str) or not name:
+            return None
+        for attr in attributes:
+            if isinstance(attr, dict) and attr.get("key") == "DEPRECATION":
+                try:
+                    if datetime.strptime(attr.get("value"), "%m/%d/%Y").date() <= today:
+                        return None
+                except (TypeError, ValueError):
+                    return None
+        return publisher, name
+
+    async def _active_endpoints(self) -> set[tuple[str, str]]:
+        today = datetime.now(UTC).date()
+        active: set[tuple[str, str]] = set()
+        total = None
+        received = 0
+        seen: set[bytes] = set()
+        # Use a separate client so even cookies from /models cannot reach NGC.
+        async with self._session() as client:
+            while total is None or received < total:
+                query = json.dumps({"page": len(seen), "pageSize": self._PAGE_SIZE}, separators=(",", ":"))
+                payload = await self._request(client, "GET", self._CATALOG_URL, params={"q": query, "group-labels-by-labelset": "true"})
+                groups = payload.get("results")
+                if not isinstance(groups, list):
+                    raise DiscoveryError("Invalid NVIDIA catalog groups")
+                matches = [g for g in groups if isinstance(g, dict) and g.get("groupValue") == "ENDPOINT"]
+                if len(matches) != 1:
+                    raise DiscoveryError("Missing or ambiguous NVIDIA endpoint catalog")
+                rows, count = matches[0].get("resources"), matches[0].get("totalCount")
+                if type(count) is not int or not 0 < count <= MAX_INVENTORY_MODELS or (total is not None and total != count):
+                    raise DiscoveryError("Invalid NVIDIA endpoint count")
+                total = count
+                if not isinstance(rows, list) or len(rows) != min(total - received, self._PAGE_SIZE):
+                    raise DiscoveryError("Incomplete NVIDIA endpoint catalog")
+                fingerprint = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).digest()
+                if fingerprint in seen:
+                    raise DiscoveryError("Repeated NVIDIA endpoint page")
+                seen.add(fingerprint)
+                received += len(rows)
+                for item in rows:
+                    if isinstance(item, dict) and (key := self._active_endpoint(item, today)):
+                        active.add(key)
+        return active
+
+    async def get_model_list(self, *, probe: bool = False) -> list[ModelMetadata]:
+        base = endpoint(self.base_url or "https://integrate.api.nvidia.com/v1")
+        hosted = urlsplit(base).hostname == "integrate.api.nvidia.com"
+        headers = authorization(self.api_key, base)
+        if hosted and not headers:
+            raise DiscoveryError("NVIDIA requires an API key")
+        try:
+            async with asyncio.timeout(DISCOVERY_SECONDS):
+                async with self._session() as client:
+                    raw = await self._request(client, "GET", base + "/v1/models", headers=headers, allow_array=True)
+                rows = _complete_rows(raw, "data", MAX_INVENTORY_MODELS)
+                active = await self._active_endpoints() if hosted else None
+                result: dict[str, ModelMetadata] = {}
+                for row in rows:
+                    raw_id = row.get("id")
+                    if not isinstance(raw_id, str) or not (name := raw_id.strip()) or name in result:
+                        continue
+                    publisher, _, model = name.partition("/")
+                    if active is not None and (self._publisher(publisher), model) not in active:
+                        continue
+                    if metadata := self._metadata({**row, "id": name}):
+                        result[name] = metadata
+                if not result:
+                    raise DiscoveryError("NVIDIA returned no available models")
+                return [result[name] for name in sorted(result)]
+        except TimeoutError:
+            raise DiscoveryError("NVIDIA discovery timed out") from None
 
 
 class GreenPT(OpenAIAPICompatible):
