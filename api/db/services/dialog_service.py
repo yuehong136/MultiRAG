@@ -5,7 +5,7 @@ import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Generator, Iterator, Mapping
 from contextlib import aclosing, suppress
 from copy import deepcopy
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from itertools import batched
 from timeit import default_timer as timer
@@ -618,6 +618,7 @@ def chat_solo(
     chat_mdl = LLMBundle(db, dialog.tenant_id, llm_model_config, langfuse_session_id=session_id, langfuse_user_id=trace_user_id)
 
     prompt_config = dialog.prompt_config
+    system_prompt = prompt_config.get("system", "").replace("{date}", datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"))
     tts_mdl = None
     if prompt_config.get("tts"):
         tts_model_config = get_tenant_default_model_by_type(db, dialog.tenant_id, LLMType.TTS)
@@ -631,7 +632,7 @@ def chat_solo(
     if stream:
         last_ans = ""
         delta_ans = ""
-        for ans in chat_mdl.chat_streamly(prompt_config.get("system", ""), msg, dialog.llm_setting, **vision_args):
+        for ans in chat_mdl.chat_streamly(system_prompt, msg, dialog.llm_setting, **vision_args):
             answer = ans
             delta_ans = ans[len(last_ans) :]
             if num_tokens_from_string(delta_ans) < 16:
@@ -642,7 +643,7 @@ def chat_solo(
         if delta_ans:
             yield {"answer": answer, "reference": {}, "audio_binary": tts(tts_mdl, delta_ans), "prompt": "", "created_at": time.time()}
     else:
-        answer = chat_mdl.chat(prompt_config.get("system", ""), msg, dialog.llm_setting, **vision_args)
+        answer = chat_mdl.chat(system_prompt, msg, dialog.llm_setting, **vision_args)
         user_content = msg[-1].get("content", "[content not available]")
         logging.debug(f"User: {user_content}|Assistant: {answer}")
         yield {"answer": answer, "reference": {}, "audio_binary": tts(tts_mdl, answer), "prompt": "", "created_at": time.time()}
@@ -669,6 +670,7 @@ async def async_chat_solo(
     chat_mdl = LLMBundle(db, dialog.tenant_id, llm_model_config, langfuse_session_id=session_id, langfuse_user_id=trace_user_id)
 
     prompt_config = dialog.prompt_config
+    system_prompt = prompt_config.get("system", "").replace("{date}", datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"))
     tts_mdl = None
     if prompt_config.get("tts"):
         tts_model_config = get_tenant_default_model_by_type(db, dialog.tenant_id, LLMType.TTS)
@@ -681,9 +683,9 @@ async def async_chat_solo(
         convert_last_user_msg_to_multimodal(msg, image_attachments, factory)
     if stream:
         if llm_type == "chat":
-            stream_iter = chat_mdl.async_chat_streamly_delta(prompt_config.get("system", ""), msg, dialog.llm_setting)
+            stream_iter = chat_mdl.async_chat_streamly_delta(system_prompt, msg, dialog.llm_setting)
         else:
-            stream_iter = chat_mdl.async_chat_streamly_delta(prompt_config.get("system", ""), msg, dialog.llm_setting, images=image_files)
+            stream_iter = chat_mdl.async_chat_streamly_delta(system_prompt, msg, dialog.llm_setting, images=image_files)
         speech = SpeechText(tts_mdl)
         async with Voice(tts_mdl) as voice:
             async for kind, value, state in _stream_with_think_delta(stream_iter):
@@ -701,9 +703,9 @@ async def async_chat_solo(
                 yield {"answer": "", "reference": {}, "audio_binary": sound, "prompt": "", "created_at": time.time(), "final": False}
     else:
         if llm_type == "chat":
-            answer = await chat_mdl.async_chat(prompt_config.get("system", ""), msg, dialog.llm_setting)
+            answer = await chat_mdl.async_chat(system_prompt, msg, dialog.llm_setting)
         else:
-            answer = await chat_mdl.async_chat(prompt_config.get("system", ""), msg, dialog.llm_setting, images=image_files)
+            answer = await chat_mdl.async_chat(system_prompt, msg, dialog.llm_setting, images=image_files)
         user_content = msg[-1].get("content", "[content not available]")
         logging.debug(f"User: {user_content}|Assistant: {answer}")
         yield {"answer": answer, "reference": {}, "audio_binary": await read_aloud(tts_mdl, answer), "prompt": "", "created_at": time.time()}
@@ -1013,7 +1015,7 @@ def chat(
             text_attachments, image_files = split_file_attachments(messages[-1]["files"], raw=True)
         attachments_ = "\n\n".join(text_attachments)
 
-    prompt_config = dialog.prompt_config
+    prompt_config = deepcopy(dialog.prompt_config)
     metadata_preferences = resolve_reference_metadata_preferences(kwargs, prompt_config)
     field_map = KnowledgebaseService.get_field_map(db, dialog.kb_ids)
     # SQL, TOC and graph retrieval cannot constrain their results to selected documents.
@@ -1027,6 +1029,8 @@ def chat(
             yield ans
             return
 
+    # Bind only the template variable. Substituted knowledge, attachments and caller text are literal.
+    kwargs["date"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
     param_keys = [p["key"] for p in prompt_config.get("parameters", [])]
     # 防御性兜底：配了知识库且 system prompt 含 {knowledge}，但 parameters 缺 knowledge 时自动补回，
     # 避免因 prompt_config 规范化遗漏（如导入应用、历史数据）导致知识检索被静默跳过。
@@ -1434,7 +1438,7 @@ async def async_chat(
             text_attachments, image_files = split_file_attachments(messages[-1]["files"], raw=True)
         attachments_ = "\n\n".join(text_attachments)
 
-    prompt_config = dialog.prompt_config
+    prompt_config = deepcopy(dialog.prompt_config)
     metadata_preferences = resolve_reference_metadata_preferences(kwargs, prompt_config)
     field_map = await db.run_sync(lambda s: KnowledgebaseService.get_field_map(s, dialog.kb_ids))  # TODO(async-phase4)
     logging.debug(f"field_map retrieved: {field_map}")
@@ -1452,6 +1456,8 @@ async def async_chat(
         else:
             logging.debug("SQL failed or returned no results, falling back to vector search")
 
+    # Bind only the template variable. Substituted knowledge, attachments and caller text are literal.
+    kwargs["date"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
     param_keys = [p["key"] for p in prompt_config.get("parameters", [])]
     # 防御性兜底：配了知识库且 system prompt 含 {knowledge}，但 parameters 缺 knowledge 时自动补回，
     # 避免因 prompt_config 规范化遗漏（如导入应用、历史数据）导致知识检索被静默跳过。

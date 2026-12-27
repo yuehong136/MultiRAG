@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"multirag/internal/engine"
 	"multirag/internal/entity"
@@ -979,5 +980,48 @@ func TestChatAttachmentImageUsesValidModelContent(t *testing.T) {
 	parts, err := models.ContentParts(got.history[1].Content)
 	if err != nil || len(parts) != 2 || parts[0]["text"] != "ask" || parts[1]["image_url"].(map[string]any)["url"] != image {
 		t.Fatal("invalid image content", err)
+	}
+}
+
+func TestPromptDateReservedOnCreate(t *testing.T) {
+	date := map[string]any{"key": "date", "optional": true}
+	topic := map[string]any{"key": "topic", "optional": false}
+	explicit := map[string]any{"key": "date", "optional": false, "label": "Server date"}
+	for _, tc := range []struct{ kb, params, want []any }{
+		{nil, []any{}, []any{date}},
+		{[]any{"dataset"}, []any{}, []any{map[string]any{"key": "knowledge", "optional": false}, date}},
+		{nil, []any{topic}, []any{topic, date}},
+		{nil, []any{topic, explicit}, []any{topic, explicit}},
+	} {
+		req := map[string]any{"kb_ids": tc.kb, "prompt_config": map[string]any{"parameters": tc.params, "system": "{knowledge} / {date}"}}
+		applyCreatePromptDefaults(req)
+		applyCreatePromptDefaults(req)
+		if got := req["prompt_config"].(map[string]any)["parameters"]; !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("date parameter %v; want %v", got, tc.want)
+		}
+	}
+}
+
+func TestPromptDateFromServerOnly(t *testing.T) {
+	service := &ChatPipelineService{}
+	const template = "Now {date} / {date}: {knowledge} {topic}"
+	for _, parameters := range []any{[]any{map[string]any{"key": "topic"}}, []any{map[string]any{"key": "topic"}, map[string]any{"key": "date", "optional": false}}} {
+		dialog := &entity.Chat{PromptConfig: entity.JSONMap{"system": template, "parameters": parameters}}
+		config := map[string]any{"knowledge": "block {date}", "topic": "value {date}", "date": "forged"}
+		messages := []map[string]any{{"role": "user", "content": "Ask {date}"}}
+		before := time.Now().UTC().Truncate(time.Second)
+		result, err := service.completionKnowledge(t.Context(), "owner", dialog, messages, config, nil)
+		if err != nil || len(result.history) != 2 {
+			t.Fatalf("date rendering: %v", err)
+		}
+		rendered := fmt.Sprint(result.history[0].Content)
+		if len(rendered) < 23 {
+			t.Fatalf("missing server date %q", rendered)
+		}
+		stamp := rendered[4:23]
+		when, err := time.Parse(time.DateTime, stamp)
+		if err != nil || when.Before(before) || when.After(time.Now().UTC()) || rendered != "Now "+stamp+" / "+stamp+": block {date} value {date}" || result.history[1].Content != "Ask {date}" || dialog.PromptConfig["system"] != template || config["date"] != "forged" {
+			t.Fatalf("date rendered outside system template: %q", rendered)
+		}
 	}
 }

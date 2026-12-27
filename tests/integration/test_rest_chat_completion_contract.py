@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -892,3 +893,26 @@ def test_user_attachments_provide_context_without_retrieved_passages(rest_chat_c
     frames = sse_frames(failed)
     assert frames[-1]["code"] != 0 and not any(frame.get("data") is True for frame in frames)
     assert ctx.read_session(sid) == prior
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_chat_date_from_server_preserves_question_and_stored_template(rest_chat_contract: RestChatContract, stream: bool) -> None:
+    ctx = rest_chat_contract
+    prompt = {"system": "Now {date} / {date}", "parameters": [{"key": "date", "optional": False}], "refine_multiturn": False}
+    chat = ctx.create_chat(prompt_config=prompt)
+    before = ctx.read_chat(chat["id"])
+    body = {"chat_id": chat["id"], "messages": [{"role": "user", "content": "Ask {date}", "id": uuid4().hex}], "stream": stream, "date": "forged"}
+    start = datetime.now(UTC).replace(microsecond=0)
+    with ctx.request("POST", "/chat/completions", json=body, stream=True) as resp:
+        assert resp.status_code == 200
+        if stream:
+            frames = sse_frames(resp)
+            assert frames[-1]["data"] is True and all(frame["code"] == 0 for frame in frames), frames
+        else:
+            assert resp.json()["code"] == 0, resp.text
+    wire = ctx.provider["calls"][-1]
+    left, right = wire["system"].removeprefix("Now ").split(" / ")
+    assert left == right
+    assert start <= datetime.strptime(left, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC) <= datetime.now(UTC)
+    assert wire["history"][-1]["content"] == "Ask {date}"
+    assert ctx.read_chat(chat["id"]) == before

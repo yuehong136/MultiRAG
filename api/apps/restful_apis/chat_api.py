@@ -110,7 +110,7 @@ _DEFAULT_PROMPT_CONFIG = {
         "      The above is the knowledge base."
     ),
     "prologue": "Hi! I'm your assistant. What can I do for you?",
-    "parameters": [{"key": "knowledge", "optional": False}],
+    "parameters": [{"key": "knowledge", "optional": False}, {"key": "date", "optional": True}],
     "empty_response": "Sorry! No relevant content was found in the knowledge base!",
     "quote": True,
     "tts": False,
@@ -507,6 +507,11 @@ def _apply_prompt_defaults(req: dict[str, Any]) -> None:
 
     if req.get("kb_ids") and not prompt_config.get("parameters") and _has_knowledge_placeholder(prompt_config):
         prompt_config["parameters"] = [{"key": "knowledge", "optional": False}]
+    parameters = prompt_config.get("parameters")
+    if parameters is None:
+        parameters = []
+    if isinstance(parameters, list) and not any(isinstance(param, dict) and param.get("key") == "date" for param in parameters):
+        prompt_config["parameters"] = [*parameters, {"key": "date", "optional": True}]
 
 
 def _filter_persisted(req: dict[str, Any]) -> dict[str, Any]:

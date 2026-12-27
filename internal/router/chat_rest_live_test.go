@@ -208,7 +208,7 @@ func assertChatRESTReadback(t *testing.T, f *chatRESTFixture, call func(string, 
 	}
 	prompt := other["prompt_config"].(map[string]any)
 	params := prompt["parameters"].([]any)
-	if prompt["quote"] != true || prompt["system"] == "" || prompt["prologue"] == "" || prompt["empty_response"] == "" || len(params) != 1 || params[0].(map[string]any)["key"] != "knowledge" || params[0].(map[string]any)["optional"] != false {
+	if prompt["quote"] != true || prompt["system"] == "" || prompt["prologue"] == "" || prompt["empty_response"] == "" || len(params) != 2 || params[0].(map[string]any)["key"] != "knowledge" || params[0].(map[string]any)["optional"] != false || params[1].(map[string]any)["key"] != "date" || params[1].(map[string]any)["optional"] != true {
 		t.Fatal("missing prompt defaults", prompt)
 	}
 	assertZero := func(item map[string]any) {

@@ -32,7 +32,7 @@ from common.constants import TaskStatus
 from common.exceptions import TaskCanceledException
 from core.flow.pipeline import Pipeline
 from core.utils.redis_conn import REDIS_CONN
-from core.utils.task_runtime import TASK_CANCEL_MARKER, binding_key, finish_runtime, read_binding, register_runtime, request_runtime_cancel
+from core.utils.task_runtime import TASK_CANCEL_MARKER, agent_session_key, binding_key, finish_runtime, read_binding, register_runtime, request_runtime_cancel
 from tests.support.agent_update_release import denied_membership, join_member, message_dsl, read_state, sse_events, update
 from tests.support.agent_update_release import release_api as release_api
 from tests.support.smoke import smoke_command
@@ -201,17 +201,21 @@ def test_agent_run_bound_before_first_frame_cancel_and_sibling_isolation(cancel_
         response = first_client.post(env["base"] + "/api/v1/agents/chat/completions", json=payload, stream=True, timeout=30)
         iterator = response.iter_lines()
         first = json.loads(next(line for line in iterator if line.startswith(b"data:"))[5:])
-        task_id = first["task_id"]
+        session_id = first["session_id"]
+        assert first["task_id"] == session_id != first["run_id"]
+        task_id = first["run_id"]
         assert task_id != first["message_id"] and read_binding(task_id)[1]["principal_id"] == env["owners"][0]
         assert wait_gate["entered"].setdefault(task_id, threading.Event()).wait(10)
         sibling = sibling_client.post(env["base"] + "/api/v1/agents/chat/completions", json={**payload, "query": "sibling", "session_id": None}, stream=True, timeout=30)
         sibling_iter = sibling.iter_lines()
         sibling_first = json.loads(next(line for line in sibling_iter if line.startswith(b"data:"))[5:])
-        sibling_id = sibling_first["task_id"]
+        assert sibling_first["task_id"] == sibling_first["session_id"] != session_id
+        sibling_id = sibling_first["run_id"]
         assert sibling_id != task_id and not has_canceled(sibling_id)
-        assert business_code(request_cancel(task_id, principal=1)) == 109
+        assert business_code(request_cancel(session_id, principal=1)) == 109
         assert not has_canceled(task_id)
-        assert business_code(request_cancel(task_id)) == 0
+        assert business_code(request_cancel(session_id)) == 0
+        assert not has_canceled(session_id)
         cancel_nonce = REDIS_CONN.REDIS.get(f"{task_id}-cancel")
         assert read_binding(task_id)[1]["state"] == "cancel_requested"
         assert not has_canceled(sibling_id) and read_binding(sibling_id)[1]["state"] == "active"
@@ -226,6 +230,7 @@ def test_agent_run_bound_before_first_frame_cancel_and_sibling_isolation(cancel_
         sibling_tail = [json.loads(line[5:]) for line in sibling_iter if line.startswith(b"data:") and line[5:].strip() != b"[DONE]"]
         assert any(event.get("event") == "message_end" for event in sibling_tail)
         assert read_binding(sibling_id)[1]["state"] == "finished"
+        assert not REDIS_CONN.REDIS.exists(agent_session_key(sibling_first["session_id"]), agent_session_key(session_id))
     with Session(env["engine"]) as db:
         assert db.get(Task, task_id) is None and db.get(Task, sibling_id) is None
         if mode != "draft":
@@ -321,7 +326,8 @@ def test_retired_canvas_cancel_http_has_no_execution_or_storage_effects(cancel_a
                 assert stream.status_code == 200
                 lines = stream.iter_lines()
                 first = json.loads(next(line for line in lines if line.startswith(b"data:"))[5:])
-                task_id = first["task_id"]
+                assert first["task_id"] == first["session_id"] == session_id
+                task_id = first["run_id"]
                 assert task_id != first["message_id"] and wait_gate["entered"].setdefault(task_id, threading.Event()).wait(10)
                 # Always release the real component before closing its stream.
                 stack.callback(wait_gate["release"][task_id].set)
@@ -561,3 +567,31 @@ def test_document_progress_preserves_terminal_state_and_accepts_null_run(cancel_
         assert state is None and progress == 0.5 and "late update" in message
     else:
         assert state == TaskStatus.FAIL.value and progress == -1 and ("abandoned" if event == "abandoned" else "late update") in message
+
+
+def test_session_turn_claim_and_stale_cancellation_are_atomic(cancel_api: dict[str, Any]) -> None:
+    env = cancel_api
+    canvas_id = env["client"].post(env["base"] + "/api/v1/agents", json={"title": f"alias {uuid4().hex}", "dsl": message_dsl("ok")}, timeout=30).json()["data"]["id"]
+    owner = env["owners"][0]
+    session, first, second = uuid4().hex, uuid4().hex, uuid4().hex
+    env["task_ids"].extend([first, second])
+    register_runtime(first, owner, owner, canvas_id, "agent", session_id=session)
+    try:
+        raw = read_binding(first)[0]
+        with pytest.raises(RuntimeError, match="active turn"):
+            register_runtime(second, owner, owner, canvas_id, "agent", session_id=session)
+        assert read_binding(second) is None
+        assert finish_runtime(first) == "finished"
+        register_runtime(second, owner, owner, canvas_id, "agent", session_id=session)
+        assert request_runtime_cancel(first, raw, uuid4().hex) is False
+        assert finish_runtime(first) == "finished"
+        assert not has_canceled(second)
+        assert cancel(env, session, principal=1).json()["retcode"] == 109
+        assert not has_canceled(second)
+        assert cancel(env, session, api_key=True).json()["retcode"] == 0
+        assert read_binding(second)[1]["state"] == "cancel_requested"
+        assert has_canceled(second) and not has_canceled(first) and not has_canceled(session)
+        assert finish_runtime(second) == "cancel_requested"
+        assert not REDIS_CONN.REDIS.exists(agent_session_key(session))
+    finally:
+        REDIS_CONN.REDIS.delete(agent_session_key(session))
