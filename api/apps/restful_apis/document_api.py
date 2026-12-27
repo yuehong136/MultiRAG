@@ -274,13 +274,11 @@ async def update_metadata_config(
 ) -> Response:
     """更新单个文档的元数据模板配置（写入 parser_config.metadata）。"""
 
-    def _authorize_config(s: Session) -> Response | None:
-        kb = KnowledgebaseService.get_by_id(s, dataset_id)
-        if not kb:
-            return get_error_data_result(retmsg=f"You don't own the dataset {dataset_id}.")
-        if not document_api_service.can_update_dataset(s, tenant_id, kb):
+    def _authorize_config(s: Session, lock: bool = False) -> Response | None:
+        if KnowledgebaseService.get_for_settings(s, dataset_id, tenant_id, lock=lock, document_metadata=True) is None:
+            if not KnowledgebaseService.get_by_id(s, dataset_id):
+                return get_error_data_result(retmsg=f"You don't own the dataset {dataset_id}.")
             return get_result(data=False, retmsg="No authorization.", retcode=RetCode.AUTHENTICATION_ERROR)
-
         return None
 
     error = await db.run_sync(_authorize_config)  # TODO(async-phase4): existing permission helpers.
@@ -292,6 +290,12 @@ async def update_metadata_config(
         doc = await db.scalar(select(Document).where(Document.id == document_id, Document.kb_id == dataset_id).with_for_update().execution_options(populate_existing=True))
         if doc is None:
             return get_error_data_result(retmsg=f"Document {document_id} not found in dataset {dataset_id}")
+        # Match PATCH's document-first lock order and recheck access after
+        # waiting for a concurrent writer or a membership revocation.
+        error = await db.run_sync(_authorize_config, True)
+        if error is not None:
+            await db.rollback()
+            return error
         # PUT replaces the complete template, including deleted properties/[],
         # while all other parser fields come from the current locked row.
         doc.parser_config = {**(doc.parser_config or {}), "metadata": request.model_dump(exclude_unset=True)["metadata"]}

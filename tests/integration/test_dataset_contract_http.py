@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from api.apps.services import dataset_api_service
 from api.db import FileType
-from api.db.db_models import LLM, CompilationTemplateGroup, Document, DocumentMetadata, File, File2Document, Knowledgebase, LLMFactories, Tenant, TenantModel, UserCanvas
+from api.db.db_models import LLM, CompilationTemplateGroup, Document, DocumentMetadata, File, File2Document, Knowledgebase, LLMFactories, Tenant, TenantModel, UserCanvas, UserTenant
 from api.db.services import document_ingest_service, knowledgebase_service
 from common import settings
 from common.constants import FileSource
@@ -291,6 +291,50 @@ def test_pipeline_team_read_and_owner_update_are_distinct(existing_pipeline: tup
     response = request_api(env, "PUT", path, credential=env["jwt"][0], payload=patch)
     assert response.status_code == 200 and response.json()["code"] == 0
     assert stored(env, dataset)["parser_config"]["TokenChunker"] == patch["parser_config"]["TokenChunker"]
+
+
+def test_team_member_settings_and_revocation(contracts: dict[str, Any]) -> None:
+    env = contracts
+    owner, _, member = env["users"]
+    dataset = env["datasets"][0]
+    path = "/datasets/" + dataset
+    document = f"{path}/documents/{env['documents'][0]}/metadata/config"
+    metadata = path + "/metadata/config"
+    definitions = [{"key": "topic", "type": "string"}]
+    with env["engine"].begin() as db:
+        db.execute(sa.update(UserTenant).where(UserTenant.tenant_id == owner, UserTenant.user_id == member).values(role="normal"))
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(permission="team"))
+
+    def member_request(endpoint: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+        response = request_api(env, "GET" if data is None else "PUT", endpoint, credential=env["jwt"][2], payload=data)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert member_request(path, {"description": "shared"})["code"] == 0
+    assert stored(env, dataset)["description"] == "shared"
+    assert member_request(metadata, {"enabled": True, "metadata": definitions})["code"] == 0
+    assert member_request(metadata)["data"]["metadata"] == definitions
+    assert member_request(document, {"metadata": definitions})["code"] == 0
+    state = sql_state(env)
+    assert state[Knowledgebase.__tablename__][dataset]["parser_config"]["metadata"] == definitions
+    assert state[Document.__tablename__][env["documents"][0]]["parser_config"]["metadata"] == definitions
+    for patch in [{"permission": "me"}, {"ext": {"permission": "me"}}, {"ext": {"doc_num": 987}}]:
+        assert member_request(path, {"description": "rejected", **patch})["code"] != 0
+        assert sql_state(env) == state
+
+    for permission, role, status in [("me", "normal", "1"), ("team", "normal", "0"), ("team", "invite", "1")]:
+        with env["engine"].begin() as db:
+            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(permission=permission))
+            db.execute(sa.update(UserTenant).where(UserTenant.tenant_id == owner, UserTenant.user_id == member).values(role=role, status=status))
+        before = sql_state(env)
+        assert member_request(path, {"description": "rejected"})["code"] != 0
+        assert member_request(metadata)["code"] != 0
+        for endpoint in [document, metadata]:
+            assert member_request(endpoint, {"metadata": []})["code"] != 0
+        assert sql_state(env) == before
+
+    assert api(env, "PUT", path, {"permission": "me"})["code"] == 0
+    assert stored(env, dataset)["permission"] == "me"
 
 
 def test_dataset_compilation_defaults_are_scoped_and_replaceable(contracts: dict[str, Any]) -> None:
@@ -706,6 +750,36 @@ def test_embedding_authorization_and_indexed_switch_real_sql(contracts: dict[str
     before = stored(env, dataset)
     api(env, "PUT", "/datasets/" + dataset, {"embedding_model": None})
     assert stored(env, dataset)["embd_id"] == before["embd_id"]
+
+
+@pytest.mark.parametrize("previous", [0, 17])
+def test_pagerank_lost_ack_restores_committed_dataset_only(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch, previous: int) -> None:
+    env = contracts
+    dataset, sibling = env["datasets"][:2]
+    with Session(env["engine"]) as db:
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(pagerank=previous))
+        db.commit()
+    before = sql_state(env)
+    ranks = {dataset: previous, sibling: 31}
+    writes: list[tuple[dict[str, Any], dict[str, Any], str, str]] = []
+
+    class Store:
+        def update(self, condition: dict[str, Any], update: dict[str, Any], index: str, kb_id: str) -> bool:
+            writes.append((condition, update, index, kb_id))
+            ranks[condition["kb_id"]] = update.get("pagerank_fea", 0)
+            return len(writes) > 1
+
+    monkeypatch.setattr(settings, "docStoreConn", Store())
+    monkeypatch.setenv("DOC_ENGINE", "elasticsearch")
+    failed = request_api(env, "PUT", "/datasets/" + dataset, credential=env["keys"][0], payload={"pagerank": 52, "description": "must roll back"})
+    assert failed.status_code == 200 and failed.json() == {"code": 102, "message": "Internal server error"}
+    index = dataset_api_service.search.index_name(env["users"][0])
+    assert writes == [
+        ({"kb_id": dataset}, {"pagerank_fea": 52}, index, dataset),
+        ({"kb_id": dataset}, {"pagerank_fea": previous}, index, dataset) if previous else ({"kb_id": dataset, "exists": "pagerank_fea"}, {"remove": "pagerank_fea"}, index, dataset),
+    ]
+    assert ranks == {dataset: previous, sibling: 31}
+    assert sql_state(env) == before
 
 
 def test_pagerank_zero_store_scope_and_infinity_denial(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
