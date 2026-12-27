@@ -230,12 +230,20 @@ class Docx(DocxParser):
                         if c.text == r.cells[j].text:
                             span += 1
                             i = j
+                        else:
+                            break
                     i += 1
                     html += f"<td>{c.text}</td>" if span == 1 else f"<td colspan='{span}'>{c.text}</td>"
                 html += "</tr>"
             html += "</table>"
             tbls.append(((None, html), ""))
         return qai_list, tbls
+
+
+def tag_csv_delimiter(lines: list[str]) -> str:
+    # In tab-delimited files a comma can also separate tags within one field.
+    unquoted = re.sub(r'"(?:[^"]|"")*"', "", "\n".join(lines))
+    return "\t" if "\t" in unquoted else ","
 
 
 def qa_csv_delimiter(lines: list[str]) -> str:
@@ -246,13 +254,13 @@ def qa_csv_delimiter(lines: list[str]) -> str:
     return max(("\t", ","), key=lambda sep: sum(row.count(sep) == 1 for row in records))
 
 
-def qa_csv_rows(lines: list[str], *, literal_tabs: bool = False, delimiter: str | None = None) -> Iterator[tuple[int, list[str], str]]:
+def qa_csv_rows(lines: list[str], *, delimiter: str | None = None) -> Iterator[tuple[int, list[str], str]]:
     """Return the physical start, decoded fields and raw span of each QA record."""
     if lines and lines[0].startswith("\ufeff"):
         lines = [lines[0].removeprefix("\ufeff"), *lines[1:]]
     delimiter = delimiter or qa_csv_delimiter(lines)
     # Quoted TSV answers may span rows. Treat unmatched quotes in plain TSV literally.
-    if delimiter == "\t" and (literal_tabs or sum(line.count('"') for line in lines) % 2):
+    if delimiter == "\t" and sum(line.count('"') for line in lines) % 2:
         for index, line in enumerate(lines):
             if line.strip():
                 yield index, line.split("\t"), line

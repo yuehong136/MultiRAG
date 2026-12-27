@@ -41,10 +41,15 @@ func Records(text string) []Pair {
 	if text == "" {
 		return nil
 	}
-	if Delimiter(text) == "\t" {
-		return tabPairs(strings.Split(text, "\n"))
+	// Unquoted tabs take precedence: commas can separate multiple tags.
+	if strings.Contains(quotedQAField.ReplaceAllString(text, ""), "\t") {
+		if strings.Count(text, "\"")%2 != 0 {
+			// Legacy unbalanced quotes belong to plain tab-delimited text.
+			return tabPairs(strings.Split(text, "\n"))
+		}
+		return csvPairs(text, '\t')
 	}
-	return csvPairs(text)
+	return csvPairs(text, ',')
 }
 
 func tabPairs(lines []string) []Pair {
@@ -71,12 +76,14 @@ func tabPairs(lines []string) []Pair {
 	return pairs
 }
 
-func csvPairs(text string) []Pair {
+func csvPairs(text string, delimiter rune) []Pair {
 	reader := csv.NewReader(strings.NewReader(text))
+	reader.Comma = delimiter
 	reader.LazyQuotes = true
 	reader.FieldsPerRecord = -1
 	var pairs []Pair
 	var prefix []string
+	var prefixStart int
 	for {
 		start := reader.InputOffset()
 		record, err := reader.Read()
@@ -85,12 +92,18 @@ func csvPairs(text string) []Pair {
 		}
 		if len(record) != 2 {
 			if raw := strings.Trim(text[start:reader.InputOffset()], "\n"); strings.TrimSpace(raw) != "" {
+				if len(prefix) == 0 {
+					prefixStart, _ = reader.FieldPos(0)
+				}
 				prefix = append(prefix, raw)
 			}
 			continue
 		}
 		// FieldPos counts blank lines and quoted newlines, unlike a record counter.
 		line, _ := reader.FieldPos(0)
+		if len(prefix) > 0 && delimiter == '\t' {
+			line = prefixStart
+		}
 		pairs = append(pairs, Pair{Content: strings.Join(append(prefix, record[0]), "\n"), Tags: record[1], RowNum: line - 1})
 		prefix = nil
 	}

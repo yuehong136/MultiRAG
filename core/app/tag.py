@@ -19,7 +19,7 @@ from copy import deepcopy
 from typing import Any
 
 from common import settings
-from core.app.qa import Excel, qa_csv_rows
+from core.app.qa import Excel, qa_csv_rows, tag_csv_delimiter
 from core.nlp import rag_tokenizer
 from deepdoc.parser.utils import get_text
 
@@ -60,7 +60,7 @@ def chunk(filename, binary=None, lang="Chinese", callback=None, **kwargs):
         callback(0.1, "Start to parse.")
         lines = get_text(filename, binary).splitlines()
         prefix: list[str] = []
-        for i, row, raw in qa_csv_rows(lines, literal_tabs=True):
+        for i, row, raw in qa_csv_rows(lines, delimiter=tag_csv_delimiter(lines)):
             if len(row) != 2:
                 if raw.strip():
                     prefix.append(raw)

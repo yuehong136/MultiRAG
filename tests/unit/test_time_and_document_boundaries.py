@@ -59,3 +59,31 @@ def test_csv_quoted_record_spans(data: bytes, content: list[str], lines: list[in
     chunks = qa.chunk("questions.csv", binary=data, lang="English", callback=lambda *_: None)
     assert [chunk["content_with_weight"] for chunk in chunks] == content
     assert [chunk["top_int"][0] for chunk in chunks] == lines
+
+
+def test_qa_docx_combines_only_consecutive_equal_cells() -> None:
+    from io import BytesIO
+
+    from docx import Document
+
+    document = Document()
+    document.add_heading("Before", level=1)
+    document.add_paragraph("First answer")
+    table = document.add_table(rows=0, cols=4)
+    for values in [("A", "B", "A", "C"), ("A", "A", "B", "A"), ("", "", " ", ""), ("X", "X", "X", "X")]:
+        for cell, value in zip(table.add_row().cells, values, strict=True):
+            cell.text = value
+    document.add_heading("After", level=1)
+    document.add_paragraph("Last answer")
+    stream = BytesIO()
+    document.save(stream)
+    html = (
+        "<table><tr><td>A</td><td>B</td><td>A</td><td>C</td></tr>"
+        "<tr><td colspan='2'>A</td><td>B</td><td>A</td></tr>"
+        "<tr><td colspan='2'></td><td> </td><td></td></tr>"
+        "<tr><td colspan='4'>X</td></tr></table>"
+    )
+    _, tables = qa.Docx()("example.docx", stream.getvalue())
+    assert tables == [((None, html), "")]
+    chunks = qa.chunk("example.docx", binary=stream.getvalue(), lang="English", callback=lambda *_: None)
+    assert [chunk["content_with_weight"] for chunk in chunks] == [html, "Question: Before\tAnswer: First answer", "Question: After\tAnswer: Last answer"]
