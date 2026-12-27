@@ -43,6 +43,51 @@ func isBranchableControl(name string) bool {
 	return branchableControlNames[strings.ToLower(name)]
 }
 
+func hasAgentExceptionBranch(comp CanvasComponent) bool {
+	return strings.EqualFold(comp.Obj.ComponentName, "Agent") && comp.Obj.Params["exception_method"] == "goto"
+}
+
+func branchesAt(comp CanvasComponent) bool {
+	return isBranchableControl(comp.Obj.ComponentName) || hasAgentExceptionBranch(comp)
+}
+
+// AgentException targets are configured as a list in the editor. Validation
+// rejects empty entries, duplicates, and missing reciprocal upstream edges.
+func agentExceptionTargets(comp CanvasComponent) []string {
+	if !hasAgentExceptionBranch(comp) {
+		return nil
+	}
+	switch raw := comp.Obj.Params["exception_goto"].(type) {
+	case []string:
+		return raw
+	case []any:
+		ids := make([]string, len(raw))
+		for i, item := range raw {
+			ids[i], _ = item.(string)
+		}
+		return ids
+	default:
+		return nil
+	}
+}
+
+func agentBranchCondition(targets []string, children map[string]bool) compose.GraphMultiBranchCondition[map[string]any] {
+	failures := make(map[string]bool, len(targets))
+	for _, id := range targets {
+		failures[id] = true
+	}
+	return func(_ context.Context, output map[string]any) (map[string]bool, error) {
+		failure, _ := output["_ERROR"].(string)
+		chosen := make(map[string]bool)
+		for child := range children {
+			if failures[child] == (failure != "") {
+				chosen[child] = true
+			}
+		}
+		return chosen, nil
+	}
+}
+
 // wireMultiBranches registers an eino MultiBranch on every
 // branchable parent that has at least one declared downstream
 // child. Pass-2 already wired AddInput edges from parent to each
@@ -74,7 +119,7 @@ func wireMultiBranches(
 		if loopMembers[cpnID] {
 			continue
 		}
-		if !isBranchableControl(comp.Obj.ComponentName) {
+		if !branchesAt(comp) {
 			continue
 		}
 		// Filter downstreams: keep only nodes that exist in the
@@ -99,7 +144,12 @@ func wireMultiBranches(
 		for n := range endNodes {
 			endNodesList = append(endNodesList, n)
 		}
-		cond := makeSwitchBranchCondition(endNodes, branchTargetDependencies(c, cpnID, endNodes))
+		var cond compose.GraphMultiBranchCondition[map[string]any]
+		if hasAgentExceptionBranch(comp) {
+			cond = agentBranchCondition(agentExceptionTargets(comp), endNodes)
+		} else {
+			cond = makeSwitchBranchCondition(endNodes, branchTargetDependencies(c, cpnID, endNodes))
+		}
 		wf.AddBranch(cpnID, compose.NewGraphMultiBranch(cond, endNodes))
 		out = append(out, branchRegistration{
 			Parent:   cpnID,

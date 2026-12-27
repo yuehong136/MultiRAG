@@ -13,6 +13,7 @@ package component
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -142,7 +143,9 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, []ma
 			}
 			return msgs
 		},
-		MaxStep: p.MaxRounds,
+		// Each tool round is a model decision followed by a tool node.
+		// Reserve the last model decision to consume the final result.
+		MaxStep: p.MaxRounds*2 + 1,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("create react agent: %w", err)
@@ -228,7 +231,7 @@ func buildAgentTools(p AgentParam) ([]einotool.BaseTool, error) {
 // NewAgentComponent builds an AgentComponent from raw params.
 func NewAgentComponent(p AgentParam) *AgentComponent {
 	if p.MaxRounds <= 0 {
-		p.MaxRounds = 3
+		p.MaxRounds = 5
 	}
 	return &AgentComponent{param: p}
 }
@@ -366,6 +369,19 @@ func (c *AgentComponent) invoke(ctx context.Context, inputs map[string]any, orde
 	}
 	msg, artifacts, err := agentRunner(ctx, p)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			// Only ReAct execution failures are routable. Provider text can
+			// contain request data, so keep it out of the graph and history.
+			switch {
+			case errors.Is(err, compose.ErrExceedMaxSteps), err.Error() == "[GraphRunError] exceeds max steps":
+				return map[string]any{"_ERROR": "**ERROR**: [GraphRunError] exceeds max steps"}, nil
+			case strings.HasPrefix(err.Error(), "[GraphRunError] "):
+				return map[string]any{"_ERROR": "**ERROR**: Agent execution failed."}, nil
+			}
+		}
 		return nil, fmt.Errorf("component: Agent.Invoke: %w", err)
 	}
 	if msg == nil {
@@ -496,7 +512,7 @@ func (c *AgentComponent) Inputs() map[string]string {
 		"user_prompt":             "User prompt; supports {{cpn_id@param}} references",
 		"tools":                   "List of tool names to make available to the ReAct agent.",
 		"tool_params":             "Optional node-level tool constructor params keyed by tool name (e.g. execute_sql DB config).",
-		"max_rounds":              "Maximum ReAct rounds (default 3).",
+		"max_rounds":              "Maximum ReAct rounds (default 5).",
 		"thinking":                "Reasoning mode: enabled, disabled or provider default.",
 		"top_p":                   "Optional nucleus sampling cutoff between 0 and 1.",
 		"cite":                    "Ground the final answer using retrieved chunks.",

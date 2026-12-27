@@ -295,13 +295,13 @@ func buildSubWorkflow(
 				continue
 			}
 			if first {
-				if isBranchableControl(c.Components[up].Obj.ComponentName) {
+				if branchesAt(c.Components[up]) {
 					nodes[cpnID].AddInputWithOptions(up, nil, compose.WithNoDirectDependency())
 				} else {
 					nodes[cpnID].AddInput(up)
 				}
 				first = false
-			} else if !isBranchableControl(c.Components[up].Obj.ComponentName) {
+			} else if !branchesAt(c.Components[up]) {
 				nodes[cpnID].AddDependency(up)
 			}
 		}

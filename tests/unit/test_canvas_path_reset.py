@@ -4,6 +4,7 @@ import asyncio
 import json
 import threading
 from collections.abc import Iterator
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
@@ -616,3 +617,52 @@ def test_unknown_rendered_child_is_not_a_stored_null(runtime: list[Canvas], monk
     refs = list(node.iter_variable_references())
     assert ("Message:draft@content" in refs) is needs_source
     assert canvas.globals["env.dest"] == "initial"
+
+
+@pytest.mark.parametrize(
+    ("method", "fails", "last", "answer"),
+    [
+        ("goto", True, "Message:error", "error"),
+        ("goto", False, "Message:answer", "model reply"),
+        ("comment", True, "Message:answer", "fallback"),
+        ("", True, None, ""),
+    ],
+)
+async def test_agent_round_error_uses_only_configured_edge(runtime: list[Canvas], monkeypatch: pytest.MonkeyPatch, method: str, fails: bool, last: str | None, answer: str) -> None:
+    from agent.component.llm import LLM
+
+    class Model:
+        max_length = 4096
+
+        async def async_chat(self, *args: Any, **kwargs: Any) -> str:
+            return "**ERROR**: [GraphRunError] exceeds max steps" if fails else "model reply"
+
+    model = Model()
+    monkeypatch.setattr(LLM, "_load_chat_model", lambda self: (model, None))
+    dsl = dag_dsl({"begin": ["Agent:test"], "Agent:test": ["Message:answer"], "Message:answer": [], "Message:error": []})
+    nodes = dsl["components"]
+    nodes["Agent:test"]["obj"]["params"].update(
+        llm_id="fixture",
+        prompts=[{"role": "user", "content": "{sys.query}"}],
+        max_rounds=1,
+        exception_method=method,
+        exception_goto=["Message:error"] if method == "goto" else [],
+        exception_default_value="fallback" if method == "comment" else "",
+    )
+    # A static successor in the unhandled case must not start. Handled
+    # calls may have a streaming reader, but must resolve before dispatch.
+    if method:
+        nodes["Message:answer"]["obj"]["params"]["content"] = ["{Agent:test@content}"]
+    if method == "goto":
+        nodes["Message:error"]["upstream"] = ["Agent:test"]
+    canvas = load(runtime, dsl)
+    events = []
+    with nullcontext() if last else pytest.raises(RuntimeError, match="Model execution failed"):
+        async for event in canvas.run(query="question"):
+            events.append(event)
+    route = ["begin", "Agent:test"] + ([last] if last else [])
+    assert node_events(events, "node_started") == route
+    assert messages(events) == answer
+    assert bool(canvas.error) == (last is None)
+    if last:
+        assert events[-1]["event"] == "workflow_finished"
