@@ -122,7 +122,7 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 	defer func() { dao.DB = previous }()
 	tables := []any{&entity.User{}, &entity.UserTenant{}, &entity.APIToken{}, &entity.Tenant{}, &entity.TenantLLM{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.File{}, &entity.File2Document{}, &entity.Task{}, &entity.MCPServer{}}
 	names := []string{"t_ai_users", "t_ai_user_tenants", "t_ai_api_tokens", "t_ai_tenants", "t_ai_tenant_llms", "t_ai_connectors", "t_ai_connector2kb", "t_ai_sync_logs", "t_ai_knowledgebases", "t_ai_documents", "t_ai_files", "t_ai_file2documents", "t_ai_tasks", "t_ai_mcp_server"}
-	fixture.Event("reserve-fixtures", map[string]any{"tables": names, "scope": "entire owned scratch database", "users": []string{"owner", "member", "admin", "disabled", "foreign"}, "connectors": []string{"connector", "foreign"}, "datasets": []string{"kb", "unbound", "foreign"}})
+	fixture.Event("reserve-fixtures", map[string]any{"tables": names, "scope": "entire owned scratch database", "users": []string{"owner", "member", "admin", "disabled", "foreign", "extra", "invited"}, "connectors": []string{"connector", "foreign", "mine"}, "datasets": []string{"kb", "unbound", "foreign"}})
 	if err = setup.AutoMigrate(tables...); err != nil {
 		t.Fatal(err)
 	}
@@ -143,14 +143,16 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, id := range []string{"owner", "member", "admin", "disabled", "foreign"} {
+	for _, id := range []string{"owner", "member", "admin", "disabled", "foreign", "extra", "invited"} {
 		must(&entity.User{ID: id, Email: id + "@example.invalid", Nickname: id, Status: &active, Password: &hash, IsActive: true, IsAuthenticated: true})
 		must(&entity.Tenant{ID: id, Status: &active})
 	}
 	must(&entity.UserTenant{ID: "owner", UserID: "owner", TenantID: "owner", Role: "owner", Status: &active, InvitedBy: "owner"})
-	for _, r := range []struct{ id, role, status string }{{"member", "normal", active}, {"admin", "admin", active}, {"disabled", "normal", inactive}} {
+	for _, r := range []struct{ id, role, status string }{{"member", "normal", active}, {"admin", "admin", active}, {"disabled", "normal", inactive}, {"invited", "invite", active}} {
 		must(&entity.UserTenant{ID: r.id, UserID: r.id, TenantID: "owner", Role: r.role, Status: &r.status})
 	}
+	must(&entity.Connector{ID: "mine", TenantID: "member", Name: "mine", Source: "rest-api", InputType: "poll", Status: "5", Config: entity.JSONMap{"token": "private-secret"}})
+	must(&entity.UserTenant{ID: "extra-team", UserID: "member", TenantID: "extra", Role: "normal", Status: &active})
 	for _, id := range []string{"connector", "foreign"} {
 		tenant := "owner"
 		if id == "foreign" {
@@ -355,16 +357,42 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 		}
 	})
 
-	run("list-owned-and-joined", "member", "GET", connectorPath, "", true, func(result map[string]any) {
-		rows := result["data"].([]any)
-		if len(rows) != 2 {
-			t.Fatal(rows)
-		}
-	})
+	for _, path := range []string{connectorPath, "/v1/connector/list"} {
+		run("list-owned-member"+path, "member", "GET", path+"?tenant_id=owner", "", true, func(result map[string]any) {
+			rows := result["data"].([]any)
+			if len(rows) != 1 {
+				t.Error("joined connectors leaked into the personal list", rows)
+				return
+			}
+			row := rows[0].(map[string]any)
+			if len(row) != 4 || row["id"] != "mine" || row["name"] != "mine" || row["source"] != "rest-api" || row["status"] != "5" {
+				t.Error(row)
+			}
+		})
+		run("list-invited"+path, "invited", "GET", path, "", true, func(result map[string]any) {
+			if rows := result["data"].([]any); len(rows) != 0 {
+				t.Error(rows)
+			}
+		})
+		run("list-owner"+path, "owner", "GET", path, "", true, func(result map[string]any) {
+			rows := result["data"].([]any)
+			if len(rows) != 2 {
+				t.Error(rows)
+			}
+			for _, row := range rows {
+				if name := row.(map[string]any)["name"]; name != "connector" && name != "saved" {
+					t.Error(row)
+				}
+			}
+		})
+		run("list-unauthenticated"+path, "", "GET", path, "", false, nil)
+	}
+	run("list-member-detail-still-authorized", "member", "GET", connectorPath+"/connector", "", true, nil)
+	run("list-foreign-detail-denied", "foreign", "GET", connectorPath+"/connector", "", false, nil)
 	run("list-disabled-membership", "disabled", "GET", connectorPath, "", true, func(result map[string]any) {
 		rows := result["data"].([]any)
 		if len(rows) != 0 {
-			t.Fatal(rows)
+			t.Error(rows)
 		}
 	})
 
