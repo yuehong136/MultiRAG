@@ -350,3 +350,30 @@ def test_hunyuan_rejects_incomplete_or_unsafe_batches(monkeypatch: pytest.Monkey
     failure = "incomplete usage"
     vectors, tokens = model.encode(["doc"] * 33)
     assert vectors.shape == (33, 1024) and tokens == 0
+
+
+def test_cohere_embedding_connection_and_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    import cohere
+
+    builds: list[dict[str, Any]] = []
+
+    def build(**options: Any) -> Any:
+        builds.append(options)
+        options["httpx_client"].close()
+        return object()
+
+    monkeypatch.setattr(cohere, "Client", build)
+    for url in (None, "", "  ", "https://private.invalid/v1"):
+        embedding.CoHereEmbed("fixture", "model", url)
+    assert [options.get("base_url") for options in builds] == [None, None, None, "https://private.invalid/v1"]
+    for url in ("bad", "ftp://host", "https://name@host/v1", "https://host/?api_key=bad"):
+        with pytest.raises(ValueError, match="Invalid Cohere"):
+            embedding.CoHereEmbed("fixture", "model", url)
+    assert len(builds) == 4
+
+
+@pytest.mark.parametrize("value", [True, "12", -1, 0.5, float("nan")])
+def test_cohere_rejects_invalid_usage(value: object) -> None:
+    response = SimpleNamespace(meta=SimpleNamespace(tokens=SimpleNamespace(input_tokens=value, output_tokens=2.0)))
+    with pytest.raises(ValueError):
+        embedding.cohere_meta_tokens(response)

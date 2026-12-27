@@ -3202,7 +3202,7 @@
             "name": "PPIO",
             "url": "https://api.ppinfra.com/v3/openai",
             "logo": "",
-            "tags": "LLM",
+            "tags": "LLM,TEXT EMBEDDING,TEXT RE-RANK",
             "status": "1",
             "llm": [
                 {
@@ -3218,6 +3218,30 @@
                     "max_tokens": 1048576,
                     "mdl_type": "chat",
                     "is_tools": true
+                },
+                {
+                    "llm_name": "qwen/qwen3-embedding-8b",
+                    "tags": "TEXT EMBEDDING",
+                    "max_tokens": 32768,
+                    "mdl_type": "embedding"
+                },
+                {
+                    "llm_name": "baai/bge-m3",
+                    "tags": "TEXT EMBEDDING",
+                    "max_tokens": 8192,
+                    "mdl_type": "embedding"
+                },
+                {
+                    "llm_name": "qwen/qwen3-embedding-0.6b",
+                    "tags": "TEXT EMBEDDING",
+                    "max_tokens": 32768,
+                    "mdl_type": "embedding"
+                },
+                {
+                    "llm_name": "baai/bge-reranker-v2-m3",
+                    "tags": "TEXT RE-RANK",
+                    "max_tokens": 8192,
+                    "mdl_type": "rerank"
                 }
             ]
         },

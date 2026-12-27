@@ -56,13 +56,18 @@ async def _events(response: httpx2.Response) -> AsyncIterator[ChatCompletionChun
             reason = delta["finish_reason"]
             if opened or reason not in {"COMPLETE", "TOOL_CALLS", "MAX_TOKENS"} or (reason == "TOOL_CALLS" and not ids) or (ids and reason == "MAX_TOKENS"):
                 raise ValueError("Incomplete Cohere tool response")
-            tokens = delta.get("usage", {}).get("tokens")
             usage = None
-            if tokens:
-                prompt, completion = tokens["input_tokens"], tokens["output_tokens"]
+            # These are alternative locations for one snapshot, never deltas.
+            for frame in (event.get("response") or {}, delta, event):
+                tokens = (frame.get("usage") or {}).get("tokens")
+                if not tokens:
+                    continue
+                prompt, completion = tokens.get("input_tokens", 0), tokens.get("output_tokens", 0)
                 if any(type(value) is not int or value < 0 for value in (prompt, completion)):
                     raise ValueError("Invalid Cohere usage")
-                usage = {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
+                if prompt or completion:
+                    usage = {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
+                    break
             yield _chunk({}, "tool_calls" if ids else "length" if reason == "MAX_TOKENS" else "stop", usage)
             return
         elif kind not in {"message-start", "content-start", "content-end", "tool-plan-delta", "citation-start", "citation-end"}:

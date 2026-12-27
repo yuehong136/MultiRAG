@@ -136,3 +136,73 @@ def test_embedding_usage_includes_prompt_only_snapshot(usage_provider: Any, fact
         usage_provider.reply["code"] = 400
         with pytest.raises(ModelException, match="provider returned an error"):
             client.encode(["hi", "one"])
+
+
+@pytest.mark.parametrize("factory", ["BaiChuan", "LongCat", "NovitaAI", "OrcaRouter", "PPIO"])
+async def test_openai_usage_snapshots(usage_provider: Any, factory: str) -> None:
+    model = ChatModel[factory]("local-key", "chat", usage_provider.url, provider=factory, max_retries=0)
+    history = [{"role": "user", "content": "usage"}]
+    usage_provider.reply = {
+        "id": "ordinary",
+        "created": 1,
+        "object": "chat.completion",
+        "model": "chat",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "answer"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6},
+    }
+    try:
+        answer, count = await model.async_chat("", history, {"temperature": 0})
+        assert answer == "answer"
+        assert (count, count.prompt, count.completion, count.calls) == (6, 4, 2, 1)
+        result = [part async for part in model.async_chat_streamly("", history, {"temperature": 0})]
+        assert "".join(result[:-1]) == "answer"
+        total = result[-1]
+        assert (total, total.prompt, total.completion, total.calls) == (8, 3, 5, 1)
+        assert all(path == "/private/v1/chat/completions" and ok for path, ok, _ in usage_provider.requests)
+        (_, _, normal), (_, _, streamed) = usage_provider.requests
+        assert normal.get("stream_options") is None
+        if factory in {"LongCat", "PPIO"}:
+            assert streamed["stream_options"] == {"include_usage": True}
+    finally:
+        if factory == "BaiChuan":
+            await model.async_client.close()
+            model.client.close()
+
+
+@pytest.mark.parametrize("factory", ["BaiChuan", "NovitaAI", "PPIO", "Cohere"])
+def test_registered_vector_usage(usage_provider: Any, factory: str) -> None:
+    endpoint = usage_provider.url
+    cohort = factory == "Cohere"
+    meta = {"tokens": {"input_tokens": 7, "output_tokens": 2}, "billed_units": {"input_tokens": 39}}
+    usage_provider.reply = {
+        "id": "vectors",
+        "object": "list",
+        "data": [{"object": "embedding", "index": 1, "embedding": [2.0]}, {"object": "embedding", "index": 0, "embedding": [1.0]}],
+        "usage": {"prompt_tokens": 7, "total_tokens": 7},
+    }
+    if cohort:
+        usage_provider.reply = {"id": "vectors", "response_type": "embeddings_by_type", "texts": ["a", "b"], "embeddings": {"float": [[1.0], [2.0]]}, "meta": meta}
+    model = EmbeddingModel[factory]("local-key", "model", endpoint)
+    vectors, count = model.encode(["a", "b"])
+    assert vectors.tolist() == [[1.0], [2.0]] and count == (9 if cohort else 7)
+    ((path, ok, body),) = usage_provider.requests
+    assert path == ("/private/v1/embed" if cohort else "/private/v1/embeddings") and ok
+    assert body["texts" if cohort else "input"] == ["a", "b"]
+    if factory == "PPIO":
+        assert body["encoding_format"] == "float"
+    if factory == "BaiChuan":
+        model.client.close()
+        return
+    usage_provider.reply = {"id": "rank", "results": [{"index": 1, "relevance_score": 0.3}, {"index": 0, "relevance_score": 0.7}]}
+    if cohort:
+        usage_provider.reply["meta"] = meta
+    else:
+        usage_provider.reply["usage"] = {"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9}
+    client = RerankModel[factory]("local-key", "model", endpoint)
+    rank, count = client.similarity("query", ["a", "b"])
+    assert rank.tolist() == [0.7, 0.3] and count == 9
+    path, ok, body = usage_provider.requests[-1]
+    assert path == "/private/v1/rerank" and ok and body["top_n"] == 2
+    usage_provider.reply["results"][0]["index"] = 0
+    with pytest.raises(ValueError):
+        client.similarity("query", ["a", "b"])
