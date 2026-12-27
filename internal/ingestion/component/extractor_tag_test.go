@@ -168,6 +168,9 @@ type tagModel struct {
 
 func (m *tagModel) ContextWindow() int { return 256 }
 func (m *tagModel) Generate(ctx context.Context, msgs []*eschema.Message, _ ...model.Option) (*eschema.Message, error) {
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < 9*time.Minute || time.Until(deadline) > 10*time.Minute {
+		return nil, errors.New("unexpected tag generation deadline")
+	}
 	m.calls.Add(1)
 	now := m.active.Add(1)
 	defer m.active.Add(-1)

@@ -119,3 +119,16 @@ def test_pipeline_resolution_distinguishes_builtin_override_and_inheritance() ->
     assert resolve_pipeline_id("   ", "kb") == ""
     assert resolve_pipeline_id("", "kb") == ""
     assert resolve_pipeline_id(None, None) == ""
+
+
+@pytest.mark.parametrize("suffix", "jpg jpeg png gif bmp tiff tif webp svg ico avif heic apng".split())
+def test_legacy_image_document_suffix_drives_builtin_selection(suffix: str) -> None:
+    from api.utils.document_parser_mode import media_parser
+
+    for value in (suffix, suffix.upper()):
+        name = "v2.photo." + value
+        assert media_parser("doc", name) == "picture"
+        with pytest.raises(ValueError, match="picture"):
+            resolve_parser_mode("naive", A, pipeline_id="", filename=name, file_type="doc")
+        assert media_parser("doc", name + ".pdf") is None
+        assert media_parser("doc", value) is None

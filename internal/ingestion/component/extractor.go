@@ -43,11 +43,8 @@ import (
 
 const componentNameExtractor = "Extractor"
 
-// extractorTimeout bounds one LLM chat call. Matches the python
-// `@timeout(60)` default at rag/flow/base.py:60. The pipeline
-// orchestrator (Phase 3) overrides this if a stage-level ceiling
-// is configured.
-const extractorTimeout = 60 * time.Second
+// Bound extraction like the Python worker. Earlier caller deadlines still win.
+const extractorTimeout = 10 * time.Minute
 
 // ExtractorComponent performs LLM-based extraction over a chunk
 // list (or a single empty call when no chunks are wired in).
@@ -102,7 +99,7 @@ func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
 			p.Prompt = prompts
 		case []any:
 			for _, raw := range prompts {
-				if prompt, ok := raw.(map[string]any); ok && prompt["role"] == "user" {
+				if prompt, ok := raw.(map[string]any); ok && (prompt["role"] == nil || prompt["role"] == "" || prompt["role"] == "user") {
 					p.Prompt, _ = prompt["content"].(string)
 					break
 				}
@@ -128,6 +125,7 @@ func (c *ExtractorComponent) Inputs() map[string]string {
 		"prompt":        "Optional user prompt template. Falls back to Param.Prompt when absent.",
 		"llm_id":        "Optional per-call LLM id override. Falls back to Param.LLMID when absent.",
 		"system_prompt": "Optional per-call system prompt override. Falls back to Param.SystemPrompt.",
+		"sys_prompt":    "Canvas alias for system_prompt.",
 	}
 }
 
@@ -347,6 +345,8 @@ func (c *ExtractorComponent) resolveInputs(inputs map[string]any) (extractorInpu
 		out.prompt = v
 	}
 	if v, ok := inputs["system_prompt"].(string); ok && v != "" {
+		out.systemPrompt = v
+	} else if v, ok := inputs["sys_prompt"].(string); ok && v != "" {
 		out.systemPrompt = v
 	}
 	for _, key := range extractorChunkInputOrder(inputs) {
@@ -582,8 +582,10 @@ func buildExtractorMessages(system, prompt, chunkText string, chunks []map[strin
 	if system != "" {
 		out = append(out, eschema.Message{Role: eschema.System, Content: system})
 	}
-	user := prompt
-	if chunkText != "" {
+	// Expand only the configured template. Chunk text can itself contain a
+	// reference, and @chunks already includes the current row.
+	user := substitutePromptPlaceholders(prompt, chunks)
+	if chunkText != "" && !placeholderRE.MatchString(prompt) {
 		if user != "" {
 			user += "\n\n"
 		}
@@ -595,7 +597,6 @@ func buildExtractorMessages(system, prompt, chunkText string, chunks []map[strin
 		// unchanged.
 		user = " "
 	}
-	user = substitutePromptPlaceholders(user, chunks)
 	out = append(out, eschema.Message{Role: eschema.User, Content: user})
 	return out
 }
