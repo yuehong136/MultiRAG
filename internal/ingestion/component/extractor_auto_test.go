@@ -120,3 +120,22 @@ func TestExtractorUsesRequestLanguage(t *testing.T) {
 		t.Fatalf("wanted %q in %#v", want, row)
 	}
 }
+
+func TestExtractorContentPriorityAcrossPrompts(t *testing.T) {
+	requireTokenizerPool(t)
+	inv := withStubChatInvoker(t, stubResponse{Content: "topic"}, stubResponse{Content: "summary"})
+	node, err := NewExtractorComponent(map[string]any{"auto_keywords": 1, "field_name": "summary", "prompt": "{Reader:One@chunks}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := []map[string]any{{"content_with_weight": "canonical $1", "text": "wrong"}}
+	got, err := node.Invoke(t.Context(), map[string]any{"chunks": source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := got["chunks"].([]map[string]any)
+	last := inv.lastReq.Messages[len(inv.lastReq.Messages)-1].Content
+	if inv.Calls() != 2 || strings.Contains(last, "wrong") || strings.Count(last, "canonical $1") != 2 || rows[0]["summary"] != "summary" || len(source[0]) != 2 {
+		t.Fatal(rows, last, source)
+	}
+}

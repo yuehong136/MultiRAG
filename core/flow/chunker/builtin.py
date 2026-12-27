@@ -17,18 +17,25 @@ def _text(item: _Row) -> str:
     return str(item.get("text") or item.get("content_with_weight") or item.get("content") or "")
 
 
+def tag_rows(text: str) -> Iterator[tuple[str, str]]:
+    """Share complete quoted records with file-backed extractor labels."""
+    from core.app.qa import qa_csv_rows
+
+    prefix: list[str] = []
+    for _, parts, raw in qa_csv_rows(text.splitlines(), literal_tabs=True):
+        if len(parts) != 2:
+            if raw.strip():
+                prefix.append(raw)
+        else:
+            yield "\n".join([*prefix, parts[0]]).strip(), parts[1]
+            prefix.clear()
+
+
 def _pairs(text: str, *, tags: bool) -> Iterator[tuple[str, str]]:
     from core.app.qa import qa_csv_rows
 
     if tags:
-        prefix: list[str] = []
-        for _, parts, raw in qa_csv_rows(text.splitlines(), literal_tabs=True):
-            if len(parts) != 2:
-                if raw.strip():
-                    prefix.append(raw)
-            else:
-                yield "\n".join([*prefix, parts[0]]).strip(), parts[1]
-                prefix.clear()
+        yield from tag_rows(text)
         return
 
     question = ""

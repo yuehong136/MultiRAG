@@ -38,9 +38,9 @@ package chunker
 
 import (
 	"context"
-	"encoding/csv"
 	"fmt"
 	"html"
+	"multirag/internal/ingestion/component/tagfile"
 	"strings"
 
 	"multirag/internal/agent/runtime"
@@ -96,14 +96,14 @@ func (c *TagChunkerComponent) invoke(ctx context.Context, inputs map[string]any)
 		}, nil
 	}
 
-	var pairs []tagPair
+	var pairs []tagfile.Pair
 	switch upstream.OutputFormat {
 	case schema.PayloadFormatHTML:
 		pairs = extractTagTable(stringPtrVal(upstream.HTMLResult))
 	case schema.PayloadFormatMarkdown:
-		pairs = extractTagText(stringPtrVal(upstream.MarkdownResult))
+		pairs = tagfile.Records(stringPtrVal(upstream.MarkdownResult))
 	case schema.PayloadFormatText:
-		pairs = extractTagText(stringPtrVal(upstream.TextResult))
+		pairs = tagfile.Records(stringPtrVal(upstream.TextResult))
 	default:
 		pairs = extractTagJSON(upstream.JSONResult)
 	}
@@ -122,7 +122,7 @@ func (c *TagChunkerComponent) invoke(ctx context.Context, inputs map[string]any)
 			DocType:           "text",
 			ContentLtks:       contentLTKS,
 			ContentSmLtks:     contentSMLTKS,
-			TagKwd:            splitTagKwd(pair.Tags),
+			TagKwd:            tagfile.Tags(pair.Tags),
 		}
 		chunks = append(chunks, chunk)
 	}
@@ -130,77 +130,16 @@ func (c *TagChunkerComponent) invoke(ctx context.Context, inputs map[string]any)
 	return chunkOutputs(chunks), nil
 }
 
-// tagPair is a (content, tags) row extracted from the upstream payload.
-type tagPair struct {
-	Content string
-	Tags    string
-}
-
-// extractTagText preserves malformed records as a prefix of the next labeled row.
-func extractTagText(text string) []tagPair {
-	text = strings.TrimPrefix(strings.ReplaceAll(text, "\r\n", "\n"), "\ufeff")
-	if text == "" {
-		return nil
-	}
-	if detectDelimiter(strings.Split(quotedQAField.ReplaceAllString(text, ""), "\n")) == "\t" {
-		return extractTagTextTab(strings.Split(text, "\n"))
-	}
-	return extractTagTextCSV(text)
-}
-
-func extractTagTextTab(lines []string) []tagPair {
-	var pairs []tagPair
-	content := ""
-	for _, line := range lines {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		parts := strings.Split(line, "\t")
-		if len(parts) != 2 {
-			content += "\n" + line
-			continue
-		}
-		content += "\n" + parts[0]
-		pairs = append(pairs, tagPair{Content: content, Tags: parts[1]})
-		content = ""
-	}
-	return pairs
-}
-
-func extractTagTextCSV(text string) []tagPair {
-	reader := csv.NewReader(strings.NewReader(text))
-	reader.LazyQuotes = true
-	reader.FieldsPerRecord = -1
-	var pairs []tagPair
-	var prefix []string
-	for {
-		start := reader.InputOffset()
-		record, err := reader.Read()
-		if err != nil {
-			break
-		}
-		if len(record) != 2 {
-			if raw := strings.Trim(text[start:reader.InputOffset()], "\n"); strings.TrimSpace(raw) != "" {
-				prefix = append(prefix, raw)
-			}
-			continue
-		}
-		pairs = append(pairs, tagPair{Content: strings.Join(append(prefix, record[0]), "\n"), Tags: record[1]})
-		prefix = nil
-	}
-	return pairs
-}
-
 // extractTagTable ports the spreadsheet (xlsx/csv → html table) path.
 // Python tag.py reads these via the Excel parser's (q, a) pairs, which
 // are exactly the first two columns of each row — so we take the same
 // two leading cells per <tr>.
-func extractTagTable(htmlStr string) []tagPair {
+func extractTagTable(htmlStr string) []tagfile.Pair {
 	if htmlStr == "" {
 		return nil
 	}
 	rows := htmlTR.FindAllStringSubmatch(htmlStr, -1)
-	pairs := make([]tagPair, 0, len(rows))
+	pairs := make([]tagfile.Pair, 0, len(rows))
 	for _, row := range rows {
 		cells := htmlTD.FindAllStringSubmatch(row[1], -1)
 		var texts []string
@@ -212,7 +151,7 @@ func extractTagTable(htmlStr string) []tagPair {
 			}
 		}
 		if len(texts) >= 2 {
-			pairs = append(pairs, tagPair{Content: texts[0], Tags: texts[1]})
+			pairs = append(pairs, tagfile.Pair{Content: texts[0], Tags: texts[1]})
 		}
 	}
 	return pairs
@@ -220,32 +159,16 @@ func extractTagTable(htmlStr string) []tagPair {
 
 // extractTagJSON ports the JSON/structured upstream path: each item's
 // text is run through the same delimiter pairing as the text path.
-func extractTagJSON(items []schema.ChunkDoc) []tagPair {
-	var pairs []tagPair
+func extractTagJSON(items []schema.ChunkDoc) []tagfile.Pair {
+	var pairs []tagfile.Pair
 	for _, item := range items {
 		txt, _ := itemText(item)
 		if txt == "" {
 			continue
 		}
-		pairs = append(pairs, extractTagText(txt)...)
+		pairs = append(pairs, tagfile.Records(txt)...)
 	}
 	return pairs
-}
-
-// splitTagKwd ports tag.py:beAdoc's tag_kwd construction: split on
-// comma, drop empties, and replace "." with "_" (the storage layer
-// rejects dots in keyword values).
-func splitTagKwd(s string) []string {
-	parts := strings.Split(s, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		p = strings.ReplaceAll(p, ".", "_")
-		if p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 func init() {

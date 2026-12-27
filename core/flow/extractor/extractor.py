@@ -23,6 +23,7 @@ import xxhash
 from agent.component.llm import LLM, LLMParam
 from common.string_utils import split_and_sanitize_terms, split_questions
 from core.flow.base import ProcessBase, ProcessParamBase
+from core.flow.extractor.extractor_tag import chunk_text, run_auto_tags
 from core.nlp import rag_tokenizer
 from core.prompts.generator import keyword_extraction, question_proposal, run_toc_from_text
 
@@ -54,6 +55,7 @@ class ExtractorParam(ProcessParamBase, LLMParam):
 
 class Extractor(ProcessBase, LLM):
     component_name = "Extractor"
+    _param: ExtractorParam
 
     async def _build_TOC(self, docs: list[dict[str, Any]]) -> dict[str, Any] | None:
         self.callback(0.2, message="Start to generate table of content ...")
@@ -104,13 +106,20 @@ class Extractor(ProcessBase, LLM):
         template = Template.model_validate({"id": key, "name": self._id, "kind": cfg["kind"], "config": cfg})
         self._canvas.compilation_templates[key] = {**template.model_dump(), "pipeline_model": self._param.llm_id}
 
+    async def _prepare_tag_model(self) -> tuple[str, int]:
+        await self._prepare_chat_model()
+        if self.chat_mdl is None:
+            raise LookupError("Extractor tag model unavailable")
+        registration = self._model_selection[1] if self._model_selection else self._param.llm_id
+        return registration, self.chat_mdl.max_length
+
     async def _enrich(self, chunks: list[dict[str, Any]]) -> None:
         keywords, questions = self._param.auto_keywords, self._param.auto_questions
         if not (keywords or questions):
             return
         ready = False
         for chunk in chunks:
-            text = str(chunk.get("text") or "").strip() or str(chunk.get("content_with_weight") or "").strip()
+            text = chunk_text(chunk).strip()
             want_keywords = keywords and "important_kwd" not in chunk
             want_questions = questions and "question_kwd" not in chunk
             if not text or not (want_keywords or want_questions):
@@ -146,6 +155,17 @@ class Extractor(ProcessBase, LLM):
             raise ValueError("Extractor input must be a list of chunks")
         _logger.debug("extractor stage input_chunks=%d", len(source))
         chunks = deepcopy(source)
+        if self._param.auto_tags and self._param.tag_file_id.strip() and chunks:
+            await run_auto_tags(
+                chunks,
+                self._canvas.get_tenant_id(),
+                self._param.tag_file_id.strip(),
+                getattr(self._canvas, "_language", "") or "",
+                self._param.auto_tags,
+                self._param.llm_id or "",
+                self._prepare_tag_model,
+                self._generate_async,
+            )
         await self._enrich(chunks)
         if not self._param.field_name:
             self._finish_extraction(chunks)
@@ -171,7 +191,7 @@ class Extractor(ProcessBase, LLM):
             await self._prepare_chat_model()
             prog = 0
             for i, ck in enumerate(chunks):
-                args[chunks_key] = ck.get("text") or ck.get("content_with_weight") or ""
+                args[chunks_key] = chunk_text(ck)
                 msg, sys_prompt = self._sys_prompt_and_msg([], args)
                 msg.insert(0, {"role": "system", "content": sys_prompt})
                 ck[self._param.field_name] = await self._generate_async(msg)

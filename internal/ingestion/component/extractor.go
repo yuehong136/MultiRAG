@@ -451,14 +451,14 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, inputs map[string]any) 
 			in.chunks = []map[string]any{{in.fieldName: ans}}
 			return nil
 		}
+		if err := c.runAutoTags(timeoutCtx, in); err != nil {
+			return err
+		}
 		for i, chunk := range in.chunks {
 			if chunk == nil {
 				return fmt.Errorf("chunk %d is empty", i)
 			}
-			text, _ := chunk["text"].(string)
-			if strings.TrimSpace(text) == "" {
-				text, _ = chunk["content_with_weight"].(string)
-			}
+			text := getChunkText(chunk)
 			if err := c.enrich(timeoutCtx, in, chunk, text); err != nil {
 				return fmt.Errorf("chunk %d: %w", i, err)
 			}
@@ -627,12 +627,12 @@ func substitutePromptPlaceholders(prompt string, chunks []map[string]any) string
 	// joined with a blank line so a downstream LLM sees clear
 	// chunk boundaries.
 	var b strings.Builder
-	for i, ck := range chunks {
-		t, _ := ck["text"].(string)
+	for _, ck := range chunks {
+		t := getChunkText(ck)
 		if t == "" {
 			continue
 		}
-		if i > 0 {
+		if b.Len() > 0 {
 			b.WriteString("\n\n")
 		}
 		b.WriteString(t)
@@ -641,7 +641,7 @@ func substitutePromptPlaceholders(prompt string, chunks []map[string]any) string
 	if repl == "" {
 		return prompt
 	}
-	return placeholderRE.ReplaceAllString(prompt, repl)
+	return placeholderRE.ReplaceAllStringFunc(prompt, func(string) string { return repl })
 }
 
 // placeholderRE matches `{CmpName:ParamName@chunks}` patterns in

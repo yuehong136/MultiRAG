@@ -40,6 +40,7 @@ import (
 	"multirag/internal/agent/runtime"
 	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
+	"multirag/internal/ingestion/component/tagfile"
 	"multirag/internal/tokenizer"
 )
 
@@ -253,8 +254,6 @@ func extractQAMarkdown(md string) []qaPair {
 // Text / delimiter-based QA extraction (txt, csv)
 // ---------------------------------------------------------------------------
 
-var quotedQAField = regexp.MustCompile(`"(?:[^"]|"")*"`)
-
 func extractQAText(text string) []qaPair {
 	text = strings.TrimPrefix(text, "\ufeff")
 	if text == "" {
@@ -262,7 +261,7 @@ func extractQAText(text string) []qaPair {
 	}
 	// A quoted tab-separated file may contain valid multiline answers.
 	// A literal opening quote in plain TSV must not swallow the next pair.
-	delimiter := detectDelimiter(strings.Split(quotedQAField.ReplaceAllString(text, ""), "\n"))
+	delimiter := tagfile.Delimiter(text)
 	if delimiter == "\t" && (!strings.Contains(text, `"`) || strings.Count(text, `"`)%2 != 0) {
 		return extractQATextTab(strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n"))
 	}
@@ -325,22 +324,6 @@ func extractQATextCSV(text, delimiter string) []qaPair {
 		pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer)})
 	}
 	return pairs
-}
-
-func detectDelimiter(lines []string) string {
-	comma, tab := 0, 0
-	for _, line := range lines {
-		if len(strings.Split(line, ",")) == 2 {
-			comma++
-		}
-		if len(strings.Split(line, "\t")) == 2 {
-			tab++
-		}
-	}
-	if tab >= comma {
-		return "\t"
-	}
-	return ","
 }
 
 // ---------------------------------------------------------------------------
