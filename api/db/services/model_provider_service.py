@@ -773,6 +773,46 @@ async def _replace_model_inventory(
     await delete_models(db, [(model, instance, provider) for model in existing.values()])
 
 
+def _rotate_mistral_ocr_key(instance: TenantModelInstance, patch: InstancePatch) -> str:
+    """Retain only PDF options and an unchanged endpoint when the token rotates."""
+
+    def decode(raw: str) -> dict[str, Any]:
+        if not raw.lstrip().startswith(("{", "[")):
+            return {"api_key": raw}
+        try:
+            fields = json.loads(raw)
+        except ValueError:
+            raise ValueError("Invalid Mistral OCR credential") from None
+        if not isinstance(fields, dict):
+            raise ValueError("Invalid Mistral OCR credential")
+        nested = fields.get("api_key")
+        if isinstance(nested, dict):
+            fields.pop("api_key")
+            fields.update(nested)
+        return fields
+
+    if not patch.api_key:
+        return instance.api_key
+    current = decode(patch.api_key)
+    token = current.get("api_key", current.get("mistral_ocr_api_key", current.get("MISTRAL_OCR_API_KEY")))
+    if not isinstance(token, str) or not token or token != token.strip():
+        raise ValueError("Invalid Mistral OCR credential")
+    try:
+        previous = decode(instance.api_key)
+    except ValueError:
+        # The replacement must also work when a legacy envelope is malformed.
+        previous = {}
+    updated: dict[str, Any] = {"api_key": token}
+    for name in ("mistral_ocr_keep_header_footer", "mistral_ocr_table_format", "mistral_ocr_base_url"):
+        for options in (current, previous):
+            if name in options or name.upper() in options:
+                updated[name] = options.get(name, options.get(name.upper()))
+                break
+            if name == "mistral_ocr_base_url" and patch.base_url not in (None, instance.base_url):
+                break
+    return token if len(updated) == 1 else json.dumps(updated, separators=(",", ":"))
+
+
 async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, request: InstancePatch) -> dict[str, Any]:
     verified: dict[str, bool] = {}
     snapshot = None
@@ -789,7 +829,7 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
             name = provider.provider_name
             key, base, _ = provider_transport(
                 name,
-                request.api_key or instance.api_key,
+                _rotate_mistral_ocr_key(instance, request) if name == "Mistral OCR" else request.api_key or instance.api_key,
                 request.base_url if request.base_url is not None else instance.base_url,
                 request.region if request.region is not None else instance.region,
                 stored=not bool(request.api_key),
@@ -827,7 +867,7 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
         instance.api_key = ""
     elif request.api_key:
         validate_key(provider.provider_name, request.api_key)
-        instance.api_key = request.api_key
+        instance.api_key = _rotate_mistral_ocr_key(instance, request) if provider.provider_name == "Mistral OCR" else request.api_key
     for field in ("instance_name", "base_url", "region", "status"):
         if field in request.model_fields_set:
             setattr(instance, field, getattr(request, field))
