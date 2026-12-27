@@ -76,7 +76,9 @@ def test_document_list_parameter_matrix_and_concurrent_readback(rest_documents: 
         ({"metadata_condition": "{bad"}, "metadata_condition must be valid JSON."),
         ({"metadata_condition": "[1]"}, "metadata_condition must be an object."),
         ({"run": "BOGUS"}, "Invalid filter run status conditions: BOGUS"),
-        ({"id": "missing"}, "You don't own the document missing."),
+        ({"id": "missing"}, "you don't own the document missing"),
+        ({"name": "unknown.txt"}, "you don't own the document unknown.txt"),
+        ({"name": "no such report."}, "you don't own the document no such report."),
     ]:
         response = call(env, "GET", path, credential=token, params=params)
         assert response.status_code == 200 and response.json() == {"code": 102, "message": message}

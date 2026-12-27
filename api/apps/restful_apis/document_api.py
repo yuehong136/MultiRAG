@@ -597,9 +597,9 @@ async def list_documents(
             return get_error_data_result(retmsg=f"You don't own the dataset {dataset_id}.")
 
         if document_id and not DocumentService.query(sync_db, id=document_id, kb_id=dataset_id):
-            return get_error_data_result(retmsg=f"You don't own the document {document_id}.")
+            return get_error_data_result(retmsg=f"you don't own the document {document_id}")
         if document_name and not DocumentService.query(sync_db, name=document_name, kb_id=dataset_id):
-            return get_error_data_result(retmsg=f"You don't own the document {document_name}.")
+            return get_error_data_result(retmsg=f"you don't own the document {document_name}")
 
         doc_ids = _metadata_document_ids(sync_db, dataset_id, metadata_condition_value, metadata_value)
         if document_id:

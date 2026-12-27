@@ -2006,7 +2006,7 @@ def test_orphan_list_keeps_dataset_filters_counts_sort_and_pages(parser_api: dic
             assert response.status_code == 200 and body["code"] == 0 and body["data"]["total"] == 1
             assert [doc["id"] for doc in body["data"]["docs"]] == [env["docs"][key] for key in expected]
         else:
-            assert response.status_code == 200 and body == {"code": 102, "message": f"You don't own the document {env['docs']['foreign']}."}
+            assert response.status_code == 200 and body == {"code": 102, "message": f"you don't own the document {env['docs']['foreign']}"}
         observations.append({"params": params, "body": body})
     foreign = requests.get(env["base"] + f"/api/v1/datasets/{env['ids']['foreign']}/documents", headers=headers, timeout=30)
     assert foreign.status_code == 200 and foreign.json()["code"] == 102
