@@ -79,7 +79,7 @@ func (s *stubProvider) SupportedLanguages() []string                            
 func TestProviderManager_BuildProvider_KnownTypes(t *testing.T) {
 	t.Parallel()
 
-	for _, ptype := range []ProviderType{ProviderSelfManaged, ProviderAliyun, ProviderE2B, ProviderLocal, ProviderSSH} {
+	for _, ptype := range []ProviderType{ProviderSelfManaged, ProviderAliyun, ProviderE2B, ProviderTenki, ProviderLocal, ProviderSSH} {
 		t.Run(string(ptype), func(t *testing.T) {
 			p, err := buildProvider(ptype)
 			if err != nil {
@@ -702,5 +702,35 @@ func TestLoadSettingsUsesRequestAndDatabase(t *testing.T) {
 		if !errors.Is(err, reason) || manager.IsConfigured() {
 			t.Fatalf("canceled settings fallback: %v", err)
 		}
+	}
+}
+
+func TestTenkiSettingsAndEnvironment(t *testing.T) {
+	reader := &fakeSettingsReader{rows: map[string][]SystemSetting{
+		"sandbox.provider_type": {{Value: "tenki"}},
+		"sandbox.tenki":         {{Value: `{"api_key":"tk_private_test","image":"python-image","allow_outbound":true,"base_url":"https://custom.example","timeout":4,"max_artifacts":0}`}},
+	}}
+	t.Setenv("TENKI_ALLOW_OUTBOUND", "false")
+	manager := new(ProviderManager)
+	if err := manager.LoadFromSettingsWithReader(t.Context(), nil, reader); err != nil {
+		t.Fatal(err)
+	}
+	provider := manager.Provider().(*TenkiProvider)
+	if provider.cfg.allowOutbound || provider.cfg.image != "python-image" || provider.cfg.timeout != 4 || provider.cfg.maxArtifacts != 0 || provider.cfg.endpoint != "https://custom.example" {
+		t.Fatal("wrong saved configuration")
+	}
+	t.Setenv("TENKI_API_URL", "https://other.test")
+	if err := new(ProviderManager).LoadFromSettingsWithReader(t.Context(), nil, reader); err == nil {
+		t.Fatal("saved credential was forwarded to a new endpoint")
+	}
+	t.Setenv("TENKI_API_KEY", "tk_env_test")
+	t.Setenv("TENKI_TIMEOUT", "10")
+	t.Setenv("SANDBOX_PROVIDER_TYPE", "tenki")
+	m := new(ProviderManager)
+	if err := m.InitFromEnv(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if p := m.Provider().(*TenkiProvider); p.cfg.timeout != 10 || p.cfg.endpoint != "https://other.test" || p.cfg.allowOutbound {
+		t.Fatal("environment defaults")
 	}
 }
