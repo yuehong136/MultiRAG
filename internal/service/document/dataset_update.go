@@ -99,6 +99,9 @@ func (s *DocumentService) validateDatasetDocumentUpdate(tx *gorm.DB, doc *entity
 	if present["token_count"] && req.TokenCount != nil && *req.TokenCount != doc.TokenNum {
 		return common.CodeDataError, errors.New("Can't change `token_count`.")
 	}
+	if present["progress"] && req.Progress != nil && *req.Progress > 1 {
+		return common.CodeDataError, fmt.Errorf("Field: <progress> - Message: <Input should be less than or equal to 1> - Value: <%v>", *req.Progress)
+	}
 	// Match math.isclose with relative tolerance only. An explicit zero
 	// cannot replace even a very small nonzero progress value.
 	if present["progress"] && req.Progress != nil && math.Abs(*req.Progress-doc.Progress) > 1e-9*math.Max(math.Abs(*req.Progress), math.Abs(doc.Progress)) {
