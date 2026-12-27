@@ -192,6 +192,9 @@ func (m *ProviderManager) LoadFromSettingsWithReader(ctx context.Context, db *go
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
+	if err != nil && ptype == ProviderTenki {
+		return errors.New("sandbox: cannot read selected Tenki settings")
+	}
 	if err != nil {
 		// Soft fall back: settings missing / malformed / DB error
 		// → use env defaults. This keeps boot resilient when the
@@ -303,6 +306,8 @@ func buildProvider(t ProviderType) (SandboxProvider, error) {
 		return newSelfManagedProviderFromEnv(), nil
 	case ProviderAliyun:
 		return newAliyunProviderFromEnv(), nil
+	case ProviderTenki:
+		return newTenkiProvider(nil), nil
 	case ProviderE2B:
 		return newE2BProviderFromEnv(), nil
 	case ProviderLocal:
@@ -310,7 +315,7 @@ func buildProvider(t ProviderType) (SandboxProvider, error) {
 	case ProviderSSH:
 		return newSSHProviderFromEnv(), nil
 	default:
-		return nil, fmt.Errorf("unknown provider type %q (known: self_managed, aliyun_codeinterpreter, e2b, local, ssh)", t)
+		return nil, fmt.Errorf("unknown provider type %q (known: self_managed, aliyun_codeinterpreter, e2b, tenki, local, ssh)", t)
 	}
 }
 
@@ -324,6 +329,8 @@ func buildProviderFromConfig(t ProviderType, cfg map[string]any) (SandboxProvide
 		return newSelfManagedProviderFromConfig(cfg), nil
 	case ProviderAliyun:
 		return newAliyunProviderFromConfig(cfg), nil
+	case ProviderTenki:
+		return newTenkiProvider(cfg), nil
 	case ProviderE2B:
 		return newE2BProviderFromConfig(cfg), nil
 	case ProviderLocal:
@@ -331,6 +338,6 @@ func buildProviderFromConfig(t ProviderType, cfg map[string]any) (SandboxProvide
 	case ProviderSSH:
 		return newSSHProviderFromConfig(cfg), nil
 	default:
-		return nil, fmt.Errorf("unknown provider type %q (known: self_managed, aliyun_codeinterpreter, e2b, local, ssh)", t)
+		return nil, fmt.Errorf("unknown provider type %q (known: self_managed, aliyun_codeinterpreter, e2b, tenki, local, ssh)", t)
 	}
 }

@@ -52,6 +52,9 @@ const (
 	// Operator-supplied E2B credentials are required.
 	ProviderE2B ProviderType = "e2b"
 
+	// ProviderTenki runs each invocation in a disposable cloud sandbox.
+	ProviderTenki ProviderType = "tenki"
+
 	// ProviderLocal runs the user's code on the Go host itself
 	// via os/exec. Matches Python's LocalProvider. There is no
 	// sandboxing — operators that need isolation should
