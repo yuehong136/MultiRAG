@@ -111,10 +111,20 @@ def tags_http_api(engine: sa.Engine, evidence: Path) -> Iterator[dict[str, Any]]
             yield {"base": base, "owners": owners, "jwts": jwts, "client": client, "engine": engine}
 
 
-def seed_agent(env: dict[str, Any], *, owner: int = 0, tags: str = "", permission: str = "me", category: str = "agent_canvas", title: str = "Tags Agent") -> str:
+def seed_agent(env: dict[str, Any], *, owner: int = 0, tags: str = "", permission: str = "me", category: str = "agent_canvas", title: str | None = None) -> str:
     agent_id = uuid4().hex
     with Session(env["engine"]) as db:
-        db.add(UserCanvas(id=agent_id, user_id=env["owners"][owner], title=title, tags=tags, permission=permission, canvas_category=category, dsl={"components": {}, "history": []}))
+        db.add(
+            UserCanvas(
+                id=agent_id,
+                user_id=env["owners"][owner],
+                title=title if title is not None else f"Tags Agent {agent_id}",
+                tags=tags,
+                permission=permission,
+                canvas_category=category,
+                dsl={"components": {}, "history": []},
+            )
+        )
         db.commit()
     return agent_id
 
