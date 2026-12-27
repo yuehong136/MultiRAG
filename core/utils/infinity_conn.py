@@ -27,9 +27,37 @@ from infinity.errors import ErrorCode
 from common.constants import PAGERANK_FLD, TAG_FLD
 from common.decorator import singleton
 from common.doc_store.doc_store_base import FusionExpr, MatchDenseExpr, MatchExpr, MatchTextExpr, OrderByExpr
-from common.doc_store.infinity_conn_base import InfinityConnectionBase
+from common.doc_store.infinity_conn_base import COMPILATION_LIST_FIELDS, InfinityConnectionBase
 
 _PAGERANK_LOCKS = tuple(Lock() for _ in range(64))
+
+
+def _read_compilation_list(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return value
+    if not isinstance(value, str) or not value:
+        return []
+    if value.lstrip().startswith("["):
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            pass  # A legacy identifier can start with a bracket.
+        else:
+            if isinstance(parsed, list):
+                return parsed
+    return [item for item in value.split("###") if item]
+
+
+def _write_compilation_list(key: str, value: Any, columns: dict[str, tuple[str, Any]]) -> str:
+    if not isinstance(value, list | tuple | set) or any(not isinstance(item, str) or not item for item in value):
+        raise ValueError(f"Expected a list of strings for {key}")
+    items = sorted(value) if isinstance(value, set) else list(value)
+    kind = columns.get(key, ("", None))[0].lower()
+    if kind == "json":
+        return json.dumps(items, ensure_ascii=False)
+    if kind == "varchar" and not any("###" in item for item in items):
+        return "###".join(items)
+    raise ValueError(f"Cannot encode compilation column {key}")
 
 
 @singleton
@@ -41,7 +69,7 @@ class InfinityConnection(InfinityConnectionBase):
     @staticmethod
     def field_keyword(field_name: str):
         # Treat "*_kwd" tag-like columns as keyword lists except knowledge_graph_kwd; source_id is also keyword-like.
-        if field_name == "source_id" or (field_name.endswith("_kwd") and field_name not in ["knowledge_graph_kwd", "docnm_kwd", "important_kwd", "question_kwd"]):
+        if field_name == "source_id" or (field_name.endswith("_kwd") and field_name not in ["knowledge_graph_kwd", "docnm_kwd", "important_kwd", "question_kwd", "parent_kwd"]):
             return True
         return False
 
@@ -152,7 +180,8 @@ class InfinityConnection(InfinityConnectionBase):
 
             # Prepare expressions common to all tables
             filter_cond = None
-            if condition:
+            per_table = bool(COMPILATION_LIST_FIELDS.intersection(condition or {}))
+            if condition and not per_table:
                 # For metadata table (ragflow_doc_meta_), keep kb_id filter
                 # For chunk tables, remove kb_id filter as they use table separation per KB
                 is_meta_table = any(indexName.startswith("ragflow_doc_meta_") for indexName in index_names)
@@ -181,6 +210,7 @@ class InfinityConnection(InfinityConnectionBase):
                     self.logger.error(f"No valid tables found for indexNames {index_names} and knowledgebaseIds {knowledgebase_ids}")
                     return pd.DataFrame(), 0
 
+            match_expressions = copy.deepcopy(match_expressions)
             for matchExpr in match_expressions:
                 if isinstance(matchExpr, MatchTextExpr):
                     if filter_cond and "filter" not in matchExpr.extra_options:
@@ -246,9 +276,17 @@ class InfinityConnection(InfinityConnectionBase):
                             raise
                         continue
                     table_list.append(table_name)
+                    if per_table:
+                        # One query can span both pre-migration and JSON tables.
+                        filter_cond = self.equivalent_condition_to_str(condition, table_instance)
                     builder = table_instance.output(output)
                     if len(match_expressions) > 0:
                         for matchExpr in match_expressions:
+                            if isinstance(matchExpr, MatchTextExpr | MatchDenseExpr):
+                                options = matchExpr.extra_options.copy()
+                                if per_table and filter_cond:
+                                    extra = options.get("filter")
+                                    options["filter"] = f"({extra}) AND ({filter_cond})" if extra else filter_cond
                             if isinstance(matchExpr, MatchTextExpr):
                                 fields = ",".join(matchExpr.fields)
                                 self.logger.info(f"INFINITY search match_text: {matchExpr.matching_text}")
@@ -256,7 +294,7 @@ class InfinityConnection(InfinityConnectionBase):
                                     fields,
                                     matchExpr.matching_text,
                                     matchExpr.topn,
-                                    matchExpr.extra_options.copy(),
+                                    options,
                                 )
                             elif isinstance(matchExpr, MatchDenseExpr):
                                 builder = builder.match_dense(
@@ -265,7 +303,7 @@ class InfinityConnection(InfinityConnectionBase):
                                     matchExpr.embedding_data_type,
                                     matchExpr.distance_type,
                                     matchExpr.topn,
-                                    matchExpr.extra_options.copy(),
+                                    options,
                                 )
                             elif isinstance(matchExpr, FusionExpr):
                                 builder = builder.fusion(matchExpr.method, matchExpr.topn, matchExpr.fusion_params)
@@ -411,8 +449,8 @@ class InfinityConnection(InfinityConnectionBase):
 
             # embedding fields can't have a default value....
             embedding_clmns = []
-            clmns = table_instance.show_columns().rows()
-            for n, ty, _, _ in clmns:
+            clmns = {n: (ty, default) for n, ty, default, _ in table_instance.show_columns().rows()}
+            for n, (ty, _) in clmns.items():
                 r = re.search(r"Embedding\([a-z]+,([0-9]+)\)", ty)
                 if not r:
                     continue
@@ -421,9 +459,16 @@ class InfinityConnection(InfinityConnectionBase):
             docs = copy.deepcopy(documents)
             for d in docs:
                 assert "_id" not in d
-                assert "id" in d
+                if not isinstance(d.get("id"), str) or not d["id"].strip():
+                    raise ValueError("Missing Infinity row ID")
+                if knowledgebase_id and "kb_id" in d and d["kb_id"] not in (knowledgebase_id, [knowledgebase_id]):
+                    raise ValueError("Chunk belongs to another dataset")
                 for k, v in list(d.items()):
-                    if k == "docnm_kwd":
+                    if v is None and k not in {"extra", "meta_fields"}:
+                        del d[k]
+                    elif k in COMPILATION_LIST_FIELDS:
+                        d[k] = _write_compilation_list(k, v, clmns)
+                    elif k == "docnm_kwd":
                         d["docnm"] = v
                     elif k == "title_kwd":
                         if not d.get("docnm_kwd"):
@@ -512,10 +557,13 @@ class InfinityConnection(InfinityConnectionBase):
                         del d[k]
 
                 for n, vs in embedding_clmns:
-                    if n in d:
-                        continue
-                    d[n] = [0] * vs
-            ids = ["'{}'".format(d["id"]) for d in docs]
+                    if n not in d:
+                        d[n] = [0] * vs
+                    elif not isinstance(d[n], list | tuple) or len(d[n]) != vs:
+                        raise ValueError(f"Invalid vector dimension for {n}")
+                if any(re.fullmatch(r"q_\d+_vec", key) and key not in clmns for key in d):
+                    raise ValueError("Unknown Infinity vector column")
+            ids = ["'{}'".format(d["id"].replace("'", "''")) for d in docs]
             str_ids = ", ".join(ids)
             str_filter = f"id IN ({str_ids})"
             table_instance.delete(str_filter)
@@ -545,6 +593,8 @@ class InfinityConnection(InfinityConnectionBase):
                 for n, ty, de, _ in table_instance.show_columns().rows():
                     clmns[n] = (ty, de)
             filter = self.equivalent_condition_to_str(condition, table_instance)
+            if condition and (not filter or filter == "1=1"):
+                raise ValueError("Refusing an unconstrained Infinity update")
             if set(new_value) == {"available_int"} and "doc_id" in condition:
                 status = int(new_value["available_int"])
                 if "mom_id" in clmns:
@@ -575,7 +625,13 @@ class InfinityConnection(InfinityConnectionBase):
                 if not isinstance(replacement, str) or not replacement or "###" in replacement or new_value["remove"] != {"tag_kwd": condition.get("tag_kwd")}:
                     raise ValueError("Invalid tag replacement")
             for k, v in list(new_value.items()):
-                if k == "docnm_kwd":
+                if v is None and k not in {"extra", "meta_fields"}:
+                    del new_value[k]
+                elif k in COMPILATION_LIST_FIELDS:
+                    new_value[k] = _write_compilation_list(k, v, clmns)
+                elif isinstance(v, list) and not v and re.fullmatch(r"q_\d+_vec", k):
+                    del new_value[k]
+                elif k == "docnm_kwd":
                     new_value["docnm"] = self.list2str(v)
                 elif k == "title_kwd":
                     if not new_value.get("docnm_kwd"):
@@ -644,6 +700,7 @@ class InfinityConnection(InfinityConnectionBase):
                             if not de:
                                 de = ""
                         new_value[v] = de
+                        del new_value[k]
                     else:
                         for kk, vv in v.items():
                             removeValue[kk] = vv
@@ -688,7 +745,8 @@ class InfinityConnection(InfinityConnectionBase):
             for update_kv, ids in remove_opt.items():
                 k, v = json.loads(update_kv)
                 id_filter = self.equivalent_condition_to_str({"id": ids}, table_instance)
-                table_instance.update(f"({filter}) AND ({id_filter})", {k: "###".join(v)})
+                encoded = _write_compilation_list(k, v, clmns) if k in COMPILATION_LIST_FIELDS else "###".join(v)
+                table_instance.update(f"({filter}) AND ({id_filter})", {k: encoded})
 
             if new_value:
                 table_instance.update(filter, new_value)
@@ -801,7 +859,9 @@ class InfinityConnection(InfinityConnectionBase):
 
         for column in list(res2.columns):
             k = column.lower()
-            if self.field_keyword(k):
+            if k in COMPILATION_LIST_FIELDS:
+                res2[column] = res2[column].apply(_read_compilation_list)
+            elif self.field_keyword(k):
                 res2[column] = res2[column].apply(lambda v: [kwd for kwd in v.split("###") if kwd])
             elif re.search(r"_feas$", k):
                 res2[column] = res2[column].apply(lambda v: json.loads(v) if v else {})
