@@ -244,7 +244,13 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 		}
 		return time.Now().Truncate(time.Second)
 	}
-	updateBody := map[string]any{"name": "renamed", "parser_id": "naive"}
+	// A partial selector must be rejected before changing timestamps.
+	beforeInvalid := snapshot(kbID)
+	invalid := call("PUT", "/api/v1/datasets/"+kbID, "owner", map[string]any{"name": "invalid", "parser_id": "naive"})
+	if invalid["code"] == float64(common.CodeSuccess) || snapshot(kbID) != beforeInvalid {
+		t.Fatal("incomplete parser selection changed SQL", invalid)
+	}
+	updateBody := map[string]any{"name": "renamed", "parse_type": 1, "parser_id": "naive"}
 	beforeUpdate := resetUpdate()
 	updated := call("PUT", "/api/v1/datasets/"+kbID, "owner", updateBody)
 	if updated["code"] != float64(common.CodeSuccess) {
