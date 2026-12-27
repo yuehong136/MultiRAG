@@ -160,8 +160,11 @@ func mergeChunkMetadata(metadata map[string]any, ck map[string]any) map[string]a
 
 func processChunkPositions(ck map[string]any) {
 	// The crop pass has consumed these even when no public positions exist.
-	delete(ck, "_pdf_positions")
 	poss, exists := ck["positions"]
+	if !exists {
+		poss, exists = ck["_pdf_positions"]
+	}
+	delete(ck, "_pdf_positions")
 	if !exists {
 		return
 	}
@@ -182,7 +185,10 @@ func processChunkPositions(ck map[string]any) {
 				if len(group) != 5 {
 					return
 				}
-				positions = append(positions, group...)
+				// Nested PDF boxes already carry absolute, one-based pages.
+				// AddPositions also consumes legacy, zero-based flat arrays.
+				positions = append(positions, max(group[0]-1, 0))
+				positions = append(positions, group[1:]...)
 			}
 		}
 	}

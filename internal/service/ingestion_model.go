@@ -133,6 +133,9 @@ func ResolveIngestionPDFOCR(ctx context.Context, tenantID, id string) (method, e
 	if !entity.ModelType(stored.ModelType).Has(entity.ModelTypeOCR) {
 		return "", "", "", nil
 	}
+	if strings.EqualFold(provider.ProviderName, "Mistral OCR") {
+		return "mistral ocr", "", "", nil
+	}
 	extra, err := decodeProviderInstanceExtra(instance.Extra)
 	if err != nil || extra.BaseURL == "" || provider.ProviderName == "" {
 		return "", "", "", unavailable
@@ -149,4 +152,29 @@ func ResolveIngestionMediaModel(ctx context.Context, tenantID string, t entity.M
 		return nil, "", nil, err
 	}
 	return NewModelProviderService().getModelConfigWithContext(ctx, tenantID, "", t)
+}
+
+// ResolveIngestionMistralOCR requires the tenant's active OCR registration even for configured defaults.
+func ResolveIngestionMistralOCR(ctx context.Context, tenantID, selector string) (*models.MistralOCRModel, string, *models.APIConfig, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", nil, err
+	}
+	if err := requireActiveModelTenant(ctx, tenantID); err != nil {
+		return nil, "", nil, err
+	}
+	provider := NewModelProviderService()
+	var driver models.ModelDriver
+	var config *models.APIConfig
+	var name string
+	var err error
+	if models.IsRegisteredModelID(selector) {
+		driver, name, config, err = provider.getRegisteredModelConfigByID(ctx, tenantID, selector, entity.ModelTypeOCR)
+	} else {
+		driver, name, config, err = provider.getModelConfigWithContext(ctx, tenantID, selector, entity.ModelTypeOCR)
+	}
+	ocr, ok := driver.(*models.MistralOCRModel)
+	if err != nil || !ok || config == nil || config.TenantID != tenantID || config.RegisteredModelID == "" || config.ProviderName != "Mistral OCR" {
+		return nil, "", nil, errors.New("Mistral OCR registration unavailable")
+	}
+	return ocr, name, config, nil
 }

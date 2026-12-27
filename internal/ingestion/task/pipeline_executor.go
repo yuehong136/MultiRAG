@@ -715,6 +715,7 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 		ctx = componentpkg.WithMediaModelResolver(ctx, s.taskCtx.Tenant.ID, service.ResolveIngestionMediaModel)
 		ctx = componentpkg.WithPDFVisionModelResolver(ctx, service.ResolveIngestionPDFModel)
 		ctx = componentpkg.WithPDFOCRModelResolver(ctx, service.ResolveIngestionPDFOCR)
+		ctx = componentpkg.WithMistralOCRResolver(ctx, service.ResolveIngestionMistralOCR)
 	}
 	// Use doc ID as pipeline ID if available, otherwise a placeholder
 	options := []pipelinepkg.PipelineOption{pipelinepkg.WithProgressSink(s.sink)}
