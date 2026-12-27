@@ -48,10 +48,23 @@ func normalizeSetupPages(family string, raw any) error {
 	}
 	if family == "pdf" && !(len(selected) == 1 && selected[0][0] == 1 && selected[0][1] == 100000) {
 		method, _ := setup["parse_method"].(string)
-		if strings.TrimSpace(method) == "" {
-			method, _ = setup["layout_recognizer"].(string)
+		method = strings.ToLower(strings.TrimSpace(method))
+		layout, _ := setup["layout_recognizer"].(string)
+		layout = strings.ToLower(strings.TrimSpace(layout))
+		// Mirror PDF dispatch. MinerU layout settings take precedence over
+		// parse_method, and named OCR instances also upload the whole file.
+		if strings.HasPrefix(layout, "mineru") || strings.Contains(layout, "@mineru") {
+			method = "mineru"
+		} else if method == "" {
+			method = layout
 		}
-		switch strings.ToLower(strings.TrimSpace(method)) {
+		if i := strings.LastIndexByte(method, '@'); i >= 0 {
+			switch method[i+1:] {
+			case "mineru", "opendataloader", "somark", "paddleocr":
+				method = method[i+1:]
+			}
+		}
+		switch method {
 		case "mineru", "docling", "opendataloader", "somark", "paddleocr", "tcadp", "tcadp_parser", "tcadp parser":
 			return fmt.Errorf("custom PDF pages require a parser that supports page selection")
 		}
