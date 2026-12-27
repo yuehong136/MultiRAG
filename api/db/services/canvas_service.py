@@ -675,7 +675,11 @@ async def completion(
     canvas = await asyncio.to_thread(_build_canvas)
 
     def failure_frame(message: str) -> str:
-        return "data:" + json.dumps({"event": "error", "code": 100, "message": message, "data": {"error": message}, "session_id": session_id}, ensure_ascii=False) + "\n\n"
+        return (
+            "data:"
+            + json.dumps({"event": "error", "code": 100, "message": message, "data": {"error": message}, "session_id": session_id, "task_id": session_id, "run_id": canvas.task_id}, ensure_ascii=False)
+            + "\n\n"
+        )
 
     # A failed attempt is stored with the user's input but without a final
     # assistant message. Its executed suffix is not a queue of pending work.
@@ -691,7 +695,7 @@ async def completion(
     task_principal_id = prepared_run.caller_id if prepared_run is not None else run_context.platform_user_id if run_context is not None and run_context.principal is not None else tenant_id
     task_bound = False
     try:
-        await bind_canvas_task(db, canvas.task_id, task_principal_id, canvas_id)
+        await bind_canvas_task(db, canvas.task_id, task_principal_id, canvas_id, session_id=session_id)
         task_bound = True
         if prepared_run is not None and is_new_session:
             # Invalid Canvas construction must not leave a successful session.
@@ -796,8 +800,8 @@ async def completion(
 
         async with aclosing(canvas.run(**run_kwargs)) as run_events:
             async for ans in run_events:
-                ans["session_id"] = session_id
                 ans = normalize_agent_event(ans)
+                ans.update(session_id=session_id, task_id=session_id, run_id=canvas.task_id)
                 failure = agent_event_error(ans) or (canvas.public_error if canvas.error else None)
                 if failure:
                     await persist_failure(failure)
