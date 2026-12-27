@@ -407,28 +407,42 @@ async def test_notion_workspace_search_cannot_authorize_deletion(parse_api: dict
             db.commit()
 
 
-@pytest.mark.parametrize("source", ["s3", "jira", "gmail"])
+@pytest.mark.parametrize("source", ["s3", "jira", "gmail", "google_drive"])
 def test_connector_configuration_http_save_and_independent_readback(parse_api: dict[str, Any], source: str) -> None:
     import requests
 
     env = parse_api
     base = env["base"] + "/api/v1/connectors"
     headers = {"Authorization": f"Bearer {env['jwt']}"}
-    config = {"sync_deleted_files": False, "custom_option": {"keep": True}, "credentials": {"jira_username": "scratch-user", "jira_password": "synthetic-test-value"}}
-    response = requests.post(base, headers=headers, json={"name": "snapshot configuration", "source": source, "config": config}, timeout=30)
+    google = source in {"gmail", "google_drive"}
+    credentials = {"google_tokens": "synthetic-snapshot-token"} if google else {"jira_username": "scratch-user", "jira_password": "synthetic-test-value"}
+    config: dict[str, Any] = {"sync_deleted_files": False, "custom_option": {"keep": True}}
+    if not google:
+        config["credentials"] = credentials
+
+    def check_public(result: requests.Response, expected: dict[str, Any]) -> None:
+        assert result.status_code == 200 and result.json()["retcode"] == 0
+        data = result.json()["data"]
+        assert data["config"] == expected
+        if google:
+            assert data["credentials_configured"] is True
+            assert credentials["google_tokens"] not in result.text
+
+    initial = {**config, "credentials": credentials}
+    response = requests.post(base, headers=headers, json={"name": "snapshot configuration", "source": source, "config": initial}, timeout=30)
     assert response.status_code == 200 and response.json()["retcode"] == 0
     connector_id = response.json()["data"]["id"]
     try:
+        check_public(response, config)
         for enabled in [True, False]:
+            # A sync-only edit must not require the browser to send private Google credentials back.
             config = {**config, "sync_deleted_files": enabled}
             response = requests.patch(f"{base}/{connector_id}", headers=headers, json={"config": config}, timeout=30)
-            assert response.status_code == 200 and response.json()["retcode"] == 0
-            readback = requests.get(f"{base}/{connector_id}", headers=headers, timeout=30)
-            assert readback.status_code == 200 and readback.json()["retcode"] == 0
-            assert readback.json()["data"]["config"] == config
+            check_public(response, config)
+            check_public(requests.get(f"{base}/{connector_id}", headers=headers, timeout=30), config)
             with Session(env["engine"]) as db:
                 stored = db.get(Connector, connector_id)
-                assert stored is not None and stored.config == config
+                assert stored is not None and stored.config == {**initial, "sync_deleted_files": enabled}
     finally:
         with Session(env["engine"]) as db:
             db.execute(sa.delete(Connector).where(Connector.id == connector_id))
