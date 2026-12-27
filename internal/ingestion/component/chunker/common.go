@@ -23,10 +23,34 @@ import (
 	"sort"
 	"strings"
 
+	"go.uber.org/zap"
+
 	"multirag/internal/agent/runtime"
+	"multirag/internal/common"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/tokenizer"
 )
+
+// Summarize boundaries without logging user content or constructing a
+// histogram on the normal processing path.
+func logTitleChunks(variant string, levels []int, groups, chunks int, plain bool) {
+	event := common.Logger.Check(zap.DebugLevel, "chunker stage")
+	if event == nil {
+		return
+	}
+	body := 0
+	headings := make(map[int]int)
+	for _, level := range levels {
+		if level < bodyLevel {
+			headings[level]++
+		} else {
+			body++
+		}
+	}
+	event.Write(zap.String("component", "Chunker"), zap.String("variant", variant),
+		zap.Int("records", len(levels)), zap.Int("body_level", body), zap.Any("heading_levels", headings),
+		zap.Int("groups", groups), zap.Int("chunks", chunks), zap.Bool("plain_text", plain))
+}
 
 // newChunkerByName dispatches the DSL name to a typed constructor.
 // Centralised here so each chunker file only needs an init() that

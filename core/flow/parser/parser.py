@@ -68,6 +68,8 @@ from deepdoc.parser.docling_parser import DoclingParser
 from deepdoc.parser.pdf_parser import PlainParser, RAGFlowPdfParser, VisionParser
 from deepdoc.parser.tcadp_parser import TCADPParser
 
+_logger = logging.getLogger(__name__)
+
 
 def _decode_email_part(part: EmailMessage) -> str:
     """Decode MIME transfer encoding once, then apply the leaf's charset."""
@@ -1498,7 +1500,7 @@ class Parser(ProcessBase):
         else:
             self.set_output("text", "\n".join(s for s in sections if s))
 
-    async def _invoke(self, **kwargs):
+    async def _invoke(self, **kwargs: Any) -> None:
         function_map = {
             "pdf": self._pdf,
             "markdown": self._markdown,
@@ -1557,3 +1559,5 @@ class Parser(ProcessBase):
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
+        if not outs.get("_ERROR") and outs.get("output_format") in ("json", "markdown", "text", "html"):
+            _logger.debug("parser stage output output_format=%s json_items=%d", outs["output_format"], len(tasks))

@@ -37,6 +37,8 @@ from core.flow.tokenizer.schema import TokenizerFromUpstream
 from core.nlp import rag_tokenizer
 from core.svr.task_executor_limiter import embed_limiter
 
+_logger = logging.getLogger(__name__)
+
 
 def finalize_index_terms(chunk: dict[str, Any], *, tokenizer_ran: bool, language: str | None) -> None:
     """Store arrays once. Raw table and parser terminals still need language-aware search terms."""
@@ -192,6 +194,7 @@ class Tokenizer(ProcessBase):
             chunks = [{"text": content}] if content else []
         else:
             chunks = from_upstream.json_result or []
+        _logger.debug("tokenizer stage input_chunks=%d", len(chunks))
         for chunk in chunks:
             if not chunk.get("text") and chunk.get("content_with_weight"):
                 chunk["text"] = chunk["content_with_weight"]
@@ -235,3 +238,4 @@ class Tokenizer(ProcessBase):
 
         chunks = [finalize_pdf_chunk(ck) for ck in chunks]
         self.set_output("chunks", chunks)
+        _logger.debug("tokenizer stage output_chunks=%d", len(chunks))

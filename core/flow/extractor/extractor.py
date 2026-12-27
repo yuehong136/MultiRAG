@@ -26,6 +26,8 @@ from core.flow.base import ProcessBase, ProcessParamBase
 from core.nlp import rag_tokenizer
 from core.prompts.generator import keyword_extraction, question_proposal, run_toc_from_text
 
+_logger = logging.getLogger(__name__)
+
 
 class ExtractorParam(ProcessParamBase, LLMParam):
     def __init__(self) -> None:
@@ -59,7 +61,7 @@ class Extractor(ProcessBase, LLM):
             ),
         )
         toc = await run_toc_from_text([d["text"] for d in docs], self.chat_mdl)
-        logging.info("------------ T O C -------------\n" + json.dumps(toc, ensure_ascii=False, indent="  "))
+        _logger.debug("extractor stage toc_entries=%d", len(toc))
         ii = 0
         while ii < len(toc):
             try:
@@ -138,10 +140,11 @@ class Extractor(ProcessBase, LLM):
                     source, chunks_key = args[key], key
         if not isinstance(source, list) or not all(isinstance(row, dict) for row in source):
             raise ValueError("Extractor input must be a list of chunks")
+        _logger.debug("extractor stage input_chunks=%d", len(source))
         chunks = deepcopy(source)
         await self._enrich(chunks)
         if not self._param.field_name:
-            self.set_output("chunks", chunks)
+            self._finish_extraction(chunks)
             return
 
         if chunks:
@@ -158,7 +161,7 @@ class Extractor(ProcessBase, LLM):
                         chunks.append(toc)
                 elif self._canvas._doc_id:
                     self._register_structure()
-                self.set_output("chunks", chunks)
+                self._finish_extraction(chunks)
                 return
 
             await self._prepare_chat_model()
@@ -171,9 +174,13 @@ class Extractor(ProcessBase, LLM):
                 prog += 1.0 / len(chunks)
                 if i % (len(chunks) // 100 + 1) == 1:
                     self.callback(prog, f"{i + 1} / {len(chunks)}")
-            self.set_output("chunks", chunks)
+            self._finish_extraction(chunks)
         else:
             await self._prepare_chat_model()
             msg, sys_prompt = self._sys_prompt_and_msg([], args)
             msg.insert(0, {"role": "system", "content": sys_prompt})
-            self.set_output("chunks", [{self._param.field_name: await self._generate_async(msg)}])
+            self._finish_extraction([{self._param.field_name: await self._generate_async(msg)}])
+
+    def _finish_extraction(self, chunks: list[dict[str, Any]]) -> None:
+        self.set_output("chunks", chunks)
+        _logger.debug("extractor stage output_chunks=%d", len(chunks))

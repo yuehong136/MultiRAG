@@ -31,8 +31,10 @@ import (
 	"time"
 
 	eschema "github.com/cloudwego/eino/schema"
+	"go.uber.org/zap"
 
 	"multirag/internal/agent/runtime"
+	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity/models"
 	"multirag/internal/ingestion/component/schema"
@@ -419,6 +421,7 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, inputs map[string]any) 
 	if err != nil {
 		return nil, err
 	}
+	common.Debug("extractor stage", zap.String("component", componentNameExtractor), zap.Int("input_chunks", len(in.chunks)))
 	if in.fieldName == "toc" {
 		// TODO(parity-gap): _build_TOC is not ported yet — surface
 		// a clear error rather than silently emitting empty chunks.
@@ -461,6 +464,7 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, inputs map[string]any) 
 	}); err != nil {
 		return nil, fmt.Errorf("extractor: %w", err)
 	}
+	common.Debug("extractor stage", zap.String("component", componentNameExtractor), zap.Int("output_chunks", len(in.chunks)))
 	// Run-level metadata (name, tenant_id, kb_id, ...) is read by
 	// downstream components from the workflow-wide CanvasState.Globals
 	// bag (seeded at pipeline start), so it is not re-emitted here.

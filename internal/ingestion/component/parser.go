@@ -25,15 +25,18 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"multirag/internal/utility"
 	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
+
 	"multirag/internal/agent/runtime"
+	"multirag/internal/common"
 	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
+	"multirag/internal/utility"
 )
 
 const ComponentNameParser = "Parser"
@@ -469,6 +472,8 @@ func (c *ParserComponent) Invoke(ctx context.Context, inputs map[string]any) (ma
 	// forwards only this explicit output to the next node, so shared
 	// fields must live in Globals.
 	globals.PublishGlobals(ctx, out)
+	format, _ := out["output_format"].(string)
+	common.Debug("parser stage output", zap.String("component", ComponentNameParser), zap.String("output_format", format), zap.Int("json_items", len(dispatched.JSON)))
 	// Progress (_created_time / _elapsed_time stamping, start/done
 	// callbacks) is owned by the canvas framework (realComponentBody),
 	// not by this component, so we return the work result directly.
