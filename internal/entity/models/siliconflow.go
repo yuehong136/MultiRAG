@@ -53,6 +53,9 @@ func siliconFlowChatBody(name string, messages []Message, config *ChatConfig, st
 	if err != nil {
 		return nil, err
 	}
+	if stream {
+		body["stream_options"] = map[string]bool{"include_usage": true}
+	}
 	if config != nil && config.Thinking != nil {
 		body["enable_thinking"] = *config.Thinking
 	} else if strings.Contains(strings.ToLower(name), "qwen3") {
@@ -64,7 +67,7 @@ func siliconFlowChatBody(name string, messages []Message, config *ChatConfig, st
 func (m *SiliconFlowModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
 	apiConfig = apiConfig.withContext(ctx)
 
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
 	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
 	defer cancelCall()
 	if strings.TrimSpace(modelName) == "" {
@@ -198,7 +201,7 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(ctx context.Context, modelName
 func (m *SiliconFlowModel) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	apiConfig = apiConfig.withContext(ctx)
 
-	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig)
+	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig, embeddingHTTPOptions{usage: modelUsage})
 }
 
 func (m *SiliconFlowModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
@@ -255,5 +258,5 @@ func (m *SiliconFlowModel) CheckConnection(ctx context.Context, apiConfig *APICo
 func (m *SiliconFlowModel) Rerank(ctx context.Context, name *string, query string, texts []string, config *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	config = config.withContext(ctx)
 
-	return rerankHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Rerank, name, query, texts, config, rerankConfig, map[string]any{"max_chunks_per_doc": 1024, "overlap_tokens": 80})
+	return rerankHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Rerank, name, query, texts, config, rerankConfig, map[string]any{"max_chunks_per_doc": 1024, "overlap_tokens": 80}, rerankHTTPOptions{usage: modelUsage, metaTokens: true})
 }

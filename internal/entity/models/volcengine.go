@@ -36,6 +36,9 @@ func volcEngineBody(name string, messages []Message, config *ChatConfig, stream 
 	if err != nil {
 		return nil, err
 	}
+	if stream {
+		body["stream_options"] = map[string]bool{"include_usage": true}
+	}
 	if config == nil || config.Thinking == nil {
 		return body, nil
 	}
@@ -50,7 +53,7 @@ func volcEngineBody(name string, messages []Message, config *ChatConfig, stream 
 			effort = "minimal"
 		case "auto", "default", "":
 			effort, mode = "medium", "enabled"
-		case "low", "medium", "high", "xhigh":
+		case "low", "medium", "high", "xhigh", "max":
 			mode = "enabled"
 		default:
 			return nil, fmt.Errorf("volcengine: invalid effort level")
@@ -153,7 +156,7 @@ func (v *VolcEngine) request(method, suffix string, config *APIConfig, body map[
 func (v *VolcEngine) ChatWithMessages(ctx context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
 	apiConfig = apiConfig.withContext(ctx)
 
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
 	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
 	defer cancelCall()
 	body, err := volcEngineBody(name, messages, config, false)
@@ -361,6 +364,7 @@ func (v *VolcEngine) CheckConnection(ctx context.Context, config *APIConfig) err
 func (v *VolcEngine) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	api = api.withContext(ctx)
 
+	startUsage(modelUsage, "embedding")
 	if len(texts) == 0 {
 		return []EmbeddingData{}, nil
 	}
@@ -372,6 +376,8 @@ func (v *VolcEngine) Embed(ctx context.Context, name *string, texts []string, ap
 	}
 	local, cancel := modelCallConfig(ctx, api)
 	defer cancel()
+	var total common.ModelUsage
+	completeUsage := modelUsage != nil
 	vectors := make([][]float64, 0, len(texts))
 	for _, text := range texts {
 		body := map[string]any{
@@ -387,6 +393,7 @@ func (v *VolcEngine) Embed(ctx context.Context, name *string, texts []string, ap
 			return nil, err
 		}
 		var result struct {
+			wireUsage
 			Data *struct {
 				Embedding []*float64 `json:"embedding"`
 			} `json:"data"`
@@ -427,9 +434,19 @@ func (v *VolcEngine) Embed(ctx context.Context, name *string, texts []string, ap
 			return nil, fmt.Errorf("volcengine: inconsistent embedding dimensions")
 		}
 		vectors = append(vectors, vector)
+		if completeUsage {
+			counts := extractUsageFromMap(result.Usage)
+			completeUsage = counts != nil
+			counts.addRound(&total)
+			total.RequestID = safeRequestID(result.id(), api)
+		}
 	}
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
+	}
+	if completeUsage {
+		modelUsage.RequestID = total.RequestID
+		(&TokenUsage{PromptTokens: total.InputTokens, CompletionTokens: total.OutputTokens, TotalTokens: total.TotalTokens}).report(modelUsage)
 	}
 	return embeddingData(vectors), nil
 }

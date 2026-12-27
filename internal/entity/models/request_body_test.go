@@ -16,10 +16,10 @@ func TestSharedChatRequestOptions(t *testing.T) {
 		build       func(string, []Message, *ChatConfig, bool) (map[string]any, error)
 		temperature any
 	}{
-		{"DeepSeek", deepSeekChatBody, 1},
+		{"DeepSeek", deepSeekChatBody, nil},
 		{"SiliconFlow", siliconFlowChatBody, nil},
-		{"MiniMax", minimaxChatBody, 1},
-		{"Moonshot", moonshotChatBody, 0.6},
+		{"MiniMax", minimaxChatBody, nil},
+		{"Moonshot", moonshotChatBody, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, stream := range []bool{false, true} {
@@ -99,6 +99,25 @@ func TestSharedChatProviderReasoning(t *testing.T) {
 			body, err := perplexityChatBody(name, messages, &ChatConfig{Effort: stringPtr("high")}, stream)
 			if err != nil || name == "sonar" && body["reasoning_effort"] != nil || name != "sonar" && body["reasoning_effort"] != "high" {
 				t.Errorf("%s: %v, %v", name, body, err)
+			}
+		}
+	}
+}
+
+func TestTemperatureIsOnlySentWhenSelected(t *testing.T) {
+	message := []Message{{Role: "user", Content: "prompt"}}
+	for name, build := range map[string]func(string, []Message, *ChatConfig, bool) (map[string]any, error){
+		"Aliyun": aliyunChatBody, "DeepSeek": deepSeekChatBody, "MiniMax": minimaxChatBody, "Moonshot": moonshotChatBody,
+		"Qiniu": qiniuChatBody, "OrcaRouter": orcaRouterChatBody, "TokenHub": validatedHostedChatBody, "HuggingFace": huggingFaceChatBody,
+	} {
+		for _, stream := range []bool{false, true} {
+			zero := 0.
+			for _, config := range []*ChatConfig{nil, {}, {Temperature: &zero}} {
+				body, err := build("test", message, config, stream)
+				value, ok := body["temperature"]
+				if err != nil || ok != (config != nil && config.Temperature != nil) || ok && value != zero {
+					t.Errorf("%s stream=%v temperature=%v present=%t err=%v", name, stream, value, ok, err)
+				}
 			}
 		}
 	}

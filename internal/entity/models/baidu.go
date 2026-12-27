@@ -13,7 +13,9 @@ import (
 type BaiduModel struct{ *openAIChatDriver }
 
 func NewBaiduModel(baseURL map[string]string, suffix URLSuffix) *BaiduModel {
-	return &BaiduModel{newOpenAIChatDriver(baseURL, suffix, "BaiduYiyan", baiduChatBody)}
+	d := newOpenAIChatDriver(baseURL, suffix, "BaiduYiyan", baiduChatBody)
+	d.waitForStreamEOF = true
+	return &BaiduModel{d}
 }
 
 func baiduChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {
@@ -58,7 +60,7 @@ func baiduChatBody(name string, messages []Message, config *ChatConfig, stream b
 func (b *BaiduModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
 	api = api.withContext(ctx)
 
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+	defer func() { reportChatUsage(modelUsage, api, reply, callErr) }()
 	if config != nil && config.Tools != nil {
 		local, cancel := modelCallConfig(ctx, api)
 		defer cancel()
@@ -101,6 +103,7 @@ var _ ModelDriver = (*BaiduModel)(nil)
 func (b *BaiduModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	api = api.withContext(ctx)
 
+	resetToolStream(config, modelUsage)
 	if config == nil || config.Tools == nil {
 		return b.openAIChatDriver.ChatStreamlyWithSender(ctx, name, messages, api, config, modelUsage, sender)
 	}

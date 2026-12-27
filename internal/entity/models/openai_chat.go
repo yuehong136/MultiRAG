@@ -195,7 +195,7 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 		}
 	}
 	var result struct {
-		Usage   json.RawMessage `json:"usage"`
+		wireUsage
 		Choices []struct {
 			FinishReason         *string         `json:"finish_reason"`
 			ContentFilterResults json.RawMessage `json:"content_filter_results"`
@@ -292,12 +292,12 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	if len(message.ToolCalls) == 0 && (answer == nil || strings.TrimSpace(*answer) == "") {
 		return nil, fmt.Errorf("openai-compatible: no text answer")
 	}
-	return &ChatResponse{Answer: answer, ReasoningContent: reasoning, ToolCalls: message.ToolCalls, Usage: extractUsageFromMap(result.Usage)}, nil
+	return &ChatResponse{requestID: result.id(), Answer: answer, ReasoningContent: reasoning, ToolCalls: message.ToolCalls, Usage: extractUsageFromMap(result.Usage)}, nil
 }
 func (d *openAIChatDriver) ChatWithMessages(ctx context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
 	apiConfig = apiConfig.withContext(ctx)
 
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
 	return d.chat(name, messages, apiConfig, config)
 }
 
@@ -358,7 +358,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	receivedAnswer, finished := false, false
-	var usage *TokenUsage
+	var usage chatStreamUsage
 	waitForUsage := body["stream_options"] != nil
 	extractor := &novitaThinkExtractor{}
 	emit := func(content, reasoning string) error {
@@ -395,7 +395,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 		if !receivedAnswer {
 			return fmt.Errorf("openai-compatible: stream returned no text answer")
 		}
-		return finishUsageStream(results, usage, modelUsage, sender)
+		return usage.finish(apiConfig, results, modelUsage, sender)
 	}
 	for {
 		data, ok, err := nextOpenAIStreamData(scanner, d.sseEvents)
@@ -423,11 +423,11 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 		}
 
 		var event struct {
-			Choices      []*openAIStreamChoice `json:"choices"`
-			Error        json.RawMessage       `json:"error"`
-			Usage        json.RawMessage       `json:"usage"`
-			Code         json.RawMessage       `json:"code"`
-			FinishReason *string               `json:"finish_reason"`
+			Choices []*openAIStreamChoice `json:"choices"`
+			Error   json.RawMessage       `json:"error"`
+			wireUsage
+			Code         json.RawMessage `json:"code"`
+			FinishReason *string         `json:"finish_reason"`
 		}
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
 			return fmt.Errorf("openai-compatible: decode stream: %w", err)
@@ -446,9 +446,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 			}
 		}
 		// The usage-only event normally follows the last content delta.
-		if u := extractUsageFromMap(event.Usage); u != nil {
-			usage = u
-		}
+		usage.accept(event.wireUsage)
 		if len(event.Choices) == 0 {
 			if d.rootFinishReason && event.FinishReason != nil && *event.FinishReason != "" {
 				return complete()

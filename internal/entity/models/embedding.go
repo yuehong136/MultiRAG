@@ -61,12 +61,13 @@ type embeddingHTTPOptions struct {
 // embedHTTPWithConfig carries optional dimensions and provider parameters through
 // every batch, retaining strict credentials and region selection by default.
 func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix string, name *string, texts []string, config *APIConfig, embeddingConfig *EmbeddingConfig, options ...embeddingHTTPOptions) ([]EmbeddingData, error) {
-	if len(texts) == 0 {
-		return []EmbeddingData{}, nil
-	}
 	option := embeddingHTTPOptions{}
 	if len(options) > 0 {
 		option = options[0]
+	}
+	startUsage(option.usage, "embedding")
+	if len(texts) == 0 {
+		return []EmbeddingData{}, nil
 	}
 	dimension := 0
 	if embeddingConfig != nil {
@@ -160,8 +161,8 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 				Embedding []*float64 `json:"embedding"`
 			} `json:"data"`
 			Error json.RawMessage `json:"error"`
-			Usage json.RawMessage `json:"usage"`
-			Code  json.RawMessage `json:"code"`
+			wireUsage
+			Code json.RawMessage `json:"code"`
 		}
 		decodeErr := decodeBoundedModelJSON(resp.Body, &result)
 		resp.Body.Close()
@@ -211,6 +212,7 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 			counts := extractUsageFromMap(result.Usage)
 			completeUsage = counts != nil
 			counts.addRound(&total)
+			total.RequestID = safeRequestID(result.id(), config)
 		}
 	}
 	if err := requestContext(local).Err(); err != nil {
@@ -218,6 +220,7 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 	}
 	// A partial request or a batch without usage cannot report a total.
 	if completeUsage {
+		option.usage.RequestID = total.RequestID
 		(&TokenUsage{PromptTokens: total.InputTokens, CompletionTokens: total.OutputTokens, TotalTokens: total.TotalTokens}).report(option.usage)
 	}
 	return embeddingData(embeddings), nil

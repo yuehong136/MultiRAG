@@ -173,7 +173,7 @@ func TestMoonshotDefaultTemperature(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		for _, config := range []*ChatConfig{nil, {}} {
 			body, err := moonshotChatBody("kimi", []Message{{Role: "user", Content: "q"}}, config, stream)
-			if err != nil || body["temperature"] != 0.6 {
+			if err != nil || body["temperature"] != nil {
 				t.Fatal(body, err)
 			}
 		}

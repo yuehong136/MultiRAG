@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // RerankTopN resolves the all-documents default without mutating caller configuration.
@@ -41,6 +43,8 @@ func ValidateRerankResponse(response *RerankResponse, count int, config *RerankC
 }
 
 type rerankHTTPOptions struct {
+	usage          *common.ModelUsage
+	metaTokens     bool
 	optionalAPIKey bool
 	topField       string
 	resultField    string
@@ -61,6 +65,7 @@ func rerankHTTP(client *http.Client, urls map[string]string, suffix string, name
 	if api != nil && api.APIKey != nil {
 		key = strings.TrimSpace(*api.APIKey)
 	}
+	startUsage(option.usage, "rerank")
 	top, err := RerankTopN(len(texts), config)
 	if err != nil {
 		return nil, err
@@ -113,6 +118,8 @@ func rerankHTTP(client *http.Client, urls map[string]string, suffix string, name
 		Score *float64 `json:"relevance_score"`
 	}
 	var raw struct {
+		wireUsage
+		Meta    json.RawMessage `json:"meta"`
 		Results []result        `json:"results"`
 		Data    []result        `json:"data"`
 		Error   json.RawMessage `json:"error"`
@@ -142,5 +149,20 @@ func rerankHTTP(client *http.Client, urls map[string]string, suffix string, name
 		return nil, err
 	}
 	sort.SliceStable(response.Data, func(i, j int) bool { return response.Data[i].RelevanceScore > response.Data[j].RelevanceScore })
+	if option.usage != nil {
+		counts := extractUsageFromMap(raw.Usage)
+		if option.metaTokens {
+			var meta struct {
+				Tokens json.RawMessage `json:"tokens"`
+			}
+			if json.Unmarshal(raw.Meta, &meta) == nil {
+				if tokens := extractUsageFromMap(meta.Tokens); tokens != nil {
+					counts = tokens
+				}
+			}
+		}
+		counts.report(option.usage)
+		option.usage.RequestID = safeRequestID(raw.id(), api)
+	}
 	return response, nil
 }

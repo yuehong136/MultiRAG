@@ -36,9 +36,6 @@ func deepSeekChatBody(name string, messages []Message, config *ChatConfig, strea
 	if err != nil {
 		return nil, err
 	}
-	if config == nil || config.Temperature == nil {
-		body["temperature"] = 1
-	}
 	if config == nil || config.Thinking == nil {
 		return body, nil
 	}

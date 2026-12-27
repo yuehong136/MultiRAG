@@ -35,7 +35,7 @@ func (m *MinimaxModel) Name() string {
 func (m *MinimaxModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
 	apiConfig = apiConfig.withContext(ctx)
 
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
 	return m.chat(modelName, messages, apiConfig, modelConfig)
 }
 
@@ -47,9 +47,6 @@ func minimaxChatBody(modelName string, messages []Message, config *ChatConfig, s
 	body, err := boundChatBody(modelName, messages, config, stream)
 	if err != nil {
 		return nil, err
-	}
-	if config == nil || config.Temperature == nil {
-		body["temperature"] = 1
 	}
 	if config != nil && config.Thinking != nil {
 		mode := "disabled"
@@ -115,6 +112,7 @@ func (m *MinimaxModel) chat(modelName string, messages []Message, apiConfig *API
 	}
 	var result struct {
 		aliyunChatResponse
+		wireUsage
 		minimaxStatus
 	}
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
@@ -135,12 +133,14 @@ func (m *MinimaxModel) chat(modelName string, messages []Message, apiConfig *API
 		reasoning := strings.TrimPrefix(*message.ReasoningContent, "\n")
 		message.ReasoningContent = &reasoning
 	}
-	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent}, nil
+	return &ChatResponse{requestID: result.id(), Answer: message.Content, ReasoningContent: message.ReasoningContent, Usage: extractUsageFromMap(result.Usage)}, nil
 }
 
 func (m *MinimaxModel) ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	apiConfig, cancelCall := modelStreamConfig(ctx, apiConfig)
 	defer cancelCall()
+	results := resetToolStream(modelConfig, modelUsage)
+	var usage chatStreamUsage
 	if sender == nil {
 		return fmt.Errorf("stream sender is required")
 	}
@@ -175,9 +175,10 @@ func (m *MinimaxModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 			if !receivedAnswer {
 				return fmt.Errorf("minimax: stream returned no text answer")
 			}
-			return sender(&data, nil)
+			return usage.finish(apiConfig, results, modelUsage, sender)
 		}
 		var event struct {
+			wireUsage
 			minimaxStatus
 			Choices []struct {
 				Delta struct {
@@ -197,6 +198,7 @@ func (m *MinimaxModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 		if len(event.Error) != 0 && string(event.Error) != "null" {
 			return fmt.Errorf("minimax: provider stream error")
 		}
+		usage.accept(event.wireUsage)
 		if len(event.Choices) == 0 {
 			continue
 		}
@@ -225,8 +227,7 @@ func (m *MinimaxModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 		if err := requestContext(apiConfig).Err(); err != nil {
 			return err
 		}
-		done := "[DONE]"
-		return sender(&done, nil)
+		return usage.finish(apiConfig, results, modelUsage, sender)
 	}
 	return io.ErrUnexpectedEOF
 }

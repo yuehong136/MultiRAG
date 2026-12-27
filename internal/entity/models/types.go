@@ -67,6 +67,7 @@ type TokenUsage struct {
 }
 
 type ChatResponse struct {
+	requestID        string
 	Usage            *TokenUsage              `json:"usage,omitempty"`
 	ToolCalls        []map[string]interface{} `json:"tool_calls,omitempty"`
 	Answer           *string                  `json:"answer"`

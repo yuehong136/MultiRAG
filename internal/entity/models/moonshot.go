@@ -40,7 +40,7 @@ func (m *MoonshotModel) Name() string {
 func (m *MoonshotModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
 	apiConfig = apiConfig.withContext(ctx)
 
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
 	return m.chat(modelName, messages, apiConfig, modelConfig)
 }
 
@@ -52,9 +52,6 @@ func moonshotChatBody(modelName string, messages []Message, config *ChatConfig, 
 	body, err := thinkingChatBody(modelName, messages, config, stream)
 	if err != nil {
 		return nil, err
-	}
-	if config == nil || config.Temperature == nil {
-		body["temperature"] = 0.6
 	}
 	return body, nil
 }
@@ -110,7 +107,10 @@ func (m *MoonshotModel) chat(modelName string, messages []Message, apiConfig *AP
 	if config != nil && config.Tools != nil {
 		return decodeBoundToolResponse(resp.Body, local)
 	}
-	var result aliyunChatResponse
+	var result struct {
+		aliyunChatResponse
+		wireUsage
+	}
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("moonshot: decode response: %w", err)
 	}
@@ -129,12 +129,14 @@ func (m *MoonshotModel) chat(modelName string, messages []Message, apiConfig *AP
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return &ChatResponse{Answer: message.Content, ReasoningContent: message.ReasoningContent}, nil
+	return &ChatResponse{requestID: result.id(), Answer: message.Content, ReasoningContent: message.ReasoningContent, Usage: extractUsageFromMap(result.Usage)}, nil
 }
 
 func (m *MoonshotModel) ChatStreamlyWithSender(parent context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
 	apiConfig, cancelCall := modelStreamConfig(parent, apiConfig)
 	defer cancelCall()
+	results := resetToolStream(modelConfig, modelUsage)
+	var usage chatStreamUsage
 	if sender == nil {
 		return fmt.Errorf("stream sender is required")
 	}
@@ -158,6 +160,7 @@ func (m *MoonshotModel) ChatStreamlyWithSender(parent context.Context, modelName
 		timer.Stop()
 		if context.Cause(ctx) == idleError {
 			streamErr = idleError
+			resetToolStream(results, modelUsage)
 		}
 		cancel(nil)
 	}()
@@ -189,9 +192,10 @@ func (m *MoonshotModel) ChatStreamlyWithSender(parent context.Context, modelName
 			if !receivedAnswer {
 				return fmt.Errorf("moonshot: stream returned no text answer")
 			}
-			return sender(&data, nil)
+			return usage.finish(apiConfig, results, modelUsage, sender)
 		}
 		var event struct {
+			wireUsage
 			Choices []struct {
 				Delta struct {
 					Content          *string `json:"content"`
@@ -206,6 +210,7 @@ func (m *MoonshotModel) ChatStreamlyWithSender(parent context.Context, modelName
 		if len(event.Error) != 0 && string(event.Error) != "null" {
 			return fmt.Errorf("moonshot: provider stream error")
 		}
+		usage.accept(event.wireUsage)
 		if len(event.Choices) == 0 {
 			continue
 		}
