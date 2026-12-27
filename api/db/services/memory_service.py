@@ -332,8 +332,9 @@ class MemoryService(CommonService):
 
             update_dict["name"] = duplicate_name(lambda **kw: name_exists(kw["name"], kw["tenant_id"]), name=update_dict["name"], tenant_id=tenant_id)
 
-        # 更新时间由BaseModel的before_update事件处理
-        stmt = update(cls.model).where(cls.model.id == memory_id, cls.model.tenant_id == tenant_id).values(**update_dict)
+        # SQLAlchemy bulk UPDATE bypasses the ORM before_update listener.
+        values = {**update_dict, "update_time": cls.current_timestamp(), "update_date": cls.current_datetime()}
+        stmt = update(cls.model).where(cls.model.id == memory_id, cls.model.tenant_id == tenant_id).values(**values)
         result = db.execute(stmt)
         db.commit()
         return result.rowcount
