@@ -200,14 +200,15 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 	if memory == "" && !isSkillIndex && !explicitVisibility {
 		filterParts = append(filterParts, "available_int=1")
 	}
-	if len(req.Filter) > 0 {
+	perTable := memory == "" && !isSkillIndex && hasCompilationFilter(req.Filter)
+	if len(req.Filter) > 0 && !perTable {
 		clause, err := strictSearchFilter(req.Filter, nil, memory != "")
 		if err != nil {
 			return nil, err
 		}
 		filterParts = append(filterParts, clause)
 	}
-	filterStr := strings.Join(filterParts, " AND ")
+	defaultFilter := strings.Join(filterParts, " AND ")
 
 	db, release, err := e.client.checkoutDatabase(ctx, "Search")
 	if err != nil {
@@ -269,6 +270,18 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 					continue
 				}
 				return nil, err
+			}
+			filterStr := defaultFilter
+			if perTable {
+				columns, err := tableColumns(tbl)
+				if err != nil {
+					return nil, err
+				}
+				clause, err := strictSearchFilter(req.Filter, columns, false)
+				if err != nil {
+					return nil, err
+				}
+				filterStr = strings.Join(append(filterParts, clause), " AND ")
 			}
 			table := tbl.Output(outputColumns)
 
@@ -444,6 +457,9 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 			}
 
 			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if err := splitCompilationColumns(df.ColumnData); err != nil {
 				return nil, err
 			}
 			// Convert DataFrame to chunks format (column-oriented to row-oriented)

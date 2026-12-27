@@ -290,15 +290,23 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 	d := make(map[string]interface{})
 
 	for k, v := range chunk {
+		if v == nil && k != "position_int" {
+			continue
+		}
+		if compilationList(k) {
+			// Keep the typed list until the destination schema is known.
+			d[k] = v
+			continue
+		}
 		switch k {
 		case "docnm_kwd":
 			d["docnm"] = v
 		case "title_kwd":
-			if _, exists := chunk["docnm_kwd"]; !exists {
+			if chunk["docnm_kwd"] == nil {
 				d["docnm"] = utility.ConvertToString(v)
 			}
 		case "title_sm_tks":
-			if _, exists := chunk["docnm_kwd"]; !exists {
+			if chunk["docnm_kwd"] == nil {
 				d["docnm"] = utility.ConvertToString(v)
 			}
 		case "important_kwd":
@@ -320,23 +328,23 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 				d["important_keywords"] = utility.ConvertToString(v)
 			}
 		case "important_tks":
-			if _, exists := chunk["important_kwd"]; !exists {
+			if chunk["important_kwd"] == nil {
 				d["important_keywords"] = v
 			}
 		case "content_with_weight":
 			d["content"] = v
 		case "content_ltks":
-			if _, exists := chunk["content_with_weight"]; !exists {
+			if chunk["content_with_weight"] == nil {
 				d["content"] = v
 			}
 		case "content_sm_ltks":
-			if _, exists := chunk["content_with_weight"]; !exists {
+			if chunk["content_with_weight"] == nil {
 				d["content"] = v
 			}
 		case "authors_tks":
 			d["authors"] = v
 		case "authors_sm_tks":
-			if _, exists := chunk["authors_tks"]; !exists {
+			if chunk["authors_tks"] == nil {
 				d["authors"] = v
 			}
 		case "question_kwd":
@@ -344,7 +352,7 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 		case "tag_kwd":
 			d["tag_kwd"] = strings.Join(utility.ConvertToStringSlice(v), "###")
 		case "question_tks":
-			if _, exists := chunk["question_kwd"]; !exists {
+			if chunk["question_kwd"] == nil {
 				d["questions"] = utility.ConvertToString(v)
 			}
 		case "kb_id":

@@ -69,6 +69,14 @@ func strictSearchFilter(condition map[string]interface{}, columns map[string]str
 		if err != nil {
 			return "", fmt.Errorf("condition %s: %w", key, err)
 		}
+		if !memory && compilationList(key) {
+			clause, err := compilationContains(key, columns[key].Type, values)
+			if err != nil {
+				return "", err
+			}
+			parts = append(parts, clause)
+			continue
+		}
 		literals := make([]string, 0, len(values))
 		for _, v := range values {
 			if str, ok := v.(string); ok {
