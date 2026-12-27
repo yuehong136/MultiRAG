@@ -24,6 +24,8 @@ class SupportedLiteLLMProvider(StrEnum):
     CometAPI = "CometAPI"
     SILICONFLOW = "SILICONFLOW"
     OpenRouter = "OpenRouter"
+    TokenHub = "TokenHub"
+    OrcaRouter = "OrcaRouter"
     StepFun = "StepFun"
     PPIO = "PPIO"
     PerfXCloud = "PerfXCloud"
@@ -56,6 +58,8 @@ HUNYUAN_URLS = {
 }
 
 FACTORY_DEFAULT_BASE_URL = {
+    SupportedLiteLLMProvider.TokenHub: "https://aitok.cc/v1",
+    SupportedLiteLLMProvider.OrcaRouter: "https://api.orcarouter.ai/v1",
     SupportedLiteLLMProvider.Tongyi_Qianwen: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     SupportedLiteLLMProvider.Dashscope: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     SupportedLiteLLMProvider.DeepSeek: "https://api.deepseek.com/v1",
@@ -111,6 +115,8 @@ LITELLM_PROVIDER_PREFIX = {
     SupportedLiteLLMProvider.CometAPI: "openai/",
     SupportedLiteLLMProvider.SILICONFLOW: "openai/",
     SupportedLiteLLMProvider.OpenRouter: "openai/",
+    SupportedLiteLLMProvider.TokenHub: "openai/",
+    SupportedLiteLLMProvider.OrcaRouter: "openai/",
     SupportedLiteLLMProvider.StepFun: "openai/",
     SupportedLiteLLMProvider.PPIO: "openai/",
     SupportedLiteLLMProvider.PerfXCloud: "openai/",

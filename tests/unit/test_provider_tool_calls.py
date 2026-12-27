@@ -107,3 +107,48 @@ def test_hunyuan_catalog_regions_and_active_adapters(monkeypatch: pytest.MonkeyP
             provider_transport(provider, "fixture", next(url for url in urls.values() if url != endpoint), region)
     with pytest.raises(ValueError, match="region"):
         provider_transport(provider, "fixture", "", "unknown")
+
+
+@pytest.mark.parametrize(("filename", "count"), [("orcarouter", 1), ("tokenhub", 7), ("hunyuan", 31), ("xunfei", 1)])
+def test_served_chat_tool_catalog(monkeypatch: pytest.MonkeyPatch, filename: str, count: int) -> None:
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    source = json.loads((Path(__file__).resolve().parents[2] / "configs" / "models" / f"{filename}.json").read_text())
+    names = {r["name"] for r in source["models"] if r.get("tools", {}).get("support")}
+    assert len(names) == count
+    factory = source["name"]
+    assert factory in ChatModel
+    registered = {r.model_name for r in public_catalog(factory) if r.is_tools}
+    assert registered == names
+    discovered = static_discoveries(factory, "")
+    assert all(discovered[n].is_tools and "is_tools" in discovered[n].features and "chat" in discovered[n].model_types for n in names)
+    if filename in {"orcarouter", "tokenhub"}:
+        assert "Tencent" not in factory
+        assert all(row.model_types == ["chat"] for row in public_catalog(factory))
+        default = next(item["url"] for item in settings.FACTORY_LLM_INFOS if item["name"] == factory)
+        model = ChatModel[factory]("fixture", next(iter(names)), provider=factory)
+        assert default == model.base_url == ("https://api.orcarouter.ai/v1" if filename == "orcarouter" else "https://aitok.cc/v1")
+        assert model.base_url != provider_urls("Tencent Hunyuan")["default"]
+        with pytest.raises(ValueError):
+            validate_key(factory, " ")
+
+
+@pytest.mark.parametrize(
+    ("name", "base", "normal", "tools"),
+    [
+        ("Spark-Max", None, "https://spark-api-open.xf-yun.com/v1", "https://spark-api-open.xf-yun.com/v1"),
+        ("spark-x", None, "https://spark-api-open.xf-yun.com/v2", "https://spark-api-open.xf-yun.com/x2"),
+        ("spark-x", "https://spark-api-open.xf-yun.com/v2", "https://spark-api-open.xf-yun.com/v2", "https://spark-api-open.xf-yun.com/v2"),
+        ("spark-x", "https://private.invalid/v1", "https://private.invalid/v1", "https://private.invalid/v1"),
+    ],
+)
+async def test_spark_uses_x2_only_for_default_tool_requests(name: str, base: str | None, normal: str, tools: str) -> None:
+    model = ChatModel["XunFei Spark"]("fixture", name, base)
+    try:
+        assert str(model.async_client.base_url).rstrip("/") == normal
+        assert str(model._tool_client().base_url).rstrip("/") == tools
+        assert str(model.async_client.base_url).rstrip("/") == normal
+    finally:
+        await model.async_client.close()
+        model.client.close()
+    with pytest.raises(ValueError, match="Spark"):
+        ChatModel["XunFei Spark"](json.dumps({"spark_api_secret": "private"}), name, base)
