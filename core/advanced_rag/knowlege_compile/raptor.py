@@ -22,7 +22,6 @@ from typing import Any
 
 import numpy as np
 import umap
-from sklearn.cluster import AgglomerativeClustering
 from sklearn.mixture import GaussianMixture
 
 from api.db.services.task_service import has_canceled
@@ -175,8 +174,12 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
         clustering_method: str = GMM_CLUSTERING_METHOD,
         psi_exact_max_leaves: int = 4096,
         psi_bucket_size: int = 1024,
+        cluster_percentile: float | int = 30.0,
     ) -> None:
         """Configure RAPTOR summarization, clustering, and Psi limits."""
+        if not 0 <= cluster_percentile <= 100:
+            raise ValueError("cluster_percentile must be between 0 and 100")
+        self._cluster_percentile = cluster_percentile
         self._max_cluster = max_cluster
         self._small_layer_collapse = small_layer_collapse
         self._llm_model = llm_model
@@ -258,56 +261,24 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
         return int(optimal_clusters)
 
     def _get_clusters_ahc(self, embeddings: np.ndarray, task_id: str = "") -> np.ndarray:
-        """Cluster embeddings with Ward-linkage AHC and a dendrogram gap heuristic."""
-        n = len(embeddings)
-        if n <= 1:
-            return np.zeros(n, dtype=int)
-        if n == 2:
-            return np.arange(n)
-
-        self._check_task_canceled(task_id, "_get_clusters_ahc dendrogram")
-        full_clust = AgglomerativeClustering(
-            n_clusters=None,
-            distance_threshold=0,
-            compute_distances=True,
-            linkage="ward",
-        )
-        full_clust.fit(embeddings)
-
-        distances = full_clust.distances_
-        if len(distances) > 1:
-            gaps = np.diff(distances)
-            max_gap_idx = int(np.argmax(gaps))
-            n_clusters = max(1, min(n - max_gap_idx - 1, self._max_cluster))
-        else:
-            n_clusters = max(1, min(n, self._max_cluster))
-        if n_clusters <= 1:
-            logging.info("RAPTOR AHC: _get_clusters_ahc selected one cluster for %d embeddings", n)
-            return np.zeros(n, dtype=int)
-
-        logging.info("RAPTOR AHC: _get_clusters_ahc selected n_clusters=%d for %d embeddings", n_clusters, n)
-        self._check_task_canceled(task_id, "_get_clusters_ahc fit")
-        clustering = AgglomerativeClustering(n_clusters=n_clusters, linkage="ward")
-        return clustering.fit_predict(embeddings)
-
-    def _adjust_tree_nodes(self, embeddings: np.ndarray, labels: np.ndarray, max_iter: int = 5) -> np.ndarray:
-        """Refine AHC assignments by reassigning nodes to nearest centroids."""
-        labels = labels.copy()
-        for _ in range(max_iter):
-            unique_labels = np.unique(labels)
-            if len(unique_labels) <= 1:
-                return labels
-            centroids = np.stack([embeddings[labels == lbl].mean(axis=0) for lbl in unique_labels])
-            diffs = embeddings[:, np.newaxis, :] - centroids[np.newaxis, :, :]
-            sq_dists = (diffs**2).sum(axis=2)
-            new_label_indices = np.argmin(sq_dists, axis=1)
-            new_labels = unique_labels[new_label_indices]
-            if np.array_equal(new_labels, labels):
-                break
-            unique_new = np.unique(new_labels)
-            remap = {old: new for new, old in enumerate(unique_new)}
-            labels = np.array([remap[int(lbl)] for lbl in new_labels])
-        return labels
+        """Cut a document at weak adjacent cosine links, without reordering chunks."""
+        self._check_task_canceled(task_id, "_get_clusters_ahc")
+        labels = np.zeros(len(embeddings), dtype=int)
+        if len(embeddings) < 3 or self._max_cluster <= 1:
+            return labels
+        normalized = self._normalize_embeddings(embeddings)
+        adjacent = np.einsum("ij,ij->i", normalized[:-1], normalized[1:])
+        cuts = np.flatnonzero(adjacent < np.percentile(adjacent, self._cluster_percentile))
+        limit = self._max_cluster - 1
+        if len(cuts) > limit:
+            # Keep the weakest boundaries in linear time. Prefer earlier cuts on ties.
+            scores = adjacent[cuts]
+            cutoff = np.partition(scores, limit - 1)[limit - 1]
+            weak = cuts[scores < cutoff]
+            ties = cuts[scores == cutoff][: limit - len(weak)]
+            cuts = np.concatenate((weak, ties))
+        labels[cuts + 1] = 1
+        return labels.cumsum()
 
     @timeout(60 * 20)
     async def _summarize_texts(self, texts: list[str], callback: Callable[..., Any] | None = None, task_id: str = "") -> tuple[str, np.ndarray] | None:
@@ -655,6 +626,9 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
         """Run one bounded clustering step for both retrieval and skill trees."""
         if len(embeddings) < 3:
             return int(bool(len(embeddings))), [0] * len(embeddings)
+        if self._clustering_method == AHC_CLUSTERING_METHOD:
+            labels = self._get_clusters_ahc(np.asarray(embeddings, dtype=np.float64), task_id=task_id)
+            return int(labels[-1] + 1), labels.tolist()
         n_neighbors = min(int((len(embeddings) - 1) ** 0.8), 100)
         reduced_embeddings = umap.UMAP(
             n_neighbors=max(2, n_neighbors),
@@ -663,24 +637,7 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
             random_state=random_state,
             init="random" if len(embeddings) < 4 else "spectral",
         ).fit_transform(embeddings)
-        if self._clustering_method == AHC_CLUSTERING_METHOD:
-            logging.info("RAPTOR: using clustering_method=%s before _get_clusters_ahc", self._clustering_method)
-            raw_labels = self._get_clusters_ahc(reduced_embeddings, task_id=task_id)
-            raw_cluster_count = np.unique(raw_labels).size
-            logging.info("RAPTOR AHC: _get_clusters_ahc produced n_clusters=%d", raw_cluster_count)
-            if raw_cluster_count > 1:
-                adjusted = self._adjust_tree_nodes(reduced_embeddings, raw_labels)
-                adjusted_cluster_count = np.unique(adjusted).size
-                logging.info("RAPTOR AHC: _adjust_tree_nodes adjusted n_clusters=%d", adjusted_cluster_count)
-            else:
-                adjusted = raw_labels
-                logging.warning("RAPTOR AHC: _adjust_tree_nodes skipped because _get_clusters_ahc returned one cluster")
-            unique_labels = np.unique(adjusted)
-            label_map = {old: idx for idx, old in enumerate(unique_labels)}
-            lbls = [label_map[int(lbl)] for lbl in adjusted]
-            n_clusters = len(unique_labels)
-        else:
-            n_clusters = self._get_optimal_clusters(reduced_embeddings, random_state, task_id=task_id)
+        n_clusters = self._get_optimal_clusters(reduced_embeddings, random_state, task_id=task_id)
         # A singleton per input cannot shrink the tree. Collapse before
         # fitting the final model or scheduling any summaries for this layer.
         if n_clusters >= len(embeddings):
@@ -689,7 +646,7 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
 
         if n_clusters == 1:
             lbls = [0] * len(embeddings)
-        elif self._clustering_method == GMM_CLUSTERING_METHOD:
+        else:
             gm = GaussianMixture(n_components=n_clusters, random_state=random_state, covariance_type="diag", reg_covar=_GMM_REG_COVAR)
             gm.fit(reduced_embeddings)
             probs = gm.predict_proba(reduced_embeddings)
@@ -770,10 +727,12 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
             embeddings = [embd for _, embd in chunks[start:end]]
             n_clusters, lbls = self.clustering(np.asarray(embeddings), random_state, task_id)
 
+            groups: list[list[int]] = [[] for _ in range(n_clusters)]
+            for i, label in enumerate(lbls, start):
+                groups[label].append(i)
             tasks = []
             try:
-                for c in range(n_clusters):
-                    ck_idx = [i + start for i in range(len(lbls)) if lbls[i] == c]
+                for ck_idx in groups:
                     if not ck_idx:
                         continue
                     self._check_task_canceled(task_id, "before cluster processing")
@@ -786,6 +745,15 @@ class RecursiveAbstractiveProcessing4TreeOrganizedRetrieval:
                 await asyncio.gather(*tasks, return_exceptions=True)
                 raise
 
+            if self._clustering_method == AHC_CLUSTERING_METHOD:
+                # Summaries finish concurrently. Restore the original order before
+                # measuring adjacent links in the next layer.
+                ordered = {children[i][0]: (chunks[i], children[i]) for i in range(end, len(chunks))}
+                index = end
+                for group in groups:
+                    if group and group[0] in ordered:
+                        chunks[index], children[index] = ordered[group[0]]
+                        index += 1
             produced = len(chunks) - end
             assert produced <= n_clusters, f"{produced} vs. {n_clusters}"
             if produced < n_clusters:
