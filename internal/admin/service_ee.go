@@ -952,6 +952,11 @@ func (s *Service) ShowUsersPlanQuota(quota int) (map[string]any, error) {
 // grant access to enterprise features or verify an enterprise license.
 func CheckLicense() (common.ErrorCode, string) { return common.CodeLicenseValid, "" }
 
+// Operational logging does not provide a queryable enterprise audit store.
+func (s *Service) ListLogs(userName string, days int) ([]map[string]any, error) {
+	return nil, errors.New("operation logs are not supported")
+}
+
 // The community server does not persist enterprise token reports. Returning
 // an empty successful report would misrepresent unavailable data as zero use.
 func (s *Service) GetTokenStats(userName, fromDate, toDate, granularity string) ([]map[string]any, error) {

@@ -282,6 +282,8 @@ func (c *CLI) ExecuteAdminCommand(cmd *Command) (ResponseIf, error) {
 		return c.AdminListUserSearchesCommand(cmd)
 	case "admin_list_user_models":
 		return c.AdminListUserModelsCommand(cmd)
+	case "admin_list_user_operation_logs":
+		return c.AdminListUserLogsCommand(cmd)
 	case "admin_list_user_files":
 		return c.AdminListUserFilesCommand(cmd)
 	case "admin_list_resources_command":

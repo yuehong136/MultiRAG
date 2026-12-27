@@ -44,6 +44,7 @@ func TestEnterpriseRouterRegistration(t *testing.T) {
 		"GET /ingestion/tasks/summary":            "ShowIngestionTasksSummary",
 		"POST /users/:username/keys":              "GenerateUserAPIKey",
 		"POST /users/:username/tokens":            "GenerateUserAPIToken",
+		"GET /logs":                               "ListLogs",
 		"GET /stats/token":                        "GetTokenStats", "GET /stats/token/users": "GetTokenUsersStats", "GET /stats/token/summary": "GetTokenStatsSummary",
 	} {
 		verb, suffix, _ := strings.Cut(path, " ")

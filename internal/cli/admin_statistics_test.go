@@ -454,7 +454,7 @@ func TestAdminTokenStatsHTTP(t *testing.T) {
 }
 
 func TestAdminTokenStatsRejectsPlaceholderAndMalformedData(t *testing.T) {
-	for _, action := range []string{"admin_stats_user", "admin_stats_users", "admin_stats_summary"} {
+	for _, action := range []string{"admin_stats_user", "admin_stats_users", "admin_stats_summary", "admin_list_user_operation_logs"} {
 		decode := HandleCommonResponse
 		placeholder := `[{"error":"private-user is not supported"}]`
 		if action == "admin_stats_summary" {
@@ -471,6 +471,65 @@ func TestAdminTokenStatsRejectsPlaceholderAndMalformedData(t *testing.T) {
 			if _, err := decode(resp, action); err == nil || strings.Contains(err.Error(), "private-user") {
 				t.Fatal("statistics failure not safely reported", action, err)
 			}
+		}
+	}
+}
+
+func TestAdminOperationLogs(t *testing.T) {
+	for _, bad := range []string{"LIST USER '   ' LOGS", "LIST USER member LOGS", "LIST USER 'u' LOGS 0", "LIST USER 'u' LOGS -1", "LIST USER 'u' LOGS +1", "LIST USER 'u' LOGS 1.5", "LIST USER 'u' LOGS 9223372036854775808", "LIST USER 'u' LOGS 7 8", "LIST USER 'u' LOGS; LIST USERS;", "LIST USER 'u' LOGS;;"} {
+		if _, err := NewParser(bad).Parse(true); err == nil {
+			t.Fatal("accepted invalid operation logs syntax", bad)
+		}
+	}
+	received := make(chan string, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.Header.Get("Authorization") != "admin-session" || r.ContentLength > 0 {
+			t.Error("wrong operation log request")
+		}
+		received <- r.URL.RequestURI()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"code":0,"data":[{"operation":"login","duration_ms":9007199254740993}]}`)
+	}))
+	defer server.Close()
+	addr, _ := url.Parse(server.URL)
+	admin := NewHTTPClient()
+	admin.Host = addr.Hostname()
+	admin.Port, _ = strconv.Atoi(addr.Port())
+	admin.APIKey = "not-a-session"
+	app := &CLI{client: &MultiRAGClient{ServerType: "admin"}, AdminServerClient: admin}
+	for _, tc := range []struct {
+		input string
+		days  int
+	}{
+		{"LIST USER 'a+b &c@example.invalid' LOGS;", 7},
+		{"list user 'a+b &c@example.invalid' logs 30", 30},
+	} {
+		if _, err := NewParser(tc.input).Parse(false); err == nil {
+			t.Fatal("user mode accepted logs")
+		}
+		cmd, err := NewParser(tc.input).Parse(true)
+		if err != nil || cmd.Type != "admin_list_user_operation_logs" || cmd.Params["days"] != tc.days {
+			t.Fatal("invalid command or default", cmd, err)
+		}
+		admin.LoginToken = ""
+		if _, err = app.ExecuteAdminCommand(cmd); err == nil {
+			t.Fatal("accepted API key")
+		}
+		admin.LoginToken = "admin-session"
+		app.client.ServerType = "user"
+		if _, err = app.ExecuteAdminCommand(cmd); err == nil {
+			t.Fatal("accepted non-admin")
+		}
+		if len(received) != 0 {
+			t.Fatal("session denial made a request")
+		}
+		app.client.ServerType = "admin"
+		response, err := app.ExecuteAdminCommand(cmd)
+		if err != nil || response.(*CommonResponse).Data[0]["duration_ms"] != json.Number("9007199254740993") {
+			t.Fatal("bad audit response", response, err)
+		}
+		if got := <-received; got != fmt.Sprintf("/api/v1/admin/logs?days=%d&user_name=a%%2Bb+%%26c%%40example.invalid", tc.days) {
+			t.Fatal("incorrect operation log path", got)
 		}
 	}
 }

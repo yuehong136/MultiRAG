@@ -1283,6 +1283,23 @@ func (p *Parser) parseAdminListUserCommand() (*Command, error) {
 	var cmd *Command
 
 	switch p.curToken.Type {
+	case TokenLogs:
+		if strings.TrimSpace(userName) == "" {
+			return nil, fmt.Errorf("user name is required")
+		}
+		p.nextToken()
+		days := 7
+		if p.curToken.Type == TokenNumber {
+			days, err = p.parseNumber()
+			if err != nil || days < 1 || len(p.curToken.Value) > 19 {
+				return nil, fmt.Errorf("positive days required")
+			}
+			p.nextToken()
+		}
+		cmd = NewCommand("admin_list_user_operation_logs")
+		cmd.Params["user_name"] = userName
+		cmd.Params["days"] = days
+		return cmd, nil
 	case TokenIngestion:
 		return p.parseAdminListUserIngestionTasks(userName)
 	case TokenDatasets:
@@ -1314,7 +1331,7 @@ func (p *Parser) parseAdminListUserCommand() (*Command, error) {
 	case TokenDefault:
 		return p.parseAdminListUserDefaultModels(userName)
 	default:
-		return nil, fmt.Errorf("expected INGESTION or DATASETS or AGENTS or CHATS or SEARCHES or MODELS or FILES or KEYS after USER")
+		return nil, fmt.Errorf("expected INGESTION or DATASETS or AGENTS or CHATS or SEARCHES or MODELS or FILES or KEYS or LOGS after USER")
 	}
 
 	// Semicolon is optional

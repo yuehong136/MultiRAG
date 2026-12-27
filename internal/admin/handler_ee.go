@@ -1549,6 +1549,36 @@ func (h *Handler) BatchDeleteWhiteList(c *gin.Context) {
 	common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, "batch delete white list is not supported")
 }
 
+func (h *Handler) ListLogs(c *gin.Context) {
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	name := query.Get("user_name")
+	for key, values := range query {
+		if (key != "user_name" && key != "days") || len(values) != 1 {
+			err = errors.New("invalid operation log query")
+			break
+		}
+	}
+	if err != nil || strings.TrimSpace(name) == "" {
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid operation log query")
+		return
+	}
+	days := 7
+	if query.Has("days") {
+		raw := query.Get("days")
+		days, err = strconv.Atoi(raw)
+		if err != nil || days <= 0 || strings.HasPrefix(raw, "+") || len(raw) > 19 {
+			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid days")
+			return
+		}
+	}
+	rows, err := h.service.ListLogs(name, days)
+	if err != nil {
+		common.ResponseWithHttpCodeData(c, http.StatusNotImplemented, common.CodeNotImplemented, nil, err.Error())
+		return
+	}
+	common.SuccessWithData(c, rows, "success")
+}
+
 // tokenStatsQuery rejects malformed or repeated arguments before dispatch.
 // A supplied blank never broadens a query to the default reporting window.
 func tokenStatsQuery(c *gin.Context, extra ...string) (url.Values, bool) {

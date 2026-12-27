@@ -1707,6 +1707,23 @@ func decodeUserUsage(cmd *Command, resp *Response, err error, key string) (Commo
 	return result, nil
 }
 
+func (c *CLI) AdminListUserLogsCommand(cmd *Command) (ResponseIf, error) {
+	if !c.hasAdminSession() {
+		return nil, fmt.Errorf("an admin session is required")
+	}
+	name, _ := cmd.Params["user_name"].(string)
+	days, _ := cmd.Params["days"].(int)
+	if strings.TrimSpace(name) == "" || days <= 0 {
+		return nil, fmt.Errorf("invalid user or days")
+	}
+	query := url.Values{"user_name": {name}, "days": {fmt.Sprint(days)}}
+	resp, err := c.AdminServerClient.Request("GET", "/admin/logs?"+query.Encode(), "admin", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("operation log request failed")
+	}
+	return decodeAdminRows(cmd, resp, nil)
+}
+
 func (c *CLI) requestAdminStats(cmd *Command, suffix string, query url.Values) (*Response, error) {
 	if !c.hasAdminSession() {
 		return nil, fmt.Errorf("an admin session is required")
