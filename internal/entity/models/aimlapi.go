@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,58 @@ import (
 )
 
 const AIMLAPIProvider = "aimlapi.com"
+const aimlapiOfficial = "https://api.aimlapi.com/v1"
+const aimlapiSource = "agent/multirag"
+
+var aimlapiSourceID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:+/-]{0,127}$`)
+
+// AIMLAPIAttribution is a single snapshot for both the device request and its
+// browser consent URL. No third-party integration ID is assumed.
+type AIMLAPIAttribution struct {
+	Source    string
+	PartnerID string
+}
+
+func LoadAIMLAPIAttribution() (AIMLAPIAttribution, error) {
+	a := AIMLAPIAttribution{Source: strings.TrimSpace(os.Getenv("AIMLAPI_SOURCE")), PartnerID: strings.TrimSpace(os.Getenv("AIMLAPI_PARTNER_ID"))}
+	if a.Source == "" {
+		a.Source = aimlapiSource
+	}
+	if !aimlapiSourceID.MatchString(a.Source) || len(a.PartnerID) > 256 || strings.IndexFunc(a.PartnerID, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+		return AIMLAPIAttribution{}, errors.New("invalid AIMLAPI attribution")
+	}
+	return a, nil
+}
+
+func (a AIMLAPIAttribution) SetHeaders(header http.Header) {
+	header.Set("X-AIMLAPI-Source", a.Source)
+	header.Del("X-AIMLAPI-Partner-ID")
+	if a.PartnerID != "" {
+		header.Set("X-AIMLAPI-Partner-ID", a.PartnerID)
+	}
+}
+
+// User-selected gateways must not receive the operator's partner identifier.
+// Compare the complete target including any path prefix on a shared proxy.
+type aimlapiTransport struct{ http.RoundTripper }
+
+func (t aimlapiTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	attribution := AIMLAPIAttribution{Source: aimlapiSource}
+	for _, base := range []string{aimlapiOfficial, AIMLAPIEndpoint("")} {
+		target := req.URL.String()
+		if target == base+"/models" || target == base+"/chat/completions" || target == base+"/embeddings" {
+			var err error
+			attribution, err = LoadAIMLAPIAttribution()
+			if err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	clone := req.Clone(req.Context())
+	attribution.SetHeaders(clone.Header)
+	return t.RoundTripper.RoundTrip(clone)
+}
 
 // AIMLAPIEndpoint selects the operator's default only when no instance endpoint
 // was supplied. Explicit versions and proxy prefixes must survive normalization.
@@ -27,7 +80,7 @@ func AIMLAPIEndpoint(base string) string {
 		base = os.Getenv("AIMLAPI_API_URL")
 	}
 	if base == "" {
-		base = "https://api.aimlapi.com/v1"
+		base = aimlapiOfficial
 	}
 	base = strings.TrimRight(base, "/")
 	if parsed, err := url.Parse(base); err == nil && parsed.Host != "" && !compatibleAPIVersion.MatchString(parsed.Path) {
@@ -54,6 +107,7 @@ func NewAIMLAPIModel(urls map[string]string, suffix URLSuffix) *AIMLAPIModel {
 	driver.waitForStreamEOF = true
 	driver.reasoningFallback, driver.terminalWithoutDelta = true, true
 	driver.httpClient.CheckRedirect = rejectModelRedirect
+	driver.httpClient.Transport = aimlapiTransport{driver.httpClient.Transport}
 	return &AIMLAPIModel{driver}
 }
 

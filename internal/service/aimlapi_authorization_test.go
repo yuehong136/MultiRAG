@@ -12,7 +12,7 @@ import (
 )
 
 func TestAIMLAPIConfiguration(t *testing.T) {
-	for _, name := range []string{"PARTNER_ID", "APP_URL", "VERIFICATION_BASE_URL", "PARTNER_NAME", "REQUESTED_USD_LIMIT_MINOR"} {
+	for _, name := range []string{"SOURCE", "PARTNER_ID", "APP_URL", "VERIFICATION_BASE_URL", "PARTNER_NAME", "REQUESTED_USD_LIMIT_MINOR"} {
 		t.Setenv("AIMLAPI_"+name, "")
 	}
 	if _, ok := loadAIMLAPIConfig(); ok {
@@ -20,9 +20,16 @@ func TestAIMLAPIConfiguration(t *testing.T) {
 	}
 	t.Setenv("AIMLAPI_PARTNER_ID", " example ")
 	cfg, ok := loadAIMLAPIConfig()
-	if !ok || cfg.appURL != "https://app.aimlapi.com" || cfg.partnerID != "example" || cfg.partnerName != "MultiRAG" || cfg.usdLimit != 1000 {
+	if !ok || cfg.appURL != "https://app.aimlapi.com" || cfg.attribution.PartnerID != "example" || cfg.attribution.Source != "agent/multirag" || cfg.partnerName != "MultiRAG" || cfg.usdLimit != 1000 {
 		t.Fatal("default configuration")
 	}
+	for _, bad := range []string{"unsafe\nvalue", "x?redirect=other", "a header", "&bad"} {
+		t.Setenv("AIMLAPI_SOURCE", bad)
+		if _, ok := loadAIMLAPIConfig(); ok {
+			t.Fatal("invalid attribution enabled")
+		}
+	}
+	t.Setenv("AIMLAPI_SOURCE", "")
 	for _, raw := range []string{"/", "http://remote.invalid", "http://127.0.0.1.evil", "https://bad:secret@example.org", "https://host:99999", "https://host:0", "https://host?", "https://host/path#x", "//example.org", "ftp://127.0.0.1", "https://", "http://[::2]"} {
 		t.Setenv("AIMLAPI_APP_URL", raw)
 		if _, ok := loadAIMLAPIConfig(); ok {

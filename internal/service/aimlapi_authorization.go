@@ -20,6 +20,7 @@ import (
 
 	"multirag/internal/common"
 	redisengine "multirag/internal/engine/redis"
+	"multirag/internal/entity/models"
 	"multirag/internal/utility"
 )
 
@@ -36,12 +37,14 @@ type aimlapiGrant struct {
 	UserID     string `json:"user_id"`
 	DeviceCode string `json:"device_code"`
 	PartnerID  string `json:"partner_id"`
+	Source     string `json:"source"`
 	AppURL     string `json:"app_url"`
 }
 
 type aimlapiConfig struct {
-	appURL, partnerID, partnerName string
-	usdLimit                       int
+	appURL, partnerName string
+	attribution         models.AIMLAPIAttribution
+	usdLimit            int
 }
 
 func aimlapiNumber(value any, minimum, maximum, fallback int) int {
@@ -62,14 +65,18 @@ func aimlapiNumber(value any, minimum, maximum, fallback int) int {
 }
 
 func loadAIMLAPIConfig() (aimlapiConfig, bool) {
+	a, err := models.LoadAIMLAPIAttribution()
+	if err != nil {
+		return aimlapiConfig{}, false
+	}
 	cfg := aimlapiConfig{
 		appURL:      strings.TrimSpace(os.Getenv("AIMLAPI_APP_URL")),
-		partnerID:   strings.TrimSpace(os.Getenv("AIMLAPI_PARTNER_ID")),
+		attribution: a,
 		partnerName: strings.TrimSpace(os.Getenv("AIMLAPI_PARTNER_NAME")),
 		usdLimit:    aimlapiNumber(os.Getenv("AIMLAPI_REQUESTED_USD_LIMIT_MINOR"), 0, 2147483647, 1000),
 	}
 	verification := strings.TrimSpace(os.Getenv("AIMLAPI_VERIFICATION_BASE_URL"))
-	if cfg.partnerID == "" || (verification != "" && strings.TrimRight(verification, "/") != aimlapiVerificationURL) {
+	if cfg.attribution.PartnerID == "" || (verification != "" && strings.TrimRight(verification, "/") != aimlapiVerificationURL) {
 		return aimlapiConfig{}, false
 	}
 	if cfg.partnerName == "" {
@@ -101,6 +108,7 @@ func (cfg aimlapiConfig) post(ctx context.Context, path string, payload map[stri
 		return nil, common.CodeServerError
 	}
 	req.Header.Set("Content-Type", "application/json")
+	cfg.attribution.SetHeaders(req.Header)
 	client := http.Client{Timeout: aimlapiTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -139,7 +147,7 @@ func StartAIMLAPIAuthorization(ctx context.Context, userID string) (map[string]a
 		return nil, common.CodeServerError
 	}
 	result, code := cfg.post(ctx, "authorizations", map[string]any{
-		"partnerId": cfg.partnerID, "partnerName": cfg.partnerName, "agentName": "MultiRAG",
+		"partnerId": cfg.attribution.PartnerID, "partnerName": cfg.partnerName, "agentName": "MultiRAG",
 		"returnUrl": aimlapiVerificationURL, "requestedUsdLimitMinor": cfg.usdLimit,
 	})
 	if code != common.CodeSuccess {
@@ -151,7 +159,7 @@ func StartAIMLAPIAuthorization(ctx context.Context, userID string) (map[string]a
 		return nil, common.CodeBadRequest
 	}
 	expiresIn := aimlapiNumber(result["expiresIn"], 1, 3600, 900)
-	grant, err := json.Marshal(aimlapiGrant{UserID: userID, DeviceCode: deviceCode, PartnerID: cfg.partnerID, AppURL: cfg.appURL})
+	grant, err := json.Marshal(aimlapiGrant{UserID: userID, DeviceCode: deviceCode, PartnerID: cfg.attribution.PartnerID, Source: cfg.attribution.Source, AppURL: cfg.appURL})
 	if err != nil {
 		return nil, common.CodeServerError
 	}
@@ -164,7 +172,7 @@ func StartAIMLAPIAuthorization(ctx context.Context, userID string) (map[string]a
 	}
 	return map[string]any{
 		"request_id":                requestID,
-		"verification_uri":          aimlapiVerificationURL + "/agent/authorize?request=" + requestID,
+		"verification_uri":          aimlapiVerificationURL + "/agent/authorize?" + url.Values{"request": {requestID}, "source": {cfg.attribution.Source}}.Encode(),
 		"interval":                  aimlapiNumber(result["interval"], 1, 60, 5),
 		"expires_in":                expiresIn,
 		"requested_usd_limit_minor": cfg.usdLimit,
@@ -224,8 +232,8 @@ func PollAIMLAPIAuthorization(ctx context.Context, userID, requestID string) (ma
 	}
 	var grant aimlapiGrant
 	cfg, ok := loadAIMLAPIConfig()
-	if !ok || json.Unmarshal([]byte(raw), &grant) != nil || grant.UserID != userID || grant.PartnerID != cfg.partnerID ||
-		grant.AppURL != cfg.appURL || strings.TrimSpace(grant.DeviceCode) == "" {
+	if !ok || json.Unmarshal([]byte(raw), &grant) != nil || grant.UserID != userID || grant.PartnerID != cfg.attribution.PartnerID ||
+		grant.AppURL != cfg.appURL || grant.Source != cfg.attribution.Source || strings.TrimSpace(grant.DeviceCode) == "" {
 		return nil, common.CodeBadRequest
 	}
 	lock, token := key+":poll", utility.GenerateUUID()
@@ -250,7 +258,7 @@ func PollAIMLAPIAuthorization(ctx context.Context, userID, requestID string) (ma
 		return aimlapiStatus("expired"), common.CodeSuccess
 	}
 	result, code := cfg.post(ctx, "token", map[string]any{
-		"partnerId": cfg.partnerID, "deviceCode": grant.DeviceCode, "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+		"partnerId": cfg.attribution.PartnerID, "deviceCode": grant.DeviceCode, "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
 	})
 	if code != common.CodeSuccess {
 		return nil, code
