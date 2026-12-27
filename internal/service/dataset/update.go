@@ -169,6 +169,10 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, tenantID 
 		}
 		if len(updates) > 0 {
 			if err := tx.Model(&entity.Knowledgebase{}).Where("id=?", kb.ID).Updates(updates).Error; err != nil {
+				if name, ok := updates["name"].(string); ok && dao.IsDuplicateKeyErr(err) {
+					code = common.CodeDataError
+					return fmt.Errorf("Dataset name '%s' already exists", name)
+				}
 				return err
 			}
 		}

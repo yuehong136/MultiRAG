@@ -56,6 +56,9 @@ func RunMigrations(db *gorm.DB) error {
 		return fmt.Errorf("failed to migrate model instance credentials: %w", err)
 	}
 
+	if err := migrateKnowledgebaseNameUnique(db); err != nil {
+		return fmt.Errorf("knowledgebase name uniqueness: %w", err)
+	}
 	if err := migrateIngestionTaskDocumentIDUnique(db); err != nil {
 		return fmt.Errorf("ingestion task uniqueness: %w", err)
 	}
@@ -67,6 +70,82 @@ func RunMigrations(db *gorm.DB) error {
 
 	common.Info("All manual migrations completed successfully")
 	return nil
+}
+
+// Active names must be unique per tenant. Soft-deleted datasets keep their
+// original name, and pre-existing duplicates require operator review.
+func migrateKnowledgebaseNameUnique(db *gorm.DB) error {
+	model := &entity.Knowledgebase{}
+	if !db.Migrator().HasTable(model) {
+		return nil
+	}
+	const index = "idx_kb_tenant_name_ci"
+	postgres := db.Dialector.Name() == "postgres"
+	if !postgres && db.Dialector.Name() != "mysql" {
+		return fmt.Errorf("unsupported dataset database %s", db.Dialector.Name())
+	}
+	if !postgres && db.Migrator().HasColumn(model, "name_ci") {
+		var expression string
+		if err := db.Raw(`SELECT generation_expression FROM information_schema.columns
+			WHERE table_schema = DATABASE() AND table_name = 't_ai_knowledgebases'
+			AND column_name = 'name_ci' AND character_maximum_length = 128`).Scan(&expression).Error; err != nil {
+			return err
+		}
+		// INFORMATION_SCHEMA reports quoted identifiers and may escape the
+		// charset-prefixed literal. Keep the operators and grouping intact.
+		normalized := strings.NewReplacer("`", "", " ", "", "_utf8mb4", "", "\\'", "'").Replace(strings.ToLower(expression))
+		if normalized != "(casewhen(status='1')thenlower(name)elsenullend)" {
+			return fmt.Errorf("incompatible knowledgebase name_ci column")
+		}
+	}
+	if db.Migrator().HasIndex(model, index) {
+		var valid bool
+		var err error
+		if postgres {
+			err = db.Raw(`SELECT EXISTS (
+				SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+				WHERE i.indrelid = 't_ai_knowledgebases'::regclass AND c.relname = ?
+					AND i.indisunique AND i.indisvalid AND i.indnkeyatts = 2
+					AND pg_get_indexdef(c.oid, 1, false) = 'tenant_id'
+					AND pg_get_indexdef(c.oid, 2, false) IN ('lower((name)::text)', 'lower(name)')
+					AND pg_get_expr(i.indpred, i.indrelid) IN ('((status)::text = ''1''::text)', '(status = ''1''::text)')
+			)`, index).Scan(&valid).Error
+		} else {
+			err = db.Raw(`SELECT EXISTS (
+				SELECT 1 FROM information_schema.statistics
+				WHERE table_schema = DATABASE() AND table_name = 't_ai_knowledgebases' AND index_name = ?
+				GROUP BY index_name HAVING COUNT(*) = 2 AND MAX(non_unique) = 0 AND MAX(sub_part) IS NULL
+					AND GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'tenant_id,name_ci'
+			)`, index).Scan(&valid).Error
+		}
+		if err != nil {
+			return err
+		}
+		if !valid {
+			return fmt.Errorf("index %s does not enforce active dataset name uniqueness", index)
+		}
+		return nil
+	}
+	var count int64
+	if err := db.Raw(`SELECT COUNT(*) FROM (
+		SELECT tenant_id, lower(name) FROM t_ai_knowledgebases
+		WHERE status = '1' GROUP BY tenant_id, lower(name) HAVING COUNT(*) > 1
+	) AS conflicts`).Scan(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return fmt.Errorf("resolve %d duplicate active dataset name groups within tenants before migration", count)
+	}
+	if postgres {
+		return db.Exec("CREATE UNIQUE INDEX idx_kb_tenant_name_ci ON t_ai_knowledgebases (tenant_id, lower(name)) WHERE status = '1'").Error
+	}
+	if !db.Migrator().HasColumn(model, "name_ci") {
+		if err := db.Exec(`ALTER TABLE t_ai_knowledgebases ADD COLUMN name_ci VARCHAR(128)
+			GENERATED ALWAYS AS (CASE WHEN status = '1' THEN LOWER(name) ELSE NULL END) VIRTUAL`).Error; err != nil {
+			return err
+		}
+	}
+	return db.Exec("CREATE UNIQUE INDEX idx_kb_tenant_name_ci ON t_ai_knowledgebases (tenant_id, name_ci)").Error
 }
 
 // Credentials may be shared across tenants and endpoint instances. Identity is
