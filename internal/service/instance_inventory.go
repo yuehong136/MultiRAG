@@ -254,6 +254,12 @@ func (m *ModelProviderService) SaveInstance(ctx context.Context, userID, provide
 		if err := change.apply(&row, provider.ProviderName, create); err != nil {
 			return err
 		}
+		if provider.ProviderName == "Tencent Hunyuan" && (create || change.Region != nil || change.BaseURL != nil) {
+			extra, err := decodeProviderInstanceExtra(row.Extra)
+			if err != nil || !validHunyuanEndpoint(m.providerManager.FindProvider(provider.ProviderName), extra) {
+				return errInvalidModelChange
+			}
+		}
 		if create || before.InstanceName != row.InstanceName {
 			var count int64
 			if err := tx.Model(&entity.TenantModelInstance{}).Where("provider_id = ? AND instance_name = ?", provider.ID, row.InstanceName).Count(&count).Error; err != nil {

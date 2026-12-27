@@ -46,6 +46,8 @@ func requestContext(config *APIConfig) context.Context {
 
 type embeddingHTTPOptions struct {
 	batchSize         int
+	fixedDimension    int
+	input             func([]string) any
 	usage             *common.ModelUsage
 	optionalAPIKey    bool
 	rejectNonzeroCode bool
@@ -72,6 +74,12 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 			return nil, fmt.Errorf("embedding dimension must be non-negative")
 		}
 		dimension = embeddingConfig.Dimension
+	}
+	if option.fixedDimension > 0 {
+		if dimension != 0 && dimension != option.fixedDimension {
+			return nil, fmt.Errorf("embedding dimension does not match the model")
+		}
+		dimension = option.fixedDimension
 	}
 	if name == nil || strings.TrimSpace(*name) == "" {
 		return nil, fmt.Errorf("embedding model name is required")
@@ -113,10 +121,13 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 			payload[field] = value
 		}
 		payload["model"], payload["input"] = *name, texts[start:end]
+		if option.input != nil {
+			payload["input"] = option.input(texts[start:end])
+		}
 		if option.omitModel {
 			delete(payload, "model")
 		}
-		if embeddingConfig != nil && embeddingConfig.Dimension > 0 {
+		if option.fixedDimension == 0 && embeddingConfig != nil && embeddingConfig.Dimension > 0 {
 			field := option.dimensionField
 			if field == "" {
 				field = "dimensions"

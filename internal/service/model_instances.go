@@ -54,6 +54,33 @@ func EncodeProviderInstanceExtra(region, baseURL string) (string, error) {
 	raw, err = json.Marshal(extra)
 	return string(raw), err
 }
+
+// Private proxies are valid overrides, but a known regional endpoint
+// cannot silently transport a key to another of the provider's regions.
+func validHunyuanEndpoint(provider *models.Provider, extra *providerInstanceExtra) bool {
+	if provider == nil || extra == nil {
+		return false
+	}
+	expected := provider.URL[extra.Region]
+	if expected == "" {
+		return false
+	}
+	if extra.BaseURL == "" {
+		return true
+	}
+	target, err := url.Parse(extra.BaseURL)
+	if err != nil {
+		return false
+	}
+	for _, endpoint := range provider.URL {
+		official, err := url.Parse(endpoint)
+		if err == nil && strings.EqualFold(target.Hostname(), official.Hostname()) && endpoint != expected {
+			return false
+		}
+	}
+	return true
+}
+
 func instanceModelDriver(provider *models.Provider, instance *entity.TenantModelInstance, factories ...models.DriverFactory) (models.ModelDriver, *models.APIConfig, error) {
 	if provider == nil || instance == nil {
 		return nil, nil, fmt.Errorf("provider not found")
@@ -64,6 +91,9 @@ func instanceModelDriver(provider *models.Provider, instance *entity.TenantModel
 	extra, err := decodeProviderInstanceExtra(instance.Extra)
 	if err != nil {
 		return nil, nil, err
+	}
+	if provider.Name == "Tencent Hunyuan" && !validHunyuanEndpoint(provider, extra) {
+		return nil, nil, fmt.Errorf("Hunyuan endpoint conflicts with region")
 	}
 	baseURL := extra.BaseURL
 	if baseURL == "" {
