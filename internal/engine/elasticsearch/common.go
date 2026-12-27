@@ -185,6 +185,22 @@ func storedID(dataset, id string) string {
 	sum := sha256.Sum256([]byte(dataset + "\x00" + id))
 	return hex.EncodeToString(sum[:])
 }
+
+// Bulk error reasons can embed source text. Only return known categories.
+func bulkErrorCategory(status int, raw json.RawMessage) string {
+	var detail struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(raw, &detail) == nil {
+		switch detail.Type {
+		case "mapper_parsing_exception", "document_parsing_exception", "illegal_argument_exception",
+			"es_rejected_execution_exception", "version_conflict_engine_exception", "cluster_block_exception":
+			return detail.Type
+		}
+	}
+	return fmt.Sprintf("HTTP %d", status)
+}
+
 func (e *elasticsearchEngine) bulkInsert(ctx context.Context, index string, documents []map[string]interface{}, dataset string, identities ...map[string]string) ([]string, error) {
 	if err := validateIndex(index); err != nil {
 		return nil, err
@@ -230,6 +246,10 @@ func (e *elasticsearchEngine) bulkInsert(ctx context.Context, index string, docu
 	if err != nil {
 		return nil, err
 	}
+	if res.IsError() {
+		res.Body.Close()
+		return nil, fmt.Errorf("bulk insert failed: HTTP %d", res.StatusCode)
+	}
 	var result struct {
 		Errors *bool `json:"errors"`
 		Items  []map[string]struct {
@@ -244,14 +264,21 @@ func (e *elasticsearchEngine) bulkInsert(ctx context.Context, index string, docu
 		return nil, fmt.Errorf("incomplete bulk response")
 	}
 	failed := []string{}
+	var reasons []string
 	for i, item := range result.Items {
 		op, ok := item["index"]
 		if !ok || op.Status < 200 || op.Status >= 300 || len(op.Error) > 0 && string(op.Error) != "null" {
 			failed = append(failed, ids[i])
+			if len(reasons) < 5 {
+				reasons = append(reasons, bulkErrorCategory(op.Status, op.Error))
+			}
 		}
 	}
-	if *result.Errors || len(failed) > 0 {
-		return failed, fmt.Errorf("bulk insert failed for %d documents", len(failed))
+	if len(failed) > 0 {
+		return failed, fmt.Errorf("bulk insert failed for %d documents: %s", len(failed), strings.Join(reasons, ", "))
+	}
+	if *result.Errors {
+		return nil, fmt.Errorf("bulk insert reported errors without item failures")
 	}
 	return failed, nil
 }

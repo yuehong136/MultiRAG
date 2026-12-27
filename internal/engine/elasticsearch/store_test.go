@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -213,5 +214,66 @@ func TestMetadataKeepsPythonPhysicalIdentityAndRejectsDuplicates(t *testing.T) {
 				t.Fatal(writes, err)
 			}
 		})
+	}
+}
+
+func TestNumericAndEmptyScopedUpdates(t *testing.T) {
+	var calls atomic.Int32
+	e := testEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if !strings.HasSuffix(r.URL.Path, "/_update_by_query") || r.URL.Query().Get("refresh") != "true" {
+			t.Errorf("unexpected request %v", r.URL)
+		}
+		var data struct {
+			Query  json.RawMessage `json:"query"`
+			Script struct {
+				Source string `json:"source"`
+				Params struct {
+					Fields map[string]json.Number `json:"fields"`
+				} `json:"params"`
+			} `json:"script"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
+			t.Error(err)
+		}
+		want := map[string]json.Number{"a": "0", "b": "-1", "c": "300", "d": "999", "e": "9007199254740993", "f": "0.5", "g": "0.75"}
+		if !reflect.DeepEqual(data.Script.Params.Fields, want) || data.Script.Source == "" || !strings.Contains(string(data.Query), `"kb_id":"kb-a"`) || !strings.Contains(string(data.Query), `"status_int":0`) {
+			t.Errorf("unexpected body: %+v %s", data, data.Query)
+		}
+		fmt.Fprint(w, `{"updated":1}`)
+	})
+	condition := map[string]any{"status_int": 0}
+	fields := map[string]any{"a": 0, "b": int8(-1), "c": int16(300), "d": int32(999), "e": int64(9007199254740993), "f": float32(.5), "g": float64(.75)}
+	if err := e.UpdateChunks(t.Context(), condition, fields, "multirag_tenant", "kb-a"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []map[string]any{nil, {}, {"remove": map[string]any{}}, {"add": map[string]any{}}, {"id": "other"}, {"kb_id": "other"}, {"value": math.Inf(1)}, {"value": make(chan string)}} {
+		if err := e.UpdateChunks(t.Context(), condition, bad, "multirag_tenant", "kb-a"); err == nil {
+			t.Errorf("invalid update accepted: %v", bad)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("invalid updates issued requests: %d", calls.Load())
+	}
+}
+
+func TestBulkReasonsCountAllFailuresWithoutLeakingSources(t *testing.T) {
+	docs := []map[string]any{{"id": "kept", "kb_id": "kb-a"}}
+	items := []any{map[string]any{"index": map[string]any{"status": 201}}}
+	var want []string
+	for i := 0; i < 7; i++ {
+		id := fmt.Sprintf("bad-%d", i)
+		docs = append(docs, map[string]any{"id": id, "kb_id": "kb-a"})
+		items = append(items, map[string]any{"index": map[string]any{"status": 400, "error": map[string]any{"type": "mapper_parsing_exception", "reason": "sensitive document text"}}})
+		want = append(want, id)
+	}
+	e := testEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewEncoder(w).Encode(map[string]any{"errors": true, "items": items}); err != nil {
+			t.Error(err)
+		}
+	})
+	failed, err := e.InsertChunks(t.Context(), docs, "multirag_tenant", "kb-a")
+	if !reflect.DeepEqual(failed, want) || err == nil || !strings.Contains(err.Error(), "7 documents") || strings.Count(err.Error(), "mapper_parsing_exception") != 5 || strings.Contains(err.Error(), "sensitive") {
+		t.Fatal(failed, err)
 	}
 }
