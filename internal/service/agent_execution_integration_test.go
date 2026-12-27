@@ -365,6 +365,66 @@ func (m *agentIntegrationModel) WithTools([]*schema.ToolInfo) (model.ToolCalling
 	return m, nil
 }
 
+func TestAgentExecutionIntegrationOwnerSettings(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	s := f.service()
+	row := f.create(t, s, f.owner, agentMessageDSL("original"), "team")
+	_, code, err := s.PublishAgent(t.Context(), f.owner, row.ID)
+	assertAgentSuccess(t, code, err)
+	_, code, err = s.GetAgent(t.Context(), f.team, row.ID)
+	assertAgentSuccess(t, code, err)
+	type state struct {
+		owner, permission, title, avatar, dsl string
+		versions                              int
+		released                              bool
+	}
+	read := func() state {
+		t.Helper()
+		var snapshot state
+		err := f.read.QueryRow("SELECT user_id, permission, title, COALESCE(avatar, ''), dsl::text FROM t_ai_user_canvases WHERE id=$1", row.ID).
+			Scan(&snapshot.owner, &snapshot.permission, &snapshot.title, &snapshot.avatar, &snapshot.dsl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot.versions = f.versionCount(t, row.ID)
+		snapshot.released = f.canvasRelease(t, row.ID)
+		return snapshot
+	}
+	expected := read()
+	if expected.owner != f.owner || expected.permission != "team" || expected.versions != 1 || !expected.released {
+		t.Fatal("expected a published shared agent")
+	}
+	settings := &SaveAgentRequest{Permission: agentTestString("me"), Title: agentTestString("Private"), Avatar: agentTestString("new")}
+	for _, actor := range []string{f.team, f.invited, f.revoked, agentTestID()} {
+		for _, request := range []*SaveAgentRequest{
+			{Permission: agentTestString("me")},
+			{Permission: agentTestString("team")},
+			settings,
+			{Title: agentTestString("Renamed")},
+			{DSL: agentMessageDSL("modified")},
+		} {
+			code, err := s.UpdateAgent(t.Context(), actor, row.ID, request)
+			assertAgentDenied(t, code, err)
+			if read() != expected {
+				t.Fatal("denied update changed canvas or versions")
+			}
+		}
+	}
+	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Permission: agentTestString("team")})
+	assertAgentSuccess(t, code, err)
+	if read() != expected {
+		t.Fatal("permission round trip changed existing settings")
+	}
+	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, settings)
+	assertAgentSuccess(t, code, err)
+	expected.permission, expected.title, expected.avatar = "me", "Private", "new"
+	if read() != expected {
+		t.Fatal("owner settings did not persist or affected unrelated fields")
+	}
+	_, code, err = s.GetAgent(t.Context(), f.team, row.ID)
+	assertAgentDenied(t, code, err)
+}
+
 func TestAgentExecutionIntegrationCRUDAndAuthorization(t *testing.T) {
 	f := newAgentExecutionFixture(t)
 	s := f.service()

@@ -20,7 +20,7 @@ from sqlalchemy.pool import NullPool
 
 from agent.canvas import Canvas
 from api.apps.services import agent_background_tasks
-from api.db.db_models import Document, Task, Tenant, User, UserCanvas, UserTenant, get_async_db, get_db
+from api.db.db_models import Document, Task, Tenant, User, UserCanvas, UserCanvasVersion, UserTenant, get_async_db, get_db
 from common.constants import TaskStatus
 from core.svr import task_executor
 from core.utils.minio_conn import MultiRAGMinio
@@ -133,6 +133,46 @@ def test_canvas_label_create_update_omit_clear_and_denials(source_env: dict[str,
     env["canvas_ids"].append(default_id)
     with env["sessions"]() as db:
         assert db.get(UserCanvas, default_id).canvas_type == ""
+
+
+def test_canvas_settings_write_requires_owner_even_for_shared_agents(source_env: dict[str, Any]) -> None:
+    client = source_env["client"]
+    owner, member, _ = source_env["owners"]
+    with source_env["sessions"]() as db:
+        db.add(UserTenant(id=uuid4().hex, user_id=member, tenant_id=owner, role="normal", invited_by=owner))
+        db.commit()
+
+    created = client.post("/api/v1/agents", json={"title": "Shared", "dsl": message_dsl("original"), "permission": "team", "release": True}).json()
+    assert created["retcode"] == 0
+    canvas_id = created["data"]["id"]
+    source_env["canvas_ids"].append(canvas_id)
+    path = f"/api/v1/agents/{canvas_id}"
+    member_auth, foreign_auth = [{"Authorization": f"Bearer {token}"} for token in source_env["tokens"][1:]]
+    assert client.get(path, headers=member_auth).json()["retcode"] == 0
+    assert client.get(path, headers=foreign_auth).json()["retcode"] != 0
+
+    def state() -> tuple[Any, ...]:
+        with source_env["sessions"]() as db:
+            row = db.get(UserCanvas, canvas_id)
+            assert row is not None
+            versions = db.scalars(sa.select(UserCanvasVersion.id).where(UserCanvasVersion.user_canvas_id == canvas_id).order_by(UserCanvasVersion.id)).all()
+            return row.permission, row.title, row.avatar, row.dsl, row.user_id, row.release, versions
+
+    initial = state()
+    assert initial[:2] == ("team", "Shared") and initial[4:6] == (owner, True)
+    settings = {"permission": "me", "title": "Private", "avatar": "new"}
+    for auth in [member_auth, foreign_auth]:
+        for change in [{"permission": "me"}, {"permission": "team"}, settings, {"title": "Renamed"}, {"dsl": message_dsl("changed")}]:
+            response = client.put(path, headers=auth, json=change)
+            assert response.status_code == 200 and response.json()["retcode"] != 0
+            assert state() == initial
+
+    assert client.put(path, json={"permission": "team"}).json()["retcode"] == 0
+    assert state() == initial
+    assert client.put(path, json=settings).json()["retcode"] == 0
+    assert state() == ("me", "Private", "new", *initial[3:])
+    assert client.get(path, headers=member_auth).json()["retcode"] != 0
+    assert client.get(path).json()["data"]["permission"] == "me"
 
 
 async def test_missing_storage_stops_worker_and_pdf_recovery_with_sql_readback(source_env: dict[str, Any], evidence: Path, monkeypatch: pytest.MonkeyPatch) -> None:
