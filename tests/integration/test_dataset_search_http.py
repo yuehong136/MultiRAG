@@ -433,6 +433,8 @@ def test_http_modes_have_distinct_candidates_weights_and_pages(search_api: dict[
     sparse = run({"type": "sparse"})
     assert [row["chunk_id"] for row in sparse["chunks"]] == [lexical["id"]], sparse
     for mode, expected in (
+        ({"type": "fusion"}, [semantic["id"], lexical["id"]]),
+        ({"type": "fusion", "weights": "0.05,0.95"}, [semantic["id"], lexical["id"]]),
         ({"type": "fusion", "weights": "0.9,0.1"}, [lexical["id"], semantic["id"]]),
         ({"type": "fusion", "weights": "0.1,0.9"}, [semantic["id"], lexical["id"]]),
         ({"type": "hybrid", "weight_dense": 0.8, "weight_sparse": 0.2}, [semantic["id"], lexical["id"]]),

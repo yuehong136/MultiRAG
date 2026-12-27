@@ -23,6 +23,7 @@ from core.advanced_rag.knowlege_compile import dataset_nav, structure, wiki
 from core.advanced_rag.knowlege_compile._common import bounded_map, encode, stable_row_id
 from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 from core.advanced_rag.knowlege_compile.runner import StructureInput, run_structure_compile_over_batches
+from core.advanced_rag.knowlege_compile.tree_projection import project_tree
 from core.svr.dataset_skill_generator import generate_skills
 from core.utils.compilation_store import CompilationStore
 
@@ -61,7 +62,7 @@ def tree_graph(tree: Row) -> Row:
         entities.append({"name": title, "description": node.get("description", title), "type": "tree_node", "source_chunk_ids": node.get("source_chunk_ids", []), "mention_count": 1})
         if node.get("rechunked_chunk_id"):
             entities[-1]["rechunked_chunk_id"] = node["rechunked_chunk_id"]
-        if parent is not None:
+        if parent is not None and parent != title:
             relations.append({"from": parent, "to": title, "type": "child"})
         for child in node.get("children", []):
             visit(child, title)
@@ -191,7 +192,15 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
         if template["kind"] == "tree":
             texts = {row["id"]: row["content_with_weight"] for row in chunks}
             cfg = config.get("raptor", {})
-            raptor = Raptor(cfg.get("max_cluster", 64), chat, embedding, cfg.get("prompt", "Summarize the following:\n{cluster_content}"), cfg.get("max_token", 512), cfg.get("threshold", 0.1))
+            raptor = Raptor(
+                cfg.get("max_cluster", 64),
+                chat,
+                embedding,
+                cfg.get("prompt", "Summarize the following:\n{cluster_content}"),
+                cfg.get("max_token", 512),
+                cfg.get("threshold", 0.1),
+                clustering_method="ahc",
+            )
             vectors = await encode(embedding, list(texts.values()))
             inputs = [(text, vector, [cid]) for (cid, text), vector in zip(texts.items(), vectors, strict=True)]
             tree = await raptor(inputs, cfg.get("random_seed", 0), task_id=task["id"], is_tree=True)
@@ -199,6 +208,7 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
                 tree = {"title": inputs[0][0], "description": inputs[0][0], "source_chunk_ids": [inputs[0][2][0]]}
             if not isinstance(tree, dict):
                 raise ValueError("Tree compilation did not produce a root")
+            tree = await project_tree(tree, chat)
             await tree_derivatives(store, source, tree, key, bool(cfg.get("rechunk")), embedding)
             await structure._struct_upsert_graph_json(tree_graph(tree), store.tenant_id, store.kb_id, source["id"], "tree", key)
         else:

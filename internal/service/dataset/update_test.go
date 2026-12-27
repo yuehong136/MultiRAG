@@ -136,6 +136,37 @@ func TestDatasetCompilationTimesAndDocumentDefaults(t *testing.T) {
 	}
 }
 
+func TestDatasetContentLanguageExtension(t *testing.T) {
+	f := datasetScratch(t)
+	if err := f.DB.AutoMigrate(&entity.Knowledgebase{}, &entity.Document{}, &entity.UserCanvas{}, &entity.Connector{}, &entity.Connector2Kb{}); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewDatasetService()
+	for _, change := range []struct {
+		language string
+		want     string
+		valid    bool
+	}{
+		{"Chinese", "Chinese", true},
+		{strings.Repeat("x", 33), "Chinese", false},
+		{"English", "English", true},
+	} {
+		req := coresvc.UpdateDatasetRequest{Ext: map[string]any{"language": change.language}}
+		_, code, err := svc.UpdateDataset(t.Context(), tagKB, "owner", req, nil)
+		if change.valid != (code == 0 && err == nil) {
+			t.Fatal(code, err)
+		}
+		var language string
+		if err = f.Read.QueryRow("SELECT language FROM t_ai_knowledgebases WHERE id=$1", tagKB).Scan(&language); err != nil || language != change.want {
+			t.Fatal(language, err)
+		}
+		row, code, err := svc.GetDataset(t.Context(), tagUUID, "owner")
+		if code != 0 || err != nil || row["language"] != change.want {
+			t.Fatal(code, err, row)
+		}
+	}
+}
+
 func TestDatasetPipelineConfigLifecycle(t *testing.T) {
 	f := datasetScratch(t)
 	if err := f.DB.AutoMigrate(&entity.UserCanvas{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}); err != nil {
@@ -209,7 +240,8 @@ func TestDatasetPipelineConfigLifecycle(t *testing.T) {
 		}
 	}
 	update(coresvc.UpdateDatasetRequest{ParserConfig: map[string]any{"Parser:1": map[string]any{"pdf": map[string]any{"output_format": "chunks"}}}}, true)
-	update(coresvc.UpdateDatasetRequest{PipelineID: &ids[0]}, true)
+	update(coresvc.UpdateDatasetRequest{PipelineID: &ids[0]}, false)
+	update(coresvc.UpdateDatasetRequest{ParseType: &mode, PipelineID: &ids[0]}, true)
 	update(coresvc.UpdateDatasetRequest{ParserConfig: map[string]any{"Parser:1": map[string]any{"no_such_param": true}}}, true)
 	if read()["Parser:1"].(map[string]any)["no_such_param"] != nil {
 		t.Fatal("stored unknown canvas parameter")
@@ -223,7 +255,7 @@ func TestDatasetPipelineConfigLifecycle(t *testing.T) {
 		if _, code, err := create(bad); code != common.CodeDataError || err == nil {
 			t.Fatal(bad, code, err)
 		}
-		update(coresvc.UpdateDatasetRequest{PipelineID: &bad}, false)
+		update(coresvc.UpdateDatasetRequest{ParseType: &mode, PipelineID: &bad}, false)
 		var count int
 		if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_knowledgebases WHERE name=$1 OR (id=$2 AND pipeline_id<>$3)", "kb-"+bad, kb, ids[0]).Scan(&count); err != nil || count != 0 || !reflect.DeepEqual(read(), cfg) {
 			t.Fatal(count, err)
@@ -246,13 +278,15 @@ func TestDatasetPipelineConfigLifecycle(t *testing.T) {
 		t.Fatal("oversize write persisted")
 	}
 	update(coresvc.UpdateDatasetRequest{ParserConfig: map[string]any{"raptor": map[string]any{"scope": "dataset"}}}, true)
-	update(coresvc.UpdateDatasetRequest{PipelineID: &ids[1], ParserConfig: map[string]any{"threshold": 0}}, true)
+	update(coresvc.UpdateDatasetRequest{ParseType: &mode, PipelineID: &ids[1], ParserConfig: map[string]any{"threshold": 0}}, true)
 	cfg = read()
 	if cfg["extra"] != nil || cfg["threshold"] != float64(0) || cfg["Parser:1"].(map[string]any)["version"] != float64(1) || cfg["Extractor:1"].(map[string]any)["llm_id"] != "owner-default" {
 		t.Fatal(cfg)
 	}
 	empty := ""
-	update(coresvc.UpdateDatasetRequest{PipelineID: &empty}, true)
+	update(coresvc.UpdateDatasetRequest{PipelineID: &empty}, false)
+	builtinMode, naive := 1, "naive"
+	update(coresvc.UpdateDatasetRequest{ParseType: &builtinMode, ParserID: &naive}, true)
 	if cfg := read(); cfg["raptor"].(map[string]any)["scope"] != "dataset" || cfg["Parser:1"] != nil || cfg["chunk_token_num"] != float64(512) || cfg["Extractor:1"] != nil {
 		t.Fatal(cfg)
 	}

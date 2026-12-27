@@ -24,7 +24,7 @@ from api.db.services.llm_service import LLMBundle
 from api.identity.principal import Principal
 from api.utils.api_utils import build_error_result, current_user, get_json_result
 from common import settings
-from common.constants import LLMType, RetCode
+from common.constants import DEFAULT_FUSION_WEIGHTS, LLMType, RetCode
 from common.metadata_utils import convert_conditions, meta_filter
 from core.app.tag import label_question
 
@@ -112,7 +112,7 @@ class FusionSearchMode(BaseModel):
     model_config = ConfigDict(validate_assignment=True)
 
     type: Literal["fusion"] = "fusion"
-    weights: str = Field(default="0.05,0.95", pattern=r"^\d+\.?\d*,\d+\.?\d*$")
+    weights: str = Field(default=DEFAULT_FUSION_WEIGHTS, pattern=r"^\d+\.?\d*,\d+\.?\d*$")
 
     @model_validator(mode="after")
     def validate_weights_format(self) -> Self:

@@ -388,6 +388,22 @@ def test_create_dutch_from_web_extension(contracts: dict[str, Any]) -> None:
     assert data["language"] == "Dutch"
 
 
+def test_update_content_language_preserves_other_settings(contracts: dict[str, Any]) -> None:
+    data = create(contracts, ext={"language": "Dutch"})
+    key = data["id"]
+    path = f"/datasets/{key}"
+    before = stored(contracts, key)
+    for lang in ("Chinese", "English"):
+        changed = api(contracts, "PUT", path, {"ext": {"language": lang}})["data"]
+        assert changed["language"] == lang
+        assert api(contracts, "GET", path)["data"]["language"] == lang
+        db = stored(contracts, key)
+        assert db["language"] == lang
+        assert all(db[field] == before[field] for field in ("parser_id", "pipeline_id", "parser_config", "name"))
+    api(contracts, "PUT", path, {"description": "kept"})
+    assert stored(contracts, key)["language"] == "English"
+
+
 def test_create_avatar_defaults_and_duplicate_http_sql(contracts: dict[str, Any]) -> None:
     env = contracts
     for avatar in [None, "", "data:image/png;base64,aGVsbG8="]:
@@ -477,19 +493,21 @@ def test_dataset_concurrent_name_conflicts_leave_no_side_effects(contracts: dict
         assert reader.scalar(sa.select(File.name).where(File.id == folder)) == renamed
 
 
-def test_public_builtin_catalog_legacy_reads_and_scope(contracts: dict[str, Any]) -> None:
+@pytest.mark.parametrize("legacy", ["knowledge_graph", "tag"])
+def test_public_builtin_catalog_legacy_reads_and_scope(contracts: dict[str, Any], legacy: str) -> None:
     env = contracts
     data = create(env)
     path = "/datasets/" + data["id"]
     with env["engine"].begin() as db:
-        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == data["id"]).values(parser_id="knowledge_graph"))
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == data["id"]).values(parser_id=legacy))
     before = sql_state(env)
     response = request_api(env, "GET", "/pipelines", params={"type": "builtin"})
     assert response.status_code == 200
     catalog = response.json()["data"]
-    assert catalog["total"] == len(catalog["canvas"]) == 14
+    assert catalog["total"] == len(catalog["canvas"]) == 13
     assert any(item["id"] == "general" and item["enabled"] is True for item in catalog["canvas"])
-    assert all(item["id"] not in {"naive", "knowledge_graph"} and "dsl" not in item and "parser_id" not in item for item in catalog["canvas"])
+    assert all(item["id"] not in {"naive", "knowledge_graph", "tag"} and "dsl" not in item and "parser_id" not in item for item in catalog["canvas"])
+    assert request_api(env, "GET", "/pipelines/tag").json() == {"code": 102, "message": "pipeline not found"}
     detail = request_api(env, "GET", "/pipelines/general").json()["data"]
     assert set(detail) == {"dsl"} and detail["dsl"]["components"]["File"]
     assert request_api(env, "GET", "/pipelines/" + data["id"]).json() == {"code": 102, "message": "pipeline not found"}
@@ -497,8 +515,8 @@ def test_public_builtin_catalog_legacy_reads_and_scope(contracts: dict[str, Any]
     denied = request_api(env, "PUT", path, payload={"chunk_method": "general"})
     assert denied.status_code == 401
     assert sql_state(env) == before
-    assert api(env, "PUT", path, {"description": "retained"})["data"]["chunk_method"] == "knowledge_graph"
-    assert stored(env, data["id"])["parser_id"] == "knowledge_graph"
+    assert api(env, "PUT", path, {"description": "retained"})["data"]["chunk_method"] == legacy
+    assert stored(env, data["id"])["parser_id"] == legacy
     assert api(env, "PUT", path, {"chunk_method": "general"})["data"]["chunk_method"] == "general"
     assert stored(env, data["id"])["parser_config"]["chunk_token_num"] == 512
 

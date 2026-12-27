@@ -495,6 +495,8 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
 
     env = raptor_storage
     tenant, kb, group, template, model_id = (uuid4().hex for _ in range(5))
+    algorithm = Mock(wraps=worker.Raptor)
+    monkeypatch.setattr(worker, "Raptor", algorithm)
     name = "tree_nav"
     docs = [uuid4().hex for _ in range(3)]
     chat = SimpleNamespace(max_length=8192, async_chat=AsyncMock(return_value="fruit"))
@@ -548,6 +550,7 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
             db.commit()
 
     await compile_doc(docs[0], "apple")
+    assert algorithm.call_args.kwargs["clustering_method"] == "ahc"
     first = manifests()
     assert len(first) == 3
     assert all("content_with_weight" not in m and "q_2_vec" not in m for m in first)
