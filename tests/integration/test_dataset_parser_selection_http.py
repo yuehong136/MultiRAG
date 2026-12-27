@@ -66,5 +66,9 @@ def test_dataset_pdf_page_selection_roundtrip(existing_pipeline: tuple[dict[str,
     for pages in ([[0, 1]], [[1, 2], [4, 3]], [[1.5, 3]], [[1]], "1-3"):
         bad = request_api(env, "PUT", path, credential=env["keys"][0], payload={"parser_config": config(pages)})
         assert bad.status_code == 200 and bad.json()["code"] != 0
+    for method in ("docs@MinerU", "OCR@PaddleOCR", "alias@SoMark", "test@rev@OpenDataLoader"):
+        conf = {"Parser": {"pdf": {"parse_method": method, "lang": "English", "pages": [[1, 2]]}}}
+        denied = request_api(env, "PUT", path, credential=env["keys"][0], payload={"parser_config": conf})
+        assert denied.status_code == 200 and denied.json()["code"] != 0
     assert sql_state(env) == before
     check(api(env, "PUT", path, {"parser_config": config([])})["data"], [])
