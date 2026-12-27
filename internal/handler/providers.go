@@ -191,7 +191,7 @@ func (h *ProviderHandler) saveInstance(c *gin.Context, selector string) {
 	}
 	for key, value := range fields {
 		switch key {
-		case "instance_name", "api_key", "region", "base_url", "model_info", "clear_api_key", "verify":
+		case "instance_name", "api_key", "region", "base_url", "model_info", "model_ids", "custom_model", "custom_models", "clear_api_key", "verify":
 		default:
 			invalid()
 			return
@@ -296,6 +296,50 @@ func (h *ProviderHandler) ShowInstanceBalance(c *gin.Context) {
 	common.SuccessWithData(c, balance, "success")
 }
 
+// The CLI checks connectivity only. A model probe can incur usage, so a
+// malformed or conflicting selector must never silently start one.
+func providerProbeOptions(c *gin.Context, instance bool) (bool, string, bool) {
+	q := c.Request.URL.Query()
+	for key, values := range q {
+		if len(values) != 1 || key != "connection_only" && (key != "model_id" || !instance) {
+			return false, "", false
+		}
+	}
+	only := q.Get("connection_only")
+	if q.Has("connection_only") && only != "true" && only != "false" {
+		return false, "", false
+	}
+	id := q.Get("model_id")
+	if q.Has("model_id") && (!models.IsRegisteredModelID(id) || only == "true") {
+		return false, "", false
+	}
+	return only == "true", id, true
+}
+
+func providerProbeResponse(c *gin.Context, report *service.ProviderVerification, code common.ErrorCode, err error) {
+	if err == nil {
+		if report == nil {
+			common.SuccessNoData(c, "success")
+			return
+		}
+		common.SuccessWithData(c, report, "success")
+		return
+	}
+	message := "Provider connection failed"
+	if errors.Is(err, models.ErrUnsupportedCapability) {
+		message = "Provider connection check is unsupported"
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		message = "Provider connection timed out"
+	} else if errors.Is(err, context.Canceled) {
+		message = "Provider connection cancelled"
+	}
+	if report != nil {
+		common.ResponseWithCodeData(c, code, gin.H{"results": report.Results}, err.Error())
+		return
+	}
+	common.ResponseWithCodeData(c, code, nil, message)
+}
+
 // CheckConnection validates submitted credentials without creating an instance.
 func (h *ProviderHandler) CheckConnection(c *gin.Context) {
 	user, code, message := GetUser(c)
@@ -308,12 +352,14 @@ func (h *ProviderHandler) CheckConnection(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid provider check payload.")
 		return
 	}
-	code, err := h.modelProviderService.CheckConnection(c.Request.Context(), c.Param("provider_name"), user.ID, req)
-	if err != nil {
-		common.ResponseWithCodeData(c, code, nil, err.Error())
+	only, _, ok := providerProbeOptions(c, false)
+	if !ok {
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid provider check options")
 		return
 	}
-	common.SuccessNoData(c, "success")
+	req.ConnectionOnly = only
+	report, code, err := h.modelProviderService.CheckConnection(c.Request.Context(), c.Param("provider_name"), user.ID, req)
+	providerProbeResponse(c, report, code, err)
 }
 
 func (h *ProviderHandler) CheckInstanceConnection(c *gin.Context) {
@@ -332,17 +378,13 @@ func (h *ProviderHandler) CheckInstanceConnection(c *gin.Context) {
 		common.ResponseWithCodeData(c, errorCode, nil, errorMessage)
 		return
 	}
-	if errorCode, err := h.modelProviderService.CheckProviderConnectionContext(c.Request.Context(), providerName, instanceName, user.ID); err != nil {
-		message := "Provider connection failed"
-		if errors.Is(err, context.DeadlineExceeded) {
-			message = "Provider connection timed out"
-		} else if errors.Is(err, context.Canceled) {
-			message = "Provider connection cancelled"
-		}
-		common.ResponseWithCodeData(c, errorCode, nil, message)
+	only, modelID, ok := providerProbeOptions(c, true)
+	if !ok {
+		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "Invalid provider check options")
 		return
 	}
-	common.SuccessNoData(c, "success")
+	report, code, err := h.modelProviderService.CheckInstanceConnection(c.Request.Context(), providerName, instanceName, user.ID, modelID, service.CheckConnectionRequest{ConnectionOnly: only})
+	providerProbeResponse(c, report, code, err)
 }
 
 func (h *ProviderHandler) AlterProviderInstance(c *gin.Context) {

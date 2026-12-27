@@ -84,7 +84,7 @@ func TestXAIInstanceLiveHTTPAndSQL(t *testing.T) {
 		if names, err := svc.ListSupportedModels(t.Context(), "xAI", instance, "xai-owner"); err != nil || (len(names) != 1 || names[0]["name"] != "grok-test") {
 			t.Fatal(names, err)
 		}
-		if _, err := svc.CheckProviderConnection("xAI", instance, "xai-owner"); err != nil {
+		if _, _, err := svc.CheckInstanceConnection(t.Context(), "xAI", instance, "xai-owner", "", service.CheckConnectionRequest{ConnectionOnly: true}); err != nil {
 			t.Fatal(err)
 		}
 		response, code, err := svc.ChatToModelWithMessages("xAI", instance, "grok-test", "xai-owner", []models.Message{{Role: "user", Content: "question"}}, nil, nil, nil)

@@ -12,23 +12,33 @@ import (
 	"multirag/internal/testsupport/scratch"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
 type inventoryProbe struct {
 	models.ModelDriver
-	calls int
+	calls atomic.Int32
 }
 
 func (p *inventoryProbe) CreateModelDriver(string, map[string]string, models.URLSuffix) (models.ModelDriver, error) {
 	return p, nil
 }
-func (p *inventoryProbe) CheckConnection(api *models.APIConfig) error {
-	p.calls++
-	if *api.APIKey != "private-key" {
-		return errors.New("unexpected key")
+func (p *inventoryProbe) ChatWithMessages(name string, _ []models.Message, api *models.APIConfig, chat *models.ChatConfig, _ *common.ModelUsage) (*models.ChatResponse, error) {
+	p.calls.Add(1)
+	if *api.APIKey != "private-key" || name != "dual" || chat.Vision == nil || !*chat.Vision {
+		return nil, errors.New("unexpected vision request")
 	}
-	return nil
+	text := "ok"
+	return &models.ChatResponse{Answer: &text}, nil
+}
+
+func (p *inventoryProbe) AudioSpeech(name *string, _ string, api *models.APIConfig, _ *models.TTSConfig, _ *common.ModelUsage) (*models.TTSResponse, error) {
+	p.calls.Add(1)
+	if *api.APIKey != "private-key" || *name != "retire" {
+		return nil, errors.New("unexpected speech request")
+	}
+	return &models.TTSResponse{Audio: []byte("fixture"), Format: "mp3"}, nil
 }
 
 func TestInstanceInventoryScratch(t *testing.T) {
@@ -85,7 +95,7 @@ func TestInstanceInventoryScratch(t *testing.T) {
 	const inventory = `"model_info":[{"model_name":"dual","model_type":["vision","asr"],"max_tokens":20,"extra":{"thinking":true}},{"model_name":"retire","model_type":["tts"],"max_tokens":0}]`
 	call("foreign", "/"+instance.ID, `{"api_key":"private-key",`+inventory+"}", false)
 	call("owner", "/"+instance.ID, `{"api_key":"private-key",`+inventory+"}", true)
-	if probe.calls != 1 {
+	if probe.calls.Load() != 2 {
 		t.Fatal("verification was not owner scoped")
 	}
 	var id string

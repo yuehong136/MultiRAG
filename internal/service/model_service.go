@@ -17,15 +17,24 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"maps"
 	"math"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -479,40 +488,414 @@ func (m *ModelProviderService) ShowInstanceBalance(ctx context.Context, provider
 	return result, common.CodeSuccess, nil
 }
 
-func (m *ModelProviderService) CheckProviderConnection(providerName, instanceName, userID string) (common.ErrorCode, error) {
-	return m.CheckProviderConnectionContext(context.Background(), providerName, instanceName, userID)
+// ModelVerification reports only public identity and a bounded failure category.
+type ModelVerification struct {
+	ModelName string `json:"model_name"`
+	ModelType string `json:"model_type"`
+	Verified  bool   `json:"verified"`
+	Attempted bool   `json:"attempted"`
+	Reason    string `json:"reason,omitempty"`
 }
 
-// CheckProviderConnectionContext propagates cancellation from the authenticated request.
-func (m *ModelProviderService) CheckProviderConnectionContext(ctx context.Context, providerName, instanceName, userID string) (common.ErrorCode, error) {
-	if err := ctx.Err(); err != nil {
-		return common.CodeServerError, err
-	}
-	tenants, err := m.userTenantDAO.GetByUserIDAndRole(userID, "owner")
-	if err != nil {
-		return common.CodeServerError, err
-	}
-	if len(tenants) == 0 {
-		return common.CodeNotFound, errors.New("user has no tenants")
-	}
+type ProviderVerification struct {
+	ModelVerification
+	Results []ModelVerification `json:"results"`
+}
 
-	provider, err := m.modelProviderDAO.GetByTenantSelector(tenants[0].TenantID, providerName)
+// CheckInstanceConnection never sends a saved credential to a supplied endpoint.
+// Release all read transactions before making a provider call.
+func (m *ModelProviderService) CheckInstanceConnection(ctx context.Context, providerName, instanceName, userID, modelID string, req CheckConnectionRequest) (*ProviderVerification, common.ErrorCode, error) {
+	tenantID, err := activeOwnedModelTenant(ctx, userID)
 	if err != nil {
-		return common.CodeNotFound, err
+		return nil, common.CodeForbidden, errors.New("No authorization.")
 	}
-	instance, err := m.modelInstanceDAO.GetByProviderSelector(provider.ID, instanceName)
+	db := dao.DB.WithContext(ctx)
+	var provider entity.TenantModelProvider
+	var instance entity.TenantModelInstance
+	if dao.LookupTenantProvider(db, tenantID, providerName, &provider) != nil ||
+		dao.LookupModelInstance(db, provider.ID, instanceName, &instance) != nil || instance.Status != "active" ||
+		req.InstanceID != "" && instance.ID != req.InstanceID {
+		return nil, common.CodeNotFound, errors.New("Provider instance not found.")
+	}
+	if m.providerManager == nil {
+		return nil, common.CodeServerError, errors.New("Provider catalog unavailable.")
+	}
+	def := m.providerManager.FindProvider(provider.ProviderName)
+	if def == nil {
+		return nil, common.CodeNotFound, errors.New("Provider not found.")
+	}
+	extra, err := decodeProviderInstanceExtra(instance.Extra)
+	if err != nil || req.APIKey != nil && strings.TrimSpace(*req.APIKey) != instance.APIKey || req.BaseURL != "" && req.BaseURL != extra.BaseURL || req.Region != "" && normalizeModelRegion(req.Region) != normalizeModelRegion(extra.Region) {
+		return nil, common.CodeArgumentError, errInvalidModelChange
+	}
+	driver, config, err := instanceModelDriver(def, &instance, m.driverFactory)
 	if err != nil {
-		return common.CodeNotFound, err
+		return nil, common.CodeDataError, errInvalidModelChange
 	}
-	providerInfo := m.providerManager.FindProvider(provider.ProviderName)
-	if providerInfo == nil {
-		return common.CodeNotFound, fmt.Errorf("provider %s not found", providerName)
+	if req.ConnectionOnly {
+		if modelID != "" || req.ModelIDs != nil || req.ModelInfo != nil || req.CustomModels != nil || req.CustomModel != nil {
+			return nil, common.CodeArgumentError, errInvalidModelChange
+		}
+		code, err := checkWithoutInference(ctx, config, driver)
+		return nil, code, err
 	}
-	driver, apiConfig, err := instanceModelDriver(providerInfo, instance, m.driverFactory)
+	if req.ModelIDs != nil || req.CustomModels != nil || req.CustomModel != nil || req.ModelInfo != nil && (len(req.ModelInfo) == 0 || len(req.ModelInfo) > 100 || modelID != "") {
+		return nil, common.CodeArgumentError, errInvalidModelChange
+	}
+	query := db.Where("provider_id=? AND instance_id=? AND status=?", provider.ID, instance.ID, "active")
+	if modelID != "" {
+		if !modelModule.IsRegisteredModelID(modelID) {
+			return nil, common.CodeArgumentError, errInvalidModelChange
+		}
+		query = query.Where("id=?", modelID)
+	}
+	if len(req.ModelInfo) > 0 {
+		names := make([]string, 0, len(req.ModelInfo))
+		for _, item := range req.ModelInfo {
+			names = append(names, item.Name)
+		}
+		query = query.Where("model_name IN ?", names)
+	} else {
+		query = query.Order("create_time, id").Limit(1)
+	}
+	var saved []entity.TenantModel
+	if err := query.Find(&saved).Error; err != nil || len(saved) == 0 || len(req.ModelInfo) > 0 && len(saved) != len(req.ModelInfo) {
+		return nil, common.CodeNotFound, errors.New("Model not found.")
+	}
+	rows := make(map[string]entity.TenantModel, len(saved))
+	for _, row := range saved {
+		rows[row.ModelName] = row
+	}
+	entries := slices.Clone(req.ModelInfo)
+	if entries == nil {
+		entries = []InstanceModelInfo{{Name: saved[0].ModelName}}
+	}
+	for i, entry := range entries {
+		row, ok := rows[entry.Name]
+		kinds, err := storedModelTypes(&row)
+		if !ok || err != nil {
+			return nil, common.CodeDataError, errInvalidModelChange
+		}
+		if len(entry.Types) > 0 {
+			selected, err := normalizeCustomModelTypes("", entry.Types)
+			if err != nil || !entity.ModelType(row.ModelType).Has(entity.ModelTypeFromStrings(selected)) || int(entity.ModelTypeFromStrings(selected))&^row.ModelType != 0 {
+				return nil, common.CodeArgumentError, errInvalidModelChange
+			}
+			kinds = selected
+		}
+		entries[i] = InstanceModelInfo{Name: row.ModelName, Types: kinds, MaxTokens: new(int)}
+	}
+	report, code, probeErr := verifyProviderModel(ctx, driver, config, def.Name, entries)
+	if err := ctx.Err(); err != nil {
+		return nil, common.CodeServerError, err
+	}
+	if report == nil {
+		return nil, code, probeErr
+	}
+	if err := m.updateModelVerifyResults(ctx, userID, provider, instance, rows, report.Results); err != nil {
+		return nil, common.CodeConflict, errors.New("Model registration changed during verification.")
+	}
+	return report, code, probeErr
+}
+
+func (m *ModelProviderService) updateModelVerifyResults(ctx context.Context, userID string, provider entity.TenantModelProvider, instance entity.TenantModelInstance, rows map[string]entity.TenantModel, results []ModelVerification) error {
+	_, err := m.mutateOwnedModelResourcesWithContext(ctx, provider.ID, userID, func(tx *gorm.DB, current *entity.TenantModelProvider) error {
+		if current.ID != provider.ID || current.TenantID != provider.TenantID || current.ProviderName != provider.ProviderName {
+			return errModelSelectorMismatch
+		}
+		var live entity.TenantModelInstance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND provider_id=? AND status=?", instance.ID, provider.ID, "active").Take(&live).Error; err != nil {
+			return err
+		}
+		if live.InstanceName != instance.InstanceName || live.APIKey != instance.APIKey || live.Extra != instance.Extra {
+			return errModelSelectorMismatch
+		}
+		for _, result := range results {
+			if !result.Attempted {
+				continue
+			}
+			prev, ok := rows[result.ModelName]
+			if !ok {
+				return errModelSelectorMismatch
+			}
+			var model entity.TenantModel
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND provider_id=? AND instance_id=? AND status=?", prev.ID, current.ID, live.ID, "active").Take(&model).Error; err != nil {
+				return err
+			}
+			if model.ModelName != prev.ModelName || model.ModelType != prev.ModelType || model.Extra != prev.Extra {
+				return errModelSelectorMismatch
+			}
+			extra := map[string]json.RawMessage{}
+			if model.Extra != "" && (json.Unmarshal([]byte(model.Extra), &extra) != nil || extra == nil) {
+				return errInvalidModelChange
+			}
+			if extra["max_tokens"] == nil {
+				limit := 0
+				if preset := m.providerManager.FindModel(m.providerManager.FindProvider(provider.ProviderName), model.ModelName); preset != nil {
+					limit = preset.MaxTokens
+				}
+				extra["max_tokens"] = json.RawMessage(strconv.Itoa(limit))
+			}
+			extra["verify"] = json.RawMessage(`"fail"`)
+			if result.Verified {
+				extra["verify"] = json.RawMessage(`"success"`)
+			}
+			raw, err := json.Marshal(extra)
+			if err != nil {
+				return err
+			}
+			if err := tx.Model(&model).Update("extra", string(raw)).Error; err != nil {
+				return err
+			}
+		}
+		return ctx.Err()
+	})
+	return err
+}
+
+// verifyProviderModel uses at most four workers within one deadline. Every
+// model has its own result, even when its capability has already succeeded.
+func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, api *modelModule.APIConfig, provider string, entries []InstanceModelInfo) (*ProviderVerification, common.ErrorCode, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, common.CodeServerError, err
+	}
+	probe, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	if entries == nil {
+		scoped := *api
+		scoped.Context = probe
+		remote, err := driver.ListModels(&scoped)
+		if err := ctx.Err(); err != nil {
+			return nil, common.CodeServerError, err
+		}
+		if err != nil || len(remote) == 0 {
+			return nil, common.CodeDataError, errors.New("No available model to verify.")
+		}
+		first := remote[0]
+		if len(first.ModelTypes) == 0 {
+			first.ModelTypes = []string{"chat"}
+			name := strings.ToLower(first.Name)
+			for _, hint := range []struct{ part, kind string }{{"rerank", "rerank"}, {"embed", "embedding"}, {"bge", "embedding"}, {"asr", "speech2text"}, {"whisper", "speech2text"}, {"tts", "tts"}} {
+				if strings.Contains(name, hint.part) {
+					first.ModelTypes = []string{hint.kind}
+					break
+				}
+			}
+		}
+		entries = []InstanceModelInfo{{Name: first.Name, Types: first.ModelTypes, MaxTokens: new(int)}}
+	}
+	if len(entries) == 0 || (&InstanceChange{Models: entries}).validate(false) != nil {
+		return nil, common.CodeArgumentError, errInvalidModelChange
+	}
+	report := &ProviderVerification{Results: make([]ModelVerification, len(entries))}
+	for i, entry := range entries {
+		if strings.EqualFold(provider, "FunASR") && (len(entry.Types) != 1 || entry.Types[0] != "speech2text") {
+			return nil, common.CodeArgumentError, errInvalidModelChange
+		}
+		report.Results[i] = ModelVerification{ModelName: entry.Name, ModelType: entry.Types[0], Reason: "timeout"}
+	}
+	var next atomic.Int32
+	var group sync.WaitGroup
+	for range min(4, len(entries)) {
+		group.Go(func() {
+			for probe.Err() == nil {
+				i := int(next.Add(1)) - 1
+				if i >= len(entries) {
+					return
+				}
+				row := &report.Results[i]
+				row.Attempted = true
+				config := *api
+				config.Context, config.ModelName = probe, row.ModelName
+				err := verifyModelCapability(driver, &config, row.ModelType)
+				if probe.Err() != nil {
+					continue
+				}
+				var transport net.Error
+				switch {
+				case err == nil:
+					row.Verified = true
+					row.Reason = ""
+				case errors.Is(err, modelModule.ErrUnsupportedCapability):
+					row.Reason = "unavailable"
+				case errors.Is(err, context.DeadlineExceeded):
+					row.Reason = "timeout"
+				case errors.As(err, &transport):
+					row.Reason = "network"
+					if transport.Timeout() {
+						row.Reason = "timeout"
+					}
+				case errors.Is(err, errEmptyProbe):
+					row.Reason = "empty"
+				default:
+					row.Reason = "failed"
+				}
+			}
+		})
+	}
+	group.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, common.CodeServerError, err
+	}
+	for _, row := range report.Results {
+		if row.Verified {
+			report.ModelVerification = row
+			return report, common.CodeSuccess, nil
+		}
+	}
+	if probe.Err() != nil {
+		return report, common.CodeDataError, errors.New("Provider connection verification timed out")
+	}
+	return report, common.CodeDataError, errors.New("Provider connection verification failed")
+}
+
+var errEmptyProbe = errors.New("no usable model response")
+
+func verifyModelCapability(driver modelModule.ModelDriver, api *modelModule.APIConfig, kind string) error {
+	name := api.ModelName
+	switch kind {
+	case "chat", "image2text":
+		var prompt any = "Hi"
+		vision, thinking, limit := kind == "image2text", false, 16
+		if vision {
+			prompt = []map[string]any{{"type": "text", "text": "Describe this image."}, {"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(minimalPNG())}}}
+		}
+		response, err := driver.ChatWithMessages(name, []modelModule.Message{{Role: "user", Content: prompt}}, api, &modelModule.ChatConfig{MaxTokens: &limit, Vision: &vision, Thinking: &thinking}, nil)
+		if err != nil {
+			return err
+		}
+		if response == nil || response.Answer == nil || strings.TrimSpace(*response.Answer) == "" || strings.Contains(*response.Answer, "**ERROR**") {
+			return errEmptyProbe
+		}
+	case "embedding":
+		vectors, err := driver.Embed(&name, []string{"test"}, api, &modelModule.EmbeddingConfig{}, nil)
+		if err != nil {
+			return err
+		}
+		if len(vectors) != 1 || vectors[0].Index != 0 || len(vectors[0].Embedding) == 0 {
+			return errEmptyProbe
+		}
+		for _, v := range vectors[0].Embedding {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return errEmptyProbe
+			}
+		}
+	case "rerank":
+		response, err := driver.Rerank(&name, "test", []string{"test"}, api, &modelModule.RerankConfig{TopN: 1}, nil)
+		if err != nil {
+			return err
+		}
+		if response == nil || len(response.Data) != 1 || response.Data[0].Index != 0 || math.IsNaN(response.Data[0].RelevanceScore) || math.IsInf(response.Data[0].RelevanceScore, 0) {
+			return errEmptyProbe
+		}
+	case "tts":
+		tts, ok := driver.(modelModule.TTSDriver)
+		if !ok {
+			return modelModule.ErrUnsupportedCapability
+		}
+		input, options := "hello", &modelModule.TTSConfig{}
+		// The OpenAI and Groq drivers require an explicit voice; keep the
+		// provider defaults for all drivers that can choose one themselves.
+		switch driver.(type) {
+		case *modelModule.OpenAIModel:
+			options.Voice = "alloy"
+		case *modelModule.GroqModel:
+			options.Voice, options.Format = "troy", "wav"
+			if name == "canopylabs/orpheus-arabic-saudi" {
+				input, options.Voice = "مرحبا", "noura"
+			}
+		}
+		speech, err := tts.AudioSpeech(&name, input, api, options, nil)
+		if err != nil {
+			return err
+		}
+		if modelModule.ValidateTTSResponse(speech) != nil {
+			return errEmptyProbe
+		}
+	case "speech2text":
+		return verifyASRModel(driver, name, api)
+	case "ocr":
+		return verifyOCRModel(driver, name, api)
+	default:
+		return modelModule.ErrUnsupportedCapability
+	}
+	return nil
+}
+
+func verifyASRModel(driver modelModule.ModelDriver, name string, api *modelModule.APIConfig) error {
+	asr, ok := driver.(modelModule.ASRDriver)
+	if !ok {
+		return modelModule.ErrUnsupportedCapability
+	}
+	response, err := asr.TranscribeAudio(&name, generateTestWAV(), api, &modelModule.ASRConfig{Format: "wav"}, nil)
 	if err != nil {
-		return common.CodeDataError, err
+		return err
 	}
-	return probeProviderConnection(ctx, apiConfig, driver.CheckConnection)
+	// A silent recording may legitimately produce an empty string.
+	if modelModule.ValidateASRResponse(response) != nil || strings.Contains(*response.Text, "**ERROR**") {
+		return errEmptyProbe
+	}
+	return nil
+}
+
+func verifyOCRModel(driver modelModule.ModelDriver, name string, api *modelModule.APIConfig) error {
+	ocr, ok := driver.(modelModule.OCRDriver)
+	if !ok {
+		return modelModule.ErrUnsupportedCapability
+	}
+	response, err := ocr.OCRFile(&name, minimalPNG(), api, &modelModule.OCRConfig{}, nil)
+	if err != nil {
+		return err
+	}
+	if modelModule.ValidateOCRResponse(response) != nil || strings.Contains(*response.Text, "**ERROR**") {
+		return errEmptyProbe
+	}
+	return nil
+}
+
+// A one-pixel image needs no file or temporary object.
+func minimalPNG() []byte {
+	var out bytes.Buffer
+	_ = png.Encode(&out, image.NewGray(image.Rect(0, 0, 1, 1)))
+	return out.Bytes()
+}
+
+// generateTestWAV creates a minimal silent WAV (16-bit mono PCM, 0.5 second,
+// 16000 Hz sample rate) as a byte slice. Mirrors Python
+// sequence2txt_model.py's _generate_test_wav: pure stdlib, no dependencies.
+func generateTestWAV() []byte {
+	const (
+		sampleRate      = 16000
+		durationSeconds = 0.5
+		numChannels     = 1
+		bitsPerSample   = 16
+	)
+	numSamples := int(sampleRate * durationSeconds)
+	dataSize := numSamples * numChannels * (bitsPerSample / 8)
+
+	var buf []byte
+
+	// RIFF header
+	buf = append(buf, []byte("RIFF")...)
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(36+dataSize))
+	buf = append(buf, []byte("WAVE")...)
+
+	// fmt sub-chunk
+	buf = append(buf, []byte("fmt ")...)
+	buf = binary.LittleEndian.AppendUint32(buf, 16)                  // sub-chunk size
+	buf = binary.LittleEndian.AppendUint16(buf, 1)                   // PCM
+	buf = binary.LittleEndian.AppendUint16(buf, uint16(numChannels)) // mono
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(sampleRate))
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(sampleRate*numChannels*bitsPerSample/8)) // byte rate
+	buf = binary.LittleEndian.AppendUint16(buf, uint16(numChannels*bitsPerSample/8))            // block align
+	buf = binary.LittleEndian.AppendUint16(buf, uint16(bitsPerSample))
+
+	// data sub-chunk
+	buf = append(buf, []byte("data")...)
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(dataSize))
+	buf = append(buf, make([]byte, dataSize)...) // silence
+
+	return buf
 }
 
 var errDuplicateInstance = errors.New("instance name already exists")

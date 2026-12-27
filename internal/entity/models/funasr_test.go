@@ -157,3 +157,29 @@ func TestFunASRDeploymentCredentialsAndPayload(t *testing.T) {
 		t.Fatal("invalid inputs reached provider or arguments mutated", calls.Load())
 	}
 }
+
+func TestFunASRUploadContentType(t *testing.T) {
+	name := "deployed"
+	for _, item := range []struct{ format, body, want string }{
+		{"wav", "RIFF0123WAVEdata", "audio/wav"},
+		{"mp3", "mp3fixture", "application/octet-stream"},
+		{"wav", "other", "application/octet-stream"},
+	} {
+		server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			f, h, err := r.FormFile("file")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer f.Close()
+			if h.Filename != "audio."+item.format || h.Header.Get("Content-Type") != item.want {
+				t.Error("wrong file type", h.Filename, h.Header.Get("Content-Type"))
+			}
+			fmt.Fprint(w, `{"text":"ok"}`)
+		}))
+		model := NewFunASRModel(map[string]string{"default": server.URL + "/v1"}, URLSuffix{ASR: "audio/transcriptions"})
+		if _, err := model.TranscribeAudio(&name, []byte(item.body), nil, &ASRConfig{Format: item.format}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

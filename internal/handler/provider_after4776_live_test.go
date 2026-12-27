@@ -424,7 +424,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 					if _, err := svc.ListSupportedModels(t.Context(), "FuturMix", instance, "after4776-g-owner"); err == nil || !strings.Contains(err.Error(), "unsupported") {
 						t.Fatal("dynamic discovery must be explicit unsupported", err)
 					}
-					if _, err := svc.CheckProviderConnection("FuturMix", instance, "after4776-g-owner"); err == nil || !strings.Contains(err.Error(), "unsupported") {
+					if _, _, err := svc.CheckInstanceConnection(t.Context(), "FuturMix", instance, "after4776-g-owner", "", service.CheckConnectionRequest{ConnectionOnly: true}); err == nil || !strings.Contains(err.Error(), "unsupported") {
 						t.Fatal("connection check must be explicit unsupported", err)
 					}
 					if count != calls.Load() {

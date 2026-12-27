@@ -562,6 +562,10 @@ func (c *MultiRAGClient) providerRequest(cmd *Command, method, suffix string, in
 		return nil, fmt.Errorf("user authentication required")
 	}
 	if method != http.MethodGet || suffix == "/connection" {
+		if auth == "api" && suffix == "/connection" {
+			// CHECK validates credentials. It never spends tokens or updates model verification.
+			suffix += "?connection_only=true"
+		}
 		resp, err := c.HTTPClient.RequestBounded(method, path+suffix, auth, nil, payload, 64*1024)
 		if err != nil {
 			return nil, fmt.Errorf("provider request failed")

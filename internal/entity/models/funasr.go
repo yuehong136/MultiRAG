@@ -54,5 +54,9 @@ func (f *FunASRModel) TranscribeAudio(name *string, audio []byte, api *APIConfig
 		return nil, fmt.Errorf("FunASR model required")
 	}
 	model := strings.TrimSpace(*name)
-	return multipartASR(f.httpClient, f.BaseURL, f.URLSuffix.ASR, &model, audio, api, config, mediaHTTPOptions{optionalAPIKey: true})
+	options := mediaHTTPOptions{optionalAPIKey: true}
+	if (config == nil || config.Format == "" || config.Format == "wav") && len(audio) >= 12 && string(audio[:4]) == "RIFF" && string(audio[8:12]) == "WAVE" {
+		options.fileContentType = "audio/wav"
+	}
+	return multipartASR(f.httpClient, f.BaseURL, f.URLSuffix.ASR, &model, audio, api, config, options)
 }

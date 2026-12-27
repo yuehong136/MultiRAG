@@ -180,13 +180,23 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 	slowCancelled := make(chan struct{}, 1)
 	provider := start("127.0.0.1:18932", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		chat := r.Method == http.MethodPost && r.URL.Path == "/v1/chat/completions"
+		if chat {
+			var request struct {
+				Model    string
+				Messages []modelModule.Message
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Model == "" || len(request.Messages) != 1 {
+				t.Error("invalid model verification request")
+			}
+		}
 		if r.Header.Get("Authorization") == "Bearer secret-slow" {
 			slowStarted <- struct{}{}
 			<-r.Context().Done()
 			slowCancelled <- struct{}{}
 			return
 		}
-		if r.URL.Path != "/v1/models" {
+		if !chat && (r.URL.Path != "/v1/models" || r.Method != http.MethodGet) {
 			t.Error("wrong provider endpoint")
 			w.WriteHeader(404)
 			return
@@ -198,6 +208,10 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 		}
 		if auth := r.Header.Get("Authorization"); auth != "Bearer secret-key" && auth != "" {
 			t.Error("wrong key")
+		}
+		if chat {
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+			return
 		}
 		fmt.Fprint(w, `{"data":[{"id":"controlled-model"}]}`)
 	}))

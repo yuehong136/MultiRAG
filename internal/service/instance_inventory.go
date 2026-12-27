@@ -26,13 +26,16 @@ type InstanceModelInfo struct {
 }
 
 type InstanceChange struct {
-	Name    *string             `json:"instance_name"`
-	Key     *string             `json:"api_key"`
-	BaseURL *string             `json:"base_url"`
-	Region  *string             `json:"region"`
-	Models  []InstanceModelInfo `json:"model_info"`
-	Clear   bool                `json:"clear_api_key"`
-	Verify  *bool               `json:"verify"`
+	Name         *string                    `json:"instance_name"`
+	Key          *string                    `json:"api_key"`
+	BaseURL      *string                    `json:"base_url"`
+	Region       *string                    `json:"region"`
+	Models       []InstanceModelInfo        `json:"model_info"`
+	ModelIDs     []string                   `json:"model_ids"`
+	CustomModel  *CheckConnectionModelInfo  `json:"custom_model"`
+	CustomModels []CheckConnectionModelInfo `json:"custom_models"`
+	Clear        bool                       `json:"clear_api_key"`
+	Verify       *bool                      `json:"verify"`
 }
 
 func (change *InstanceChange) validate(create bool) error {
@@ -171,11 +174,25 @@ func (m *ModelProviderService) catalogInventory(providerName, region string) ([]
 
 func (m *ModelProviderService) SaveInstance(ctx context.Context, userID, providerName, selector string, change InstanceChange) (map[string]any, common.ErrorCode, error) {
 	create := selector == ""
+	if change.ModelIDs != nil || change.CustomModel != nil || change.CustomModels != nil {
+		if !create || change.Models != nil {
+			return nil, common.CodeBadRequest, errInvalidModelChange
+		}
+		candidate := CheckConnectionRequest{ModelIDs: change.ModelIDs, CustomModel: change.CustomModel, CustomModels: change.CustomModels}
+		if change.Region != nil {
+			candidate.Region = *change.Region
+		}
+		selected, err := m.selectedModels(providerName, candidate)
+		if err != nil {
+			return nil, common.CodeBadRequest, errInvalidModelChange
+		}
+		change.Models = selected
+	}
 	if err := change.validate(create); err != nil {
 		return nil, common.CodeBadRequest, err
 	}
 	var snapshot *entity.TenantModelInstance
-	verified := "unknown"
+	verified := make(map[string]string)
 	// Do not hold SQL locks across a network probe. Recheck the credential and
 	// instance under the owner lock before accepting the receipt.
 	if len(change.Models) > 0 && (change.Verify == nil || *change.Verify) {
@@ -206,10 +223,21 @@ func (m *ModelProviderService) SaveInstance(ctx context.Context, userID, provide
 		if err != nil {
 			return nil, common.CodeBadRequest, err
 		}
-		if code, err := m.CheckConnection(ctx, provider.ProviderName, userID, CheckConnectionRequest{APIKey: &row.APIKey, Region: endpoint.Region, BaseURL: endpoint.BaseURL}); err != nil {
+		report, code, err := m.CheckConnection(ctx, provider.ProviderName, userID, CheckConnectionRequest{
+			APIKey: &row.APIKey, Region: endpoint.Region, BaseURL: endpoint.BaseURL, ModelInfo: change.Models,
+		})
+		if err != nil {
 			return nil, code, err
 		}
-		verified = "success"
+		for _, result := range report.Results {
+			if !result.Attempted {
+				continue
+			}
+			verified[result.ModelName] = "fail"
+			if result.Verified {
+				verified[result.ModelName] = "success"
+			}
+		}
 	}
 	var result map[string]any
 	code, err := m.mutateOwnedModelResourcesWithContext(ctx, providerName, userID, func(tx *gorm.DB, provider *entity.TenantModelProvider) error {
@@ -355,7 +383,7 @@ func protectDefaultModels(tx *gorm.DB, tenantID string, models []entity.TenantMo
 	return nil
 }
 
-func replaceInstanceModels(tx *gorm.DB, provider *entity.TenantModelProvider, row *entity.TenantModelInstance, entries []InstanceModelInfo, verified string, changed bool) error {
+func replaceInstanceModels(tx *gorm.DB, provider *entity.TenantModelProvider, row *entity.TenantModelInstance, entries []InstanceModelInfo, verified map[string]string, changed bool) error {
 	var rows []entity.TenantModel
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("provider_id = ? AND instance_id = ?", provider.ID, row.ID).Find(&rows).Error; err != nil {
 		return err
@@ -403,7 +431,13 @@ func replaceInstanceModels(tx *gorm.DB, provider *entity.TenantModelProvider, ro
 				}
 			}
 		}
-		extra.MaxTokens, extra.ModelTypes, extra.Verify = *entry.MaxTokens, entry.Types, verified
+		if changed || mask != model.ModelType || extra.Verify == "" {
+			extra.Verify = "unknown"
+		}
+		if status, attempted := verified[entry.Name]; attempted {
+			extra.Verify = status
+		}
+		extra.MaxTokens, extra.ModelTypes = *entry.MaxTokens, entry.Types
 		if entry.Extra.Thinking != nil {
 			extra.Thinking = entry.Extra.Thinking
 		}
@@ -413,6 +447,18 @@ func replaceInstanceModels(tx *gorm.DB, provider *entity.TenantModelProvider, ro
 		raw, err := json.Marshal(extra)
 		if err != nil {
 			return err
+		}
+		if ok && model.Extra != "" {
+			// Updates must not discard provider-specific registration metadata.
+			var oldFields, newFields map[string]json.RawMessage
+			if json.Unmarshal([]byte(model.Extra), &oldFields) != nil || oldFields == nil || json.Unmarshal(raw, &newFields) != nil {
+				return errInvalidModelChange
+			}
+			maps.Copy(oldFields, newFields)
+			raw, err = json.Marshal(oldFields)
+			if err != nil {
+				return err
+			}
 		}
 		model.ModelType, model.Extra = mask, string(raw)
 		if ok {

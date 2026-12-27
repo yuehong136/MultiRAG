@@ -80,7 +80,7 @@ func TestOllamaInstanceLiveHTTPAndSQL(t *testing.T) {
 		if names, err := svc.ListSupportedModels(t.Context(), "ollama", instance, "ollama-owner"); err != nil || (len(names) != 1 || names[0]["name"] != "qwen3") {
 			t.Fatal(names, err)
 		}
-		if _, err := svc.CheckProviderConnection("ollama", instance, "ollama-owner"); err != nil {
+		if _, _, err := svc.CheckInstanceConnection(t.Context(), "ollama", instance, "ollama-owner", "", service.CheckConnectionRequest{ConnectionOnly: true}); err != nil {
 			t.Fatal(err)
 		}
 		response, code, err := svc.ChatToModelWithMessages("ollama", instance, "qwen3", "ollama-owner", []models.Message{{Role: "user", Content: "question"}}, nil, nil, nil)
