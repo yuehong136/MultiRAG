@@ -200,7 +200,7 @@ class Tokenizer(ProcessBase):
                 chunk["text"] = chunk["content_with_weight"]
         parts = sum(["full_text" in self._param.search_method, "embedding" in self._param.search_method])
         if "full_text" in self._param.search_method:
-            tokenizer = rag_tokenizer.for_language(getattr(self._canvas, "_language", None) or kwargs.get("lang"))
+            tokenizer = rag_tokenizer.for_language(getattr(self._canvas, "_language", None) or from_upstream.lang)
             self.callback(random.randint(1, 5) / 100.0, "Start to tokenize.")
             for i, ck in enumerate(chunks):
                 ck["chunk_order_int"] = i

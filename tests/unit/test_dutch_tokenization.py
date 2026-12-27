@@ -64,3 +64,24 @@ async def test_tokenizer_uses_language_for_all_index_terms(monkeypatch: pytest.M
         assert summary[key] == dutch
     assert body["content_ltks"] == dutch
     assert old["content_ltks"] == "old" and old["content_sm_ltks"] == "kept"
+
+
+@pytest.mark.parametrize(("language", "provided", "effective"), [(None, "nl", "nl"), ("Dutch", "English", "Dutch"), ("English", "nl", "English")])
+async def test_tokenizer_upstream_language_only_fills_missing_graph_language(monkeypatch: pytest.MonkeyPatch, language: str | None, provided: str, effective: str) -> None:
+    from core.flow.pipeline import Pipeline
+    from core.flow.tokenizer.tokenizer import Tokenizer, TokenizerParam
+
+    monkeypatch.setattr(settings, "DOC_ENGINE_INFINITY", False)
+    graph = Pipeline({"components": {}}, tenant_id="owner", language=language)
+    graph.callback = lambda *args, **kwargs: None
+    text = "fietsen huizen"
+    params = TokenizerParam()
+    params.search_method = ["full_text"]
+    try:
+        result = await Tokenizer(graph, "Tokenizer", params).invoke(output_format="chunks", lang=provided, chunks=[{"text": text}])
+        assert not result.get("_ERROR"), result
+        assert result["chunks"][0]["content_ltks"] == rag_tokenizer.for_language(effective).tokenize(text)
+        result = await Tokenizer(graph, "Tokenizer", params).invoke(output_format="chunks", lang=["nl"], chunks=[{"text": text}])
+        assert "lang" in result["_ERROR"] and result["chunks"] == [{"text": text}]
+    finally:
+        graph._thread_pool.shutdown(wait=True)

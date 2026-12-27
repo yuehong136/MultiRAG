@@ -22,6 +22,7 @@ class TokenizerFromUpstream(BaseModel):
     elapsed_time: float | None = Field(default=None, alias="_elapsed_time")
 
     name: str = ""
+    lang: str | None = None
     file: dict | None = Field(default=None)
 
     output_format: Literal["json", "markdown", "text", "html", "chunks"] | None = Field(default=None)
