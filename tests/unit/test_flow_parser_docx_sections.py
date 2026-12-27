@@ -97,3 +97,27 @@ async def test_numbered_list_and_text_box_preserve_reading_order(monkeypatch: py
     result, stored = await parse_docx(monkeypatch, stream.getvalue(), output_format="json")
     assert [item["text"] for item in result["json"]] == ["Before", "First item", "Second item", "Third item", "Before box", "Line 1\nLine 2", "After box", "End"]
     assert stored == {}
+
+
+@pytest.mark.parametrize("fmt", ["json", "markdown"])
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_docx_toc_keeps_matching_body_heading_and_following_table(monkeypatch: pytest.MonkeyPatch, fmt: str, enabled: bool) -> None:
+    doc = Document()
+    doc.add_heading("Table of Contents", level=1)
+    doc.add_paragraph("Chapter One .... 1")
+    doc.add_paragraph("Chapter Two .... 2")
+    doc.add_heading("Chapter One", level=2)
+    doc.add_table(rows=1, cols=1).cell(0, 0).text = "Table cell"
+    doc.add_paragraph("Body")
+    stream = BytesIO()
+    doc.save(stream)
+    result, _ = await parse_docx(monkeypatch, stream.getvalue(), output_format=fmt, remove_toc=enabled)
+    text = result["markdown"] if fmt == "markdown" else "\n".join(item["text"] for item in result["json"])
+    # Table captions carry the original outline. Count only document headings and paragraphs.
+    paragraphs = text if fmt == "markdown" else "\n".join(item["text"] for item in result["json"] if item["layout_type"] != "table")
+    assert ("Table of Contents" not in paragraphs) is enabled
+    assert ("Chapter Two" not in text) is enabled
+    assert paragraphs.count("Chapter One") == (1 if enabled else 2)
+    assert text.index("Chapter One") < text.index("Table cell") < text.index("Body")
+    if fmt == "json" and enabled:
+        assert result["json"][0]["ck_type"] == "heading"
