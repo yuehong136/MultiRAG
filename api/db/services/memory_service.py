@@ -6,9 +6,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from api.constants import MEMORY_NAME_LIMIT
-from api.db.db_models import Memory, Tenant, TenantModel, TenantModelInstance, TenantModelProvider, User, UserTenant
+from api.db.db_models import Memory, Tenant, User, UserTenant
 from api.db.memory_revision_models import ManagedMemoryState
-from api.db.model_contract import MODEL_TYPE_BITS, parse_model_id
 from api.db.services import duplicate_name
 from api.db.services.common_service import CommonService
 from api.utils.memory_utils import calculate_memory_type
@@ -151,34 +150,6 @@ class MemoryService(CommonService):
             .where(cls.model.id == memory_id)
         )
         return db.execute(stmt).one_or_none()
-
-    @staticmethod
-    def populate_model_labels(db: Session, user_id: str, rows: list[dict[str, Any]]) -> None:
-        """Resolve only the viewer's registrations, without changing the saved reference or the retrieval key."""
-        fields = {"llm_id": MODEL_TYPE_BITS["chat"], "embd_id": MODEL_TYPE_BITS["embedding"]}
-        owned = [row for row in rows if row["tenant_id"] == user_id]
-        ids = {model_id for row in owned for field in fields if (model_id := parse_model_id(row[f"tenant_{field}"]))}
-        if not ids:
-            return
-        query = (
-            select(TenantModel.id, TenantModel.model_type, TenantModel.model_name, TenantModelInstance.instance_name, TenantModelProvider.provider_name)
-            .select_from(TenantModel)
-            .join(TenantModelInstance, (TenantModelInstance.id == TenantModel.instance_id) & (TenantModelInstance.provider_id == TenantModel.provider_id))
-            .join(TenantModelProvider, TenantModelProvider.id == TenantModel.provider_id)
-            .where(
-                TenantModel.id.in_(ids),
-                TenantModelProvider.tenant_id == user_id,
-                TenantModel.status == "active",
-                TenantModelInstance.status == "active",
-                TenantModelProvider.status == "active",
-            )
-        )
-        labels = {key: (mask, f"{model}@{instance}@{provider}") for key, mask, model, instance, provider in db.execute(query) if model and instance and provider}
-        for row in owned:
-            for field, mask in fields.items():
-                label = labels.get(row[f"tenant_{field}"])
-                if label and label[0] & mask:
-                    row[field] = label[1]
 
     @classmethod
     def get_by_filter(cls, db: Session, filter_dict: dict, keywords: str = "", page: int = 1, page_size: int = 50, *, user_id: str) -> tuple[list[dict], int]:
