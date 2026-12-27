@@ -290,6 +290,8 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 					switch {
 					case provider.name == "Replicate" && strings.HasPrefix(path, "v1/predictions/"):
 						fmt.Fprintf(w, `{"id":"pred-%s","status":"succeeded","output":%q}`, instance, answer)
+					case provider.name == "MinerU" && path == definition.URLSuffix.DocumentParse:
+						w.WriteHeader(http.StatusNotFound)
 					case provider.parse != "" && strings.HasPrefix(path, definition.URLSuffix.DocumentParse+"/"):
 						fmt.Fprintf(w, `{"code":0,"data":{"task_id":"job-%s","state":%q,"full_zip_url":%q}}`, instance, state.Load().(string), documents.URL+"/result.zip")
 					case provider.name == "Replicate":
@@ -539,7 +541,14 @@ func TestAfterD7ProvidersHTTPCLIAndSQL(t *testing.T) {
 						t.Fatal("task denial/unsupported list reached provider")
 					}
 					if provider.name == "MinerU" {
-						runCLI("afterd7-a-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, provider.name), false, "")
+						runCLI("afterd7-a-owner", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, provider.name), true, "")
+						if providerCalls.Load() != n+1 {
+							t.Fatal("expected one bodyless MinerU GET")
+						}
+						runCLI("afterd7-a-other", fmt.Sprintf(`CHECK INSTANCE %q FROM %q;`, instance, provider.name), false, "")
+						if providerCalls.Load() != n+1 {
+							t.Fatal("denied MinerU check reached provider")
+						}
 					}
 				}
 				if provider.tts != "" {
