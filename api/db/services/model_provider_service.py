@@ -798,16 +798,19 @@ async def _replace_model_inventory(
 def _instance_credential(provider: str, instance: TenantModelInstance, patch: InstancePatch) -> str:
     if provider == "Mistral OCR" and patch.api_key:
         return _rotate_mistral_ocr_key(instance, patch)
-    if provider != "Mistral" or patch.clear_api_key:
+    if provider not in {"Mistral", "StepFun"} or patch.clear_api_key:
         return patch.api_key or instance.api_key
-
-    from core.llm.mistral_auth import mistral_credentials
 
     same_endpoint = (patch.base_url is None or patch.base_url.rstrip("/") == (instance.base_url or "").rstrip("/")) and patch.region in (None, instance.region)
     if not patch.api_key:
         if instance.api_key and not same_endpoint:
-            raise ValueError("Enter a new Mistral API key for a different endpoint")
+            raise ValueError(f"Enter a new {provider} API key for a different endpoint")
         return instance.api_key
+    if provider == "StepFun":
+        return patch.api_key
+
+    from core.llm.mistral_auth import mistral_credentials
+
     token, voice = mistral_credentials(patch.api_key)
     if not voice and same_endpoint and instance.api_key:
         try:

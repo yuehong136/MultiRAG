@@ -26,6 +26,9 @@ func openRouterChatBody(name string, messages []Message, config *ChatConfig, str
 	if err != nil {
 		return nil, err
 	}
+	if stream {
+		body["stream_options"] = map[string]bool{"include_usage": true}
+	}
 	delete(body, "reasoning_effort")
 	history := make([]map[string]any, len(messages))
 	for i, message := range messages {
@@ -108,7 +111,7 @@ func openRouterEmbeddingCredentials(raw string) (string, []string, error) {
 func (o *OpenRouterModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	api = api.withContext(ctx)
 
-	(*TokenUsage)(nil).report(modelUsage)
+	startUsage(modelUsage, "embedding")
 	if len(texts) == 0 {
 		return []EmbeddingData{}, nil
 	}
@@ -146,7 +149,7 @@ func (o *OpenRouterModel) Embed(ctx context.Context, name *string, texts []strin
 func (o *OpenRouterModel) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	api = api.withContext(ctx)
 
-	return rerankHTTP(o.httpClient, o.BaseURL, o.URLSuffix.Rerank, name, query, texts, api, rerankConfig, map[string]any{"return_documents": nil})
+	return rerankHTTP(o.httpClient, o.BaseURL, o.URLSuffix.Rerank, name, query, texts, api, rerankConfig, map[string]any{"return_documents": nil}, rerankHTTPOptions{usage: modelUsage})
 }
 
 func (o *OpenRouterModel) Balance(ctx context.Context, api *APIConfig) (map[string]interface{}, error) {

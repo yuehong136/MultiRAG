@@ -138,6 +138,9 @@ func (m *ModelProviderService) CheckConnection(ctx context.Context, providerName
 	if strings.EqualFold(provider.Class, "local") && strings.TrimSpace(req.BaseURL) == "" {
 		return nil, common.CodeArgumentError, errors.New("Local provider requires base_url.")
 	}
+	if provider.Name == "StepFun" && !validRegionalEndpoint(provider, &providerInstanceExtra{Region: region, BaseURL: strings.TrimSpace(req.BaseURL)}) {
+		return nil, common.CodeArgumentError, errors.New("StepFun endpoint conflicts with region.")
+	}
 	extra, err := EncodeProviderInstanceExtra(region, req.BaseURL)
 	if err != nil {
 		return nil, common.CodeArgumentError, errors.New("Invalid provider endpoint.")

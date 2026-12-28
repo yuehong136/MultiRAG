@@ -192,6 +192,14 @@ func (change InstanceChange) apply(row *entity.TenantModelInstance, provider str
 		if err != nil {
 			return errInvalidModelChange
 		}
+		// Editing a StepFun destination requires a credential for that location,
+		// even when the request skips verification or changes no model rows.
+		if provider == "StepFun" && !create && row.APIKey != "" && (change.Key == nil || *change.Key == "") {
+			moved := change.Region != nil && normalizeModelRegion(*change.Region) != extra.Region
+			if moved || (change.BaseURL != nil && strings.TrimRight(strings.TrimSpace(*change.BaseURL), "/") != strings.TrimRight(extra.BaseURL, "/")) {
+				return errInvalidModelChange
+			}
+		}
 		if change.Region != nil {
 			extra.Region = *change.Region
 		}
@@ -361,9 +369,9 @@ func (m *ModelProviderService) SaveInstance(ctx context.Context, userID, provide
 		if err := change.apply(&row, provider.ProviderName, create); err != nil {
 			return err
 		}
-		if provider.ProviderName == "Tencent Hunyuan" && (create || change.Region != nil || change.BaseURL != nil) {
+		if (provider.ProviderName == "Tencent Hunyuan" || provider.ProviderName == "StepFun") && (create || change.Region != nil || change.BaseURL != nil) {
 			extra, err := decodeProviderInstanceExtra(row.Extra)
-			if err != nil || !validHunyuanEndpoint(m.providerManager.FindProvider(provider.ProviderName), extra) {
+			if err != nil || !validRegionalEndpoint(m.providerManager.FindProvider(provider.ProviderName), extra) {
 				return errInvalidModelChange
 			}
 		}

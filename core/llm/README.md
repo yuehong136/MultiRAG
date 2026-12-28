@@ -36,6 +36,7 @@
 - 一个厂商的对话模型全部早于 2026 时，保留上游当前仍列出的那些（TokenPony、Replicate、GiteeAI、DeepInfra）；
   Azure-OpenAI 上游不再内置候选，本地同样清空，由部署名登记。
 - XunFei Spark 的历史别名继续走 v1。官方默认连接的 `spark-x` 普通聊天用 v2，工具回合用 [X2](https://www.xfyun.cn/doc/spark/X1http.html)。明确指定的 v2 和自建端点保持原地址。
+- StepFun 在中国区使用 `china`（`https://api.stepfun.com/v1`），在国际区使用 `default`（`https://api.stepfun.ai/v1`）。Python 历史连接未指定区域时继续访问中国区。私有地址优先，切换区域或更改连接地址需要重新输入目标站点的密钥。
 - Tencent Hunyuan 按连接所选区域访问，现有 31 个聊天模型支持登记工具能力，4 个嵌入模型保持原接口。
 - OrcaRouter 和 TokenHub 使用各自的 OpenAI 兼容聊天接口。TokenHub 的默认地址是 `https://aitok.cc/v1`，与腾讯混元隔离。这里只登记聊天模型。
 - 工具开关以连接下模型的保存值为准。能力标记用于选择模型，实际可用性仍取决于该账号、模型版本和服务端点。Cohere V2 工具流按[官方事件顺序](https://docs.cohere.com/v2/docs/tool-use-streaming)处理，显式地址使用包含 `/v2/chat` 的完整端点。
