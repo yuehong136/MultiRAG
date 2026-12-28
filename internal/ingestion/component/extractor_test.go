@@ -19,6 +19,7 @@ package component
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -773,4 +774,81 @@ func TestExtractorRetryPolicy(t *testing.T) {
 			t.Fatal(err, time.Since(start), inv.Calls())
 		}
 	})
+}
+
+func TestExtractorScopedMetadata(t *testing.T) {
+	stub := withStubChatInvoker(t, stubResponse{Content: "<think>private</think>\n```json\n{\"owner\":[\"A，B\"],\"amount\":0,\"approved\":false,\"other\":\"unexpected\",\"file_name\":\"invented\"}\n```"})
+	fields := []any{map[string]any{"key": "owner", "enum": []any{"A", "B"}}, map[string]any{"key": "amount", "type": "number"}, map[string]any{"key": "approved", "type": "boolean"}}
+	c, err := NewExtractorComponent(map[string]any{"enable_metadata": true, "metadata": fields})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := map[string]any{"existing": "from parser"}
+	source := []map[string]any{{"text": "row one", "metadata": old}, {"text": "row one"}, {"text": " "}}
+	out, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stub.Calls() != 1 || !strings.Contains(stub.lastReq.Messages[0].Content, "enum") {
+		t.Fatal("metadata model call missing, duplicated, or missing schema")
+	}
+	rows := out["chunks"].([]map[string]any)
+	for _, row := range rows[:2] {
+		m, ok := row["metadata"].(map[string]any)
+		if !ok || fmt.Sprint(m["owner"]) != "[A B]" || m["amount"] != float64(0) || m["approved"] != false || m["other"] != nil || m["file_name"] != nil {
+			t.Fatalf("invalid extracted metadata: %#v", row)
+		}
+	}
+	a, b := rows[0]["metadata"].(map[string]any), rows[1]["metadata"].(map[string]any)
+	a["change"] = true
+	if a["existing"] != "from parser" || b["existing"] != nil || b["change"] != nil || len(old) != 1 || rows[2]["metadata"] != nil {
+		t.Fatal("metadata crossed chunk or input boundaries")
+	}
+}
+
+func TestExtractorMetadataRejectsInvalidAndSkipsUnused(t *testing.T) {
+	stub := withStubChatInvoker(t)
+	for _, bad := range []map[string]any{
+		{"enable_metadata": -1}, {"enable_metadata": "off"}, {"enable_metadata": 1, "metadata": []any{map[string]any{"type": "string"}}},
+	} {
+		if _, err := NewExtractorComponent(bad); err == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+	for _, params := range []map[string]any{
+		{"enable_metadata": 1}, {"enable_metadata": false, "metadata": []any{map[string]any{"key": "a"}}},
+	} {
+		c, err := NewExtractorComponent(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": []map[string]any{{"text": "one"}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if stub.Calls() != 0 {
+		t.Fatal("unused model call")
+	}
+	schema := []byte("private schema")
+	key := metadataCacheKey("tenant", "model", schema, "secret")
+	if strings.Contains(key, "secret") || strings.Contains(key, "tenant") || key == metadataCacheKey("x", "model", schema, "secret") || key == metadataCacheKey("tenant", "other", schema, "secret") || key == metadataCacheKey("tenant", "model", nil, "secret") || key == metadataCacheKey("tenant", "model", schema, "other") {
+		t.Fatal("unscoped key")
+	}
+}
+
+func TestExtractorMetadataFailureAndMalformedOutput(t *testing.T) {
+	c, err := NewExtractorComponent(map[string]any{"enable_metadata": 1, "metadata": []any{map[string]any{"key": "a"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := map[string]any{"chunks": []map[string]any{{"text": "original"}}}
+	stub := withStubChatInvoker(t, stubResponse{Content: "invalid JSON"}, stubResponse{Err: errors.New("HTTP 400: private model detail")})
+	out, err := c.Invoke(t.Context(), nil, input)
+	if err != nil || out["chunks"].([]map[string]any)[0]["metadata"] != nil {
+		t.Fatalf("unexpected result: %v %v", out, err)
+	}
+	out, err = c.Invoke(t.Context(), nil, input)
+	if err == nil || strings.Contains(err.Error(), "private") || out != nil || stub.Calls() != 2 {
+		t.Fatalf("provider error: %v %v", out, err)
+	}
 }

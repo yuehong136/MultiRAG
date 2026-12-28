@@ -1272,6 +1272,16 @@ func TestKnowledgeCompiler_GroupIDsWithoutResolverFailsLoud(t *testing.T) {
 func TestCompilerScopedGroups(t *testing.T) {
 	db := &gorm.DB{}
 	scope := common.Scope{TenantID: "tenant", DatasetID: "kb", DocID: "doc", LLMID: "default", EmbeddingModel: "embed"}
+	recorded := map[string]bool{}
+	scope.Record = func(row map[string]any) error {
+		id, ok := row["id"].(string)
+		if !ok || id == "" || recorded[id] || row["compile_kwd"] == nil || row["doc_id"] != "doc" {
+			t.Fatal("recorded untrusted or duplicate row")
+		}
+		recorded[id] = true
+		row["id"] = "edited"
+		return nil
+	}
 	ctx := common.WithScope(t.Context(), scope)
 	var calls []string
 	common.SetGroupResolver(func(ctx context.Context, tx *gorm.DB, tenant string, groupIDs []string) ([]common.Template, error) {
@@ -1336,7 +1346,7 @@ func TestCompilerScopedGroups(t *testing.T) {
 		row := doc.ToMap()
 		id, _ := row["id"].(string)
 		templates := metaStringSlice(row, "compilation_template_ids")
-		if id == "" || ids[id] != "" || len(templates) != 1 || row["scope_kwd"] != "doc" || row["doc_id"] != "doc" || row["tenant_id"] != "tenant" || row["content_with_weight"] == "" {
+		if !recorded[id] || id == "" || ids[id] != "" || len(templates) != 1 || row["scope_kwd"] != "doc" || row["doc_id"] != "doc" || row["tenant_id"] != "tenant" || row["content_with_weight"] == "" {
 			t.Fatalf("invalid persisted identity: %v", row)
 		}
 		ids[id] = templates[0]
@@ -1356,6 +1366,14 @@ func TestCompilerScopedGroups(t *testing.T) {
 			}
 			found["edge"] = true
 		}
+	}
+	if len(recorded) != len(ids) {
+		t.Fatal("missing or unexpected records")
+	}
+	denied := errors.New("rejected product")
+	scope.Record = func(map[string]any) error { return denied }
+	if result, err := c.Invoke(common.WithScope(t.Context(), scope), db, inputs); result != nil || err != denied {
+		t.Fatal("invalid product not rejected", err)
 	}
 	if !found["entity"] || !found["edge"] || !found["a"] || !found["b"] || !found["c"] || found["wiki"] {
 		t.Fatal(found)

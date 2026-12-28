@@ -188,6 +188,16 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 		}
 		compiled = append(compiled, docs...)
 	}
+	if scope.Record != nil {
+		for _, doc := range compiled {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if err := scope.Record(doc.ToMap()); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return mergeChunks(inputs, compiled), nil
 }
 

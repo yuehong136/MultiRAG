@@ -16,6 +16,8 @@
 
 package schema
 
+import "multirag/internal/common"
+
 // TagLabel is an example from the dataset's tag definition file.
 type TagLabel struct {
 	Content string   `json:"content"`
@@ -89,17 +91,22 @@ type ExtractorParam struct {
 	SystemPrompt string `json:"system_prompt,omitempty"`
 
 	// Prompt is the user-side template passed to the LLM.
-	Prompt        string `json:"prompt,omitempty"`
-	AutoKeywords  int    `json:"auto_keywords,omitempty"`
-	AutoQuestions int    `json:"auto_questions,omitempty"`
-	AutoTags      int    `json:"auto_tags"`
-	TagFileID     string `json:"tag_file_id,omitempty"`
+	Prompt         string                    `json:"prompt,omitempty"`
+	AutoKeywords   int                       `json:"auto_keywords,omitempty"`
+	AutoQuestions  int                       `json:"auto_questions,omitempty"`
+	AutoTags       int                       `json:"auto_tags"`
+	EnableMetadata int                       `json:"enable_metadata,omitempty"`
+	Metadata       []common.MetadataFieldDef `json:"metadata,omitempty"`
+	TagFileID      string                    `json:"tag_file_id,omitempty"`
 }
 
 // With no destination and all counts at zero, chunks pass through unchanged.
 func (ExtractorParam) Defaults() ExtractorParam { return ExtractorParam{} }
 
 func (p *ExtractorParam) Validate() error {
+	if p.EnableMetadata < 0 {
+		return errInvalidValue{Field: "enable_metadata", Value: "negative count"}
+	}
 	if p.AutoTags < 0 {
 		return errInvalidValue{Field: "auto_tags", Value: "negative count"}
 	}

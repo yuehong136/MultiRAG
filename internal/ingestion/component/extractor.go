@@ -74,6 +74,26 @@ func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
 			}
 		}
 	}
+	if flag, ok := params["enable_metadata"]; ok {
+		if b, ok := flag.(bool); ok {
+			if b {
+				p.EnableMetadata = 1
+			}
+		} else if raw, err := json.Marshal(flag); err != nil || flag == nil || json.Unmarshal(raw, &p.EnableMetadata) != nil {
+			return nil, errors.New("extractor: enable_metadata must be boolean or nonnegative integer")
+		}
+	}
+	if fields, ok := params["metadata"]; ok && p.EnableMetadata > 0 {
+		raw, err := json.Marshal(fields)
+		if err != nil || fields == nil || json.Unmarshal(raw, &p.Metadata) != nil {
+			return nil, errors.New("extractor: metadata must be a field list")
+		}
+		for _, field := range p.Metadata {
+			if strings.TrimSpace(field.Key) == "" {
+				return nil, errors.New("extractor: metadata field key is required")
+			}
+		}
+	}
 	if params != nil {
 		if raw, exists := params["tag_file_id"]; exists {
 			id, ok := raw.(string)
@@ -319,6 +339,7 @@ func toExtractorEinoMessages(msgs []eschema.Message) []*eschema.Message {
 // the function reads as straight-line code.
 type extractorInputs struct {
 	lang         string
+	tenantID     string
 	fieldName    string
 	llmID        string
 	systemPrompt string
@@ -462,14 +483,11 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		if err := c.runAutoTags(timeoutCtx, db, in); err != nil {
 			return err
 		}
+		if err := c.enrichChunks(timeoutCtx, db, &in); err != nil {
+			return err
+		}
 		for i, chunk := range in.chunks {
-			if chunk == nil {
-				return fmt.Errorf("chunk %d is empty", i)
-			}
 			text := getChunkText(chunk)
-			if err := c.enrich(timeoutCtx, db, in, chunk, text); err != nil {
-				return fmt.Errorf("chunk %d: %w", i, err)
-			}
 			if in.fieldName != "" {
 				in.current = chunk
 				answer, err := c.call(timeoutCtx, db, in, text)
@@ -507,6 +525,7 @@ func (in *extractorInputs) bind(ctx context.Context, db *gorm.DB) error {
 	if err != nil {
 		return err
 	}
+	in.tenantID = kb.TenantID
 	in.chat, err = scope.resolve(ctx, db, kb.TenantID, in.llmID)
 	if err != nil {
 		return err
