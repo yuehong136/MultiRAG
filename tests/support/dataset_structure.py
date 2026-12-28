@@ -12,7 +12,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from api.apps.services import dataset_api_service
-from api.db.db_models import CompilationRow, CompilationTemplateGroup, Document, PipelineOperationLog, Task
+from api.db.db_models import CompilationRow, CompilationTemplateGroup, Document, File, File2Document, PipelineOperationLog, Task
 from api.db.services.llm_service import LLMBundle
 from common import settings
 from common.config_utils import CONFIGS
@@ -103,7 +103,7 @@ def structures(search_api: Data, monkeypatch: pytest.MonkeyPatch) -> Iterator[Da
         {"id": uuid4().hex, "kind": kind, "name": name, "config": {}}
         for kind, name in [("knowledge_graph", "Planets"), ("knowledge_graph", "Stars"), ("mind_map", "Mind"), ("timeline", "Year"), ("session_graph", "Dialog"), ("session_essence", "Summary")]
     ]
-    env["journal"].event("reserve-compiled-structures", scope=kb, document=extra, queue=queue, group=group_id)
+    env["journal"].event("reserve-compiled-structures", scope=kb, document=extra, queue=queue, group=group_id, file_tenant=tenant)
     tasks: list[str] = []
 
     class Encoder(LLMBundle):
@@ -144,14 +144,23 @@ def structures(search_api: Data, monkeypatch: pytest.MonkeyPatch) -> Iterator[Da
         }
         yield {**env, "source": publish(env)}
     finally:
+        # A document deletion initializes the fixture tenant's entire file tree,
+        # including the link to the sibling dataset in search_api.
+        links = File2Document.document_id.in_([env["doc"], extra, env["second_doc"]])
+        files = File.tenant_id == tenant
         with Session(env["engine"]) as db:
             db.execute(delete(CompilationRow).where(CompilationRow.kb_id == kb))
             db.execute(delete(CompilationTemplateGroup).where(CompilationTemplateGroup.id == group_id))
             db.execute(delete(PipelineOperationLog).where(PipelineOperationLog.kb_id == kb))
             db.execute(delete(Task).where(Task.id.in_(tasks)))
+            db.execute(delete(File2Document).where(links))
+            db.execute(delete(File).where(files))
             db.execute(delete(Document).where(Document.id == extra))
             db.commit()
-            assert db.scalar(select(Task.id).where(Task.id.in_(tasks))) is None
+        with env["engine"].connect() as check:
+            assert check.scalar(select(Task.id).where(Task.id.in_(tasks))) is None
+            assert check.scalar(select(File2Document.id).where(links)) is None
+            assert check.scalar(select(File.id).where(files)) is None
         keys = [queue, *[f"{task}-cancel" for task in tasks]]
         reader.delete(*keys)
         assert not reader.exists(*keys)
