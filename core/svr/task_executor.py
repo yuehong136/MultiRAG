@@ -3672,17 +3672,21 @@ async def handle_task() -> None:
                 # These tasks own no Document/KB; memory results and progress
                 # must commit without entering document pipeline bookkeeping.
                 if task_type not in {"analyze_v2", PipelineTaskType.MEMORY.lower()}:
-                    referred_document_id = None
-                    if task_type in PIPELINE_SPECIAL_PROGRESS_FREEZE_TASK_TYPES:
-                        referred_document_id = task["doc_ids"][0]
                     if not task.get("dataflow_id", ""):
                         # record_task_pipeline takes fresh document/task locks.
                         # Release any progress row locks before opening it.
                         if claims.task_id is not None:
                             db.commit()
-                        if task["doc_id"] == "graph_raptor_x":
+                        if task["doc_id"] == GRAPH_RAPTOR_FAKE_DOC_ID:
+                            structure = task_type in STRUCTURE_TASKS
                             PipelineOperationLogService.record_pipeline_operation(
-                                db, document_id=task["doc_id"], pipeline_id="", task_type=pipeline_task_type, task_id=task_id, referred_document_id=referred_document_id
+                                db,
+                                document_id=task["doc_id"],
+                                pipeline_id="",
+                                task_type=pipeline_task_type,
+                                task_id=task_id,
+                                referred_document_id=task["doc_ids"][0] if not structure and task_type in PIPELINE_SPECIAL_PROGRESS_FREEZE_TASK_TYPES else None,
+                                structure_scope=(task["tenant_id"], task["kb_id"]) if structure else None,
                             )
                         else:
                             await finish_status_write(asyncio.to_thread(record_task_pipeline, db.get_bind(), task_id, task["doc_id"], task["kb_id"], "", "{}", task_type=pipeline_task_type))

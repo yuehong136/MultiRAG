@@ -19,6 +19,11 @@ exceptions. Progress logs accept an absent initial Redis value. TOC model
 results accept object entries or level/title pairs and retain their original
 source positions when malformed entries are discarded.
 
+Dataset structure jobs record the result against the tenant, dataset and
+task accepted by the worker. The log uses dataset metadata and checks the
+current task binding under lock. A source removed during staging can invalidate
+the build without preventing the failure log or queue acknowledgement.
+
 Task timing and queue metrics are provided by `executor_metrics.py`; there
 is no production replay path or retained chunk/vector comparison snapshot.
 
