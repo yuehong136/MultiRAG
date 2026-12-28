@@ -3571,3 +3571,72 @@ def test_supported_nvidia_models_are_current_owned_and_read_only(http: tuple[Any
         with Session(engine) as db:
             assert db.execute(inventory).all() == before
             assert db.get(TenantModelInstance, instance_id).api_key == "replacement-fixture"
+
+
+def test_stepfun_region_selection_and_credential_scope(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from common.app_config import get_factory_llm_infos
+
+    client, owner, engine, _module = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    use_owned_provider_probe(monkeypatch, ResourceJournal("stepfun-model-probe"))
+    calls: list[tuple[str, bool]] = []
+    model = "step-3.5-flash"
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            expected = "fixture-cn" if len(calls) < 2 else "fixture-global"
+            calls.append((self.path, self.headers.get("Authorization") == "Bearer " + expected and body["model"] == model))
+            content = {
+                "id": "probe",
+                "object": "chat.completion",
+                "created": 1,
+                "model": model,
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+            }
+            encoded = json.dumps(content).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+    endpoint = "/api/v1/providers/StepFun"
+    with registered_provider(Provider, "stepfun-owned-probe") as base:
+        url = base + "/edge/v1"
+        payload = {"api_key": "fixture-cn", "base_url": url, "region": "china", "model_ids": [model]}
+        for region, target in (("unknown", url), ("china", "https://api.stepfun.ai/v1")):
+            denied = client.post(endpoint + "/connection", json={**payload, "region": region, "base_url": target})
+            assert 400 <= denied.status_code < 500 and "fixture-cn" not in denied.text
+        assert not calls
+        drafted = client.post(endpoint + "/connection", json=payload)
+        assert drafted.status_code == 200 and drafted.json()["data"]["verified"] is True, drafted.text
+        with Session(engine) as db:
+            assert db.scalar(select(TenantModelInstance)) is None
+        created = client.post(endpoint + "/instances", json={**payload, "instance_name": "lab"})
+        assert created.status_code == 200 and "fixture-cn" not in created.text, created.text
+        path = endpoint + "/instances/lab"
+        for patch in ({"region": "default"}, {"base_url": base + "/other/v1"}, {"region": "bad", "api_key": "fixture-global"}):
+            denied = client.put(path, json=patch)
+            assert 400 <= denied.status_code < 500 and "fixture-" not in denied.text
+        with Session(engine) as db:
+            row = db.scalars(select(TenantModel).where(TenantModel.model_name == model)).one()
+            item = db.get(TenantModelInstance, row.instance_id)
+            assert item and item.base_url == url and item.region == "china" and item.api_key == "fixture-cn" and row.extra["verify"] == "success"
+            assert db.get(TenantModelProvider, row.provider_id).tenant_id == owner
+            ref = row.id
+        assert len(calls) == 2
+        updated = client.put(path, json={"region": "default", "api_key": "fixture-global"})
+        assert updated.status_code == 200 and "fixture-" not in updated.text, updated.text
+        with Session(engine) as db:
+            item = db.scalars(select(TenantModelInstance)).one()
+            assert item.api_key == "fixture-global" and item.base_url == url and item.region == "default"
+        listing = client.get(endpoint + "/instances")
+        assert listing.status_code == 200 and "fixture-" not in listing.text and listing.json()["data"]["items"][0]["region"] == "default"
+        saved = client.get(path + "/connection", params={"model_id": ref})
+        assert saved.status_code == 200 and saved.json()["data"]["verified"] is True, saved.text
+        assert calls == [("/edge/v1/chat/completions", True)] * 3
