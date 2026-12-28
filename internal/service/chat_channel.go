@@ -32,6 +32,7 @@ import (
 var ErrInvalidChannel = errors.New("invalid channel settings or unavailable dialog")
 
 type ChatChannelService struct {
+	runtime        ChannelRuntime
 	tenantDAO      *dao.TenantDAO
 	chatChannelDAO *dao.ChatChannelDAO
 	chatDAO        *dao.ChatDAO
@@ -204,6 +205,23 @@ func (s *ChatChannelService) UpdateChatChannel(ctx context.Context, userID, chan
 		updates["config"] = entity.JSONMap(config)
 	}
 
+	if value, exists := req["status"]; exists {
+		controlled, e := dao.HasChannelControl(dao.DB.WithContext(ctx))
+		if e != nil {
+			return nil, common.CodeServerError, e
+		}
+		if controlled || channel.Channel != "whatsapp" || channel.TenantID != userID {
+			return nil, common.CodeAuthenticationError, dao.ErrChannelAccess
+		}
+		switch value {
+		case float64(0), 0:
+			updates["status"] = 0
+		case float64(1), 1:
+			updates["status"] = 1
+		default:
+			return nil, common.CodeDataError, ErrInvalidChannel
+		}
+	}
 	if value, exists := req["chat_id"]; exists {
 		if value == nil || value == "" {
 			updates["chat_id"] = nil

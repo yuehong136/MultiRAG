@@ -18,7 +18,11 @@ var ErrChatSessionAccessDenied = errors.New("conversation is not accessible")
 // A conversation belongs to its actual user or the dialog owner. Active tenant
 // membership alone never permits another member's private conversation.
 func authorizedChatSessionQuery(ctx context.Context, actor string) *gorm.DB {
-	return dao.DB.WithContext(ctx).Model(&entity.ChatSession{}).
+	return authorizedChatSessionQueryIn(ctx, dao.DB, actor)
+}
+
+func authorizedChatSessionQueryIn(ctx context.Context, db *gorm.DB, actor string) *gorm.DB {
+	return db.WithContext(ctx).Model(&entity.ChatSession{}).
 		Where("EXISTS (SELECT 1 FROM t_ai_dialogs AS dialog WHERE dialog.id = t_ai_conversations.dialog_id AND dialog.status = ? AND (dialog.tenant_id = ? OR t_ai_conversations.user_id = ?) AND EXISTS (SELECT 1 FROM t_ai_user_tenants AS membership WHERE membership.tenant_id = dialog.tenant_id AND membership.user_id = ? AND membership.status = ? AND membership.role IN ('owner', 'admin', 'normal')) AND EXISTS (SELECT 1 FROM t_ai_tenants AS owner_tenant WHERE owner_tenant.id = dialog.tenant_id AND owner_tenant.status = ?) AND EXISTS (SELECT 1 FROM t_ai_users AS owner_user WHERE owner_user.id = dialog.tenant_id AND owner_user.status = ?))", "1", actor, actor, actor, "1", "1", "1").
 		Where("EXISTS (SELECT 1 FROM t_ai_users AS actor WHERE actor.id = ? AND actor.status = ?)", actor, "1")
 }

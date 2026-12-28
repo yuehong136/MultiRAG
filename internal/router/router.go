@@ -575,6 +575,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 			channels.POST("", r.chatChannelHandler.CreateChatChannel)
 			channels.GET("", r.chatChannelHandler.ListChatChannel)
 			channels.GET("/:channel_id", r.chatChannelHandler.GetChatChannel)
+			channels.GET("/:channel_id/runtime", r.chatChannelHandler.GetChatChannelRuntime)
+			channels.GET("/:channel_id/pairing", r.chatChannelHandler.GetPairing)
 			channels.PATCH("/:channel_id", r.chatChannelHandler.UpdateChatChannel)
 			channels.DELETE("/:channel_id", r.chatChannelHandler.DeleteChatChannel)
 		}

@@ -76,6 +76,7 @@ func setupChatChannelServiceTestDB(t *testing.T) *sql.DB {
 
 func TestChatChannelServiceOnPythonSchema(t *testing.T) {
 	reader := setupChatChannelServiceTestDB(t)
+	t.Run("StandaloneWhatsApp", func(t *testing.T) { standaloneChannel(t, reader) })
 	svc := NewChatChannelService()
 	owner, outsider, member := utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID()
 	first, second, foreign := utility.GenerateUUID(), utility.GenerateUUID(), utility.GenerateUUID()

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"multirag/internal/admin"
+	"multirag/internal/channels"
 	"multirag/internal/common"
 	ingestion "multirag/internal/ingestion/service"
 	"multirag/internal/server"
@@ -24,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -405,6 +407,17 @@ func startServer(ctx context.Context, config *server.Config, name string) error 
 	// Create Gin engine
 	ginEngine := gin.New()
 	server.TraceRequests(ginEngine)
+
+	// Explicitly standalone WhatsApp only. Shared schemas remain managed
+	// by the production channel supervisor.
+	projectRoot := common.GetEnv(common.EnvRAGProjectBaseURL)
+	if projectRoot == "" {
+		projectRoot = utility.GetProjectRoot()
+	}
+	entry := filepath.Join(projectRoot, "api", "channels", "whatsapp", "gateway-node", "index.js")
+	runtime, stopChannels := channels.Start(ctx, dao.DB, entry, os.Getenv("MULTIRAG_WHATSAPP_DATA_DIR"), chatSessionService.HandleChannelMessage)
+	defer stopChannels()
+	chatChannelService.SetRuntime(runtime)
 
 	// Setup routes
 	r.Setup(ginEngine)

@@ -1,0 +1,209 @@
+package service
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+
+	"multirag/internal/channels/core"
+	"multirag/internal/common"
+	"multirag/internal/dao"
+	"multirag/internal/entity"
+	"multirag/internal/utility"
+)
+
+type runtimeProbe func(core.Account) core.Snapshot
+
+func (p runtimeProbe) Snapshot(a core.Account) core.Snapshot { return p(a) }
+
+// Only called inside TestChatChannelServiceOnPythonSchema, after its
+// dedicated database and loopback guard have been verified. A private
+// search path models a standalone install without changing Python tables.
+func standaloneChannel(t *testing.T, reader *sql.DB) {
+	t.Helper()
+	ctx := t.Context()
+	if accounts, err := dao.WhatsAppAccounts(ctx, dao.DB, ""); err != nil || len(accounts) != 0 {
+		t.Fatal("managed schema must never be claimed", err)
+	}
+	schema := "whatsapp_" + strings.ReplaceAll(utility.GenerateUUID(), "-", "")
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := reader.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE SCHEMA " + schema)
+	t.Cleanup(func() {
+		if _, err := reader.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
+			t.Error(err)
+		}
+	})
+	var cfg struct{ DSN string }
+	raw, err := os.ReadFile(os.Getenv("MULTIRAG_CHANNEL_TEST_CONFIG"))
+	if err != nil || json.Unmarshal(raw, &cfg) != nil {
+		t.Fatal("missing configuration")
+	}
+	dsn, err := url.Parse(cfg.DSN)
+	if err != nil || dsn.Hostname() != "127.0.0.1" || !strings.HasPrefix(dsn.Path, "/multirag_channel_test_") {
+		t.Fatal("missing loopback database")
+	}
+	query := dsn.Query()
+	query.Set("search_path", schema)
+	dsn.RawQuery = query.Encode()
+	db, err := gorm.Open(postgres.Open(dsn.String()), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal("cannot open standalone database")
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = old; pool.Close() })
+	if err := db.AutoMigrate(&entity.Chat{}, &entity.ChatChannel{}, &entity.ChatSession{}); err != nil {
+		t.Fatal(err)
+	}
+	owner, dialogID := utility.GenerateUUID(), utility.GenerateUUID()
+	for _, table := range []string{"t_ai_tenants", "t_ai_users"} {
+		exec("CREATE TABLE " + schema + "." + table + "(id text PRIMARY KEY,status text)")
+		exec("INSERT INTO "+schema+"."+table+" VALUES ($1,'1')", owner)
+	}
+	exec("CREATE TABLE " + schema + ".t_ai_user_tenants (user_id text,tenant_id text,status text,role text)")
+	exec("INSERT INTO "+schema+".t_ai_user_tenants VALUES ($1,$1,'1','owner')", owner)
+	status := "1"
+	d := &entity.Chat{ID: dialogID, TenantID: owner, LLMID: "owner-model", LLMSetting: entity.JSONMap{}, PromptConfig: entity.JSONMap{}, KBIDs: entity.JSONSlice{}, Status: &status, DoRefer: "1"}
+	if err := db.Create(d).Error; err != nil {
+		t.Fatal(err)
+	}
+	service := NewChatChannelService()
+	c, err := service.CreateChatChannel(ctx, owner, "peer", "whatsapp", entity.JSONMap{}, &dialogID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := core.Account{TenantID: owner, ChannelID: c.ID, DialogID: dialogID, Generation: 1, PrivateOnly: true}
+	if err := dao.CurrentWhatsAppAccount(ctx, db, a); err != nil {
+		t.Fatal(err)
+	}
+	exec("INSERT INTO "+schema+`.t_ai_chat_channels (id,tenant_id,name,channel,config,chat_id,status,generation) VALUES ('invalid',$1,'bad','whatsapp','{"url":"ignored"}',$2,1,1)`, owner, dialogID)
+	if accounts, err := dao.WhatsAppAccounts(ctx, db, ""); err != nil || len(accounts) != 1 || accounts[0] != a {
+		t.Fatal("bad account poisoned reconciliation", err)
+	}
+	service.SetRuntime(runtimeProbe(func(scope core.Account) core.Snapshot {
+		if scope != a {
+			t.Fatal("unscoped pairing")
+		}
+		return core.Snapshot{Status: "qr", QR: "pairing-material", ExpiresAt: time.Now().Unix() + 10}
+	}))
+	if _, code, _ := service.ChannelStatus(ctx, "someone", c.ID, 1); code != common.CodeAuthenticationError {
+		t.Fatal("cross tenant status")
+	}
+	if _, code, _ := service.ChannelStatus(ctx, owner, c.ID, 2); code != common.CodeDataError {
+		t.Fatal("stale generation")
+	}
+	state, code, err := service.ChannelStatus(ctx, owner, c.ID, 0)
+	if err != nil || code != common.CodeSuccess || state["qr_data_url"] != nil || state["status"] != "qr" {
+		t.Fatal("invalid public status")
+	}
+	pair, _, err := service.ChannelStatus(ctx, owner, c.ID, 1)
+	if err != nil || pair["qr_data_url"] != "pairing-material" {
+		t.Fatal("authorized pairing failed", err)
+	}
+	session := NewChatSessionService()
+	var calls atomic.Int32
+	answer := func(_ context.Context, dlg *entity.Chat, history []map[string]any) (AnswerFrame, error) {
+		calls.Add(1)
+		if dlg.LLMID != "owner-model" || dlg.TenantID != owner || history[len(history)-1]["content"] != "question" {
+			return AnswerFrame{}, errors.New("wrong dialog scope")
+		}
+		return AnswerFrame{Answer: "reply", Reference: answerReference(nil)}, nil
+	}
+	msg := core.Message{ID: "event", Kind: "message", Seq: 1, ChatID: "111@lid", SenderID: "111@lid", ChatType: "dm", Text: "question"}
+	var sent atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			reply, err := session.answerChannel(ctx, a, msg, answer)
+			if err != nil {
+				t.Error(err)
+			}
+			if reply != "" {
+				sent.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if calls.Load() != 1 || sent.Load() != 1 {
+		t.Fatal("duplicate delivery", calls.Load(), sent.Load())
+	}
+	for _, peer := range []string{"222@lid", "111@lid"} {
+		msg.ChatID = peer
+		msg.SenderID = peer
+		if peer == "111@lid" {
+			msg.ID = "second"
+			msg.Seq++
+		}
+		if got, err := session.answerChannel(ctx, a, msg, answer); got != "reply" || err != nil {
+			t.Fatal("chat continuation", err)
+		}
+	}
+	check := func() {
+		t.Helper()
+		var total, answers int
+		err := reader.QueryRowContext(ctx, "SELECT count(*),sum(jsonb_array_length(reference)) FROM "+schema+".t_ai_conversations WHERE user_id=$1", owner).Scan(&total, &answers)
+		if err != nil || total != 2 || answers != 3 {
+			t.Fatal("independent conversation readback", total, answers, err)
+		}
+	}
+	check()
+	msg.ID = "failed"
+	sentinel := errors.New("model unavailable")
+	if _, err := session.answerChannel(ctx, a, msg, func(context.Context, *entity.Chat, []map[string]any) (AnswerFrame, error) {
+		return AnswerFrame{}, sentinel
+	}); !errors.Is(err, sentinel) {
+		t.Fatal("model failure masked")
+	}
+	check()
+	if _, err := session.answerChannel(ctx, a, msg, func(context.Context, *entity.Chat, []map[string]any) (AnswerFrame, error) {
+		if _, _, e := service.UpdateChatChannel(ctx, owner, c.ID, map[string]any{"status": 0}); e != nil {
+			t.Fatal(e)
+		}
+		return AnswerFrame{Answer: "revoked"}, nil
+	}); !errors.Is(err, dao.ErrChannelAccess) {
+		t.Fatal("late result committed", err)
+	}
+	check()
+	reenabled, _, err := service.UpdateChatChannel(ctx, owner, c.ID, map[string]any{"status": 1})
+	if err != nil || reenabled.Generation != 3 {
+		t.Fatal("rebind did not advance generation", err)
+	}
+	if err := dao.CurrentWhatsAppAccount(ctx, db, a); !errors.Is(err, dao.ErrChannelAccess) {
+		t.Fatal("old binding still valid")
+	}
+	a.Generation = 3
+	if err := dao.CurrentWhatsAppAccount(ctx, db, a); err != nil {
+		t.Fatal(err)
+	}
+	exec("UPDATE " + schema + ".t_ai_user_tenants SET status='0'")
+	if err := dao.CurrentWhatsAppAccount(ctx, db, a); !errors.Is(err, dao.ErrChannelAccess) {
+		t.Fatal("revoked owner allowed")
+	}
+	exec("CREATE TABLE " + schema + ".t_ai_channel_bindings(id text)")
+	if _, err := dao.WhatsAppAccounts(ctx, db, ""); err == nil {
+		t.Fatal("partial control schema ignored")
+	}
+}
