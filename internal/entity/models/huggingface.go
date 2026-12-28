@@ -192,11 +192,13 @@ func (h *HuggingFaceModel) ListModels(ctx context.Context, api *APIConfig) ([]Li
 		Input int    `json:"max_input_length"`
 		Total int    `json:"max_total_tokens"`
 	}
-	if decodeBoundedModelJSON(response.Body, &info) != nil {
-		return nil, fmt.Errorf("huggingface: invalid inference metadata")
-	}
+	// Cancellation can interrupt body reads after a successful response header.
+	decodeErr := decodeBoundedModelJSON(response.Body, &info)
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
+	}
+	if decodeErr != nil {
+		return nil, fmt.Errorf("huggingface: invalid inference metadata")
 	}
 	kind := huggingFaceCapability(info.Kind)
 	limit := info.Input
@@ -262,11 +264,12 @@ func (h *HuggingFaceModel) Rerank(ctx context.Context, name *string, query strin
 		Index *int     `json:"index"`
 		Score *float64 `json:"score"`
 	}
-	if err := decodeBoundedModelJSON(response.Body, &rows); err != nil {
-		return nil, fmt.Errorf("huggingface: invalid rerank response")
-	}
+	decodeErr := decodeBoundedModelJSON(response.Body, &rows)
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
+	}
+	if decodeErr != nil {
+		return nil, fmt.Errorf("huggingface: invalid rerank response")
 	}
 	result := &RerankResponse{Data: make([]RerankResult, len(rows))}
 	for i, row := range rows {

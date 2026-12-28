@@ -204,6 +204,45 @@ func TestHuggingFaceInfoFailure(t *testing.T) {
 	}
 }
 
+// The server may have sent successful headers before cancellation interrupts the body.
+func TestHuggingFaceInferenceBodyCancellation(t *testing.T) {
+	for _, operation := range []string{"models", "connection", "rerank"} {
+		t.Run(operation, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			body := &canceledDiscoveryBody{cancel: cancel}
+			model := NewHuggingFaceModel(map[string]string{"default": "https://controlled.invalid"}, URLSuffix{})
+			model.httpClient.Transport = providerContractTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Body != nil {
+					r.Body.Close()
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: body}, nil
+			})
+			api := &APIConfig{APIKey: stringPtr("fixture")}
+			var err error
+			switch operation {
+			case "models":
+				var rows []ListModelResponse
+				rows, err = model.ListModels(ctx, api)
+				if rows != nil {
+					t.Fatal("canceled discovery returned models")
+				}
+			case "connection":
+				err = model.CheckConnection(ctx, api)
+			case "rerank":
+				var result *RerankResponse
+				result, err = model.Rerank(ctx, stringPtr("org/model"), "query", []string{"doc"}, api, nil, nil)
+				if result != nil {
+					t.Fatal("canceled rerank returned scores")
+				}
+			}
+			if !errors.Is(err, context.Canceled) || !body.closed {
+				t.Fatalf("err=%v closed=%v", err, body.closed)
+			}
+		})
+	}
+}
+
 func TestHuggingFacePrivateRerank(t *testing.T) {
 	const valid = `[{"index":0,"score":0},{"index":1,"score":0.8}]`
 	for _, body := range []string{valid, `[{"index":0,"score":0}]`, `[{"index":1,"score":1},{"index":1,"score":1}]`, `[{"index":1,"score":1},{"index":0,"score":null}]`, valid + `{}`} {
