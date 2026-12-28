@@ -111,7 +111,10 @@ def test_analyze_token_overlap_preserves_non_token_boundaries() -> None:
     for raw in (20, 0.2):
         chunks = asyncio.run(split_chunks(data, chunk_token_size=8, overlapped_percent=raw))
         assert [row["text"] for row in chunks] == [first, ("\n" + first)[48:] + "\n\n" + second]
-    for mode, overlap in (("token_size", 0), ("delimiter", 20), ("one", 20)):
+    # Zero overlap still respects paragraph boundaries when the token budget is exceeded.
+    without_overlap = asyncio.run(split_chunks(data, chunk_token_size=8, delimiter_mode="token_size", overlapped_percent=0))
+    assert [row["text"] for row in without_overlap] == [first, second]
+    for mode, overlap in (("delimiter", 20), ("one", 20)):
         chunks = asyncio.run(split_chunks(data, chunk_token_size=8, delimiter_mode=mode, overlapped_percent=overlap))
         assert [row["text"] for row in chunks] == [original]
     explicit = asyncio.run(split_chunks({"output_format": "text", "text": first + "|" + second}, delimiters=["`|`"], chunk_token_size=8, overlapped_percent=20))
