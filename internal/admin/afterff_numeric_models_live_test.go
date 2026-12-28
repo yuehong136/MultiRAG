@@ -241,8 +241,18 @@ func TestAfterFFAdminNumericModelConsumersSQL(t *testing.T) {
 	if err != nil || memory == nil {
 		t.Fatal("actual memory consumer could not create configured memory")
 	}
-	if reader.QueryRow("SELECT tenant_llm_id,tenant_embd_id FROM t_ai_memories WHERE id=$1 AND tenant_id=$2", memory.ID, ownerID).Scan(&storedChatID, &storedEmbedID) != nil || storedChatID != chatID || storedEmbedID != embedID {
-		t.Fatal("memory consumer persisted zero or unrelated numeric references")
+	// A provider instance selector binds the memory to that registered model, not to its numeric namesake.
+	registeredID := func(model, instance string) string {
+		t.Helper()
+		var id string
+		if err := reader.QueryRow("SELECT m.id FROM tenant_model m JOIN tenant_model_instance i ON i.id=m.instance_id JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.tenant_id=$1 AND p.provider_name='OpenAI' AND i.instance_name=$2 AND m.model_name=$3", ownerID, instance, model).Scan(&id); err != nil || id == "" {
+			t.Fatal("registered default model missing", err)
+		}
+		return id
+	}
+	var memoryChatID, memoryEmbedID string
+	if err := reader.QueryRow("SELECT tenant_llm_id,tenant_embd_id FROM t_ai_memories WHERE id=$1 AND tenant_id=$2", memory.ID, ownerID).Scan(&memoryChatID, &memoryEmbedID); err != nil || memoryChatID != registeredID(chatModel, "default-chat") || memoryEmbedID != registeredID("text-embedding-3-small", "default-embedding") {
+		t.Fatal("memory consumer lost its registered model references", err)
 	}
 	foreignID := create("foreign")
 	var foreignChatID int64

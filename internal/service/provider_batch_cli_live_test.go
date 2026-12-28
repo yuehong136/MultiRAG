@@ -169,7 +169,7 @@ func TestProviderBatchCLIHTTPAndSQL(t *testing.T) {
 	if _, err := readback.Exec("INSERT INTO t_ai_tenant_llms (id,tenant_id,llm_factory,mdl_type,llm_name,max_tokens,status) VALUES ($1,$2,$3,$4,$5,$6,$7)", numericModelID, "afteraab-b-owner-tenant", "vllm", "embedding", "legacy-b-embedding", 0, "1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readback.Exec("UPDATE t_ai_tenants SET tenant_embd_id=$1 WHERE id=$2", numericModelID, "afteraab-b-owner-tenant"); err != nil {
+	if _, err := readback.Exec("UPDATE t_ai_tenants SET tenant_embd_id=$1 WHERE id=$2", strconv.FormatInt(numericModelID, 10), "afteraab-b-owner-tenant"); err != nil {
 		t.Fatal(err)
 	}
 	assertLegacyID := func() {
