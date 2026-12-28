@@ -34,16 +34,23 @@ func union(a, b any) []string {
 // Carry both levels of provenance through the component's local merge. In a
 // dataset, the two source chunks need not have been written by the same doc.
 type provenanceDecider struct {
-	judge   *structure.LLMMergeDecider
-	aliases map[string]string
+	resolve   func() (kc.Deps, error)
+	model     string
+	threshold float64
+	judge     *structure.LLMMergeDecider
+	aliases   map[string]string
 }
 
-func (d provenanceDecider) Decide(ctx context.Context, a, b kc.Product, score float64) (structure.MergeDecision, kc.Product, error) {
-	if a.ID == "" || text(a.Meta, "kind") != text(b.Meta, "kind") || a.DocID == b.DocID {
+func (d *provenanceDecider) Decide(ctx context.Context, a, b kc.Product, score float64) (structure.MergeDecision, kc.Product, error) {
+	if score < d.threshold || a.ID == "" || text(a.Meta, "kind") != text(b.Meta, "kind") || a.DocID == b.DocID {
 		return structure.DecisionKeepBoth, kc.Product{}, nil
 	}
 	if d.judge == nil {
-		return structure.DecisionKeepBoth, kc.Product{}, errors.New("compilation model missing")
+		deps, err := d.resolve()
+		if err != nil {
+			return structure.DecisionKeepBoth, kc.Product{}, err
+		}
+		d.judge = structure.NewLLMMergeDecider(deps.Chat, d.model, deps.Embed, d.threshold)
 	}
 	decision, p, err := d.judge.Decide(ctx, a, b, score)
 	if err == nil && decision == structure.DecisionMerge {
@@ -65,7 +72,7 @@ func partition(p kc.Product) string {
 	return kc.StableRowID(string(p.Variant), text(p.Meta, "compile_kwd"), kc.StableRowID(ids...))
 }
 
-func deduplicate(ctx context.Context, items []kc.Product, deps kc.Deps, model string) ([]kc.Product, error) {
+func deduplicate(ctx context.Context, items []kc.Product, resolve func() (kc.Deps, error), model string) ([]kc.Product, error) {
 	order := make([]string, 0)
 	groups := make(map[string][]kc.Product)
 	aliases := map[string]string{}
@@ -105,11 +112,8 @@ func deduplicate(ctx context.Context, items []kc.Product, deps kc.Deps, model st
 	for _, key := range order {
 		rows := groups[key]
 		if len(rows) > 1 && rows[0].Variant == kc.VariantStructure {
-			if deps.Chat == nil || deps.Embed == nil || model == "" {
-				return nil, errors.New("missing dataset compiler dependencies")
-			}
-			decider := structure.NewLLMMergeDecider(deps.Chat, model, deps.Embed, kc.Param{}.Defaults().SimilarityThreshold)
-			g := structure.NewGroupedDeduper(provenanceDecider{judge: decider, aliases: aliases})
+			decider := &provenanceDecider{resolve: resolve, model: model, threshold: kc.Param{}.Defaults().SimilarityThreshold, aliases: aliases}
+			g := structure.NewGroupedDeduper(decider)
 			for _, p := range rows {
 				if err := ctx.Err(); err != nil {
 					return nil, err
@@ -118,8 +122,10 @@ func deduplicate(ctx context.Context, items []kc.Product, deps kc.Deps, model st
 					return nil, err
 				}
 			}
-			if err := g.RewriteRelations(ctx, decider.Aliases(), deps.Embed); err != nil {
-				return nil, err
+			if judge := decider.judge; judge != nil {
+				if err := g.RewriteRelations(ctx, judge.Aliases(), judge.Embed); err != nil {
+					return nil, err
+				}
 			}
 			rows = g.Rows()
 		}

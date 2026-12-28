@@ -184,6 +184,33 @@ func TestCompilationPublicationRecovery(t *testing.T) {
 	requireJob(t, c, key, 8, 8)
 }
 
+func TestCompilationResolvesModelsOnlyToJudgeDistinctCandidates(t *testing.T) {
+	c, key, store := fixture(t)
+	ctx := t.Context()
+	var calls int
+	unavailable := errors.New("no tenant chat default")
+	c.resolve = func(context.Context, *gorm.DB, string, string, string) (kc.Deps, error) {
+		calls++
+		return kc.Deps{}, unavailable
+	}
+	// The document pass may have used its own explicitly configured model.
+	// A tenant without a default can still publish completed products.
+	stageRows(t, c.db, key, "first", "one", sample(key, "first", "shared", "a"))
+	if err := c.process(ctx, key, nil); err != nil || calls != 0 || len(store.rows) != 1 {
+		t.Fatal("single product unexpectedly needed a judge", err, calls)
+	}
+	stageRows(t, c.db, key, "second", "two", sample(key, "second", "shared", "a"), sample(key, "second", "other", "b"))
+	if err := c.process(ctx, key, nil); err != nil || calls != 0 || len(store.rows) != 2 {
+		t.Fatal("exact matches or separate templates needed a judge", err, calls)
+	}
+	before := maps.Clone(store.rows)
+	stageRows(t, c.db, key, "second", "three", sample(key, "second", "similar", "a"))
+	if err := c.process(ctx, key, nil); !errors.Is(err, unavailable) || calls != 1 || !reflect.DeepEqual(store.rows, before) {
+		t.Fatal("semantic merge bypassed unavailable judge", err, calls)
+	}
+	requireJob(t, c, key, 3, 2)
+}
+
 func TestCompilationSemanticMergeHonorsScope(t *testing.T) {
 	c, key, store := fixture(t)
 	ctx := t.Context()
@@ -201,7 +228,9 @@ func TestCompilationSemanticMergeHonorsScope(t *testing.T) {
 		}
 	}
 	before := maps.Clone(store.rows)
-	stageRows(t, c.db, key, "first", "new", sample(key, "first", "updated", "x"))
+	updated := sample(key, "first", `{"name":"changed","description":"planet"}`, "concepts")
+	updated["kc_kind"], updated["kc_name"] = "entity", "changed"
+	stageRows(t, c.db, key, "first", "new", updated)
 	c.resolve = nil
 	if err := c.process(ctx, key, nil); err == nil || !reflect.DeepEqual(before, store.rows) {
 		t.Fatal("missing model published")

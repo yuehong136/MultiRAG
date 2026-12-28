@@ -3,6 +3,7 @@ package knowledgecompile
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -69,25 +70,25 @@ func (w consumer) prepare(ctx context.Context, c claim) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var deps kc.Deps
-	// Empty datasets and non-structural products can be withdrawn or copied
-	// without any model calls. A model error on a semantic merge is fatal.
-	for _, p := range products {
-		if p.Variant == kc.VariantStructure {
-			if w.resolve == nil {
-				return "", errors.New("missing compilation model resolver")
-			}
-			deps, err = w.resolve(kc.WithScope(ctx, binding), w.db, c.TenantID, binding.LLMID, binding.EmbeddingModel)
-			if err != nil {
-				return "", err
-			}
-			if deps.TenantID != c.TenantID || deps.DatasetID != c.DatasetID {
-				return "", errors.New("compiler resolved an unrelated scope")
-			}
-			break
+	// A document can select a model explicitly even when the tenant has
+	// no chat default. Only a cross-document semantic judgment needs one.
+	resolve := sync.OnceValues(func() (kc.Deps, error) {
+		if w.resolve == nil {
+			return kc.Deps{}, errors.New("missing compilation model resolver")
 		}
-	}
-	merged, err := deduplicate(ctx, products, deps, binding.LLMID)
+		deps, err := w.resolve(kc.WithScope(ctx, binding), w.db, c.TenantID, binding.LLMID, binding.EmbeddingModel)
+		if err != nil {
+			return kc.Deps{}, err
+		}
+		if deps.TenantID != c.TenantID || deps.DatasetID != c.DatasetID {
+			return kc.Deps{}, errors.New("compiler resolved an unrelated scope")
+		}
+		if deps.Chat == nil || deps.Embed == nil || binding.LLMID == "" {
+			return kc.Deps{}, errors.New("missing dataset compiler dependencies")
+		}
+		return deps, nil
+	})
+	merged, err := deduplicate(ctx, products, resolve, binding.LLMID)
 	if err != nil {
 		return "", err
 	}

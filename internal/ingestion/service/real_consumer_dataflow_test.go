@@ -766,6 +766,30 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 			t.Fatal("missing indexed result", item)
 		}
 	}
+	search := func(dataset string, expected []map[string]any) {
+		t.Helper()
+		page, err := index.Search(ctx, &types.SearchRequest{
+			IndexNames: []string{base}, KbIDs: []string{dataset}, SelectFields: []string{"*"}, Limit: 10,
+			Filter:     map[string]any{"compile_kwd": "raptor"},
+			MatchExprs: []any{&types.MatchDenseExpr{VectorColumnName: "q_2_vec", EmbeddingData: []float64{0, 1}, EmbeddingDataType: "float", DistanceType: "cosine", TopN: 5}},
+		})
+		if err != nil || page == nil || len(page.Chunks) != len(expected) {
+			t.Fatalf("compiled dense search in %s, want %d, got %v, err %v", dataset, len(expected), page, err)
+		}
+		ids := make(map[string]bool, len(expected))
+		for _, r := range expected {
+			ids[r["id"].(string)] = true
+		}
+		for _, hit := range page.Chunks {
+			id, _ := hit["id"].(string)
+			if !ids[id] || hit["kb_id"] != kb || hit["doc_id"] != kb || hit["compile_kwd"] != "raptor" || !reflect.DeepEqual(hit["compilation_template_ids"], []any{template}) || !reflect.DeepEqual(hit["source_doc_ids"], []any{doc}) {
+				t.Fatal("unexpected compiled search hit", hit)
+			}
+			delete(ids, id)
+		}
+	}
+	search(kb, rows)
+	search(utility.GenerateUUID(), nil)
 	sourceID := common.ChunkID(doc, source)
 	if readChunk(sourceID, false)["doc_id"] != doc {
 		t.Fatal("source hidden")
@@ -786,6 +810,7 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 		if len(read(2)) != 0 || readChunk(sourceID, true) != nil {
 			t.Fatal("deleted document still published")
 		}
+		search(kb, nil)
 		for _, r := range append(rows, products...) {
 			if readChunk(r["id"].(string), true) != nil {
 				t.Fatal("orphaned compiled product", r["id"])
