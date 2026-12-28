@@ -253,7 +253,8 @@ class BuiltinEmbed(Base):
         if not self._model_name or not endpoint:
             raise ValueError("Builtin embedding model is not configured")
         self._max_tokens = self.MAX_TOKENS.get(self._model_name, 500)
-        self._model = HuggingFaceEmbed(embedding_cfg["api_key"], self._model_name, base_url=endpoint)
+        # Builtin TEI is anonymous. Only registered Hugging Face instances own inference credentials.
+        self._model = HuggingFaceEmbed(None, self._model_name, base_url=endpoint)
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray | None, int]:
         batch_size = 16

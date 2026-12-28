@@ -131,7 +131,7 @@ def get_model_config_by_type_and_name(
         return {
             "id": None,
             "llm_factory": "Builtin",
-            "api_key": embedding["api_key"],
+            "api_key": "",
             "llm_name": name,
             "api_base": endpoint,
             "mdl_type": expected,

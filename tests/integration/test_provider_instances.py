@@ -271,12 +271,15 @@ def test_builtin_selection_registration_switch_and_inference(http: tuple[Any, ..
                     get_model_config_by_type_and_name(reader, tenant_id, "embedding", name + "@Builtin")
             config = get_tenant_default_model_by_type(reader, owner, "embedding")
             assert config["id"] is None and config["llm_name"] == name and config["api_base"] == endpoint
+            assert config["api_key"] == ""
             for reference in (name, name + "@Builtin", name + "@default@Builtin"):
                 assert get_model_config_by_type_and_name(reader, owner, "embedding", reference) == config
             driver = TenantLLMService.model_instance(reader, owner, config)
             vectors, _ = driver.encode(["owned input"])
             assert vectors.tolist() == [[0, 1]]
-        assert seen == [("/embed", {"inputs": ["owned input"]}, None)]
+            query, _ = driver.encode_queries("owned query")
+            assert query.tolist() == [0, 1]
+        assert seen == [("/embed", {"inputs": ["owned input"]}, None), ("/embed", {"inputs": "owned query"}, None)]
         assert client.patch(path, json={"model_type": "embedding", "model_id": registered}).status_code == 200
         assert client.get(path).json()["data"]["models"][0]["model_id"] == registered
         assert client.patch(path, json={"model_type": "embedding", "model_id": ""}).status_code == 200
@@ -284,7 +287,7 @@ def test_builtin_selection_registration_switch_and_inference(http: tuple[Any, ..
             row = reader.get(Tenant, owner)
             assert row.embd_id == "" and row.tenant_embd_id is None
             assert reader.get(Tenant, other).embd_id == ""
-        assert len(seen) == 1
+        assert len(seen) == 2
 
 
 def test_search_stream_uses_registered_default_and_rejects_foreign_override(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
