@@ -14,6 +14,7 @@ from core.utils.redis_conn import REDIS_CONN
 TASK_RUNTIME_TTL = 24 * 60 * 60
 TASK_CANCEL_MARKER = "[cancel_requested]"
 TASK_RUNTIME_PREFIX = "task-runtime:v1:"
+_AGENT_SESSION_PREFIX = "agent-runtime-session:v1:"
 RuntimeFinish = Literal["unbound", "finished", "cancel_requested"]
 
 
@@ -127,7 +128,7 @@ def read_binding(task_id: str) -> tuple[str, TaskBinding] | None:
 
 
 def agent_session_key(session_id: str) -> str:
-    return "agent-runtime-session:v1:" + hashlib.sha256(session_id.encode()).hexdigest()
+    return _AGENT_SESSION_PREFIX + hashlib.sha256(session_id.encode()).hexdigest()
 
 
 def read_session_runtime(session_id: str) -> tuple[str, tuple[str, TaskBinding]] | None:
@@ -159,16 +160,34 @@ def register_runtime(task_id: str, principal_id: str, tenant_id: str, resource_i
         raise RuntimeError("Failed to register task runtime ownership.")
 
 
+def _release_failed_session(task_id: str) -> None:
+    # Preserve the failed attempt and cancellation marker. A lost finish
+    # response may race with a new turn, so only release our own claim.
+    try:
+        current = read_binding(task_id)
+        if current is None or current[1]["kind"] != "agent":
+            return
+        key = current[1].get("session_key")
+        if key and re.fullmatch(_AGENT_SESSION_PREFIX + r"[a-f0-9]{64}", key):
+            runtime_redis().eval(DELETE_CANCEL_SCRIPT, 1, key, task_id)
+    except Exception:
+        logging.warning("Failed to release the Agent session claim after a completion error.")
+
+
 def finish_runtime(task_id: str) -> RuntimeFinish:
     """Atomically resolve finish against cancel, without reviving a cancelled run.
 
     Ordinary background tasks have no runtime binding and return unbound.
     Agent success must require finished before persisting or emitting success.
     """
-    result = runtime_redis().eval(FINISH_RUNTIME_SCRIPT, 1, binding_key(task_id), TASK_RUNTIME_TTL, task_id)
     outcomes: dict[int, RuntimeFinish] = {0: "unbound", 1: "finished", 2: "cancel_requested"}
-    if type(result) is not int or result not in outcomes:
-        raise ConnectionError("Failed to resolve task runtime completion.")
+    try:
+        result = runtime_redis().eval(FINISH_RUNTIME_SCRIPT, 1, binding_key(task_id), TASK_RUNTIME_TTL, task_id)
+        if type(result) is not int or result not in outcomes:
+            raise ConnectionError("Failed to resolve task runtime completion.")
+    except Exception:
+        _release_failed_session(task_id)
+        raise
     return outcomes[result]
 
 
