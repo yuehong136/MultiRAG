@@ -31,6 +31,7 @@ from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api
 from api.utils.reference_metadata import ReferenceMetadata, enrich_reference_metadata, resolve_reference_metadata_preferences
 from common import settings
 from common.constants import DEFAULT_FUSION_WEIGHTS, LLMType, ParserType, RetCode
+from common.doc_store.availability import chunk_in_scope as _chunk_in_scope
 from common.metadata_utils import apply_meta_data_filter, convert_conditions
 from common.string_utils import is_content_empty, remove_redundant_spaces
 from common.tag_feature_utils import validate_tag_features
@@ -113,13 +114,6 @@ class SwitchChunksRequest(BaseModel):
         if self.available_int is not None and self.available is not None and self.available_int != int(self.available):
             raise ValueError("Conflicting availability")
         return self
-
-
-def _chunk_in_scope(row: dict[str, Any] | None, dataset_id: str, document_id: str, chunk_id: str) -> bool:
-    if not row or row.get("compile_kwd") or row.get("doc_id", row.get("document_id")) != document_id or row.get("id", chunk_id) != chunk_id:
-        return False
-    dataset = row.get("kb_id", row.get("dataset_id"))
-    return dataset == dataset_id or dataset == [dataset_id]
 
 
 def _map_doc(doc: dict[str, Any]) -> dict[str, Any]:

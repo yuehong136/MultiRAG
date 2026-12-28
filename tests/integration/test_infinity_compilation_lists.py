@@ -149,7 +149,7 @@ def test_mixed_schema_does_not_drop_a_compilation_predicate(compilation_store: t
 
 
 def test_exact_navigation_scope_and_legacy_document_lists(compilation_store: tuple[Any, Any]) -> None:
-    from api.apps.restful_apis.chunk_api import _chunk_in_scope
+    from common.doc_store.availability import chunk_in_scope
 
     store, db = compilation_store
     common = {k: {"type": "varchar", "default": ""} for k in ("id", "kb_id", "doc_id", "parent_kwd")}
@@ -177,9 +177,9 @@ def test_exact_navigation_scope_and_legacy_document_lists(compilation_store: tup
     listing = {"doc_id": ["doc"], "must_not": {"exists": "compile_kwd"}}
     assert keys(["legacy", "nav"], listing) == keys(["nav", "legacy"], listing) == {"old", "source"}
     assert listing["must_not"] == {"exists": "compile_kwd"}
-    assert _chunk_in_scope(store.get("source", BASE, ["nav"]), "nav", "doc", "source")
-    assert not _chunk_in_scope(store.get("cluster", BASE, ["nav"]), "nav", "doc", "cluster")
-    assert _chunk_in_scope(store.get("old", BASE, ["legacy"]), "legacy", "doc", "old")
+    assert chunk_in_scope(store.get("source", BASE, ["nav"]), "nav", "doc", "source")
+    assert not chunk_in_scope(store.get("cluster", BASE, ["nav"]), "nav", "doc", "cluster")
+    assert chunk_in_scope(store.get("old", BASE, ["legacy"]), "legacy", "doc", "old")
     scope: dict[str, Any] = {"compile_kwd": "dataset_nav", "type_kwd": ["nav_cluster"], "parent_kwd": "root"}
     assert keys(["nav"], scope) == {"cluster"}
     assert keys(["nav"], {**scope, "type_kwd": "nav_doc", "parent_kwd": ["O'Reilly"]}) == {"child"}

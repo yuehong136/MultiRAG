@@ -4,6 +4,14 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 
+def chunk_in_scope(row: dict[str, Any] | None, dataset_id: str, document_id: str, chunk_id: str) -> bool:
+    """Match a source chunk by all three identifiers, excluding compiled navigation."""
+    if not row or row.get("compile_kwd") or row.get("doc_id", row.get("document_id")) != document_id or row.get("id", chunk_id) != chunk_id:
+        return False
+    dataset = row.get("kb_id", row.get("dataset_id"))
+    return dataset == dataset_id or dataset == [dataset_id]
+
+
 def availability_parent_ids(rows: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
     """Resolve parents from complete, dataset-scoped rows, including old mothers."""
     ids: dict[str, set[str]] = {}
