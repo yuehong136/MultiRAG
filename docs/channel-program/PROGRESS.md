@@ -151,7 +151,7 @@ web 侧 commit scope 从 `settings` 切到 `channel`（后端已有 `feat(channe
 | CHN-P16 | MR+WEB | 注册 QQ Bot managed 文本渠道，复用 binding、凭据与 manifest | ✅ | CHN-P15 | `api/channels/qqbot/channel.py`、`api/channel_providers/qqbot.py`、[managed 文本渠道合同](MANAGED_TEXT_TRANSPORTS.md) |
 | CHN-P17 | MR+WEB | 企业微信智能机器人长连接与条件凭证；飞书 SDK 断线交给 worker 监控，表单保留域名选择 | ✅ 本地候选 | CHN-P15 | [合同](MANAGED_TEXT_TRANSPORTS.md)、`test_wecom_channel.py`、`test_feishu_channel.py` |
 | CHN-P18 | MR+WEB | 钉钉 Stream 回调确认、消息身份、群聊和会话回复 | ✅ 本地验收 | CHN-P10、CHN-P13 | `test_dingtalk_channel.py`、`test_dingtalk_stream_admission_delivery_and_reconnect` |
-| CHN-P19 | MR+WEB | WhatsApp Web 托管配对、按代次隔离的网关、Dialog 与已发布 Canvas 文本会话 | ✅ 本机受控验收，未部署 | CHN-P15、CHN-X13 | [配对合同](CONTRACT.md)、`test_channel_whatsapp.py`、`test_whatsapp_pairing_requires_current_authorized_binding` |
+| CHN-P19 | MR+WEB | WhatsApp Web 托管配对、按代次隔离的网关、Dialog 与已发布 Canvas 文本会话 | ✅ Python 与独立 Go Dialog 本机受控验收，未部署 | CHN-P15、CHN-X13 | [配对合同](CONTRACT.md)、`test_channel_whatsapp.py`、`test_whatsapp_pairing_requires_current_authorized_binding`、[独立 Go 运行说明](../../internal/channels/README.md) |
 
 **CHN-P2 的 FormField 形状**（这是解开渲染契约僵局的一步——`required` 落在 form 层，
 `FeishuConfigInput` 因此名正言顺地保持全字段可选以支持 PATCH merge）：
@@ -1051,3 +1051,4 @@ stdout 为空」`pytest.skip` 并写明「purity unverified」：子进程根本
 | 2026-12-05 | CHN-P17 受控 WebSocket 覆盖订阅确认、心跳、重连、事件收发与关闭。独立 worker 与 supervisor 验证临时掉线、同代永久失败和更新后恢复。真实 HTTP、PostgreSQL 和 Redis 回归旧回调，独立解密读回验证模式切换。飞书双实例 SDK 测试覆盖断线可见性与关停。Web 在浏览器完成新建、编辑和刷新。 | 本次提交（本地候选） | Codex |
 | 2026-12-06 | CHN-P18。受控网关经实际 worker 核对票据、回调确认、队列满后再次投递、执行中和完成后重复消息、回复拒绝、心跳与重连。独立 Redis 连接核对 processing、replied、executed 和停机释放租约。浏览器在中英文表单保存并重开，独立 SQL 读回配置与密钥版本。真实钉钉租户和生产发布待验。 | 本次提交 | Codex |
 | 2026-12-12 | **CHN-P19 本机受控验收。** Python 与 Node 接入按代次隔离的 WhatsApp Web 网关。管理面测试 `test_managed_crud_dialog_unbind_and_rollback`、`test_whatsapp_pairing_requires_current_authorized_binding` 覆盖 HTTP 权限、SQL 事务和取码撤权。隔离 PostgreSQL、Redis、API、独立 supervisor / worker 与真实 HTTP/WS 网关用合成设备和模型验证 Dialog 空知识、重复消息、发送失败、重启、登出换码、重绑已发布 Canvas 与停机。Web `2d099d0c`（ARCH-6）配合 `094da406`、`ef6d1dcb` 在浏览器验证首次配对、重连、登出换码和停用。真实服务商及生产发布待验。 | Python `42d641b2`、`094da406`、`f818b25e`，Node `ef6d1dcb`，Web `2d099d0c` | Codex |
+| 2026-12-28 | CHN-P19。`93638fcf3` 增加独立 PostgreSQL 上的 Go WhatsApp 文本对话。共享管理表仍由 Python 负责，公开生产合同不变。`TestWhatsAppGatewayPairingDeliveryAndShutdown` 用受控 Baileys、真实 Node 子进程及 WebSocket 验证扫码、群组过滤、引用回复和回收。`TestChatChannelServiceOnPythonSchema/StandaloneWhatsApp` 用独立 SQL 连接读回八路重送、两段聊天与撤权结果。现有 Python 配对鉴权、Node 网关及 Web 渠道面板回归通过。未连接真实账号。 |
