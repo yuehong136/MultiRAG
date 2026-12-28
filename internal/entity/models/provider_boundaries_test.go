@@ -53,11 +53,17 @@ func TestUnsupportedCapabilitiesPreserveProviderAndNoHTTP(t *testing.T) {
 				t.Fatal(provider, action, err)
 			}
 		}
-		if _, ok := d.(ASRDriver); ok {
-			t.Fatal("unexpected ASR capability")
+		if _, ok := d.(ASRDriver); ok != (provider == "Mistral") {
+			t.Fatal(provider, "unexpected ASR capability")
 		}
-		if _, ok := d.(TTSDriver); ok {
-			t.Fatal("unexpected TTS capability")
+		if _, ok := d.(TTSDriver); ok != (provider == "Mistral") {
+			t.Fatal(provider, "unexpected TTS capability")
+		}
+		if _, ok := d.(ASRStreamDriver); ok {
+			t.Fatal(provider, "unexpected streaming ASR capability")
+		}
+		if _, ok := d.(TTSStreamDriver); ok {
+			t.Fatal(provider, "unexpected streaming TTS capability")
 		}
 		if _, ok := d.(FileParser); ok {
 			t.Fatal("unexpected parser capability")
