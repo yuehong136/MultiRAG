@@ -181,7 +181,12 @@ func testHostedChatFailures(t *testing.T, provider string, discovery bool) {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(test.status); fmt.Fprint(w, test.body) }))
 			defer server.Close()
-			driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": server.URL}, URLSuffix{Chat: "chat/completions", Models: "models"})
+			base := server.URL
+			if provider == "HuggingFace" {
+				// The hosted router exposes OpenAI protocol under /v1.
+				base += "/v1"
+			}
+			driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": base}, URLSuffix{Chat: "chat/completions", Models: "models"})
 			key := "fixture"
 			api := &APIConfig{APIKey: &key}
 			history := []Message{{Role: "user", Content: "q"}}

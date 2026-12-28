@@ -675,18 +675,28 @@ class HuggingfaceRerank(Base):
     _FACTORY_NAME = "HuggingFace"
 
     @staticmethod
-    def post(query: str, texts: list[str], url: str = "127.0.0.1") -> np.ndarray:
+    def post(query: str, texts: list[str], url: str = "127.0.0.1", *, key: str = "") -> np.ndarray:
         if not query or not texts:
             return np.zeros(len(texts), dtype=float)
         endpoint = append_path_segment(_valid_url(url, allow_bare_host=True), "rerank")
+        from core.llm.model_meta import huggingface_inference_headers
+
+        headers = huggingface_inference_headers(key, endpoint)
         batches = []
         for i in range(0, len(texts), 8):
             batch = texts[i : i + 8]
-            results = _post_json(endpoint, headers={"Content-Type": "application/json"}, json={"query": query, "texts": batch, "raw_scores": False, "truncate": True})
+            response = requests.post(endpoint, headers=headers, json={"query": query, "texts": batch, "raw_scores": False, "truncate": True}, timeout=30, allow_redirects=False)
+            try:
+                if response.status_code != 200:
+                    raise ValueError("HuggingFace rerank request failed")
+                results = response.json()
+            finally:
+                response.close()
             batches.append(_rank_from_results(results, len(batch), "score"))
         return np.concatenate(batches)
 
-    def __init__(self, key, model_name="BAAI/bge-reranker-v2-m3", base_url="http://127.0.0.1"):
+    def __init__(self, key: str | None, model_name: str = "BAAI/bge-reranker-v2-m3", base_url: str = "http://127.0.0.1") -> None:
+        self.key = key or ""
         self.model_name = model_name.split("___")[0]
         self.base_url = base_url
 
@@ -694,7 +704,7 @@ class HuggingfaceRerank(Base):
         token_count = 0
         for t in texts:
             token_count += num_tokens_from_string(t)
-        return HuggingfaceRerank.post(query, texts, self.base_url), token_count
+        return HuggingfaceRerank.post(query, texts, self.base_url, key=self.key), token_count
 
 
 class GPUStackRerank(Base):

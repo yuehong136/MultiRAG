@@ -76,7 +76,7 @@ async def read_catalog(db: AsyncSession, owner: str, provider_name: str, instanc
     name = provider.provider_name
     revision = _revision(provider, instance)
     region = service.instance_projection(instance, provider)["region"]
-    supports_remote = name in ModelMeta and instance.status == provider.status == "active"
+    supports_remote = name in ModelMeta and instance.status == provider.status == "active" and (name != "HuggingFace" or bool(instance.base_url))
     if remote:
         if not supports_remote:
             raise ValueError("Remote discovery is unavailable for this connection")

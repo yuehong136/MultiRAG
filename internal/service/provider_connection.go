@@ -138,6 +138,9 @@ func (m *ModelProviderService) CheckConnection(ctx context.Context, providerName
 	if strings.EqualFold(provider.Class, "local") && strings.TrimSpace(req.BaseURL) == "" {
 		return nil, common.CodeArgumentError, errors.New("Local provider requires base_url.")
 	}
+	if provider.Name == "HuggingFace" && models.IsHuggingFaceInferenceRoot(req.BaseURL) && !validDiscoveryURL(req.BaseURL, *req.APIKey != "") {
+		return nil, common.CodeArgumentError, errInvalidModelChange
+	}
 	if provider.Name == "StepFun" && !validRegionalEndpoint(provider, &providerInstanceExtra{Region: region, BaseURL: strings.TrimSpace(req.BaseURL)}) {
 		return nil, common.CodeArgumentError, errors.New("StepFun endpoint conflicts with region.")
 	}
@@ -157,7 +160,7 @@ func (m *ModelProviderService) CheckConnection(ctx context.Context, providerName
 	if err != nil {
 		return nil, common.CodeArgumentError, errInvalidModelChange
 	}
-	if selected == nil {
+	if selected == nil && !(provider.Name == "HuggingFace" && models.IsHuggingFaceInferenceRoot(req.BaseURL)) {
 		// An implicit catalog is not consent to probe every billed model.
 		presets, err := m.catalogInventory(provider.Name, req.Region)
 		if err != nil {
