@@ -7,8 +7,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from api.db.services import structure_graph_service
+from core.utils.compilation_index import CompilationIndex
 from tests.support.dataset_search_http import request
 from tests.support.dataset_search_http import search_api as search_api
+from tests.support.dataset_structure import execute
+from tests.support.dataset_structure import structures as structures
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
 from tests.support.structure_graph_search import graph_sources as graph_sources
 
@@ -65,3 +68,36 @@ def test_compiled_graph_queries(graph_sources: Data, monkeypatch: pytest.MonkeyP
     for hidden in ("Alone", "unknown", "article body", "Private"):
         assert titles(keywords=hidden) == []
     assert request(denied, "GET", graph).json()["code"] != 0
+
+
+def test_semantic_neighborhood_uses_only_published_dataset_entities(structures: Data, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = structures
+    execute(env, "structure_graph")
+    endpoint = "/artifacts/structure"
+    query = {"kind": "graph", "keywords": "galaxies"}
+    bundle = AsyncMock(return_value=SimpleNamespace(encode_queries=Mock(return_value=([1.0] + [0.0] * 767, 0))))
+    monkeypatch.setattr(structure_graph_service, "build_named_bundle_async", bundle)
+    native_rank = CompilationIndex.rank
+    seen = []
+
+    def rank(index: CompilationIndex, manifests: list[Data], vector: list[float | int], limit: int, threshold: float) -> list[Data]:
+        seen.append(manifests)
+        return native_rank(index, manifests, vector, limit, threshold)
+
+    monkeypatch.setattr(CompilationIndex, "rank", rank)
+    for threshold in (1024, 2):
+        monkeypatch.setattr(structure_graph_service, "GRAPH_FULL_THRESHOLD", threshold)
+        (focused,) = _fetch(env, endpoint, **query)["templates"]
+        assert focused["template_name"] == "Stars"
+        assert {e["name"] for e in focused["entities"]} == {"Stars", "West", "East"}
+        assert {(r["from"], r["to"]) for r in focused["relations"]} == {("West", "Stars"), ("East", "Stars")}
+        assert {s["document_id"] for item in focused["entities"] for s in item["sources"]} == set(env["documents"])
+        assert len(seen[-1]) == 6
+        assert all(m["scope_kwd"] == "dataset" and m["doc_id"] == env["dataset"] and m["knowledge_graph_kwd"] == "entity" for m in seen[-1])
+    assert len(seen) == 2
+    monkeypatch.setattr(CompilationIndex, "rank", lambda *_: [{"id": env["source"][0]["id"]}])
+    assert request(env, "GET", endpoint, params=query).status_code == 503
+    assert request({**env, "dataset": env["foreign"]}, "GET", endpoint, params=query).status_code == 404
+    bundle.side_effect = RuntimeError("embedding unavailable")
+    assert not _fetch(env, endpoint, **query)["templates"]
+    assert len(_fetch(env, endpoint, kind="graph", keywords="sTaRs")["templates"]) == 1

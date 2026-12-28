@@ -70,6 +70,7 @@ class DeleteDocumentSnapshot:
     task_ids: tuple[str, ...] = ()
     compiled: tuple[dict[str, Any], ...] = ()
     wiki_cleanup: bool = False
+    structure_cleanup: bool = False
 
     @property
     def id(self) -> str:
@@ -2233,11 +2234,13 @@ class DocumentService(CommonService):
                 )
             )
 
-            from api.db.services import wiki_sources
+            from api.db.services import dataset_structure_service, wiki_sources
             from api.db.services.compilation_service import detach_compilation
 
             retired = detach_compilation(db, kb_row["tenant_id"], doc_row["kb_id"], doc_id, has_wiki=bool(kb_row.get("has_wiki")))
             wiki_cleanup = wiki_sources.stage(db, kb_row["tenant_id"], doc_row["kb_id"], [item["payload"] for item in retired if item["domain"] == "artifact"])
+            structures = [row["payload"] for row in retired if row["domain"] == dataset_structure_service.DOMAIN]
+            structure_cleanup = dataset_structure_service.stage_retired(db, kb_row["tenant_id"], doc_row["kb_id"], structures)
             return DeleteDocumentSnapshot(
                 doc_id=doc_row["id"],
                 kb_id=doc_row["kb_id"],
@@ -2248,8 +2251,9 @@ class DocumentService(CommonService):
                 candidate_file_ids=candidate_file_ids,
                 orphan_file_payloads=tuple(orphan_file_payloads),
                 task_ids=task_ids,
-                compiled=tuple(item["payload"] for item in retired if item["domain"] != "artifact"),
+                compiled=tuple(item["payload"] for item in retired if item["domain"] not in {"artifact", dataset_structure_service.DOMAIN}),
                 wiki_cleanup=wiki_cleanup,
+                structure_cleanup=structure_cleanup,
             )
 
     @classmethod
@@ -2297,6 +2301,16 @@ class DocumentService(CommonService):
             except Exception:
                 cleanup_ok = False
                 logging.warning("Pending retired Wiki parts for document %s", doc_id, exc_info=True)
+        if snapshot.structure_cleanup and chunk_index_exists is not False:
+            from api.db.services import dataset_structure_service
+            from core.utils.compilation_index import CompilationIndex
+
+            try:
+                if not dataset_structure_service.drain(db, CompilationIndex(tenant_id, snapshot.kb_id, snapshot.kb_name)):
+                    cleanup_ok = False
+            except Exception:
+                cleanup_ok = False
+                logging.warning("Pending retired structure parts for document %s", doc_id, exc_info=True)
         if snapshot.compiled and chunk_index_exists is not False:
             from core.utils.compilation_index import CompilationIndex
 

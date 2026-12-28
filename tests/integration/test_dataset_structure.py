@@ -1,6 +1,7 @@
 """Production HTTP, PostgreSQL, Redis worker and Milvus dataset structure contracts."""
 
 import asyncio
+import json
 from pathlib import Path
 from runpy import run_path
 from typing import Any
@@ -12,10 +13,11 @@ from alembic.operations import Operations
 from sqlalchemy import Engine, inspect, select, update
 from sqlalchemy.orm import Session
 
-from api.db.db_models import CompilationRow, Document, Knowledgebase, PipelineOperationLog, UserTenant
+from api.db.db_models import CompilationRow, CompilationTemplateGroup, Document, Knowledgebase, PipelineOperationLog, UserTenant
 from api.db.services import dataset_structure_service as jobs
 from common.constants import STRUCTURE_TASKS, TaskStatus
 from core.svr import task_executor
+from core.svr.dataset_structure import merge_graph
 from core.utils.compilation_index import CompilationIndex
 from tests.support.dataset_search_http import request
 from tests.support.dataset_search_http import search_api as search_api
@@ -106,12 +108,13 @@ def test_graph_build_all_and_individual_kinds(structures: Data) -> None:
         _all_sources(env)
         updated = parts(env)
         if name == "structure":
-            assert previous.isdisjoint(updated) and len(updated) == len(previous) == 6
+            assert updated == previous and len(updated) == 30
+            assert sum(map(len, env["encoder"].calls)) == 30
         else:
             assert updated > previous
         previous = updated
     index_request(env, "DELETE", "structure_mindmap")
-    assert len(parts(env)) == 5 and not graph(env, "mind_map")["templates"]
+    assert len(parts(env)) == 25 and not graph(env, "mind_map")["templates"]
     index_request(env, "DELETE", "structure")
     assert index_request(env, "GET", "structure") == {} and not parts(env)
     _all_sources(env)
@@ -149,6 +152,8 @@ def test_concurrency_pause_stale_permissions_and_rollback(structures: Data, monk
     assert parts(env) == prior and index_request(env, "GET", "structure_graph")["progress"] < 0
     with Session(env["engine"]) as db:
         assert asyncio.run(task_executor.collect(db)) == (None, None)
+    # A new embedding generation forces an actual staged replacement.
+    env["encoder"].version = "local-v2"
     with monkeypatch.context() as patch:
         original = CompilationIndex.write
 
@@ -203,3 +208,226 @@ def test_concurrency_pause_stale_permissions_and_rollback(structures: Data, monk
     assert not graph(env, "graph")["stale"]
     assert len(graph(env, "graph")["templates"]) == 2
     _all_sources(env)
+
+
+def _sql(env: Data, domain: str = jobs.DOMAIN) -> list[Data]:
+    with Session(env["engine"]) as db:
+        return list(db.scalars(select(CompilationRow.payload).where(CompilationRow.tenant_id == env["owners"][0], CompilationRow.kb_id == env["dataset"], CompilationRow.domain == domain)))
+
+
+def _insert_sources(env: Data, rows: list[Data]) -> list[Data]:
+    records: list[Data] = env["index"].write(rows)
+    with Session(env["engine"]) as db:
+        for record in records:
+            db.add(CompilationRow(tenant_id=env["owners"][0], kb_id=env["dataset"], domain="structure", kind=record["compile_kwd"], id=record["id"], doc_id=record["doc_id"], payload=record))
+        db.commit()
+    return records
+
+
+def _check_publication(env: Data, count: int) -> dict[str, str]:
+    rows = _sql(env)
+    assert len(rows) == count and all(len(row["parts"]) == 1 for row in rows)
+    physical = env["reader"].query(
+        env["index"].collection,
+        filter='scope_kwd == "dataset"',
+        consistency_level="Strong",
+        output_fields=["pk", "doc_id", "compile_tenant", "kb_id", "scope_kwd", "compile_kwd", "available_int", "compile_payload", "q_768_vec"],
+    )
+    expected = {row["parts"][0]: row for row in rows}
+    assert parts(env) == {r["pk"] for r in physical} == set(expected)
+    for part in physical:
+        row = expected[part["pk"]]
+        body = json.loads(part["compile_payload"])
+        assert part["kb_id"] == part["doc_id"] == env["dataset"] and part["compile_tenant"] == env["owners"][0]
+        assert part["scope_kwd"] == body["scope_kwd"] == row["scope_kwd"] == "dataset" and part["available_int"] == 0
+        assert part["compile_kwd"] == row["compile_kwd"] == body["compile_kwd"] == "hypergraph"
+        assert row["id"] == body["id"] and row["compilation_template_ids"] == body["compilation_template_ids"]
+        assert body["content_ltks"] and row["vector_field"] == "q_768_vec" and len(part["q_768_vec"]) == 768
+        assert list(part["q_768_vec"]) == ([1, 0] if row.get("name_kwd") == "stars" else [0, 1]) + [0] * 766
+        payload = json.loads(body["content_with_weight"])
+        assert [s["document_id"] for s in payload["sources"]] == row["input_document_ids"] == body["doc_ids_kwd"] == body["source_doc_ids"]
+        assert {k for s in payload["sources"] for k in s["chunk_ids"]} == set(body["source_chunk_ids"])
+    return {row["id"]: row["parts"][0] for row in rows}
+
+
+def test_reuse_repair_recompile_and_delete_all_sources(structures: Data, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = structures
+    first, second = env["documents"]
+    execute(env, "structure_graph")
+    initial = _check_publication(env, 10)
+    env["encoder"].calls.clear()
+    execute(env, "structure_graph")
+    assert _check_publication(env, 10) == initial and not env["encoder"].calls
+
+    # A present manifest cannot hide a missing immutable Milvus part.
+    missing = next(m for m in _sql(env) if m.get("name_kwd") == "stars")
+    env["index"].remove_verified([missing])
+    assert request(env, "GET", "/artifacts/structure", params={"kind": "graph"}).status_code == 409
+    execute(env, "structure_graph")
+    repaired = _check_publication(env, 10)
+    assert repaired.keys() == initial.keys() and {k for k, v in repaired.items() if initial[k] != v} == {missing["id"]}
+    assert env["encoder"].calls == [["Stars"]]
+
+    original = [r for r in env["index"].read(env["source"]) if r["doc_id"] == second]
+    assert request(env, "PATCH", f"/documents/{second}", json={"enabled": False}).json()["code"] == 0
+    assert not graph(env, "graph")["templates"] and graph(env, "graph")["stale"]
+    env["encoder"].calls.clear()
+    execute(env, "structure_graph")
+    west = _check_publication(env, 6)
+    assert len(set(west.values()) & set(repaired.values())) == 4
+    assert sorted(text for batch in env["encoder"].calls for text in batch) == ["Planets", "Stars"]
+    assert second not in json.dumps(graph(env, "graph"))
+    assert request(env, "PATCH", f"/documents/{second}", json={"enabled": True}).json()["code"] == 0
+    execute(env, "structure_graph")
+    assert _check_publication(env, 6) == west
+    # Recompilation supplies fresh records, with a renamed node and no old edge in just one template.
+    key = env["templates"][0]["id"]
+    for row in original:
+        if row["compilation_template_ids"] == [key] and json.loads(row["content_with_weight"]).get("name") == "East":
+            row["content_with_weight"] = json.dumps({"name": "North"})
+    _insert_sources(env, [r for r in original if r["compilation_template_ids"] != [key] or r["knowledge_graph_kwd"] != "relation"])
+    assert graph(env, "graph")["stale"]
+    execute(env, "structure_graph")
+    restored = _check_publication(env, 9)
+    assert len(set(restored.values()) & set(west.values())) == 4
+    planets = next(t for t in graph(env, "graph")["templates"] if t["template_id"] == key)
+    assert {e["name"] for e in planets["entities"]} == {"Planets", "West", "North"}
+    assert [(r["from"], r["to"]) for r in planets["relations"]] == [("West", "Planets")]
+
+    # Document removal wins even if a rebuild has already staged its output.
+    env["encoder"].version = "next"
+    original_write = CompilationIndex.write
+    removed = []
+
+    def race(index: CompilationIndex, rows: list[Data]) -> list[Data]:
+        staged = original_write(index, rows)
+        if not removed:
+            removed.append(request(env, "DELETE", "/documents", json={"ids": [second]}).json())
+        return staged
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CompilationIndex, "write", race)
+        index_request(env, "POST", "structure_graph")
+        consume(env)
+    assert removed[0].get("data") == {"deleted": 1}, removed
+    assert index_request(env, "GET", "structure_graph")["progress"] < 0
+    assert all(second not in row["input_document_ids"] for row in _sql(env))
+    assert not graph(env, "graph")["templates"]
+    execute(env, "structure_graph")
+    _check_publication(env, 6)
+    assert second not in json.dumps(graph(env, "graph"))
+    assert request(env, "DELETE", "/documents", json={"ids": [first]}).json()["data"] == {"deleted": 1}
+    assert not _sql(env) and not _sql(env, "structure") and not parts(env)
+    assert not graph(env, "graph")["templates"] and not _sql(env, "structure_gc")
+    assert request(env, "POST", "/index", params={"type": "structure_graph"}).json()["code"] != 0
+
+
+def test_batch_failures_rollback_and_cleanup_retry(structures: Data, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = structures
+    sample = env["index"].read([env["source"][0]])[0]
+    extra = [{**sample, "id": uuid4().hex, "scope_kwd": "doc", "content_with_weight": json.dumps({"name": f"new-{i}"})} for i in range(260)]
+    _insert_sources(env, extra)
+
+    def fail() -> None:
+        index_request(env, "POST", "structure_graph")
+        consume(env)
+        assert index_request(env, "GET", "structure_graph")["progress"] < 0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env["encoder"], "encode", lambda texts: ([[float("nan")] * 768 for _ in texts], 0))
+        fail()
+    assert not _sql(env) and not parts(env)
+    original = CompilationIndex.write
+    batches = []
+
+    def fail_second(index: CompilationIndex, rows: list[Data]) -> list[Data]:
+        batches.append(len(rows))
+        if len(batches) == 2:
+            raise RuntimeError("storage failure")
+        return original(index, rows)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CompilationIndex, "write", fail_second)
+        fail()
+    assert len(batches) == 2 and not _sql(env) and not parts(env) and not _sql(env, "structure_gc")
+    execute(env, "structure_graph")
+    before = _check_publication(env, 270)
+    assert max(map(len, env["encoder"].calls)) == 32
+    assert sum(len(t["entities"]) for t in graph(env, "graph")["templates"]) == 266
+    env["encoder"].version = "next"
+    publish = jobs.publish
+
+    def rollback(db: Session, kb: Knowledgebase, job: str, previous: dict[str, Data], manifests: list[Data]) -> None:
+        publish(db, kb, job, previous, manifests)
+        db.flush()
+        raise RuntimeError("SQL publication failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs, "publish", rollback)
+        fail()
+    assert _check_publication(env, 270) == before and len(graph(env, "graph")["templates"]) == 2
+
+    def unavailable(index: CompilationIndex, rows: list[Data]) -> None:
+        raise RuntimeError("deferred cleanup")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CompilationIndex, "remove_verified", unavailable)
+        execute(env, "structure_graph")
+    assert {part for item in _sql(env, "structure_gc") for part in item["parts"]} == set(before.values())
+    assert len(parts(env)) == 540 and len(_sql(env)) == 270
+    env["encoder"].calls.clear()
+    execute(env, "structure_graph")
+    after = _check_publication(env, 270)
+    assert not _sql(env, "structure_gc") and not env["encoder"].calls
+    assert before.keys() == after.keys() and set(before.values()).isdisjoint(after.values())
+
+    with Session(env["engine"]) as db:
+        group = db.get_one(CompilationTemplateGroup, env["group_id"])
+        group.templates = group.templates[1:]
+        db.commit()
+    remaining = graph(env, "graph")
+    assert remaining["stale"] and [t["template_name"] for t in remaining["templates"]] == ["Stars"]
+    execute(env, "structure_graph")
+    _check_publication(env, 5)
+    assert not env["encoder"].calls and not graph(env, "graph")["stale"]
+
+
+def test_legacy_blob_is_readable_until_successful_rebuild(structures: Data, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = structures
+    key = env["templates"][0]["id"]
+    with Session(env["engine"]) as db:
+        kb = db.get_one(Knowledgebase, env["dataset"])
+        manifests = jobs.source_rows(db, kb, "structure_graph")["knowledge_graph", key]
+        legacy = merge_graph(env["index"].read(manifests))
+        for entity in legacy["entities"]:
+            entity["slug"] = f"legacy-{entity['name']}"
+        for link in legacy["relations"]:
+            link.update({"from": link["from"].upper(), "to": "legacy-planets"})
+        (record,) = env["index"].write(
+            [
+                {
+                    "id": uuid4().hex,
+                    "doc_id": kb.id,
+                    "compile_kwd": "dataset_graph",
+                    "knowledge_graph_kwd": "dataset_graph",
+                    "compilation_template_ids": [key],
+                    "compilation_template_kind_kwd": "knowledge_graph",
+                    "input_signature": jobs.signature(manifests),
+                    "content_with_weight": json.dumps(legacy),
+                }
+            ]
+        )
+        record["input_document_ids"] = sorted(env["documents"])
+        jobs.publish(db, kb, "structure_graph", {}, [record])
+        db.commit()
+    (old,) = graph(env, "graph")["templates"]
+    assert {(e["from"], e["to"]) for e in old["relations"]} == {("West", "Planets"), ("East", "Planets")}
+    with monkeypatch.context() as patch:
+        patch.setattr(env["encoder"], "encode", lambda texts: ([[0.0] * 768 for _ in texts], 0))
+        index_request(env, "POST", "structure_graph")
+        consume(env)
+        assert index_request(env, "GET", "structure_graph")["progress"] < 0
+    assert graph(env, "graph")["templates"] == [old] and parts(env) == set(record["parts"])
+    execute(env, "structure_graph")
+    _check_publication(env, 10)
+    assert len(graph(env, "graph")["templates"]) == 2 and set(record["parts"]).isdisjoint(parts(env))
