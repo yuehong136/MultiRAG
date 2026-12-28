@@ -104,6 +104,7 @@ func TestCompilationHeartbeatAndShutdown(t *testing.T) {
 		<-ctx.Done()
 		return kc.Deps{}, ctx.Err()
 	}
+	stageRows(t, w.db, key, "second", "base", sample(key, "second", "C", "a"))
 	m := delivered(t, stageRows(t, w.db, key, "first", "one", sample(key, "first", "A", "a")))
 	done := make(chan error, 1)
 	go func() { done <- w.receive(ctx, m) }()
@@ -131,7 +132,7 @@ func TestCompilationHeartbeatAndShutdown(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("consumer failed to join")
 	}
-	requireJob(t, w, key, 1, 0)
+	requireJob(t, w, key, 2, 0)
 	w.resolve = resolve
 	stageRows(t, w.db, key, "first", "two", sample(key, "first", "B", "a"))
 	// No NATS delivery. A periodic scan must find the committed work.
@@ -144,7 +145,7 @@ func TestCompilationHeartbeatAndShutdown(t *testing.T) {
 		if err := w.db.Raw("SELECT applied FROM knowledge_compile_jobs").Scan(&n).Error; err != nil {
 			t.Fatal(err)
 		}
-		if n == 2 {
+		if n == 3 {
 			break
 		}
 		if time.Now().After(deadline) {
