@@ -21,7 +21,11 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 			for _, empty := range []bool{false, true} {
 				var items []map[string]string
 				want := []string{}
-				if !empty {
+				if !empty && provider == "NVIDIA" {
+					// Private NIM preserves namespaces and sorts the validated inventory by ID.
+					items = []map[string]string{{"id": "namespace/second", "owned_by": "owner"}, {"id": "namespace/first", "owned_by": "owner"}}
+					want = []string{"namespace/first", "namespace/second"}
+				} else if !empty {
 					items = []map[string]string{{"id": "namespace/second@revision", "owned_by": "owner"}, {"id": "namespace/first", "owned_by": "owner"}}
 					want = []string{"namespace/second@revision", "namespace/first"}
 				} else {
@@ -73,11 +77,19 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 					if r.Method != http.MethodGet {
 						t.Error("discovery must use GET")
 					}
+					if provider == "HuggingFace" && r.URL.Path != "/v1/models" {
+						t.Errorf("unexpected Hugging Face router endpoint %s", r.URL.Path)
+					}
 					if err := json.NewEncoder(w).Encode(payload); err != nil {
 						t.Error(err)
 					}
 				}))
-				driver, err := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": server.URL}, URLSuffix{Models: "models"})
+				baseURL := server.URL
+				if provider == "HuggingFace" {
+					// A bare inference endpoint serves /info instead of a router catalog.
+					baseURL += "/v1"
+				}
+				driver, err := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": baseURL}, URLSuffix{Models: "models"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -98,5 +110,23 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 				providerResourceRecord(t, map[string]any{"action": "catalog-provider-identity", "provider": provider, "empty": empty, "names": got, "cancelBeforeHTTP": true, "providerCalls": beforeCancel})
 			}
 		})
+	}
+}
+
+func TestNVIDIARejectsReservedCatalogSeparator(t *testing.T) {
+	var calls atomic.Int32
+	server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != "/nim/models" {
+			t.Errorf("unexpected discovery request: %s %s", r.Method, r.URL.Path)
+		}
+		if _, err := w.Write([]byte(`{"data":[{"id":"namespace/first"},{"id":"namespace/second@revision"}]}`)); err != nil {
+			t.Error(err)
+		}
+	}))
+	driver := NewNVIDIAModel(map[string]string{"default": server.URL + "/nim"}, URLSuffix{Models: "models"})
+	rows, err := driver.ListModels(t.Context(), &APIConfig{APIKey: stringPtr("fixture")})
+	if err == nil || err.Error() != "invalid compatible model ID" || rows != nil || calls.Load() != 1 {
+		t.Fatalf("invalid private NIM inventory: rows=%v err=%v calls=%d", rows, err, calls.Load())
 	}
 }

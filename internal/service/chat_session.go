@@ -30,6 +30,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -45,6 +46,7 @@ import (
 
 // ChatSessionService chat session (conversation) service
 type ChatSessionService struct {
+	channelLocks   [256]sync.Mutex
 	docEngine      engine.DocEngine
 	chatSessionDAO *dao.ChatSessionDAO
 	chatDAO        *dao.ChatDAO
@@ -282,7 +284,7 @@ func (s *ChatSessionService) ChatCompletions(ctx context.Context, userID, chatID
 	}
 	if session != nil && storeHistory {
 		references[len(references)-1] = frame.Reference
-		if err := s.persistCompletion(ctx, userID, session, history, frame.Answer, messageID, createdAt, references, newSession); err != nil {
+		if err := s.persistCompletion(ctx, dao.DB, userID, session, history, frame.Answer, messageID, createdAt, references, newSession); err != nil {
 			return nil, err
 		}
 	}
@@ -432,7 +434,7 @@ func (s *ChatSessionService) createSessionForCompletion(ctx context.Context, cha
 }
 
 // persistCompletion commits the answer and its citations together after successful generation.
-func (s *ChatSessionService) persistCompletion(ctx context.Context, actor string, session *entity.ChatSession, messages []map[string]interface{}, answer, messageID string, createdAt int64, reference []interface{}, newSession bool) error {
+func (s *ChatSessionService) persistCompletion(ctx context.Context, db *gorm.DB, actor string, session *entity.ChatSession, messages []map[string]interface{}, answer, messageID string, createdAt int64, reference []interface{}, newSession bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -447,7 +449,7 @@ func (s *ChatSessionService) persistCompletion(ctx context.Context, actor string
 	}
 	if newSession {
 		session.Message, session.Reference = raw, refs
-		return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			if _, err := s.ensureOwnedChat(ctx, tx.Clauses(clause.Locking{Strength: "SHARE"}), actor, session.DialogID); err != nil {
 				return err
 			}
@@ -456,7 +458,7 @@ func (s *ChatSessionService) persistCompletion(ctx context.Context, actor string
 	}
 	// Recheck scope at the write and use the original snapshot to reject concurrent
 	// completions instead of silently losing an already committed conversation turn.
-	query := authorizedChatSessionQuery(ctx, actor).Where("id = ? AND dialog_id = ?", session.ID, session.DialogID)
+	query := authorizedChatSessionQueryIn(ctx, db, actor).Where("id = ? AND dialog_id = ?", session.ID, session.DialogID)
 	if len(session.Reference) > 0 {
 		query = query.Where("reference = ?", session.Reference)
 	} else {

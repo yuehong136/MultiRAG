@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from agent.canvas import Canvas
 from api.db.db_models import API4Conversation, APIToken, Task
 from core.utils.redis_conn import REDIS_CONN
-from core.utils.task_runtime import FINISH_RUNTIME_SCRIPT, binding_key, read_binding
+from core.utils.task_runtime import FINISH_RUNTIME_SCRIPT, agent_session_key, binding_key, read_binding
 from tests.support.agent_update_release import message_dsl, read_state, update
 from tests.support.agent_update_release import release_api as release_api
 from tests.support.task_cancellation import cancel
@@ -180,6 +180,8 @@ def terminal_case(
         assert read_binding(task_id)[1]["state"] == "finished"
     else:
         assert read_binding(task_id)[1]["state"] == "active"  # Redis fault prevented terminal registration.
+    # The attempt remains inspectable after a failed finish, but no longer owns the conversation.
+    assert gate["session_id"] and not REDIS_CONN.REDIS.exists(agent_session_key(gate["session_id"]))
     if surface != "debug":
         with Session(env["engine"]) as db:
             row = db.get(API4Conversation, gate["session_id"])

@@ -213,7 +213,9 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 	}
 	exclude, _ := req.Filter["must_not"].(map[string]any)
 	listChunks := req.Filter["doc_id"] != nil && len(exclude) == 1 && exclude["exists"] == "compile_kwd"
-	perTable := memory == "" && !isSkillIndex && (listChunks || hasCompilationFilter(req.Filter))
+	_, scopeFilter := req.Filter["scope_kwd"]
+	selectScope := slices.Contains(outputColumns, "scope_kwd")
+	perTable := memory == "" && !isSkillIndex && (listChunks || scopeFilter || selectScope || hasCompilationFilter(req.Filter))
 	if len(req.Filter) > 0 && !perTable {
 		clause, err := strictSearchFilter(req.Filter, nil, memory != "")
 		if err != nil {
@@ -288,6 +290,8 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 				return nil, err
 			}
 			filterStr := defaultFilter
+			selectFields := outputColumns
+			projectDoc := false
 			if perTable {
 				columns, err := tableColumns(tbl)
 				if err != nil {
@@ -305,13 +309,37 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 					filter = maps.Clone(req.Filter)
 					delete(filter, "must_not")
 				}
+				// A legacy table contains document rows only. Apply this
+				// default per table, retaining all other predicates.
+				if _, present := columns["scope_kwd"]; (scopeFilter || selectScope) && !present {
+					for _, required := range []string{"id", "doc_id", "kb_id"} {
+						if _, ok := columns[required]; !ok {
+							return nil, fmt.Errorf("invalid legacy chunk table: missing %s", required)
+						}
+					}
+					if scopeFilter {
+						values, _, err := types.ConditionValues(filter["scope_kwd"])
+						if err != nil {
+							return nil, err
+						}
+						if !slices.Contains(values, any("doc")) {
+							continue
+						}
+						filter = maps.Clone(filter)
+						delete(filter, "scope_kwd")
+					}
+					if selectScope {
+						projectDoc = true
+						selectFields = slices.DeleteFunc(slices.Clone(outputColumns), func(k string) bool { return k == "scope_kwd" })
+					}
+				}
 				clause, err := strictSearchFilter(filter, columns, false)
 				if err != nil {
 					return nil, err
 				}
 				filterStr = strings.Join(append(filterParts, clause), " AND ")
 			}
-			table := tbl.Output(outputColumns)
+			table := tbl.Output(selectFields)
 
 			var textFields []string
 			if matchText != nil && len(matchText.Fields) > 0 {
@@ -513,6 +541,11 @@ func (e *infinityEngine) Search(ctx context.Context, req *types.SearchRequest) (
 				}
 			} else {
 				GetFields(chunks, nil)
+				if projectDoc {
+					for _, row := range chunks {
+						row["scope_kwd"] = "doc"
+					}
+				}
 			}
 
 			tableTotal, err := infinitySearchTotal(df.ExtraInfo, len(chunks))

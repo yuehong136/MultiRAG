@@ -26,7 +26,7 @@ from api.db.model_contract import ModelRegistration
 from api.db.services import model_provider_service, provider_verification
 from common import settings
 from tests.support.model_discovery_web import ExpectedDiscoveryModel, run_web_discovery
-from tests.support.provider_instances import REAL_VERIFY_MODEL
+from tests.support.provider_instances import REAL_VERIFY_MODEL, use_owned_provider_probe
 from tests.support.provider_instances import http as http
 from tests.support.provider_instances import owned_engine as owned_engine
 from tests.support.resource_journal import ResourceJournal
@@ -92,7 +92,9 @@ def _supplier_http(provider: str, names: tuple[str, ...], state: dict[str, Any],
                 return
             path = urlsplit(self.path)
             calls.append({"method": "GET", "path": self.path})
-            if provider == "LocalAI" and path.path == "/api/tags":
+            if provider == "HuggingFace" and path.path == "/info":
+                self.reply({"model_id": names[0], "model_type": "text-generation", "max_total_tokens": 8192})
+            elif provider == "LocalAI" and path.path == "/api/tags":
                 self.reply({"models": None if state["bad_inventory"] else [{"name": name + ":latest"} for name in names]})
             elif path.path == ("/api/v1/models" if provider == "OpenRouter" else "/api/v3/models" if provider == "VolcEngine" else "/v1/models"):
                 if provider == "OpenRouter" and parse_qs(path.query) != {"output_modalities": ["all"]}:
@@ -308,3 +310,32 @@ def test_after5e_provider_discovery_web_sql(
         )
         record_property("web_sha", web_sha)
         record_property("provider", provider)
+
+
+def test_huggingface_inference_server_web_sql(
+    http: tuple[TestClient, str, Engine, ModuleType], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, record_property: Callable[[str, object], None]
+) -> None:
+    client, owner, engine, _ = http
+    checkout, web_sha = pinned_web_checkout()
+    journal = ResourceJournal("huggingface-inference-discovery")
+    use_owned_provider_probe(monkeypatch, journal)
+    name = "org/instruct"
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": "HuggingFace", "llm": []}])
+    state: dict[str, Any] = {"bad_chat": False, "errors": []}
+    calls: list[dict[str, Any]] = []
+    with _supplier_http("HuggingFace", (name,), state, calls, journal) as url:
+        run_web_discovery(
+            client,
+            owner,
+            engine,
+            url,
+            journal,
+            checkout,
+            tmp_path,
+            provider_name="HuggingFace",
+            expected_models={name: {"model_types": ["chat"], "max_tokens": 8192, "is_tools": False}},
+            invalid_base_url="http://arbitrary.invalid",
+        )
+        assert not state["errors"]
+        assert [(entry["method"], entry["path"]) for entry in calls] == [("GET", "/info"), ("POST", "/v1/chat/completions"), ("POST", "/v1/chat/completions")]
+        record_property("web_sha", web_sha)

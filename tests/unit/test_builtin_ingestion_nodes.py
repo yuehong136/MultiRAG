@@ -223,6 +223,8 @@ def test_pipeline_templates_keep_editor_and_executable_edges_in_sync() -> None:
                 executable = nodes[node["id"]]["obj"]["params"]
                 if path.stem.startswith("ingestion_pipeline_"):
                     assert form["auto_tags"] == executable["auto_tags"] == 0
+                    assert form["enable_metadata"] == executable["enable_metadata"] == 0
+                    assert form["metadata"] == executable["metadata"] == []
                 else:
                     # Older saved custom graphs omit the new, disabled option.
                     assert "auto_tags" not in form and "auto_tags" not in executable

@@ -16,89 +16,103 @@
 
 package utility
 
-// UpdateMetadataTo merges metadata into an existing metadata map.
-// Only string and []string values are accepted. Existing keys are preserved
-// (not overwritten). List values are merged and deduplicated.
-// Mirrors Python: common.metadata_utils.update_metadata_to()
+import "encoding/json"
+
+// UpdateMetadataTo merges newly extracted values with stored metadata. The
+// incoming scalar wins. Only flat lists of strings participate in tag union.
 func UpdateMetadataTo(target map[string]any, meta any) map[string]any {
 	if target == nil {
 		return nil
 	}
-	if meta == nil {
-		return target
-	}
-
-	metaMap, ok := meta.(map[string]any)
-	if !ok {
-		return target
-	}
-
-	for k, v := range metaMap {
-		normVal := normalizeMetaValue(v)
-		if normVal == nil {
-			continue
+	values, _ := meta.(map[string]any)
+	for key, value := range values {
+		existing, present := target[key]
+		incoming, list := metadataStrings(value)
+		if list && len(incoming) > 0 {
+			value = dedupeStrings(incoming)
+		} else {
+			switch v := value.(type) {
+			case string:
+				if v == "" {
+					continue
+				}
+			case []string:
+				continue
+			case []any:
+				if list && len(v) > 0 {
+					continue
+				}
+				if !present {
+					target[key] = copyMetadataValue(value)
+				}
+				continue
+			case map[string]any:
+				if !present {
+					target[key] = copyMetadataValue(value)
+				}
+				continue
+			case nil, bool, json.Number, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+				target[key] = value
+				continue
+			default:
+				continue
+			}
 		}
-
-		existing, exists := target[k]
-		if !exists {
-			target[k] = normVal
-			continue
-		}
-
-		// Merge with existing value
-		existStr, existIsStr := existing.(string)
-		newStr, newIsStr := normVal.(string)
-		existList, existIsList := existing.([]string)
-		newList, newIsList := normVal.([]string)
-
-		if existIsStr && newIsStr {
-			// Both strings: convert to list, append
-			target[k] = dedupeStrings(append([]string{existStr}, newStr))
-		} else if existIsStr && newIsList {
-			target[k] = dedupeStrings(append([]string{existStr}, newList...))
-		} else if existIsList && newIsStr {
-			target[k] = dedupeStrings(append(existList, newStr))
-		} else if existIsList && newIsList {
-			target[k] = dedupeStrings(append(existList, newList...))
+		if tags, ok := metadataStrings(existing); ok {
+			if text, scalar := value.(string); scalar {
+				incoming = []string{text}
+			}
+			target[key] = dedupeStrings(append(tags, incoming...))
+		} else if _, structured := existing.([]any); !structured {
+			target[key] = value
 		}
 	}
-
 	return target
 }
 
-// normalizeMetaValue normalizes a metadata value.
-// Returns a string, []string, or nil if the value is not acceptable.
-func normalizeMetaValue(v any) any {
-	switch val := v.(type) {
-	case string:
-		if val == "" {
-			return nil
-		}
-		return val
+func metadataStrings(value any) ([]string, bool) {
+	var out []string
+	switch list := value.(type) {
 	case []string:
-		filtered := make([]string, 0, len(val))
-		for _, s := range val {
+		for _, s := range list {
 			if s != "" {
-				filtered = append(filtered, s)
+				out = append(out, s)
 			}
 		}
-		if len(filtered) == 0 {
-			return nil
-		}
-		return dedupeStrings(filtered)
 	case []any:
-		filtered := make([]string, 0, len(val))
-		for _, elem := range val {
-			if s, ok := elem.(string); ok && s != "" {
-				filtered = append(filtered, s)
+		for _, v := range list {
+			s, ok := v.(string)
+			if !ok {
+				return nil, false
+			}
+			if s != "" {
+				out = append(out, s)
 			}
 		}
-		if len(filtered) == 0 {
-			return nil
-		}
-		return dedupeStrings(filtered)
 	default:
-		return nil
+		return nil, false
+	}
+	return out, true
+}
+
+func copyMetadataValue(value any) any {
+	switch v := value.(type) {
+	case []string:
+		return append([]string(nil), v...)
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = copyMetadataValue(item)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, item := range v {
+			out[k] = copyMetadataValue(item)
+		}
+		return out
+	default:
+		return v
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/entity"
+	"multirag/internal/ingestion/knowledge_compile"
 	taskpkg "multirag/internal/ingestion/task"
 
 	_ "multirag/internal/ingestion/wire"
@@ -88,6 +89,12 @@ func (e *Ingestor) Start() error {
 	if err := queue.InitConsumer(common.IngestionTaskSubject); err != nil {
 		return err
 	}
+	compilationQueue, _ := queue.(engine.CompilationQueue)
+	join, err := knowledgecompile.Start(e.ctx, dao.DB, compilationQueue, engine.Get())
+	if err != nil {
+		return err
+	}
+	defer join()
 	common.Info(fmt.Sprintf("Ingestor %s consuming %s", e.name, common.IngestionTaskSubject), zap.String("ingestor_id", e.ID()))
 
 	return e.consume(queue)

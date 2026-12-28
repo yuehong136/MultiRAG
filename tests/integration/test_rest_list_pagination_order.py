@@ -17,6 +17,7 @@ from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.mcp_server_service import MCPServerService
 from api.db.services.memory_service import MemoryService
 from api.db.services.search_service import SearchService
+from api.db.services.user_service import TenantService
 from tests.support.database import scratch_database
 from tests.support.resource_journal import ResourceJournal
 
@@ -29,8 +30,9 @@ def pagination_rows(tmp_path_factory: pytest.TempPathFactory, postgres_service: 
     journal = ResourceJournal("rest-list-pagination-tied-keys-fixture")
     owner, outsider = journal.run_id, journal.run_id[::-1]
     rows = [{"id": journal.run_id[:24] + f"{index:08x}", "name": "keep-alpha" if index % 2 == 0 else "keep-beta", "create_time": 1700000000000, "update_time": 1700000000000} for index in range(205)]
-    # Keep the same two names tied across page boundaries. Each tenant can
-    # host one active pair. The last tenant holds the invalid-permission row.
+    # Both active dataset names and canvas titles are unique per owner here.
+    # Put each pair in a different joined tenant so the ties span pages.
+    # The final joined tenant supplies rows this reader must not see.
     dataset_tenants = [owner, *(uuid4().hex for _ in rows[::2])]
     users = [*dataset_tenants, outsider]
     memberships = [{"id": uuid4().hex, "tenant_id": tenant, "user_id": owner, "role": "owner" if tenant == owner else "normal", "invited_by": tenant} for tenant in dataset_tenants]
@@ -46,8 +48,8 @@ def pagination_rows(tmp_path_factory: pytest.TempPathFactory, postgres_service: 
             {
                 "id": row["id"],
                 "title": row["name"],
-                "user_id": owner,
-                "permission": "me",
+                "user_id": dataset_tenants[index // 2],
+                "permission": "me" if index < 2 else "team",
                 "canvas_category": "agent_canvas",
                 "tags": "alpha" if index % 2 == 0 else "beta",
                 "create_time": row["create_time"],
@@ -97,6 +99,14 @@ def pagination_rows(tmp_path_factory: pytest.TempPathFactory, postgres_service: 
             if "created_by" in foreign:
                 foreign["created_by"] = outsider
         records.append(foreign)
+    # Joining a team does not grant access to private canvases. Conversely,
+    # a team canvas is not visible to a non-member, even with a matching title.
+    by_model[UserCanvas].extend(
+        [
+            {**by_model[UserCanvas][0], "id": uuid4().hex, "user_id": dataset_tenants[-1]},
+            {**by_model[UserCanvas][1], "id": uuid4().hex, "user_id": outsider, "permission": "team"},
+        ]
+    )
     by_model[Knowledgebase].extend(
         [
             {**by_model[Knowledgebase][0], "id": journal.run_id[:24] + f"{206 + index:08x}", **change}
@@ -125,6 +135,8 @@ def pagination_rows(tmp_path_factory: pytest.TempPathFactory, postgres_service: 
                 assert independent.scalar(sa.select(sa.func.count(sa.distinct(model.update_time))).where(model.id.in_([row["id"] for row in rows]))) == 1
             dataset_names = independent.execute(sa.select(Knowledgebase.name, sa.func.count()).where(Knowledgebase.id.in_([row["id"] for row in rows])).group_by(Knowledgebase.name))
             assert dict(dataset_names.tuples().all()) == {"keep-alpha": 103, "keep-beta": 102}
+            titles = independent.execute(sa.select(UserCanvas.title, sa.func.count()).where(UserCanvas.id.in_([row["id"] for row in rows])).group_by(UserCanvas.title))
+            assert dict(titles.tuples().all()) == {"keep-alpha": 103, "keep-beta": 102}
             before = {model.__tablename__: list(independent.execute(sa.select(model.__table__).order_by(model.id))) for model in MODELS}
         yield {
             "engine": engine,
@@ -159,8 +171,10 @@ def fetch(env: dict[str, Any], method: str, page: int, orderby: str, descending:
                 db, [owner], owner, page, 100, orderby, descending, keywords=filters.get("keywords"), id=filters.get("id"), name=filters.get("name"), owner_ids_only=True
             )
         if method == "agents":
+            joined = TenantService.get_joined_tenants_by_user_id(db, owner)
+            owners = [owner, *(member.tenant_id for member in joined)]
             return UserCanvasService.get_by_tenant_ids(
-                db, [owner], owner, page, 100, "title" if orderby == "name" else orderby, descending, filters.get("keywords"), filters.get("canvas_category"), filters.get("tags")
+                db, owners, owner, page, 100, "title" if orderby == "name" else orderby, descending, filters.get("keywords"), filters.get("canvas_categories"), filters.get("tags")
             )
         if method == "searches":
             return SearchService.get_by_tenant_ids(db, [owner], owner, page, 100, orderby, descending, filters.get("keywords"), owner_ids_only=True)
@@ -237,7 +251,7 @@ def test_pagination_keeps_original_filters(pagination_rows: dict[str, Any], meth
     if method in {"datasets", "dataset_tenant"}:
         filters["parser_id"] = "naive"
     if method == "agents":
-        filters.update(canvas_category="agent_canvas", tags="alpha")
+        filters.update(canvas_categories={"agent_canvas"}, tags="alpha")
     rows, total = fetch(env, method, 1, "update_time", descending, **filters)
     expected = [
         identifier
@@ -280,6 +294,8 @@ def test_lists_preserve_tenant_and_parent_namespaces(pagination_rows: dict[str, 
     for method in ["datasets", "dataset_tenant", "chats", "agents", "searches", "mcp"]:
         rows, _ = fetch(outsider, method, 1, "update_time", True)
         assert owned.isdisjoint(row["id"] for row in rows)
+        if method == "agents":
+            assert {row["id"] for row in rows} == {row["id"] for row in env["by_model"][UserCanvas] if row["user_id"] == env["outsider"]}
     with pytest.raises(IndexError, match="Offset is out"):
         fetch(outsider, "dataset_offset", 1, "update_time", True)
     for method in ["chat_sessions", "agent_sessions"]:

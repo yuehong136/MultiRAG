@@ -182,6 +182,8 @@ class PipelineOperationLogService(CommonService):
         task_id: str | None = None,
         referred_document_id: str | None = None,
         dsl: str = "{}",
+        *,
+        structure_scope: tuple[str, str] | None = None,
     ) -> PipelineOperationLog | None:
         if document_id != GRAPH_RAPTOR_FAKE_DOC_ID:
             referred_document_id = document_id
@@ -190,30 +192,53 @@ class PipelineOperationLogService(CommonService):
             raise ValueError(f"Invalid task type: {task_type}")
 
         dataset_job = _DATASET_TASKS.get(task_type)
-        document = DocumentService.get_by_id(db, referred_document_id)
-        if not document:
-            raise RuntimeError("Document for pipeline log not found")
-        if not dataset_job:
-            DocumentService.update_progress_immediately(db, [document.to_dict()], strict=True)
+        document = None
+        if dataset_job in STRUCTURE_TASKS:
+            # The worker admitted this tenant and dataset under lock. Any or
+            # all of its input documents may have disappeared during staging.
+            if not task_id or not structure_scope or document_id != GRAPH_RAPTOR_FAKE_DOC_ID or pipeline_id:
+                raise ValueError("Invalid structure log scope")
+            tenant_id, kb_id = structure_scope
+            kb_info = db.scalar(
+                select(Knowledgebase)
+                .where(
+                    Knowledgebase.id == kb_id,
+                    Knowledgebase.tenant_id == tenant_id,
+                    Knowledgebase.status == "1",
+                    getattr(Knowledgebase, f"{dataset_job}_task_id") == task_id,
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if kb_info is None:
+                return None
+            avatar = kb_info.avatar
+        else:
             document = DocumentService.get_by_id(db, referred_document_id)
             if not document:
                 raise RuntimeError("Document for pipeline log not found")
-            if document.progress not in (-1, 1) and document.run not in (TaskStatus.DONE, TaskStatus.FAIL, TaskStatus.CANCEL):
-                return None
+            if not dataset_job:
+                DocumentService.update_progress_immediately(db, [document.to_dict()], strict=True)
+                document = DocumentService.get_by_id(db, referred_document_id)
+                if not document:
+                    raise RuntimeError("Document for pipeline log not found")
+                if document.progress not in (-1, 1) and document.run not in (TaskStatus.DONE, TaskStatus.FAIL, TaskStatus.CANCEL):
+                    return None
 
-        title = document.parser_id
-        avatar = document.thumbnail
-        document_name = document.name
-        operation_status = document.run
-        progress = document.progress
-        progress_msg = document.progress_msg
-        process_begin_at = document.process_begin_at
-        process_duration = document.process_duration
+            title = document.parser_id
+            avatar = document.thumbnail
+            document_name = document.name
+            operation_status = document.run
+            progress = document.progress
+            progress_msg = document.progress_msg
+            process_begin_at = document.process_begin_at
+            process_duration = document.process_duration
 
-        kb_info = KnowledgebaseService.get_by_id(db, document.kb_id)
-        if not kb_info:
-            raise RuntimeError(f"Cannot find dataset {document.kb_id} for referred_document {referred_document_id}")
-        tenant_id = kb_info.tenant_id
+            kb_id = document.kb_id
+            kb_info = KnowledgebaseService.get_by_id(db, kb_id)
+            if not kb_info:
+                raise RuntimeError(f"Cannot find dataset {kb_id} for referred_document {referred_document_id}")
+            tenant_id = kb_info.tenant_id
         if pipeline_id:
             user_pipeline = UserCanvasService.get_by_id(db, pipeline_id)
             if not user_pipeline:
@@ -223,14 +248,14 @@ class PipelineOperationLogService(CommonService):
         if dataset_job:
             task = TaskService.get_by_id(db, task_id)
             if not task:
-                raise RuntimeError(f"Task not found for dataset {document.kb_id}")
+                raise RuntimeError(f"Task not found for dataset {kb_id}")
             # Progress may have been committed by a worker using another session.
             db.refresh(task)
             if task.progress not in (-1, 1):
                 return None
             if task.doc_id != document_id or task.task_type != dataset_job:
                 raise RuntimeError("Task does not match pipeline log")
-            if document_id == GRAPH_RAPTOR_FAKE_DOC_ID:
+            if document_id == GRAPH_RAPTOR_FAKE_DOC_ID and dataset_job not in STRUCTURE_TASKS:
                 # The sentinel alone cannot establish which dataset owns the task.
                 db.refresh(kb_info, with_for_update=True)
                 if getattr(kb_info, f"{dataset_job}_task_id") != task_id:
@@ -254,14 +279,14 @@ class PipelineOperationLogService(CommonService):
             "id": get_uuid(),
             "document_id": document_id,  # GRAPH_RAPTOR_FAKE_DOC_ID or real document_id
             "tenant_id": tenant_id,
-            "kb_id": document.kb_id,
+            "kb_id": kb_id,
             "pipeline_id": pipeline_id,
             "pipeline_title": title,
-            "parser_id": document.parser_id,
+            "parser_id": document.parser_id if document else kb_info.parser_id,
             "document_name": document_name,
-            "document_suffix": document.suffix,
-            "document_type": document.type,
-            "source_from": document.source_type.split("/")[0] if document.source_type else "",
+            "document_suffix": document.suffix if document else "",
+            "document_type": document.type if document else "",
+            "source_from": document.source_type.split("/")[0] if document and document.source_type else "",
             "progress": progress,
             "progress_msg": progress_msg,
             "process_begin_at": process_begin_at,
@@ -285,16 +310,16 @@ class PipelineOperationLogService(CommonService):
                 raise RuntimeError("Pipeline operation log could not be confirmed.")
 
             limit = int(os.getenv("PIPELINE_OPERATION_LOG_LIMIT", 1000))
-            total = db.query(func.count(cls.model.id)).filter(cls.dataset_scope(document.kb_id)).scalar()
+            total = db.query(func.count(cls.model.id)).filter(cls.dataset_scope(kb_id)).scalar()
 
             if total > limit:
                 # Get IDs to keep
-                keep_ids_query = db.query(cls.model.id).filter(cls.dataset_scope(document.kb_id)).order_by(sa_desc(cls.model.create_time)).limit(limit)
+                keep_ids_query = db.query(cls.model.id).filter(cls.dataset_scope(kb_id)).order_by(sa_desc(cls.model.create_time)).limit(limit)
                 keep_ids = [row.id for row in keep_ids_query.all()]
 
                 # Delete old logs
-                deleted = db.query(cls.model).filter(cls.dataset_scope(document.kb_id), cls.model.id.notin_(keep_ids)).delete(synchronize_session=False)
-                logging.info(f"[PipelineOperationLogService] Cleaned {deleted} old logs, kept latest {limit} for {document.kb_id}")
+                deleted = db.query(cls.model).filter(cls.dataset_scope(kb_id), cls.model.id.notin_(keep_ids)).delete(synchronize_session=False)
+                logging.info(f"[PipelineOperationLogService] Cleaned {deleted} old logs, kept latest {limit} for {kb_id}")
 
             db.commit()
         except Exception as e:
@@ -313,6 +338,8 @@ class PipelineOperationLogService(CommonService):
         task_type: PipelineTaskType,
         task_id: str | None = None,
         referred_document_id: str | None = None,
+        *,
+        structure_scope: tuple[str, str] | None = None,
     ) -> PipelineOperationLog | None:
         return cls.create(
             db=db,
@@ -321,6 +348,7 @@ class PipelineOperationLogService(CommonService):
             task_type=task_type,
             task_id=task_id,
             referred_document_id=referred_document_id,
+            structure_scope=structure_scope,
         )
 
     @classmethod

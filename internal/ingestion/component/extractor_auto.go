@@ -18,12 +18,18 @@ package component
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
 
+	"multirag/internal/common"
+	"multirag/internal/engine/redis"
+	"multirag/internal/entity/models"
 	"multirag/internal/tokenizer"
 	"multirag/internal/utility"
 )
@@ -127,4 +133,180 @@ func (c *ExtractorComponent) enrich(ctx context.Context, db *gorm.DB, in extract
 		}
 	}
 	return nil
+}
+
+const autoMetadataPrompt = `## Role: Metadata extraction expert.
+## Rules:
+ - Strict Evidence Only: Extract a value ONLY if it is explicitly mentioned in the Content.
+ - Enum Filter: For any field with an 'enum' list, the list acts as a strict filter. If no element from the list (or its direct synonym) is found in the Content, you MUST NOT extract that field.
+ - No Meta-Inference: Do not infer values based on the document's nature, format, or category. If the text does not literally state the information, treat it as missing.
+ - Zero-Hallucination: Never invent information or pick a "likely" value from the enum to fill a field.
+ - Empty Result: If no matches are found for any field, or if the content is irrelevant, output ONLY {}.
+ - Output: ONLY a valid JSON string. No Markdown, no notes.
+
+## Schema for extraction:
+%s
+
+## Content to analyze:
+%s`
+
+// Resolve the authorized model once before touching the cache or starting
+// workers. Custom prompts run afterwards, against the complete enriched list.
+func (c *ExtractorComponent) enrichChunks(ctx context.Context, db *gorm.DB, in *extractorInputs) error {
+	type job struct {
+		index int
+		text  string
+	}
+	var terms []job
+	var metadata []job
+	copies := map[string][]int{}
+	var fields map[string]any
+	if c.Param.EnableMetadata > 0 {
+		fields = common.Turn2JSONSchema(c.Param.Metadata)
+	}
+	for i, chunk := range in.chunks {
+		if chunk == nil {
+			return fmt.Errorf("chunk %d is empty", i)
+		}
+		text := strings.TrimSpace(getChunkText(chunk))
+		if text == "" {
+			continue
+		}
+		_, keywords := chunk["important_kwd"]
+		_, questions := chunk["question_kwd"]
+		if c.Param.AutoKeywords > 0 && !keywords || c.Param.AutoQuestions > 0 && !questions {
+			terms = append(terms, job{i, text})
+		}
+		if len(fields) > 0 {
+			if len(copies[text]) == 0 {
+				metadata = append(metadata, job{i, text})
+			}
+			copies[text] = append(copies[text], i)
+		}
+	}
+	if len(terms)+len(metadata) == 0 {
+		return ctx.Err()
+	}
+	if err := in.bind(ctx, db); err != nil {
+		return err
+	}
+	schema, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	group, work := errgroup.WithContext(ctx)
+	group.SetLimit(4)
+	for _, job := range terms {
+		if work.Err() != nil {
+			break
+		}
+		group.Go(func() error {
+			if err := c.enrich(work, db, *in, in.chunks[job.index], job.text); err != nil {
+				return fmt.Errorf("chunk %d: %w", job.index, err)
+			}
+			return nil
+		})
+	}
+	// Buffer separately; keyword and question workers may be updating the
+	// same maps. Publish metadata only after joining all siblings.
+	results := make([]map[string]any, len(metadata))
+	for n, job := range metadata {
+		if work.Err() != nil {
+			break
+		}
+		group.Go(func() error {
+			parsed, err := c.extractMetadata(work, db, *in, schema, job.text)
+			if err != nil {
+				return fmt.Errorf("chunk %d metadata: %w", job.index, err)
+			}
+			results[n] = parsed
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for n, parsed := range results {
+		if len(parsed) == 0 {
+			continue
+		}
+		for _, index := range copies[metadata[n].text] {
+			chunk := in.chunks[index]
+			existing, _ := chunk["metadata"].(map[string]any)
+			// Prior parser fields win, with stable list union across chunks.
+			merged := utility.UpdateMetadataTo(map[string]any{}, parsed)
+			chunk["metadata"] = utility.UpdateMetadataTo(merged, existing)
+		}
+	}
+	return nil
+}
+
+func metadataCacheKey(tenant, registration string, schema []byte, text string) string {
+	encoded, _ := json.Marshal([]string{tenant, registration, string(schema), text})
+	return fmt.Sprintf("extractor:metadata:%x", sha256.Sum256(encoded))
+}
+
+func (c *ExtractorComponent) parseMetadata(raw string) map[string]any {
+	parsed, ok := tryParseJSONObject(raw)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]any)
+	for _, field := range c.Param.Metadata {
+		v, ok := parsed[field.Key]
+		if !ok || v == nil {
+			continue
+		}
+		if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+			continue
+		}
+		out[field.Key] = v
+	}
+	return common.SplitCombinedMetadataValues(out)
+}
+
+func (c *ExtractorComponent) extractMetadata(ctx context.Context, db *gorm.DB, in extractorInputs, schema []byte, text string) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var key string
+	cache := redis.Get().GetClient()
+	// Defaults without a stable, authorized registration are never shared.
+	registration := ""
+	if registered, ok := in.chat.(interface{ RegistrationID() string }); ok {
+		registration = registered.RegistrationID()
+	} else if id := strings.TrimPrefix(strings.TrimSpace(in.llmID), "model:"); in.chat != nil && models.IsRegisteredModelID(id) {
+		// Direct IDs resolve through the Eino adapter without the display-name
+		// wrapper. bind has already required the exact registration to be active.
+		registration = id
+	}
+	if registration != "" && in.tenantID != "" && cache != nil {
+		key = metadataCacheKey(in.tenantID, registration, schema, text)
+		if raw, err := cache.Get(ctx, key).Result(); err == nil {
+			if parsed := c.parseMetadata(raw); len(parsed) > 0 {
+				return parsed, nil
+			}
+		}
+	}
+	in.automatic = true
+	in.systemPrompt = fmt.Sprintf(autoMetadataPrompt, schema, text)
+	in.prompt = "Output: "
+	answer, err := c.call(ctx, db, in, "")
+	if err != nil {
+		return nil, err
+	}
+	raw, _ := answer.(string)
+	parsed := c.parseMetadata(raw)
+	if len(parsed) > 0 && key != "" && ctx.Err() == nil {
+		data, err := json.Marshal(parsed)
+		if err != nil {
+			return nil, err
+		}
+		// Cache availability must not determine whether documents are parsed.
+		_ = cache.Set(ctx, key, data, 24*time.Hour).Err()
+	}
+	return parsed, ctx.Err()
 }

@@ -221,6 +221,55 @@ class Base(ABC):
             await finish_owned_work(client.aclose())
 
 
+def huggingface_inference_headers(key: str | None, base: str) -> dict[str, str]:
+    """Legacy plain HTTP TEI deployments received no token. Never add one on an insecure hop."""
+    headers = {"Content-Type": "application/json"}
+    if key and key != "x":
+        url = urlsplit(base)
+        if url.scheme == "http":
+            try:
+                if not ipaddress.ip_address(url.hostname or "").is_loopback:
+                    return headers
+            except ValueError:
+                return headers
+        headers.update(authorization(key, base))
+    return headers
+
+
+class HuggingFace(Base):
+    """Discover a single model on a user-selected TEI or TGI deployment."""
+
+    _FACTORY_NAME = "HuggingFace"
+
+    @staticmethod
+    def _capability(kind: Any) -> str:
+        if isinstance(kind, dict):
+            if "embedding" in kind:
+                return "embedding"
+            if "rerank" in kind or "reranker" in kind:
+                return "rerank"
+        elif isinstance(kind, str) and kind.strip():
+            return "embedding" if "embedding" in kind.lower() else "chat"
+        raise DiscoveryError("Unsupported HuggingFace inference model type")
+
+    async def get_model_list(self) -> list[ModelMetadata]:
+        # Validate without stripping a deployment's own path prefix.
+        endpoint(self.base_url)
+        base = self.base_url.rstrip("/")
+        headers = authorization(self.api_key, base)
+        async with asyncio.timeout(DISCOVERY_SECONDS), self._session() as client:
+            info = await self._request(client, "GET", base + "/info", headers=headers)
+        name = identifier(info.get("model_id"))
+        token = access_token(self.api_key)
+        if token and (name == token or (len(token) >= 8 and token in name)):
+            raise DiscoveryError("Invalid model identity in remote inventory")
+        capability = self._capability(info.get("model_type"))
+        limit = context_length(info.get("max_input_length")) if info.get("max_input_length") is not None else 0
+        if not limit:
+            limit = context_length(info.get("max_total_tokens")) or 8192
+        return [ModelMetadata(name=name, model_types=[capability], max_tokens=limit)]
+
+
 class Ollama(Base):
     _FACTORY_NAME = "Ollama"
 

@@ -93,7 +93,8 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 	}
 	kbID := strings.ReplaceAll(uuid.Must(uuid.NewUUID()).String(), "-", "")
 	foreignKB := strings.ReplaceAll(uuid.Must(uuid.NewUUID()).String(), "-", "")
-	j.Event("reserve-sql-identities", map[string]any{"users": []string{"owner", "member", "foreign", "revoked"}, "datasets": []string{kbID, foreignKB}, "mcp": []string{"one", "two", "foreign"}, "connectors": []string{"owned", "foreign", "broken"}, "links": []string{"owned-link", "broken-link"}, "syncLogs": []string{"done"}, "dynamicIDs": "generated API token and connector schedule UUIDs only in owned database"})
+	privateKB := utility.GenerateUUID()
+	j.Event("reserve-sql-identities", map[string]any{"users": []string{"owner", "member", "foreign", "revoked"}, "datasets": []string{kbID, foreignKB, privateKB}, "mcp": []string{"one", "two", "foreign"}, "connectors": []string{"owned", "foreign", "broken"}, "links": []string{"owned-link", "broken-link"}, "syncLogs": []string{"done"}, "dynamicIDs": "generated API token and connector schedule UUIDs only in owned database"})
 	active, inactive, session := "1", "0", "owned-session"
 	for _, id := range []string{"owner", "member", "foreign", "revoked"} {
 		if err := db.Create(&entity.User{ID: id, Email: id + "@after33.invalid", Nickname: id, Status: &active, AccessToken: &session}).Error; err != nil {
@@ -116,12 +117,16 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 			t.Fatal("seed tenant")
 		}
 	}
-	for _, id := range []string{kbID, foreignKB} {
+	for _, id := range []string{kbID, foreignKB, privateKB} {
 		tenant := "owner"
 		if id == foreignKB {
 			tenant = "foreign"
 		}
-		if err := db.Create(&entity.Knowledgebase{ID: id, TenantID: tenant, CreatedBy: tenant, Name: id, Permission: "team", Status: &active, EmbdID: "none", ParserConfig: entity.JSONMap{"chunk_token_num": 128, "metadata": []any{map[string]any{"key": "old"}}, "built_in_metadata": []any{map[string]any{"key": "source"}}}}).Error; err != nil {
+		permission := "team"
+		if id == privateKB {
+			permission = "me"
+		}
+		if err := db.Create(&entity.Knowledgebase{ID: id, TenantID: tenant, CreatedBy: tenant, Name: id, Permission: permission, Status: &active, EmbdID: "none", ParserConfig: entity.JSONMap{"chunk_token_num": 128, "metadata": []any{map[string]any{"key": "old"}}, "built_in_metadata": []any{map[string]any{"key": "source"}}}}).Error; err != nil {
 			t.Fatal("seed dataset")
 		}
 	}
@@ -346,15 +351,30 @@ func TestAfter33GManagementHTTPAndSQL(t *testing.T) {
 	metadataPath := "/api/v1/datasets/" + kbID + "/metadata/config"
 	t.Run("metadata patch semantics and permissions", func(t *testing.T) {
 		before := snapshot()
-		for _, test := range []struct{ user, body string }{{"member", `{"enabled":true}`}, {"revoked", `{"metadata":[]}`}, {"foreign", `{"metadata":[]}`}, {"owner", `{"metadata":null}`}, {"owner", `{"metadata":[{"key":"bad","type":"number","enum":[false]}]}`}, {"owner", `{"metadata":[{"key":"bad","type":"number","enum":["NaN"]}]}`}, {"owner", `{"metadata":[{"key":"bad","type":"list","items":42}]}`}, {"owner", `{"enabled":false,"enabled":true}`}} {
+		privatePath := "/api/v1/datasets/" + privateKB + "/metadata/config"
+		denied, _ := request("PUT", privatePath, "member", `{"enabled":true}`)
+		assertCode(denied, false)
+		if snapshot() != before {
+			t.Fatal("member changed private dataset metadata")
+		}
+		for _, test := range []struct{ user, body string }{{"revoked", `{"metadata":[]}`}, {"foreign", `{"metadata":[]}`}, {"owner", `{"metadata":null}`}, {"owner", `{"metadata":[{"key":"bad","type":"number","enum":[false]}]}`}, {"owner", `{"metadata":[{"key":"bad","type":"number","enum":["NaN"]}]}`}, {"owner", `{"metadata":[{"key":"bad","type":"list","items":42}]}`}, {"owner", `{"enabled":false,"enabled":true}`}} {
 			p, _ := request("PUT", metadataPath, test.user, test.body)
 			assertCode(p, false)
 			if snapshot() != before {
 				t.Fatal("invalid metadata wrote")
 			}
 		}
-		p, _ := request("GET", metadataPath, "member", "")
+		p, _ := request("PUT", metadataPath, "member", `{"enabled":true}`)
 		assertCode(p, true)
+		var preserved bool
+		if err := reader.QueryRowContext(t.Context(), `SELECT parser_config = '{"enable_metadata":true,"chunk_token_num":128,"metadata":[{"key":"old"}],"built_in_metadata":[{"key":"source"}]}'::jsonb FROM t_ai_knowledgebases WHERE id=$1`, kbID).Scan(&preserved); err != nil || !preserved {
+			t.Fatalf("member's update did not preserve other settings: %v", err)
+		}
+		p, _ = request("GET", metadataPath, "member", "")
+		assertCode(p, true)
+		if data, ok := p["data"].(map[string]any); !ok || data["enabled"] != true {
+			t.Fatal("member did not read updated setting")
+		}
 		p, _ = request("PUT", metadataPath, "owner", `{"enabled":true,"metadata":[{"name":"score","type":"number","enum":[0,"2",9007199254740993],"examples":[0],"extension":{"kept":true}},{"key":"labels","type":"list","items":false,"enum":["x"]}]}`)
 		assertCode(p, true)
 		var raw string

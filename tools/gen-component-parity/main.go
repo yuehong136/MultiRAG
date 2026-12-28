@@ -41,7 +41,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"sort"
+
 	"strings"
 
 	"multirag/internal/agent/component"
@@ -152,22 +152,7 @@ func summariseComponent(c component.Component) string {
 	return strings.Join(parts, " ")
 }
 
-// sortedToolNames mirrors the universe A's RegisteredNames for
-// deterministic output. The tool package doesn't expose a public
-// registry iteration helper; we use BuildByName's error to probe the
-// known list of factory entries. In practice this list is the
-// hand-maintained keys in tool/registry.go:registry.
-func sortedToolNames() []string {
-	known := []string{
-		"akshare", "arxiv", "code_exec", "crawler", "deepl", "duckduckgo",
-		"email", "execute_sql", "exesql", "github", "google", "google_scholar",
-		"jin10", "pubmed", "qweather", "retrieval", "search_my_dataset",
-		"search_my_dateset", "searxng", "tavily", "tushare", "wencai",
-		"web_crawler", "wikipedia", "yahoo_finance",
-	}
-	sort.Strings(known)
-	return known
-}
+func sortedToolNames() []string { return tool.RegisteredNames() }
 
 func truncate(s string, n int) string {
 	if len(s) <= n {

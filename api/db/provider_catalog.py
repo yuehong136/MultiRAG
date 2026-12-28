@@ -14,11 +14,14 @@ HUAWEI_URLS = {
     "cn-southwest-2": "https://api.modelarts-maas.com",
     "ap-southeast-1": "https://api-ap-southeast-1.modelarts-maas.com",
 }
+STEPFUN_URLS = {"default": "https://api.stepfun.ai/v1", "china": "https://api.stepfun.com/v1"}
 TONGYI_URLS = {"cn": "https://dashscope.aliyuncs.com/compatible-mode/v1", "intl": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"}
 
 
 def provider_urls(name: str) -> dict[str, str]:
     """Publish official regional endpoints without changing stored custom URLs."""
+    if name == "StepFun":
+        return dict(STEPFUN_URLS)
     if name == "Tencent Hunyuan":
         return dict(HUNYUAN_URLS)
     if name == "HuaweiCloud":
@@ -55,6 +58,8 @@ def model_ranks() -> dict[tuple[str, str], int]:
 
 
 def regional_provider(provider: str, region: str) -> str:
+    if provider == "StepFun" and region and region not in STEPFUN_URLS:
+        raise ValueError("Unsupported StepFun region")
     if provider == "Tencent Hunyuan" and region and region not in HUNYUAN_URLS:
         raise ValueError("Unsupported Hunyuan region")
     if provider == "HuaweiCloud" and region not in {"", "default", *HUAWEI_URLS}:
@@ -130,6 +135,17 @@ def provider_transport(provider: str, key: str, base_url: str, region: str, *, s
         except (ValueError, TypeError, KeyError):
             region = ""
         return key, base_url, region
+    if provider == "StepFun":
+        # Before regional selection the Python client defaulted to .com.
+        # Preserve explicit endpoints and legacy region labels on existing proxies.
+        if stored and base_url and region not in STEPFUN_URLS:
+            return key, base_url, region
+        regional_provider(provider, region)
+        if region and base_url:
+            host = urlsplit(base_url).hostname
+            if any(host == urlsplit(url).hostname and region != code for code, url in STEPFUN_URLS.items()):
+                raise ValueError("StepFun base URL conflicts with region")
+        return key, base_url or STEPFUN_URLS[region or "china"], region
     if provider == "Tencent Hunyuan":
         regional_provider(provider, region)
         endpoint = HUNYUAN_URLS[region or "default"]

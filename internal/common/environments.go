@@ -118,6 +118,7 @@ const (
 	EnvTrinoUseTLS                       = "TRINO_USE_TLS"
 	EnvSSHEnableAPIURL                   = "SSH_ENABLE_API_URL"
 	EnvAllowAnyHost                      = "ALLOW_ANY_HOST"
+	EnvQueritAPIKey                      = "QUERIT_API_KEY"
 	EnvTavilyAPIKey                      = "TAVILY_API_KEY"
 	EnvHome                              = "HOME"
 	EnvUserProfile                       = "USERPROFILE"

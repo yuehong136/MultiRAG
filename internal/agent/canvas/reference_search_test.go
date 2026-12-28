@@ -35,3 +35,28 @@ func TestArticleSearchCompiledCanvas(t *testing.T) {
 		})
 	}
 }
+
+func TestQueritCompiledCanvas(t *testing.T) {
+	graph := &Canvas{Version: 1, Components: map[string]CanvasComponent{
+		"begin":  {Obj: CanvasComponentObj{ComponentName: "Begin"}, Downstream: []string{"search"}},
+		"search": {Obj: CanvasComponentObj{ComponentName: "QueritSearch", Params: map[string]any{"query": "{sys.query}", "count": 2, "chunks_per_doc": nil}}, Upstream: []string{"begin"}},
+	}}
+	compiled, err := Compile(t.Context(), graph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := NewCanvasState("search-run", "search-task")
+	if _, err := compiled.Workflow.Invoke(WithState(t.Context(), state), map[string]any{"query": ""}); err != nil {
+		t.Fatal(err)
+	}
+	if value, err := state.GetVar("search@json"); err != nil || len(value.(map[string]any)) != 0 {
+		t.Fatal(value, err)
+	}
+	for k, v := range map[string]any{"count": 1.5, "time_range": "d0", "chunks_per_doc": true, "site_include": []any{1}} {
+		graph.Components["search"].Obj.Params[k] = v
+		if _, err := Compile(t.Context(), graph); err == nil {
+			t.Fatal("accepted invalid " + k)
+		}
+		delete(graph.Components["search"].Obj.Params, k)
+	}
+}

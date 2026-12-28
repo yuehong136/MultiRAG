@@ -233,6 +233,15 @@ func ResolveDocumentParameters(dsl string, config map[string]any, modelID string
 		maps.Copy(params, patch)
 		switch name {
 		case "Extractor":
+			// Use the resolved component name, not the user-chosen node ID.
+			// Inject only the effective Extractor and never forward global settings.
+			if common.InjectExtractorEnableMetadata(map[string]any{
+				"enable_metadata": config["enable_metadata"], "metadata": config["metadata"],
+				"built_in_metadata": config["built_in_metadata"], "Extractor:node": params,
+			}) {
+				patch["enable_metadata"] = params["enable_metadata"]
+				patch["metadata"] = params["metadata"]
+			}
 			if saved, _ := params["llm_id"].(string); saved == "" && modelID != "" {
 				patch["llm_id"] = modelID
 				params["llm_id"] = modelID

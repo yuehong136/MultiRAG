@@ -132,6 +132,7 @@ func fieldKeyword(fieldName string) bool {
 	if strings.HasSuffix(fieldName, "_kwd") &&
 		fieldName != "knowledge_graph_kwd" &&
 		fieldName != "parent_kwd" &&
+		fieldName != "scope_kwd" &&
 		fieldName != "docnm_kwd" &&
 		fieldName != "important_kwd" &&
 		fieldName != "question_kwd" {

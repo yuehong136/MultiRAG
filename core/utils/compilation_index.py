@@ -24,6 +24,7 @@ _MANIFEST = frozenset(
         "id",
         "doc_id",
         "kb_id",
+        "scope_kwd",
         "compile_kwd",
         "type_kwd",
         "doc_ids_kwd",
@@ -50,7 +51,7 @@ _MANIFEST = frozenset(
 # Wiki provenance is mutable under the dataset lock; immutable Milvus
 # bodies remain readable while the SQL manifest relinquishes one source.
 _WIKI_SOURCES = ("source_doc_ids", "source_chunk_ids", "input_signature")
-_FIELDS = {"compile_kwd": 128, "compile_tenant": 128, "compile_payload": 65535, "parent_kwd": 128}
+_FIELDS = {"scope_kwd": 16, "compile_kwd": 128, "compile_tenant": 128, "compile_payload": 65535, "parent_kwd": 128}
 _VECTOR = re.compile(r"q_(\d+)_vec")
 
 
@@ -122,7 +123,7 @@ class CompilationIndex:
             if rank_only:
                 # Private KNN snapshots never serve document reads. Keep
                 # one vector head, even for a multi-part wiki or graph.
-                doc = {k: doc[k] for k in ("id", "kb_id", "doc_id", "compile_kwd") if k in doc}
+                doc = {k: doc[k] for k in ("id", "kb_id", "doc_id", "compile_kwd", "scope_kwd") if k in doc}
             # Split by Unicode code points at a worst-case four UTF-8 bytes
             # each, preserving large graphs and Markdown without truncation.
             sources = {k: doc.pop(k) for k in _WIKI_SOURCES if k in doc} if doc["compile_kwd"].startswith("artifact_") else {}
@@ -139,6 +140,7 @@ class CompilationIndex:
                         "kb_id": self.kb_id,
                         "compile_tenant": self.tenant_id,
                         "compile_kwd": doc["compile_kwd"],
+                        **({"scope_kwd": doc["scope_kwd"]} if doc.get("scope_kwd") else {}),
                         **({"parent_kwd": doc["parent_kwd"]} if doc.get("parent_kwd") else {}),
                         "compile_payload": encoded[start : start + 16000],
                         "available_int": 0,
@@ -163,6 +165,20 @@ class CompilationIndex:
             result = self.store.get_client().query(self.collection, filter=self._filter(list(keys)), output_fields=["count(*)"], consistency_level="Strong")
             if result[0]["count(*)"] != len(keys):
                 raise RuntimeError("Incomplete Milvus compilation write")
+
+    def reusable(self, manifests: list[Row]) -> set[str]:
+        """Only reuse complete immutable records in this tenant and dataset.
+
+        A missing part is repairable from the source. Storage errors must abort
+        the publication instead of treating all existing records as missing.
+        """
+        if not self.native:
+            return {m["id"] for m in manifests if "parts" not in m}
+        present: set[str] = set()
+        for batch in batched((part for m in manifests for part in m.get("parts", [])), 256):
+            rows = self.store.get_client().query(self.collection, filter=self._filter(list(batch)), output_fields=["pk"], consistency_level="Strong")
+            present.update(r["pk"] for r in rows)
+        return {m["id"] for m in manifests if m.get("parts") and present.issuperset(m["parts"])}
 
     def read(self, manifests: list[Row]) -> list[Row]:
         native = [r for r in manifests if "parts" in r]

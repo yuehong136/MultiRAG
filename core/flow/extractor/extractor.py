@@ -13,6 +13,7 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 import asyncio
+import hashlib
 import json
 import logging
 import random
@@ -23,11 +24,13 @@ from typing import Any
 import xxhash
 
 from agent.component.llm import LLM, LLMParam
+from common.metadata_utils import turn2jsonschema, update_metadata_to
 from common.string_utils import split_and_sanitize_terms, split_questions
 from core.flow.base import ProcessBase, ProcessParamBase
 from core.flow.extractor.extractor_tag import chunk_text, run_auto_tags, visible_answer
 from core.nlp import rag_tokenizer
-from core.prompts.generator import keyword_extraction, question_proposal, run_toc_from_text
+from core.prompts.generator import gen_metadata, keyword_extraction, question_proposal, run_toc_from_text
+from core.utils.redis_conn import REDIS_CONN
 
 _logger = logging.getLogger(__name__)
 
@@ -39,6 +42,8 @@ class ExtractorParam(ProcessParamBase, LLMParam):
         self.auto_keywords = 0
         self.auto_questions = 0
         self.auto_tags = 0
+        self.enable_metadata = 0
+        self.metadata: list[dict[str, Any]] | dict[str, Any] = []
         self.tag_file_id = ""
         self.knowledge_compilation: dict[str, Any] = {}
 
@@ -65,6 +70,10 @@ class ExtractorParam(ProcessParamBase, LLMParam):
             super().check(require_model=False)
         if not isinstance(self.tag_file_id, str):
             raise ValueError("tag_file_id must be a string")
+        if not isinstance(self.enable_metadata, int) or self.enable_metadata < 0:
+            raise ValueError("enable_metadata must be a boolean or nonnegative integer")
+        if self.enable_metadata and (not isinstance(self.metadata, (list, dict)) or (self.metadata and not turn2jsonschema(self.metadata).get("properties"))):
+            raise ValueError("metadata must be a field list or object schema")
         for name in ("auto_keywords", "auto_questions", "auto_tags"):
             value = getattr(self, name)
             if type(value) is not int or value < 0:
@@ -134,36 +143,100 @@ class Extractor(ProcessBase, LLM):
             registration = selection["config"].get("id") or reference
         return registration, self.chat_mdl.max_length
 
+    @staticmethod
+    def _parse_metadata(raw: str, schema: dict[str, Any]) -> dict[str, Any]:
+        text = visible_answer(raw).strip()
+        if text.startswith("```") and text.endswith("```"):
+            text = text.partition("\n")[2][:-3]
+        try:
+            values = json.loads(text)
+        except ValueError:
+            return {}
+        if not isinstance(values, dict):
+            return {}
+        return {key: v for key, v in values.items() if key in schema["properties"] and v is not None and not (isinstance(v, str) and not v.strip())}
+
+    async def _extract_metadata(self, text: str, schema: dict[str, Any]) -> dict[str, Any]:
+        # A canonical, active registration is required for cross-task reuse.
+        key = ""
+        if self._model_selection:
+            registration = self._model_selection[3]["config"].get("id")
+            tenant = self._canvas.get_tenant_id()
+            if registration and tenant:
+                material = json.dumps([tenant, registration, schema, text], ensure_ascii=False, sort_keys=True).encode()
+                key = "extractor:metadata:" + hashlib.sha256(material).hexdigest()
+                try:
+                    raw = await asyncio.to_thread(REDIS_CONN.get, key)
+                    if raw and (cached := self._parse_metadata(raw.decode() if isinstance(raw, bytes) else raw, schema)):
+                        return cached
+                except Exception:
+                    _logger.warning("Extractor metadata cache read failed")
+        try:
+            result = self._parse_metadata(await gen_metadata(self.chat_mdl, schema, text), schema)
+        except Exception:
+            raise RuntimeError("Extractor metadata request failed") from None
+        if key and result:
+            try:
+                await asyncio.to_thread(REDIS_CONN.set, key, json.dumps(result), 86400)
+            except Exception:
+                _logger.warning("Extractor metadata cache write failed")
+        return result
+
     async def _enrich(self, chunks: list[dict[str, Any]]) -> None:
         keywords, questions = self._param.auto_keywords, self._param.auto_questions
-        if not (keywords or questions):
+        schema = turn2jsonschema(self._param.metadata) if self._param.enable_metadata else {}
+        if not (keywords or questions or schema):
             return
-        ready = False
+        jobs: list[tuple[str, dict[str, Any] | None]] = []
+        by_text: dict[str, list[dict[str, Any]]] = {}
         for chunk in chunks:
             text = chunk_text(chunk).strip()
-            want_keywords = keywords and "important_kwd" not in chunk
-            want_questions = questions and "question_kwd" not in chunk
-            if not text or not (want_keywords or want_questions):
+            if not text:
                 continue
-            if not ready:
-                await self._prepare_chat_model()
-                ready = True
-            tokenizer = rag_tokenizer.for_language(getattr(self._canvas, "_language", None))
-            try:
+            if (keywords and "important_kwd" not in chunk) or (questions and "question_kwd" not in chunk):
+                jobs.append((text, chunk))
+            if schema:
+                by_text.setdefault(text, []).append(chunk)
+        jobs.extend((text, None) for text in by_text)
+        if not jobs:
+            return
+        await self._prepare_chat_model()
+        tokenizer = rag_tokenizer.for_language(getattr(self._canvas, "_language", None))
+        pending = iter(jobs)
+
+        async def worker() -> None:
+            for text, current in pending:
+                if current is None:
+                    metadata = await self._extract_metadata(text, schema)
+                    if metadata:
+                        for row in by_text[text]:
+                            row["metadata"] = update_metadata_to(deepcopy(metadata), row.get("metadata"))
+                    continue
                 async with asyncio.TaskGroup() as group:
-                    words = group.create_task(keyword_extraction(self.chat_mdl, text, keywords)) if want_keywords else None
-                    questions_task = group.create_task(question_proposal(self.chat_mdl, text, questions)) if want_questions else None
-            except ExceptionGroup as exc:
-                # Keep the node error contract after cancellation and joining of siblings.
-                raise exc.exceptions[0] from None
-            if words:
-                terms = split_and_sanitize_terms(words.result(), max_term_bytes=256, max_terms=keywords)
-                if terms:
-                    chunk["important_kwd"] = terms
-                    chunk["important_tks"] = tokenizer.tokenize(" ".join(terms))
-            if questions_task and (lines := split_questions(questions_task.result())[:questions]):
-                chunk["question_kwd"] = lines
-                chunk["question_tks"] = tokenizer.tokenize("\n".join(lines))
+                    words = group.create_task(keyword_extraction(self.chat_mdl, text, keywords)) if keywords and "important_kwd" not in current else None
+                    questions_task = group.create_task(question_proposal(self.chat_mdl, text, questions)) if questions and "question_kwd" not in current else None
+                if words:
+                    terms = split_and_sanitize_terms(words.result(), max_term_bytes=256, max_terms=keywords)
+                    if terms:
+                        current["important_kwd"] = terms
+                        current["important_tks"] = tokenizer.tokenize(" ".join(terms))
+                if questions_task and (lines := split_questions(questions_task.result())[:questions]):
+                    current["question_kwd"] = lines
+                    current["question_tks"] = tokenizer.tokenize("\n".join(lines))
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                workers = [group.create_task(worker()) for _ in range(min(len(jobs), 4))]
+            # TaskGroup treats a cancelled child as successful group shutdown.
+            # An interrupted provider must not publish a partially enriched file.
+            for task in workers:
+                task.result()
+        except ExceptionGroup as exc:
+            # All workers have stopped. Surface the underlying node error.
+            failure: BaseException = exc
+            while isinstance(failure, BaseExceptionGroup):
+                failure = failure.exceptions[0]
+            raise failure from None
 
     def _chunk_messages(self, args: dict[str, Any], chunks_key: str, chunk: dict[str, Any]) -> list[dict[str, Any]]:
         text = chunk_text(chunk)

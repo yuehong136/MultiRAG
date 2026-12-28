@@ -245,6 +245,7 @@ def _compiler_flow() -> dict[str, Any]:
         "File": {},
         "Parser:initial": {"setups": {"text&code": {"output_format": "json", "suffix": ["txt"], "preprocess": ["main_content"]}}},
         "TokenChunker:fixture": {"delimiter_mode": "token_size", "chunk_token_size": 512},
+        "Extractor:fixture": {"enable_metadata": 0, "metadata": []},
         "Compiler:fixture": {"compilation_template_group_ids": ["fixture-group"], "llm_id": "a" * 32},
         "Tokenizer:fixture": {"search_method": ["embedding", "full_text"], "filename_embd_weight": 0.1, "fields": "text"},
     }
@@ -265,7 +266,9 @@ def test_saved_pipeline_compiles_the_indexed_source(ingest_api: dict[str, Any], 
     import numpy as np
 
     from api.db.db_models import CompilationRow, CompilationTemplateGroup, UserCanvas
+    from api.db.services.doc_metadata_service import DocMetadataService
     from core.advanced_rag.knowlege_compile import structure
+    from core.flow.extractor import extractor
     from core.flow.tokenizer import tokenizer
     from core.svr import knowledge_compilation, task_executor
     from core.utils.compilation_index import CompilationIndex
@@ -282,7 +285,18 @@ def test_saved_pipeline_compiles_the_indexed_source(ingest_api: dict[str, Any], 
         db.add(CompilationTemplateGroup(id=group, tenant_id=tenant, name=group, scope="file", templates=[template]))
         db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))
         db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == kb).values(pipeline_id=env["canvas"]))
-        db.execute(sa.update(Document).where(Document.id == doc).values(pipeline_id=None))
+        db.execute(
+            sa.update(Document)
+            .where(Document.id == doc)
+            .values(
+                pipeline_id=None,
+                parser_config={
+                    "enable_metadata": True,
+                    "metadata": [{"key": "planet", "type": "string"}, {"key": "rank", "type": "number"}, {"key": "valid", "type": "boolean"}],
+                    "built_in_metadata": [{"key": "file_name"}],
+                },
+            )
+        )
         dataset = db.get(Knowledgebase, kb)
         name, embedding_id = dataset.name, dataset.embd_id
         assert embedding_id and embedding_id != stale_id and dataset.tenant_embd_id is None
@@ -301,6 +315,12 @@ def test_saved_pipeline_compiles_the_indexed_source(ingest_api: dict[str, Any], 
         assert ref == model
         return SimpleNamespace(max_length=8192)
 
+    async def metadata_chat(system: str, messages: Any) -> str:
+        assert "planet" in system and "file_name" not in system
+        return json.dumps({"planet": ["Mars，Earth", "Mars"], "rank": 0, "valid": False, "extra": "ignored"})
+
+    metadata_model = SimpleNamespace(max_length=4096, async_chat=metadata_chat)
+    monkeypatch.setattr(extractor.Extractor, "_load_chat_model", lambda *_: (metadata_model, None))
     selected = []
 
     def resolve(db: Session, owner: str, kind: str, ref: str) -> dict[str, Any]:
@@ -324,6 +344,9 @@ def test_saved_pipeline_compiles_the_indexed_source(ingest_api: dict[str, Any], 
     with Session(env["engine"]) as db:
         finished = db.get(Task, task_id)
         assert finished.progress == 1, finished.progress_msg
+        stored = DocMetadataService.get_document_metadata(db, doc)
+        assert stored and stored["planet"] == ["Mars", "Earth"] and stored["rank"] == 0 and stored["valid"] is False and stored["file_name"] == "b.txt"
+        assert "extra" not in stored
         manifests = list(db.scalars(sa.select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
         assert manifests and all(m["compilation_template_ids"] == [tid] for m in manifests)
     rows = CompilationIndex(tenant, kb, name).read(manifests)

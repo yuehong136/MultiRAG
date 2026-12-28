@@ -152,7 +152,7 @@ def test_embedding_usage_includes_prompt_only_snapshot(usage_provider: Any, fact
             client.encode(["hi", "one"])
 
 
-@pytest.mark.parametrize("factory", ["BaiChuan", "LongCat", "NovitaAI", "OrcaRouter", "PPIO"])
+@pytest.mark.parametrize("factory", ["BaiChuan", "LongCat", "NovitaAI", "OrcaRouter", "PPIO", "GiteeAI", "Jiekou.AI", "Tencent Hunyuan", "OpenRouter"])
 async def test_openai_usage_snapshots(usage_provider: Any, factory: str) -> None:
     model = ChatModel[factory]("local-key", "chat", usage_provider.url, provider=factory, max_retries=0)
     history = [{"role": "user", "content": "usage"}]
@@ -175,7 +175,7 @@ async def test_openai_usage_snapshots(usage_provider: Any, factory: str) -> None
         assert all(path == "/private/v1/chat/completions" and ok for path, ok, _ in usage_provider.requests)
         (_, _, normal), (_, _, streamed) = usage_provider.requests
         assert normal.get("stream_options") is None
-        if factory in {"LongCat", "PPIO"}:
+        if factory in {"LongCat", "PPIO", "GiteeAI", "Jiekou.AI", "Tencent Hunyuan", "OpenRouter"}:
             assert streamed["stream_options"] == {"include_usage": True}
     finally:
         if factory == "BaiChuan":
@@ -231,3 +231,72 @@ async def test_anthropic_messages_stream_usage(usage_provider: Any) -> None:
     assert "".join(parts[:-1]) == "answer"
     total = parts[-1]
     assert (total, total.prompt, total.completion, total.calls) == (7, 5, 2, 1)
+
+
+@pytest.mark.parametrize("factory", ["GiteeAI", "Jina", "Jiekou.AI"])
+def test_rank_snapshot_and_failure(usage_provider: Any, factory: str) -> None:
+    client = RerankModel[factory]("local-key", "ranker", usage_provider.url + "/rerank")
+    rows = [{"index": 1, "relevance_score": 0.9}, {"index": 0, "relevance_score": 0.3}]
+    usage_provider.reply = {"id": "r1", "results": rows, "usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8}}
+    rank, count = client.similarity("rank", ["first", "second"])
+    assert rank.tolist() == [0.3, 0.9] and count == 8
+    ((path, ok, body),) = usage_provider.requests
+    assert path == "/private/v1/rerank" and ok and body["top_n"] == 2
+    assert "return_documents" not in body
+    usage_provider.reply["usage"] = {"total_tokens": 0}
+    assert client.similarity("rank", ["first", "second"])[1] == 0
+    usage_provider.reply["results"] = [rows[0], rows[0]]
+    with pytest.raises(ValueError):
+        client.similarity("rank", ["first", "second"])
+
+
+async def test_jina_registered_chat_usage(usage_provider: Any) -> None:
+    model = ChatModel["Jina"]("local-key", "jina-vlm", usage_provider.url, max_retries=0)
+    usage_provider.reply = {
+        "id": "jina-chat",
+        "model": "jina-vlm",
+        "created": 1,
+        "object": "chat.completion",
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "answer", "reasoning_content": "thought"}}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8},
+    }
+    try:
+        answer, count = await model.async_chat("", [{"role": "user", "content": "usage"}], {})
+        assert answer.endswith("answer") and (count, count.prompt, count.completion, count.calls) == (8, 3, 5, 1)
+        ((path, ok, body),) = usage_provider.requests
+        assert path == "/private/v1/chat/completions" and ok and not body.get("stream")
+    finally:
+        await model.async_client.close()
+        model.client.close()
+
+
+def test_jina_registered_multivector_usage(usage_provider: Any) -> None:
+    model = EmbeddingModel["Jina"]("local-key", "jina-embeddings-v4", usage_provider.url)
+    usage_provider.reply = {"data": [{"index": 0, "embeddings": [[1, 3], [3, 5]]}], "usage": {"total_tokens": 7}}
+    vector, count = model.encode_queries("query")
+    assert vector.tolist() == [2, 4] and count == 7
+    ((path, ok, body),) = usage_provider.requests
+    assert path == "/private/v1/embeddings" and ok
+    assert body["return_multivector"] is True and body["task"] == "retrieval.query"
+    usage_provider.reply["data"] = [{"index": 0, "embedding": [1, 2]}]
+    result, count = model.encode(["document"])
+    assert result.tolist() == [[1, 2]] and count == 7
+    assert usage_provider.requests[-1][2]["task"] == "retrieval.passage"
+
+
+@pytest.mark.parametrize("factory", ["GiteeAI", "Jiekou.AI", "OpenRouter"])
+def test_registered_embedding_usage(usage_provider: Any, factory: str) -> None:
+    model = EmbeddingModel[factory]("local-key", "embedding", usage_provider.url)
+    usage_provider.reply = {"data": [{"index": 0, "embedding": [1, 2]}], "usage": {"prompt_tokens": 7, "total_tokens": 7}}
+    try:
+        vector, count = model.encode_queries("query")
+        assert vector.tolist() == [1, 2] and count == 7
+        result, count = model.encode(["document"])
+        assert result.tolist() == [[1, 2]] and count == 7
+        assert [(path, ok, body["input"]) for path, ok, body in usage_provider.requests] == [
+            ("/private/v1/embeddings", True, ["query"]),
+            ("/private/v1/embeddings", True, ["document"]),
+        ]
+    finally:
+        if hasattr(model, "client"):
+            model.client.close()

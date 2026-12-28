@@ -75,7 +75,7 @@ def _group_sources(rows: Iterable[Data], groups: Iterable[list[Data]], kind: str
     result: Sources = defaultdict(list)
     for row in rows:
         ids = row.get("compilation_template_ids")
-        if not isinstance(ids, list) or len(ids) != 1 or not row.get("doc_id"):
+        if row.get("scope_kwd", "doc") != "doc" or not isinstance(ids, list) or len(ids) != 1 or not isinstance(ids[0], str) or not row.get("doc_id"):
             continue
         active = known.get(ids[0])
         stored = row.get("compilation_template_kind_kwd")
@@ -105,12 +105,33 @@ def document_ids(inputs: Sources) -> list[str]:
 
 async def visible_graph_sources(db: AsyncSession, kb: Knowledgebase, kind: str) -> tuple[list[Data], bool, dict[str, list[Data]]]:
     """Bind the graph and its source rows to the same publication signature."""
-    graphs = list(await db.scalars(select(CompilationRow.payload).where(*scope(kb, kind)).order_by(CompilationRow.id)))
+    graphs: list[Data] = list(await db.scalars(select(CompilationRow.payload).where(*scope(kb, kind)).order_by(CompilationRow.id)))
     if not graphs:
         return [], False, {}
     inputs = _group_sources(await db.scalars(_inputs(kb)), await db.scalars(_groups(kb)), kind)
     versions = {key: signature(rows) for (_, key), rows in inputs.items()}
-    live = [g for g in graphs if g["input_signature"] == versions.get(g["compilation_template_ids"][0])]
+    documents = {key: {row["doc_id"] for row in rows} for (_, key), rows in inputs.items()}
+    grouped: dict[str, list[Data]] = defaultdict(list)
+    for item in graphs:
+        ids = item.get("compilation_template_ids")
+        if isinstance(ids, list) and len(ids) == 1 and isinstance(ids[0], str):
+            grouped[ids[0]].append(item)
+    live: list[Data] = []
+    for key, records in grouped.items():
+        if key not in versions or any(row.get("input_signature") != versions[key] or row.get("doc_id") != kb.id or row.get("compilation_template_kind_kwd") != kind for row in records):
+            continue
+        if len(records) == 1 and records[0].get("compile_kwd") == "dataset_graph":
+            live.extend(records)
+        elif all(
+            row.get("scope_kwd") == "dataset"
+            and row.get("publication_size") == len(records)
+            and row.get("knowledge_graph_kwd") in ("entity", "relation")
+            and row.get("doc_ids_kwd")
+            and row["doc_ids_kwd"] == row.get("input_document_ids")
+            and documents[key].issuperset(row["doc_ids_kwd"])
+            for row in records
+        ):
+            live.extend(records)
     keys = {g["compilation_template_ids"][0] for g in live}
     return live, len(live) != len(graphs), {key: rows for (_, key), rows in inputs.items() if key in keys}
 
@@ -183,24 +204,82 @@ def admit_structure(db: Session, message: Data) -> Data | None:
     return {"id": task.id, "doc_id": task.doc_id, "doc_ids": ids, "task_type": job, "kb_id": kb.id, "tenant_id": kb.tenant_id, "language": kb.language}
 
 
-def retire(db: Session, kb: Knowledgebase, job: str) -> None:
-    old = db.scalars(delete(CompilationRow).where(*scope(kb, _TASK_KINDS.get(job))).returning(CompilationRow.payload))
-    parts = [pk for manifest in old for pk in manifest.get("parts", [])]
+def published_for_job(db: Session, kb: Knowledgebase, job: str) -> dict[str, Data]:
+    query = select(CompilationRow.payload).where(*scope(kb, _TASK_KINDS.get(job)))
+    previous: Iterable[Data] = db.scalars(query)
+    return {row["id"]: row for row in previous}
+
+
+def _queue_cleanup(db: Session, tenant: str, dataset: str, parts: list[str]) -> None:
     if parts:
-        db.add(CompilationRow(id=uuid4().hex, tenant_id=kb.tenant_id, kb_id=kb.id, domain=_RETIRED, kind=_RETIRED, doc_id=kb.id, payload={"parts": parts}))
+        db.add(CompilationRow(id=uuid4().hex, tenant_id=tenant, kb_id=dataset, domain=_RETIRED, kind=_RETIRED, doc_id=dataset, payload={"parts": parts}))
 
 
-def drain(db: Session, index: CompilationIndex) -> None:
+def stage_retired(db: Session, tenant: str, dataset: str, records: list[Data]) -> bool:
+    """Reserve immutable parts in the same transaction that removes their source."""
+    parts = [key for record in records for key in record.get("parts", [])]
+    _queue_cleanup(db, tenant, dataset, parts)
+    return bool(parts)
+
+
+def publish(db: Session, kb: Knowledgebase, job: str, previous: dict[str, Data], manifests: list[Data]) -> None:
+    """Replace the selected kinds under the dataset lock. Keep unchanged rows and physical parts."""
+    query = select(CompilationRow).where(*scope(kb, _TASK_KINDS.get(job))).with_for_update()
+    existing = {row.id: row for row in db.scalars(query)}
+    records = {item["id"]: item for item in manifests}
+    if len(records) != len(manifests) or {key: row.payload for key, row in existing.items()} != previous:
+        raise ValueError("Structure publication changed")
+    obsolete = []
+    for key, row in existing.items():
+        incoming = records.pop(key, None)
+        if incoming != row.payload:
+            if incoming is None or incoming.get("parts") != row.payload.get("parts"):
+                obsolete.extend(row.payload.get("parts", []))
+            if incoming is None:
+                db.delete(row)
+            else:
+                row.payload = incoming
+    for key, incoming in records.items():
+        kind = incoming["compilation_template_kind_kwd"]
+        db.add(CompilationRow(id=key, tenant_id=kb.tenant_id, kb_id=kb.id, doc_id=kb.id, domain=DOMAIN, kind=kind, payload=incoming))
+    _queue_cleanup(db, kb.tenant_id, kb.id, obsolete)
+
+
+def discard_unpublished(db: Session, index: CompilationIndex, staged: list[Data]) -> None:
+    """An interrupted commit might have succeeded. Remove only unpublished private keys."""
+    reserved = {key for row in staged for key in row.get("parts", [])}
+    if not reserved:
+        return
+    current = select(CompilationRow.payload).where(CompilationRow.tenant_id == index.tenant_id, CompilationRow.kb_id == index.kb_id, CompilationRow.domain == DOMAIN)
+    active: Iterable[Data] = db.scalars(current)
+    for row in active:
+        reserved.difference_update(row.get("parts", []))
+    _queue_cleanup(db, index.tenant_id, index.kb_id, sorted(reserved))
+    db.commit()
+    drain(db, index)
+
+
+def retire(db: Session, kb: Knowledgebase, job: str) -> None:
+    old: Iterable[Data] = db.scalars(delete(CompilationRow).where(*scope(kb, _TASK_KINDS.get(job))).returning(CompilationRow.payload))
+    parts = [pk for manifest in old for pk in manifest.get("parts", [])]
+    _queue_cleanup(db, kb.tenant_id, kb.id, parts)
+
+
+def drain(db: Session, index: CompilationIndex) -> bool:
     """Cleanup failure must not roll back or misreport an already committed publication."""
     try:
-        rows = db.scalars(
+        rows: Iterable[Data] = db.scalars(
             delete(CompilationRow).where(CompilationRow.tenant_id == index.tenant_id, CompilationRow.kb_id == index.kb_id, CompilationRow.domain == _RETIRED).returning(CompilationRow.payload)
         )
-        index.remove_verified(list(rows))
+        pending = list(rows)
+        if pending:
+            index.remove_verified(pending)
         db.commit()
+        return True
     except Exception:
         db.rollback()
         logging.exception("Retired structure parts remain queued for cleanup")
+        return False
 
 
 def clear_structure(db: Session, kb: Knowledgebase, user: str, job: str, *, wipe: bool, expected_task_id: str | None) -> tuple[bool, Any]:

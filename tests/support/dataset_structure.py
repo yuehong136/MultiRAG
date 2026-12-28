@@ -13,11 +13,12 @@ from sqlalchemy.orm import Session
 
 from api.apps.services import dataset_api_service
 from api.db.db_models import CompilationRow, CompilationTemplateGroup, Document, PipelineOperationLog, Task
+from api.db.services.llm_service import LLMBundle
 from common import settings
 from common.config_utils import CONFIGS
 from common.constants import SVR_CONSUMER_GROUP_NAME, TaskStatus
 from core.nlp import search
-from core.svr import task_executor
+from core.svr import dataset_structure, task_executor
 from core.utils.compilation_index import CompilationIndex
 from tests.support.dataset_search_http import request
 
@@ -53,7 +54,7 @@ def graph(env: Data, kind: str) -> Data:
 
 
 def parts(env: Data) -> set[str]:
-    docs = env["reader"].query(env["index"].collection, filter='compile_kwd == "dataset_graph"', output_fields=["pk"], consistency_level="Strong")
+    docs = env["reader"].query(env["index"].collection, filter='scope_kwd == "dataset" or compile_kwd == "dataset_graph"', output_fields=["pk"], consistency_level="Strong")
     return {row["pk"] for row in docs}
 
 
@@ -104,6 +105,26 @@ def structures(search_api: Data, monkeypatch: pytest.MonkeyPatch) -> Iterator[Da
     ]
     env["journal"].event("reserve-compiled-structures", scope=kb, document=extra, queue=queue, group=group_id)
     tasks: list[str] = []
+
+    class Encoder(LLMBundle):
+        def __init__(self) -> None:
+            self.calls: list[list[str]] = []
+            self.max_length = 2048
+            self.version = "local-v1"
+
+        def encode(self, texts: list[str | None]) -> tuple[list[list[float]], int]:
+            values = [str(text) for text in texts]
+            self.calls.append(values)
+            return [[float(name == "Stars"), float(name != "Stars")] + [0.0] * 766 for name in values], 0
+
+    encoder = Encoder()
+
+    def config(db: Session, owner: str, model_type: str, model: str) -> Data:
+        assert (owner, model_type, model) == (tenant, "embedding", "controlled")
+        return {"id": encoder.version, "llm_name": model, "llm_factory": "local-test"}
+
+    monkeypatch.setattr(dataset_structure, "get_model_config_by_type_and_name", config)
+    monkeypatch.setattr(dataset_structure, "detached_bundle", lambda *_: encoder)
     try:
         with Session(env["engine"]) as db:
             db.execute(update(Document).where(Document.id == env["doc"]).values(run=TaskStatus.DONE.value, progress=1.0))
@@ -118,6 +139,7 @@ def structures(search_api: Data, monkeypatch: pytest.MonkeyPatch) -> Iterator[Da
             "group_id": group_id,
             "templates": templates,
             "documents": [env["doc"], extra],
+            "encoder": encoder,
             "index": CompilationIndex(tenant, kb, "search_" + kb),
         }
         yield {**env, "source": publish(env)}

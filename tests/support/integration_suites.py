@@ -128,6 +128,7 @@ ISOLATED_STORAGE_TESTS = frozenset(
         "test_agent_tags.py",
         "test_agent_completion_close.py",
         "test_agent_execution_origin.py",
+        "test_agent_querit.py",
         "test_agent_literal_bool_semantics.py",
         "test_agent_list_operations.py",
         "test_agent_session_references.py",
@@ -374,7 +375,7 @@ def required_services(paths: list[Path]) -> set[str]:
         if path.name == "test_after325_native_history.py":
             required.update(("elasticsearch", "infinity"))
             continue
-        if path.name in {"test_tts_cache.py", "test_customer_service_template.py", "test_aimlapi_authorization.py"}:
+        if path.name in {"test_tts_cache.py", "test_customer_service_template.py", "test_aimlapi_authorization.py", "test_agent_querit.py"}:
             required.update(("postgresql", "redis"))
             continue
         if path.name == "test_worker_index_dimension.py":

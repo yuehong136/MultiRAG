@@ -46,15 +46,16 @@ func TestRunDataflowImagesAndPositions(t *testing.T) {
 	if err := mem.Put("kb-1", first, []byte("first")); err != nil {
 		t.Fatal(err)
 	}
+	// Grouped parser rows use absolute pages. Legacy flat rows start at zero.
 	rows := []map[string]any{
-		{"text": "a", "q_2_vec": []float64{0, 1}, "image": "Zmlyc3Q=", "positions": []any{[]any{0., 1., 2., 3., 4.}}},
-		{"text": "b", "q_2_vec": []float64{0, 1}, "image": "data:image/png;base64,c2Vjb25k"},
+		{"text": "a", "q_2_vec": []float64{0, 1}, "image": "Zmlyc3Q=", "positions": []any{[]any{1., 1., 2., 3., 4.}}},
+		{"text": "b", "q_2_vec": []float64{0, 1}, "image": "data:image/png;base64,c2Vjb25k", "positions": []float64{0, 1, 2, 3, 4}},
 	}
 	failed := true
 	calls := 0
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow", 0, 0).WithChunkCounter(&stubChunkCounter{}).WithInsertChunksFunc(func(_ context.Context, chunks []map[string]any, _, _ string) ([]string, error) {
 		calls++
-		if chunks[0]["image"] != nil || chunks[1]["img_id"] != "kb-1-"+second || !reflect.DeepEqual(chunks[0]["position_int"], [][]int{{1, 1, 2, 3, 4}}) {
+		if chunks[0]["image"] != nil || chunks[1]["img_id"] != "kb-1-"+second || !reflect.DeepEqual(chunks[0]["position_int"], [][]int{{1, 1, 2, 3, 4}}) || !reflect.DeepEqual(chunks[1]["position_int"], [][]int{{1, 1, 2, 3, 4}}) {
 			t.Fatal("image or position normalization", chunks)
 		}
 		if failed {

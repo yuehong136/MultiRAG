@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from api import apps
-from api.db.db_models import CompilationRow, Knowledgebase, Task
+from api.db.db_models import CompilationRow, Document, Knowledgebase, Task
 from core.utils.compilation_index import CompilationIndex
 from scripts.acceptance.api import ProductAPI
 from scripts.acceptance.browser import WebAcceptance
@@ -23,6 +23,7 @@ from tests.support.product_acceptance import product_web_server
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
 
 Data = dict[str, Any]
+SOURCE = b"West: availability dataset regression"
 
 
 def _select(page: Page, label: str, name: str) -> None:
@@ -56,7 +57,9 @@ def _desktop(page: Page, env: Data, view: WebAcceptance, errors: list[str], monk
     with Session(env["engine"]) as db:
         assert db.get(Task, task).progress == 1
         published = list(db.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == env["dataset"], CompilationRow.domain == "structure_kb")))
-        assert len(published) == 6 and parts(env) == {key for m in published for key in m["parts"]}
+        assert len({row["compilation_template_ids"][0] for row in published}) == 6
+        assert all(row["scope_kwd"] == "dataset" for row in published)
+        assert len(published) == 30 and parts(env) == {key for m in published for key in m["parts"]}
     expect(page.get_by_role("combobox", name="Template name")).to_be_visible(timeout=18000)
     _select(page, "Template name", "Stars")
     _select(page, "Find a node", "Stars")
@@ -69,7 +72,7 @@ def _desktop(page: Page, env: Data, view: WebAcceptance, errors: list[str], monk
     with monkeypatch.context() as fault:
 
         def unavailable(index: CompilationIndex, manifests: list[Data]) -> list[Data]:
-            if index.kb_id == env["dataset"] and any(item.get("compile_kwd") == "dataset_graph" for item in manifests):
+            if index.kb_id == env["dataset"] and any(item.get("scope_kwd") == "dataset" for item in manifests):
                 raise RuntimeError("dataset graph unavailable")
             return read(index, manifests)
 
@@ -107,6 +110,24 @@ def _desktop(page: Page, env: Data, view: WebAcceptance, errors: list[str], monk
     assert index_request(env, "GET", "structure_graph")["progress"] < 0
     expect(page.get_by_role("button", name="Delete results", exact=True)).to_be_enabled()
 
+    # Follow an actual citation. A graph row must never appear in the source chunk editor.
+    _select(page, "Find a node", "Stars")
+    expect(links).to_have_count(2)
+    route = f"/documents/{env['doc']}/chunks"
+    with (
+        page.expect_response(lambda r: r.request.method == "GET" and urlsplit(r.url).path == f"/api/v1/datasets/{env['dataset']}{route}") as opened,
+        page.expect_response(lambda r: r.request.method == "GET" and urlsplit(r.url).path == f"/api/v1/documents/{env['doc']}/preview" and r.status == 200) as preview,
+    ):
+        links.filter(has_text="doc.txt").click()
+    assert preview.value.body() == SOURCE
+    assert urlsplit(page.url).path == f"/knowledge/{env['dataset']}{route}"
+    assert opened.value.status == 200 and opened.value.json()["code"] == 0
+    chunks = opened.value.json()["data"]["chunks"]
+    assert any(c["content"] == "availability dataset regression" for c in chunks)
+    assert all(c["document_id"] == env["doc"] and not c["id"].startswith("cmp:") for c in chunks)
+    expect(page.get_by_text("availability dataset regression", exact=True).first).to_be_visible(timeout=15000)
+    view._screenshot(page, "source-editor", "light", (1400, 960), status="Source citation opens the contributing document and excludes compiled rows")
+
 
 def _mobile(page: Page, env: Data, view: WebAcceptance) -> None:
     view._navigate(page, f"/knowledge/{env['dataset']}/compilation")
@@ -135,7 +156,7 @@ def _mobile(page: Page, env: Data, view: WebAcceptance) -> None:
     expect(dialog).to_contain_text("时间线")
     page.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
-    assert len(parts(env)) == 6
+    assert len(parts(env)) == 30
     expect(search.get_by_role("searchbox")).to_have_value("Stars")
     assert parse_qs(urlsplit(page.url).query)["template"] == [template]
     remove.click()
@@ -147,7 +168,7 @@ def _mobile(page: Page, env: Data, view: WebAcceptance) -> None:
     expect(search.get_by_role("searchbox")).to_have_value("")
     query = parse_qs(urlsplit(page.url).query)
     assert "template" not in query and query["kind"] == ["timeline"]
-    assert len(parts(env)) == 5 and not graph(env, "timeline")["templates"]
+    assert len(parts(env)) == 25 and not graph(env, "timeline")["templates"]
     assert len(graph(env, "graph")["templates"]) == 2 and len(env["index"].read(env["source"])) == 36
     view._screenshot(page, "cleared", "dark", (390, 844), status="Only the timeline results were deleted")
 
@@ -155,6 +176,12 @@ def _mobile(page: Page, env: Data, view: WebAcceptance) -> None:
 def test_manage_dataset_structures(structures: Data, monkeypatch: pytest.MonkeyPatch) -> None:
     env = structures
     monkeypatch.setattr(apps, "SessionLocal", sessionmaker(env["engine"], expire_on_commit=False))
+    env["journal"].event("reserve-preview-source", dataset=env["dataset"], document=env["doc"], name="doc.txt")
+    env["storage_adapter"].put(env["dataset"], "doc.txt", SOURCE)
+    assert env["storage_adapter"].get(env["dataset"], "doc.txt") == SOURCE
+    with Session(env["engine"]) as db:
+        db.get_one(Document, env["doc"]).location = "doc.txt"
+        db.commit()
     client = ProductAPI(env["base"], env["jwt"], env["dataset"])
     report = Evidence(Path(env["record_path"]).parent / "dataset-structure", mode="full")
     report.metadata.update(dataset=env["dataset"], limits=["Controlled parsed document structures, live graph worker, no external model calls"])

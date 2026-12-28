@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -31,6 +32,7 @@ import (
 )
 
 type ChatChannelService interface {
+	ChannelStatus(ctx context.Context, actor, id string, pairGeneration int) (map[string]any, common.ErrorCode, error)
 	CreateChatChannel(ctx context.Context, tenantID, name, channelType string, config entity.JSONMap, chatID *string) (*entity.ChatChannel, error)
 	List(ctx context.Context, tenantID string) ([]*entity.ChatChannelListResponse, error)
 	GetChatChannel(ctx context.Context, userID, channelID string) (*entity.ChatChannel, common.ErrorCode, error)
@@ -241,4 +243,46 @@ func chatChannelErrMsg(code common.ErrorCode, err error) string {
 		return err.Error()
 	}
 	return code.Message()
+}
+
+func (h *ChatChannelHandler) GetChatChannelRuntime(c *gin.Context) {
+	h.channelStatus(c, false)
+}
+
+func (h *ChatChannelHandler) GetPairing(c *gin.Context) {
+	h.channelStatus(c, true)
+}
+
+func (h *ChatChannelHandler) channelStatus(c *gin.Context, pair bool) {
+	c.Header("Cache-Control", "private, no-store")
+	user, code, message := GetUser(c)
+	if code != common.CodeSuccess {
+		common.ErrorWithCode(c, code, message)
+		return
+	}
+	if user == nil || user.ID == "" {
+		writeChatChannelError(c, common.CodeAuthenticationError, dao.ErrChannelAccess.Error())
+		return
+	}
+	id := strings.TrimSpace(c.Param("channel_id"))
+	if id == "" {
+		writeChatChannelError(c, common.CodeArgumentError, "channel_id is required")
+		return
+	}
+	generation := 0
+	if pair {
+		query := c.Request.URL.Query()
+		n, err := strconv.Atoi(query.Get("generation"))
+		if err != nil || n <= 0 || len(query["generation"]) != 1 || len(query["binding_id"]) != 1 || query.Get("binding_id") != id {
+			writeChatChannelError(c, common.CodeDataError, service.ErrInvalidChannel.Error())
+			return
+		}
+		generation = n
+	}
+	data, code, err := h.chatChannelService.ChannelStatus(c.Request.Context(), user.ID, id, generation)
+	if err != nil || code != common.CodeSuccess {
+		writeChatChannelError(c, code, chatChannelErrMsg(code, err))
+		return
+	}
+	common.SuccessWithData(c, data, "success")
 }

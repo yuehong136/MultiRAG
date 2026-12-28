@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"strconv"
@@ -39,6 +40,8 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	componentpkg "multirag/internal/ingestion/component"
+	kc "multirag/internal/ingestion/component/knowledge_compiler/common"
+	"multirag/internal/ingestion/knowledge_compile"
 	pipelinepkg "multirag/internal/ingestion/pipeline"
 	"multirag/internal/service"
 	"multirag/internal/storage"
@@ -82,6 +85,7 @@ type PipelineExecutor struct {
 	spreadsheet        map[string]any
 	sink               pipelinepkg.ProgressSink
 	pipelineDSL        string
+	compiled           *compilerRows
 	taskCtx            *TaskContext
 	dataflowID         string
 	pipelineTitle      *string
@@ -230,6 +234,8 @@ func (s *PipelineExecutor) Execute(ctx context.Context) error {
 		s.dataflowID = correctedID
 	}
 
+	s.compiled = &compilerRows{}
+	defer func() { s.compiled = nil }()
 	pipelineOutput, pipelineDSL, err := s.runPipelineFunc(ctx, dsl)
 	if err != nil {
 		return err
@@ -277,7 +283,16 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 		if key != "" && s.spreadsheet != nil {
 			text = "\x00table:" + key + "\x00" + text
 		}
-		chunk["id"] = common.ChunkID(s.Doc().ID, text)
+		if kind, exists := chunk["compile_kwd"]; exists && kind != nil && kind != "" {
+			restored, err := s.compiled.row(chunk, s.Doc().ID)
+			if err != nil {
+				return err
+			}
+			chunk = restored
+			chunks[i] = chunk
+		} else {
+			chunk["id"] = common.ChunkID(s.Doc().ID, text)
+		}
 		delete(chunk, "content_with_weight")
 		if err := images.collect(chunk, s.KB().ID); err != nil {
 			return err
@@ -341,11 +356,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 	if err != nil {
 		return err
 	}
-	for key, value := range s.tableMetadata(chunks) {
-		if _, present := metadata[key]; !present {
-			metadata[key] = value
-		}
-	}
+	table := s.tableMetadata(chunks)
 	// IDs are content-addressed. Index duplicate sections once and count the
 	// distinct stored rows. Keep all extraction results in merged metadata.
 	seen := map[string]bool{}
@@ -382,7 +393,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			return s.updateDocumentMetadata(s.Doc().ID, metadata)
+			return s.writeDocumentMetadata(s.Doc().ID, metadata, table)
 		})
 	}
 	if counter, ok := s.chunkCounter.(*defaultChunkCounter); ok {
@@ -391,6 +402,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 			return errors.New("missing ingestion persistence context")
 		}
 		store := docsvc.NewDocumentService()
+		var event *knowledgecompile.Event
 		err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			var doc entity.Document
 			lock := clause.Locking{Strength: "UPDATE"}
@@ -421,6 +433,10 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 			if err := tx.Create(&entity.IngestionTaskLog{TaskID: t.ID, AttemptID: t.AttemptID, Checkpoint: entity.JSONMap{"chunks": len(chunks), "tokens": tokenCount, "status": common.IngestionTaskCompleted}}).Error; err != nil {
 				return err
 			}
+			event, err = knowledgecompile.Stage(tx, kb.TenantID, kb.ID, doc.ID, kc.StableRowID(t.ID, t.AttemptID), chunks)
+			if err != nil {
+				return err
+			}
 			return store.PersistIngestion(ctx, kb, &doc, dimension, seen, func(total int, markIndexing func()) error {
 				return persist(tx, total, markIndexing)
 			})
@@ -429,6 +445,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 			return err
 		}
 		t.Status = common.IngestionTaskCompleted
+		knowledgecompile.Notify(ctx, event)
 	} else if err := persist(dao.DB, len(chunks), func() {}); err != nil {
 		return err
 	}
@@ -515,8 +532,12 @@ func (s *PipelineExecutor) processChunks(chunks []map[string]any) (map[string]an
 }
 
 func (s *PipelineExecutor) updateDocumentMetadata(docID string, metadata map[string]any) error {
+	return s.writeDocumentMetadata(docID, metadata, nil)
+}
+
+func (s *PipelineExecutor) writeDocumentMetadata(docID string, metadata, table map[string]any) error {
 	builtIn := applyBuiltInMetadata(s.Doc())
-	if len(metadata) == 0 && len(builtIn) == 0 {
+	if len(metadata) == 0 && len(table) == 0 && len(builtIn) == 0 {
 		return nil
 	}
 	if _, ok := s.docSvc.(*defaultDocService); ok {
@@ -528,18 +549,29 @@ func (s *PipelineExecutor) updateDocumentMetadata(docID string, metadata map[str
 	if err != nil {
 		return err
 	}
-	if existing == nil {
-		existing = make(map[string]any)
+	// Only inferred fields participate in tag merging. In particular, a
+	// spreadsheet's typed cells are not tags, even for a text column.
+	merged := maps.Clone(existing)
+	if merged == nil {
+		merged = map[string]any{}
 	}
-	for k, v := range metadata {
-		if _, exists := existing[k]; !exists {
-			existing[k] = v
+	if len(metadata) > 0 {
+		relevant := map[string]any{}
+		for key := range metadata {
+			if value, ok := existing[key]; ok {
+				relevant[key] = value
+			}
+		}
+		fields := utility.UpdateMetadataTo(maps.Clone(metadata), relevant)
+		maps.Copy(merged, common.SplitCombinedMetadataValues(fields))
+	}
+	for key, value := range table {
+		if _, present := merged[key]; !present {
+			merged[key] = value
 		}
 	}
-	for key, value := range builtIn {
-		existing[key] = value
-	}
-	return s.docSvc.SetDocumentMetadata(docID, existing)
+	maps.Copy(merged, builtIn)
+	return s.docSvc.SetDocumentMetadata(docID, merged)
 }
 
 func applyBuiltInMetadata(doc *entity.Document) map[string]any {
@@ -756,15 +788,18 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 
 	// A replay uses its saved effective definition, not today's document settings.
 	config := map[string]any(s.Doc().ParserConfig)
-	modelID := s.Tenant().LLMID
-	if id := s.Tenant().TenantLLMID; id != nil && models.IsRegisteredModelID(*id) {
-		modelID = *id
+	scope := knowledgecompile.ModelScope(s.KB(), s.Tenant())
+	scope.DocID = s.Doc().ID
+	modelID := scope.LLMID
+	if s.compiled != nil {
+		scope.Record = s.compiled.record
 	}
+	ctx = kc.WithScope(ctx, scope)
 	if job := s.taskCtx.IngestionTask; job != nil && job.Schema["parser_id"] != nil {
 		// BuiltinDocumentDSL already projected the native parser settings.
 		// A previous custom graph may have used the same node IDs.
 		config = map[string]any{}
-		for _, key := range []string{"table_column_mode", "table_column_roles", "table_column_names"} {
+		for _, key := range []string{"table_column_mode", "table_column_roles", "table_column_names", "enable_metadata", "metadata", "built_in_metadata"} {
 			if value, ok := s.Doc().ParserConfig[key]; ok {
 				config[key] = value
 			}

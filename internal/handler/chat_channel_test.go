@@ -16,6 +16,7 @@ import (
 )
 
 type fakeChatChannelService struct {
+	statusFn func(ctx context.Context, actor, id string, generation int) (map[string]any, common.ErrorCode, error)
 	createFn func(tenantID, name, channelType string, config entity.JSONMap, chatID *string) (*entity.ChatChannel, error)
 	listFn   func(ctx context.Context, tenantID string) ([]*entity.ChatChannelListResponse, error)
 	getFn    func(userID, channelID string) (*entity.ChatChannel, common.ErrorCode, error)
@@ -369,5 +370,55 @@ func TestChatChannelHandlerDoesNotEchoDriverErrors(t *testing.T) {
 		if strings.Contains(chatChannelErrMsg(code, driverError), driverError.Error()) {
 			t.Fatal("driver error escaped")
 		}
+	}
+}
+
+func (f fakeChatChannelService) ChannelStatus(ctx context.Context, actor, id string, generation int) (map[string]any, common.ErrorCode, error) {
+	if f.statusFn == nil {
+		return nil, common.CodeServerError, errors.New("unexpected status call")
+	}
+	return f.statusFn(ctx, actor, id, generation)
+}
+
+func TestChatChannelRuntimeAndPrivatePairing(t *testing.T) {
+	calls := 0
+	h := NewChatChannelHandler(fakeChatChannelService{statusFn: func(ctx context.Context, actor, id string, gen int) (map[string]any, common.ErrorCode, error) {
+		if actor != "owner" || id != "chan" {
+			t.Fatal("wrong actor or channel")
+		}
+		calls++
+		if gen == 2 {
+			return nil, common.CodeServerError, errors.New("do-not-echo")
+		}
+		return map[string]any{"status": "waiting", "generation": gen}, common.CodeSuccess, nil
+	}})
+	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set("user", &entity.User{ID: "owner"}) })
+	r.GET("/:channel_id/runtime", h.GetChatChannelRuntime)
+	r.GET("/:channel_id/pairing", h.GetPairing)
+	for _, tc := range []struct {
+		path       string
+		want       common.ErrorCode
+		generation int
+	}{
+		{"runtime?generation=3", common.CodeSuccess, 0},
+		{"pairing?binding_id=chan&generation=3", common.CodeSuccess, 3},
+		{"pairing?binding_id=chan&generation=2", common.CodeServerError, 0},
+		{"pairing?binding_id=other&generation=1", common.CodeDataError, 0},
+		{"pairing?binding_id=chan&generation=1&generation=2", common.CodeDataError, 0},
+		{"pairing?binding_id=chan", common.CodeDataError, 0},
+	} {
+		res := httptest.NewRecorder()
+		r.ServeHTTP(res, httptest.NewRequest("GET", "/chan/"+tc.path, nil))
+		var payload map[string]any
+		if res.Header().Get("Cache-Control") != "private, no-store" || json.Unmarshal(res.Body.Bytes(), &payload) != nil || payload["code"] != float64(tc.want) || strings.Contains(res.Body.String(), "do-not-echo") {
+			t.Fatal(tc.path, res.Body.String())
+		}
+		if tc.want == common.CodeSuccess && payload["data"].(map[string]any)["generation"] != float64(tc.generation) {
+			t.Fatal(tc.path)
+		}
+	}
+	if calls != 3 {
+		t.Fatal(calls)
 	}
 }

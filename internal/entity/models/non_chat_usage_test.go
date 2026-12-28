@@ -10,7 +10,7 @@ import (
 )
 
 func TestProviderVectorUsage(t *testing.T) {
-	for _, p := range []string{"aliyun", "siliconflow", "huaweicloud", "volcengine"} {
+	for _, p := range []string{"aliyun", "siliconflow", "huaweicloud", "volcengine", "gitee", "jina", "jiekouai", "openrouter"} {
 		t.Run(p, func(t *testing.T) {
 			var seq atomic.Int64
 			peer := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -33,6 +33,18 @@ func TestProviderVectorUsage(t *testing.T) {
 					t.Error("wrong endpoint")
 				}
 				fields := map[string]string{"aliyun": `"usage":{"total_tokens":9}`, "huaweicloud": `"usage":{"prompt_tokens":9,"total_tokens":9}`, "siliconflow": `"meta":{"tokens":{"input_tokens":7,"output_tokens":2}}`}
+				if _, known := fields[p]; !known {
+					fields[p] = `"usage":{"total_tokens":9}`
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["top_n"] != float64(2) {
+						t.Error("missing top_n", err)
+					}
+					if p == "jiekouai" || p == "openrouter" {
+						if _, sent := body["return_documents"]; sent {
+							t.Error("unsupported return_documents")
+						}
+					}
+				}
 				first := 0
 				if seq.Add(1) > 2 {
 					first = 1
@@ -81,7 +93,7 @@ func TestProviderVectorUsage(t *testing.T) {
 }
 
 func TestBatchedVectorUsage(t *testing.T) {
-	for _, p := range []string{"baichuan", "cohere", "novita", "ppio"} {
+	for _, p := range []string{"baichuan", "cohere", "novita", "ppio", "gitee", "jina", "jiekouai", "hunyuan"} {
 		t.Run(p, func(t *testing.T) {
 			var seq atomic.Int64
 			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -147,7 +159,7 @@ func TestBatchedVectorUsage(t *testing.T) {
 			if err == nil || u.Reported || u.RequestID != "" || u.TotalTokens != 0 {
 				t.Errorf("failed batch: %v %+v", err, u)
 			}
-			if p == "baichuan" {
+			if p == "baichuan" || p == "hunyuan" {
 				return
 			}
 			u = common.ModelUsage{}

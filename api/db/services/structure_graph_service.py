@@ -34,6 +34,22 @@ def read_graph(row: Data) -> Data:
         if "discription" in entity:
             legacy = entity.pop("discription")
             entity["description"] = entity.get("description") or legacy or ""
+    # Historic graphs may reference a name, id or slug with different
+    # casing. The local renderer keys on names. Never resolve collisions
+    # by whichever alias happened to appear first.
+    aliases: dict[str, str | None] = {}
+    for node in graph.get("entities", []):
+        name = node.get("name") or node.get("id") or node.get("slug")
+        if not name:
+            continue
+        node["name"] = name
+        for spelling in (name, node.get("id"), node.get("slug")):
+            if (term := _normal(spelling)) and aliases.setdefault(term, name) != name:
+                aliases[term] = None
+    for edge in graph.get("relations", []):
+        for field in ("from", "to"):
+            if canonical := aliases.get(_normal(edge.get(field))):
+                edge[field] = canonical
     return graph
 
 
@@ -61,8 +77,10 @@ def _read(index: CompilationIndex, manifests: list[Data]) -> list[Data]:
     rows = index.read(manifests)
     for row, manifest in zip(rows, manifests, strict=True):
         _validate_scope(index, row)
-        if any(row.get(key) != manifest.get(key) for key in ("id", "doc_id", "compile_kwd", "knowledge_graph_kwd", "compilation_template_ids")):
+        if any(row.get(key) != manifest.get(key) for key in ("id", "doc_id", "compile_kwd", "knowledge_graph_kwd", "compilation_template_ids", "scope_kwd", "compilation_template_kind_kwd")):
             raise PermissionError("Mismatched graph source")
+        if manifest.get("scope_kwd") == "dataset" and (row["doc_id"] != index.kb_id or row.get("doc_ids_kwd") != manifest.get("input_document_ids")):
+            raise PermissionError("Mismatched dataset graph sources")
     return rows
 
 
@@ -80,7 +98,20 @@ class Bucket:
 
 def _project(rows: list[Data], aggregate: bool) -> Data:
     if aggregate:
-        return merge_graph(rows)
+        if not rows or rows[0].get("scope_kwd") != "dataset":
+            return merge_graph(rows)
+        # These are already merged. Re-folding would count the knowledge
+        # base itself as a document and lose the per-document chunk map.
+        graph: Data = {"entities": [], "relations": []}
+        for row in rows:
+            item = json.loads(row["content_with_weight"])
+            docs = [src["document_id"] for src in item["sources"]]
+            chunks = list(dict.fromkeys(key for src in item["sources"] for key in src["chunk_ids"]))
+            if row.get("scope_kwd") != "dataset" or docs != row["doc_ids_kwd"] or chunks != row["source_chunk_ids"]:
+                raise PermissionError("Mismatched compiled citations")
+            item.update(source_doc_ids=docs, source_chunk_ids=chunks)
+            graph["entities" if row["knowledge_graph_kwd"] == "entity" else "relations"].append(item)
+        return graph
     entities = []
     edges = []
     for row in rows:
@@ -95,13 +126,24 @@ def _project(rows: list[Data], aggregate: bool) -> Data:
 
 def prepare(index: CompilationIndex, manifests: list[Data], sources: dict[str, list[Data]], names: dict[str, str], aggregate: bool, searching: bool) -> list[Bucket]:
     """Use lightweight published keys for large graphs. Read older payloads in bounded batches."""
-    groups = {template_id(m): m for m in manifests if not searching or m["compile_kwd"] != "raptor_graph"}
+    groups: dict[str, Data] = {}
+    published: dict[str, list[Data]] = defaultdict(list)
+    for manifest in manifests:
+        if searching and manifest["compile_kwd"] == "raptor_graph":
+            continue
+        key = template_id(manifest)
+        if aggregate and manifest.get("scope_kwd") == "dataset":
+            published[key].append(manifest)
+            groups.setdefault(key, {})
+        else:
+            groups[key] = manifest
     for key in sources:
-        if key not in groups:
-            groups[key] = {}
+        groups.setdefault(key, {})
     result = []
     for key, graph in groups.items():
-        rows = sources.get(key, [])
+        if graph and key in published:
+            raise ValueError("Mixed graph generations")
+        rows = published.get(key) or sources.get(key, [])
         if graph:
             _validate_scope(index, graph)
         for row in rows:
@@ -111,6 +153,10 @@ def prepare(index: CompilationIndex, manifests: list[Data], sources: dict[str, l
         first = graph or rows[0]
         kind = "raptor" if key == "raptor" else first.get("compilation_template_kind_kwd") or first["compile_kwd"]
         label = names.get(key) or first.get("template_name") or key
+        if key in published and len(rows) < GRAPH_FULL_THRESHOLD:
+            data = _project(_read(index, rows), True)
+            result.append(Bucket(key, kind, label, rows, data["entities"], data["relations"], True))
+            continue
         if graph and (len(rows) < GRAPH_FULL_THRESHOLD or is_page_index(kind) or kind in ("tree", "raptor")):
             # The ordered tree, RAPTOR, and older graph-only compilations have
             # no interchangeable set of individually indexed entity records.
@@ -165,6 +211,8 @@ def lexical_focus(groups: list[Bucket], keywords: str) -> tuple[str, str] | None
             score = (tier, row.get("type") == "title", -int(row.get("mention_count") or 1), len(name))
             candidates.append((score, group.key, name))
     ordered = heapq.nsmallest(GRAPH_KEYWORD_CANDIDATES, candidates, key=lambda item: item[0])
+    if ordered and ordered[0][0][0] == 1 and len({(key, name) for score, key, name in candidates if score[0] == 1}) > 1:
+        return None
     return ordered[0][1:] if ordered else None
 
 

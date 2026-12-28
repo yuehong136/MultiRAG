@@ -26,6 +26,7 @@ from core.utils.redis_conn import REDIS_CONN
 from memory.revisions.storage import ManagedMessageStore
 from tests.support.agent_update_release import message_dsl
 from tests.support.agent_update_release import release_api as release_api
+from tests.support.memory_message_producer_runtime import authorized_message_session
 from tests.support.memory_writes_http import api_request, result
 from tests.support.memory_writes_http import writes_api as writes_api
 from tests.support.resource_journal import ResourceJournal
@@ -118,6 +119,7 @@ def test_pinned_message_editor_persists_and_runs_real_memory_save(writes_api: di
     )
     assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
     assert RESPONSE in json.dumps(response.json(), ensure_ascii=False)
+    session_id = authorized_message_session(env, response.json(), agent_id, env["owners"][1])
     with Session(env["engine"]) as reader:
         admissions = list(reader.scalars(sa.select(MemoryWriterAdmission).where(MemoryWriterAdmission.memory_id == mid, MemoryWriterAdmission.kind == "append_raw")))
         assert len(admissions) == 1, response.json()
@@ -130,7 +132,7 @@ def test_pinned_message_editor_persists_and_runs_real_memory_save(writes_api: di
         assert source is not None and source.state == "active"
     raw = asyncio.run(ManagedMessageStore(env["tenants"]["personal"], mid).read(sid))
     assert raw is not None and raw["user_id"] == env["owners"][1] and raw["agent_id"] == agent_id
-    assert raw["session_id"] in env["task_ids"] and raw["message_type"] == "raw"
+    assert raw["session_id"] == session_id and raw["message_type"] == "raw"
     assert env["embedding_calls"] == [raw["content"]] and not env["chat_calls"]
     provenance = result(api_request(env, "GET", f"/memories/{mid}/sources/{sid}/provenance", params={"include_segments": True}))
     if structured:

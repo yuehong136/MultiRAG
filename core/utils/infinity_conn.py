@@ -69,7 +69,7 @@ class InfinityConnection(InfinityConnectionBase):
     @staticmethod
     def field_keyword(field_name: str):
         # Treat "*_kwd" tag-like columns as keyword lists except knowledge_graph_kwd; source_id is also keyword-like.
-        if field_name == "source_id" or (field_name.endswith("_kwd") and field_name not in ["knowledge_graph_kwd", "docnm_kwd", "important_kwd", "question_kwd", "parent_kwd"]):
+        if field_name == "source_id" or (field_name.endswith("_kwd") and field_name not in ["knowledge_graph_kwd", "docnm_kwd", "important_kwd", "question_kwd", "parent_kwd", "scope_kwd"]):
             return True
         return False
 
@@ -181,7 +181,8 @@ class InfinityConnection(InfinityConnectionBase):
             # Prepare expressions common to all tables
             filter_cond = None
             list_chunks = bool(condition and condition.get("doc_id") and condition.get("must_not") == {"exists": "compile_kwd"})
-            per_table = list_chunks or bool(COMPILATION_LIST_FIELDS.intersection(condition or {}))
+            scoped = "scope_kwd" in output or "scope_kwd" in (condition or {})
+            per_table = list_chunks or scoped or bool(COMPILATION_LIST_FIELDS.intersection(condition or {}))
             if condition and not per_table:
                 # For metadata table (ragflow_doc_meta_), keep kb_id filter
                 # For chunk tables, remove kb_id filter as they use table separation per KB
@@ -277,10 +278,29 @@ class InfinityConnection(InfinityConnectionBase):
                             raise
                         continue
                     table_list.append(table_name)
+                    table_output = output
+                    project_doc = False
                     if per_table:
-                        # One query can span both pre-migration and JSON tables.
-                        filter_cond = self.equivalent_condition_to_str(condition, table_instance, read_legacy_chunks=list_chunks)
-                    builder = table_instance.output(output)
+                        # Before dataset aggregation, structure rows could only
+                        # belong to documents. Never omit other predicates.
+                        columns = {n: (ty, default) for n, ty, default, _ in table_instance.show_columns().rows()}
+                        criteria = condition or {}
+                        if scoped and "scope_kwd" not in columns:
+                            if not {"id", "kb_id", "doc_id"} <= columns.keys():
+                                raise ValueError("Invalid legacy chunk table")
+                            if "scope_kwd" in criteria:
+                                value = criteria["scope_kwd"]
+                                choices = value if isinstance(value, list | tuple) else [value]
+                                if any(not isinstance(item, str) or not item.strip() for item in choices):
+                                    raise ValueError("Invalid scope_kwd filter")
+                                if "doc" not in choices:
+                                    continue
+                                criteria = {k: v for k, v in criteria.items() if k != "scope_kwd"}
+                            if "scope_kwd" in output:
+                                project_doc = True
+                                table_output = [k for k in output if k != "scope_kwd"]
+                        filter_cond = self.equivalent_condition_to_str(criteria, read_legacy_chunks=list_chunks, columns=columns)
+                    builder = table_instance.output(table_output)
                     if len(match_expressions) > 0:
                         for matchExpr in match_expressions:
                             if isinstance(matchExpr, MatchTextExpr | MatchDenseExpr):
@@ -320,6 +340,8 @@ class InfinityConnection(InfinityConnectionBase):
                     else:
                         builder.offset(offset).limit(limit)
                     kb_res, extra_result = builder.option({"total_hits_count": True}).to_df()
+                    if project_doc:
+                        kb_res["scope_kwd"] = "doc"
                     if extra_result:
                         total_hits_count += int(extra_result["total_hits_count"])
                     self.logger.debug(f"INFINITY search table: {table_name!s}, result: {kb_res!s}")
@@ -464,6 +486,9 @@ class InfinityConnection(InfinityConnectionBase):
                     raise ValueError("Missing Infinity row ID")
                 if knowledgebase_id and "kb_id" in d and d["kb_id"] not in (knowledgebase_id, [knowledgebase_id]):
                     raise ValueError("Chunk belongs to another dataset")
+                if "scope_kwd" in d and "scope_kwd" not in clmns:
+                    if d.pop("scope_kwd") != "doc":
+                        raise ValueError("Missing Infinity scope_kwd column")
                 for k, v in list(d.items()):
                     if v is None and k not in {"extra", "meta_fields"}:
                         del d[k]

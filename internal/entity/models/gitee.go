@@ -52,7 +52,7 @@ func (m *GiteeModel) Name() string {
 func (m *GiteeModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
 	apiConfig = apiConfig.withContext(ctx)
 
-	defer func() { reportReply(modelUsage, reply, callErr) }()
+	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
 	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
 	defer cancelCall()
 	if strings.TrimSpace(modelName) == "" {
@@ -142,6 +142,7 @@ func (m *GiteeModel) ChatStreamlyWithSender(ctx context.Context, modelName strin
 	if err != nil {
 		return err
 	}
+	reqBody["stream_options"] = map[string]bool{"include_usage": true}
 	if m.URLSuffix.Chat == "" {
 		return fmt.Errorf("chat endpoint is missing")
 	}
@@ -227,7 +228,7 @@ func (m *GiteeModel) ChatStreamlyWithSender(ctx context.Context, modelName strin
 func (m *GiteeModel) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	apiConfig = apiConfig.withContext(ctx)
 
-	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig, embeddingHTTPOptions{fallbackRegion: true})
+	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig, embeddingHTTPOptions{fallbackRegion: true, usage: modelUsage})
 }
 
 // getMetadata keeps public discovery separate from authenticated account queries.
@@ -327,5 +328,5 @@ func (m *GiteeModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) 
 func (m *GiteeModel) Rerank(ctx context.Context, modelName *string, query string, texts []string, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	apiConfig = apiConfig.withContext(ctx)
 
-	return rerankHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Rerank, modelName, query, texts, apiConfig, rerankConfig, nil)
+	return rerankHTTP(m.httpClient, m.BaseURL, m.URLSuffix.Rerank, modelName, query, texts, apiConfig, rerankConfig, nil, rerankHTTPOptions{usage: modelUsage})
 }
