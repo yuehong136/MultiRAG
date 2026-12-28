@@ -1,7 +1,7 @@
 // Package raptor implements the "raptor" variant of KnowledgeCompiler: a
 // recursive abstractive summarization tree (RAPTOR). It builds a clustering of
 // chunk embeddings and summarizes each cluster with the LLM, recursing upward
-// until a single root summary remains. Two builders are delivered:
+// until a single root summary remains. Three builders are available:
 //
 //   - Psi (ClusteringPsi): cosine-similarity union-find forest, zero clustering
 //     dependency (lowest risk).
@@ -11,8 +11,7 @@
 //   - gmm (ClusteringGMM): diagonal-covariance Gaussian mixture model selected
 //     by BIC (pure-Go reimplementation of Python's covariance_type="diag" GMM).
 //
-// See PORT_PLAN.md §3.3 and the M6 validation gate (缺口 C): classic must meet
-// the NMI/ARI/coverage gate or the caller falls back to Psi-only.
+// The golden tests check tree structure and coverage for all three methods.
 package raptor
 
 import (

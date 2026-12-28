@@ -6,8 +6,7 @@
 // and shaped into the {"id","children"} mind-map tree. The tree emits as one
 // product per node with parent links.
 //
-// Per PORT_PLAN.md the markdown source is the LLM's reply, NOT the source
-// document markdown, so the Parser component is not reused.
+// Parse the LLM reply as Markdown independently of the source file format.
 package mindmap
 
 import (

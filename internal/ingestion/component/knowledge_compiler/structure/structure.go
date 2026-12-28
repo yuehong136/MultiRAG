@@ -2,7 +2,7 @@
 // document-level structure compilation (list / set / hypergraph — the graph
 // kind) as a two-stage entity → relation LLM extraction with template-driven
 // prompts, followed by LLM-judged in-run merge dedup. Stage semantics and
-// prompts mirror Python's rag/advanced_rag/knowlege_compile/structure.py; the
+// prompts mirror Python's core/advanced_rag/knowlege_compile/structure.py; the
 // Go port keeps all intermediate state in memory (no ES reads/writes).
 package structure
 

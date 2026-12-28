@@ -111,7 +111,7 @@ type HistoricalHit struct {
 }
 
 // HistoricalKNN is the read-only ES KNN candidate lookup used by the wiki
-// variant for cross-run dedup. nil in M1; wired in M5/M9.
+// variant for cross-run dedup.
 type HistoricalKNN interface {
 	TopKHistory(ctx context.Context, tenantID, datasetID, variant string, vec []float32, k int, threshold float64) ([]HistoricalHit, error)
 }
@@ -147,7 +147,7 @@ type RedisClient interface {
 
 // Deps bundles the runtime capabilities a variant needs. All fields are
 // interfaces so tests inject stubs; production wiring lives in
-// internal/ingestion/task (see PORT_PLAN.md §4 dependency injection seam).
+// internal/ingestion/task.
 type Deps struct {
 	Chat          ChatInvoker
 	Embed         Embedder
@@ -164,7 +164,7 @@ type DepsResolver func(ctx context.Context, db *gorm.DB, tenantID, llmID, embedd
 
 // DepsResolver / SetDepsResolver / ResolveDeps are the only injection seams the
 // component exposes. The component is DB-independent: it compiles knowledge
-// units into chunk-aligned docs (see conf/infinity_mapping.json) and returns
+// units into chunk-aligned docs (see configs/infinity_mapping.json) and returns
 // them merged into the upstream chunk stream, so it owns the product schema but
 // not the storage engine. Persistence (if any) is the caller's concern.
 
