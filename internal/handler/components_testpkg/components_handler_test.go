@@ -33,6 +33,7 @@ package handler_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -44,8 +45,9 @@ import (
 	"multirag/internal/agent/runtime"
 	"multirag/internal/handler"
 	_ "multirag/internal/ingestion/component"         // registers ingestion main components
-	_ "multirag/internal/ingestion/component/chunker" // registers 4 chunker variants
+	_ "multirag/internal/ingestion/component/chunker" // registers chunker variants
 	"multirag/internal/service"
+	"multirag/internal/testsupport"
 )
 
 func init() {
@@ -126,10 +128,7 @@ func TestComponentsHandler_NoFilter(t *testing.T) {
 	}
 }
 
-// TestComponentsHandler_FilterIngestion verifies the
-// ?category=ingestion filter returns the ingestion components
-// (Extractor, File, Parser, Tokenizer + 9 chunker variants). Names
-// must be sorted ascending (plan §4 task 1 stable output).
+// TestComponentsHandler_FilterIngestion checks the ordered catalog used by the pipeline editor.
 func TestComponentsHandler_FilterIngestion(t *testing.T) {
 	eng := newComponentsTestRig(t)
 	w := doRequest(t, eng, "/api/v1/components?category=ingestion")
@@ -139,17 +138,40 @@ func TestComponentsHandler_FilterIngestion(t *testing.T) {
 	}
 	_, _, data := decodeEnvelope(t, w.Body.Bytes())
 
-	wantNames := []string{
-		"extractor", "file", "grouptitlechunker", "hierarchytitlechunker",
-		"onechunker", "parser", "presentationchunker", "qachunker", "tablechunker", "tagchunker",
-		"titlechunker", "tokenchunker", "tokenizer",
-	}
+	wantNames := testsupport.IngestionComponentNames()
 	assertNameSet(t, "ingestion", data, wantNames)
+	if !sort.SliceIsSorted(data, func(i, j int) bool { return data[i].Name < data[j].Name }) {
+		t.Errorf("ingestion descriptors are not sorted by name")
+	}
 
 	for _, d := range data {
 		if d.Category != "ingestion" {
 			t.Errorf("filtered component %q has category %q, want %q", d.Name, d.Category, "ingestion")
 		}
+	}
+}
+
+// The Web pipeline uses Compiler and standalone templates use KnowledgeCompiler.
+// Both entry points must describe the same chunk transformation to callers.
+func TestComponentsHandler_CompilerDescriptors(t *testing.T) {
+	w := doRequest(t, newComponentsTestRig(t), "/api/v1/components?category=ingestion")
+	code, _, data := decodeEnvelope(t, w.Body.Bytes())
+	if w.Code != http.StatusOK || code != 0 {
+		t.Fatalf("listing ingestion components failed: %d, code %d", w.Code, code)
+	}
+	byName := make(map[string]service.ComponentDescriptor, len(data))
+	for _, d := range data {
+		byName[d.Name] = d
+	}
+	for _, name := range []string{"compiler", "knowledgecompiler"} {
+		d, ok := byName[name]
+		if !ok || d.Category != "ingestion" || d.Inputs["chunks"] == "" || d.Outputs["chunks"] == "" {
+			t.Fatalf("missing ingestion chunk descriptor for %q: %+v", name, d)
+		}
+	}
+	web, standalone := byName["compiler"], byName["knowledgecompiler"]
+	if !maps.Equal(web.Inputs, standalone.Inputs) || !maps.Equal(web.Outputs, standalone.Outputs) {
+		t.Errorf("compiler descriptors differ: %+v and %+v", web, standalone)
 	}
 }
 
@@ -165,11 +187,7 @@ func TestComponentsHandler_FilterMultiple(t *testing.T) {
 	}
 	_, _, data := decodeEnvelope(t, w.Body.Bytes())
 
-	wantNames := []string{
-		"extractor", "file", "grouptitlechunker", "hierarchytitlechunker",
-		"onechunker", "parser", "presentationchunker", "qachunker", "tablechunker", "tagchunker",
-		"titlechunker", "tokenchunker", "tokenizer",
-	}
+	wantNames := testsupport.IngestionComponentNames()
 	assertNameSet(t, "ingestion,shared", data, wantNames)
 }
 
@@ -266,11 +284,7 @@ func TestComponentsHandler_CaseInsensitive(t *testing.T) {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
 	_, _, data := decodeEnvelope(t, w.Body.Bytes())
-	wantNames := []string{
-		"extractor", "file", "grouptitlechunker", "hierarchytitlechunker",
-		"onechunker", "parser", "presentationchunker", "qachunker", "tablechunker", "tagchunker",
-		"titlechunker", "tokenchunker", "tokenizer",
-	}
+	wantNames := testsupport.IngestionComponentNames()
 	assertNameSet(t, "INGESTION (case-folded)", data, wantNames)
 }
 
