@@ -12,6 +12,7 @@ import (
 
 	"multirag/agent/templates"
 	"multirag/internal/common"
+	_ "multirag/internal/ingestion/component/knowledge_compiler"
 )
 
 const templatePrefix = "ingestion_pipeline_"
