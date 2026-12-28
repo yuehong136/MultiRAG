@@ -175,7 +175,7 @@ class Bench:
         """A published graph. Every ``start`` of it is a conversation of its own."""
         agent, version = uuid4().hex, uuid4().hex
         with Session(self.engine) as db, db.begin():
-            db.add(UserCanvas(id=agent, user_id=self.owner, title="Bench", permission="me", release=True, dsl=dsl))
+            db.add(UserCanvas(id=agent, user_id=self.owner, title=f"Bench {agent}", permission="me", release=True, dsl=dsl))
             db.add(UserCanvasVersion(id=version, user_canvas_id=agent, dsl=dsl, release=True, title="Frozen"))
         return {"type": "multirag.canvas", "id": agent, "mode": "published", "revision": version}
 
