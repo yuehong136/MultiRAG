@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import CompilationRow, CompilationTemplateGroup, Document, Knowledgebase, PipelineOperationLog, UserTenant
 from api.db.services import dataset_structure_service as jobs
+from api.db.services.pipeline_operation_log_service import PipelineOperationLogService
+from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
 from common.constants import STRUCTURE_TASKS, TaskStatus
 from core.svr import task_executor
 from core.svr.dataset_structure import merge_graph
@@ -320,6 +322,50 @@ def test_reuse_repair_recompile_and_delete_all_sources(structures: Data, monkeyp
     assert not _sql(env) and not _sql(env, "structure") and not parts(env)
     assert not graph(env, "graph")["templates"] and not _sql(env, "structure_gc")
     assert request(env, "POST", "/index", params={"type": "structure_graph"}).json()["code"] != 0
+
+
+def test_structure_log_survives_loss_of_every_source(structures: Data, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = structures
+    deleted: list[Data] = []
+    write = CompilationIndex.write
+
+    def remove_sources(index: CompilationIndex, rows: list[Data]) -> list[Data]:
+        staged = write(index, rows)
+        if not deleted:
+            deleted.append(request(env, "DELETE", "/documents", json={"ids": sorted(env["documents"])}).json())
+        return staged
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CompilationIndex, "write", remove_sources)
+        task_id = index_request(env, "POST", "structure_graph")["task_id"]
+        consume(env)
+    assert deleted[0].get("data") == {"deleted": 2}
+    task = index_request(env, "GET", "structure_graph")
+    assert task["id"] == task_id and task["progress"] < 0
+    assert not _sql(env) and not _sql(env, "structure") and not parts(env)
+    with Session(env["engine"]) as db:
+        kb = db.get_one(Knowledgebase, env["dataset"])
+        assert kb.structure_graph_task_id == task_id
+        assert not db.scalars(select(Document.id).where(Document.id.in_(env["documents"]))).all()
+        log = db.scalars(select(PipelineOperationLog).where(PipelineOperationLog.kb_id == kb.id)).one()
+        assert log.task_type == log.pipeline_title == STRUCTURE_TASKS["structure_graph"]
+        assert log.document_id == GRAPH_RAPTOR_FAKE_DOC_ID and log.tenant_id == kb.tenant_id
+        assert log.operation_status == TaskStatus.FAIL and log.progress == -1 and log.progress_msg
+        assert log.parser_id == kb.parser_id and log.avatar == kb.avatar
+        assert log.document_type == log.document_suffix == log.source_from == ""
+
+        def replay(tenant: str, dataset: str) -> PipelineOperationLog | None:
+            return PipelineOperationLogService.record_pipeline_operation(db, GRAPH_RAPTOR_FAKE_DOC_ID, "", STRUCTURE_TASKS["structure_graph"], task_id, structure_scope=(tenant, dataset))
+
+        assert replay(uuid4().hex, kb.id) is None
+        assert replay(kb.tenant_id, uuid4().hex) is None
+        kb.structure_graph_task_id = uuid4().hex
+        db.flush()
+        assert replay(kb.tenant_id, kb.id) is None
+        db.rollback()
+    with Session(env["engine"]) as reader:
+        assert reader.get_one(Knowledgebase, env["dataset"]).structure_graph_task_id == task_id
+        assert len(reader.scalars(select(PipelineOperationLog.id).where(PipelineOperationLog.kb_id == env["dataset"])).all()) == 1
 
 
 def test_batch_failures_rollback_and_cleanup_retry(structures: Data, monkeypatch: pytest.MonkeyPatch) -> None:
