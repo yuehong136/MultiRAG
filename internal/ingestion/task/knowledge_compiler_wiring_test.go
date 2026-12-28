@@ -1,0 +1,107 @@
+package task
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+
+	"gorm.io/gorm"
+
+	"multirag/internal/dao"
+	"multirag/internal/entity"
+	kc "multirag/internal/ingestion/component/knowledge_compiler/common"
+)
+
+func TestCompilerDependenciesAreScoped(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	bound := kc.WithScope(ctx, kc.Scope{TenantID: "owner", DatasetID: "kb", EmbeddingModel: "actual"})
+	for _, bad := range [][3]string{{"guest", "chat", "actual"}, {"owner", "chat", "other"}, {"owner", "", "actual"}, {"owner", "chat", ""}} {
+		if _, err := kc.ResolveDeps(bound, &gorm.DB{}, bad[0], bad[1], bad[2]); err == nil {
+			t.Fatal("unauthorized compiler dependency", bad)
+		}
+	}
+	d, err := kc.ResolveDeps(bound, &gorm.DB{}, "owner", "chat", "actual")
+	if err != nil || d.TenantID != "owner" || d.DatasetID != "kb" || d.Chat == nil || d.Embed == nil {
+		t.Fatal("missing dependencies", err)
+	}
+	if _, err := d.Chat.Chat(ctx, kc.ChatRequest{BaseURL: "untrusted"}); err == nil {
+		t.Fatal("caller-selected endpoint accepted")
+	}
+	cancel()
+	if _, err := d.Chat.Chat(ctx, kc.ChatRequest{}); !errors.Is(err, context.Canceled) {
+		t.Fatal("lost cancellation")
+	}
+	if _, err := d.Embed.Encode(ctx, []string{"source"}); !errors.Is(err, context.Canceled) {
+		t.Fatal("embedding ignored cancellation")
+	}
+}
+
+func TestCompilerTemplateResolutionAndIsolation(t *testing.T) {
+	defer setupPipelineExecutorTestDB(t)()
+	db := dao.DB
+	if err := db.Exec("CREATE TABLE t_ai_compilation_template_groups (id TEXT PRIMARY KEY, tenant_id TEXT, templates BLOB)").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range [][3]string{
+		{"two", "t", `[{"id":"b","name":"same","kind":"tree"},{"id":"a","kind":"knowledge_graph","llm_id":"registered"}]`},
+		{"one", "t", `[{"id":"a","name":"same","kind":"knowledge_graph"},{"id":"c","kind":"artifacts"}]`},
+		{"other", "x", `[{"id":"d","kind":"mind_map"}]`},
+		{"empty", "t", "[]"},
+	} {
+		if err := db.Exec("INSERT INTO t_ai_compilation_template_groups VALUES (?,?,?)", v[0], v[1], []byte(v[2])).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := kc.ResolveGroupTemplates(t.Context(), db, "t", []string{"two", "one", "two"})
+	if err != nil || len(got) != 3 || got[0].Variant != kc.VariantRaptor || got[1].ID != "a" || got[1].ParserConfig["llm_id"] != "registered" || got[2].Variant != kc.VariantWiki {
+		t.Fatalf("templates %+v: %v", got, err)
+	}
+	for _, id := range []string{"", "other", "missing", "empty"} {
+		rows, err := kc.ResolveGroupTemplates(t.Context(), db, "t", []string{"one", id})
+		if len(rows) != 0 || err == nil {
+			t.Fatal("partial selection accepted", id)
+		}
+	}
+}
+
+func TestCompilerClaimsKeepDocumentIdentityAndMetadata(t *testing.T) {
+	task := makeTaskCtx()
+	task.Doc.ParserConfig = entity.JSONMap{"enable_metadata": true, "built_in_metadata": []any{map[string]any{"key": "file_name"}}}
+	svc := &stubDocService{metaData: map[string]any{"field": "manual", "file_name": "wrong", "tags": []string{"saved"}}}
+	var indexed []map[string]any
+	s := mustNewPipelineExecutor(t, task, "flow-1", 0, 0).WithDocService(svc).WithChunkCounter(&stubChunkCounter{}).
+		WithInsertChunksFunc(func(ctx context.Context, chunks []map[string]any, base, kb string) ([]string, error) {
+			indexed = append(indexed, chunks...)
+			return nil, nil
+		})
+	s.compiled = &compilerRows{}
+	row := map[string]any{"id": "source-a", "doc_id": task.Doc.ID, "scope_kwd": "doc", "text": "same", "compile_kwd": "tree", "q_2_vec": []float64{1, 0}, "compilation_template_ids": []string{"t1"}, "parent_kwd": "root", "source_doc_ids": []string{task.Doc.ID}}
+	output := map[string]any{"chunks": []map[string]any{row}}
+	if err := s.processOutput(t.Context(), time.Now(), output); err == nil || len(indexed) > 0 {
+		t.Fatal("unattested row reached storage")
+	}
+	if err := s.compiled.record(row); err != nil {
+		t.Fatal(err)
+	}
+	row["text"] = "changed"
+	if err := s.processOutput(t.Context(), time.Now(), output); err == nil || len(indexed) > 0 {
+		t.Fatal("modified payload accepted")
+	}
+	row["text"] = "same"
+	row["parent_kwd"] = "untrusted"
+	row["compilation_template_ids"] = []string{"other"}
+	src := map[string]any{"text": "same", "id": "source-a", "q_2_vec": []float64{0, 1}, "metadata": map[string]any{"field": "generated", "typed": true, "tags": []string{"new"}}}
+	output["chunks"] = []map[string]any{src, row}
+	if err := s.processOutput(t.Context(), time.Now(), output); err != nil {
+		t.Fatal(err)
+	}
+	if len(indexed) != 2 || indexed[0]["id"] == "source-a" || indexed[0]["available_int"] != 1 || indexed[1]["id"] != "source-a" || indexed[1]["available_int"] != 0 || indexed[1]["parent_kwd"] != "root" || !reflect.DeepEqual(indexed[1]["compilation_template_ids"], []any{"t1"}) {
+		t.Fatal("source and product scopes crossed", indexed)
+	}
+	meta := svc.metaData
+	if meta["field"] != "manual" || meta["typed"] != true || meta["file_name"] != *task.Doc.Name || !reflect.DeepEqual(meta["tags"], []string{"new", "saved"}) {
+		t.Fatal("metadata mismatch", meta)
+	}
+}
