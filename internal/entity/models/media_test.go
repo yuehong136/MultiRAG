@@ -24,10 +24,10 @@ func TestBuiltInMediaCapabilitiesAreExplicit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := driver.(ASRDriver); ok != (provider == "openai-api-compatible" || provider == "RAGcon" || provider == "FunASR" || provider == "Tongyi-Qianwen" || provider == "xai" || provider == "openai" || provider == "groq" || provider == "Fish Audio" || provider == "cohere" || provider == "siliconflow" || provider == "togetherai" || provider == "zhipu-ai" || provider == "openrouter") {
+		if _, ok := driver.(ASRDriver); ok != (provider == "openai-api-compatible" || provider == "mistral" || provider == "RAGcon" || provider == "FunASR" || provider == "Tongyi-Qianwen" || provider == "xai" || provider == "openai" || provider == "groq" || provider == "Fish Audio" || provider == "cohere" || provider == "siliconflow" || provider == "togetherai" || provider == "zhipu-ai" || provider == "openrouter") {
 			t.Error("unexpected ASR capability", provider)
 		}
-		if _, ok := driver.(TTSDriver); ok != (provider == "openai-api-compatible" || provider == "RAGcon" || provider == "xai" || provider == "openai" || provider == "groq" || provider == "Fish Audio" || provider == "minimax" || provider == "openrouter" || provider == "stepfun" || provider == "siliconflow" || provider == "togetherai" || provider == "zhipu-ai") {
+		if _, ok := driver.(TTSDriver); ok != (provider == "openai-api-compatible" || provider == "mistral" || provider == "RAGcon" || provider == "xai" || provider == "openai" || provider == "groq" || provider == "Fish Audio" || provider == "minimax" || provider == "openrouter" || provider == "stepfun" || provider == "siliconflow" || provider == "togetherai" || provider == "zhipu-ai") {
 			t.Error("unexpected TTS capability", provider)
 		}
 		if _, ok := driver.(ASRStreamDriver); ok != (provider == "RAGcon" || provider == "Tongyi-Qianwen" || provider == "openai") {
