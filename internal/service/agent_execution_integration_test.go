@@ -269,7 +269,11 @@ func (f *agentExecutionFixture) reserveRun(t *testing.T, s *AgentService) string
 }
 func (f *agentExecutionFixture) run(t *testing.T, s *AgentService, actor, canvasID string, req *AgentRunRequest) []AgentRunEvent {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	return f.runWithContext(t, t.Context(), s, actor, canvasID, req)
+}
+func (f *agentExecutionFixture) runWithContext(t *testing.T, parent context.Context, s *AgentService, actor, canvasID string, req *AgentRunRequest) []AgentRunEvent {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	events, code, err := s.RunAgent(ctx, actor, canvasID, req)
 	if err != nil || code != common.CodeSuccess || events == nil {
@@ -2189,4 +2193,108 @@ func TestAgentExecutionIntegrationSessionLeaseReplacement(t *testing.T) {
 	if got, err := f.redisRead.Get(ctx, keys[0]).Result(); err != nil || got != second {
 		t.Fatalf("chat pointer: %q %v", got, err)
 	}
+}
+
+type queritEndpoint struct{ host string }
+
+func (q queritEndpoint) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.String() != "https://api.querit.ai/v1/search" {
+		return nil, errors.New("unexpected Querit endpoint")
+	}
+	local := req.Clone(req.Context())
+	local.URL.Host, local.URL.Scheme, local.Host = q.host, "http", q.host
+	return http.DefaultTransport.RoundTrip(local)
+}
+
+type queritDelegate struct{ agentIntegrationModel }
+
+func (m *queritDelegate) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	if len(tools) != 1 || tools[0].Name != "querit_search" {
+		return nil, errors.New("missing Querit tool")
+	}
+	return m, nil
+}
+
+func (m *queritDelegate) Generate(_ context.Context, msgs []*schema.Message, _ ...model.Option) (*schema.Message, error) {
+	last := msgs[len(msgs)-1]
+	if last.Role != schema.Tool {
+		return schema.AssistantMessage("", []schema.ToolCall{{ID: "search", Type: "function", Function: schema.FunctionCall{Name: "querit_search", Arguments: `{"query":"find report","api_key":"untrusted"}`}}}), nil
+	}
+	if last.ToolCallID != "search" || !strings.Contains(last.Content, "reference text") || strings.Contains(last.Content, "internal-only") {
+		return nil, errors.New("unexpected model context")
+	}
+	return schema.AssistantMessage("sourced", nil), nil
+}
+
+func (m *queritDelegate) Stream(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	result, err := m.Generate(ctx, input, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return schema.StreamReaderFromArray([]*schema.Message{result}), nil
+}
+
+func TestAgentExecutionIntegrationQuerit(t *testing.T) {
+	f := newAgentExecutionFixture(t)
+	s := f.service()
+	original := s.modelResolver
+	s.modelResolver = func(ctx context.Context, db *gorm.DB, tenant, id string) (model.ToolCallingChatModel, error) {
+		if _, err := original(ctx, db, tenant, id); err != nil {
+			return nil, err
+		}
+		return &queritDelegate{}, nil
+	}
+	t.Setenv("QUERIT_API_KEY", "configured-secret")
+	var calls atomic.Int32
+	server := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body map[string]any
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/search" || r.Header.Get("Authorization") != "Bearer configured-secret" || json.NewDecoder(r.Body).Decode(&body) != nil || body["query"] != "find report" || body["count"] != float64(2) {
+			t.Error("invalid Querit request")
+		}
+		_, _ = w.Write([]byte(`{"results":{"result":[{"title":"Report","url":"https://example.org/report","snippet":"reference text"}]},"trace":"internal-only"}`))
+	}))
+	ctx := agenttool.WithQueritHTTPHelper(t.Context(), agenttool.NewHTTPHelper().WithClient(&http.Client{Transport: queritEndpoint{server.Listener.Addr().String()}}))
+	graph := json.RawMessage(`{"version":1,"components":{
+ "begin":{"obj":{"component_name":"Begin","params":{}},"upstream":[],"downstream":["a"]},
+ "a":{"obj":{"component_name":"Agent","params":{"llm_id":9007199254740993,"user_prompt":"{sys.query}","max_rounds":1,"tools":[{"component_name":"QueritSearch","params":{"count":2}}]}},"upstream":["begin"],"downstream":["answer"]},
+ "answer":{"obj":{"component_name":"Message","params":{"content":["{a@content}"]}},"upstream":["a"],"downstream":[]}}}`)
+	row := f.create(t, s, f.owner, graph, "team")
+	for _, actor := range []string{f.invited, f.revoked, f.disabled} {
+		_, code, err := s.RunAgent(ctx, actor, row.ID, &AgentRunRequest{Query: "find report"})
+		assertAgentDenied(t, code, err)
+	}
+	if f.modelCalls.Load() != 0 || calls.Load() != 0 {
+		t.Fatal("unauthorized request reached the model or search service")
+	}
+	sid := agentTestID()
+	key := agentSessionKey(f.team, row.ID, sid)
+	f.journal.Event("reserve-agent-search-session", map[string]any{"table": "usr_ai.t_ai_api4conversations", "id": sid, "redis_key": key})
+	if count, err := f.redisRead.Exists(t.Context(), key).Result(); err != nil || count != 0 {
+		t.Fatal("session key must be absent before test")
+	}
+	f.keys = append(f.keys, key)
+	f.exec(t, `CREATE TABLE usr_ai.t_ai_api4conversations(id varchar(32) PRIMARY KEY,dialog_id varchar(32),user_id varchar(32),source text,message jsonb,reference jsonb,dsl jsonb,round bigint DEFAULT 0,update_time bigint,update_date timestamptz)`)
+	f.exec(t, `INSERT INTO t_ai_api4conversations (id,dialog_id,user_id,source,message,reference) VALUES (?, ?, ?, 'agent','[]','[]')`, sid, row.ID, f.team)
+	run := f.reserveRun(t, s)
+	events := f.runWithContext(t, ctx, s, f.team, row.ID, &AgentRunRequest{Query: "find report", sessionID: sid})
+	if status := f.record(t, run).Status; status != "succeeded" || calls.Load() != 1 {
+		t.Fatalf("run: %s, search calls: %d, model resolutions: %d", status, calls.Load(), f.modelCalls.Load())
+	}
+	encoded, err := json.Marshal(events)
+	if err != nil || bytes.Contains(encoded, []byte("configured-secret")) || bytes.Contains(encoded, []byte("internal-only")) {
+		t.Fatal("private search fields in agent events")
+	}
+	end := agentEvent(t, events, "message_end").Data
+	ref, ok := end["reference"].(map[string]any)
+	if !ok || ref["total"] != 1 {
+		t.Fatal("missing search reference")
+	}
+	var content, source string
+	var total int
+	err = f.read.QueryRowContext(t.Context(), `SELECT message->1->>'content',reference->0->'chunks'->0->>'url',(reference->0->>'total')::int FROM t_ai_api4conversations WHERE id=$1 AND user_id=$2 AND dialog_id=$3`, sid, f.team, row.ID).Scan(&content, &source, &total)
+	if err != nil || content != "sourced" || source != "https://example.org/report" || total != 1 {
+		t.Fatalf("session readback: %q %q %d err=%v", content, source, total, err)
+	}
+	f.journal.Event("agent-querit-readback", map[string]any{"references": total, "requests": calls.Load()})
 }

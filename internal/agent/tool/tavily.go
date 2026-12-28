@@ -454,11 +454,11 @@ func defaultString(v, fallback string) string {
 	return v
 }
 
-var tavilyNewlinePattern = regexp.MustCompile(`\n+`)
+var webSearchNewlinePattern = regexp.MustCompile(`\n+`)
 
-var tavilyDataImagePattern = regexp.MustCompile(`!?\[[a-z]+\]\(data:image/png;base64,[ 0-9A-Za-z/_=+\-]+\)`)
+var webSearchDataImagePattern = regexp.MustCompile(`!?\[[a-z]+\]\(data:image/png;base64,[ 0-9A-Za-z/_=+\-]+\)`)
 
-const tavilyPromptMaxTokens = 200000
+const webSearchPromptMaxTokens = 200000
 
 func (t *TavilyTool) ComponentSpec() ComponentSpec {
 	return ComponentSpec{
@@ -489,13 +489,24 @@ func (t *TavilyTool) BuildComponentOutputs(envelope map[string]any) map[string]a
 	results := envelopeSlice(envelope, "results")
 	chunks, _ := buildTavilyReferences(envelope)
 	return map[string]any{
-		"formalized_content": renderTavilyReferences(chunks, tavilyPromptMaxTokens),
+		"formalized_content": renderWebSearchReferences(chunks, webSearchPromptMaxTokens),
 		"json":               results,
 	}
 }
 
 func buildTavilyReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
-	results := envelopeSlice(envelope, "results")
+	return buildSearchReferences(envelopeSlice(envelope, "results"), func(item map[string]any) (string, any) {
+		content := webSearchText(item["raw_content"])
+		if content == "" {
+			content = webSearchText(item["content"])
+		}
+		return content, item["score"]
+	})
+}
+
+// Both APIs use the same reference IDs, content limits and prompt layout.
+// The extractor reads the provider's fields without modifying the raw result.
+func buildSearchReferences(results []any, extract func(map[string]any) (string, any)) ([]map[string]any, []map[string]any) {
 	chunks := make([]map[string]any, 0, len(results))
 	docAggs := make([]map[string]any, 0, len(results))
 	for _, result := range results {
@@ -503,20 +514,16 @@ func buildTavilyReferences(envelope map[string]any) ([]map[string]any, []map[str
 		if !ok {
 			continue
 		}
-		content := tavilyText(item["raw_content"])
-		if content == "" {
-			content = tavilyText(item["content"])
-		}
-		content = tavilyDataImagePattern.ReplaceAllString(content, "")
-		content = truncateTavilyRunes(content, 10000)
+		content, score := extract(item)
+		content = webSearchDataImagePattern.ReplaceAllString(content, "")
+		content = truncateWebSearchRunes(content, 10000)
 		if content == "" {
 			continue
 		}
-		documentID := strconv.FormatInt(tavilyHashInt(content, 100000000), 10)
-		displayID := strconv.FormatInt(tavilyHashInt(documentID, 500), 10)
-		title := tavilyText(item["title"])
-		resultURL := tavilyText(item["url"])
-		score := item["score"]
+		documentID := strconv.FormatInt(webSearchHashInt(content, 100000000), 10)
+		displayID := strconv.FormatInt(webSearchHashInt(documentID, 500), 10)
+		title := webSearchText(item["title"])
+		resultURL := webSearchText(item["url"])
 		chunks = append(chunks, map[string]any{
 			"id":            displayID,
 			"chunk_id":      documentID,
@@ -539,19 +546,19 @@ func buildTavilyReferences(envelope map[string]any) ([]map[string]any, []map[str
 	return chunks, docAggs
 }
 
-func renderTavilyReferences(chunks []map[string]any, maxTokens int) string {
+func renderWebSearchReferences(chunks []map[string]any, maxTokens int) string {
 	usedTokens := 0
 	blocks := make([]string, 0, len(chunks))
 	for _, chunk := range chunks {
-		content := tavilyText(chunk["content"])
+		content := webSearchText(chunk["content"])
 		if content == "" {
 			continue
 		}
 		usedTokens += tokenizer.NumTokensFromString(content)
 		blocks = append(blocks, strings.Join([]string{
-			"\nID: " + tavilyText(chunk["id"]),
-			"├── Title: " + tavilyPromptField(chunk["document_name"]),
-			"├── URL: " + tavilyPromptField(chunk["url"]),
+			"\nID: " + webSearchText(chunk["id"]),
+			"├── Title: " + webSearchPromptField(chunk["document_name"]),
+			"├── URL: " + webSearchPromptField(chunk["url"]),
 			"└── Content:\n" + content,
 		}, "\n"))
 		if maxTokens > 0 && float64(maxTokens)*0.97 < float64(usedTokens) {
@@ -561,7 +568,7 @@ func renderTavilyReferences(chunks []map[string]any, maxTokens int) string {
 	return strings.Join(blocks, "\n")
 }
 
-func tavilyText(value any) string {
+func webSearchText(value any) string {
 	if value == nil {
 		return ""
 	}
@@ -571,17 +578,17 @@ func tavilyText(value any) string {
 	return fmt.Sprint(value)
 }
 
-func tavilyPromptField(value any) string {
-	return tavilyNewlinePattern.ReplaceAllString(tavilyText(value), " ")
+func webSearchPromptField(value any) string {
+	return webSearchNewlinePattern.ReplaceAllString(webSearchText(value), " ")
 }
 
-func tavilyHashInt(value string, modulus int64) int64 {
+func webSearchHashInt(value string, modulus int64) int64 {
 	digest := sha1.Sum([]byte(value))
 	number := new(big.Int).SetBytes(digest[:])
 	return new(big.Int).Mod(number, big.NewInt(modulus)).Int64()
 }
 
-func truncateTavilyRunes(value string, limit int) string {
+func truncateWebSearchRunes(value string, limit int) string {
 	if utf8.RuneCountInString(value) <= limit {
 		return value
 	}

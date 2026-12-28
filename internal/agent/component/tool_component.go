@@ -95,6 +95,10 @@ func newToolBackedComponent(name string, tool agenttool.ToolComponent, params ma
 		}
 	}
 	switch name {
+	case "QueritSearch":
+		if _, ok := saved["query"]; !ok {
+			saved["query"] = "{sys.query}"
+		}
 	case "BGPT":
 		// The configured tool already owns the recency and result defaults.
 		delete(saved, "top_n")
@@ -205,7 +209,7 @@ func (c *ToolBackedComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map
 		return nil, err
 	}
 	for _, key := range []string{"query", "q"} {
-		if _, hasQuery := c.spec.Inputs[key]; hasQuery && strings.TrimSpace(stringParam(args[key])) == "" {
+		if _, hasQuery := c.spec.Inputs[key]; c.name != "QueritSearch" && hasQuery && strings.TrimSpace(stringParam(args[key])) == "" {
 			return c.tool.BuildComponentOutputs(map[string]any{"results": []any{}}), nil
 		}
 	}
@@ -257,7 +261,8 @@ func (c *ToolBackedComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map
 	}
 
 	if builder, ok := c.tool.(agenttool.ReferenceBuilder); ok {
-		if _, search := c.spec.Outputs["json"]; search {
+		// Querit validates a nested results.result list in the provider adapter.
+		if _, search := c.spec.Outputs["json"]; search && c.name != "QueritSearch" {
 			if _, valid := decoded["results"].([]any); !valid {
 				return nil, fmt.Errorf("canvas: %s: invalid results list", c.name)
 			}
@@ -300,6 +305,7 @@ var toolComponentRegistrations = []struct {
 	{componentName: "GoogleScholar", toolName: "google_scholar"},
 	{componentName: "KeenableSearch", toolName: "keenable"},
 	{componentName: "PubMed", toolName: "pubmed"},
+	{componentName: "QueritSearch", toolName: "querit_search"},
 	{componentName: "SearXNG", toolName: "searxng"},
 	{componentName: "TavilySearch", toolName: "tavily"},
 	{componentName: "TavilyExtract", toolName: "tavily_extract"},
