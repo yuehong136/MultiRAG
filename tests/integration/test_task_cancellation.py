@@ -32,7 +32,19 @@ from common.constants import TaskStatus
 from common.exceptions import TaskCanceledException
 from core.flow.pipeline import Pipeline
 from core.utils.redis_conn import REDIS_CONN
-from core.utils.task_runtime import TASK_CANCEL_MARKER, agent_session_key, binding_key, finish_runtime, read_binding, register_runtime, request_runtime_cancel
+from core.utils.task_runtime import (
+    DELETE_CANCEL_SCRIPT,
+    FINISH_RUNTIME_SCRIPT,
+    TASK_CANCEL_MARKER,
+    TASK_RUNTIME_TTL,
+    agent_session_key,
+    binding_key,
+    finish_runtime,
+    read_binding,
+    read_session_runtime,
+    register_runtime,
+    request_runtime_cancel,
+)
 from tests.support.agent_update_release import denied_membership, join_member, message_dsl, read_state, sse_events, update
 from tests.support.agent_update_release import release_api as release_api
 from tests.support.smoke import smoke_command
@@ -595,3 +607,46 @@ def test_session_turn_claim_and_stale_cancellation_are_atomic(cancel_api: dict[s
         assert not REDIS_CONN.REDIS.exists(agent_session_key(session))
     finally:
         REDIS_CONN.REDIS.delete(agent_session_key(session))
+
+
+@pytest.mark.parametrize("cleanup", ["new_turn", "unavailable"])
+def test_terminal_session_release_preserves_the_original_failure(cancel_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, cleanup: str) -> None:
+    env = cancel_api
+    owner = env["owners"][0]
+    session, agent, first, second = (uuid4().hex for _ in range(4))
+    env["task_ids"].extend([first, second])
+    key = agent_session_key(session)
+    client = REDIS_CONN.REDIS
+    evaluate = client.eval
+    initial = ConnectionError("terminal fault")
+    cleanup_attempts = []
+
+    def lose_finish(script: str, count: int, *args: Any) -> Any:
+        if script == FINISH_RUNTIME_SCRIPT and args[0] == binding_key(first):
+            raise initial
+        if script == DELETE_CANCEL_SCRIPT and args[0] == key:
+            cleanup_attempts.append(args[1])
+            if cleanup == "unavailable":
+                raise ConnectionError("private-cleanup-detail")
+            # Another finalizer wins between the ownership read and the compare-and-delete.
+            assert evaluate(FINISH_RUNTIME_SCRIPT, 1, binding_key(first), TASK_RUNTIME_TTL, first) == 1
+            register_runtime(second, owner, owner, agent, "agent", session_id=session)
+        return evaluate(script, count, *args)
+
+    register_runtime(first, owner, owner, agent, "agent", session_id=session)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(client, "eval", lose_finish)
+            with pytest.raises(ConnectionError) as raised:
+                finish_runtime(first)
+        assert raised.value is initial
+        assert cleanup_attempts == [first] and "private-cleanup-detail" not in caplog.text
+        expected = first if cleanup == "unavailable" else second
+        current = read_session_runtime(session)
+        assert current is not None and current[0] == expected and current[1][1]["state"] == "active"
+        assert client.ttl(key) > 0
+        assert not has_canceled(first) and not has_canceled(second)
+        assert finish_runtime(expected) == "finished"
+        assert not client.exists(key)
+    finally:
+        client.delete(key)
