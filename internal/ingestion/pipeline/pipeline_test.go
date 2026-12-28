@@ -1030,3 +1030,33 @@ func TestPipelineRunResumableDefinitionAndOverrides(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveExtractorMetadata(t *testing.T) {
+	dsl := `{"components":{"first":{"obj":{"component_name":"Extractor","params":{"enable_metadata":0}}},"Extractor:other":{"obj":{"component_name":"Parser","params":{}}},"second":{"obj":{"component_name":"Extractor","params":{"enable_metadata":1,"metadata":[{"key":"preserved"}]}}}}}`
+	cfg := map[string]any{
+		"enable_metadata":   true,
+		"metadata":          []any{map[string]any{"key": "author", "type": "string"}},
+		"built_in_metadata": []any{map[string]any{"key": "file_name"}, map[string]any{"key": "source"}},
+	}
+	selected, err := ResolveDocumentParameters(dsl, cfg, "registered")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := selected.Overrides["first"].(map[string]any)
+	fields, ok := first["metadata"].([]any)
+	if !ok || first["enable_metadata"] != 1 || first["llm_id"] != "registered" || len(fields) != 2 || fields[0].(map[string]any)["key"] != "author" || fields[1].(map[string]any)["key"] != "source" {
+		t.Fatalf("effective config: %#v", first)
+	}
+	if selected.Overrides["Extractor:other"] != nil || selected.Overrides["second"].(map[string]any)["metadata"] != nil || !strings.Contains(selected.Snapshot, `"key":"author"`) || !strings.Contains(selected.Snapshot, `"key":"preserved"`) {
+		t.Fatalf("snapshot: %s", selected.Snapshot)
+	}
+	fields[0].(map[string]any)["key"] = "edited"
+	if cfg["metadata"].([]any)[0].(map[string]any)["key"] != "author" {
+		t.Fatal("modified document snapshot")
+	}
+	cfg["enable_metadata"] = false
+	off, err := ResolveDocumentParameters(dsl, cfg, "")
+	if err != nil || len(off.Overrides) > 0 {
+		t.Fatalf("disabled: %v %v", off, err)
+	}
+}

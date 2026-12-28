@@ -272,10 +272,21 @@ func metadataFieldDefs(parserConfig map[string]interface{}) []any {
 				continue
 			}
 			k, _ := m["key"].(string)
-			if strings.TrimSpace(k) == "" {
+			if k == "" {
+				k, _ = m["name"].(string)
+			}
+			k = strings.TrimSpace(k)
+			// The worker supplies these facts after extraction. Never infer them
+			// or put them into the provider's schema or prediction cache.
+			if key == "built_in_metadata" && (k == "file_name" || k == "update_time") {
 				continue
 			}
-			out = append(out, m)
+			if k == "" {
+				continue
+			}
+			field := deepCopyValue(m).(map[string]any)
+			field["key"] = k
+			out = append(out, field)
 		}
 	}
 	return out
