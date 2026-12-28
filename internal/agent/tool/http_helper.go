@@ -307,6 +307,18 @@ func (d *pinnedDialer) DialContext(ctx context.Context, network, addr string) (n
 // client decides the transport (and therefore the dialer); Do uses the
 // helper's default OTel-wrapped client, DoPinned uses a per-call client
 // with a transport-level pinned dialer.
+var errToolResponseTooLarge = errors.New("http_helper: response body exceeds limit")
+
+type toolHTTPStatusError struct {
+	status   int
+	method   string
+	endpoint string
+}
+
+func (e *toolHTTPStatusError) Error() string {
+	return fmt.Sprintf("http_helper: %s %s returned %d", e.method, e.endpoint, e.status)
+}
+
 func (h *HTTPHelper) doRawWithClient(
 	ctx context.Context,
 	client *http.Client,
@@ -369,7 +381,7 @@ func (h *HTTPHelper) doRawWithClient(
 
 		// 5xx is retryable, 4xx is not.
 		if resp.StatusCode >= 500 {
-			lastErr = fmt.Errorf("http_helper: %s %s returned %d", method, SanitizeURL(url), resp.StatusCode)
+			lastErr = &toolHTTPStatusError{status: resp.StatusCode, method: method, endpoint: SanitizeURL(url)}
 			// drain body so the connection can be reused
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxToolResponseBytes+1))
 			_ = resp.Body.Close()
@@ -386,7 +398,7 @@ func (h *HTTPHelper) doRawWithClient(
 			return nil, fmt.Errorf("http_helper: read response: %w", redactHTTPError(readErr))
 		}
 		if len(payload) > maxToolResponseBytes {
-			return nil, errors.New("http_helper: response body exceeds limit")
+			return nil, errToolResponseTooLarge
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(payload))
 		return resp, nil

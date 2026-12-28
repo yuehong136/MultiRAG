@@ -13,6 +13,7 @@ package main
 import (
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -112,5 +113,14 @@ func TestSummariseComponent_NotEmpty(t *testing.T) {
 	}
 	if got := truncate("hello world", 5); got != "he..." {
 		t.Errorf("truncate long: got %q want %q", got, "he...")
+	}
+}
+
+func TestQueritRegistryCoverage(t *testing.T) {
+	names := sortedToolNames()
+	for _, key := range []string{"querit", "querit_search", "queritsearch"} {
+		if !slices.Contains(names, key) {
+			t.Error("missing alias", key)
+		}
 	}
 }

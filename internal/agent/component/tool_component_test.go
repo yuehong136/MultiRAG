@@ -23,7 +23,12 @@ import (
 	einotool "github.com/cloudwego/eino/components/tool"
 	"multirag/internal/agent/runtime"
 	agenttool "multirag/internal/agent/tool"
+	"multirag/internal/testsupport"
+	"net/http"
+	"net/url"
 	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -368,5 +373,69 @@ func TestToolBackedComponentRejectsMalformedAndCancelledEnvelopes(t *testing.T) 
 		if _, err := c.Invoke(ctx, nil, map[string]any{"query": "test"}); !errors.Is(err, context.Canceled) || tool.calls != 1 {
 			t.Fatal("cancelled tool ran", err)
 		}
+	}
+}
+
+type queritTransport func(*http.Request) (*http.Response, error)
+
+func (f queritTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func TestToolBackedComponentQueritIntegration(t *testing.T) {
+	var serverCalls atomic.Int32
+	server := testsupport.NewHTTP(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		serverCalls.Add(1)
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"results":{"result":[{"title":"RAGFlow","url":"https://ragflow.io","snippet":"RAG article","custom":"preserved"}]},"search_id":11099848653006015581,"query_context":{"rewritten":"rag flow"}}`))
+	}))
+
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("parse test server URL: %v", err)
+	}
+	helper := agenttool.NewHTTPHelper().WithClient(&http.Client{Transport: queritTransport(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Host != "api.querit.ai" || request.URL.Path != "/v1/search" || request.Header.Get("Authorization") != "Bearer key" {
+			t.Error("invalid request")
+		}
+		cloned := request.Clone(request.Context())
+		cloned.URL.Scheme = target.Scheme
+		cloned.URL.Host = target.Host
+		return http.DefaultTransport.RoundTrip(cloned)
+	})})
+	querit := agenttool.NewQueritToolWithEnvKey(helper, func() string { return "key" })
+	component := &ToolBackedComponent{name: "QueritSearch", tool: querit, spec: querit.ComponentSpec()}
+	state := runtime.NewCanvasState("run-querit", "task-querit")
+	empty, err := component.Invoke(context.Background(), nil, map[string]any{"query": ""})
+	if err != nil {
+		t.Fatalf("Invoke(empty query): %v", err)
+	}
+	emptyJSON, emptyJSONOK := empty["json"].(map[string]any)
+	if serverCalls.Load() != 0 || empty["formalized_content"] != "" || !emptyJSONOK || len(emptyJSON) != 0 {
+		t.Fatalf("empty query result = %#v, server calls = %d", empty, serverCalls.Load())
+	}
+	out, err := component.Invoke(runtime.WithState(context.Background(), state), nil, map[string]any{"query": "ragflow", "api_key": "disallowed"})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	rendered, _ := out["formalized_content"].(string)
+	if !strings.Contains(rendered, "Title: RAGFlow") || !strings.Contains(rendered, "RAG article") {
+		t.Fatalf("formalized_content = %q", rendered)
+	}
+	complete, ok := out["json"].(map[string]any)
+	searchID, searchIDOK := complete["search_id"].(json.Number)
+	if !ok || !searchIDOK || searchID.String() != "11099848653006015581" || complete["query_context"] == nil {
+		t.Fatalf("complete json = %#v", out["json"])
+	}
+	encoded, err := json.Marshal(complete)
+	if err != nil || !strings.Contains(string(encoded), `"search_id":11099848653006015581`) {
+		t.Fatalf("re-encoded complete json = %s, %v", encoded, err)
+	}
+	chunks := state.GetRetrievalChunks()
+	if len(chunks) != 1 || chunks[0]["document_name"] != "RAGFlow" || chunks[0]["similarity"] != 1 {
+		t.Fatalf("recorded references = %#v", chunks)
+	}
+}
+
+func TestQueritRejectsTrailingContent(t *testing.T) {
+	if _, err := parseToolEnvelope(`{"results":{"result":[]}} trailing`); err == nil {
+		t.Fatal("trailing content was accepted")
 	}
 }

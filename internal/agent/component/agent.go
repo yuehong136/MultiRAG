@@ -224,7 +224,36 @@ func buildAgentTools(ctx context.Context, p AgentParam) ([]einotool.BaseTool, er
 	if err != nil {
 		return nil, err
 	}
+	for i, t := range tools {
+		if search, ok := t.(*agenttool.QueritTool); ok {
+			tools[i] = queritAgentSearch{search}
+		}
+	}
 	return bindAgentChildren(ctx, tools, p.children)
+}
+
+// A standalone node exposes its full JSON. A model must see only the
+// reference prompt, never provider extensions such as _ARTIFACTS.
+type queritAgentSearch struct{ *agenttool.QueritTool }
+
+func (t queritAgentSearch) InvokableRun(ctx context.Context, args string, options ...einotool.Option) (string, error) {
+	raw, err := t.QueritTool.InvokableRun(ctx, args, options...)
+	if err != nil {
+		return "", err
+	}
+	response, err := parseToolEnvelope(raw)
+	if err != nil {
+		return "", err
+	}
+	if _, failed := response["_ERROR"]; failed {
+		return raw, nil
+	}
+	chunks, docs := t.BuildReferences(ctx, response)
+	if state, _, stateErr := runtime.GetStateFromContext[*runtime.CanvasState](ctx); stateErr == nil && state != nil {
+		state.SetRetrievalReferences(chunks, docs)
+	}
+	prompt, _ := t.BuildComponentOutputs(response)["formalized_content"].(string)
+	return prompt, nil
 }
 
 // Resolve aliases against the names actually exposed by the registry. Copies

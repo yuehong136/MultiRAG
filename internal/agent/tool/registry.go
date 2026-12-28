@@ -20,8 +20,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -58,6 +60,9 @@ var registry = map[string]Factory{
 	"jin10":                 noConfig("jin10", func() einotool.BaseTool { return NewJin10Tool() }),
 	"keenable":              buildKeenableTool,
 	"pubmed":                buildPubMedTool,
+	"querit":                buildQueritTool,
+	"querit_search":         buildQueritTool,
+	"queritsearch":          buildQueritTool,
 	"qweather":              noConfig("qweather", func() einotool.BaseTool { return NewQWeatherTool() }),
 	"retrieval":             buildRetrievalTool,
 	"search_my_dataset":     buildRetrievalTool,
@@ -81,6 +86,9 @@ func noConfig(name string, fn func() einotool.BaseTool) Factory {
 		return fn(), nil
 	}
 }
+
+// RegisteredNames returns the names and aliases visible to registry consumers.
+func RegisteredNames() []string { return slices.Sorted(maps.Keys(registry)) }
 
 // BuildByName resolves a tool name into an Eino BaseTool.
 func BuildByName(name string, params map[string]any) (einotool.BaseTool, error) {
@@ -778,4 +786,50 @@ func stringSliceParam(params map[string]any, key string) ([]string, bool, error)
 	default:
 		return nil, true, fmt.Errorf("%s must be a string list", key)
 	}
+}
+
+func buildQueritTool(params map[string]any) (einotool.BaseTool, error) {
+	var defaults queritParams
+	for key, dest := range map[string]*string{"api_key": &defaults.APIKey, "query": &defaults.Query, "time_range": &defaults.TimeRange} {
+		if _, exists := params[key]; !exists {
+			continue
+		}
+		value, ok := stringParam(params, key)
+		if !ok {
+			return nil, fmt.Errorf("querit_search: %s must be a string", key)
+		}
+		*dest = value
+	}
+	if !isValidQueritTimeRange(defaults.TimeRange) {
+		return nil, fmt.Errorf("querit_search: invalid time_range")
+	}
+	if _, exists := params["count"]; exists {
+		value, ok := intParam(params, "count")
+		if !ok || value < 1 {
+			return nil, fmt.Errorf("querit_search: count must be a positive integer")
+		}
+		defaults.Count = value
+	}
+	chunk, hasChunk := params["chunks_per_doc"]
+	if hasChunk && chunk != nil {
+		value, ok := intParam(params, "chunks_per_doc")
+		if !ok || value < 1 || value > 3 {
+			return nil, fmt.Errorf("querit_search: chunks_per_doc must be an integer in [1, 3]")
+		}
+		defaults.ChunksPerDoc = queritInt(value)
+	}
+	for key, dest := range map[string]*[]string{"site_include": &defaults.SiteInclude, "site_exclude": &defaults.SiteExclude, "country_include": &defaults.CountryInclude, "language_include": &defaults.LanguageInclude} {
+		value, exists, err := stringSliceParam(params, key)
+		if err != nil {
+			return nil, fmt.Errorf("querit_search: %w", err)
+		}
+		if exists {
+			*dest = value
+		}
+	}
+	t := newQueritTool(nil, nil, defaults, nil)
+	if hasChunk && chunk == nil {
+		t.defaults.ChunksPerDoc = nil
+	}
+	return t, nil
 }
