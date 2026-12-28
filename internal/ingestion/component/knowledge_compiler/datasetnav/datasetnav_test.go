@@ -2,6 +2,7 @@ package datasetnav
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -286,4 +287,64 @@ type chatFunc func(common.ChatRequest) (*common.ChatResponse, error)
 
 func (f chatFunc) Chat(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
 	return f(req)
+}
+
+type navLease struct {
+	held    bool
+	failure error
+}
+
+func (l *navLease) Acquire(ctx context.Context, _ string) (bool, error) {
+	if l.held {
+		return false, nil
+	}
+	l.held = true
+	return true, nil
+}
+
+func (l *navLease) Release(ctx context.Context, _ string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	l.held = false
+	return l.failure
+}
+
+func TestRunReleasesLeaseOnCancellationAndErrors(t *testing.T) {
+	refused := errors.New("model unavailable")
+	for _, scenario := range []string{"cancel", "failed", "unlock"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			lease := &navLease{}
+			in := common.Inputs{DocID: "doc", Chunks: []common.Chunk{{ID: "row", Text: "one"}}}
+			deps := common.Deps{TenantID: "t", DatasetID: "kb", Redis: lease, Embed: scriptedEmbedder{}}
+			expected := refused
+			if scenario == "cancel" {
+				expected = context.Canceled
+			}
+			if scenario == "unlock" {
+				lease.failure = refused
+			}
+			deps.Chat = chatFunc(func(req common.ChatRequest) (*common.ChatResponse, error) {
+				if strings.HasPrefix(req.UserPrompt, "Compose a navigation overview") {
+					if _, err := Run(ctx, deps, common.Param{}.Defaults(), in); err == nil || !lease.held {
+						t.Fatal("overlapping writer entered or released another owner")
+					}
+					if scenario == "cancel" {
+						cancel()
+						return nil, ctx.Err()
+					}
+					if scenario == "failed" {
+						return nil, refused
+					}
+				}
+				return &common.ChatResponse{Content: "summary"}, nil
+			})
+			out, err := Run(ctx, deps, common.Param{}.Defaults(), in)
+			if !errors.Is(err, expected) || len(out.Products) != 0 || lease.held {
+				t.Fatal("unexpected partial result", err, len(out.Products), lease.held)
+			}
+		})
+	}
 }

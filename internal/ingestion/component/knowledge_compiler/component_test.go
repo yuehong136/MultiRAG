@@ -1445,3 +1445,27 @@ func TestDatasetProductRows(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+type missingEmbedding struct{}
+
+func (missingEmbedding) Dimensions() int { return 8 }
+func (missingEmbedding) Encode(context.Context, []string) ([][]float32, error) {
+	return nil, nil
+}
+
+func TestCompilerRejectsIncompleteEmbeddings(t *testing.T) {
+	common.SetDepsResolver(func(context.Context, *gorm.DB, string, string, string) (common.Deps, error) {
+		return common.Deps{Chat: proseChat{}, Embed: missingEmbedding{}}, nil
+	})
+	t.Cleanup(func() { common.SetDepsResolver(nil) })
+	for _, variant := range []string{"mindmap", "raptor"} {
+		c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{"variant": variant})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": []any{map[string]any{"text": "alpha", "id": "a"}}})
+		if out != nil || err == nil {
+			t.Errorf("%s accepted incomplete vectors", variant)
+		}
+	}
+}

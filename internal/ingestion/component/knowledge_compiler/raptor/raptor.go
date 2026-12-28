@@ -50,7 +50,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	chunkIDs := chunkIDsOf(inputs.Chunks)
 
 	// Embed all source chunks once.
-	vectors, err := deps.Embed.Encode(ctx, texts)
+	vectors, err := common.Encode(ctx, deps.Embed, texts)
 	if err != nil {
 		return common.Outputs{}, err
 	}
@@ -110,27 +110,39 @@ func resolveSpec(param common.Param) ClusterSpec {
 	return spec
 }
 
+// orderedClusters preserves the input order independently of the labels
+// assigned by the clustering algorithm. Child points refer to original rows.
+func orderedClusters(labels, indices []int) [][]int {
+	var groups [][]int
+	positions := make(map[int]int)
+	for i, label := range labels {
+		pos, ok := positions[label]
+		if !ok {
+			pos = len(groups)
+			positions[label] = pos
+			groups = append(groups, nil)
+		}
+		index := i
+		if indices != nil {
+			index = indices[i]
+		}
+		groups[pos] = append(groups[pos], index)
+	}
+	return groups
+}
+
 // buildTree summarizes each cluster (level 0) and recurses upward: each parent
 // node is the LLM summary of its child cluster's texts. The root is a single
 // "raptor" product with a stable id. Nodes are streamed into sink as they are
 // produced (so the flush policy can cap peak memory rather than holding the
-// whole tree), and only the deepest-level summaries are retained for the root
+// whole tree), and only summaries of direct children are retained for the root
 // synthesis. spec controls both the top-level clustering (already applied by
 // the caller via clusterByMethod) and the recursive sub-clustering, so the same
 // method is used at every level of the tree.
 func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID string, texts, chunkIDs []string, embeddings [][]float64, labels []int, spec ClusterSpec, sink *common.ProductSink) error {
-	n := len(labels)
-	// Group point indices by cluster label.
-	groups := map[int][]int{}
-	for i := 0; i < n; i++ {
-		groups[labels[i]] = append(groups[labels[i]], i)
-	}
-
+	groups := orderedClusters(labels, nil)
 	rootID := common.StableRowID(tenantID, docID, string(common.VariantRaptor), "root")
-	var (
-		maxLevel      = -1
-		topLevelTexts []string
-	)
+	var topLevelTexts []string
 
 	type nodeTask struct {
 		pointIdxs []int
@@ -156,15 +168,12 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 		if err != nil {
 			return err
 		}
+		sources := collectIDs(chunkIDs, task.pointIdxs)
 		nodeID := common.StableRowID(tenantID, docID, string(common.VariantRaptor),
-			fmt.Sprintf("L%d", task.level), summary)
-		embedding, err := deps.Embed.Encode(ctx, []string{summary})
+			fmt.Sprintf("L%d", task.level), common.StableRowID(sources...), summary)
+		embedding, err := common.Encode(ctx, deps.Embed, []string{summary})
 		if err != nil {
 			return err
-		}
-		var vec []float32
-		if len(embedding) > 0 {
-			vec = embedding[0]
 		}
 		if err := sink.Add(common.Product{
 			ID:       nodeID,
@@ -172,24 +181,19 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 			TenantID: tenantID,
 			Variant:  common.VariantRaptor,
 			Content:  summary,
-			Vector:   vec,
+			Vector:   embedding[0],
 			ParentID: task.parentID,
 			Meta: map[string]any{
 				"kind":             "summary",
 				"level":            task.level,
-				"source_chunk_ids": collectIDs(chunkIDs, task.pointIdxs),
+				"source_chunk_ids": sources,
 			},
 		}); err != nil {
 			return err
 		}
-		// Track the deepest-level summaries for the root synthesis: only those
-		// are fed to the root, so the root summarises the top of the tree
-		// rather than re-summarising every leaf.
-		if task.level > maxLevel {
-			maxLevel = task.level
-			topLevelTexts = topLevelTexts[:0]
-		}
-		if task.level == maxLevel {
+		// A branch that split more deeply must not displace its siblings
+		// from the root synthesis.
+		if task.level == 0 {
 			topLevelTexts = append(topLevelTexts, summary)
 		}
 
@@ -206,15 +210,12 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 				subEmb = append(subEmb, embeddings[pi])
 			}
 			subLabels, _ := clusterByMethod(subEmb, spec)
-			subGroups := map[int][]int{}
-			for i, li := range subLabels {
-				subGroups[li] = append(subGroups[li], task.pointIdxs[i])
-			}
+			subGroups := orderedClusters(subLabels, task.pointIdxs)
 			// Only recurse when the sub-cluster was actually split into more than
 			// one group. If clustering returns a single label covering every point
 			// (the degenerate case — e.g. PSI threshold=0 on a corpus whose vectors
 			// all share one sign, or AHC/GMM forced to a single component), the
-			// subGroups map has exactly one entry equal to task.pointIdxs. Re-enqueuing
+			// subGroups slice has exactly one entry equal to task.pointIdxs. Re-enqueuing
 			// that same work item at level+1 would loop forever with no progress and
 			// OOM. A single group means the cluster is already atomic, so stop.
 			if len(subGroups) > 1 {
@@ -236,12 +237,9 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 	if err != nil {
 		return fmt.Errorf("raptor: root summarization failed: %w", err)
 	}
-	embedding, err := deps.Embed.Encode(ctx, []string{rootSummary})
+	embedding, err := common.Encode(ctx, deps.Embed, []string{rootSummary})
 	if err != nil {
 		return fmt.Errorf("raptor: root embedding failed: %w", err)
-	}
-	if len(embedding) == 0 {
-		return fmt.Errorf("raptor: root embedding returned no vectors")
 	}
 	return sink.Add(common.Product{
 		ID:       rootID,
@@ -256,7 +254,7 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 }
 
 func summarizeTexts(ctx context.Context, deps common.Deps, llmID, text string) (string, error) {
-	resp, err := deps.Chat.Chat(ctx, common.ChatRequest{
+	resp, err := common.Generate(ctx, deps.Chat, common.ChatRequest{
 		LLMID:        llmID,
 		SystemPrompt: raptorSystemPrompt,
 		UserPrompt:   text,

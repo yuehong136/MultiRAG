@@ -16,9 +16,11 @@ package datasetnav
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"multirag/internal/ingestion/component/knowledge_compiler/common"
 )
@@ -84,7 +86,7 @@ func (t *navTree) addCluster(c *navCluster) {
 }
 
 // Run executes the datasetnav variant.
-func Run(ctx context.Context, deps common.Deps, param common.Param, inputs common.Inputs) (common.Outputs, error) {
+func Run(ctx context.Context, deps common.Deps, param common.Param, inputs common.Inputs) (out common.Outputs, err error) {
 	if deps.Embed == nil {
 		return common.Outputs{}, fmt.Errorf("datasetnav: embedder required")
 	}
@@ -107,23 +109,28 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 
 	if l, ok := deps.Redis.(datasetnavLock); ok && l != nil {
 		lockKey := "datasetnav:" + tenantID + ":" + datasetID
-		acquired, err := l.Acquire(ctx, lockKey)
+		var acquired bool
+		acquired, err = l.Acquire(ctx, lockKey)
 		if err != nil {
 			return common.Outputs{}, err
 		}
 		if !acquired {
 			return common.Outputs{}, fmt.Errorf("datasetnav: lock not acquired for %s", lockKey)
 		}
-		defer l.Release(ctx, lockKey)
+		defer func() {
+			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if releaseErr := l.Release(releaseCtx, lockKey); releaseErr != nil {
+				out = common.Outputs{}
+				err = errors.Join(err, releaseErr)
+			}
+		}()
 	}
 
 	// Embed every chunk text once (Python embeds each doc summary on upsert).
-	vectors, err := deps.Embed.Encode(ctx, texts)
+	vectors, err := common.Encode(ctx, deps.Embed, texts)
 	if err != nil {
 		return common.Outputs{}, err
-	}
-	if len(vectors) != len(texts) {
-		return common.Outputs{}, fmt.Errorf("datasetnav: embedding count mismatch (%d vs %d)", len(vectors), len(texts))
 	}
 
 	// Sequential placement, mirroring the lock-serialized per-document upserts
@@ -211,30 +218,34 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	// Root overview built from EVERY cluster description (mirrors the retained-
 	// summaries pattern: already-flushed nodes still contribute to the root).
 	rootSummary, err := summarize(ctx, deps, llmID, "Compose a navigation overview from these section summaries:\n\n"+formatNavSummaries(clusterDescs))
-	if err == nil && rootSummary != "" {
-		emb, e2 := deps.Embed.Encode(ctx, []string{rootSummary})
-		if e2 == nil && len(emb) > 0 {
-			if err := sink.Add(common.Product{
-				ID:       common.StableRowID(tenantID, docID, string(common.VariantDatasetnav), "root"),
-				DocID:    docID,
-				TenantID: tenantID,
-				Variant:  common.VariantDatasetnav,
-				Content:  rootSummary,
-				Vector:   emb[0],
-				Meta: map[string]any{
-					"kind":  "root",
-					"type":  "nav_cluster",
-					"name":  "root",
-					"depth": 0,
-					"size":  len(tree.docs),
-				},
-			}); err != nil {
-				return common.Outputs{}, err
-			}
+	if err != nil {
+		return common.Outputs{}, err
+	}
+	if rootSummary != "" {
+		emb, err := common.Encode(ctx, deps.Embed, []string{rootSummary})
+		if err != nil {
+			return common.Outputs{}, err
+		}
+		if err := sink.Add(common.Product{
+			ID:       common.StableRowID(tenantID, docID, string(common.VariantDatasetnav), "root"),
+			DocID:    docID,
+			TenantID: tenantID,
+			Variant:  common.VariantDatasetnav,
+			Content:  rootSummary,
+			Vector:   emb[0],
+			Meta: map[string]any{
+				"kind":  "root",
+				"type":  "nav_cluster",
+				"name":  "root",
+				"depth": 0,
+				"size":  len(tree.docs),
+			},
+		}); err != nil {
+			return common.Outputs{}, err
 		}
 	}
 
-	out := common.Outputs{
+	out = common.Outputs{
 		Products:    sink.Products(),
 		VectorBytes: sink.Bytes(),
 		Items:       sink.TotalItems(),
@@ -262,7 +273,7 @@ func (t *navTree) place(ctx context.Context, deps common.Deps, llmID, chunkID, t
 		}
 		if newDesc != c.Desc {
 			c.Desc = newDesc
-			emb, err := deps.Embed.Encode(ctx, []string{newDesc})
+			emb, err := common.Encode(ctx, deps.Embed, []string{newDesc})
 			if err != nil {
 				return nil, err
 			}
@@ -461,7 +472,7 @@ func (t *navTree) maybeSplit(ctx context.Context, deps common.Deps, llmID, clust
 			title, desc = fmt.Sprintf("Group %d", gi+1), fmt.Sprintf("Group %d", gi+1)
 		}
 		gname := readableClusterName(title, desc)
-		emb, err := deps.Embed.Encode(ctx, []string{desc})
+		emb, err := common.Encode(ctx, deps.Embed, []string{desc})
 		if err != nil {
 			return err
 		}
@@ -583,7 +594,7 @@ func llmMerge(ctx context.Context, deps common.Deps, llmID, clusterDesc, docSumm
 		"Existing: " + clusterDesc + "\n\n" +
 		"New: " + docSummary + "\n\n" +
 		"Return ONLY the merged text, no commentary."
-	resp, err := deps.Chat.Chat(ctx, common.ChatRequest{LLMID: llmID, UserPrompt: prompt, Temperature: &navLLMTemperature})
+	resp, err := common.Generate(ctx, deps.Chat, common.ChatRequest{LLMID: llmID, UserPrompt: prompt, Temperature: &navLLMTemperature})
 	if err != nil {
 		return "", err
 	}
@@ -617,7 +628,7 @@ func llmCreateSummary(ctx context.Context, deps common.Deps, llmID string, docSu
 		"name and a concise description of their common topic.\n\n" +
 		strings.Join(docSummaries, "\n---\n") + "\n\n" +
 		`Return ONLY JSON: {"name": "<2-6 word topic title>", "summary": "<1-3 sentence description>"}`
-	resp, err := deps.Chat.Chat(ctx, common.ChatRequest{LLMID: llmID, UserPrompt: prompt, Temperature: &navLLMTemperature})
+	resp, err := common.Generate(ctx, deps.Chat, common.ChatRequest{LLMID: llmID, UserPrompt: prompt, Temperature: &navLLMTemperature})
 	if err != nil {
 		return "", "", err
 	}
@@ -691,7 +702,7 @@ func summarize(ctx context.Context, deps common.Deps, llmID, text string) (strin
 	if deps.Chat == nil {
 		return "", nil
 	}
-	resp, err := deps.Chat.Chat(ctx, common.ChatRequest{
+	resp, err := common.Generate(ctx, deps.Chat, common.ChatRequest{
 		LLMID:        llmID,
 		SystemPrompt: navSystemPrompt,
 		UserPrompt:   text,

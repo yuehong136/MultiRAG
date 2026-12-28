@@ -51,7 +51,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	for i, text := range batches {
 		i, text := i, text
 		f, err := wp.Submit(ctx, func() error {
-			resp, err := deps.Chat.Chat(ctx, common.ChatRequest{
+			resp, err := common.Generate(ctx, deps.Chat, common.ChatRequest{
 				LLMID:        llmID,
 				SystemPrompt: renderPrompt(text),
 				UserPrompt:   userMessage,
@@ -70,7 +70,11 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	}
 	wp.StopWait()
 	for _, f := range futs {
-		if res, _ := f.Wait(ctx); res.Err != nil {
+		res, err := f.Wait(ctx)
+		if err != nil {
+			return common.Outputs{}, err
+		}
+		if res.Err != nil {
 			return common.Outputs{}, res.Err
 		}
 	}
@@ -94,14 +98,12 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		for i, p := range products {
 			texts[i] = p.Content
 		}
-		vectors, err := deps.Embed.Encode(ctx, texts)
+		vectors, err := common.Encode(ctx, deps.Embed, texts)
 		if err != nil {
 			return common.Outputs{}, err
 		}
 		for i := range products {
-			if i < len(vectors) {
-				products[i].Vector = vectors[i]
-			}
+			products[i].Vector = vectors[i]
 		}
 	}
 

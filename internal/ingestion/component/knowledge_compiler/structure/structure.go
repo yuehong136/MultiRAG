@@ -87,7 +87,11 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	}
 	wp.StopWait()
 	for _, f := range futs {
-		if res, _ := f.Wait(ctx); res.Err != nil {
+		res, err := f.Wait(ctx)
+		if err != nil {
+			return common.Outputs{}, err
+		}
+		if res.Err != nil {
 			return common.Outputs{}, res.Err
 		}
 	}
@@ -178,7 +182,7 @@ func buildGraphProduct(ctx context.Context, deps common.Deps, cfg CompileConfig,
 	}
 	graph := RebuildStructureGraph(prods)
 	graphContent := payloadJSON(graph)
-	vecs, err := deps.Embed.Encode(ctx, []string{graphContent})
+	vecs, err := common.Encode(ctx, deps.Embed, []string{graphContent})
 	if err != nil {
 		return common.Product{}, err
 	}

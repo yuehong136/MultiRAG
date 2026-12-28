@@ -3,6 +3,7 @@ package common
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 
 	"gorm.io/gorm"
@@ -38,6 +39,64 @@ type ChatInvoker interface {
 type Embedder interface {
 	Encode(ctx context.Context, texts []string) ([][]float32, error)
 	Dimensions() int
+}
+
+// Generate rejects an absent reply and cancellation even if the model
+// completed just as its caller gave up.
+func Generate(ctx context.Context, chat ChatInvoker, req ChatRequest) (*ChatResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if chat == nil {
+		return nil, fmt.Errorf("knowledge_compiler: chat model is unavailable")
+	}
+	resp, err := chat.Chat(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		return nil, fmt.Errorf("knowledge_compiler: empty model response")
+	}
+	return resp, nil
+}
+
+// Encode validates the whole batch before a variant associates rows by
+// position. Some providers only expose the dimension after their first call.
+func Encode(ctx context.Context, model Embedder, texts []string) ([][]float32, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if model == nil {
+		return nil, fmt.Errorf("knowledge_compiler: embedder is unavailable")
+	}
+	vectors, err := model.Encode(ctx, texts)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(vectors) != len(texts) {
+		return nil, fmt.Errorf("knowledge_compiler: embedding count mismatch (%d vs %d)", len(vectors), len(texts))
+	}
+	dim := model.Dimensions()
+	for _, v := range vectors {
+		if dim == 0 {
+			dim = len(v)
+		}
+		if len(v) == 0 || len(v) != dim {
+			return nil, fmt.Errorf("knowledge_compiler: invalid embedding dimension %d, expected %d", len(v), dim)
+		}
+		for _, x := range v {
+			if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+				return nil, fmt.Errorf("knowledge_compiler: non-finite embedding")
+			}
+		}
+	}
+	return vectors, nil
 }
 
 // Tokenizer estimates token counts for budget packing.
