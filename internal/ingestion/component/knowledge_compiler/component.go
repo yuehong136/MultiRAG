@@ -233,6 +233,10 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 	if tpl.ID != "" {
 		in.VariantSpecific["parser_config"] = tpl.ParserConfig
 	}
+	if scope.DocID != "" {
+		scope.TemplateIDs = append([]string(nil), templateIDs...)
+		ctx = common.WithScope(ctx, scope)
+	}
 	deps, err := common.ResolveDeps(ctx, db, scope.TenantID, param.LLMID, param.EmbeddingModel)
 	if err != nil {
 		return nil, err
@@ -301,6 +305,9 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 		if len(templateIDs) > 0 {
 			p.Meta["compilation_template_ids"] = templateIDs
 		}
+		if scope.TenantID != "" {
+			p.TenantID = scope.TenantID
+		}
 		if in.DocID != "" {
 			p.DocID = in.DocID
 			p.Meta["source_doc_ids"] = []string{in.DocID}
@@ -322,6 +329,16 @@ var variantCompileKWD = map[common.Variant]string{
 	common.VariantRaptor:     "raptor",
 	common.VariantMindmap:    "mindmap",
 	common.VariantDatasetnav: "dataset_nav",
+}
+
+// ProductRows shares the component's column mapping with dataset publishers.
+// Callers apply the authorized publication scope before storing the rows.
+func ProductRows(products []common.Product) ([]map[string]any, error) {
+	docs, err := productsToChunkDocs(products)
+	if err != nil {
+		return nil, err
+	}
+	return schema.ChunkDocsToMaps(docs), nil
 }
 
 // productsToChunkDocs converts the internal compiled Product rows into

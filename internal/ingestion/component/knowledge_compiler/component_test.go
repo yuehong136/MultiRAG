@@ -1302,6 +1302,12 @@ func TestCompilerScopedGroups(t *testing.T) {
 		if tx != db || tenant != "tenant" || embed != "embed" {
 			t.Fatal("untrusted model lookup")
 		}
+		bound, ok := common.ScopeFromContext(ctx)
+		expected := []string{"a", "b", "c"}[len(calls)%3]
+		if !ok || !slices.Equal(bound.TemplateIDs, []string{expected}) || bound.DatasetID != "kb" {
+			t.Fatal("wrong history scope", bound.TemplateIDs)
+		}
+		bound.TemplateIDs[0] = "mutated"
 		calls = append(calls, model)
 		var chat common.ChatInvoker = proseChat{}
 		if model == "template-model" {
@@ -1420,5 +1426,22 @@ func TestCompilerAuthorizationPrecedesModels(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatal("model queried before authorized templates")
+	}
+}
+
+func TestDatasetProductRows(t *testing.T) {
+	products := []common.Product{
+		{TenantID: "tenant", ID: "p", Variant: common.VariantWiki, Content: "Article", Vector: []float32{1, 0}, Meta: map[string]any{"kind": "page", "slug": "topic/x", "title": "Topic", "outlinks": []string{"entity/y"}}},
+		{TenantID: "tenant", ID: "e", Variant: common.VariantStructure, Content: "Edge", Meta: map[string]any{"kind": "relation", "from": "X", "to": "Y"}},
+	}
+	rows, err := ProductRows(products)
+	if err != nil || len(rows) != 2 {
+		t.Fatal("map products", err)
+	}
+	if p := rows[0]; p["tenant_id"] != "tenant" || p["id"] != "p" || p["slug_kwd"] != "topic/x" || p["q_2_vec"] == nil || !slices.Equal(metaStringSlice(p, "outlinks_kwd"), []string{"entity/y"}) {
+		t.Fatal(p)
+	}
+	if e := rows[1]; e["tenant_id"] != "tenant" || e["knowledge_graph_kwd"] != "relation" || e["from_entity_kwd"] != "X" || e["to_entity_kwd"] != "Y" {
+		t.Fatal(e)
 	}
 }
