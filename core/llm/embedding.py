@@ -679,8 +679,11 @@ class YoudaoEmbed(Base):
 class JinaMultiVecEmbed(Base):
     _FACTORY_NAME = "Jina"
 
-    def __init__(self, key, model_name="jina-embeddings-v4", base_url="https://api.jina.ai/v1/embeddings"):
-        self.base_url = "https://api.jina.ai/v1/embeddings"
+    def __init__(self, key: str, model_name: str = "jina-embeddings-v4", base_url: str | None = None) -> None:
+        endpoint = base_url or "https://api.jina.ai/v1"
+        if not urlsplit(endpoint).path.rstrip("/").endswith("/embeddings"):
+            endpoint = ensure_api_version(endpoint)
+        self.base_url = append_path_segment(endpoint, "embeddings")
         self.headers = {"Content-Type": "application/json", "Authorization": f"Bearer {key}"}
         self.model_name = model_name
 
@@ -713,12 +716,10 @@ class JinaMultiVecEmbed(Base):
             try:
                 res = response.json()
                 for d in _ordered_embedding_entries(res["data"], len(data["input"])):
-                    if data.get("return_multivector", False):  # v4
-                        token_embs = _validated_embedding_vectors(d["embeddings"], len(d["embeddings"])).astype(np.float32)
-                        chunk_emb = token_embs.mean(axis=0)
-
+                    if not d.get("embedding") and data.get("return_multivector") and d.get("embeddings"):
+                        token_embs = _validated_embedding_vectors(d["embeddings"], len(d["embeddings"]))
+                        chunk_emb = token_embs.mean(axis=0, dtype=np.float64).astype(np.float32)
                     else:
-                        # v2/v3
                         chunk_emb = _validated_embedding_vectors([d["embedding"]], 1)[0].astype(np.float32)
 
                     ress.append(chunk_emb)
