@@ -24,6 +24,7 @@ from api.db.memory_revision_models import ManagedMemoryState
 from api.db.memory_writer_models import MemoryWriterAdmission
 from memory.revisions.domain import content_hash
 from memory.revisions.storage import ManagedMessageStore
+from tests.support.memory_message_producer_runtime import authorized_message_session
 from tests.support.memory_writes_http import api_request
 
 DEFAULT_SYSTEM = "Generate only synthetic rehearsal material from the user request. Preserve conditions, negation, exact identifiers, 0, false and empty lists. Do not claim actual execution, verification or publication."
@@ -176,6 +177,9 @@ def run_native_llm(
     canvas = constructed[0]
     context = canvas.get_run_context()
     assert context is not None and context.principal is not None and context.platform_user_id == context.tenant_id == owner
+    authorized_session_id = authorized_message_session(env, body, agent_id, owner, canvas=canvas)
+    if session_id is not None:
+        assert session_id == authorized_session_id
     outputs = json.loads(json.dumps(canvas.get_component_obj("Message:answer").output(), default=lambda _: None))
     llm_value = canvas.get_component_obj("LLM:answer").output("content")
     llm_output = llm_value if isinstance(llm_value, str) else None
@@ -214,7 +218,7 @@ def run_native_llm(
         if operation["status"] == operation["index_sync_status"] == "ready":
             assert source_id is not None
             raw = asyncio.run(ManagedMessageStore(owner, mid).read(source_id))
-            assert raw is not None and raw["message_type"] == "raw" and raw["user_id"] == owner and raw["agent_id"] == agent_id and raw["session_id"] == canvas.task_id
+            assert raw is not None and raw["message_type"] == "raw" and raw["user_id"] == owner and raw["agent_id"] == agent_id and raw["session_id"] == authorized_session_id
             rendered = outputs["content"]
             expected = (
                 json.dumps(
@@ -240,6 +244,7 @@ def run_native_llm(
         "native-llm-source-readback",
         agent_id=agent_id,
         task_id=canvas.task_id,
+        session_id=authorized_session_id,
         mode=mode,
         structured=structured,
         llm_component_covered=True,
@@ -250,7 +255,7 @@ def run_native_llm(
     return {
         "agent_id": agent_id,
         "task_id": canvas.task_id,
-        "session_id": canvas.task_id,
+        "session_id": authorized_session_id,
         "response": body,
         "http_status": response.status_code,
         "trace_item": trace_item,

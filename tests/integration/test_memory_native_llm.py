@@ -165,5 +165,5 @@ def test_unknown_save_replaying_real_message_does_not_regenerate_native_model(na
     assert recovered["operation_id"] == operation_id and recovered["status"] == recovered["index_sync_status"] == "ready"
     assert len(attempts) == 2 and len(env["native_calls"]) == len(env["embedding_calls"]) == 1 and not env["chat_calls"]
     raw = asyncio.run(ManagedMessageStore(env["owners"][1], env["memory_id"]).read(int(recovered["raw_source_id"])))
-    assert raw is not None and raw["user_id"] == env["owners"][1] and raw["agent_id"] == produced["agent_id"] and raw["session_id"] == produced["task_id"]
+    assert raw is not None and raw["user_id"] == env["owners"][1] and raw["agent_id"] == produced["agent_id"] and raw["session_id"] == produced["session_id"] != produced["task_id"]
     assert json.loads(raw["content"])["segments"] == [{"role": "user", "content": "Unknown RAW write must not regenerate the answer."}, {"role": "assistant", "content": env["native_text"]}]
