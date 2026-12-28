@@ -20,6 +20,9 @@ func TestBuiltinRegistry(t *testing.T) {
 	if !slices.Equal(r.Refs(), expected) || !r.IsValid("naive") {
 		t.Fatal(r.Refs())
 	}
+	if r.IsValid("knowledge_compiler") {
+		t.Fatal("standalone compiler example advertised as a builtin parser")
+	}
 	catalog := r.List()
 	if catalog.Total != len(expected) || len(catalog.BuiltinPipelines) != catalog.Total {
 		t.Fatalf("invalid total: %+v", catalog)
