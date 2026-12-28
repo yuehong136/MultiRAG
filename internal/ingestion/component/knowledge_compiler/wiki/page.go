@@ -235,7 +235,7 @@ func buildWikiPageProducts(tenantID, docID string, pages []wikiPageResult) []com
 				continue
 			}
 			out = append(out, common.Product{
-				ID:       common.StableRowID(tenantID, docID, string(common.VariantWiki), "section", slug, sec.Title, pageID),
+				ID:       common.StableRowID(tenantID, docID, string(common.VariantWiki), "section", slug, sec.Title, pageID, fmt.Sprint(i)),
 				DocID:    docID,
 				TenantID: tenantID,
 				Variant:  common.VariantWiki,

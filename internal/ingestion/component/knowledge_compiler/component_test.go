@@ -1469,3 +1469,42 @@ func TestCompilerRejectsIncompleteEmbeddings(t *testing.T) {
 		}
 	}
 }
+
+func TestCompilerDirectNavigationSeparatesDocumentRows(t *testing.T) {
+	installProseDeps(t)
+	c, err := NewKnowledgeCompilerComponent("KnowledgeCompiler", map[string]any{"variant": "datasetnav"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]string{}
+	for _, doc := range []string{"doc-a", "doc-b", "doc-a"} {
+		clusters := 0
+		sources := []any{map[string]any{"id": "forged", "text": "shared topic"}}
+		ids := map[string]bool{}
+		var parents []string
+		scope := common.Scope{TenantID: "tenant", DatasetID: "dataset", DocID: doc, Record: func(row map[string]any) error {
+			id, _ := row["id"].(string)
+			if id == "" || ids[id] || row["doc_id"] != doc || (seen[id] != "" && seen[id] != doc) {
+				t.Fatal("row identity escaped its document", id, seen[id], doc)
+			}
+			if row["kc_kind"] == "nav_cluster" {
+				clusters++
+			}
+			if parent, ok := row["parent_kwd"].(string); ok && parent != "" {
+				parents = append(parents, parent)
+			}
+			ids[id] = true
+			seen[id] = doc
+			return nil
+		}}
+		if _, err := c.Invoke(common.WithScope(t.Context(), scope), &gorm.DB{}, map[string]any{"chunks": sources}); err != nil {
+			t.Fatal(err)
+		}
+		if clusters != 1 || len(parents) != 1 || !ids[parents[0]] {
+			t.Fatal("navigation source lost its parent", clusters, parents)
+		}
+	}
+	if len(seen) != 6 {
+		t.Fatalf("repeat was not stable: %d distinct products", len(seen))
+	}
+}
