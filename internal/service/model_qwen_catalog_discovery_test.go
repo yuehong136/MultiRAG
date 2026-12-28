@@ -41,7 +41,7 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 	previous := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = previous })
-	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+	if err := db.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal("scratch schema creation failed")
 	}
 	pm, err := modelModule.NewProviderManager(filepath.Join("..", "..", "configs", "models"))
@@ -108,6 +108,9 @@ func TestExpandedCatalogDiscoveryConsumersHTTPAndSQL(t *testing.T) {
 		}
 	}))
 	active := "1"
+	if err := db.Create(&entity.Tenant{ID: "tenant", Status: &active}).Error; err != nil {
+		t.Fatal("fixture tenant creation failed")
+	}
 	if err := db.Create(&entity.UserTenant{ID: "owner", UserID: "owner", TenantID: "tenant", Role: "owner", InvitedBy: "owner", Status: &active}).Error; err != nil {
 		t.Fatal("fixture ownership creation failed")
 	}

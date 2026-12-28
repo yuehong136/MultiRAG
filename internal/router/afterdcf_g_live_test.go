@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"multirag/internal/cli"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine/elasticsearch"
@@ -681,9 +682,21 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 	}
 
 	var password, session string
-	if err := f.Read.QueryRow("SELECT password,access_token FROM t_ai_users WHERE id=$1", owner).Scan(&password, &session); err != nil || !common.VerifyPassword("new plain password", password) || session != p+"session" {
-		t.Fatal("reset SQL/session readback")
+	if err := f.Read.QueryRow("SELECT password,access_token FROM t_ai_users WHERE id=$1", owner).Scan(&password, &session); err != nil || !common.VerifyPassword("new plain password", password) || !strings.HasPrefix(session, "INVALID_") {
+		t.Fatal("reset must change the password and revoke the session")
 	}
+	// The earlier login ends with the reset; only a login with the new password works.
+	status, _, _ = request("DELETE", "/api/v1/messages/"+memoryID+":0", owner, nil)
+	if status != http.StatusUnauthorized {
+		t.Fatal("credential issued before the reset still accepted", status)
+	}
+	t.Chdir(filepath.Join("..", "..")) // Login reads configs/private.pem.
+	encrypted, err := cli.EncryptPassword("new plain password", []byte(cli.DefaultPublicKeyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginHeaders := jsonRequest("POST", "/api/v1/auth/login", "", map[string]any{"username": email, "password": encrypted}, common.CodeSuccess, nil)
+	credentialsByActor[owner] = loginHeaders.Get("Authorization")
 	if status, _ := doES(t.Context(), "DELETE", "/"+index, nil); status != 200 {
 		t.Fatal("remove scratch message store")
 	}

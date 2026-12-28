@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"strconv"
 	"testing"
 
 	"multirag/internal/dao"
@@ -54,6 +55,6 @@ func afterFFCheckNumericModelNames(t *testing.T, tenantID string, embedID, asrID
 	run(`DELETE FROM tenant_model WHERE model_name=? AND provider_id IN
 		(SELECT id FROM tenant_model_provider WHERE tenant_id=?)`, model, tenantID)
 	check(catalog, embedID, qualified)
-	run("UPDATE t_ai_tenants SET embd_id=?,tenant_embd_id=? WHERE id=?", qualified+"@OpenAI", embedID, tenantID)
+	run("UPDATE t_ai_tenants SET embd_id=?,tenant_embd_id=? WHERE id=?", qualified+"@OpenAI", strconv.FormatInt(embedID, 10), tenantID)
 	check(catalog, embedID, model)
 }

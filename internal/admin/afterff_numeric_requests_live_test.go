@@ -87,7 +87,7 @@ func afterFFCheckNumericModelRequests(t *testing.T, tenantID string, embedID int
 	// Exercise a rerank binding using the same numeric and textual default
 	// columns as registration. The vllm driver supports reranking in Skills.
 	run("UPDATE t_ai_tenant_llms SET mdl_type='rerank',llm_factory='vllm',llm_name='custom-reranker@default-rerank',api_base=? WHERE id=? AND tenant_id=?", endpoint.URL+"/numeric", embedID, tenantID)
-	run("UPDATE t_ai_tenants SET tenant_rerank_id=?,rerank_id='custom-reranker@default-rerank@vllm' WHERE id=?", embedID, tenantID)
+	run("UPDATE t_ai_tenants SET tenant_rerank_id=?,rerank_id='custom-reranker@default-rerank@vllm' WHERE id=?", strconv.FormatInt(embedID, 10), tenantID)
 	originalTransport := http.DefaultTransport
 	http.DefaultTransport = endpoint.Client().Transport
 	defer func() { http.DefaultTransport = originalTransport }()

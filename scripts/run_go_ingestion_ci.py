@@ -31,6 +31,7 @@ MIGRATION_TESTS = (
     "TestKnowledgebaseNameMigration",
     "TestTenantLLMPrimaryKeyAndCredentialMigration",
     "TestTenantLLMStartupMigration",
+    "TestUserCanvasTitleMigration",
 )
 INGESTION_TESTS = tuple(test for test, _ in TESTS.values()) + MIGRATION_TESTS
 DOCUMENT_TESTS = ("TestUpdateDatasetDocumentHTTP", "TestGetMCPServerHTTP")

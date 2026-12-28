@@ -180,8 +180,14 @@ func TestQueryWritesAndMissingStoreDoNotHideErrors(t *testing.T) {
 func TestMetadataKeepsPythonPhysicalIdentityAndRejectsDuplicates(t *testing.T) {
 	for _, duplicate := range []bool{false, true} {
 		t.Run(fmt.Sprint(duplicate), func(t *testing.T) {
-			writes := 0
+			checks, writes := 0, 0
 			e := testEngine(t, func(w http.ResponseWriter, r *http.Request) {
+				// The store already exists, so the update must not create it again.
+				if r.Method == http.MethodHead && r.URL.Path == "/multirag_doc_meta_tenant" {
+					checks++
+					w.WriteHeader(http.StatusOK)
+					return
+				}
 				if strings.HasSuffix(r.URL.Path, "/_search") {
 					hits := `{"_id":"python-physical-id","_source":{"id":"O'Brien","kb_id":"kb-a"}}`
 					if duplicate {
@@ -206,6 +212,9 @@ func TestMetadataKeepsPythonPhysicalIdentityAndRejectsDuplicates(t *testing.T) {
 				fmt.Fprint(w, `{"result":"updated"}`)
 			})
 			err := e.UpdateMetadata(t.Context(), "O'Brien", "kb-a", map[string]interface{}{"zero": 0}, "tenant")
+			if checks != 1 {
+				t.Fatal("metadata store check", checks, err)
+			}
 			if duplicate {
 				if err == nil || writes != 0 {
 					t.Fatal("duplicate metadata mutated", writes, err)

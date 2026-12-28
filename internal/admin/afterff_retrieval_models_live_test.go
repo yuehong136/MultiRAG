@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,6 +25,7 @@ type afterFFDefaultRetrievalEngine struct {
 	testing         *testing.T
 	tenant, dataset string
 	calls           int
+	lexical         bool
 }
 
 func (e *afterFFDefaultRetrievalEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
@@ -37,8 +39,8 @@ func (e *afterFFDefaultRetrievalEngine) Search(_ context.Context, req *types.Sea
 			vectorFound = len(dense.EmbeddingData) == 3 && dense.EmbeddingData[0] == 0.25
 		}
 	}
-	if !vectorFound {
-		e.testing.Error("actual provider embedding did not reach dense search")
+	if vectorFound == e.lexical {
+		e.testing.Errorf("dense search used the provider embedding: %v, want %v", vectorFound, !e.lexical)
 	}
 	return &types.SearchResult{Chunks: []map[string]interface{}{}, Total: 0}, nil
 }
@@ -73,6 +75,11 @@ func afterFFCheckDefaultRetrieval(t *testing.T, j *testsupport.CaseJournal, read
 	}
 	if err := reader.QueryRow("SELECT llm_name,api_base,api_key FROM t_ai_tenant_llms WHERE id=$1 AND tenant_id=$2", numericID, tenantID).Scan(&originalName, &originalBase, &originalKey); err != nil {
 		t.Fatal("numeric embedding binding missing")
+	}
+	// A new dataset inherits the tenant's model ID next to its selector.
+	var datasetBinding string
+	if err := reader.QueryRow("SELECT tenant_embd_id FROM t_ai_knowledgebases WHERE id=$1", kbID).Scan(&datasetBinding); err != nil || datasetBinding != strconv.FormatInt(numericID, 10) {
+		t.Fatal("dataset did not inherit the tenant embedding binding", err)
 	}
 	previousTransport := http.DefaultTransport
 	http.DefaultTransport = transport
@@ -117,14 +124,18 @@ func afterFFCheckDefaultRetrieval(t *testing.T, j *testsupport.CaseJournal, read
 		if _, err := reader.Exec("UPDATE t_ai_tenant_llms SET llm_name=$1,api_base=$2,api_key=$3,status='1' WHERE id=$4", originalName, originalBase, originalKey, numericID); err != nil {
 			t.Error("restore retrieval binding failed")
 		}
-		if _, err := reader.Exec("UPDATE t_ai_knowledgebases SET embd_id=$1,tenant_embd_id=NULL WHERE id=$2", selector, kbID); err != nil {
+		if _, err := reader.Exec("UPDATE t_ai_knowledgebases SET embd_id=$1,tenant_embd_id=$2 WHERE id=$3", selector, datasetBinding, kbID); err != nil {
 			t.Error("restore retrieval dataset failed")
 		}
 	}()
 	if _, err := reader.Exec("UPDATE tenant_model_instance SET extra=$1 WHERE id=$2", extra, instanceID); err != nil {
 		t.Fatal("configure controlled embedding endpoint failed")
 	}
-	// A canonical modern selector must work even when no legacy name matches it.
+	// Datasets created before model IDs were stored carry only the selector. It
+	// must work even when no legacy name matches it.
+	if _, err := reader.Exec("UPDATE t_ai_knowledgebases SET tenant_embd_id=NULL WHERE id=$1", kbID); err != nil {
+		t.Fatal("configure selector-only dataset failed")
+	}
 	if _, err := reader.Exec("UPDATE t_ai_tenant_llms SET llm_name=$1 WHERE id=$2", originalName+"-owned-unmatched", numericID); err != nil {
 		t.Fatal("isolate modern selector failed")
 	}
@@ -146,7 +157,7 @@ func afterFFCheckDefaultRetrieval(t *testing.T, j *testsupport.CaseJournal, read
 		}
 	}
 	retrieve(false)
-	// The tenant default and explicit numeric binding carry their own provider URL.
+	// An explicit numeric binding carries its own provider URL.
 	const numericKey = "owned-independent-numeric-key"
 	expectedKey.Store(numericKey)
 	if _, err := reader.Exec("UPDATE tenant_model_instance SET instance_name='renamed-embedding',status='inactive',extra=$1 WHERE id=$2", originalExtra, instanceID); err != nil {
@@ -156,16 +167,23 @@ func afterFFCheckDefaultRetrieval(t *testing.T, j *testsupport.CaseJournal, read
 		t.Fatal("configure controlled numeric embedding endpoint failed")
 	}
 	if _, err := reader.Exec("UPDATE t_ai_knowledgebases SET embd_id='' WHERE id=$1", kbID); err != nil {
-		t.Fatal("configure tenant default retrieval failed")
+		t.Fatal("configure unbound retrieval failed")
 	}
-	retrieve(false)
+	// A dataset without any binding searches by words only and never loads the tenant default.
+	beforeHTTP, beforeIndex := calls.Load(), store.calls
+	store.lexical = true
+	result, err := chunk.RetrievalTest(context.Background(), &service.RetrievalTestRequest{DatasetIDs: []string{kbID}, Question: "hello"}, tenantID)
+	store.lexical = false
+	if err != nil || result == nil || calls.Load() != beforeHTTP || store.calls <= beforeIndex {
+		t.Fatalf("unbound dataset did not use lexical retrieval alone: %v, provider calls=%d", err, calls.Load()-beforeHTTP)
+	}
 	for _, id := range []int64{foreignID, chatID, 0} {
-		if _, err := reader.Exec("UPDATE t_ai_knowledgebases SET tenant_embd_id=$1 WHERE id=$2", id, kbID); err != nil {
+		if _, err := reader.Exec("UPDATE t_ai_knowledgebases SET tenant_embd_id=$1 WHERE id=$2", strconv.FormatInt(id, 10), kbID); err != nil {
 			t.Fatal("configure rejected retrieval reference failed")
 		}
 		retrieve(true)
 	}
-	if _, err := reader.Exec("UPDATE t_ai_knowledgebases SET tenant_embd_id=$1 WHERE id=$2", numericID, kbID); err != nil {
+	if _, err := reader.Exec("UPDATE t_ai_knowledgebases SET tenant_embd_id=$1 WHERE id=$2", strconv.FormatInt(numericID, 10), kbID); err != nil {
 		t.Fatal("configure numeric retrieval failed")
 	}
 	retrieve(false)
@@ -173,5 +191,5 @@ func afterFFCheckDefaultRetrieval(t *testing.T, j *testsupport.CaseJournal, read
 		t.Fatal("configure inactive retrieval binding failed")
 	}
 	retrieve(true)
-	j.Event("default-retrieval-consumer-readback", map[string]any{"tenant_id": tenantID, "kb_id": kbID, "provider_calls": calls.Load(), "index_calls": store.calls, "canonical_without_legacy_name": true, "tenant_default": true, "owned_numeric": true, "foreign_wrong_type_zero_inactive_no_effects": true})
+	j.Event("default-retrieval-consumer-readback", map[string]any{"tenant_id": tenantID, "kb_id": kbID, "provider_calls": calls.Load(), "index_calls": store.calls, "canonical_without_legacy_name": true, "unbound_lexical_only": true, "owned_numeric": true, "foreign_wrong_type_zero_inactive_no_effects": true})
 }
