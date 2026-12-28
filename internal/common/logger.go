@@ -22,7 +22,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,9 +36,10 @@ import (
 )
 
 var (
-	logService  atomic.Pointer[string]
-	atomicLevel = zap.NewAtomicLevelAt(zapcore.InfoLevel)
-	output      = &logOutput{WriteSyncer: zapcore.AddSync(os.Stdout)}
+	err5xxNoError = errors.New("5xx response with no handler error attached")
+	logService    atomic.Pointer[string]
+	atomicLevel   = zap.NewAtomicLevelAt(zapcore.InfoLevel)
+	output        = &logOutput{WriteSyncer: zapcore.AddSync(os.Stdout)}
 	// Callers capture Logger, Sugar and With(...) children before config loads.
 	// Keep their core and level stable across Init calls.
 	Logger = newLogger(output, atomicLevel)
@@ -122,13 +122,14 @@ func (e serviceEncoder) EncodeEntry(entry zapcore.Entry, fields []zapcore.Field)
 func newLogger(output zapcore.WriteSyncer, level zap.AtomicLevel) *zap.Logger {
 	encoder := zapcore.EncoderConfig{
 		TimeKey: "timestamp", LevelKey: "level", NameKey: "service", MessageKey: "msg",
+		CallerKey: "caller", EncodeCaller: zapcore.ShortCallerEncoder,
 		StacktraceKey: "stacktrace", LineEnding: zapcore.DefaultLineEnding,
 		EncodeLevel:    zapcore.LowercaseLevelEncoder,
 		EncodeTime:     zapcore.TimeEncoderOfLayout("2006-01-02 15:04:05.000-07:00"),
 		EncodeName:     zapcore.FullNameEncoder,
 		EncodeDuration: zapcore.SecondsDurationEncoder,
 	}
-	return zap.New(zapcore.NewCore(serviceEncoder{zapcore.NewConsoleEncoder(encoder)}, output, level), zap.AddCallerSkip(1))
+	return zap.New(zapcore.NewCore(serviceEncoder{zapcore.NewConsoleEncoder(encoder)}, output, level), zap.AddCaller())
 }
 
 // Init labels the process on stdout and rotated files. Invalid settings leave the old logger live.
@@ -188,31 +189,38 @@ func Init(level string, file FileOutput, service string) error {
 	return nil
 }
 
-// Sync flushes the output. Console descriptors may not support fsync.
-func Sync() { _ = Logger.Sync() }
+// SyncLog flushes the output. Console descriptors may not support fsync.
+func SyncLog() { _ = Logger.Sync() }
 
 // Fatal records the caller and flushes through zap before exiting with status 1.
 func Fatal(msg string, fields ...zap.Field) {
-	if _, file, line, ok := runtime.Caller(1); ok {
-		fields = append(fields, zap.String("caller", fmt.Sprintf("%s:%d", file, line)))
-	}
-	Logger.Fatal(msg, fields...)
+	Logger.WithOptions(zap.AddCallerSkip(1)).Fatal(msg, fields...)
 }
 
-func Info(msg string, fields ...zap.Field) { Logger.Info(msg, fields...) }
+func Info(msg string, fields ...zap.Field) {
+	Logger.WithOptions(zap.AddCallerSkip(1)).Info(msg, fields...)
+}
 func Error(msg string, err error, fields ...zap.Field) {
 	if err != nil {
-		fields = append(fields, zap.Error(err))
+		if IsDebugEnabled() {
+			fields = append(fields, zap.String("error", fmt.Sprintf("%+v", err)))
+		} else {
+			fields = append(fields, zap.String("error", err.Error()))
+		}
 	}
-	Logger.Error(msg, fields...)
+	Logger.WithOptions(zap.AddCallerSkip(1)).Error(msg, fields...)
 }
-func Debug(msg string, fields ...zap.Field) { Logger.Debug(msg, fields...) }
-func Warn(msg string, fields ...zap.Field)  { Logger.Warn(msg, fields...) }
-func IsDebugEnabled() bool                  { return atomicLevel.Enabled(zapcore.DebugLevel) }
-func GetLevel() string                      { return atomicLevel.String() }
+func Debug(msg string, fields ...zap.Field) {
+	Logger.WithOptions(zap.AddCallerSkip(1)).Debug(msg, fields...)
+}
+func Warn(msg string, fields ...zap.Field) {
+	Logger.WithOptions(zap.AddCallerSkip(1)).Warn(msg, fields...)
+}
+func IsDebugEnabled() bool { return atomicLevel.Enabled(zapcore.DebugLevel) }
+func GetLogLevel() string  { return atomicLevel.String() }
 
-// SetLevel is safe concurrently with logging and other level updates.
-func SetLevel(level string) error {
+// SetLogLevel is safe concurrently with logging and other level updates.
+func SetLogLevel(level string) error {
 	zapLevel, err := parseZapLevel(level)
 	if err != nil {
 		return err
@@ -262,7 +270,7 @@ func GinLogger() gin.HandlerFunc {
 		switch {
 		case status >= 500:
 			if ginErr == nil {
-				ginErr = errors.New("5xx response with no handler error attached")
+				ginErr = err5xxNoError
 			}
 			Error("HTTP request", ginErr, fields...)
 		case status >= 400:

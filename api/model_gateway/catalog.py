@@ -302,7 +302,7 @@ _RELAY_RULES: dict[str, _AddressRule] = {
     "StepFun": _hosted("https://api.stepfun.com/v1", vision=True, transcription=True, speech=True),
     "01.AI": _hosted("https://api.lingyiwanwu.com/v1", vision=True),
     "BaiduYiyan": _hosted("https://qianfan.baidubce.com/v2", vision=True),
-    "Tencent Hunyuan": _hosted("https://api.hunyuan.cloud.tencent.com/v1", vision=True),
+    "Tencent Hunyuan": _hosted("https://tokenhub.tencentmaas.com/v1", vision=True),
     "PPIO": _hosted("https://api.ppinfra.com/v3/openai", rerank=_RerankRule(_rerank_appended, "https://api.ppinfra.com/v3/openai")),
     "NovitaAI": _hosted("https://api.novita.ai/v3/openai", rerank=_RerankRule(_novita_rerank, "https://api.novita.ai/v3/openai/rerank")),
     "GiteeAI": _hosted("https://ai.gitee.com/v1", transcription=True, speech=True, rerank=_RerankRule(_rerank_as_stored, "https://ai.gitee.com/v1/rerank")),

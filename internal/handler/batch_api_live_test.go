@@ -672,11 +672,11 @@ func TestBatchGoAPI(t *testing.T) {
 			}
 		}
 		check("PUT", "/api/v1/system/config/log", "g-admin", `{"level":"debug","pkg_name":"root"}`, 0)
-		if common.GetLevel() != "debug" {
+		if common.GetLogLevel() != "debug" {
 			t.Fatal("log setter did not apply")
 		}
 		check("PUT", "/api/v1/system/config/log", "g-admin", `{"level":"warn","pkg_name":"peewee"}`, 0)
-		if common.GetLevel() != "warn" {
+		if common.GetLogLevel() != "warn" {
 			t.Fatal("package selector must be ignored when setting the global level")
 		}
 		check("PUT", "/api/v1/system/config/log", "g-admin", `{"level":"error"}`, 0)

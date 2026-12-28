@@ -22,7 +22,7 @@ func runCLI() int {
 		fmt.Printf("multirag-cli %s (%s)\n", version, commit)
 		return 0
 	}
-	defer common.Sync()
+	defer common.SyncLog()
 	if err := common.Init("warn", common.FileOutput{}, "multirag-cli"); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -60,7 +60,7 @@ func runCLI() int {
 	go func() {
 		<-sigChan
 		cliApp.Cleanup()
-		common.Sync()
+		common.SyncLog()
 		os.Exit(0)
 	}()
 

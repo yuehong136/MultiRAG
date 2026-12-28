@@ -154,14 +154,16 @@ async def test_classic_embedding_normalizes_blank_inputs_without_losing_position
 
 @pytest.mark.parametrize("size", [0, 1, 2, 5])
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
-async def test_dataflow_batches_reach_index_in_order_with_token_total(monkeypatch: pytest.MonkeyPatch, db: Session, size: int, dtype: str) -> None:
+@pytest.mark.parametrize("model_limit", [0, 1, 10, 128])
+async def test_dataflow_batches_reach_index_in_order_with_token_total(monkeypatch: pytest.MonkeyPatch, db: Session, size: int, dtype: str, model_limit: int) -> None:
     from api.db.services.canvas_service import UserCanvasService
     from core.flow.pipeline import Pipeline
 
     encoder = Encoder(dtype)
+    encoder.max_length = model_limit
     monkeypatch.setattr(task_executor.settings, "EMBEDDING_BATCH_SIZE", 2)
     monkeypatch.setattr(UserCanvasService, "get_by_id", lambda *a: SimpleNamespace(user_id="tenant", canvas_category="dataflow_canvas", dsl={}))
-    binding = SimpleNamespace(pipeline_id="flow", default_flow="", digest="", parser_config={})
+    binding = SimpleNamespace(pipeline_id="flow", default_flow="", digest="", parser_config={}, name="document")
     monkeypatch.setattr(db, "execute", Mock(return_value=Mock(one_or_none=lambda: binding)))
     monkeypatch.setattr(Pipeline, "__init__", lambda *a, **k: None)
     monkeypatch.setattr(Pipeline, "__str__", lambda *a: "pipeline")
@@ -200,7 +202,7 @@ async def test_invalid_text_or_conflicting_vectors_stop_before_index(monkeypatch
 
     chunks = [{"text": "valid", "q_2_vec": [0.0, 1.0]}, {"text": "invalid", field: vector}]
     monkeypatch.setattr(UserCanvasService, "get_by_id", lambda *a: SimpleNamespace(user_id="tenant", canvas_category="dataflow_canvas", dsl={}))
-    binding = SimpleNamespace(pipeline_id="flow", default_flow="", digest="", parser_config={})
+    binding = SimpleNamespace(pipeline_id="flow", default_flow="", digest="", parser_config={}, name="document")
     monkeypatch.setattr(db, "execute", Mock(return_value=Mock(one_or_none=lambda: binding)))
     monkeypatch.setattr(Pipeline, "__init__", lambda *a, **k: None)
     monkeypatch.setattr(Pipeline, "__str__", lambda *a: "pipeline")
@@ -231,7 +233,7 @@ async def test_embedding_only_accepts_parser_payload_without_a_filename(monkeypa
     tokenizer.callback = lambda *a, **k: None
     await tokenizer._invoke(name=" ", **payload)
     assert encoder.calls == [["2"]]
-    assert tokenizer.output("chunks") == [{"text": "2", "q_3_vec": [2.0] * 3}]
+    assert tokenizer.output("chunks") == [{"text": "2", "chunk_order_int": 0, "q_3_vec": [2.0] * 3}]
     assert tokenizer.output("embedding_token_consumption") == 3
 
 
@@ -270,3 +272,22 @@ async def test_stale_embedding_setup_never_rescues_inaccessible_or_unbound_datas
     tokenizer._param.setups = {"embedding_model": "old"}
     with pytest.raises(ValueError, match="Dataset embedding model is unavailable"):
         await tokenizer._embedding("title", [{"text": "1"}])
+
+
+@pytest.mark.parametrize(("limit", "budget"), [(-1, 8182), (0, 8182), (1, 1), (5, 5), (10, 10), (11, 1), (50, 40), (8192, 8182)])
+async def test_classic_embedding_applies_model_limit_to_title_and_body(limit: int, budget: int) -> None:
+    title = "Title " * 8300
+    text = "body " * 8300
+    mixed = "known 中文😄" * 2400
+    docs = [{"docnm_kwd": title, "content_with_weight": source} for source in (text, mixed)]
+    encoder = Encoder("float32")
+    encoder.max_length = limit
+    count = await task_executor.embedding(docs, encoder, {}, lambda **kwargs: None)
+    assert count == 9
+    assert len(encoder.calls) == 2
+    for source, submitted in zip((title, text, mixed), [*encoder.calls[0], *encoder.calls[1]], strict=True):
+        assert source.startswith(submitted)
+        assert 0 < num_tokens_from_string(submitted) <= budget
+        if source != mixed:
+            assert num_tokens_from_string(submitted) == budget
+    assert [row["content_with_weight"] for row in docs] == [text, mixed]

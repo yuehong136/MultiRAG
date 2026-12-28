@@ -175,7 +175,7 @@ func run(args serverArgs) (err error) {
 	if err := common.Init("info", common.FileOutput{}, serviceName); err != nil {
 		return err
 	}
-	defer common.Sync()
+	defer common.SyncLog()
 	server.SetLogger(common.Logger)
 	if err := server.Init(args.configPath); err != nil {
 		return fmt.Errorf("load config: %w", err)
@@ -204,6 +204,7 @@ func run(args serverArgs) (err error) {
 	if logPath == "" {
 		logPath = args.mode + "_server.log"
 	}
+	common.SyncLog()
 	if err := common.Init(cfg.Log.Level, common.FileOutput{Path: logPath, MaxSize: cfg.Log.MaxSize, MaxBackups: cfg.Log.MaxBackups, MaxAge: cfg.Log.MaxAge, Compress: common.ResolveCompress(cfg.Log.Compress)}, serviceName); err != nil {
 		return fmt.Errorf("configure logging: %w", err)
 	}

@@ -114,7 +114,7 @@ def test_real_bulk_connector_requires_visibility_before_history_read(backend: st
         pending.extend({"id": meta["index"]["_id"], **copy.deepcopy(payload)} for meta, payload in zip(operations[::2], operations[1::2], strict=True))
         visible[:] = copy.deepcopy(pending)
         calls.append("bulk")
-        return {"errors": False}
+        return {"errors": False, "items": [{"index": {"_id": op["index"]["_id"], "status": 201}} for op in operations[::2]]}
 
     def refresh(**kwargs: Any) -> Any:
         assert kwargs["index"] == "index"

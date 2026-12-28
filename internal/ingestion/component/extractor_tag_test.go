@@ -258,3 +258,11 @@ func TestExtractorTagInvalidRecordRetainsFullSpan(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestExtractorTagQuotedTabExamples(t *testing.T) {
+	const source = "\ufeff\r\n\"a\tb,\r\n\"\"quoted\"\"\"\t\"news,ops.example\"\r\nprefix\r\nsecond\tplain,tag\r\n"
+	want := []schema.TagLabel{{Content: "a\tb,\n\"quoted\"", Tags: []string{"news", "ops_example"}}, {Content: "prefix\nsecond", Tags: []string{"plain", "tag"}}}
+	if got, err := parseTagSourceByFilename([]byte(source), "labels.csv"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatal(got, err)
+	}
+}

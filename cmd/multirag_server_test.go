@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -164,5 +166,28 @@ func TestAPIReportsBindFailure(t *testing.T) {
 	var op *net.OpError
 	if !errors.As(err, &op) || op.Op != "listen" {
 		t.Fatalf("listener collision did not reach caller: %v", err)
+	}
+}
+
+func TestServerStartupExitCodes(t *testing.T) {
+	if os.Getenv("MULTIRAG_STARTUP_CHILD") == "1" {
+		os.Args = append(os.Args[:1], os.Args[3:]...)
+		main()
+		return
+	}
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		args []string
+		code int
+	}{
+		{[]string{"--help"}, 0}, {[]string{"--version"}, 0}, {[]string{"--unknown"}, 2}, {[]string{"--api", "-f", "missing.yaml"}, 1},
+	} {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestServerStartupExitCodes$", "--"}, tc.args...)...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "MULTIRAG_STARTUP_CHILD=1", "GORACE=atexit_sleep_ms=0")
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.code {
+			t.Fatalf("%v: %v, %s", tc.args, err, out)
+		}
 	}
 }

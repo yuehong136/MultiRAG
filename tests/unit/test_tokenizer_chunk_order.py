@@ -175,3 +175,22 @@ def test_batch_bounds_and_empty_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     asyncio.run(tokenizer._invoke(name="", chunks=[{"text": c} for c in "abcde"]))
     assert calls == [["a", "b"], ["c", "d"], ["e"]]
     assert _outputs(tokenizer)["embedding_token_consumption"] == 5
+
+
+def test_embedding_title_and_content_preserve_unicode_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _bind_encoder(monkeypatch, 2)
+    tokenizer = _make_tokenizer()
+    tokenizer._param.search_method = ["embedding"]
+    text = "a😄中文" * 50
+    _, count = asyncio.run(tokenizer._embedding(text, [{"text": text}]))
+    assert count == 2
+    assert calls == [["a"], ["a"]]
+
+
+def test_embedding_rejects_unrepresentable_text_before_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _bind_encoder(monkeypatch, 1)
+    tokenizer = _make_tokenizer()
+    tokenizer._param.search_method = ["embedding"]
+    with pytest.raises(ValueError, match="first character"):
+        asyncio.run(tokenizer._embedding("", [{"text": "😄"}]))
+    assert not calls

@@ -45,10 +45,19 @@ def _stub_chain(
     config_calls: list[tuple[str, dict[str, Any]]] = []
 
     monkeypatch.setattr(KnowledgebaseService, "get_by_id", classmethod(lambda cls, s, kb_id: sessions.append(s) or SimpleNamespace(id=kb_id, tenant_id="tenant-unit")))
-    monkeypatch.setattr(document_api_service, "can_update_dataset", lambda s, user_id, kb: sessions.append(s) or can_update)
+    locks: list[bool] = []
+
+    def get_for_settings(db: Session, kb_id: str, user_id: str, *, lock: bool, document_metadata: bool) -> tuple[object, bool] | None:
+        assert (kb_id, user_id, document_metadata) == ("kb1", "tenant-unit", True)
+        locks.append(lock)
+        dataset = KnowledgebaseService.get_by_id(db, kb_id)
+        return (dataset, True) if dataset is not None and can_update else None
+
+    monkeypatch.setattr(KnowledgebaseService, "get_for_settings", staticmethod(get_for_settings))
 
     async def locked_document(db: AsyncSession, statement: Select[Any]) -> SimpleNamespace | None:
         sessions.append(db.sync_session)
+        assert locks == [False]
         assert statement._for_update_arg is not None
         assert statement.get_execution_options()["populate_existing"] is True
         params = statement.compile().params
@@ -61,6 +70,7 @@ def _stub_chain(
 
     async def commit(db: AsyncSession) -> None:
         sessions.append(db.sync_session)
+        assert locks == [False, True]
         assert docs
         doc = docs[0]
         assert doc.update_time > 0

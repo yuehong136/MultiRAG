@@ -4,7 +4,7 @@ Go 并行实现通过 `multirag/internal/common` 使用 Zap 日志；不依赖 s
 或 handler，因此配置加载也能直接记录日志。Python 生产后端沿用自己的日志设施。
 
 包初始化即创建 stdout console logger，默认 info；调用 `Init` 前的 info/warn/error
-不会静默丢失。`Init` 与 `SetLevel` 仅更新同一个 `zap.AtomicLevel`，保留 `Logger`、
+不会静默丢失。`Init` 与 `SetLogLevel` 仅更新同一个 `zap.AtomicLevel`，保留 `Logger`、
 `Sugar` 及已被 heartbeat、配置模块等捕获的对象。两者接受 debug、info、warn /
 warning、error、panic、fatal；非法值报错且保持当前级别。并发读取、调级和记录安全。
 导出的 `Logger` / `Sugar` 应视为只读引用，不要自行重新赋值。
@@ -23,16 +23,13 @@ common.Warn("Slow request", zap.Duration("duration", duration))
 common.Fatal("Startup failed", zap.Error(err))
 ```
 
-`cmd/server_main.go` 和 `cmd/admin_server.go` 在读取配置前绑定日志，随后应用
-配置中的级别；失败时保留原级别并记录错误。正常退出 defer `common.Sync()`，
-显式 `os.Exit` 路径在退出前 Sync。Fatal 由 Zap core 在退出前同步。
-`cmd/multirag-cli.go` 已位于独立入口目录，默认 warn 级别，帮助、单命令错误及正常
-返回均经统一退出路径 flush；SIGINT/SIGTERM 的直接退出也先清理终端并 flush。
-CLI 库的 `RunInteractive` 信号路径同样处理。SIGKILL 不执行清理。
+`cmd/multirag_server.go` 在配置加载前绑定控制台输出，加载后先调用 `SyncLog`，
+再应用级别和文件轮转设置。配置失败时，`run` 返回错误，刷新日志后由主函数非零退出。
+帮助和版本查询正常返回。`cmd/multirag-cli.go` 默认 warn，退出前也会刷新日志。
 
-日志保持 console 格式，输出到 stdout；`log.format` 当前不控制该 Go 实现。
-不宣称 stdlib fallback、文件轮转或持久日志文件支持。`Sync` 调用输出同步，保留
-现有无返回值接口；终端/管道不支持 fsync 的错误不作为程序退出失败。
+日志将文件名和行号放在消息前，使用短路径。错误字段在 debug 级别使用详细格式，
+其余级别使用普通错误文本。HTTP 访问日志只记录路由模板和处理错误类型。
+`GetLogLevel` 返回当前生效级别。终端或管道不支持 fsync 时，`SyncLog` 不改变退出状态。
 
 API/admin 的 log_level 端点使用同一动态级别。验证入口：
 
@@ -41,7 +38,6 @@ go test -race ./internal/common ./internal/server ./internal/handler ./internal/
   -run 'TestLog|TestConfigLogsBeforeLoggerInit|TestSystemLogLevelHTTP|TestAdminLogLevelHTTP'
 go build ./internal/...
 go vet ./internal/...
-go build -o /tmp/multirag-server cmd/server_main.go
-go build -o /tmp/multirag-admin cmd/admin_server.go
+go build -o /tmp/multirag-server cmd/multirag_server.go
 go build -o /tmp/multirag-cli cmd/multirag-cli.go
 ```
