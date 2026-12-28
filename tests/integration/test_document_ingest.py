@@ -1147,17 +1147,22 @@ def test_actual_bulk_visibility_reconciles_sql_and_commit_compensation(ingest_ap
     pending: dict[str, Any] = {}
     visible: dict[str, Any] = {}
     calls = []
+    writes: list[tuple[str, int]] = []
 
     def bulk(**kwargs: Any) -> dict[str, Any]:
         assert kwargs["refresh"] == "wait_for"
         operations = kwargs.get("operations", kwargs.get("body"))
+        items = []
         for meta, payload in zip(operations[::2], operations[1::2], strict=True):
             identifier = meta["index"]["_id"]
+            status = 200 if identifier in pending else 201
+            items.append({"index": {"_id": identifier, "status": status}})
+            writes.append((identifier, status))
             pending[identifier] = {"id": identifier, **copy.deepcopy(payload)}
         visible.clear()
         visible.update(copy.deepcopy(pending))
         calls.append("bulk")
-        return {"errors": False}
+        return {"errors": False, "items": items}
 
     def refresh(**kwargs: Any) -> dict[str, Any]:
         visible.clear()
@@ -1209,6 +1214,7 @@ def test_actual_bulk_visibility_reconciles_sql_and_commit_compensation(ingest_ap
             kb = dict(db.execute(sa.select(Knowledgebase.__table__).where(Knowledgebase.id == dataset_id)).mappings().one())
         assert (doc["chunk_num"], doc["token_num"], kb["chunk_num"], kb["token_num"]) == (1, 5, 1, 5)
         saved = document_history(store, env["collection"], dataset_id, document_id)
+        assert saved == [{**row, "available_int": 1}]
         before = sql_snapshot(env)
         original_commit = Session.commit
         failed = False
@@ -1225,10 +1231,21 @@ def test_actual_bulk_visibility_reconciles_sql_and_commit_compensation(ingest_ap
             insert_source_chunks(env["engine"], [{**row, "content_with_weight": "uncommitted replacement", "q_2_vec": [0.75, 1.0], "ingest_tokens_int": 8}], env["collection"], dataset_id, task_id)
         assert sql_snapshot(env) == before
         assert document_history(store, env["collection"], dataset_id, document_id) == saved
+        # Initial create, replacement and recreation after the compensating delete.
+        assert writes == [(row["id"], 201), (row["id"], 200), (row["id"], 201)]
         evidence(
             env,
             "native-search-visibility",
-            {"backend": backend, "controlled_transport": True, "actual_connector_and_sql": True, "calls": calls, "sql_before": before, "sql_after": sql_snapshot(env), "full_rows": saved},
+            {
+                "backend": backend,
+                "controlled_transport": True,
+                "actual_connector_and_sql": True,
+                "calls": calls,
+                "writes": writes,
+                "sql_before": before,
+                "sql_after": sql_snapshot(env),
+                "full_rows": saved,
+            },
         )
     assert settings.docStoreConn is original_store
 
