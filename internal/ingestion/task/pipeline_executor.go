@@ -788,21 +788,9 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 
 	// A replay uses its saved effective definition, not today's document settings.
 	config := map[string]any(s.Doc().ParserConfig)
-	modelID := s.Tenant().LLMID
-	if id := s.Tenant().TenantLLMID; id != nil && models.IsRegisteredModelID(*id) {
-		modelID = *id
-	}
-	embedding := s.KB().EmbdID
-	if id := s.KB().TenantEmbdID; id != nil {
-		embedding = *id
-	}
-	if embedding == "" {
-		embedding = s.Tenant().EmbdID
-		if id := s.Tenant().TenantEmbdID; id != nil {
-			embedding = *id
-		}
-	}
-	scope := kc.Scope{TenantID: s.Tenant().ID, DatasetID: s.KB().ID, DocID: s.Doc().ID, LLMID: modelID, EmbeddingModel: embedding}
+	scope := knowledgecompile.ModelScope(s.KB(), s.Tenant())
+	scope.DocID = s.Doc().ID
+	modelID := scope.LLMID
 	if s.compiled != nil {
 		scope.Record = s.compiled.record
 	}

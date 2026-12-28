@@ -18,6 +18,7 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
 	kc "multirag/internal/ingestion/component/knowledge_compiler/common"
+	"multirag/internal/ingestion/knowledge_compile"
 	"multirag/internal/service"
 )
 
@@ -102,6 +103,8 @@ func compilerDependencies(ctx context.Context, db *gorm.DB, tenant, llm, embeddi
 			return kc.Deps{}, errors.New("compiler scope mismatch")
 		}
 		deps.DatasetID = scope.DatasetID
+		history := knowledgecompile.NewHistory(db, scope)
+		deps.WikiPages, deps.HistoricalKNN = history, history
 	}
 	deps.Chat = compilerChat{db: db, tenant: tenant, llm: llm}
 	deps.Embed = &compilerEmbedder{db: db, tenant: tenant, embedding: embedding}

@@ -18,6 +18,7 @@ func (CompilationTemplateGroup) TableName() string { return "t_ai_compilation_te
 // KnowledgeCompileDoc is the last successfully ingested contribution of a
 // document. A queued or failed replacement must not retire the previous one.
 type KnowledgeCompileDoc struct {
+	Revision  int64  `gorm:"column:revision;not null"`
 	TenantID  string `gorm:"column:tenant_id;primaryKey;size:32"`
 	DatasetID string `gorm:"column:dataset_id;primaryKey;size:32"`
 	DocID     string `gorm:"column:doc_id;primaryKey;size:32"`
@@ -31,15 +32,16 @@ func (KnowledgeCompileDoc) TableName() string { return "knowledge_compile_docs" 
 // A pending manifest is committed before the first index mutation, allowing
 // another worker to undo an interrupted publication after the lease expires.
 type KnowledgeCompileJob struct {
-	TenantID   string `gorm:"column:tenant_id;primaryKey;size:32"`
-	DatasetID  string `gorm:"column:dataset_id;primaryKey;size:32"`
-	Revision   int64  `gorm:"column:revision;not null"`
-	Applied    int64  `gorm:"column:applied;not null"`
-	ClaimToken string `gorm:"column:claim_token;size:32;not null"`
-	ClaimUntil int64  `gorm:"column:claim_until;not null;index:idx_compile_ready,priority:2"`
-	RetryAt    int64  `gorm:"column:retry_at;not null;index:idx_compile_ready,priority:1"`
-	Published  string `gorm:"column:published;type:json;not null"`
-	Pending    string `gorm:"column:pending;type:json;not null"`
+	PendingRevision int64  `gorm:"column:pending_revision;not null;default:0"`
+	TenantID        string `gorm:"column:tenant_id;primaryKey;size:32"`
+	DatasetID       string `gorm:"column:dataset_id;primaryKey;size:32"`
+	Revision        int64  `gorm:"column:revision;not null"`
+	Applied         int64  `gorm:"column:applied;not null"`
+	ClaimToken      string `gorm:"column:claim_token;size:32;not null"`
+	ClaimUntil      int64  `gorm:"column:claim_until;not null;index:idx_compile_ready,priority:2"`
+	RetryAt         int64  `gorm:"column:retry_at;not null;index:idx_compile_ready,priority:1"`
+	Published       string `gorm:"column:published;type:json;not null"`
+	Pending         string `gorm:"column:pending;type:json;not null"`
 }
 
 func (KnowledgeCompileJob) TableName() string { return "knowledge_compile_jobs" }
