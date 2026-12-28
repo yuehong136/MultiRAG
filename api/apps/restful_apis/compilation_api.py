@@ -291,6 +291,9 @@ async def dataset_structure(db: DB, kb: Read, user: User, response: Response, ki
     citations = [source for graph in templates for item in [*graph["entities"], *graph["relations"]] for source in item.get("sources", [])]
     if citations:
         documents = {source["document_id"] for source in citations}
+        permitted = {row["doc_id"] for group in sources.values() for row in group}
+        if not documents.issubset(permitted):
+            raise CommitError(409, "Structure sources changed. Please refresh.")
         query = select(Document.id, Document.name).where(Document.kb_id == kb.id, Document.status == "1", Document.run == TaskStatus.DONE.value, Document.id.in_(documents))
         labels = dict((await db.execute(query)).tuples().all())
         if set(labels) != documents:

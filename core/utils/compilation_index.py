@@ -166,6 +166,20 @@ class CompilationIndex:
             if result[0]["count(*)"] != len(keys):
                 raise RuntimeError("Incomplete Milvus compilation write")
 
+    def reusable(self, manifests: list[Row]) -> set[str]:
+        """Only reuse complete immutable records in this tenant and dataset.
+
+        A missing part is repairable from the source. Storage errors must abort
+        the publication instead of treating all existing records as missing.
+        """
+        if not self.native:
+            return {m["id"] for m in manifests if "parts" not in m}
+        present: set[str] = set()
+        for batch in batched((part for m in manifests for part in m.get("parts", [])), 256):
+            rows = self.store.get_client().query(self.collection, filter=self._filter(list(batch)), output_fields=["pk"], consistency_level="Strong")
+            present.update(r["pk"] for r in rows)
+        return {m["id"] for m in manifests if m.get("parts") and present.issuperset(m["parts"])}
+
     def read(self, manifests: list[Row]) -> list[Row]:
         native = [r for r in manifests if "parts" in r]
         if not native:
