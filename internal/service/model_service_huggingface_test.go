@@ -38,8 +38,22 @@ func TestHuggingFaceCatalogBoundCapabilitiesHTTP(t *testing.T) {
 					if body["stream"] == true {
 						fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
 					} else {
-						if body["temperature"] != float64(.6) {
-							t.Error("chat default lost", body)
+						temp, present := body["temperature"]
+						switch body["messages"].([]any)[0].(map[string]any)["content"] {
+						case "q":
+							if present {
+								t.Error("injected temperature", temp)
+							}
+						case "explicit":
+							if !present || temp != float64(.6) {
+								t.Error("explicit chat temperature lost", temp)
+							}
+						case "zero":
+							if !present || temp != float64(0) {
+								t.Error("explicit zero temperature lost", temp)
+							}
+						default:
+							t.Error("unexpected prompt")
 						}
 						fmt.Fprint(w, `{"choices":[{"message":{"content":"answer"}}]}`)
 					}
@@ -63,6 +77,12 @@ func TestHuggingFaceCatalogBoundCapabilitiesHTTP(t *testing.T) {
 			response, err := driver.ChatWithMessages(t.Context(), name, messages, api, nil, nil)
 			if err != nil || response == nil || *response.Answer != "answer" {
 				t.Fatal(response, err)
+			}
+			for prompt, value := range map[string]float64{"explicit": .6, "zero": 0} {
+				response, err := driver.ChatWithMessages(t.Context(), name, []models.Message{{Role: "user", Content: prompt}}, api, &models.ChatConfig{Temperature: &value}, nil)
+				if err != nil || response == nil || response.Answer == nil || *response.Answer != "answer" {
+					t.Fatal("configured chat", err)
+				}
 			}
 			frames := []string{}
 			err = driver.ChatStreamlyWithSender(t.Context(), name, messages, api, nil, nil, func(c, r *string) error {

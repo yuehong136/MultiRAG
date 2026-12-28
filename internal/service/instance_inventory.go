@@ -192,9 +192,9 @@ func (change InstanceChange) apply(row *entity.TenantModelInstance, provider str
 		if err != nil {
 			return errInvalidModelChange
 		}
-		// Editing a StepFun destination requires a credential for that location,
+		// Editing a regional or private destination requires a credential for that location,
 		// even when the request skips verification or changes no model rows.
-		if provider == "StepFun" && !create && row.APIKey != "" && (change.Key == nil || *change.Key == "") {
+		if (provider == "StepFun" || provider == "HuggingFace") && !create && row.APIKey != "" && (change.Key == nil || *change.Key == "") {
 			moved := change.Region != nil && normalizeModelRegion(*change.Region) != extra.Region
 			if moved || (change.BaseURL != nil && strings.TrimRight(strings.TrimSpace(*change.BaseURL), "/") != strings.TrimRight(extra.BaseURL, "/")) {
 				return errInvalidModelChange
@@ -205,6 +205,9 @@ func (change InstanceChange) apply(row *entity.TenantModelInstance, provider str
 		}
 		if change.BaseURL != nil {
 			extra.BaseURL = *change.BaseURL
+		}
+		if provider == "HuggingFace" && models.IsHuggingFaceInferenceRoot(extra.BaseURL) && !validDiscoveryURL(extra.BaseURL, row.APIKey != "") {
+			return errInvalidModelChange
 		}
 		row.Extra, err = EncodeProviderInstanceExtra(extra.Region, extra.BaseURL)
 		if err != nil || len(row.Extra) > 512 {
@@ -399,7 +402,8 @@ func (m *ModelProviderService) SaveInstance(ctx context.Context, userID, provide
 				return err
 			}
 		}
-		if create && row.Status == "active" && change.Models == nil {
+		privateHF := provider.ProviderName == "HuggingFace" && change.BaseURL != nil && models.IsHuggingFaceInferenceRoot(*change.BaseURL)
+		if create && row.Status == "active" && change.Models == nil && !privateHF {
 			region := ""
 			if change.Region != nil {
 				region = strings.TrimSpace(*change.Region)

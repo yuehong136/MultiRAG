@@ -572,6 +572,7 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	exerciseMistralOCR(t, svc, readback, request)
 	exerciseMistralMedia(t, svc, readback, request)
 	exerciseStepFunRegions(t, svc, readback, request)
+	exerciseHuggingFaceProvider(t, svc, readback, request)
 	if err := pool.Close(); err != nil {
 		t.Fatal(err)
 	}
