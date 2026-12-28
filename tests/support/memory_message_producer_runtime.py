@@ -15,13 +15,37 @@ from sqlalchemy.orm import Session
 
 from agent.canvas import Canvas
 from agent.component import message as message_module
-from api.db.db_models import Memory, Task, UserCanvas
+from api.db.db_models import AgentExecutionOrigin, API4Conversation, Memory, Task, UserCanvas
 from api.db.joint_services import memory_write_runtime
 from api.db.memory_revision_models import ManagedMemoryState
 from api.db.memory_writer_models import MemoryWriterAdmission
 from common.constants import MemoryType
 from memory.revisions.storage import ManagedMessageStore
 from tests.support.memory_writes_http import api_request, result
+
+
+def authorized_message_session(env: dict[str, Any], body: dict[str, Any], agent_id: str, owner: str, *, canvas: Canvas | None = None) -> str:
+    """Correlate the public session with its authorized origin and the private execution attempt."""
+    if body["retcode"] == 0:
+        event = body["data"]
+        session_id, run_id = event["session_id"], event["run_id"]
+        assert event["task_id"] == session_id
+    else:
+        # A failed completion only exposes the public session in the error envelope.
+        assert canvas is not None and body["data"] is False
+        session_id, run_id = body["session_id"], canvas.task_id
+    assert isinstance(session_id, str) and session_id and session_id != agent_id
+    assert run_id in env["task_ids"] and run_id != session_id
+    if canvas is not None:
+        assert canvas.artifact_session_id == session_id and canvas.task_id == run_id
+    with Session(env["engine"]) as reader:
+        reader.execute(sa.text("SET TRANSACTION READ ONLY"))
+        conversation = reader.get_one(API4Conversation, session_id)
+        origin = reader.get_one(AgentExecutionOrigin, session_id)
+        assert conversation.source == "agent" and conversation.dialog_id == origin.agent_id == agent_id
+        assert conversation.user_id == origin.platform_user_id == origin.tenant_id == owner
+        assert origin.execution_mode == "draft"
+    return session_id
 
 
 def native_message_dsl(targets: dict[str, tuple[str, bool]]) -> dict[str, Any]:
@@ -71,7 +95,7 @@ def save_native_message_sources(
 ) -> dict[str, Any]:
     """Save already generated text once per target using real authenticated Canvas.
 
-    A paired run has one real task/session and one principal. This covers Message
+    A paired run shares one real execution, session and principal. This covers Message
     consumption of frozen answer data, not a Generate component's implementation.
     No append/source HTTP endpoint is used to create either source.
     """
@@ -128,6 +152,7 @@ def save_native_message_sources(
     context = canvas.get_run_context()
     assert context is not None and context.principal is not None and context.platform_user_id == owner and context.tenant_id == owner
     assert context.mcp_read_only is True
+    session_id = authorized_message_session(env, body, agent_id, owner, canvas=canvas)
     if captured_canvases is not None:
         captured_canvases.append(canvas)
     sources = {}
@@ -153,7 +178,7 @@ def save_native_message_sources(
         if operation["status"] == operation["index_sync_status"] == "ready":
             assert source_id is not None and int(source_id) > 2**53 and not output.get("memory_error")
             raw = asyncio.run(ManagedMessageStore(owner, mid).read(source_id))
-            assert raw is not None and raw["user_id"] == owner and raw["agent_id"] == agent_id and raw["session_id"] == canvas.task_id
+            assert raw is not None and raw["user_id"] == owner and raw["agent_id"] == agent_id and raw["session_id"] == session_id
             expected = json.dumps(
                 {"schema": "structured_source", "schema_version": 1, "segments": [{"role": "user", "content": query}, {"role": "assistant", "content": answer}], "event_time": None},
                 ensure_ascii=False,
@@ -170,6 +195,7 @@ def save_native_message_sources(
         "native-message-source-readback",
         agent_id=agent_id,
         task_id=canvas.task_id,
+        session_id=session_id,
         authenticated_actor=owner,
         targets={
             name: {"memory_id": targets[name][0], "operation_id": value["operation"]["operation_id"], "raw_source_id": value["raw_source_id"], "status": value["operation"]["status"]}
@@ -178,7 +204,7 @@ def save_native_message_sources(
         generates_answer=False,
         trace_shapes={name: {"wrapper_keys": sorted(item), "data_keys": sorted(item["trace"][0]), "component_type": item["trace"][0]["component_type"]} for name, item in trace_items.items()},
     )
-    return {"agent_id": agent_id, "task_id": canvas.task_id, "session_id": canvas.task_id, "sources": sources, "outputs": outputs, "response": body}
+    return {"agent_id": agent_id, "task_id": canvas.task_id, "session_id": session_id, "sources": sources, "outputs": outputs, "response": body}
 
 
 def save_message_pair(
