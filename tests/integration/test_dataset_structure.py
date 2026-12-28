@@ -431,3 +431,26 @@ def test_legacy_blob_is_readable_until_successful_rebuild(structures: Data, monk
     execute(env, "structure_graph")
     _check_publication(env, 10)
     assert len(graph(env, "graph")["templates"]) == 2 and set(record["parts"]).isdisjoint(parts(env))
+
+
+def test_last_document_delete_keeps_failed_cleanup_claim_until_retry(structures: Data, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = structures
+    first, last = env["documents"]
+    assert request(env, "DELETE", "/documents", json={"ids": [first]}).json()["data"] == {"deleted": 1}
+    execute(env, "structure_graph")
+    old = set(_check_publication(env, 6).values())
+    attempts: list[set[str]] = []
+
+    def unavailable(index: CompilationIndex, obsolete: list[Data]) -> None:
+        attempts.append({part for item in obsolete for part in item["parts"]})
+        raise RuntimeError("deferred physical removal")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CompilationIndex, "remove_verified", unavailable)
+        assert request(env, "DELETE", "/documents", json={"ids": [last]}).json()["data"] == {"deleted": 1}
+    assert attempts == [old]
+    assert not _sql(env) and not _sql(env, "structure") and not graph(env, "graph")["templates"]
+    assert parts(env) == old == {pk for r in _sql(env, "structure_gc") for pk in r["parts"]}
+    for _ in range(2):
+        index_request(env, "DELETE", "structure_graph")
+        assert not parts(env) and not _sql(env, "structure_gc")
