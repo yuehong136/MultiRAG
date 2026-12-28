@@ -1,4 +1,3 @@
-import logging
 import random
 import re
 from typing import Any
@@ -16,11 +15,11 @@ from api.db.db_models import User, get_db
 from api.db.joint_services.tenant_model_service import get_model_config_by_type_and_name
 from api.db.services.connector_service import Connector2KbService
 from api.db.services.doc_metadata_service import DocMetadataService
-from api.db.services.document_service import DocumentService, queue_raptor_o_graphrag_tasks
+from api.db.services.document_service import DocumentService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.llm_service import LLMBundle
 from api.db.services.pipeline_operation_log_service import PipelineOperationLogService
-from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID, TaskService
+from api.db.services.task_service import TaskService
 from api.db.services.user_service import UserTenantService
 from api.utils.api_utils import get_data_error_result, get_error_data_result, get_json_result, server_error_response
 from common import settings
@@ -28,7 +27,6 @@ from common.constants import VALID_TASK_STATUS, LLMType, PipelineTaskType, RetCo
 from common.doc_store.doc_store_base import OrderByExpr
 from common.metadata_utils import turn2jsonschema
 from core.nlp import search
-from core.utils.redis_conn import REDIS_CONN
 
 router = APIRouter()
 
@@ -550,9 +548,7 @@ def pipeline_log_detail(log_id: str = Query(..., description="日志ID"), db: Se
 @router.post("/run_mindmap", summary="运行思维导图", response_description="成功启动思维导图任务", deprecated=True)
 def run_mindmap(request: RunMindmapRequest, db: Session = Depends(get_db), user=Depends(manager)):
     """
-    为指定知识库启动思维导图生成任务
-
-    概要：基于知识库中的所有文档，自动构建结构化的思维导图，帮助用户快速理解文档内容的层次结构和逻辑关系。
+    为指定知识库启动思维导图生成任务，等同于 POST /datasets/{id}/index?type=mindmap
 
     参数：
     - **request**: 请求体
@@ -560,117 +556,41 @@ def run_mindmap(request: RunMindmapRequest, db: Session = Depends(get_db), user=
 
     返回：
     - dict: 包含任务信息
-        - mindmap_task_id: Mindmap任务ID，可用于追踪任务进度
-
-    功能：
-    1. 验证知识库ID和文档存在性
-    2. 检查是否已有Mindmap任务在运行
-    3. 创建Mindmap任务并加入处理队列
-    4. 保存任务ID到知识库记录
-
-    Mindmap处理流程：
-    1. **内容分析**：分析文档的主题和内容结构
-    2. **层次提取**：识别文档的层次结构（标题、章节等）
-    3. **关键点提取**：提取每个章节的关键信息点
-    4. **关系构建**：建立内容之间的逻辑关系
-    5. **图谱生成**：生成可视化的思维导图数据结构
-
-    Mindmap优势：
-    - 快速概览：一目了然地了解文档整体结构
-    - 可视化展示：支持交互式思维导图可视化
-    - 辅助学习：帮助用户理解复杂文档的逻辑关系
-    - 导航便利：通过思维导图快速定位到具体内容
-
-    应用场景：
-    - 学术论文：展示论文的研究框架和逻辑结构
-    - 技术文档：呈现技术文档的模块和功能关系
-    - 报告文档：展示报告的章节结构和要点
-    - 知识梳理：整理和归纳多篇文档的知识体系
-
-    权限要求：
-    - 用户必须对该知识库有操作权限
-    - 知识库必须至少包含一个文档
-
-    异常处理：
-    - 如果缺少知识库ID，返回 "Lack of KB ID"
-    - 如果知识库不存在，返回 "Invalid dataset ID"
-    - 如果已有任务在运行，返回 "A Mindmap Task is already running"
-    - 如果知识库中没有文档，返回 "No documents in dataset"
+        - mindmap_task_id: 思维导图任务ID，可用于追踪任务进度
 
     注意：
-    - 适用于结构化程度较高的文档（如学术论文、技术文档等）
-    - 任务完成后，可通过knowledge_graph接口查看思维导图
-    - 思维导图数据以JSON格式存储，支持多种可视化工具
-    - 可通过unbind_task接口清除任务绑定关系
+    - 思维导图由文档的编译结果合并而成，文档要先用思维导图模板编译
+    - 只有知识库的所有者和管理员可以启动
+    - 结果通过 GET /datasets/{id}/artifacts/structure?kind=mindmap 查看
     """
     kb_id = request.kb_id
     if not kb_id:
         return get_error_data_result(retmsg='Lack of "KB ID"')
 
-    kb = KnowledgebaseService.get_by_id(db, kb_id)
-    if not kb:
-        return get_error_data_result(retmsg="Invalid dataset ID")
+    from api.apps.services.dataset_api_service import run_index
 
-    task_id = kb.mindmap_task_id
-    if task_id:
-        task = TaskService.get_by_id(db, task_id)
-        if not task:
-            logging.warning(f"A valid Mindmap task id is expected for kb {kb_id}")
-
-        if task and task.progress not in [-1, 1]:
-            return get_error_data_result(retmsg=f"Task {task_id} in progress with status {task.progress}. A Mindmap Task is already running.")
-
-    documents, _ = DocumentService.get_by_kb_id(
-        db=db,
-        kb_id=kb_id,
-        page_number=0,
-        items_per_page=0,
-        orderby="create_time",
-        desc=False,
-        keywords="",
-        run_status=[],
-        types=[],
-        suffix=[],
-    )
-    if not documents:
-        return get_error_data_result(retmsg=f"No documents in dataset {kb_id}")
-
-    sample_document = documents[0]
-    document_ids = [document["id"] for document in documents]
-
-    task_id = queue_raptor_o_graphrag_tasks(db, sample_doc=sample_document, ty="mindmap", priority=0, fake_doc_id=GRAPH_RAPTOR_FAKE_DOC_ID, doc_ids=list(document_ids))
-
-    if not KnowledgebaseService.update_by_id(db, kb.id, {"mindmap_task_id": task_id}):
-        logging.warning(f"Cannot save mindmap_task_id for kb {kb_id}")
-
-    return get_json_result(data={"mindmap_task_id": task_id})
+    ok, result = run_index(db, user.id, kb_id, "mindmap")
+    if not ok:
+        return get_error_data_result(retmsg=str(result))
+    return get_json_result(data={"mindmap_task_id": result["task_id"]})
 
 
 @router.get("/trace_mindmap", summary="追踪思维导图任务", response_description="成功获取思维导图任务状态", deprecated=True)
 def trace_mindmap(kb_id: str = Query(..., description="知识库ID"), db: Session = Depends(get_db), user=Depends(manager)):
     """
-    追踪指定知识库的Mindmap任务执行状态
-
-    概要：实时查询Mindmap任务的处理进度、状态和详细信息，用于监控思维导图构建过程。
-
-    参数、返回值、功能与trace_graphrag类似，但针对Mindmap任务。
-
-    Mindmap任务进度说明：
-    - 0-0.25: 文档内容分析阶段
-    - 0.25-0.5: 层次结构提取阶段
-    - 0.5-0.75: 关键点提取和关系构建阶段
-    - 0.75-1.0: 思维导图数据生成和存储阶段
-
-    注意：Mindmap任务相对较快，适合结构化文档的快速可视化。
+    追踪指定知识库的思维导图任务状态，等同于 GET /datasets/{id}/index?type=mindmap
     """
     if not kb_id:
         return get_error_data_result(retmsg='Lack of "KB ID"')
+
+    if not KnowledgebaseService.accessible(db, kb_id, user.id):
+        return get_error_data_result(retmsg="no authorization")
 
     kb = KnowledgebaseService.get_by_id(db, kb_id)
     if not kb:
         return get_error_data_result(retmsg="Invalid dataset ID")
 
-    task_id = kb.mindmap_task_id
+    task_id = kb.structure_mindmap_task_id
     if not task_id:
         return get_json_result(data={})
 
@@ -686,68 +606,22 @@ def delete_kb_task(
     kb_id: str = Query(..., description="知识库ID"), pipeline_task_type: str = Query(..., description="Pipeline任务类型"), db: Session = Depends(get_db), user: User = Depends(manager)
 ) -> Response:
     """
-    解绑知识库与Pipeline任务的关联关系，并清理相关数据
-
-    概要：删除知识库中保存的任务ID和完成时间，对于GraphRAG任务还会删除生成的知识图谱数据，允许重新运行任务。
+    取消并解绑知识库的索引任务，同时删除产物，等同于 DELETE /datasets/{id}/index
 
     参数：
     - **kb_id**: 知识库ID（必填）
-    - **pipeline_task_type**: Pipeline任务类型（必填），可选值：
-        - "GRAPH_RAG": GraphRAG知识图谱任务
-        - "RAPTOR": RAPTOR递归摘要任务
-        - "MINDMAP": Mindmap思维导图任务
+    - **pipeline_task_type**: 任务类型（必填），可选值：
+        - "GraphRAG": 知识图谱，旧版 GraphRAG 留下的图数据一并删除
+        - "RAPTOR": RAPTOR 摘要及其结构图
+        - "Mindmap": 思维导图
 
     返回：
     - dict: 操作结果
-        - data: True 表示解绑成功
-
-    功能：
-    1. 验证知识库ID和任务类型的有效性
-    2. 根据任务类型执行相应的清理操作：
-       - **GraphRAG**:
-         - 删除向量数据库中的知识图谱数据（实体、关系、子图等）
-         - 清除知识库的graphrag_task_id
-         - 清除graphrag_task_finish_at时间戳
-       - **RAPTOR**:
-         - 清除知识库的raptor_task_id
-         - 清除raptor_task_finish_at时间戳
-       - **MINDMAP**:
-         - 清除知识库的mindmap_task_id
-         - 清除mindmap_task_finish_at时间戳
-    3. 更新知识库记录，移除任务绑定关系
-
-    业务场景：
-    - 任务执行失败需要重新运行
-    - 文档内容更新后需要重新构建图谱/摘要/思维导图
-    - 清理旧的任务数据，释放存储空间
-    - 切换不同的任务配置重新执行
-
-    清理范围：
-    - **GraphRAG**: 删除图谱数据（graph、subgraph、entity、relation）
-    - **RAPTOR**: 清除任务绑定、摘要及其结构图
-    - **MINDMAP**: 只清除任务绑定，思维导图数据保留在知识图谱中
-
-    权限要求：
-    - 用户必须对该知识库有操作权限
-    - 用户必须是知识库的所有者
-
-    异常处理：
-    - 如果缺少知识库ID，返回 "Lack of KB ID"
-    - 如果知识库不存在，返回 True（幂等操作）
-    - 如果任务类型无效，返回 "Invalid task type"
-    - 如果更新失败，返回 "Internal error: cannot delete task"
+        - data: True 表示解绑成功；知识库不存在时也返回 True
 
     注意：
-    - 解绑操作不会删除任务记录本身，只是解除与知识库的关联
-    - GraphRAG解绑会删除图谱数据，操作不可逆，请谨慎使用
-    - 解绑后可以立即重新运行任务
-    - 如果任务正在运行中，建议先等待任务完成或失败后再解绑
-    - 解绑操作是幂等的，多次调用结果相同
-
-    使用示例：
-    1. 删除GraphRAG并重建：DELETE /unbind_task?kb_id=xxx&pipeline_task_type=GRAPH_RAG
-    2. 清除RAPTOR任务：DELETE /unbind_task?kb_id=xxx&pipeline_task_type=RAPTOR
-    3. 重置Mindmap：DELETE /unbind_task?kb_id=xxx&pipeline_task_type=MINDMAP
+    - 只有知识库的所有者和管理员可以操作
+    - 删除不可逆，删除后可以重新运行任务
     """
     if not kb_id:
         return get_error_data_result(retmsg='Lack of "KB ID"')
@@ -759,36 +633,11 @@ def delete_kb_task(
     if not pipeline_task_type or pipeline_task_type not in [PipelineTaskType.GRAPH_RAG, PipelineTaskType.RAPTOR, PipelineTaskType.MINDMAP]:
         return get_error_data_result(retmsg="Invalid task type")
 
-    def cancel_task(task_id):
-        REDIS_CONN.set(f"{task_id}-cancel", "x")
+    from api.apps.services.dataset_api_service import delete_index
 
-    kb_task_id_field: str = ""
-    kb_task_finish_at: str = ""
-    match pipeline_task_type:
-        case PipelineTaskType.GRAPH_RAG:
-            kb_task_id_field = "graphrag_task_id"
-            task_id = kb.graphrag_task_id
-            kb_task_finish_at = "graphrag_task_finish_at"
-            cancel_task(task_id)
-            settings.docStoreConn.delete({"knowledge_graph_kwd": ["graph", "subgraph", "entity", "relation"]}, search.index_name(kb.tenant_id, [kb.name]), kb_id)
-        case PipelineTaskType.RAPTOR:
-            from api.apps.services.dataset_api_service import delete_index
-
-            ok, result = delete_index(db, user.id, kb_id, "raptor")
-            return get_json_result(data=True) if ok else get_error_data_result(retmsg=str(result))
-        case PipelineTaskType.MINDMAP:
-            kb_task_id_field = "mindmap_task_id"
-            task_id = kb.mindmap_task_id
-            kb_task_finish_at = "mindmap_task_finish_at"
-            cancel_task(task_id)
-        case _:
-            return get_error_data_result(retmsg="Internal Error: Invalid task type")
-
-    ok = KnowledgebaseService.update_by_id(db, kb_id, {kb_task_id_field: "", kb_task_finish_at: None})
-    if not ok:
-        return server_error_response(f"Internal error: cannot delete task {pipeline_task_type}")
-
-    return get_json_result(data=True)
+    index_type = {PipelineTaskType.GRAPH_RAG: "graph", PipelineTaskType.RAPTOR: "raptor", PipelineTaskType.MINDMAP: "mindmap"}[PipelineTaskType(pipeline_task_type)]
+    ok, result = delete_index(db, user.id, kb_id, index_type)
+    return get_json_result(data=True) if ok else get_error_data_result(retmsg=str(result))
 
 
 @router.post("/check_embedding", summary="抽样校验知识库向量一致性", deprecated=True)

@@ -12,7 +12,7 @@ from core.graphrag import utils
 from core.graphrag.general import index
 from tests.support.dataset_management_http import management_api as management_api
 from tests.support.dataset_management_http import request_api
-from tests.support.graphrag_acceptance import Embedding, api, native_rows, observe
+from tests.support.graphrag_acceptance import Embedding, native_rows, observe, queue_graphrag
 from tests.support.graphrag_acceptance import graphrag_api as graphrag_api
 
 
@@ -49,9 +49,7 @@ async def test_real_ner_config_graph_storage_and_retrieval(graphrag_api: dict[st
     assert parser_config["graphrag"]["method"] == "ner"
     source = next(row for row in native_rows(env) if row["doc_id"] == doc)
     assert settings.docStoreConn.insert([{"id": source["pk"], "kb_id": kb, "doc_id": doc, "content_with_weight": content, "available_int": 1, "q_2_vec": [0.25, 0.75]}], env["collection"], kb) == []
-    admission = api(env, "POST")
-    assert admission["code"] == 0
-    task_id = admission["data"]["task_id"]
+    task_id = queue_graphrag(env)
     result = await index.run_graphrag_for_kb(
         {"tenant_id": env["tenant"], "kb_id": kb, "id": task_id}, [doc], language, parser_config, NoChat(), Embedding(), lambda **kw: None, with_resolution=False, with_community=False
     )

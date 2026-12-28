@@ -45,6 +45,42 @@ def _run(env: Data, page: Page, job: str, label: str) -> str:
     return task_id
 
 
+def _documents(page: Page, env: Data, view: WebAcceptance) -> None:
+    """The documents page builds the graph that the compilation page shows."""
+    route = f"/knowledge/{env['dataset']}/documents"
+    view._navigate(page, route)
+    page.get_by_role("button", name="Generate", exact=True).click()
+    with page.expect_response(lambda r: r.request.method == "POST" and urlsplit(r.url).path.endswith("/index")) as sent:
+        page.get_by_role("group", name="Knowledge graph", exact=True).get_by_role("button", name="Start generation", exact=True).click()
+    assert parse_qs(urlsplit(sent.value.url).query) == {"type": ["graph"]} and sent.value.json()["code"] == 0
+    task_id = sent.value.json()["data"]["task_id"]
+    env["task_ids"].append(task_id)
+    with Session(env["engine"]) as db:
+        assert db.get_one(Knowledgebase, env["dataset"]).structure_graph_task_id == task_id
+        assert db.get_one(Task, task_id).task_type == "structure_graph"
+    expect(page.get_by_role("button", name="Stop task", exact=True).first).to_be_visible()
+    view._screenshot(page, "documents-running", "light", (1400, 960), status="Graph build started from the documents page")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(consume, env).result(timeout=90)
+    assert len(parts(env)) == 10
+    page.reload(wait_until="networkidle")
+    page.get_by_role("button", name="Generate", exact=True).click()
+    result = page.get_by_role("link", name="View result", exact=True)
+    expect(result).to_be_visible(timeout=18000)
+    view._screenshot(page, "documents-completed", "light", (1400, 960), status="Completed graph links to its result")
+    result.click()
+    expect(page.get_by_role("combobox", name="Template name")).to_be_visible(timeout=18000)
+    assert urlsplit(page.url).path == f"/knowledge/{env['dataset']}/compilation"
+    view._navigate(page, route)
+    page.get_by_role("button", name="Generate", exact=True).click()
+    page.get_by_role("button", name="Delete generated result", exact=True).click()
+    with page.expect_response(lambda r: r.request.method == "DELETE" and urlsplit(r.url).path.endswith("/index")) as cleared:
+        page.get_by_role("alertdialog").get_by_role("button", name="Delete", exact=True).click()
+    assert parse_qs(urlsplit(cleared.value.url).query)["type"] == ["graph"] and cleared.value.json()["code"] == 0
+    assert not parts(env) and index_request(env, "GET", "graph") == {}
+    expect(page.get_by_role("link", name="View result", exact=True)).to_have_count(0)
+
+
 def _desktop(page: Page, env: Data, view: WebAcceptance, errors: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
     view._navigate(page, f"/knowledge/{env['dataset']}/compilation")
     page.get_by_role("radio", name="Structures", exact=True).click()
@@ -181,6 +217,8 @@ def test_manage_dataset_structures(structures: Data, monkeypatch: pytest.MonkeyP
     assert env["storage_adapter"].get(env["dataset"], "doc.txt") == SOURCE
     with Session(env["engine"]) as db:
         db.get_one(Document, env["doc"]).location = "doc.txt"
+        # The documents page offers generation only once something has been parsed.
+        db.get_one(Knowledgebase, env["dataset"]).chunk_num = 1
         db.commit()
     client = ProductAPI(env["base"], env["jwt"], env["dataset"])
     report = Evidence(Path(env["record_path"]).parent / "dataset-structure", mode="full")
@@ -198,6 +236,7 @@ def test_manage_dataset_structures(structures: Data, monkeypatch: pytest.MonkeyP
                     page = context.new_page()
                     view._observe(page, errors, [])
                     if theme == "light":
+                        _documents(page, env, view)
                         _desktop(page, env, view, errors, monkeypatch)
                     else:
                         _mobile(page, env, view)

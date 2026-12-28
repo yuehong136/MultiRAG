@@ -759,8 +759,8 @@ async def delete_knowledge_graph(
         return get_error_data_result(retmsg="Internal server error")
 
 
-# Compatibility: retains graphrag_task_id; Web uses POST /datasets/{dataset_id}/index?type=graph.
-@router.post("/datasets/{dataset_id}/run_graphrag", summary="运行GraphRAG任务", deprecated=True)
+# Compatibility: retains the graphrag_task_id key, but builds a structure graph like POST /datasets/{dataset_id}/index?type=graph.
+@router.post("/datasets/{dataset_id}/run_graphrag", summary="生成知识图谱", deprecated=True)
 async def run_graphrag(
     dataset_id: str,
     tenant_id: str = Depends(async_current_tenant_id),
@@ -775,7 +775,7 @@ async def run_graphrag(
 
 
 # Compatibility trace; Web uses GET /datasets/{dataset_id}/index?type=graph.
-@router.get("/datasets/{dataset_id}/trace_graphrag", summary="追踪GraphRAG任务状态", deprecated=True)
+@router.get("/datasets/{dataset_id}/trace_graphrag", summary="追踪知识图谱任务状态", deprecated=True)
 async def trace_graphrag(
     dataset_id: str,
     db: AsyncSession = Depends(get_async_db),

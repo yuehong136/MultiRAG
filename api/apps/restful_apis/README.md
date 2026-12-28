@@ -146,15 +146,18 @@ HTML、SVG 作为附件下载；其他允许的类型按文件类型返回。
 
 `POST/GET/DELETE /datasets/{id}/index?type=graph|raptor|mindmap` 分别执行、查询和删除索引任务。
 查询参数 `type` 对上述三种合法类型忽略大小写；空值、其他类型、`GraphRAG` 和含空白的值仍拒绝。
-UI 标签 `GraphRAG` 由前端映射为请求 `graph`；入队/trace 的真实任务类型为 `graphrag`，
-知识库保存到 `graphrag_task_id`，摄取日志类型为 `GraphRAG`。RAPTOR 对应请求/任务 `raptor`、日志 `RAPTOR`。
-DELETE 发送取消信号、删除任务行、解绑任务 ID/完成时间，并仅删除该数据集的 Graph `graph/subgraph/entity/relation` 或 RAPTOR `raptor` 产物；
-普通文档和摄取日志保留，mindmap 当前不删除产物。前端删除统一使用 `/index?type=`。
+`graph` 和 `mindmap` 建立结构图谱任务 `structure_graph`、`structure_mindmap`，由各文档的编译结果合并而成，
+绑定保存在 `structure_graph_task_id`、`structure_mindmap_task_id`，摄取日志类型为 `StructureGraph`、`StructureMindmap`。
+启动和删除需要知识库的所有者或管理员；没有用对应模板编译过的文档时返回业务错误。
+结果通过 `GET /datasets/{id}/artifacts/structure?kind=graph|mindmap` 读取。RAPTOR 对应请求/任务 `raptor`、日志 `RAPTOR`。
+DELETE 发送取消信号、删除任务行、解绑任务 ID/完成时间，并只删除该数据集对应类型的产物，普通文档、文档各自的编译结果和摄取日志保留。
+删除 `graph` 时一并清理旧 GraphRAG 留下的任务、绑定和图数据，见 [GraphRAG 退役](../../../docs/ragflow-porting/graphrag-retirement.md)。
+`wipe=false` 只请求暂停。前端删除统一使用 `/index?type=`。
 删除操作另有三个明确的路径别名：`/graph`、`/raptor`、`/mindmap`。
 不注册任意 `{index_type}` 路径，避免跨 router 抢占 `/documents` 的 DELETE。
 
 旧 `run_graphrag` / `run_raptor` 复用 `run_index`，只将 `task_id` 映射回
-`graphrag_task_id` / `raptor_task_id`；旧 trace 接口复用 `trace_index`。
+`graphrag_task_id` / `raptor_task_id`，前者建立的也是结构图谱任务；旧 trace 接口复用 `trace_index`。
 旧 RAPTOR trace 在任务 ID 已设置、任务行已丢失时仍返回历史错误，新 trace 返回空对象。
 上述索引旧接口保留 deprecated 标记。元数据配置统一使用 `/metadata/config`；
 旧 `/auto_metadata` 路由与 `fields` 信封已移除，详见[模板配置合同](../../../docs/references/metadata-configuration.md)。

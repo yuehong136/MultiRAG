@@ -13,7 +13,7 @@ from common import settings
 from core.graphrag.general import index
 from tests.support.dataset_management_http import management_api as management_api
 from tests.support.dataset_management_http import request_api
-from tests.support.graphrag_acceptance import DocumentExtractor, Model, api, observe, worker
+from tests.support.graphrag_acceptance import DocumentExtractor, Model, observe, queue_graphrag, worker
 from tests.support.graphrag_acceptance import graphrag_api as graphrag_api
 
 
@@ -47,7 +47,7 @@ async def test_saved_batch_budget_reaches_worker_and_resume_avoids_source_io(gra
         monkeypatch.setattr(index, name, RecordingExtractor)
     reads = Mock(wraps=settings.docStoreConn.graph_source_rows)
     monkeypatch.setattr(settings.docStoreConn, "graph_source_rows", reads)
-    task_id = api(env, "POST")["data"]["task_id"]
+    task_id = queue_graphrag(env)
     await worker(env, task_id, Model())
     assert len(captured) == 1 and len(captured[0]) == expected_batches and "".join(captured[0]) == "".join(source)
     if method == "ner":
@@ -60,7 +60,7 @@ async def test_saved_batch_budget_reaches_worker_and_resume_avoids_source_io(gra
     assert next(row for row in first["task_rows"] if row["id"] == task_id)["progress"] == 1
     # The second real queued invocation reuses the committed graph and performs
     # neither a source read nor extraction, even with zero new chunk batches.
-    resumed_id = api(env, "POST")["data"]["task_id"]
+    resumed_id = queue_graphrag(env)
     await worker(env, resumed_id, Model())
     assert reads.call_count == 1 and len(captured) == 1
     resumed = observe(env, "resumed without source read")
@@ -103,7 +103,7 @@ async def test_large_ner_source_snapshot_is_complete_without_generic_chunk_pagin
             return await super().__call__(doc, chunks, callback, **kwargs)
 
     monkeypatch.setattr(index, "NerKGExt", LargeSourceExtractor)
-    task_id = api(env, "POST")["data"]["task_id"]
+    task_id = queue_graphrag(env)
     await worker(env, task_id, Model())
     assert seen == [f"source-{page}" for page in range(count)]
     graphs = env["reader"].query(env["collection"], filter='knowledge_graph_kwd == "graph"', output_fields=["source_id"], consistency_level="Strong")

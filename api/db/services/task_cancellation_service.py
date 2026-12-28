@@ -9,7 +9,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import Document, Knowledgebase, Task, UserCanvas, UserTenant
-from common.constants import TaskStatus
+from common.constants import STRUCTURE_TASKS, TaskStatus
 from core.utils.task_runtime import (
     DELETE_CANCEL_SCRIPT,
     TASK_CANCEL_MARKER,
@@ -101,13 +101,7 @@ async def cancel_task(db: AsyncSession, task_id: str, principal_id: str) -> None
                 kb = await db.scalar(
                     select(Knowledgebase).where(
                         Knowledgebase.status == "1",
-                        or_(
-                            Knowledgebase.graphrag_task_id == task_id,
-                            Knowledgebase.raptor_task_id == task_id,
-                            Knowledgebase.mindmap_task_id == task_id,
-                            Knowledgebase.artifact_task_id == task_id,
-                            Knowledgebase.skill_task_id == task_id,
-                        ),
+                        or_(*(getattr(Knowledgebase, f"{name}_task_id") == task_id for name in ("graphrag", "raptor", "mindmap", "artifact", "skill", *STRUCTURE_TASKS))),
                     )
                 )
             else:

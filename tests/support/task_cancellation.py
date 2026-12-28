@@ -16,7 +16,7 @@ import uvicorn  # noqa: F401 -- load the runner before legacy component nest_asy
 from sqlalchemy.orm import Session
 
 from agent.component.variable_assigner import VariableAssigner
-from api.db.db_models import API4Conversation, Document, File, File2Document, Knowledgebase, Task, UserCanvas, UserCanvasVersion
+from api.db.db_models import API4Conversation, CompilationRow, CompilationTemplateGroup, Document, File, File2Document, Knowledgebase, Task, UserCanvas, UserCanvasVersion
 from api.db.services.task_service import queue_tasks
 from common import settings
 from common.constants import TaskStatus
@@ -50,6 +50,8 @@ def cancel_api(release_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> 
     finally:
         with Session(env["engine"]) as db:
             db.execute(sa.delete(Task).where(sa.or_(Task.id.in_(env["task_ids"]), Task.doc_id == doc_id)))
+            db.execute(sa.delete(CompilationRow).where(CompilationRow.kb_id == kb_id))
+            db.execute(sa.delete(CompilationTemplateGroup).where(CompilationTemplateGroup.tenant_id == owner))
             db.execute(sa.delete(Document).where(Document.id == doc_id))
             db.execute(sa.delete(File2Document).where(File2Document.document_id == doc_id))
             db.execute(sa.delete(File).where(File.id == file_id))

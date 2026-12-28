@@ -9,11 +9,14 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.apps import kb_app
 from api.apps.services import dataset_api_service
 from api.db.db_models import Knowledgebase
+from api.db.services import dataset_structure_service
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.task_service import TaskService
 from common import settings
+from common.constants import PipelineTaskType
 
 # ---------------------------------------------------------------------------
 # 服务层：索引类型分派
@@ -21,17 +24,15 @@ from common import settings
 
 
 @pytest.fixture
-def kb_access(monkeypatch, fake_kb):
-    kb = fake_kb(mindmap_task_id=None)
-    monkeypatch.setattr(dataset_api_service, "writer_active", lambda *args: False)
+def kb_access(monkeypatch):
+    kb = Knowledgebase(id="kb1", name="ds", tenant_id="t1", parser_config={})
     monkeypatch.setattr(dataset_api_service, "GraphRAGControlLease", lambda *args: nullcontext())
     monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda cls, s, kb_id, tid: True))
     monkeypatch.setattr(KnowledgebaseService, "get_by_id", classmethod(lambda cls, s, kb_id: kb))
     return kb
 
 
-@pytest.mark.parametrize("index_type", ["graph", "raptor", "mindmap"])
-def test_run_index_queues_task_type_and_persists_matching_column(db, kb_access, monkeypatch, index_type):
+def test_run_index_queues_task_type_and_persists_matching_column(db, kb_access, monkeypatch):
     queued: dict[str, object] = {}
     saved: dict[str, object] = {}
 
@@ -43,11 +44,20 @@ def test_run_index_queues_task_type_and_persists_matching_column(db, kb_access, 
     monkeypatch.setattr(dataset_api_service, "queue_raptor_o_graphrag_tasks", lambda s, **kw: queued.update(kw) or "task-new")
     monkeypatch.setattr(KnowledgebaseService, "update_by_id", classmethod(lambda cls, s, kb_id, payload: saved.update(payload) or True))
 
-    success, result = dataset_api_service.run_index(db, "tenant-unit", "kb1", index_type)
+    success, result = dataset_api_service.run_index(db, "tenant-unit", "kb1", "raptor")
 
     assert (success, result) == (True, {"task_id": "task-new"})
-    assert queued["ty"] == {"graph": "graphrag", "raptor": "raptor", "mindmap": "mindmap"}[index_type]
-    assert saved == {f"{'graphrag' if index_type == 'graph' else index_type}_task_id": "task-new"}
+    assert queued["ty"] == "raptor"
+    assert saved == {"raptor_task_id": "task-new"}
+
+
+@pytest.mark.parametrize(("index_type", "job"), [("graph", "structure_graph"), ("mindmap", "structure_mindmap")])
+def test_graph_and_mindmap_build_dataset_structures(db: Any, kb_access: Any, monkeypatch: pytest.MonkeyPatch, index_type: str, job: str) -> None:
+    calls: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(dataset_structure_service, "queue_structure", lambda s, kb, user, kind: calls.append((kb, user, kind)) or (True, {"task_id": "t1"}))
+    monkeypatch.setattr(dataset_api_service, "queue_raptor_o_graphrag_tasks", lambda *args, **kw: pytest.fail("queued a retired task type"))
+    assert dataset_api_service.run_index(db, "tenant-unit", "kb1", index_type) == (True, {"task_id": "t1"})
+    assert calls == [(kb_access, "tenant-unit", job)]
 
 
 def test_run_index_rejects_unknown_type(db):
@@ -70,17 +80,26 @@ def test_run_index_refuses_while_previous_task_runs(db, monkeypatch, fake_kb):
 
 async def test_trace_index_reads_the_column_for_its_type(async_db, monkeypatch, fake_kb):
     monkeypatch.setattr(KnowledgebaseService, "accessible_async", AsyncMock(return_value=True))
-    kb = fake_kb(graphrag_task_id="g1", raptor_task_id=None)
+    kb = fake_kb(graphrag_task_id="old-graph", structure_graph_task_id="g1", mindmap_task_id="old-map", structure_mindmap_task_id="m1", raptor_task_id=None)
 
     async def get(model, key):
         return kb if model is Knowledgebase else types.SimpleNamespace(to_dict=lambda: {"id": key, "progress": 1})
 
     monkeypatch.setattr(async_db, "get", get)
     assert await dataset_api_service.trace_index(async_db, "tenant-unit", "kb1", "graph") == (True, {"id": "g1", "progress": 1})
+    assert await dataset_api_service.trace_index(async_db, "tenant-unit", "kb1", "mindmap") == (True, {"id": "m1", "progress": 1})
     assert await dataset_api_service.trace_index(async_db, "tenant-unit", "kb1", "raptor") == (True, {})
 
 
-def test_delete_index_cancels_task_and_wipes_only_graph_artifacts(db: Any, kb_access: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def cleared(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Record structure clears; this service owns only what GraphRAG left behind."""
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(dataset_structure_service, "clear_structure", lambda s, kb, user, job, **kw: calls.append({"job": job, **kw}) or (True, {}))
+    return calls
+
+
+def test_delete_index_clears_structure_then_legacy_graph_artifacts(db: Any, kb_access: Any, cleared: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
     cancelled: list[str] = []
     deleted: list[dict] = []
     statements: list[Any] = []
@@ -92,25 +111,75 @@ def test_delete_index_cancels_task_and_wipes_only_graph_artifacts(db: Any, kb_ac
     monkeypatch.setattr(dataset_api_service, "graph_rows", lambda *args: [{"pk": "old"}])
     monkeypatch.setattr(dataset_api_service, "delete_rows", lambda *args: deleted.append({"knowledge_graph_kwd": dataset_api_service.GRAPH_KINDS}))
     monkeypatch.setattr(dataset_api_service, "clear_phase_markers", lambda *args: None)
-    monkeypatch.setattr(settings, "docStoreConn", types.SimpleNamespace(delete=lambda cond, idx, kb_id: deleted.append(cond)))
+    monkeypatch.setattr(settings, "docStoreConn", types.SimpleNamespace(db_type=lambda: "milvus"))
     monkeypatch.setattr(db, "execute", lambda statement: statements.append(statement) or types.SimpleNamespace(rowcount=1))
     monkeypatch.setattr(db, "commit", lambda: None)
 
     success, result = dataset_api_service.delete_index(db, "tenant-unit", "kb1", "graph")
 
     assert (success, result) == (True, {})
+    assert cleared == [{"job": "structure_graph", "wipe": True, "expected_task_id": None}]
     assert cancelled == ["g1-cancel"]
     assert deleted == [{"knowledge_graph_kwd": ["graph", "subgraph", "entity", "relation", "community_report"]}]
     saved = statements[-1].compile().params
     assert saved["graphrag_task_id"] == "" and saved["graphrag_task_finish_at"] is None
 
 
-def test_delete_index_leaves_doc_store_untouched_for_mindmap(db, kb_access, monkeypatch):
-    kb_access.mindmap_task_id = None
-    monkeypatch.setattr(settings, "docStoreConn", types.SimpleNamespace())  # 任何 delete 调用都会 AttributeError
-    monkeypatch.setattr(KnowledgebaseService, "update_by_id", classmethod(lambda cls, s, kb_id, payload: True))
+def test_delete_index_leaves_legacy_graph_untouched_for_mindmap(db: Any, kb_access: Any, cleared: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+    kb_access.graphrag_task_id = "g1"
+    monkeypatch.setattr(settings, "docStoreConn", types.SimpleNamespace())  # 任何存储调用都会 AttributeError
+    monkeypatch.setattr(dataset_api_service.REDIS_CONN, "set", lambda *args: pytest.fail("mind map clear cancelled a graph task"))
 
     assert dataset_api_service.delete_index(db, "tenant-unit", "kb1", "mindmap") == (True, {})
+    assert cleared == [{"job": "structure_mindmap", "wipe": True, "expected_task_id": None}]
+
+
+def test_refused_structure_clear_keeps_the_legacy_graph(db: Any, kb_access: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    kb_access.graphrag_task_id = "g1"
+    monkeypatch.setattr(dataset_structure_service, "clear_structure", lambda *args, **kw: (False, "no authorization"))
+    monkeypatch.setattr(dataset_api_service.REDIS_CONN, "set", lambda *args: pytest.fail("cancelled without permission"))
+    monkeypatch.setattr(dataset_api_service, "graph_rows", lambda *args: pytest.fail("wiped without permission"))
+    assert dataset_api_service.delete_index(db, "tenant-unit", "kb1", "graph") == (False, "no authorization")
+
+
+def test_legacy_graph_clear_skips_stores_graphrag_never_wrote(db: Any, kb_access: Any, cleared: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "docStoreConn", types.SimpleNamespace(db_type=lambda: "elasticsearch"))
+    monkeypatch.setattr(dataset_api_service, "graph_rows", lambda *args: pytest.fail("GraphRAG has no data outside Milvus"))
+    monkeypatch.setattr(db, "execute", lambda statement: types.SimpleNamespace(rowcount=1))
+    monkeypatch.setattr(db, "commit", lambda: None)
+    assert dataset_api_service.delete_index(db, "tenant-unit", "kb1", "graph") == (True, {})
+
+
+# ---------------------------------------------------------------------------
+# 旧 /kb 路由
+# ---------------------------------------------------------------------------
+
+
+def test_legacy_mindmap_routes_use_the_structure_task(db: Any, monkeypatch: pytest.MonkeyPatch, fake_kb: Any) -> None:
+    user = types.SimpleNamespace(id="tenant-unit")
+    monkeypatch.setattr(dataset_api_service, "run_index", lambda s, tenant, kb_id, kind: (True, {"task_id": f"{tenant}:{kb_id}:{kind}"}))
+    started = kb_app.run_mindmap(kb_app.RunMindmapRequest(kb_id="kb1"), db, user)
+    assert b'"mindmap_task_id":"tenant-unit:kb1:mindmap"' in started.body
+
+    kb = fake_kb(mindmap_task_id="old-map", structure_mindmap_task_id="m1")
+    monkeypatch.setattr(KnowledgebaseService, "get_by_id", classmethod(lambda cls, s, kb_id: kb))
+    monkeypatch.setattr(TaskService, "get_by_id", classmethod(lambda cls, s, task: types.SimpleNamespace(to_dict=lambda: {"id": task})))
+    monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda cls, s, kb_id, tenant: tenant == "tenant-unit"))
+    assert b'"id":"m1"' in kb_app.trace_mindmap("kb1", db, user).body
+    denied = kb_app.trace_mindmap("kb1", db, types.SimpleNamespace(id="stranger")).body
+    assert b"no authorization" in denied and b"m1" not in denied
+
+
+@pytest.mark.parametrize(("kind", "index_type"), [(PipelineTaskType.GRAPH_RAG, "graph"), (PipelineTaskType.RAPTOR, "raptor"), (PipelineTaskType.MINDMAP, "mindmap")])
+def test_legacy_unbind_goes_through_the_authorized_delete(db: Any, monkeypatch: pytest.MonkeyPatch, fake_kb: Any, kind: PipelineTaskType, index_type: str) -> None:
+    from api.db.db_models import User
+
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(KnowledgebaseService, "get_by_id", classmethod(lambda cls, s, kb_id: fake_kb()))
+    monkeypatch.setattr(dataset_api_service, "delete_index", lambda s, *args: calls.append(args) or (False, "no authorization"))
+    response = kb_app.delete_kb_task("kb1", kind.value, db, User(id="stranger"))
+    assert b"no authorization" in response.body
+    assert calls == [("stranger", "kb1", index_type)]
 
 
 # ---------------------------------------------------------------------------
@@ -300,7 +369,7 @@ def test_index_routes_normalize_legal_type_queries(client: TestClient, monkeypat
 
     async def trace(db: Any, tenant_id: str, dataset_id: str, type_name: str) -> tuple[bool, Any]:
         seen.append(f"trace:{type_name}")
-        return True, {"id": "t1", "task_type": "graphrag" if type_name == "graph" else type_name}
+        return True, {"id": "t1", "task_type": f"task-{type_name}"}
 
     async def delete(tenant_id: str, dataset_id: str, type_name: str, *, wipe: bool = True) -> tuple[bool, Any]:
         seen.append(f"delete:{type_name}")
@@ -313,7 +382,7 @@ def test_index_routes_normalize_legal_type_queries(client: TestClient, monkeypat
     assert client.post(path).json() == {"code": 0, "data": {"task_id": "t1"}}
     body = client.get(path).json()
     assert body["code"] == 0 and body["data"]["id"] == "t1"
-    assert body["data"]["task_type"] == ("graphrag" if index_type.lower() == "graph" else index_type.lower())
+    assert body["data"]["task_type"] == f"task-{index_type.lower()}"
     assert client.delete(path).json() == {"code": 0, "data": {}}
     assert seen == [f"{operation}:{index_type.lower()}" for operation in ["run", "trace", "delete"]]
 
@@ -413,17 +482,25 @@ def test_delete_routes_forward_wipe_flag(client: TestClient, monkeypatch: pytest
 
 
 def test_pause_preserves_task_trace_and_artifacts(db: Any, kb_access: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    kb_access.graphrag_task_id = "active"
+    kb_access.raptor_task_id = "active"
     monkeypatch.setattr(dataset_api_service.REDIS_CONN, "set", lambda *args: True)
     monkeypatch.setattr(TaskService, "delete_by_id", classmethod(lambda *args: pytest.fail("pause deleted task")))
     monkeypatch.setattr(TaskService, "update_by_id", classmethod(lambda *args: 1))
     monkeypatch.setattr(KnowledgebaseService, "update_by_id", classmethod(lambda *args: pytest.fail("pause unbound task")))
+    monkeypatch.setattr(settings, "docStoreConn", types.SimpleNamespace())  # 任何存储调用都会 AttributeError
+    assert dataset_api_service.delete_index(db, "tenant-unit", "kb1", "raptor", wipe=False) == (True, {})
+    assert kb_access.raptor_task_id == "active"
+
+
+def test_graph_pause_targets_the_structure_task_only(db: Any, kb_access: Any, cleared: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
+    kb_access.graphrag_task_id = "old-graph"
+    monkeypatch.setattr(dataset_api_service.REDIS_CONN, "set", lambda *args: pytest.fail("pause touched the legacy task"))
     monkeypatch.setattr(dataset_api_service, "graph_rows", lambda *args: pytest.fail("pause touched graph"))
-    assert dataset_api_service.delete_index(db, "tenant-unit", "kb1", "graph", wipe=False) == (True, {})
-    assert kb_access.graphrag_task_id == "active"
+    assert dataset_api_service.delete_index(db, "tenant-unit", "kb1", "graph", wipe=False, expected_task_id="t1") == (True, {})
+    assert cleared == [{"job": "structure_graph", "wipe": False, "expected_task_id": "t1"}]
 
 
-def test_failed_cancel_does_not_wipe_or_unbind(db: Any, kb_access: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_failed_cancel_does_not_wipe_or_unbind(db: Any, kb_access: Any, cleared: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
     kb_access.graphrag_task_id = "active"
     monkeypatch.setattr(dataset_api_service.REDIS_CONN, "set", lambda *args: False)
     monkeypatch.setattr(dataset_api_service, "graph_rows", lambda *args: pytest.fail("failed cancel wiped graph"))
@@ -432,18 +509,10 @@ def test_failed_cancel_does_not_wipe_or_unbind(db: Any, kb_access: Any, monkeypa
     assert not success and kb_access.graphrag_task_id == "active"
 
 
-def test_restart_rejects_writer_even_when_trace_is_terminal(db: Any, kb_access: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    kb_access.graphrag_task_id = "active"
-    monkeypatch.setattr(dataset_api_service, "writer_active", lambda *args: True)
-    monkeypatch.setattr(TaskService, "get_by_id", classmethod(lambda *args: types.SimpleNamespace(progress=-1)))
-    success, message = dataset_api_service.run_index(db, "tenant-unit", "kb1", "graph")
-    assert not success and "writer is still active" in message
-
-
 def test_pause_with_stale_trace_id_does_not_cancel_new_binding(db: Any, kb_access: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    kb_access.graphrag_task_id = "new-task"
+    kb_access.raptor_task_id = "new-task"
     monkeypatch.setattr(dataset_api_service.REDIS_CONN, "set", lambda *args: pytest.fail("stale trace cancelled new task"))
-    success, message = dataset_api_service.delete_index(db, "tenant-unit", "kb1", "graph", wipe=False, expected_task_id="old-task")
+    success, message = dataset_api_service.delete_index(db, "tenant-unit", "kb1", "raptor", wipe=False, expected_task_id="old-task")
     assert not success and "binding changed" in message
 
 

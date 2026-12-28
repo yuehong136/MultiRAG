@@ -12,7 +12,7 @@ from core.graphrag.general import index
 from core.graphrag.phase_markers import PHASE_COMMUNITY, PHASE_RESOLUTION
 from tests.support.dataset_management_http import management_api as management_api
 from tests.support.dataset_management_http import request_api
-from tests.support.graphrag_acceptance import DocumentExtractor, Model, api, observe, worker
+from tests.support.graphrag_acceptance import DocumentExtractor, Model, observe, queue_graphrag, worker
 from tests.support.graphrag_acceptance import graphrag_api as graphrag_api
 
 
@@ -46,7 +46,7 @@ async def test_postpublication_failure_retries_without_duplicate_merge(graphrag_
         return result
 
     monkeypatch.setattr(index, stage, interrupted)
-    task = api(env, "POST")["data"]["task_id"]
+    task = queue_graphrag(env)
     await worker(env, task, Model())
     completed = observe(env, "retried postpublication interruption " + stage)
     assert calls == (1 if stage in {"generate_subgraph", "merge_subgraph"} else 2)
@@ -58,7 +58,7 @@ async def test_postpublication_failure_retries_without_duplicate_merge(graphrag_
     assert len(graph.nodes()) == 2 and sorted(edge["weight"] for _, _, edge in graph.edges(data=True)) == [2]
     # A new real API queue invocation sees committed phase markers and graph.
     monkeypatch.setattr(index, stage, original)
-    await worker(env, api(env, "POST")["data"]["task_id"], Model())
+    await worker(env, queue_graphrag(env), Model())
     resumed = observe(env, "resumed after retry " + stage)
     assert resumed["rows"] == completed["rows"] and DocumentExtractor.calls == [env["documents"][0]]
 
@@ -74,7 +74,7 @@ async def test_exhausted_community_storage_failure_leaves_phase_retryable(graphr
         return original(chunks, *args)
 
     monkeypatch.setattr(settings.docStoreConn, "insert", fail_report)
-    task = api(env, "POST")["data"]["task_id"]
+    task = queue_graphrag(env)
     initial_model = Model()
     with pytest.raises(RuntimeError, match="controlled native"):
         await worker(env, task, initial_model)
@@ -87,7 +87,7 @@ async def test_exhausted_community_storage_failure_leaves_phase_retryable(graphr
     assert initial_model.community == 1
     monkeypatch.setattr(settings.docStoreConn, "insert", original)
     model = Model()
-    await worker(env, api(env, "POST")["data"]["task_id"], model)
+    await worker(env, queue_graphrag(env), model)
     recovered = observe(env, "community storage recovered with checked graph resume")
     assert all(recovered["markers"].values()) and not recovered["writer_active"]
     # The model report succeeded before storage failed. A new queued task must
@@ -122,7 +122,7 @@ async def test_phase_timeout_drains_real_write_then_reuses_checkpoint(graphrag_a
         return original(chunks, *args)
 
     monkeypatch.setattr(settings.docStoreConn, "insert", slow_checkpoint)
-    task = api(env, "POST")["data"]["task_id"]
+    task = queue_graphrag(env)
     running = asyncio.create_task(worker(env, task, Model()))
     try:
         assert await asyncio.to_thread(started.wait, 10)
@@ -148,7 +148,7 @@ async def test_real_writer_timeout_and_cancel_leave_owner_lease_untouched(graphr
     from core.graphrag.persistence import GraphRAGLease, current_task
 
     env = graphrag_api
-    task = api(env, "POST")["data"]["task_id"]
+    task = queue_graphrag(env)
     before = observe(env, "before writer contention")
     async with GraphRAGLease(env["tenant"], env["kb"]) as owner:
         with pytest.raises(TimeoutError):
