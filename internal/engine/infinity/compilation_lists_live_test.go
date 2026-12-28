@@ -162,6 +162,38 @@ func TestCompilationListsInfinityScratch(t *testing.T) {
 		if listing["must_not"] == nil {
 			t.Fatal("mutated caller's filter")
 		}
+		graph := map[string]any{"id": "aggregate", "kb_id": "new", "doc_id": "doc", "compile_kwd": "list", "scope_kwd": "dataset", "q_8_vec": vector, "source_doc_ids": []string{"A"}}
+		if _, err := engine.InsertChunks(ctx, []map[string]any{graph}, base, "new"); err != nil {
+			t.Fatal(err)
+		}
+		for _, datasets := range [][]string{{"old", "new"}, {"new", "old"}} {
+			lookup(datasets, map[string]any{"scope_kwd": []string{"dataset"}, "source_doc_ids": "A"}, "aggregate")
+			lookup(datasets, map[string]any{"scope_kwd": "doc", "source_doc_ids": "AA"}, "newaa", "oldaa")
+			lookup(datasets, map[string]any{"scope_kwd": "doc", "doc_id": "other"})
+			lookup(datasets, listing, "new", "newaa", "old", "oldaa")
+			selected := []string{"id", "scope_kwd"}
+			r, err := reader.Search(ctx, &types.SearchRequest{IndexNames: []string{base}, KbIDs: datasets, Filter: map[string]any{"id": []string{"old", "new", "aggregate"}}, SelectFields: selected, Limit: 10, IncludeUnavailable: true})
+			if err != nil || r.Total != 3 || len(r.Chunks) != 3 || selected[1] != "scope_kwd" {
+				t.Fatalf("scope projection: %#v %v", r, err)
+			}
+			for _, item := range r.Chunks {
+				want := "doc"
+				if item["id"] == "aggregate" {
+					want = "dataset"
+				}
+				if item["scope_kwd"] != want {
+					t.Fatalf("lost scope: %#v", item)
+				}
+			}
+		}
+		if count, err := engine.DeleteChunks(ctx, map[string]any{"scope_kwd": "dataset", "id": "aggregate"}, base, "new"); err != nil || count != 1 {
+			t.Fatalf("remove aggregate: %d %v", count, err)
+		}
+		graph["id"], graph["kb_id"] = "old", "old"
+		if _, err := engine.InsertChunks(ctx, []map[string]any{graph}, base, "old"); err == nil || !strings.Contains(err.Error(), "scope_kwd") {
+			t.Fatalf("ambiguous write: %v", err)
+		}
+		lookup([]string{"old"}, map[string]any{"scope_kwd": "doc", "id": "old"}, "old")
 		scope := map[string]any{"compile_kwd": "dataset_nav", "type_kwd": []string{"nav_cluster"}, "parent_kwd": "root"}
 		lookup([]string{"new"}, scope, "cluster")
 		lookup([]string{"new"}, map[string]any{"compile_kwd": []string{"dataset_nav"}, "type_kwd": "nav_doc", "parent_kwd": []string{"O'Reilly"}}, "child")

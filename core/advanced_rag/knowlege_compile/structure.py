@@ -635,6 +635,7 @@ def _structure_row(
     doc = {
         "content_with_weight": content_with_weight,
         "compile_kwd": compile_kwd,
+        "scope_kwd": "doc",
         "knowledge_graph_kwd": kind,
         "doc_id": doc_id_str,
         "source_chunk_ids": list(chunk_ids or []),

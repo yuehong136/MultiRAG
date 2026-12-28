@@ -222,12 +222,10 @@ class InfinityConnectionBase(DocStoreConnection):
             return lst
         return sep.join(lst)
 
-    def equivalent_condition_to_str(self, condition: dict[Any, Any], table_instance: Any = None, *, read_legacy_chunks: bool = False) -> str | None:
+    def equivalent_condition_to_str(self, condition: dict[Any, Any], table_instance: Any = None, *, read_legacy_chunks: bool = False, columns: dict[str, tuple[str, Any]] | None = None) -> str | None:
         assert "_id" not in condition
-        columns = {}
-        if table_instance:
-            for n, ty, de, _ in table_instance.show_columns().rows():
-                columns[n] = (ty, de)
+        if columns is None:
+            columns = {n: (ty, de) for n, ty, de, _ in table_instance.show_columns().rows()} if table_instance else {}
 
         def exists(cln: str) -> str:
             nonlocal columns
@@ -246,7 +244,7 @@ class InfinityConnectionBase(DocStoreConnection):
             if k in COMPILATION_LIST_FIELDS:
                 cond.append(_compilation_filter(k, v, columns.get(k, ("", None))[0]))
                 continue
-            if k in {"compile_kwd", "type_kwd", "parent_kwd"}:
+            if k in {"compile_kwd", "type_kwd", "parent_kwd", "scope_kwd"}:
                 # Navigation names are identities. A token match on "root"
                 # must not select children of "root-1" during a move.
                 exact = []
