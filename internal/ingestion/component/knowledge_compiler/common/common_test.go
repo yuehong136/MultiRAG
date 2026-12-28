@@ -3,6 +3,7 @@ package common
 import (
 	"context"
 	"errors"
+	"math"
 	"reflect"
 	"strings"
 	"sync"
@@ -313,5 +314,31 @@ func TestCompiledGroupAndVariantParameters(t *testing.T) {
 		if _, err := ParseParam(map[string]any{"compilation_template_group_ids": v}); err == nil {
 			t.Fatalf("accepted invalid template groups: %#v", v)
 		}
+	}
+}
+
+type vectorReply [][]float32
+
+func (v vectorReply) Dimensions() int                                       { return 0 }
+func (v vectorReply) Encode(context.Context, []string) ([][]float32, error) { return v, nil }
+
+func TestMalformedAndCancelledResponses(t *testing.T) {
+	for _, v := range []vectorReply{nil, {{1}, nil}, {{1}, {2, 3}}, {{1}, {float32(math.Inf(1))}}, {{1}, {float32(math.NaN())}}} {
+		if out, err := Encode(t.Context(), v, []string{"a", "b"}); err == nil || out != nil {
+			t.Fatal("accepted invalid batch", v)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	chat := testChat(func(context.Context, ChatRequest) (*ChatResponse, error) {
+		cancel()
+		return &ChatResponse{Content: "late"}, nil
+	})
+	if out, err := Generate(ctx, chat, ChatRequest{}); out != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal("accepted late response", out, err)
+	}
+	sink := NewProductSink(ctx, CapacityGuardrails{}, nil)
+	if err := sink.Add(Product{ID: "late"}); !errors.Is(err, context.Canceled) || sink.TotalItems() != 0 {
+		t.Fatal("accepted cancelled output", err)
 	}
 }

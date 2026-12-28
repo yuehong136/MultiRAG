@@ -37,8 +37,7 @@ const GapCutHold = 1.0
 
 // PCATargetDim is the upper bound for the PCA dimensionality reduction that
 // precedes Ward AHC / GMM. It replaces Python's UMAP pre-step (raptor.py runs
-// UMAP unconditionally to ≤12 dims). 12 fits "d ≤ 12" stated in PORT_PLAN.md
-// §3.3 and is the empirically safe default for 768-dim text embeddings.
+// UMAP before clustering).
 const PCATargetDim = 12
 
 // GMMSeed pins the kmeans++ initialization so EM trajectories and BIC
@@ -71,8 +70,7 @@ func clusterByMethod(embeddings [][]float64, spec ClusterSpec) ([]int, [][]float
 // reducePCA projects embeddings (n x d) down to at most targetDim dimensions
 // using a thin SVD (gonum SVDThin), keeping the top principal components. It
 // stands in for Python's UMAP pre-step (raptor.py runs UMAP unconditionally
-// before clustering). PCA preserves most clustering structure for text
-// embeddings and is far cheaper; see PORT_PLAN.md §3.3.
+// before clustering).
 func reducePCA(embeddings [][]float64, targetDim int) [][]float64 {
 	n := len(embeddings)
 	if n == 0 {

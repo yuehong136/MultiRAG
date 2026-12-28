@@ -3,6 +3,7 @@ package common
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 
 	"gorm.io/gorm"
@@ -40,6 +41,64 @@ type Embedder interface {
 	Dimensions() int
 }
 
+// Generate rejects an absent reply and cancellation even if the model
+// completed just as its caller gave up.
+func Generate(ctx context.Context, chat ChatInvoker, req ChatRequest) (*ChatResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if chat == nil {
+		return nil, fmt.Errorf("knowledge_compiler: chat model is unavailable")
+	}
+	resp, err := chat.Chat(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		return nil, fmt.Errorf("knowledge_compiler: empty model response")
+	}
+	return resp, nil
+}
+
+// Encode validates the whole batch before a variant associates rows by
+// position. Some providers only expose the dimension after their first call.
+func Encode(ctx context.Context, model Embedder, texts []string) ([][]float32, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if model == nil {
+		return nil, fmt.Errorf("knowledge_compiler: embedder is unavailable")
+	}
+	vectors, err := model.Encode(ctx, texts)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(vectors) != len(texts) {
+		return nil, fmt.Errorf("knowledge_compiler: embedding count mismatch (%d vs %d)", len(vectors), len(texts))
+	}
+	dim := model.Dimensions()
+	for _, v := range vectors {
+		if dim == 0 {
+			dim = len(v)
+		}
+		if len(v) == 0 || len(v) != dim {
+			return nil, fmt.Errorf("knowledge_compiler: invalid embedding dimension %d, expected %d", len(v), dim)
+		}
+		for _, x := range v {
+			if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+				return nil, fmt.Errorf("knowledge_compiler: non-finite embedding")
+			}
+		}
+	}
+	return vectors, nil
+}
+
 // Tokenizer estimates token counts for budget packing.
 type Tokenizer interface {
 	NumTokens(text string) int
@@ -52,7 +111,7 @@ type HistoricalHit struct {
 }
 
 // HistoricalKNN is the read-only ES KNN candidate lookup used by the wiki
-// variant for cross-run dedup. nil in M1; wired in M5/M9.
+// variant for cross-run dedup.
 type HistoricalKNN interface {
 	TopKHistory(ctx context.Context, tenantID, datasetID, variant string, vec []float32, k int, threshold float64) ([]HistoricalHit, error)
 }
@@ -88,7 +147,7 @@ type RedisClient interface {
 
 // Deps bundles the runtime capabilities a variant needs. All fields are
 // interfaces so tests inject stubs; production wiring lives in
-// internal/ingestion/task (see PORT_PLAN.md §4 dependency injection seam).
+// internal/ingestion/task.
 type Deps struct {
 	Chat          ChatInvoker
 	Embed         Embedder
@@ -105,7 +164,7 @@ type DepsResolver func(ctx context.Context, db *gorm.DB, tenantID, llmID, embedd
 
 // DepsResolver / SetDepsResolver / ResolveDeps are the only injection seams the
 // component exposes. The component is DB-independent: it compiles knowledge
-// units into chunk-aligned docs (see conf/infinity_mapping.json) and returns
+// units into chunk-aligned docs (see configs/infinity_mapping.json) and returns
 // them merged into the upstream chunk stream, so it owns the product schema but
 // not the storage engine. Persistence (if any) is the caller's concern.
 

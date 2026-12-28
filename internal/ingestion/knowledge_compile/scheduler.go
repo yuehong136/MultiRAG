@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"maps"
 
-	"multirag/internal/engine/types"
 	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/utility"
 )
@@ -100,7 +100,14 @@ func Stage(tx *gorm.DB, tenant, dataset, doc, attempt string, chunks []map[strin
 	if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "dataset_id"}, {Name: "doc_id"}}, DoUpdates: clause.AssignmentColumns([]string{"attempt", "products"})}).Create(&row).Error; err != nil {
 		return nil, err
 	}
-	return bump(tx, key, e)
+	event, err := bump(tx, key, e)
+	if err != nil {
+		return nil, err
+	}
+	if err := updated(key.bind(tx.Model(&entity.KnowledgeCompileDoc{})).Where("doc_id=?", doc).Update("revision", event.Seq)); err != nil {
+		return nil, err
+	}
+	return event, nil
 }
 
 // Withdraw removes contributions as part of the final document transaction.

@@ -120,7 +120,7 @@ func (d *LLMMergeDecider) Decide(ctx context.Context, existing, incoming common.
 
 	chunkIDs := unionOrdered(metaStrings(existing.Meta, "source_chunk_ids"), metaStrings(incoming.Meta, "source_chunk_ids"))
 	texts := []string{payloadDescription(merged)}
-	vecs, err := d.Embed.Encode(ctx, texts)
+	vecs, err := common.Encode(ctx, d.Embed, texts)
 	if err != nil {
 		return DecisionKeepBoth, common.Product{}, err
 	}
@@ -539,7 +539,7 @@ func (g *GroupedDeduper) RewriteRelations(ctx context.Context, aliases map[strin
 		for i, idx := range changedIdx {
 			texts[i] = payloadDescription(parsePayload(relations[idx].Content))
 		}
-		vecs, err := embed.Encode(ctx, texts)
+		vecs, err := common.Encode(ctx, embed, texts)
 		if err != nil {
 			return err
 		}
