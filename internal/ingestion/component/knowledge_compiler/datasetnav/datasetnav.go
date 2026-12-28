@@ -157,10 +157,9 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	// Pre-compute every cluster id (deterministic from StableRowID) before
 	// resolving parent edges, so a child emitted before its (later-created)
 	// parent still gets the correct ParentID instead of "" (reparenting bug).
-	// Cluster ids are tenant-scoped (as the nav_doc ids already are) so two
-	// tenants whose datasetID falls back to the same docID cannot collide.
+	// Each document contributes its own cluster before dataset-level merging.
 	for _, name := range tree.order {
-		clusterProductID[name] = common.StableRowID("dataset_nav", tenantID, datasetID, "cluster", name)
+		clusterProductID[name] = common.StableRowID("dataset_nav", tenantID, datasetID, docID, "cluster", name)
 	}
 	for _, name := range tree.order {
 		c := tree.clusters[name]
@@ -195,7 +194,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 			// Scope nav_doc ids by tenant and dataset (not just chunk id) so
 			// synthetic/positional chunk ids from different docs/datasets do not
 			// collide and overwrite each other across tenants (M5).
-			ID:       common.StableRowID("dataset_nav", tenantID, datasetID, "doc", d.ChunkID),
+			ID:       common.StableRowID("dataset_nav", tenantID, datasetID, docID, "doc", d.ChunkID),
 			DocID:    docID,
 			TenantID: tenantID,
 			Variant:  common.VariantDatasetnav,

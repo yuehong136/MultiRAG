@@ -183,3 +183,21 @@ func TestMergeWikiPageContent_PreservesShortExistingPage(t *testing.T) {
 		t.Fatalf("merged page dropped incoming content: %q", merged)
 	}
 }
+
+func TestMapBatchLimitsEvidenceToItsOwnChunks(t *testing.T) {
+	response := `{
+        "entities":[{"name":"valid","source_chunk_ids":["forged","c1","c1"]},{"name":"other","source_chunk_id":"c2"}],
+        "concepts":[{"term":"untrusted","source_chunk_id":"other-doc"}],
+        "claims":[{"statement":"approved","source_chunk_id":"c1"},{"statement":"missing"}],
+        "relations":[{"from":"valid","to":"other","source_chunk_id":"forged"}]
+    }`
+	chunks := []common.Chunk{{ID: "c1", Text: "one"}, {ID: "c2", Text: "two"}}
+	p := wikiPipeline{ctx: t.Context(), deps: common.Deps{Chat: reconcileChatStub{resp: response}}, inputs: common.Inputs{Chunks: chunks}, docID: "source"}
+	extract, err := p.mapBatch(chunks[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(extract.Entities) != 1 || extract.Entities[0].Name != "valid" || len(extract.Entities[0].SourceChunkIDs) != 1 || extract.Entities[0].SourceChunkIDs[0] != "c1" || len(extract.Claims) != 1 || extract.Claims[0].Statement != "approved" || len(extract.Relations) != 0 || len(extract.Concepts) != 0 {
+		t.Fatalf("unverified provenance reached wiki evidence: %+v", extract)
+	}
+}

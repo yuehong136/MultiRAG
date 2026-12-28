@@ -156,12 +156,12 @@ func treeToProducts(tenantID, docID string, root *Node) []common.Product {
 	for len(queue) > 0 {
 		p := queue[0]
 		queue = queue[1:]
-		for _, child := range p.node.Children {
+		for i, child := range p.node.Children {
 			if child.ID == "" {
 				continue
 			}
 			level := p.level + 1
-			id := common.StableRowID(tenantID, docID, string(common.VariantMindmap), "node", child.ID)
+			id := common.StableRowID(tenantID, docID, string(common.VariantMindmap), "node", p.parentID, fmt.Sprint(i), child.ID)
 			childTitles := make([]string, 0, len(child.Children))
 			for _, gc := range child.Children {
 				if gc.ID != "" {

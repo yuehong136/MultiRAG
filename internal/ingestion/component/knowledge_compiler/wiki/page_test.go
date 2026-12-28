@@ -230,3 +230,27 @@ func TestSlugify(t *testing.T) {
 		}
 	}
 }
+
+func TestWikiRepeatedSectionTitlesPreserveBodies(t *testing.T) {
+	md := "# Overview\n\nSummary\n\n## Notes\n\nFirst\n\n## Notes\n\nSecond\n"
+	rows := buildPageProducts("t", "d", md, []string{"a"})
+	again := buildPageProducts("t", "d", md, []string{"a"})
+	count := 0
+	seen := map[string]bool{}
+	for i, row := range rows {
+		if row.Meta["title"] != "Notes" {
+			continue
+		}
+		if seen[row.ID] || row.ID == "" || row.ParentID != rows[0].ID || again[i].ID != row.ID {
+			t.Fatalf("inconsistent section %d", i)
+		}
+		seen[row.ID] = true
+		if count > 1 || !strings.Contains(row.Content, []string{"First", "Second"}[count]) {
+			t.Fatal("section body out of order", count)
+		}
+		count++
+	}
+	if count != 2 {
+		t.Fatal("missing section", count)
+	}
+}

@@ -236,7 +236,7 @@ func (p *wikiPipeline) runMap() error {
 
 func (p *wikiPipeline) mapBatch(batch []common.Chunk) (wikiExtract, error) {
 	parserConfig, _ := p.inputs.VariantSpecific["parser_config"].(map[string]any)
-	user, _ := buildWikiMapPrompt(p.docID, batch, parserConfig, p.param.Language)
+	user, ids := buildWikiMapPrompt(p.docID, batch, parserConfig, p.param.Language)
 	raw, err := common.GenJSON(p.ctx, p.deps.Chat, common.ChatRequest{
 		LLMID:        p.llmID,
 		SystemPrompt: wikiMapSystem,
@@ -245,7 +245,7 @@ func (p *wikiPipeline) mapBatch(batch []common.Chunk) (wikiExtract, error) {
 	if err != nil {
 		return wikiExtract{}, err
 	}
-	return parseWikiExtract(raw), nil
+	return parseWikiExtract(raw, ids), nil
 }
 
 func (p *wikiPipeline) runPlan() (wikiPlan, error) {
@@ -823,12 +823,34 @@ func reduceExtracts(extracts []wikiExtract) wikiExtract {
 	return out
 }
 
-func parseWikiExtract(raw map[string]any) wikiExtract {
+// Only retain evidence from the chunks shown in this MAP request. A
+// document can span several batches and model replies can invent IDs.
+func wikiSources(item map[string]any, allowed map[string]bool) []string {
+	ids := parseWikiStrings(item["source_chunk_ids"])
+	if len(ids) == 0 {
+		if id := strings.TrimSpace(firstString(item["source_chunk_id"])); id != "" {
+			ids = []string{id}
+		}
+	}
+	valid := ids[:0]
+	for _, id := range ids {
+		if allowed[id] {
+			valid = append(valid, id)
+		}
+	}
+	return valid
+}
+
+func parseWikiExtract(raw map[string]any, ids []string) wikiExtract {
+	allowed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		allowed[id] = true
+	}
 	out := wikiExtract{}
-	out.Entities = parseWikiEntities(raw["entities"])
-	out.Concepts = parseWikiConcepts(raw["concepts"])
-	out.Claims = parseWikiClaims(raw["claims"])
-	out.Relations = parseWikiRelations(raw["relations"])
+	out.Entities = parseWikiEntities(raw["entities"], allowed)
+	out.Concepts = parseWikiConcepts(raw["concepts"], allowed)
+	out.Claims = parseWikiClaims(raw["claims"], allowed)
+	out.Relations = parseWikiRelations(raw["relations"], allowed)
 	out.Topics = parseWikiStrings(raw["topics"])
 	return out
 }
@@ -1174,7 +1196,7 @@ func parseWikiPlanPages(raw any) []wikiPlanPage {
 	return out
 }
 
-func parseWikiEntities(raw any) []wikiEntity {
+func parseWikiEntities(raw any, allowed map[string]bool) []wikiEntity {
 	arr, ok := raw.([]any)
 	if !ok {
 		return nil
@@ -1189,21 +1211,16 @@ func parseWikiEntities(raw any) []wikiEntity {
 			Name:           strings.TrimSpace(firstString(m["name"])),
 			Type:           strings.TrimSpace(firstString(m["type"])),
 			Aliases:        parseWikiStrings(m["aliases"]),
-			SourceChunkIDs: parseWikiStrings(m["source_chunk_ids"]),
+			SourceChunkIDs: wikiSources(m, allowed),
 		}
-		if len(e.SourceChunkIDs) == 0 {
-			if s := strings.TrimSpace(firstString(m["source_chunk_id"])); s != "" {
-				e.SourceChunkIDs = []string{s}
-			}
-		}
-		if e.Name != "" {
+		if len(e.SourceChunkIDs) > 0 && e.Name != "" {
 			out = append(out, e)
 		}
 	}
 	return out
 }
 
-func parseWikiConcepts(raw any) []wikiConcept {
+func parseWikiConcepts(raw any, allowed map[string]bool) []wikiConcept {
 	arr, ok := raw.([]any)
 	if !ok {
 		return nil
@@ -1217,21 +1234,16 @@ func parseWikiConcepts(raw any) []wikiConcept {
 		c := wikiConcept{
 			Term:           strings.TrimSpace(firstString(m["term"])),
 			Definition:     strings.TrimSpace(firstString(m["definition_excerpt"])),
-			SourceChunkIDs: parseWikiStrings(m["source_chunk_ids"]),
+			SourceChunkIDs: wikiSources(m, allowed),
 		}
-		if len(c.SourceChunkIDs) == 0 {
-			if s := strings.TrimSpace(firstString(m["source_chunk_id"])); s != "" {
-				c.SourceChunkIDs = []string{s}
-			}
-		}
-		if c.Term != "" {
+		if len(c.SourceChunkIDs) > 0 && c.Term != "" {
 			out = append(out, c)
 		}
 	}
 	return out
 }
 
-func parseWikiClaims(raw any) []wikiClaim {
+func parseWikiClaims(raw any, allowed map[string]bool) []wikiClaim {
 	arr, ok := raw.([]any)
 	if !ok {
 		return nil
@@ -1246,21 +1258,16 @@ func parseWikiClaims(raw any) []wikiClaim {
 			Statement:      strings.TrimSpace(firstString(m["statement"])),
 			Subject:        strings.TrimSpace(firstString(m["subject"])),
 			Confidence:     strings.TrimSpace(firstString(m["confidence"])),
-			SourceChunkIDs: parseWikiStrings(m["source_chunk_ids"]),
+			SourceChunkIDs: wikiSources(m, allowed),
 		}
-		if len(c.SourceChunkIDs) == 0 {
-			if s := strings.TrimSpace(firstString(m["source_chunk_id"])); s != "" {
-				c.SourceChunkIDs = []string{s}
-			}
-		}
-		if c.Statement != "" {
+		if len(c.SourceChunkIDs) > 0 && c.Statement != "" {
 			out = append(out, c)
 		}
 	}
 	return out
 }
 
-func parseWikiRelations(raw any) []wikiRelation {
+func parseWikiRelations(raw any, allowed map[string]bool) []wikiRelation {
 	arr, ok := raw.([]any)
 	if !ok {
 		return nil
@@ -1275,14 +1282,9 @@ func parseWikiRelations(raw any) []wikiRelation {
 			From:           strings.TrimSpace(firstString(m["from"])),
 			To:             strings.TrimSpace(firstString(m["to"])),
 			Type:           strings.TrimSpace(firstString(m["type"])),
-			SourceChunkIDs: parseWikiStrings(m["source_chunk_ids"]),
+			SourceChunkIDs: wikiSources(m, allowed),
 		}
-		if len(r.SourceChunkIDs) == 0 {
-			if s := strings.TrimSpace(firstString(m["source_chunk_id"])); s != "" {
-				r.SourceChunkIDs = []string{s}
-			}
-		}
-		if r.From != "" && r.To != "" {
+		if len(r.SourceChunkIDs) > 0 && r.From != "" && r.To != "" {
 			out = append(out, r)
 		}
 	}

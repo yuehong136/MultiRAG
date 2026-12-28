@@ -237,3 +237,25 @@ func TestSerializeNode_Shape(t *testing.T) {
 }
 
 var _ = common.EstimateTokens // keep common import when unused helpers shift
+
+func TestRepeatedLeafTextKeepsParentAndSiblingIdentity(t *testing.T) {
+	node := &Node{ID: "root", Children: []*Node{
+		{ID: "A", Children: []*Node{{ID: "same"}, {ID: "same"}}},
+		{ID: "B", Children: []*Node{{ID: "same"}}},
+	}}
+	first := treeToProducts("t", "d", node)
+	second := treeToProducts("t", "d", node)
+	if len(first) != 6 || len(second) != len(first) {
+		t.Fatal("missing tree nodes")
+	}
+	ids := map[string]bool{}
+	for i, p := range first {
+		if p.ID == "" || ids[p.ID] || p.ID != second[i].ID {
+			t.Fatalf("duplicate or unstable id at %d", i)
+		}
+		ids[p.ID] = true
+	}
+	if first[3].ParentID != first[1].ID || first[4].ParentID != first[1].ID || first[5].ParentID != first[2].ID {
+		t.Fatal("identical leaves moved between branches")
+	}
+}

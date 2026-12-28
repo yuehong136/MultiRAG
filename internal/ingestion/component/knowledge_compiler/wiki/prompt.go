@@ -236,11 +236,11 @@ func formatWikiChunkBatch(docID string, batch []common.Chunk) (string, []string)
 		if id == "" {
 			id = fmt.Sprintf("chunk-%d", i+1)
 		}
-		ids = append(ids, id)
 		text := firstNonEmpty(c.Text, c.Content)
 		if strings.TrimSpace(text) == "" {
 			continue
 		}
+		ids = append(ids, id)
 		b.WriteString("[CHUNK_ID ")
 		b.WriteString(id)
 		b.WriteString("]\n")
