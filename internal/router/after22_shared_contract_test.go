@@ -92,13 +92,13 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 	env.Journal.Event("reserve-shared-schema", map[string]any{"database": env.Database, "schema": "usr_ai", "tables": []string{
 		"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_tenant_llms", "tenant_model_provider", "tenant_model_instance", "tenant_model",
 		"t_ai_files", "t_ai_file2documents", "t_ai_file_commits", "t_ai_file_commit_items", "t_ai_knowledgebases", "t_ai_compilation_versions",
-		"t_ai_user_canvases", "t_ai_user_canvas_version",
+		"t_ai_user_canvases", "t_ai_user_canvas_version", "t_ai_tasks",
 	}})
 	if err := env.DB.AutoMigrate(
 		&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.TenantLLM{},
 		&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{},
 		&entity.File{}, &entity.File2Document{}, &entity.FileCommit{}, &entity.FileCommitItem{}, &entity.Knowledgebase{}, &entity.CompilationVersion{},
-		&entity.UserCanvas{}, &entity.UserCanvasVersion{},
+		&entity.UserCanvas{}, &entity.UserCanvasVersion{}, &entity.Task{},
 	); err != nil {
 		t.Fatal("initialize owned shared-contract tables")
 	}
@@ -186,10 +186,11 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 	catalog.FindProvider("OpenAI").URL = map[string]string{"default": baseURL}
 	models := service.NewModelProviderServiceWithCatalog(catalog, nil)
 	r := NewRouter(handler.NewAuthHandler(), nil, handler.NewTenantHandler(service.NewTenantServiceWithModels(models), nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, models), nil, nil, nil, nil)
+	r.taskHandler = handler.NewTaskHandler(service.NewTaskService(env.DB, env.Redis))
 	r.SetFileCommitHandler(handler.NewFileCommitHandler(&filesvc.FileCommitService{DB: env.DB, Store: env.Store}))
 	app := gin.New()
 	r.Setup(app)
-	for _, retired := range []string{"PATCH /api/v1/models", "GET /api/v1/providers/:provider_name/connection"} {
+	for _, retired := range []string{"DELETE /api/v1/agents/:agent_id/run", "PATCH /api/v1/models", "GET /api/v1/providers/:provider_name/connection"} {
 		for _, route := range app.Routes() {
 			if route.Method+" "+route.Path == retired {
 				t.Fatalf("retired shared route remains: %s", retired)
@@ -492,6 +493,44 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 			}
 		})
 		hook := &after22SharedRunJournal{journal: env.Journal, reader: reader, keys: map[string]bool{}}
+		// The alias exists only while a turn is live. Test the foreign JWT
+		// immediately before finalization, not after the alias has expired.
+		var denied atomic.Bool
+		hook.beforeFinalize = func(ctx context.Context, key, alias string) error {
+			before, err := reader.MGet(ctx, key, alias, key+":cancel").Result()
+			if err != nil {
+				return err
+			}
+			raw, ok := before[0].(string)
+			var record struct {
+				SessionID string `json:"session_id"`
+			}
+			if !ok || json.Unmarshal([]byte(raw), &record) != nil || record.SessionID == "" || before[1] != strings.TrimPrefix(key, "agent:execution:") || before[2] != nil {
+				return fmt.Errorf("missing live session binding")
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, api.URL+"/api/v1/tasks/"+url.PathEscape(record.SessionID)+"/cancel", nil)
+			if err != nil {
+				return err
+			}
+			req.Header.Set("Authorization", "Bearer "+tokens[foreign])
+			resp, err := api.Client().Do(req)
+			if err != nil {
+				return err
+			}
+			defer resp.Body.Close()
+			var denial struct {
+				Code *common.ErrorCode `json:"code"`
+			}
+			if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&denial) != nil || denial.Code == nil || *denial.Code != common.CodeAuthenticationError {
+				return fmt.Errorf("foreign JWT crossed active Agent cancellation boundary")
+			}
+			after, err := reader.MGet(ctx, key, alias, key+":cancel").Result()
+			if err != nil || !reflect.DeepEqual(before, after) {
+				return fmt.Errorf("foreign request changed active session")
+			}
+			denied.Store(true)
+			return nil
+		}
 		client.AddHook(hook)
 		t.Cleanup(func() {
 			keys := hook.reservedKeys()
@@ -606,7 +645,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 		if status != http.StatusOK {
 			t.Fatal("public Agent Echo run failed before SSE")
 		}
-		runID := ""
+		runID, sessionID := "", ""
 		started, messages, finished := 0, 0, 0
 		for _, line := range strings.Split(string(raw), "\n") {
 			if !strings.HasPrefix(line, "data: ") {
@@ -616,6 +655,10 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 			if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event) != nil || !after22SharedValidRunID(event.RunID) {
 				t.Fatal("public Agent SSE has an invalid run envelope")
 			}
+			if event.TaskID == "" || event.TaskID != event.SessionID || sessionID != "" && sessionID != event.SessionID {
+				t.Fatal("inconsistent task identity")
+			}
+			sessionID = event.SessionID
 			if runID == "" {
 				runID = event.RunID
 			} else if event.RunID != runID {
@@ -635,9 +678,13 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 				t.Fatalf("public Agent Echo returned unexpected terminal event %s", event.Event)
 			}
 		}
-		keys := after22SharedRunKeys(runID)
+		if !denied.Load() {
+			t.Fatal("live cancellation authorization not exercised")
+		}
+		digest := sha256.Sum256([]byte(sessionID))
+		keys := append(after22SharedRunKeys(runID), "agent-runtime-session:v1:"+hex.EncodeToString(digest[:]))
 		if runID == "" || started != 1 || messages != 1 || finished != 1 || !reflect.DeepEqual(hook.reservedKeys(), after22SharedSorted(keys)) {
-			t.Fatal("public Agent Echo lacks a complete run or pre-write four-key reservation")
+			t.Fatal("public Agent Echo lacks a complete run or pre-write run and session reservation")
 		}
 		persisted, err := reader.Get(t.Context(), keys[0]).Bytes()
 		var record struct {
@@ -671,7 +718,6 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 			{http.MethodDelete, "/versions/" + published.ID, nil},
 			{http.MethodPost, "/run", service.AgentRunRequest{Query: "must not run"}},
 			{http.MethodPost, strings.TrimPrefix(runPath(published.ID), path), nil},
-			{http.MethodDelete, "/run", map[string]string{"run_id": runID}},
 		} {
 			status, raw = call(t, foreign, attempt.method, path+attempt.suffix, attempt.payload)
 			var denial struct {
@@ -685,7 +731,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(redisBefore, redisAfter) || !reflect.DeepEqual(hook.reservedKeys(), after22SharedSorted(keys)) || after22SharedSQLFingerprint(t, env.Read) != beforeRun || providerCalls.Load() != modelCalls {
 			t.Fatal("foreign Agent denial changed SQL/Redis or called a provider")
 		}
-		status, raw = call(t, owner, http.MethodDelete, path+"/run", map[string]string{"run_id": runID})
+		status, raw = call(t, owner, http.MethodPost, "/api/v1/tasks/"+url.PathEscape(sessionID)+"/cancel", nil)
 		success(t, status, raw, nil)
 		afterCancel, err := reader.Get(t.Context(), keys[0]).Bytes()
 		if err != nil || !bytes.Equal(persisted, afterCancel) {
@@ -917,13 +963,14 @@ func after22SharedSorted(values []string) []string {
 	return result
 }
 
-// This hook forwards every command unchanged. It only reserves all four run
-// resources before the production service's lease SET ... [PX|EX ttl] NX.
+// Reserve the four run keys and session alias before their first write.
+// The finalization hook lets a foreign HTTP client try to cancel a live turn.
 type after22SharedRunJournal struct {
-	mu      sync.Mutex
-	journal *testsupport.CaseJournal
-	reader  *rawredis.Client
-	keys    map[string]bool
+	beforeFinalize func(context.Context, string, string) error
+	mu             sync.Mutex
+	journal        *testsupport.CaseJournal
+	reader         *rawredis.Client
+	keys           map[string]bool
 }
 
 func (h *after22SharedRunJournal) DialHook(next rawredis.DialHook) rawredis.DialHook {
@@ -952,10 +999,28 @@ func (h *after22SharedRunJournal) ProcessPipelineHook(next rawredis.ProcessPipel
 
 func (h *after22SharedRunJournal) reserve(ctx context.Context, command rawredis.Cmder) error {
 	args := command.Args()
+	if command.Name() == "eval" && len(args) >= 8 && h.beforeFinalize != nil {
+		if script, ok := args[1].(string); ok && strings.HasPrefix(script, "-- multirag.agent.finalize") {
+			return h.beforeFinalize(ctx, fmt.Sprint(args[3]), fmt.Sprint(args[7]))
+		}
+	}
 	if len(args) < 3 || (strings.ToLower(command.Name()) != "set" && strings.ToLower(command.Name()) != "setnx") {
 		return nil
 	}
 	key, ok := args[1].(string)
+	if ok && strings.HasPrefix(key, "agent-runtime-session:v1:") {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.keys[key] {
+			return nil
+		}
+		h.journal.Event("reserve-shared-agent-session", map[string]any{"key": key})
+		if n, err := h.reader.Exists(ctx, key).Result(); err != nil || n != 0 {
+			return fmt.Errorf("session key already exists")
+		}
+		h.keys[key] = true
+		return nil
+	}
 	if !ok || (!strings.HasPrefix(key, "agent:execution:") && !strings.HasPrefix(key, "agent:cp:")) {
 		return nil
 	}
