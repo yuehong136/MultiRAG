@@ -421,6 +421,7 @@ def test_modelmeta_registry_loads_only_metadata_module_and_surfaces_failure(monk
             "Xinference": "Xinference",
             "LocalAI": "LocalAI",
             "VolcEngine": "VolcEngine",
+            "HuggingFace": "HuggingFace",
         }.items()
     }
     assert llm.ModelMeta is registry
