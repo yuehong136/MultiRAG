@@ -78,11 +78,14 @@ func TestStageDiagnosticsNeverClaimFailedOutputs(t *testing.T) {
 	if _, err = pc.Invoke(t.Context(), nil, map[string]any{"name": "broken.docx", "binary": []byte("bad")}); err == nil {
 		t.Fatal("expected invalid archive error")
 	}
-	withStubChatInvoker(t, stubResponse{Err: errors.New("generation failed")})
+	// A transient failure retries. Provide a terminal response too, so the
+	// exhausted test double cannot fabricate an empty success on the retry.
+	terminal := errors.New("HTTP 400 private-provider")
+	calls := withStubChatInvoker(t, stubResponse{Err: errors.New("generation failed")}, stubResponse{Err: terminal})
 	ec := &ExtractorComponent{Param: schema.ExtractorParam{FieldName: "summary", LLMID: "gpt-4o-mini"}}
 	inputs := map[string]any{"chunks": []map[string]any{{"text": "private-data"}}, "output_format": "chunks"}
-	if _, err = ec.Invoke(t.Context(), nil, inputs); err == nil {
-		t.Fatal("expected extraction error")
+	if out, err := ec.Invoke(t.Context(), nil, inputs); !errors.Is(err, terminal) || out != nil || calls.Calls() != 2 || strings.Contains(err.Error(), "private-provider") {
+		t.Fatalf("expected terminal extraction error with no output after a retry, got %v (%d attempts)", err, calls.Calls())
 	}
 	tc, err := NewTokenizerComponent(map[string]any{"search_method": []any{"embedding"}})
 	if err != nil {
