@@ -18,8 +18,11 @@ package schema
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
+
+	"multirag/internal/common"
 )
 
 // ---------------------------------------------------------------------------
@@ -571,17 +574,44 @@ func TestExtractorOutputsJSONRoundTrip(t *testing.T) {
 func ptrString(s string) *string { return &s }
 
 func TestExtractorTagParametersRoundTrip(t *testing.T) {
-	for _, source := range []string{`{}`, `{"auto_tags":0,"tag_file_id":"old"}`, `{"auto_tags":2,"tag_file_id":"file"}`} {
+	for _, tc := range []struct {
+		source string
+		want   ExtractorParam
+	}{
+		{source: `{}`},
+		{source: `{"auto_tags":0,"tag_file_id":"old"}`, want: ExtractorParam{TagFileID: "old"}},
+		{source: `{"auto_tags":2,"tag_file_id":"file"}`, want: ExtractorParam{AutoTags: 2, TagFileID: "file"}},
+		{
+			source: `{"auto_tags":2,"enable_metadata":1,"metadata":[{"key":"status","type":"string","enum":["draft","published"]}]}`,
+			want: ExtractorParam{
+				AutoTags:       2,
+				EnableMetadata: 1,
+				Metadata:       []common.MetadataFieldDef{{Key: "status", Type: "string", Enum: []string{"draft", "published"}}},
+			},
+		},
+	} {
 		var params, roundTrip ExtractorParam
-		if err := json.Unmarshal([]byte(source), &params); err != nil {
+		if err := json.Unmarshal([]byte(tc.source), &params); err != nil {
 			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(params, tc.want) {
+			t.Fatalf("decode %s: got %+v, want %+v", tc.source, params, tc.want)
 		}
 		if err := params.Validate(); err != nil {
 			t.Fatal(err)
 		}
 		raw, err := json.Marshal(params)
-		if err != nil || !strings.Contains(string(raw), `"auto_tags":`) || json.Unmarshal(raw, &roundTrip) != nil || roundTrip != params {
-			t.Fatal(source, string(raw), err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), `"auto_tags":`) {
+			t.Fatalf("missing auto_tags in %s", raw)
+		}
+		if err := json.Unmarshal(raw, &roundTrip); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(roundTrip, params) {
+			t.Fatalf("extractor round-trip: got %+v, want %+v", roundTrip, params)
 		}
 	}
 }
