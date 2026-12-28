@@ -679,8 +679,11 @@ class YoudaoEmbed(Base):
 class JinaMultiVecEmbed(Base):
     _FACTORY_NAME = "Jina"
 
-    def __init__(self, key, model_name="jina-embeddings-v4", base_url="https://api.jina.ai/v1/embeddings"):
-        self.base_url = "https://api.jina.ai/v1/embeddings"
+    def __init__(self, key: str, model_name: str = "jina-embeddings-v4", base_url: str | None = None) -> None:
+        endpoint = base_url or "https://api.jina.ai/v1"
+        if not urlsplit(endpoint).path.rstrip("/").endswith("/embeddings"):
+            endpoint = ensure_api_version(endpoint)
+        self.base_url = append_path_segment(endpoint, "embeddings")
         self.headers = {"Content-Type": "application/json", "Authorization": f"Bearer {key}"}
         self.model_name = model_name
 
@@ -713,12 +716,10 @@ class JinaMultiVecEmbed(Base):
             try:
                 res = response.json()
                 for d in _ordered_embedding_entries(res["data"], len(data["input"])):
-                    if data.get("return_multivector", False):  # v4
-                        token_embs = _validated_embedding_vectors(d["embeddings"], len(d["embeddings"])).astype(np.float32)
-                        chunk_emb = token_embs.mean(axis=0)
-
+                    if not d.get("embedding") and data.get("return_multivector") and d.get("embeddings"):
+                        token_embs = _validated_embedding_vectors(d["embeddings"], len(d["embeddings"]))
+                        chunk_emb = token_embs.mean(axis=0, dtype=np.float64).astype(np.float32)
                     else:
-                        # v2/v3
                         chunk_emb = _validated_embedding_vectors([d["embedding"]], 1)[0].astype(np.float32)
 
                     ress.append(chunk_emb)
@@ -1146,17 +1147,20 @@ class VoyageEmbed(Base):
 class HuggingFaceEmbed(Base):
     _FACTORY_NAME = "HuggingFace"
 
-    def __init__(self, key, model_name, base_url=None, **kwargs):
+    def __init__(self, key: str | None, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
+        from core.llm.model_meta import huggingface_inference_headers
+
         if not model_name:
             raise ValueError("Model name cannot be None")
-        self.key = key
         self.model_name = model_name.split("___")[0]
         self.base_url = base_url or "http://127.0.0.1:8080"
+        self.endpoint = append_path_segment(self.base_url, "embed")
+        self.headers = huggingface_inference_headers(key, self.base_url)
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
         if not texts:
             return np.array([]), 0
-        response = _post_embedding(f"{self.base_url}/embed", json={"inputs": texts}, headers={"Content-Type": "application/json"})
+        response = _post_embedding(self.endpoint, json={"inputs": texts}, headers=self.headers, allow_redirects=False)
         try:
             embeddings = response.json()
             return _validated_embedding_vectors(embeddings, len(texts)), sum(num_tokens_from_string(text) for text in texts)
@@ -1166,7 +1170,7 @@ class HuggingFaceEmbed(Base):
             response.close()
 
     def encode_queries(self, text: str) -> tuple[np.ndarray, int]:
-        response = _post_embedding(f"{self.base_url}/embed", json={"inputs": text}, headers={"Content-Type": "application/json"})
+        response = _post_embedding(self.endpoint, json={"inputs": text}, headers=self.headers, allow_redirects=False)
         try:
             return _validated_embedding_vectors(response.json(), 1)[0], num_tokens_from_string(text)
         except Exception:

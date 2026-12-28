@@ -23,6 +23,7 @@ func (h *HunyuanModel) Embed(ctx context.Context, name *string, texts []string, 
 			}
 			for _, text := range texts {
 				if utf8.RuneCountInString(text) > 2000 {
+					startUsage(modelUsage, "embedding")
 					return nil, fmt.Errorf("Hunyuan embedding text exceeds 2000 characters")
 				}
 			}

@@ -49,6 +49,7 @@ type embeddingHTTPOptions struct {
 	fixedDimension    int
 	input             func([]string) any
 	usage             *common.ModelUsage
+	multivector       bool
 	optionalAPIKey    bool
 	rejectNonzeroCode bool
 	fallbackRegion    bool
@@ -157,8 +158,9 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 		}
 		var result struct {
 			Data []struct {
-				Index     *int       `json:"index"`
-				Embedding []*float64 `json:"embedding"`
+				Index      *int            `json:"index"`
+				Embedding  []*float64      `json:"embedding"`
+				Embeddings json.RawMessage `json:"embeddings"`
 			} `json:"data"`
 			Error json.RawMessage `json:"error"`
 			wireUsage
@@ -189,21 +191,33 @@ func embedHTTPWithConfig(client *http.Client, baseURLs map[string]string, suffix
 			if item.Index == nil || *item.Index < 0 || *item.Index >= size || batch[*item.Index] != nil {
 				return nil, fmt.Errorf("invalid or duplicate embedding index")
 			}
-			if len(item.Embedding) == 0 {
+			// Jina can return either a pooled vector or one vector per token.
+			rows := [][]*float64{item.Embedding}
+			if option.multivector && len(item.Embedding) == 0 {
+				if err := json.Unmarshal(item.Embeddings, &rows); err != nil || len(rows) == 0 {
+					return nil, fmt.Errorf("invalid embedding rows")
+				}
+			}
+			if len(rows[0]) == 0 {
 				return nil, fmt.Errorf("empty embedding")
 			}
 			if dimension == 0 {
-				dimension = len(item.Embedding)
+				dimension = len(rows[0])
 			}
-			if len(item.Embedding) != dimension {
-				return nil, fmt.Errorf("inconsistent embedding dimensions")
-			}
-			vector := make([]float64, len(item.Embedding))
-			for i, value := range item.Embedding {
-				if value == nil || math.IsInf(*value, 0) || math.IsNaN(*value) {
-					return nil, fmt.Errorf("invalid embedding value")
+			vector := make([]float64, dimension)
+			for _, row := range rows {
+				if len(row) != dimension {
+					return nil, fmt.Errorf("inconsistent embedding dimensions")
 				}
-				vector[i] = *value
+				for i, value := range row {
+					if value == nil {
+						return nil, fmt.Errorf("invalid embedding value")
+					}
+					vector[i] += *value / float64(len(rows))
+					if math.IsInf(vector[i], 0) || math.IsNaN(vector[i]) {
+						return nil, fmt.Errorf("invalid embedding value")
+					}
+				}
 			}
 			batch[*item.Index] = vector
 		}

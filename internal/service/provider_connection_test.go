@@ -151,17 +151,17 @@ func TestHunyuanRegionalOverrides(t *testing.T) {
 			t.Fatal("wrong regional endpoint", region)
 		}
 		for _, address := range []string{"", endpoint, "https://private.invalid/v1"} {
-			if !validHunyuanEndpoint(provider, &providerInstanceExtra{Region: region, BaseURL: address}) {
+			if !validRegionalEndpoint(provider, &providerInstanceExtra{Region: region, BaseURL: address}) {
 				t.Fatal("region or private endpoint rejected")
 			}
 		}
 		for other, url := range provider.URL {
-			if region != other && validHunyuanEndpoint(provider, &providerInstanceExtra{Region: region, BaseURL: strings.ToUpper(url) + "/"}) {
+			if region != other && validRegionalEndpoint(provider, &providerInstanceExtra{Region: region, BaseURL: strings.ToUpper(url) + "/"}) {
 				t.Fatal("accepted conflicting region")
 			}
 		}
 	}
-	if validHunyuanEndpoint(provider, &providerInstanceExtra{Region: "unknown", BaseURL: "https://private.invalid/v1"}) {
+	if validRegionalEndpoint(provider, &providerInstanceExtra{Region: "unknown", BaseURL: "https://private.invalid/v1"}) {
 		t.Fatal("unknown region")
 	}
 }

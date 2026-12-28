@@ -192,11 +192,22 @@ func (change InstanceChange) apply(row *entity.TenantModelInstance, provider str
 		if err != nil {
 			return errInvalidModelChange
 		}
+		// Editing a regional or private destination requires a credential for that location,
+		// even when the request skips verification or changes no model rows.
+		if (provider == "StepFun" || provider == "HuggingFace") && !create && row.APIKey != "" && (change.Key == nil || *change.Key == "") {
+			moved := change.Region != nil && normalizeModelRegion(*change.Region) != extra.Region
+			if moved || (change.BaseURL != nil && strings.TrimRight(strings.TrimSpace(*change.BaseURL), "/") != strings.TrimRight(extra.BaseURL, "/")) {
+				return errInvalidModelChange
+			}
+		}
 		if change.Region != nil {
 			extra.Region = *change.Region
 		}
 		if change.BaseURL != nil {
 			extra.BaseURL = *change.BaseURL
+		}
+		if provider == "HuggingFace" && models.IsHuggingFaceInferenceRoot(extra.BaseURL) && !validDiscoveryURL(extra.BaseURL, row.APIKey != "") {
+			return errInvalidModelChange
 		}
 		row.Extra, err = EncodeProviderInstanceExtra(extra.Region, extra.BaseURL)
 		if err != nil || len(row.Extra) > 512 {
@@ -361,9 +372,9 @@ func (m *ModelProviderService) SaveInstance(ctx context.Context, userID, provide
 		if err := change.apply(&row, provider.ProviderName, create); err != nil {
 			return err
 		}
-		if provider.ProviderName == "Tencent Hunyuan" && (create || change.Region != nil || change.BaseURL != nil) {
+		if (provider.ProviderName == "Tencent Hunyuan" || provider.ProviderName == "StepFun") && (create || change.Region != nil || change.BaseURL != nil) {
 			extra, err := decodeProviderInstanceExtra(row.Extra)
-			if err != nil || !validHunyuanEndpoint(m.providerManager.FindProvider(provider.ProviderName), extra) {
+			if err != nil || !validRegionalEndpoint(m.providerManager.FindProvider(provider.ProviderName), extra) {
 				return errInvalidModelChange
 			}
 		}
@@ -391,7 +402,8 @@ func (m *ModelProviderService) SaveInstance(ctx context.Context, userID, provide
 				return err
 			}
 		}
-		if create && row.Status == "active" && change.Models == nil {
+		privateHF := provider.ProviderName == "HuggingFace" && change.BaseURL != nil && models.IsHuggingFaceInferenceRoot(*change.BaseURL)
+		if create && row.Status == "active" && change.Models == nil && !privateHF {
 			region := ""
 			if change.Region != nil {
 				region = strings.TrimSpace(*change.Region)

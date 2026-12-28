@@ -571,6 +571,8 @@ func TestProviderInstancesLiveHTTPAndSQL(t *testing.T) {
 	exerciseProviderToolMatrix(t, svc, readback, request)
 	exerciseMistralOCR(t, svc, readback, request)
 	exerciseMistralMedia(t, svc, readback, request)
+	exerciseStepFunRegions(t, svc, readback, request)
+	exerciseHuggingFaceProvider(t, svc, readback, request)
 	if err := pool.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -775,5 +777,70 @@ func exerciseProviderVerification(t *testing.T, svc *service.ModelProviderServic
 	assertStatus(bad, "fail")
 	if code, err := svc.DropProviderInstances(t.Context(), "vllm", "owner", []string{"probe"}); err != nil || code != common.CodeSuccess {
 		t.Fatal(err)
+	}
+}
+
+func exerciseStepFunRegions(t *testing.T, svc *service.ModelProviderService, db *sql.DB, request func(string, string, string, map[string]any) (int, map[string]any)) {
+	t.Helper()
+	if code, err := svc.AddModelProvider(t.Context(), "StepFun", "owner"); code != common.CodeSuccess || err != nil {
+		t.Fatal(code, err)
+	}
+	defer func() {
+		if code, err := svc.DeleteModelProvider(t.Context(), "owner", "StepFun"); code != common.CodeSuccess || err != nil {
+			t.Error("StepFun cleanup failed", code, err)
+		}
+	}()
+	var calls atomic.Int32
+	server := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		token := "local-cn"
+		if n > 2 {
+			token = "local-global"
+		}
+		if r.URL.Path != "/custom/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer "+token {
+			t.Error("StepFun endpoint or credential mismatch")
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	const prefix = "/api/v1/providers/StepFun"
+	check := func(verb, path, user string, data map[string]any, ok bool) {
+		t.Helper()
+		_, response := request(verb, prefix+path, user, data)
+		if (response["code"] == float64(common.CodeSuccess)) != ok || strings.Contains(fmt.Sprint(response), "local-") {
+			t.Fatalf("%s %s %s: %v", user, verb, path, response["code"])
+		}
+	}
+	base := server.URL + "/custom/v1"
+	body := map[string]any{"api_key": "local-cn", "region": "invalid", "base_url": base, "model_ids": []string{"step-3.5-flash"}}
+	check("POST", "/connection", "owner", body, false)
+	body["region"] = "china"
+	check("POST", "/connection", "owner", body, true)
+	body["instance_name"] = "lab"
+	check("POST", "/instances", "other", body, false)
+	check("POST", "/instances", "owner", body, true)
+	read := func(region string) {
+		t.Helper()
+		var found, endpoint string
+		err := db.QueryRow(`SELECT i.extra::jsonb->>'region', i.extra::jsonb->>'base_url' FROM tenant_model_instance i JOIN tenant_model_provider p ON p.id=i.provider_id WHERE p.tenant_id='owner-tenant' AND p.provider_name='StepFun' AND i.instance_name='lab'`).Scan(&found, &endpoint)
+		if err != nil || found != region || endpoint != base {
+			t.Fatal("incorrect region or private endpoint", err)
+		}
+	}
+	check("PUT", "/instances/lab", "owner", map[string]any{"region": "default"}, false)
+	check("PUT", "/instances/lab", "owner", map[string]any{"region": "bad", "api_key": "local-global"}, false)
+	check("PUT", "/instances/lab", "owner", map[string]any{"base_url": server.URL + "/other/v1"}, false)
+	read("china")
+	if calls.Load() != 2 {
+		t.Fatal("invalid edits contacted provider")
+	}
+	check("PUT", "/instances/lab", "owner", map[string]any{"region": "default", "api_key": "local-global"}, true)
+	read("default")
+	model, err := svc.GetChatModel(t.Context(), "owner-tenant", "step-3.5-flash@lab@StepFun")
+	if err != nil {
+		t.Fatal("load StepFun", err)
+	}
+	result, err := model.ChatWithMessages(t.Context(), []models.Message{{Role: "user", Content: "hi"}}, nil, nil)
+	if err != nil || result == nil || result.Answer == nil || *result.Answer != "ok" || calls.Load() != 3 {
+		t.Fatal("reloaded StepFun binding", err)
 	}
 }

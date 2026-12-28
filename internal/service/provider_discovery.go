@@ -69,7 +69,7 @@ func (m *ModelProviderService) DiscoverProviderModels(ctx context.Context, userI
 		return nil, common.CodeServerError
 	}
 	provider := m.providerManager.FindProvider(selector)
-	if provider == nil || provider.Name != models.AIMLAPIProvider && provider.Name != models.GreenPTProvider && !strings.EqualFold(provider.Name, "OpenAI-API-Compatible") {
+	if provider == nil || provider.Name != models.AIMLAPIProvider && provider.Name != models.GreenPTProvider && provider.Name != "HuggingFace" && !strings.EqualFold(provider.Name, "OpenAI-API-Compatible") {
 		return nil, common.CodeNotFound
 	}
 	if request.Region != "" && request.Region != "default" || utf8.RuneCountInString(request.APIKey) > 16384 {
@@ -85,6 +85,9 @@ func (m *ModelProviderService) DiscoverProviderModels(ctx context.Context, userI
 		} else if request.BaseURL == "" {
 			request.BaseURL = provider.URL["default"]
 		}
+	}
+	if provider.Name == "HuggingFace" && !models.IsHuggingFaceInferenceRoot(request.BaseURL) {
+		return nil, common.CodeArgumentError
 	}
 	if err != nil || !validDiscoveryURL(request.BaseURL, key != "") {
 		return nil, common.CodeArgumentError

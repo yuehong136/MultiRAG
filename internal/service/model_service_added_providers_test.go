@@ -193,3 +193,41 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestStepFunRegionalCatalogAndKeyBoundary(t *testing.T) {
+	manager, err := models.NewProviderManager(filepath.Join("..", "..", "configs", "models"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := manager.FindProvider("StepFun")
+	if provider == nil || !reflect.DeepEqual(provider.URL, map[string]string{"default": "https://api.stepfun.ai/v1", "china": "https://api.stepfun.com/v1"}) {
+		t.Fatal("missing StepFun regional endpoints")
+	}
+	for region, url := range provider.URL {
+		for _, base := range []string{"", url, "https://private.invalid/v1"} {
+			e := providerInstanceExtra{Region: region, BaseURL: base}
+			want := base
+			if want == "" {
+				want = url
+			}
+			if got, err := e.endpoint(provider); err != nil || got != want {
+				t.Fatal("StepFun endpoint resolution", region, got, err)
+			}
+		}
+	}
+	extra, err := EncodeProviderInstanceExtra("default", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := entity.TenantModelInstance{Status: "active", APIKey: "first", Extra: extra}
+	for _, edit := range []InstanceChange{{Region: new("china")}, {BaseURL: new("https://private.invalid/v1")}} {
+		row := original
+		if err := edit.apply(&row, "StepFun", false); err == nil {
+			t.Fatal("reused previous credential")
+		}
+		edit.Key = new("next")
+		if err := edit.apply(&row, "StepFun", false); err != nil || row.APIKey != "next" {
+			t.Fatal("rotation rejected")
+		}
+	}
+}

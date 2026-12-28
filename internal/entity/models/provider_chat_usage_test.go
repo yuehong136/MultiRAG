@@ -16,6 +16,16 @@ func usageDriver(t *testing.T, provider, endpoint string) ModelDriver {
 	suffix := URLSuffix{Chat: "chat/completions", Embedding: "embeddings", Rerank: "rerank"}
 	urls := map[string]string{"default": endpoint}
 	switch provider {
+	case "gitee":
+		return NewGiteeModel(urls, suffix)
+	case "hunyuan":
+		return NewHunyuanModel(urls, suffix)
+	case "jiekouai":
+		return NewJieKouAIModel(urls, suffix)
+	case "openrouter":
+		return NewOpenRouterModel(urls, suffix)
+	case "jina":
+		return NewJinaModel(urls, suffix)
 	case "baichuan":
 		return NewBaichuanModel(urls, suffix)
 	case "orcarouter":
@@ -52,7 +62,7 @@ func usageDriver(t *testing.T, provider, endpoint string) ModelDriver {
 }
 
 func TestProviderChatUsageSnapshots(t *testing.T) {
-	for _, p := range []string{"aliyun", "huaweicloud", "qiniu", "siliconflow", "volcengine", "baidu", "mistral", "minimax", "moonshot", "baichuan", "orcarouter", "novita", "longcat", "ppio"} {
+	for _, p := range []string{"aliyun", "huaweicloud", "qiniu", "siliconflow", "volcengine", "baidu", "mistral", "minimax", "moonshot", "baichuan", "orcarouter", "novita", "longcat", "ppio", "gitee", "hunyuan", "jiekouai", "openrouter"} {
 		t.Run(p, func(t *testing.T) {
 			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body map[string]any
@@ -71,7 +81,7 @@ func TestProviderChatUsageSnapshots(t *testing.T) {
 					return
 				}
 				switch p {
-				case "aliyun", "qiniu", "siliconflow", "volcengine", "longcat", "ppio":
+				case "aliyun", "qiniu", "siliconflow", "volcengine", "longcat", "ppio", "gitee", "hunyuan", "jiekouai", "openrouter":
 					if fields, ok := body["stream_options"].(map[string]any); !ok || fields["include_usage"] != true {
 						t.Error("stream missing include_usage")
 					}
@@ -148,7 +158,7 @@ func TestVolcMaxUsageRejectsTruncation(t *testing.T) {
 }
 
 func TestProviderNilUsageConfig(t *testing.T) {
-	for _, provider := range []string{"baichuan", "orcarouter", "longcat", "novita", "ppio"} {
+	for _, provider := range []string{"baichuan", "orcarouter", "longcat", "novita", "ppio", "gitee", "hunyuan", "jiekouai", "openrouter"} {
 		t.Run(provider, func(t *testing.T) {
 			s := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")

@@ -29,6 +29,9 @@ func jieKouAIChatBody(name string, messages []Message, config *ChatConfig, strea
 	if err != nil {
 		return nil, err
 	}
+	if stream {
+		body["stream_options"] = map[string]bool{"include_usage": true}
+	}
 	if config != nil {
 		if config.Thinking != nil {
 			body["enable_thinking"] = *config.Thinking
@@ -52,16 +55,17 @@ func jieKouAIModelName(name *string) *string {
 func (j *JieKouAIModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	api = api.withContext(ctx)
 
-	return embedHTTPWithConfig(j.httpClient, j.BaseURL, j.URLSuffix.Embedding, jieKouAIModelName(name), texts, api, config)
+	return embedHTTPWithConfig(j.httpClient, j.BaseURL, j.URLSuffix.Embedding, jieKouAIModelName(name), texts, api, config, embeddingHTTPOptions{usage: modelUsage})
 }
 
 func (j *JieKouAIModel) Rerank(ctx context.Context, name *string, query string, texts []string, api *APIConfig, config *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
 	api = api.withContext(ctx)
 
 	if len(texts) > 0 && strings.TrimSpace(query) == "" {
+		startUsage(modelUsage, "rerank")
 		return nil, fmt.Errorf("jiekouai: rerank query is required")
 	}
-	return rerankHTTP(j.httpClient, j.BaseURL, j.URLSuffix.Rerank, jieKouAIModelName(name), strings.TrimSpace(query), texts, api, config, map[string]any{"return_documents": nil})
+	return rerankHTTP(j.httpClient, j.BaseURL, j.URLSuffix.Rerank, jieKouAIModelName(name), strings.TrimSpace(query), texts, api, config, map[string]any{"return_documents": nil}, rerankHTTPOptions{usage: modelUsage})
 }
 
 func (j *JieKouAIModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {

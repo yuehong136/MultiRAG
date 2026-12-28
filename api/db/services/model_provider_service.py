@@ -141,7 +141,7 @@ def _static_discoveries(provider_name: str, factory: dict[str, Any]) -> dict[str
 
 async def discover_models(provider_name: str, request: DiscoveryInput, *, preserve_presets: bool = False) -> list[DiscoveredModel]:
     """Discover declarations only; no SQL, registration, inference or credential cache."""
-    if provider_name == "OpenAI-API-Compatible" and request.region not in {"", "default"}:
+    if provider_name in {"OpenAI-API-Compatible", "HuggingFace"} and request.region not in {"", "default"}:
         raise ValueError("Unsupported compatible endpoint region")
     factory = _catalog_factory(provider_name, request.region)
     merged = _static_discoveries(provider_name, factory)
@@ -149,11 +149,13 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
 
     adapter = ModelMeta.get(provider_name)
     if adapter is not None:
+        if provider_name == "HuggingFace" and not request.base_url:
+            raise ValueError("Supply a HuggingFace inference endpoint")
         base = request.base_url or factory.get("url", "")
         remote = await adapter(request.api_key, base).get_model_list()
-        # A local FunASR server exposes only the models it actually deployed.
+        # A local inference server exposes only the models it actually deployed.
         # Keep suggestions in the preset view, out of the live inventory.
-        if provider_name == "FunASR":
+        if provider_name in {"FunASR", "HuggingFace"}:
             merged.clear()
         if provider_name == "NVIDIA":
             # Presets describe capabilities but do not grant access to a NIM.
@@ -798,16 +800,19 @@ async def _replace_model_inventory(
 def _instance_credential(provider: str, instance: TenantModelInstance, patch: InstancePatch) -> str:
     if provider == "Mistral OCR" and patch.api_key:
         return _rotate_mistral_ocr_key(instance, patch)
-    if provider != "Mistral" or patch.clear_api_key:
+    if provider not in {"Mistral", "StepFun", "HuggingFace"} or patch.clear_api_key:
         return patch.api_key or instance.api_key
-
-    from core.llm.mistral_auth import mistral_credentials
 
     same_endpoint = (patch.base_url is None or patch.base_url.rstrip("/") == (instance.base_url or "").rstrip("/")) and patch.region in (None, instance.region)
     if not patch.api_key:
         if instance.api_key and not same_endpoint:
-            raise ValueError("Enter a new Mistral API key for a different endpoint")
+            raise ValueError(f"Enter a new {provider} API key for a different endpoint")
         return instance.api_key
+    if provider != "Mistral":
+        return patch.api_key
+
+    from core.llm.mistral_auth import mistral_credentials
+
     token, voice = mistral_credentials(patch.api_key)
     if not voice and same_endpoint and instance.api_key:
         try:

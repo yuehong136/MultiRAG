@@ -145,3 +145,92 @@ func TestHuggingFaceConfiguredSuffixAndRegionHTTP(t *testing.T) {
 		t.Fatal("caller/pool changed")
 	}
 }
+
+func TestHuggingFaceInferenceInfo(t *testing.T) {
+	for _, tc := range []struct {
+		kind, modelType, limits string
+		want                    int
+	}{
+		{`{"embedding":{"pooling":"cls"}}`, "embedding", `"max_input_length":512,"max_total_tokens":999`, 512},
+		{`{"rerank":{}}`, "rerank", `"max_total_tokens":1024`, 1024},
+		{`{"reranker":{}}`, "rerank", `"max_input_length":0,"max_total_tokens":2048`, 2048},
+		{`"text-embedding"`, "embedding", `"max_total_tokens":null`, 8192},
+		{`"text-generation"`, "chat", `"max_input_length":null`, 8192},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			t.Parallel()
+			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != "/edge/info" || r.Header.Get("Authorization") != "Bearer "+tc.modelType {
+					t.Error("wrong TEI instance")
+				}
+				fmt.Fprintf(w, `{"model_id":"org/example","model_type":%s,%s}`, tc.kind, tc.limits)
+			}))
+			defer srv.Close()
+			model := NewHuggingFaceModel(map[string]string{"default": srv.URL + "/edge/"}, URLSuffix{Models: "models"})
+			rows, err := model.ListModels(t.Context(), &APIConfig{APIKey: &tc.modelType})
+			if err != nil || len(rows) != 1 || rows[0].Name != "org/example" || !reflect.DeepEqual(rows[0].ModelTypes, []string{tc.modelType}) || rows[0].MaxTokens == nil || *rows[0].MaxTokens != tc.want {
+				t.Fatal("invalid /info translation", rows, err)
+			}
+		})
+	}
+}
+
+func TestHuggingFaceInfoFailure(t *testing.T) {
+	payload := make(chan string, 1)
+	srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/info" {
+			t.Error("redirect escaped")
+			return
+		}
+		raw := <-payload
+		if raw == "redirect" {
+			http.Redirect(w, r, "/unsafe", 307)
+			return
+		}
+		fmt.Fprint(w, raw)
+	}))
+	defer srv.Close()
+	model := NewHuggingFaceModel(map[string]string{"default": srv.URL}, URLSuffix{Models: "models"})
+	for _, raw := range []string{`{}`, `[]`, `{"model_id":"org/model","model_type":{"other":{}}}`, `{"model_id":"a","model_type":"text-generation","max_input_length":-1}`, `{"model_id":"a","model_type":"text-generation","max_total_tokens":false}`, `{"model_id":"a","model_type":"text-generation"} {}`, "redirect"} {
+		payload <- raw
+		if _, err := model.ListModels(t.Context(), &APIConfig{}); err == nil || len(payload) > 0 {
+			t.Fatal("malformed/redirect response accepted or not requested")
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := model.ListModels(ctx, &APIConfig{}); !errors.Is(err, context.Canceled) {
+		t.Fatal("cancellation lost", err)
+	}
+}
+
+func TestHuggingFacePrivateRerank(t *testing.T) {
+	const valid = `[{"index":0,"score":0},{"index":1,"score":0.8}]`
+	for _, body := range []string{valid, `[{"index":0,"score":0}]`, `[{"index":1,"score":1},{"index":1,"score":1}]`, `[{"index":1,"score":1},{"index":0,"score":null}]`, valid + `{}`} {
+		t.Run(body, func(t *testing.T) {
+			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/engine/rerank" || r.Header.Get("Authorization") != "Bearer fixture" || r.Method != "POST" {
+					t.Error("wrong reranking target")
+				}
+				var req struct {
+					Query string
+					Texts []string
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Query != "q" || !reflect.DeepEqual(req.Texts, []string{"x", "y"}) {
+					t.Error("invalid input")
+				}
+				fmt.Fprint(w, body)
+			}))
+			defer server.Close()
+			d := NewHuggingFaceModel(map[string]string{"default": server.URL + "/engine/"}, URLSuffix{})
+			rows, err := d.Rerank(t.Context(), stringPtr("org/test"), "q", []string{"x", "y"}, &APIConfig{APIKey: stringPtr("fixture")}, &RerankConfig{TopN: 1}, nil)
+			if body == valid {
+				if err != nil || len(rows.Data) != 1 || rows.Data[0].Index != 1 || rows.Data[0].RelevanceScore != 0.8 {
+					t.Fatal(rows, err)
+				}
+			} else if err == nil {
+				t.Fatal("incomplete or ambiguous response accepted")
+			}
+		})
+	}
+}

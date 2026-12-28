@@ -3571,3 +3571,191 @@ def test_supported_nvidia_models_are_current_owned_and_read_only(http: tuple[Any
         with Session(engine) as db:
             assert db.execute(inventory).all() == before
             assert db.get(TenantModelInstance, instance_id).api_key == "replacement-fixture"
+
+
+def test_stepfun_region_selection_and_credential_scope(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from common.app_config import get_factory_llm_infos
+
+    client, owner, engine, _module = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    use_owned_provider_probe(monkeypatch, ResourceJournal("stepfun-model-probe"))
+    calls: list[tuple[str, bool]] = []
+    model = "step-3.5-flash"
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            expected = "fixture-cn" if len(calls) < 2 else "fixture-global"
+            calls.append((self.path, self.headers.get("Authorization") == "Bearer " + expected and body["model"] == model))
+            content = {
+                "id": "probe",
+                "object": "chat.completion",
+                "created": 1,
+                "model": model,
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+            }
+            encoded = json.dumps(content).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+    endpoint = "/api/v1/providers/StepFun"
+    with registered_provider(Provider, "stepfun-owned-probe") as base:
+        url = base + "/edge/v1"
+        payload = {"api_key": "fixture-cn", "base_url": url, "region": "china", "model_ids": [model]}
+        for region, target in (("unknown", url), ("china", "https://api.stepfun.ai/v1")):
+            denied = client.post(endpoint + "/connection", json={**payload, "region": region, "base_url": target})
+            assert 400 <= denied.status_code < 500 and "fixture-cn" not in denied.text
+        assert not calls
+        drafted = client.post(endpoint + "/connection", json=payload)
+        assert drafted.status_code == 200 and drafted.json()["data"]["verified"] is True, drafted.text
+        with Session(engine) as db:
+            assert db.scalar(select(TenantModelInstance)) is None
+        created = client.post(endpoint + "/instances", json={**payload, "instance_name": "lab"})
+        assert created.status_code == 200 and "fixture-cn" not in created.text, created.text
+        path = endpoint + "/instances/lab"
+        for patch in ({"region": "default"}, {"base_url": base + "/other/v1"}, {"region": "bad", "api_key": "fixture-global"}):
+            denied = client.put(path, json=patch)
+            assert 400 <= denied.status_code < 500 and "fixture-" not in denied.text
+        with Session(engine) as db:
+            row = db.scalars(select(TenantModel).where(TenantModel.model_name == model)).one()
+            item = db.get(TenantModelInstance, row.instance_id)
+            assert item and item.base_url == url and item.region == "china" and item.api_key == "fixture-cn" and row.extra["verify"] == "success"
+            assert db.get(TenantModelProvider, row.provider_id).tenant_id == owner
+            ref = row.id
+        assert len(calls) == 2
+        updated = client.put(path, json={"region": "default", "api_key": "fixture-global"})
+        assert updated.status_code == 200 and "fixture-" not in updated.text, updated.text
+        with Session(engine) as db:
+            item = db.scalars(select(TenantModelInstance)).one()
+            assert item.api_key == "fixture-global" and item.base_url == url and item.region == "default"
+        listing = client.get(endpoint + "/instances")
+        assert listing.status_code == 200 and "fixture-" not in listing.text and listing.json()["data"]["items"][0]["region"] == "default"
+        saved = client.get(path + "/connection", params={"model_id": ref})
+        assert saved.status_code == 200 and saved.json()["data"]["verified"] is True, saved.text
+        assert calls == [("/edge/v1/chat/completions", True)] * 3
+
+
+def test_huggingface_inference_discovery_and_scoped_import(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.utils.api_utils import async_current_user
+    from common.app_config import get_factory_llm_infos
+
+    client, owner, engine, _ = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", get_factory_llm_infos())
+    use_owned_provider_probe(monkeypatch, ResourceJournal("huggingface-model-probe"))
+    calls: list[tuple[str, bool]] = []
+    model_types = {"embedding": {"embedding": {}}, "rerank": {"reranker": {}}, "chat": "text-generation"}
+    secret = "owned-token-fixture"
+    name = "embedding"
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def reply(self, data: Any) -> None:
+            body = json.dumps(data).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            kind = self.path.split("/")[1]
+            public = kind == "public"
+            calls.append((self.path, self.headers.get("Authorization") == (None if public else "Bearer " + secret)))
+            self.reply({"model_id": "org/" + (name if kind == "embedding" else kind), "model_type": model_types.get(kind, "text-generation"), "max_input_length": 512})
+
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((self.path, self.headers.get("Authorization") == "Bearer " + secret))
+            if self.path == "/embedding/embed":
+                self.reply([[1.0, 2.0] for _ in body["inputs"]])
+            elif self.path == "/rerank":
+                self.reply([{"index": i, "score": 0.9} for i in range(len(body["texts"]))])
+            elif self.path == "/chat/v1/chat/completions" and body["model"] == "org/chat":
+                self.reply(
+                    {
+                        "id": "probe",
+                        "object": "chat.completion",
+                        "created": 1,
+                        "model": "org/chat",
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+                    }
+                )
+            else:
+                self.send_error(400)
+
+    endpoint = "/api/v1/providers/HuggingFace"
+    with registered_provider(Provider, "huggingface-inference-probe") as root:
+        discover = endpoint + "/models/discovery"
+        for invalid in ({}, {"region": "invalid", "base_url": root}):
+            denied = client.post(discover, json=invalid)
+            assert 400 <= denied.status_code < 500
+        assert not calls
+        public = client.post(discover, json={"base_url": root + "/public"})
+        assert public.status_code == 200 and public.json()["data"]["items"][0]["model_name"] == "org/public", public.text
+        assert calls == [("/public/info", True)]
+        for kind, route in (("chat", "v1/chat/completions"), ("rerank", ""), ("embedding", "embed")):
+            target = root + "/" + kind + "/"
+            body = {"api_key": secret, "base_url": target}
+            calls.clear()
+            found = client.post(discover, json=body)
+            assert found.status_code == 200 and secret not in found.text, found.text
+            [item] = found.json()["data"]["items"]
+            model = "org/" + kind
+            assert (item["model_name"], item["model_types"], item["max_tokens"], item["source"]) == (model, [kind], 512, "remote")
+            assert calls == [(f"/{kind}/info", True)]
+            candidate = {**body, "model_ids": [], "custom_models": [{k: item[k] for k in ("model_name", "model_types", "max_tokens", "is_tools")}]}
+            created = client.post(endpoint + "/instances", json={**candidate, "instance_name": "hf-" + kind})
+            assert created.status_code == 200 and secret not in created.text, (kind, calls, created.text)
+            iid = created.json()["data"]["id"]
+            path = endpoint + "/instances/" + iid
+            denied = client.put(path, json={"base_url": root + "/attacker", "verify": False})
+            assert 400 <= denied.status_code < 500
+            with Session(engine) as db:
+                row = db.scalars(select(TenantModel).where(TenantModel.instance_id == iid)).one()
+                instance = db.get(TenantModelInstance, iid)
+                assert instance and instance.base_url.rstrip("/") == target.rstrip("/") and instance.api_key == secret
+                assert db.get(TenantModelProvider, row.provider_id).tenant_id == owner
+                assert (row.model_name, row.model_types, row.max_tokens, row.extra["verify"]) == (model, [kind], 512, "success")
+                ref = row.id
+            verified = client.get(path + "/connection", params={"model_id": ref})
+            assert verified.status_code == 200 and verified.json()["data"]["verified"] is True, verified.text
+            inference_path = f"/{kind}/{route}".rstrip("/")
+            assert calls == [(f"/{kind}/info", True), (inference_path, True), (inference_path, True)]
+        calls.clear()
+        catalog = path + "/model-catalog"
+        assert client.get(catalog).json()["data"]["supports_remote"] is True
+        assert client.post(catalog, json={"base_url": root + "/attacker"}).status_code == 422
+        assert not calls
+        name = "other"
+        inventory = client.post(catalog, json={})
+        assert inventory.status_code == 200 and secret not in inventory.text and inventory.headers["cache-control"] == "no-store"
+        entry = inventory.json()["data"]
+        assert [model["model_name"] for model in entry["items"]] == ["org/other"]
+        selection = {"remote": True, "version": entry["version"], "model_names": ["org/other"]}
+        with monkeypatch.context() as override:
+            override.setitem(client.app.dependency_overrides, async_current_user, lambda: SimpleNamespace(id=uuid4().hex))
+            assert client.post(catalog, json={}).status_code == 404
+            assert client.post(path + "/model-imports", json=selection).status_code == 404
+        name = "changed"
+        assert client.post(path + "/model-imports", json=selection).status_code == 409
+        with Session(engine) as db:
+            assert list(db.scalars(select(TenantModel.model_name).where(TenantModel.instance_id == iid))) == ["org/embedding"]
+        name = "other"
+        assert client.post(path + "/model-imports", json=selection).status_code == 200
+        with Session(engine) as db:
+            assert set(db.scalars(select(TenantModel.model_name).where(TenantModel.instance_id == iid))) == {"org/embedding", "org/other"}
+            db.get(TenantModelInstance, iid).status = "inactive"
+            db.commit()
+        assert client.get(catalog).json()["data"]["supports_remote"] is False
+        assert 400 <= client.post(catalog, json={}).status_code < 500
+        assert calls == [("/embedding/info", True)] * 3
