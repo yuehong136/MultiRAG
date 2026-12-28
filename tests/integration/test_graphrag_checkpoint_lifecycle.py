@@ -21,7 +21,7 @@ from core.graphrag.general import index
 from core.graphrag.phase_markers import PHASE_COMMUNITY, PHASE_RESOLUTION, clear_phase_markers, phase_key
 from tests.support.dataset_management_http import management_api as management_api
 from tests.support.dataset_management_http import request_api
-from tests.support.graphrag_acceptance import DocumentExtractor, Model, add_source_document, api, native_rows, worker
+from tests.support.graphrag_acceptance import DocumentExtractor, Model, add_source_document, api, native_rows, queue_graphrag, worker
 from tests.support.graphrag_acceptance import graphrag_api as graphrag_api
 from tests.support.graphrag_acceptance import observe as observe_graph
 from tests.support.smoke import smoke_command
@@ -37,7 +37,7 @@ def observe(env: dict[str, Any], label: str) -> dict[str, Any]:
 @pytest.mark.parametrize("endpoint", ["knowledge_graph", "graph", "index?type=graph"])
 async def test_graph_delete_clears_task_finish_and_ui_readback(graphrag_api: dict[str, Any], endpoint: str) -> None:
     env = graphrag_api
-    await worker(env, api(env, "POST")["data"]["task_id"], Model())
+    await worker(env, queue_graphrag(env), Model())
     # The controlled GraphRAG helper runs the graph entry point, not the outer
     # executor that normally records the KB completion timestamp.
     with env["engine"].begin() as db:
@@ -68,7 +68,7 @@ async def test_graph_delete_clears_task_finish_and_ui_readback(graphrag_api: dic
 @pytest.mark.parametrize("failure", ["cancel", "snapshot", "delete"])
 async def test_failed_graph_clear_never_unbinds_completed_task(graphrag_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, endpoint: str, failure: str) -> None:
     env = graphrag_api
-    await worker(env, api(env, "POST")["data"]["task_id"], Model())
+    await worker(env, queue_graphrag(env), Model())
     before = observe(env, "before failed " + endpoint + " " + failure)
     if failure == "cancel":
         original = dataset_api_service.REDIS_CONN.set
@@ -93,7 +93,7 @@ async def test_failed_graph_clear_never_unbinds_completed_task(graphrag_api: dic
 @pytest.mark.parametrize("endpoint", ["graph", "index?type=graph"])
 async def test_failed_graph_binding_update_preserves_sql_task_mapping(graphrag_api: dict[str, Any], endpoint: str) -> None:
     env = graphrag_api
-    await worker(env, api(env, "POST")["data"]["task_id"], Model())
+    await worker(env, queue_graphrag(env), Model())
     before = observe(env, "before SQL clear failure")
 
     def fail_binding_update(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
@@ -194,9 +194,7 @@ async def test_nullable_native_graph_rows_resume_and_prune_by_kind(graphrag_api:
 
 async def test_pause_resume_new_content_wipe_and_marker_readback(graphrag_api: dict[str, Any]) -> None:
     env = graphrag_api
-    first = api(env, "POST")
-    assert first["code"] == 0
-    task_id = first["data"]["task_id"]
+    task_id = queue_graphrag(env)
     model = Model()
     model.pause = True
     running = asyncio.create_task(worker(env, task_id, model))
@@ -214,13 +212,11 @@ async def test_pause_resume_new_content_wipe_and_marker_readback(graphrag_api: d
         assert before["markers"][PHASE_RESOLUTION] and not before["markers"][PHASE_COMMUNITY]
         graph_before = [row for row in before["rows"] if row.get("knowledge_graph_kwd") == "graph"]
         assert len(graph_before) == 1
-        assert api(env, "DELETE", wipe=False) == {"code": 0, "data": {}}
+        assert request_api(env, "POST", f"/tasks/{task_id}/cancel", credential=env["jwt"][0]).json()["retcode"] == 0
         assert env["redis"].get(task_id + "-cancel")
         paused = observe(env, "pause requested while model active")
         assert paused["rows"] == before["rows"] and paused["markers"] == before["markers"]
-        assert paused["dataset"]["graphrag_task_id"] == task_id
-        assert api(env, "GET")["data"]["id"] == task_id
-        assert api(env, "POST")["code"] != 0
+        assert paused["dataset"]["graphrag_task_id"] == task_id and paused["writer_active"]
         model.release.set()
         with pytest.raises(TaskCanceledException):
             await asyncio.wait_for(running, 30)
@@ -232,10 +228,9 @@ async def test_pause_resume_new_content_wipe_and_marker_readback(graphrag_api: d
     settled = observe(env, "pause settled")
     assert not settled["writer_active"]
     assert settled["task_rows"][0]["progress"] == -1
-    next_task = api(env, "POST")
-    assert next_task["code"] == 0
+    next_task = queue_graphrag(env)
     model.pause = False
-    await worker(env, next_task["data"]["task_id"], model)
+    await worker(env, next_task, model)
     resumed = observe(env, "resumed pending community only")
     assert all(resumed["markers"].values())
     assert model.resolution == 1 and model.community == 2
@@ -243,12 +238,12 @@ async def test_pause_resume_new_content_wipe_and_marker_readback(graphrag_api: d
     reports = [row["pk"] for row in resumed["rows"] if row.get("knowledge_graph_kwd") == "community_report"]
     assert reports
     # Re-run skips both successfully persisted phases, with stable report IDs.
-    await worker(env, api(env, "POST")["data"]["task_id"], model)
+    await worker(env, queue_graphrag(env), model)
     assert model.resolution == 1 and model.community == 2
     assert reports == [row["pk"] for row in native_rows(env) if row.get("knowledge_graph_kwd") == "community_report"]
     # A new content source in the same dataset invalidates both phase hints.
     new_doc = add_source_document(env)
-    await worker(env, api(env, "POST")["data"]["task_id"], model, [env["documents"][0], new_doc])
+    await worker(env, queue_graphrag(env), model, [env["documents"][0], new_doc])
     new = observe(env, "new content reran phases")
     assert model.resolution == 2 and model.community == 3
     assert DocumentExtractor.calls == [env["documents"][0], new_doc]
@@ -268,7 +263,7 @@ async def test_pause_resume_new_content_wipe_and_marker_readback(graphrag_api: d
 async def test_failed_phase_does_not_delete_old_reports_or_set_marker(graphrag_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
     env = graphrag_api
     model = Model()
-    await worker(env, api(env, "POST")["data"]["task_id"], model)
+    await worker(env, queue_graphrag(env), model)
     before = observe(env, "successful baseline before " + failure)
     clear_phase_markers(env["kb"])
     store = settings.docStoreConn
@@ -280,7 +275,7 @@ async def test_failed_phase_does_not_delete_old_reports_or_set_marker(graphrag_a
     from core.graphrag.phase_markers import set_phase_marker
 
     set_phase_marker(env["kb"], PHASE_RESOLUTION, index.phase_revision(persisted, env["parser_config"], model, nodes=set(persisted.nodes())))
-    task = api(env, "POST")["data"]["task_id"]
+    task = queue_graphrag(env)
     if failure == "query":
         original = store.graph_rows
 
@@ -323,10 +318,10 @@ def test_owned_listener_smoke(graphrag_api: dict[str, Any]) -> None:
 @pytest.mark.parametrize("failure", ["query", "insert"])
 async def test_failed_graph_publication_preserves_prior_checkpoint(graphrag_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
     env, model = graphrag_api, Model()
-    await worker(env, api(env, "POST")["data"]["task_id"], model)
+    await worker(env, queue_graphrag(env), model)
     old = next(row for row in native_rows(env) if row.get("knowledge_graph_kwd") == "graph")
     new_doc = add_source_document(env)
-    task = api(env, "POST")["data"]["task_id"]
+    task = queue_graphrag(env)
     store = settings.docStoreConn
     if failure == "query":
         original = store.graph_rows
@@ -357,7 +352,7 @@ async def test_pause_drains_real_inflight_store_write_before_releasing_writer(gr
     import threading
 
     env, model = graphrag_api, Model()
-    await worker(env, api(env, "POST")["data"]["task_id"], model)
+    await worker(env, queue_graphrag(env), model)
     old = next(row for row in native_rows(env) if row.get("knowledge_graph_kwd") == "graph")
     new_doc = add_source_document(env)
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
@@ -373,14 +368,13 @@ async def test_pause_drains_real_inflight_store_write_before_releasing_writer(gr
         return insert(chunks, *args)
 
     monkeypatch.setattr(settings.docStoreConn, "insert", slow_insert)
-    task = api(env, "POST")["data"]["task_id"]
+    task = queue_graphrag(env)
     running = asyncio.create_task(worker(env, task, model, [env["documents"][0], new_doc]))
     try:
         assert await asyncio.to_thread(started.wait, 20)
-        assert api(env, "DELETE", wipe=False)["code"] == 0
+        assert request_api(env, "POST", f"/tasks/{task}/cancel", credential=env["jwt"][0]).json()["retcode"] == 0
         pending = observe(env, "pause while native store write is pending")
         assert pending["writer_active"] and not running.done() and not finished.is_set()
-        assert api(env, "POST")["code"] != 0
         release.set()
         with pytest.raises(TaskCanceledException):
             await asyncio.wait_for(running, 20)
@@ -395,7 +389,7 @@ async def test_pause_drains_real_inflight_store_write_before_releasing_writer(gr
     assert next(row for row in after["rows"] if row.get("knowledge_graph_kwd") == "graph") == old
     assert any(row.get("knowledge_graph_kwd") == "subgraph" and row.get("source_id") == new_doc for row in after["rows"])
     monkeypatch.setattr(settings.docStoreConn, "insert", insert)
-    await worker(env, api(env, "POST")["data"]["task_id"], model, [env["documents"][0], new_doc])
+    await worker(env, queue_graphrag(env), model, [env["documents"][0], new_doc])
     assert DocumentExtractor.calls == [env["documents"][0], new_doc]
     assert model.resolution == 2 and model.community == 2
     observe(env, "resumed from cancelled write's persisted subgraph")

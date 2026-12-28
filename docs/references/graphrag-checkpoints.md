@@ -1,19 +1,17 @@
 # GraphRAG 暂停、恢复与存储边界
 
+> GraphRAG 已停止新建任务，等待删除，见[退役安排](../ragflow-porting/graphrag-retirement.md)。本文只说明切换前已入队的任务和旧数据。
+
 GraphRAG 的正式 worker 调用 `core/graphrag/general/index.py:run_graphrag_for_kb`。
 完成本轮文档的合并后，resolution 和 community 可以分别从成功持久化的阶段恢复。
 
 ## API 与 Web
 
-- `DELETE /api/v1/datasets/{id}/index?type=graph&wipe=false` 请求暂停，保留 Task、
-  dataset task ID、graph/subgraph/entity/relation/community_report 与阶段 marker。
-  graph/raptor/mindmap 三个显式 DELETE 路径也接受 `wipe`；省略仍为 true。
-- Web GraphRAG 暂停携带 `task_id=<当前 trace ID>`。绑定已经变化时拒绝请求，不能取消新任务。
-  RAPTOR 的 Web 暂停继续使用原 Task cancel API；显式删除保持默认 wipe。
-- 暂停响应只确认已提交取消信号。Task progress 记为 -1，保留 trace；运行中的 writer 尚未
-  收束时，重新启动会返回业务失败。当前 Web 将负进度展示为 Failed，并通过 Retry 重启；
-  暂停成功提示明确说明等待任务响应。它不是对 executor 已退出的确认。
-- 默认 wipe 与 `DELETE /datasets/{id}/knowledge_graph` 清理上述五类图产物及两个 marker，
+- 没有接口再新建 GraphRAG 任务，`type=graph` 建立的是结构图谱任务，`wipe=false` 也只暂停结构图谱。
+- 切换前已入队的任务用 `POST /tasks/{id}/cancel` 暂停，保留 Task、dataset task ID、
+  graph/subgraph/entity/relation/community_report 与阶段 marker。
+  响应只确认已提交取消信号，不是对 executor 已退出的确认。
+- `DELETE /datasets/{id}/index?type=graph` 与 `DELETE /datasets/{id}/knowledge_graph` 清理上述五类图产物及两个 marker，
   取消并删除当前 Task、清空图任务绑定与完成时间，保留普通源 chunks 与操作日志。
   Redis 取消失败、快照读取失败、writer 等待超时或删除读回失败均返回失败。
 - Web 详情既有 DTO adapter 将 `document_count/chunk_count` 映射为 `doc_num/chunk_num`；
@@ -87,12 +85,6 @@ make verify
 MULTIRAG_GRAPHRAG_EVIDENCE_DIR="$PWD/.test-results/graphrag-checkpoints" \
   make integration INTEGRATION_WORKERS=1 \
   TESTS='tests/integration/test_graphrag_checkpoint_lifecycle.py tests/integration/test_dataset_index_http.py'
-MULTIRAG_ACCEPTANCE_WEB_CHECKOUT=/absolute/path/to/web \
-  MULTIRAG_GRAPHRAG_EVIDENCE_DIR="$PWD/.test-results/graphrag-checkpoints" \
-  make integration INTEGRATION_SUITE=acceptance INTEGRATION_WORKERS=1 \
-  TESTS=tests/acceptance/test_graphrag_web.py
 ```
 
-验收保留每个随机 dataset 的原生行、SQL 任务/绑定、marker 值及清理断言；Web 另保留请求
-读回与六张明暗主题截图、带文件名/路由/视口的 contact sheet。外部字体 CDN 在浏览器
-验收中使用空 CSS 资产替身，页面使用本地 fallback 字体，业务响应不伪造。
+验收保留每个随机 dataset 的原生行、SQL 任务/绑定、marker 值及清理断言。

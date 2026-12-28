@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from api.apps.services import dataset_api_service
 from api.db.db_models import Document, File, File2Document, Knowledgebase, Task
 from api.db.services import document_service
+from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
 from common import settings
 from common.config_utils import CONFIGS
 from core.graphrag import utils
@@ -226,9 +227,19 @@ def api(env: dict[str, Any], method: str, *, wipe: bool | None = None) -> dict[s
     return response.json()
 
 
+def queue_graphrag(env: dict[str, Any]) -> str:
+    """Queue and bind a GraphRAG task. `type=graph` builds structure graphs, so no API creates one."""
+    with Session(env["engine"]) as db:
+        documents = list(db.scalars(sa.select(Document.id).where(Document.kb_id == env["kb"]).order_by(Document.create_time)))
+        task_id = document_service.queue_raptor_o_graphrag_tasks(db, {"id": documents[0]}, "graphrag", 0, GRAPH_RAPTOR_FAKE_DOC_ID, documents)
+        db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == env["kb"]).values(graphrag_task_id=task_id))
+        db.commit()
+    return task_id
+
+
 async def worker(env: dict[str, Any], task_id: str, model: Model, docs: list[str] | None = None) -> None:
     # This is the production GraphRAG entry point in-process. The queue/Task rows
-    # come from the real API; no resident worker or commercial provider is used.
+    # come from the real queue helper; no resident worker or commercial provider is used.
     def callback(**kwargs: Any) -> None:
         env["record"].setdefault("messages", []).append(kwargs)
         if kwargs.get("prog") == -1:
@@ -238,7 +249,7 @@ async def worker(env: dict[str, Any], task_id: str, model: Model, docs: list[str
     queued = next(json.loads(fields[b"message"]) for _, fields in env["redis"].xrange(env["queue"]) if json.loads(fields[b"message"])["id"] == task_id)
     selected = queued["doc_ids"]
     if docs is not None:
-        assert set(docs) == set(selected), "worker inputs must match the API's persisted queue payload"
+        assert set(docs) == set(selected), "worker inputs must match the persisted queue payload"
     with env["engine"].connect() as db:
         parser_config = db.scalar(sa.select(Knowledgebase.parser_config).where(Knowledgebase.id == env["kb"]))
     graphrag = parser_config["graphrag"]

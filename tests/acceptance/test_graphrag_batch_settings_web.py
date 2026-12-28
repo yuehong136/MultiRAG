@@ -18,7 +18,7 @@ from scripts.acceptance.api import ProductAPI, response_data
 from scripts.acceptance.browser import WebAcceptance
 from scripts.acceptance.evidence import Evidence
 from tests.support.dataset_management_http import management_api as management_api
-from tests.support.graphrag_acceptance import DocumentExtractor, Model, api, worker
+from tests.support.graphrag_acceptance import DocumentExtractor, Model, queue_graphrag, worker
 from tests.support.graphrag_acceptance import graphrag_api as graphrag_api
 from tests.support.product_acceptance import product_web_server
 from tests.support.registered_model import register_model
@@ -130,7 +130,7 @@ async def test_web_batch_budget_save_reload_and_real_worker(graphrag_api: dict[s
                     number.scroll_into_view_if_needed()
                     view._screenshot(page, "batch-budget-reloaded", theme, (1440, 1000), status=locale + " saved and reloaded")
                     if locale == "en-US":
-                        task_id = api(env, "POST")["data"]["task_id"]
+                        task_id = queue_graphrag(env)
                         asyncio.run_coroutine_threadsafe(worker(env, task_id, Model()), loop).result(timeout=60)
                         assert len(captured) == 1 and len(captured[0]) == 2 and captured[0] == source
                     method.click()

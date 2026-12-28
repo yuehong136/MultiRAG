@@ -26,7 +26,8 @@ from tests.support.dataset_management_http import management_api as management_a
 from tests.support.dataset_management_http import request_api, sql_state
 from tests.support.smoke import smoke_command
 
-CASES = [("graph", "graphrag", "graphrag"), ("raptor", "raptor", "raptor"), ("mindmap", "mindmap", "mindmap")]
+# graph and mindmap build dataset structures; test_dataset_structure.py covers their queue and worker.
+LEGACY_GRAPH = {"graph", "subgraph", "entity", "relation", "community_report"}
 
 
 @pytest.fixture
@@ -141,65 +142,63 @@ def test_legacy_run_trace_matches_canonical_task_and_denies_foreign_before_reads
     base = f"/datasets/{env['datasets'][0]}"
     credential, foreign = env[credential_kind][0], env[credential_kind][1]
     evidence: list[dict[str, Any]] = []
-    for index_type, task_type, column in CASES[:2]:
-        legacy_name = "graphrag" if index_type == "graph" else "raptor"
-        before_sql, before_tasks, before_native = sql_state(env), task_state(env), native_state(env)
-        before_queue = env["redis"].xlen(env["queue"])
+    before_sql, before_tasks, before_native = sql_state(env), task_state(env), native_state(env)
+    before_queue = env["redis"].xlen(env["queue"])
 
-        def denied_without_reads() -> None:
-            statements: list[str] = []
+    def denied_without_reads() -> None:
+        statements: list[str] = []
 
-            def capture(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
-                statements.append(statement)
+        def capture(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+            statements.append(statement)
 
-            sa.event.listen(sa.engine.Engine, "before_cursor_execute", capture)
-            try:
-                for method, suffix in [("POST", "run_"), ("GET", "trace_")]:
-                    statements.clear()
-                    response = request_api(env, method, base + "/" + suffix + legacy_name, credential=foreign)
-                    assert response.status_code == 200 and response.json()["code"] != 0, response.text
-                    assert response.json()["message"] == "no authorization" and not response.json().get("data")
-                    assert statements and not any(Task.__tablename__ in sql or Document.__tablename__ in sql for sql in statements), statements
-            finally:
-                sa.event.remove(sa.engine.Engine, "before_cursor_execute", capture)
+        sa.event.listen(sa.engine.Engine, "before_cursor_execute", capture)
+        try:
+            for method, suffix in [("POST", "run_"), ("GET", "trace_")]:
+                statements.clear()
+                response = request_api(env, method, base + "/" + suffix + "raptor", credential=foreign)
+                assert response.status_code == 200 and response.json()["code"] != 0, response.text
+                assert response.json()["message"] == "no authorization" and not response.json().get("data")
+                assert statements and not any(Task.__tablename__ in sql or Document.__tablename__ in sql for sql in statements), statements
+        finally:
+            sa.event.remove(sa.engine.Engine, "before_cursor_execute", capture)
 
-        denied_without_reads()
-        assert sql_state(env) == before_sql and task_state(env) == before_tasks and native_state(env) == before_native
-        assert env["redis"].xlen(env["queue"]) == before_queue
-        started = request_api(env, "POST", base + "/run_" + legacy_name, credential=credential)
-        assert started.status_code == 200 and started.json()["code"] == 0, started.text
-        result = started.json()["data"]
-        assert set(result) == {column + "_task_id"}
-        task_id = result[column + "_task_id"]
-        legacy = request_api(env, "GET", base + "/trace_" + legacy_name, credential=credential)
-        canonical = request_api(env, "GET", base + "/index", credential=credential, params={"type": index_type})
-        assert legacy.status_code == canonical.status_code == 200
-        assert legacy.json() == canonical.json() and legacy.json()["code"] == 0
-        assert legacy.json()["data"]["id"] == task_id
-        row = task_state(env)[task_id]
-        assert row["task_type"] == task_type and row["doc_id"] == GRAPH_RAPTOR_FAKE_DOC_ID
-        assert legacy.json()["data"]["task_type"] == row["task_type"] and legacy.json()["data"]["progress"] == row["progress"]
-        assert sql_state(env)[Knowledgebase.__tablename__][env["datasets"][0]][column + "_task_id"] == task_id
-        queued = json.loads(env["redis"].xrevrange(env["queue"], count=1)[0][1][b"message"])
-        assert queued["id"] == task_id and queued["task_type"] == task_type and queued["doc_ids"] == [env["documents"][0]]
-        active_sql, active_tasks, active_native = sql_state(env), task_state(env), native_state(env)
-        active_queue = env["redis"].xlen(env["queue"])
-        denied_without_reads()
-        assert sql_state(env) == active_sql and task_state(env) == active_tasks and native_state(env) == active_native
-        assert env["redis"].xlen(env["queue"]) == active_queue
-        evidence.append(
-            {
-                "legacyRun": "run_" + legacy_name,
-                "legacyTrace": "trace_" + legacy_name,
-                "task_id": task_id,
-                "task_type": task_type,
-                "sameCanonicalTrace": True,
-                "foreignTaskAndDocumentReads": 0,
-                "foreignWrites": 0,
-            }
-        )
-        cleared = request_api(env, "DELETE", base + "/index", credential=credential, params={"type": index_type})
-        assert cleared.json() == {"code": 0, "data": {}}
+    denied_without_reads()
+    assert sql_state(env) == before_sql and task_state(env) == before_tasks and native_state(env) == before_native
+    assert env["redis"].xlen(env["queue"]) == before_queue
+    started = request_api(env, "POST", base + "/run_raptor", credential=credential)
+    assert started.status_code == 200 and started.json()["code"] == 0, started.text
+    result = started.json()["data"]
+    assert set(result) == {"raptor_task_id"}
+    task_id = result["raptor_task_id"]
+    legacy = request_api(env, "GET", base + "/trace_raptor", credential=credential)
+    canonical = request_api(env, "GET", base + "/index", credential=credential, params={"type": "raptor"})
+    assert legacy.status_code == canonical.status_code == 200
+    assert legacy.json() == canonical.json() and legacy.json()["code"] == 0
+    assert legacy.json()["data"]["id"] == task_id
+    row = task_state(env)[task_id]
+    assert row["task_type"] == "raptor" and row["doc_id"] == GRAPH_RAPTOR_FAKE_DOC_ID
+    assert legacy.json()["data"]["task_type"] == row["task_type"] and legacy.json()["data"]["progress"] == row["progress"]
+    assert sql_state(env)[Knowledgebase.__tablename__][env["datasets"][0]]["raptor_task_id"] == task_id
+    queued = json.loads(env["redis"].xrevrange(env["queue"], count=1)[0][1][b"message"])
+    assert queued["id"] == task_id and queued["task_type"] == "raptor" and queued["doc_ids"] == [env["documents"][0]]
+    active_sql, active_tasks, active_native = sql_state(env), task_state(env), native_state(env)
+    active_queue = env["redis"].xlen(env["queue"])
+    denied_without_reads()
+    assert sql_state(env) == active_sql and task_state(env) == active_tasks and native_state(env) == active_native
+    assert env["redis"].xlen(env["queue"]) == active_queue
+    evidence.append(
+        {
+            "legacyRun": "run_raptor",
+            "legacyTrace": "trace_raptor",
+            "task_id": task_id,
+            "task_type": "raptor",
+            "sameCanonicalTrace": True,
+            "foreignTaskAndDocumentReads": 0,
+            "foreignWrites": 0,
+        }
+    )
+    cleared = request_api(env, "DELETE", base + "/index", credential=credential, params={"type": "raptor"})
+    assert cleared.json() == {"code": 0, "data": {}}
     env["record_path"].with_suffix(".legacy-run-trace.json").write_text(json.dumps({"credential": credential_kind, "cases": evidence}, indent=2))
 
 
@@ -209,50 +208,72 @@ def test_index_case_lifecycle_and_independent_readback(index_api: dict[str, Any]
     token = env[credential_kind][0]
     path = f"/datasets/{env['datasets'][0]}/index"
     original = sql_state(env)
-    for canonical, task_type, column in CASES:
-        for supplied in [canonical, canonical.upper(), canonical.title()]:
-            # Restore only this test's target artifacts for another casing pass.
-            target = [row for row in env["rows"] if row["kb_id"] == env["datasets"][0]]
-            env["reader"].upsert(env["collections"][0], target)
-            before = native_state(env)
-            result = request_api(env, "POST", path, credential=token, params={"type": supplied})
-            assert result.status_code == 200 and result.json()["code"] == 0, result.text
-            task_id = result.json()["data"]["task_id"]
-            tasks = task_state(env)
-            assert tasks[task_id]["task_type"] == task_type and tasks[task_id]["doc_id"] == GRAPH_RAPTOR_FAKE_DOC_ID
-            assert sql_state(env)[Knowledgebase.__tablename__][env["datasets"][0]][column + "_task_id"] == task_id
-            queued = json.loads(env["redis"].xrevrange(env["queue"], count=1)[0][1][b"message"])
-            assert queued["id"] == task_id and queued["task_type"] == task_type
-            assert queued["doc_id"] == GRAPH_RAPTOR_FAKE_DOC_ID and queued["doc_ids"] == [env["documents"][0]]
-            for variant in [canonical, canonical.upper(), canonical.title()]:
-                trace = request_api(env, "GET", path, credential=token, params={"type": variant})
-                assert trace.status_code == 200 and trace.json()["code"] == 0, trace.text
-                assert trace.json()["data"]["id"] == task_id and trace.json()["data"]["task_type"] == task_type
-            duplicate = request_api(env, "POST", path, credential=token, params={"type": supplied})
-            assert duplicate.json()["code"] != 0 and "already running" in duplicate.json()["message"]
-            assert task_state(env) == tasks
+    for supplied in ["raptor", "RAPTOR", "Raptor"]:
+        # Restore only this test's target artifacts for another casing pass.
+        target = [row for row in env["rows"] if row["kb_id"] == env["datasets"][0]]
+        env["reader"].upsert(env["collections"][0], target)
+        before = native_state(env)
+        result = request_api(env, "POST", path, credential=token, params={"type": supplied})
+        assert result.status_code == 200 and result.json()["code"] == 0, result.text
+        task_id = result.json()["data"]["task_id"]
+        tasks = task_state(env)
+        assert tasks[task_id]["task_type"] == "raptor" and tasks[task_id]["doc_id"] == GRAPH_RAPTOR_FAKE_DOC_ID
+        assert sql_state(env)[Knowledgebase.__tablename__][env["datasets"][0]]["raptor_task_id"] == task_id
+        queued = json.loads(env["redis"].xrevrange(env["queue"], count=1)[0][1][b"message"])
+        assert queued["id"] == task_id and queued["task_type"] == "raptor"
+        assert queued["doc_id"] == GRAPH_RAPTOR_FAKE_DOC_ID and queued["doc_ids"] == [env["documents"][0]]
+        for variant in ["raptor", "RAPTOR", "Raptor"]:
+            trace = request_api(env, "GET", path, credential=token, params={"type": variant})
+            assert trace.status_code == 200 and trace.json()["code"] == 0, trace.text
+            assert trace.json()["data"]["id"] == task_id and trace.json()["data"]["task_type"] == "raptor"
+        duplicate = request_api(env, "POST", path, credential=token, params={"type": supplied})
+        assert duplicate.json()["code"] != 0 and "already running" in duplicate.json()["message"]
+        assert task_state(env) == tasks
+        with env["engine"].begin() as db:
+            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == env["datasets"][0]).values({"raptor_task_finish_at": datetime(2025, 1, 1)}))
+        result = request_api(env, "DELETE", path, credential=token, params={"type": supplied})
+        assert result.status_code == 200 and result.json() == {"code": 0, "data": {}}, result.text
+        assert env["redis"].get(task_id + "-cancel") == b"x"
+        assert task_id not in task_state(env)
+        kb = sql_state(env)[Knowledgebase.__tablename__][env["datasets"][0]]
+        assert kb["raptor_task_id"] == "" and kb["raptor_task_finish_at"] is None
+        assert request_api(env, "GET", path, credential=token, params={"type": supplied}).json() == {"code": 0, "data": {}}
+        removed = {identifier for identifier, row in before.items() if row["kb_id"] == env["datasets"][0] and row["raptor_kwd"] == "raptor"}
+        assert native_state(env) == {identifier: row for identifier, row in before.items() if identifier not in removed}
+        state = sql_state(env)
+        assert state[Document.__tablename__] == original[Document.__tablename__]
+        assert state[PipelineOperationLog.__tablename__] == original[PipelineOperationLog.__tablename__]
+
+
+@pytest.mark.parametrize("credential_kind", ["jwt", "keys"])
+def test_graph_clear_removes_what_graphrag_left_in_this_dataset_only(index_api: dict[str, Any], credential_kind: str) -> None:
+    env = index_api
+    target, token = env["datasets"][0], env[credential_kind][0]
+    path = f"/datasets/{target}/index"
+    original = sql_state(env)
+    for supplied in ["graph", "GRAPH", "Graph"]:
+        env["reader"].upsert(env["collections"][0], [row for row in env["rows"] if row["kb_id"] == target])
+        before, task_id = native_state(env), uuid4().hex
+        with Session(env["engine"]) as db:
+            db.add(Task(id=task_id, doc_id=GRAPH_RAPTOR_FAKE_DOC_ID, task_type="graphrag", progress=1))
+            db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == target).values(graphrag_task_id=task_id, graphrag_task_finish_at=datetime(2025, 1, 1)))
+            db.commit()
+        env["redis"].delete(task_id + "-cancel")
+        try:
+            assert request_api(env, "DELETE", path, credential=token, params={"type": "mindmap"}).json() == {"code": 0, "data": {}}
+            assert native_state(env) == before and task_id in task_state(env)
+            assert request_api(env, "DELETE", path, credential=token, params={"type": supplied}).json() == {"code": 0, "data": {}}
+            assert env["redis"].get(task_id + "-cancel") == b"x" and task_id not in task_state(env)
+            kb = sql_state(env)[Knowledgebase.__tablename__][target]
+            assert kb["graphrag_task_id"] == "" and kb["graphrag_task_finish_at"] is None
+            removed = {key for key, row in before.items() if row["kb_id"] == target and row["knowledge_graph_kwd"] in LEGACY_GRAPH}
+            assert len(removed) == len(LEGACY_GRAPH)
+            assert native_state(env) == {key: row for key, row in before.items() if key not in removed}
+            assert sql_state(env)[Document.__tablename__] == original[Document.__tablename__]
+        finally:
+            env["redis"].delete(task_id + "-cancel")
             with env["engine"].begin() as db:
-                db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == env["datasets"][0]).values({column + "_task_finish_at": datetime(2025, 1, 1)}))
-            result = request_api(env, "DELETE", path, credential=token, params={"type": supplied})
-            assert result.status_code == 200 and result.json() == {"code": 0, "data": {}}, result.text
-            assert env["redis"].get(task_id + "-cancel") == b"x"
-            assert task_id not in task_state(env)
-            kb = sql_state(env)[Knowledgebase.__tablename__][env["datasets"][0]]
-            assert kb[column + "_task_id"] == "" and kb[column + "_task_finish_at"] is None
-            assert request_api(env, "GET", path, credential=token, params={"type": supplied}).json() == {"code": 0, "data": {}}
-            removed = {
-                identifier
-                for identifier, row in before.items()
-                if row["kb_id"] == env["datasets"][0]
-                and (
-                    (canonical == "graph" and row["knowledge_graph_kwd"] in {"graph", "subgraph", "entity", "relation", "community_report"})
-                    or (canonical == "raptor" and row["raptor_kwd"] == "raptor")
-                )
-            }
-            assert native_state(env) == {identifier: row for identifier, row in before.items() if identifier not in removed}
-            state = sql_state(env)
-            assert state[Document.__tablename__] == original[Document.__tablename__]
-            assert state[PipelineOperationLog.__tablename__] == original[PipelineOperationLog.__tablename__]
+                db.execute(sa.delete(Task).where(Task.id == task_id))
 
 
 def test_index_rejections_do_not_write(index_api: dict[str, Any]) -> None:

@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from api.apps.services.dataset_api_service import run_index
 from api.db import CanvasCategory, UserTenantRole
-from api.db.db_models import API4Conversation, Document, Knowledgebase, Task, UserTenant
+from api.db.db_models import API4Conversation, CompilationRow, CompilationTemplateGroup, Document, Knowledgebase, Task, UserTenant
 from api.db.services.document_service import DocumentService
 from api.db.services.task_service import TaskService, has_canceled
 from common.constants import TaskStatus
@@ -107,11 +107,21 @@ def test_denied_never_writes(cancel_api: dict[str, Any], invalid: str) -> None:
     assert not REDIS_CONN.REDIS.exists(f"{task_id}-cancel") and persistent_state(env, task_id) == before
 
 
+def compiled_structure(db: Session, env: dict[str, Any], kind: str) -> None:
+    """The published document structure a dataset graph is built from."""
+    template, tenant, row = uuid4().hex, env["owners"][0], uuid4().hex
+    db.add(CompilationTemplateGroup(id=uuid4().hex, tenant_id=tenant, name="Cancellation", scope="file", templates=[{"id": template, "kind": kind, "name": "Map", "config": {}}]))
+    payload = {"id": row, "doc_id": env["doc_id"], "knowledge_graph_kwd": "entity", "compilation_template_ids": [template], "compilation_template_kind_kwd": kind}
+    db.add(CompilationRow(id=row, tenant_id=tenant, kb_id=env["kb_id"], domain="structure", kind="hypergraph", doc_id=env["doc_id"], payload=payload))
+
+
 @pytest.mark.parametrize("kind", ["graph", "raptor", "mindmap"])
 def test_graph_task_trusted_creation_and_no_document_cancel(cancel_api: dict[str, Any], kind: str) -> None:
     env = cancel_api
     with Session(env["engine"]) as db:
         db.execute(sa.update(Document).where(Document.id == env["doc_id"]).values(run=TaskStatus.DONE.value, progress=1))
+        if kind != "raptor":
+            compiled_structure(db, env, {"graph": "knowledge_graph", "mindmap": "mind_map"}[kind])
         db.commit()
         ok, result = run_index(db, env["owners"][0], env["kb_id"], kind)
         assert ok, result

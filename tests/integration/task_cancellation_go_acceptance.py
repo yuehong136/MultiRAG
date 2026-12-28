@@ -149,19 +149,19 @@ def test_go_sql_failure_rolls_back_and_compensates_nonce(cancel_api: dict[str, A
             connection.execute(sa.text(f'ALTER TABLE usr_ai.t_ai_tasks DROP CONSTRAINT "{constraint}"'))
 
 
-def test_go_graph_binding_and_terminal_noops(cancel_api: dict[str, Any], go_task_api: str) -> None:
+def test_go_dataset_binding_and_terminal_noops(cancel_api: dict[str, Any], go_task_api: str) -> None:
     from api.apps.services.dataset_api_service import run_index
 
     env = cancel_api
     with Session(env["engine"]) as db:
         db.execute(sa.update(Document).where(Document.id == env["doc_id"]).values(run=TaskStatus.DONE.value, progress=1))
         db.commit()
-        ok, result = run_index(db, env["owners"][0], env["kb_id"], "graph")
+        ok, result = run_index(db, env["owners"][0], env["kb_id"], "raptor")
         assert ok, result
         task_id = result["task_id"]
         env["task_ids"].append(task_id)
         env["reserve_redis_keys"](f"{task_id}-cancel")
-        assert db.get(Knowledgebase, env["kb_id"]).graphrag_task_id == task_id
+        assert db.get(Knowledgebase, env["kb_id"]).raptor_task_id == task_id
     with HTTPSession() as client:
         client.headers["Authorization"] = f"Bearer {env['keys'][0]}"
         response = client.post(go_task_api + f"/api/v1/tasks/{task_id}/cancel", timeout=30)

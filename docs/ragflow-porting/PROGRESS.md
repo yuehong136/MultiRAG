@@ -3,6 +3,17 @@
 本记录只写单次提交的处理结论。稳定路径映射见
 [RAGFLOW_PORTING_MAP](../enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)；后续提交按各自任务处理。
 
+## 2026-12-28 · 补上 GraphRAG 到结构图谱的切换
+
+`742837ce560fdab6bea215a1c878031db59da623` 在第十七批验收时只跟进了图谱的搜索和定位，漏了入口切换：
+上游同时把知识库的 `graph` 和 `mindmap` 改为结构图谱任务，本仓仍在新建 `graphrag` 和没有产出的 `mindmap` 任务。
+影响是图谱稍大就因 Milvus 字段超长而失败，思维导图任务不产生结果。
+
+现在两个入口和对应的旧接口都建立结构图谱任务，清空图谱时一并清理旧 GraphRAG 数据。
+按任务 ID 取消时认得结构图谱的绑定。旧的 `/kb/unbind_task` 改走统一删除，补上了缺失的权限检查。
+Web 的生成、进度、删除和日志跟着切换，完成后可直接打开结果。
+旧代码暂不删除，安排见 [GraphRAG 退役](graphrag-retirement.md)。
+
 ## 2026-12-28 · 第二十三批本地组合验收
 
 [第二十三批](batch-after-803f4422.md)从 `e5a7bee9db44da3e4082adeb4bd635b119632d7b` 到 `33e581a8b3ecb0ac6ed83ecc9f6d500963ddfa75`，共 20 项、62 个子项。累计连续本地验收 460 项、1074 个子项，324 项核对固定 Web。受验后端 `f6a195ff58d74f67ac839e041517ef1dc6028f2a`，固定 Web `30ca74b075d3d407196de4d6d52764f43267e6a3`。

@@ -13,7 +13,7 @@ from alembic.operations import Operations
 from sqlalchemy import Engine, inspect, select, update
 from sqlalchemy.orm import Session
 
-from api.db.db_models import CompilationRow, CompilationTemplateGroup, Document, Knowledgebase, PipelineOperationLog, UserTenant
+from api.db.db_models import CompilationRow, CompilationTemplateGroup, Document, Knowledgebase, PipelineOperationLog, Task, UserTenant
 from api.db.services import dataset_structure_service as jobs
 from api.db.services.pipeline_operation_log_service import PipelineOperationLogService
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
@@ -120,6 +120,74 @@ def test_graph_build_all_and_individual_kinds(structures: Data) -> None:
     index_request(env, "DELETE", "structure")
     assert index_request(env, "GET", "structure") == {} and not parts(env)
     _all_sources(env)
+
+
+@pytest.mark.parametrize(("entry", "job", "legacy", "size"), [("graph", "structure_graph", "graphrag_task_id", 10), ("mindmap", "structure_mindmap", "mindmap_task_id", 5)])
+def test_graph_and_mindmap_entries_build_structures(structures: Data, entry: str, job: str, legacy: str, size: int) -> None:
+    env = structures
+    foreign = {**env, "dataset": env["foreign"]}
+    assert index_request(env, "GET", entry) == {}
+    for supplied in (entry, entry.upper(), entry.title()):
+        for method in ("POST", "GET", "DELETE"):
+            assert request(foreign, method, "/index", params={"type": supplied}).json()["message"] == "no authorization"
+        task = index_request(env, "POST", supplied)["task_id"]
+        with Session(env["engine"]) as db:
+            kb, queued = db.get(Knowledgebase, env["dataset"]), db.get(Task, task)
+            assert kb and getattr(kb, f"{job}_task_id") == task and not getattr(kb, legacy)
+            assert queued and queued.task_type == job and queued.doc_id == GRAPH_RAPTOR_FAKE_DOC_ID
+        assert index_request(env, "GET", supplied) == index_request(env, "GET", job)
+        assert request(env, "POST", "/index", params={"type": supplied}).json()["code"] != 0
+        index_request(env, "DELETE", supplied, task_id=task, wipe="false")
+        assert index_request(env, "GET", supplied)["progress"] < 0
+        with Session(env["engine"]) as db:
+            assert asyncio.run(task_executor.collect(db)) == (None, None)
+    execute(env, entry)
+    assert len(parts(env)) == size and graph(env, entry)["templates"]
+    _all_sources(env)
+    index_request(env, "DELETE", entry)
+    assert index_request(env, "GET", entry) == {} and not parts(env) and not graph(env, entry)["templates"]
+    _all_sources(env)
+
+
+def test_graph_clear_also_removes_graphrag_rows_but_no_compiled_ones(structures: Data) -> None:
+    env = structures
+
+    def kinds() -> list[str]:
+        rows = env["reader"].query(env["collections"]["dataset"], filter='knowledge_graph_kwd != ""', output_fields=["knowledge_graph_kwd"], consistency_level="Strong")
+        return sorted(row["knowledge_graph_kwd"] for row in rows)
+
+    seeded = ["graph", "mind_map", "subgraph", "subgraph"]
+    execute(env, "graph")
+    execute(env, "mindmap")
+    assert kinds() == seeded and len(parts(env)) == 15
+    index_request(env, "DELETE", "mindmap")
+    assert kinds() == seeded and len(parts(env)) == 10
+    index_request(env, "DELETE", "graph", wipe="false")
+    assert kinds() == seeded and len(parts(env)) == 10
+    index_request(env, "DELETE", "graph")
+    assert kinds() == ["mind_map"] and not parts(env)
+    _all_sources(env)
+
+
+def test_deprecated_graph_routes_follow_the_structure_task(structures: Data) -> None:
+    env = structures
+    started = request(env, "POST", "/run_graphrag").json()
+    assert started["code"] == 0 and set(started["data"]) == {"graphrag_task_id"}, started
+    env["task_ids"].append(started["data"]["graphrag_task_id"])
+    assert request(env, "GET", "/trace_graphrag").json()["data"] == index_request(env, "GET", "structure_graph")
+    consume(env)
+    assert request(env, "GET", "/trace_graphrag").json()["data"]["progress"] == 1 and graph(env, "graph")["templates"]
+
+
+def test_graph_needs_a_compiled_document(structures: Data) -> None:
+    env = structures
+    with Session(env["engine"]) as db:
+        db.execute(update(CompilationTemplateGroup).where(CompilationTemplateGroup.id == env["group_id"]).values(templates=[t for t in env["templates"] if t["kind"] == "timeline"]))
+        db.commit()
+    for entry in ("graph", "mindmap"):
+        response = request(env, "POST", "/index", params={"type": entry}).json()
+        assert response["code"] != 0 and response["message"] == "No eligible compiled document structures."
+        assert index_request(env, "GET", entry) == {}
 
 
 def test_concurrency_pause_stale_permissions_and_rollback(structures: Data, monkeypatch: pytest.MonkeyPatch) -> None:

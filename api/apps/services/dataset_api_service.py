@@ -43,32 +43,32 @@ from api.utils.tenant_utils import ensure_tenant_model_id_for_params
 from common import settings
 from common.constants import PAGERANK_FLD, FileSource, TaskStatus
 from common.metadata_config import apply_metadata_config, metadata_config_view
-from core.graphrag.persistence import GRAPH_KINDS, GraphRAGControlLease, GraphRAGLease, delete_rows, graph_rows, settled_io, writer_active
+from core.graphrag.persistence import GRAPH_KINDS, GraphRAGControlLease, GraphRAGLease, delete_rows, graph_rows, settled_io
 from core.graphrag.phase_markers import clear_phase_markers
 from core.nlp import search
 from core.utils.redis_conn import REDIS_CONN
 
 logger = logging.getLogger(__name__)
 
-# 统一索引任务的类型表。graph 对外用 "graph"，
-# 内部任务类型与 KB 列名仍是历史的 "graphrag"。
+# 统一索引任务的类型表。graph / mindmap 是对外名称，任务、绑定列和产物都由结构图谱承担。
+# 旧 GraphRAG 的任务与图数据只在清空 graph 时处理，退役安排见 docs/ragflow-porting/graphrag-retirement.md。
 _STRUCTURE_INDEX_TYPES = ("structure_graph", "structure_mindmap", "timeline", "session_graph", "session_essence", "structure")
 VALID_INDEX_TYPES = ("graph", "raptor", "mindmap", "artifact", "skill", *_STRUCTURE_INDEX_TYPES)
 
 _INDEX_TYPE_TO_TASK_TYPE = {
     **{key: key for key in _STRUCTURE_INDEX_TYPES},
-    "graph": "graphrag",
+    "graph": "structure_graph",
     "raptor": "raptor",
-    "mindmap": "mindmap",
+    "mindmap": "structure_mindmap",
     "artifact": "artifact",
     "skill": "skill",
 }
 
 _INDEX_TYPE_TO_TASK_ID_FIELD = {
     **{key: f"{key}_task_id" for key in _STRUCTURE_INDEX_TYPES},
-    "graph": "graphrag_task_id",
+    "graph": "structure_graph_task_id",
     "raptor": "raptor_task_id",
-    "mindmap": "mindmap_task_id",
+    "mindmap": "structure_mindmap_task_id",
     "artifact": "artifact_task_id",
     "skill": "skill_task_id",
 }
@@ -745,13 +745,6 @@ async def trace_raptor(db: AsyncSession, tenant_id: str, dataset_id: str) -> tup
 
 
 def run_index(db: Session, tenant_id: str, dataset_id: str, index_type: str) -> tuple[bool, Any]:
-    if index_type == "graph" and dataset_id and KnowledgebaseService.accessible(db, dataset_id, tenant_id):
-        with GraphRAGControlLease(dataset_id):
-            return _run_index(db, tenant_id, dataset_id, index_type)
-    return _run_index(db, tenant_id, dataset_id, index_type)
-
-
-def _run_index(db: Session, tenant_id: str, dataset_id: str, index_type: str) -> tuple[bool, Any]:
     """按数据集权限与索引类型分派任务。"""
     if index_type not in VALID_INDEX_TYPES:
         return False, f"Invalid index type '{index_type}'. Must be one of {sorted(VALID_INDEX_TYPES)}"
@@ -764,23 +757,21 @@ def _run_index(db: Session, tenant_id: str, dataset_id: str, index_type: str) ->
     if not kb:
         return False, "Invalid Dataset ID"
 
-    if index_type in _STRUCTURE_INDEX_TYPES:
+    task_type = _INDEX_TYPE_TO_TASK_TYPE[index_type]
+    if task_type in _STRUCTURE_INDEX_TYPES:
         from api.db.services.dataset_structure_service import queue_structure
 
-        return queue_structure(db, kb, tenant_id, index_type)
+        return queue_structure(db, kb, tenant_id, task_type)
 
     if index_type in {"artifact", "skill"}:
         from api.db.services.compilation_task_service import queue_compilation
 
         return queue_compilation(db, kb, tenant_id, index_type)
 
-    task_type = _INDEX_TYPE_TO_TASK_TYPE[index_type]
     task_id_field = _INDEX_TYPE_TO_TASK_ID_FIELD[index_type]
     display_name = _INDEX_TYPE_TO_DISPLAY_NAME[index_type]
 
     existing_task_id = getattr(kb, task_id_field, None)
-    if index_type == "graph" and writer_active(kb.tenant_id, dataset_id):
-        return False, "A GraphRAG writer is still active; wait for pause to settle."
     if existing_task_id:
         task = TaskService.get_by_id(db, existing_task_id)
         if not task:
@@ -855,18 +846,39 @@ async def trace_index(db: AsyncSession, tenant_id: str, dataset_id: str, index_t
     return True, task.to_dict()
 
 
+def _clear_graphrag(db: Session, kb: Knowledgebase) -> tuple[bool, Any]:
+    """清理切换到结构图谱之前留下的 GraphRAG 任务和图数据。调用方已鉴权并持有 GraphRAGControlLease。"""
+    task_id = kb.graphrag_task_id
+    if task_id and not REDIS_CONN.set(f"{task_id}-cancel", "x"):
+        return False, "Cannot request task cancellation"
+    # GraphRAG 只写 Milvus，其他存储里没有它的数据。
+    if settings.docStoreConn.db_type() == "milvus":
+        wipe_graph(kb.tenant_id, kb.id, search.index_name_one(kb.tenant_id, kb.name))
+    # Keep the trace and KB binding atomic. CommonService CRUD helpers each
+    # commit independently and would lose the trace if unbinding failed.
+    if task_id:
+        db.execute(delete(Task).where(Task.id == task_id))
+    changed = db.execute(
+        update(Knowledgebase)
+        .where(Knowledgebase.id == kb.id, Knowledgebase.graphrag_task_id == task_id)
+        .values(graphrag_task_id="", graphrag_task_finish_at=None, update_time=KnowledgebaseService.current_timestamp(), update_date=KnowledgebaseService.current_datetime())
+    )
+    if changed.rowcount != 1:
+        db.rollback()
+        return False, "Graph task binding changed during clear."
+    db.commit()
+    return True, {}
+
+
 def delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str, *, wipe: bool = True, expected_task_id: str | None = None) -> tuple[bool, Any]:
-    if index_type == "graph" and dataset_id and KnowledgebaseService.accessible(db, dataset_id, tenant_id):
+    if index_type == "graph" and wipe and dataset_id and KnowledgebaseService.accessible(db, dataset_id, tenant_id):
         with GraphRAGControlLease(dataset_id):
             return _delete_index(db, tenant_id, dataset_id, index_type, wipe=wipe, expected_task_id=expected_task_id)
     return _delete_index(db, tenant_id, dataset_id, index_type, wipe=wipe, expected_task_id=expected_task_id)
 
 
 def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str, *, wipe: bool = True, expected_task_id: str | None = None) -> tuple[bool, Any]:
-    """wipe=False 仅请求暂停；wipe=True 在 graph writer 收束后删除并解绑。
-
-    RAPTOR 之外的 mindmap 没有独立产物字段，只解绑任务。
-    """
+    """wipe=False 仅请求暂停；wipe=True 删除产物并解绑。清空 graph 时一并清理旧 GraphRAG 数据。"""
     if index_type not in VALID_INDEX_TYPES:
         return False, f"Invalid index type '{index_type}'. Must be one of {sorted(VALID_INDEX_TYPES)}"
     if not dataset_id:
@@ -878,10 +890,14 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
     if not kb:
         return False, "Invalid Dataset ID"
 
-    if index_type in _STRUCTURE_INDEX_TYPES:
+    task_type = _INDEX_TYPE_TO_TASK_TYPE[index_type]
+    if task_type in _STRUCTURE_INDEX_TYPES:
         from api.db.services.dataset_structure_service import clear_structure
 
-        return clear_structure(db, kb, tenant_id, index_type, wipe=wipe, expected_task_id=expected_task_id)
+        success, result = clear_structure(db, kb, tenant_id, task_type, wipe=wipe, expected_task_id=expected_task_id)
+        if success and wipe and index_type == "graph":
+            return _clear_graphrag(db, kb)
+        return success, result
 
     task_id_field = _INDEX_TYPE_TO_TASK_ID_FIELD[index_type]
     if index_type in {"artifact", "skill"} or (index_type == "raptor" and wipe):
@@ -909,7 +925,7 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
         # Queued tasks may be acknowledged without entering the writer. Keep a
         # terminal trace so a paused queued task can also be restarted. The
         # renewable lease still blocks a restart while actual writes drain.
-        if task_id and not TaskService.update_by_id(db, task_id, {"progress": -1, "progress_msg": "Pause requested; waiting for the graph writer to settle."}):
+        if task_id and not TaskService.update_by_id(db, task_id, {"progress": -1, "progress_msg": "Pause requested; waiting for the writer to settle."}):
             return False, "Cannot save task pause state"
         return True, {}
 
@@ -928,23 +944,7 @@ def _delete_index(db: Session, tenant_id: str, dataset_id: str, index_type: str,
         db.commit()
         index.remove(manifests)
         return True, {}
-    if index_type == "graph":
-        wipe_graph(kb.tenant_id, dataset_id, index_name)
-        # Keep the trace and KB binding atomic. CommonService CRUD helpers each
-        # commit independently and would lose the trace if unbinding failed.
-        if task_id:
-            db.execute(delete(Task).where(Task.id == task_id))
-        changed = db.execute(
-            update(Knowledgebase)
-            .where(Knowledgebase.id == kb.id, Knowledgebase.graphrag_task_id == task_id)
-            .values(graphrag_task_id="", graphrag_task_finish_at=None, update_time=KnowledgebaseService.current_timestamp(), update_date=KnowledgebaseService.current_datetime())
-        )
-        if changed.rowcount != 1:
-            db.rollback()
-            return False, "Graph task binding changed during clear."
-        db.commit()
-        return True, {}
-    elif index_type == "raptor":
+    if index_type == "raptor":
         from core.utils.compilation_index import CompilationIndex
 
         receipt = settings.docStoreConn.delete({"raptor_kwd": ["raptor"]}, index_name, dataset_id)
