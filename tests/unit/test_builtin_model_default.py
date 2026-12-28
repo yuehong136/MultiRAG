@@ -1,6 +1,6 @@
 """Configured TEI defaults have a display identity without a selectable model ID."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,6 +9,25 @@ from api.db.db_models import Tenant, TenantModel, TenantModelInstance, TenantMod
 from api.db.model_contract import DEFAULT_MODEL_FIELDS, MODEL_TYPE_BITS
 from api.db.services import model_provider_service
 from common import settings
+
+
+def test_builtin_tei_does_not_inherit_credentials_from_settings_or_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.llm.embedding import BuiltinEmbed, HuggingFaceEmbed
+
+    name = "org/embedding"
+    base = "https://tei.invalid/proxy"
+    monkeypatch.setenv("COMPOSE_PROFILES", "tei-cpu")
+    monkeypatch.setenv("TEI_MODEL", name)
+    monkeypatch.setattr(settings, "EMBEDDING_CFG", {"api_key": "shared-fixture", "base_url": base + "/embed"})
+    registered = HuggingFaceEmbed("instance-fixture", name, base_url=base)
+    builtin = BuiltinEmbed("caller-fixture", name)
+    with patch("core.llm.embedding._post_embedding") as post:
+        post.return_value.json.return_value = [[0, 1]]
+        for driver in (registered, builtin, registered):
+            driver.encode_queries("query")
+    assert post.call_count == 3
+    assert all(call.args == (base + "/embed",) and call.kwargs["allow_redirects"] is False for call in post.call_args_list)
+    assert [call.kwargs["headers"].get("Authorization") for call in post.call_args_list] == ["Bearer instance-fixture", None, "Bearer instance-fixture"]
 
 
 @pytest.mark.parametrize("reference", ["org/embedding", "org/embedding@Builtin", "org/name@revision"])
