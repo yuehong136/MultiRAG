@@ -189,6 +189,9 @@ type Scope struct {
 	DocID          string
 	LLMID          string
 	EmbeddingModel string
+	// Record is installed per run by the worker. Only compiler-generated
+	// products may keep their IDs across the final persistence boundary.
+	Record func(map[string]any) error
 }
 
 type scopeKey struct{}
