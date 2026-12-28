@@ -24,19 +24,10 @@ var fencedJSONRE = regexp.MustCompile("(?s)```(?:json)?\\s*(.*?)\\s*```")
 // highest-frequency LLM integration must not lose knowledge units on a
 // formatting hiccup.
 func GenJSON(ctx context.Context, chat ChatInvoker, req ChatRequest) (map[string]any, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if chat == nil {
-		return nil, fmt.Errorf("knowledge_compiler: chat model is unavailable")
-	}
 	req.JSONMode = true
-	resp, err := chat.Chat(ctx, req)
+	resp, err := Generate(ctx, chat, req)
 	if err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, fmt.Errorf("knowledge_compiler: empty model response")
 	}
 	for _, candidate := range jsonCandidates(resp.Content) {
 		if m, ok := tryUnmarshalJSON(candidate); ok {

@@ -1,9 +1,12 @@
 package raptor
 
 import (
+	"context"
 	"math"
 	"math/rand"
 	"testing"
+
+	"multirag/internal/ingestion/component/knowledge_compiler/common"
 )
 
 // TestGMMCluster_TwoBlobs verifies the diagonal-GMM backend recovers two
@@ -80,5 +83,49 @@ func TestGMMCluster_SinglePoint(t *testing.T) {
 	}
 	if len(centroids) != 1 {
 		t.Fatalf("single-point centroids = %d, want 1", len(centroids))
+	}
+}
+
+type sameSummary struct{}
+
+func (sameSummary) Chat(context.Context, common.ChatRequest) (*common.ChatResponse, error) {
+	return &common.ChatResponse{Content: "A repeated summary"}, nil
+}
+
+type axisEmbedder struct{}
+
+func (axisEmbedder) Dimensions() int { return 2 }
+func (axisEmbedder) Encode(_ context.Context, texts []string) ([][]float32, error) {
+	var out [][]float32
+	for _, text := range texts {
+		v := []float32{1, 0}
+		if text == "beta" {
+			v = []float32{0, 1}
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+func TestDistinctSourcesWithIdenticalSummaries(t *testing.T) {
+	deps := common.Deps{TenantID: "t", DatasetID: "kb", Embed: axisEmbedder{}, Chat: sameSummary{}}
+	inputs := common.Inputs{DocID: "doc", Chunks: []common.Chunk{{ID: "a", Text: "alpha"}, {ID: "b", Text: "beta"}}}
+	var ids [3]string
+	for i := range 5 {
+		out, err := Run(t.Context(), deps, common.Param{}.Defaults(), inputs)
+		if err != nil || len(out.Products) != 3 {
+			t.Fatal("missing tree nodes", err, len(out.Products))
+		}
+		a, b, root := out.Products[0], out.Products[1], out.Products[2]
+		if a.ID == b.ID || a.ParentID != root.ID || b.ParentID != root.ID || root.ParentID != "" {
+			t.Fatal("sibling summaries collided or lost their parent")
+		}
+		if a.Meta["source_chunk_ids"].([]string)[0] != "a" || b.Meta["source_chunk_ids"].([]string)[0] != "b" {
+			t.Fatal("non-deterministic source order")
+		}
+		current := [3]string{a.ID, b.ID, root.ID}
+		if i > 0 && ids != current {
+			t.Fatal("unstable identities")
+		}
+		ids = current
 	}
 }

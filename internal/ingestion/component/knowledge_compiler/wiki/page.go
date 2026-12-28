@@ -28,7 +28,7 @@ type wikiPageResult struct {
 
 // mapFromChunks runs the MAP stage: extract raw facts/notes from the source.
 func mapFromChunks(ctx context.Context, deps common.Deps, llmID, sections string) (string, error) {
-	resp, err := deps.Chat.Chat(ctx, common.ChatRequest{
+	resp, err := common.Generate(ctx, deps.Chat, common.ChatRequest{
 		LLMID:        llmID,
 		SystemPrompt: wikiMapSystem,
 		UserPrompt:   sections,
@@ -41,7 +41,7 @@ func mapFromChunks(ctx context.Context, deps common.Deps, llmID, sections string
 
 // reduceFromExtracts consolidates the MAP output into topic clusters.
 func reduceFromExtracts(ctx context.Context, deps common.Deps, llmID, raw string) (string, error) {
-	resp, err := deps.Chat.Chat(ctx, common.ChatRequest{
+	resp, err := common.Generate(ctx, deps.Chat, common.ChatRequest{
 		LLMID:        llmID,
 		SystemPrompt: wikiReduceSystem,
 		UserPrompt:   raw,
@@ -54,7 +54,7 @@ func reduceFromExtracts(ctx context.Context, deps common.Deps, llmID, raw string
 
 // planFromReduction arranges topics into a page outline.
 func planFromReduction(ctx context.Context, deps common.Deps, llmID, reduced string) (string, error) {
-	resp, err := deps.Chat.Chat(ctx, common.ChatRequest{
+	resp, err := common.Generate(ctx, deps.Chat, common.ChatRequest{
 		LLMID:        llmID,
 		SystemPrompt: wikiPlanSystem,
 		UserPrompt:   reduced,
@@ -67,7 +67,7 @@ func planFromReduction(ctx context.Context, deps common.Deps, llmID, reduced str
 
 // refineFromPlan writes the final wiki page from the outline.
 func refineFromPlan(ctx context.Context, deps common.Deps, llmID, plan string) (string, error) {
-	resp, err := deps.Chat.Chat(ctx, common.ChatRequest{
+	resp, err := common.Generate(ctx, deps.Chat, common.ChatRequest{
 		LLMID:        llmID,
 		SystemPrompt: wikiRefineSystem,
 		UserPrompt:   plan,

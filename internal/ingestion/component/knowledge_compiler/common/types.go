@@ -173,6 +173,9 @@ func (g CapacityGuardrails) Exceeded(o Outputs) bool {
 // raptor/mindmap/datasetnav) consistent and prevents the gap where only
 // structure used to honour the flush path.
 func (o *Outputs) EnforceGuardrails(g CapacityGuardrails, sink ChunkedSink, ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !g.Exceeded(*o) {
 		return nil
 	}
@@ -233,6 +236,9 @@ func NewProductSink(ctx context.Context, g CapacityGuardrails, sink ChunkedSink)
 // This is what keeps peak memory near the guardrail threshold rather than the
 // full result-set size.
 func (s *ProductSink) Add(p Product) error {
+	if err := s.ctx.Err(); err != nil {
+		return err
+	}
 	s.products = append(s.products, p)
 	s.bytes += int64(len(p.Vector) * 4)
 	s.total++

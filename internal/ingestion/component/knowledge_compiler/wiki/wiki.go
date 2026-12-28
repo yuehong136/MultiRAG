@@ -147,14 +147,12 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		for i, p := range products {
 			texts[i] = p.Content
 		}
-		vectors, err := deps.Embed.Encode(ctx, texts)
+		vectors, err := common.Encode(ctx, deps.Embed, texts)
 		if err != nil {
 			return common.Outputs{}, err
 		}
 		for i := range products {
-			if i < len(vectors) {
-				products[i].Vector = vectors[i]
-			}
+			products[i].Vector = vectors[i]
 		}
 	}
 
@@ -337,7 +335,7 @@ func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
 			"evidence_count":   fmt.Sprintf("%d", len(evidence)),
 			"evidence_blocks":  formatWikiEvidenceBlocks(evidence),
 		})
-		resp, err := p.deps.Chat.Chat(p.ctx, common.ChatRequest{
+		resp, err := common.Generate(p.ctx, p.deps.Chat, common.ChatRequest{
 			LLMID:        p.llmID,
 			SystemPrompt: buildWikiRefineWriterSystem(""),
 			UserPrompt:   user,
@@ -441,7 +439,7 @@ func (p *wikiPipeline) reconcilePlan(plan wikiPlan) (wikiPlan, error) {
 	if len(queryTexts) == 0 {
 		return plan, nil
 	}
-	vectors, err := p.deps.Embed.Encode(p.ctx, queryTexts)
+	vectors, err := common.Encode(p.ctx, p.deps.Embed, queryTexts)
 	if err != nil {
 		return wikiPlan{}, err
 	}
@@ -606,7 +604,7 @@ func (p *wikiPipeline) mergeWikiPageContent(existingMD, newMD, slug string) (str
 	}
 	fallback := conservativeMergeWikiMarkdown(existingMD, newMD)
 	user := fmt.Sprintf("Merge these two versions of wiki page `%s`:\n\n## EXISTING VERSION\n\n%s\n\n---\n\n## INCOMING VERSION\n\n%s\n\n---\n\nProduce the merged page now. Return only the markdown content.", slug, existingMD, newMD)
-	resp, err := p.deps.Chat.Chat(p.ctx, common.ChatRequest{
+	resp, err := common.Generate(p.ctx, p.deps.Chat, common.ChatRequest{
 		LLMID:        p.llmID,
 		SystemPrompt: wikiRefineMergeSystem,
 		UserPrompt:   user,

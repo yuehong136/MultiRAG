@@ -71,17 +71,17 @@ func NewKnowledgeCompilerComponent(name string, params map[string]any) (runtime.
 func (c *KnowledgeCompilerComponent) Inputs() map[string]string {
 	return map[string]string{
 		"chunks":                "List of map[string]any from upstream chunker/parser; each must carry id + text/content_with_weight.",
-		"llm_id":                "Optional per-call LLM id override.",
-		"embedding_model":       "Optional per-call embedding model override.",
-		"tenant_id":             "Optional tenant scope (defaults to resolver context).",
-		"dataset_id":            "Optional dataset scope (wiki historical dedup).",
+		"llm_id":                "LLM override for offline runs.",
+		"embedding_model":       "Embedding override for offline runs.",
+		"tenant_id":             "Worker-authorized tenant in production.",
+		"dataset_id":            "Worker-authorized dataset for Wiki history.",
 		"historical_candidates": "Optional []common.Candidate override for historical dedup (test/offline).",
 	}
 }
 
 // Outputs documents the component's output surface. It is intentionally
 // identical to the upstream chunker's output schema: the compiled knowledge
-// units are expressed as chunks (schema-aligned to conf/infinity_mapping.json)
+// units are expressed as chunks (schema-aligned to configs/infinity_mapping.json)
 // and merged into the upstream input chunks, so downstream components (e.g. the
 // Tokenizer) consume them exactly as they would normal chunks.
 func (c *KnowledgeCompilerComponent) Outputs() map[string]string {
@@ -90,7 +90,7 @@ func (c *KnowledgeCompilerComponent) Outputs() map[string]string {
 
 // Invoke resolves deps, builds Inputs, and dispatches to the variant Run. The
 // variant returns its compiled knowledge units as internal Product rows; those
-// are converted to chunk-aligned docs (conf/infinity_mapping.json schema) and
+// are converted to chunk-aligned docs (configs/infinity_mapping.json schema) and
 // merged with the upstream input chunks. The result is the chunker-shaped map
 // {output_format:"chunks", chunks:[...]}.
 func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
@@ -320,7 +320,7 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 }
 
 // variantCompileKWD maps each Go variant to the compile_kwd discriminator value
-// Python writes into ES (rag/advanced_rag/knowlege_compile). It is the primary
+// Python writes into ES (core/advanced_rag/knowlege_compile). It is the primary
 // key that distinguishes compiled knowledge units from ordinary chunks and
 // routes retrieval-side filters (e.g. "compile_kwd": ["artifact_page"]).
 var variantCompileKWD = map[common.Variant]string{
@@ -342,7 +342,7 @@ func ProductRows(products []common.Product) ([]map[string]any, error) {
 }
 
 // productsToChunkDocs converts the internal compiled Product rows into
-// schema.ChunkDoc values aligned to conf/infinity_mapping.json (lines 1–77).
+// schema.ChunkDoc values aligned to configs/infinity_mapping.json.
 // The compile_kwd discriminator marks them as compiled knowledge units
 // (distinct from plain chunks); variant-specific columns are populated from
 // Product.Meta using stable keys (see each variant's build site for the
@@ -432,7 +432,7 @@ func productsToChunkDocs(products []common.Product) ([]schema.ChunkDoc, error) {
 				return nil, err
 			}
 		}
-		// Per-variant fine-grained columns (conf/infinity_mapping.json §45–77).
+		// Per-variant fine-grained columns (configs/infinity_mapping.json).
 		if err := applyVariantColumns(&doc, p); err != nil {
 			return nil, err
 		}
@@ -448,7 +448,7 @@ func productsToChunkDocs(products []common.Product) ([]schema.ChunkDoc, error) {
 }
 
 // applyVariantColumns emits the compile-specific columns defined in
-// conf/infinity_mapping.json lines 45–77, driven by Product.Meta keys that
+// configs/infinity_mapping.json lines 45–77, driven by Product.Meta keys that
 // each variant's build site populates. Unknown/absent keys are skipped.
 func applyVariantColumns(doc *schema.ChunkDoc, p common.Product) error {
 	kind := metaString(p.Meta, "kind")
@@ -826,7 +826,7 @@ func init() {
 					"llm_id":          "Optional LLM id override.",
 					"embedding_model": "Optional embedding model override.",
 					"tenant_id":       "Optional tenant scope.",
-					"dataset_id":      "Optional dataset scope (wiki historical dedup).",
+					"dataset_id":      "Worker-authorized dataset for Wiki history.",
 				},
 				Outputs: chunkerOutputs,
 			})

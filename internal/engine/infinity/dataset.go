@@ -313,6 +313,9 @@ func (e *infinityEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 		if err := encodeCompilationFields(row, columns); err != nil {
 			return nil, err
 		}
+		if err := projectCompilerRow(row, chunk, columns); err != nil {
+			return nil, err
+		}
 		for key := range row {
 			if strings.HasPrefix(key, "q_") && strings.HasSuffix(key, "_vec") && columns[key].Type == "" {
 				return nil, fmt.Errorf("unknown vector column %s", key)

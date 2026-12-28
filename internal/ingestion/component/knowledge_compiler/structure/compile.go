@@ -210,7 +210,7 @@ func buildRows(ctx context.Context, deps common.Deps, cfg CompileConfig, nodes, 
 	for i, s := range specs {
 		texts[i] = payloadDescription(s.payload)
 	}
-	vectors, err := deps.Embed.Encode(ctx, texts)
+	vectors, err := common.Encode(ctx, deps.Embed, texts)
 	if err != nil {
 		return nil, err
 	}
