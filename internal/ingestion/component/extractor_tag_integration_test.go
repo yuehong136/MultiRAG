@@ -329,10 +329,30 @@ func TestExtractorTagFileAndLLMLive(t *testing.T) {
 	if _, _, total, n := tokenizer.GetRunUsage(ctx).Snapshot(); total != 9 || n != 3 {
 		t.Fatal(total, n)
 	}
+	// Expire just our own entry deterministically, without waiting a day or
+	// sleeping on the provider path. A miss refreshes it and bills once.
+	if expired, err := cache.PExpireAt(ctx, metaKeys[0], time.Unix(1, 0)).Result(); err != nil || !expired {
+		t.Fatal("expire metadata", expired, err)
+	}
+	if count, err := cache.Exists(ctx, metaKeys[0]).Result(); err != nil || count != 0 {
+		t.Fatal("metadata still present", count, err)
+	}
+	for range 2 {
+		result, err := extractor.Invoke(ctx, db, payload)
+		if err != nil || !reflect.DeepEqual(result["chunks"].([]map[string]any)[0]["metadata"], map[string]any{"RAG": float64(7)}) {
+			t.Fatal("refresh metadata", err)
+		}
+	}
+	if _, _, total, n := tokenizer.GetRunUsage(ctx).Snapshot(); calls.Load() != 4 || total != 12 || n != 4 {
+		t.Fatal("refresh usage", calls.Load(), total, n)
+	}
+	if ttl, err := cache.TTL(ctx, metaKeys[0]).Result(); err != nil || ttl <= 24*time.Hour-time.Minute || ttl > 24*time.Hour {
+		t.Fatal("missing refreshed entry", ttl, err)
+	}
 	if res := db.Model(&entity.TenantModelInstance{}).Where("id=?", "second").Update("status", "inactive"); res.Error != nil || res.RowsAffected != 1 {
 		t.Fatal("revoke second instance", res.Error)
 	}
-	if result, err := extractor.Invoke(ctx, db, payload); err == nil || result != nil || calls.Load() != 3 {
+	if result, err := extractor.Invoke(ctx, db, payload); err == nil || result != nil || calls.Load() != 4 {
 		t.Fatal("revoked instance bypassed authorization")
 	}
 }

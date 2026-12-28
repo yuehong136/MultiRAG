@@ -26,6 +26,7 @@ from api.db.db_models import db_connection
 from api.db.services.document_service import DocumentService
 from api.db.services.task_service import CANVAS_DEBUG_DOC_ID, TaskService, has_canceled
 from api.utils.document_pipeline_validation import global_parser_keys, pipeline_with_parameters
+from common.metadata_utils import build_metadata_config
 from core.flow.checkpoint import FlowCheckpoint
 from core.flow.parser.utils import is_tcadp_method
 from core.utils.redis_conn import REDIS_CONN
@@ -77,8 +78,28 @@ def document_pipeline_dsl(dsl: str | dict[str, Any], parser_config: dict[str, An
     for node in definition["components"].values():
         obj = node["obj"]
         params = obj["params"]
-        if obj["component_name"] == "Extractor" and model_id and not params.get("llm_id"):
-            params["llm_id"] = model_id
+        if obj["component_name"] == "Extractor":
+            if model_id and not params.get("llm_id"):
+                params["llm_id"] = model_id
+            if config.get("enable_metadata") and not params.get("enable_metadata"):
+                # The worker binds file_name/update_time itself. Never expose
+                # those facts to an LLM or allow the model to override them.
+                builtins = config.get("built_in_metadata")
+                known = (
+                    {item.get("key") or item.get("name") for item in builtins if isinstance(item, dict) and (item.get("key") or item.get("name")) in ("file_name", "update_time")}
+                    if isinstance(builtins, list)
+                    else set()
+                )
+                fields = build_metadata_config(config)
+                if isinstance(fields, list):
+                    fields = [field for field in fields if isinstance(field, dict) and (field.get("key") or field.get("name")) and (field.get("key") or field.get("name")) not in known]
+                else:
+                    for key in known:
+                        fields["properties"].pop(key, None)
+                    if isinstance(fields.get("required"), list):
+                        fields["required"] = [key for key in fields["required"] if key not in known]
+                if fields and (isinstance(fields, list) or fields.get("properties")):
+                    params.update(enable_metadata=1, metadata=fields)
         sheet = _local_sheet(node)
         if sheet is None:
             continue

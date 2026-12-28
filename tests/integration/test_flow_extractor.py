@@ -309,6 +309,34 @@ async def test_extractor_file_registry_match_and_model_cache(owned_engine: Engin
             assert (await node.invoke(chunks=rows))["chunks"] == rows and calls == ["orchard"] * 2
             with Session(owned_engine) as db:
                 assert db.get(File, source) is None and db.get(TenantModel, identifier).used_tokens == 3
+
+            # Reuse the controlled provider and database for the fixed metadata
+            # prompt. A retired registration cannot be revived by Redis.
+            from core.flow.extractor import extractor
+
+            monkeypatch.setattr(extractor, "REDIS_CONN", SimpleNamespace(get=redis.get, set=write_cache))
+            params.auto_tags = 0
+            params.llm_id = "model:" + alternate_id
+            params.enable_metadata = 1
+            params.metadata = [{"key": "RAG", "type": "number"}]
+            params.check()
+            for _ in range(2):
+                result = await node.invoke(chunks=rows[1:])
+                assert "_ERROR" not in result and result["chunks"][0]["metadata"] == {"RAG": 7}
+            assert calls[:2] == ["orchard"] * 2 and len(calls) == 3
+            (metadata_key,) = [name for name in keys if name.startswith("extractor:metadata:")]
+            assert json.loads(redis.REDIS.get(metadata_key)) == {"RAG": 7}
+            assert 86340 <= redis.REDIS.ttl(metadata_key) <= 86400
+            with Session(owned_engine) as db:
+                alternate = db.get(TenantModel, alternate_id)
+                assert alternate.used_tokens == 6
+                db.get(TenantModelInstance, alternate.instance_id).status = "inactive"
+                db.commit()
+            with pytest.raises(LookupError):
+                await node._invoke(chunks=rows[1:])
+            assert len(calls) == 3
+            with Session(owned_engine) as db:
+                assert db.get(TenantModel, alternate_id).used_tokens == 6
     finally:
         if node.chat_mdl is not None:
             await node.chat_mdl.aclose()
