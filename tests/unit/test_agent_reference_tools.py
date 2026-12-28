@@ -420,3 +420,32 @@ async def test_github_failed_search_is_safe_and_retryable(tool_canvas: Canvas, m
     assert "private-address" not in caplog.text + str(calls) + str(node.output())
     node.invoke(query="q")
     assert not node.error() and node.output("json") == []
+
+
+async def test_querit_search_raw_metadata_and_reference_filter(tool_canvas: Canvas, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from agent.tools.querit import QueritSearch, QueritSearchParam
+
+    source = {
+        "search_id": 11099848653006015581,
+        "context": {"rewritten": "weather"},
+        "results": {
+            "result": [
+                {"title": "News", "url": "https://example.org/report", "snippet": "one ![img](data:image/png;base64,AAAA) two", "extra": True},
+                {"snippet": "![img](data:image/png;base64,AAAA)"},
+                None,
+                {"snippet": "界" * 10001},
+                {"title": "missing text"},
+            ]
+        },
+    }
+    monkeypatch.setenv("QUERIT_API_KEY", "local-only")
+    monkeypatch.setattr(QueritSearch, "_client", staticmethod(lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=source)))))
+    tool = QueritSearch(tool_canvas, "QueritSearch:news", QueritSearchParam())
+    formatted = await tool.invoke_async(query="weather")
+    assert "Title: News" in formatted and "one  two" in formatted and "data:image" not in formatted
+    assert tool.output("json") == source and tool.output("formalized_content") == formatted
+    chunks = list(tool_canvas.get_reference()["chunks"].values())
+    assert [item["content"] for item in chunks] == ["one  two", "界" * 10000]
+    assert chunks[0]["similarity"] == 1 and chunks[0]["url"] == "https://example.org/report"

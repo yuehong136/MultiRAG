@@ -175,7 +175,8 @@ class LLMToolPluginCallSession(ToolCallSession):
         logging.info("[ToolCall] invoke call_id=%s", call.call_id)
         token = _CURRENT_CALL.set(call)
         try:
-            self._emit_call(call, name, tool_obj, arguments)
+            visible = tool_obj.trace_arguments(arguments) if isinstance(tool_obj, ToolBase) else arguments
+            self._emit_call(call, name, tool_obj, visible)
             resp = await self._dispatch(name, tool_obj, arguments)
         except Exception as error:
             # The caller turns what is raised here into the model's text with ``tool_failure_text``.
@@ -187,7 +188,7 @@ class LLMToolPluginCallSession(ToolCallSession):
             logging.info("[ToolCall] done call_id=%s elapsed=%.2fs failed=%s", call.call_id, elapsed, bool(call.error or call.error_code))
             # Correlate the private result with its start before clearing the call context.
             try:
-                self.callback(name, arguments, resp, elapsed_time=elapsed)
+                self.callback(name, visible, resp, elapsed_time=elapsed)
             finally:
                 self._emit_result(call, name, tool_obj, elapsed)
             return resp
@@ -305,6 +306,10 @@ class ToolBase(ComponentBase):
 
     def get_meta(self) -> dict[str, Any]:
         return self._param.get_meta()
+
+    def trace_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Select what the live event and persisted tool call may show, independently of dispatch."""
+        return arguments
 
     def _failed(self, error: Exception) -> str:
         """Record that the run raised, and return what its caller reads of it.
