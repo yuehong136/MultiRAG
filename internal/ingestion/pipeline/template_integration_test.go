@@ -1204,3 +1204,58 @@ func TestPipelineRun_LanguageReachesPairTokenizers(t *testing.T) {
 		})
 	}
 }
+
+func TestBuiltinExtractorMetadataDefaults(t *testing.T) {
+	registry, err := DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, key := range registry.Refs() {
+		dsl, err := LoadBuiltinDSL(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source, err := json.Marshal(dsl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		selected, err := ResolveDocumentParameters(string(source), map[string]any{"enable_metadata": true, "metadata": []any{map[string]any{"key": "topic"}}}, "bound")
+		if err != nil {
+			t.Fatalf("template %s: %v", key, err)
+		}
+		for id, raw := range dsl["components"].(map[string]any) {
+			node := raw.(map[string]any)["obj"].(map[string]any)
+			if node["component_name"] != "Extractor" {
+				continue
+			}
+			params := node["params"].(map[string]any)
+			fields, ok := params["metadata"].([]any)
+			if !ok || len(fields) != 0 || params["enable_metadata"] != float64(0) {
+				t.Fatalf("%s: metadata is not disabled explicitly", key)
+			}
+			if _, err := componentpkg.NewExtractorComponent(params); err != nil {
+				t.Fatal(key, err)
+			}
+			override := selected.Overrides[id].(map[string]any)
+			if override["enable_metadata"] != 1 || len(override["metadata"].([]any)) != 1 {
+				t.Fatalf("%s: no metadata injection", key)
+			}
+			if _, err := componentpkg.NewExtractorComponent(override); err != nil {
+				t.Fatal(key, err)
+			}
+			count++
+		}
+		fresh, err := LoadBuiltinDSL(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := json.Marshal(fresh)
+		if err != nil || !bytes.Equal(saved, source) {
+			t.Fatal("mutated template", key)
+		}
+	}
+	if count != 11 {
+		t.Fatalf("expected 11 built-in Extractors, found %d", count)
+	}
+}
