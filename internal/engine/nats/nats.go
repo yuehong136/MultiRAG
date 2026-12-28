@@ -24,6 +24,7 @@ import (
 	"multirag/internal/common"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -31,12 +32,14 @@ import (
 )
 
 type NatsEngine struct {
-	host      string
-	port      int
-	nc        *nats.Conn
-	jetStream jetstream.JetStream
-	stream    jetstream.Stream
-	consumer  jetstream.Consumer
+	host            string
+	port            int
+	nc              *nats.Conn
+	jetStream       jetstream.JetStream
+	stream          jetstream.Stream
+	consumer        jetstream.Consumer
+	compileMu       sync.RWMutex
+	compileConsumer jetstream.Consumer
 }
 
 func NewNatsEngine(host string, port int) *NatsEngine {
