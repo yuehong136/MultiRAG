@@ -186,7 +186,12 @@ async def test_webhook_http_releases_request_db_before_task_owned_sql_write(sour
     with env["sessions"]() as db:
         db.add(UserCanvas(id=canvas_id, user_id=env["owners"][0], title="Before", canvas_type="Marketing", dsl=dsl))
         db.commit()
-    monkeypatch.setattr(Canvas, "__init__", lambda *args, **kwargs: None)
+
+    def initialize(self: Canvas, *args: Any, task_id: str, **kwargs: Any) -> None:
+        # The webhook registers this task before it runs the graph, and reads the error afterwards.
+        self.task_id, self.error = task_id, ""
+
+    monkeypatch.setattr(Canvas, "__init__", initialize)
     monkeypatch.setattr(Canvas, "__str__", lambda self: json.dumps({"executed": True}))
 
     async def run(self: Canvas, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -203,7 +208,9 @@ async def test_webhook_http_releases_request_db_before_task_owned_sql_write(sour
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=apps.app), base_url="http://scratch") as client:
             response = await client.post(f"/api/v1/agents/{canvas_id}/webhook", json={})
             assert response.status_code == 200 and response.json() is None, response.text
-            await started.wait()
+            # A background run that fails before the graph starts never sets this event.
+            async with asyncio.timeout(30):
+                await started.wait()
             assert len(env["closed_sessions"]) > before
             # A later edit must survive background completion; only runtime DSL
             # belongs to this task, not the request's stale ORM snapshot.
