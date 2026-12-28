@@ -211,3 +211,31 @@ def test_navigation_parent_values_are_scalar_on_every_read_path(compilation_stor
     for expected in ("O'Reilly###中文", "root", ""):
         parent = store.get(parent, BASE, ["chain"])["parent_kwd"]
         assert parent == expected
+
+
+def test_structure_scope_is_exact_per_table_and_legacy_writes_are_safe(compilation_store: tuple[Any, Any]) -> None:
+    store, db = compilation_store
+    common = {k: {"type": "varchar", "default": ""} for k in ("id", "kb_id", "doc_id", "parent_kwd", "compile_kwd", "source_doc_ids")}
+    db.create_table(BASE + "_old", {**common, "q_8_vec": {"type": "vector,8,float"}})
+    assert not store.insert([{**_row("old", "old", ["A"]), "scope_kwd": "doc", "compile_kwd": "list"}], BASE, "old")
+    assert not store.insert(
+        [
+            {**_row("doc", "new", ["A"]), "compile_kwd": "list"},
+            {**_row("data", "new", ["A"]), "compile_kwd": "list", "scope_kwd": "dataset"},
+            {**_row("other", "new", ["B"]), "compile_kwd": "list", "scope_kwd": "dataset"},
+        ],
+        BASE,
+        "new",
+    )
+    assert store.get("data", BASE, ["new"])["scope_kwd"] == "dataset"
+    with pytest.raises(ValueError, match="scope_kwd"):
+        store.insert([{**_row("old", "old", ["B"]), "scope_kwd": "dataset"}], BASE, "old")
+    for datasets in (["new", "old"], ["old", "new"]):
+        for scopes, expected in ((["doc"], {"doc": "doc", "old": "doc"}), (["dataset"], {"data": "dataset"}), (["dataset", "doc"], {"old": "doc", "doc": "doc", "data": "dataset"})):
+            fields = ["id", "scope_kwd"]
+            where = {"compile_kwd": "list", "source_doc_ids": "A", "scope_kwd": scopes}
+            result = store.search(fields, [], where, [], OrderByExpr(), 0, 10, BASE, datasets)
+            assert store.get_total(result) == len(expected)
+            assert {k: row["scope_kwd"] for k, row in store.get_fields(result, fields).items()} == expected
+            assert where["scope_kwd"] == scopes and fields == ["id", "scope_kwd"]
+    assert not store.get_total(store.search(["id"], [], {"scope_kwd": "dataset"}, [], OrderByExpr(), 0, 10, BASE, ["old"]))

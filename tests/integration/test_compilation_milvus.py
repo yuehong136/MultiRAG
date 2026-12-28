@@ -275,6 +275,9 @@ def test_entity_and_relation_search_keys_survive_physical_roundtrip(compiled: tu
     manifests = index.write(rows)
     try:
         entity, relation = manifests
+        assert entity["scope_kwd"] == relation["scope_kwd"] == "doc"
+        records = env["reader"].query(env["collection"], filter='scope_kwd == "doc"', output_fields=["pk", "scope_kwd"], consistency_level="Strong")
+        assert {r["pk"] for r in records} == set(entity["parts"] + relation["parts"])
         assert (entity["name_kwd"], entity["mention_count_int"], entity["compilation_template_ids"]) == ("a", 4, ["first"])
         assert (relation["from_entity_kwd"], relation["to_entity_kwd"], relation["compilation_template_ids"]) == ("A", "B", ["second"])
         for actual, source in zip(index.read(manifests), rows, strict=True):

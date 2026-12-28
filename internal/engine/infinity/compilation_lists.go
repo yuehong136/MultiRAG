@@ -166,6 +166,14 @@ func decodeCompilationFields(chunk map[string]any) {
 }
 
 func encodeCompilationFields(chunk map[string]any, columns map[string]columnInfo) error {
+	// A pre-scope table can only represent document rows. Check before
+	// deleting any previous version of this row.
+	if scope, ok := chunk["scope_kwd"]; ok && columns["scope_kwd"].Type == "" {
+		if scope != "doc" {
+			return fmt.Errorf("missing Infinity scope_kwd column")
+		}
+		delete(chunk, "scope_kwd")
+	}
 	for k, v := range chunk {
 		if !compilationList(k) {
 			continue
