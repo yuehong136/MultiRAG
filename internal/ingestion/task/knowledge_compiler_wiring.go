@@ -32,11 +32,40 @@ func compilerTemplates(ctx context.Context, db *gorm.DB, tenant string, groups [
 		return nil, err
 	}
 	templates := make([]kc.Template, 0, len(rows))
+	var wiki, rechunk bool
 	for _, row := range rows {
-		t := kc.Template{ID: row["id"].(string), ParserConfig: row}
+		kind := row["kind"].(string)
+		if kind == "session_graph" || kind == "session_essence" {
+			kind = "knowledge_graph"
+		}
+		cfg := row
+		if raw, nested := row["config"]; nested {
+			var ok bool
+			cfg, ok = raw.(map[string]any)
+			if !ok || cfg == nil {
+				return nil, errors.New("invalid compilation template config")
+			}
+			if declared, ok := cfg["kind"]; ok && declared != kind {
+				return nil, errors.New("compilation template kind mismatch")
+			}
+			cfg["kind"] = kind
+		}
+		t := kc.Template{ID: row["id"].(string), ParserConfig: cfg}
 		switch row["kind"] {
 		case "tree", "raptor":
 			t.Variant = kc.VariantRaptor
+			if raw, exists := cfg["raptor"]; exists {
+				settings, ok := raw.(map[string]any)
+				if !ok {
+					return nil, errors.New("invalid RAPTOR settings")
+				}
+				if settings["rechunk"] == true {
+					if rechunk {
+						return nil, errors.New("multiple rechunk templates")
+					}
+					rechunk = true
+				}
+			}
 		case "mind_map", "mindmap":
 			t.Variant = kc.VariantMindmap
 		case "knowledge_graph", "session_graph", "session_essence", "page_index", "timeline", "hypergraph", "list", "set", "empty", "structure":
@@ -44,6 +73,10 @@ func compilerTemplates(ctx context.Context, db *gorm.DB, tenant string, groups [
 		case "dataset_nav", "datasetnav":
 			t.Variant = kc.VariantDatasetnav
 		case "artifacts", "wiki":
+			if wiki {
+				return nil, errors.New("multiple artifacts templates")
+			}
+			wiki = true
 			t.Variant = kc.VariantWiki
 		default:
 			return nil, errors.New("unsupported compilation template")

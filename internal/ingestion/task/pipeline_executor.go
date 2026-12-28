@@ -41,6 +41,7 @@ import (
 	"multirag/internal/entity/models"
 	componentpkg "multirag/internal/ingestion/component"
 	kc "multirag/internal/ingestion/component/knowledge_compiler/common"
+	"multirag/internal/ingestion/knowledge_compile"
 	pipelinepkg "multirag/internal/ingestion/pipeline"
 	"multirag/internal/service"
 	"multirag/internal/storage"
@@ -401,6 +402,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 			return errors.New("missing ingestion persistence context")
 		}
 		store := docsvc.NewDocumentService()
+		var event *knowledgecompile.Event
 		err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			var doc entity.Document
 			lock := clause.Locking{Strength: "UPDATE"}
@@ -431,6 +433,10 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 			if err := tx.Create(&entity.IngestionTaskLog{TaskID: t.ID, AttemptID: t.AttemptID, Checkpoint: entity.JSONMap{"chunks": len(chunks), "tokens": tokenCount, "status": common.IngestionTaskCompleted}}).Error; err != nil {
 				return err
 			}
+			event, err = knowledgecompile.Stage(tx, kb.TenantID, kb.ID, doc.ID, kc.StableRowID(t.ID, t.AttemptID), chunks)
+			if err != nil {
+				return err
+			}
 			return store.PersistIngestion(ctx, kb, &doc, dimension, seen, func(total int, markIndexing func()) error {
 				return persist(tx, total, markIndexing)
 			})
@@ -439,6 +445,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 			return err
 		}
 		t.Status = common.IngestionTaskCompleted
+		knowledgecompile.Notify(ctx, event)
 	} else if err := persist(dao.DB, len(chunks), func() {}); err != nil {
 		return err
 	}

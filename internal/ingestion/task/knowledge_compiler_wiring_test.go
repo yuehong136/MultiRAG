@@ -48,6 +48,11 @@ func TestCompilerTemplateResolutionAndIsolation(t *testing.T) {
 		{"two", "t", `[{"id":"b","name":"same","kind":"tree"},{"id":"a","kind":"knowledge_graph","llm_id":"registered"}]`},
 		{"one", "t", `[{"id":"a","name":"same","kind":"knowledge_graph"},{"id":"c","kind":"artifacts"}]`},
 		{"other", "x", `[{"id":"d","kind":"mind_map"}]`},
+		{"nested", "t", `[{"id":"g","kind":"session_graph","config":{"llm_id":"custom","kind":"knowledge_graph","entity":{"fields":[]}}},{"id":"r","kind":"tree","config":{"raptor":{"rechunk":true}}}]`},
+		{"other-tree", "t", `[{"id":"rr","kind":"tree","config":{"raptor":{"rechunk":true}}}]`},
+		{"other-wiki", "t", `[{"id":"artifact","kind":"artifacts","config":{}}]`},
+		{"broken", "t", `[{"id":"z","kind":"list","config":[]}]`},
+		{"mismatch", "t", `[{"id":"q","kind":"list","config":{"kind":"tree"}}]`},
 		{"empty", "t", "[]"},
 	} {
 		if err := db.Exec("INSERT INTO t_ai_compilation_template_groups VALUES (?,?,?)", v[0], v[1], []byte(v[2])).Error; err != nil {
@@ -58,7 +63,14 @@ func TestCompilerTemplateResolutionAndIsolation(t *testing.T) {
 	if err != nil || len(got) != 3 || got[0].Variant != kc.VariantRaptor || got[1].ID != "a" || got[1].ParserConfig["llm_id"] != "registered" || got[2].Variant != kc.VariantWiki {
 		t.Fatalf("templates %+v: %v", got, err)
 	}
-	for _, id := range []string{"", "other", "missing", "empty"} {
+	nested, err := kc.ResolveGroupTemplates(t.Context(), db, "t", []string{"nested"})
+	if err != nil || len(nested) != 2 || nested[0].ParserConfig["llm_id"] != "custom" || nested[0].ParserConfig["kind"] != "knowledge_graph" || nested[0].ParserConfig["entity"] == nil || nested[1].ParserConfig["raptor"].(map[string]any)["rechunk"] != true || nested[1].ParserConfig["kind"] != "tree" {
+		t.Fatal("saved group config", nested, err)
+	}
+	if _, err := kc.ResolveGroupTemplates(t.Context(), db, "t", []string{"nested", "other-tree"}); err == nil {
+		t.Fatal("two rechunkers accepted")
+	}
+	for _, id := range []string{"", "other", "missing", "empty", "broken", "mismatch", "other-wiki"} {
 		rows, err := kc.ResolveGroupTemplates(t.Context(), db, "t", []string{"one", id})
 		if len(rows) != 0 || err == nil {
 			t.Fatal("partial selection accepted", id)

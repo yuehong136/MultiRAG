@@ -27,6 +27,7 @@ import (
 	"multirag/internal/engine"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
+	"multirag/internal/ingestion/knowledge_compile"
 	"multirag/internal/server"
 	coresvc "multirag/internal/service"
 	"multirag/internal/storage"
@@ -467,6 +468,7 @@ func (s *DocumentDeleteService) finishDocumentDelete(ctx context.Context, datase
 			}
 		}
 	}()
+	var event *knowledgecompile.Event
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		documents, tasks, err := LockedDeleteDocuments(tx, datasetID, ids)
 		if err != nil {
@@ -628,11 +630,16 @@ func (s *DocumentDeleteService) finishDocumentDelete(ctx context.Context, datase
 		if updated.RowsAffected != 1 {
 			return errors.New("dataset counters were not decremented")
 		}
+		event, err = knowledgecompile.Withdraw(tx, kb.TenantID, kb.ID, ids)
+		if err != nil {
+			return err
+		}
 		return lease.Check(ctx)
 	})
 	if err != nil {
 		return documentDeleteError("external cleanup or final SQL transaction failed", err)
 	}
+	knowledgecompile.Notify(ctx, event)
 	// The cancel keys remain until their bounded TTL, fencing queued messages.
 	return nil
 }
