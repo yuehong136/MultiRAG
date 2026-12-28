@@ -140,8 +140,12 @@ GO_LIVE_OPT_INS = {
     "skills": {
         "TestSkillsLiveServer",
     },
-    "service/kg": {
+    "service/graph": {
         "TestKGLiveSQLAndES",
+    },
+    # Calls a real paid model. TestResumeTemplateChatEndpoint runs the same template against a controlled one.
+    "ingestion/pipeline": {
+        "TestPipelineRun_TemplateResume_RealComponents",
     },
 }
 
@@ -167,6 +171,7 @@ GO_REQUIRED_TESTS = frozenset(
         "multirag/internal/dao::TestKnowledgebaseNameMigration",
         "multirag/internal/dao::TestTenantLLMPrimaryKeyAndCredentialMigration",
         "multirag/internal/dao::TestTenantLLMStartupMigration",
+        "multirag/internal/dao::TestUserCanvasTitleMigration",
         "multirag/internal/dao::TestUserEmailMigration",
         "multirag/internal/handler::TestBuiltinDefaultHTTPAndSQL",
         "multirag/internal/handler::TestChatAudioLiveHTTPAndSQL",

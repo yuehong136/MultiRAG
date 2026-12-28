@@ -278,7 +278,14 @@ def test_go_sql_regressions_run_once_with_their_required_fixtures() -> None:
     for package, names, group in (
         (
             "dao",
-            ("TestConnectorCursorMigration", "TestConnectorImmediateSchedule", "TestKnowledgebaseNameMigration", "TestTenantLLMPrimaryKeyAndCredentialMigration", "TestTenantLLMStartupMigration"),
+            (
+                "TestConnectorCursorMigration",
+                "TestConnectorImmediateSchedule",
+                "TestKnowledgebaseNameMigration",
+                "TestTenantLLMPrimaryKeyAndCredentialMigration",
+                "TestTenantLLMStartupMigration",
+                "TestUserCanvasTitleMigration",
+            ),
             ingestion,
         ),
         ("handler", ("TestBuiltinDefaultHTTPAndSQL", "TestChatAudioLiveHTTPAndSQL"), ingestion),
