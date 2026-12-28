@@ -204,6 +204,12 @@ class SessionCompletionRequest(GenerationParameters):
         None, description="Maximum retrieval depth for this turn (0 disables research). Booleans retain the legacy enable switch."
     )
     audio_output: Literal["configured", "none"] = Field("configured", description="`none` answers with text only, whatever the chat's text-to-speech setting says.")
+    doc_ids: str | None = Field(None, description="Comma-separated document IDs. This turn searches only these documents of the chat's datasets.")
+
+    @field_validator("doc_ids")
+    @classmethod
+    def normalize_doc_ids(cls, value: str | None) -> str | None:
+        return None if value is None else ",".join(_completion_doc_ids(value.split(",")))
 
     @field_validator("legacy", mode="before")
     @classmethod
@@ -233,12 +239,26 @@ class SessionCompletionRequest(GenerationParameters):
             if "id" in message and (not isinstance(message["id"], str) or not message["id"].strip()):
                 raise ValueError("Message IDs must be non-empty strings.")
             _validate_completion_files(message.get("files", []))
+            if "doc_ids" in message:
+                message["doc_ids"] = _completion_doc_ids(message["doc_ids"])
         if self.messages and self.messages[-1]["role"] != "user":
             raise ValueError("The last message must be from user.")
         _validate_completion_files(self.files if "files" in self.model_fields_set else [])
         if self.files is not None and self.messages and "files" in self.messages[-1] and self.files != self.messages[-1]["files"]:
             raise ValueError("Provide matching top-level and latest-message files, or only one of them.")
+        latest_doc_ids = self.messages[-1].get("doc_ids") if self.messages else None
+        if self.doc_ids and latest_doc_ids and self.doc_ids.split(",") != latest_doc_ids:
+            raise ValueError("Provide matching top-level and latest-message doc_ids, or only one of them.")
+        if (self.doc_ids or latest_doc_ids) and not self.chat_id:
+            raise ValueError("`doc_ids` requires `chat_id`.")
         return self
+
+
+def _completion_doc_ids(value: Any) -> list[str]:
+    """One question's documents. Retrieval reads an empty list as "search nothing", so a caller without a selection must omit it."""
+    if not isinstance(value, list) or not value or any(not isinstance(doc_id, str) or not doc_id.strip() for doc_id in value):
+        raise ValueError("`doc_ids` must name at least one document. Omit it to search every document.")
+    return list(dict.fromkeys(doc_id.strip() for doc_id in value))
 
 
 def _validate_completion_files(files: Any) -> None:
@@ -1528,6 +1548,7 @@ async def session_completion(
     - 两者齐全:在既有会话上补全;
     - 仅有 session_id:参数错误。
     - 默认追加最新 user 消息;显式 pass_all_history_messages 使用提交的分支历史。
+    - doc_ids 只限定本次提问的检索范围，随该条 user 消息保存。
     """
     req = request.model_dump(exclude_unset=True)
     raw_messages = req.pop("messages", None)
@@ -1540,6 +1561,9 @@ async def session_completion(
         message.pop(GENERATED_FILES, None)
     if files is not None:
         raw_messages[-1]["files"] = files
+    # Kept on the question, so the saved session shows what each answer was limited to.
+    if doc_ids := req.pop("doc_ids", None):
+        raw_messages[-1]["doc_ids"] = doc_ids.split(",")
     messages = _model_messages(raw_messages)
     if not messages:
         return _error("No valid messages found!")
@@ -1575,6 +1599,8 @@ async def session_completion(
             dialog = await db.run_sync(lambda s: DialogService.get_by_id(s, chat_id))  # TODO(async-phase4)
             if not dialog:
                 return _error("chat not found")
+            if messages[-1].get("doc_ids") and not dialog.kb_ids:
+                return _error("This chat has no datasets to select documents from.")
             if session_id:
                 conv = await db.run_sync(lambda s: ConversationService.get_by_id(s, session_id))  # TODO(async-phase4)
                 if not conv:

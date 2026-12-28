@@ -37,6 +37,9 @@ JWT/API key 认证、聊天归属校验和请求验证。
 `pass_all_history_messages=true` 才使用提交的完整分支历史，并保留匹配轮次的已有引用。
 `session_id` 缺省或为空时回落 `conversation_id`；两者同时非空但不一致时拒绝请求。
 布尔、消息和附件格式在调用前校验；附件通过认证用户的上传登记恢复服务器 descriptor。
+`doc_ids` 只限定本次提问：顶层为逗号分隔字符串，最后一条消息上为数组，两处不一致时拒绝。
+它统一写到该条 user 消息上再检索和保存。检索层把空列表当作“不查任何文档”，所以空值在入口拒绝；
+没有 `chat_id` 或助手没有知识库时返回错误，不静默忽略。
 成功生成并保存后才发送成功结束帧；失败或取消不保存半轮历史，自动会话也不提前落库。
 活动 Web `/v1/conversation/completion` 仍使用其独立完整分支历史合同。
 SDK 的 `POST /api/v1/chats/{chat_id}/completions` 仍接收 `question`，无 session 时返回

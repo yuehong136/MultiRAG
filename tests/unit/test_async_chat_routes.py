@@ -449,6 +449,76 @@ def test_session_completion_rejects_invalid_research_before_writes(client: TestC
     assert chat_route_stubs.updates == []
 
 
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"question": "hi", "doc_ids": " d1,d1, d2 "}, ["d1", "d2"]),
+        ({"messages": [{"role": "user", "content": "hi", "doc_ids": ["d1", " d2 ", "d1"]}]}, ["d1", "d2"]),
+        ({"messages": [{"role": "user", "content": "hi", "doc_ids": ["d1", "d2"]}], "doc_ids": "d1,d2"}, ["d1", "d2"]),
+        ({"question": "hi", "doc_ids": None}, None),
+        ({"question": "hi"}, None),
+    ],
+)
+def test_session_completion_limits_one_question_to_documents(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, chat_route_stubs: Any, body: dict[str, Any], expected: list[str] | None, stream: bool
+) -> None:
+    chat_api = _route_module("api.apps.restful_apis.chat")
+    chat_route_stubs.dialog.kb_ids = ["kb-1"]
+    asked: list[tuple[list[dict[str, Any]], dict[str, Any]]] = []
+    saved: list[dict[str, Any]] = []
+
+    async def generate(dialog: Dialog, messages: list[dict[str, Any]], db: AsyncSession, stream: bool = True, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        asked.append((deepcopy(messages), kwargs))
+        yield {"answer": "answer", "reference": {}, "final": True}
+
+    monkeypatch.setattr(chat_api, "_owned_chat_exists", lambda *_args: True)
+    monkeypatch.setattr(ConversationService, "update_by_id", classmethod(lambda cls, db, cid, payload: saved.append(deepcopy(payload)) or True))
+    monkeypatch.setattr(chat_api, "async_chat", generate)
+
+    response = client.post("/api/v1/chat/completions", json={"chat_id": "dlg-1", "session_id": "conv-1", "stream": stream, **body})
+
+    assert response.status_code == 200 and "answer" in response.text
+    [(messages, kwargs)] = asked
+    # One place says what is searched, so the question and the request cannot disagree.
+    assert "doc_ids" not in kwargs
+    assert messages[-1].get("doc_ids") == expected
+    # The saved question keeps its documents; the earlier one had none.
+    question = saved[0]["message"][-2]
+    assert question["content"] == "hi" and question.get("doc_ids") == expected
+    assert "doc_ids" not in saved[0]["message"][0]
+
+
+@pytest.mark.parametrize("invalid", ["", " ", "d1,,d2", ["d1"], 1])
+def test_session_completion_rejects_an_unusable_document_selection(client: TestClient, chat_route_stubs: Any, invalid: Any) -> None:
+    response = client.post("/api/v1/chat/completions", json={"chat_id": "dlg-1", "question": "hi", "doc_ids": invalid})
+    assert response.status_code == 422
+    assert chat_route_stubs.updates == []
+
+
+@pytest.mark.parametrize("invalid", [[], [""], ["d1", 2], "d1", None])
+def test_session_completion_rejects_an_unusable_selection_on_a_message(client: TestClient, chat_route_stubs: Any, invalid: Any) -> None:
+    message = {"role": "user", "content": "hi", "doc_ids": invalid}
+    response = client.post("/api/v1/chat/completions", json={"chat_id": "dlg-1", "messages": [message]})
+    assert response.status_code == 422
+    assert chat_route_stubs.updates == []
+
+
+def test_session_completion_never_drops_a_document_selection_silently(client: TestClient, monkeypatch: pytest.MonkeyPatch, chat_route_stubs: Any) -> None:
+    chat_api = _route_module("api.apps.restful_apis.chat")
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(chat_api, "_owned_chat_exists", lambda *_args: True)
+    monkeypatch.setattr(chat_api, "async_chat", _fake_async_chat([{"answer": "answer", "reference": {}, "final": True}], calls))
+    # Two different selections, a model without a chat, a chat without datasets.
+    conflict = {"chat_id": "dlg-1", "messages": [{"role": "user", "content": "hi", "doc_ids": ["d1"]}], "doc_ids": "d2"}
+    assert client.post("/api/v1/chat/completions", json=conflict).status_code == 422
+    assert client.post("/api/v1/chat/completions", json={"question": "hi", "doc_ids": "d1"}).status_code == 422
+    chat_route_stubs.dialog.kb_ids = []
+    body = client.post("/api/v1/chat/completions", json={"chat_id": "dlg-1", "session_id": "conv-1", "question": "hi", "doc_ids": "d1"}).json()
+    assert body["code"] != 0 and "no datasets" in body["message"]
+    assert calls == [] and chat_route_stubs.updates == []
+
+
 @pytest.mark.parametrize("level", [None, False, True, 0, 1, 2, 3, 4])
 def test_shared_chatbot_preserves_depth_and_normalizes_selected_documents(client: TestClient, level: int | bool | None) -> None:
     request = _route_module("api.apps.restful_apis.bot").ChatbotCompletionRequest
