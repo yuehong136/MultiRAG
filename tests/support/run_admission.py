@@ -251,7 +251,7 @@ class Lab:
         self.agent, self.version = uuid4().hex, uuid4().hex
         dsl = dsl or graph()
         with Session(self.engine) as db, db.begin():
-            db.add(UserCanvas(id=self.agent, user_id=self.owner, title="Pilot", permission="team", release=True, dsl=dsl))
+            db.add(UserCanvas(id=self.agent, user_id=self.owner, title=f"Pilot {self.agent}", permission="team", release=True, dsl=dsl))
             db.add(UserCanvasVersion(id=self.version, user_canvas_id=self.agent, dsl=dsl, release=True, title="Frozen"))
             for role in ("admin", "service"):
                 db.execute(sa.text("INSERT INTO test_controls VALUES (:role,:tenant,:canvas,true)"), {"role": role, "tenant": self.owner, "canvas": self.agent})
