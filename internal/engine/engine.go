@@ -109,3 +109,11 @@ type MessageQueue interface {
 	ListMessages(messageType string, pending bool) ([]map[string]string, error)
 	ShowMessageQueue() (map[string]string, error)
 }
+
+// CompilationQueue is separate from MessageQueue. The work-queue filters and
+// acknowledgements for the two workloads must never share a durable consumer.
+type CompilationQueue interface {
+	InitCompilation(context.Context) error
+	PublishCompilation(ctx context.Context, subject, key string, payload []byte) error
+	NextCompilation(context.Context) (common.CompilationMessage, error)
+}

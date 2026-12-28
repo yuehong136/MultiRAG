@@ -51,3 +51,14 @@ type TaskHandle interface {
 	// periodically during long tasks to avoid in-flight redelivery.
 	InProgress() error
 }
+
+// CompilationMessage carries a dataset wake-up rather than an ingestion task.
+// Its body is validated against the committed SQL revision by the consumer.
+type CompilationMessage interface {
+	Subject() string
+	Data() []byte
+	Ack() error
+	Nack() error
+	InProgress() error
+	Term() error
+}

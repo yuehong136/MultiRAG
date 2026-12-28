@@ -126,6 +126,7 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
     ]
 
     for page_type in ("concept", "entity"):
+        links = ["entity/earth"] if page_type == "concept" else []
         inputs.append(
             {
                 "id": uuid4().hex,
@@ -134,8 +135,9 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
                 "page_type_kwd": page_type,
                 "slug_kwd": page_type + "/earth",
                 "topic_kwd": "Solar System",
-                "content_with_weight": "Earth",
-                "outlinks_int": 0,
+                "content_with_weight": "Earth [[entity/earth]]" if links else "Earth",
+                "outlinks_kwd": links,
+                "outlinks_int": len(links),
                 "source_doc_ids": [env["doc"]],
             }
         )
@@ -169,6 +171,19 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
                 domain = "structure" if m["compile_kwd"] in {"essence", "dataset_nav"} else "skill" if m["compile_kwd"].startswith("skill") else "artifact"
                 db.add(CompilationRow(id=m["id"], kb_id=kb, tenant_id=owner, doc_id=m["doc_id"], kind=m["compile_kwd"], domain=domain, payload=m))
             db.commit()
+        with Session(env["engine"]) as reader:
+            pages = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb, CompilationRow.kind == "artifact_page")))
+        stored = {row["slug_kwd"]: row for row in index.read(pages)}
+        assert set(stored) == {"topic/apple", "concept/earth", "entity/earth"}
+        assert stored["concept/earth"]["content_with_weight"] == "Earth [[entity/earth]]"
+        assert stored["concept/earth"]["outlinks_kwd"] == ["entity/earth"]
+        assert stored["entity/earth"]["outlinks_kwd"] == []
+        response = request(env, "GET", "/artifacts/graph")
+        assert response.status_code == 200, response.text
+        graph = response.json()["data"]
+        # Only endpoints of a real published edge appear. The isolated topic is still editable.
+        assert sorted(entity["slug"] for entity in graph["entities"]) == ["concept/earth", "entity/earth"]
+        assert graph["relations"] == [{"from": "concept/earth", "to": "entity/earth"}]
         result = subprocess.run(
             [str(tsx_runner(root)), "--tsconfig", str(root / "tsconfig.app.json"), str(root / "scripts/verify-knowledge-compilation.ts")],
             cwd=root,
