@@ -21,6 +21,7 @@ import threading
 import time
 from abc import ABC
 from collections.abc import Iterable, Mapping
+from http import HTTPStatus
 from numbers import Real
 from typing import Any
 from urllib.parse import urlsplit
@@ -640,8 +641,6 @@ class QWenRerank(Base):
         self.request_timeout = 30.0
 
     def _compute_rank(self, query: str, texts: list[str]) -> tuple[np.ndarray, int]:
-        from http import HTTPStatus
-
         import dashscope
 
         # qwen3-rerank does not support return_documents parameter
@@ -687,8 +686,11 @@ class HuggingfaceRerank(Base):
             batch = texts[i : i + 8]
             response = requests.post(endpoint, headers=headers, json={"query": query, "texts": batch, "raw_scores": False, "truncate": True}, timeout=30, allow_redirects=False)
             try:
-                if response.status_code != 200:
+                status = response.status_code
+                if type(status) not in (int, HTTPStatus) or not 100 <= status < 600:
                     raise ValueError("HuggingFace rerank request failed")
+                if status != HTTPStatus.OK:
+                    raise ValueError(f"HuggingFace rerank request failed (HTTP {int(status)})")
                 results = response.json()
             finally:
                 response.close()

@@ -86,3 +86,29 @@ def test_existing_plain_http_inference_never_gets_credentials(base: str, send: b
     headers = huggingface_inference_headers("service-key", base)
     assert headers.get("Authorization") == ("Bearer service-key" if send else None)
     assert "Authorization" not in huggingface_inference_headers("x", base)
+
+
+@pytest.mark.parametrize(("status", "suffix"), [(503, " (HTTP 503)"), (302, " (HTTP 302)"), ("503 private", ""), (None, ""), (200.0, ""), (True, ""), (600, ""), (0, "")])
+def test_tei_rerank_discloses_only_valid_response_status(monkeypatch: pytest.MonkeyPatch, status: object, suffix: str) -> None:
+    import requests
+
+    from core.llm import RerankModel
+
+    closed = []
+
+    class Response:
+        status_code = status
+        text = "private service-key"
+        reason = "upstream secret"
+
+        def json(self) -> None:
+            pytest.fail("An unsuccessful HTTP response must not be parsed")
+
+        def close(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: Response())
+    with pytest.raises(ValueError) as error:
+        RerankModel["HuggingFace"]("service-key", base_url="https://private.example/v1").similarity("query", ["doc"])
+    assert str(error.value) == "HuggingFace rerank request failed" + suffix
+    assert closed == [True]
