@@ -248,3 +248,35 @@ async def test_metadata_invalid_or_unavailable_never_enters_cache(monkeypatch: p
     result = await comp.invoke(chunks=source)
     assert "metadata" in result["_ERROR"] and "private" not in result["_ERROR"]
     assert broken.await_count == 2
+
+
+@pytest.mark.parametrize("option", ["metadata", "keywords"])
+async def test_extraction_propagates_cancelled_provider(monkeypatch: pytest.MonkeyPatch, option: str) -> None:
+    chat = AsyncMock(side_effect=asyncio.CancelledError())
+    model = SimpleNamespace(max_length=2048, async_chat=chat)
+    monkeypatch.setattr(extractor.Extractor, "_load_chat_model", lambda *_: (model, ("owner", "one", "chat", {"config": {"id": "reg"}})))
+    monkeypatch.setattr(extractor, "REDIS_CONN", SimpleNamespace(get=lambda _: None, set=lambda *_: pytest.fail("cancelled work was cached")))
+    comp = node(enable_metadata=1, metadata=[{"key": "author"}]) if option == "metadata" else node(auto_keywords=2)
+    source = [{"text": "document"}]
+    with pytest.raises(asyncio.CancelledError):
+        await comp._invoke(chunks=source)
+    assert source == [{"text": "document"}]
+    chat.assert_awaited_once()
+
+
+async def test_metadata_cache_outage_preserves_valid_model_result(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    calls: list[int] = []
+
+    def unavailable(*args: Any) -> None:
+        calls.append(len(args))
+        raise ConnectionError("private redis address")
+
+    chat = AsyncMock(return_value='{"approved": false}')
+    model = SimpleNamespace(max_length=2048, async_chat=chat)
+    monkeypatch.setattr(extractor.Extractor, "_load_chat_model", lambda *_: (model, ("owner", "one", "chat", {"config": {"id": "reg"}})))
+    monkeypatch.setattr(extractor, "REDIS_CONN", SimpleNamespace(get=unavailable, set=unavailable))
+    comp = node(enable_metadata=1, metadata=[{"key": "approved", "type": "boolean"}])
+    assert (await comp.invoke(chunks=[{"text": "draft"}]))["chunks"][0]["metadata"] == {"approved": False}
+    assert calls == [1, 3]
+    assert "private redis address" not in caplog.text
+    chat.assert_awaited_once()

@@ -226,8 +226,11 @@ class Extractor(ProcessBase, LLM):
 
         try:
             async with asyncio.TaskGroup() as group:
-                for _ in range(min(len(jobs), 4)):
-                    group.create_task(worker())
+                workers = [group.create_task(worker()) for _ in range(min(len(jobs), 4))]
+            # TaskGroup treats a cancelled child as successful group shutdown.
+            # An interrupted provider must not publish a partially enriched file.
+            for task in workers:
+                task.result()
         except ExceptionGroup as exc:
             # All workers have stopped. Surface the underlying node error.
             failure: BaseException = exc
