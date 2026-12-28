@@ -253,25 +253,31 @@ func TestSwitchDocumentPipelineSnapshotHTTP(t *testing.T) {
 			t.Errorf("PATCH %s independent SQL mismatch: %v", body, err)
 		}
 	}
-	check(`{"pipeline_id":"foreign"}`, common.CodeDataError, &old, initial)
-	check(`{"pipeline_id":"chat"}`, common.CodeDataError, &old, initial)
-	check(`{"pipeline_id":"missing"}`, common.CodeDataError, &old, initial)
+	// A legacy selector must not silently switch the document or its mode.
+	check(`{"pipeline_id":"other-canvas","parser_config":{"prep":{"enabled":true}}}`, common.CodeDataError, &old, initial)
+	check(`{"parse_type":2,"pipeline_id":"foreign"}`, common.CodeDataError, &old, initial)
+	check(`{"parse_type":2,"pipeline_id":"chat"}`, common.CodeDataError, &old, initial)
+	check(`{"parse_type":2,"pipeline_id":"missing"}`, common.CodeDataError, &old, initial)
 	plain := common.DeepMergeMaps(global, map[string]any{"prep": map[string]any{"enabled": true}})
-	check(`{"pipeline_id":"other-canvas","parser_config":{"prep":{"enabled":true}}}`, 0, &other, plain)
-	check(`{"pipeline_id":"other-canvas"}`, 0, &other, plain)
+	check(`{"parse_type":2,"pipeline_id":"other-canvas","parser_config":{"prep":{"enabled":true}}}`, 0, &other, plain)
+	check(`{"parse_type":2,"pipeline_id":"other-canvas"}`, 0, &other, plain)
 	check(`{"parser_config":{"prep":{"outputs":{}}}}`, common.CodeDataError, &other, plain)
-	check(`{"parser_config":{"prep":{"enabled":true,"wire":"bad"},"Parser:unknown":{"x":true}}}`, 0, &other, plain)
-	check(`{"pipeline_id":"other-canvas","parser_config":{"File":{"location":"bad"}}}`, common.CodeDataError, &other, plain)
+	check(`{"parser_config":{"prep":{"enabled":true,"wire":"bad"},"Parser:unknown":{"x":true}}}`, common.CodeDataError, &other, plain)
+	check(`{"parser_config":{"prep":{"enabled":false,"wire":"bad"}}}`, common.CodeDataError, &other, plain)
+	check(`{"parser_config":{"Parser:unknown":{"x":true}}}`, common.CodeDataError, &other, plain)
+	check(`{"parse_type":2,"pipeline_id":"other-canvas","parser_config":{"File":{"location":"bad"}}}`, common.CodeDataError, &other, plain)
 	inherited := common.DeepMergeMaps(global, map[string]any{"Parser:initial": kbConfig["Parser:initial"], "prep": kbConfig["prep"]})
-	check(`{"pipeline_id":null}`, 0, nil, inherited)
-	check(`{"pipeline_id":"other-canvas"}`, 0, &other, global)
+	check(`{"pipeline_id":null}`, common.CodeDataError, &other, plain)
+	check(`{"parse_type":2,"pipeline_id":null}`, common.CodeDataError, &other, plain)
+	check(`{"parse_type":2,"pipeline_id":"dataset-canvas"}`, 0, &selected, inherited)
+	check(`{"parse_type":2,"pipeline_id":"other-canvas"}`, 0, &other, global)
 	edited := common.DeepMergeMaps(inherited, map[string]any{"Parser:initial": map[string]any{"pdf": map[string]any{"layout": "document"}}})
-	check(`{"pipeline_id":"dataset-canvas","parser_config":{"Parser:initial":{"pdf":{"layout":"document"}}}}`, 0, &selected, edited)
-	check(`{"pipeline_id":"colliding"}`, common.CodeDataError, &selected, edited)
-	check(`{"pipeline_id":"other-canvas","parser_config":{"File":{"location":"forged"}}}`, common.CodeDataError, &selected, edited)
-	check(`{"pipeline_id":"other-canvas","parser_config":{"prep":{"outputs":{}}}}`, common.CodeDataError, &selected, edited)
-	check(`{"pipeline_id":"other-canvas","parser_config":{"prep":false}}`, common.CodeDataError, &selected, edited)
-	check(`{"pipeline_id":"other-canvas"}`, 0, &other, global)
+	check(`{"parse_type":2,"pipeline_id":"dataset-canvas","parser_config":{"Parser:initial":{"pdf":{"layout":"document"}}}}`, 0, &selected, edited)
+	check(`{"parse_type":2,"pipeline_id":"colliding"}`, common.CodeDataError, &selected, edited)
+	check(`{"parse_type":2,"pipeline_id":"other-canvas","parser_config":{"File":{"location":"forged"}}}`, common.CodeDataError, &selected, edited)
+	check(`{"parse_type":2,"pipeline_id":"other-canvas","parser_config":{"prep":{"outputs":{}}}}`, common.CodeDataError, &selected, edited)
+	check(`{"parse_type":2,"pipeline_id":"other-canvas","parser_config":{"prep":false}}`, common.CodeDataError, &selected, edited)
+	check(`{"parse_type":2,"pipeline_id":"other-canvas"}`, 0, &other, global)
 	for _, invalid := range []entity.JSONMap{
 		{"File": map[string]any{"location": "forged"}},
 		{"prep": map[string]any{"outputs": map[string]any{}}},
@@ -281,7 +287,7 @@ func TestSwitchDocumentPipelineSnapshotHTTP(t *testing.T) {
 		if err := f.DB.Model(&entity.Knowledgebase{}).Where("id=?", kb).Update("parser_config", invalid).Error; err != nil {
 			t.Fatal(err)
 		}
-		check(`{"pipeline_id":"dataset-canvas"}`, common.CodeDataError, &other, global)
+		check(`{"parse_type":2,"pipeline_id":"dataset-canvas"}`, common.CodeDataError, &other, global)
 	}
 
 }
