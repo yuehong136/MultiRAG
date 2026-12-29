@@ -8,12 +8,13 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
-from fastapi import Response
+from fastapi import Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 
 from api.apps.restful_apis import compilation_api as api
+from api.apps.restful_apis.compilation_search_api import search_compilation
 from api.db.db_models import CompilationRow, CompilationTemplateGroup, CompilationVersion, Document, Knowledgebase, Task, UserTenant
 from api.db.joint_services import tenant_model_service
 from api.db.services import compilation_task_service as tasks
@@ -28,6 +29,10 @@ Row = dict[str, Any]
 
 
 class Embedding:
+    def encode_queries(self, query: str) -> tuple[list[float], int]:
+        assert query == "Worlds"
+        return [1.0, 0.0], 1
+
     def encode(self, texts: list[str]) -> tuple[list[list[float]], int]:
         return [[0.0, 1.0] if "reviewed" in text else [1.0, 0.0] for text in texts], len(texts)
 
@@ -38,8 +43,12 @@ async def test_worker_retains_only_unchanged_reviewed_articles(raptor_storage: R
     model = SimpleNamespace(max_length=8192, async_chat=AsyncMock(return_value="# Article\n\nGenerated."))
     queue = Mock(return_value=True)
     calls = []
+    planned: list[str] = []
 
     async def extract(system: str, prompt: str, *args: Any, **kwargs: Any) -> Row:
+        if system == wiki.WIKI_PLAN_PLANNING_SYSTEM:
+            planned.append(prompt)
+            return {"pages": [{"action": "CREATE", "slug": "topic/worlds", "page_type": "topic", "title": "Worlds", "entity_names": ["Mars", "Pluto"], "topic": "Solar"}]}
         assert system == wiki.WIKI_MAP_SYSTEM
         name = "Mars" if "Mars" in prompt else "Pluto"
         calls.append(name)
@@ -112,6 +121,23 @@ async def test_worker_retains_only_unchanged_reviewed_articles(raptor_storage: R
     await run()
     assert calls == ["Mars"]
     sessions = create_async_engine(env["engine"].url)
+
+    async def topics(page: int = 1) -> Row:
+        async with AsyncSession(sessions, expire_on_commit=False) as session:
+            current = await api.read(dataset, tenant, session)
+            return (await api.list_wiki_topics(session, current, page=page, page_size=1))["data"]
+
+    async def graph() -> Row:
+        async with AsyncSession(sessions, expire_on_commit=False) as session:
+            current = await api.read(dataset, tenant, session)
+            request = Request({"type": "http", "query_string": b""})
+            return (await api.artifact_graph(request, session, current, tenant, Response()))["data"]
+
+    async def hits() -> list[Row]:
+        async with AsyncSession(sessions, expire_on_commit=False) as session:
+            current = await api.read(dataset, tenant, session)
+            return (await search_compilation(session, current, tenant, Response(), "Worlds", 10))["data"]["items"]
+
     try:
         async with AsyncSession(sessions, expire_on_commit=False) as session:
             kb = await api.write(dataset, tenant, session)
@@ -148,6 +174,36 @@ async def test_worker_retains_only_unchanged_reviewed_articles(raptor_storage: R
         enable(mars, False)
         await run()
         assert set(visible()) == {"concept/pluto"} and revisions(old["id"]) == commits
-        assert len(calls) == 4
+        assert len(calls) == 4 and not planned
+        enable(mars, True)
+        await run()
+        async with AsyncSession(sessions, expire_on_commit=False) as session:
+            kb = await api.write(dataset, tenant, session)
+            await api.edit_artifact(session, kb, tenant, "concept", "mars", api.PageEdit(content_md="Reviewed. [[concept/pluto|Compare]]"))
+        linked = await graph()
+        assert linked["relations"] == [{"from_type": "concept", "from": "mars", "to_type": "concept", "to": "pluto"}]
+        assert {item["slug"] for item in linked["entities"]} == {"mars", "pluto"}
+        assert (await topics())["items"][0]["page_count"] == 2
+        enable(pluto, False)
+        await run()
+        assert not (await graph())["relations"]
+        assert visible()["concept/mars"]["content_with_weight"] == "Reviewed. Compare"
+        assert (await topics())["items"][0]["page_count"] == 1
+        enable(pluto, True)
+        with Session(env["engine"]) as db:
+            chosen = db.get(CompilationTemplateGroup, group)
+            assert chosen is not None
+            chosen.templates = [{**chosen.templates[0], "config": {"mode": "topic"}}]
+            db.commit()
+        await run()
+        assert len(planned) == 1 and all(name in planned[0] for name in ("Mars", "Pluto"))
+        assert set(visible()) == {"topic/worlds"}
+        assert await topics() == {"total": 1, "items": [{"topic": "Solar", "title": "Worlds", "slug": "worlds", "page_count": 1}]}
+        assert await topics(2) == {"total": 1, "items": []}
+        (hit,) = await hits()
+        assert hit["slug_kwd"] == "topic/worlds" and hit["page_type_kwd"] == "topic" and set(hit["source_chunk_ids"]) == {first, second}
+        assert hit["title"] == "Worlds" and "Generated." in hit["content"]
+        enable(mars, False)
+        assert await topics() == {"total": 0, "items": []} and not await hits()
     finally:
         await sessions.dispose()
