@@ -608,3 +608,25 @@ async def test_provider_root_stop_and_nonstream_error(usage_provider: Any, facto
         await model.async_client.close()
         if close := getattr(model.client, "close", None):
             close()
+
+
+@pytest.mark.parametrize(
+    ("factory", "name", "limit"),
+    [
+        ("SILICONFLOW", "BAAI/bge-large-zh-v1.5", 256),
+        ("SILICONFLOW", "BAAI/bge-large-en-v1.5", 256),
+        ("SILICONFLOW", "BAAI/bge-m3", 4096),
+        ("SILICONFLOW", "Pro/BAAI/bge-m3", 4096),
+        ("SILICONFLOW", "other/bge-m3", 4100),
+        ("GiteeAI", "BAAI/bge-m3", 4100),
+    ],
+)
+def test_registered_siliconflow_embedding_limits(usage_provider: Any, factory: str, name: str, limit: int) -> None:
+    model = EmbeddingModel[factory]("local-key", name, usage_provider.url)
+    usage_provider.reply = {"data": [{"index": 0, "embedding": [1, 2]}], "usage": {"total_tokens": 7}}
+    text = " token" * 4100
+    assert model.encode_queries(text)[1] == 7
+    assert model.encode([" "])[1] == 7
+    assert model.encode([" token" * limit])[1] == 7
+    assert [body["input"] for _, _, body in usage_provider.requests] == [[" token" * limit], [" "], [" token" * limit]]
+    assert all(body["model"] == name and ok for _, ok, body in usage_provider.requests)

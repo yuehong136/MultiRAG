@@ -25,6 +25,7 @@ import (
 )
 
 type response struct {
+	Total   *int64      `json:"total,omitempty"`
 	Code    ErrorCode   `json:"code"`
 	Data    interface{} `json:"data"`
 	Message interface{} `json:"message"`
@@ -108,4 +109,12 @@ func NonnegativeQueryInt(c *gin.Context, key string, fallback int) (int, error) 
 		}
 	}
 	return 0, fmt.Errorf("%s must be a nonnegative integer", key)
+}
+
+// SuccessList writes a paginated result. An empty page still has a count.
+func SuccessList[T any](c *gin.Context, rows []T, total int64, message string) {
+	if rows == nil {
+		rows = []T{}
+	}
+	c.JSON(http.StatusOK, response{Code: CodeSuccess, Data: rows, Total: &total, Message: message})
 }

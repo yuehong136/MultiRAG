@@ -395,14 +395,14 @@ func (s *AgentService) AuthorizeUpload(ctx context.Context, userID, canvasID str
 
 // ListAgentSessionsRequest carries filters separately from the authenticated actor.
 type ListAgentSessionsRequest struct {
-	SessionID, UserID, Keywords, FromDate, ToDate, OrderBy, ExpUserID string
-	Page, PageSize                                                    int
-	Desc, IncludeDSL                                                  bool
+	SessionID, UserID, Keywords, FromDate, ToDate, OrderBy string
+	Page, PageSize                                         int
+	Desc, IncludeDSL                                       bool
 }
 
 type ListAgentSessionsResponse struct {
-	Sessions []map[string]any `json:"sessions"`
-	Total    int64            `json:"total"`
+	Sessions []map[string]any
+	Total    int64
 }
 
 func parseAgentSessionDate(value string, isEnd bool) (*time.Time, error) {
@@ -618,6 +618,15 @@ func normalizeAgentSession(session *dao.AgentSession, includeDSL bool) (map[stri
 	return result, nil
 }
 
+// sessionScope applies the authenticated runner constraint in SQL, including on DELETE.
+// A visitor identifier supplied by an application is never the runner's identity.
+func sessionScope(canvas *entity.UserCanvas, actorID string) *gorm.DB {
+	if canvas.UserID == actorID {
+		return dao.DB
+	}
+	return dao.DB.Where("user_id = ?", actorID)
+}
+
 func (s *AgentService) ListAgentSessions(ctx context.Context, actorID, agentID string, req ListAgentSessionsRequest) (*ListAgentSessionsResponse, common.ErrorCode, error) {
 	if err := common.ValidatePagination(&req.Page, &req.PageSize, nil); err != nil {
 		return nil, common.CodeArgumentError, err
@@ -636,27 +645,25 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, actorID, agentID s
 	if from != nil && to != nil && from.After(*to) {
 		return nil, common.CodeArgumentError, fmt.Errorf("invalid date range")
 	}
-	if _, code, err := s.requireCanvasAccess(ctx, actorID, agentID); err != nil {
+	canvas, code, err := s.requireCanvasAccess(ctx, actorID, agentID)
+	if err != nil {
 		return nil, code, err
 	}
-	sessionDAO := dao.NewChatSessionDAO()
-	if req.ExpUserID != "" {
-		rows, err := sessionDAO.ListAgentSessionNames(ctx, dao.DB, agentID, req.ExpUserID)
-		if err != nil {
-			return nil, common.CodeServerError, fmt.Errorf("Unable to list agent sessions.")
-		}
-		items := make([]map[string]any, 0, len(rows))
-		for _, row := range rows {
-			items = append(items, map[string]any{"id": row.ID, "name": row.Name})
-		}
-		return &ListAgentSessionsResponse{Sessions: items, Total: int64(len(items))}, common.CodeSuccess, nil
-	}
-	total, rows, err := sessionDAO.ListAgentSessions(ctx, dao.DB, dao.ListAgentSessionsParams{AgentID: agentID, Page: req.Page, PageSize: req.PageSize, OrderBy: req.OrderBy, Desc: req.Desc, SessionID: req.SessionID, UserID: req.UserID, Keywords: req.Keywords, IncludeDSL: req.IncludeDSL, FromDate: from, ToDate: to})
+	namesOnly := canvas.UserID != actorID
+	total, rows, err := dao.NewChatSessionDAO().ListAgentSessions(ctx, sessionScope(canvas, actorID), dao.ListAgentSessionsParams{
+		AgentID: agentID, Page: req.Page, PageSize: req.PageSize, OrderBy: req.OrderBy, Desc: req.Desc,
+		SessionID: req.SessionID, UserID: req.UserID, Keywords: req.Keywords, IncludeDSL: req.IncludeDSL,
+		NamesOnly: namesOnly, FromDate: from, ToDate: to,
+	})
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("Unable to list agent sessions.")
 	}
 	items := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
+		if namesOnly {
+			items = append(items, map[string]any{"id": row.ID, "name": row.Name})
+			continue
+		}
 		item, err := normalizeAgentSession(row, req.IncludeDSL)
 		if err != nil {
 			return nil, common.CodeServerError, fmt.Errorf("Unable to read agent session.")
@@ -670,10 +677,11 @@ func (s *AgentService) GetAgentSession(ctx context.Context, actorID, agentID, se
 	if sessionID == "" {
 		return nil, common.CodeArgumentError, fmt.Errorf("session_id is required")
 	}
-	if _, code, err := s.requireCanvasAccess(ctx, actorID, agentID); err != nil {
+	canvas, code, err := s.requireCanvasAccess(ctx, actorID, agentID)
+	if err != nil {
 		return nil, code, err
 	}
-	row, err := dao.NewAPI4ConversationDAO().GetBySessionID(ctx, dao.DB, sessionID, agentID)
+	row, err := dao.NewAPI4ConversationDAO().GetBySessionID(ctx, sessionScope(canvas, actorID), sessionID, agentID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.CodeNotFound, fmt.Errorf("Agent session not found.")
 	}
@@ -691,10 +699,11 @@ func (s *AgentService) DeleteAgentSessionItem(ctx context.Context, actorID, agen
 	if sessionID == "" {
 		return false, common.CodeArgumentError, fmt.Errorf("session_id is required")
 	}
-	if _, code, err := s.requireCanvasAccess(ctx, actorID, agentID); err != nil {
+	canvas, code, err := s.requireCanvasAccess(ctx, actorID, agentID)
+	if err != nil {
 		return false, code, err
 	}
-	rows, err := dao.NewAPI4ConversationDAO().DeleteBySessionIDAndAgentID(ctx, dao.DB, sessionID, agentID)
+	rows, err := dao.NewAPI4ConversationDAO().DeleteBySessionIDAndAgentID(ctx, sessionScope(canvas, actorID), sessionID, agentID)
 	if err != nil {
 		return false, common.CodeServerError, fmt.Errorf("Unable to delete agent session.")
 	}
