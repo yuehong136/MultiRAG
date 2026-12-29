@@ -218,8 +218,22 @@ func nodeInputs(input map[string]any) map[string]any {
 	return out
 }
 
+// emitNodeEvent checks the same representation used by SSE and webhooks.
+// A diagnostic value must not truncate delivery of the following answer.
+func emitNodeEvent(emit func(string, map[string]any), event string, data map[string]any) {
+	if _, err := runtime.SafeJSONMarshal(data); err != nil {
+		data = map[string]any{
+			"component_id":   data["component_id"],
+			"component_name": data["component_name"],
+			"component_type": data["component_type"],
+		}
+	}
+	emit(event, data)
+}
+
 func withNodeEvents(id, name string, body nodeBodyFn) nodeBodyFn {
 	return func(ctx context.Context, input map[string]any) (map[string]any, error) {
+		ctx = runtime.WithNodeID(ctx, id)
 		messages, _ := ctx.Value(canvasEmittersKey{}).(map[string]runtime.CanvasMessageEmitter)
 		if sink := messages[id]; sink != nil {
 			ctx = runtime.WithCanvasMessageEmitter(ctx, sink)
@@ -235,7 +249,7 @@ func withNodeEvents(id, name string, body nodeBodyFn) nodeBodyFn {
 		common.Debug("node_started", zap.String("cpnID", id), zap.String("componentName", name))
 		started := time.Now()
 		inputs := nodeInputs(input)
-		emit("node_started", map[string]any{"inputs": inputs, "component_id": id, "component_name": name, "component_type": name, "created_at": started.Unix()})
+		emitNodeEvent(emit, "node_started", map[string]any{"inputs": inputs, "component_id": id, "component_name": name, "component_type": name, "created_at": started.Unix()})
 		out, err := body(ctx, input)
 		data := map[string]any{"inputs": inputs, "component_id": id, "component_name": name, "component_type": name, "created_at": time.Now().Unix(), "elapsed_time": time.Since(started).Seconds()}
 		if err != nil {
@@ -249,7 +263,7 @@ func withNodeEvents(id, name string, body nodeBodyFn) nodeBodyFn {
 		if err == nil && strings.EqualFold(name, "LLM") && out["structured"] != nil {
 			data["outputs"] = map[string]any{"structured": out["structured"]}
 		}
-		emit("node_finished", data)
+		emitNodeEvent(emit, "node_finished", data)
 		return out, err
 	}
 }

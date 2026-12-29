@@ -29,7 +29,19 @@ def message_downloads(items: Any) -> list[dict[str, Any]]:
 def normalize_agent_event(event: Any) -> dict[str, Any]:
     if not isinstance(event, dict):
         raise ValueError("Invalid agent completion event.")
-    normalized = json.loads(json.dumps(event, ensure_ascii=False, default=canvas_json_default, allow_nan=False))
+    try:
+        normalized = json.loads(json.dumps(event, ensure_ascii=False, default=canvas_json_default, allow_nan=False))
+    except (TypeError, ValueError, RecursionError):
+        # A diagnostic snapshot must not break the answer stream. Never turn
+        # malformed answers, errors or workflow results into successful events.
+        node = event.get("data")
+        if event.get("event") not in ("node_started", "node_finished") or not isinstance(node, dict):
+            raise
+        identity = {field: node.get(field) for field in ("component_id", "component_name", "component_type")}
+        if not all(isinstance(value, str) and value for value in identity.values()):
+            raise
+        frame = {key: event[key] for key in ("event", "message_id", "task_id", "session_id", "created_at") if key in event}
+        return json.loads(json.dumps({**frame, "data": identity}, ensure_ascii=False, allow_nan=False))
     if not isinstance(normalized.get("data", {}), dict):
         raise ValueError("Invalid agent completion event data.")
     data = normalized.setdefault("data", {})

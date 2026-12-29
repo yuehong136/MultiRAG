@@ -270,7 +270,7 @@ func addMacroNode(ctx context.Context, wf *compose.Workflow[map[string]any, map[
 				func(ctx context.Context, input any) {
 					if emit, _ := ctx.Value(runMetaKey{}).(func(string, map[string]any)); emit != nil {
 						in, _ := input.(map[string]any)
-						emit("node_started", map[string]any{"component_id": id, "component_name": "Loop", "component_type": "Loop", "created_at": time.Now().Unix(), "inputs": nodeInputs(in)})
+						emitNodeEvent(emit, "node_started", map[string]any{"component_id": id, "component_name": "Loop", "component_type": "Loop", "created_at": time.Now().Unix(), "inputs": nodeInputs(in)})
 					}
 				},
 				func(ctx context.Context, err error) {
@@ -279,7 +279,7 @@ func addMacroNode(ctx context.Context, wf *compose.Workflow[map[string]any, map[
 						if err != nil {
 							event["error"] = "Node execution failed."
 						}
-						emit("node_finished", event)
+						emitNodeEvent(emit, "node_finished", event)
 					}
 				},
 			),

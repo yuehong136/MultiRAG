@@ -24,7 +24,10 @@ def create_resources(env: dict[str, Any]) -> tuple[str, str, str, str]:
     version_id = read_state(env, agent_id)["versions"][0]["id"]
     message_id = uuid4().hex
     env["task_ids"].append(message_id)
-    assert REDIS_CONN.set_obj(f"{agent_id}-{message_id}-logs", {"steps": ["authorized"]})
+    task = uuid4().hex
+    assert REDIS_CONN.set_obj(f"agent-log-task:{agent_id}:{message_id}", task)
+    assert REDIS_CONN.set_obj(f"{task}-{message_id}-logs", [{"component_id": "agent", "trace": [{"path": "Agent", "tool_name": "lookup", "result": "authorized"}]}])
+    assert REDIS_CONN.set_obj(f"{agent_id}-{message_id}-logs", {"steps": ["forged"]})
     return agent_id, result["data"]["id"], version_id, message_id
 
 
@@ -58,9 +61,15 @@ def test_http_access_dependency_matrix(release_api: dict[str, Any], monkeypatch:
     for suffix in ["", "/sessions", f"/sessions/{session_id}", "/versions", f"/versions/{version_id}", f"/logs/{message_id}"]:
         response = env["client"].get(prefix + suffix, headers=headers, params={"user_id": env["owners"][0], "tenant_id": env["owners"][0]}, timeout=30)
         assert response.status_code == 200, response.text
-        assert (response.json()["retcode"] == 0) is allowed, response.text
-        if allowed and suffix.startswith("/logs/"):
-            assert response.json()["data"] == {"steps": ["authorized"]}
+        if suffix.startswith("/logs/"):
+            assert (response.json()["retcode"] == 0) is (caller == "owner"), response.text
+            assert "forged" not in response.text
+            if caller == "owner":
+                assert response.json()["data"][0]["trace"][0]["result"] == "authorized"
+            else:
+                assert not response.json().get("data")
+        else:
+            assert (response.json()["retcode"] == 0) is allowed, response.text
         assert (read_state(env, agent_id), conversations(env, agent_id)) == before
         assert REDIS_CONN.get(log_key) == log_before
     response = env["client"].delete(prefix + f"/sessions/{session_id}", headers=headers, timeout=30)
@@ -111,7 +120,7 @@ def test_authentication_and_log_failure_are_not_success(release_api: dict[str, A
             assert response.status_code == 401, response.text
             assert (read_state(env, agent_id), conversations(env, agent_id)) == before
     assert REDIS_CONN.REDIS is not None
-    REDIS_CONN.REDIS.set(f"{agent_id}-{message_id}-logs", "invalid-json")
+    REDIS_CONN.REDIS.set(f"agent-log-task:{agent_id}:{message_id}", "invalid-json")
     response = env["client"].get(prefix + f"/logs/{message_id}", timeout=30)
     assert response.json()["retcode"] != 0, response.text
     assert (read_state(env, agent_id), conversations(env, agent_id)) == before
