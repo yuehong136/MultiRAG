@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"multirag/internal/agent/runtime"
 	"slices"
 	"sort"
@@ -257,8 +256,8 @@ func (s *AgentService) ListAgents(
 	if userID == "" {
 		return nil, common.CodeAuthenticationError, fmt.Errorf("No authorization.")
 	}
-	if page < 0 || pageSize < 0 || pageSize > 1000 || (page == 0) != (pageSize == 0) || (pageSize > 0 && page > math.MaxInt/pageSize) {
-		return nil, common.CodeArgumentError, fmt.Errorf("invalid pagination")
+	if err := common.ValidatePagination(&page, &pageSize, nil); err != nil {
+		return nil, common.CodeArgumentError, err
 	}
 	switch orderBy {
 	case "create_time", "update_time", "title", "id":
@@ -620,7 +619,7 @@ func normalizeAgentSession(session *dao.AgentSession, includeDSL bool) (map[stri
 }
 
 func (s *AgentService) ListAgentSessions(ctx context.Context, actorID, agentID string, req ListAgentSessionsRequest) (*ListAgentSessionsResponse, common.ErrorCode, error) {
-	if err := dao.ValidateAgentSessionPagination(req.Page, req.PageSize); err != nil {
+	if err := common.ValidatePagination(&req.Page, &req.PageSize, nil); err != nil {
 		return nil, common.CodeArgumentError, err
 	}
 	if !dao.ValidAgentSessionOrderBy(req.OrderBy) {

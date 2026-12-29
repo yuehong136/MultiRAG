@@ -186,6 +186,12 @@ func TestNewPipelineExecutor_RejectsIncompleteTaskContext(t *testing.T) {
 		mutate func(*TaskContext)
 	}{
 		{name: "missing doc id", mutate: func(ctx *TaskContext) { ctx.Doc.ID = "" }},
+		{name: "preview sentinel", mutate: func(ctx *TaskContext) {
+			ctx.Doc.ID = CanvasDebugDocID
+			ctx.IngestionTask.DocumentID = CanvasDebugDocID
+		}},
+		{name: "preview task on real document", mutate: func(ctx *TaskContext) { ctx.IngestionTask.DocumentID = CanvasDebugDocID }},
+		{name: "wrong task document", mutate: func(ctx *TaskContext) { ctx.IngestionTask.DocumentID = "another-doc" }},
 		{name: "missing kb id", mutate: func(ctx *TaskContext) { ctx.Doc.KbID = "" }},
 		{name: "missing doc name", mutate: func(ctx *TaskContext) { ctx.Doc.Name = nil }},
 		{name: "missing knowledgebase id", mutate: func(ctx *TaskContext) { ctx.KB.ID = "" }},
@@ -202,6 +208,19 @@ func TestNewPipelineExecutor_RejectsIncompleteTaskContext(t *testing.T) {
 				t.Fatal("expected validation error")
 			}
 		})
+	}
+}
+
+func TestPipelineExecutorRejectsPreviewBeforeReadingDSL(t *testing.T) {
+	task := makeTaskCtx()
+	svc := mustNewPipelineExecutor(t, task, "flow-1", 0, 0)
+	svc.loadDSLFunc = func(context.Context, string) (string, string, error) {
+		t.Fatal("preview reached the document pipeline")
+		return "", "", nil
+	}
+	task.Doc.ID, task.IngestionTask.DocumentID = CanvasDebugDocID, CanvasDebugDocID
+	if err := svc.Execute(t.Context()); err == nil {
+		t.Fatal("preview reported a successful document run")
 	}
 }
 

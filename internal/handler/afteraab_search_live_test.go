@@ -524,7 +524,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	call := func(callctx context.Context, body map[string]interface{}) (int, envelope, error) {
 		endpoint := "/api/v1/datasets/search"
 		if searchbot {
-			endpoint = "/api/v1/searchbots/retrieval_test"
+			endpoint = "/api/v1/searchbots/retrieval"
 			mapped := make(map[string]interface{}, len(body))
 			for key, value := range body {
 				if key != "dataset_ids" {

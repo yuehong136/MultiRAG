@@ -108,7 +108,7 @@ SDK `/retrieval` 对 `document_ids`、非空 `metadata_condition` 与 `use_kg` �
 普通检索过滤禁用 chunk；图谱读取保留隐藏图谱产物，文档子图还过滤 `removed_kwd=Y`。
 Web 检索工作台、搜索应用和 Python 管理 CLI 已迁入这些 REST 入口；
 旧 `/v1/chunk/retrieval_test`、`/v1/chunk/knowledge_graph` 已移除。
-其他 chunk 管理入口及独立 SDK `/retrieval`、`/searchbots/retrieval_test` 不随之退役。
+其他 chunk 管理入口及独立 SDK `/retrieval`、`/searchbots/retrieval` 不随之退役。
 
 普通文档检索的[公共检索器](../../../core/nlp/search.py)在索引候选返回后、rerank 前，
 用短异步 SQL 会话批量核对文档是否存在。SQL 行已删除、缺少文档 ID 或缺少候选字段的

@@ -295,7 +295,7 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 	}
 	request("GET", "/api/v1/agents/private/sessions", "member", common.CodeOperatingError)
 	request("GET", "/api/v1/agents/disabled/sessions", "owner", common.CodeOperatingError)
-	for _, query := range []string{"?page=0", "?page=bad", "?page=1&page=2", "?page=%zz", "?page=1;page_size=2", "?page_size=1001", "?orderby=source", "?desc=garbage", "?from_date=2026-02-30", "?from_date=2026-10-30&to_date=2026-10-29"} {
+	for _, query := range []string{"?page=0", "?page_size=0", "?page_size=101", "?page_size=1&page_size=10", "?page=9223372036854775807&page_size=2", "?page=bad", "?page=1&page=2", "?page=%zz", "?page=1;page_size=2", "?page_size=1001", "?orderby=source", "?desc=garbage", "?from_date=2026-02-30", "?from_date=2026-10-30&to_date=2026-10-29"} {
 		request("GET", base+query, "owner", common.CodeArgumentError)
 	}
 	body := request("GET", base+"?page=2&page_size=1&keywords=NEEDLE&from_date=2026-10-29&to_date=2026-10-29&dsl=false", "owner", common.CodeSuccess)
@@ -313,7 +313,7 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 	if body["data"].(map[string]any)["total"] != json.Number("2") {
 		t.Fatal("offset query mismatch against naive production timestamps", body)
 	}
-	body = request("GET", base+"?page_size=0", "owner", common.CodeSuccess)
+	body = request("GET", base+"?page_size=100&page=2", "owner", common.CodeSuccess)
 	data = body["data"].(map[string]any)
 	if data["total"] != json.Number("2") || len(data["sessions"].([]any)) != 0 {
 		t.Fatal(body)

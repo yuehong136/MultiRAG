@@ -248,6 +248,9 @@ func TestAgentCatalogTagsScratchPostgres(t *testing.T) {
 			}
 			return data["canvas"].([]any)
 		}
+		for _, query := range []string{"page=", "page=-1", "page_size=0", "page=1.0", "page_size=101", "page_size=1&page_size=10", "page=9223372036854775807&page_size=2"} {
+			assertCode(request("GET", base+"?"+query, "", "owner"), common.CodeArgumentError)
+		}
 		list("", 4)
 		assertCode(request("GET", base+"?canvas_category="+category, "", "owner"), common.CodeServerError)
 		if _, err := reader.Exec(`CREATE TABLE t_ai_compilation_template_groups (

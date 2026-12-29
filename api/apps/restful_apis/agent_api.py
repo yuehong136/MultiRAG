@@ -68,7 +68,7 @@ from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import BusinessError, Principal, async_current_user, get_data_error_result, get_json_result, server_error_response
 from api.utils.browser_fetch import BrowserFetchError
 from api.utils.file_response import apply_download_file_response_headers, apply_preview_file_response_headers, resolve_attachment_content_type
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 from common.constants import RetCode
 from common.misc_utils import get_uuid
 from core.utils.task_runtime import finish_runtime, require_runtime_finish
@@ -1594,11 +1594,11 @@ async def update_agent_tags(
     return get_json_result(data=True)
 
 
-@router.get("/agents", summary="列出Canvas", response_description="成功获取Canvas列表", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/agents", summary="列出Canvas", response_description="成功获取Canvas列表", dependencies=[Depends(parse_pagination)])
 def list_canvas(
     keywords: str = Query("", description="搜索关键词"),
-    page: int = Query(0, description="页码"),
-    page_size: int = Query(0, description="每页数量", ge=0, le=REST_API_MAX_PAGE_SIZE),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = Query("update_time", description="排序字段"),
     desc: bool = Query(True, description="是否降序"),
     canvas_category: str | None = Query(None, description="Canvas类别"),
@@ -1615,8 +1615,8 @@ def list_canvas(
 
     参数：
     - **keywords**: 搜索关键词，匹配Canvas标题
-    - **page**: 页码，0表示不分页
-    - **page_size**: 每页数量，0表示不分页
+    - **page**: 页码，从 1 开始
+    - **page_size**: 每页数量，默认为 30，最多 100
     - **orderby**: 排序字段，默认按更新时间
     - **desc**: 是否降序排列
     - **canvas_category**: 逗号分隔的画布类别，可包含 compilation_template_group
@@ -1637,7 +1637,7 @@ def list_canvas(
 
     2. **指定所有者模式**（有owner_ids）：
        - 只查询指定所有者的Canvas
-       - 不分页，返回所有结果
+       - 按相同分页条件返回筛选结果
 
     权限逻辑：
     - 可以看到同租户下其他人的Canvas（如果设置为TEAM权限）
@@ -1663,8 +1663,6 @@ def list_canvas(
     authorized_owner_ids.add(user.id)
     if set(owner_id_list) - authorized_owner_ids:
         return get_json_result(data=False, retmsg="Only authorized owner_ids can be queried.", retcode=RetCode.OPERATING_ERROR)
-    if owner_id_list:
-        page = page_size = 0
     canvas, total = UserCanvasService.get_by_tenant_ids(db, owner_id_list or list(authorized_owner_ids), user.id, page, page_size, orderby, desc, keywords, categories, tags, canvas_type)
     return get_json_result(data={"canvas": canvas, "total": total})
 
@@ -1729,13 +1727,13 @@ async def trace(
         return server_error_response(e)
 
 
-@router.get("/agents/{canvas_id}/sessions", summary="获取Canvas会话列表", response_description="成功获取会话列表", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/agents/{canvas_id}/sessions", summary="获取Canvas会话列表", response_description="成功获取会话列表", dependencies=[Depends(parse_pagination)])
 async def sessions(
     canvas_id: str,
     user_id: str | None = Query(None, description="用户ID筛选"),
     exp_user_id: str | None = Query(None, description="实验用户ID筛选"),
-    page: int = Query(1, description="页码"),
-    page_size: int = Query(30, description="每页数量", ge=0, le=REST_API_MAX_PAGE_SIZE),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = Query("update_time", description="排序字段"),
     desc: bool = Query(True, description="是否降序"),
     keywords: str | None = Query(None, description="搜索关键词"),

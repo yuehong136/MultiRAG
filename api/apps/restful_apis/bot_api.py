@@ -59,6 +59,7 @@ from api.utils.api_utils import (
     server_error_response,
     token_required,
 )
+from api.utils.pagination_utils import validate_pagination
 from api.utils.reference_metadata import ReferenceMetadata, enrich_reference_metadata_async, resolve_reference_metadata_preferences
 from common import settings
 from common.constants import LLMType, RetCode, StatusEnum
@@ -206,8 +207,8 @@ class SearchBotRetrievalTestRequest(BaseModel):
     reference_metadata: ReferenceMetadata | None = None
     kb_id: str | list[str]
     question: str
-    page: int | None = 1
-    size: int | None = 30
+    page: int = 1
+    size: int = 30
     similarity_threshold: float | None = 0.0
     vector_similarity_weight: float | None = 0.3
     use_kg: bool | None = False
@@ -219,6 +220,20 @@ class SearchBotRetrievalTestRequest(BaseModel):
     tenant_rerank_id: ModelID | None = None
     keyword: bool | None = False
     highlight: bool | None = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def check_pagination(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        if "page_size" in data:
+            raise ValueError("Use size for shared retrieval.")
+        # Null JSON pointers select the defaults. Validate before Pydantic
+        # can turn strings, booleans or floats into integers.
+        page = 1 if data.get("page") is None else data["page"]
+        size = 30 if data.get("size") is None else data["size"]
+        validate_pagination(page, size)
+        return {**data, "page": page, "size": size}
 
 
 class SearchBotRelatedQuestionsRequest(BaseModel):
@@ -865,7 +880,7 @@ async def ask_about_embedded(
     return resp
 
 
-@router.post("/searchbots/retrieval_test", summary="搜索机器人检索测试")
+@router.post("/searchbots/retrieval", summary="搜索机器人检索测试")
 async def retrieval_test_embedded(
     body: SearchBotRetrievalTestRequest,
     db: AsyncSession = Depends(get_async_db),
@@ -873,8 +888,8 @@ async def retrieval_test_embedded(
 ) -> JSONResponse:
     req = body.model_dump()
 
-    page = int(req.get("page", 1))
-    size = int(req.get("size", 30))
+    page = body.page
+    size = body.size
     question = req["question"]
     kb_ids = req["kb_id"]
     if isinstance(kb_ids, str):

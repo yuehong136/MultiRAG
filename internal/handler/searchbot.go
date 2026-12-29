@@ -82,7 +82,7 @@ func (h *SearchbotHandler) Handle(c *gin.Context) {
 	runRecommendation(c, h.service)
 }
 
-// RetrievalTest handles POST /api/v1/searchbots/retrieval_test through the same
+// RetrievalTest handles POST /api/v1/searchbots/retrieval through the same
 // authorized service as datasets/search. Authentication is supplied by Router.
 func (h *SearchbotHandler) RetrievalTest(c *gin.Context) {
 	user, code, message := GetUser(c)
@@ -95,8 +95,12 @@ func (h *SearchbotHandler) RetrievalTest(c *gin.Context) {
 		return
 	}
 	var req SearchbotRetrievalTestRequest
-	if err := bindObjectJSONNullable(c, &req, map[string]bool{"doc_ids": true, "cross_languages": true, "search_id": true, "meta_data_filter": true, "tenant_rerank_id": true, "rerank_id": true}); err != nil {
+	if err := bindObjectJSONNullable(c, &req, map[string]bool{"page": true, "size": true, "doc_ids": true, "cross_languages": true, "search_id": true, "meta_data_filter": true, "tenant_rerank_id": true, "rerank_id": true}); err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid retrieval request")
+		return
+	}
+	if err := common.ValidatePagination(req.Page, nil, req.Size); err != nil {
+		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
 		return
 	}
 	invalid := len(req.KBIDs) == 0
@@ -127,11 +131,11 @@ func (h *SearchbotHandler) RetrievalTest(c *gin.Context) {
 	// Defaults apply only when absent; saved settings may subsequently override
 	// them, including explicit zero/false/[] controls.
 	if mapped.Page == nil {
-		value := 1
+		value := common.DefaultPage
 		mapped.Page = &value
 	}
 	if mapped.Size == nil {
-		value := 30
+		value := common.DefaultPageSize
 		mapped.Size = &value
 	}
 	if mapped.TopK == nil {

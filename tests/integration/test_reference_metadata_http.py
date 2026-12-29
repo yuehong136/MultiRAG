@@ -48,7 +48,7 @@ def test_metadata_saved_config_http_and_real_openai_sdk(metadata_http: dict[str,
     result = call(env, "POST", search_path, json=payload)
     assert [c["document_metadata"] for c in result["chunks"]] == [{"author": "author-1"}, {"author": "author-2"}]
     embedded = requests.post(
-        env["base"] + "/api/v1/searchbots/retrieval_test",
+        env["base"] + "/api/v1/searchbots/retrieval",
         headers={"Authorization": "Bearer " + env["beta"]},
         json={"question": "source", "kb_id": payload["dataset_ids"], "search_id": ids["search"], "reference_metadata": {"fields": ["author"]}},
         timeout=30,
