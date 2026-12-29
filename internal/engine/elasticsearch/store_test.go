@@ -286,3 +286,95 @@ func TestBulkReasonsCountAllFailuresWithoutLeakingSources(t *testing.T) {
 		t.Fatal(failed, err)
 	}
 }
+
+func TestIngestionRefreshIsScopedAndDoesNotChangeOrdinaryWrites(t *testing.T) {
+	var calls atomic.Int32
+	e := testEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		switch n := calls.Add(1); n {
+		case 1, 2, 4:
+			want := "wait_for"
+			if n == 2 {
+				want = ""
+				if r.URL.Query().Has("refresh") {
+					t.Error("ingestion unexpectedly requested a refresh")
+				}
+			}
+			if r.URL.Path != "/_bulk" || r.URL.Query().Get("refresh") != want {
+				t.Errorf("bulk %d: %s", n, r.URL)
+			}
+			var operation map[string]map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&operation); err != nil || operation["index"]["_index"] != "multirag_owner" {
+				t.Error("incorrect bulk index", err)
+			}
+			if n == 4 && operation["index"]["_id"] != "physical-id" {
+				t.Error("lost original physical ID")
+			}
+			fmt.Fprint(w, `{"errors":false,"items":[{"index":{"status":201}}]}`)
+		case 3:
+			if r.Method != http.MethodPost || r.URL.Path != "/multirag_owner/_refresh" {
+				t.Error("incorrect refresh", r.Method, r.URL)
+			}
+			fmt.Fprint(w, `{"_shards":{"total":2,"successful":1,"failed":0}}`)
+		default:
+			t.Error("unexpected request", n)
+		}
+	})
+	ctx := t.Context()
+	rows := []map[string]any{{"id": "chunk", "kb_id": "kb"}}
+	if failed, err := e.InsertChunks(ctx, rows, "multirag_owner", "kb"); err != nil || len(failed) > 0 {
+		t.Fatal(err, failed)
+	}
+	if failed, err := e.InsertChunksNoRefresh(ctx, rows, "multirag_owner", "kb"); err != nil || len(failed) > 0 {
+		t.Fatal(err, failed)
+	}
+	if err := e.RefreshChunks(ctx, "multirag_owner"); err != nil {
+		t.Fatal(err)
+	}
+	rows[0]["_id"] = "physical-id"
+	if err := e.RestoreChunkHistory(ctx, rows, "multirag_owner", "kb"); err != nil {
+		t.Fatal(err)
+	}
+	for _, base := range []string{"", "multirag_*", "a,b", "owner/_all", "_all", "memory_owner"} {
+		if err := e.RefreshChunks(ctx, base); err == nil {
+			t.Fatal("invalid refresh index", base)
+		}
+	}
+	for _, dataset := range []string{"", "other"} {
+		if _, err := e.InsertChunksNoRefresh(ctx, rows, "multirag_owner", dataset); err == nil {
+			t.Fatal("invalid scope accepted", dataset)
+		}
+	}
+	if _, err := e.InsertChunksNoRefresh(ctx, rows, "memory_owner", "kb"); err == nil {
+		t.Fatal("memory messages cannot use the chunk writer")
+	}
+	if calls.Load() != 4 {
+		t.Fatalf("request count %d", calls.Load())
+	}
+}
+
+func TestIngestionRefreshRejectsUnconfirmedShards(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply string
+		status      int
+	}{
+		{"http failure", `{"error":"private-source"}`, 503},
+		{"malformed", `{"_shards":`, 200},
+		{"no counters", `{}`, 200},
+		{"error despite counters", `{"error":"private-source","_shards":{"total":2,"successful":2,"failed":0}}`, 200},
+		{"unreported errors", `{"_shards":{"total":1,"successful":1}}`, 200},
+		{"nothing searchable", `{"_shards":{"total":1,"successful":0,"failed":0}}`, 200},
+		{"invalid counts", `{"_shards":{"total":1,"successful":2,"failed":0}}`, 200},
+		{"failed shard", `{"_shards":{"total":2,"successful":1,"failed":1,"failures":[{"reason":"private-source"}]}}`, 200},
+		{"inconsistent failures", `{"_shards":{"total":2,"successful":2,"failed":0,"failures":[{}]}}`, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := testEngine(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.reply)
+			})
+			if err := e.RefreshChunks(t.Context(), "multirag_owner"); err == nil || strings.Contains(err.Error(), "private-source") {
+				t.Fatal(err)
+			}
+		})
+	}
+}

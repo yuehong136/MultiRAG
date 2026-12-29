@@ -95,7 +95,7 @@ type PipelineExecutor struct {
 
 	docSvc                docService
 	chunkCounter          chunkCounter
-	insertChunksFunc      func(ctx context.Context, chunks []map[string]any, baseName string, datasetID string) ([]string, error)
+	indexWriter           func() (chunkIndexWriter, error)
 	logCreateFunc         func(ctx context.Context, db *gorm.DB, log *entity.PipelineOperationLog) error
 	getEmbeddingModelFunc func(context.Context, *gorm.DB, string, string) (*models.EmbeddingModel, error)
 	loadDSLFunc           func(ctx context.Context, dataflowID string) (string, string, error)
@@ -153,6 +153,9 @@ func NewPipelineExecutor(
 	if taskCtx.IngestionTask != nil {
 		userID = taskCtx.IngestionTask.UserID
 	}
+	if docBulkSize <= 0 {
+		docBulkSize = defaultChunkBulkSize
+	}
 	svc := &PipelineExecutor{
 		taskCtx:            taskCtx,
 		dataflowID:         strings.TrimSpace(dataflowID),
@@ -161,13 +164,8 @@ func NewPipelineExecutor(
 		progressFunc:       progressFn,
 		docSvc:             &defaultDocService{ctx: taskCtx.Ctx, userID: userID},
 		chunkCounter:       &defaultChunkCounter{},
-		insertChunksFunc: func(ctx context.Context, chunks []map[string]any, baseName string, datasetID string) ([]string, error) {
-			if engine.Get() == nil {
-				return nil, fmt.Errorf("document engine unavailable")
-			}
-			return engine.Get().InsertChunks(ctx, chunks, baseName, datasetID)
-		},
-		logCreateFunc: dao.NewPipelineOperationLogDAO().Create,
+		indexWriter:        newChunkIndexWriter,
+		logCreateFunc:      dao.NewPipelineOperationLogDAO().Create,
 		getEmbeddingModelFunc: func(ctx context.Context, db *gorm.DB, _, _ string) (*models.EmbeddingModel, error) {
 			return service.IngestionEmbeddingModel(ctx, db, &taskCtx.KB)
 		},
@@ -183,7 +181,7 @@ func (s *PipelineExecutor) WithProgressFunc(fn ProgressFunc) *PipelineExecutor {
 }
 
 func (s *PipelineExecutor) WithInsertChunksFunc(f func(ctx context.Context, chunks []map[string]any, baseName string, datasetID string) ([]string, error)) *PipelineExecutor {
-	s.insertChunksFunc = f
+	s.indexWriter = func() (chunkIndexWriter, error) { return chunkIndexWriter{insert: f}, nil }
 	return s
 }
 
@@ -376,7 +374,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s.progress(0.82, "[DOC Engine]:\nStart to index...")
+	s.progress(indexingStart, "[DOC Engine]:\nStart to index...")
 	indexStart := time.Now()
 	persist := func(db *gorm.DB, total int, markIndexing func()) error {
 		if err := s.incrementChunkNum(ctx, s.Doc().ID, s.KB().ID, total, tokenCount, time.Since(start).Seconds()); err != nil {
@@ -465,7 +463,7 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 	if len(chunks) == 0 {
 		return nil, 0, nil
 	}
-	s.progress(0.82, "\n-------------------------------------\nStart to embedding...")
+	s.progress(embeddingStart, "\n-------------------------------------\nStart to embedding...")
 	model, err := s.getEmbeddingModel(ctx, s.taskCtx.Tenant.ID, s.taskCtx.KB.EmbdID)
 	if err != nil {
 		s.progress(-1, fmt.Sprintf("[ERROR]: %v", err))
@@ -476,8 +474,6 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 	if batchSize <= 0 {
 		batchSize = 16
 	}
-	delta := 0.20 / float64(len(texts)/batchSize+1)
-	prog := 0.8
 	var allVects [][]float64
 	for i := 0; i < len(texts); i += batchSize {
 		if err := ctx.Err(); err != nil {
@@ -510,7 +506,7 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 			return nil, 0, errors.New("embedding token count overflow")
 		}
 		tokenConsumption += tc
-		prog += delta
+		prog := embeddingStart + (indexingStart-embeddingStart)*float64(end)/float64(len(texts))
 		s.progress(prog, fmt.Sprintf("%d / %d", end, len(texts)))
 	}
 	if len(allVects) != len(chunks) {

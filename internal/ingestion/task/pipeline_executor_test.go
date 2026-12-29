@@ -161,7 +161,7 @@ func TestNewPipelineExecutor_Basic(t *testing.T) {
 	if svc.taskCtx == nil {
 		t.Error("taskCtx should not be nil")
 	}
-	if svc.docSvc == nil || svc.chunkCounter == nil || svc.insertChunksFunc == nil || svc.logCreateFunc == nil || svc.getEmbeddingModelFunc == nil || svc.loadDSLFunc == nil || svc.runPipelineFunc == nil {
+	if svc.docSvc == nil || svc.chunkCounter == nil || svc.indexWriter == nil || svc.logCreateFunc == nil || svc.getEmbeddingModelFunc == nil || svc.loadDSLFunc == nil || svc.runPipelineFunc == nil {
 		t.Fatal("expected production dependencies to be fully initialized")
 	}
 }
@@ -1076,6 +1076,164 @@ func TestRunDataflowFailuresDoNotPublishCompletion(t *testing.T) {
 			}
 			if !errors.Is(err, failed) || counter.callCount != 1 || indexed != (stage != "count") {
 				t.Fatalf("stage %s: err=%v indexed=%v counts=%d", stage, err, indexed, counter.callCount)
+			}
+		})
+	}
+}
+
+func TestInsertChunksBoundariesAndCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		bulk, total int
+		batches     []int
+		cancelAt    int
+	}{
+		{"defaults", 0, 65, []int{32, 32, 1}, 0},
+		{"negative default", -3, 64, []int{32, 32}, 0},
+		{"explicit", 20, 65, []int{20, 20, 20, 5}, 0},
+		{"single", 100, 1, []int{1}, 0},
+		{"empty", 0, 0, []int{0}, 0},
+		{"cancel between", 0, 65, []int{32}, 1},
+		{"cancel last", 0, 33, []int{32, 1}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			chunks := make([]map[string]any, tc.total)
+			for i := range chunks {
+				chunks[i] = map[string]any{"position": i}
+				if i%2 == 0 {
+					chunks[i]["available_int"] = 0
+				}
+			}
+			var batches []int
+			seen, updates := 0, 0
+			var previous float64
+			svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow", 0, tc.bulk).
+				WithInsertChunksFunc(func(call context.Context, batch []map[string]any, base, dataset string) ([]string, error) {
+					if call != ctx || base != "multirag_tenant-1" || dataset != "kb-1" {
+						t.Fatal("scope or cancellation context changed")
+					}
+					batches = append(batches, len(batch))
+					for _, row := range batch {
+						if row["position"] != seen || row["kb_id"] != dataset || row["available_int"] != seen%2 {
+							t.Fatalf("invalid chunk %d: %+v", seen, row)
+						}
+						seen++
+					}
+					return nil, nil
+				}).WithProgressFunc(func(progress float64, msg string) {
+				updates++
+				if progress <= previous || progress >= 1 || msg != "" || updates != len(batches) {
+					t.Fatalf("indexing progress %f after %f, batch %v message %q", progress, previous, batches, msg)
+				}
+				previous = progress
+				if updates == tc.cancelAt {
+					cancel()
+				}
+			})
+			err := svc.insertChunks(ctx, chunks)
+			if tc.cancelAt > 0 && !errors.Is(err, context.Canceled) || tc.cancelAt == 0 && err != nil {
+				t.Fatalf("unexpected cancellation result %v", err)
+			}
+			if !reflect.DeepEqual(batches, tc.batches) || tc.total > 0 && updates != len(tc.batches) || tc.total == 0 && updates != 0 {
+				t.Fatalf("batches=%v, updates=%d", batches, updates)
+			}
+		})
+	}
+}
+
+func TestInsertChunksRefreshBeforeCompensation(t *testing.T) {
+	rejected := errors.New("shard rejected")
+	refreshFailed := errors.New("refresh failed")
+	cleanupFailed := errors.New("cleanup failed")
+	for _, tc := range []struct {
+		name                         string
+		failBatch                    bool
+		failedIDs                    bool
+		cancelBatch                  bool
+		failRefresh                  bool
+		failCleanup                  bool
+		wantErr                      error
+		batches, progress, refreshes int
+	}{
+		{name: "success", batches: 3, progress: 3, refreshes: 1},
+		{name: "partially applied", failBatch: true, wantErr: rejected, batches: 2, progress: 1, refreshes: 1},
+		{name: "item rejection", failedIDs: true, batches: 2, progress: 1, refreshes: 1},
+		{name: "cancelled", cancelBatch: true, wantErr: context.Canceled, batches: 1, refreshes: 1},
+		{name: "refresh rejected", failRefresh: true, wantErr: refreshFailed, batches: 3, progress: 3, refreshes: 2},
+		{name: "both failures", failBatch: true, failCleanup: true, wantErr: rejected, batches: 2, progress: 1, refreshes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			writes, progress, refreshes := 0, 0, 0
+			svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow", 0, 0)
+			svc.WithProgressFunc(func(value float64, _ string) {
+				progress++
+				if value <= indexingStart || value > indexingEnd {
+					t.Errorf("premature completion %f", value)
+				}
+			})
+			svc.indexWriter = func() (chunkIndexWriter, error) {
+				return chunkIndexWriter{
+					insert: func(call context.Context, rows []map[string]any, base, dataset string) ([]string, error) {
+						if call != ctx || refreshes != 0 {
+							t.Fatal("wrong context or write after refresh")
+						}
+						writes++
+						if tc.cancelBatch {
+							cancel()
+						}
+						if writes == 2 && tc.failBatch {
+							return []string{"failed"}, rejected
+						}
+						if writes == 2 && tc.failedIDs {
+							return []string{"failed"}, nil
+						}
+						return nil, nil
+					},
+					refresh: func(call context.Context, base string) error {
+						refreshes++
+						if writes != tc.batches || base != "multirag_tenant-1" || call.Err() != nil {
+							t.Fatalf("invalid refresh %d %s %v", writes, base, call.Err())
+						}
+						if call == ctx {
+							if tc.failRefresh {
+								return refreshFailed
+							}
+							if tc.failBatch || tc.failedIDs {
+								t.Fatal("cleanup refresh used request context")
+							}
+						} else {
+							if _, ok := call.Deadline(); !ok {
+								t.Fatal("unbounded cleanup refresh")
+							}
+							if tc.failCleanup {
+								return cleanupFailed
+							}
+						}
+						return nil
+					},
+				}, nil
+			}
+			chunks := make([]map[string]any, 65)
+			for i := range chunks {
+				chunks[i] = map[string]any{}
+			}
+			err := svc.insertChunks(ctx, chunks)
+			if tc.failedIDs {
+				if err == nil || !strings.Contains(err.Error(), "failed to index 1 chunks") {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("got %v want %v", err, tc.wantErr)
+			}
+			if tc.failCleanup && !errors.Is(err, cleanupFailed) {
+				t.Error("cleanup failure lost", err)
+			}
+			if writes != tc.batches || progress != tc.progress || refreshes != tc.refreshes {
+				t.Fatalf("calls writes=%d progress=%d refresh=%d", writes, progress, refreshes)
 			}
 		})
 	}
