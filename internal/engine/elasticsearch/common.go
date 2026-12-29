@@ -213,6 +213,10 @@ func bulkErrorCategory(status int, raw json.RawMessage) string {
 }
 
 func (e *Engine) bulkInsert(ctx context.Context, index string, documents []map[string]interface{}, dataset string, identities ...map[string]string) ([]string, error) {
+	return e.writeBulk(ctx, index, documents, dataset, "wait_for", identities...)
+}
+
+func (e *Engine) writeBulk(ctx context.Context, index string, documents []map[string]any, dataset, refresh string, identities ...map[string]string) ([]string, error) {
 	operations := make([]string, 0, len(documents))
 	if err := validateIndex(index); err != nil {
 		return nil, err
@@ -260,7 +264,7 @@ func (e *Engine) bulkInsert(ctx context.Context, index string, documents []map[s
 	if len(documents) == 0 {
 		return []string{}, nil
 	}
-	res, err := (&esapi.BulkRequest{Body: &body, Refresh: "wait_for"}).Do(ctx, e.client)
+	res, err := (&esapi.BulkRequest{Body: &body, Refresh: refresh}).Do(ctx, e.client)
 	if err != nil {
 		return nil, err
 	}

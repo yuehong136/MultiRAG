@@ -96,6 +96,54 @@ func (e *Engine) InsertChunks(ctx context.Context, documents []map[string]interf
 	return e.bulkInsert(ctx, base, documents, dataset)
 }
 
+// InsertChunksNoRefresh is the ingestion-only bulk path. The caller must
+// refresh this tenant's index before publishing or compensating the write.
+func (e *Engine) InsertChunksNoRefresh(ctx context.Context, documents []map[string]any, base, dataset string) ([]string, error) {
+	if strings.TrimSpace(dataset) == "" || strings.HasPrefix(base, "memory_") {
+		return nil, fmt.Errorf("document dataset scope is required")
+	}
+	return e.writeBulk(ctx, base, documents, dataset, "")
+}
+
+// RefreshChunks covers all touched shards, including those absent from the last
+// batch. An unallocated replica can be counted in total without being active.
+func (e *Engine) RefreshChunks(ctx context.Context, base string) error {
+	if base == "_all" || strings.HasPrefix(base, "memory_") {
+		return fmt.Errorf("an exact document index is required")
+	}
+	if err := validateIndex(base); err != nil {
+		return err
+	}
+	res, err := (&esapi.IndicesRefreshRequest{Index: []string{base}}).Do(ctx, e.client)
+	if err != nil {
+		return err
+	}
+	if res.IsError() {
+		res.Body.Close()
+		return fmt.Errorf("chunk refresh failed: HTTP %d", res.StatusCode)
+	}
+	var result struct {
+		Error  json.RawMessage `json:"error"`
+		Shards struct {
+			Total      int               `json:"total"`
+			Successful int               `json:"successful"`
+			Failed     *int              `json:"failed"`
+			Failures   []json.RawMessage `json:"failures"`
+		} `json:"_shards"`
+	}
+	if err := responseJSON(res, &result); err != nil {
+		return err
+	}
+	if len(result.Error) > 0 && string(result.Error) != "null" {
+		return fmt.Errorf("chunk refresh was rejected")
+	}
+	shards := result.Shards
+	if shards.Failed == nil || *shards.Failed != 0 || len(shards.Failures) != 0 || shards.Successful <= 0 || shards.Total < shards.Successful {
+		return fmt.Errorf("chunk refresh did not confirm all active shards")
+	}
+	return nil
+}
+
 // RestoreChunkHistory puts a deleted hit back under its original physical ID.
 // Older writers used a different physical ID for the same public chunk ID.
 func (e *Engine) RestoreChunkHistory(ctx context.Context, rows []map[string]any, base, dataset string) error {
