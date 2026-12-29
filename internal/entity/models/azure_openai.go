@@ -24,7 +24,7 @@ type AzureOpenAIModel struct {
 func NewAzureOpenAIModel(urls map[string]string, suffix URLSuffix) *AzureOpenAIModel {
 	return &AzureOpenAIModel{
 		DummyModel:        NewDummyModel(maps.Clone(urls), suffix),
-		httpClient:        &http.Client{Transport: openAIChatTransport, CheckRedirect: rejectModelRedirect},
+		httpClient:        &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect},
 		streamIdleTimeout: 60 * time.Second,
 	}
 }

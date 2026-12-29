@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"multirag/internal/common"
+	"multirag/internal/utility"
 )
 
 // openAIChatDriver shares the HTTP and response contract of the hosted chat providers.
@@ -48,19 +49,12 @@ type openAIChatDriver struct {
 	streamIdleTimeout       time.Duration
 }
 
-// One pool is shared across request-scoped drivers; credentials stay on requests.
-var openAIChatTransport = newOpenAIChatTransport()
-
-func newOpenAIChatTransport() http.RoundTripper {
-	if _, ok := http.DefaultTransport.(*http.Transport); !ok && http.DefaultTransport != nil {
-		// Keep caller wrappers for routing, tracing and policy.
-		return http.DefaultTransport
-	}
-	return providerHTTPTransport()
-}
+// The pool belongs to the endpoint policy, not a tenant or credential.
+func hostedModelTransport() http.RoundTripper { return utility.GetSSRFHTTPClient().Transport }
+func localModelTransport() http.RoundTripper  { return utility.GetSchemeSafeHTTPClient().Transport }
 
 func newOpenAIChatDriver(baseURL map[string]string, suffix URLSuffix, provider string, buildBody func(string, []Message, *ChatConfig, bool) (map[string]interface{}, error)) *openAIChatDriver {
-	return &openAIChatDriver{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: openAIChatTransport}, provider: provider, buildBody: buildBody}
+	return &openAIChatDriver{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}, provider: provider, buildBody: buildBody}
 }
 func (d *openAIChatDriver) Name() string { return d.provider }
 

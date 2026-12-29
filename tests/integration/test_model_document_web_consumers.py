@@ -32,7 +32,7 @@ from tests.support.runtime_upload import read_object
 from tests.support.runtime_upload import runtime_upload_api as runtime_upload_api
 from tests.support.web_consumer import pinned_web_checkout, tsx_runner
 
-pytestmark = pytest.mark.external_consumer
+pytestmark = [pytest.mark.external_consumer, pytest.mark.usefixtures("owned_model_http")]
 
 
 def test_actual_web_chat_model_types_save_and_readback(runtime_upload_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, record_property: Callable[[str, object], None], tmp_path: Path) -> None:

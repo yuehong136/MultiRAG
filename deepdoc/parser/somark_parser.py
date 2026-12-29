@@ -29,8 +29,8 @@ import random
 import re
 import tempfile
 import time
-from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from enum import StrEnum
 from io import BytesIO
 from os import PathLike
@@ -43,6 +43,7 @@ import pdfplumber
 import requests
 from PIL import Image
 
+from common import model_http
 from common.constants import MAXIMUM_PAGE_NUMBER
 from common.ssrf_guard import assert_url_is_safe, pin_dns
 from deepdoc.parser.pdf_parser import RAGFlowPdfParser
@@ -182,18 +183,20 @@ class SoMarkParser(RAGFlowPdfParser):
     # ---------------------------------------------------------------------
     # Reachability check
     # ---------------------------------------------------------------------
-    def _destination(self) -> AbstractContextManager[None]:
+    @contextmanager
+    def _destination(self) -> Iterator[requests.Session]:
         # Only the deployment operator may opt into a private endpoint. Tenant
         # configuration cannot supply a redirect or override the resolved address.
-        configured = os.getenv("SOMARK_BASE_URL", "").strip().rstrip("/")
-        if self.base_url == configured:
-            return nullcontext()
-        return pin_dns(*assert_url_is_safe(self.base_url))
+        local = model_http.configured_endpoint(self.base_url, os.getenv("SOMARK_BASE_URL"))
+        pin = nullcontext() if local else pin_dns(*assert_url_is_safe(self.base_url))
+        with pin, requests.Session() as session:
+            session.trust_env = False
+            yield session
 
     def _is_http_endpoint_valid(self, url: str, timeout: float = 5.0) -> bool:
         try:
-            with self._destination():
-                response = requests.head(url, timeout=timeout, allow_redirects=False)
+            with self._destination() as session:
+                response = session.head(url, timeout=timeout, allow_redirects=False)
             return 200 <= response.status_code < 300 or response.status_code in {404, 405}
         except (requests.RequestException, ValueError):
             return False
@@ -228,8 +231,8 @@ class SoMarkParser(RAGFlowPdfParser):
         url = f"{self.base_url}{self.USAGE_PATH}"
         data = self._auth_field()
         try:
-            with self._destination():
-                resp = requests.post(url, data=data, timeout=min(timeout, self.USAGE_REQUEST_TIMEOUT) if timeout else self.USAGE_REQUEST_TIMEOUT, allow_redirects=False)
+            with self._destination() as session:
+                resp = session.post(url, data=data, timeout=min(timeout, self.USAGE_REQUEST_TIMEOUT) if timeout else self.USAGE_REQUEST_TIMEOUT, allow_redirects=False)
         except (requests.RequestException, ValueError):
             return False, "[SoMark] usage check failed"
 
@@ -291,7 +294,7 @@ class SoMarkParser(RAGFlowPdfParser):
             if time.monotonic() >= deadline:
                 raise SoMarkAPIError("[SoMark] submit timed out")
             try:
-                with self._destination(), open(pdf_path, "rb") as fh:
+                with self._destination() as session, open(pdf_path, "rb") as fh:
                     files = {"file": (pdf_path.name, fh, "application/pdf")}
                     # multipart fields with list values must be sent as repeated tuples
                     form_data = []
@@ -301,7 +304,7 @@ class SoMarkParser(RAGFlowPdfParser):
                                 form_data.append((key, str(v)))
                         else:
                             form_data.append((key, str(value)))
-                    resp = requests.post(
+                    resp = session.post(
                         url,
                         files=files,
                         data=form_data,
@@ -373,8 +376,8 @@ class SoMarkParser(RAGFlowPdfParser):
             data = {"task_id": task_id}
             data.update(self._auth_field())
             try:
-                with self._destination():
-                    resp = requests.post(url, data=data, timeout=min(self.POLL_REQUEST_TIMEOUT, max(0.1, deadline - time.monotonic())), allow_redirects=False)
+                with self._destination() as session:
+                    resp = session.post(url, data=data, timeout=min(self.POLL_REQUEST_TIMEOUT, max(0.1, deadline - time.monotonic())), allow_redirects=False)
             except requests.RequestException as exc:
                 raise SoMarkAPIError(f"[SoMark] poll request failed: {exc}") from exc
 

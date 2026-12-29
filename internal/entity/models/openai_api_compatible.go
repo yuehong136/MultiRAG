@@ -66,7 +66,7 @@ func NewOpenAIAPICompatibleModel(baseURLs map[string]string, suffix URLSuffix) *
 		}
 	}
 	v := NewVLLMModel(urls, suffix)
-	v.httpClient.CheckRedirect = rejectModelRedirect
+	v.httpClient.Transport = hostedModelTransport()
 	return &OpenAIAPICompatibleModel{VLLMModel: v, embeddingURLs: maps.Clone(baseURLs)}
 }
 

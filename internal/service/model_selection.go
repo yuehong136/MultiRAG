@@ -196,11 +196,19 @@ func (m *ModelProviderService) listModelInventory(ctx context.Context, user, mod
 			row["rank"] = 500
 		}
 	}
+	// Tenant-owned registrations can outlive a catalog entry. Keep those
+	// alongside default-rank providers without replacing an explicit zero.
+	providerRank := func(name string) int {
+		if rank, ok := ranks[name]; ok {
+			return rank
+		}
+		return 500
+	}
 	slices.SortStableFunc(rows, func(a, b map[string]any) int {
 		left, right := strings.ToLower(a["provider_name"].(string)), strings.ToLower(b["provider_name"].(string))
 		first, _ := a["instance_name"].(string)
 		second, _ := b["instance_name"].(string)
-		return cmp.Or(cmp.Compare(ranks[right], ranks[left]), cmp.Compare(left, right), cmp.Compare(first, second), compareModelInventory(a, b))
+		return cmp.Or(cmp.Compare(providerRank(right), providerRank(left)), cmp.Compare(left, right), cmp.Compare(first, second), compareModelInventory(a, b))
 	})
 	return rows, nil
 }

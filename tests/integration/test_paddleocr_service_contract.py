@@ -33,7 +33,7 @@ from tests.support.resource_journal import ResourceJournal
 
 
 @pytest.fixture
-def ocr_wire_server() -> Iterator[tuple[str, list[dict[str, Any]]]]:
+def ocr_wire_server(owned_model_http: None) -> Iterator[tuple[str, list[dict[str, Any]]]]:
     calls: list[dict[str, Any]] = []
     jobs: dict[str, tuple[AlgorithmType, int, str]] = {}
     polls: dict[str, int] = {}

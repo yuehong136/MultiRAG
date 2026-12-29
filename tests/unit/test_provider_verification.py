@@ -16,6 +16,8 @@ import core.llm as drivers
 from api.db.model_contract import ModelRegistration
 from api.db.services import provider_verification as probes
 
+pytestmark = pytest.mark.usefixtures("owned_model_http")
+
 FACTORY = "SelectedModels"
 
 

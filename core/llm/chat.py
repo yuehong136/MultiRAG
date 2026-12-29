@@ -32,9 +32,10 @@ from typing import Any, Protocol, runtime_checkable
 import httpx2
 import litellm
 import openai
-from openai import AsyncOpenAI, OpenAI
+from openai import AsyncAzureOpenAI, AsyncOpenAI, OpenAI
 from openai.resources import AsyncChat
 
+from common import model_http
 from common.aimlapi_utils import model_client_options
 from common.exceptions import TaskCanceledException, ToolError, UnknownToolOutcome, tool_failure_text
 from common.llm_request_context import current_llm_user
@@ -47,6 +48,7 @@ from core.llm.async_stream import iterate_owned_stream
 from core.llm.chat_model.minimax_auth import decode_minimax_key, minimax_request_options
 from core.llm.chat_model.minimax_response import MiniMaxClient, MiniMaxError
 from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
+from core.llm.gemini import google_history, output_token_limit, with_system_instruction
 from core.llm.model_policies import apply_claude_sampling_policy, chat_template_request_options, qwen3_requires_thinking, uses_modern_openai_parameters, without_tool_options
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.replicate_auth import normalize_replicate_key, replicate_session
@@ -737,11 +739,13 @@ class Base(_AsyncToolChat):
 
     def __init__(self, key: Any, model_name: str, base_url: str | None, **kwargs: Any) -> None:
         if self._use_openai_clients:
+            provider = getattr(self, "_FACTORY_NAME", "")
+            endpoint = base_url or ""
             base_url = ensure_api_version(base_url) or None
             timeout = int(os.environ.get("LLM_TIMEOUT_SECONDS", 600))
             attributed = getattr(self, "_FACTORY_NAME", None) == "aimlapi.com"
-            options = model_client_options(base_url) if attributed and base_url else {}
-            async_options = model_client_options(base_url, asynchronous=True) if attributed and base_url else {}
+            options = model_client_options(base_url) if attributed and base_url else {"http_client": model_http.sdk_client(provider, endpoint)}
+            async_options = model_client_options(base_url, asynchronous=True) if attributed and base_url else {"http_client": model_http.async_sdk_client(provider, endpoint)}
             self.client = OpenAI(api_key=key, base_url=base_url, timeout=timeout, max_retries=0, **options)
             self.async_client = AsyncOpenAI(api_key=key, base_url=base_url, timeout=timeout, max_retries=0, **async_options)
         self.model_name = model_name
@@ -816,10 +820,14 @@ class Base(_AsyncToolChat):
                 yield ans, 0
         yield "", usage.total()
 
+    def _messages_with_system(self, system: str | None, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if system and history and history[0].get("role") != "system":
+            return [{"role": "system", "content": system}, *history]
+        return history
+
     async def async_chat_streamly(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> AsyncIterator[str | int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        if system and history and history[0].get("role") != "system":
-            history.insert(0, {"role": "system", "content": system})
+        history = self._messages_with_system(system, history)
         gen_conf = self._clean_conf(gen_conf)
         total_tokens = ChatTokens(0)
         for attempt in range(self.max_retries + 1):
@@ -914,8 +922,7 @@ class Base(_AsyncToolChat):
 
     async def async_chat(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> tuple[str, int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        if system and history and history[0].get("role") != "system":
-            history.insert(0, {"role": "system", "content": system})
+        history = self._messages_with_system(system, history)
         gen_conf = self._clean_conf(gen_conf)
 
         for attempt in range(self.max_retries + 1):
@@ -944,7 +951,6 @@ class HuggingFaceChat(Base):
     def __init__(self, key=None, model_name="", base_url="", **kwargs):
         if not base_url:
             raise ValueError("Local llm url cannot be None")
-        base_url = ensure_api_version(base_url)
         super().__init__(key, model_name.split("___")[0], base_url, **kwargs)
 
 
@@ -1334,7 +1340,7 @@ class LmStudioChat(Base):
 
 
 class OpenAI_APIChat(Base):
-    _FACTORY_NAME = ["VLLM", "OpenAI-API-Compatible"]
+    _FACTORY_NAME = "OpenAI-API-Compatible"
 
     def __init__(self, key, model_name, base_url, **kwargs):
         if not base_url:
@@ -1343,6 +1349,10 @@ class OpenAI_APIChat(Base):
         # 与同厂商的 embedding / vision / rerank 通道保持一致：同一个 base_url
         # 不该在四种模型类型上被解释成四个不同地址
         super().__init__(key, model_name, ensure_api_version(base_url), **kwargs)
+
+
+class VLLMChat(OpenAI_APIChat):
+    _FACTORY_NAME = "VLLM"
 
 
 class NewAPIChat(Base):
@@ -1566,24 +1576,44 @@ class GoogleChat(Base):
         if "claude" in self.model_name:
             gen_conf.setdefault("max_tokens", 8192)
         else:
-            if "max_tokens" in gen_conf:
-                gen_conf["max_output_tokens"] = gen_conf["max_tokens"]
-                del gen_conf["max_tokens"]
+            if (limit := output_token_limit(gen_conf)) is not None:
+                gen_conf["max_output_tokens"] = limit
             for k in list(gen_conf.keys()):
                 if k not in ["temperature", "top_p", "max_output_tokens", "thinking_budget"]:
                     del gen_conf[k]
         return gen_conf
 
+    def _messages_with_system(self, system: str | None, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if "claude" in self.model_name:
+            return super()._messages_with_system(system, history)
+        return with_system_instruction(system, history)
+
+    @staticmethod
+    def _claude_history(history: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+        first = history[0] if history else {}
+        return first["content"] if first.get("role") == "system" else "", [item for item in history if item["role"] != "system"]
+
+    def _gemini_request(self, history: list[dict[str, Any]], gen_conf: dict[str, Any]) -> tuple[list[Any], Any]:
+        from google.genai.types import GenerateContentConfig, ThinkingConfig
+
+        contents, instruction = google_history(history)
+        options = self._clean_conf(dict(gen_conf))
+        config = GenerateContentConfig(
+            system_instruction=instruction,
+            thinking_config=ThinkingConfig(thinking_budget=options.pop("thinking_budget", 0)),
+            **options,
+        )
+        return contents, config
+
     def _chat(self, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> tuple[str, int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        system = history[0]["content"] if history and history[0]["role"] == "system" else ""
-
         if "claude" in self.model_name:
+            system, history = self._claude_history(history)
             gen_conf = self._clean_conf(gen_conf)
             try:
                 response = self.client.messages.create(
                     model=self.model_name,
-                    messages=[h for h in history if h["role"] != "system"],
+                    messages=history,
                     system=system,
                     stream=False,
                     **gen_conf,
@@ -1598,49 +1628,7 @@ class GoogleChat(Base):
                 response["usage"]["input_tokens"] + response["usage"]["output_tokens"],
             )
 
-        # Gemini models with google-genai SDK
-        # Set default thinking_budget=0 if not specified
-        if "thinking_budget" not in gen_conf:
-            gen_conf["thinking_budget"] = 0
-
-        thinking_budget = gen_conf.pop("thinking_budget", 0)
-        gen_conf = self._clean_conf(gen_conf)
-
-        # Build GenerateContentConfig
-        try:
-            from google.genai.types import Content, GenerateContentConfig, Part, ThinkingConfig
-        except ImportError as e:
-            logging.error(f"[GoogleChat] Failed to import google-genai: {e}. Please install: pip install google-genai>=1.41.0")
-            raise
-
-        config_dict = {}
-        if system:
-            config_dict["system_instruction"] = system
-        if "temperature" in gen_conf:
-            config_dict["temperature"] = gen_conf["temperature"]
-        if "top_p" in gen_conf:
-            config_dict["top_p"] = gen_conf["top_p"]
-        if "max_output_tokens" in gen_conf:
-            config_dict["max_output_tokens"] = gen_conf["max_output_tokens"]
-
-        # Add ThinkingConfig
-        config_dict["thinking_config"] = ThinkingConfig(thinking_budget=thinking_budget)
-
-        config = GenerateContentConfig(**config_dict)
-
-        # Convert history to google-genai Content format
-        contents = []
-        for item in history:
-            if item["role"] == "system":
-                continue
-            # google-genai uses 'model' instead of 'assistant'
-            role = "model" if item["role"] == "assistant" else item["role"]
-            content = Content(
-                role=role,
-                parts=[Part(text=item["content"])],
-            )
-            contents.append(content)
-
+        contents, config = self._gemini_request(history, gen_conf)
         try:
             response = self.client.models.generate_content(model=self.model_name, contents=contents, config=config)
         except Exception as error:
@@ -1680,50 +1668,8 @@ class GoogleChat(Base):
 
             yield total_tokens
         else:
-            # Gemini models with google-genai SDK
-            ans = ""
             total_tokens = 0
-
-            # Set default thinking_budget=0 if not specified
-            if "thinking_budget" not in gen_conf:
-                gen_conf["thinking_budget"] = 0
-
-            thinking_budget = gen_conf.pop("thinking_budget", 0)
-            gen_conf = self._clean_conf(gen_conf)
-
-            # Build GenerateContentConfig
-            try:
-                from google.genai.types import Content, GenerateContentConfig, Part, ThinkingConfig
-            except ImportError as e:
-                logging.error(f"[GoogleChat] Failed to import google-genai: {e}. Please install: pip install google-genai>=1.41.0")
-                raise
-
-            config_dict = {}
-            if system:
-                config_dict["system_instruction"] = system
-            if "temperature" in gen_conf:
-                config_dict["temperature"] = gen_conf["temperature"]
-            if "top_p" in gen_conf:
-                config_dict["top_p"] = gen_conf["top_p"]
-            if "max_output_tokens" in gen_conf:
-                config_dict["max_output_tokens"] = gen_conf["max_output_tokens"]
-
-            # Add ThinkingConfig
-            config_dict["thinking_config"] = ThinkingConfig(thinking_budget=thinking_budget)
-
-            config = GenerateContentConfig(**config_dict)
-
-            # Convert history to google-genai Content format
-            contents = []
-            for item in history:
-                # google-genai uses 'model' instead of 'assistant'
-                role = "model" if item["role"] == "assistant" else item["role"]
-                content = Content(
-                    role=role,
-                    parts=[Part(text=item["content"])],
-                )
-                contents.append(content)
-
+            contents, config = self._gemini_request(self._messages_with_system(system, history), gen_conf)
             try:
                 for chunk in self.client.models.generate_content_stream(
                     model=self.model_name,
@@ -1743,21 +1689,16 @@ class GoogleChat(Base):
             yield total_tokens
 
     async def _async_chat(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
-        system = history[0]["content"] if history and history[0]["role"] == "system" else ""
-        history = [h for h in history if h["role"] != "system"]
-        gen_conf = self._clean_conf(dict(gen_conf or {}))
         if "claude" in self.model_name:
+            system, history = self._claude_history(history)
+            gen_conf = self._clean_conf(dict(gen_conf or {}))
             try:
                 message = await self.async_client.messages.create(model=self.model_name, messages=history, system=system, stream=False, **gen_conf)
             except Exception as error:
                 raise vertex_request_error(error) from None
             return "".join(block.text for block in message.content if block.type == "text"), message.usage.input_tokens + message.usage.output_tokens
 
-        from google.genai.types import Content, GenerateContentConfig, Part, ThinkingConfig
-
-        thinking_budget = gen_conf.pop("thinking_budget", 0)
-        config = GenerateContentConfig(system_instruction=system or None, thinking_config=ThinkingConfig(thinking_budget=thinking_budget), **gen_conf)
-        contents = [Content(role="model" if h["role"] == "assistant" else h["role"], parts=[Part(text=h["content"])]) for h in history]
+        contents, config = self._gemini_request(history, gen_conf)
         try:
             response = await self.client.aio.models.generate_content(model=self.model_name, contents=contents, config=config)
         except Exception as error:
@@ -1767,10 +1708,9 @@ class GoogleChat(Base):
         return answer, usage.total_token_count if usage and usage.total_token_count is not None else num_tokens_from_string(answer)
 
     async def _async_chat_streamly(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[tuple[str, int]]:
-        system = history[0]["content"] if history and history[0]["role"] == "system" else ""
-        history = [h for h in history if h["role"] != "system"]
-        gen_conf = self._clean_conf(dict(gen_conf or {}))
         if "claude" in self.model_name:
+            system, history = self._claude_history(history)
+            gen_conf = self._clean_conf(dict(gen_conf or {}))
             try:
                 async with self.async_client.messages.stream(model=self.model_name, messages=history, system=system, **gen_conf) as stream:
                     async for text in stream.text_stream:
@@ -1779,11 +1719,7 @@ class GoogleChat(Base):
                 raise vertex_request_error(error) from None
             return
 
-        from google.genai.types import Content, GenerateContentConfig, Part, ThinkingConfig
-
-        thinking_budget = gen_conf.pop("thinking_budget", 0)
-        config = GenerateContentConfig(system_instruction=system or None, thinking_config=ThinkingConfig(thinking_budget=thinking_budget), **gen_conf)
-        contents = [Content(role="model" if h["role"] == "assistant" else h["role"], parts=[Part(text=h["content"])]) for h in history]
+        contents, config = self._gemini_request(history, gen_conf)
         try:
             chunks = await self.client.aio.models.generate_content_stream(model=self.model_name, contents=contents, config=config)
             async with aclosing(chunks):
@@ -1872,6 +1808,9 @@ def _aliyun_tool_choice(model_name: str, history: list[dict[str, Any]], configur
             if message.get("role") == "tool" and message.get("tool_call_id"):
                 return "none"
     return "auto"
+
+
+_OPENAI_CHAT_PREFIXES = frozenset({"openai/", "groq/", "deepinfra/", "nvidia_nim/", "together_ai/", "xai/", "deepseek/", "dashscope/", "moonshot/"})
 
 
 class LiteLLMBase(_AsyncToolChat):
@@ -1997,7 +1936,7 @@ class LiteLLMBase(_AsyncToolChat):
 
     @asynccontextmanager
     async def _completion(self, completion_args: dict[str, Any]) -> AsyncIterator[Any]:
-        """Own the MiniMax SDK client through response/stream consumption.
+        """Own the provider HTTP client through response and stream consumption.
 
         LiteLLM does not put extra_query on the URL: 1.82.5 and 1.111.1 both
         send it inside the JSON body (measured against a local upstream).
@@ -2006,16 +1945,37 @@ class LiteLLMBase(_AsyncToolChat):
         """
         async with AsyncExitStack() as stack:
             options = _move_litellm_provider_body_fields(self.provider, dict(completion_args))
+            # LiteLLM removes nulls when cleaning OpenAI messages. The SDK's
+            # extra body is applied after that pass, preserving the required
+            # assistant content key on tool continuations.
+            if self.prefix in _OPENAI_CHAT_PREFIXES and any(msg.get("role") == "assistant" and msg.get("tool_calls") and "content" in msg and msg["content"] is None for msg in options["messages"]):
+                options["extra_body"] = {**(options.get("extra_body") or {}), "messages": options["messages"]}
             if self.provider == SupportedLiteLLMProvider.MiniMax:
                 query = options.pop("extra_query", {})
 
                 async def apply_query(request: httpx2.Request) -> None:
                     request.url = request.url.copy_merge_params(query)
 
-                http_client = MiniMaxClient(event_hooks={"request": [apply_query]})
+                http_client = MiniMaxClient(event_hooks={"request": [apply_query]}, transport=model_http.AsyncSDKTransport(), trust_env=False, follow_redirects=False)
                 stack.enter_context(http_client.provider_errors())
                 client = AsyncOpenAI(api_key=self.api_key, base_url=options["api_base"], http_client=http_client, timeout=self.timeout, max_retries=0)
                 options["client"] = await stack.enter_async_context(client)
+            elif self.prefix in _OPENAI_CHAT_PREFIXES and options.get("api_base"):
+                client = AsyncOpenAI(
+                    api_key=self.api_key or "empty", base_url=options["api_base"], http_client=model_http.async_sdk_client(self.provider, self.base_url), timeout=self.timeout, max_retries=0
+                )
+                options["client"] = await stack.enter_async_context(client)
+            elif self.prefix == "azure/" and options.get("api_base"):
+                azure_client = AsyncAzureOpenAI(
+                    api_key=self.api_key, azure_endpoint=options["api_base"], api_version=options["api_version"], http_client=model_http.async_sdk_client(), timeout=self.timeout, max_retries=0
+                )
+                options["client"] = await stack.enter_async_context(azure_client)
+            elif self.prefix in {"gemini/", "anthropic/", "cohere_chat/", "ollama_chat/"} and options.get("api_base"):
+                from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+
+                handler = AsyncHTTPHandler(timeout=self.timeout, transport=model_http.AsyncModelTransport(allow_private=model_http.local_driver(self.provider, self.base_url)), follow_redirects=False)
+                stack.push_async_callback(handler.client.aclose)
+                options["client"] = handler
 
             response = await litellm.acompletion(**options, drop_params=True, timeout=self.timeout)
             if options.get("stream"):

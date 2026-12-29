@@ -32,6 +32,7 @@ import pdfplumber
 import requests
 from PIL import Image
 
+from common import model_http
 from common.constants import MAXIMUM_PAGE_NUMBER
 
 try:
@@ -100,14 +101,14 @@ class DoclingParser(RAGFlowPdfParser):
         return (docling_server_url or self.docling_server_url or "").rstrip("/") or (os.environ.get("DOCLING_SERVER_URL", "").rstrip("/"))
 
     @staticmethod
-    def _is_http_endpoint_valid(url: str, timeout: int = 5) -> bool:
+    def _is_http_endpoint_valid(url: str, timeout: int = 5, *, allow_private: bool = False) -> bool:
         try:
-            response = requests.head(url, timeout=timeout, allow_redirects=True)
-            return response.status_code in [200, 301, 302, 307, 308]
+            response = model_http.head(url, timeout=timeout, allow_private=allow_private)
+            return 200 <= response.status_code < 300
         except Exception:
             try:
-                response = requests.get(url, timeout=timeout, allow_redirects=True)
-                return response.status_code in [200, 301, 302, 307, 308]
+                response = model_http.get(url, timeout=timeout, allow_private=allow_private)
+                return 200 <= response.status_code < 300
             except Exception:
                 return False
 
@@ -115,9 +116,9 @@ class DoclingParser(RAGFlowPdfParser):
         server_url = self._effective_server_url(docling_server_url)
         if server_url:
             for path in ("/openapi.json", "/docs", "/v1/convert/source"):
-                if self._is_http_endpoint_valid(f"{server_url}{path}", timeout=5):
+                if self._is_http_endpoint_valid(f"{server_url}{path}", timeout=5, allow_private=model_http.configured_endpoint(server_url, os.getenv("DOCLING_SERVER_URL"))):
                     return True
-            self.logger.warning(f"[Docling] external server not reachable: {server_url}")
+            self.logger.warning("[Docling] external server not reachable")
             return False
 
         if DocumentConverter is None:
@@ -480,8 +481,9 @@ class DoclingParser(RAGFlowPdfParser):
             ("/v1alpha/convert/source", v1alpha_payload_standard, False),
         ):
             try:
-                resp = requests.post(
+                resp = model_http.post(
                     f"{server_url}{endpoint}",
+                    allow_private=model_http.configured_endpoint(server_url, os.getenv("DOCLING_SERVER_URL")),
                     json=payload,
                     timeout=timeout,
                     **request_options,
@@ -502,8 +504,9 @@ class DoclingParser(RAGFlowPdfParser):
                     continue
                 errors.append(f"{endpoint}: HTTP {resp.status_code}")
             except Exception as exc:
-                self.logger.error(f"[Docling] Request error on {endpoint}: {exc}")
-                errors.append(f"{endpoint}: {exc}")
+                self.logger.error("[Docling] Request error on %s: %s", endpoint, type(exc).__name__)
+                detail = "read timed out" if isinstance(exc, requests.Timeout) else type(exc).__name__
+                errors.append(f"{endpoint}: {detail}")
 
         if not response_received:
             raise RuntimeError("[Docling] remote convert failed: " + " | ".join(errors))

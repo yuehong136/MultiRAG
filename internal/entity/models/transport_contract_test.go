@@ -10,11 +10,17 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"multirag/internal/utility"
 )
 
 func TestAfterB7TransportRoutingAndIsolation(t *testing.T) {
-	originalDefault, originalShared := http.DefaultTransport, openAIChatTransport
-	defer func() { http.DefaultTransport = originalDefault; openAIChatTransport = originalShared }()
+	originalDefault, originalShared, originalLocal := http.DefaultTransport, hostedModelTransport(), localModelTransport()
+	defer func() {
+		http.DefaultTransport = originalDefault
+		utility.GetSSRFHTTPClient().Transport = originalShared
+		utility.GetSchemeSafeHTTPClient().Transport = originalLocal
+	}()
 	var calls atomic.Int32
 	fixture := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -43,7 +49,8 @@ func TestAfterB7TransportRoutingAndIsolation(t *testing.T) {
 		return underlying.RoundTrip(forward)
 	})
 	http.DefaultTransport = &struct{ http.RoundTripper }{wrapper}
-	openAIChatTransport = newOpenAIChatTransport()
+	utility.GetSSRFHTTPClient().Transport = http.DefaultTransport
+	utility.GetSchemeSafeHTTPClient().Transport = http.DefaultTransport
 	for _, provider := range []string{"ModelScope", "NovitaAI"} {
 		t.Run(provider, func(t *testing.T) {
 			urls := map[string]string{"default": "http://routing.invalid"}
@@ -57,7 +64,7 @@ func TestAfterB7TransportRoutingAndIsolation(t *testing.T) {
 			}
 			urls["default"] = "http://mutated.invalid"
 			a.BaseURL["other"] = "http://other.invalid"
-			if a.httpClient == b.httpClient || a.BaseURL["default"] != "http://routing.invalid" || b.BaseURL["other"] != "" || a.httpClient.Transport != openAIChatTransport || b.httpClient.Transport != openAIChatTransport || a.httpClient.Timeout != 0 {
+			if a.httpClient == b.httpClient || a.BaseURL["default"] != "http://routing.invalid" || b.BaseURL["other"] != "" || a.httpClient.Transport != utility.GetSSRFHTTPClient().Transport || b.httpClient.Transport != utility.GetSSRFHTTPClient().Transport || a.httpClient.Timeout != 0 {
 				t.Fatal("client/map/pool isolation")
 			}
 			before := calls.Load()
@@ -80,8 +87,12 @@ func TestAfterB7TransportRoutingAndIsolation(t *testing.T) {
 }
 
 func TestAfterB7TransportStandardCloneProxy(t *testing.T) {
-	originalDefault, originalShared := http.DefaultTransport, openAIChatTransport
-	defer func() { http.DefaultTransport = originalDefault; openAIChatTransport = originalShared }()
+	originalDefault, originalShared, originalLocal := http.DefaultTransport, hostedModelTransport(), localModelTransport()
+	defer func() {
+		http.DefaultTransport = originalDefault
+		utility.GetSSRFHTTPClient().Transport = originalShared
+		utility.GetSchemeSafeHTTPClient().Transport = originalLocal
+	}()
 	var proxyCalls atomic.Int32
 	proxy := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxyCalls.Add(1)
@@ -93,19 +104,24 @@ func TestAfterB7TransportStandardCloneProxy(t *testing.T) {
 	proxyURL, _ := url.Parse(proxy.URL)
 	standard := &http.Transport{Proxy: http.ProxyURL(proxyURL), MaxIdleConns: 1, ResponseHeaderTimeout: time.Second, TLSHandshakeTimeout: 7 * time.Second}
 	http.DefaultTransport = standard
-	pool := newOpenAIChatTransport().(*http.Transport)
+	pool := utility.NewDriverHTTPClient(true)
 	defer pool.CloseIdleConnections()
-	openAIChatTransport = pool
-	if pool == standard || standard.MaxIdleConns != 1 || pool.MaxIdleConns != 100 || pool.MaxIdleConnsPerHost != 10 || pool.ResponseHeaderTimeout != 2*time.Minute || pool.TLSHandshakeTimeout != 7*time.Second {
-		t.Fatal("clone contract")
-	}
-	for _, provider := range []string{"ModelScope", "NovitaAI"} {
-		driver, _ := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": "http://provider.invalid"}, URLSuffix{Chat: "chat"})
-		if _, err := driver.ChatWithMessages(t.Context(), "model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil); err != nil {
-			t.Fatal(provider, err)
+	utility.GetSchemeSafeHTTPClient().Transport = pool.Transport
+	secure := utility.NewDriverHTTPClient(false)
+	defer secure.CloseIdleConnections()
+	utility.GetSSRFHTTPClient().Transport = secure.Transport
+	chat := func(provider, url string) error {
+		driver, err := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": url}, URLSuffix{Chat: "chat"})
+		if err != nil {
+			return err
 		}
+		_, err = driver.ChatWithMessages(t.Context(), "model", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("key")}, nil, nil)
+		return err
 	}
-	if proxyCalls.Load() != 2 {
-		t.Fatal("standard proxy bypassed", proxyCalls.Load())
+	if err := chat("ModelScope", "http://provider.invalid"); err != nil || proxyCalls.Load() != 1 {
+		t.Fatal("local proxy", err, proxyCalls.Load())
+	}
+	if err := chat("NovitaAI", proxy.URL); err == nil || proxyCalls.Load() != 1 {
+		t.Fatal("public policy must not use the local proxy", err, proxyCalls.Load())
 	}
 }

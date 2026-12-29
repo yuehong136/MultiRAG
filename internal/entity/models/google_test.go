@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"reflect"
 	"strings"
@@ -385,5 +386,35 @@ func TestGoogleMultimodalStreamAndTruncation(t *testing.T) {
 			t.Errorf("complete=%v done=%v error=%v", complete, done, err)
 		}
 		server.Close()
+	}
+}
+
+func TestGoogleSystemInstructionsAndTokenRange(t *testing.T) {
+	messages := []Message{
+		{Role: "system", Content: "one"},
+		{Role: "user", Content: "question"},
+		{Role: "system", Content: []any{map[string]any{"type": "text", "text": "two"}}},
+		{Role: "assistant", Content: "answer"},
+	}
+	for _, n := range []int{0, 42, math.MaxInt32} {
+		contents, cfg, err := googleHistory(messages, &ChatConfig{MaxTokens: &n})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(contents) != 2 || contents[0].Role != "user" || contents[1].Role != "model" || cfg.SystemInstruction == nil ||
+			len(cfg.SystemInstruction.Parts) != 2 || cfg.SystemInstruction.Parts[0].Text != "one" || cfg.SystemInstruction.Parts[1].Text != "two" || int(cfg.MaxOutputTokens) != n {
+			t.Fatal("Google generation changed instruction order, roles or token budget")
+		}
+	}
+	if _, cfg, err := googleHistory(messages[1:2], nil); err != nil || cfg.SystemInstruction != nil {
+		t.Fatal("unexpected instruction without system message")
+	}
+	if _, _, err := googleHistory(messages[:1], nil); err == nil {
+		t.Fatal("accepted system-only history")
+	}
+	for _, n := range []int{-1, math.MaxInt32 + 1} {
+		if _, _, err := googleHistory(messages, &ChatConfig{MaxTokens: &n}); err == nil {
+			t.Errorf("accepted max_tokens %d", n)
+		}
 	}
 }

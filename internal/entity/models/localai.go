@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -27,31 +26,9 @@ type LocalAIModel struct {
 }
 
 func NewLocalAIModel(urls map[string]string, suffix URLSuffix) *LocalAIModel {
-	return &LocalAIModel{DummyModel: NewDummyModel(maps.Clone(urls), suffix), httpClient: &http.Client{Transport: providerModelTransport}, streamIdleTimeout: 60 * time.Second}
+	return &LocalAIModel{DummyModel: NewDummyModel(maps.Clone(urls), suffix), httpClient: &http.Client{Transport: localModelTransport(), CheckRedirect: rejectModelRedirect}, streamIdleTimeout: 60 * time.Second}
 }
 func (l *LocalAIModel) Name() string { return "LocalAI" }
-
-// Request-scoped drivers share connections; credentials remain on requests.
-var providerModelTransport = providerHTTPTransport()
-
-// providerHTTPTransport retains explicit deadlines and extends the Go
-// default handshake budget for model endpoints.
-func providerHTTPTransport() *http.Transport {
-	var transport *http.Transport
-	if standard, ok := http.DefaultTransport.(*http.Transport); ok && standard != nil {
-		transport = standard.Clone()
-	} else {
-		transport = &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext, ExpectContinueTimeout: time.Second}
-	}
-	if transport.TLSHandshakeTimeout == 0 || transport.TLSHandshakeTimeout == 10*time.Second {
-		transport.TLSHandshakeTimeout = 30 * time.Second
-	}
-	transport.MaxIdleConns = 100
-	transport.MaxIdleConnsPerHost = 10
-	transport.IdleConnTimeout = 90 * time.Second
-	transport.ResponseHeaderTimeout = 2 * time.Minute
-	return transport
-}
 
 func localAIChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {
 	body, err := openAIChatBody(name, messages, config, stream)

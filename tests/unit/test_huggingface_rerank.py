@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 import requests
 
+from common import model_http
 from core.llm import RerankModel
 
 
@@ -29,7 +30,7 @@ def test_registered_huggingface_url_and_batch_alignment(monkeypatch: pytest.Monk
         response._content = json.dumps([{"index": i, "score": float(t)} for i, t in reversed(list(enumerate(kwargs["json"]["texts"])))]).encode()
         return response
 
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     texts = [str(i) for i in range(17)]
     provider = RerankModel["HuggingFace"]("x", base_url=url)
     scores, tokens = provider.similarity("query", texts)

@@ -142,7 +142,10 @@ func TestGoogleBoundToolModesAndIDs(t *testing.T) {
 	cfg := geminiBoundConfig()
 	for choice, mode := range map[string]genai.FunctionCallingConfigMode{"auto": "AUTO", "required": "ANY", "any": "ANY", "none": "NONE"} {
 		cfg.ToolChoice = &choice
-		config := googleGenerationConfig(cfg)
+		config, err := googleGenerationConfig(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := googleTools(cfg, config); err != nil || config.ToolConfig.FunctionCallingConfig.Mode != mode {
 			t.Fatal("mode", choice, err)
 		}

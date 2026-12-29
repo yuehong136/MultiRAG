@@ -47,7 +47,7 @@ def test_siliconflow_speech_request_contract(monkeypatch: pytest.MonkeyPatch, mo
         calls.append((url, kwargs))
         return response
 
-    monkeypatch.setattr("core.llm.tts.requests.post", post)
+    monkeypatch.setattr("core.llm.tts.model_http.post", post)
     adapter = TTSModel["SILICONFLOW"]("synthetic-key", model, base_url=provider_base)
     assert isinstance(adapter, SILICONFLOWTTS)
     with closing(adapter.tts("[S1]Hello[S2]Good morning")) as stream:
@@ -89,7 +89,7 @@ def test_siliconflow_catalog_declares_speech_models(monkeypatch: pytest.MonkeyPa
 @pytest.mark.parametrize("mode", ["complete", "early-close", "broken"])
 def test_siliconflow_closes_consumed_or_failed_audio(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     response = Response(broken=mode == "broken")
-    monkeypatch.setattr("core.llm.tts.requests.post", lambda *args, **kwargs: response)
+    monkeypatch.setattr("core.llm.tts.model_http.post", lambda *args, **kwargs: response)
     with closing(SILICONFLOWTTS("synthetic-key").tts("Hello")) as stream:
         if mode == "broken":
             with pytest.raises(OSError, match="truncated stream"):
@@ -104,7 +104,7 @@ def test_siliconflow_closes_consumed_or_failed_audio(monkeypatch: pytest.MonkeyP
 @pytest.mark.parametrize("status", [400, 401, 429])
 def test_siliconflow_closes_rejected_response(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
     response = Response(status=status)
-    monkeypatch.setattr("core.llm.tts.requests.post", lambda *args, **kwargs: response)
+    monkeypatch.setattr("core.llm.tts.model_http.post", lambda *args, **kwargs: response)
     with pytest.raises(Exception, match=str(status)):
         SILICONFLOWTTS("synthetic-key").tts("Hello")
     assert response.closed == 1

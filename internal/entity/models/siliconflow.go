@@ -40,7 +40,7 @@ func NewSiliconFlowModel(baseURL map[string]string, urlSuffix URLSuffix) *Silico
 	return &SiliconFlowModel{
 		BaseURL:    maps.Clone(baseURL),
 		URLSuffix:  urlSuffix,
-		httpClient: &http.Client{Transport: openAIChatTransport},
+		httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect},
 	}
 }
 

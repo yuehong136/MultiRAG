@@ -32,7 +32,7 @@ type BedrockModel struct {
 }
 
 func NewBedrockModel(urls map[string]string, suffix URLSuffix) *BedrockModel {
-	return &BedrockModel{DummyModel: NewDummyModel(maps.Clone(urls), suffix), httpClient: &http.Client{Transport: openAIChatTransport, CheckRedirect: rejectModelRedirect}, streamIdleTimeout: 60 * time.Second}
+	return &BedrockModel{DummyModel: NewDummyModel(maps.Clone(urls), suffix), httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}, streamIdleTimeout: 60 * time.Second}
 }
 func (b *BedrockModel) Name() string { return "bedrock" }
 

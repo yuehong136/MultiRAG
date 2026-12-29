@@ -39,6 +39,7 @@ import pdfplumber
 import requests
 from PIL import Image
 
+from common import model_http
 from common.constants import MAXIMUM_PAGE_NUMBER
 from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 from deepdoc.parser.utils import extract_pdf_outlines
@@ -210,10 +211,10 @@ class MinerUParser(RAGFlowPdfParser):
                     shutil.copyfileobj(src, dst)
 
     @staticmethod
-    def _is_http_endpoint_valid(url, timeout=5):
+    def _is_http_endpoint_valid(url: str, timeout: float = 5, *, allow_private: bool = False) -> bool:
         try:
-            response = requests.head(url, timeout=timeout, allow_redirects=True)
-            return response.status_code in [200, 301, 302, 307, 308]
+            response = model_http.head(url, timeout=timeout, allow_private=allow_private)
+            return 200 <= response.status_code < 300
         except Exception:
             return False
 
@@ -233,7 +234,7 @@ class MinerUParser(RAGFlowPdfParser):
 
         api_openapi = f"{self.mineru_api}/openapi.json"
         try:
-            api_ok = self._is_http_endpoint_valid(api_openapi)
+            api_ok = self._is_http_endpoint_valid(api_openapi, allow_private=model_http.configured_endpoint(self.mineru_api, os.getenv("MINERU_APISERVER")))
             self.logger.info(f"[MinerU] API openapi.json reachable={api_ok} url={api_openapi}")
             if not api_ok:
                 reason = f"[MinerU] MinerU API not accessible: {api_openapi}"
@@ -250,7 +251,7 @@ class MinerUParser(RAGFlowPdfParser):
                 self.logger.warning(reason)
                 return False, reason
             try:
-                server_ok = self._is_http_endpoint_valid(resolved_server)
+                server_ok = self._is_http_endpoint_valid(resolved_server, allow_private=model_http.configured_endpoint(resolved_server, os.getenv("MINERU_SERVER_URL")))
                 self.logger.info(f"[MinerU] vlm-http-client server check reachable={server_ok} url={resolved_server}")
             except Exception as exc:
                 self.logger.warning(f"[MinerU] vlm-http-client server probe failed: {resolved_server}: {exc}")
@@ -285,7 +286,9 @@ class MinerUParser(RAGFlowPdfParser):
             raise RuntimeError("[MinerU] invalid task ID")
         endpoint = f"{self.mineru_api}/tasks/{task_id}/result"
         while (remaining := deadline - time.monotonic()) > 0:
-            with requests.get(endpoint, headers=headers, timeout=remaining, allow_redirects=False, stream=True) as result:
+            with model_http.get(
+                endpoint, allow_private=model_http.configured_endpoint(self.mineru_api, os.getenv("MINERU_APISERVER")), headers=headers, timeout=remaining, allow_redirects=False, stream=True
+            ) as result:
                 if result.status_code not in (200, 202):
                     raise RuntimeError(f"[MinerU] task lookup HTTP {result.status_code}")
                 payload = self._task_payload(result)
@@ -354,8 +357,9 @@ class MinerUParser(RAGFlowPdfParser):
                 callback(0.20, f"[MinerU] invoke api: {self.mineru_api}/file_parse")
             with open(pdf_file_path, "rb") as pdf_file:
                 files = {"files": (pdf_file_name + ".pdf", pdf_file, "application/pdf")}
-                with requests.post(
+                with model_http.post(
                     url=f"{self.mineru_api}/file_parse",
+                    allow_private=model_http.configured_endpoint(self.mineru_api, os.getenv("MINERU_APISERVER")),
                     files=files,
                     data=data,
                     headers=headers,
@@ -363,6 +367,8 @@ class MinerUParser(RAGFlowPdfParser):
                     allow_redirects=False,
                     stream=True,
                 ) as response:
+                    if 300 <= response.status_code < 400:
+                        raise ValueError("MinerU redirect rejected")
                     response.raise_for_status()
                     content_type = response.headers.get("Content-Type", "")
                     if options.parse_method == "pipeline" and content_type.split(";", 1)[0].strip().lower() == "application/json":

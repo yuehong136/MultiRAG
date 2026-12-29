@@ -42,7 +42,7 @@ func NewAliyunModel(baseURL map[string]string, urlSuffix URLSuffix) *AliyunModel
 	return &AliyunModel{
 		BaseURL:    maps.Clone(baseURL),
 		URLSuffix:  urlSuffix,
-		httpClient: &http.Client{Transport: openAIChatTransport},
+		httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect},
 	}
 }
 

@@ -10,6 +10,7 @@ import requests
 
 from api.db.model_contract import ModelRegistration
 from api.db.services.provider_verification import verify_model
+from common import model_http
 from deepdoc.parser import mineru_parser
 from deepdoc.parser.mineru_parser import MinerUParseOptions, MinerUParser
 from tests.support.resource_journal import ResourceJournal
@@ -42,7 +43,7 @@ def test_mineru_default_and_explicit_http_timeout(monkeypatch: pytest.MonkeyPatc
         assert kwargs["timeout"] == (1800 if seconds is None else seconds)
         raise requests.Timeout("controlled timeout")
 
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     with pytest.raises(RuntimeError, match="controlled timeout"):
         MinerUParser(mineru_api="http://fixture.invalid")._run_mineru_api(sample, tmp_path, options)
     # This lower-level method leaves caller-owned output cleanup to parse_pdf.
@@ -54,7 +55,7 @@ def test_mineru_default_and_explicit_http_timeout(monkeypatch: pytest.MonkeyPatc
 async def test_actual_mineru_probe_http_timeout_and_cleanup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     paths = registered_temps(monkeypatch, tmp_path)
     monkeypatch.setenv("LLM_PROBE_TIMEOUT_SECONDS", "2")
-    monkeypatch.setattr(requests, "head", lambda *_args, **_kwargs: SimpleNamespace(status_code=200))
+    monkeypatch.setattr(model_http, "head", lambda *_args, **_kwargs: SimpleNamespace(status_code=200))
     seen: list[float] = []
 
     def post(**kwargs: Any) -> Any:
@@ -62,7 +63,7 @@ async def test_actual_mineru_probe_http_timeout_and_cleanup(monkeypatch: pytest.
         assert kwargs["files"]["files"][1].read(4) == b"%PDF"
         raise requests.Timeout("private-diagnostics")
 
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     with pytest.raises(ValueError, match="Provider connection verification failed") as failure:
         await verify_model(
             "MinerU", '{"api_key":{"mineru_apiserver":"http://fixture.invalid","mineru_delete_output":1}}', "", ModelRegistration(model_name="MinerU", model_types=["ocr"], max_tokens=0)

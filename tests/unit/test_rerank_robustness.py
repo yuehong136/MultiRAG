@@ -13,9 +13,12 @@ import numpy as np
 import pytest
 import requests
 
+from common import model_http
 from core.llm import RerankModel
 from core.llm.rerank import Base
 from tests.support.resource_journal import ResourceJournal
+
+pytestmark = pytest.mark.usefixtures("owned_model_http")
 
 HTTP_FACTORIES = ["Jina", "Xinference", "LocalAI", "NVIDIA", "OpenAI-API-Compatible", "SILICONFLOW", "HuggingFace", "GPUStack", "302.AI", "RAGcon", "NovitaAI", "GiteeAI", "Jiekou.AI", "FuturMix"]
 
@@ -45,7 +48,7 @@ def test_http_rerank_reconstructs_input_order_and_preserves_zero(monkeypatch: py
         calls.append(kwargs)
         return response(payload_for(factory, [{"index": 1, score: 0.9}, {"index": 0, score: 0.0}]))
 
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     texts = ["zero", "high"]
     scores, tokens = model_for(factory).similarity("query", texts)
     np.testing.assert_array_equal(scores, [0.0, 0.9])
@@ -75,7 +78,7 @@ def test_http_rerank_reconstructs_input_order_and_preserves_zero(monkeypatch: py
 def test_malformed_rerank_results_fail_instead_of_zero_scores(monkeypatch: pytest.MonkeyPatch, factory: str, results: Any) -> None:
     score = "score" if factory == "HuggingFace" else "logit" if factory == "NVIDIA" else "relevance_score"
     converted = [{("index" if k == "index" else score): v for k, v in item.items()} for item in results] if results is not None else None
-    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: response(payload_for(factory, converted)))
+    monkeypatch.setattr(model_http, "post", lambda *args, **kwargs: response(payload_for(factory, converted)))
     with pytest.raises(ValueError, match="Rerank response"):
         model_for(factory).similarity("query", ["document"] * (len(results) if results else 2))
 
@@ -83,7 +86,7 @@ def test_malformed_rerank_results_fail_instead_of_zero_scores(monkeypatch: pytes
 @pytest.mark.parametrize("factory", HTTP_FACTORIES)
 def test_provider_status_is_checked_before_success_payload(monkeypatch: pytest.MonkeyPatch, factory: str) -> None:
     score = "score" if factory == "HuggingFace" else "logit" if factory == "NVIDIA" else "relevance_score"
-    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: response(payload_for(factory, [{"index": 0, score: 0.9}]), 503))
+    monkeypatch.setattr(model_http, "post", lambda *args, **kwargs: response(payload_for(factory, [{"index": 0, score: 0.9}]), 503))
     with pytest.raises((requests.HTTPError, ValueError), match="503"):
         model_for(factory).similarity("query", ["doc"])
 
@@ -100,7 +103,7 @@ def test_empty_rerank_does_no_provider_or_model_work(factory: str, query: str, t
 
 @pytest.mark.parametrize("factory", ["LocalAI", "OpenAI-API-Compatible", "RAGcon"])
 def test_single_calibrated_score_is_preserved(monkeypatch: pytest.MonkeyPatch, factory: str) -> None:
-    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: response({"results": [{"index": 0, "relevance_score": 0.9}]}))
+    monkeypatch.setattr(model_http, "post", lambda *args, **kwargs: response({"results": [{"index": 0, "relevance_score": 0.9}]}))
     scores, _ = model_for(factory).similarity("query", ["doc"])
     np.testing.assert_array_equal(scores, [0.9])
 
@@ -113,7 +116,7 @@ def test_normalize_empty_and_nonfinite() -> None:
 
 @pytest.mark.parametrize("url", ["", " ", "ftp://host/rerank", "http:///rerank"])
 def test_huggingface_invalid_url_fails_before_io(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
-    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: pytest.fail("invalid URL must not send a request"))
+    monkeypatch.setattr(model_http, "post", lambda *args, **kwargs: pytest.fail("invalid URL must not send a request"))
     with pytest.raises(ValueError, match="base_url"):
         model_for("HuggingFace", url).similarity("query", ["doc"])
 
@@ -175,7 +178,7 @@ def test_huggingface_later_batch_failure_stops_without_partial_success(monkeypat
             raise requests.Timeout("second batch failed")
         return response([{"index": i, "score": 0.0} for i in range(len(kwargs["json"]["texts"]))])
 
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     with pytest.raises(requests.Timeout, match="second batch failed"):
         model_for("HuggingFace").similarity("query", ["doc"] * 17)
     assert calls == [8, 8]
@@ -194,6 +197,10 @@ def test_real_cohere_sdk_does_not_coerce_invalid_wire_values(monkeypatch: pytest
     real_client = httpx.Client
 
     def client(**kwargs: Any) -> httpx.Client:
+        transport = kwargs.pop("transport")
+        assert isinstance(transport, model_http.ModelTransport) and not transport.allow_private
+        assert not kwargs["follow_redirects"] and not kwargs["trust_env"]
+        transport.close()
         created = real_client(transport=httpx.MockTransport(reply), **kwargs)
         clients.append(created)
         return created
@@ -271,14 +278,14 @@ def test_registered_rerank_real_http_batches_errors_and_timeout(monkeypatch: pyt
         np.testing.assert_array_equal(scores, np.arange(17) / 16)
         with pytest.raises(requests.HTTPError, match="503"):
             model_for("Jina", url + "/unavailable").similarity("query", ["doc"])
-        real_post = requests.post
+        real_post = model_http.post
 
         def short_post(*args: Any, **kwargs: Any) -> requests.Response:
             assert kwargs["timeout"] == 30
             kwargs["timeout"] = 0.05
             return real_post(*args, **kwargs)
 
-        monkeypatch.setattr(requests, "post", short_post)
+        monkeypatch.setattr(model_http, "post", short_post)
         with pytest.raises(requests.Timeout):
             model_for("HuggingFace", url + "/slow").similarity("query", ["doc"])
     finally:

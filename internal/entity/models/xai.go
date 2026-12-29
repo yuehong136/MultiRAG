@@ -25,7 +25,7 @@ type XAIModel struct {
 }
 
 func NewXAIModel(baseURL map[string]string, suffix URLSuffix) *XAIModel {
-	return &XAIModel{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: providerModelTransport, CheckRedirect: rejectModelRedirect}}
+	return &XAIModel{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}}
 }
 func (x *XAIModel) Name() string { return "xai" }
 

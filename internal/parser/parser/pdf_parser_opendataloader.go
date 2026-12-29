@@ -52,7 +52,7 @@ func parsePDFWithOpenDataLoader(ctx context.Context, filename string, data []byt
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	resp, err := doPDFRequest(pdfHTTPClient, req)
+	resp, err := doPDFRequest(pdfHTTPClient(baseURL, common.GetEnv(common.EnvOpenDataLoaderAPIServer)), req)
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: OpenDataLoader submit: %w", err)}
 	}

@@ -24,7 +24,7 @@ type VLLMModel struct {
 }
 
 func NewVLLMModel(baseURL map[string]string, suffix URLSuffix) *VLLMModel {
-	return &VLLMModel{DummyModel: NewDummyModel(baseURL, suffix), httpClient: &http.Client{Transport: openAIChatTransport}}
+	return &VLLMModel{DummyModel: NewDummyModel(baseURL, suffix), httpClient: &http.Client{Transport: localModelTransport(), CheckRedirect: rejectModelRedirect}}
 }
 func (v *VLLMModel) Name() string { return "VLLM" }
 

@@ -27,7 +27,7 @@ type VolcEngine struct {
 }
 
 func NewVolcEngine(baseURL map[string]string, suffix URLSuffix) *VolcEngine {
-	return &VolcEngine{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: openAIChatTransport, CheckRedirect: rejectModelRedirect}}
+	return &VolcEngine{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}}
 }
 func (v *VolcEngine) Name() string { return "volcengine" }
 

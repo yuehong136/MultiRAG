@@ -32,7 +32,7 @@ import requests
 from huggingface_hub import snapshot_download
 
 from api.utils.file_utils import get_home_cache_dir
-from common import settings
+from common import model_http, settings
 from common.log_utils import log_exception
 from common.token_utils import chat_tokens_from_response, cohere_meta_tokens, num_tokens_from_string, total_token_count_from_response, truncate
 from common.url_utils import append_path_segment, ensure_api_version, strip_trailing_segment
@@ -52,8 +52,8 @@ def _valid_url(url: str | None, *, allow_bare_host: bool = False) -> str:
     return endpoint
 
 
-def _post_json(url: str, *, headers: dict[str, str], json: dict[str, Any]) -> Any:
-    response = requests.post(_valid_url(url), headers=headers, json=json, timeout=30)
+def _post_json(url: str, *, allow_private: bool = False, headers: dict[str, str], json: dict[str, Any]) -> Any:
+    response = model_http.post(_valid_url(url), allow_private=allow_private, headers=headers, json=json, timeout=30)
     try:
         response.raise_for_status()
         return response.json()
@@ -247,7 +247,7 @@ class JinaRerank(Base):
     def _compute_rank(self, query: str, texts: list[str]) -> tuple[np.ndarray, int]:
         texts = [truncate(t, 8196) for t in texts]
         data = {"model": self.model_name, "query": query, "documents": texts, "top_n": len(texts)}
-        res = _post_json(self.base_url, headers=self.headers, json=data)
+        res = _post_json(self.base_url, allow_private=model_http.local_driver(self._FACTORY_NAME), headers=self.headers, json=data)
         rank = _rank_from_results(_field(res, "results"), len(texts), "relevance_score")
         return rank, total_token_count_from_response(res)
 
@@ -307,7 +307,7 @@ class XInferenceRerank(Base):
         for _, t in pairs:
             token_count += num_tokens_from_string(t)
         data = {"model": self.model_name, "query": query, "return_documents": "true", "return_len": "true", "documents": texts}
-        res = _post_json(self.base_url, headers=self.headers, json=data)
+        res = _post_json(self.base_url, allow_private=model_http.local_driver(self._FACTORY_NAME), headers=self.headers, json=data)
         rank = _rank_from_results(_field(res, "results"), len(texts), "relevance_score")
         return rank, token_count
 
@@ -332,7 +332,7 @@ class LocalAIRerank(Base):
         token_count = 0
         for t in texts:
             token_count += num_tokens_from_string(t)
-        res = _post_json(self.base_url, headers=self.headers, json=data)
+        res = _post_json(self.base_url, allow_private=model_http.local_driver(self._FACTORY_NAME), headers=self.headers, json=data)
         rank = _rank_from_results(_field(res, "results"), len(texts), "relevance_score")
 
         return rank, token_count
@@ -369,7 +369,7 @@ class NvidiaRerank(Base):
             "truncate": "END",
             "top_n": len(texts),
         }
-        res = _post_json(self.base_url, headers=self.headers, json=data)
+        res = _post_json(self.base_url, allow_private=model_http.local_driver(self._FACTORY_NAME), headers=self.headers, json=data)
         rank = _rank_from_results(_field(res, "rankings"), len(texts), "logit")
         return rank, token_count
 
@@ -404,7 +404,7 @@ class OpenAI_APIRerank(Base):
         token_count = 0
         for t in texts:
             token_count += num_tokens_from_string(t)
-        res = _post_json(self.base_url, headers=self.headers, json=data)
+        res = _post_json(self.base_url, allow_private=model_http.local_driver(self._FACTORY_NAME), headers=self.headers, json=data)
         rank = _rank_from_results(_field(res, "results"), len(texts), "relevance_score")
 
         return rank, token_count
@@ -422,7 +422,7 @@ class NewAPIRerank(OpenAI_APIRerank):
     def _compute_rank(self, query: str, texts: list[str]) -> tuple[np.ndarray, int]:
         docs = [truncate(text, 500) for text in texts]
         payload = {"model": self.model_name, "query": query, "documents": docs, "top_n": len(docs)}
-        with httpx.Client(timeout=30, follow_redirects=False, trust_env=False) as client:
+        with httpx.Client(timeout=30, follow_redirects=False, trust_env=False, transport=model_http.ModelTransport(allow_private=True)) as client:
             response = client.post(self.base_url, headers=self.headers, json=payload)
             if response.status_code != 200:
                 raise ValueError("New API rerank request failed")
@@ -440,7 +440,7 @@ class FuturMixRerank(OpenAI_APIRerank):
 
 
 class CoHereRerank(Base):
-    _FACTORY_NAME = ["Cohere", "VLLM"]
+    _FACTORY_NAME = "Cohere"
 
     def __init__(self, key: str, model_name: str, base_url: str | None = None) -> None:
         from cohere import Client
@@ -449,7 +449,13 @@ class CoHereRerank(Base):
         client_kwargs = {
             "api_key": key,
             "timeout": 30.0,
-            "httpx_client": httpx.Client(timeout=30.0, follow_redirects=True, event_hooks={"response": [_validate_cohere_response]}),
+            "httpx_client": httpx.Client(
+                timeout=30.0,
+                follow_redirects=False,
+                trust_env=False,
+                transport=model_http.ModelTransport(allow_private=model_http.local_driver(self._FACTORY_NAME)),
+                event_hooks={"response": [_validate_cohere_response]},
+            ),
         }
         if base_url and base_url.strip():
             client_kwargs["base_url"] = base_url
@@ -469,6 +475,10 @@ class CoHereRerank(Base):
         if token_count is None:
             token_count = num_tokens_from_string(query) + sum(num_tokens_from_string(t) for t in texts)
         return rank, token_count
+
+
+class VLLMRerank(CoHereRerank):
+    _FACTORY_NAME = "VLLM"
 
 
 class BedrockRerank(Base):
@@ -591,7 +601,7 @@ class SILICONFLOWRerank(Base):
             "max_chunks_per_doc": 1024,
             "overlap_tokens": 80,
         }
-        response = _post_json(self.base_url, json=payload, headers=self.headers)
+        response = _post_json(self.base_url, allow_private=model_http.local_driver(self._FACTORY_NAME), json=payload, headers=self.headers)
         rank = _rank_from_results(_field(response, "results"), len(texts), "relevance_score")
         return (
             rank,
@@ -609,7 +619,7 @@ class HuaweiCloudRerank(Base):
         self.headers = {"Authorization": "Bearer " + key.strip().removeprefix("Bearer ").strip()}
 
     def _compute_rank(self, query: str, texts: list[str]) -> tuple[np.ndarray, int]:
-        result = _post_json(self.base_url, json={"model": self.model_name, "query": query, "documents": texts}, headers=self.headers)
+        result = _post_json(self.base_url, allow_private=model_http.local_driver(self._FACTORY_NAME), json={"model": self.model_name, "query": query, "documents": texts}, headers=self.headers)
         if _field(result, "error") or _field(result, "code") not in (None, 0, "0"):
             raise ValueError("Rerank provider returned an error")
         rank = _rank_from_results(_field(result, "results"), len(texts))
@@ -684,7 +694,14 @@ class HuggingfaceRerank(Base):
         batches = []
         for i in range(0, len(texts), 8):
             batch = texts[i : i + 8]
-            response = requests.post(endpoint, headers=headers, json={"query": query, "texts": batch, "raw_scores": False, "truncate": True}, timeout=30, allow_redirects=False)
+            response = model_http.post(
+                endpoint,
+                allow_private=model_http.local_driver("HuggingFace", url),
+                headers=headers,
+                json={"query": query, "texts": batch, "raw_scores": False, "truncate": True},
+                timeout=30,
+                allow_redirects=False,
+            )
             try:
                 status = response.status_code
                 if type(status) not in (int, HTTPStatus) or not 100 <= status < 600:
@@ -733,7 +750,7 @@ class GPUStackRerank(Base):
         }
 
         try:
-            response_json = _post_json(self.base_url, json=payload, headers=self.headers)
+            response_json = _post_json(self.base_url, allow_private=model_http.local_driver(self._FACTORY_NAME), json=payload, headers=self.headers)
         except requests.exceptions.RequestException as exc:
             raise ValueError(f"Error calling GPUStackRerank model {self.model_name}: {exc}") from exc
         rank = _rank_from_results(_field(response_json, "results"), len(texts))
@@ -776,7 +793,7 @@ class Ai302Rerank(JinaRerank):
     def _compute_rank(self, query: str, texts: list[str]) -> tuple[np.ndarray, int]:
         texts = [truncate(t, 500) for t in texts]
         data = {"model": self.model_name, "query": query, "documents": texts, "top_n": len(texts)}
-        response = _post_json(self.base_url, headers=self.headers, json=data)
+        response = _post_json(self.base_url, allow_private=model_http.local_driver(self._FACTORY_NAME), headers=self.headers, json=data)
         return _rank_from_results(_field(response, "results"), len(texts)), total_token_count_from_response(response)
 
 

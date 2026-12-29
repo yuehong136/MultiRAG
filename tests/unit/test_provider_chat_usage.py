@@ -12,7 +12,10 @@ from typing import Any
 
 import pytest
 
+from common.token_utils import chat_tokens_from_response
 from core.llm import ChatModel, EmbeddingModel, RerankModel
+
+pytestmark = pytest.mark.usefixtures("owned_model_http")
 
 
 @pytest.fixture
@@ -154,7 +157,7 @@ def test_embedding_usage_includes_prompt_only_snapshot(usage_provider: Any, fact
             client.encode(["hi", "one"])
 
 
-@pytest.mark.parametrize("factory", ["BaiChuan", "Groq", "StepFun", "LongCat", "NovitaAI", "OrcaRouter", "PPIO", "GiteeAI", "Jiekou.AI", "Tencent Hunyuan", "OpenRouter"])
+@pytest.mark.parametrize("factory", ["DeepSeek", "BaiChuan", "Groq", "StepFun", "LongCat", "NovitaAI", "OrcaRouter", "PPIO", "GiteeAI", "Jiekou.AI", "Tencent Hunyuan", "OpenRouter"])
 async def test_openai_usage_snapshots(usage_provider: Any, factory: str) -> None:
     model = ChatModel[factory]("local-key", "chat", usage_provider.url, provider=factory, max_retries=0)
     history = [{"role": "user", "content": "usage"}]
@@ -179,7 +182,7 @@ async def test_openai_usage_snapshots(usage_provider: Any, factory: str) -> None
         assert all(path == "/private/v1/chat/completions" and ok for path, ok, _ in usage_provider.requests)
         (_, _, normal), (_, _, streamed) = usage_provider.requests
         assert normal.get("stream_options") is None
-        if factory in {"StepFun", "LongCat", "PPIO", "GiteeAI", "Jiekou.AI", "Tencent Hunyuan", "OpenRouter"}:
+        if factory in {"DeepSeek", "StepFun", "LongCat", "PPIO", "GiteeAI", "Jiekou.AI", "Tencent Hunyuan", "OpenRouter"}:
             assert streamed["stream_options"] == {"include_usage": True}
     finally:
         if factory == "BaiChuan":
@@ -324,3 +327,24 @@ async def test_stepfun_reasoning_is_separate_from_billable_tokens(usage_provider
     result = [part async for part in model.async_chat_streamly("", history, {})]
     assert "".join(result[:-1]) == "<think>note</think>answer"
     assert (result[-1], result[-1].prompt, result[-1].completion) == (8, 3, 5)
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        (None, (0, 0, 0, 0)),
+        ({}, (0, 0, 0, 0)),
+        ({"details": {}}, (0, 0, 0, 0)),
+        ({"prompt_tokens": 0, "input_tokens": 88, "completion_tokens": 0, "output_tokens": 99}, (0, 0, 0, 1)),
+        ({"input_tokens": 7, "output_tokens": 5}, (12, 7, 5, 1)),
+        ({"prompt_tokens": 7, "output_tokens": 5, "total_tokens": 16}, (16, 0, 0, 1)),
+        ({"input_tokens": 7, "total_tokens": 0}, (7, 7, 0, 1)),
+        ({"completion_tokens": -1}, (0, 0, 0, 0)),
+        ({"input_tokens": 0.5}, (0, 0, 0, 0)),
+        ({"output_tokens": True}, (0, 0, 0, 0)),
+    ],
+)
+def test_usage_precedence_and_absence(usage: dict[str, Any] | None, expected: tuple[int, int, int, int]) -> None:
+    for response in ({"usage": usage}, SimpleNamespace(usage=SimpleNamespace(**usage) if usage is not None else None)):
+        tokens = chat_tokens_from_response(response)
+        assert (tokens, tokens.prompt, tokens.completion, tokens.calls) == expected

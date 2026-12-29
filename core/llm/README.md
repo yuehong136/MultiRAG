@@ -110,6 +110,8 @@ whisper-1（2027-02-26 停用）暂保留现有接口兼容。tts-1 等三个旧
 
 两种入口共用 [`ToolHistoryMixin`](./chat_model/tool_history.py)。同一轮的所有工具调用
 写入一条 assistant 消息，随后按调用 ID 写入每条 tool 结果，包括失败结果。
+只包含工具调用的 assistant 消息显式写 `"content": null`，有正文时保留正文。
+OpenAI 兼容链在 LiteLLM 清洗后恢复这个字段，避免下一轮请求遗漏必需的键。
 非流式 SDK 工具调用没有 `index`，历史写入不能要求该字段存在。
 异步流式调用按从零开始的连续 `index` 组装，整批校验通过后再执行工具。
 索引缺失或不合法时返回索引错误。未绑定的函数名或冲突的调用身份也会中止整批，
@@ -412,6 +414,19 @@ STS 凭据按调用获取并关闭客户端，避免持有过期 session token�
 查询和单条文档最多 32,000 个字符，文档另有本地 token 上限，Cohere 为 2,048，其余为 8,192。
 用量按送出的查询和文档在本地估算。缺少、重复或越界的序号以及无效分数都会令请求失败。
 空查询和空文档列表不发请求。
+
+## 模型服务的出站连接
+
+`common.model_http` 按注册服务商选择连接规则。托管模型与通用 OpenAI 兼容
+服务仅访问通过校验的公网地址。HTTP 请求保留原始主机名和 TLS 证书校验名，
+连接已校验的地址，禁用环境代理和自动重定向。发现和推理使用同一服务商身份。
+自托管服务请选用对应的驱动，例如 VLLM、Ollama、Xinference、LocalAI 或
+HuggingFace 的 TGI / TEI 根地址。HuggingFace 的 `/v1` 路由沿用公网检查。
+
+Docling、OpenDataLoader、MinerU、PaddleOCR、Mistral OCR 与 SoMark
+仅对匹配其服务端部署配置的端点允许访问私有地址。腾讯云文档解析返回的
+结果链接由独立客户端下载，不携带请求识别任务时的认证信息。PaddleOCR
+跨域结果仅允许已校验的 HTTPS 地址，逐次检查跳转目的地。
 
 ## HTTP 超时与重排错误
 

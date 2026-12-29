@@ -8,6 +8,7 @@ import httpx2
 import pytest
 import requests
 
+from common import model_http
 from common.exceptions import ModelException
 from core.llm import CvModel, EmbeddingModel, Seq2txtModel, TTSModel
 from core.llm.tts import HTTPBasedTTS
@@ -17,7 +18,13 @@ from core.llm.tts import HTTPBasedTTS
 def test_active_http_calls_have_explicit_bounded_timeout(module: str) -> None:
     tree = ast.parse((Path(__file__).parents[2] / "core" / "llm" / f"{module}.py").read_text(encoding="utf-8"))
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id == "requests" and node.func.attr == "post":
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in {"requests", "model_http"}
+            and node.func.attr == "post"
+        ):
             timeout = next((kw.value for kw in node.keywords if kw.arg == "timeout"), None)
             assert isinstance(timeout, ast.Constant) and isinstance(timeout.value, (int, float)) and 0 < timeout.value <= 120, node.lineno
 
@@ -31,7 +38,7 @@ def test_embedding_timeout_reaches_transport(monkeypatch: pytest.MonkeyPatch, fa
         calls.append(kwargs)
         raise requests.Timeout("controlled timeout")
 
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     model_name = "jina-embeddings-v3" if factory == "Jina" else "model"
     model = EmbeddingModel[factory]("x", model_name, base_url="http://provider.invalid")
     with pytest.raises(ModelException) as caught:
@@ -47,7 +54,7 @@ async def test_nvidia_vision_timeout_reaches_sdk(monkeypatch: pytest.MonkeyPatch
         attempts.append(request.extensions["timeout"])
         raise httpx2.ReadTimeout("controlled timeout", request=request)
 
-    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", timeout)
+    monkeypatch.setattr(model_http.AsyncSDKTransport, "handle_async_request", timeout)
     model = CvModel["NVIDIA"]("x", "nvidia/model", base_url="http://127.0.0.1:1")
     conf = {"temperature": 0.2}
     try:
@@ -67,7 +74,7 @@ def test_vision_timeout_and_generation_config_isolation(monkeypatch: pytest.Monk
         assert kwargs["timeout"] == 60
         raise requests.Timeout("controlled timeout")
 
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     model = CvModel[factory]("x", "nvidia/model", base_url="http://provider.invalid")
     model.base_url = "http://provider.invalid"
     model.api_key = "x"
@@ -82,7 +89,7 @@ def test_asr_timeout_keeps_explicit_error(monkeypatch: pytest.MonkeyPatch) -> No
         assert kwargs["timeout"] == 60
         raise requests.Timeout("controlled timeout")
 
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     result, tokens = Seq2txtModel["Xinference"]("x", "whisper", base_url="http://provider.invalid").transcription(b"audio")
     assert result == "**ERROR**: controlled timeout"
     assert tokens == 0
@@ -108,7 +115,7 @@ def test_tts_closes_response_on_consumer_cancellation(monkeypatch: pytest.Monkey
         assert kwargs["timeout"] == 60
         return Response()
 
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     stream = TTSModel[factory]("x", "model", base_url="http://provider.invalid").tts("hello")
     assert next(stream) == b"first"
     stream.close()
@@ -121,7 +128,7 @@ def test_tts_closes_error_response(monkeypatch: pytest.MonkeyPatch) -> None:
     response._content = b"provider unavailable"
     closed: list[bool] = []
     monkeypatch.setattr(response, "close", lambda: closed.append(True))
-    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: response)
+    monkeypatch.setattr(model_http, "post", lambda *args, **kwargs: response)
     with pytest.raises(Exception, match="503, provider unavailable"):
         HTTPBasedTTS("x", "model", "http://provider.invalid")._send_request("/speech", {})
     assert closed == [True]
@@ -131,6 +138,10 @@ def test_fish_audio_timeout_and_context_cleanup(monkeypatch: pytest.MonkeyPatch)
     closed: list[bool] = []
 
     class Client:
+        def __init__(self, *, transport: model_http.ModelTransport, trust_env: bool, follow_redirects: bool) -> None:
+            assert not transport.allow_private and not trust_env and not follow_redirects
+            transport.close()
+
         def __enter__(self) -> "Client":
             return self
 

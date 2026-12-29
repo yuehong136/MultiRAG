@@ -23,9 +23,10 @@ from abc import ABC
 from typing import Any
 
 import requests
-from openai import DefaultHttpxClient, NotFoundError, OpenAI, omit
+from openai import NotFoundError, OpenAI, omit
 from openai.lib.azure import AzureOpenAI
 
+from common import model_http
 from common.token_utils import num_tokens_from_string
 from common.url_utils import append_path_segment, ensure_api_version
 from core.llm import greenpt_endpoint
@@ -90,7 +91,7 @@ class GreenPTSeq2txt(Base):
             with open(audio_path, "rb") as audio:
                 if os.fstat(audio.fileno()).st_size == 0:
                     raise ValueError("A non-empty recording is required")
-                with requests.post(
+                with model_http.post(
                     append_path_segment(self.base_url, "listen"),
                     data=audio,
                     params=params,
@@ -121,7 +122,7 @@ class GPTSeq2txt(Base):
     def __init__(self, key: str | None, model_name: str = "whisper-1", base_url: str | None = "https://api.openai.com/v1", **kwargs: Any) -> None:
         if not base_url:
             base_url = "https://api.openai.com/v1"
-        self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url))
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url=ensure_api_version(base_url))
         self.model_name = model_name
 
     def transcription(self, audio_path: Any, **kwargs: Any) -> tuple[str, int]:
@@ -185,7 +186,7 @@ class OpenAICompatibleSeq2txt(GPTSeq2txt):
         self.client = OpenAI(
             api_key=token or self._FACTORY_NAME.lower(),
             base_url=self.base_url,
-            http_client=DefaultHttpxClient(follow_redirects=False),
+            http_client=model_http.sdk_client(self._FACTORY_NAME),
         )
 
     def transcription(self, audio_path: Any, **kwargs: Any) -> tuple[str, int]:
@@ -357,7 +358,7 @@ class AzureSeq2txt(Base):
     _FACTORY_NAME = "Azure-OpenAI"
 
     def __init__(self, key, model_name, lang="Chinese", **kwargs):
-        self.client = AzureOpenAI(api_key=key, azure_endpoint=kwargs["base_url"], api_version="2024-02-01")
+        self.client = AzureOpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, azure_endpoint=kwargs["base_url"], api_version="2024-02-01")
         self.model_name = model_name
         self.lang = lang
 
@@ -386,7 +387,7 @@ class XinferenceSeq2txt(Base):
         files = {"file": (audio_file_name, audio_data, "audio/wav")}
 
         try:
-            response = requests.post(append_path_segment(self.base_url, "audio/transcriptions"), files=files, data=payload, timeout=60)
+            response = model_http.post(append_path_segment(self.base_url, "audio/transcriptions"), allow_private=True, files=files, data=payload, timeout=60)
             response.raise_for_status()
             result = response.json()
 
@@ -477,7 +478,7 @@ class GPUStackSeq2txt(Base):
         if not base_url:
             raise ValueError("url cannot be None")
         self.base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key=key, base_url=self.base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url=self.base_url)
         self.model_name = model_name
         self.key = key
 
@@ -488,7 +489,7 @@ class GiteeSeq2txt(Base):
     def __init__(self, key: str | None, model_name: str = "whisper-1", base_url: str | None = "https://ai.gitee.com/v1/", **kwargs: Any) -> None:
         if not base_url:
             base_url = "https://ai.gitee.com/v1/"
-        self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url))
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url=ensure_api_version(base_url))
         self.model_name = model_name
 
 
@@ -499,7 +500,7 @@ class DeepInfraSeq2txt(Base):
         if not base_url:
             base_url = "https://api.deepinfra.com/v1/openai"
 
-        self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url))
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url=ensure_api_version(base_url))
         self.model_name = model_name
 
 
@@ -509,7 +510,7 @@ class CometAPISeq2txt(Base):
     def __init__(self, key: str | None, model_name: str = "whisper-1", base_url: str | None = "https://api.cometapi.com/v1", **kwargs: Any) -> None:
         if not base_url:
             base_url = "https://api.cometapi.com/v1"
-        self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url))
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url=ensure_api_version(base_url))
         self.model_name = model_name
 
 
@@ -519,7 +520,7 @@ class DeerAPISeq2txt(Base):
     def __init__(self, key: str | None, model_name: str = "whisper-1", base_url: str | None = "https://api.deerapi.com/v1", **kwargs: Any) -> None:
         if not base_url:
             base_url = "https://api.deerapi.com/v1"
-        self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url))
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url=ensure_api_version(base_url))
         self.model_name = model_name
 
 
@@ -568,7 +569,7 @@ class ZhipuSeq2txt(Base):
             files = {"file": audio_file}
 
             try:
-                response = requests.post(
+                response = model_http.post(
                     url=f"{self.base_url}/audio/transcriptions",
                     data=payload,
                     files=files,
@@ -606,7 +607,7 @@ class RAGconSeq2txt(Base):
         self.key = key
         self.lang = lang
 
-        self.client = OpenAI(api_key=key, base_url=self.base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url=self.base_url)
 
     def transcription(self, audio_path, **kwargs):
         """

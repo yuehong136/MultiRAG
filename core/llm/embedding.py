@@ -37,7 +37,7 @@ from openai import APIConnectionError, OpenAI
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator, model_validator
 
 from api.utils.file_utils import get_home_cache_dir
-from common import settings
+from common import model_http, settings
 from common.aimlapi_utils import model_client_options
 from common.exceptions import ModelException
 from common.token_utils import chat_tokens_from_response, cohere_meta_tokens, num_tokens_from_string, total_token_count_from_response, truncate
@@ -101,7 +101,7 @@ def _raise_model_exception_if_failed(response: requests.Response) -> None:
 
 def _post_embedding(url: str, **kwargs: Any) -> requests.Response:
     kwargs.setdefault("timeout", 30)
-    response = _model_request(requests.post, url=url, **kwargs)
+    response = _model_request(model_http.post, url=url, **kwargs)
     try:
         _raise_model_exception_if_failed(response)
     except ModelException:
@@ -325,7 +325,7 @@ class OpenAIEmbed(Base):
     def __init__(self, key: str | None, model_name: str = "text-embedding-ada-002", base_url: str | None = "https://api.openai.com/v1") -> None:
         if not base_url:
             base_url = "https://api.openai.com/v1"
-        options = model_client_options(base_url) if self._FACTORY_NAME == "aimlapi.com" else {}
+        options = model_client_options(base_url) if self._FACTORY_NAME == "aimlapi.com" else {"http_client": model_http.sdk_client(self._FACTORY_NAME, base_url or "")}
         self.client = OpenAI(api_key=key, base_url=ensure_api_version(base_url), **options)
         self.model_name = model_name
 
@@ -364,7 +364,7 @@ class OpenRouterEmbed(Base):
         self.provider_order = [name.strip() for name in providers if name.strip()]
         self.model_name = model_name
         self.base_url = ensure_api_version(base_url or "https://openrouter.ai/api/v1")
-        self.client = OpenAI(api_key=credential["api_key"], base_url=self.base_url, timeout=30)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=credential["api_key"], base_url=self.base_url, timeout=30)
 
     def _call(self, batch: list[str]) -> tuple[list[list[float]], int]:
         body: dict[str, Any] = {"drop_params": True}
@@ -391,7 +391,7 @@ class LocalAIEmbed(Base):
         if not base_url:
             raise ValueError("Local embedding model url cannot be None")
         base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key="empty", base_url=base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key="empty", base_url=base_url)
         self.model_name = model_name.split("___")[0]
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
@@ -421,7 +421,7 @@ class AzureEmbed(OpenAIEmbed):
         from openai.lib.azure import AzureOpenAI
 
         api_key, api_version = resolve_azure_credentials(key)
-        self.client = AzureOpenAI(api_key=api_key, azure_endpoint=kwargs["base_url"], api_version=api_version)
+        self.client = AzureOpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=api_key, azure_endpoint=kwargs["base_url"], api_version=api_version)
         self.model_name = model_name
 
 
@@ -593,7 +593,8 @@ class OllamaEmbed(Base):
         # Ollama resolves /api/embed against its native host, including any reverse proxy mount.
         host = kwargs["base_url"]
         self.base_url = host.rstrip("/") if host else host
-        self.client = Client(host=self.base_url) if not key or key == "x" else Client(host=self.base_url, headers={"Authorization": f"Bearer {key}"})
+        headers = {} if not key or key == "x" else {"Authorization": f"Bearer {key}"}
+        self.client = Client(host=self.base_url, headers=headers, transport=model_http.ModelTransport(allow_private=True), follow_redirects=False, trust_env=False)
         self.model_name = model_name
         self.keep_alive = kwargs.get("ollama_keep_alive", int(os.environ.get("OLLAMA_KEEP_ALIVE", -1)))
 
@@ -624,7 +625,7 @@ class XinferenceEmbed(Base):
 
     def __init__(self, key, model_name="", base_url=""):
         base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key=key, base_url=base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url=base_url)
         self.model_name = model_name
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
@@ -952,7 +953,7 @@ class LmStudioEmbed(LocalAIEmbed):
         if not base_url:
             raise ValueError("Local llm url cannot be None")
         base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key="lm-studio", base_url=base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key="lm-studio", base_url=base_url)
         self.model_name = model_name
 
 
@@ -971,14 +972,18 @@ class AIMLAPIEmbed(OpenAIEmbed):
 
 
 class OpenAI_APIEmbed(OpenAIEmbed):
-    _FACTORY_NAME = ["VLLM", "OpenAI-API-Compatible"]
+    _FACTORY_NAME = "OpenAI-API-Compatible"
 
     def __init__(self, key, model_name, base_url):
         if not base_url:
             raise ValueError("url cannot be None")
         base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key=key, base_url=base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url=base_url)
         self.model_name = model_name.split("___")[0]
+
+
+class VLLMEmbed(OpenAI_APIEmbed):
+    _FACTORY_NAME = "VLLM"
 
 
 class NewAPIEmbed(OpenAIEmbed):
@@ -1004,7 +1009,7 @@ class CoHereEmbed(Base):
             if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment:
                 raise ValueError("Invalid Cohere embedding endpoint")
             options["base_url"] = endpoint
-        self.client = Client(api_key=key, httpx_client=httpx.Client(timeout=30, follow_redirects=False), **options)
+        self.client = Client(api_key=key, httpx_client=httpx.Client(timeout=30, follow_redirects=False, trust_env=False, transport=model_http.ModelTransport()), **options)
         self.model_name = model_name
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
@@ -1161,7 +1166,7 @@ class HuggingFaceEmbed(Base):
     def encode(self, texts: list[str]) -> tuple[np.ndarray, int]:
         if not texts:
             return np.array([]), 0
-        response = _post_embedding(self.endpoint, json={"inputs": texts}, headers=self.headers, allow_redirects=False)
+        response = _post_embedding(self.endpoint, allow_private=model_http.local_driver(self._FACTORY_NAME, self.base_url), json={"inputs": texts}, headers=self.headers, allow_redirects=False)
         try:
             embeddings = response.json()
             return _validated_embedding_vectors(embeddings, len(texts)), sum(num_tokens_from_string(text) for text in texts)
@@ -1171,7 +1176,7 @@ class HuggingFaceEmbed(Base):
             response.close()
 
     def encode_queries(self, text: str) -> tuple[np.ndarray, int]:
-        response = _post_embedding(self.endpoint, json={"inputs": text}, headers=self.headers, allow_redirects=False)
+        response = _post_embedding(self.endpoint, allow_private=model_http.local_driver(self._FACTORY_NAME, self.base_url), json={"inputs": text}, headers=self.headers, allow_redirects=False)
         try:
             return _validated_embedding_vectors(response.json(), 1)[0], num_tokens_from_string(text)
         except Exception:
@@ -1276,7 +1281,7 @@ class VolcEngineEmbed(Base):
             raise ValueError("VolcEngine timeout must be a finite positive number")
         self.default_dimensions = kwargs.get("dimensions") or key_payload.get("dimensions")
         self.default_encoding_format = kwargs.get("encoding_format") or key_payload.get("encoding_format") or "float"
-        self.session = requests.Session()
+        self.session = model_http.ModelSession()
 
     def close(self) -> None:
         """Release the HTTP pool owned by this adapter, including failed probes."""
@@ -1435,7 +1440,7 @@ class GPUStackEmbed(OpenAIEmbed):
             raise ValueError("url cannot be None")
         base_url = ensure_api_version(base_url)
 
-        self.client = OpenAI(api_key=key, base_url=base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url=base_url)
         self.model_name = model_name
 
 

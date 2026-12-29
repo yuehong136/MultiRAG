@@ -28,7 +28,7 @@ from tests.support.rest_document_contract import snapshot
 from tests.support.web_consumer import pinned_web_checkout as _pinned_checkout
 from tests.support.web_consumer import private_consumer_file as _private_file
 
-pytestmark = pytest.mark.external_consumer
+pytestmark = [pytest.mark.external_consumer, pytest.mark.usefixtures("owned_model_http")]
 ROOT = Path(__file__).resolve().parents[2]
 
 

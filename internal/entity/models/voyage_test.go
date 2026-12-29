@@ -114,7 +114,7 @@ func TestVoyageConstructorCustomDefaultTransport(t *testing.T) {
 	if d.Name() != "Voyage AI" {
 		t.Fatal("canonical name")
 	}
-	providerHTTPTransport().CloseIdleConnections()
+	d.httpClient.CloseIdleConnections()
 }
 
 func TestVoyageStrictEmbeddings(t *testing.T) {

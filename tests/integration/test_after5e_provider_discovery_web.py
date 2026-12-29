@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider
 from api.db.model_contract import ModelRegistration
 from api.db.services import model_provider_service, provider_verification
-from common import settings
+from common import model_http, settings
 from tests.support.model_discovery_web import ExpectedDiscoveryModel, run_web_discovery
 from tests.support.provider_instances import REAL_VERIFY_MODEL, use_owned_provider_probe
 from tests.support.provider_instances import http as http
@@ -215,18 +215,18 @@ def test_after5e_provider_discovery_web_sql(
                 request.url = request.url.copy_with(scheme="http", host=destination.hostname, port=destination.port)
 
             # Discovery sends through httpx, the OpenAI SDK through httpx2.
-            discovery_transport, sdk_transport = httpx.AsyncHTTPTransport.handle_async_request, httpx2.AsyncHTTPTransport.handle_async_request
+            discovery_transport, sdk_transport = model_http.AsyncModelTransport.handle_async_request, model_http.AsyncSDKTransport.handle_async_request
 
-            async def controlled_discovery(transport: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+            async def controlled_discovery(transport: model_http.AsyncModelTransport, request: httpx.Request) -> httpx.Response:
                 redirect(request)
                 return await discovery_transport(transport, request)
 
-            async def controlled_sdk(transport: httpx2.AsyncHTTPTransport, request: httpx2.Request) -> httpx2.Response:
+            async def controlled_sdk(transport: model_http.AsyncSDKTransport, request: httpx2.Request) -> httpx2.Response:
                 redirect(request)
                 return await sdk_transport(transport, request)
 
-            monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", controlled_discovery)
-            monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", controlled_sdk)
+            monkeypatch.setattr(model_http.AsyncModelTransport, "handle_async_request", controlled_discovery)
+            monkeypatch.setattr(model_http.AsyncSDKTransport, "handle_async_request", controlled_sdk)
 
         body = {"api_key": key, "base_url": base_url, "region": ""}
         from api.utils.api_utils import async_current_user
@@ -272,13 +272,11 @@ def test_after5e_provider_discovery_web_sql(
         add_model = model_provider_service.add_model
         added: list[str] = []
 
-        async def fail_second(
-            db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool = False
-        ) -> dict[str, Any]:
+        async def fail_second(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, verified: bool | None = None) -> dict[str, Any]:
             added.append(registration.model_name)
             if registration.model_name == names[1]:
                 raise ValueError("Controlled second model failure")
-            return await add_model(db, tenant_id, provider_name, instance_name, registration, extra=extra, verified=verified)
+            return await add_model(db, tenant_id, provider_name, instance_name, registration, verified=verified)
 
         with monkeypatch.context() as patch:
             patch.setattr(model_provider_service, "add_model", fail_second)

@@ -78,7 +78,7 @@ func (g *GoogleModel) client(ctx context.Context, config *APIConfig) (*genai.Cli
 	}
 	client, err := genai.NewClient(ctx, &genai.ClientConfig{
 		APIKey: strings.TrimSpace(*config.APIKey), Backend: genai.BackendGeminiAPI,
-		HTTPClient:  &http.Client{Timeout: 2 * time.Minute},
+		HTTPClient:  &http.Client{Timeout: 2 * time.Minute, Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect},
 		HTTPOptions: genai.HTTPOptions{BaseURL: baseURL},
 	})
 	if err != nil {
@@ -100,10 +100,10 @@ func googleRequestError(ctx context.Context, err error) error {
 	return errors.New("Google request failed")
 }
 
-func googleGenerationConfig(config *ChatConfig) *genai.GenerateContentConfig {
+func googleGenerationConfig(config *ChatConfig) (*genai.GenerateContentConfig, error) {
 	result := &genai.GenerateContentConfig{}
 	if config == nil {
-		return result
+		return result, nil
 	}
 	if config.Thinking != nil {
 		result.ThinkingConfig = &genai.ThinkingConfig{IncludeThoughts: *config.Thinking}
@@ -113,6 +113,9 @@ func googleGenerationConfig(config *ChatConfig) *genai.GenerateContentConfig {
 		}
 	}
 	if config.MaxTokens != nil {
+		if *config.MaxTokens < 0 || *config.MaxTokens > math.MaxInt32 {
+			return nil, errors.New("Google max_tokens is out of int32 range")
+		}
 		result.MaxOutputTokens = int32(*config.MaxTokens)
 	}
 	if config.Temperature != nil {
@@ -126,7 +129,7 @@ func googleGenerationConfig(config *ChatConfig) *genai.GenerateContentConfig {
 	if config.Stop != nil {
 		result.StopSequences = append([]string(nil), (*config.Stop)...)
 	}
-	return result
+	return result, nil
 }
 
 func validateGoogleChat(modelName, message *string) error {
@@ -481,7 +484,7 @@ func (g *GoogleModel) Embed(parent context.Context, modelName *string, texts []s
 		return nil, err
 	}
 	// Each SDK client is request-scoped; other Google calls retain their transport.
-	client.ClientConfig().HTTPClient.Transport = googleResponseTransport{base: http.DefaultTransport, embeddings: true}
+	client.ClientConfig().HTTPClient.Transport = googleResponseTransport{base: hostedModelTransport(), embeddings: true}
 	contents := make([]*genai.Content, len(texts))
 	for i, text := range texts {
 		contents[i] = genai.NewContentFromText(text, genai.RoleUser)
@@ -532,7 +535,7 @@ func (g *GoogleModel) ListModels(parent context.Context, apiConfig *APIConfig) (
 	if err != nil {
 		return nil, err
 	}
-	client.ClientConfig().HTTPClient.Transport = googleResponseTransport{base: http.DefaultTransport}
+	client.ClientConfig().HTTPClient.Transport = googleResponseTransport{base: hostedModelTransport()}
 	names := []string{}
 	seen := map[string]bool{}
 	token := ""
@@ -571,7 +574,10 @@ func googleHistory(messages []Message, config *ChatConfig) ([]*genai.Content, *g
 	if err := ValidateMessages(messages); err != nil {
 		return nil, nil, err
 	}
-	generation := googleGenerationConfig(config)
+	generation, err := googleGenerationConfig(config)
+	if err != nil {
+		return nil, nil, err
+	}
 	if err := googleTools(config, generation); err != nil {
 		return nil, nil, err
 	}

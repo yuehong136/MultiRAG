@@ -27,10 +27,10 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-import requests
 from openai import AsyncOpenAI, OpenAI
 from openai.lib.azure import AsyncAzureOpenAI, AzureOpenAI
 
+from common import model_http
 from common.aimlapi_utils import model_client_options
 from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string, total_token_count_from_response
@@ -39,6 +39,7 @@ from common.volc_auth import decode_volc_key
 from core.llm import HUNYUAN_URLS, aimlapi_endpoint
 from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.dashscope_transport import native_http_api_url
+from core.llm.gemini import google_history, output_token_limit, with_system_instruction
 from core.llm.model_policies import apply_claude_sampling_policy
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.tool_decorator import resolve_tool_binding
@@ -477,11 +478,11 @@ class GptV4(Base):
         self.api_key = key
         base_url = ensure_api_version(base_url)
         attributed = getattr(self, "_FACTORY_NAME", None) == "aimlapi.com"
-        options = model_client_options(base_url) if attributed and base_url else {}
-        async_options = model_client_options(base_url, asynchronous=True) if attributed and base_url else {}
+        options = model_client_options(base_url) if attributed and base_url else {"http_client": model_http.sdk_client(self._FACTORY_NAME, base_url)}
+        async_options = model_client_options(base_url, asynchronous=True) if attributed and base_url else {"http_client": model_http.async_sdk_client(self._FACTORY_NAME, base_url)}
         if self._FACTORY_NAME == "NVIDIA":
-            options = {"timeout": 60.0, "max_retries": 0}
-            async_options = options
+            options.update(timeout=60.0, max_retries=0)
+            async_options.update(timeout=60.0, max_retries=0)
         self.client = OpenAI(api_key=key, base_url=base_url, **options)
         self.async_client = AsyncOpenAI(api_key=key, base_url=base_url, **async_options)
         self.model_name = model_name
@@ -538,8 +539,8 @@ class AzureGptV4(GptV4):
 
     def __init__(self, key: str | dict[str, Any], model_name: str, lang: str = "Chinese", **kwargs: Any) -> None:
         api_key, api_version = resolve_azure_credentials(key)
-        self.client = AzureOpenAI(api_key=api_key, azure_endpoint=kwargs["base_url"], api_version=api_version)
-        self.async_client = AsyncAzureOpenAI(api_key=api_key, azure_endpoint=kwargs["base_url"], api_version=api_version)
+        self.client = AzureOpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=api_key, azure_endpoint=kwargs["base_url"], api_version=api_version)
+        self.async_client = AsyncAzureOpenAI(http_client=model_http.async_sdk_client(self._FACTORY_NAME), api_key=api_key, azure_endpoint=kwargs["base_url"], api_version=api_version)
         self.model_name = model_name
         self.lang = lang
         Base.__init__(self, **kwargs)
@@ -666,8 +667,8 @@ class Zhipu4V(GptV4):
     _FACTORY_NAME = "ZHIPU-AI"
 
     def __init__(self, key, model_name="glm-4v", lang="Chinese", **kwargs):
-        self.client = OpenAI(api_key=key, base_url="https://open.bigmodel.cn/api/paas/v4/")
-        self.async_client = AsyncOpenAI(api_key=key, base_url="https://open.bigmodel.cn/api/paas/v4/")
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url="https://open.bigmodel.cn/api/paas/v4/")
+        self.async_client = AsyncOpenAI(http_client=model_http.async_sdk_client(self._FACTORY_NAME), api_key=key, base_url="https://open.bigmodel.cn/api/paas/v4/")
         self.model_name = model_name
         self.lang = lang
         Base.__init__(self, **kwargs)
@@ -687,7 +688,7 @@ class Zhipu4V(GptV4):
 
     def _request(self, msg: list[dict[str, Any]], stream: bool, gen_conf: dict[str, Any] | None = None) -> dict[str, Any]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        response = requests.post(
+        response = model_http.post(
             self.base_url,
             json={"model": self.model_name, "messages": msg, "stream": stream, **gen_conf},
             headers={
@@ -792,8 +793,8 @@ class StepFunCV(GptV4):
         if not base_url:
             base_url = "https://api.stepfun.com/v1"
         base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key=key, base_url=base_url)
-        self.async_client = AsyncOpenAI(api_key=key, base_url=base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url=base_url)
+        self.async_client = AsyncOpenAI(http_client=model_http.async_sdk_client(self._FACTORY_NAME), api_key=key, base_url=base_url)
         self.model_name = model_name
         self.lang = lang
         Base.__init__(self, **kwargs)
@@ -807,8 +808,8 @@ class VolcEngineCV(GptV4):
             base_url = "https://ark.cn-beijing.volces.com/api/v3"
         ark_api_key, model_name, _payload = decode_volc_key(key, model_name)
         base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key=ark_api_key, base_url=base_url)
-        self.async_client = AsyncOpenAI(api_key=ark_api_key, base_url=base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=ark_api_key, base_url=base_url)
+        self.async_client = AsyncOpenAI(http_client=model_http.async_sdk_client(self._FACTORY_NAME), api_key=ark_api_key, base_url=base_url)
         self.model_name = model_name
         self.lang = lang
         Base.__init__(self, **kwargs)
@@ -821,25 +822,29 @@ class LmStudioCV(GptV4):
         if not base_url:
             raise ValueError("Local llm url cannot be None")
         base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key="lm-studio", base_url=base_url)
-        self.async_client = AsyncOpenAI(api_key="lm-studio", base_url=base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key="lm-studio", base_url=base_url)
+        self.async_client = AsyncOpenAI(http_client=model_http.async_sdk_client(self._FACTORY_NAME), api_key="lm-studio", base_url=base_url)
         self.model_name = model_name
         self.lang = lang
         Base.__init__(self, **kwargs)
 
 
 class OpenAI_APICV(GptV4):
-    _FACTORY_NAME = ["VLLM", "OpenAI-API-Compatible"]
+    _FACTORY_NAME = "OpenAI-API-Compatible"
 
     def __init__(self, key, model_name, lang="Chinese", base_url="", **kwargs):
         if not base_url:
             raise ValueError("url cannot be None")
         base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key=key, base_url=base_url)
-        self.async_client = AsyncOpenAI(api_key=key, base_url=base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url=base_url)
+        self.async_client = AsyncOpenAI(http_client=model_http.async_sdk_client(self._FACTORY_NAME), api_key=key, base_url=base_url)
         self.model_name = model_name.split("___")[0]
         self.lang = lang
         Base.__init__(self, **kwargs)
+
+
+class VLLMCV(OpenAI_APICV):
+    _FACTORY_NAME = "VLLM"
 
 
 class NewAPICv(GptV4):
@@ -891,8 +896,8 @@ class OpenRouterCV(GptV4):
         credential = decode_openrouter_key(key)
         api_key = credential["api_key"]
         base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key=api_key, base_url=base_url)
-        self.async_client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=api_key, base_url=base_url)
+        self.async_client = AsyncOpenAI(http_client=model_http.async_sdk_client(self._FACTORY_NAME), api_key=api_key, base_url=base_url)
         self.model_name = model_name
         self.lang = lang
         Base.__init__(self, **kwargs)
@@ -923,8 +928,8 @@ class LocalAICV(GptV4):
         if not base_url:
             raise ValueError("Local cv model url cannot be None")
         base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key="empty", base_url=base_url)
-        self.async_client = AsyncOpenAI(api_key="empty", base_url=base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key="empty", base_url=base_url)
+        self.async_client = AsyncOpenAI(http_client=model_http.async_sdk_client(self._FACTORY_NAME), api_key="empty", base_url=base_url)
         self.model_name = model_name.split("___")[0]
         self.lang = lang
         Base.__init__(self, **kwargs)
@@ -935,8 +940,8 @@ class XinferenceCV(GptV4):
 
     def __init__(self, key, model_name="", lang="Chinese", base_url="", **kwargs):
         base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key=key, base_url=base_url)
-        self.async_client = AsyncOpenAI(api_key=key, base_url=base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url=base_url)
+        self.async_client = AsyncOpenAI(http_client=model_http.async_sdk_client(self._FACTORY_NAME), api_key=key, base_url=base_url)
         self.model_name = model_name
         self.lang = lang
         Base.__init__(self, **kwargs)
@@ -949,8 +954,8 @@ class GPUStackCV(GptV4):
         if not base_url:
             raise ValueError("Local llm url cannot be None")
         base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key=key, base_url=base_url)
-        self.async_client = AsyncOpenAI(api_key=key, base_url=base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url=base_url)
+        self.async_client = AsyncOpenAI(http_client=model_http.async_sdk_client(self._FACTORY_NAME), api_key=key, base_url=base_url)
         self.model_name = model_name
         self.lang = lang
         Base.__init__(self, **kwargs)
@@ -1111,50 +1116,28 @@ class GeminiCV(Base):
             )
         )
 
-    def _form_history(self, system: str | None, history: list[dict[str, Any]], images: Any = None) -> list[Any]:
+    def _gemini_request(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any], images: Any) -> tuple[list[Any], Any]:
         from google.genai import types
 
-        contents = []
-        images = images or []
-        system_len = len(system) if isinstance(system, str) else 0
-        history_len = len(history) if history else 0
-        images_len = len(images)
-        logging.info(f"[GeminiCV] _form_history called: system_len={system_len} history_len={history_len} images_len={images_len}")
-
+        limit = output_token_limit(gen_conf)
+        if isinstance(images, (str, bytes)):
+            images = [images]
         image_parts = []
-        for img in images:
+        for img in images or []:
             try:
                 image_parts.append(self._image_to_part(img))
             except Exception:
                 if self._FACTORY_NAME == "Google Cloud":
                     raise
-                continue
 
-        remaining_history = history or []
-        if system or remaining_history:
-            parts = []
-            if system:
-                parts.append(types.Part(text=system))
-            if remaining_history:
-                first = remaining_history[0]
-                parts.append(types.Part(text=first.get("content", "")))
-                remaining_history = remaining_history[1:]
-            parts.extend(image_parts)
-            contents.append(types.Content(role="user", parts=parts))
-        elif image_parts:
-            contents.append(types.Content(role="user", parts=image_parts))
-
-        role_map = {"user": "user", "assistant": "model", "system": "user"}
-        for h in remaining_history:
-            role = role_map.get(h.get("role"), "user")
-            contents.append(
-                types.Content(
-                    role=role,
-                    parts=[types.Part(text=h.get("content", ""))],
-                )
-            )
-
-        return contents
+        contents, instruction = google_history(with_system_instruction(system, history), image_parts)
+        config = types.GenerateContentConfig(
+            system_instruction=instruction,
+            temperature=gen_conf.get("temperature", 0.3),
+            top_p=gen_conf.get("top_p", 0.7),
+            max_output_tokens=limit,
+        )
+        return contents, config
 
     def describe(self, image):
         from google.genai import types
@@ -1216,20 +1199,11 @@ class GeminiCV(Base):
                 logging.info(f"[GeminiCV] async_chat video error: {type(e).__name__}")
                 return "**ERROR**: " + str(e), 0
 
-        from google.genai import types
-
-        history_len = len(history) if history else 0
-        images_len = len(images) if images else 0
-        logging.info(f"[GeminiCV] async_chat called: history_len={history_len} images_len={images_len}")
-
-        generation_config = types.GenerateContentConfig(
-            temperature=gen_conf.get("temperature", 0.3),
-            top_p=gen_conf.get("top_p", 0.7),
-        )
         try:
+            contents, generation_config = self._gemini_request(system, history, gen_conf, images)
             response = await self.client.aio.models.generate_content(
                 model=self.model_name,
-                contents=self._form_history(system, history, images),
+                contents=contents,
                 config=generation_config,
             )
             ans = response.text
@@ -1246,19 +1220,10 @@ class GeminiCV(Base):
         ans = ""
         response = None
         try:
-            from google.genai import types
-
-            generation_config = types.GenerateContentConfig(
-                temperature=gen_conf.get("temperature", 0.3),
-                top_p=gen_conf.get("top_p", 0.7),
-            )
-            history_len = len(history) if history else 0
-            images_len = len(images) if images else 0
-            logging.info(f"[GeminiCV] async_chat_streamly called: history_len={history_len} images_len={images_len}")
-
+            contents, generation_config = self._gemini_request(system, history, gen_conf, images)
             response_stream = await self.client.aio.models.generate_content_stream(
                 model=self.model_name,
-                contents=self._form_history(system, history, images),
+                contents=contents,
                 config=generation_config,
             )
 
@@ -1531,12 +1496,9 @@ class GoogleCV(AnthropicCV, GeminiCV):
         Base.__init__(self, **kwargs)
 
     def _form_history(self, system: str | None, history: list[dict[str, Any]], images: Any = None) -> list[Any]:
-        # AnthropicCV inherits Base's messages. The other parent builds GenAI Content.
-        if "claude" in self.model_name:
-            return Base._form_history(self, system, deepcopy(history), images)
-        if isinstance(images, (str, bytes)):
-            images = [images]
-        return GeminiCV._form_history(self, system, history, images)
+        # Only the Anthropic branch builds OpenAI-style messages. Gemini uses
+        # _gemini_request for both images and system instructions.
+        return Base._form_history(self, system, deepcopy(history), images)
 
     def describe(self, image: Any) -> tuple[str, int]:
         try:
@@ -1596,8 +1558,8 @@ class RAGconCV(GptV4):
 
         # Initialize client
         base_url = ensure_api_version(base_url)
-        self.client = OpenAI(api_key=key, base_url=base_url)
-        self.async_client = AsyncOpenAI(api_key=key, base_url=base_url)
+        self.client = OpenAI(http_client=model_http.sdk_client(self._FACTORY_NAME), api_key=key, base_url=base_url)
+        self.async_client = AsyncOpenAI(http_client=model_http.async_sdk_client(self._FACTORY_NAME), api_key=key, base_url=base_url)
         self.model_name = model_name
         self.lang = lang
 

@@ -28,7 +28,7 @@ func NewMoonshotModel(baseURL map[string]string, urlSuffix URLSuffix) *MoonshotM
 	return &MoonshotModel{
 		BaseURL:           maps.Clone(baseURL),
 		URLSuffix:         urlSuffix,
-		httpClient:        &http.Client{Transport: openAIChatTransport, CheckRedirect: rejectModelRedirect},
+		httpClient:        &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect},
 		streamIdleTimeout: 60 * time.Second,
 	}
 }

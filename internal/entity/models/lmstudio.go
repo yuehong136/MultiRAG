@@ -25,7 +25,7 @@ type LMStudioModel struct {
 }
 
 func NewLMStudioModel(baseURL map[string]string, suffix URLSuffix) *LMStudioModel {
-	return &LMStudioModel{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: openAIChatTransport}}
+	return &LMStudioModel{DummyModel: NewDummyModel(maps.Clone(baseURL), suffix), httpClient: &http.Client{Transport: localModelTransport(), CheckRedirect: rejectModelRedirect}}
 }
 func (l *LMStudioModel) Name() string { return "LM-Studio" }
 

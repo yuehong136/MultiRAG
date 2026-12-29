@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import requests
 
+from common import model_http
 from common.exceptions import ModelException
 from common.token_utils import num_tokens_from_string
 from core.llm import embedding
@@ -80,7 +81,7 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> Any:
         model.client = SimpleNamespace(embeddings=SimpleNamespace(create=call), embed=call, invoke_model=call, models=SimpleNamespace(embed_content=call))
         if cls is embedding.MistralEmbed:
             model.client.embeddings = call
-        monkeypatch.setattr(requests, "post", call)
+        monkeypatch.setattr(model_http, "post", call)
         return model, calls
 
     return build
@@ -228,7 +229,7 @@ def test_http_parse_failure_releases_response(monkeypatch: pytest.MonkeyPatch, f
     response.status_code, response._content, response._content_consumed = 200, b'{"error":"private"}', True
     closed: list[int] = []
     monkeypatch.setattr(response, "close", lambda: closed.append(1))
-    monkeypatch.setattr(requests, "post", lambda **_kw: response)
+    monkeypatch.setattr(model_http, "post", lambda **_kw: response)
     model = factory("fixture", "fixture", base_url="http://fixture.invalid")
     with pytest.raises(ModelException):
         model.encode(["document"])
@@ -308,7 +309,7 @@ def test_hunyuan_text_and_fused_batches(monkeypatch: pytest.MonkeyPatch, model: 
         ).encode()
         return response
 
-    monkeypatch.setattr(requests, "post", send)
+    monkeypatch.setattr(model_http, "post", send)
     provider = embedding.HunyuanEmbed("private-key", model, "http://local.invalid/v1/")
     size = 3 if multimodal else 33
     vectors, tokens = provider.encode([str(i) for i in range(size)])
@@ -339,7 +340,7 @@ def test_hunyuan_rejects_incomplete_or_unsafe_batches(monkeypatch: pytest.Monkey
         response._content = json.dumps(data).encode()
         return response
 
-    monkeypatch.setattr(requests, "post", send)
+    monkeypatch.setattr(model_http, "post", send)
     with pytest.raises(ModelException):
         model.encode(["文" * 2001])
     assert calls == 0

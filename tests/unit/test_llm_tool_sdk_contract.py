@@ -26,6 +26,8 @@ from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
 from core.llm.tool_decorator import tool
 from tests.support.openai_http import finish_test_logging, intercept_chat
 
+pytestmark = pytest.mark.usefixtures("owned_model_http")
+
 CALLS = [
     {"id": "call-first", "type": "function", "function": {"name": "first", "arguments": '{ "query": "中文", "n": 1 }'}},
     {"id": "call-second", "type": "function", "function": {"name": "second", "arguments": '{"query":"two"}'}},
@@ -155,6 +157,7 @@ async def test_sdk_tool_continuation_wire_contract(monkeypatch: pytest.MonkeyPat
         assert len(requests) == 2
         messages = requests[1]["messages"]
         assert [message["role"] for message in messages] == ["user", "assistant", "tool", "tool"]
+        assert messages[1]["content"] is None
         assert messages[1]["reasoning_content"] == "tool reason"
         assert messages[1]["tool_calls"] == ([{**call, "index": i} for i, call in enumerate(CALLS)] if stream else CALLS)
         assert messages[2:] == [{"role": "tool", "tool_call_id": call["id"], "content": json.dumps({"content": call["function"]["name"]})} for call in CALLS]
@@ -172,7 +175,7 @@ async def test_sdk_tool_continuation_wire_contract(monkeypatch: pytest.MonkeyPat
             # The single-call API has no active loop callers but shares the same contract.
             single_history: list[dict[str, Any]] = []
             model._append_history(single_history, decoded_calls[0], {"content": "first"}, reasoning_content="tool reason")
-            assert single_history == [{"role": "assistant", "tool_calls": [CALLS[0]], "reasoning_content": "tool reason"}, messages[2]]
+            assert single_history == [{"role": "assistant", "content": None, "tool_calls": [CALLS[0]], "reasoning_content": "tool reason"}, messages[2]]
     finally:
         if backend == "sync":
             model.client.close()
@@ -354,7 +357,9 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
         assert session.started == ["first", "second"] and session.finished == ["second", "first"]
         assert history == [{"role": "user", "content": "hello"}]
         assert len(loopback_llm.requests) == 2
-        assert [msg["role"] for msg in loopback_llm.requests[1]["messages"]] == ["user", "assistant", "tool", "tool"]
+        continuation = loopback_llm.requests[1]["messages"]
+        assert [msg["role"] for msg in continuation] == ["user", "assistant", "tool", "tool"]
+        assert continuation[1]["content"] is None
         assert all(item["type"] == "function" for item in loopback_llm.requests[0]["tools"])
         if factory in {"Tencent Hunyuan", "XunFei Spark", "TokenPony", "TokenHub", "OrcaRouter", "aimlapi.com", "GreenPT", "LongCat"}:
             assert loopback_llm.authorized == [True, True]
@@ -376,7 +381,6 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
             if factory == "HuaweiCloud":
                 expected_model = model_name.lower()
             assert [body["model"] for body in loopback_llm.requests] == [expected_model, expected_model]
-            continuation = loopback_llm.requests[1]["messages"]
             assert [item["id"] for item in continuation[1]["tool_calls"]] == ["call-first", "call-second"]
             assert [message["tool_call_id"] for message in continuation[2:]] == ["call-first", "call-second"]
             assert [json.loads(call["function"]["arguments"]) for call in continuation[1]["tool_calls"]] == [{"query": "中文", "n": 1}, {"query": "two"}]

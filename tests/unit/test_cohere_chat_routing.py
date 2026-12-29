@@ -10,6 +10,7 @@ import httpx2
 import pytest
 from litellm import get_llm_provider
 
+from common import model_http
 from core.llm import ChatModel, EmbeddingModel, RerankModel, chat, cohere_tools
 
 
@@ -51,7 +52,7 @@ async def test_cohere_chat_completion_routes_explicit_provider(monkeypatch: pyte
         ]
         return httpx2.Response(200, text="".join(f"data: {json.dumps(event)}\n\n" for event in events), headers={"content-type": "text/event-stream"})
 
-    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", send)
+    monkeypatch.setattr(model_http.AsyncSDKTransport, "handle_async_request", send)
     monkeypatch.setattr(cohere_tools, "stream_tools", native_tools)
     monkeypatch.setattr(chat.litellm, "acompletion", completion)
     model = ChatModel["Cohere"]("fixture-key", f"{version}custom-command", endpoint, provider="Cohere", max_retries=0)

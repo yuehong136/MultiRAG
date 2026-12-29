@@ -22,7 +22,7 @@ func NewGPUStackModel(urls map[string]string, suffix URLSuffix) *GPUStackModel {
 	d.optionalAPIKey = true
 	d.strictDiscovery, d.streamIdleTimeout = true, 60*time.Second
 	d.strictStream = true
-	d.httpClient.CheckRedirect = rejectModelRedirect
+	d.httpClient.Transport = localModelTransport()
 	return &GPUStackModel{d}
 }
 

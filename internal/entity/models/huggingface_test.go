@@ -141,7 +141,7 @@ func TestHuggingFaceConfiguredSuffixAndRegionHTTP(t *testing.T) {
 	if _, err := driver.Embed(t.Context(), stringPtr("org/m"), []string{"a"}, invalid, nil, nil); err == nil {
 		t.Fatal("unknown region fell back")
 	}
-	if len(paths) != 3 || api.Context != nil || driver.httpClient.Transport != openAIChatTransport {
+	if len(paths) != 3 || api.Context != nil || driver.httpClient.Transport != hostedModelTransport() {
 		t.Fatal("caller/pool changed")
 	}
 }

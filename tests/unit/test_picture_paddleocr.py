@@ -13,6 +13,7 @@ import pytest
 from PIL import Image
 from sqlalchemy.orm import Session
 
+from common import model_http
 from common.exceptions import TaskCanceledException
 
 
@@ -165,7 +166,7 @@ def test_sync_ocr_failure_does_not_persist_negative_task_progress(image_worker: 
     monkeypatch.setattr(picture, "get_model_config_by_type_and_name", Mock(return_value={}))
     monkeypatch.setattr(picture, "LLMBundle", Mock(return_value=SimpleNamespace(mdl=parser)))
     post = Mock(side_effect=requests.Timeout("private endpoint detail"))
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(model_http, "post", post)
     chunks = picture.chunk("page.png", data, "owner", "English", callback=callback, parser_config={"layout_recognize": "PaddleOCR"})
     assert [chunk["content_with_weight"] for chunk in chunks] == ["invoice 42"]
     post.assert_called_once()

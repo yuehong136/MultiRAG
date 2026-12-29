@@ -8,6 +8,8 @@ from typing import Any
 import httpx2
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
 
+from common import model_http
+
 
 def _chunk(delta: dict[str, Any], finish: str | None = None, usage: dict[str, int] | None = None) -> ChatCompletionChunk:
     # Keep the SDK delta objects consumed by the common tool loop. It owns
@@ -90,7 +92,10 @@ async def stream_tools(options: dict[str, Any], timeout: int) -> AsyncIterator[A
         body["tool_choice"] = options["tool_choice"].upper()
     headers = {"Authorization": f"Bearer {options['api_key']}", "Accept": "text/event-stream"}
     try:
-        async with httpx2.AsyncClient(timeout=timeout, follow_redirects=False) as client, client.stream("POST", endpoint, json=body, headers=headers) as response:
+        async with (
+            httpx2.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False, transport=model_http.AsyncSDKTransport()) as client,
+            client.stream("POST", endpoint, json=body, headers=headers) as response,
+        ):
             if response.status_code != 200:
                 raise ValueError("Cohere rejected the tool request")
             yield _events(response)

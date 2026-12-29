@@ -221,7 +221,7 @@ func TestGiteeMetadataDoesNotFollowRedirects(t *testing.T) {
 	if _, err := discoveredModelNames(d.ListModels(t.Context(), nil)); err == nil {
 		t.Fatal("discovery followed redirect")
 	}
-	if forwarded.Load() != 0 || d.httpClient.CheckRedirect != nil {
+	if forwarded.Load() != 0 || d.httpClient.CheckRedirect == nil || d.httpClient.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
 		t.Fatal("redirect followed or shared client mutated")
 	}
 }

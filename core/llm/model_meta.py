@@ -14,6 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from common import model_http
 from common.aimlapi_utils import model_headers
 from common.asyncio_utils import finish_owned_work
 from common.url_utils import ensure_api_version
@@ -210,7 +211,8 @@ class Base(ABC):
             raise DiscoveryError("Model discovery transport or response failed") from None
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=httpx.Timeout(10, connect=5), limits=httpx.Limits(max_connections=CONCURRENCY), follow_redirects=False, trust_env=False)
+        transport = model_http.AsyncModelTransport(allow_private=model_http.local_driver(self._FACTORY_NAME, self.base_url), limits=httpx.Limits(max_connections=CONCURRENCY))
+        return httpx.AsyncClient(timeout=httpx.Timeout(10, connect=5), transport=transport, follow_redirects=False, trust_env=False)
 
     @asynccontextmanager
     async def _session(self) -> AsyncIterator[httpx.AsyncClient]:

@@ -41,7 +41,7 @@ func NewBuiltinModel(baseURL, model string) (*BuiltinModel, error) {
 	}
 	return &BuiltinModel{
 		DummyModel: NewDummyModel(nil, URLSuffix{}), endpoint: endpoint, model: model,
-		httpClient: &http.Client{Transport: providerModelTransport, Timeout: 30 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }},
+		httpClient: &http.Client{Transport: localModelTransport(), Timeout: 30 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }},
 	}, nil
 }
 

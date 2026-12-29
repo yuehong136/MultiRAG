@@ -64,7 +64,7 @@ def test_naive_chunk_routes_model_and_only_supported_pdf_options(monkeypatch: py
     monkeypatch.setattr(naive, "LLMBundle", bundle)
     monkeypatch.setattr(tenant_model_service, "resolve_parser_reference", lambda _db, _tenant, identifier: ("OpenDataLoader", identifier))
     monkeypatch.setattr(tenant_model_service, "get_ocr_model_reference", reference)
-    monkeypatch.setattr(opendataloader_parser.requests, "post", post)
+    monkeypatch.setattr(opendataloader_parser.model_http, "post", post)
     binary = make_pdf(1)
     chunks = naive.chunk(
         "selected.pdf",
