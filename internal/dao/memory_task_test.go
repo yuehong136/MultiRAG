@@ -60,6 +60,21 @@ func TestMemoryTaskLeaseScratch(t *testing.T) {
 	}
 	job := <-claims
 	read(entity.MemoryPending, "", 0.15)
+	tampered := *job
+	tampered.SourceID++
+	if err := q.RenewLease(ctx, db, &tampered, now, ttl); !errors.Is(err, dao.ErrMemoryLeaseLost) {
+		t.Fatal("different message renewed the lease", err)
+	}
+	if err := db.Exec("UPDATE t_ai_tasks SET progress=1 WHERE id='job'").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := q.RenewLease(ctx, db, job, now, ttl); !errors.Is(err, dao.ErrMemoryLeaseLost) {
+		t.Fatal("terminal public task renewed the lease", err)
+	}
+	if err := db.Exec("UPDATE t_ai_tasks SET progress=0.15 WHERE id='job'").Error; err != nil {
+		t.Fatal(err)
+	}
+
 	if err := q.RenewLease(ctx, db, job, now.Add(ttl/2), ttl); err != nil {
 		t.Fatal(err)
 	}

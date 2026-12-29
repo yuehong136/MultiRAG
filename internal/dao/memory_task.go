@@ -95,11 +95,14 @@ func (*MemoryTaskDAO) Claim(ctx context.Context, db *gorm.DB, id, owner string, 
 }
 
 func leasedMemoryTask(db *gorm.DB, t *entity.MemoryTask, now time.Time) *gorm.DB {
-	return db.Model(&entity.MemoryTask{}).Where("task_id=? AND owner=? AND attempts=? AND lease_until>? AND state IN ?", t.TaskID, t.Owner, t.Attempts, now.UnixMilli(), []string{entity.MemoryPending, entity.MemoryExtracted})
+	return db.Model(&entity.MemoryTask{}).
+		Where("task_id=? AND owner=? AND attempts=? AND lease_until>? AND state IN ?", t.TaskID, t.Owner, t.Attempts, now.UnixMilli(), []string{entity.MemoryPending, entity.MemoryExtracted}).
+		Where("actor_id=? AND tenant_id=? AND memory_id=? AND source_id=? AND source_hash=?", t.ActorID, t.TenantID, t.MemoryID, t.SourceID, t.SourceHash)
 }
 
 func (*MemoryTaskDAO) RenewLease(ctx context.Context, db *gorm.DB, t *entity.MemoryTask, now time.Time, ttl time.Duration) error {
-	return requireMemoryUpdate(leasedMemoryTask(db.WithContext(ctx), t, now).Update("lease_until", now.Add(ttl).UnixMilli()))
+	scoped := db.WithContext(ctx)
+	return requireMemoryUpdate(leasedMemoryTask(scoped, t, now).Where("EXISTS (?)", memoryProgress(scoped, t).Select("1")).Update("lease_until", now.Add(ttl).UnixMilli()))
 }
 
 // Advance commits the extraction checkpoint and its public progress together.

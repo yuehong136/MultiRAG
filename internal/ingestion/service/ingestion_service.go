@@ -30,7 +30,13 @@ import (
 
 const defaultHeartbeatInterval = 10 * time.Second
 
+type memoryTasks interface {
+	HandleSaveToMemoryTask(context.Context, string) (bool, error)
+	ReconcileMemoryTasks(context.Context, int) error
+}
+
 type Ingestor struct {
+	memory            memoryTasks
 	queue             engine.MessageQueue
 	heartbeatInterval time.Duration
 	started           atomic.Bool
@@ -72,6 +78,15 @@ func NewIngestor(name string, maxConcurrency int) *Ingestor {
 	return ing
 }
 
+// NewIngestorWithQueue binds an isolated broker and memory store without
+// replacing the process-wide engines used by the API.
+func NewIngestorWithQueue(name string, concurrency int, queue engine.MessageQueue, memories *service.MemoryService) *Ingestor {
+	worker := NewIngestor(name, concurrency)
+	worker.queue = queue
+	worker.memory = service.NewMemoryMessageService(memories)
+	return worker
+}
+
 func (e *Ingestor) ID() string { return e.id }
 
 func (e *Ingestor) Start() error {
@@ -98,10 +113,33 @@ func (e *Ingestor) Start() error {
 	if err != nil {
 		return err
 	}
-	defer func() { e.cancel(); join() }()
+	var scan sync.WaitGroup
+	if e.memory == nil {
+		e.memory = service.NewMemoryMessageService(service.NewMemoryService())
+	}
+	if dao.DB.WithContext(e.ctx).Migrator().HasTable(&entity.MemoryTask{}) {
+		scan.Go(e.reconcileMemory)
+	}
+	defer func() { e.cancel(); scan.Wait(); join() }()
 	common.Info(fmt.Sprintf("Ingestor %s consuming %s", e.name, common.IngestionTaskSubject), zap.String("ingestor_id", e.ID()))
 
 	return e.consume(queue)
+}
+
+// SQL is authoritative. Waking a due task twice is safe under its lease.
+func (e *Ingestor) reconcileMemory() {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for e.ctx.Err() == nil {
+		if err := e.memory.ReconcileMemoryTasks(e.ctx, 64); err != nil && e.ctx.Err() == nil {
+			common.Warn("Memory task reconciliation failed")
+		}
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func (e *Ingestor) consume(queue engine.MessageQueue) error {
@@ -144,6 +182,26 @@ func (e *Ingestor) processMessage(handle common.TaskHandle) {
 		if err != nil {
 			common.Error(fmt.Sprintf("settle ingestion message %s", msg.TaskID), err)
 		}
+	}
+	if msg.TaskType == common.TaskTypeMemory {
+		if e.ctx.Err() != nil || e.memory == nil || msg.TaskID == "" {
+			resolve(false)
+			return
+		}
+		key := memoryClaimID(msg.TaskID)
+		if !e.claimTask(key) {
+			if err := handle.InProgress(); err != nil {
+				common.Error("renew duplicate memory delivery", err)
+			}
+			return
+		}
+		select {
+		case e.taskChan <- &taskpkg.TaskContext{Ctx: e.ctx, TaskHandle: handle}:
+		default:
+			e.releaseTask(key)
+			resolve(false)
+		}
+		return
 	}
 	if msg.TaskType != common.TaskTypeIngestionTask {
 		resolve(true)
@@ -203,7 +261,29 @@ func (e *Ingestor) workerLoop() {
 	}
 }
 
+func memoryClaimID(id string) string { return "memory\x00" + id }
+
+func (e *Ingestor) executeMemory(tc *taskpkg.TaskContext, id string) {
+	defer e.releaseTask(memoryClaimID(id))
+	stop := e.startHeartbeat(tc)
+	ack := false
+	defer func() {
+		if recover() != nil {
+			ack = false
+			common.Warn("Memory task interrupted")
+		}
+		stop()
+		e.ackOrNack(tc, ack)
+	}()
+	terminal, err := e.memory.HandleSaveToMemoryTask(tc.Ctx, id)
+	ack = err == nil && terminal
+}
+
 func (e *Ingestor) executeTask(tc *taskpkg.TaskContext) {
+	if tc.IngestionTask == nil && tc.TaskHandle != nil && tc.TaskHandle.GetMessage().TaskType == common.TaskTypeMemory {
+		e.executeMemory(tc, tc.TaskHandle.GetMessage().TaskID)
+		return
+	}
 	defer e.releaseTask(claimID(tc.IngestionTask))
 	if tc.Ctx == nil {
 		tc.Ctx = e.ctx
@@ -383,7 +463,7 @@ func (e *Ingestor) ackOrNack(taskCtx *taskpkg.TaskContext, ack bool) error {
 		err = taskCtx.TaskHandle.Nack()
 	}
 	if err != nil {
-		common.Error(fmt.Sprintf("Task %s ack/nack error", taskCtx.IngestionTask.ID), err)
+		common.Error(fmt.Sprintf("Task %s ack/nack error", taskCtx.TaskHandle.GetMessage().TaskID), err)
 	}
 	return err
 }
@@ -426,7 +506,7 @@ func (e *Ingestor) startHeartbeat(taskCtx *taskpkg.TaskContext) func() {
 			select {
 			case <-ticker.C:
 				if err := taskCtx.TaskHandle.InProgress(); err != nil {
-					common.Error(fmt.Sprintf("heartbeat task %s", taskCtx.IngestionTask.ID), err)
+					common.Error(fmt.Sprintf("heartbeat task %s", taskCtx.TaskHandle.GetMessage().TaskID), err)
 				}
 			case <-done:
 				return

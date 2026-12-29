@@ -154,7 +154,7 @@ func TestTaskFromRowProgressMessage(t *testing.T) {
 }
 
 func TestEmbedAndSave_LoudFails(t *testing.T) {
-	err := (*MemoryMessageService)(nil).embedAndSave(context.Background(), nil, nil, nil)
+	err := (*MemoryMessageService)(nil).embedAndSave(context.Background(), nil, nil, nil, nil)
 	if !errors.Is(err, types.ErrMemoryWriteUnavailable) {
 		t.Fatal("missing store did not fail closed")
 	}

@@ -21,12 +21,20 @@ import (
 	"multirag/internal/handler"
 	"multirag/internal/service"
 	"multirag/internal/testsupport"
+	"multirag/internal/tokenizer"
 	"multirag/internal/utility"
 )
 
-func TestMemoryAppendScratch(t *testing.T) {
+func memoryHTTPFixture(t *testing.T) (*chatRESTFixture, memoryESStore, func(string, string) (int, []byte)) {
+	t.Helper()
+	if !tokenizer.IsInitialized() {
+		if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 1}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(tokenizer.Close)
+	}
 	f := newChatRESTFixture(t)
-	if err := f.DB.AutoMigrate(&entity.Memory{}, &entity.Task{}, &entity.TenantLLM{}, &entity.UserCanvas{}, &entity.UserCanvasVersion{}); err != nil {
+	if err := f.DB.AutoMigrate(&entity.Memory{}, &entity.MemoryTask{}, &entity.Task{}, &entity.TenantLLM{}, &entity.UserCanvas{}, &entity.UserCanvasVersion{}); err != nil {
 		t.Fatal(err)
 	}
 	owner := f.owner
@@ -75,7 +83,18 @@ func TestMemoryAppendScratch(t *testing.T) {
 	if err != nil {
 		t.Fatal("ES engine")
 	}
-	defer engine.Close()
+	t.Cleanup(func() {
+		if err := engine.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return f, engine, es
+}
+
+func TestMemoryAppendScratch(t *testing.T) {
+	f, engine, es := memoryHTTPFixture(t)
+	owner := f.owner
+	index := "memory_" + owner
 	var calls atomic.Int64
 	tei := testsupport.NewHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)

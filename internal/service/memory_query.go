@@ -316,7 +316,7 @@ func memoryMessageKey(value interface{}) string {
 	return strings.TrimSpace(fmt.Sprint(value))
 }
 
-func (s *MemoryService) memoryMessageDenseExpr(ctx context.Context, question string, memory *entity.Memory, topN int, similarityThreshold float64) (*enginetypes.MatchDenseExpr, error) {
+func memoryEmbeddings(ctx context.Context, memory *entity.Memory, texts []string) ([]models.EmbeddingData, error) {
 	provider := NewModelProviderService()
 	var model *models.EmbeddingModel
 	var err error
@@ -328,7 +328,11 @@ func (s *MemoryService) memoryMessageDenseExpr(ctx context.Context, question str
 	if err != nil {
 		return nil, err
 	}
-	embeddings, err := model.Embed(ctx, []string{question})
+	return model.Embed(ctx, texts)
+}
+
+func (s *MemoryService) memoryMessageDenseExpr(ctx context.Context, question string, memory *entity.Memory, topN int, similarityThreshold float64) (*enginetypes.MatchDenseExpr, error) {
+	embeddings, err := memoryEmbeddings(ctx, memory, []string{question})
 	if err != nil {
 		return nil, err
 	}
