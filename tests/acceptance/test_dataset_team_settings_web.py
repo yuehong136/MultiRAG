@@ -63,7 +63,7 @@ def test_shared_settings_save_and_revocation(management_api: dict[str, Any], mon
                 reply = saved.value
                 body = reply.request.post_data_json
                 assert body["description"] == "Shared field notes"
-                assert "permission" not in body and "permission" not in body.get("ext", {})
+                assert "permission" not in body and "ext" not in body
                 response_data(reply.json(), label="Member settings save", http_status=reply.status)
                 current = readback()
                 assert current["description"] == "Shared field notes" and current["permission"] == "team"
