@@ -101,7 +101,21 @@ func TestAddedProviderCatalogBoundConsumersHTTP(t *testing.T) {
 					}
 					t.Logf("resource-closed-readback httptest %s", address)
 				})
-				extra, err := EncodeProviderInstanceExtra("office", server.URL+"/instance/")
+				region := "office"
+				if providerName == "StepFun" {
+					region = "china"
+					if instance == "two" {
+						region = "plan"
+					}
+					invalid, err := EncodeProviderInstanceExtra("office", server.URL+"/instance/")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if driver, _, err := instanceModelDriver(provider, &entity.TenantModelInstance{Status: "active", APIKey: instance, Extra: invalid}); err == nil || driver != nil || calls.Load() != 0 {
+						t.Fatal("invalid StepFun region reached a bound driver")
+					}
+				}
+				extra, err := EncodeProviderInstanceExtra(region, server.URL+"/instance/")
 				if err != nil {
 					t.Fatal(err)
 				}

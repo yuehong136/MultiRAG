@@ -12,13 +12,18 @@ import (
 
 	"multirag/internal/entity/models"
 	"multirag/internal/testsupport"
+	"multirag/internal/testsupport/modelhttp"
 )
 
 func TestVolcEngineAliyunSupportedModelsCLIHTTP(t *testing.T) {
+	// The hosted drivers keep their public transport policy outside this test.
+	t.Cleanup(modelhttp.RouteFixtures())
 	for _, provider := range []string{"VolcEngine", "Tongyi-Qianwen"} {
 		t.Run(provider, func(t *testing.T) {
 			var fail atomic.Bool
+			var calls atomic.Int32
 			upstream := providerKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
 				if r.Method != http.MethodGet || r.URL.Path != "/models" || r.Header.Get("Authorization") != "Bearer provider-key" {
 					t.Errorf("unexpected provider request: %s %s", r.Method, r.URL.Path)
 				}
@@ -58,6 +63,9 @@ func TestVolcEngineAliyunSupportedModelsCLIHTTP(t *testing.T) {
 				}
 				rows, err := driver.ListModels(r.Context(), &models.APIConfig{APIKey: &key, Catalog: catalog})
 				if err != nil {
+					if !fail.Load() {
+						t.Errorf("discovery failed before the provider rejection: %v", err)
+					}
 					fmt.Fprint(w, `{"code":100,"message":"Provider model listing failed"}`)
 					return
 				}
@@ -98,6 +106,9 @@ func TestVolcEngineAliyunSupportedModelsCLIHTTP(t *testing.T) {
 			fail.Store(true)
 			if response, err := client.ExecuteUserCommand(command); err == nil || response != nil {
 				t.Fatalf("provider failure reported success: %#v, %v", response, err)
+			}
+			if calls.Load() != 3 {
+				t.Fatal("expected one provider request per command", calls.Load())
 			}
 		})
 	}
