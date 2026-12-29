@@ -19,6 +19,7 @@ package component
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"multirag/internal/agent/canvas"
@@ -208,5 +209,15 @@ func TestBeginInitialQueryOnlySuppliesDeclaredFields(t *testing.T) {
 				t.Fatalf("next form consumed Begin values: %v", err)
 			}
 		})
+	}
+}
+
+func TestBeginRequiresCanvasState(t *testing.T) {
+	c, err := NewBeginComponent(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := c.Invoke(t.Context(), nil, nil); out != nil || err == nil || !strings.HasPrefix(err.Error(), "begin: ") {
+		t.Fatalf("missing state: %v, %v", out, err)
 	}
 }

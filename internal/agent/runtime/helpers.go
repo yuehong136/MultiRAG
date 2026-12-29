@@ -14,9 +14,7 @@
 //  limitations under the License.
 //
 
-// Cross-cutting helpers that replace Python's `rag/flow/base.py:ProcessBase`
-// wrapper (lines 33-63). Three call-site concerns are extracted into plain
-// higher-order functions:
+// Package runtime provides shared execution helpers for agent and ingestion nodes:
 //
 //	(a) timeout enforcement         -> WithTimeout
 //	(b) progress callback fan-out   -> TrackProgress

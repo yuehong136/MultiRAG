@@ -19,6 +19,7 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"reflect"
 	"strings"
@@ -107,7 +108,7 @@ func TestGetComponentInputForm_HappyPath(t *testing.T) {
 }
 
 func TestGetComponentInputForm_CanvasNotFound(t *testing.T) {
-	h := &AgentHandler{loader: &fakeCanvasLoader{err: gorm.ErrRecordNotFound}}
+	h := &AgentHandler{loader: &fakeCanvasLoader{err: fmt.Errorf("load canvas: %w", gorm.ErrRecordNotFound)}}
 
 	c, w := componentCtx(t, "GET", "/api/v1/agents/c1/components/begin/input-form", "")
 	c.Params = gin.Params{
@@ -280,7 +281,7 @@ func TestDebugComponent_UnknownComponent(t *testing.T) {
 }
 
 func TestDebugComponent_CannotAccessCanvas(t *testing.T) {
-	h := &AgentHandler{loader: &fakeCanvasLoader{err: gorm.ErrRecordNotFound}}
+	h := &AgentHandler{loader: &fakeCanvasLoader{err: fmt.Errorf("load canvas: %w", gorm.ErrRecordNotFound)}}
 
 	body := `{"params":{"x":{"value":1}}}`
 	c, w := componentCtx(t, "POST", "/api/v1/agents/c1/components/begin/debug", body)

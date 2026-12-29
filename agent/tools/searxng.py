@@ -109,11 +109,11 @@ class SearXNG(ToolBase, ABC):
                     return
 
                 if not data or not isinstance(data, dict):
-                    raise ValueError("Invalid response from SearXNG")
+                    raise ValueError("invalid response from SearXNG")
 
                 results = data.get("results", [])
                 if not isinstance(results, list) or not all(isinstance(item, dict) for item in results):
-                    raise ValueError("Invalid results format from SearXNG")
+                    raise ValueError("invalid results format from SearXNG")
 
                 results = results[: self._param.top_n]
 

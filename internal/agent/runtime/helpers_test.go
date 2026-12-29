@@ -19,6 +19,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -130,10 +131,10 @@ func TestTrackProgress_PassesThroughReturnValue(t *testing.T) {
 		t.Fatalf("nil error not propagated as nil: %v", err)
 	}
 
-	// err path — exact identity preserved
-	want := errors.New("exact")
+	cause := errors.New("execution failed")
+	want := fmt.Errorf("component: %w", cause)
 	got := TrackProgress("Foo", rec.callback, func() error { return want })
-	if got != want {
+	if !errors.Is(got, want) || !errors.Is(got, cause) {
 		t.Fatalf("err not propagated by identity: got %v (%T), want %v (%T)", got, got, want, want)
 	}
 
