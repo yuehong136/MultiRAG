@@ -367,3 +367,51 @@ def test_compiled_refs_recheck_shared_scope_and_load_exact_visible_passages(sear
             assert not db.scalar(sa.select(CompilationRow.id).where(CompilationRow.kb_id.in_(datasets)))
             assert db.get(UserTenant, membership) is None
         env["journal"].event("cleanup-source-graphs", sql_absent=True, physical_absent=True)
+
+
+def test_direct_expansion_uses_published_wiki_passages_and_same_native_filter(search_api: dict[str, Any]) -> None:
+    from core.advanced_rag.harness.orchestrator.direct import direct_search
+
+    env = search_api
+    dataset, owner, source = env["dataset"], env["owners"][0], env["doc"]
+    kb = SimpleNamespace(id=dataset, tenant_id=owner, name="search_" + dataset)
+    chat = SimpleNamespace(tenant_id=owner, prompt_config={}, top_n=8, similarity_threshold=0.0, vector_similarity_weight=0.0, kb_ids=[dataset])
+    index = CompilationIndex(owner, dataset, kb.name)
+    disabled, base = env["rows"]["dataset"]
+    added = {**base, "id": uuid4().hex, "content_with_weight": "Planet orbital period", "content_ltks": "planet orbital period"}
+    env["journal"].event("reserve-direct-expansion", dataset=dataset, source=source, passage=added["id"])
+    assert not settings.docStoreConn.insert([added], index.collection, dataset)
+    page = {
+        "id": uuid4().hex,
+        "doc_id": dataset,
+        "compile_kwd": "wiki_page",
+        "source_doc_ids": [source],
+        "source_chunk_ids": [base["id"], disabled["id"], added["id"]],
+        "content_with_weight": "Availability summary",
+    }
+    manifest = index.write([page])[0]
+
+    def recall(expression: str = "", docs: list[str] | None = None) -> list[str]:
+        with Session(env["engine"]) as db:
+            snapshot = _research_sources(db, chat, 1)
+        tools = _research_tools(chat, [], None, Dealer(settings.docStoreConn), [kb], None, None, {}, expression, docs, None, snapshot, False)
+        asyncio.run(direct_search(tools, "availability dataset regression"))
+        return [c["chunk_id"] for c in tools.kbinfos["chunks"]]
+
+    try:
+        assert recall() == [base["id"]]
+        with Session(env["engine"]) as db:
+            db.add(CompilationRow(tenant_id=owner, kb_id=dataset, doc_id=dataset, id=page["id"], kind="wiki_page", domain="wiki", payload=manifest))
+            db.commit()
+        assert recall() == [base["id"], added["id"]]
+        assert recall(docs=[source]) == [base["id"], added["id"]]
+        assert recall(docs=[]) == []
+        assert recall("content_with_weight LIKE '%regression%'") == [base["id"]]
+    finally:
+        with Session(env["engine"]) as db:
+            db.execute(sa.delete(CompilationRow).where(CompilationRow.kb_id == dataset, CompilationRow.id == page["id"]))
+            db.commit()
+        index.remove_verified([manifest])
+        env["reader"].delete(index.collection, ids=[added["id"]])
+        assert not env["reader"].query(index.collection, filter="pk in " + json.dumps([added["id"]]), output_fields=["pk"], consistency_level="Strong")
+        assert recall() == [base["id"]]

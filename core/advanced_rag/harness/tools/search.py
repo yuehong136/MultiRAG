@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from ...agentic_rag import RAGTools
+import asyncio
+
+from common.asyncio_utils import finish_owned_work
+
+from ...agentic_rag import RAGTools, _kb_id
 from ..types import Row
 
 
@@ -20,8 +24,39 @@ def _narrow_result(result: Row, keywords: str) -> Row:
     return {**result, "chunks": chunks, "doc_aggs": [doc for doc in result.get("doc_aggs", []) if doc["doc_id"] in ids], "total": len(chunks)}
 
 
-async def hybrid_search(tools: RAGTools, query: str, keywords: str = "") -> Row:
-    return _narrow_result(await tools.lookup(f"{query} {keywords}".strip()), keywords)
+async def hybrid_search(tools: RAGTools, query: str, keywords: str = "", *, use_compiled: bool = False) -> Row:
+    text = f"{query} {keywords}".strip()
+    result = _narrow_result(await tools.lookup(text), keywords)
+    if use_compiled and result["chunks"] and any(tools.compilation.values()):
+        await _expand_with_compiled(tools, text, result)
+    return result
+
+
+async def _expand_with_compiled(tools: RAGTools, query: str, result: Row) -> None:
+    from .navigation import compiled_sources
+
+    # Consult the immutable publication off-loop, then resolve each reference
+    # through the caller's own reader, filter and document restrictions.
+    batches = await finish_owned_work(asyncio.to_thread(compiled_sources, tools, query))
+    seen = {(_kb_id(c), c["doc_id"], c["chunk_id"]) for c in result["chunks"]}
+    for batch in batches:
+        remaining = 5
+        for source in batch:
+            if not remaining or len(seen) >= 128:
+                break
+            ids = [cid for cid in source.ids or [] if any((source.kb, doc, cid) not in seen for doc in source.docs)]
+            if not ids:
+                continue
+            found = await tools.lookup(query, kb=source.kb, docs=source.docs, chunk_ids=ids[:remaining])
+            added = []
+            for chunk in found["chunks"]:
+                key = (_kb_id(chunk), chunk["doc_id"], chunk["chunk_id"])
+                if key not in seen and remaining and len(seen) < 128:
+                    seen.add(key)
+                    added.append(chunk)
+                    remaining -= 1
+            matched = {chunk["doc_id"] for chunk in added}
+            tools.merge(result, {"chunks": added, "total": len(added), "doc_aggs": [doc for doc in found["doc_aggs"] if doc["doc_id"] in matched]})
 
 
 async def vector_search(tools: RAGTools, query: str, keywords: str = "") -> Row:

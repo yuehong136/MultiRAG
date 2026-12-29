@@ -299,6 +299,9 @@ async def test_navigation_resolves_only_selected_original_sources(monkeypatch: p
 
     monkeypatch.setitem(vars(settings), "docStoreConn", SimpleNamespace(db_type=lambda: "elasticsearch"))
     rows = [{"id": doc, "kb_id": "dataset", "doc_id": doc, "compile_kwd": kind, "content_with_weight": "entries", "compilation_template_ids": [doc]} for doc in ("doc", "excluded")]
+    if name == "graph_explore":
+        for row in rows:
+            row["source_chunk_ids"] = ["original"]
     tools = RAGTools(Model(), {}, partial(retrieve, tenant_id=["owner"], kb_ids=["dataset"], kb_names=["library"], doc_ids=["doc"]), compilation={"dataset": rows})
     tools.mode = get_mode(level)
     assert [r["doc_id"] for r in tools.compilation["dataset"]] == ["doc"]

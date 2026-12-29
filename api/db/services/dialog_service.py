@@ -21,6 +21,8 @@ from api.db import UserTenantRole
 from api.db.db_models import CompilationRow, Dialog, Document, Knowledgebase, Tenant, UserTenant
 from api.db.joint_services.tenant_model_service import detached_bundle, get_model_config_by_id, get_model_config_by_type_and_name, get_tenant_default_model_by_type, resolve_model_type
 from api.db.services.common_service import CommonService
+from api.db.services.dataset_structure_service import DOMAIN as STRUCTURE_DOMAIN
+from api.db.services.dataset_structure_service import research_graphs
 from api.db.services.doc_metadata_service import DocMetadataService
 from api.db.services.file_service import FileService
 from api.db.services.knowledgebase_service import KnowledgebaseService
@@ -160,32 +162,43 @@ def _research_sources(db: Session, dialog: Any, depth: int) -> dict[str, tuple[s
     }
     if set(bindings) != set(dialog.kb_ids):
         raise PermissionError("Chat dataset unavailable")
-    if depth < 3:
+    if not depth:
         return bindings
     # Only committed publications may guide the research tools. The worker's
     # staging index is never a source. Raw rows do not enter an LLM prompt.
     live = select(Document.id).where(Document.kb_id == CompilationRow.kb_id, Document.status == "1")
+    products = (CompilationRow.domain == "structure") & CompilationRow.doc_id.in_(live)
+    if depth < 3:
+        # Direct search cannot dispatch navigation or graph tools. It only
+        # uses these published products to recover original source chunks.
+        products &= CompilationRow.kind.in_(("hypergraph", "knowledge_graph", "mind_map", "timeline", "tree", "page_index", "artifact_page", "essence"))
+    else:
+        products |= (CompilationRow.domain == "structure") & (CompilationRow.kind == "dataset_nav") & (CompilationRow.doc_id == CompilationRow.kb_id)
+        products |= (CompilationRow.domain == "raptor") & (CompilationRow.kind == "raptor_graph") & CompilationRow.doc_id.in_(live)
+        products |= (CompilationRow.domain == STRUCTURE_DOMAIN) & (CompilationRow.kind == "knowledge_graph") & (CompilationRow.doc_id == CompilationRow.kb_id)
     rows = db.execute(
-        select(CompilationRow.kb_id, CompilationRow.doc_id, CompilationRow.kind, CompilationRow.payload, CompilationRow.id)
+        select(CompilationRow.kb_id, CompilationRow.doc_id, CompilationRow.kind, CompilationRow.payload, CompilationRow.id, CompilationRow.domain)
         .where(
             tuple_(CompilationRow.kb_id, CompilationRow.tenant_id).in_([(key, value[0]) for key, value in bindings.items()]),
-            ((CompilationRow.domain == "wiki") & (CompilationRow.kind == WIKI_PAGE_COMPILE_KWD))
-            | ((CompilationRow.domain == "structure") & (CompilationRow.kind == "dataset_nav") & (CompilationRow.doc_id == CompilationRow.kb_id))
-            | (((CompilationRow.domain == "structure") | ((CompilationRow.domain == "raptor") & (CompilationRow.kind == "raptor_graph"))) & CompilationRow.doc_id.in_(live)),
+            ((CompilationRow.domain == "wiki") & (CompilationRow.kind == WIKI_PAGE_COMPILE_KWD)) | products,
         )
         .order_by(CompilationRow.kb_id, CompilationRow.kind, CompilationRow.id)
         .limit(2048)
     )
+    aggregates: dict[str, list[dict[str, Any]]] = {}
     # Cluster manifests are keyed by dataset rather than by a document.
     # Require all their members to be live in that same dataset. The source
     # retrieval checks document status and membership again after routing.
     clusters: list[tuple[str, list[str], dict[str, Any]]] = []
-    for kb, doc, kind, payload, row_id in rows.tuples():
-        if payload.get("kb_id", kb) != kb or payload.get("compile_kwd") != kind or (kind != WIKI_PAGE_COMPILE_KWD and payload.get("doc_id") != doc):
+    for kb, doc, kind, payload, row_id, domain in rows.tuples():
+        if payload.get("id") != row_id or payload.get("tenant_id", bindings[kb][0]) != bindings[kb][0] or payload.get("kb_id", kb) != kb:
+            raise PermissionError("Invalid compiled row scope")
+        if domain == STRUCTURE_DOMAIN:
+            aggregates.setdefault(kb, []).append(payload)
+            continue
+        if payload.get("compile_kwd") != kind or (kind != WIKI_PAGE_COMPILE_KWD and payload.get("doc_id") != doc):
             raise PermissionError("Invalid compiled document scope")
         if kind == "dataset_nav":
-            if payload.get("id") != row_id or payload.get("tenant_id", bindings[kb][0]) != bindings[kb][0]:
-                raise PermissionError("Invalid dataset navigation scope")
             if doc == kb:
                 members = payload.get("doc_ids_kwd")
                 if isinstance(members, str):
@@ -194,6 +207,8 @@ def _research_sources(db: Session, dialog: Any, depth: int) -> dict[str, tuple[s
                     clusters.append((kb, members, payload))
                 continue
         bindings[kb][1].append(payload)
+    for kb, records in aggregates.items():
+        bindings[kb][1].extend(research_graphs(db, db.get_one(Knowledgebase, kb), records))
     required = {(kb, doc) for kb, members, _ in clusters for doc in members}
     live_docs: set[tuple[str, str]] = set()
     for batch in batched(required, 1024):
