@@ -111,7 +111,7 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest, us
 	// Format to match Python output
 	result := make(map[string]interface{})
 	skipFields := map[string]bool{
-		"authors": true, "_id": true, "_score": true, "SCORE": true,
+		"authors": true, "_id": true, "_score": true, "SCORE": true, "doc_type_kwd": true,
 	}
 	for k, v := range c {
 		if skipFields[k] || isChunkRuntimeField(k) {
@@ -128,7 +128,7 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest, us
 			utility.SetFieldArray(result, "question_kwd", v)
 		case "entities_kwd", "entity_kwd", "entity_type_kwd", "from_entity_kwd",
 			"name_kwd", "raptor_kwd", "removed_kwd", "source_id", "tag_kwd",
-			"to_entity_kwd", "toc_kwd", "authors_tks", "doc_type_kwd":
+			"to_entity_kwd", "toc_kwd", "authors_tks":
 			if utility.IsEmpty(v) {
 				result[k] = []interface{}{}
 			} else {
@@ -148,6 +148,7 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest, us
 			result[k] = v
 		}
 	}
+	result["doc_type_kwd"] = chunkDocumentType(c)
 	result["id"], result["doc_id"], result["kb_id"] = req.ChunkID, doc.ID, kb.ID
 	return &service.GetChunkResponse{Chunk: result, TenantID: kb.TenantID}, nil
 }
@@ -304,11 +305,20 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest,
 	}, nil
 }
 
+// The type is one string, not a delimited keyword list. An image ID can
+// also belong to a text chunk containing an illustration.
+func chunkDocumentType(chunk map[string]any) string {
+	if kind, ok := chunk["doc_type_kwd"].(string); ok {
+		return kind
+	}
+	return "text"
+}
+
 func formatListedChunk(chunk map[string]any, datasetID, documentID string) (map[string]any, error) {
 	formatted := make(map[string]interface{})
 	skipFields := map[string]bool{
 		"_id": true, "authors": true, "_score": true, "SCORE": true,
-		"important_kwd_empty_count": true, "kb_id": true, "mom_id": true, "page_num_int": true,
+		"important_kwd_empty_count": true, "kb_id": true, "mom_id": true, "page_num_int": true, "doc_type_kwd": true,
 	}
 	for k, v := range chunk {
 		if skipFields[k] || isChunkRuntimeField(k) {
@@ -321,7 +331,7 @@ func formatListedChunk(chunk map[string]any, datasetID, documentID string) (map[
 			continue
 		case "entities_kwd", "entity_kwd", "entity_type_kwd", "from_entity_kwd",
 			"name_kwd", "raptor_kwd", "removed_kwd",
-			"source_id", "tag_kwd", "to_entity_kwd", "toc_kwd", "doc_type_kwd":
+			"source_id", "tag_kwd", "to_entity_kwd", "toc_kwd":
 			if utility.IsEmpty(v) {
 				formatted[k] = []interface{}{}
 			} else {
@@ -350,6 +360,7 @@ func formatListedChunk(chunk map[string]any, datasetID, documentID string) (map[
 	// The list endpoint exposes public field names only. Document and dataset
 	// identifiers come from the authorized scope, not raw index fields.
 	formatted["id"] = chunk["id"]
+	formatted["doc_type_kwd"] = chunkDocumentType(chunk)
 	formatted["dataset_id"], formatted["document_id"] = datasetID, documentID
 	content, ok := chunk["content_with_weight"].(string)
 	if !ok {
@@ -813,6 +824,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 		"create_time":          now.Format("2006-01-02 15:04:05"),
 		"create_timestamp_flt": float64(now.UnixNano()) / float64(time.Second),
 		"kb_id":                req.DatasetID,
+		"doc_type_kwd":         "text",
 		"docnm_kwd":            docName,
 		"doc_id":               req.DocumentID,
 	}
@@ -1015,6 +1027,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 		"questions":          questionKwd,
 		"dataset_id":         req.DatasetID,
 		"create_timestamp":   chunkData["create_timestamp_flt"],
+		"doc_type_kwd":       chunkData["doc_type_kwd"],
 		"create_time":        chunkData["create_time"],
 	}
 	if req.TagKwd != nil {

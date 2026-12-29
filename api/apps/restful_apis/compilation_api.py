@@ -18,7 +18,7 @@ from api.db.services import structure_graph_service as graphs_service
 from api.db.services import wiki_sources
 from api.db.services.compilation_service import can_write_dataset, dataset, document_mark, page_payload, page_version
 from api.db.services.compilation_template_group_service import saved_template_names
-from api.db.services.compiled_navigation_service import delete_navigation, navigation_item, navigation_rows, revision_of
+from api.db.services.compiled_navigation_service import delete_navigation, navigation_chapter_matches, navigation_item, navigation_rows, revision_of
 from api.db.services.compiled_skill_service import delete_skills
 from api.db.services.dataset_structure_service import structure_documents, structure_kind, visible_graph_sources
 from api.db.services.file_commit_service import CommitError
@@ -82,7 +82,7 @@ async def _navigation_snapshot(db: DB, kb: Knowledgebase, user: str) -> Data:
     for value in contents:
         row = navigation_item(value)
         doc_id = row["doc_id"]
-        item = {"id": row["id"], "parent_kwd": row.get("parent_kwd", "root"), "depth_int": row.get("depth_int", 0)}
+        item = {"id": row["id"], "parent_kwd": row.get("parent_kwd", "root")}
         if row.get("type_kwd") == "nav_cluster":
             members = row["doc_ids_kwd"]
             if members and set(members) <= names.keys():
@@ -93,38 +93,50 @@ async def _navigation_snapshot(db: DB, kb: Knowledgebase, user: str) -> Data:
     parents = {c["name"] for c in clusters}
     for node in [*clusters, *documents.values()]:
         if node["parent_kwd"] not in parents:
-            node.update(parent_kwd="root", depth_int=0)
-    markdown = "\n".join(f"- **{key}**: {' '.join(value['md_with_weight'].splitlines())}" for key, value in documents.items())
+            node["parent_kwd"] = "root"
     if not await dataset(db, kb.id, user) or manifests != [record.payload for record in await navigation_rows(db, kb)]:
         raise CommitError(409, "Navigation changed. Please refresh.")
     return {
         "revision": revision_of(manifests),
         "can_delete": await can_write_dataset(db, kb.id, user),
-        "doc_count_int": len(documents),
+        "doc_count": len(documents),
         "doc_ids_kwd": list(documents),
-        "md_with_weight": markdown,
         "clusters": clusters,
         "documents": list(documents.values()),
     }
 
 
-def _navigation_items(snapshot: Data, parent: str | None, keywords: str) -> Data:
-    rows = [*snapshot["clusters"], *snapshot["documents"]]
+def _navigation_items(snapshot: Data, parent: str | None, keywords: str, chapters: dict[str, list[str]] | None = None) -> Data:
+    clusters, documents = snapshot["clusters"], snapshot["documents"]
+    rows = [*clusters, *documents]
     term = keywords.strip().casefold()
     parents = {row["parent_kwd"] for row in rows}
-    matches: set[str] = set()
+    matching_clusters: set[str] = set()
     ancestors: set[str] = set()
+    matches: dict[str, Data] = {}
     if term:
-        links = {row["name"]: row["parent_kwd"] for row in snapshot["clusters"]}
-        for row in rows:
-            if not any(term in row[field].casefold() for field in ("name", "md_with_weight")):
+        links = {row["name"]: row["parent_kwd"] for row in clusters}
+        for row in documents if parent is None else rows:
+            if parent is not None and row["parent_kwd"] != parent:
                 continue
-            matches.add(row["id"])
+            direct = any(term in row[field].casefold() for field in ("name", "md_with_weight"))
+            titles = chapters.get(row["doc_id"], []) if chapters else []
+            if not direct and not titles:
+                continue
+            if "doc_id" in row:
+                hit: Data = {"matched": True, "match_kind": "doc"}
+                if titles:
+                    hit.update(match_kind="both" if direct else "chapter", matched_chapters=titles)
+                matches[row["id"]] = hit
             if parent is None:
                 cursor = row["parent_kwd"]
+                if cursor in links:
+                    matching_clusters.add(cursor)
                 while cursor in links and cursor not in ancestors:
                     ancestors.add(cursor)
                     cursor = links[cursor]
+            elif "doc_id" not in row:
+                ancestors.add(row["name"])
     items = []
     for row in rows:
         cluster = "doc_ids_kwd" in row
@@ -135,6 +147,7 @@ def _navigation_items(snapshot: Data, parent: str | None, keywords: str) -> Data
         if term and row["id"] not in matches and not (cluster and row["name"] in ancestors):
             continue
         item = {
+            "id": row["id"],
             "name": row["name"],
             "parent_kwd": row["parent_kwd"],
             "description": row["md_with_weight"],
@@ -144,17 +157,22 @@ def _navigation_items(snapshot: Data, parent: str | None, keywords: str) -> Data
         }
         if not cluster:
             item["doc_id"] = row["doc_id"]
-        if row["id"] in matches:
-            item["matched"] = True
+            item.update(matches.get(row["id"], {}))
         items.append(item)
-    return {"total": len(items), "items": items}
+    # Search counts the distinct direct parents of matching leaves. An orphan
+    # is still visible, even when it is the sole result and total is zero.
+    total = len(items)
+    if parent is None:
+        total = len(matching_clusters) if term else sum(item["type"] == "cluster" for item in items)
+    return {"total": total, "items": items, "revision": snapshot["revision"], "can_delete": snapshot["can_delete"], "doc_count": snapshot["doc_count"]}
 
 
 @router.get("/navigation")
 async def navigation(db: DB, kb: Read, user: User, response: Response, keywords: str = "") -> Data:
     response.headers["Cache-Control"] = "private, no-store"
     snapshot = await _navigation_snapshot(db, kb, user)
-    return success({**snapshot, **_navigation_items(snapshot, None, keywords)})
+    chapters = await navigation_chapter_matches(db, kb, user, set(snapshot["doc_ids_kwd"]), keywords, revision=snapshot["revision"]) if keywords.strip() else None
+    return success(_navigation_items(snapshot, None, keywords, chapters))
 
 
 @router.get("/navigation/{name:path}/children")
@@ -163,7 +181,7 @@ async def navigation_children(db: DB, kb: Read, user: User, response: Response, 
     snapshot = await _navigation_snapshot(db, kb, user)
     if name not in {row["name"] for row in snapshot["clusters"]}:
         raise CommitError(404, "Navigation cluster not found")
-    return success({"revision": snapshot["revision"], **_navigation_items(snapshot, name, keywords)})
+    return success(_navigation_items(snapshot, name, keywords))
 
 
 Revision = Annotated[str, Query(pattern="^[0-9a-f]{64}$")]

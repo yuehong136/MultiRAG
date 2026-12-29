@@ -1118,9 +1118,13 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
             assert physical == {chunk, caption, *(part for item in manifests for part in item["parts"])}
             assert {r["compile_kwd"] for r in manifests} == {"hypergraph", "timeline", "page_index", "dataset_nav"}
             nav = (await client.get(f"/api/v1/datasets/{kb}/navigation")).json()["data"]
-            assert nav["doc_count_int"] == 1
-            assert nav["documents"][0]["md_with_weight"] == "isolated: A precedes B."
-            assert nav["documents"][0]["name"] == "events.txt"
+            assert nav["doc_count"] == 1
+            nodes = nav["items"]
+            while nodes and nodes[0]["type"] == "cluster":
+                assert len(nodes) == 1 and nodes[0]["has_children"]
+                nodes = (await client.get(f"/api/v1/datasets/{kb}/navigation/{nodes[0]['name']}/children")).json()["data"]["items"]
+            assert len(nodes) == 1 and nodes[0]["description"] == "isolated: A precedes B."
+            assert nodes[0]["name"] == "events.txt"
             entities = [r for r in index.read(manifests) if r["knowledge_graph_kwd"] == "entity" and r["compile_kwd"] != "dataset_nav"]
             (contents,) = [r for r in entities if r["compile_kwd"] == "page_index"]
             assert contents["source_chunk_ids"] == [chunk] and foreign not in str(contents)
