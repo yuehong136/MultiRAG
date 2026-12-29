@@ -96,7 +96,6 @@ async def filter_openapi_post(rule: FilterRule = Body(..., description="过滤�
         "/api/v1/datasets/*",
         "/api/v1/files/*",
         "/api/v1/agents/*",
-        "/api/v1/agents_openai/*",
         "/api/v1/agentbots/*"
       ],
       "match": "glob",
