@@ -263,6 +263,11 @@ func (p *wikiPipeline) runPlan() (wikiPlan, error) {
 	return p.reconcilePlan(plan)
 }
 
+func (p *wikiPipeline) wikiRefineSystemPrompt() string {
+	cfg, _ := p.inputs.VariantSpecific["parser_config"].(map[string]any)
+	return buildWikiRefineWriterSystem(common.Localize(cfg["example"], p.param.Language), common.Localize(cfg["instruction"], p.param.Language))
+}
+
 func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
 	pages := normalizeWikiPlanPages(p.plan.Pages, p.reduced)
 	if len(pages) == 0 {
@@ -328,7 +333,7 @@ func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
 		})
 		resp, err := common.Generate(p.ctx, p.deps.Chat, common.ChatRequest{
 			LLMID:        p.llmID,
-			SystemPrompt: buildWikiRefineWriterSystem(""),
+			SystemPrompt: p.wikiRefineSystemPrompt(),
 			UserPrompt:   user,
 		})
 		if err != nil {

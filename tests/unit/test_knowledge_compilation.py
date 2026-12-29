@@ -46,6 +46,29 @@ def test_group_validation_and_partial_patch() -> None:
     assert "compilation_template_group_id" not in old
 
 
+@pytest.mark.parametrize("config", [{"rechunk": 1}, {"rechunk": None}, {"rechunk": "true"}, {"rechunk_rules": False}, {"rechunk_rules": []}, {"rechunk_rules": None}])
+def test_semantic_rechunk_config_types(config: Row) -> None:
+    with pytest.raises(ValidationError, match="rechunking"):
+        GroupCreate(name="Test", templates=[{"name": "Graph", "kind": "knowledge_graph", "config": config}])
+
+
+def test_semantic_rechunking_is_independent_of_tree_and_not_an_option_for_conversations() -> None:
+    templates = {item["kind"]: item["config"] for item in builtin_templates()}
+    enabled = {"rechunk": True, "rechunk_rules": "Keep headings together"}
+    for kind in ("tree", "wiki", "empty", "session_graph", "session_essence"):
+        with pytest.raises(ValidationError, match="rechunking"):
+            GroupCreate(name="Test", templates=[{"name": kind, "kind": kind, "config": {**templates.get(kind, {}), **enabled}}])
+    group = GroupCreate(
+        name="Test",
+        templates=[
+            {"name": "Tree", "kind": "tree", "config": {"raptor": {"rechunk": True}}},
+            *[{"name": k, "kind": k, "config": {**templates[k], **enabled}} for k in ("timeline", "knowledge_graph", "page_index", "mind_map")],
+        ],
+    )
+    assert "rechunk" not in group.templates[0].config
+    assert all(t.config["rechunk"] is True for t in group.templates[1:])
+
+
 async def test_isolated_workspace_does_not_write_source_rows() -> None:
     store = CompilationStore("tenant", "kb", [{"id": "c", "doc_id": "d"}], [])
     with store.activate():
@@ -231,6 +254,8 @@ def test_wiki_links_ignore_unrelated_markdown_and_malformed_paths(text: str) -> 
 async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(worker, "has_canceled", lambda _: False)
     doc = source("wiki")
+    config = doc["templates"][0]["config"]
+    config.update(instruction="Lead with evidence.\n\nName the mission.", example="## Mars\n\n{latitude}")
     store = CompilationStore("tenant", "kb", doc["chunks"], [])
     extractor = AsyncMock(
         side_effect=[
@@ -248,6 +273,8 @@ async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch
         await worker.compile_wiki(store, [doc], {"id": "task", "language": "en"}, {"t": chat}, Embedding(), "test", "")
     assert extractor.await_count == 2
     assert chat.async_chat.await_count == 1
+    prompt = chat.async_chat.await_args.args[0]
+    assert config["instruction"] in prompt and config["example"] in prompt
     pages = [r for r in store.rows.values() if r["compile_kwd"] == "wiki_page"]
     assert len(pages) == 1
     assert pages[0]["topic_kwd"] == "Mars"
@@ -257,6 +284,13 @@ async def test_map_reduce_plan_refine_and_resume(monkeypatch: pytest.MonkeyPatch
     assert pages[0]["source_doc_ids"] == ["document"]
     assert pages[0]["source_chunk_ids"] == ["c1"]
     assert "Space [Mars](artifact/kb/concept/mars)" in pages[0]["content_with_weight"]
+    with store.activate():
+        await wiki.wiki_refine_from_plan(chat, Embedding(), "tenant", "kb", example=config["example"], instruction="New guidance")
+        assert chat.async_chat.await_count == 2 and "New guidance" in chat.async_chat.await_args.args[0]
+        await wiki.wiki_refine_from_plan(chat, Embedding(), "tenant", "kb", example=config["example"], instruction="New guidance")
+        assert chat.async_chat.await_count == 2
+    assert wiki.WIKI_TEMPLATE_EXAMPLE in wiki._build_refine_writer_system("", "New guidance")
+    assert wiki._build_refine_writer_system("  ", "  ") == wiki.WIKI_REFINE_WRITER_SYSTEM
 
 
 async def test_tree_navigation_and_cluster_vectors_share_the_template_binding(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -335,9 +369,11 @@ def test_wiki_presets_are_file_backed_and_isolate_invalid_entries(tmp_path: Path
     (directory / "bad.yaml").write_text("[broken")
     (directory / "list.yaml").write_text("[]")
     (directory / "ignored.txt").write_text("topic: ignored")
-    assert service.load_wiki_presets_from_files() == [{"id": "new", "topic": "space", "instruction": "First\n", "page_example": ""}]
-    source.write_text("page_example: updated")
-    assert service.load_wiki_presets_from_files()[0]["page_example"] == "updated"
+    assert service.load_wiki_presets_from_files() == [{"id": "new", "topic": "space", "instruction": "First\n", "example": ""}]
+    source.write_text("page_example: retired")
+    assert service.load_wiki_presets_from_files()[0]["example"] == ""
+    source.write_text("example: updated")
+    assert service.load_wiki_presets_from_files()[0]["example"] == "updated"
 
 
 def test_wiki_topic_names_and_slugs() -> None:
