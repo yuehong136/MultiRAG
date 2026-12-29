@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
@@ -89,7 +90,7 @@ func registerDatasetArtifactRoutes(v1 *gin.RouterGroup, store func() engine.DocE
 			key := c.Query("kwd")
 			if detail {
 				key = strings.TrimPrefix(c.Param("skill_kwd"), "/")
-				if strings.TrimSpace(key) == "" {
+				if !validSkillKey(key) {
 					return nil, invalidCompilationRequest("Missing skill keyword")
 				}
 			}
@@ -97,7 +98,9 @@ func registerDatasetArtifactRoutes(v1 *gin.RouterGroup, store func() engine.DocE
 		}))
 		group.DELETE(path, route(func(c *gin.Context, a *service.DatasetArtifacts) (any, error) {
 			key := strings.TrimPrefix(c.Param("skill_kwd"), "/")
-			if path != "/skills" && strings.TrimSpace(key) == "" || len(c.Request.URL.Query()) != 0 {
+			// An omitted target clears every skill. Never let rejected or
+			// malformed query parameters silently turn into that operation.
+			if path != "/skills" && !validSkillKey(key) || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery || c.Request.ContentLength != 0 {
 				return nil, invalidCompilationRequest("Use an exact skill path")
 			}
 			return a.DeleteSkills(c.Request.Context(), key)
@@ -186,4 +189,16 @@ func decodeWikiEdit(c *gin.Context) (*knowledgecompile.WikiEdit, error) {
 		return nil, invalid
 	}
 	return &edit, nil
+}
+
+func validSkillKey(key string) bool {
+	if !utf8.ValidString(key) {
+		return false
+	}
+	for _, part := range strings.Split(key, "/") {
+		if strings.TrimSpace(part) == "" || part == "." || part == ".." || strings.ContainsRune(part, '\\') || strings.IndexFunc(part, unicode.IsControl) >= 0 {
+			return false
+		}
+	}
+	return true
 }

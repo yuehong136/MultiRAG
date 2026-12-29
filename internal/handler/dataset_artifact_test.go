@@ -438,7 +438,17 @@ func TestArtifactSkillsScratch(t *testing.T) {
 	a.request(t, "reader", "HEAD", base, "", 200)
 	a.request(t, "stranger", "GET", base, "", 404)
 	a.request(t, "reader", "DELETE", leaf, "", 404)
-	a.request(t, "writer", "DELETE", base+"?kwd="+url.QueryEscape(first), "", 422)
+
+	for _, target := range []string{base, leaf} {
+		for _, query := range []string{"?kwd=" + url.QueryEscape(first), "?skill_kwd=nested", "?bad;key=x", "?kwd=%ZZ", "?", "?x="} {
+			a.request(t, "writer", "DELETE", target+query, "", 422)
+		}
+		a.request(t, "writer", "DELETE", target, `{"kwd":"nested"}`, 422)
+	}
+	for _, bad := range []string{"/", "/%20", "/%09", "/%00", "/%2e%2e", "/%FF", "/a%5Cb", "/a//b", "/%2F", "/a/%20", "/a/."} {
+		a.request(t, "writer", "DELETE", base+bad, "", 422)
+	}
+	tree(4)
 	section := a.request(t, "reader", "GET", base+"?kwd="+url.QueryEscape(first), "", 200).(map[string]any)
 	node := section["tree"].([]any)[0].(map[string]any)
 	if section["total"] != float64(1) || node["kwd"] != first || len(node["children"].([]any)) != 0 {
