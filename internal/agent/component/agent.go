@@ -137,7 +137,8 @@ func runEinoReActAgent(ctx context.Context, db *gorm.DB, p AgentParam) (*schema.
 	agent, err := react.NewAgent(ctx, &react.AgentConfig{
 		ToolCallingModel: chatModel,
 		ToolsConfig: compose.ToolsNodeConfig{
-			Tools: tools,
+			Tools:               tools,
+			ToolCallMiddlewares: agentInvocationMiddleware(ctx, p.Meta.Name),
 		},
 		MessageModifier: func(ctx context.Context, msgs []*schema.Message) []*schema.Message {
 			if p.SystemPrompt != "" {

@@ -233,6 +233,7 @@ func emitNodeEvent(emit func(string, map[string]any), event string, data map[str
 
 func withNodeEvents(id, name string, body nodeBodyFn) nodeBodyFn {
 	return func(ctx context.Context, input map[string]any) (map[string]any, error) {
+		ctx = runtime.WithNodeID(ctx, id)
 		messages, _ := ctx.Value(canvasEmittersKey{}).(map[string]runtime.CanvasMessageEmitter)
 		if sink := messages[id]; sink != nil {
 			ctx = runtime.WithCanvasMessageEmitter(ctx, sink)

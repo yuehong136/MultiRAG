@@ -102,3 +102,15 @@ func CanvasMessageEmitterFromContext(ctx context.Context) CanvasMessageEmitter {
 	emit, _ := ctx.Value(canvasMessageEmitterKey{}).(CanvasMessageEmitter)
 	return emit
 }
+
+type nodeIDKey struct{}
+
+// WithNodeID binds the node selected by the scheduler independently of form inputs.
+func WithNodeID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, nodeIDKey{}, id)
+}
+
+func NodeID(ctx context.Context) string {
+	id, _ := ctx.Value(nodeIDKey{}).(string)
+	return id
+}
