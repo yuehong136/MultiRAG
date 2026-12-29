@@ -39,6 +39,7 @@ from common.volc_auth import decode_volc_key
 from core.llm import HUNYUAN_URLS, aimlapi_endpoint
 from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.dashscope_transport import native_http_api_url
+from core.llm.gemini import google_history, output_token_limit, with_system_instruction
 from core.llm.model_policies import apply_claude_sampling_policy
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.tool_decorator import resolve_tool_binding
@@ -1115,50 +1116,28 @@ class GeminiCV(Base):
             )
         )
 
-    def _form_history(self, system: str | None, history: list[dict[str, Any]], images: Any = None) -> list[Any]:
+    def _gemini_request(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any], images: Any) -> tuple[list[Any], Any]:
         from google.genai import types
 
-        contents = []
-        images = images or []
-        system_len = len(system) if isinstance(system, str) else 0
-        history_len = len(history) if history else 0
-        images_len = len(images)
-        logging.info(f"[GeminiCV] _form_history called: system_len={system_len} history_len={history_len} images_len={images_len}")
-
+        limit = output_token_limit(gen_conf)
+        if isinstance(images, (str, bytes)):
+            images = [images]
         image_parts = []
-        for img in images:
+        for img in images or []:
             try:
                 image_parts.append(self._image_to_part(img))
             except Exception:
                 if self._FACTORY_NAME == "Google Cloud":
                     raise
-                continue
 
-        remaining_history = history or []
-        if system or remaining_history:
-            parts = []
-            if system:
-                parts.append(types.Part(text=system))
-            if remaining_history:
-                first = remaining_history[0]
-                parts.append(types.Part(text=first.get("content", "")))
-                remaining_history = remaining_history[1:]
-            parts.extend(image_parts)
-            contents.append(types.Content(role="user", parts=parts))
-        elif image_parts:
-            contents.append(types.Content(role="user", parts=image_parts))
-
-        role_map = {"user": "user", "assistant": "model", "system": "user"}
-        for h in remaining_history:
-            role = role_map.get(h.get("role"), "user")
-            contents.append(
-                types.Content(
-                    role=role,
-                    parts=[types.Part(text=h.get("content", ""))],
-                )
-            )
-
-        return contents
+        contents, instruction = google_history(with_system_instruction(system, history), image_parts)
+        config = types.GenerateContentConfig(
+            system_instruction=instruction,
+            temperature=gen_conf.get("temperature", 0.3),
+            top_p=gen_conf.get("top_p", 0.7),
+            max_output_tokens=limit,
+        )
+        return contents, config
 
     def describe(self, image):
         from google.genai import types
@@ -1220,20 +1199,11 @@ class GeminiCV(Base):
                 logging.info(f"[GeminiCV] async_chat video error: {type(e).__name__}")
                 return "**ERROR**: " + str(e), 0
 
-        from google.genai import types
-
-        history_len = len(history) if history else 0
-        images_len = len(images) if images else 0
-        logging.info(f"[GeminiCV] async_chat called: history_len={history_len} images_len={images_len}")
-
-        generation_config = types.GenerateContentConfig(
-            temperature=gen_conf.get("temperature", 0.3),
-            top_p=gen_conf.get("top_p", 0.7),
-        )
         try:
+            contents, generation_config = self._gemini_request(system, history, gen_conf, images)
             response = await self.client.aio.models.generate_content(
                 model=self.model_name,
-                contents=self._form_history(system, history, images),
+                contents=contents,
                 config=generation_config,
             )
             ans = response.text
@@ -1250,19 +1220,10 @@ class GeminiCV(Base):
         ans = ""
         response = None
         try:
-            from google.genai import types
-
-            generation_config = types.GenerateContentConfig(
-                temperature=gen_conf.get("temperature", 0.3),
-                top_p=gen_conf.get("top_p", 0.7),
-            )
-            history_len = len(history) if history else 0
-            images_len = len(images) if images else 0
-            logging.info(f"[GeminiCV] async_chat_streamly called: history_len={history_len} images_len={images_len}")
-
+            contents, generation_config = self._gemini_request(system, history, gen_conf, images)
             response_stream = await self.client.aio.models.generate_content_stream(
                 model=self.model_name,
-                contents=self._form_history(system, history, images),
+                contents=contents,
                 config=generation_config,
             )
 
@@ -1535,12 +1496,9 @@ class GoogleCV(AnthropicCV, GeminiCV):
         Base.__init__(self, **kwargs)
 
     def _form_history(self, system: str | None, history: list[dict[str, Any]], images: Any = None) -> list[Any]:
-        # AnthropicCV inherits Base's messages. The other parent builds GenAI Content.
-        if "claude" in self.model_name:
-            return Base._form_history(self, system, deepcopy(history), images)
-        if isinstance(images, (str, bytes)):
-            images = [images]
-        return GeminiCV._form_history(self, system, history, images)
+        # Only the Anthropic branch builds OpenAI-style messages. Gemini uses
+        # _gemini_request for both images and system instructions.
+        return Base._form_history(self, system, deepcopy(history), images)
 
     def describe(self, image: Any) -> tuple[str, int]:
         try:

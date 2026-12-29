@@ -115,6 +115,11 @@ async def test_vertex_bundle_transport(wire: list[dict[str, Any]], capability: s
         assert request["path"] == f"/{version}/projects/vertex-project/locations/{region.strip().lower()}/publishers/google/models/gemini-2.5-flash:{action}"
         body = request["body"]
         if capability == "image2text":
+            if index < 4:
+                assert body["systemInstruction"]["parts"] == [{"text": "rules"}]
+                assert body["generationConfig"]["maxOutputTokens"] == 42
+                assert [m["role"] for m in body["contents"]] == ["user", "model"]
+                assert [part["text"] for part in body["contents"][0]["parts"] if "text" in part] == ["ask"]
             parts = body["contents"][0]["parts"]
             assert any("text" in part for part in parts)
             images = [part["inline_data"] for part in parts if "inline_data" in part]
@@ -265,6 +270,56 @@ async def test_gemini_rejects_invalid_input_before_transport(wire: list[dict[str
                 model._chat(history)
             with pytest.raises(ValueError, match="Gemini"):
                 list(model.chat_streamly("", history))
+    finally:
+        await bundle.aclose()
+    assert not wire
+
+
+async def test_vertex_image_chat_separates_system_and_user_media(wire: list[dict[str, Any]]) -> None:
+    bundle = bundle_for("image2text", "eu", "json")
+    history = [
+        {"role": "system", "content": "base"},
+        {"role": "user", "content": "ask"},
+        {"role": "system", "content": [{"type": "text", "text": "second"}, {"type": "text", "text": "third"}]},
+        {"role": "assistant", "content": "reply"},
+    ]
+    before = json.dumps(history)
+    try:
+        for limit in (0, 42, 2**31 - 1):
+            options = {"max_output_tokens": limit}
+            assert await bundle.async_chat("base", history, options, images=[IMAGE]) == "ok"
+            assert [text async for text in bundle.async_chat_streamly("base", history, options, images=[IMAGE])] == ["one", "onetwo"]
+            assert json.dumps(history) == before and options == {"max_output_tokens": limit}
+            for request in wire[-2:]:
+                body = request["body"]
+                assert [part["text"] for part in body["systemInstruction"]["parts"]] == ["base", "second", "third"]
+                assert body["generationConfig"]["maxOutputTokens"] == limit
+                user, reply = body["contents"]
+                assert user["role"] == "user" and reply == {"role": "model", "parts": [{"text": "reply"}]}
+                question, photo = user["parts"]
+                assert question == {"text": "ask"} and base64.urlsafe_b64decode(photo["inline_data"]["data"]) == IMAGE
+        assert await bundle.async_chat("new", history[1:2], {}, images=[IMAGE]) == "ok"
+        assert wire[-1]["body"]["systemInstruction"]["parts"] == [{"text": "new"}]
+        assert "maxOutputTokens" not in wire[-1]["body"]["generationConfig"]
+        assert len(wire) == 7
+    finally:
+        await bundle.aclose()
+
+
+async def test_vertex_image_chat_rejects_invalid_system_and_limits_before_transport(wire: list[dict[str, Any]]) -> None:
+    bundle = bundle_for("image2text", "eu", "json")
+    question = {"role": "user", "content": "ask"}
+    try:
+        for messages, options in [
+            ([{"role": "system", "content": [{"type": "image_url", "image_url": {"url": "unused"}}]}, question], {}),
+            ([question], {"max_tokens": 2**31}),
+            ([question], {"max_output_tokens": -1}),
+            ([question], {"max_tokens": False}),
+        ]:
+            result, count = await bundle.mdl.async_chat("", messages, options, images=[IMAGE])
+            assert "**ERROR**" in result and count == 0
+            chunks = [chunk async for chunk in bundle.mdl.async_chat_streamly("", messages, options, images=[IMAGE])]
+            assert "**ERROR**" in chunks[0] and chunks[-1] == 0
     finally:
         await bundle.aclose()
     assert not wire

@@ -48,6 +48,7 @@ from core.llm.async_stream import iterate_owned_stream
 from core.llm.chat_model.minimax_auth import decode_minimax_key, minimax_request_options
 from core.llm.chat_model.minimax_response import MiniMaxClient, MiniMaxError
 from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
+from core.llm.gemini import google_history, output_token_limit, with_system_instruction
 from core.llm.model_policies import apply_claude_sampling_policy, chat_template_request_options, qwen3_requires_thinking, uses_modern_openai_parameters, without_tool_options
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.replicate_auth import normalize_replicate_key, replicate_session
@@ -1575,13 +1576,8 @@ class GoogleChat(Base):
         if "claude" in self.model_name:
             gen_conf.setdefault("max_tokens", 8192)
         else:
-            if "max_tokens" in gen_conf:
-                gen_conf["max_output_tokens"] = gen_conf["max_tokens"]
-                del gen_conf["max_tokens"]
-            if "max_output_tokens" in gen_conf:
-                limit = gen_conf["max_output_tokens"]
-                if isinstance(limit, bool) or not isinstance(limit, int) or not 0 <= limit <= 2**31 - 1:
-                    raise ValueError("Gemini max_tokens is out of int32 range")
+            if (limit := output_token_limit(gen_conf)) is not None:
+                gen_conf["max_output_tokens"] = limit
             for k in list(gen_conf.keys()):
                 if k not in ["temperature", "top_p", "max_output_tokens", "thinking_budget"]:
                     del gen_conf[k]
@@ -1590,9 +1586,7 @@ class GoogleChat(Base):
     def _messages_with_system(self, system: str | None, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if "claude" in self.model_name:
             return super()._messages_with_system(system, history)
-        if system and not (history and history[0].get("role") == "system" and history[0].get("content") == system):
-            return [{"role": "system", "content": system}, *history]
-        return history
+        return with_system_instruction(system, history)
 
     @staticmethod
     def _claude_history(history: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
@@ -1600,29 +1594,12 @@ class GoogleChat(Base):
         return first["content"] if first.get("role") == "system" else "", [item for item in history if item["role"] != "system"]
 
     def _gemini_request(self, history: list[dict[str, Any]], gen_conf: dict[str, Any]) -> tuple[list[Any], Any]:
-        from google.genai.types import Content, GenerateContentConfig, Part, ThinkingConfig
+        from google.genai.types import GenerateContentConfig, ThinkingConfig
 
-        instructions: list[Part] = []
-        contents: list[Content] = []
-        for message in history:
-            role, content = message["role"], message["content"]
-            if role == "system":
-                if isinstance(content, str):
-                    instructions.append(Part(text=content))
-                    continue
-                if not isinstance(content, list):
-                    raise ValueError("Gemini system instructions only support text")
-                for part in content:
-                    if not isinstance(part, dict) or part.get("type") != "text" or not isinstance(part.get("text"), str):
-                        raise ValueError("Gemini system instructions only support text")
-                    instructions.append(Part(text=part["text"]))
-                continue
-            contents.append(Content(role="model" if role == "assistant" else role, parts=[Part(text=content)]))
-        if not contents:
-            raise ValueError("Gemini requires a conversation message")
+        contents, instruction = google_history(history)
         options = self._clean_conf(dict(gen_conf))
         config = GenerateContentConfig(
-            system_instruction=Content(parts=instructions) if instructions else None,
+            system_instruction=instruction,
             thinking_config=ThinkingConfig(thinking_budget=options.pop("thinking_budget", 0)),
             **options,
         )
