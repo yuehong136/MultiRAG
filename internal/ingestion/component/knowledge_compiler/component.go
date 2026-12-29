@@ -234,6 +234,7 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 		in.VariantSpecific["parser_config"] = tpl.ParserConfig
 	}
 	if scope.DocID != "" {
+		scope.Variant = param.Variant
 		scope.TemplateIDs = append([]string(nil), templateIDs...)
 		ctx = common.WithScope(ctx, scope)
 	}
@@ -243,19 +244,6 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 	}
 	deps.TenantID = scope.TenantID
 	deps.DatasetID = scope.DatasetID
-
-	// Stamp the resolved template ids onto every product as it leaves the
-	// variant — including products streamed out through a sink under
-	// ExceedFlush — so they are not skipped by the post-Run stamping below
-	// (which only sees the buffered remainder in out.Products). The post-Run
-	// loop still covers that buffered remainder (M1).
-	// Only wrap a real sink. When no sink is supplied (in.Sink == nil) we must
-	// leave it nil so the product buffer is preserved under ExceedFlush; wrapping
-	// a nil sink would route flushed products into a delegate-less stamping sink
-	// that silently discards them (data loss).
-	if len(templateIDs) > 0 && in.Sink != nil {
-		in.Sink = &templateIDStampingSink{delegate: in.Sink, ids: templateIDs}
-	}
 
 	var out common.Outputs
 	switch param.Variant {
@@ -562,6 +550,12 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product) error {
 		}
 
 	case common.VariantRaptor:
+		if title := metaString(p.Meta, "title"); title != "" {
+			if err := doc.SetExtraValue("title_kwd", title); err != nil {
+				return err
+			}
+			setTitleTokens(doc, title)
+		}
 		// raptor_kwd tags summary/root nodes; raptor_layer_int records tree depth.
 		if kind != "" {
 			if err := doc.SetExtraValue("raptor_kwd", kind); err != nil {
@@ -762,13 +756,21 @@ func buildInputs(inputs map[string]any, param common.Param, bound bool) (common.
 			if cw, ok := m["content_with_weight"].(string); ok {
 				ch.Content = cw
 			}
-			if text := common.FirstNonEmpty(ch.Text, ch.Content); text != "" {
+			if strings.TrimSpace(ch.Text) == "" {
+				ch.Text = ""
+			}
+			if text := common.FirstNonEmpty(ch.Text, ch.Content); strings.TrimSpace(text) != "" {
 				if ch.ID == "" || bound {
 					if key, ok := m["__table_row_key__"].(string); ok && key != "" {
 						text = "\x00table:" + key + "\x00" + text
 					}
 					ch.ID = base.ChunkID(in.DocID, text)
 				}
+				vector, err := common.VectorFromChunkMap(m, 0)
+				if err != nil {
+					return in, err
+				}
+				ch.Vector = vector
 				in.Chunks = append(in.Chunks, ch)
 			}
 		}
@@ -776,11 +778,8 @@ func buildInputs(inputs map[string]any, param common.Param, bound bool) (common.
 	if hc, ok := inputs["historical_candidates"].([]common.Candidate); ok {
 		in.HistoricalCandidates = hc
 	}
-	if sink, ok := inputs["sink"].(common.ChunkedSink); ok {
-		in.Sink = sink
-	}
 	known := map[string]bool{
-		"doc_id": true, "chunks": true, "historical_candidates": true, "sink": true,
+		"doc_id": true, "chunks": true, "historical_candidates": true,
 		"llm_id": true, "embedding_model": true, "tenant_id": true, "dataset_id": true,
 	}
 	for k, v := range inputs {
@@ -789,31 +788,6 @@ func buildInputs(inputs map[string]any, param common.Param, bound bool) (common.
 		}
 	}
 	return in, nil
-}
-
-// templateIDStampingSink wraps a ChunkedSink so every emitted product carries
-// the resolved compilation template ids. It is used to stamp products that
-// leave the variant through a streaming sink (ExceedFlush) — those never reach
-// the buffered out.Products and would otherwise skip the template-id stamping
-// (M1).
-type templateIDStampingSink struct {
-	delegate common.ChunkedSink
-	ids      []string
-}
-
-// Emit stamps the template ids onto each product before delegating (a nil
-// delegate is treated as a no-op drain).
-func (s *templateIDStampingSink) Emit(ctx context.Context, items []common.Product) error {
-	for i := range items {
-		if items[i].Meta == nil {
-			items[i].Meta = map[string]any{}
-		}
-		items[i].Meta["compilation_template_ids"] = s.ids
-	}
-	if s.delegate == nil {
-		return nil
-	}
-	return s.delegate.Emit(ctx, items)
 }
 
 func init() {

@@ -54,6 +54,7 @@ func TestCompilerTemplateResolutionAndIsolation(t *testing.T) {
 		{"legacy", "t", `[{"id":"bad","kind":"artifacts"}]`},
 		{"broken", "t", `[{"id":"z","kind":"list","config":[]}]`},
 		{"mismatch", "t", `[{"id":"q","kind":"list","config":{"kind":"tree"}}]`},
+		{"bad-order", "t", `[{"id":"z","kind":"tree","config":{"raptor":{"tree_order":4.5}}}]`},
 		{"empty", "t", "[]"},
 	} {
 		if err := db.Exec("INSERT INTO t_ai_compilation_template_groups VALUES (?,?,?)", v[0], v[1], []byte(v[2])).Error; err != nil {
@@ -71,7 +72,7 @@ func TestCompilerTemplateResolutionAndIsolation(t *testing.T) {
 	if _, err := kc.ResolveGroupTemplates(t.Context(), db, "t", []string{"nested", "other-tree"}); err == nil {
 		t.Fatal("two rechunkers accepted")
 	}
-	for _, id := range []string{"", "other", "missing", "empty", "broken", "mismatch", "other-wiki", "legacy"} {
+	for _, id := range []string{"", "other", "missing", "empty", "broken", "mismatch", "other-wiki", "legacy", "bad-order"} {
 		rows, err := kc.ResolveGroupTemplates(t.Context(), db, "t", []string{"one", id})
 		if len(rows) != 0 || err == nil {
 			t.Fatal("partial selection accepted", id)

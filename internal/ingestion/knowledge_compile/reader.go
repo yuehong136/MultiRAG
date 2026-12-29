@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"math"
 	"slices"
 	"strings"
 
@@ -56,21 +54,12 @@ func product(key scope, doc string, row map[string]any) (kc.Product, error) {
 		if field, ok := strings.CutPrefix(k, "kc_"); ok {
 			p.Meta[field] = value
 		}
-		if !strings.HasPrefix(k, "q_") || !strings.HasSuffix(k, "_vec") {
-			continue
-		}
-		v, ok := value.([]any)
-		if !ok || len(v) == 0 || len(p.Vector) > 0 || k != fmt.Sprintf("q_%d_vec", len(v)) {
-			return kc.Product{}, errInvalidProduct
-		}
-		for _, part := range v {
-			n, ok := part.(float64)
-			if !ok || math.IsNaN(n) || math.Abs(n) > math.MaxFloat32 {
-				return kc.Product{}, errInvalidProduct
-			}
-			p.Vector = append(p.Vector, float32(n))
-		}
 	}
+	vec, err := kc.VectorFromChunkMap(row, 0)
+	if err != nil {
+		return kc.Product{}, errInvalidProduct
+	}
+	p.Vector = vec
 	if len(p.Vector) == 0 {
 		return kc.Product{}, errInvalidProduct
 	}
@@ -96,17 +85,11 @@ func readProducts(ctx context.Context, db *gorm.DB, key scope) ([]kc.Product, er
 	}
 	defer rows.Close()
 	var out []kc.Product
-	guard := kc.Param{}.Defaults().Guardrails
 	seen := make(map[string]bool)
-	var bytes int64
 	for rows.Next() {
 		var doc, raw string
 		if err := rows.Scan(&doc, &raw); err != nil {
 			return nil, err
-		}
-		bytes += int64(len(raw))
-		if bytes > guard.MaxOutputBytes {
-			return nil, kc.ErrCapacityExceeded
 		}
 		var snapshot []map[string]any
 		if json.Unmarshal([]byte(raw), &snapshot) != nil || len(snapshot) == 0 {
@@ -115,9 +98,6 @@ func readProducts(ctx context.Context, db *gorm.DB, key scope) ([]kc.Product, er
 		for _, row := range snapshot {
 			if err := ctx.Err(); err != nil {
 				return nil, err
-			}
-			if len(out) >= guard.MaxItems {
-				return nil, kc.ErrCapacityExceeded
 			}
 			p, err := product(key, doc, row)
 			if err != nil || row["scope_kwd"] != "doc" || row["available_int"] != float64(0) || seen[p.ID] || !slices.Equal(list(p.Meta["source_doc_ids"]), []string{doc}) {

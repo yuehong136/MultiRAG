@@ -9,6 +9,9 @@ import (
 	"gorm.io/gorm"
 )
 
+// DefaultLLMContextLength is used only for a model without a declared context window.
+const DefaultLLMContextLength = 8192
+
 // ChatRequest is the minimal surface a variant needs to dispatch one LLM call.
 type ChatRequest struct {
 	LLMID        string
@@ -19,6 +22,7 @@ type ChatRequest struct {
 	// knowledge compilation pins extraction at 0.1 and merge judging at 0.0,
 	// so variants set it per call site.
 	Temperature *float64
+	MaxTokens   *int
 	APIKey      string
 	BaseURL     string
 }
@@ -149,6 +153,7 @@ type RedisClient interface {
 // interfaces so tests inject stubs; production wiring lives in
 // internal/ingestion/task.
 type Deps struct {
+	LLMMaxLength  int
 	Chat          ChatInvoker
 	Embed         Embedder
 	Tokenizer     Tokenizer
@@ -243,6 +248,7 @@ func ResolveGroupTemplates(ctx context.Context, db *gorm.DB, tenantID string, gr
 // Scope is set by the worker after resolving the document, KB, and models.
 // A canvas must never supply its own authorization scope.
 type Scope struct {
+	Variant        Variant
 	TenantID       string
 	DatasetID      string
 	DocID          string
