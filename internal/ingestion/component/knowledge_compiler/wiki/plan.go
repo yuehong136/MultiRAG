@@ -63,7 +63,11 @@ func candidates(ex wikiExtract) []candidate {
 		page := &c.page
 		page.Action = "CREATE"
 		if seen[page.key()] {
-			page.Slug += "-" + common.StableRowID(page.Title, page.Slug, mustJSON(c.entity))[:12]
+			var kind string
+			if c.entity != nil {
+				kind = normKey(c.entity.Type)
+			}
+			page.Slug += "-" + common.StableRowID(page.key(), normKey(page.Title), kind)[:12]
 		}
 		seen[page.key()] = true
 		out = append(out, c)
@@ -114,7 +118,7 @@ func (p *wikiPipeline) articles(mode string, old, next *compileState) (wikiPlan,
 	for i := range pages {
 		page := &pages[i]
 		if used[page.key()] {
-			page.Slug += "-" + common.StableRowID(page.key(), mustJSON(page.EntityNames), mustJSON(page.SourceChunkIDs))[:12]
+			page.Slug += "-" + common.StableRowID(page.key(), mustJSON(page.EntityNames))[:12]
 			if used[page.key()] {
 				return wikiPlan{}, errors.New("wiki: duplicate article identity")
 			}
@@ -128,9 +132,6 @@ func (p *wikiPipeline) articles(mode string, old, next *compileState) (wikiPlan,
 // Only comparable model vectors participate in clustering. Keep neighborhoods
 // small. A known relationship also allows the planner to consider distant terms.
 func (p *wikiPipeline) communities(items []candidate, old, next *compileState) ([][]candidate, error) {
-	if len(items) < 2 {
-		return [][]candidate{items}, nil
-	}
 	keys := make([]string, len(items))
 	var missing, texts []string
 	for i, item := range items {
@@ -142,14 +143,16 @@ func (p *wikiPipeline) communities(items []candidate, old, next *compileState) (
 		missing = append(missing, keys[i])
 		texts = append(texts, item.page.Title)
 	}
-	if len(missing) > 0 {
-		vectors, err := common.Encode(p.ctx, p.deps.Embed, texts)
+	for len(missing) > 0 {
+		n := min(64, len(missing))
+		vectors, err := common.Encode(p.ctx, p.deps.Embed, texts[:n])
 		if err != nil {
 			return nil, err
 		}
-		for i, k := range missing {
+		for i, k := range missing[:n] {
 			next.Vectors[k] = vectors[i]
 		}
+		missing, texts = missing[n:], texts[n:]
 	}
 	edges := map[[2]string]bool{}
 	for _, r := range p.reduced.Relations {
@@ -213,6 +216,7 @@ func (p *wikiPipeline) communities(items []candidate, old, next *compileState) (
 func (p *wikiPipeline) topicPages(group []candidate, index, total int, old, next *compileState) ([]wikiPlanPage, error) {
 	batch := wikiExtract{}
 	var stamps []string
+	var first string
 	for _, item := range group {
 		if item.entity != nil {
 			batch.Entities = append(batch.Entities, *item.entity)
@@ -220,13 +224,27 @@ func (p *wikiPipeline) topicPages(group []candidate, index, total int, old, next
 			batch.Concepts = append(batch.Concepts, *item.concept)
 		}
 		for _, id := range item.page.SourceChunkIDs {
+			if first == "" || id < first {
+				first = id
+			}
 			stamps = append(stamps, next.Chunks[id].Stamp)
 		}
 	}
-	key := common.StableRowID(p.llmID, mustJSON(batch), mustJSON(stamps))
+	// As for the writer, resolve the model from a contributing source.
+	// An unrelated document must not change another community's planner.
+	planner := p
+	if p.owners != nil {
+		owner, ok := p.owners[first]
+		if !ok {
+			return nil, errors.New("wiki: topic missing source")
+		}
+		planner = owner.pipeline(p.ctx)
+		planner.docID = p.datasetID
+	}
+	key := common.StableRowID(planner.llmID, mustJSON(batch), mustJSON(stamps))
 	plans := old.Topics[key]
 	if len(plans) == 0 {
-		plan, err := p.runPlanBatch(batch, index, total)
+		plan, err := planner.runPlanBatch(batch, index, total)
 		if err != nil {
 			return nil, err
 		}
