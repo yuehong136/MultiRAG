@@ -39,12 +39,14 @@ type provider interface {
 
 func buildChannel(b binding) (provider, error) {
 	// Private config still cannot redirect provider credentials to another host.
-	for _, key := range []string{"api_base_url", "base_url", "ws_url", "webhook_host"} {
+	for _, key := range []string{"api_url", "gateway_url", "api_base_url", "base_url", "ws_url", "webhook_host"} {
 		if _, set := b.Credential[key]; set {
 			return nil, errCredentials
 		}
 	}
 	switch b.Provider {
+	case "discord":
+		return newDiscordChannelFromConfig(b.ChannelID, b.Credential)
 	case "dingtalk":
 		return newDingTalkChannelFromConfig(b.ChannelID, b.Credential)
 	default:

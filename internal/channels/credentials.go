@@ -37,7 +37,7 @@ func (b binding) identity() [32]byte {
 	case "dingtalk":
 		id = firstString(b.Credential, "client_id")
 	case "discord":
-		id = strings.TrimSpace(strings.TrimPrefix(firstString(b.Credential, "token"), "Bot "))
+		id = discordBotToken(firstString(b.Credential, "token"))
 	case "telegram":
 		id, _, _ = strings.Cut(firstString(b.Credential, "token"), ":")
 	case "qqbot", "feishu":
