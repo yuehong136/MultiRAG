@@ -118,11 +118,15 @@ type chatStreamUsage struct {
 }
 
 func (s *chatStreamUsage) accept(w wireUsage) {
-	if id := w.id(); id != "" {
+	s.record(w.id(), extractUsageFromMap(w.Usage))
+}
+
+func (s *chatStreamUsage) record(id string, counts *TokenUsage) {
+	if id != "" {
 		s.id = id
 	}
-	if u := extractUsageFromMap(w.Usage); u != nil {
-		s.counts = u
+	if counts != nil {
+		s.counts = counts
 	}
 }
 

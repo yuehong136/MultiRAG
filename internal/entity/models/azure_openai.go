@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -31,11 +32,39 @@ func NewAzureOpenAIModel(urls map[string]string, suffix URLSuffix) *AzureOpenAIM
 
 func (a *AzureOpenAIModel) Name() string { return "azure-openai" }
 
-func azureOpenAISuffix(suffix string) string {
+// The instance form stores an explicit version together with its credential.
+// Direct clients without a version use the deployment API's default.
+func azureRequestCredentials(raw string) (string, string, error) {
+	key, version := strings.TrimSpace(raw), azureOpenAIAPIVersion
+	if strings.HasPrefix(key, "{") {
+		var selected struct {
+			Key     string  `json:"api_key"`
+			Version *string `json:"api_version"`
+		}
+		if err := json.Unmarshal([]byte(key), &selected); err != nil {
+			return "", "", fmt.Errorf("invalid Azure OpenAI credentials")
+		}
+		key = strings.TrimSpace(selected.Key)
+		if selected.Version != nil {
+			version = *selected.Version
+		}
+	}
+	if key == "" || strings.HasPrefix(key, "[") || strings.HasPrefix(key, "{") || strings.ContainsAny(key, "\r\n") {
+		return "", "", fmt.Errorf("invalid Azure OpenAI API key")
+	}
+	if version != "preview" && version != "latest" {
+		if _, err := time.Parse(time.DateOnly, strings.TrimSuffix(version, "-preview")); err != nil {
+			return "", "", fmt.Errorf("invalid Azure OpenAI API version")
+		}
+	}
+	return key, version, nil
+}
+
+func azureOpenAISuffix(suffix, version string) string {
 	if suffix == "" {
 		return ""
 	}
-	return suffix + "?api-version=" + azureOpenAIAPIVersion
+	return suffix + "?api-version=" + url.QueryEscape(version)
 }
 
 func azureOpenAIChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]any, error) {
@@ -72,8 +101,22 @@ func (a *AzureOpenAIModel) adapter(deployment string, api *APIConfig) (*openAICh
 		local = *api
 	}
 	local.Region = nil
-	suffix := URLSuffix{Chat: azureOpenAISuffix(a.URLSuffix.Chat), Models: azureOpenAISuffix(a.URLSuffix.Models), Embedding: azureOpenAISuffix(a.URLSuffix.Embedding)}
+	if local.APIKey == nil {
+		return nil, nil, fmt.Errorf("Azure OpenAI API key is required")
+	}
+	key, version, err := azureRequestCredentials(*local.APIKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	local.APIKey = &key
+	suffix := URLSuffix{
+		Chat:      azureOpenAISuffix(a.URLSuffix.Chat, version),
+		Models:    azureOpenAISuffix(a.URLSuffix.Models, version),
+		Embedding: azureOpenAISuffix(a.URLSuffix.Embedding, version),
+	}
 	driver := newOpenAIChatDriver(map[string]string{"default": base}, suffix, a.Name(), azureOpenAIChatBody)
+	driver.parser = OpenAIParserConfig
+	driver.parser.RequestStreamUsage = version >= "2024-09-01"
 	driver.httpClient, driver.authHeader = a.httpClient, "api-key"
 	driver.streamIdleTimeout, driver.strictDiscovery = a.streamIdleTimeout, true
 	driver.strictStream = true
@@ -82,6 +125,7 @@ func (a *AzureOpenAIModel) adapter(deployment string, api *APIConfig) (*openAICh
 }
 
 func (a *AzureOpenAIModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	startUsage(modelUsage, "chat")
 	api = api.withContext(ctx)
 
 	if strings.TrimSpace(name) == "" {
@@ -95,6 +139,7 @@ func (a *AzureOpenAIModel) ChatWithMessages(ctx context.Context, name string, me
 }
 
 func (a *AzureOpenAIModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
+	resetToolStream(config, modelUsage)
 	api = api.withContext(ctx)
 
 	if strings.TrimSpace(name) == "" {
@@ -108,6 +153,7 @@ func (a *AzureOpenAIModel) ChatStreamlyWithSender(ctx context.Context, name stri
 }
 
 func (a *AzureOpenAIModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
+	startUsage(modelUsage, "embedding")
 	api = api.withContext(ctx)
 
 	if len(texts) == 0 {
@@ -120,7 +166,7 @@ func (a *AzureOpenAIModel) Embed(ctx context.Context, name *string, texts []stri
 	if err != nil {
 		return nil, err
 	}
-	return embedHTTPWithConfig(a.httpClient, driver.BaseURL, driver.URLSuffix.Embedding, name, texts, local, config, embeddingHTTPOptions{authHeader: "api-key", omitModel: true})
+	return embedHTTPWithConfig(a.httpClient, driver.BaseURL, driver.URLSuffix.Embedding, name, texts, local, config, embeddingHTTPOptions{authHeader: "api-key", omitModel: true, usage: modelUsage})
 }
 
 func (a *AzureOpenAIModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {

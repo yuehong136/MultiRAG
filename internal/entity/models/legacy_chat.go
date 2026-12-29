@@ -74,10 +74,7 @@ type legacyChatDecoder struct {
 
 func (d *legacyChatDecoder) usage(raw, id json.RawMessage) (*TokenUsage, error) {
 	if !d.strictUsage {
-		if d.usageParser != nil {
-			return d.usageParser(raw)
-		}
-		return extractUsageFromMap(raw), nil
+		return parseChatUsage(raw, d.usageParser)
 	}
 	var requestID string
 	if len(id) > 0 && json.Unmarshal(id, &requestID) != nil {

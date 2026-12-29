@@ -17,7 +17,6 @@
 package models
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,17 +31,17 @@ import (
 
 // AliyunModel implements the DashScope OpenAI-compatible chat API.
 type AliyunModel struct {
-	BaseURL    map[string]string
-	URLSuffix  URLSuffix
-	httpClient *http.Client
+	BaseURL   map[string]string
+	URLSuffix URLSuffix
+	BaseModel
 }
 
 // NewAliyunModel creates a DashScope driver for the configured regions.
 func NewAliyunModel(baseURL map[string]string, urlSuffix URLSuffix) *AliyunModel {
 	return &AliyunModel{
-		BaseURL:    maps.Clone(baseURL),
-		URLSuffix:  urlSuffix,
-		httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect},
+		BaseURL:   maps.Clone(baseURL),
+		URLSuffix: urlSuffix,
+		BaseModel: BaseModel{httpClient: &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect}},
 	}
 }
 
@@ -116,38 +115,6 @@ func aliyunToolChoice(modelName string, messages []Message, configured *string) 
 	return "auto"
 }
 
-func (m *AliyunModel) request(method, suffix string, config *APIConfig, body interface{}) (*http.Response, error) {
-	endpoint, apiKey, err := m.endpoint(config, suffix)
-	if err != nil {
-		return nil, err
-	}
-	var requestBody io.Reader
-	if body != nil {
-		data, marshalErr := json.Marshal(body)
-		if marshalErr != nil {
-			return nil, fmt.Errorf("aliyun: encode request: %w", marshalErr)
-		}
-		requestBody = bytes.NewReader(data)
-	}
-	req, err := http.NewRequestWithContext(requestContext(config), method, endpoint, requestBody)
-	if err != nil {
-		return nil, fmt.Errorf("aliyun: create request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("aliyun: send request: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		defer resp.Body.Close()
-		return nil, fmt.Errorf("aliyun: API request failed with status %d", resp.StatusCode)
-	}
-	return resp, nil
-}
-
 type aliyunChatResponse struct {
 	Choices []struct {
 		Message struct {
@@ -166,17 +133,26 @@ func (m *AliyunModel) chat(modelName string, messages []Message, apiConfig *APIC
 		return nil, err
 	}
 	applyQwen3ThinkingDefault(modelName, body)
-	resp, err := m.request(http.MethodPost, m.URLSuffix.Chat, apiConfig, body)
+	endpoint, _, err := m.endpoint(apiConfig, m.URLSuffix.Chat)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	response, err := decodeLegacyChatWithTools(resp.Body, chatConfig != nil && chatConfig.Tools != nil)
+	reader, err := m.doRequest(requestContext(apiConfig), endpoint, apiConfig, body)
+	if err != nil {
+		return nil, fmt.Errorf("aliyun: %w", err)
+	}
+	defer reader.Close()
+	response, err := HandleNonStreamingResponse(reader, chatConfig != nil && chatConfig.Tools != nil, OpenAIParserConfig)
 	if ctxErr := requestContext(apiConfig).Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
 	if err != nil {
 		return nil, err
+	}
+	if len(response.ToolCalls) != 0 {
+		if _, err := validateBoundToolCalls(response.ToolCalls, chatConfig.Tools); err != nil {
+			return nil, err
+		}
 	}
 	if response.ReasoningContent != nil {
 		trimmed := strings.TrimLeft(*response.ReasoningContent, "\n")
@@ -210,14 +186,15 @@ func (m *AliyunModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 	}
 	body["stream_options"] = map[string]bool{"include_usage": true}
 	applyQwen3ThinkingDefault(modelName, body)
-	resp, err := m.request(http.MethodPost, m.URLSuffix.Chat, apiConfig, body)
+	endpoint, _, err := m.endpoint(apiConfig, m.URLSuffix.Chat)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	// Ordinary text requests keep the existing strict [DONE] requirement.
-	// Tool streams can also end with a complete finish_reason event.
-	return readLegacyChatWithTools(resp.Body, apiConfig, !tools, sender, results, modelUsage)
+	// Ordinary text requires [DONE]. Tool streams can also terminate with
+	// a complete finish_reason event.
+	return m.doStreamRequest(requestContext(apiConfig), endpoint, apiConfig, body, func(reader io.Reader) error {
+		return HandleStreamingResponse(reader, apiConfig, !tools, sender, results, modelUsage, OpenAIParserConfig)
+	})
 }
 
 func (m *AliyunModel) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
@@ -230,9 +207,18 @@ func (m *AliyunModel) Embed(ctx context.Context, modelName *string, texts []stri
 func (m *AliyunModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
 	apiConfig, cancelCall := modelCallConfig(ctx, apiConfig)
 	defer cancelCall()
-	resp, err := m.request(http.MethodGet, m.URLSuffix.Models, apiConfig, nil)
+	endpoint, key, err := m.endpoint(apiConfig, m.URLSuffix.Models)
 	if err != nil {
 		return nil, err
+	}
+	req, err := http.NewRequestWithContext(requestContext(apiConfig), http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("aliyun: invalid models endpoint")
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := m.send(req)
+	if err != nil {
+		return nil, fmt.Errorf("aliyun: %w", err)
 	}
 	defer resp.Body.Close()
 	var result struct {
