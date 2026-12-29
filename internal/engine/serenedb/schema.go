@@ -56,10 +56,10 @@ var (
 		"docnm_kwd", "doc_type_kwd", "title_tks", "title_sm_tks", "content_with_weight",
 		"content_ltks", "content_sm_ltks", "important_tks", "question_tks", "create_time",
 		"img_id", "knowledge_graph_kwd", "entity_kwd", "entity_type_kwd", "from_entity_kwd",
-		"to_entity_kwd", "removed_kwd", "raptor_kwd", "group_id", "mom_id", "parent_id", "compile_kwd", "compile_scope_kwd", "n_hop_with_weight",
+		"to_entity_kwd", "removed_kwd", "raptor_kwd", "group_id", "mom_id", "parent_id", "compile_kwd", "scope_kwd", "type_kwd", "slug_kwd", "title_kwd", "name_kwd", "page_type_kwd", "topic_kwd", "compilation_template_kind_kwd", "skill_kwd", "input_signature", "toc_kwd", "n_hop_with_weight",
 	}
-	arrayColumns = []string{"important_kwd", "question_kwd", "tag_kwd", "source_id", "entities_kwd"}
-	intColumns   = []string{"pagerank_fea", "available_int", "weight_int", "raptor_layer_int", "_order_id"}
+	arrayColumns = []string{"important_kwd", "question_kwd", "tag_kwd", "source_id", "entities_kwd", "doc_ids_kwd", "entity_names_kwd", "compilation_template_ids"}
+	intColumns   = []string{"pagerank_fea", "available_int", "weight_int", "raptor_layer_int", "_order_id", "chunk_order_int", "mention_count_int", "template_order"}
 	floatColumns = []string{"create_timestamp_flt", "weight_flt", "rank_flt"}
 	jsonColumns  = []string{
 		"tag_feas", "position_int", "page_num_int", "top_int", "chunk_data",

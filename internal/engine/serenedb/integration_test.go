@@ -6,10 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
+	"slices"
 	"sync"
 	"testing"
+	"time"
 
+	"multirag/internal/engine/types"
 	"multirag/internal/server/config"
 )
 
@@ -59,5 +63,181 @@ func TestSereneDBConnections(t *testing.T) {
 	}
 	if err := e.Close(); err != nil || e.Ping(ctx) == nil {
 		t.Fatal("closed pool accepted query")
+	}
+}
+
+func liveTable(t *testing.T, e *Engine) string {
+	t.Helper()
+	table := fmt.Sprintf("multirag_kb_%x", time.Now().UnixNano())
+	t.Cleanup(func() {
+		if err := e.exec(context.Background(), "DROP TABLE IF EXISTS "+table); err != nil {
+			t.Error(err)
+		}
+		if exists, err := e.tableExists(context.Background(), table); err != nil || exists {
+			t.Error("cleanup", err)
+		}
+	})
+	return table
+}
+
+func TestSereneDBChunkLifecycle(t *testing.T) {
+	e := liveEngine(t)
+	ctx := t.Context()
+	table := liveTable(t, e)
+	rows := []map[string]any{
+		{"id": "a", "doc_id": "d", "content_ltks": "alpha", "extra": map[string]any{"z": 1}, "custom": "中文", "tag_kwd": []string{"a", "b"}, "position_int": [][]int{{1, 2}}, "scope_kwd": "doc"},
+		{"id": "b", "doc_id": "d", "q_4_vec": []float64{2, 0, 0, 0}, "content_with_weight": "quoted ' and \\", "available_int": 0},
+	}
+	if _, err := e.InsertChunks(ctx, rows, table, "k"); err != nil {
+		t.Fatal("insert", err)
+	}
+	if _, err := e.InsertChunks(ctx, rows, table, "k"); err != nil {
+		t.Fatal("retry", err)
+	}
+	if _, ok := rows[0]["kb_id"]; ok {
+		t.Fatal("modified input")
+	}
+	if err := e.CreateChunkStore(ctx, table, "k", 5, ""); err == nil {
+		t.Fatal("accepted mismatched dimension")
+	}
+	if err := e.CreateChunkStore(ctx, table, "k2", 4, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.InsertChunks(ctx, []map[string]any{{"id": "neighbor", "doc_id": "d"}}, table, "k2"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.DocumentChunkCount(ctx, table, "k", "d"); err != nil || n != 2 {
+		t.Fatal("count", n, err)
+	}
+	if row, err := e.GetChunk(ctx, table, "b", []string{"k"}); err != nil || row != nil {
+		t.Fatal("unavailable leaked", row, err)
+	}
+	if row, err := e.GetChunkForManagement(ctx, table, "b", []string{"k2"}); err != nil || row != nil {
+		t.Fatal("wrong scope", row, err)
+	}
+	read := func(id string) map[string]any {
+		t.Helper()
+		raw, err := e.GetChunkForManagement(ctx, table, id, []string{"k"})
+		if err != nil || raw == nil {
+			t.Fatal("get", err)
+		}
+		return raw.(map[string]any)
+	}
+	a, b := read("a"), read("b")
+	if a["z"] != 1.0 || a["custom"] != "中文" || a["scope_kwd"] != "doc" || b["q_4_vec_n"] != nil || b["q_4_vec"].([]float64)[0] != 2 {
+		t.Fatal("wire decode", a, b)
+	}
+	for _, bad := range []map[string]any{
+		{"id": "neighbor"}, {"id": "bad", "kb_id": "k2"}, {"id": "bad", "q_4_vec": []float64{1}}, {"id": "bad", "q_4_vec": []float64{0, 0, math.Inf(1), 2}}, {"id": "bad", "chunk_data": "invalid"},
+	} {
+		if _, err := e.InsertChunks(ctx, []map[string]any{{"id": "partial", "doc_id": "d"}, bad}, table, "k"); err == nil {
+			t.Fatal("unsafe write")
+		}
+	}
+	if n, err := e.DocumentChunkCount(ctx, table, "k", "d"); err != nil || n != 2 {
+		t.Fatal("partial rollback", n, err)
+	}
+	if err := e.UpdateChunks(ctx, map[string]any{"id": "b"}, map[string]any{"available_int": 1, "q_4_vec": []float32{0, 4, 0, 0}}, table, "k"); err != nil {
+		t.Fatal(err)
+	}
+	var v float64
+	if err := e.db.QueryRowContext(ctx, "SELECT q_4_vec_n[2] FROM "+table+" WHERE id='b'").Scan(&v); err != nil || v != 1 {
+		t.Fatal("shadow", v, err)
+	}
+	for _, op := range []string{"add", "remove"} {
+		if err := e.UpdateChunks(ctx, map[string]any{"tag_kwd": "b"}, map[string]any{op: map[string]any{"tag_kwd": "new"}}, table, "k"); err != nil {
+			t.Fatal(err)
+		}
+		if op == "add" && !slices.Equal(read("a")["tag_kwd"].([]string), []string{"a", "b", "new"}) {
+			t.Fatal("list_append did not execute exactly once")
+		}
+	}
+	if !slices.Equal(read("a")["tag_kwd"].([]string), []string{"a", "b"}) {
+		t.Fatal("array operations")
+	}
+	for _, bad := range []map[string]any{{}, {"id": []string{}}, {"unknown": 1}, {"must_not": map[string]any{"exists": "id", "extra": true}}} {
+		if _, err := e.DeleteChunks(ctx, bad, table, "k"); err == nil {
+			t.Fatal("unsafe delete")
+		}
+	}
+	if count, err := e.DeleteChunks(ctx, map[string]any{"id": []string{"a", "neighbor"}}, table, "k"); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	if err := e.DropChunkStore(ctx, table, "k"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.DocumentChunkCount(ctx, table, "k2", "d"); err != nil || n != 1 {
+		t.Fatal("neighbor deleted", n, err)
+	}
+}
+
+func TestSereneDBMetadata(t *testing.T) {
+	e := liveEngine(t)
+	ctx := t.Context()
+	tenant := fmt.Sprintf("meta_%x", time.Now().UnixNano())
+	table := buildMetadataTableName(tenant)
+	t.Cleanup(func() {
+		if err := e.DropMetadataStore(context.Background(), tenant); err != nil {
+			t.Error(err)
+		}
+		if ok, err := e.MetadataStoreExists(context.Background(), tenant); err != nil || ok {
+			t.Error("metadata cleanup", err)
+		}
+	})
+	var data []map[string]any
+	for i := range 1007 {
+		data = append(data, map[string]any{"id": fmt.Sprintf("d%d", i), "kb_id": "k", "meta_fields": map[string]any{"old": i}})
+	}
+	if _, err := e.InsertMetadata(ctx, data, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.UpdateMetadata(ctx, "d0", "k", map[string]any{"dot.name": "中文"}, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.UpdateMetadata(ctx, "d0", "wrong", map[string]any{"extra": 1}, tenant); err == nil {
+		t.Fatal("cross scope metadata replacement")
+	}
+	var group sync.WaitGroup
+	for i := range 4 {
+		group.Go(func() {
+			if err := e.PatchMetadata(ctx, "d0", "k", map[string]any{fmt.Sprintf("field%d", i): i}, nil, tenant); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	group.Wait()
+	rows, err := e.queryMaps(ctx, "SELECT meta_fields FROM "+table+" WHERE id='d0'")
+	if err != nil || len(rows) != 1 {
+		t.Fatal(err)
+	}
+	fields, ok := rows[0]["meta_fields"].(map[string]any)
+	if !ok || len(fields) != 5 || fields["dot.name"] != "中文" || fields["old"] != nil {
+		t.Fatal("concurrent readback", fields)
+	}
+	req := &types.SearchRequest{IndexNames: []string{table}, KbIDs: []string{"k"}, Limit: 999}
+	ids := map[string]bool{}
+	err = e.ScanMetadata(ctx, req, func(batch []map[string]any) error {
+		for _, doc := range batch {
+			ids[doc["id"].(string)] = true
+		}
+		return nil
+	})
+	if err != nil || len(ids) != 1007 {
+		t.Fatal(err, len(ids))
+	}
+	if err := e.DeleteMetadataKeys(ctx, "d0", "k", []string{"dot.name", "field0", "field1", "field2", "field3"}, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.PatchMetadata(ctx, "new", "k", map[string]any{"literal": "中文"}, nil, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.DeleteMetadata(ctx, map[string]any{"kb_id": "k", "id": []string{"d0", "new"}}, tenant); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	c, cancel := context.WithCancel(ctx)
+	defer cancel()
+	err = e.ScanMetadata(c, req, func(batch []map[string]any) error { cancel(); return c.Err() })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal("cancellation lost", err)
 	}
 }
