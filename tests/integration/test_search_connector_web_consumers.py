@@ -46,7 +46,7 @@ def _sql_state(engine: sa.Engine) -> dict[str, list[dict[str, Any]]]:
         return {model.__tablename__: [dict(row) for row in reader.execute(sa.select(model.__table__).order_by(*model.__table__.primary_key.columns)).mappings()] for model in models}
 
 
-def _run_consumer(checkout: Path, script: Path, descriptor: Path, evidence: Path, journal: ResourceJournal) -> dict[str, Any]:
+def _run_consumer(checkout: Path, script: Path, descriptor: Path, evidence: Path, journal: ResourceJournal, owned_files: list[Path]) -> dict[str, Any]:
     """Keep the real Node fetch transport behind its own durable process gate."""
     node = shutil.which("node")
     assert node is not None and script.is_file(), "Node and the prepared Web consumer are required"
@@ -78,8 +78,10 @@ def _run_consumer(checkout: Path, script: Path, descriptor: Path, evidence: Path
     if overlay := os.environ.get("MULTIRAG_CONFIG_OVERLAY_FILE"):
         inputs.append(Path(overlay))
     command = [sys.executable, "-B", str(runner), "--evidence-root", str(evidence), "--label", "search-azure-real-web"]
-    for path in dict.fromkeys(inputs):
-        command.extend(("--input", str(path)))
+    # Preserve each source hash even when the checkout paths exceed ARG_MAX.
+    manifest = descriptor.with_name("consumer-inputs.json")
+    _private_file(manifest, json.dumps(list(dict.fromkeys(map(str, inputs)))), journal, owned_files)
+    command.extend(("--input", str(runner), "--input-list", str(manifest)))
     command.extend(("--borrowed", str(checkout / "node_modules"), "--borrowed", node, "--", node, "--import", "tsx", str(script)))
     journal.event(
         "reserve-consumer-command",
@@ -450,7 +452,7 @@ def test_actual_web_search_defaults_and_azure_static_crud(
             observer = _ConnectorReadback(middleware, env["engine"], connector_ids, journal, writes)
             patch.setattr(apps.app, "middleware_stack", observer)
             phase["value"] = "consumer"
-            result = _run_consumer(checkout, script, descriptor, evidence, journal)
+            result = _run_consumer(checkout, script, descriptor, evidence, journal, owned_files)
             assert not observer.failures, observer.failures
             assert len(observer.receipts) == 9 and sum(row["successful"] for row in observer.receipts) == 6
             assert len(generation_calls) == len(retrieval_calls) == 1
