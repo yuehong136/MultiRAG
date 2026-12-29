@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"strings"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"multirag/internal/common"
@@ -163,6 +164,13 @@ func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 
 	return data, total, common.CodeSuccess, nil
 }
+
+// The HTTP handler returns err.Error() verbatim. Preserve the driver error
+// for callers without sending row details or SQL to the client.
+type datasetSaveError struct{ cause error }
+
+func (e *datasetSaveError) Error() string { return "Failed to save dataset" }
+func (e *datasetSaveError) Unwrap() error { return e.cause }
 
 // CreateDataset creates a new dataset.
 func (s *DatasetService) CreateDataset(ctx context.Context, req *coresvc.CreateDatasetRequest, tenantID string) (map[string]interface{}, common.ErrorCode, error) {
@@ -427,7 +435,13 @@ func (s *DatasetService) CreateDataset(ctx context.Context, req *coresvc.CreateD
 				return nil, common.CodeDataError, fmt.Errorf("Dataset name '%s' already exists", name)
 			}
 		}
-		return nil, common.CodeServerError, errors.New("Failed to save dataset")
+		fields := []zap.Field{zap.String("error_type", fmt.Sprintf("%T", err))}
+		var state interface{ SQLState() string }
+		if errors.As(err, &state) {
+			fields = append(fields, zap.String("sql_state", state.SQLState()))
+		}
+		common.Error("failed to save dataset", nil, fields...)
+		return nil, common.CodeServerError, &datasetSaveError{cause: err}
 	}
 
 	createdKB, err := s.kbDAO.GetByID(ctx, dao.DB, kbID)
