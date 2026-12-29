@@ -52,17 +52,19 @@ def test_compiled_graph_queries(graph_sources: Data, monkeypatch: pytest.MonkeyP
 
     def titles(**params: str) -> list[str]:
         data = _fetch(env, graph, **params)
-        nodes = {n["slug"] for n in data["entities"]}
-        assert {key for edge in data["relations"] for key in edge.values()} == nodes
+        nodes = {(n["type"], n["slug"]) for n in data["entities"]}
+        assert {(edge[side + "_type"], edge[side]) for edge in data["relations"] for side in ("from", "to")} == nodes
         assert all("content_with_weight" not in n for n in data["entities"])
         return [n["name"] for n in data["entities"]]
 
     assert set(titles()) == {"Atlas", "Earth", "Moon", "Rare"}
     for query in ("Rare", "Uncommon", "calendar"):
         assert titles(keywords=query) == ["Rare", "Earth"]
-    assert titles(top_n="2") == titles(topN="2") == ["Atlas", "Earth"]
+    assert titles(top_n="2") == ["Atlas", "Earth"]
     assert titles(top_n="0") == titles(top_n="-1") == []
-    assert titles(top_n="bad") == titles(top_n="9000") == titles()
+    assert titles(top_n="9000") == titles()
+    for params in ({"topN": "2"}, {"top_n": "bad"}, {"top_n": "1.5"}, {"top_n": "1", "topN": "1"}, [("top_n", "2"), ("top_n", "3")]):
+        assert request(env, "GET", graph, params=params).status_code == 400
     assert titles(keywords="Rare", node="concept/earth") == ["Earth", "Moon"]
     assert titles(keywords="Rare", node="missing") == []
     for hidden in ("Alone", "unknown", "article body", "Private"):

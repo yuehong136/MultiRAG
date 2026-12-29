@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
@@ -24,6 +26,7 @@ from api.db.services.dataset_structure_service import structure_documents, struc
 from api.db.services.file_commit_service import CommitError
 from api.db.services.task_service import GRAPH_RAPTOR_FAKE_DOC_ID
 from api.utils.api_utils import async_current_tenant_id
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 from common import settings
 from common.constants import TaskStatus
 from common.misc_utils import thread_pool_exec
@@ -201,9 +204,16 @@ def _probe(visible: bool) -> Response:
     return Response(status_code=200 if visible else 404, headers={"Cache-Control": "private, no-store"})
 
 
+def _published_pages(kb: Knowledgebase) -> tuple[Any, ...]:
+    """Apply source visibility before HEAD, counts, filters and offsets."""
+    sources = Row.payload["source_doc_ids"]
+    documents = select(func.coalesce(func.jsonb_agg(Document.id), func.jsonb_build_array())).where(Document.kb_id == kb.id, Document.status == "1").scalar_subquery()
+    return (*_scope(kb), Row.domain == "wiki", Row.kind == WIKI_PAGE_COMPILE_KWD, or_(sources.is_(None), and_(func.jsonb_typeof(sources) == "array", sources.contained_by(documents.cast(JSONB)))))
+
+
 @router.head("/artifacts")
 async def has_artifact(db: DB, kb: Read) -> Response:
-    published = await db.scalar(select(Row.id).where(*_scope(kb), Row.domain == "wiki", Row.kind == WIKI_PAGE_COMPILE_KWD).limit(1))
+    published = await db.scalar(select(Row.id).where(*_published_pages(kb)).limit(1))
     return _probe(published is not None)
 
 
@@ -281,11 +291,11 @@ async def skill(db: DB, kb: Read, skill_kwd: str, user: User, response: Response
     return success({k: row[k] for k in ("id", "kb_id", "doc_id", "compile_kwd", "skill_kwd", "depth_int", "children_kwd", "source_doc_ids", "md_with_weight")})
 
 
-@router.get("/artifacts/topics")
-async def list_wiki_topics(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int = Query(200, ge=1, le=1000)) -> Data:
+@router.get("/artifacts/topics", dependencies=[Depends(parse_pagination)])
+async def list_wiki_topics(db: DB, kb: Read, page: PageQuery = 1, page_size: PageSizeQuery = 30) -> Data:
     # Only published article manifests contribute. A landing page can name a
     # folder, but it does not prove the folder contains any articles.
-    scope = (*_scope(kb), Row.domain == "wiki", Row.kind == WIKI_PAGE_COMPILE_KWD)
+    scope = _published_pages(kb)
     topic = Row.payload["topic_kwd"].astext
     page_type = Row.payload["page_type_kwd"].astext
     counts = (
@@ -305,7 +315,7 @@ async def list_wiki_topics(db: DB, kb: Read, page: int = Query(1, ge=1), page_si
         .subquery()
     )
     title = func.coalesce(func.nullif(landing.c.title, ""), counts.c.topic)
-    slug = func.coalesce(func.nullif(landing.c.slug, ""), counts.c.topic)
+    slug = func.coalesce(func.nullif(func.regexp_replace(landing.c.slug, "^topic/", ""), ""), counts.c.topic)
     query = (
         select(counts.c.topic, title.label("title"), slug.label("slug"), counts.c.page_count)
         .outerjoin(landing, landing.c.topic == counts.c.topic)
@@ -316,16 +326,24 @@ async def list_wiki_topics(db: DB, kb: Read, page: int = Query(1, ge=1), page_si
     return success({"total": total, "items": [dict(row) for row in (await db.execute(query)).mappings()]})
 
 
-@router.get("/artifacts")
-async def artifacts(db: DB, kb: Read, page: int = Query(1, ge=1), page_size: int = Query(200, ge=1, le=1000), page_type: str | None = None, topic: str | None = None) -> Data:
-    query = select(Row.payload).where(*_scope(kb), Row.domain == "wiki", Row.kind == WIKI_PAGE_COMPILE_KWD)
+@router.get("/artifacts", dependencies=[Depends(parse_pagination)])
+async def artifacts(db: DB, kb: Read, user: User, response: Response, page: PageQuery = 1, page_size: PageSizeQuery = 30, page_type: str | None = None, topic: str | None = None) -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
+    query = select(Row.payload).where(*_published_pages(kb))
     if page_type and page_type.strip():
         query = query.where(Row.payload["page_type_kwd"].astext == page_type.strip())
     if topic and topic.strip():
         query = query.where(Row.payload["topic_kwd"].astext == topic.strip())
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
     query = query.order_by(Row.payload["page_type_kwd"].astext, Row.payload["title_kwd"].astext, Row.id).offset((page - 1) * page_size).limit(page_size)
-    return success({"total": total, "items": [page_payload(row, detail=False) for row in await _read(kb, list(await db.scalars(query)))]})
+    manifests = list(await db.scalars(query))
+    try:
+        rows = await _read(kb, manifests)
+    except KeyError as error:
+        raise CommitError(409, "Wiki changed. Please refresh.") from error
+    if not await dataset(db, kb.id, user) or manifests != list(await db.scalars(query)):
+        raise CommitError(409, "Wiki changed. Please refresh.")
+    return success({"total": total, "items": [page_payload(row, detail=False) for row in rows]})
 
 
 async def _wiki_documents(db: DB, kb: Knowledgebase) -> set[str]:
@@ -401,12 +419,14 @@ async def dataset_structure(db: DB, kb: Read, user: User, response: Response, ki
 
 
 @router.get("/artifacts/graph")
-async def artifact_graph(db: DB, kb: Read, user: User, response: Response, node: str = "", keywords: str = "", top_n: str | None = None, topN: str | None = None) -> Data:
+async def artifact_graph(request: Request, db: DB, kb: Read, user: User, response: Response, node: str = "", keywords: str = "", top_n: str | None = None) -> Data:
+    if "topN" in request.query_params or len(request.query_params.getlist("top_n")) > 1 or (top_n is not None and not re.fullmatch(r"-?[0-9]{1,18}", top_n)):
+        raise CommitError(400, "Use a single integer top_n")
     response.headers["Cache-Control"] = "private, no-store"
-    query = select(Row.payload).where(*_scope(kb), Row.domain == "wiki", Row.kind == WIKI_PAGE_COMPILE_KWD).order_by(Row.payload["outlinks_int"].as_integer().desc().nulls_last(), Row.id)
+    query = select(Row.payload).where(*_published_pages(kb)).order_by(Row.payload["outlinks_int"].as_integer().desc().nulls_last(), Row.id)
     manifests = list(await db.scalars(query))
     try:
-        graph = await thread_pool_exec(graphs_service.wiki_graph, _index(kb), manifests, node, keywords, top_n or topN)
+        graph = await thread_pool_exec(graphs_service.wiki_graph, _index(kb), manifests, node, keywords, int(top_n) if top_n is not None else None)
     except KeyError as error:
         raise CommitError(409, "Wiki changed. Please refresh.") from error
     except Exception as error:
@@ -448,19 +468,26 @@ async def clear_artifacts(db: DB, kb: Write) -> Data:
 
 
 async def _page(db: DB, kb: Knowledgebase, page_type: str, slug: str) -> Row:
-    full = slug if slug.startswith(page_type + "/") else f"{page_type}/{slug}"
-    row = await db.scalar(
-        select(Row).where(*_scope(kb), Row.domain == "wiki", Row.kind == WIKI_PAGE_COMPILE_KWD, Row.payload["page_type_kwd"].astext == page_type, Row.payload["slug_kwd"].astext.in_([full, slug]))
-    )
+    full = f"{page_type}/{slug}"
+    if any(not part.strip() or part in (".", "..") or "\\" in part for part in full.split("/")):
+        raise CommitError(400, "Invalid Wiki page path")
+    row = await db.scalar(select(Row).where(*_published_pages(kb), Row.payload["page_type_kwd"].astext == page_type, Row.payload["slug_kwd"].astext == full).execution_options(populate_existing=True))
     if not row:
         raise CommitError(404, "Wiki page not found")
     return row
 
 
 @router.get("/artifacts/{page_type}/{slug:path}")
-async def artifact(db: DB, kb: Read, page_type: str, slug: str) -> Data:
-    row = await _page(db, kb, page_type, slug)
-    return success(page_payload((await _read(kb, [row.payload]))[0]))
+async def artifact(db: DB, kb: Read, user: User, response: Response, page_type: str, slug: str) -> Data:
+    response.headers["Cache-Control"] = "private, no-store"
+    manifest = (await _page(db, kb, page_type, slug)).payload
+    try:
+        page = (await _read(kb, [manifest]))[0]
+    except KeyError as error:
+        raise CommitError(409, "Wiki changed. Please refresh.") from error
+    if not await dataset(db, kb.id, user) or (await _page(db, kb, page_type, slug)).payload != manifest:
+        raise CommitError(409, "Wiki changed. Please refresh.")
+    return success({**page_payload(page), "can_edit": await can_write_dataset(db, kb.id, user)})
 
 
 class PageEdit(BaseModel):
@@ -504,6 +531,8 @@ async def edit_artifact(db: DB, kb: Write, user: User, page_type: str, slug: str
         key = (kb.tenant_id, kb.id, row.id)
         manifests = await thread_pool_exec(index.write, [page])
         try:
+            if not await can_write_dataset(db, kb.id, user) or (await _page(db, kb, page_type, slug)).payload != prior:
+                raise CommitError(409, "Wiki changed. Please refresh.")
             if "input_document_ids" in prior:
                 manifests[0]["input_document_ids"] = prior["input_document_ids"]
             await db.run_sync(wiki_sources.stage, kb.tenant_id, kb.id, [prior])
@@ -517,7 +546,7 @@ async def edit_artifact(db: DB, kb: Write, user: User, page_type: str, slug: str
                 await thread_pool_exec(index.remove, manifests)
             raise
         await _drain_wiki(db, index)
-    return success(page_payload(page))
+    return success({**page_payload(page), "can_edit": True})
 
 
 async def _document(db: DB, kb: Knowledgebase, document_id: str) -> None:

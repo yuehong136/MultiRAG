@@ -1582,18 +1582,23 @@ GET /datasets/{dataset_id}/documents/{document_id}/chunks
   "code": 0,
   "data": {
     "total": 20,
-    "items": [
+    "chunks": [
       {
         "id": "chunk-uuid",
+        "dataset_id": "dataset-uuid",
+        "document_id": "document-uuid",
+        "doc_type_kwd": "text",
         "content": "Chunk content...",
         "important_keywords": ["keyword1", "keyword2"],
         "tag_kwd": ["tag1", "tag2"],
-        "position": 1
+        "positions": []
       }
     ]
   }
 }
 ```
+
+列表、按 ID 查询和创建响应中的 `doc_type_kwd` 都是字符串。文本分块为 `text`，图片分块为 `image`。索引中已有的其他字符串原样返回，缺少字段或类型错误时返回 `text`。
 
 ### 添加分块
 
@@ -1627,6 +1632,7 @@ POST /datasets/{dataset_id}/documents/{document_id}/chunks
       "content": "Chunk content...",
       "important_keywords": ["keyword1"],
       "tag_kwd": ["tag1", "tag2"],
+      "doc_type_kwd": "image",
       "image_id": "dataset-uuid-chunk-uuid"
     }
   }
@@ -1711,6 +1717,7 @@ POST /retrieval
     "chunks": [
       {
         "id": "chunk-uuid",
+        "dataset_id": "dataset-uuid",
         "content": "RAG (Retrieval-Augmented Generation)...",
         "tag_kwd": ["tag1", "tag2"],
         "similarity": 0.85,

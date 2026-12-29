@@ -43,7 +43,13 @@ async def can_write_dataset(db: AsyncSession, kb_id: str, user_id: str) -> bool:
 
 
 def page_payload(row: Row, *, detail: bool = True) -> Row:
-    result = {"id": row["id"], "slug": row["slug_kwd"], "page_type": row["page_type_kwd"], "title": row.get("title_kwd") or row["slug_kwd"], "summary": row.get("summary_with_weight", "")}
+    result = {
+        "id": row["id"],
+        "slug": row["slug_kwd"].removeprefix(row["page_type_kwd"] + "/"),
+        "page_type": row["page_type_kwd"],
+        "title": row.get("title_kwd") or row["slug_kwd"],
+        "summary": row.get("summary_with_weight", ""),
+    }
     result["topic"] = row.get("topic_kwd") or ""
     if detail:
         result.update(

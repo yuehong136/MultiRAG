@@ -73,11 +73,14 @@ def test_mismatched_source_or_template_cannot_seed_entity_search() -> None:
 def test_wiki_overview_and_search_caps_omit_islands_and_dangling_links() -> None:
     index = Mock(spec=graphs.CompilationIndex, kb_id="kb", tenant_id="tenant")
     index.read.side_effect = lambda rows: rows
-    pages = [{"id": str(i), "slug_kwd": f"page/{i}", "title_kwd": f"entry-{i}", "page_type_kwd": "concept", "outlinks_kwd": [f"page/{i + 1}", "absent"]} for i in range(1200)]
-    for count, expected in [(None, 512), ("invalid", 512), ("64", 64), ("128", 128), ("99999", 1024), ("1", 0)]:
+    pages = [{"id": str(i), "slug_kwd": f"concept/{i}", "title_kwd": f"entry-{i}", "page_type_kwd": "concept", "outlinks_kwd": [f"concept/{i + 1}", "absent"]} for i in range(1200)]
+    for count, expected in [(None, 512), (0, 0), (64, 64), (128, 128), (99999, 1024), (1, 0)]:
         index.read.reset_mock()
         result = graphs.wiki_graph(index, pages, "", "", count)
         assert max(len(call.args[0]) for call in index.read.call_args_list) == max(1, expected)
         assert len(result["entities"]) == expected
         assert len(result["relations"]) == max(expected - 1, 0)
-    assert [n["name"] for n in graphs.wiki_graph(index, pages, "", "entry-1198", "2")["entities"]] == ["entry-1198", "entry-1199"]
+        if expected:
+            assert result["entities"][0]["slug"] == "0"
+            assert result["relations"][0] == {"from_type": "concept", "from": "0", "to_type": "concept", "to": "1"}
+    assert [n["name"] for n in graphs.wiki_graph(index, pages, "", "entry-1198", 2)["entities"]] == ["entry-1198", "entry-1199"]

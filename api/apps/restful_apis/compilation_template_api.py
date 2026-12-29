@@ -106,10 +106,9 @@ async def delete_group(db: DB, tenant: TenantID, group_id: str) -> Response:
     if not group:
         return get_error_data_result(retmsg="Unknown compilation group")
 
-    # Match the same root-over-ext precedence as compilation_group_ids.
     # A shared lock on assignment serializes with the exclusive deletion lock.
     def references(config: InstrumentedAttribute[dict[str, Any]]) -> ColumnElement[bool]:
-        selected = func.coalesce(config[GROUP_FIELD], config["ext"][GROUP_FIELD])
+        selected = config[GROUP_FIELD]
         return selected.contains([group_id]) | (selected == func.to_jsonb(group_id))
 
     dataset = select(Knowledgebase.id).where(Knowledgebase.tenant_id == tenant, Knowledgebase.status == "1", references(Knowledgebase.parser_config)).limit(1)
