@@ -501,7 +501,9 @@ nginx/
 `API_PROXY_SCHEME=python|go|hybrid` 选择源（缺省为 `python`），复制到
 `/etc/nginx/conf.d/multirag.conf`；`nginx.conf` 只 include 这个生成文件。
 该目标必须留在容器可写层，不能用宿主文件或只读 ConfigMap 占住。
-挂可写宿主文件会被启动时的复制覆盖；挂只读文件会使复制失败。
+挂可写宿主文件会被启动时的复制覆盖，挂只读文件会使复制失败。启用 Web Server 时，
+站点源缺失、复制失败或 Nginx 无法用 `/etc/nginx/nginx.conf` 启动都会中止入口脚本。
+前端单独构建。需要此容器提供静态页面时，将 Web 的 `dist` 目录只读挂载到 `/multirag/web/dist`。
 
 本地覆盖应只读挂到选用模式的源路径。例如 Python 模式：
 

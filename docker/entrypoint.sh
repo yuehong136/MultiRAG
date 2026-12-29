@@ -107,12 +107,15 @@ start_nginx() {
     hybrid) SELECTED="multirag.conf.hybrid" ;;
     *)      SELECTED="multirag.conf.python" ;;
   esac
-  if [[ -f "${NGINX_CONF_DIR}/${SELECTED}" ]]; then
-    cp -f "${NGINX_CONF_DIR}/${SELECTED}" "${NGINX_CONF_DIR}/multirag.conf"
-    echo "[entrypoint] 应用 Nginx 配置: ${SELECTED} (API_PROXY_SCHEME=${API_PROXY_SCHEME})"
-  else
-    echo "[entrypoint] 警告: 未找到 ${NGINX_CONF_DIR}/${SELECTED}，沿用已有 multirag.conf"
+  if [[ ! -f "${NGINX_CONF_DIR}/${SELECTED}" ]]; then
+    echo "[entrypoint] 缺少 Nginx 站点配置: ${SELECTED}" >&2
+    return 1
   fi
+  if ! cp -f "${NGINX_CONF_DIR}/${SELECTED}" "${NGINX_CONF_DIR}/multirag.conf"; then
+    echo "[entrypoint] 无法应用 Nginx 配置: ${SELECTED}" >&2
+    return 1
+  fi
+  echo "[entrypoint] 应用 Nginx 配置: ${SELECTED} (API_PROXY_SCHEME=${API_PROXY_SCHEME})"
   echo "[entrypoint] 启动 Nginx..."
   /usr/sbin/nginx -c /etc/nginx/nginx.conf
 }
@@ -387,7 +390,7 @@ fi
 
 # 启动 Nginx（优先启动，作为统一入口）
 if [[ "${ENABLE_WEBSERVER}" -eq 1 ]]; then
-  start_nginx
+  start_nginx || exit 1
 fi
 
 if [[ "${ENABLE_REDIS}" -eq 1 ]]; then

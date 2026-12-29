@@ -112,22 +112,56 @@ def test_compose_only_evicts_expiring_keys() -> None:
     assert command[command.index("--maxmemory-policy") + 1] == "volatile-lru"
 
 
-@pytest.mark.parametrize(("scheme", "site"), [("python", "python"), ("go", "golang"), ("hybrid", "hybrid")])
-def test_nginx_uses_shipped_config_and_selected_site(tmp_path: Path, scheme: str, site: str) -> None:
+def _run_nginx_entrypoint(tmp_path: Path, scheme: str, failure: str = "") -> subprocess.CompletedProcess[str]:
     source = ENTRYPOINT_PATH.read_text(encoding="utf-8")
     start = source.index("start_nginx() {")
     function = source[start : source.index("\n}", start) + 2]
+    launch = source.index('if [[ "${ENABLE_WEBSERVER}"')
+    branch = source[launch : source.index("\nfi", launch) + 3]
     config_dir = tmp_path / "conf.d"
     config_dir.mkdir()
     for variant in ("python", "golang", "hybrid"):
         name = f"multirag.conf.{variant}"
+        if variant == "hybrid" and failure == "missing":
+            continue
         (config_dir / name).write_bytes((ROOT_DIR / "docker/nginx" / name).read_bytes())
-    # Use the real bash selection and copy logic, while keeping both paths
-    # and the nginx invocation local to the test.
+    (config_dir / "multirag.conf").write_text("stale site", encoding="utf-8")
     function = function.replace("/etc/nginx/conf.d", "${TEST_CONF_DIR}").replace("/usr/sbin/nginx", "record_nginx")
-    script = 'set -eu\nrecord_nginx() { printf "%s\\n" "$@" > args; }\n' + function + "\nstart_nginx\n"
-    subprocess.run(["bash", "-c", script], cwd=tmp_path, env=dict(os.environ, API_PROXY_SCHEME=scheme, TEST_CONF_DIR=str(config_dir)), check=True)
+    # Exercise the real startup guard even when the entrypoint's optional strict mode is off.
+    script = (
+        """
+record_nginx() {
+    printf '%s\\n' "$@" > args
+    test "$FAILURE" != "nginx"
+}
+if [[ "$FAILURE" == "copy" ]]; then cp() { return 1; }; fi
+"""
+        + function
+        + "\n"
+        + branch
+        + "\necho started > launched\n"
+    )
+    env = dict(os.environ, API_PROXY_SCHEME=scheme, TEST_CONF_DIR=str(config_dir), FAILURE=failure, ENABLE_WEBSERVER="1")
+    return subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize(("scheme", "site"), [("python", "python"), ("go", "golang"), ("hybrid", "hybrid")])
+def test_nginx_uses_shipped_config_and_selected_site(tmp_path: Path, scheme: str, site: str) -> None:
+    result = _run_nginx_entrypoint(tmp_path, scheme)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "launched").is_file()
+    config_dir = tmp_path / "conf.d"
     assert (config_dir / "multirag.conf").read_bytes() == (config_dir / f"multirag.conf.{site}").read_bytes()
     assert (tmp_path / "args").read_text().splitlines() == ["-c", "/etc/nginx/nginx.conf"]
     dockerfile = (ROOT_DIR / "Dockerfile").read_text(encoding="utf-8")
     assert "COPY docker/nginx/nginx.conf /etc/nginx/nginx.conf" in dockerfile
+
+
+@pytest.mark.parametrize("failure", ["missing", "copy", "nginx"])
+def test_nginx_startup_failure_aborts_before_other_services(tmp_path: Path, failure: str) -> None:
+    result = _run_nginx_entrypoint(tmp_path, "hybrid", failure)
+    assert result.returncode == 1
+    assert not (tmp_path / "launched").exists()
+    assert (tmp_path / "args").exists() == (failure == "nginx")
+    if failure != "nginx":
+        assert (tmp_path / "conf.d/multirag.conf").read_text(encoding="utf-8") == "stale site"
