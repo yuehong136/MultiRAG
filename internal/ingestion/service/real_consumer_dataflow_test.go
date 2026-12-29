@@ -34,6 +34,7 @@ import (
 	app "multirag/internal/service"
 	"multirag/internal/storage"
 	"multirag/internal/testsupport"
+	"multirag/internal/testsupport/modelhttp"
 	"multirag/internal/tokenizer"
 	"multirag/internal/utility"
 )
@@ -41,6 +42,9 @@ import (
 // TestIngestorJetStreamDocument uses exclusive, disposable SQL, JetStream,
 // MinIO and Elasticsearch services. The TEI HTTP endpoint is controlled.
 func TestIngestorJetStreamDocument(t *testing.T) {
+	// Compiler and embedding calls in this test must stay on its owned servers.
+	restoreHTTP := modelhttp.RouteFixtures()
+	defer restoreHTTP()
 	cfgFile, endpoint := os.Getenv("MULTIRAG_GO_INGESTOR_CONFIG"), os.Getenv("MULTIRAG_GO_INGESTOR_ES")
 	if cfgFile == "" || endpoint == "" {
 		t.Fatal("owned PostgreSQL, JetStream, MinIO and Elasticsearch fixtures required")
@@ -85,8 +89,8 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	if err := db.AutoMigrate(&entity.CompilationTemplateGroup{}, &entity.KnowledgeCompileDoc{}, &entity.KnowledgeCompileJob{}, &entity.File{}, &entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.Task{}, &entity.IngestionTask{}, &entity.IngestionTaskLog{}, &entity.File2Document{}, &entity.PipelineOperationLog{}, &entity.UserCanvas{}, &entity.TenantLLM{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
 	}
-	doc := serverconfig.DocEngineConfig{Type: serverconfig.EngineElasticsearch, ES: &serverconfig.ElasticsearchConfig{Hosts: endpoint}}
-	if err := engine.InitWithConfig(doc); err != nil {
+	engineConfig := serverconfig.DocEngineConfig{Type: serverconfig.EngineElasticsearch, ES: &serverconfig.ElasticsearchConfig{Hosts: endpoint}}
+	if err := engine.InitWithConfig(engineConfig); err != nil {
 		t.Fatal(err)
 	}
 	defer engine.Close()
