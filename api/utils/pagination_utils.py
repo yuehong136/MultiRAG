@@ -1,13 +1,59 @@
 """Public REST pagination bounds and unambiguous integer query values."""
 
 import re
+import sys
 from typing import Annotated, Any
 
-from fastapi import Request
+from fastapi import Query, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BeforeValidator
 
 REST_API_MAX_PAGE_SIZE = 100
+PageQuery = Annotated[int, Query(ge=1, description="Page number")]
+PageSizeQuery = Annotated[int, Query(ge=1, le=REST_API_MAX_PAGE_SIZE, description="Items per page")]
+
+
+class _PaginationError(ValueError):
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
+def validate_pagination(page: object, page_size: object) -> None:
+    """Bound the end of the requested page before constructing a storage query."""
+    if type(page) is not int or page < 1:
+        raise _PaginationError("page", "page must be a positive integer")
+    if type(page_size) is not int or not 1 <= page_size <= REST_API_MAX_PAGE_SIZE:
+        raise _PaginationError("page_size", f"page_size must be between 1 and {REST_API_MAX_PAGE_SIZE}")
+    if page > sys.maxsize // page_size:
+        raise _PaginationError("page", "pagination offset is too large")
+
+
+def _query_number(request: Request, name: str, default: int) -> int:
+    values = request.query_params.getlist(name)
+    if not values:
+        return default
+    if len(values) != 1:
+        raise _PaginationError(name, f"{name} must be provided once")
+    raw = values[0].strip()
+    if not re.fullmatch(r"[+-]?[0-9]+", raw):
+        raise _PaginationError(name, f"{name} must be an integer")
+    # Keep arbitrary-length decimal input out of int() and diagnostics.
+    digits = raw.lstrip("+-").lstrip("0") or "0"
+    if len(digits) > len(str(sys.maxsize)):
+        raise _PaginationError(name, f"{name} must be an integer")
+    return -int(digits) if raw.startswith("-") else int(digits)
+
+
+async def parse_pagination(request: Request) -> tuple[int, int]:
+    """Use as a route dependency with PageQuery and PageSizeQuery for OpenAPI."""
+    try:
+        page = _query_number(request, "page", 1)
+        page_size = _query_number(request, "page_size", 30)
+        validate_pagination(page, page_size)
+    except _PaginationError as exc:
+        raise RequestValidationError([{"type": "value_error", "loc": ("query", exc.field), "msg": str(exc)}]) from exc
+    return page, page_size
 
 
 def validate_rest_api_page_size(value: Any) -> int:

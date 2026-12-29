@@ -1,13 +1,16 @@
 """HTTP pagination rejects ambiguous/coerced inputs before service execution."""
 
+import sys
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from fastapi import Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from api.utils.pagination_utils import validate_rest_api_page_size
+from api.utils.pagination_utils import parse_pagination, validate_pagination, validate_rest_api_page_size
 from api.utils.validation_utils import ListDatasetReq
 from tests.support.resource_journal import ResourceJournal
 
@@ -115,3 +118,59 @@ def test_retrieval_body_page_size_is_strict(client: TestClient) -> None:
     for value in [0, 101, True, 1.0, "1", None, [], {}]:
         response = client.post("/api/v1/retrieval", json={"question": "q", "dataset_ids": ["kb"], "page_size": value})
         assert response.status_code == 422, (value, response.text)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("", (1, 30)),
+        ("page=2", (2, 30)),
+        ("page_size=1", (1, 1)),
+        ("page=%20%2B0001&page_size=100&keywords=extra", (1, 100)),
+        (f"page={sys.maxsize // 100}&page_size=100", (sys.maxsize // 100, 100)),
+        (f"page={sys.maxsize}&page_size=1", (sys.maxsize, 1)),
+    ],
+)
+async def test_public_pagination_window(query: str, expected: tuple[int, int]) -> None:
+    request = Request({"type": "http", "query_string": query.encode()})
+    assert await parse_pagination(request) == expected
+    assert request.scope["query_string"] == query.encode()
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "page=0",
+        "page_size=",
+        "page=-0",
+        "page_size=-1",
+        "page_size=101",
+        "page_size=1.0",
+        "page=1e2",
+        "page_size=1_0",
+        "page_size=%EF%BC%92",
+        "page=0x10",
+        "page=1&page=2",
+        "page_size=10&page_size=10",
+        "page_size=private-value",
+        "page=%20",
+        f"page={sys.maxsize // 100 + 1}&page_size=100",
+        "page=" + "9" * 5000,
+    ],
+)
+async def test_public_pagination_invalid(query: str) -> None:
+    request = Request({"type": "http", "query_string": query.encode()})
+    with pytest.raises(RequestValidationError) as failure:
+        await parse_pagination(request)
+    errors = failure.value.errors()
+    assert errors[0]["loc"] == ("query", query.split("=")[0])
+    assert "private-value" not in str(errors)
+    assert "input" not in errors[0]
+
+
+@pytest.mark.parametrize("value", [None, True, 1.0, "1", 0, -2])
+def test_public_pagination_json_does_not_coerce(value: Any) -> None:
+    with pytest.raises(ValueError):
+        validate_pagination(1, value)
+    with pytest.raises(ValueError):
+        validate_pagination(value, 1)
