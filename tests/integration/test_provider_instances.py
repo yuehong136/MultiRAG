@@ -3303,7 +3303,7 @@ def test_hunyuan_probes_use_the_selected_instance_without_inventory(http: tuple[
         assert len(calls) == 5
 
 
-@pytest.mark.parametrize(("provider", "name"), [("TokenHub", "gpt-4o-mini"), ("OrcaRouter", "orcarouter/auto"), ("XunFei Spark", "spark-x"), ("Tencent Hunyuan", "hy3")])
+@pytest.mark.parametrize(("provider", "name"), [("TokenHub", "gpt-4o-mini"), ("OrcaRouter", "orcarouter/auto"), ("XunFei Spark", "spark-x2.5-1.7b"), ("Tencent Hunyuan", "hy3")])
 def test_tool_provider_instances_keep_endpoint_and_model_identity(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, provider: str, name: str) -> None:
     from urllib.parse import quote
 
@@ -3343,10 +3343,20 @@ def test_tool_provider_instances_keep_endpoint_and_model_identity(http: tuple[An
         db.commit()
     endpoint = f"/api/v1/providers/{quote(provider)}/instances"
     with registered_provider(Provider, "chat-tool-identity") as base:
+        if provider == "XunFei Spark":
+            for invalid, code in (({"spark_api_password": "private"}, 422), (["private"], 422), ('{"spark_api_password":"private"}', 400), ('["private"]', 400)):
+                result = client.post(endpoint, json={"api_key": invalid, "base_url": f"{base}/rejected/v2", "instance_name": "rejected", "model_ids": [name]})
+                assert result.status_code == code and "private" not in result.text, result.text
+                assert client.get(endpoint + "/rejected/models").status_code == 404
+                assert not calls
         ids: list[str] = []
         for instance_name in ("primary", "secondary"):
             url = f"{base}/{instance_name}/v1"
-            credential = json.dumps({"spark_api_password": "fixture-model", "spark_api_secret": "not-for-chat"}) if provider == "XunFei Spark" else "fixture-model"
+            credential = (
+                json.dumps({"spark_app_id": "fixture", "spark_api_key": "not-for-chat", "spark_api_password": "fixture-model", "spark_api_secret": "not-for-chat"})
+                if provider == "XunFei Spark" and instance_name == "secondary"
+                else "fixture-model"
+            )
             payload = {"api_key": credential, "base_url": url, "instance_name": instance_name, "model_ids": [name]}
             created = client.post(endpoint, json=payload)
             assert created.status_code == 200 and "fixture-model" not in created.text and "not-for-chat" not in created.text, created.text

@@ -1,7 +1,7 @@
 {
   "name": "XunFei Spark",
   "url": {
-    "default": "https://spark-api-open.xf-yun.com"
+    "default": "https://maas-api.cn-huabei-1.xf-yun.com"
   },
   "url_suffix": {
     "chat": "v2/chat/completions"
@@ -9,8 +9,8 @@
   "class": "xunfei",
   "models": [
     {
-      "name": "spark-x",
-      "max_tokens": 134144,
+      "name": "spark-x2.5-1.7b",
+      "max_tokens": 128000,
       "model_types": [
         "chat"
       ],

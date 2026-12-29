@@ -3841,56 +3841,14 @@
         },
         {
             "name": "XunFei Spark",
-            "url": "https://spark-api-open.xf-yun.com/v1",
+            "url": "https://maas-api.cn-huabei-1.xf-yun.com/v2",
             "logo": "",
             "tags": "LLM,TTS",
             "status": "1",
             "llm": [
                 {
-                    "llm_name": "Spark-Max",
-                    "tags": "LLM,CHAT",
-                    "max_tokens": 8192,
-                    "mdl_type": "chat",
-                    "is_tools": false
-                },
-                {
-                    "llm_name": "Spark-Max-32K",
-                    "tags": "LLM,CHAT",
-                    "max_tokens": 32768,
-                    "mdl_type": "chat",
-                    "is_tools": false
-                },
-                {
-                    "llm_name": "Spark-Lite",
-                    "tags": "LLM,CHAT",
-                    "max_tokens": 8192,
-                    "mdl_type": "chat",
-                    "is_tools": false
-                },
-                {
-                    "llm_name": "Spark-Pro",
-                    "tags": "LLM,CHAT",
-                    "max_tokens": 8192,
-                    "mdl_type": "chat",
-                    "is_tools": false
-                },
-                {
-                    "llm_name": "Spark-Pro-128K",
-                    "tags": "LLM,CHAT",
-                    "max_tokens": 131072,
-                    "mdl_type": "chat",
-                    "is_tools": false
-                },
-                {
-                    "llm_name": "Spark-4.0-Ultra",
-                    "tags": "LLM,CHAT",
-                    "max_tokens": 131072,
-                    "mdl_type": "chat",
-                    "is_tools": false
-                },
-                {
-                    "llm_name": "spark-x",
-                    "max_tokens": 134144,
+                    "llm_name": "spark-x2.5-1.7b",
+                    "max_tokens": 128000,
                     "mdl_type": "chat",
                     "is_tools": true
                 }

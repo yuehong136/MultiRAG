@@ -69,7 +69,7 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 						want[i] += "@owner"
 					}
 				case "XunFei Spark":
-					want = []string{"spark-x"}
+					want = []string{sparkModel}
 				}
 				var calls atomic.Int32
 				server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
