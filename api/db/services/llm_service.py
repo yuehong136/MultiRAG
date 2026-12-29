@@ -24,7 +24,7 @@ from api.db.services.common_service import CommonService
 from api.db.services.image_usage_service import ImageUsageContext, prefetch_image_prices, record_image_usage
 from api.db.services.tenant_llm_service import LLM4Tenant, PreparedTenantLLM, TenantLLMService, start_langfuse_observation
 from common.asyncio_utils import finish_owned_work
-from common.token_utils import ChatStreamFailure, ChatTokens, agent_run_usage, num_tokens_from_string
+from common.token_utils import ChatStreamFailure, ChatTokens, agent_run_usage, num_tokens_from_string, truncate_embedding_input
 from core.llm.image_generation import ImageRefusedError, ImageResult, InputImage
 from core.llm.model_policies import without_tool_options
 
@@ -335,6 +335,7 @@ class LLMBundle(LLM4Tenant):
 
         try:
             safe_texts: list[str] = []
+            budget = max(1, self.max_length * 95 // 100)
             for index, text in enumerate(texts):
                 # Keep one embedding per input even when parsing produced a blank chunk.
                 if text is None or not text.strip():
@@ -346,12 +347,7 @@ class LLMBundle(LLM4Tenant):
                     )
                     safe_texts.append("None")
                     continue
-                token_size = num_tokens_from_string(text)
-                if token_size > self.max_length * 0.95:
-                    target_len = int(self.max_length * 0.95)
-                    safe_texts.append(text[:target_len])
-                else:
-                    safe_texts.append(text)
+                safe_texts.append(truncate_embedding_input(text, budget, model=self.llm_name, index=index))
 
             # 避免在外部模型调用期间持有 idle-in-transaction
             self._release_db_before_long_io()

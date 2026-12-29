@@ -1,4 +1,5 @@
 import base64
+import logging
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from threading import Lock
@@ -196,14 +197,31 @@ def truncate_for_embedding(text: str, max_tokens: int | None) -> str:
     """Reserve model overhead only if the supplied context is large enough."""
     limit = max_tokens if max_tokens is not None and max_tokens > 0 else 8192
     budget = limit - 10 if limit > 10 else limit
-    tokens = encoder.encode(text)
+    return truncate_embedding_input(text, budget)
+
+
+def truncate_embedding_input(text: str, budget: int, *, model: str = "", index: int = 0) -> str:
+    """Use an exact token budget and never return an incomplete code point."""
+    if budget < 1:
+        raise ValueError("Embedding token budget must be positive")
+    if len(text.encode("utf-8")) <= budget:
+        return text
+    tokens = encoder.encode_ordinary(text)
     if len(tokens) <= budget:
         return text
-    # A token boundary can split a UTF-8 character. Keep only a valid prefix.
-    prefix = encoder.decode_bytes(tokens[:budget]).decode("utf-8", errors="ignore")
-    if not prefix:
-        raise ValueError("Embedding limit cannot fit the first character")
-    return prefix
+    if model:
+        logging.debug("Embedding input truncated: model=%s input_index=%d original_tokens=%d target_tokens=%d", model, index, len(tokens), budget)
+    # Tokenization may change at the new end of a string. Recheck the decoded
+    # prefix, including when the last token ended halfway through a character.
+    end = budget
+    while end:
+        prefix = encoder.decode_bytes(tokens[:end]).decode("utf-8", errors="ignore")
+        if not prefix:
+            break
+        if len(encoder.encode_ordinary(prefix)) <= budget:
+            return prefix
+        end -= 1
+    raise ValueError("Embedding limit cannot fit the first character")
 
 
 def truncate(string: str, max_len: int) -> str:

@@ -172,7 +172,21 @@ func (m *SiliconFlowModel) ChatStreamlyWithSender(ctx context.Context, modelName
 func (m *SiliconFlowModel) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	apiConfig = apiConfig.withContext(ctx)
 
-	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, texts, apiConfig, embeddingConfig, embeddingHTTPOptions{usage: modelUsage})
+	limit := 0
+	if modelName != nil {
+		switch *modelName {
+		case "BAAI/bge-large-zh-v1.5", "BAAI/bge-large-en-v1.5":
+			limit = 256
+		case "BAAI/bge-m3", "Pro/BAAI/bge-m3":
+			limit = 4096
+		}
+	}
+	inputs, err := embeddingInputs(ctx, texts, limit, true)
+	if err != nil {
+		startUsage(modelUsage, "embedding")
+		return nil, err
+	}
+	return embedHTTPWithConfig(m.httpClient, m.BaseURL, m.URLSuffix.Embedding, modelName, inputs, apiConfig, embeddingConfig, embeddingHTTPOptions{usage: modelUsage})
 }
 
 func (m *SiliconFlowModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {

@@ -40,7 +40,7 @@ from api.utils.file_utils import get_home_cache_dir
 from common import model_http, settings
 from common.aimlapi_utils import model_client_options
 from common.exceptions import ModelException
-from common.token_utils import chat_tokens_from_response, cohere_meta_tokens, num_tokens_from_string, total_token_count_from_response, truncate
+from common.token_utils import chat_tokens_from_response, cohere_meta_tokens, num_tokens_from_string, total_token_count_from_response, truncate, truncate_embedding_input
 from common.url_utils import append_path_segment, ensure_api_version
 from common.volc_auth import decode_volc_key
 from core.llm import HUNYUAN_URLS, aimlapi_endpoint, greenpt_endpoint
@@ -1075,9 +1075,14 @@ class SILICONFLOWEmbed(Base):
         return vectors[0], tokens
 
     def _call(self, batch: list[str]) -> tuple[Any, int]:
-        cleaned = [" " if not text.strip() else text for text in batch]
+        limit = None
         if self.model_name in {"BAAI/bge-large-zh-v1.5", "BAAI/bge-large-en-v1.5"}:
-            cleaned = [truncate(text, 256) for text in cleaned]
+            limit = 256
+        elif self._FACTORY_NAME == "SILICONFLOW" and self.model_name in {"BAAI/bge-m3", "Pro/BAAI/bge-m3"}:
+            limit = 4096
+        cleaned = [" " if not text.strip() else text for text in batch]
+        if limit is not None:
+            cleaned = [truncate_embedding_input(text, limit, model=self.model_name, index=index) for index, text in enumerate(cleaned)]
         response = _post_embedding(self.base_url, headers=self.headers, json={"model": self.model_name, "input": cleaned, "encoding_format": "float"})
         return self._openai_http_embeddings(response, len(batch), check_code=self._FACTORY_NAME == "HuaweiCloud")
 
