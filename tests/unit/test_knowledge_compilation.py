@@ -46,6 +46,29 @@ def test_group_validation_and_partial_patch() -> None:
     assert "compilation_template_group_id" not in old
 
 
+@pytest.mark.parametrize("config", [{"rechunk": 1}, {"rechunk": None}, {"rechunk": "true"}, {"rechunk_rules": False}, {"rechunk_rules": []}, {"rechunk_rules": None}])
+def test_semantic_rechunk_config_types(config: Row) -> None:
+    with pytest.raises(ValidationError, match="rechunking"):
+        GroupCreate(name="Test", templates=[{"name": "Graph", "kind": "knowledge_graph", "config": config}])
+
+
+def test_semantic_rechunking_is_independent_of_tree_and_not_an_option_for_conversations() -> None:
+    templates = {item["kind"]: item["config"] for item in builtin_templates()}
+    enabled = {"rechunk": True, "rechunk_rules": "Keep headings together"}
+    for kind in ("tree", "wiki", "empty", "session_graph", "session_essence"):
+        with pytest.raises(ValidationError, match="rechunking"):
+            GroupCreate(name="Test", templates=[{"name": kind, "kind": kind, "config": {**templates.get(kind, {}), **enabled}}])
+    group = GroupCreate(
+        name="Test",
+        templates=[
+            {"name": "Tree", "kind": "tree", "config": {"raptor": {"rechunk": True}}},
+            *[{"name": k, "kind": k, "config": {**templates[k], **enabled}} for k in ("timeline", "knowledge_graph", "page_index", "mind_map")],
+        ],
+    )
+    assert "rechunk" not in group.templates[0].config
+    assert all(t.config["rechunk"] is True for t in group.templates[1:])
+
+
 async def test_isolated_workspace_does_not_write_source_rows() -> None:
     store = CompilationStore("tenant", "kb", [{"id": "c", "doc_id": "d"}], [])
     with store.activate():

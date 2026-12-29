@@ -77,6 +77,31 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             templates = (await client.get("/api/v1/compilation_templates/builtins")).json()["data"]
             assert {item["kind"] for item in templates} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "wiki", "session_graph", "session_essence"}
+            configs = {item["kind"]: item["config"] for item in templates}
+            assert {kind for kind, cfg in configs.items() if cfg.get("rechunk_rules")} == {"knowledge_graph", "timeline", "page_index", "mind_map", "session_graph", "session_essence"}
+            assert "heading hierarchy" in configs["page_index"]["rechunk_rules"]
+            assert not any(cfg.get("rechunk") for cfg in configs.values())
+            selected = [{"kind": k, "name": k, "config": {**configs[k], "rechunk": True}} for k in ("knowledge_graph", "timeline")]
+            created = (await client.post(groups, json={"name": "Semantic", "templates": selected})).json()["data"]
+            target = f"{groups}/{created['id']}"
+            first_enabled, second_enabled = created["templates"]
+            assert [row["config"] for row in created["templates"]] == [row["config"] for row in selected]
+            for invalid in ({"rechunk": "true"}, {"rechunk": 0}, {"rechunk_rules": []}, {"rechunk_rules": None}):
+                malformed = {**first_enabled, "config": {**first_enabled["config"], **invalid}}
+                assert (await client.put(target, json={"templates": [malformed]})).status_code == 422
+                assert (await client.post(groups, json={"name": "Invalid", "templates": [{**selected[0], "config": malformed["config"]}]})).status_code == 422
+                assert (await client.get(target)).json()["data"]["templates"] == created["templates"]
+            cleared = {**first_enabled, "config": {**first_enabled["config"], "rechunk": False, "rechunk_rules": ""}}
+            updated = [cleared, second_enabled]
+            assert (await client.put(target, json={"templates": updated})).json()["data"]["templates"] == updated
+            with Session(env["engine"]) as db:
+                assert db.get(CompilationTemplateGroup, created["id"]).templates == updated
+            current[0] = uuid4().hex
+            assert (await client.get(target)).json()["code"] != 0
+            assert (await client.put(target, json={"templates": [second_enabled]})).json()["code"] != 0
+            current[0] = tenant
+            assert (await client.get(target)).json()["data"]["templates"] == updated
+            assert (await client.delete(target)).json()["code"] == 0
             retired = {"name": "Blank", "kind": "empty", "config": {"kind": "empty"}}
             assert (await client.post(groups, json={"name": "Former", "templates": [retired]})).json()["code"] != 0
             legacy_group, legacy_child = uuid4().hex, uuid4().hex

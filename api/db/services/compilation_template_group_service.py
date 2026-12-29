@@ -44,6 +44,10 @@ class Template(BaseModel):
         kind = "knowledge_graph" if self.kind in {"session_graph", "session_essence"} else self.kind
         if cfg.get("kind", self.kind) != kind or len(str(cfg.get("global_rules", ""))) > 4096:
             raise ValueError("Invalid template kind or rules")
+        if not isinstance(cfg.get("rechunk", False), bool) or not isinstance(cfg.get("rechunk_rules", ""), str):
+            raise ValueError("Expected a semantic rechunking switch and text rules")
+        if cfg.get("rechunk") and self.kind in {"wiki", "tree", "empty", "session_graph", "session_essence"}:
+            raise ValueError("Semantic rechunking requires a document structure template")
         if kind == "wiki" and ("page_example" in cfg or not all(isinstance(cfg.get(key, ""), str) for key in ("instruction", "example"))):
             raise ValueError("Expected Wiki instruction and example strings")
         synthesis = cfg.get("synthesis", {})
