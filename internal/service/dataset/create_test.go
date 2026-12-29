@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestCreateDatasetRejectsDuplicateName(t *testing.T) {
+func TestCreateDatasetAllocatesTenantSuffix(t *testing.T) {
 	f := datasetScratch(t)
 	if err := f.DB.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}); err != nil {
 		t.Fatal(err)
@@ -31,9 +31,9 @@ func TestCreateDatasetRejectsDuplicateName(t *testing.T) {
 	}
 	first := create(" Sales ", "owner")
 	create("Sales", "team")
-	for _, name := range []string{"Sales", "sALES", " sales "} {
+	for i, name := range []string{"Sales", "sALES", " sales "} {
 		got, code, err := s.CreateDataset(t.Context(), &coresvc.CreateDatasetRequest{Name: name}, "owner")
-		if got != nil || code != common.CodeDataError || err == nil || err.Error() != "Dataset name '"+strings.TrimSpace(name)+"' already exists" {
+		if got == nil || code != common.CodeSuccess || err != nil || got["name"] != fmt.Sprintf("%s(%d)", strings.TrimSpace(name), i+1) {
 			t.Fatalf("duplicate %q: %v %v %v", name, got, code, err)
 		}
 	}
@@ -49,7 +49,7 @@ func TestCreateDatasetRejectsDuplicateName(t *testing.T) {
 	}
 	create("sales", "owner")
 	var total, active int
-	if err := f.Read.QueryRow("SELECT count(*), count(*) FILTER (WHERE status = '1') FROM t_ai_knowledgebases WHERE tenant_id = 'owner' AND lower(name) LIKE 'sales%'").Scan(&total, &active); err != nil || total != 2 || active != 1 {
+	if err := f.Read.QueryRow("SELECT count(*), count(*) FILTER (WHERE status = '1') FROM t_ai_knowledgebases WHERE tenant_id = 'owner' AND lower(name) LIKE 'sales%'").Scan(&total, &active); err != nil || total != 5 || active != 4 {
 		t.Fatal(total, active, err)
 	}
 }

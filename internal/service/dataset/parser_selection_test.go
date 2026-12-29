@@ -16,7 +16,7 @@ func TestParserSelectionPreservesLegacyDataset(t *testing.T) {
 	svc := NewDatasetService()
 	for _, req := range []coresvc.CreateDatasetRequest{
 		{ParserID: new("book")}, {PipelineID: new("")}, {ParseType: new(1)}, {ParseType: new(2)},
-		{ParseType: new(1), ParserID: new("tag")}, {Ext: map[string]any{"parser_id": "naive"}},
+		{ParseType: new(1), ParserID: new("tag")}, {ParserConfig: map[string]any{"ext": map[string]any{"parser_id": "naive"}}},
 		{ParseType: new(1), ParserID: new(" ")}, {ParseType: new(2), PipelineID: new(" ")},
 	} {
 		req.Name = "invalid selection"
