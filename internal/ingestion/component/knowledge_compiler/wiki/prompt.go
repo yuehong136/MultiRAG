@@ -185,7 +185,7 @@ Write in the same language as the source text. Do not translate content.
 
 # Page structure
 {template_example}
-
+{template_instruction}
 # Wikilinks
 - Use [[slug]] or [[slug|display text]] to cross-link.
 - Only link to slugs from the available-pages list.
@@ -309,14 +309,17 @@ func buildWikiMapPrompt(docID string, batch []common.Chunk, parserConfig any, la
 	return user, ids
 }
 
-func buildWikiRefineWriterSystem(example string) string {
+func buildWikiRefineWriterSystem(example, instruction string) string {
 	body := strings.TrimSpace(example)
 	if body == "" {
 		body = wikiRefineWriterExample
 	}
-	return renderWikiTemplate(wikiRefineWriterSystemTemplate, map[string]string{
-		"template_example": body,
-	})
+	extra := strings.TrimSpace(instruction)
+	if extra != "" {
+		extra = "\n# Additional instructions\n" + extra + "\n"
+	}
+	// Template examples may contain literal placeholders. Substitute once.
+	return strings.NewReplacer("{template_example}", body, "{template_instruction}", extra).Replace(wikiRefineWriterSystemTemplate)
 }
 
 const defaultEntitySchemaBody = `"name": "string — entity canonical name as it appears in text",
