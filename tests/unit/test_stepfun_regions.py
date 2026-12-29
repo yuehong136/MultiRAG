@@ -2,14 +2,23 @@
 
 import pytest
 
-from api.db.provider_catalog import provider_transport, provider_urls, regional_provider
+from api.db.provider_catalog import normalize_model_transport, provider_transport, provider_urls, regional_provider
 
 
 def test_stepfun_regions() -> None:
-    urls = {"default": "https://api.stepfun.ai/v1", "china": "https://api.stepfun.com/v1"}
+    urls = {"default": "https://api.stepfun.ai/v1", "china": "https://api.stepfun.com/v1", "plan": "https://api.stepfun.com/step_plan/v1"}
     assert provider_urls("StepFun") == urls
     for region, url in {"": urls["china"], **urls}.items():
         assert regional_provider("StepFun", region) == "StepFun"
+        draft = {"llm_factory": "StepFun", "api_key": "local", "region": region}
+        assert normalize_model_transport(draft) == {**draft, "api_base": url}
+        assert "api_base" not in draft
+        for other, target in urls.items():
+            if other == (region or "china"):
+                assert provider_transport("StepFun", "local", target + "/", region) == ("local", target + "/", region)
+            else:
+                with pytest.raises(ValueError, match="conflicts with region"):
+                    provider_transport("StepFun", "local", target, region)
         for stored in (True, False):
             for base in ("", "https://private.invalid/corp/v1"):
                 assert provider_transport("StepFun", "local", base, region, stored=stored) == ("local", base or url, region)
@@ -20,3 +29,13 @@ def test_stepfun_regions() -> None:
             provider_transport("StepFun", "local", base, region)
     with pytest.raises(ValueError):
         regional_provider("StepFun", "unknown")
+    for url in (
+        "https://api.stepfun.com/step_plan/v10",
+        "http://api.stepfun.com/step_plan/v1",
+        "https://api.stepfun.com:8443/step_plan/v1",
+        "https://API.STEPFUN.COM/v1",
+        "https://api.stepfun.com./v1",
+        "https://api.stepfun.com/step_plan/v1?key=bad",
+    ):
+        with pytest.raises(ValueError, match="conflicts with region"):
+            provider_transport("StepFun", "local", url, "plan")

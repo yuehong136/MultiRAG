@@ -246,3 +246,34 @@ func TestProviderKeyHistoryAndErrors(t *testing.T) {
 	}
 	j.Event("history-readback", map[string]any{"path": path, "existing_entry_preserved": true, "secret_absent": true})
 }
+
+func TestStepFunRegionCommands(t *testing.T) {
+	for _, region := range []string{"china", "default", "plan"} {
+		t.Run(region, func(t *testing.T) {
+			credential := "owned-" + region
+			server := providerKeyServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/providers/StepFun/connection" || r.URL.RawQuery != "connection_only=true" || r.Header.Get("Authorization") != "Bearer jwt-fixture" {
+					t.Error("unexpected provider connection request")
+				}
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, map[string]any{"region": region, "api_key": credential}) {
+					t.Error("StepFun must use the selected catalog target")
+				}
+				fmt.Fprintf(w, `{"code":0,"message":%q}`, credential)
+			}))
+			u, _ := url.Parse(server.URL)
+			client := NewMultiRAGClient("user")
+			client.HTTPClient.Host = u.Hostname()
+			client.HTTPClient.Port, _ = strconv.Atoi(u.Port())
+			client.HTTPClient.LoginToken = "jwt-fixture"
+			cmd, err := NewParser(fmt.Sprintf("CHECK PROVIDER 'StepFun' REGION '%s' KEY '%s';", region, credential)).Parse(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := client.ExecuteUserCommand(cmd)
+			if err != nil || result == nil || strings.Contains(fmt.Sprint(result), credential) {
+				t.Fatal("StepFun CLI probe failed or disclosed a credential")
+			}
+		})
+	}
+}

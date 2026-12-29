@@ -200,17 +200,22 @@ func TestStepFunRegionalCatalogAndKeyBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	provider := manager.FindProvider("StepFun")
-	if provider == nil || !reflect.DeepEqual(provider.URL, map[string]string{"default": "https://api.stepfun.ai/v1", "china": "https://api.stepfun.com/v1"}) {
+	if provider == nil || !reflect.DeepEqual(provider.URL, map[string]string{"default": "https://api.stepfun.ai/v1", "china": "https://api.stepfun.com/v1", "plan": "https://api.stepfun.com/step_plan/v1"}) {
 		t.Fatal("missing StepFun regional endpoints")
 	}
 	for region, url := range provider.URL {
+		for other, endpoint := range provider.URL {
+			if validRegionalEndpoint(provider, &providerInstanceExtra{Region: region, BaseURL: endpoint + "/"}) != (region == other) {
+				t.Fatal("incorrect regional override", region, other)
+			}
+		}
 		for _, base := range []string{"", url, "https://private.invalid/v1"} {
 			e := providerInstanceExtra{Region: region, BaseURL: base}
 			want := base
 			if want == "" {
 				want = url
 			}
-			if got, err := e.endpoint(provider); err != nil || got != want {
+			if got, err := e.endpoint(provider); err != nil || got != want || !validRegionalEndpoint(provider, &e) {
 				t.Fatal("StepFun endpoint resolution", region, got, err)
 			}
 		}
@@ -219,8 +224,13 @@ func TestStepFunRegionalCatalogAndKeyBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, base := range []string{"https://api.stepfun.com/step_plan/v10", "http://api.stepfun.com/step_plan/v1", "https://api.stepfun.com:8443/step_plan/v1", "https://API.STEPFUN.COM/v1", "https://api.stepfun.com./v1", "https://api.stepfun.com/step_plan/v1?key=bad"} {
+		if validRegionalEndpoint(provider, &providerInstanceExtra{Region: "plan", BaseURL: base}) {
+			t.Fatal("invalid Step Plan endpoint accepted", base)
+		}
+	}
 	original := entity.TenantModelInstance{Status: "active", APIKey: "first", Extra: extra}
-	for _, edit := range []InstanceChange{{Region: new("china")}, {BaseURL: new("https://private.invalid/v1")}} {
+	for _, edit := range []InstanceChange{{Region: new("china")}, {Region: new("plan")}, {BaseURL: new("https://private.invalid/v1")}} {
 		row := original
 		if err := edit.apply(&row, "StepFun", false); err == nil {
 			t.Fatal("reused previous credential")
