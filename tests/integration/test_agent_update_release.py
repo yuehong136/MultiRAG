@@ -55,6 +55,10 @@ def test_agent_title_unique_per_owner_and_category(release_api: dict[str, Any]) 
     assert any("already exists" in claim["retmsg"] for claim in claims if claim["retcode"] != 0)
     agent_id = successes[0]["data"]["id"]
     assert read_state(env, agent_id)["title"] in {"Résumé", "résumé"}
+    saved_time = update(env, agent_id, {"permission": " TEAM "})
+    assert update(env, agent_id, {"permission": "Team"}) == saved_time
+    with Session(env["engine"]) as reader:
+        assert reader.get(UserCanvas, agent_id).permission == "team"
     update(env, agent_id, {"title": "  RÉSUMÉ  "})
     assert read_state(env, agent_id)["title"] == "RÉSUMÉ"
     pipeline = create("résumé", "dataflow_canvas")
@@ -62,9 +66,12 @@ def test_agent_title_unique_per_owner_and_category(release_api: dict[str, Any]) 
     other = create("Other")["data"]["id"]
     for target, patch in [(other, {"title": "  résumé "}), (agent_id, {"canvas_category": "dataflow_canvas"})]:
         before = read_state(env, target)
-        response = env["client"].put(f"{url}/{target}", json={**patch, "release": True, "dsl": message_dsl("rejected")}, timeout=30)
+        response = env["client"].put(f"{url}/{target}", json={**patch, "permission": "me", "release": True, "dsl": message_dsl("rejected")}, timeout=30)
         assert response.status_code == 200 and response.json()["retcode"] != 0 and "already exists" in response.json()["retmsg"]
         assert read_state(env, target) == before
+        if target == agent_id:
+            with Session(env["engine"]) as reader:
+                assert reader.get(UserCanvas, target).permission == "team"
     update(env, other, {"title": " Moved ", "canvas_category": "dataflow_canvas"})
     with Session(env["engine"]) as db:
         assert db.execute(sa.select(UserCanvas.title, UserCanvas.canvas_category).where(UserCanvas.id == other)).one() == ("Moved", "dataflow_canvas")

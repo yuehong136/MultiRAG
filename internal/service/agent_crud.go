@@ -71,8 +71,12 @@ func validateAgentSave(req *SaveAgentRequest, create bool) (entity.JSONMap, erro
 	if req.CanvasType != nil && utf8.RuneCountInString(*req.CanvasType) > 32 {
 		return nil, fmt.Errorf("canvas_type is too long")
 	}
-	if req.Permission != nil && *req.Permission != "me" && *req.Permission != "team" {
-		return nil, fmt.Errorf("permission must be me or team")
+	if req.Permission != nil {
+		permission := strings.ToLower(strings.TrimSpace(*req.Permission))
+		if permission != "me" && permission != "team" {
+			return nil, fmt.Errorf("permission must be me or team")
+		}
+		req.Permission = &permission
 	}
 	if req.DSL != nil {
 		value, err := decodeAgentDSL(req.DSL)

@@ -15,14 +15,14 @@ import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from functools import partial
-from typing import Any
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 import jwt
 from anyio import CancelScope
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, Field, field_validator
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -120,13 +120,22 @@ class UpdateAgentTagsRequest(BaseModel):
     tags: str | list[str] = Field(..., description="Comma-separated tags or a list of tag strings; empty clears tags")
 
 
+def _normalize_canvas_permission(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Canvas permission must be me or team.")
+    return value.strip().lower()
+
+
+CanvasPermission = Annotated[Literal["me", "team"], BeforeValidator(_normalize_canvas_permission)]
+
+
 class SaveCanvasRequest(BaseModel):
     id: str | None = Field(None, description="Canvas ID，更新时必填")
     dsl: str | dict = Field(..., description="Canvas DSL配置")
     title: str = Field(..., description="Canvas标题")
     description: str | None = Field(None, description="描述")
     avatar: str | None = Field(None, description="头像URL")
-    permission: str | None = Field(None, description="权限设置")
+    permission: CanvasPermission = Field("me", description="权限设置")
     canvas_type: str | None = Field("", max_length=32, description="Canvas label; independent of execution category")
     canvas_category: str | None = Field(None, description="Canvas类别")
     release: bool | str = Field(default="", description="是否发布")
@@ -137,7 +146,7 @@ class UpdateAgentRequest(BaseModel):
     title: str | None = None
     description: str | None = None
     avatar: str | None = None
-    permission: str | None = None
+    permission: CanvasPermission = Field("me", description="省略时保留画布当前权限")
     canvas_type: str | None = Field(None, max_length=32, description="Canvas label; empty clears, omitted preserves")
     canvas_category: str | None = None
     release: bool | None = None
@@ -486,12 +495,14 @@ def update_agent(
         current = db.scalar(select(UserCanvas).where(UserCanvas.id == agent_id, UserCanvas.user_id == user.id).with_for_update())
         if current is None:
             return get_json_result(data=False, retmsg="Only owner of canvas authorized for this operation.", retcode=RetCode.OPERATING_ERROR)
+        if "permission" in updates and updates["permission"] == current.permission.strip().lower():
+            updates.pop("permission")
         if not updates:
             return get_json_result(data={"update_time": current.update_time})
 
         title = updates.get("title", current.title) or ""
         category = updates.get("canvas_category", current.canvas_category)
-        if ("title" in updates or "canvas_category" in updates) and _agent_title_exists(db, user.id, category, title, exclude_id=agent_id):
+        if ("title" in updates or "canvas_category" in updates) and _agent_title_exists(db, current.user_id, category, title, exclude_id=agent_id):
             return get_data_error_result(retmsg=f"{title} already exists.")
         if save_snapshot:
             updates.setdefault("release", False)

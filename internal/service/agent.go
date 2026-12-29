@@ -827,7 +827,7 @@ func (s *AgentService) UpdateAgent(ctx context.Context, actorID, canvasID string
 				title = req.Title
 			}
 			var duplicates int64
-			if err := tx.Model(&entity.UserCanvas{}).Where("id <> ? AND user_id = ? AND title = ? AND canvas_category = ?", row.ID, actorID, strings.TrimSpace(*title), category).Count(&duplicates).Error; err != nil {
+			if err := tx.Model(&entity.UserCanvas{}).Where("id <> ? AND user_id = ? AND title = ? AND canvas_category = ?", row.ID, row.UserID, strings.TrimSpace(*title), category).Count(&duplicates).Error; err != nil {
 				return err
 			}
 			if duplicates > 0 {
@@ -840,7 +840,7 @@ func (s *AgentService) UpdateAgent(ctx context.Context, actorID, canvasID string
 		if req.CanvasType != nil {
 			updates["canvas_type"] = *req.CanvasType
 		}
-		if req.Permission != nil {
+		if req.Permission != nil && *req.Permission != strings.ToLower(strings.TrimSpace(row.Permission)) {
 			updates["permission"] = *req.Permission
 		}
 		snapshot := draft
