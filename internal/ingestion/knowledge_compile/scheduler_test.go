@@ -1,6 +1,7 @@
 package knowledgecompile
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -98,13 +99,92 @@ func TestCompilationSnapshotTransaction(t *testing.T) {
 	}
 }
 
+func pendingJobs(s scheduler) ([]scope, error) {
+	var keys []scope
+	err := ready(s.db).Select("tenant_id,dataset_id").Order("retry_at, tenant_id, dataset_id").Scan(&keys).Error
+	return keys, err
+}
+
+func TestCompilationClaimSkipLockedScratch(t *testing.T) {
+	f := scratch.New(t)
+	db := f.DB
+	if err := db.AutoMigrate(&entity.KnowledgeCompileDoc{}, &entity.KnowledgeCompileJob{}); err != nil {
+		t.Fatal(err)
+	}
+	a, b := scope{"tenant", "a"}, scope{"tenant", "b"}
+	for _, k := range []scope{a, b} {
+		stageRows(t, db, k, "doc", "job", sample(k, "doc", "text", "t"))
+	}
+	tx := db.Begin()
+	defer tx.Rollback()
+	if err := tx.Exec("SELECT tenant_id FROM knowledge_compile_jobs WHERE tenant_id=? AND dataset_id=? FOR UPDATE", a.TenantID, a.DatasetID).Error; err != nil {
+		t.Fatal(err)
+	}
+	s := scheduler{db: db, ttl: time.Minute}
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	if c, err := s.acquire(ctx, a); err != nil || c != nil {
+		t.Fatal("took a locked job or another dataset", err)
+	}
+	c, err := s.acquire(ctx, scope{})
+	if err != nil || c == nil || c.scope != b {
+		t.Fatal(c, err)
+	}
+	var token string
+	if err := f.Read.QueryRow("SELECT claim_token FROM knowledge_compile_jobs WHERE tenant_id=$1 AND dataset_id=$2", b.TenantID, b.DatasetID).Scan(&token); err != nil || token != c.token {
+		t.Fatal("uncommitted claim", err)
+	}
+	if err := tx.Rollback().Error; err != nil {
+		t.Fatal(err)
+	}
+	var winners atomic.Int32
+	var group sync.WaitGroup
+	for range 4 {
+		group.Go(func() {
+			claim, err := s.acquire(ctx, scope{})
+			if err != nil {
+				t.Error(err)
+			}
+			if claim != nil {
+				if claim.scope != a {
+					t.Error("overlapping claim")
+				}
+				winners.Add(1)
+			}
+		})
+	}
+	group.Wait()
+	if winners.Load() != 1 {
+		t.Fatal(winners.Load())
+	}
+	if err := s.renew(ctx, *c); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.bind(db.Model(&entity.KnowledgeCompileJob{})).Update("claim_until", time.Now().Add(-time.Second).UnixMilli()).Error; err != nil {
+		t.Fatal(err)
+	}
+	next, err := s.acquire(ctx, b)
+	if err != nil || next == nil || next.token == token {
+		t.Fatal("lease takeover", err)
+	}
+	if !errors.Is(s.renew(ctx, *c), errClaimLost) {
+		t.Fatal("renewed a stale claim")
+	}
+	if err := s.release(ctx, *c); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.renew(ctx, *next); err != nil {
+		t.Fatal("stale owner released newer claim", err)
+	}
+}
+
 func TestCompilationLeaseExpiryAndRevision(t *testing.T) {
 	db := compileDB(t)
 	k := scope{"t", "kb"}
 	ctx := t.Context()
 	stageRows(t, db, k, "d", "first", sample(k, "d", "paper", "a"))
 	s := scheduler{db: db, ttl: time.Minute}
-	if keys, err := s.pending(ctx); err != nil || len(keys) != 1 || keys[0] != k {
+	if keys, err := pendingJobs(s); err != nil || len(keys) != 1 || keys[0] != k {
 		t.Fatal(keys, err)
 	}
 	var claimed atomic.Int32
@@ -130,7 +210,7 @@ func TestCompilationLeaseExpiryAndRevision(t *testing.T) {
 	if err := s.renew(ctx, *c); err != nil {
 		t.Fatal(err)
 	}
-	if keys, err := s.pending(ctx); err != nil || len(keys) > 0 {
+	if keys, err := pendingJobs(s); err != nil || len(keys) > 0 {
 		t.Fatal("renewed lease ready", keys, err)
 	}
 	if err := k.bind(db).Model(&entity.KnowledgeCompileJob{}).Update("claim_until", 1).Error; err != nil {
@@ -163,7 +243,7 @@ func TestCompilationLeaseExpiryAndRevision(t *testing.T) {
 	if err := s.release(ctx, *c3); err != nil {
 		t.Fatal(err)
 	}
-	if keys, err := s.pending(ctx); err != nil || len(keys) != 0 {
+	if keys, err := pendingJobs(s); err != nil || len(keys) != 0 {
 		t.Fatal("retry without backoff", keys, err)
 	}
 }
