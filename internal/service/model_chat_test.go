@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -20,6 +21,8 @@ func TestChatStreamWithContext(t *testing.T) {
 		want               int
 	}{
 		{name: "terminal is control only", want: 3},
+		{name: "wrapped cancellation", transport: fmt.Errorf("model: %w", context.Canceled), wantErr: context.Canceled, want: 3},
+		{name: "wrapped deadline", transport: fmt.Errorf("model: %w", context.DeadlineExceeded), wantErr: context.DeadlineExceeded, want: 3},
 		{name: "transport", transport: interrupted, wantErr: interrupted, want: 3},
 		{name: "sender", failSend: true, wantErr: interrupted, want: 1},
 		{name: "cancel", cancel: true, wantErr: context.Canceled, want: 1},
