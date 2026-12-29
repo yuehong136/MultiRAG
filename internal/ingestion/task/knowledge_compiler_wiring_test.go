@@ -118,9 +118,12 @@ func TestCompilerTemplateSemanticRechunkUsesSavedKind(t *testing.T) {
 	for _, kind := range []string{"knowledge_graph", "mind_map", "page_index", "timeline", "hypergraph", "list", "set"} {
 		run(kind, `{"rechunk":true,"rechunk_rules":""}`, true)
 	}
-	for _, kind := range []string{"session_graph", "session_essence", "empty", "tree", "wiki", "dataset_nav"} {
+	for _, kind := range []string{"session_graph", "session_essence", "empty", "tree", "wiki"} {
 		run(kind, `{"rechunk":true}`, false)
 		run(kind, `{"rechunk":false}`, kind != "wiki")
+	}
+	for _, kind := range []string{"datasetnav", "dataset_nav"} {
+		run(kind, `{}`, false)
 	}
 	run("session_graph", `{"kind":"knowledge_graph","rechunk":true}`, false)
 	run("tree", `{"raptor":{"rechunk":true}}`, true)

@@ -5,6 +5,8 @@ import (
 	"slices"
 	"sort"
 	"sync"
+
+	"gonum.org/v1/gonum/mat"
 )
 
 // Hit is one TopK match returned by MemStore.
@@ -19,11 +21,13 @@ type Hit struct {
 // KNN over the current run's products). Vectors are kept alongside precomputed
 // L2 norms so TopK is a single matVec pass.
 type MemStore struct {
-	mu      sync.RWMutex
-	items   []Product
-	vectors [][]float32
-	norms   []float64
-	byID    map[string]int
+	mu       sync.RWMutex
+	items    []Product
+	cols     int
+	matData  []float64
+	matDense *mat.Dense
+	norms    []float64
+	byID     map[string]int
 }
 
 // NewMemStore constructs an empty MemStore.
@@ -67,21 +71,7 @@ func (m *MemStore) Add(p Product) {
 // applied under a write lock using the previously resolved index.
 func (m *MemStore) DedupeAdd(row Product, threshold float64, cb DedupCallback) (KeepAction, error) {
 	m.mu.RLock()
-	qn := l2Norm(row.Vector)
-
-	bestIdx, bestScore := -1, 0.0
-	for i, v := range m.vectors {
-		vn := m.norms[i]
-		if qn == 0 || vn == 0 || len(v) != len(row.Vector) {
-			continue
-		}
-		score := dotProduct(row.Vector, v) / (qn * vn)
-		if !math.IsNaN(score) && (threshold <= 0 || score >= threshold) {
-			if bestIdx == -1 || score > bestScore {
-				bestIdx, bestScore = i, score
-			}
-		}
-	}
+	bestIdx, bestScore := m.bestMatchLocked(row.Vector, threshold)
 	var best Product
 	if bestIdx >= 0 && bestIdx < len(m.items) {
 		best = copyProduct(m.items[bestIdx])
@@ -118,7 +108,7 @@ func (m *MemStore) DedupeAdd(row Product, threshold float64, cb DedupCallback) (
 		replacement = copyProduct(replacement)
 		replacement.ID = m.items[resolvedIdx].ID
 		m.items[resolvedIdx] = replacement
-		m.vectors[resolvedIdx] = replacement.Vector
+		m.replaceMatLocked(resolvedIdx, replacement.Vector)
 		m.norms[resolvedIdx] = l2Norm(replacement.Vector)
 		return KeepMerge, nil
 	default:
@@ -160,12 +150,12 @@ func (m *MemStore) addLocked(p Product) {
 	p = copyProduct(p)
 	if idx, ok := m.byID[p.ID]; ok {
 		m.items[idx] = p
-		m.vectors[idx] = p.Vector
+		m.replaceMatLocked(idx, p.Vector)
 		m.norms[idx] = l2Norm(p.Vector)
 		return
 	}
 	m.items = append(m.items, p)
-	m.vectors = append(m.vectors, p.Vector)
+	m.appendMatLocked(p.Vector)
 	m.norms = append(m.norms, l2Norm(p.Vector))
 	if p.ID != "" {
 		m.byID[p.ID] = len(m.items) - 1
@@ -187,8 +177,8 @@ func (m *MemStore) Delete(id string) {
 	if !ok {
 		return
 	}
-	m.items = append(m.items[:idx], m.items[idx+1:]...)
-	m.vectors = append(m.vectors[:idx], m.vectors[idx+1:]...)
+	m.items = slices.Delete(m.items, idx, idx+1)
+	m.removeMatLocked(idx)
 	m.norms = append(m.norms[:idx], m.norms[idx+1:]...)
 	delete(m.byID, id)
 	m.reindexLocked()
@@ -225,12 +215,12 @@ func (m *MemStore) TopK(vec []float32, k int, threshold float64) []Hit {
 		score float64
 	}
 	var cands []cand
-	for i, v := range m.vectors {
+	for i, dot := range m.matDotLocked(vec) {
 		vn := m.norms[i]
-		if qn == 0 || vn == 0 || len(v) != len(vec) {
+		if vn == 0 || len(m.items[i].Vector) != len(vec) {
 			continue
 		}
-		score := dotProduct(vec, v) / (qn * vn)
+		score := dot / (qn * vn)
 		if !math.IsNaN(score) && (threshold <= 0 || score >= threshold) {
 			cands = append(cands, cand{i, score})
 		}
@@ -303,16 +293,82 @@ func (m *MemStore) MergeSourceChunkIDs(id string, chunkIDs []string) {
 	m.items[idx] = p
 }
 
-func dotProduct(a, b []float32) float64 {
-	n := len(a)
-	if len(b) < n {
-		n = len(b)
+// bestMatchLocked and TopK both exclude incompatible dimensions. A zero
+// threshold still permits negative scores and ties keep insertion order.
+func (m *MemStore) bestMatchLocked(q []float32, threshold float64) (int, float64) {
+	qn := l2Norm(q)
+	if qn == 0 {
+		return -1, 0
 	}
-	var s float64
-	for i := 0; i < n; i++ {
-		s += float64(a[i]) * float64(b[i])
+	best, score := -1, 0.0
+	for i, dot := range m.matDotLocked(q) {
+		if m.norms[i] == 0 || len(m.items[i].Vector) != len(q) {
+			continue
+		}
+		current := dot / (qn * m.norms[i])
+		if !math.IsNaN(current) && (threshold <= 0 || current >= threshold) && (best < 0 || current > score) {
+			best, score = i, current
+		}
 	}
-	return s
+	return best, score
+}
+
+// matDotLocked uses a single GEMV over all rows. The result belongs to the
+// caller, so concurrent readers never share mutable query or result buffers.
+func (m *MemStore) matDotLocked(q []float32) []float64 {
+	if m.matDense == nil || len(q) == 0 || len(q) > m.cols {
+		return nil
+	}
+	var result mat.VecDense
+	result.MulVec(m.matDense, mat.NewVecDense(m.cols, float32ToF64(q, m.cols)))
+	return result.RawVector().Data
+}
+
+// Allocate a rectangular view even when the first product lacks a vector.
+// Keep the actual lengths in items so padding never makes two models match.
+func (m *MemStore) appendMatLocked(v []float32) {
+	m.matData = append(m.matData, make([]float64, m.cols)...)
+	m.replaceMatLocked(len(m.items)-1, v)
+	if m.cols > 0 {
+		m.matDense = mat.NewDense(len(m.items), m.cols, m.matData)
+	}
+}
+
+func (m *MemStore) replaceMatLocked(idx int, v []float32) {
+	if len(v) > m.cols {
+		m.cols = len(v)
+		m.matData = make([]float64, 0, m.cols*len(m.items))
+		for _, item := range m.items {
+			m.matData = append(m.matData, float32ToF64(item.Vector, m.cols)...)
+		}
+		m.matDense = mat.NewDense(len(m.items), m.cols, m.matData)
+		return
+	}
+	base := idx * m.cols
+	row := m.matData[base : base+m.cols]
+	clear(row)
+	for j, x := range v {
+		row[j] = float64(x)
+	}
+}
+
+func (m *MemStore) removeMatLocked(idx int) {
+	m.matData = slices.Delete(m.matData, idx*m.cols, (idx+1)*m.cols)
+	if len(m.matData) == 0 {
+		m.matData = nil
+		m.matDense = nil
+		m.cols = 0
+		return
+	}
+	m.matDense = mat.NewDense(len(m.items), m.cols, m.matData)
+}
+
+func float32ToF64(v []float32, cols int) []float64 {
+	out := make([]float64, cols)
+	for i, val := range v {
+		out[i] = float64(val)
+	}
+	return out
 }
 
 func l2Norm(v []float32) float64 {

@@ -122,8 +122,8 @@ func (r *retryInvoker) Invoke(ctx context.Context, db *gorm.DB, req ChatInvokeRe
 		return nil, fmt.Errorf("component: retryInvoker: nil inner")
 	}
 	var started atomic.Bool
-	if emit := req.emit; emit != nil {
-		req.emit = func(content, reasoning string) error {
+	if emit := req.Emit; emit != nil {
+		req.Emit = func(content, reasoning string) error {
 			started.Store(true)
 			return emit(content, reasoning)
 		}

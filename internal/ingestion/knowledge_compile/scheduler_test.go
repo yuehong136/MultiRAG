@@ -168,6 +168,55 @@ func TestCompilationLeaseExpiryAndRevision(t *testing.T) {
 	}
 }
 
+func TestCompilationRefreshDocument(t *testing.T) {
+	db := compileDB(t)
+	for _, tx := range []*gorm.DB{nil, db} {
+		if _, err := RefreshDocument(tx, "t", "kb", "d"); err == nil {
+			t.Fatal("nontransactional refresh accepted")
+		}
+	}
+	k := scope{"t", "kb"}
+	stageRows(t, db, k, "d", "first", sample(k, "d", "paper", "a"))
+	refresh := func(tenant, doc string, abort error) *Event {
+		t.Helper()
+		var event *Event
+		err := db.Transaction(func(tx *gorm.DB) error {
+			var err error
+			event, err = RefreshDocument(tx, tenant, "kb", doc)
+			if err != nil {
+				return err
+			}
+			return abort
+		})
+		if !errors.Is(err, abort) {
+			t.Fatal(err)
+		}
+		return event
+	}
+	if refresh("other", "d", nil) != nil || refresh("t", "ordinary", nil) != nil {
+		t.Fatal("a foreign or uncompiled document advanced the version")
+	}
+	var original entity.KnowledgeCompileDoc
+	if err := k.bind(db).Take(&original).Error; err != nil {
+		t.Fatal(err)
+	}
+	refresh("t", "d", errors.New("abort state change"))
+	for _, seq := range []int64{2, 3} {
+		event := refresh("t", "d", nil)
+		if event == nil || event.EventType != EventCompleted || event.Seq != seq || event.DocID != "d" {
+			t.Fatal("wrong revision", event)
+		}
+		var row entity.KnowledgeCompileDoc
+		if err := k.bind(db).Take(&row).Error; err != nil || row.Products != original.Products || row.Attempt != original.Attempt || row.Revision != seq {
+			t.Fatal("lost source on status change", err, row)
+		}
+	}
+	stageRows(t, db, k, "d", "")
+	if refresh("t", "d", nil) != nil {
+		t.Fatal("revived deleted document")
+	}
+}
+
 func TestCompilationLegacySchema(t *testing.T) {
 	db := testutil.SetupTestDB(t, &entity.Document{})
 	pool, err := db.DB()
@@ -177,6 +226,15 @@ func TestCompilationLegacySchema(t *testing.T) {
 	defer pool.Close()
 	if stageRows(t, db, scope{"t", "kb"}, "d", "") != nil {
 		t.Fatal("ordinary document queued")
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		event, err := RefreshDocument(tx, "t", "kb", "d")
+		if event != nil {
+			t.Fatal("queued a legacy document", event)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if err := db.AutoMigrate(&entity.KnowledgeCompileDoc{}); err != nil {
 		t.Fatal(err)
@@ -209,6 +267,16 @@ func TestCompilationSnapshotScratch(t *testing.T) {
 	var pending, published string
 	if err := f.Read.QueryRow("SELECT pending,published FROM knowledge_compile_jobs WHERE tenant_id='t' AND dataset_id='kb'").Scan(&pending, &published); err != nil || pending != "[]" || published != "[]" {
 		t.Fatal("explicit manifests", pending, published, err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		_, err := RefreshDocument(tx, "t", "kb", "d")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var revision int64
+	if err := f.Read.QueryRow("SELECT d.revision FROM knowledge_compile_docs d JOIN knowledge_compile_jobs j USING(tenant_id,dataset_id) WHERE d.doc_id='d' AND j.revision=d.revision AND d.attempt='first'").Scan(&revision); err != nil || revision != 2 {
+		t.Fatal("committed document revision", revision, err)
 	}
 	// A committed snapshot above the former per-run ceiling must be read whole.
 	exec("UPDATE knowledge_compile_docs SET products=(SELECT json_agg((products->0)::jsonb || jsonb_build_object('id','p'||i) ORDER BY i) FROM generate_series(1,50001) AS i)")

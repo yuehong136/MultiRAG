@@ -114,7 +114,7 @@ func (mockChat) Chat(_ context.Context, req common.ChatRequest) (*common.ChatRes
 }
 
 // proseChat returns generic, non-empty prose for the non-structure variants
-// (wiki/tree/mindmap/datasetnav), which all just need a summary/outline text.
+// (wiki/tree/mindmap), which all just need a summary/outline text.
 type proseChat struct{}
 
 func (proseChat) Chat(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
@@ -409,17 +409,17 @@ func TestKnowledgeCompiler_Mindmap_EndToEnd(t *testing.T) {
 	}
 }
 
-func TestKnowledgeCompiler_Datasetnav_EndToEnd(t *testing.T) {
+func TestKnowledgeCompilerRejectsRetiredNavigationTemplate(t *testing.T) {
 	installProseDeps(t)
-	chunks := runVariant(t, "datasetnav", nil)
-	foundRoot := false
-	for _, c := range chunks {
-		if kind, _ := c["kc_kind"].(string); kind == "root" {
-			foundRoot = true
+	for _, kind := range []string{"datasetnav", "dataset_nav"} {
+		c, err := newFixtureCompiler(t, map[string]any{"compilation_template_id": kind})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if !foundRoot {
-		t.Fatalf("datasetnav: no 'root' chunk; got %d chunks", len(chunks))
+		out, err := c.Invoke(t.Context(), nil, map[string]any{"chunks": []any{map[string]any{"id": "c", "text": "summary"}}})
+		if !errors.Is(err, common.ErrUnknownVariant) || out != nil {
+			t.Fatalf("%s accepted: %v %v", kind, out, err)
+		}
 	}
 }
 
@@ -781,130 +781,6 @@ func TestKnowledgeCompiler_Wiki_HistoricalDedupScopedByDataset(t *testing.T) {
 			if _, has := cm["compile_kwd"]; has {
 				t.Fatalf("wiki historical dedup failed: a compiled chunk survived despite a matching historical hit: %v", cm)
 			}
-		}
-	}
-}
-
-// fakeDatasetnavLock records the key it was asked to acquire, so a test can
-// assert the datasetnav rebuild lock is scoped to the dataset, not the document.
-type fakeDatasetnavLock struct {
-	mu      sync.Mutex
-	lastKey string
-}
-
-func (f *fakeDatasetnavLock) Acquire(_ context.Context, key string) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.lastKey = key
-	return true, nil
-}
-func (f *fakeDatasetnavLock) Release(_ context.Context, _ string) error { return nil }
-
-// TestKnowledgeCompiler_Datasetnav_LockKeyedByDataset is a regression for the
-// Medium bug: the distributed rebuild lock used to be keyed by doc_id, so two
-// runs against the same dataset (with different per-document doc_id values)
-// took different locks and could interleave. This test supplies both doc_id
-// ("d1") and dataset_id ("ds1") and asserts the lock key uses the dataset.
-func TestKnowledgeCompiler_Datasetnav_LockKeyedByDataset(t *testing.T) {
-	lk := &fakeDatasetnavLock{}
-	common.SetDepsResolver(func(_ context.Context, _ *gorm.DB, tenantID, llmID, embeddingModel string) (common.Deps, error) {
-		return common.Deps{
-			Chat:     proseChat{},
-			Embed:    mockEmbedder{dim: 8},
-			TenantID: tenantID,
-			Redis:    lk,
-		}, nil
-	})
-	t.Cleanup(func() { common.SetDepsResolver(nil) })
-
-	c, err := newFixtureCompiler(t, map[string]any{
-		"compilation_template_id": "datasetnav", "llm_id": "llm1", "embedding_model": "emb1",
-	})
-	if err != nil {
-		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
-	}
-	if _, err := c.Invoke(context.Background(), nil, map[string]any{
-		"chunks": []any{
-			map[string]any{"id": "c1", "text": "The quick brown fox jumps over the lazy dog near the river bank."},
-			map[string]any{"id": "c2", "text": "A red fox and a lazy dog rest beside a calm river at dawn."},
-		},
-		"doc_id":     "d1",
-		"dataset_id": "ds1",
-		"tenant_id":  "t1",
-	}); err != nil {
-		t.Fatalf("Invoke: %v", err)
-	}
-	lk.mu.Lock()
-	key := lk.lastKey
-	lk.mu.Unlock()
-	want := "datasetnav:t1:ds1"
-	if key != want {
-		t.Fatalf("datasetnav lock key = %q, want %q (lock must be scoped to the dataset, not the document)", key, want)
-	}
-}
-
-// recordingNavChat echoes each nav-group summary back verbatim (so the child
-// summaries are identifiable) and records the root-synthesis user prompt so a
-// test can assert which child summaries reached the root overview.
-type recordingNavChat struct {
-	mu         sync.Mutex
-	rootPrompt string
-}
-
-func (r *recordingNavChat) Chat(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
-	if strings.HasPrefix(req.UserPrompt, "Compose a navigation overview") {
-		r.mu.Lock()
-		r.rootPrompt = req.UserPrompt
-		r.mu.Unlock()
-		return &common.ChatResponse{Content: "root overview"}, nil
-	}
-	// Nav-group summary: echo the group text so the marker survives into the
-	// root prompt when the root is built from all child summaries.
-	return &common.ChatResponse{Content: strings.TrimSpace(req.UserPrompt)}, nil
-}
-
-func TestKnowledgeCompiler_Datasetnav_RootIncludesAllSummaries(t *testing.T) {
-	chat := &recordingNavChat{}
-	common.SetDepsResolver(func(_ context.Context, _ *gorm.DB, tenantID, llmID, embeddingModel string) (common.Deps, error) {
-		return common.Deps{
-			Chat:     chat,
-			Embed:    mockEmbedder{dim: 8},
-			TenantID: tenantID,
-		}, nil
-	})
-	t.Cleanup(func() { common.SetDepsResolver(nil) })
-
-	c, err := newFixtureCompiler(t, map[string]any{
-		"compilation_template_id": "datasetnav", "llm_id": "llm1", "embedding_model": "emb1",
-		// nav_radius > 1 guarantees no two chunks group together (cosine <= 1),
-		// so each chunk becomes its own nav node.
-		"extra": map[string]any{"nav_radius": 1.1},
-	})
-	if err != nil {
-		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
-	}
-	markers := []string{"NAVMARKA", "NAVMARKB", "NAVMARKC", "NAVMARKD", "NAVMARKE"}
-	chunks := make([]any, len(markers))
-	for i, m := range markers {
-		chunks[i] = map[string]any{"id": m, "text": m + " unique section body text"}
-	}
-	if _, err := c.Invoke(context.Background(), nil, map[string]any{
-		"chunks":    chunks,
-		"doc_id":    "d1",
-		"tenant_id": "t1",
-	}); err != nil {
-		t.Fatalf("Invoke: %v", err)
-	}
-
-	chat.mu.Lock()
-	root := chat.rootPrompt
-	chat.mu.Unlock()
-	if root == "" {
-		t.Fatalf("root synthesis prompt was never recorded (root node not built)")
-	}
-	for _, m := range markers {
-		if !strings.Contains(root, m) {
-			t.Fatalf("root overview is missing child summary %q.\nroot prompt:\n%s", m, root)
 		}
 	}
 }
@@ -1371,45 +1247,6 @@ func TestCompilerRejectsIncompleteEmbeddings(t *testing.T) {
 		if out != nil || err == nil {
 			t.Errorf("%s accepted incomplete vectors", variant)
 		}
-	}
-}
-
-func TestCompilerDirectNavigationSeparatesDocumentRows(t *testing.T) {
-	installProseDeps(t)
-	c, err := newFixtureCompiler(t, map[string]any{"compilation_template_id": "datasetnav"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	seen := map[string]string{}
-	for _, doc := range []string{"doc-a", "doc-b", "doc-a"} {
-		clusters := 0
-		sources := []any{map[string]any{"id": "forged", "text": "shared topic"}}
-		ids := map[string]bool{}
-		var parents []string
-		scope := common.Scope{TenantID: "tenant", DatasetID: "dataset", DocID: doc, Record: func(row map[string]any) error {
-			id, _ := row["id"].(string)
-			if id == "" || ids[id] || row["doc_id"] != doc || (seen[id] != "" && seen[id] != doc) {
-				t.Fatal("row identity escaped its document", id, seen[id], doc)
-			}
-			if row["kc_kind"] == "nav_cluster" {
-				clusters++
-			}
-			if parent, ok := row["parent_kwd"].(string); ok && parent != "" {
-				parents = append(parents, parent)
-			}
-			ids[id] = true
-			seen[id] = doc
-			return nil
-		}}
-		if _, err := c.Invoke(common.WithScope(t.Context(), scope), &gorm.DB{}, map[string]any{"chunks": sources}); err != nil {
-			t.Fatal(err)
-		}
-		if clusters != 1 || len(parents) != 1 || !ids[parents[0]] {
-			t.Fatal("navigation source lost its parent", clusters, parents)
-		}
-	}
-	if len(seen) != 6 {
-		t.Fatalf("repeat was not stable: %d distinct products", len(seen))
 	}
 }
 

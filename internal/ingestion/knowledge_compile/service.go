@@ -42,10 +42,12 @@ func Start(ctx context.Context, db *gorm.DB, queue engine.CompilationQueue, stor
 		}
 	}
 	w := consumer{scheduler: scheduler{db: db, ttl: 2 * time.Minute}, writer: writer{store: store, engineType: engine.GetEngineType()}, resolve: kc.ResolveDeps}
+	releasePool := holdCompilerPool()
 	run, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer releasePool()
 		w.run(run, queue, 3*time.Second)
 	}()
 	return func() { cancel(); <-done }, nil

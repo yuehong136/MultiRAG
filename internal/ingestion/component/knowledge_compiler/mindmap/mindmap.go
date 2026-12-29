@@ -40,17 +40,9 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	// One LLM task per token-budget batch (mirrors __call__'s task fan-out).
 	batches := packSections(sections, deps.Tokenizer)
 	results := make([]utility.OMap, len(batches))
-	// One LLM task per token-budget batch (mirrors __call__'s task fan-out).
-	n := param.MaxWorkers
-	if n <= 0 {
-		n = 1
-	}
-	wp := utility.NewWorkerPool[func() error, struct{}](n, n,
-		func(_ context.Context, fn func() error) (struct{}, error) { return struct{}{}, fn() })
-	var futs []utility.WorkerPoolFuture[func() error, struct{}]
+	jobs := make([]func() error, len(batches))
 	for i, text := range batches {
-		i, text := i, text
-		f, err := wp.Submit(ctx, func() error {
+		jobs[i] = func() error {
 			resp, err := common.Generate(ctx, deps.Chat, common.ChatRequest{
 				LLMID:        llmID,
 				SystemPrompt: renderPrompt(text),
@@ -61,22 +53,13 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 			}
 			results[i] = utility.Todict(utility.Dictify(utility.StripFences(resp.Content)))
 			return nil
-		})
-		if err != nil {
-			wp.StopWait()
-			return common.Outputs{}, err
 		}
-		futs = append(futs, f)
 	}
-	wp.StopWait()
-	for _, f := range futs {
-		res, err := f.Wait(ctx)
-		if err != nil {
-			return common.Outputs{}, err
+	if err := common.SubmitCompilerJobs(ctx, jobs); err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return common.Outputs{}, cause
 		}
-		if res.Err != nil {
-			return common.Outputs{}, res.Err
-		}
+		return common.Outputs{}, err
 	}
 
 	// Merge batch dicts in batch order (mirrors reduce(self._merge, res)) and

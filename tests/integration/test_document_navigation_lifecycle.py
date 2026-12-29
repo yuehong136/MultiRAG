@@ -49,7 +49,11 @@ def test_document_change_retires_navigation_with_its_ancestors(ingest_api: Data,
     try:
         original = publish_navigation(env)
         initial = check(original)
-        assert len(initial["clusters"]) == 2 and set(initial["doc_ids_kwd"]) == {doc, survivor}
+        assert initial["total"] == 1 and initial["doc_count"] == 2
+        assert [row["name"] for row in initial["items"]] == ["root-1"]
+        children = request(env, "GET", "/navigation/root-1/children").json()["data"]
+        assert children["total"] == 2 and {r.get("doc_id") or r["name"] for r in children["items"]} == {"dependent", survivor}
+        assert [r["doc_id"] for r in request(env, "GET", "/navigation/dependent/children").json()["data"]["items"]] == [doc]
         if operation == "rerun":
             with monkeypatch.context() as patch:
                 patch.setattr(REDIS_CONN.REDIS, "xadd", lambda *args, **kwargs: False)
@@ -64,8 +68,8 @@ def test_document_change_retires_navigation_with_its_ancestors(ingest_api: Data,
         else:
             assert request(env, "DELETE", "/documents", json={"ids": [doc]}).json()["data"] == {"deleted": 1}
         result = check(original[-1:])
-        assert result["doc_ids_kwd"] == [survivor] and not result["clusters"]
-        assert "apple" not in str(result) and result["documents"][0]["parent_kwd"] == "root"
+        assert result["total"] == 0 and result["doc_count"] == 1 and [r["doc_id"] for r in result["items"]] == [survivor]
+        assert "apple" not in str(result) and result["items"][0]["parent_kwd"] == "root"
     finally:
         with Session(env["engine"]) as db:
             db.execute(delete(CompilationRow).where(CompilationRow.tenant_id == tenant, CompilationRow.kb_id == kb))

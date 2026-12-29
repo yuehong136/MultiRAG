@@ -19,11 +19,10 @@ import (
 type Variant string
 
 const (
-	VariantStructure  Variant = "structure"
-	VariantWiki       Variant = "wiki"
-	VariantTree       Variant = "tree"
-	VariantMindmap    Variant = "mindmap"
-	VariantDatasetnav Variant = "datasetnav"
+	VariantStructure Variant = "structure"
+	VariantWiki      Variant = "wiki"
+	VariantTree      Variant = "tree"
+	VariantMindmap   Variant = "mindmap"
 )
 
 // Sentinel errors.

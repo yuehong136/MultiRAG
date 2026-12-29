@@ -110,8 +110,6 @@ func KindToVariant(kind string) (Variant, error) {
 		return VariantStructure, nil
 	case "mind_map", "mindmap":
 		return VariantMindmap, nil
-	case "dataset_nav", "datasetnav":
-		return VariantDatasetnav, nil
 	case "wiki":
 		return VariantWiki, nil
 	default:

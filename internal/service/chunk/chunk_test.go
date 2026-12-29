@@ -255,7 +255,7 @@ func TestAddChunkScratch(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if resp.Chunk["id"] != id || resp.Chunk["document"] != docName || resp.Chunk["image_id"] != kb+"-"+id || !reflect.DeepEqual(driver.texts, []string{docName, "question\nnext"}) {
+				if resp.Chunk["id"] != id || resp.Chunk["document"] != docName || resp.Chunk["image_id"] != kb+"-"+id || resp.Chunk["doc_type_kwd"] != "image" || !reflect.DeepEqual(driver.texts, []string{docName, "question\nnext"}) {
 					t.Fatal(resp, driver.texts)
 				}
 				verifyIndex()

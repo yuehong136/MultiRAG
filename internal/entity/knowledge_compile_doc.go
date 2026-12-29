@@ -32,6 +32,7 @@ func (KnowledgeCompileDoc) TableName() string { return "knowledge_compile_docs" 
 // A pending manifest is committed before the first index mutation, allowing
 // another worker to undo an interrupted publication after the lease expires.
 type KnowledgeCompileJob struct {
+	NavApplied      int64  `gorm:"column:nav_applied;not null;default:0"`
 	PendingRevision int64  `gorm:"column:pending_revision;not null;default:0"`
 	TenantID        string `gorm:"column:tenant_id;primaryKey;size:32"`
 	DatasetID       string `gorm:"column:dataset_id;primaryKey;size:32"`

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-
 	"time"
 
 	"gorm.io/gorm"
@@ -105,6 +104,44 @@ func Stage(tx *gorm.DB, tenant, dataset, doc, attempt string, chunks []map[strin
 		return nil, err
 	}
 	if err := updated(key.bind(tx.Model(&entity.KnowledgeCompileDoc{})).Where("doc_id=?", doc).Update("revision", event.Seq)); err != nil {
+		return nil, err
+	}
+	return event, nil
+}
+
+// RefreshDocument schedules an existing snapshot after its source was enabled
+// or disabled. The caller owns the document lock and notifies only on commit.
+// Keep the original attempt and products so re-enabling requires no reparse.
+func RefreshDocument(tx *gorm.DB, tenant, dataset, doc string) (*Event, error) {
+	if tx == nil {
+		return nil, errors.New("missing document refresh transaction")
+	}
+	if _, ok := tx.Statement.ConnPool.(gorm.TxCommitter); !ok {
+		return nil, errors.New("document refresh requires a transaction")
+	}
+	e := Event{TenantID: tenant, DatasetID: dataset, DocID: doc, EventType: EventCompleted, Timestamp: time.Now().UnixMilli(), Seq: 1}
+	if !e.valid() {
+		return nil, errors.New("invalid document refresh scope")
+	}
+	installed, err := Installed(tx)
+	if err != nil || !installed {
+		return nil, err
+	}
+	key := scope{tenant, dataset}
+	var snapshot entity.KnowledgeCompileDoc
+	err = key.bind(tx).Select("revision").Where("doc_id = ?", doc).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&snapshot).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read compilation snapshot for refresh: %w", err)
+	}
+	event, err := bump(tx, key, e)
+	if err != nil {
+		return nil, err
+	}
+	changed := key.bind(tx.Model(&entity.KnowledgeCompileDoc{})).Where("doc_id = ? AND revision = ?", doc, snapshot.Revision)
+	if err := updated(changed.Update("revision", event.Seq)); err != nil {
 		return nil, err
 	}
 	return event, nil
@@ -218,6 +255,6 @@ func (s scheduler) renew(ctx context.Context, c claim) error {
 func (s scheduler) release(ctx context.Context, c claim) error {
 	// Never delay a newer revision or release a replacement worker's lease.
 	return c.bind(s.db.WithContext(ctx).Model(&entity.KnowledgeCompileJob{})).Where("claim_token=?", c.token).Updates(map[string]any{
-		"claim_token": "", "claim_until": 0, "retry_at": gorm.Expr("CASE WHEN revision = ? THEN ? ELSE 0 END", c.revision, time.Now().Add(5*time.Second).UnixMilli()),
+		"claim_token": "", "claim_until": 0, "retry_at": gorm.Expr("CASE WHEN revision = ? THEN ? ELSE CAST(0 AS BIGINT) END", c.revision, time.Now().Add(5*time.Second).UnixMilli()),
 	}).Error
 }

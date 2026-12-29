@@ -255,7 +255,7 @@ async def compile_structure(store: CompilationStore, source: Row, task: Row, bun
                     row.update(content_with_weight=json.dumps(graph, ensure_ascii=False), page_index_ordered=True)
                     if summary := dataset_nav.page_index_summary(graph):
                         page_summaries.append((key, summary))
-    if page_summaries:
+    if page_summaries and "navigation" not in source:
         source["navigation"] = (page_summaries[0][0], "\n\n".join(text for _, text in page_summaries))
         source["navigation_templates"] = [key for key, _ in page_summaries]
 
