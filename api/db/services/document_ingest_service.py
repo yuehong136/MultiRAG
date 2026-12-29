@@ -481,7 +481,7 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
                         "built_in_metadata": copy.deepcopy(kb.parser_config.get("built_in_metadata", [])),
                     }
                 )
-                if GROUP_FIELD in kb.parser_config or compilation_group_ids(kb.parser_config):
+                if GROUP_FIELD in kb.parser_config:
                     config[GROUP_FIELD] = compilation_group_ids(kb.parser_config)
                     resolve_templates(db, kb.tenant_id, config, lock=True)
                 doc.parser_config = config

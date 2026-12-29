@@ -31,6 +31,24 @@ import (
 	"multirag/internal/utility"
 )
 
+func TestDocumentChunkMethodSelection(t *testing.T) {
+	service := DocumentService{}
+	for _, tc := range []struct {
+		kind, name, method string
+		valid              bool
+	}{
+		{"visual", "photo.png", "naive", false}, {"visual", "photo.png", "picture", true},
+		{"doc", "slides.pptx", "naive", false}, {"doc", "slides.pptx", "presentation", true},
+		{"doc", "book.pdf", "book", true}, {"doc", "book.pdf", "unknown", false}, {"doc", "book.pdf", "", false},
+	} {
+		req := &UpdateDatasetDocumentRequest{ChunkMethod: &tc.method}
+		code, err := service.validateDatasetDocumentUpdate(t.Context(), nil, &entity.Document{Name: &tc.name, Type: tc.kind}, req, map[string]bool{"chunk_method": true})
+		if (err == nil) != tc.valid || tc.valid && (code != common.CodeSuccess || req.ParseType == nil || *req.ParseType != 1 || req.ParserID == nil || *req.ParserID != tc.method) {
+			t.Fatal(tc, code, err)
+		}
+	}
+}
+
 func TestUpdateDatasetDocumentParserValidation(t *testing.T) {
 	service := DocumentService{}
 	for _, c := range []struct {

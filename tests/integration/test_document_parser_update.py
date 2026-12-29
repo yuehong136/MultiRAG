@@ -2070,11 +2070,13 @@ def test_template_patch_preserves_original_chunks_vectors_and_counts(parser_api:
         for group, owner in [(old, tenant), (new, tenant), (foreign, env["ids"]["other"])]:
             db.add(CompilationTemplateGroup(id=group, tenant_id=owner, name=group, scope="file", templates=[{"name": "Tree", "id": uuid4().hex, "kind": "tree", "config": {}}]))
         source = db.get_one(Document, doc)
-        source.parser_config = {**source.parser_config, "ext": {GROUP_FIELD: old}}
+        source.parser_config = {**source.parser_config, GROUP_FIELD: [old]}
         source.token_num = db.get_one(Knowledgebase, kb).token_num = 41
         db.commit()
     before = snapshot(env)
     assert all(len(row["q_768_vec"]) == 768 for row in before["index"]["kb"]["rows"])
+    patch(env, {"parser_config": {"ext": {GROUP_FIELD: [new]}}}, status=422)
+    assert snapshot(env) == before
     patch(env, {"parser_config": {GROUP_FIELD: [foreign]}}, status=400)
     assert snapshot(env) == before
     for payload, expected in [
