@@ -9,49 +9,54 @@ import (
 	"gorm.io/gorm"
 )
 
-// CompilationTemplates resolves an ordered set of groups under one tenant.
-// Template IDs are stable across edits. Never substitute a same-named group,
-// reveal whether a foreign ID exists, or compile a partial selection.
-func CompilationTemplates(ctx context.Context, db *gorm.DB, tenant string, ids []string) ([]map[string]any, error) {
+// CompilationTemplates resolves one group or one unambiguous child ID.
+// The tenant predicate applies to both queries and preserves group order.
+func CompilationTemplates(ctx context.Context, db *gorm.DB, tenant, groupID, templateID string) ([]map[string]any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	invalid := errors.New("compilation template group unavailable")
-	if db == nil || tenant == "" || len(ids) == 0 {
+	invalid := errors.New("compilation template unavailable")
+	if db == nil || strings.TrimSpace(tenant) == "" || (groupID == "") == (templateID == "") {
 		return nil, invalid
 	}
-	var rows []struct {
-		ID        string
-		Templates json.RawMessage
+	query := db.WithContext(ctx).Table("t_ai_compilation_template_groups").Select("templates").Where("tenant_id=?", tenant)
+	if groupID != "" {
+		query = query.Where("id=?", groupID)
+	} else if db.Dialector.Name() == "postgres" {
+		payload, err := json.Marshal([]map[string]string{{"id": templateID}})
+		if err != nil {
+			return nil, err
+		}
+		query = query.Where("templates @> ?::jsonb", string(payload))
+	} else {
+		query = query.Where("EXISTS (SELECT 1 FROM json_each(templates) WHERE json_extract(value, '$.id') = ?)", templateID)
 	}
-	if err := db.WithContext(ctx).Table("t_ai_compilation_template_groups").Select("id,templates").Where("tenant_id=? AND id IN ?", tenant, ids).Scan(&rows).Error; err != nil {
+	var rows []struct{ Templates json.RawMessage }
+	if err := query.Limit(2).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	groups := make(map[string][]map[string]any, len(rows))
-	for _, row := range rows {
-		var templates []map[string]any
-		if json.Unmarshal(row.Templates, &templates) != nil || len(templates) == 0 {
-			return nil, invalid
-		}
-		groups[row.ID] = templates
+	if len(rows) != 1 {
+		return nil, invalid
+	}
+	var templates []map[string]any
+	if json.Unmarshal(rows[0].Templates, &templates) != nil || len(templates) == 0 {
+		return nil, invalid
 	}
 	var result []map[string]any
 	seen := map[string]bool{}
-	for _, id := range ids {
-		if strings.TrimSpace(id) == "" || len(groups[id]) == 0 {
+	for _, template := range templates {
+		id, _ := template["id"].(string)
+		kind, _ := template["kind"].(string)
+		if strings.TrimSpace(id) == "" || strings.TrimSpace(kind) == "" || seen[id] {
 			return nil, invalid
 		}
-		for _, tpl := range groups[id] {
-			key, _ := tpl["id"].(string)
-			kind, _ := tpl["kind"].(string)
-			if strings.TrimSpace(key) == "" || strings.TrimSpace(kind) == "" {
-				return nil, invalid
-			}
-			if !seen[key] {
-				seen[key] = true
-				result = append(result, tpl)
-			}
+		seen[id] = true
+		if templateID == "" || templateID == id {
+			result = append(result, template)
 		}
 	}
-	return result, nil
+	if len(result) == 0 {
+		return nil, invalid
+	}
+	return result, ctx.Err()
 }

@@ -2,9 +2,9 @@
 
 ## 两种入口
 
-在 Web 管线中，把 `Compiler` 接在解析器或分块器之后。在节点中选择一个或多个编译组，保存的 `compilation_template_group_ids` 由任务执行器按当前租户解析。若没有可用模板，编译失败。已保存的普通管线不需要添加这个节点。
+在文档管线里，把 `Compiler` 接在解析器或分块器之后。每个节点只选一个来源。`compilation_template_group_id` 按组内顺序运行所有模板，`compilation_template_id` 指向当前租户的一个模板，`builtin_compiler_id` 指向[内置定义](../../../../api/db/init_data/compilation_templates/)。同名模板按 ID 区分，同一租户内 ID 歧义时停止执行。Wiki 根据已完成的来源文档在知识库级别编译。
 
-[独立 DSL 示例](../../pipeline/template/ingestion_pipeline_knowledge_compiler.json) 使用 `KnowledgeCompiler`，从 File、Parser、TokenChunker 接收数据，指定 `variant` 运行结构编译。这个示例不占用内置解析方式列表。生产任务只接受授权组返回的模板 ID。
+[内置知识编译管线](../../../../agent/templates/compiler.json) 默认运行 `knowledge_graph`，不占用解析器 ID。编辑中的空节点可以保存为草稿，执行或发布前必须选择来源。旧版画布的升级见[数据库迁移](../../../../docs/database-migration.md)。文档或知识库级的默认模板组仍可多选。
 
 ## 数据与权限
 
@@ -16,7 +16,7 @@
 |---|---|---|
 | `structure` | `structure` | 实体、关系与图。列表和时间线额外检查链结构 |
 | `wiki` | `wiki_page` | 主题页面、来源和页间链接 |
-| `raptor` | `raptor` | 聚类摘要树。不同来源的相同摘要保留各自的标识 |
+| `tree` | `tree` | 聚类摘要树。不同来源的相同摘要保留各自的标识 |
 | `mindmap` | `mindmap` | 从模型返回的 Markdown 构造父子节点 |
 | `datasetnav` | `dataset_nav` | 本次输入生成的导航簇、文档叶和概览。跨任务更新由发布方管理 |
 

@@ -17,7 +17,6 @@ package pipeline
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,16 +25,11 @@ import (
 	"testing"
 
 	"gorm.io/gorm"
+	"multirag/agent/templates"
 	"multirag/internal/agent/runtime"
 	kc "multirag/internal/ingestion/component/knowledge_compiler/common"
 	"multirag/internal/ingestion/component/schema"
 )
-
-// A runnable canvas, not a new parser ID. The production registry is shared
-// with Python, where saved Compiler nodes use an explicit template group.
-//
-//go:embed template/ingestion_pipeline_knowledge_compiler.json
-var compilerTemplate []byte
 
 type compilerModel struct{}
 
@@ -71,20 +65,20 @@ func TestKnowledgeCompilerTemplate(t *testing.T) {
 		}
 	}
 	var template map[string]any
-	if err := json.Unmarshal(compilerTemplate, &template); err != nil {
+	if err := json.Unmarshal(templates.Compiler, &template); err != nil {
 		t.Fatal(err)
 	}
 	if template["title"].(map[string]any)["en"] != "Knowledge Compiler" {
 		t.Fatal("unexpected example title")
 	}
-	t.Run("explicit", func(t *testing.T) { runCompilerTemplate(t, compilerTemplate, false) })
-	// Saved canvases use a group-only Compiler and no direct variant.
+	t.Run("builtin", func(t *testing.T) { runCompilerTemplate(t, templates.Compiler, false) })
+	// Replace the built-in with a saved group and inherit the node model.
 	graph := template["dsl"].(map[string]any)
 	components := graph["components"].(map[string]any)
-	compiler := components["KnowledgeCompiler:KnownSwiftLions"].(map[string]any)
-	delete(components, "KnowledgeCompiler:KnownSwiftLions")
+	compiler := components["Compiler:KnownSwiftLions"].(map[string]any)
+	delete(components, "Compiler:KnownSwiftLions")
 	components["Compiler:Saved"] = compiler
-	compiler["obj"] = map[string]any{"component_name": "Compiler", "params": map[string]any{"llm_id": strings.Repeat("a", 32), "compilation_template_group_ids": []string{"alpha", "beta"}}}
+	compiler["obj"] = map[string]any{"component_name": "Compiler", "params": map[string]any{"llm_id": strings.Repeat("a", 32), "compilation_template_group_id": "alpha"}}
 	components["TokenChunker:SixApplesFall"].(map[string]any)["downstream"] = []string{"Compiler:Saved"}
 	delete(graph, "graph")
 	raw, err := json.Marshal(template)
@@ -114,16 +108,16 @@ func runCompilerTemplate(t *testing.T, raw []byte, grouped bool) {
 		models = append(models, model)
 		return kc.Deps{Chat: compilerModel{}, Embed: compilerModel{}}, nil
 	})
-	kc.SetGroupResolver(func(ctx context.Context, db *gorm.DB, tenant string, groups []string) ([]kc.Template, error) {
-		if tenant != "tenant" || !slices.Equal(groups, []string{"alpha", "beta"}) {
+	kc.SetTemplateResolver(func(ctx context.Context, db *gorm.DB, tenant string, selector kc.Selector) ([]kc.Template, error) {
+		if tenant != "tenant" || selector != (kc.Selector{GroupID: "alpha"}) {
 			return nil, errors.New("invalid group request")
 		}
 		return []kc.Template{
-			{ID: "first", Variant: kc.VariantStructure, ParserConfig: map[string]any{"kind": "list", "llm_id": "special"}},
-			{ID: "second", Variant: kc.VariantMindmap},
+			{ID: "first", Kind: "list", Variant: kc.VariantStructure, ParserConfig: map[string]any{"kind": "list", "llm_id": "special"}},
+			{ID: "second", Kind: "mind_map", Variant: kc.VariantMindmap},
 		}, nil
 	})
-	t.Cleanup(func() { kc.SetDepsResolver(nil); kc.SetGroupResolver(nil) })
+	t.Cleanup(func() { kc.SetDepsResolver(nil); kc.SetTemplateResolver(nil) })
 	var recorded []string
 	ctx := kc.WithScope(t.Context(), kc.Scope{TenantID: "tenant", DocID: doc, DatasetID: "kb", EmbeddingModel: "embedding", LLMID: "fallback", Record: func(product map[string]any) error {
 		if product["doc_id"] != doc || product["scope_kwd"] != "doc" {

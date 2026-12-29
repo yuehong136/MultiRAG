@@ -1,6 +1,7 @@
 package mindmap
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -46,7 +47,10 @@ func TestTreeToProducts_ParentLinks(t *testing.T) {
 		{ID: "A", Children: []*utility.Node{{ID: "A1"}, {ID: "A2"}}},
 		{ID: "B"},
 	}}
-	products := treeToProducts("t1", "d1", root)
+	products, err := treeToProducts("t1", "d1", root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(products) != 5 {
 		t.Fatalf("products = %d, want 5 (root+A+A1+A2+B)", len(products))
 	}
@@ -73,7 +77,10 @@ func TestTreeToProducts_ParentLinks(t *testing.T) {
 
 func TestSerializeNode_Shape(t *testing.T) {
 	root := &utility.Node{ID: "Top \"quoted\"", Children: []*utility.Node{{ID: "child"}}}
-	js := serializeNode(root)
+	js, err := serializeNode(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.HasPrefix(js, `{"id":"Top \"quoted\""`) {
 		t.Errorf("serializeNode = %q", js)
 	}
@@ -84,8 +91,14 @@ func TestRepeatedLeafTextKeepsParentAndSiblingIdentity(t *testing.T) {
 		{ID: "A", Children: []*utility.Node{{ID: "same"}, {ID: "same"}}},
 		{ID: "B", Children: []*utility.Node{{ID: "same"}}},
 	}}
-	first := treeToProducts("t", "d", node)
-	second := treeToProducts("t", "d", node)
+	first, err := treeToProducts("t", "d", node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := treeToProducts("t", "d", node)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(first) != 6 || len(second) != len(first) {
 		t.Fatal("missing tree nodes")
 	}
@@ -98,5 +111,21 @@ func TestRepeatedLeafTextKeepsParentAndSiblingIdentity(t *testing.T) {
 	}
 	if first[3].ParentID != first[1].ID || first[4].ParentID != first[1].ID || first[5].ParentID != first[2].ID {
 		t.Fatal("identical leaves moved between branches")
+	}
+}
+
+func TestMindmapNodeEscapingAndOrder(t *testing.T) {
+	title := "引用 \"斜杠\\\r\n\t\x00\x1f🌊"
+	root := &utility.Node{ID: title, Children: []*utility.Node{{ID: "第一"}, {ID: title}}}
+	products, err := treeToProducts("t1", "d1", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded jsonNode
+	if err := json.Unmarshal([]byte(products[0].Content), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.ID != title || len(decoded.Children) != 2 || decoded.Children[0].ID != "第一" || decoded.Children[1].ID != title || decoded.Children[1].Children == nil {
+		t.Fatalf("mind map lost characters, order or empty arrays: %#v", decoded)
 	}
 }

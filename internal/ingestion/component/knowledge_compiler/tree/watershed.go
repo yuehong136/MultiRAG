@@ -1,10 +1,10 @@
 // watershed is the sole clustering method used by the RAPTOR tree.
 //
-// It is the algorithm historically named "AHC" in the Python raptor
+// It is the algorithm historically named "AHC" in the Python tree
 // implementation (raptor.py::_get_clusters_ahc, logged as "RAPTOR seq-clus");
 // the name "watershed" reflects what the code actually does, which is not
 // agglomerative hierarchical clustering.
-package raptor
+package tree
 
 import (
 	"errors"
@@ -16,7 +16,7 @@ import (
 // watershed clustering. It is the average chunk count per level-0 cluster: the
 // expected number of level-0 clusters is close to len(embeddings)/DefaultTreeOrder,
 // so the recursion depth is roughly log_DefaultTreeOrder(len(embeddings)). 4
-// (ratio 25) is close to the Python raptor "cluster_percentile" default of 30.
+// (ratio 25) is close to the Python tree "cluster_percentile" default of 30.
 const DefaultTreeOrder = 4
 
 // MinTreeOrder and MaxTreeOrder bound the integer tree_order parameter.
@@ -44,17 +44,17 @@ func watershed(embeddings [][]float64, treeOrder int) ([]int, error) {
 	n := len(embeddings)
 	for _, v := range embeddings {
 		if len(v) == 0 || len(v) != len(embeddings[0]) {
-			return nil, errors.New("raptor: invalid vector dimensions")
+			return nil, errors.New("tree: invalid vector dimensions")
 		}
 		for _, n := range v {
 			if math.IsNaN(n) || math.IsInf(n, 0) {
-				return nil, errors.New("raptor: non-finite vector")
+				return nil, errors.New("tree: non-finite vector")
 			}
 		}
 	}
 	switch {
 	case n == 0:
-		return nil, errors.New("raptor: watershed requires at least one embedding")
+		return nil, errors.New("tree: watershed requires at least one embedding")
 	case n == 1:
 		return []int{0}, nil
 	case n == 2:

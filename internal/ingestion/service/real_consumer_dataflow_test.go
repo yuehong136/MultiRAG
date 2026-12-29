@@ -21,6 +21,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
+	"multirag/agent/templates"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
@@ -637,28 +638,30 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if !strings.Contains(body.Messages[1].Content, source) && !strings.Contains(body.Messages[1].Content, compileSummary) {
-			t.Error("compiler lost source text")
+		expected := source
+		if calls.Add(1) > 1 {
+			expected = compileSummary
 		}
-		calls.Add(1)
+		if body.Messages[0].Role != "system" || !strings.Contains(body.Messages[0].Content, expected) || strings.Contains(body.Messages[0].Content, "{cluster_content}") {
+			t.Error("tree task did not include the expected source or child summary")
+		}
+		if body.Messages[1].Role != "user" || !strings.Contains(body.Messages[1].Content, "give a title at the first line") {
+			t.Error("missing tree title instruction")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(map[string]any{"id": "test", "model": "gpt-4o-mini", "object": "chat.completion", "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": compileSummary}, "finish_reason": "stop"}}, "usage": map[string]int{"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}); err != nil {
 			t.Error(err)
 		}
 	}))
-	raw, err := os.ReadFile("internal/ingestion/pipeline/template/ingestion_pipeline_knowledge_compiler.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var example struct{ DSL entity.JSONMap }
-	if err := json.Unmarshal(raw, &example); err != nil {
+	if err := json.Unmarshal(templates.Compiler, &example); err != nil {
 		t.Fatal(err)
 	}
 	components := example.DSL["components"].(map[string]any)
-	node := components["KnowledgeCompiler:KnownSwiftLions"].(map[string]any)
-	delete(components, "KnowledgeCompiler:KnownSwiftLions")
+	node := components["Compiler:KnownSwiftLions"].(map[string]any)
+	delete(components, "Compiler:KnownSwiftLions")
 	components["Compiler:Saved"] = node
-	node["obj"] = map[string]any{"component_name": "Compiler", "params": map[string]any{"compilation_template_group_ids": []string{group}}}
+	node["obj"] = map[string]any{"component_name": "Compiler", "params": map[string]any{"compilation_template_group_id": group}}
 	components["TokenChunker:SixApplesFall"].(map[string]any)["downstream"] = []string{"Compiler:Saved"}
 	delete(example.DSL, "graph")
 	location := "source-" + doc
@@ -688,7 +691,7 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 	}
 	wait()
 	var task entity.IngestionTask
-	if err := db.Where("document_id=?", doc).Take(&task).Error; err != nil || task.Status != common.IngestionTaskCompleted || calls.Load() == 0 {
+	if err := db.Where("document_id=?", doc).Take(&task).Error; err != nil || task.Status != common.IngestionTaskCompleted || calls.Load() != 2 {
 		var logs []entity.IngestionTaskLog
 		if err := db.Where("task_id=?", task.ID).Find(&logs).Error; err != nil {
 			t.Error(err)
@@ -753,13 +756,13 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 	for _, r := range products {
 		id := r["id"].(string)
 		hidden := readChunk(id, true)
-		if hidden["doc_id"] != doc || hidden["compile_kwd"] != "raptor" || readChunk(id, false) != nil {
+		if hidden["doc_id"] != doc || hidden["compile_kwd"] != "tree" || readChunk(id, false) != nil {
 			t.Fatal("prematurely public document product", id)
 		}
 	}
 	for _, r := range rows {
 		item := readChunk(r["id"].(string), false)
-		if item["doc_id"] != kb || item["compile_kwd"] != "raptor" || item["q_2_vec"] == nil || item["content_with_weight"] != compileSummary || !reflect.DeepEqual(item["source_doc_ids"], []any{doc}) || !reflect.DeepEqual(item["compilation_template_ids"], []any{template}) {
+		if item["doc_id"] != kb || item["compile_kwd"] != "tree" || item["q_2_vec"] == nil || item["content_with_weight"] != compileSummary || !reflect.DeepEqual(item["source_doc_ids"], []any{doc}) || !reflect.DeepEqual(item["compilation_template_ids"], []any{template}) {
 			t.Fatal("missing indexed result", item)
 		}
 	}
@@ -767,7 +770,7 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 		t.Helper()
 		page, err := index.Search(ctx, &types.SearchRequest{
 			IndexNames: []string{base}, KbIDs: []string{dataset}, SelectFields: []string{"*"}, Limit: 10,
-			Filter:     map[string]any{"compile_kwd": "raptor"},
+			Filter:     map[string]any{"compile_kwd": "tree"},
 			MatchExprs: []any{&types.MatchDenseExpr{VectorColumnName: "q_2_vec", EmbeddingData: []float64{0, 1}, EmbeddingDataType: "float", DistanceType: "cosine", TopN: 5}},
 		})
 		if err != nil || page == nil || len(page.Chunks) != len(expected) {
@@ -779,7 +782,7 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 		}
 		for _, hit := range page.Chunks {
 			id, _ := hit["id"].(string)
-			if !ids[id] || hit["kb_id"] != kb || hit["doc_id"] != kb || hit["compile_kwd"] != "raptor" || !reflect.DeepEqual(hit["compilation_template_ids"], []any{template}) || !reflect.DeepEqual(hit["source_doc_ids"], []any{doc}) {
+			if !ids[id] || hit["kb_id"] != kb || hit["doc_id"] != kb || hit["compile_kwd"] != "tree" || !reflect.DeepEqual(hit["compilation_template_ids"], []any{template}) || !reflect.DeepEqual(hit["source_doc_ids"], []any{doc}) {
 				t.Fatal("unexpected compiled search hit", hit)
 			}
 			delete(ids, id)

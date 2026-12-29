@@ -853,6 +853,9 @@ func (s *AgentService) UpdateAgent(ctx context.Context, actorID, canvasID string
 				return err
 			}
 			snapshot = dsl.NormalizeForCanvas(stored)
+			if err := validateStoredCompiler(snapshot, bool(*req.Release)); err != nil {
+				return err
+			}
 		}
 		release := req.Release != nil && bool(*req.Release)
 		if snapshot != nil {

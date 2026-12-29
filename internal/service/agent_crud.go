@@ -14,6 +14,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
+	kc "multirag/internal/ingestion/component/knowledge_compiler/common"
 	"multirag/internal/utility"
 )
 
@@ -76,7 +77,14 @@ func validateAgentSave(req *SaveAgentRequest, create bool) (entity.JSONMap, erro
 	}
 	if req.DSL != nil {
 		value, err := decodeAgentDSL(req.DSL)
-		return dsl.NormalizeForCanvas(value), err
+		if err != nil {
+			return nil, err
+		}
+		draft := dsl.NormalizeForCanvas(value)
+		if err := kc.ValidateCanvasSelectors(draft, req.Release != nil && bool(*req.Release)); err != nil {
+			return nil, err
+		}
+		return draft, nil
 	}
 	return nil, nil
 }
@@ -163,6 +171,15 @@ func (s *AgentService) CreateAgent(ctx context.Context, actorID string, req *Sav
 
 var errAgentTitleExists = errors.New("agent title already exists")
 
+var errCompilerSelection = errors.New("compiler selection has changed; select one group, template, or built-in compiler")
+
+func validateStoredCompiler(draft entity.JSONMap, release bool) error {
+	if err := kc.ValidateCanvasSelectors(draft, release); err != nil {
+		return errCompilerSelection
+	}
+	return nil
+}
+
 // GORM may translate a duplicate to its generic sentinel. Only check
 // the canvas write, never version inserts or unrelated transaction errors.
 func isAgentTitleConflict(err error) bool {
@@ -195,6 +212,9 @@ func (s *AgentService) mutateAgent(ctx context.Context, actorID, canvasID string
 	if errors.Is(err, errAgentTitleExists) {
 		return common.CodeDataError, fmt.Errorf("An agent with this title already exists.")
 	}
+	if errors.Is(err, errCompilerSelection) {
+		return common.CodeArgumentError, err
+	}
 	if err != nil {
 		return common.CodeServerError, fmt.Errorf("Unable to save agent.")
 	}
@@ -215,6 +235,9 @@ func (s *AgentService) PublishAgent(ctx context.Context, actorID, canvasID strin
 	code, err := s.mutateAgent(ctx, actorID, canvasID, func(tx *gorm.DB, row *dao.AgentCanvas) error {
 		stored, err := decodeAgentDSL(row.DSL)
 		if err != nil {
+			return err
+		}
+		if err := validateStoredCompiler(stored, true); err != nil {
 			return err
 		}
 		version, err = s.saveOrReplaceVersion(ctx, tx, actorID, row.Title, dao.SaveOrReplaceLatestVersionOptions{

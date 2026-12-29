@@ -11,6 +11,7 @@ package mindmap
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -89,7 +90,10 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	}
 	root := utility.ShapeTree(merged)
 
-	products := treeToProducts(tenantID, docID, root)
+	products, err := treeToProducts(tenantID, docID, root)
+	if err != nil {
+		return common.Outputs{}, err
+	}
 
 	// Batched embedding of each node's content for downstream vector search.
 	if len(products) > 0 && deps.Embed != nil {
@@ -120,7 +124,11 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 // becomes a "root" product whose content is the serialized {"id","children"}
 // tree (Python's MindMapResult.output shape); each inner node becomes a
 // "node" product linked via parent_id.
-func treeToProducts(tenantID, docID string, root *utility.Node) []common.Product {
+func treeToProducts(tenantID, docID string, root *utility.Node) ([]common.Product, error) {
+	content, err := serializeNode(root)
+	if err != nil {
+		return nil, err
+	}
 	var out []common.Product
 	rootID := common.StableRowID(tenantID, docID, string(common.VariantMindmap), "root")
 	out = append(out, common.Product{
@@ -128,7 +136,7 @@ func treeToProducts(tenantID, docID string, root *utility.Node) []common.Product
 		DocID:    docID,
 		TenantID: tenantID,
 		Variant:  common.VariantMindmap,
-		Content:  serializeNode(root),
+		Content:  content,
 		Meta: map[string]any{
 			"kind":  "root",
 			"level": 0,
@@ -177,45 +185,28 @@ func treeToProducts(tenantID, docID string, root *utility.Node) []common.Product
 			queue = append(queue, pending{child, id, level})
 		}
 	}
-	return out
+	return out, nil
 }
 
-// serializeNode renders the tree in Python's MindMapResult.output shape:
-// {"id": ..., "children": [...]}.
-func serializeNode(node *utility.Node) string {
-	var b strings.Builder
-	b.WriteString(`{"id":`)
-	b.WriteString(quoteJSON(node.ID))
-	b.WriteString(`,"children":[`)
-	for i, c := range node.Children {
-		if i > 0 {
-			b.WriteString(",")
-		}
-		b.WriteString(serializeNode(c))
-	}
-	b.WriteString("]}")
-	return b.String()
+type jsonNode struct {
+	ID       string     `json:"id"`
+	Children []jsonNode `json:"children"`
 }
 
-func quoteJSON(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString("\\\"")
-		case '\\':
-			b.WriteString("\\\\")
-		case '\n':
-			b.WriteString("\\n")
-		case '\t':
-			b.WriteString("\\t")
-		default:
-			b.WriteRune(r)
-		}
+func toJSONNode(node *utility.Node) jsonNode {
+	result := jsonNode{ID: node.ID, Children: make([]jsonNode, len(node.Children))}
+	for i, child := range node.Children {
+		result.Children[i] = toJSONNode(child)
 	}
-	b.WriteByte('"')
-	return b.String()
+	return result
+}
+
+func serializeNode(node *utility.Node) (string, error) {
+	data, err := json.Marshal(toJSONNode(node))
+	if err != nil {
+		return "", fmt.Errorf("serialize mind map: %w", err)
+	}
+	return string(data), nil
 }
 
 func chunkTexts(chunks []common.Chunk) []string {

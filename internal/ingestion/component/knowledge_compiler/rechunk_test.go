@@ -88,7 +88,7 @@ func TestCompilerInvalidSemanticSwitchNeverTriggersAModel(t *testing.T) {
 			t.Fatalf("accepted %v", cfg)
 		}
 	}
-	if first, err := groupingTemplate([]common.Template{{ParserConfig: map[string]any{"raptor": map[string]any{"rechunk": true}}, Variant: common.VariantRaptor}}); err != nil || first != -1 {
+	if first, err := groupingTemplate([]common.Template{{ParserConfig: map[string]any{"raptor": map[string]any{"rechunk": true}}, Variant: common.VariantTree}}); err != nil || first != -1 {
 		t.Fatal(first, err)
 	}
 }
@@ -139,9 +139,9 @@ func TestCompilerUsesSemanticBoundariesAcrossTemplatesAndRecordsInOrder(t *testi
 				first["kind"] = "mind_map"
 			}
 			second := map[string]any{"kind": "knowledge_graph", "rechunk": true, "rechunk_rules": "Never run this grouping"}
-			templates := []common.Template{{ID: "before", Variant: common.VariantStructure, ParserConfig: map[string]any{"kind": "knowledge_graph"}}, {ID: "selected", Variant: variant, ParserConfig: first}, {ID: "after", Variant: common.VariantStructure, ParserConfig: second}}
-			common.SetGroupResolver(func(ctx context.Context, db *gorm.DB, tenant string, groups []string) ([]common.Template, error) {
-				if tenant != "owner" || !slices.Equal(groups, []string{"g", "h"}) {
+			templates := []common.Template{{ID: "before", Kind: "knowledge_graph", Variant: common.VariantStructure, ParserConfig: map[string]any{"kind": "knowledge_graph"}}, {ID: "selected", Kind: first["kind"].(string), Variant: variant, ParserConfig: first}, {ID: "after", Kind: "knowledge_graph", Variant: common.VariantStructure, ParserConfig: second}}
+			common.SetTemplateResolver(func(ctx context.Context, db *gorm.DB, tenant string, selector common.Selector) ([]common.Template, error) {
+				if tenant != "owner" || selector.GroupID != "g" {
 					return nil, errors.New("untrusted identity")
 				}
 				return templates, nil
@@ -152,8 +152,8 @@ func TestCompilerUsesSemanticBoundariesAcrossTemplatesAndRecordsInOrder(t *testi
 				}
 				return common.Deps{Chat: chat, Embed: mockEmbedder{dim: 8}, LLMMaxLength: 8192}, nil
 			})
-			t.Cleanup(func() { common.SetGroupResolver(nil); common.SetDepsResolver(nil) })
-			c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{"compilation_template_group_ids": []string{"g", "h"}})
+			t.Cleanup(func() { common.SetTemplateResolver(nil); common.SetDepsResolver(nil) })
+			c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{"compilation_template_group_id": "g"})
 			if err != nil {
 				t.Fatal(err)
 			}

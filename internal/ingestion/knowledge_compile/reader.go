@@ -41,15 +41,15 @@ var errInvalidProduct = errors.New("invalid or out-of-scope compilation product"
 // product reads only an authenticated snapshot. The physical engine may not
 // retain all kc_* fields and is never used as a source of document ownership.
 func product(key scope, doc string, row map[string]any) (kc.Product, error) {
-	p := kc.Product{ID: text(row, "id"), TenantID: key.TenantID, DocID: doc, ParentID: text(row, "parent_kwd"), Variant: kc.Variant(text(row, "compilation_template_kind_kwd")), Content: text(row, "content_with_weight"), Meta: map[string]any{}}
+	p := kc.Product{ID: text(row, "id"), TenantID: key.TenantID, DocID: doc, ParentID: text(row, "parent_kwd"), TemplateKind: text(row, "compilation_template_kind_kwd"), Content: text(row, "content_with_weight"), Meta: map[string]any{}}
 	if p.ID == "" || strings.TrimSpace(p.Content) == "" || text(row, "compile_kwd") == "" || row["tenant_id"] != key.TenantID || row["kb_id"] != key.DatasetID || row["doc_id"] != doc {
 		return kc.Product{}, errInvalidProduct
 	}
-	switch p.Variant {
-	case kc.VariantStructure, kc.VariantRaptor, kc.VariantMindmap, kc.VariantDatasetnav, kc.VariantWiki:
-	default:
+	variant, err := kc.KindToVariant(p.TemplateKind)
+	if err != nil {
 		return kc.Product{}, errInvalidProduct
 	}
+	p.Variant = variant
 	for k, value := range row {
 		if field, ok := strings.CutPrefix(k, "kc_"); ok {
 			p.Meta[field] = value
