@@ -15,7 +15,7 @@ from api.db.db_models import MCPServer, get_async_db
 from api.db.services.mcp_server_service import MCPServerService
 from api.db.services.user_service import TenantService
 from api.utils.api_utils import Principal, async_current_user, get_data_error_result, get_json_result, get_mcp_tools, server_error_response
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_rest_api_pagination
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 from api.utils.web_utils import safe_json_parse
 from common.constants import VALID_MCP_SERVER_TYPES, RetCode
 from common.mcp_outbound import MCPDestinationError, MCPFailure
@@ -135,11 +135,11 @@ def _owned_server_payload(db: Session, mcp_id: str, tenant_id: str) -> JsonObjec
     }
 
 
-@router.get("/mcp/servers", summary="获取MCP服务器列表", response_description="成功获取MCP服务器列表", dependencies=[Depends(validate_rest_api_pagination)])
+@router.get("/mcp/servers", summary="获取MCP服务器列表", response_description="成功获取MCP服务器列表", dependencies=[Depends(parse_pagination)])
 async def list_mcp(
     keywords: str = Query(""),
-    page: int = Query(0, ge=0),
-    page_size: int = Query(0, ge=0, le=REST_API_MAX_PAGE_SIZE),
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = Query("create_time"),
     desc: bool = Query(True),
     mcp_ids: Annotated[list[str] | None, Query()] = None,
@@ -153,8 +153,7 @@ async def list_mcp(
             lambda session: MCPServerService.get_servers(session, user.id, ids, 0, 0, orderby, desc, keywords) or []
         )
         total = len(servers)
-        if page and page_size:
-            servers = servers[(page - 1) * page_size : page * page_size]
+        servers = servers[(page - 1) * page_size : page * page_size]
         return get_json_result(data={"mcp_servers": servers, "total": total})
     except Exception as error:
         return server_error_response(error)

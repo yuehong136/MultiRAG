@@ -13,6 +13,7 @@ from api.db.services.compilation_service import dataset, public_version
 from api.db.services.file_commit_service import CommitError, CreateCommit, FileCommitService, build_tree, diff_trees, public_commit
 from api.identity.principal import Principal
 from api.utils.api_utils import async_current_user
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 
 
 class CommitRoute(APIRoute):
@@ -50,9 +51,7 @@ async def create(request: Request, entity_id: str, body: CreateCommit, user: Use
     return success(await svc.create(request.scope["route"].name.split(":")[0], entity_id, user.tenant_id, user.id, body))
 
 
-async def history(
-    request: Request, entity_id: str, user: User, svc: Service, page: int = Query(1, ge=1), page_size: int = Query(15, ge=1, le=100), desc: bool = True, slug: str | None = None
-) -> dict[str, Any]:
+async def history(request: Request, entity_id: str, user: User, svc: Service, page: PageQuery = 1, page_size: PageSizeQuery = 30, desc: bool = True, slug: str | None = None) -> dict[str, Any]:
     if request.scope["route"].name.startswith("datasets:"):
         kb = await dataset(svc.db, entity_id, user.id)
         if kb is None:
@@ -128,4 +127,6 @@ for scope in ("folders", "workspaces", "workspace", "datasets"):
         ("/commits/{commit_id}/tree", "GET", tree),
         ("/commits/{commit_id}/files/{file_id}/content", "GET", content),
     ):
-        router.add_api_route(f"/{scope}/{{entity_id}}{suffix}", endpoint, methods=[method], name=f"{scope}:{endpoint.__name__}")
+        router.add_api_route(
+            f"/{scope}/{{entity_id}}{suffix}", endpoint, methods=[method], dependencies=[Depends(parse_pagination)] if endpoint is history else [], name=f"{scope}:{endpoint.__name__}"
+        )

@@ -23,7 +23,7 @@ from typing import Annotated, Any, Literal, Self
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -52,7 +52,7 @@ from api.utils.agent_streaming import AgentStreamingResponse
 from api.utils.api_utils import async_current_tenant_id, async_current_user, check_duplicate_ids, get_error_data_result, get_result
 from api.utils.chat_json import sanitize_chat_json
 from api.utils.dataset_search import normalize_search_mode, search_mode_response, validate_search_config
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, chat_page, chat_size, first_page, require_unique_pagination, session_size
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 from api.utils.reference_metadata import ReferenceMetadata, resolve_reference_metadata_preferences
 from api.utils.tenant_utils import chat_model_type, ensure_tenant_model_id_for_params
 from common.constants import LLMType, RetCode, StatusEnum
@@ -792,13 +792,13 @@ async def create_chat(
     return await db.run_sync(_create)  # TODO(async-phase4)
 
 
-@router.get("/chats", summary="List chats", dependencies=[Depends(require_unique_pagination)])
+@router.get("/chats", summary="List chats", dependencies=[Depends(parse_pagination)])
 async def list_chats(
     id: str | None = Query(None, description="Chat ID filter"),
     name: str | None = Query(None, description="Chat name filter"),
     keywords: str | None = Query("", description="Keyword filter"),
-    page: Annotated[int, Query(ge=0, description="Page number; 0 disables pagination"), BeforeValidator(chat_page)] = 0,
-    page_size: Annotated[int, Query(ge=0, le=REST_API_MAX_PAGE_SIZE, description="Items per page; 0 disables pagination"), BeforeValidator(chat_size)] = 0,
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = Query("create_time", description="Sort field"),
     desc: bool = Query(True, description="Sort descending"),
     owner_ids: list[str] | None = Query(None, description="Filter active member tenant IDs; omitted selects all authorized tenants"),
@@ -808,8 +808,6 @@ async def list_chats(
 ) -> Response:
     if orderby not in {"create_time", "update_time", "name"}:
         return _error(f"invalid orderby field: {orderby}", RetCode.ARGUMENT_ERROR)
-    if (page - 1) * page_size > 2**63 - 1:
-        return _error("Invalid page offset", RetCode.ARGUMENT_ERROR)
     try:
         owners = await resolve_list_owner_ids(db, principal.platform_user_id, owner_ids if owner_ids is not None else owner_id)
     except PermissionError as exc:
@@ -1288,13 +1286,13 @@ async def create_session(
     return await db.run_sync(_create)  # TODO(async-phase4)
 
 
-@router.get("/chats/{chat_id}/sessions", summary="List chat sessions", dependencies=[Depends(require_unique_pagination)])
+@router.get("/chats/{chat_id}/sessions", summary="List chat sessions", dependencies=[Depends(parse_pagination)])
 async def list_sessions(
     chat_id: str,
     id: str | None = Query(None, description="Session ID filter"),
     name: str | None = Query(None, description="Session name filter"),
-    page: Annotated[int, Query(ge=1, description="Page number"), BeforeValidator(first_page)] = 1,
-    page_size: Annotated[int, Query(ge=0, le=REST_API_MAX_PAGE_SIZE, description="Items per page; 0 disables pagination"), BeforeValidator(session_size)] = 30,
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = Query("create_time", description="Sort field"),
     desc: bool = Query(True, description="Sort descending"),
     user_id: str | None = Query(None, description="Session user ID filter"),
@@ -1303,18 +1301,13 @@ async def list_sessions(
 ):
     if orderby not in {"create_time", "update_time", "name"}:
         return _error(f"invalid orderby field: {orderby}", RetCode.ARGUMENT_ERROR)
-    if (page - 1) * page_size > 2**63 - 1:
-        return _error("Invalid page offset", RetCode.ARGUMENT_ERROR)
 
     def _list(s: Session) -> Response:
         if not _owned_chat_exists(s, tenant_id, chat_id):
             return _error("no authorization", RetCode.AUTHENTICATION_ERROR)
 
         try:
-            items_per_page = int(page_size)
-            sessions = ConversationService.get_list(s, chat_id, int(page), items_per_page, orderby, desc, id, name, user_id)
-            if items_per_page == 0 and not sessions:
-                return get_result(data=[])
+            sessions = ConversationService.get_list(s, chat_id, page, page_size, orderby, desc, id, name, user_id)
             return get_result(data=[build_session_response(session) for session in sessions])
         except Exception as e:
             logger.exception(e)

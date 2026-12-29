@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Annotated, Any
+from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, StrictStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -47,7 +47,7 @@ from api.utils.api_utils import (
 )
 from api.utils.browser_fetch import BrowserFetchError
 from api.utils.document_update_contract import DocumentUpdatePatch
-from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, document_size, first_page, require_unique_pagination
+from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
 from api.utils.validation_utils import DocumentIngestRequest, validate_upload_parser_config
 from common.constants import RetCode, TaskStatus
 from common.metadata_config import MetadataField
@@ -524,12 +524,12 @@ def _merge_metadata_query(request: Request, metadata: dict[str, Any]) -> Respons
     return None
 
 
-@router.get("/datasets/{dataset_id}/documents", summary="获取文档列表", dependencies=[Depends(require_unique_pagination)])
+@router.get("/datasets/{dataset_id}/documents", summary="获取文档列表", dependencies=[Depends(parse_pagination)])
 async def list_documents(
     dataset_id: str,
     request: Request,
-    page: Annotated[int, Query(ge=1), BeforeValidator(first_page)] = 1,
-    page_size: Annotated[int, Query(ge=1, le=REST_API_MAX_PAGE_SIZE), BeforeValidator(document_size)] = 30,
+    page: PageQuery = 1,
+    page_size: PageSizeQuery = 30,
     orderby: str = Query("create_time"),
     desc: bool = Query(True),
     list_type: str | None = Query(None, alias="type", description="filter=返回过滤面板聚合统计（忽略分页）"),
@@ -557,8 +557,6 @@ async def list_documents(
     """统一 web 会话与 API token 的 RESTful 文档列表入口；``type=filter`` 返回过滤面板聚合统计。"""
     if orderby not in {"create_time", "update_time", "name"}:
         return get_error_data_result(retmsg=f"invalid orderby field: {orderby}", retcode=RetCode.ARGUMENT_ERROR)
-    if (page - 1) * page_size > 2**63 - 1:
-        return get_error_data_result(retmsg="Invalid page offset", retcode=RetCode.ARGUMENT_ERROR)
     keywords = keywords.strip() if keywords else None
     if len(request.query_params.getlist("id")) > 1:
         return get_error_data_result(retmsg="Use ids for multiple document IDs.")

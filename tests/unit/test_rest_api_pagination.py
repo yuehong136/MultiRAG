@@ -14,22 +14,25 @@ from api.utils.pagination_utils import parse_pagination, validate_pagination, va
 from api.utils.validation_utils import ListDatasetReq
 from tests.support.resource_journal import ResourceJournal
 
-# Route defaults and zero semantics stay local; every nonzero page is <=100.
 ROUTES = [
-    ("/datasets", 30, False),
-    ("/files", 15, False),
-    ("/datasets/kb/ingestions", 0, True),
-    ("/datasets/kb/documents", 30, False),
-    ("/datasets/kb/documents/doc/chunks", 30, False),
-    ("/agents", 0, True),
-    ("/agents/agent/sessions", 30, True),
-    ("/chats", 0, True),
-    ("/chats/chat/sessions", 30, True),
-    ("/connectors/connector/logs", 15, False),
-    ("/mcp/servers", 0, True),
-    ("/memories", 50, False),
-    ("/memories/memory", 50, False),
-    ("/searches", 0, True),
+    "/datasets",
+    "/files",
+    "/datasets/kb/ingestions",
+    "/datasets/kb/documents",
+    "/datasets/kb/documents/doc/chunks",
+    "/agents",
+    "/agents/agent/sessions",
+    "/chats",
+    "/chats/chat/sessions",
+    "/connectors/connector/logs",
+    "/mcp/servers",
+    "/memories",
+    "/memories/memory",
+    "/searches",
+    "/folders/kb/commits",
+    "/workspace/kb/commits",
+    "/workspaces/kb/commits",
+    "/datasets/kb/commits",
 ]
 
 
@@ -54,8 +57,8 @@ def test_page_size_preserves_legal_boundaries(value: Any) -> None:
     assert validate_rest_api_page_size(value) == int(value)
 
 
-@pytest.mark.parametrize(("path", "default", "zero_allowed"), ROUTES)
-def test_page_size_openapi_preserves_defaults_and_zero_contract(client: TestClient, path: str, default: int, zero_allowed: bool) -> None:
+@pytest.mark.parametrize("path", ROUTES)
+def test_page_size_openapi_declares_bounded_defaults(client: TestClient, path: str) -> None:
     # Resolve templated paths from the public OpenAPI schema rather than a route fake.
     templates = {
         "/datasets/kb/ingestions": "/datasets/{dataset_id}/ingestions",
@@ -66,47 +69,39 @@ def test_page_size_openapi_preserves_defaults_and_zero_contract(client: TestClie
         "/connectors/connector/logs": "/connectors/{connector_id}/logs",
         "/memories/memory": "/memories/{memory_id}",
     }
+    for scope in ("folders", "workspace", "workspaces", "datasets"):
+        templates[f"/{scope}/kb/commits"] = f"/{scope}/{{entity_id}}/commits"
     schema = client.app.openapi()["paths"]["/api/v1" + templates.get(path, path)]["get"]
+    number = next(item["schema"] for item in schema["parameters"] if item["name"] == "page")
+    assert number["minimum"] == 1 and number["default"] == 1
     size = next(item["schema"] for item in schema["parameters"] if item["name"] == "page_size")
-    assert size["maximum"] == 100 and size["default"] == default
-    assert size["minimum"] == (0 if zero_allowed else 1)
+    assert size["maximum"] == 100 and size["default"] == 30
+    assert size["minimum"] == 1
 
 
-@pytest.mark.parametrize(("path", "default", "zero_allowed"), ROUTES)
-def test_invalid_query_stops_before_handler(client: TestClient, monkeypatch: pytest.MonkeyPatch, path: str, default: int, zero_allowed: bool) -> None:
+@pytest.mark.parametrize("path", ROUTES)
+def test_invalid_query_stops_before_handler(client: TestClient, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
     # Avoid the independent agent ownership dependency querying a real DB; the
     # endpoint body is never allowed to run for invalid input.
-    import sys
     from types import SimpleNamespace
 
     agent_api = sys.modules["api.apps.restful_apis.agent"]
     client.app.dependency_overrides[agent_api._require_canvas_access] = lambda: SimpleNamespace(id="agent")
     invalid = ["-1", "101", "1000", "", "1.0", "1.5", "nan", "inf", "true", "false", "null"]
-    bad_pages = ["-1", "1.0", "1.5", "nan", "inf", "true", "false", "null", "", " 1", "+1"]
-    if path in {"/chats", "/chats/chat/sessions", "/datasets/kb/documents"}:
-        from api.utils.pagination_utils import chat_page, chat_size, document_size, first_page, session_size
-
-        parse_page = chat_page if path == "/chats" else first_page
-        parse_size = {"/chats": chat_size, "/chats/chat/sessions": session_size, "/datasets/kb/documents": document_size}[path]
-        for spelling in bad_pages:
-            assert parse_page(spelling) == (0 if path == "/chats" else 1)
-        for spelling in invalid[3:]:
-            assert parse_size(spelling) == default
-        bad_pages = []
-        invalid = ["101", "1000"]
-        if path == "/datasets/kb/documents":
-            assert parse_size("-1") == 30
-        else:
-            invalid.append("-1")
-    if not zero_allowed:
-        invalid.append("0")
+    invalid.append("0")
+    bad_pages = ["-1", "0", "1.0", "1.5", "nan", "inf", "true", "false", "null", "", "1_0", str(sys.maxsize)]
     for value in invalid:
         response = client.get("/api/v1" + path, params={"page_size": value})
         assert response.status_code == 422, (path, value, response.text)
     for value in bad_pages:
         response = client.get("/api/v1" + path, params={"page": value})
         assert response.status_code == 422, (path, value, response.text)
-    for params in [[("page_size", "1"), ("page_size", "100")], [("page_size", "100"), ("page_size", "100")], [("page", "1"), ("page", "2")]]:
+    for params in [
+        [("page", str(sys.maxsize // 100 + 1)), ("page_size", "100")],
+        [("page_size", "1"), ("page_size", "100")],
+        [("page_size", "100"), ("page_size", "100")],
+        [("page", "1"), ("page", "2")],
+    ]:
         response = client.get("/api/v1" + path, params=params)
         assert response.status_code == 422, (path, params, response.text)
 
@@ -115,6 +110,9 @@ def test_retrieval_body_page_size_is_strict(client: TestClient) -> None:
     from api.utils.api_utils import async_current_user, current_user
 
     client.app.dependency_overrides[current_user] = client.app.dependency_overrides[async_current_user]
+    for value in [0, -1, sys.maxsize, True, 1.0, "1", None, [], {}]:
+        response = client.post("/api/v1/retrieval", json={"question": "q", "dataset_ids": ["kb"], "page": value})
+        assert response.status_code == 422, (value, response.text)
     for value in [0, 101, True, 1.0, "1", None, [], {}]:
         response = client.post("/api/v1/retrieval", json={"question": "q", "dataset_ids": ["kb"], "page_size": value})
         assert response.status_code == 422, (value, response.text)
