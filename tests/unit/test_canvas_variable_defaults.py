@@ -1,9 +1,9 @@
 import asyncio
+import copy
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,8 +13,6 @@ from agent.canvas import Canvas
 from agent.component.variable_assigner import VariableAssigner
 from agent.dsl_migration import normalize_chunker_dsl
 from api.apps.services.canvas_replica_service import CanvasReplicaService
-from api.db.joint_services import tenant_model_service
-from api.db.services.canvas_service import CanvasTemplateService
 from core.utils.redis_conn import REDIS_CONN
 
 _TEMPLATE_DIRECTORY = Path(__file__).resolve().parents[2] / "agent" / "templates"
@@ -121,9 +119,14 @@ def test_real_templates_with_legacy_empty_variables_reset(monkeypatch: pytest.Mo
     monkeypatch.setattr(REDIS_CONN, "delete", lambda *args: None)
     source = json.loads(template_path.read_text(encoding="utf-8"))["dsl"]
     assert source["variables"] == []
-    monkeypatch.setattr(CanvasTemplateService, "list_templates", lambda _: [SimpleNamespace(to_dict=lambda: {"dsl": source})])
-    monkeypatch.setattr(tenant_model_service, "get_tenant_default_model_by_type", lambda *_: {"id": "a" * 32})
-    bound = CanvasTemplateService.list_for_tenant(db, "template-unit")[0]["dsl"]
+    # A create request binds its own copy. A disabled extractor has no model call.
+    bound = copy.deepcopy(source)
+    for component in bound["components"].values():
+        obj = component["obj"]
+        params = obj["params"]
+        if obj["component_name"] in {"Agent", "Categorize"} or (obj["component_name"] == "Extractor" and params.get("field_name")):
+            params["llm_id"] = "a" * 32
+    assert source == json.loads(template_path.read_text(encoding="utf-8"))["dsl"]
     normalized = CanvasReplicaService.normalize_dsl(normalize_chunker_dsl(bound))
     assert normalized["variables"] == []
     canvas = Canvas(json.dumps(normalized), tenant_id="template-unit")
@@ -131,9 +134,7 @@ def test_real_templates_with_legacy_empty_variables_reset(monkeypatch: pytest.Mo
     for component_id, component in canvas.components.items():
         node = component["obj"]
         if isinstance(node, Extractor):
-            # The catalog binds an explicit llm_id. Older templates without
-            # that key resolve the tenant default only at execution time.
-            reference = "a" * 32 if "llm_id" in source["components"][component_id]["obj"]["params"] else ""
+            reference = "a" * 32 if node._param.field_name else ""
             assert node._param.llm_id == reference
             assert node.chat_mdl is None and node._model_selection is None
             rows = [{"text": "template input"}]
