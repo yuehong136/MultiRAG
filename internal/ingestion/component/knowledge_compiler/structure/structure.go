@@ -14,11 +14,14 @@ import (
 	"multirag/internal/utility"
 )
 
-// structureBatchTokenBudget caps one extraction batch's packed chunk tokens.
-// Python derives the budget from chat_mdl.max_length minus the prompt
-// overhead; the Go ChatInvoker seam does not expose the model window, so we
-// use the same conservative constant the wiki variant uses.
 const structureBatchTokenBudget = 4096
+
+func structureBudget(kind string, contextLength int) int {
+	if kind != "knowledge_graph" {
+		return structureBatchTokenBudget
+	}
+	return min(4096, max(2048, contextLength/10))
+}
 
 // Run executes the structure variant:
 //  1. MAP — per-batch two-stage (node → edge) extraction, parallel across
@@ -52,7 +55,11 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	nodePrompt, edgePromptTmpl := HypergraphPrompts(parserConfig, param.Language)
 
 	// ---- MAP ----
-	batches := common.PackBatches(inputs.Chunks, structureBatchTokenBudget, deps.Tokenizer)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	kind, _ := parserConfig["kind"].(string)
+	batches := common.PackBatches(inputs.Chunks, structureBudget(kind, deps.LLMMaxLength), deps.Tokenizer)
+	grouped := make([][]common.Chunk, len(batches))
 	perBatch := make([][]common.Product, len(batches))
 	n := param.MaxWorkers
 	if n <= 0 {
@@ -63,14 +70,23 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	var futs []utility.WorkerPoolFuture[func() error, struct{}]
 	for i, batch := range batches {
 		i, batch := i, batch
-		f, err := wp.Submit(ctx, func() error {
-			packed, batchIDs := PackBatch(batch)
+		f, err := wp.Submit(ctx, func() (err error) {
+			defer func() {
+				if err != nil {
+					cancel(err)
+				}
+			}()
+			_, batchIDs := PackBatch(batch)
 			if len(batchIDs) == 0 {
 				return nil
 			}
-			nodes, edges, err := extractHypergraph(ctx, deps, cfg, nodePrompt, edgePromptTmpl, packed)
+			nodes, edges, sources, err := extractHypergraph(ctx, deps, cfg, nodePrompt, edgePromptTmpl, batch)
 			if err != nil {
 				return err
+			}
+			if len(sources) > 0 {
+				grouped[i] = sources
+				_, batchIDs = PackBatch(sources)
 			}
 			rows, err := buildRows(ctx, deps, cfg, nodes, edges, batchIDs)
 			if err != nil {
@@ -80,12 +96,16 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 			return nil
 		})
 		if err != nil {
+			cancel(err)
 			wp.StopWait()
-			return common.Outputs{}, err
+			return common.Outputs{}, context.Cause(ctx)
 		}
 		futs = append(futs, f)
 	}
 	wp.StopWait()
+	if err := context.Cause(ctx); err != nil {
+		return common.Outputs{}, err
+	}
 	for _, f := range futs {
 		res, err := f.Wait(ctx)
 		if err != nil {
@@ -96,6 +116,13 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		}
 	}
 
+	var formal []common.Chunk
+	for _, sources := range grouped {
+		formal = append(formal, sources...)
+	}
+	if len(formal) > 0 {
+		inputs.Chunks = formal
+	}
 	// ---- DEDUP ----
 	// Sequential in batch order so merge outcomes are deterministic and match
 	// Python's _struct_local_dedup (which folds docs in list order).
@@ -152,6 +179,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	products = append(products, graphProduct)
 
 	out := common.Outputs{
+		RechunkedChunks:   formal,
 		Products:          products,
 		DuplicatesDropped: stats.DuplicatesDropped,
 	}

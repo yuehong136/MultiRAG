@@ -70,7 +70,12 @@ func NewKnowledgeCompilerComponent(name string, params map[string]any) (runtime.
 // Inputs documents the component's input surface for the catalog.
 func (c *KnowledgeCompilerComponent) Inputs() map[string]string {
 	return map[string]string{
-		"chunks":                "List of map[string]any from upstream chunker/parser; each must carry id + text/content_with_weight.",
+		"output_format":         "Declared parser output: chunks, json, text, markdown or html.",
+		"chunks":                "Upstream chunk rows with text or content_with_weight.",
+		"json":                  "Structured parser records.",
+		"text":                  "Plain text parser output.",
+		"markdown":              "Markdown parser output.",
+		"html":                  "HTML parser output.",
 		"llm_id":                "LLM override for offline runs.",
 		"embedding_model":       "Embedding override for offline runs.",
 		"tenant_id":             "Worker-authorized tenant in production.",
@@ -102,10 +107,7 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 		return nil, fmt.Errorf("knowledge_compiler: missing authorized document scope")
 	}
 	param := c.Param
-	rows, err := inputRows(inputs["chunks"])
-	if err != nil {
-		return nil, err
-	}
+	sourceInputs := inputs
 	// Never carry a caller-supplied model, document, credentials or history
 	// across the production boundary. Only the worker binds these to the run.
 	if bound {
@@ -129,7 +131,6 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 			inputs = map[string]any{}
 		}
 	}
-	inputs["chunks"] = rows
 	if param.Variant != "" {
 		if _, ok := variantCompileKWD[param.Variant]; !ok {
 			return nil, fmt.Errorf("%w: %q", common.ErrUnknownVariant, param.Variant)
@@ -148,11 +149,37 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 		for _, t := range templates {
 			param.TemplateIDs = append(param.TemplateIDs, t.ID)
 		}
-		templates = []common.Template{{Variant: param.Variant}}
+		config, _ := inputs["parser_config"].(map[string]any)
+		templates = []common.Template{{Variant: param.Variant, ParserConfig: config}}
 	}
-	compiled := []schema.ChunkDoc{}
+	first, err := groupingTemplate(templates)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := compilerRows(sourceInputs, first >= 0)
+	if err != nil {
+		return nil, err
+	}
+	inputs["chunks"] = rows
+	// Only the first requesting template may change the boundaries. Compute
+	// it before any other extraction but emit results in the saved order.
+	order := make([]int, 0, len(templates))
+	if first >= 0 {
+		order = append(order, first)
+	}
+	for i := range templates {
+		if i != first {
+			order = append(order, i)
+		}
+	}
+	byTemplate := make([][]schema.ChunkDoc, len(templates))
 	seen := make(map[string]bool)
-	for _, tpl := range templates {
+	for _, i := range order {
+		tpl := templates[i]
+		if i != first && tpl.ParserConfig["rechunk"] == true {
+			tpl.ParserConfig = maps.Clone(tpl.ParserConfig)
+			tpl.ParserConfig["rechunk"] = false
+		}
 		if c.documentGroups && tpl.Variant == common.VariantWiki {
 			continue
 		} // published separately at KB scope
@@ -182,10 +209,17 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 				maps.Copy(plan.Extra, cfg)
 			}
 		}
-		docs, err := compileTemplate(ctx, db, scope, plan, inputs, tpl)
+		docs, sources, err := compileTemplate(ctx, db, scope, plan, inputs, tpl)
 		if err != nil {
 			return nil, err
 		}
+		if len(sources) > 0 {
+			inputs["chunks"] = formalRows(rows, sources)
+		}
+		byTemplate[i] = docs
+	}
+	var compiled []schema.ChunkDoc
+	for _, docs := range byTemplate {
 		compiled = append(compiled, docs...)
 	}
 	if scope.Record != nil {
@@ -220,17 +254,17 @@ func inputRows(value any) ([]any, error) {
 	}
 }
 
-func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param common.Param, inputs map[string]any, tpl common.Template) ([]schema.ChunkDoc, error) {
+func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param common.Param, inputs map[string]any, tpl common.Template) ([]schema.ChunkDoc, []common.Chunk, error) {
 	templateIDs := param.TemplateIDs
 	in, err := buildInputs(inputs, param, scope.DocID != "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if len(in.Chunks) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	if tpl.ID != "" {
+	if tpl.ParserConfig != nil {
 		in.VariantSpecific["parser_config"] = tpl.ParserConfig
 	}
 	if scope.DocID != "" {
@@ -240,11 +274,19 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 	}
 	deps, err := common.ResolveDeps(ctx, db, scope.TenantID, param.LLMID, param.EmbeddingModel)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	deps.TenantID = scope.TenantID
 	deps.DatasetID = scope.DatasetID
 
+	semantic := tpl.ParserConfig["rechunk"] == true
+	if semantic {
+		for i := range in.Chunks {
+			ch := &in.Chunks[i]
+			ch.ID = fmt.Sprintf("t%d", ch.Ordinal+1)
+			ch.Atomic = atomicSource(ch.Meta, ch.Text)
+		}
+	}
 	var out common.Outputs
 	switch param.Variant {
 	case common.VariantStructure:
@@ -254,18 +296,27 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 	case common.VariantRaptor:
 		out, err = raptor.Run(ctx, deps, param, in)
 	case common.VariantMindmap:
+		if semantic {
+			in.Chunks, err = structure.GroupForMindmap(ctx, deps, param, in)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
 		out, err = mindmap.Run(ctx, deps, param, in)
+		if semantic {
+			out.RechunkedChunks = in.Chunks
+		}
 	case common.VariantDatasetnav:
 		out, err = datasetnav.Run(ctx, deps, param, in)
 	default:
-		return nil, fmt.Errorf("%w: %q", common.ErrUnknownVariant, param.Variant)
+		return nil, nil, fmt.Errorf("%w: %q", common.ErrUnknownVariant, param.Variant)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Product IDs and parent links must remain distinct when two templates
 	// compile the same text. Preserve links to original chunks.
@@ -274,6 +325,9 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 		for _, p := range out.Products {
 			ids[p.ID] = common.StableRowID(scope.TenantID, scope.DatasetID, in.DocID, tpl.ID, p.ID)
 		}
+	}
+	if len(out.RechunkedChunks) > 0 {
+		in.Chunks = out.RechunkedChunks
 	}
 	sourceIDs := make([]string, 0, len(in.Chunks))
 	for _, chunk := range in.Chunks {
@@ -299,12 +353,13 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 		if in.DocID != "" {
 			p.DocID = in.DocID
 			p.Meta["source_doc_ids"] = []string{in.DocID}
-			if len(metaStringSlice(p.Meta, "source_chunk_ids")) == 0 {
+			if _, explicit := p.Meta["source_chunk_ids"]; len(metaStringSlice(p.Meta, "source_chunk_ids")) == 0 && (!semantic || !explicit) {
 				p.Meta["source_chunk_ids"] = sourceIDs
 			}
 		}
 	}
-	return productsToChunkDocs(out.Products)
+	docs, err := productsToChunkDocs(out.Products)
+	return docs, out.RechunkedChunks, err
 }
 
 // variantCompileKWD maps each Go variant to the compile_kwd discriminator value
@@ -738,7 +793,7 @@ func buildInputs(inputs map[string]any, param common.Param, bound bool) (common.
 		in.DocID = d
 	}
 	if raw, ok := inputs["chunks"].([]any); ok {
-		for _, r := range raw {
+		for ordinal, r := range raw {
 			m, ok := r.(map[string]any)
 			if !ok {
 				continue
@@ -746,7 +801,7 @@ func buildInputs(inputs map[string]any, param common.Param, bound bool) (common.
 			if !eligibleSource(m) {
 				continue
 			}
-			ch := common.Chunk{Meta: m}
+			ch := common.Chunk{Meta: m, Ordinal: ordinal}
 			if id, ok := m["id"].(string); ok {
 				ch.ID = id
 			}

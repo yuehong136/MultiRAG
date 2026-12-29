@@ -34,16 +34,33 @@ var extractionTemperature = 0.1
 // (entity) items, stage 2 extracts edge (relation) items constrained to the
 // stage-1 entities via the {known_nodes} placeholder. The two stages within
 // one batch are strictly sequential; batches parallelise at the caller.
-func extractHypergraph(ctx context.Context, deps common.Deps, cfg CompileConfig, nodePrompt, edgePromptTmpl, packedText string) (nodes, edges []map[string]any, err error) {
+func extractHypergraph(ctx context.Context, deps common.Deps, cfg CompileConfig, nodePrompt, edgePromptTmpl string, batch []common.Chunk) (nodes, edges []map[string]any, groups []common.Chunk, err error) {
+	packedText, _ := PackBatch(batch)
 	user := UserPrompt(packedText)
+	semantic := cfg.ParserConfig["rechunk"] == true
+	if semantic {
+		user = "## Source passages:\n" + packedText + "\n\nGroup passages and extract items using the new group IDs. Return JSON only."
+	}
 	nodeRaw, err := common.GenJSON(ctx, deps.Chat, common.ChatRequest{
 		LLMID: cfg.LLMID, SystemPrompt: nodePrompt, UserPrompt: user, Temperature: &extractionTemperature,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	nodes = unwrapItems(nodeRaw)
-
+	if err = ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	if semantic {
+		if _, ok := nodeRaw["items"].([]any); !ok {
+			return nil, nil, nil, fmt.Errorf("knowledge_compiler: invalid grouping response")
+		}
+		var aliases map[string][]string
+		groups, aliases = groupSources(nodeRaw["chunks"], batch, cfg.DocID)
+		rewriteAddresses(nodes, aliases)
+		packedText, _ = PackBatch(groups)
+		user = UserPrompt(packedText)
+	}
 	// Known entities: unique values of the config's entity id field, in
 	// first-seen order (mirrors _struct_extract_hypergraph's known_keys).
 	idField := EntityIDField(cfg.ParserConfig)
@@ -57,15 +74,26 @@ func extractHypergraph(ctx context.Context, deps common.Deps, cfg CompileConfig,
 	}
 
 	if strings.TrimSpace(edgePromptTmpl) == "" {
-		return nodes, nil, nil
+		return nodes, nil, groups, nil
 	}
 	edgeRaw, err := common.GenJSON(ctx, deps.Chat, common.ChatRequest{
 		LLMID: cfg.LLMID, SystemPrompt: fillKnownNodes(edgePromptTmpl, known), UserPrompt: user, Temperature: &extractionTemperature,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return nodes, unwrapItems(edgeRaw), nil
+	edges = unwrapItems(edgeRaw)
+	if semantic {
+		if _, ok := edgeRaw["items"].([]any); !ok {
+			return nil, nil, nil, fmt.Errorf("knowledge_compiler: invalid relation response")
+		}
+		allowed := map[string][]string{}
+		for _, group := range groups {
+			allowed[group.ID] = []string{group.ID}
+		}
+		rewriteAddresses(edges, allowed)
+	}
+	return nodes, edges, groups, nil
 }
 
 // unwrapItems mirrors _struct_unwrap_items: the contract is
@@ -132,6 +160,9 @@ func payloadChunkIDs(payload map[string]any, batchIDs []string) []string {
 func payloadDescription(payload map[string]any) string {
 	keys := make([]string, 0, len(payload))
 	for k := range payload {
+		if k == "source_chunk_ids" {
+			continue
+		}
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
@@ -229,6 +260,9 @@ func buildRows(ctx context.Context, deps common.Deps, cfg CompileConfig, nodes, 
 			"kind":             s.kind,
 			"source_chunk_ids": payloadChunkIDs(s.payload, batchIDs),
 			"mention_count":    1,
+		}
+		if cfg.ParserConfig["rechunk"] == true {
+			meta["source_chunk_ids"] = s.payload["source_chunk_ids"]
 		}
 		if s.kind == "entity" {
 			if name := entityName(s.payload); name != "" {
