@@ -1,9 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 
 	"strconv"
@@ -48,16 +51,24 @@ func readableSearch(ctx context.Context, userID, searchID string) (*entity.Searc
 	db := dao.DB.WithContext(ctx)
 	memberships := db.Model(&entity.UserTenant{}).Select("tenant_id").
 		Where("user_id = ? AND status = ? AND role IN ?", userID, "1", []string{"owner", "admin", "normal"})
+	// Read the authorized row and the exact numeric model selector together.
+	// A generic JSONMap scan would round persisted IDs larger than 2^53.
 	var search entity.Search
-	err := db.Where("id = ? AND status = ?", searchID, "1").
+	var raw []byte
+	err := db.Model(&entity.Search{}).Select("id, tenant_id, created_by, search_config").Where("id = ? AND status = ?", searchID, "1").
 		Where("tenant_id IN (?)", memberships).
 		Where("EXISTS (SELECT 1 FROM t_ai_users AS owner_user WHERE owner_user.id = t_ai_search.tenant_id AND owner_user.status = ?)", "1").
-		Where("EXISTS (SELECT 1 FROM t_ai_tenants AS owner_tenant WHERE owner_tenant.id = t_ai_search.tenant_id AND owner_tenant.status = ?)", "1").First(&search).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+		Where("EXISTS (SELECT 1 FROM t_ai_tenants AS owner_tenant WHERE owner_tenant.id = t_ai_search.tenant_id AND owner_tenant.status = ?)", "1").Row().Scan(&search.ID, &search.TenantID, &search.CreatedBy, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrSearchbotAccessDenied
 	}
 	if err != nil {
 		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&search.SearchConfig); err != nil || search.SearchConfig == nil {
+		return nil, fmt.Errorf("%w: %w", ErrRetrievalArgument, ErrInvalidSearchID)
 	}
 	return &search, nil
 }

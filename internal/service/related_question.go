@@ -18,7 +18,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"regexp"
 	"strings"
 
@@ -75,49 +74,6 @@ func (s *SearchbotService) GenerateRelatedQuestions(ctx context.Context, userID,
 }
 
 var relatedQuestionLineRe = regexp.MustCompile(`^\s*[0-9]+\.\s+(.+?)\s*$`)
-
-func relatedQuestionsConfig(config entity.JSONMap) (map[string]interface{}, error) {
-	raw, exists := config["llm_setting"]
-	if !exists {
-		return map[string]interface{}{"temperature": 0.9}, nil
-	}
-	settings, ok := raw.(map[string]interface{})
-	if !ok {
-		if typed, valid := raw.(entity.JSONMap); valid {
-			settings, ok = map[string]interface{}(typed), true
-		}
-	}
-	if !ok {
-		return nil, ErrSearchbotArgument
-	}
-	data, err := json.Marshal(settings)
-	if err != nil {
-		return nil, ErrSearchbotArgument
-	}
-	var parsed struct {
-		Temperature *float64  `json:"temperature"`
-		TopP        *float64  `json:"top_p"`
-		MaxTokens   *int      `json:"max_tokens"`
-		Vision      *bool     `json:"vision"`
-		Thinking    *bool     `json:"thinking"`
-		Stream      *bool     `json:"stream"`
-		DoSample    *bool     `json:"do_sample"`
-		Stop        *[]string `json:"stop"`
-		Effort      *string   `json:"reasoning_effort"`
-		EffortAlias *string   `json:"effort"`
-		Verbosity   *string   `json:"verbosity"`
-	}
-	if err := json.Unmarshal(data, &parsed); err != nil || parsed.Temperature != nil && (*parsed.Temperature < 0 || *parsed.Temperature > 2) || parsed.TopP != nil && (*parsed.TopP < 0 || *parsed.TopP > 1) || parsed.MaxTokens != nil && *parsed.MaxTokens < 0 {
-		return nil, ErrSearchbotArgument
-	}
-	result := make(map[string]interface{}, len(settings))
-	for key, value := range settings {
-		if key != "parameter" {
-			result[key] = value
-		}
-	}
-	return result, nil
-}
 
 func parseRelatedQuestions(answer string) []string {
 	questions := make([]string, 0)

@@ -32,15 +32,23 @@ func TestSearchServiceOwnerAndDeletion(t *testing.T) {
 	}
 	s := NewSearchService()
 	for _, name := range []string{"", "  ", strings.Repeat("超", 100)} {
-		if _, err := s.CreateSearch(t.Context(), "owner", name, nil); err == nil {
+		if _, err := s.CreateSearch(t.Context(), "owner", name, nil, nil); err == nil {
 			t.Fatal("invalid name accepted")
 		}
 	}
-	created, err := s.CreateSearch(t.Context(), "owner", " My Search ", nil)
+	created, err := s.CreateSearch(t.Context(), "owner", " My Search ", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := created.SearchID
+	var stored entity.Search
+	if err := db.First(&stored, "id = ?", id).Error; err != nil {
+		t.Fatal(err)
+	}
+	defaults := searchOptions(stored.SearchConfig["llm_setting"])
+	if len(defaults) != 8 || defaults["temperature"] != 0.1 || defaults["top_p_enabled"] != true {
+		t.Fatal(defaults)
+	}
 	read := func(name, status string) {
 		t.Helper()
 		var n int
@@ -79,7 +87,7 @@ func TestSearchServiceOwnerAndDeletion(t *testing.T) {
 	if ok, err := s.searchDAO.Accessible4Deletion(t.Context(), dao.DB, id, "owner"); ok || err == nil {
 		t.Fatal("storage failure was treated as missing")
 	}
-	if _, err := s.CreateSearch(t.Context(), "owner", "valid", nil); err == nil || !strings.Contains(err.Error(), "check search name") {
+	if _, err := s.CreateSearch(t.Context(), "owner", "valid", nil, nil); err == nil || !strings.Contains(err.Error(), "check search name") {
 		t.Fatalf("lookup: %v", err)
 	}
 }

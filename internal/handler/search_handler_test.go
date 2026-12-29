@@ -63,6 +63,24 @@ func TestSearchHandlerNamesAndMissingOwner(t *testing.T) {
 	for _, body := range []string{"{}", `{"name":""}`, `{"name":"  "}`} {
 		check(http.MethodPost, "/searches", body, 200, common.CodeDataError, "empty")
 	}
+	const invalid = `{"name":"bad","search_config":{"llm_setting":{"temperature_enabled":1}}}`
+	check(http.MethodPost, "/searches", invalid, 200, common.CodeDataError, "Invalid search generation configuration.")
+	check(http.MethodPost, "/searches", `{"name":"valid","search_config":{"llm_setting":{"temperature":0,"top_p_enabled":false}}}`, 200, common.CodeSuccess, "")
+	var search entity.Search
+	if err := db.First(&search).Error; err != nil || search.Name != "valid" {
+		t.Fatal(search, err)
+	}
+	target := "/searches/" + search.ID
+	check(http.MethodPut, target, invalid, 200, common.CodeDataError, "Invalid search generation configuration.")
+	check(http.MethodPut, target, `{"name":"valid","search_config":{"llm_setting":{"temperature_enabled":false}}}`, 200, common.CodeSuccess, "")
+	var saved entity.Search
+	if err := db.First(&saved).Error; err != nil {
+		t.Fatal(err)
+	}
+	settings, ok := saved.SearchConfig["llm_setting"].(map[string]any)
+	if !ok || settings["temperature"] != 0.0 || settings["temperature_enabled"] != false || settings["top_p_enabled"] != false || settings["top_p"] != 0.3 {
+		t.Fatal(settings)
+	}
 	const update = `{"name":"new","search_config":{}}`
 	check(http.MethodPut, "/searches/missing", update, 200, common.CodeAuthenticationError, "no authorization")
 	check(http.MethodDelete, "/searches/missing", "", 200, common.CodeAuthenticationError, "no authorization")

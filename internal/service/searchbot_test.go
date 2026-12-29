@@ -60,7 +60,7 @@ func TestSearchbotSelector(t *testing.T) {
 }
 
 func TestSearchbotGenerationRejectsBeforeModel(t *testing.T) {
-	for _, setting := range []any{nil, false, []any{}, map[string]any{"temperature": -0.1}, map[string]any{"temperature": "0"}, map[string]any{"top_p": 2}, map[string]any{"max_tokens": -1}, map[string]any{"thinking": "false"}, map[string]any{"stop": 0}, map[string]any{"temperature": math.NaN()}} {
+	for _, setting := range []any{nil, false, []any{}, map[string]any{"temperature": -0.1}, map[string]any{"temperature": "0"}, map[string]any{"top_p": 2}, map[string]any{"max_tokens": -1}, map[string]any{"thinking": "false"}, map[string]any{"stop": 0}, map[string]any{"temperature": math.NaN()}, map[string]any{"frequency_penalty": -2.1}, map[string]any{"presence_penalty": 2.1}, map[string]any{"temperature_enabled": 0}, map[string]any{"top_p_enabled": nil}, map[string]any{"presence_penalty_enabled": "false"}} {
 		s := NewSearchbotService(nil)
 		s.loadSearch = func(context.Context, string, string) (*entity.Search, error) {
 			return &entity.Search{TenantID: "owner", SearchConfig: entity.JSONMap{"llm_setting": setting}}, nil
@@ -107,7 +107,7 @@ func TestSearchbotRelatedQuestionsTenantAndZeroConfig(t *testing.T) {
 		return "shared prompt", nil
 	}
 	driver := &searchbotTestDriver{chat: func(name string, api *models.APIConfig, messages []models.Message, cfg *models.ChatConfig) (*models.ChatResponse, error) {
-		if name != "selected" || api.Context != ctx || cfg.Temperature == nil || *cfg.Temperature != 0 || cfg.TopP == nil || *cfg.TopP != 0 || cfg.MaxTokens == nil || *cfg.MaxTokens != 0 || cfg.Thinking == nil || *cfg.Thinking {
+		if name != "selected" || api.Context != ctx || cfg.Temperature == nil || *cfg.Temperature != 0 || cfg.TopP == nil || *cfg.TopP != 0 || cfg.FrequencyPenalty == nil || *cfg.FrequencyPenalty != 0.7 || cfg.PresencePenalty == nil || *cfg.PresencePenalty != 0.4 || cfg.MaxTokens == nil || *cfg.MaxTokens != 0 || cfg.Thinking == nil || *cfg.Thinking {
 			t.Fatal("tenant/model/request context or explicit zero configuration lost")
 		}
 		if len(messages) != 2 || messages[0].Content != "shared prompt" || messages[1].Content != "\nKeywords: question\nRelated search terms:\n    " {
