@@ -611,7 +611,7 @@ func (s *PipelineExecutor) recordPipelineLog(ctx context.Context, db *gorm.DB, d
 		PipelineID:      &s.dataflowID,
 		PipelineTitle:   s.pipelineTitle,
 		TaskType:        string(entity.PipelineTaskTypeParse),
-		DSL:             dslMap,
+		DSL:             pipelinepkg.LogDefinition(dslMap),
 		ParserID:        s.taskCtx.Doc.ParserID,
 		DocumentName:    *s.Doc().Name,
 		DocumentSuffix:  s.taskCtx.Doc.Suffix,

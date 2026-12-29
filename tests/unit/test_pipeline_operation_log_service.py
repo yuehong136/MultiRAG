@@ -169,3 +169,20 @@ def test_running_dataset_task_cannot_inherit_terminal_document(monkeypatch: pyte
     monkeypatch.setattr(KnowledgebaseService, "update_by_id", lambda *_: pytest.fail("unfinished task changed finish time"))
     assert PipelineOperationLogService.create(db, GRAPH_RAPTOR_FAKE_DOC_ID, "", PipelineTaskType.GRAPH_RAG, "task-1", "doc-1") is None
     assert saved == []
+
+
+def test_history_omits_only_index_vectors_at_any_depth_without_touching_snapshot() -> None:
+    from copy import deepcopy
+
+    fields = {"q_10_vec_alias": [1], "q_vec": "field", "q_-1_vec": [], "Q_33_vec": [2], "embedding_token_consumption": 32, "text": "q_4_vec"}
+    params = {"fields": [{"q_10_vec": [0.2], "values": [{**fields, "q_1024_vec": [0.3]}]}]}
+    source = {"components": {"Parser": {"obj": {"params": params}}}, "variables": {"q_12_vec": [2], "q_12_vector": 1}, "q_7_vec": [3], "path": ["Parser"]}
+    before = deepcopy(source)
+    result = PipelineOperationLogService.definition(source)
+    assert result == {
+        "components": {"Parser": {"obj": {"params": {"fields": [{"values": [fields]}]}}}},
+        "variables": {"q_12_vector": 1},
+        "path": ["Parser"],
+    }
+    assert PipelineOperationLogService.definition(result) == result
+    assert source == before

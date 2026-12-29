@@ -195,26 +195,31 @@ class Pipeline(Graph):
         phase = "progress"
         if progress is not None:
             phase = "error" if progress < 0 else "enter" if progress == 0 else "exit" if progress >= 1 else "progress"
-        obj = self.fetch_logs()
-        if not obj or obj[-1]["component_id"] != component_name:
-            obj.append({"component_id": component_name, "component_index": getattr(self, "_indices", {}).get(component_name), "trace": []})
-        trace = obj[-1]["trace"]
         now = datetime.datetime.now().strftime("%H:%M:%S")
-        trace.append({"progress": progress, "phase": phase, "message": message, "datetime": now, "timestamp": timestamp, "elapsed_time": timestamp - trace[-1]["timestamp"] if trace else 0})
+        record = bool((message or "").strip())
         if component_name != "END" and self._doc_id and self.task_id:
             # Count each component once, including those restored from Redis.
             # Indexing and the SQL ledger own the final 20 percent.
             if component_name in self._indices:
                 self._progress[component_name] = max(self._progress.get(component_name, 0.0), min(1.0, float(progress or 0)))
             value = -1.0 if phase == "error" else 0.8 * sum(self._progress.values()) / max(1, len(self.components))
-            name = self.get_component_name(component_name) or component_name
+            update: dict[str, Any] = {"progress": value}
+            if record:
+                name = self.get_component_name(component_name) or component_name
+                update["progress_msg"] = f"{now} [{name}] {message}"
             with db_connection() as db:
-                TaskService.update_progress(db, self.task_id, {"progress": value, "progress_msg": f"{now} [{name}] {message}"})
+                TaskService.update_progress(db, self.task_id, update)
                 db.commit()
-        elif component_name == "END" and self._debug:
-            trace[-1]["dsl"] = json.loads(str(self))
-        if not REDIS_CONN.set_obj(log_key, obj, 60 * 30) and self._debug:
-            raise ConnectionError("Dataflow preview could not be stored.")
+        if record or (component_name == "END" and self._debug):
+            obj = self.fetch_logs()
+            if not obj or obj[-1]["component_id"] != component_name:
+                obj.append({"component_id": component_name, "component_index": getattr(self, "_indices", {}).get(component_name), "trace": []})
+            trace = obj[-1]["trace"]
+            trace.append({"progress": progress, "phase": phase, "message": message, "datetime": now, "timestamp": timestamp, "elapsed_time": timestamp - trace[-1]["timestamp"] if trace else 0})
+            if component_name == "END" and self._debug:
+                trace[-1]["dsl"] = json.loads(str(self))
+            if not REDIS_CONN.set_obj(log_key, obj, 60 * 30) and self._debug:
+                raise ConnectionError("Dataflow preview could not be stored.")
         if has_canceled(self.task_id):
             raise TaskCanceledException(message)
 

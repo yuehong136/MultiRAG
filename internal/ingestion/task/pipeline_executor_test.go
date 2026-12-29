@@ -473,10 +473,14 @@ func TestRecordPipelineLog(t *testing.T) {
 			if bound != ctx || db != tx || log.DocumentID != "doc-1" || log.TenantID != "tenant-1" || log.OperationStatus != "done" {
 				t.Fatal("log scope or payload changed")
 			}
+			expected := entity.JSONMap{"components": map[string]any{}, "fields": []any{map[string]any{"q_2_vector": "keep", "vector": "static"}}}
+			if !reflect.DeepEqual(log.DSL, expected) {
+				t.Fatalf("execution-only data reached the log: %#v", log.DSL)
+			}
 			return failed
 		},
 	)
-	if err := svc.recordPipelineLog(ctx, tx, "doc-1", `{"components": {}}`, "done"); !errors.Is(err, failed) || calls != 1 {
+	if err := svc.recordPipelineLog(ctx, tx, "doc-1", `{"components": {}, "state": "removed", "fields": [{"q_2_vec": [1,2], "q_2_vector":"keep","vector":"static"}]}`, "done"); !errors.Is(err, failed) || calls != 1 {
 		t.Fatalf("log failure: %v attempts=%d", err, calls)
 	}
 	if err := svc.recordPipelineLog(ctx, tx, "doc-1", "invalid", "done"); err == nil || calls != 1 {
