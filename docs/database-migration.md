@@ -350,3 +350,33 @@ schema 准备后，按 [服务与运行](development.md#服务与运行) 在隔�
 对应源代码/镜像与一致性备份的恢复组合，才可以据此安排回退；新版本已接受写入时，
 还需确定增量数据处理和可接受的数据丢失范围。本文未执行生产迁移，也未证明任何
 现有生产备份可恢复。
+
+
+## 升级文档管线的知识编译节点
+
+升级后，一个 `Compiler` 节点选择一个来源。`compilation_template_group_id` 运行一个有序模板组，`compilation_template_id` 运行租户内的一个模板，`builtin_compiler_id` 引用内置模板。文档或知识库顶层的默认模板组配置仍允许多选。历史结果的模板 ID 列表继续用来追溯来源。
+
+在隔离副本中先演练。为每个租户显式提供 `MULTIRAG_COMPILER_MIGRATION_DSN`，用密钥管理工具注入 PostgreSQL 连接串，避免写入命令历史。默认使用 `usr_ai`。仅当独立安装将全部表放在 `public` 时才显式传入 `--schema public`。脚本不会借用应用配置。
+
+```bash
+python -m scripts.migrate_compiler_selectors --database "$DB" --tenant "$TENANT"
+```
+
+默认命令只读。核对 `target`、各表行数以及 `changes`、`blocked`、`retained`。记录标识取数据库中原始 ID 的 JSON 字符串的 SHA-256 前 16 位。工具只处理能确认归属、类型和唯一组的编译节点及其图层、数据集和文档覆盖。重复的同一组按原有语义去重。多个不同组、无效值、找不到的组、图层冲突或未完成任务都会阻断该租户的整次写入。请在编辑器中重新选择，必要时先创建包含所需模板的新组。公共目录和历史版本保留原文。重新使用历史管线时，先修正选择并另存一个版本。
+
+先备份数据库，停止编辑、摄取和发布写入，确认相关任务已结束并处理完 Redis 中尚未保存的编辑副本。脚本不会更改 Redis、消息队列或历史记录。停写后重新盘点，把这次的 `digest` 作为 `PLAN_DIGEST`。在仓库外建立仅当前账户可读写的备份目录，`BACKUP` 必须是里面尚不存在的文件。备份含完整原始配置，按敏感资料保管。
+
+```bash
+python -m scripts.migrate_compiler_selectors --database "$DB" --tenant "$TENANT" \
+  --writers-stopped --apply "$PLAN_DIGEST" --backup "$BACKUP"
+python -m scripts.migrate_compiler_selectors --database "$DB" --tenant "$TENANT"
+```
+
+脚本重新锁定并核对版本，在同一事务中更新，提交前将可回退的原始值写入权限为 `0600` 的文件。提交后另开连接逐行验证。保留输出的 `rollback_digest`，确认新一轮盘点没有待写入条目。在新版本 Web 中打开管线，核对分组和模型，在隔离环境执行真实文件后再恢复生产写入。
+
+如需回退，保持停写，先核实当前版本和备份来自同一数据库、模式及租户，按下列命令恢复原配置。表的版本时间会更新。任何新修改都会阻断覆盖。若提交后独立验证失败，先对照原始备份与实际数据库，避免直接重跑。完成核对后切回相匹配的服务端与 Web 版本。
+
+```bash
+python -m scripts.migrate_compiler_selectors --database "$DB" --tenant "$TENANT" \
+  --writers-stopped --rollback "$ROLLBACK_DIGEST" --backup "$BACKUP"
+```
