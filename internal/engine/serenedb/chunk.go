@@ -430,7 +430,7 @@ func buildUpdateSets(args *arguments, updates map[string]any) ([]string, error) 
 				if field == "add" {
 					f = "list_append"
 				}
-				sets = append(sets, fmt.Sprintf("%s=%s(%s,%s)", k, f, k, args.bind(text)))
+				sets = append(sets, fmt.Sprintf("%s=%s(%s,%s::TEXT)", k, f, k, args.bind(text)))
 			}
 			continue
 		}

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"multirag/internal/engine/types"
 	"multirag/internal/server/config"
 )
 
@@ -147,6 +148,9 @@ func TestSereneDBChunkLifecycle(t *testing.T) {
 		if err := e.UpdateChunks(ctx, map[string]any{"tag_kwd": "b"}, map[string]any{op: map[string]any{"tag_kwd": "new"}}, table, "k"); err != nil {
 			t.Fatal(err)
 		}
+		if op == "add" && !slices.Equal(read("a")["tag_kwd"].([]string), []string{"a", "b", "new"}) {
+			t.Fatal("list_append did not execute exactly once")
+		}
 	}
 	if !slices.Equal(read("a")["tag_kwd"].([]string), []string{"a", "b"}) {
 		t.Fatal("array operations")
@@ -164,5 +168,76 @@ func TestSereneDBChunkLifecycle(t *testing.T) {
 	}
 	if n, err := e.DocumentChunkCount(ctx, table, "k2", "d"); err != nil || n != 1 {
 		t.Fatal("neighbor deleted", n, err)
+	}
+}
+
+func TestSereneDBMetadata(t *testing.T) {
+	e := liveEngine(t)
+	ctx := t.Context()
+	tenant := fmt.Sprintf("meta_%x", time.Now().UnixNano())
+	table := buildMetadataTableName(tenant)
+	t.Cleanup(func() {
+		if err := e.DropMetadataStore(context.Background(), tenant); err != nil {
+			t.Error(err)
+		}
+		if ok, err := e.MetadataStoreExists(context.Background(), tenant); err != nil || ok {
+			t.Error("metadata cleanup", err)
+		}
+	})
+	var data []map[string]any
+	for i := range 1007 {
+		data = append(data, map[string]any{"id": fmt.Sprintf("d%d", i), "kb_id": "k", "meta_fields": map[string]any{"old": i}})
+	}
+	if _, err := e.InsertMetadata(ctx, data, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.UpdateMetadata(ctx, "d0", "k", map[string]any{"dot.name": "中文"}, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.UpdateMetadata(ctx, "d0", "wrong", map[string]any{"extra": 1}, tenant); err == nil {
+		t.Fatal("cross scope metadata replacement")
+	}
+	var group sync.WaitGroup
+	for i := range 4 {
+		group.Go(func() {
+			if err := e.PatchMetadata(ctx, "d0", "k", map[string]any{fmt.Sprintf("field%d", i): i}, nil, tenant); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	group.Wait()
+	rows, err := e.queryMaps(ctx, "SELECT meta_fields FROM "+table+" WHERE id='d0'")
+	if err != nil || len(rows) != 1 {
+		t.Fatal(err)
+	}
+	fields, ok := rows[0]["meta_fields"].(map[string]any)
+	if !ok || len(fields) != 5 || fields["dot.name"] != "中文" || fields["old"] != nil {
+		t.Fatal("concurrent readback", fields)
+	}
+	req := &types.SearchRequest{IndexNames: []string{table}, KbIDs: []string{"k"}, Limit: 999}
+	ids := map[string]bool{}
+	err = e.ScanMetadata(ctx, req, func(batch []map[string]any) error {
+		for _, doc := range batch {
+			ids[doc["id"].(string)] = true
+		}
+		return nil
+	})
+	if err != nil || len(ids) != 1007 {
+		t.Fatal(err, len(ids))
+	}
+	if err := e.DeleteMetadataKeys(ctx, "d0", "k", []string{"dot.name", "field0", "field1", "field2", "field3"}, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.PatchMetadata(ctx, "new", "k", map[string]any{"literal": "中文"}, nil, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.DeleteMetadata(ctx, map[string]any{"kb_id": "k", "id": []string{"d0", "new"}}, tenant); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	c, cancel := context.WithCancel(ctx)
+	defer cancel()
+	err = e.ScanMetadata(c, req, func(batch []map[string]any) error { cancel(); return c.Err() })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal("cancellation lost", err)
 	}
 }
