@@ -151,6 +151,7 @@ type WikiPageStore interface {
 // internal/ingestion/task.
 type Deps struct {
 	LLMMaxLength  int
+	LLMMaxOutput  int
 	Chat          ChatInvoker
 	Embed         Embedder
 	Tokenizer     Tokenizer

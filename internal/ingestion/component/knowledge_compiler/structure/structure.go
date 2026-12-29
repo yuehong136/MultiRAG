@@ -25,7 +25,7 @@ func structureBudget(kind string, contextLength int) int {
 // Run executes the structure variant:
 //  1. MAP — per-batch two-stage (node → edge) extraction, parallel across
 //     batches, results kept in batch order (mirrors _run_chunked_pipeline).
-//  2. DEDUP — sequential LLM-judged merge in batch order, grouped by
+//  2. DEDUP — batched judgments with dependent survivors reconciled in input order, grouped by
 //     relation endpoints, then a relation-rewrite pass for entity aliases
 //     (mirrors _struct_local_dedup).
 //  3. KIND POST-PROCESSING — chain validation for list/timeline (LLM
@@ -103,16 +103,16 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		inputs.Chunks = formal
 	}
 	// ---- DEDUP ----
-	// Sequential in batch order so merge outcomes are deterministic and match
-	// Python's _struct_local_dedup (which folds docs in list order).
 	decider := NewLLMMergeDecider(deps.Chat, llmID, deps.Embed, param.SimilarityThreshold)
+	decider.SetMaxBatchTokens(deps.LLMMaxLength, deps.LLMMaxOutput)
+	decider.Tokenizer = deps.Tokenizer
 	deduper := NewGroupedDeduper(decider)
+	var items []common.Product
 	for _, rows := range perBatch {
-		for _, row := range rows {
-			if err := deduper.Add(ctx, row); err != nil {
-				return common.Outputs{}, err
-			}
-		}
+		items = append(items, rows...)
+	}
+	if err := deduper.AddBatch(ctx, items, param.SimilarityThreshold); err != nil {
+		return common.Outputs{}, err
 	}
 	if err := deduper.RewriteRelations(ctx, decider.Aliases(), deps.Embed); err != nil {
 		return common.Outputs{}, err

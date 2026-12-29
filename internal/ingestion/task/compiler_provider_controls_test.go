@@ -67,6 +67,16 @@ func TestCompilerRegisteredModelOptions(t *testing.T) {
 		}
 	}
 	ctx := t.Context()
+	for _, selector := range []string{modelID, "deepseek-v4-flash@east@DeepSeek", otherID} {
+		resolved, err := compilerDependencies(kc.WithScope(ctx, kc.Scope{TenantID: "tenant", DatasetID: "kb", EmbeddingModel: "emb", Variant: kc.VariantStructure}), db, "tenant", selector, "emb")
+		expected := 32768
+		if selector == otherID {
+			expected = 0
+		}
+		if err != nil || resolved.LLMMaxOutput != expected {
+			t.Fatalf("structure output limit %d, want %d, error %v", resolved.LLMMaxOutput, expected, err)
+		}
+	}
 	chat := compilerChat{db: db, tenant: "tenant", llm: modelID}
 	temp := 0.25
 	for i, selector := range []string{"", "deepseek-v4-flash@east@DeepSeek"} {
