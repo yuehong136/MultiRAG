@@ -17,11 +17,14 @@ Vite 的目标地址。两端使用同一启动密钥签发 HS256 JWT，`sub` �
 Go 使用 `multirag.secret_key`（或 Go `server.secret_key`）与 Python 相同的有效固定密钥，
 支持 `MULTIRAG_SECRET_KEY` 和优先级更高的 `MULTIRAG_MULTIRAG__SECRET_KEY`；至少
 32 字符。未配置时使用相同 Redis key，启动失败不能回退到本地候选或硬编码密钥。
-固定配置不被 Redis watcher 覆盖。密钥不随 system/configs 或用户 profile 返回。
+固定配置不被 Redis watcher 覆盖。公开的 system/config 和用户 profile 都不返回密钥。
+
+部署前将 `REGISTER_ENABLED` 改名为 `ENABLE_REGISTER`。若仍设置旧变量，配置加载报错，避免原本关闭的注册被默认值重新打开。
+`GET /api/v1/system/config` 返回布尔值 `registerEnabled`，登录页从登录选项中的 `password.registration` 读取相同的开关。
 
 `authentication.enable_register` 默认 true，`disable_password_login` 默认 false。
-`REGISTER_ENABLED` / `DISABLE_PASSWORD_LOGIN` 可显式覆盖为 true/false、1/0、yes/no、
-on/off；无效值报错。禁用密码登录在查询/更新用户之前返回拒绝；Python `/auth/token`
+`ENABLE_REGISTER` / `DISABLE_PASSWORD_LOGIN` 可显式覆盖为 true/false、1/0、yes/no、
+on/off，无效值报错。禁用密码登录在查询/更新用户之前返回拒绝；Python `/auth/token`
 也受限制。注册关闭在创建用户、租户及文件之前拒绝。Go 采用当前 Web/CLI 的
 RSA(PKCS#1 v1.5) + base64 密码格式，不把解密失败当明文密码成功重试；external-only
 账户不能用本地密码登录。profile 不返回密码或数据库 access_token。

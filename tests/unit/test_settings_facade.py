@@ -120,11 +120,11 @@ class TestEnvDynamicValues:
 
         assert settings.EMBEDDING_MDL == "my/tei-model"
 
-    def test_register_enabled_env(self, conf_dir, monkeypatch):
+    def test_enable_register_env(self, conf_dir, monkeypatch):
         conf_dir(SERVICE_CONF, BASE_YAML)
-        monkeypatch.setenv("REGISTER_ENABLED", "0")
+        monkeypatch.setenv("ENABLE_REGISTER", "0")
 
-        assert settings.REGISTER_ENABLED == 0
+        assert settings.ENABLE_REGISTER is False
 
     def test_disable_password_login_env_wins(self, conf_dir, monkeypatch):
         conf_dir(SERVICE_CONF, BASE_YAML)

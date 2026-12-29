@@ -225,7 +225,7 @@ def test_login_options_expose_no_secret(client: Any, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(web_login_api, "load_feishu_settings", load)
     monkeypatch.setattr(web_login_api.settings, "OAUTH_CONFIG", {"oidc": {"display_name": "Company SSO"}})
     monkeypatch.setattr(web_login_api.settings, "DISABLE_PASSWORD_LOGIN", False)
-    monkeypatch.setattr(web_login_api.settings, "REGISTER_ENABLED", True)
+    monkeypatch.setattr(web_login_api.settings, "ENABLE_REGISTER", True)
     response = client.get("/api/v1/auth/login-options")
     assert "route-secret" not in response.text and "cli_unit" not in response.text
     assert response.json()["data"] == {

@@ -527,7 +527,7 @@ def user_register(db: Session, user_id: str, user: dict[str, Any]) -> list[User]
 
 @router.post("/users", summary="注册用户")
 async def user_add(request: RegisterRequest, db: AsyncSession = Depends(get_async_db)) -> Response:
-    if not settings.REGISTER_ENABLED:
+    if not settings.ENABLE_REGISTER:
         return get_json_result(
             data=False,
             retmsg="user registration is disabled",

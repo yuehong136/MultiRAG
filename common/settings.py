@@ -198,8 +198,8 @@ def _auth_switch(name: str, default: bool) -> bool:
     raise ValueError(f"Invalid authentication switch: {name}")
 
 
-def _register_enabled() -> int:
-    return int(_auth_switch("REGISTER_ENABLED", get_app_config().authentication.enable_register))
+def _enable_register() -> bool:
+    return _auth_switch("ENABLE_REGISTER", get_app_config().authentication.enable_register)
 
 
 def _disable_password_login() -> bool:
@@ -236,7 +236,7 @@ _LAZY: dict[str, Callable[[], Any]] = {
     "HOST_IP": lambda: get_app_config().multirag.host,
     "HOST_PORT": lambda: get_app_config().multirag.http_port,
     "ADMIN_REQUIRE_SUPERUSER": lambda: get_app_config().multirag.admin_require_superuser,
-    "REGISTER_ENABLED": _register_enabled,
+    "ENABLE_REGISTER": _enable_register,
     "DISABLE_PASSWORD_LOGIN": _disable_password_login,
     # ---- 认证与 OAuth ----
     "CLIENT_AUTHENTICATION": lambda: get_app_config().authentication.client.get("switch", False),

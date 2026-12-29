@@ -1403,6 +1403,8 @@ def _apply_decryption(merged: dict[str, Any]) -> None:
 
 def load_app_config(conf_name: str = SERVICE_CONF) -> AppConfig:
     """完整加载一次配置（不走缓存；常规入口用 get_app_config）。"""
+    if "REGISTER_ENABLED" in os.environ:
+        raise AppConfigError("REGISTER_ENABLED has been removed. Set ENABLE_REGISTER instead.")
     merged: dict[str, Any] = copy.deepcopy(read_config(conf_name))
     _apply_decryption(merged)
     try:

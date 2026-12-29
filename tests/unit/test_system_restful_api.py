@@ -182,7 +182,7 @@ def test_system_restful_status_reports_components(client, monkeypatch):
 def test_system_restful_oceanbase_status_and_config(client, monkeypatch):
     route_module = _system_route_module()
     monkeypatch.setattr(route_module, "get_oceanbase_status", lambda: {"status": "alive"})
-    monkeypatch.setattr(route_module.settings, "REGISTER_ENABLED", 0)
+    monkeypatch.setattr(route_module.settings, "ENABLE_REGISTER", False)
     monkeypatch.setattr(route_module.settings, "DISABLE_PASSWORD_LOGIN", True)
 
     oceanbase = client.get("/api/v1/system/oceanbase/status")
@@ -191,7 +191,8 @@ def test_system_restful_oceanbase_status_and_config(client, monkeypatch):
     assert oceanbase.status_code == 200
     assert oceanbase.json()["data"] == {"status": "alive"}
     assert config.status_code == 200
-    assert config.json()["data"] == {"registerEnabled": 0, "disablePasswordLogin": True}
+    assert config.json()["data"]["registerEnabled"] is False
+    assert config.json()["data"] == {"registerEnabled": False, "disablePasswordLogin": True}
 
 
 @pytest.mark.parametrize("endpoint", ["tokens", "keys"])

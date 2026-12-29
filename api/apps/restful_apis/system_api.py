@@ -210,7 +210,7 @@ async def oceanbase_status(user: Principal = Depends(async_current_user)) -> dic
 async def get_config() -> dict[str, Any]:
     return get_json_result(
         data={
-            "registerEnabled": settings.REGISTER_ENABLED,
+            "registerEnabled": settings.ENABLE_REGISTER,
             "disablePasswordLogin": settings.DISABLE_PASSWORD_LOGIN,
         }
     )

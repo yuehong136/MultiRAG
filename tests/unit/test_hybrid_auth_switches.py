@@ -18,9 +18,9 @@ def test_auth_switch_explicit_environment_overrides_config(monkeypatch: pytest.M
 
 
 def test_invalid_auth_switch_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("REGISTER_ENABLED", "invalid")
-    with pytest.raises(ValueError, match="REGISTER_ENABLED"):
-        settings._auth_switch("REGISTER_ENABLED", True)
+    monkeypatch.setenv("ENABLE_REGISTER", "invalid")
+    with pytest.raises(ValueError, match="ENABLE_REGISTER"):
+        settings._auth_switch("ENABLE_REGISTER", True)
 
 
 def test_disabled_password_login_does_not_touch_database(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -33,3 +33,18 @@ def test_disabled_password_login_does_not_touch_database(monkeypatch: pytest.Mon
     with pytest.raises(HTTPException) as denied:
         apps.login(data=OAuth2PasswordRequestForm(username="owned@example.invalid", password="invalid"), db=Session())
     assert denied.value.status_code == 403
+
+
+@pytest.mark.parametrize("raw", ["0", "false", "no", "off", "1", "true", "yes", "on"])
+def test_registration_switch_is_a_boolean(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    monkeypatch.setenv("ENABLE_REGISTER", raw)
+    assert settings.ENABLE_REGISTER is (raw in {"1", "true", "yes", "on"})
+
+
+def test_retired_registration_env_cannot_silently_enable_signups(monkeypatch: pytest.MonkeyPatch) -> None:
+    from common.app_config import AppConfigError, load_app_config
+
+    monkeypatch.setenv("REGISTER_ENABLED", "0")
+    with pytest.raises(AppConfigError, match="ENABLE_REGISTER"):
+        load_app_config()
+    assert not hasattr(settings, "REGISTER_ENABLED")
