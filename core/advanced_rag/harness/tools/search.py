@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 from common.asyncio_utils import finish_owned_work
 
@@ -12,16 +13,28 @@ from ..types import Row
 
 def _narrow_by_keywords(chunks: list[Row], keywords: str) -> list[Row]:
     # Keep the original chunk (including tables, markup and citation offsets).
-    terms = [term.strip().casefold() for term in keywords.split(",") if term.strip()][:8]
-    return [c for c in chunks if any(term in (c.get("content_with_weight") or c.get("text") or "").casefold() for term in terms)]
+    terms = [" ".join(term.casefold().split()) for term in re.split(r"[,，;；、\n]+", keywords) if term.strip()][:8]
+    if not terms:
+        return chunks
+    selected = []
+    for chunk in chunks:
+        text = chunk.get("content_with_weight") or chunk.get("text")
+        if not isinstance(text, str):
+            continue
+        preview = " ".join(text.casefold().split())
+        if any(term in preview for term in terms):
+            selected.append(chunk)
+    return selected
 
 
 def _narrow_result(result: Row, keywords: str) -> Row:
     if not keywords:
         return result
-    chunks = _narrow_by_keywords(result.get("chunks", []), ",".join(keywords.split()))
-    ids = {chunk["doc_id"] for chunk in chunks}
-    return {**result, "chunks": chunks, "doc_aggs": [doc for doc in result.get("doc_aggs", []) if doc["doc_id"] in ids], "total": len(chunks)}
+    chunks = _narrow_by_keywords(result.get("chunks", []), keywords)
+    ids = {(_kb_id(chunk), chunk["doc_id"]) for chunk in chunks}
+    docs = {doc_id for _, doc_id in ids}
+    groups = [doc for doc in result.get("doc_aggs", []) if ((_kb_id(doc), doc["doc_id"]) in ids if _kb_id(doc) else doc["doc_id"] in docs)]
+    return {**result, "chunks": chunks, "doc_aggs": groups, "total": len(chunks)}
 
 
 async def hybrid_search(tools: RAGTools, query: str, keywords: str = "", *, use_compiled: bool = False) -> Row:
