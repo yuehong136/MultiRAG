@@ -42,6 +42,15 @@ def wire(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         if "deny" in request.url.path:
             return httpx.Response(403, json={"error": {"code": 403, "message": "private-diagnostic"}})
 
+        if "gemini-usage" in request.url.path:
+            usage = {"promptTokenCount": 10, "toolUsePromptTokenCount": 5, "candidatesTokenCount": 4, "thoughtsTokenCount": 1}
+            answer = {"candidates": [{"content": {"role": "model", "parts": [{"text": "answer"}]}}]}
+            if request.url.path.endswith(":streamGenerateContent"):
+                events = [{**answer, "usageMetadata": {"totalTokenCount": 3}}, {"usageMetadata": usage}, {"usageMetadata": {}}]
+                data = "".join("data: " + json.dumps(event) + "\n\n" for event in events)
+                return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=httpx.ByteStream(data.encode()))
+            return httpx.Response(200, json={**answer, "usageMetadata": {**usage, "totalTokenCount": 20}})
+
         def response(text: str) -> dict[str, Any]:
             return {"candidates": [{"content": {"role": "model", "parts": [{"text": text}]}}], "usageMetadata": {"totalTokenCount": 12}}
 
@@ -104,7 +113,7 @@ async def test_vertex_bundle_transport(wire: list[dict[str, Any]], capability: s
             assert bundle.describe_with_prompt(IMAGE, "rules") == "ok"
         else:
             assert bundle.mdl._chat([{"role": "system", "content": "rules"}, *history], options) == ("ok", 12)
-            assert list(bundle.mdl.chat_streamly("rules", history, options)) == ["one", "two", 2]
+            assert list(bundle.mdl.chat_streamly("rules", history, options)) == ["one", "two", 12]
     finally:
         await bundle.aclose()
     assert len(wire) == 6
@@ -237,7 +246,7 @@ async def test_gemini_orders_instructions_across_turns(wire: list[dict[str, Any]
             assert await bundle.async_chat("base", history, options) == "ok"
             assert [text async for text in bundle.async_chat_streamly("base", history, options)] == ["one", "onetwo"]
             assert bundle.mdl._chat([{"role": "system", "content": "base"}, *history], options) == ("ok", 12)
-            assert list(bundle.mdl.chat_streamly("base", history, options)) == ["one", "two", 2]
+            assert list(bundle.mdl.chat_streamly("base", history, options)) == ["one", "two", 12]
             assert options == {"max_tokens": limit} and json.dumps(history) == before
             for request in wire[-4:]:
                 body = request["body"]
@@ -323,3 +332,23 @@ async def test_vertex_image_chat_rejects_invalid_system_and_limits_before_transp
     finally:
         await bundle.aclose()
     assert not wire
+
+
+@pytest.mark.parametrize("capability", ["chat", "image2text"])
+async def test_vertex_metadata_usage_on_native_chat_and_final_stream_frame(wire: list[dict[str, Any]], capability: str) -> None:
+    bundle = bundle_for(capability, "eu", "json", "gemini-usage")
+    media = {"images": [IMAGE]} if capability == "image2text" else {}
+    history = [{"role": "user", "content": "ask"}]
+    try:
+        answer, count = await bundle.mdl.async_chat("rules", history, {}, **media)
+        assert answer == "answer"
+        assert (count, count.prompt, count.completion, count.calls) == (20, 15, 5, 1)
+        parts = [chunk async for chunk in bundle.mdl.async_chat_streamly("rules", history, {}, **media)]
+        assert parts[:-1] == ["answer"]
+        total = parts[-1]
+        assert (total, total.prompt, total.completion, total.calls) == (20, 15, 5, 1)
+        if capability == "chat":
+            assert list(bundle.mdl.chat_streamly("rules", history, {})) == ["answer", 20]
+        assert all("gemini-usage" in request["path"] for request in wire)
+    finally:
+        await bundle.aclose()

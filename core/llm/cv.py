@@ -33,7 +33,7 @@ from openai.lib.azure import AsyncAzureOpenAI, AzureOpenAI
 from common import model_http
 from common.aimlapi_utils import model_client_options
 from common.misc_utils import thread_pool_exec
-from common.token_utils import num_tokens_from_string, total_token_count_from_response
+from common.token_utils import ChatTokens, chat_tokens_from_response, num_tokens_from_string, total_token_count_from_response
 from common.url_utils import ensure_api_version, strip_trailing_segment
 from common.volc_auth import decode_volc_key
 from core.llm import HUNYUAN_URLS, aimlapi_endpoint
@@ -1139,7 +1139,7 @@ class GeminiCV(Base):
         )
         return contents, config
 
-    def describe(self, image):
+    def describe(self, image: Any) -> tuple[str, int]:
         from google.genai import types
 
         prompt = (
@@ -1162,9 +1162,9 @@ class GeminiCV(Base):
             model=self.model_name,
             contents=contents,
         )
-        return res.text, total_token_count_from_response(res)
+        return res.text, chat_tokens_from_response(res)
 
-    def describe_with_prompt(self, image, prompt=None):
+    def describe_with_prompt(self, image: Any, prompt: str | None = None) -> tuple[str, int]:
         from google.genai import types
 
         vision_prompt = prompt if prompt else vision_llm_describe_prompt()
@@ -1183,7 +1183,7 @@ class GeminiCV(Base):
             model=self.model_name,
             contents=contents,
         )
-        return res.text, total_token_count_from_response(res)
+        return res.text, chat_tokens_from_response(res)
 
     async def async_chat(
         self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any], images: Any = None, video_bytes: bytes | None = None, filename: str = "", **kwargs: Any
@@ -1208,7 +1208,7 @@ class GeminiCV(Base):
             )
             ans = response.text
             logging.info("[GeminiCV] async_chat completed")
-            return ans, total_token_count_from_response(response)
+            return ans, chat_tokens_from_response(response)
         except Exception as e:
             if self._FACTORY_NAME == "Google Cloud":
                 e = vertex_request_error(e)
@@ -1218,7 +1218,7 @@ class GeminiCV(Base):
     async def async_chat_streamly(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any], images: Any = None, **kwargs: Any) -> AsyncIterator[str | int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
         ans = ""
-        response = None
+        usage = ChatTokens(0)
         try:
             contents, generation_config = self._gemini_request(system, history, gen_conf, images)
             response_stream = await self.client.aio.models.generate_content_stream(
@@ -1228,6 +1228,9 @@ class GeminiCV(Base):
             )
 
             async for chunk in response_stream:
+                snapshot = chat_tokens_from_response(chunk)
+                if snapshot.calls:
+                    usage = snapshot
                 if chunk.text:
                     ans += chunk.text
                     yield chunk.text
@@ -1237,8 +1240,10 @@ class GeminiCV(Base):
                 e = vertex_request_error(e)
             logging.warning(f"[GeminiCV] chat_streamly error: {type(e).__name__}")
             yield ans + "\n**ERROR**: " + str(e)
+            yield 0
+            return
 
-        yield total_token_count_from_response(response)
+        yield usage
 
     def _process_video(self, video_bytes, filename):
         from google import genai

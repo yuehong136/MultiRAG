@@ -16,6 +16,7 @@ import (
 
 func (b *BedrockModel) ChatStreamlyWithSender(parent context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
 	api = api.withContext(parent)
+	results := resetToolStream(config, modelUsage)
 
 	if sender == nil {
 		return fmt.Errorf("bedrock: sender is required")
@@ -57,14 +58,11 @@ func (b *BedrockModel) ChatStreamlyWithSender(parent context.Context, name strin
 		return fmt.Errorf("bedrock: invalid stream content type")
 	}
 	reader := &activeModelStream{ReadCloser: resp.Body, active: func() { timer.Reset(timeout) }}
-	if err := decodeBedrockEventStream(ctx, reader, sender); err != nil {
+	usage := chatStreamUsage{id: resp.Header.Get("x-amzn-requestid")}
+	if err := decodeBedrockEventStream(ctx, reader, sender, &usage); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	done := "[DONE]"
-	return sender(&done, nil)
+	return usage.finish(&local, results, modelUsage, sender)
 }
 
 func bedrockEventHeaders(headers eventstream.Headers) (string, string, error) {
@@ -85,7 +83,7 @@ func bedrockEventHeaders(headers eventstream.Headers) (string, string, error) {
 	return values[":event-type"], values[":message-type"], nil
 }
 
-func decodeBedrockEventStream(ctx context.Context, reader io.Reader, sender func(*string, *string) error) error {
+func decodeBedrockEventStream(ctx context.Context, reader io.Reader, sender func(*string, *string) error, usage *chatStreamUsage) error {
 	decoder := eventstream.NewDecoder()
 	started, terminal, answered := false, false, false
 	blocks, closed := map[int]bool{}, map[int]bool{}
@@ -123,6 +121,7 @@ func decodeBedrockEventStream(ctx context.Context, reader io.Reader, sender func
 			} `json:"delta"`
 			Start      json.RawMessage `json:"start"`
 			StopReason string          `json:"stopReason"`
+			Usage      *bedrockUsage   `json:"usage"`
 			Error      json.RawMessage `json:"error"`
 		}
 		if err := json.Unmarshal(message.Payload, &payload); err != nil {
@@ -180,6 +179,11 @@ func decodeBedrockEventStream(ctx context.Context, reader io.Reader, sender func
 			if !terminal {
 				return fmt.Errorf("bedrock: metadata before terminal")
 			}
+			counts, err := payload.Usage.counts()
+			if err != nil {
+				return err
+			}
+			usage.record("", counts)
 		default:
 			return fmt.Errorf("bedrock: unknown stream event")
 		}

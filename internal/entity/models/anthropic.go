@@ -114,8 +114,9 @@ func anthropicChatBody(name string, messages []Message, config *ChatConfig) (map
 	return body, nil
 }
 
-func (a *AnthropicModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+func (a *AnthropicModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
 	api = api.withContext(ctx)
+	defer func() { reportChatUsage(modelUsage, api, reply, callErr) }()
 
 	body, err := anthropicChatBody(name, messages, config)
 	if err != nil {
@@ -129,6 +130,8 @@ func (a *AnthropicModel) ChatWithMessages(ctx context.Context, name string, mess
 	}
 	defer resp.Body.Close()
 	var result struct {
+		ID      string      `json:"id"`
+		Usage   *replyUsage `json:"usage"`
 		Content []struct {
 			Type     string  `json:"type"`
 			Text     *string `json:"text"`
@@ -168,7 +171,11 @@ func (a *AnthropicModel) ChatWithMessages(ctx context.Context, name string, mess
 		return nil, err
 	}
 	text, thought := answer.String(), reasoning.String()
-	return &ChatResponse{Answer: &text, ReasoningContent: &thought}, nil
+	usage, err := result.Usage.counts()
+	if err != nil {
+		return nil, err
+	}
+	return &ChatResponse{Answer: &text, ReasoningContent: &thought, Usage: usage, requestID: safeRequestID(result.ID, local)}, nil
 }
 
 type anthropicStreamEvent struct {
