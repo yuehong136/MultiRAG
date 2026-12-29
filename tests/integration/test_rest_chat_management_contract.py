@@ -12,7 +12,7 @@ import requests
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Conversation, Dialog, File, Tenant, UserTenant
+from api.db.db_models import Conversation, Dialog, File, Tenant, TenantModelProvider, UserTenant
 from common.constants import RetCode
 from tests.support.registered_model import register_model
 from tests.support.rest_chat_contract import RestChatContract
@@ -109,6 +109,13 @@ def test_chat_model_changes_bind_only_submitted_references(rest_chat_contract: R
             assert ctx.snapshot() == before
     for key in ("llm_id", "rerank_id"):
         assert ctx.request("POST", "/chats", json={"name": uuid4().hex, key: 0}).json()["code"] == RetCode.DATA_ERROR
+        assert ctx.snapshot() == before
+    with Session(ctx.runtime["engine"]) as db:
+        provider = db.scalars(sa.select(TenantModelProvider).filter_by(tenant_id=owner, provider_name=ctx.factory)).one()
+        provider.status = "inactive"
+        db.commit()
+    for fields in ({"llm_id": other_vision}, {"rerank_id": other_ranker}):
+        assert ctx.request("PATCH", path, json=fields).json()["code"] == RetCode.DATA_ERROR
         assert ctx.snapshot() == before
     update("PUT", llm_id=None, rerank_id=None, **forged)
     stored("", "")

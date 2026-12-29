@@ -355,6 +355,7 @@ def test_saved_empty_and_explicit_model_resolution_without_config_mutation(rest_
     ctx = rest_chat_contract
     selected: list[str] = []
     received: list[tuple[str, str, float, str]] = []
+    settings: list[dict[str, Any]] = []
 
     class SelectedChat:
         def __init__(self, key: str, model: str, **kwargs: Any) -> None:
@@ -363,6 +364,7 @@ def test_saved_empty_and_explicit_model_resolution_without_config_mutation(rest_
             selected.append(model)
 
         def record_branch(self, history: list[dict[str, Any]], gen_conf: dict[str, Any]) -> None:
+            settings.append(dict(gen_conf))
             if len(history) == 3:
                 received.append((self.model, history[1]["content"], gen_conf["temperature"], gen_conf["thinking"]))
 
@@ -429,6 +431,20 @@ def test_saved_empty_and_explicit_model_resolution_without_config_mutation(rest_
     denied = ctx.request("POST", "/chat/completions", json={"chat_id": chat["id"], "question": "deny", "llm_id": f"unknown@{ctx.factory}", "stream": stream})
     assert denied.json()["code"] != 0 and len(selected) == calls
     assert ctx.snapshot() == before
+    params = dict.fromkeys(("temperature", "top_p", "presence_penalty", "frequency_penalty"), 0)
+    result = ctx.request("PUT", f"/chats/{chat['id']}", json={"llm_id": ids["override"], "llm_setting": params})
+    assert result.json()["code"] == 0
+    updated = ctx.read_chat(chat["id"])
+    assert updated["llm_id"] == updated["tenant_llm_id"] == ids["override"]
+    assert params.items() <= updated["llm_setting"].items()
+    response = ctx.request("POST", "/chat/completions", json={"chat_id": chat["id"], "question": "changed", "stream": stream})
+    if stream:
+        assert sse_frames(response)[-1]["data"] is True, response.text
+    else:
+        assert response.json()["code"] == 0, response.text
+    assert len(selected) == calls + 1 and selected[-1] == "override"
+    assert params.items() <= settings[-1].items()
+    assert ctx.read_chat(chat["id"]) == updated
     ctx.runtime["journal"].event("reserve-chat-update", chat_id=chat["id"], fields=["llm_id", "tenant_llm_id"])
     with Session(ctx.runtime["engine"]) as db:
         db.execute(sa.update(Dialog).where(Dialog.id == chat["id"]).values(llm_id="", tenant_llm_id=None))
