@@ -198,6 +198,54 @@ func standaloneChannel(t *testing.T, reader *sql.DB) {
 	if err := dao.CurrentChannelAccount(ctx, db, a); err != nil {
 		t.Fatal(err)
 	}
+	for _, tc := range []struct{ provider, chat, sender string }{
+		{"telegram", "419", "419"}, {"discord", "419", "361"}, {"qqbot", "qqbot:c2c:419", "419"},
+		{"dingtalk", "419", "361"}, {"wecom", "419", "361"}, {"feishu", "419", "361"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			bot, err := service.CreateChatChannel(ctx, owner, "bot", tc.provider, entity.JSONMap{}, &dialogID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope := core.Account{Provider: tc.provider, TenantID: owner, ChannelID: bot.ID, DialogID: dialogID, Generation: 1, PrivateOnly: true}
+			if err := dao.CurrentChannelAccount(ctx, db, scope); err != nil {
+				t.Fatal(err)
+			}
+			wrong := scope
+			wrong.TenantID = "elsewhere"
+			if !errors.Is(dao.CurrentChannelAccount(ctx, db, wrong), dao.ErrChannelAccess) {
+				t.Fatal("scope bypass")
+			}
+			if _, code, _ := service.ChannelStatus(ctx, owner, bot.ID, scope.Generation); code != common.CodeDataError {
+				t.Fatal("bot paired")
+			}
+			m := core.Message{ID: "event", Kind: "message", Seq: 1, ChatID: tc.chat, SenderID: tc.sender, ChatType: "dm", Text: "question"}
+			before := calls.Load()
+			if reply, err := session.answerChannel(ctx, scope, m, answer); reply != "reply" || err != nil {
+				t.Fatal("delivery", err)
+			}
+			if reply, err := session.answerChannel(ctx, scope, m, answer); reply != "" || err != nil || calls.Load() != before+1 {
+				t.Fatal("redelivery", err)
+			}
+			var count int
+			id := channelID(scope.Key(), m.ChatID)
+			if err := reader.QueryRowContext(ctx, "SELECT jsonb_array_length(message) FROM "+schema+".t_ai_conversations WHERE id=$1 AND user_id=$2 AND message->0->>'role'='assistant' AND message->1->>'role'='user' AND message->2->>'role'='assistant' AND message->2->>'content'='reply' AND message->2->>'id'=$3", id, owner, channelID(id, "event")).Scan(&count); err != nil || count != 3 {
+				t.Fatal("committed turn", err, count)
+			}
+			m.ID = "new"
+			if _, err := session.answerChannel(ctx, scope, m, func(context.Context, *entity.Chat, []map[string]any) (AnswerFrame, error) {
+				if _, _, err := service.UpdateChatChannel(ctx, owner, bot.ID, map[string]any{"status": 0}); err != nil {
+					t.Fatal(err)
+				}
+				return AnswerFrame{Answer: "late"}, nil
+			}); !errors.Is(err, dao.ErrChannelAccess) {
+				t.Fatal("late reply", err)
+			}
+			if err := reader.QueryRowContext(ctx, "SELECT jsonb_array_length(message) FROM "+schema+".t_ai_conversations WHERE id=$1 AND user_id=$2 AND message->0->>'role'='assistant' AND message->1->>'role'='user' AND message->2->>'role'='assistant' AND message->2->>'content'='reply' AND message->2->>'id'=$3", id, owner, channelID(id, "event")).Scan(&count); err != nil || count != 3 {
+				t.Fatal("revoked turn committed", err, count)
+			}
+		})
+	}
 	exec("UPDATE " + schema + ".t_ai_user_tenants SET status='0'")
 	if err := dao.CurrentChannelAccount(ctx, db, a); !errors.Is(err, dao.ErrChannelAccess) {
 		t.Fatal("revoked owner allowed")
