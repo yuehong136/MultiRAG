@@ -198,7 +198,7 @@ def test_compilation_editor_and_mixed_catalog(tmp_path: Path) -> None:
 
 def _compiler_canvas(env: dict[str, Any]) -> str:
     canvas_id = seed_agent(env, title=f"Research files {uuid4().hex[:8]}", category="dataflow_canvas")
-    params = {"llm_id": "", "compilation_template_group_ids": [], "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
+    params = {"llm_id": "", "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
     node = "Compiler:notes"
     with Session(env["engine"]) as db:
         canvas = db.get(UserCanvas, canvas_id)
@@ -257,18 +257,51 @@ def _create_in_canvas(page: Page, view: WebAcceptance, env: dict[str, Any], canv
     with Session(env["engine"]) as db:
         saved = db.get(UserCanvas, canvas_id)
         assert saved is not None
-        assert saved.dsl["components"]["Compiler:notes"]["obj"]["params"]["compilation_template_group_ids"] == []
-    if wide:
+        assert "compilation_template_group_ids" not in saved.dsl["components"]["Compiler:notes"]["obj"]["params"]
+
+    fields = {"compilation_template_group_id", "compilation_template_id", "builtin_compiler_id"}
+
+    def save(field: str, identity: str) -> None:
         with page.expect_response(lambda item: item.request.method == "PUT" and urlsplit(item.url).path.endswith("/agents/" + canvas_id)) as update:
             page.get_by_role("button", name="Save", exact=True).first.click()
         receipt = update.value.json()
         assert update.value.status == 200 and receipt["retcode"] == 0 and receipt["data"]["update_time"] > 0
+        payload = update.value.request.post_data_json
+        wire_dsl = json.loads(payload["dsl"])
+        assert "compilation_template_group_ids" not in payload["dsl"]
         with Session(env["engine"]) as db:
             saved = db.get(UserCanvas, canvas_id)
             assert saved is not None
-            params = saved.dsl["components"]["Compiler:notes"]["obj"]["params"]
-            assert params["compilation_template_group_ids"] == [key]
-            assert "compilation_template_group_id" not in params
+            saved_dsl = saved.dsl
+        for definition in (wire_dsl, saved_dsl):
+            params = definition["components"]["Compiler:notes"]["obj"]["params"]
+            mirror = next(node["data"]["form"] for node in definition["graph"]["nodes"] if node["id"] == "Compiler:notes")
+            for item in (params, mirror):
+                assert fields.intersection(item) == {field} and item[field] == identity
+                assert not item.get("llm_id")
+
+    source = page.get_by_role("combobox", name="Compilation source" if wide else "编译来源", exact=True)
+    if wide:
+        save("compilation_template_group_id", key)
+    source.focus()
+    source.press("Enter")
+    child = _read(env, key)[0]
+    single = page.get_by_role("option").filter(has_text=title).filter(has_text=child["name"])
+    expect(single).to_be_visible()
+    expect(page.get_by_text("Built-in templates" if wide else "内置模板", exact=True)).to_be_visible()
+    view._screenshot(page, "sources", theme, size, status="Select one group, a saved template or a built-in")
+    single.click()
+    expect(source).to_contain_text(child["name"])
+    if wide:
+        save("compilation_template_id", child["id"])
+        source.click()
+        page.get_by_role("option").filter(has_text="Tree — RAPTOR-based document tree").last.click()
+        expect(source).to_contain_text("Tree — RAPTOR-based document tree")
+        save("builtin_compiler_id", "tree")
+        page.reload()
+        page.locator('[data-id="Compiler:notes"]').click()
+        expect(source).to_contain_text("Tree — RAPTOR-based document tree")
+        view._screenshot(page, "reopened", theme, size, status="Reopened built-in tree with inherited model")
 
 
 def test_create_file_group_inside_pipeline(tmp_path: Path) -> None:
@@ -280,7 +313,7 @@ def test_create_file_group_inside_pipeline(tmp_path: Path) -> None:
         try:
             with product_web_server(env["base"], report) as web, sync_playwright() as playwright, playwright.chromium.launch(headless=True) as browser:
                 view = WebAcceptance(api, report, web, lambda: None)
-                for theme, size, locale in [("light", (1440, 960), "en-US"), ("dark", (390, 844), "zh-CN")]:
+                for theme, size, locale in [("light", (1440, 960), "en-US"), ("dark", (390, 844), "zh-CN"), ("dark", (390, 844), "ko-KR")]:
                     errors: list[str] = []
                     canvas_id = _compiler_canvas(env)
                     with view._context(browser, theme, size, errors) as context:
@@ -289,7 +322,30 @@ def test_create_file_group_inside_pipeline(tmp_path: Path) -> None:
                         page = context.new_page()
                         view._observe(page, errors, [])
                         try:
-                            _create_in_canvas(page, view, env, canvas_id, theme, size)
+                            if locale == "ko-KR":
+                                with Session(env["engine"]) as db:
+                                    db.add(
+                                        CompilationTemplateGroup(
+                                            id=uuid4().hex,
+                                            tenant_id=env["owners"][0],
+                                            name="연구 문서와 문헌을 정리하는 지식 그래프 템플릿 그룹의 긴 이름",
+                                            scope="file",
+                                            templates=[{"id": uuid4().hex, "kind": "tree", "name": "문서 요약", "config": {}}],
+                                        )
+                                    )
+                                    db.commit()
+                                view._navigate(page, f"/agent/{canvas_id}")
+                                page.locator('[data-id="Compiler:notes"]').click()
+                                trigger = page.get_by_role("combobox", name="컴파일 소스", exact=True)
+                                trigger.press("Enter")
+                                option = page.get_by_role("option").filter(has_text="연구 문서").first
+                                expect(option).to_be_visible()
+                                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+                                view._screenshot(page, "sources-ko", theme, size, status="Long Korean template and narrow keyboard menu")
+                                page.keyboard.press("Escape")
+                                expect(trigger).to_be_focused()
+                            else:
+                                _create_in_canvas(page, view, env, canvas_id, theme, size)
                         except Exception:
                             view._screenshot(page, "failure", theme, size, status="Failed")
                             raise
