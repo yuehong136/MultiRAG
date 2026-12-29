@@ -864,7 +864,7 @@ SQL Commands (User Mode):
   REMOVE CHUNKS 'id1' 'id2' FROM DOCUMENT 'doc_id' IN DATASET 'name';      - Remove chunks from a document
   REMOVE ALL CHUNKS FROM DOCUMENT 'doc_id' IN DATASET 'name';              - Remove all chunks of a document
   DELETE METADATA OF DOCUMENT 'doc_id' KEYS '["key"]'; - Delete literal metadata keys; omit KEYS for all
-  SET METADATA OF DOCUMENT 'doc_id' TO '{...}';          - Set/merge document metadata (JSON)
+  SET METADATA OF DOCUMENT 'doc_id' TO '{...}';          - Replace document metadata (JSON); omitted keys are removed
 
 Media Commands (User Mode):
   ASR WITH 'model@instance@provider' AUDIO './speech.wav';

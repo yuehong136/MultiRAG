@@ -115,7 +115,7 @@ func (e *datasetChunkEngine) PatchMetadata(ctx context.Context, id, kb string, f
 func (e *datasetChunkEngine) UpdateMetadata(ctx context.Context, id, kb string, fields map[string]any, tenant string) error {
 	e.writes.Add(1)
 	if e.fail.Load() {
-		return errors.New("controlled storage failure")
+		return errors.New("private storage details: document not found on shard")
 	}
 	return e.DocEngine.UpdateMetadata(ctx, id, kb, fields, tenant)
 }
@@ -767,7 +767,15 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		if fields := readFields(); !reflect.DeepEqual(fields, want) {
 			t.Fatal("full replacement lost values", fields)
 		}
+		missing := request(t, "POST", "/api/v1/document/set_meta", "owner", `{"doc_id":"missing","meta":"{}"}`, 1)
+		if missing["message"] != "Document not found." {
+			t.Fatal("incorrect missing document response")
+		}
 		counter.fail.Store(true)
+		rejected := request(t, "POST", "/api/v1/document/set_meta", "owner", `{"doc_id":"doc-a","meta":"{\"rank\":3}"}`, 1)
+		if rejected["message"] != "Failed to set metadata." {
+			t.Fatal("a storage message must not be treated as a missing document")
+		}
 		request(t, "POST", "/api/v1/document/delete_meta", "owner", `{"doc_id":"doc-a","keys":"[\"rank\"]"}`, 500)
 		counter.fail.Store(false)
 		if fields := readFields(); !reflect.DeepEqual(fields, want) {

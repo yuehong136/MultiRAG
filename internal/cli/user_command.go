@@ -1135,7 +1135,7 @@ func (c *MultiRAGClient) DevRmTagsCommand(cmd *Command) (ResponseIf, error) {
 	return c.removeDatasetTags(cmd)
 }
 
-// DevSetMetaCommand sets (merges) metadata for a document
+// DevSetMetaCommand replaces all metadata for a document.
 func (c *MultiRAGClient) DevSetMetaCommand(cmd *Command) (ResponseIf, error) {
 	if c.ServerType != "user" {
 		return nil, fmt.Errorf("USER mode required")

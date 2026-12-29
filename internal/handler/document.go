@@ -367,7 +367,7 @@ type SetMetaRequest struct {
 
 // SetMeta handles the set metadata request for a document
 // @Summary Set Document Metadata
-// @Description Set (merge) metadata for a specific document
+// @Description Replace the metadata of a specific document. Omitted keys are removed.
 // @Tags documents
 // @Accept json
 // @Produce json
@@ -427,14 +427,12 @@ func (h *DocumentHandler) SetMeta(c *gin.Context) {
 
 	err := h.documentService.SetDocumentMetadata(c.Request.Context(), req.DocID, user.ID, meta)
 	if err != nil {
-		errMsg := err.Error()
-		if errors.Is(err, service.ErrDatasetAccessDenied) {
+		switch {
+		case errors.Is(err, service.ErrDatasetAccessDenied):
 			common.ResponseWithCodeData(c, common.CodeForbidden, nil, "no authorization")
-			return
-		}
-		if errors.Is(err, service.ErrChunkNotFound) || strings.Contains(errMsg, "no such document") || strings.Contains(errMsg, "document not found") {
-			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, 1, nil, errMsg)
-		} else {
+		case errors.Is(err, service.ErrChunkNotFound):
+			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, 1, nil, "Document not found.")
+		default:
 			common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, 1, nil, "Failed to set metadata.")
 		}
 		return
