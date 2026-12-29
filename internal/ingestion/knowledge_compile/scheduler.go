@@ -255,6 +255,6 @@ func (s scheduler) renew(ctx context.Context, c claim) error {
 func (s scheduler) release(ctx context.Context, c claim) error {
 	// Never delay a newer revision or release a replacement worker's lease.
 	return c.bind(s.db.WithContext(ctx).Model(&entity.KnowledgeCompileJob{})).Where("claim_token=?", c.token).Updates(map[string]any{
-		"claim_token": "", "claim_until": 0, "retry_at": gorm.Expr("CASE WHEN revision = ? THEN ? ELSE 0 END", c.revision, time.Now().Add(5*time.Second).UnixMilli()),
+		"claim_token": "", "claim_until": 0, "retry_at": gorm.Expr("CASE WHEN revision = ? THEN ? ELSE CAST(0 AS BIGINT) END", c.revision, time.Now().Add(5*time.Second).UnixMilli()),
 	}).Error
 }
