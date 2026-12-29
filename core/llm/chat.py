@@ -25,6 +25,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, aclosing, asynccontextmanager, closing
 from copy import deepcopy
+from datetime import date
 from enum import StrEnum
 from functools import partial
 from typing import Any, Protocol, runtime_checkable
@@ -45,6 +46,7 @@ from common.url_utils import append_path_segment, ensure_api_version, strip_trai
 from common.volc_auth import decode_volc_key
 from core.llm import FACTORY_DEFAULT_BASE_URL, LITELLM_PROVIDER_PREFIX, SupportedLiteLLMProvider, aimlapi_endpoint, greenpt_endpoint
 from core.llm.async_stream import iterate_owned_stream
+from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.chat_model.minimax_auth import decode_minimax_key, minimax_request_options
 from core.llm.chat_model.minimax_response import MiniMaxClient, MiniMaxError
 from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
@@ -966,6 +968,7 @@ class ModelScopeChat(Base):
 
 class BaiChuanChat(Base):
     _FACTORY_NAME = "BaiChuan"
+    _request_stream_usage = True
 
     def __init__(self, key, model_name="Baichuan3-Turbo", base_url="https://api.baichuan-ai.com/v1", **kwargs):
         if not base_url:
@@ -1745,6 +1748,7 @@ class N1nChat(Base):
 
 class AvianChat(Base):
     _FACTORY_NAME = "Avian"
+    _request_stream_usage = True
 
     def __init__(self, key, model_name, base_url="https://api.avian.io/v1", **kwargs):
         if not base_url:
@@ -1754,6 +1758,7 @@ class AvianChat(Base):
 
 class AstraflowChat(Base):
     _FACTORY_NAME = "Astraflow"
+    _request_stream_usage = True
 
     def __init__(self, key, model_name, base_url="https://api-us-ca.umodelverse.ai/v1", **kwargs):
         if not base_url:
@@ -1763,6 +1768,7 @@ class AstraflowChat(Base):
 
 class AstraflowCNChat(Base):
     _FACTORY_NAME = "Astraflow-CN"
+    _request_stream_usage = True
 
     def __init__(self, key, model_name, base_url="https://api.modelverse.cn/v1", **kwargs):
         if not base_url:
@@ -1787,6 +1793,7 @@ class AIMLAPIChat(Base):
 
 class FuturMixChat(Base):
     _FACTORY_NAME = "FuturMix"
+    _request_stream_usage = True
 
     def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
         super().__init__(key, model_name, base_url or "https://futurmix.ai/v1", **kwargs)
@@ -1806,6 +1813,30 @@ def _aliyun_tool_choice(model_name: str, history: list[dict[str, Any]], configur
 
 
 _OPENAI_CHAT_PREFIXES = frozenset({"openai/", "groq/", "deepinfra/", "nvidia_nim/", "together_ai/", "xai/", "deepseek/", "dashscope/", "moonshot/"})
+
+
+def _azure_chat_credentials(key: str) -> tuple[str, str]:
+    """Reject malformed instance settings before passing credentials to the SDK."""
+    if key.lstrip().startswith(("{", "[")):
+        try:
+            payload = json.loads(key)
+        except ValueError:
+            raise ValueError("Invalid Azure chat credentials") from None
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid Azure chat credentials")
+        api_key, version = resolve_azure_credentials(payload)
+    else:
+        api_key, version = resolve_azure_credentials(key)
+    if not api_key.strip() or api_key.lstrip().startswith(("{", "[")) or "\n" in api_key or "\r" in api_key:
+        raise ValueError("Invalid Azure chat credentials")
+    if version not in {"latest", "preview"}:
+        value = version.removesuffix("-preview")
+        try:
+            if date.fromisoformat(value).isoformat() != value:
+                raise ValueError
+        except ValueError:
+            raise ValueError("Invalid Azure chat API version") from None
+    return api_key.strip(), version
 
 
 class LiteLLMBase(_AsyncToolChat):
@@ -1880,8 +1911,7 @@ class LiteLLMBase(_AsyncToolChat):
             self.api_key = credential["api_key"]
             self.provider_order = credential["provider_order"]
         elif self.provider == SupportedLiteLLMProvider.Azure_OpenAI:
-            self.api_key = json.loads(key).get("api_key", "")
-            self.api_version = json.loads(key).get("api_version", "2024-02-01")
+            self.api_key, self.api_version = _azure_chat_credentials(key)
         elif self.provider == SupportedLiteLLMProvider.MiniMax:
             self.api_key, self.group_id = decode_minimax_key(key)
             self.base_url = base_url or FACTORY_DEFAULT_BASE_URL[self.provider]
@@ -1943,7 +1973,9 @@ class LiteLLMBase(_AsyncToolChat):
             # LiteLLM removes nulls when cleaning OpenAI messages. The SDK's
             # extra body is applied after that pass, preserving the required
             # assistant content key on tool continuations.
-            if self.prefix in _OPENAI_CHAT_PREFIXES and any(msg.get("role") == "assistant" and msg.get("tool_calls") and "content" in msg and msg["content"] is None for msg in options["messages"]):
+            if (self.prefix in _OPENAI_CHAT_PREFIXES or self.provider == SupportedLiteLLMProvider.Azure_OpenAI) and any(
+                msg.get("role") == "assistant" and msg.get("tool_calls") and "content" in msg and msg["content"] is None for msg in options["messages"]
+            ):
                 options["extra_body"] = {**(options.get("extra_body") or {}), "messages": options["messages"]}
             if self.provider == SupportedLiteLLMProvider.MiniMax:
                 query = options.pop("extra_query", {})
@@ -2120,12 +2152,17 @@ class LiteLLMBase(_AsyncToolChat):
         if "user" not in completion_args and (request_user := current_llm_user()):
             completion_args["user"] = request_user
         if stream:
-            completion_args.update(
-                {
-                    "stream": stream,
-                    "stream_options": {"include_usage": True},
-                }
-            )
+            completion_args["stream"] = True
+            # Earlier Azure versions reject this field. A request never
+            # retries against a different deployment or API version.
+            if self.provider != SupportedLiteLLMProvider.Azure_OpenAI or self.api_version[:10] >= "2024-09-01":
+                completion_args["stream_options"] = {"include_usage": True}
+            else:
+                completion_args.pop("stream_options", None)
+            # LiteLLM drops the usage option on these OpenAI-compatible
+            # adapters unless it is included in the request's allowlist.
+            if self.provider in {SupportedLiteLLMProvider.Nvidia, SupportedLiteLLMProvider.DeepInfra}:
+                completion_args["allowed_openai_params"] = ["stream_options"]
         if tools and self.tools:
             choice = "auto"
             if self.provider in {SupportedLiteLLMProvider.Tongyi_Qianwen, SupportedLiteLLMProvider.Dashscope}:
