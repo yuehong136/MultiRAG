@@ -1,6 +1,6 @@
 // Package knowledgecompiler implements the KnowledgeCompiler ingestion
 // component: a single runtime.Component that dispatches to one of the
-// knowledge-compile variants (structure / wiki / tree / mindmap / datasetnav)
+// knowledge-compile variants (structure / wiki / tree / mindmap)
 // based on the selected template kind.
 package knowledgecompiler
 
@@ -13,7 +13,6 @@ import (
 	"multirag/internal/agent/runtime"
 	base "multirag/internal/common"
 	"multirag/internal/ingestion/component/knowledge_compiler/common"
-	"multirag/internal/ingestion/component/knowledge_compiler/datasetnav"
 	"multirag/internal/ingestion/component/knowledge_compiler/mindmap"
 	"multirag/internal/ingestion/component/knowledge_compiler/structure"
 	"multirag/internal/ingestion/component/knowledge_compiler/tree"
@@ -283,8 +282,6 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 		if semantic {
 			out.RechunkedChunks = in.Chunks
 		}
-	case common.VariantDatasetnav:
-		out, err = datasetnav.Run(ctx, deps, param, in)
 	default:
 		return nil, nil, fmt.Errorf("%w: %q", common.ErrUnknownVariant, param.Variant)
 	}
@@ -343,11 +340,10 @@ func compileTemplate(ctx context.Context, db *gorm.DB, scope common.Scope, param
 // key that distinguishes compiled knowledge units from ordinary chunks and
 // routes retrieval-side filters (e.g. "compile_kwd": ["wiki_page"]).
 var variantCompileKWD = map[common.Variant]string{
-	common.VariantStructure:  "structure",
-	common.VariantWiki:       "wiki_page",
-	common.VariantTree:       "tree",
-	common.VariantMindmap:    "mindmap",
-	common.VariantDatasetnav: "dataset_nav",
+	common.VariantStructure: "structure",
+	common.VariantWiki:      "wiki_page",
+	common.VariantTree:      "tree",
+	common.VariantMindmap:   "mindmap",
 }
 
 // ProductRows shares the component's column mapping with dataset publishers.
@@ -626,34 +622,6 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product) error {
 			}
 		}
 
-	case common.VariantDatasetnav:
-		// nav_cluster / nav_doc rows: type_kwd discriminates the row kind.
-		if v := metaString(p.Meta, "type"); v != "" {
-			if err := doc.SetExtraValue("type_kwd", v); err != nil {
-				return err
-			}
-		}
-		if v := metaString(p.Meta, "name"); v != "" {
-			if err := doc.SetExtraValue("title_kwd", v); err != nil {
-				return err
-			}
-			setTitleTokens(doc, v)
-		}
-		if v, ok := metaInt(p.Meta, "depth"); ok {
-			if err := doc.SetExtraValue("depth_int", v); err != nil {
-				return err
-			}
-		}
-		if v, ok := metaInt(p.Meta, "size"); ok {
-			if err := doc.SetExtraValue("doc_count_int", v); err != nil {
-				return err
-			}
-		}
-		if v := metaStringSlice(p.Meta, "doc_ids"); p.DocID == "" && len(v) > 0 {
-			if err := doc.SetExtraValue("doc_ids_kwd", v); err != nil {
-				return err
-			}
-		}
 	}
 
 	return nil

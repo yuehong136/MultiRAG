@@ -296,7 +296,7 @@ func TestWikiHistoryAndParentLinks(t *testing.T) {
 
 func TestCompilationProductPreservesTemplateKind(t *testing.T) {
 	key := scope{"t", "kb"}
-	for kind, want := range map[string]kc.Variant{"tree": kc.VariantTree, "knowledge_graph": kc.VariantStructure, "session_graph": kc.VariantStructure, "session_essence": kc.VariantStructure, "page_index": kc.VariantStructure, "timeline": kc.VariantStructure, "list": kc.VariantStructure, "set": kc.VariantStructure, "mind_map": kc.VariantMindmap, "dataset_nav": kc.VariantDatasetnav, "wiki": kc.VariantWiki} {
+	for kind, want := range map[string]kc.Variant{"tree": kc.VariantTree, "knowledge_graph": kc.VariantStructure, "session_graph": kc.VariantStructure, "session_essence": kc.VariantStructure, "page_index": kc.VariantStructure, "timeline": kc.VariantStructure, "list": kc.VariantStructure, "set": kc.VariantStructure, "mind_map": kc.VariantMindmap, "wiki": kc.VariantWiki} {
 		row := sample(key, "first", "content", "a")
 		row["kb_id"], row["compilation_template_kind_kwd"] = "kb", kind
 		got, err := product(key, "first", row)

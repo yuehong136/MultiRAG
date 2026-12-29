@@ -146,11 +146,6 @@ type WikiPageStore interface {
 	GetPageBySlug(ctx context.Context, tenantID, datasetID, slug string) (*WikiPageCandidate, error)
 }
 
-// RedisClient is injected only for the datasetnav variant (M8).
-type RedisClient interface {
-	// Minimal lock surface; full API added in M8.
-}
-
 // Deps bundles the runtime capabilities a variant needs. All fields are
 // interfaces so tests inject stubs; production wiring lives in
 // internal/ingestion/task.
@@ -161,7 +156,6 @@ type Deps struct {
 	Tokenizer     Tokenizer
 	HistoricalKNN HistoricalKNN // optional (wiki)
 	WikiPages     WikiPageStore // optional (wiki)
-	Redis         RedisClient   // optional (datasetnav)
 	TenantID      string
 	DatasetID     string
 }
