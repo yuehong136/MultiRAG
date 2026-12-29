@@ -275,16 +275,24 @@ def test_delete_compiled_skill_branch_and_last_root(compiled_skills: dict[str, A
     original = {part for page in env["published"] for part in page["parts"]}
     assert skill_parts(env) == original
     assert request(env, "GET", "/any_skill").status_code == 404
-    assert request(env, "HEAD", "/skills", token="invalid").status_code in (401, 403)
+    for method in ("GET", "HEAD"):
+        unauthorized = request(env, method, "/skills", token="invalid")
+        assert unauthorized.status_code in (401, 403) and unauthorized.headers["Cache-Control"] == "private, no-store"
+    invalid = request(env, "GET", "/artifacts", params={"page": 0})
+    assert invalid.status_code == 422 and invalid.headers["Cache-Control"] == "private, no-store"
     denied = request({**env, "dataset": env["foreign"]}, "HEAD", "/skills")
     assert denied.status_code == 404 and denied.content == b"" and denied.headers["Cache-Control"] == "private, no-store"
-    directory = request(env, "GET", "/skills").json()["data"]
+    opened = request(env, "GET", "/skills")
+    assert opened.status_code == 200 and opened.headers["Cache-Control"] == "private, no-store"
+    directory = opened.json()["data"]
     assert directory["can_delete"] is True and directory["total"] == 5 and "skill_with_weight" not in directory
     filtered = request(env, "GET", "/skills", params={"kwd": "root/北 #1"}).json()["data"]
     assert filtered["total"] == 1 and [r["kwd"] for r in filtered["tree"]] == ["root/北 #1"]
     assert filtered["tree"][0]["inlinks"] == filtered["tree"][0]["outlinks"] == 1
     assert request(env, "GET", "/skills", params={"kwd": "root/北"}).json()["data"]["tree"] == []
-    detail = request(env, "GET", env["branch"]).json()["data"]
+    selected = request(env, "GET", env["branch"])
+    assert selected.status_code == 200 and selected.headers["Cache-Control"] == "private, no-store"
+    detail = selected.json()["data"]
     assert detail["kwd"] == "root/北 #1" and detail["inlinks"] == ["root"] and detail["outlinks"] == ["unrelated-name"]
     assert detail["source_doc_ids"] == [env["doc"]] and not ({"skill_kwd", "md_with_weight", "children_kwd"} & detail.keys())
     assert request({**env, "dataset": env["foreign"]}, "DELETE", "/skills").status_code == 404
