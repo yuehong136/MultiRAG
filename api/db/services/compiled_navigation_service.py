@@ -15,8 +15,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.db_models import CompilationRow as Row
 from api.db.db_models import Document, Knowledgebase, Task
+from api.db.services.compilation_service import dataset
 from api.db.services.compiled_output_service import drain_retired, replace_outputs
 from api.db.services.file_commit_service import CommitError
+from api.db.services.structure_graph_service import read_graph
 from common.misc_utils import thread_pool_exec
 from core.advanced_rag.knowlege_compile._common import tokenize_for_search
 from core.advanced_rag.knowlege_compile.dataset_nav import normalize_navigation_row
@@ -35,6 +37,74 @@ def revision_of(manifests: list[Data]) -> str:
     """Part keys change even when a new publication reuses stable logical node ids."""
     encoded = json.dumps({item["id"]: item for item in manifests}, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+async def _chapter_snapshot(db: AsyncSession, kb: Knowledgebase, user_id: str, doc_ids: set[str], revision: str) -> list[Data]:
+    navigation = await navigation_rows(db, kb)
+    manifests = [r.payload for r in navigation]
+    if not await dataset(db, kb.id, user_id) or revision_of(manifests) != revision:
+        raise CommitError(409, "Navigation changed. Please refresh.")
+    leaves = {row.doc_id for row in navigation if row.payload.get("type_kwd") == "nav_doc" and row.payload.get("doc_id") == row.doc_id and row.payload.get("kb_id") == kb.id}
+    visible = set(await db.scalars(select(Document.id).where(Document.kb_id == kb.id, Document.status == "1", Document.id.in_(doc_ids))))
+    if not doc_ids <= leaves & visible:
+        raise CommitError(409, "Navigation changed. Please refresh.")
+    query = (
+        select(Row.doc_id, Row.payload)
+        .where(
+            Row.tenant_id == kb.tenant_id,
+            Row.kb_id == kb.id,
+            Row.domain == "structure",
+            Row.doc_id.in_(doc_ids),
+            Row.kind != "dataset_nav",
+            Row.payload["scope_kwd"].astext == "doc",
+            Row.payload["knowledge_graph_kwd"].astext.in_(("graph", "entity")),
+        )
+        .order_by(Row.doc_id, Row.payload["template_order"].as_integer(), Row.id)
+    )
+    snapshot: list[Data] = []
+    for document, manifest in (await db.execute(query)).tuples():
+        if manifest.get("doc_id") != document or manifest.get("kb_id") != kb.id or manifest.get("tenant_id", kb.tenant_id) != kb.tenant_id:
+            raise CommitError(409, "Invalid chapter scope")
+        snapshot.append(manifest)
+    return snapshot
+
+
+def _chapter_hits(index: CompilationIndex, manifests: list[Data], term: str) -> dict[str, list[str]]:
+    hits: dict[str, dict[str, None]] = {}
+    for manifest, row in zip(manifests, index.read(manifests), strict=True):
+        doc_id = manifest["doc_id"]
+        if row.get("doc_id") != doc_id or row.get("scope_kwd") != "doc" or row.get("tenant_id", index.tenant_id) != index.tenant_id or row.get("kb_id") != index.kb_id:
+            raise CommitError(409, "Invalid chapter scope")
+        if row.get("knowledge_graph_kwd") == "graph":
+            entries = read_graph(row).get("entities", [])
+        else:
+            entries = [json.loads(row["content_with_weight"])]
+        for chapter in entries:
+            name = str(chapter.get("name") or "").strip()
+            if name and name != "-1" and (term in name.casefold() or term in str(chapter.get("description") or "").casefold()):
+                hits.setdefault(doc_id, {})[name.lower()] = None
+    return {doc_id: list(names) for doc_id, names in hits.items()}
+
+
+async def navigation_chapter_matches(db: AsyncSession, kb: Knowledgebase, user_id: str, doc_ids: set[str], keywords: str, *, revision: str) -> dict[str, list[str]]:
+    """Keep a keyword match tied to the same authorized tree and physical publication."""
+    term = keywords.strip().casefold()
+    if not term or not doc_ids:
+        return {}
+    snapshot = await _chapter_snapshot(db, kb, user_id, doc_ids, revision)
+    if not snapshot:
+        return {}
+    try:
+        hits = await thread_pool_exec(_chapter_hits, CompilationIndex(kb.tenant_id, kb.id, kb.name), snapshot, term)
+    except CommitError:
+        raise
+    except Exception as error:
+        if await _chapter_snapshot(db, kb, user_id, doc_ids, revision) != snapshot:
+            raise CommitError(409, "Navigation changed. Please refresh.") from error
+        raise CommitError(503, "Chapter data unavailable") from error
+    if await _chapter_snapshot(db, kb, user_id, doc_ids, revision) != snapshot:
+        raise CommitError(409, "Navigation changed. Please refresh.")
+    return hits
 
 
 def navigation_item(row: Data) -> Data:
