@@ -165,13 +165,14 @@ func (dao *ChatSessionDAO) DeleteByDialogIDs(ctx context.Context, db *gorm.DB, d
 }
 
 type ListAgentSessionsParams struct {
-	AgentID                                string
-	Page, PageSize                         int
-	OrderBy                                string
-	Desc                                   bool
-	SessionID, UserID, Keywords, ExpUserID string
-	IncludeDSL                             bool
-	FromDate, ToDate                       *time.Time
+	AgentID                     string
+	Page, PageSize              int
+	OrderBy                     string
+	Desc                        bool
+	SessionID, UserID, Keywords string
+	NamesOnly                   bool
+	IncludeDSL                  bool
+	FromDate, ToDate            *time.Time
 }
 
 func ValidAgentSessionOrderBy(value string) bool {
@@ -180,19 +181,6 @@ func ValidAgentSessionOrderBy(value string) bool {
 		return true
 	}
 	return false
-}
-
-type AgentSessionName struct {
-	ID   string  `json:"id"`
-	Name *string `json:"name"`
-}
-
-func (d *ChatSessionDAO) ListAgentSessionNames(ctx context.Context, db *gorm.DB, agentID, expUserID string) ([]AgentSessionName, error) {
-	rows := []AgentSessionName{}
-	err := db.WithContext(ctx).Model(&entity.API4Conversation{}).Select("id", "name").
-		Where("dialog_id = ? AND source = ? AND exp_user_id = ?", agentID, "agent", expUserID).
-		Order("create_date DESC").Order("id DESC").Find(&rows).Error
-	return rows, err
 }
 
 // Treat a search term as a literal substring, including SQL pattern characters.
@@ -228,14 +216,13 @@ func (d *ChatSessionDAO) ListAgentSessions(ctx context.Context, db *gorm.DB, par
 	if params.ToDate != nil {
 		query = query.Where(dateColumn+" <= ?", *params.ToDate)
 	}
-	if params.ExpUserID != "" {
-		query = query.Where("exp_user_id = ?", params.ExpUserID)
-	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return 0, nil, err
 	}
-	if !params.IncludeDSL {
+	if params.NamesOnly {
+		query = query.Select("id", "name")
+	} else if !params.IncludeDSL {
 		query = query.Omit("dsl")
 	}
 	direction := " ASC"
@@ -246,7 +233,6 @@ func (d *ChatSessionDAO) ListAgentSessions(ctx context.Context, db *gorm.DB, par
 	if params.OrderBy != "id" {
 		query = query.Order("id" + direction)
 	}
-	// page_size=0 is the production consumer's explicit empty page, never unbounded.
 	query = query.Offset((params.Page - 1) * params.PageSize).Limit(params.PageSize)
 	rows := []*AgentSession{}
 	err := query.Find(&rows).Error

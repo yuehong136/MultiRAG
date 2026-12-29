@@ -180,12 +180,14 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 	}
 	stamp := time.Date(2026, 10, 29, 12, 0, 0, 0, time.Local)
 	millis := stamp.UnixMilli()
-	source, chat, exp := "agent", "chat", "explorer"
+	source, chat, exp := "agent", "chat", "member"
 	for _, id := range sessions {
 		agentID, userID, kind := "shared", "owner", &source
 		switch id {
 		case "s-a":
 			userID = "foreign"
+		case "s-b":
+			userID = "member"
 		case "s-chat":
 			kind = &chat
 		case "s-other":
@@ -196,7 +198,7 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 		case "s-disabled":
 			agentID = "disabled"
 		}
-		row := entity.API4Conversation{ID: id, DialogID: agentID, UserID: userID, Name: &id, ExpUserID: &exp, Source: kind, Message: json.RawMessage(`[{"role":"assistant","prompt":"private-start"},{"role":"user"},{"role":"assistant","content":"hello needle","prompt":"private-prompt","model_id":9007199254740993}]`), Reference: json.RawMessage(`[{"chunks":[null,"legacy-id",false,0,{"chunk_id":"c","doc_type":"image"}]}]`), Tokens: 9007199254740993, DSL: entity.JSONMap{}, BaseModel: entity.BaseModel{CreateDate: &stamp, UpdateDate: &stamp, CreateTime: &millis, UpdateTime: &millis}}
+		row := entity.API4Conversation{ID: id, DialogID: agentID, UserID: userID, Name: &id, ExpUserID: &exp, Source: kind, Message: json.RawMessage(`[{"role":"assistant","prompt":"private-start"},{"role":"user"},{"role":"assistant","content":"hello needle","feedback":"feedback-only","attachment":"attachment-only","prompt":"private-prompt","model_id":9007199254740993}]`), Reference: json.RawMessage(`[{"chunks":[null,"legacy-id",false,0,{"chunk_id":"c","doc_type":"image"}]}]`), Tokens: 9007199254740993, DSL: entity.JSONMap{}, BaseModel: entity.BaseModel{CreateDate: &stamp, UpdateDate: &stamp, CreateTime: &millis, UpdateTime: &millis}}
 		if err = db.Create(&row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -282,13 +284,45 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 	}
 	base := "/api/v1/agents/shared/sessions"
 	request("GET", base, "", common.CodeUnauthorized)
-	for _, actor := range []string{"owner", "member", "admin", "owner-key"} {
+	for _, actor := range []string{"owner", "owner-key"} {
 		body := request("GET", base+"?page_size=1", actor, common.CodeSuccess)
-		data := body["data"].(map[string]any)
-		if data["total"] != json.Number("2") || len(data["sessions"].([]any)) != 1 || data["sessions"].([]any)[0].(map[string]any)["id"] != "s-b" {
+		if body["total"] != json.Number("2") || len(body["data"].([]any)) != 1 || body["data"].([]any)[0].(map[string]any)["id"] != "s-b" {
 			t.Fatal(body)
 		}
 	}
+	for _, query := range []string{"?keywords=needle", "?keywords=feedback-only", "?keywords=attachment-only", "?id=other"} {
+		body := request("GET", base+query, "owner", common.CodeSuccess)
+		if body["total"] != json.Number("0") || len(body["data"].([]any)) != 0 {
+			t.Fatal(body)
+		}
+	}
+	for _, actor := range []string{"member", "admin"} {
+		request("GET", base+"?exp_user_id=member", actor, common.CodeArgumentError)
+		request("GET", base+"/s-a", actor, common.CodeNotFound)
+		if request("DELETE", base+"/s-a", actor, common.CodeSuccess)["data"] != false {
+			t.Fatal("another user's session deleted")
+		}
+		body := request("GET", base+"?user_id=foreign", actor, common.CodeSuccess)
+		if body["total"] != json.Number("0") || len(body["data"].([]any)) != 0 {
+			t.Fatal(body)
+		}
+	}
+	if request("GET", base, "admin", common.CodeSuccess)["total"] != json.Number("0") {
+		t.Fatal("admin received owner data")
+	}
+	names := request("GET", base+"?id=s-b&keywords=S-B&page_size=1", "member", common.CodeSuccess)
+	if names["total"] != json.Number("1") || len(names["data"].([]any)) != 1 {
+		t.Fatal(names)
+	}
+	entry := names["data"].([]any)[0].(map[string]any)
+	if len(entry) != 2 || entry["id"] != "s-b" || entry["name"] != "s-b" {
+		t.Fatal(entry)
+	}
+	next := request("GET", base+"?page_size=1&page=2", "member", common.CodeSuccess)
+	if next["total"] != json.Number("1") || len(next["data"].([]any)) != 0 {
+		t.Fatal(next)
+	}
+	request("GET", base+"/s-b", "member", common.CodeSuccess)
 	for _, actor := range []string{"foreign", "invited", "revoked", "foreign-key"} {
 		request("GET", base+"?user_id=owner", actor, common.CodeOperatingError)
 		request("DELETE", base+"/s-a", actor, common.CodeOperatingError)
@@ -299,9 +333,8 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 		request("GET", base+query, "owner", common.CodeArgumentError)
 	}
 	body := request("GET", base+"?page=2&page_size=1&keywords=S-&from_date=2026-10-29&to_date=2026-10-29&dsl=false", "owner", common.CodeSuccess)
-	data := body["data"].(map[string]any)
-	row := data["sessions"].([]any)[0].(map[string]any)
-	if data["total"] != json.Number("2") || row["id"] != "s-a" {
+	row := body["data"].([]any)[0].(map[string]any)
+	if body["total"] != json.Number("2") || row["id"] != "s-a" {
 		t.Fatal(body)
 	}
 	if _, ok := row["dsl"]; ok {
@@ -310,22 +343,15 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 	offset := time.FixedZone("fixture-offset", -4*60*60)
 	fromOffset, toOffset := stamp.In(offset).Format(time.RFC3339), stamp.Add(time.Second).In(offset).Format(time.RFC3339)
 	body = request("GET", base+"?from_date="+url.QueryEscape(fromOffset)+"&to_date="+url.QueryEscape(toOffset), "owner", common.CodeSuccess)
-	if body["data"].(map[string]any)["total"] != json.Number("2") {
+	if body["total"] != json.Number("2") {
 		t.Fatal("offset query mismatch against naive production timestamps", body)
 	}
 	body = request("GET", base+"?page_size=100&page=2", "owner", common.CodeSuccess)
-	data = body["data"].(map[string]any)
-	if data["total"] != json.Number("2") || len(data["sessions"].([]any)) != 0 {
+	if body["total"] != json.Number("2") || len(body["data"].([]any)) != 0 {
 		t.Fatal(body)
 	}
 	body = request("GET", base+"?user_id=foreign", "owner", common.CodeSuccess)
-	data = body["data"].(map[string]any)
-	if data["total"] != json.Number("1") || data["sessions"].([]any)[0].(map[string]any)["id"] != "s-a" {
-		t.Fatal(body)
-	}
-	body = request("GET", base+"?exp_user_id=explorer", "member", common.CodeSuccess)
-	data = body["data"].(map[string]any)
-	if data["total"] != json.Number("2") || len(data["sessions"].([]any)[0].(map[string]any)) != 2 {
+	if body["total"] != json.Number("1") || body["data"].([]any)[0].(map[string]any)["id"] != "s-a" {
 		t.Fatal(body)
 	}
 	body = request("GET", base+"/s-a", "owner", common.CodeSuccess)
@@ -441,13 +467,13 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 			t.Fatal("detail", read)
 		}
 	}
-	names := request("GET", base+"?exp_user_id=owner", "owner", common.CodeSuccess)["data"].(map[string]any)
+	names = request("GET", base+"?user_id=owner", "owner", common.CodeSuccess)
 	if names["total"] != json.Number("2") || created[0] == created[1] {
 		t.Fatal("session names", names)
 	}
-	for _, item := range names["sessions"].([]any) {
+	for _, item := range names["data"].([]any) {
 		entry := item.(map[string]any)
-		if len(entry) != 2 || entry["name"] != "repeat" || (entry["id"] != created[0] && entry["id"] != created[1]) {
+		if entry["messages"] == nil || entry["name"] != "repeat" || (entry["id"] != created[0] && entry["id"] != created[1]) {
 			t.Fatal("name projection", entry)
 		}
 	}

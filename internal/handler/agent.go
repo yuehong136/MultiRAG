@@ -318,7 +318,7 @@ func parseAgentSessionQuery(raw string) (service.ListAgentSessionsRequest, error
 	if err != nil {
 		return req, fmt.Errorf("invalid query parameter")
 	}
-	for _, key := range []string{"id", "user_id", "keywords", "from_date", "to_date", "orderby", "exp_user_id", "desc", "dsl"} {
+	for _, key := range []string{"id", "user_id", "keywords", "from_date", "to_date", "orderby", "desc", "dsl"} {
 		if values, ok := query[key]; ok && (len(values) != 1 || ((key == "orderby" || key == "desc" || key == "dsl" || key == "from_date" || key == "to_date") && strings.TrimSpace(values[0]) == "")) {
 			return req, fmt.Errorf("invalid query parameter")
 		}
@@ -328,7 +328,9 @@ func parseAgentSessionQuery(raw string) (service.ListAgentSessionsRequest, error
 	req.Keywords = query.Get("keywords")
 	req.FromDate = query.Get("from_date")
 	req.ToDate = query.Get("to_date")
-	req.ExpUserID = query.Get("exp_user_id")
+	if query.Has("exp_user_id") {
+		return req, fmt.Errorf("invalid query parameter")
+	}
 	req.Page, req.PageSize, err = common.ParsePagination(query)
 	if err != nil {
 		return req, err
@@ -367,7 +369,7 @@ func (h *AgentHandler) ListAgentSessions(c *gin.Context) {
 		common.ErrorWithCode(c, code, err.Error())
 		return
 	}
-	common.SuccessWithData(c, result, "success")
+	common.SuccessList(c, result.Sessions, result.Total, "success")
 }
 
 func (h *AgentHandler) GetAgentSession(c *gin.Context) {
