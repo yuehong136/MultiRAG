@@ -916,6 +916,9 @@ func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
 			t.Error("metadata cleanup", err)
 		}
 	}()
+	if err := store.CreateMetadataStore(t.Context(), actor); err != nil {
+		t.Fatal(err)
+	}
 	pdf, txt, empty := patchTestID(), patchTestID(), patchTestID()
 	foreignID, hiddenID := patchTestID(), patchTestID()
 	for i, doc := range []struct {

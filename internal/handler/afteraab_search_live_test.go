@@ -418,6 +418,9 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	if failed, err := store.InsertChunks(ctx, rows, index, kb); err != nil || len(failed) != 0 {
 		t.Fatal("owned chunk INSERT failed")
 	}
+	if err := store.CreateMetadataStore(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
 	if failed, err := store.InsertMetadata(ctx, []map[string]interface{}{{"id": documentID, "kb_id": kb, "meta_fields": map[string]interface{}{"large": json.Number("9007199254740993"), "zero": 0, "false": false}}}, owner); err != nil || len(failed) != 0 {
 		t.Fatal("owned metadata INSERT failed")
 	}
