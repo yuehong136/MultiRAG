@@ -323,7 +323,7 @@ async def compile_wiki(store: CompilationStore, sources: list[Row], task: Row, b
     check_task(task)
     plan = await wiki.wiki_plan_from_reduction(*args, kb_name=name, kb_description=description)
     check_task(task)
-    pages = await wiki.wiki_refine_from_plan(*args, max_workers=WIKI_MODEL_CONCURRENCY, example=first["config"].get("example"))
+    pages = await wiki.wiki_refine_from_plan(*args, max_workers=WIKI_MODEL_CONCURRENCY, example=first["config"].get("example"), instruction=first["config"].get("instruction"))
     slugs = {page["slug"] for page in pages}
     if not pages or len(slugs) != len(pages) or len(slugs) != len(plan.get("pages", [])) or slugs != {p.get("slug") for p in plan["pages"]}:
         raise ValueError("Incomplete Wiki compilation")

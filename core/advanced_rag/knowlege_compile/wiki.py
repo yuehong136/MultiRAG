@@ -2443,7 +2443,7 @@ WIKI_REFINE_WRITER_SYSTEM_TEMPLATE = (
     "# Language\n"
     "Write in the SAME LANGUAGE as the source text. Never translate content.\n\n"
     "# Page structure — CRITICAL\n"
-    "{template_example}\n\n"
+    "{template_example}\n{template_instruction}\n"
     "# What NOT to do\n"
     "- Do NOT dump raw bullet points from the source as the entire content.\n"
     "- Do NOT omit the opening prose paragraph.\n"
@@ -2460,7 +2460,7 @@ WIKI_REFINE_WRITER_SYSTEM_TEMPLATE = (
 )
 
 
-def _build_refine_writer_system(example: str | None) -> str:
+def _build_refine_writer_system(example: str | None, instruction: str | None = None) -> str:
     """Return the writer system prompt with the configured page-structure
     example (or ``WIKI_TEMPLATE_EXAMPLE`` when ``example`` is empty /
     whitespace-only). Used by the REFINE phase to let each compilation
@@ -2471,7 +2471,8 @@ def _build_refine_writer_system(example: str | None) -> str:
     override to apply.
     """
     body = (example or "").strip() or WIKI_TEMPLATE_EXAMPLE
-    return WIKI_REFINE_WRITER_SYSTEM_TEMPLATE.format(template_example=body)
+    extra = (instruction or "").strip()
+    return WIKI_REFINE_WRITER_SYSTEM_TEMPLATE.format(template_example=body, template_instruction=f"\n# Additional instructions\n{extra}\n" if extra else "")
 
 
 WIKI_REFINE_WRITER_SYSTEM = _build_refine_writer_system(None)
@@ -3050,6 +3051,7 @@ async def _wiki_write_page_simple(
     chat_mdl: Any,
     llm_timeout: int,
     example: str | None = None,
+    instruction: str | None = None,
 ) -> str:
     """Single LLM call → markdown content.
 
@@ -3080,7 +3082,7 @@ async def _wiki_write_page_simple(
 
     return await _wiki_chat_text(
         chat_mdl,
-        _build_refine_writer_system(example),
+        _build_refine_writer_system(example, instruction),
         user_prompt,
         temperature=0.15,
         llm_timeout=llm_timeout,
@@ -3283,6 +3285,7 @@ async def wiki_refine_from_plan(
     force_rerun: bool = False,
     callback: Callable | None = None,
     example: str | None = None,
+    instruction: str | None = None,
 ) -> list[dict]:
     """Phase 4 (REFINE) — KB-scoped.
 
@@ -3331,6 +3334,10 @@ async def wiki_refine_from_plan(
         logging.warning("wiki_refine: no wiki_compilation_plan found for kb=%s", kb_id)
         return []
     plan, plan_input_hash = plan_pair
+    # A template edit can change the writing instructions while leaving
+    # the extraction and plan unchanged. Never resume a draft for another layout.
+    if plan_input_hash:
+        plan_input_hash = _chunk_hash(plan_input_hash + "\0" + _build_refine_writer_system(example, instruction))
     if not isinstance(plan, dict):
         logging.warning("wiki_refine: cached plan is not a dict for kb=%s", kb_id)
         return []
@@ -3472,6 +3479,7 @@ async def wiki_refine_from_plan(
             chat_mdl,
             llm_timeout,
             example=example,
+            instruction=instruction,
         )
         if not content_md_raw or not content_md_raw.strip():
             raise ValueError("Page generation produced no content")

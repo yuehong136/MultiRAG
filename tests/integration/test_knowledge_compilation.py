@@ -89,7 +89,11 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             presets = (await client.get("/api/v1/compilation_templates/wiki_presets")).json()["data"]
             assert [row["id"] for row in presets] == ["brand", "engineering", "general", "market", "product", "user_interview"]
             preset = presets[1]
-            config = {"global_rules": preset["instruction"], "example": preset["page_example"]}
+            assert all(set(row) == {"id", "topic", "instruction", "example"} for row in presets)
+            config = {"global_rules": "Cite this document", "instruction": preset["instruction"] + "\n\nKeep sections short.", "example": preset["example"]}
+            for invalid in ({"page_example": "retired"}, {"instruction": True}, {"example": 7}):
+                response = await client.post(groups, json={"name": "Bad layout", "templates": [{"name": "Mars", "kind": "wiki", "config": invalid}]})
+                assert response.status_code == 422
             assert all(config.values())
             group = (await client.post(groups, json={"name": "wiki", "templates": [{"id": "wiki", "name": "Mars", "kind": "wiki", "config": config}]})).json()["data"]
             assert group["templates"][0]["config"].items() >= config.items()

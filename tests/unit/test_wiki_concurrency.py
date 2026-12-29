@@ -165,7 +165,7 @@ async def test_slow_first_document_selects_shared_reduction_and_refinement(monke
             await worker.compile_wiki(store, docs, task, models, Embedding(), "Planets", "")
     assert sorted(map(int, order)) == list(range(len(docs)))
     assert peak == 20 and len(pools) == 1
-    assert stage == [{}, {"kb_name": "Planets", "kb_description": ""}, {"max_workers": 20, "example": "Style 0"}]
+    assert stage == [{}, {"kb_name": "Planets", "kb_description": ""}, {"max_workers": 20, "example": "Style 0", "instruction": None}]
 
 
 async def test_large_document_is_compared_once_per_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -212,7 +212,8 @@ async def test_refinement_interleaves_cached_and_pending_in_plan_order(monkeypat
     specs = [{"slug": f"concept/{i}", "priority": i, "title": str(i)} for i in range(30)]
     cached = {"slug": "concept/1", "content_md_rendered": "Saved page", "content_md": "Saved page", "outlinks": [], "summary": "Saved page"}
     monkeypatch.setattr(wiki, "_wiki_load_plan_resume", AsyncMock(return_value=({"pages": specs[::-1]}, "current")))
-    monkeypatch.setattr(wiki, "_wiki_load_refine_resume", AsyncMock(return_value={"concept/1": (cached, "current"), "concept/4": ({"slug": "concept/4"}, "old")}))
+    cache_key = wiki._chunk_hash("current\0" + wiki.WIKI_REFINE_WRITER_SYSTEM)
+    monkeypatch.setattr(wiki, "_wiki_load_refine_resume", AsyncMock(return_value={"concept/1": (cached, cache_key), "concept/4": ({"slug": "concept/4"}, "old")}))
     ready = asyncio.Event()
     count = 0
     peak = 0
@@ -268,7 +269,8 @@ async def test_refinement_repairs_cached_links_without_losing_raw_or_rewriting_c
     stale = {"slug": "concept/a", "title": "Alpha", "content_md_raw": raw, "outlinks": ["concept/lost"]}
     second = {"slug": "concept/b", "title": "Beta", "content_md_raw": "Beta", "content_md": "Beta", "content_md_rendered": "Beta", "summary": "Beta", "outlinks": []}
     monkeypatch.setattr(wiki, "_wiki_load_plan_resume", AsyncMock(return_value=(plan, "same")))
-    monkeypatch.setattr(wiki, "_wiki_load_refine_resume", AsyncMock(side_effect=lambda *_: {"concept/a": (dict(stale), "same"), "concept/b": (dict(second), "same")}))
+    cache_key = wiki._chunk_hash("same\0" + wiki.WIKI_REFINE_WRITER_SYSTEM)
+    monkeypatch.setattr(wiki, "_wiki_load_refine_resume", AsyncMock(side_effect=lambda *_: {"concept/a": (dict(stale), cache_key), "concept/b": (dict(second), cache_key)}))
     save = AsyncMock(side_effect=RuntimeError("cleanup write failed"))
     monkeypatch.setattr(wiki, "_wiki_persist_draft", save)
     model = SimpleNamespace(async_chat=AsyncMock())
@@ -280,7 +282,7 @@ async def test_refinement_repairs_cached_links_without_losing_raw_or_rewriting_c
     assert page["content_md"] == page["content_md_rendered"] == "See [Beta](artifact/kb/concept/b) and a memory."
     assert page["summary"] == page["content_md"] and page["outlinks"] == ["concept/b"]
     assert other == second
-    save.assert_awaited_once_with(page, "t", "kb", plan_input_hash="same")
+    save.assert_awaited_once_with(page, "t", "kb", plan_input_hash=cache_key)
     stale.update(page)
     assert await wiki.wiki_refine_from_plan(model, Embedding(), "t", "kb") == [page, other]
     assert save.await_count == 1
