@@ -25,7 +25,7 @@ def usage_provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
         return lookup(host, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", local)
-    state = SimpleNamespace(requests=[], reply={}, url="", truncated=False)
+    state = SimpleNamespace(requests=[], reply={}, url="", truncated=False, thought=None)
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *args: Any) -> None:
@@ -51,10 +51,12 @@ def usage_provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
             elif payload.get("stream"):
                 base = {"model": payload["model"], "id": "meter", "created": 1, "object": "chat.completion.chunk"}
                 events = [{"choices": [{"index": 0, "delta": {"role": "assistant", "content": "answer"}, "finish_reason": None}]}]
+                if state.thought:
+                    events.insert(0, {"choices": [{"index": 0, "delta": state.thought, "finish_reason": None}]})
                 if not state.truncated:
                     events += [
                         {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}},
-                        {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8}},
+                        {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8, "completion_tokens_details": {"reasoning_tokens": 2}}},
                     ]
                 body = "".join("data: " + json.dumps({**base, **event}) + "\n\n" for event in events)
                 data = (body + ("" if state.truncated else "data: [DONE]\n\n")).encode()
@@ -152,7 +154,7 @@ def test_embedding_usage_includes_prompt_only_snapshot(usage_provider: Any, fact
             client.encode(["hi", "one"])
 
 
-@pytest.mark.parametrize("factory", ["BaiChuan", "LongCat", "NovitaAI", "OrcaRouter", "PPIO", "GiteeAI", "Jiekou.AI", "Tencent Hunyuan", "OpenRouter"])
+@pytest.mark.parametrize("factory", ["BaiChuan", "Groq", "StepFun", "LongCat", "NovitaAI", "OrcaRouter", "PPIO", "GiteeAI", "Jiekou.AI", "Tencent Hunyuan", "OpenRouter"])
 async def test_openai_usage_snapshots(usage_provider: Any, factory: str) -> None:
     model = ChatModel[factory]("local-key", "chat", usage_provider.url, provider=factory, max_retries=0)
     history = [{"role": "user", "content": "usage"}]
@@ -164,6 +166,8 @@ async def test_openai_usage_snapshots(usage_provider: Any, factory: str) -> None
         "choices": [{"index": 0, "message": {"role": "assistant", "content": "answer"}, "finish_reason": "stop"}],
         "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6},
     }
+    if factory == "Groq":
+        usage_provider.reply["service_tier"] = "on_demand"
     try:
         answer, count = await model.async_chat("", history, {"temperature": 0})
         assert answer == "answer"
@@ -175,7 +179,7 @@ async def test_openai_usage_snapshots(usage_provider: Any, factory: str) -> None
         assert all(path == "/private/v1/chat/completions" and ok for path, ok, _ in usage_provider.requests)
         (_, _, normal), (_, _, streamed) = usage_provider.requests
         assert normal.get("stream_options") is None
-        if factory in {"LongCat", "PPIO", "GiteeAI", "Jiekou.AI", "Tencent Hunyuan", "OpenRouter"}:
+        if factory in {"StepFun", "LongCat", "PPIO", "GiteeAI", "Jiekou.AI", "Tencent Hunyuan", "OpenRouter"}:
             assert streamed["stream_options"] == {"include_usage": True}
     finally:
         if factory == "BaiChuan":
@@ -300,3 +304,23 @@ def test_registered_embedding_usage(usage_provider: Any, factory: str) -> None:
     finally:
         if hasattr(model, "client"):
             model.client.close()
+
+
+@pytest.mark.parametrize("field", ["reasoning", "reasoning_content"])
+async def test_stepfun_reasoning_is_separate_from_billable_tokens(usage_provider: Any, field: str) -> None:
+    model = ChatModel["StepFun"]("local-key", "step-3.5-flash", usage_provider.url, provider="StepFun", max_retries=0)
+    history = [{"role": "user", "content": "usage"}]
+    usage_provider.thought = {field: "note"}
+    usage_provider.reply = {
+        "id": "ordinary",
+        "created": 1,
+        "object": "chat.completion",
+        "model": "step-3.5-flash",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": None, field: "note"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6, "completion_tokens_details": {"reasoning_tokens": 1}},
+    }
+    answer, count = await model.async_chat("", history, {}, with_reasoning=True)
+    assert (answer, count, count.prompt, count.completion) == ("<think>note</think>", 6, 4, 2)
+    result = [part async for part in model.async_chat_streamly("", history, {})]
+    assert "".join(result[:-1]) == "<think>note</think>answer"
+    assert (result[-1], result[-1].prompt, result[-1].completion) == (8, 3, 5)

@@ -95,6 +95,11 @@ def frames(text: str) -> list[dict[str, Any]]:
     return [json.loads(part.removeprefix("data:")) for part in text.split("\n\n") if part.startswith("data:")]
 
 
+def assert_bot_rejected(response: Any) -> None:
+    assert response.status_code == 200 and response.json() == {"code": RetCode.DATA_ERROR, "message": "Authorization is not valid!"}
+    assert response.headers["cache-control"] == "no-store"
+
+
 def test_denied_chatbot_dialogs_and_tokens_never_create_sse_or_write(bots: dict[str, Any]) -> None:
     env = bots
     before = state(env)
@@ -102,7 +107,7 @@ def test_denied_chatbot_dialogs_and_tokens_never_create_sse_or_write(bots: dict[
         for payload in [None, {"stream": True}, {"stream": False}]:
             response = request(env, dialog, payload, token=token)
             if token in {"inactive", "orphan", "ambiguous"}:
-                assert response.status_code == 401 and response.json()["retcode"] == RetCode.AUTHENTICATION_ERROR, response.text
+                assert_bot_rejected(response)
             else:
                 assert response.status_code == 200 and response.json()["code"] == RetCode.AUTHENTICATION_ERROR, response.text
             assert response.headers["Content-Type"].startswith("application/json")
@@ -110,7 +115,7 @@ def test_denied_chatbot_dialogs_and_tokens_never_create_sse_or_write(bots: dict[
     for header in ["", "Bearer", "Bearer invalid", f"Basic {env['beta']['owned']}", f"Bearer {env['beta']['owned']} extra"]:
         for payload in [None, {"stream": True}]:
             response = request(env, "owned", payload, header=header)
-            assert response.status_code == 401 and response.json()["retcode"] == RetCode.AUTHENTICATION_ERROR
+            assert_bot_rejected(response)
             assert state(env) == before
     assert env["calls"] == []
 
@@ -165,16 +170,16 @@ def test_beta_scope_and_session_source_checked_before_chatbot_execution(bots: di
     assert request(env, "owned").json()["code"] == 0
     headers = {"Authorization": f"Bearer {env['beta']['owned']}"}
     agent_url = env["base"] + f"/api/v1/agentbots/{dialog_id}"
-    assert env["client"].get(agent_url + "/inputs", headers=headers, timeout=30).status_code == 401
-    assert env["client"].post(agent_url + "/completions", headers=headers, json={"question": "blocked"}, timeout=30).status_code == 401
+    assert_bot_rejected(env["client"].get(agent_url + "/inputs", headers=headers, timeout=30))
+    assert_bot_rejected(env["client"].post(agent_url + "/completions", headers=headers, json={"question": "blocked"}, timeout=30))
     for payload in [None, {"question": "blocked", "stream": True}]:
-        assert request(env, "other", payload).status_code == 401
+        assert_bot_rejected(request(env, "other", payload))
     response = request(env, "owned", {"session_id": env["sessions"]["owned"], "question": "blocked", "stream": False})
     assert response.status_code == 200 and response.json()["code"] == RetCode.AUTHENTICATION_ERROR
     with Session(env["engine"]) as db:
         db.execute(sa.update(APIToken).where(APIToken.beta == env["beta"]["owned"]).values(source="agent"))
         db.commit()
-    assert request(env, "owned").status_code == 401
+    assert_bot_rejected(request(env, "owned"))
     assert state(env) == before
     assert env["calls"] == []
 

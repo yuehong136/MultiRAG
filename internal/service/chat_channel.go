@@ -23,6 +23,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"multirag/internal/channels/core"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -210,7 +211,7 @@ func (s *ChatChannelService) UpdateChatChannel(ctx context.Context, userID, chan
 		if e != nil {
 			return nil, common.CodeServerError, e
 		}
-		if controlled || channel.Channel != "whatsapp" || channel.TenantID != userID {
+		if controlled || !core.StandaloneProvider(channel.Channel) || channel.TenantID != userID {
 			return nil, common.CodeAuthenticationError, dao.ErrChannelAccess
 		}
 		switch value {

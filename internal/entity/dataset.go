@@ -240,10 +240,10 @@ type KnowledgebaseDetail struct {
 // KnowledgebaseListItem represents a knowledge base item in list responses
 type KnowledgebaseListItem struct {
 	ID           string  `json:"id"`
-	Avatar       *string `json:"avatar,omitempty"`
+	Avatar       *string `json:"avatar"`
 	Name         string  `json:"name"`
-	Language     *string `json:"language,omitempty"`
-	Description  *string `json:"description,omitempty"`
+	Language     *string `json:"language"`
+	Description  *string `json:"description"`
 	TenantID     string  `json:"tenant_id"`
 	Permission   string  `json:"permission"`
 	DocNum       int64   `json:"doc_num"`
@@ -255,6 +255,8 @@ type KnowledgebaseListItem struct {
 	Nickname     string  `json:"nickname"`
 	TenantAvatar *string `json:"tenant_avatar,omitempty"`
 	UpdateTime   *int64  `json:"update_time,omitempty"`
+	ParserConfig JSONMap `json:"parser_config"`
+	Pagerank     int64   `json:"pagerank"`
 }
 
 // DatasetOwnerFilter counts the readable datasets belonging to one owner.

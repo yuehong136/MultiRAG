@@ -251,15 +251,11 @@ func datasetListItemToMap(kb *entity.KnowledgebaseListItem) map[string]interface
 		"nickname":        kb.Nickname,
 	}
 
-	if kb.Avatar != nil {
-		item["avatar"] = *kb.Avatar
-	}
-	if kb.Language != nil {
-		item["language"] = *kb.Language
-	}
-	if kb.Description != nil {
-		item["description"] = *kb.Description
-	}
+	item["avatar"] = kb.Avatar
+	item["description"] = kb.Description
+	item["language"] = kb.Language
+	item["parser_config"] = kb.ParserConfig
+	item["pagerank"] = kb.Pagerank
 	if kb.TenantAvatar != nil {
 		item["tenant_avatar"] = *kb.TenantAvatar
 	}

@@ -84,6 +84,28 @@ class KnowledgebaseService(CommonService):
             query = query.where(cls.model.id != exclude_id)
         return db.scalar(query.limit(1)) is not None
 
+    @classmethod
+    def available_name(cls, db: Session, *, tenant_id: str, name: str) -> str:
+        """Allocate a creation suffix. The partial unique index decides concurrent races."""
+        if not cls.name_exists(db, tenant_id=tenant_id, name=name):
+            return name
+        # Query all suffixes once, using the index's case folding. Do not treat
+        # underscores or percent signs in a user's name as SQL wildcards.
+        n = len(name)
+        rows = select(func.substr(cls.model.name, n + 1)).where(
+            cls.model.tenant_id == tenant_id,
+            cls.model.status == StatusEnum.VALID.value,
+            func.lower(func.substr(cls.model.name, 1, n)) == func.lower(name),
+        )
+        used = set(db.scalars(rows))
+        number = 1
+        while f"({number})" in used:
+            number += 1
+        candidate = f"{name}({number})"
+        if len(candidate.encode()) > DATASET_NAME_LIMIT:
+            raise ValueError("Dataset name is too long to append a numeric suffix")
+        return candidate
+
     @staticmethod
     def is_name_conflict(error: IntegrityError) -> bool:
         return getattr(getattr(error.orig, "diag", None), "constraint_name", None) == "idx_kb_tenant_name_ci"

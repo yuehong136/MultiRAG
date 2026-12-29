@@ -120,8 +120,12 @@ def test_list_pagination_sort_and_authorized_owners(rest_chat_contract: RestChat
     for params, ids in (({"keywords": "ordered-2"}, [own[2]["id"]]), ({"id": own[0]["id"], "keywords": "missing"}, [own[0]["id"]]), ({"name": "ordered-1"}, [own[1]["id"]])):
         data = ctx.request("GET", "/chats", credential=credential, params=params).json()["data"]
         assert [item["id"] for item in data["chats"]] == ids and data["total"] == len(ids)
-    for params in ({"page": "invalid"}, {"page_size": "invalid"}, {"desc": "invalid"}):
-        assert ctx.request("GET", "/chats", credential=credential, params=params).status_code == 422
+    for params in ({"page": "invalid", "page_size": 2}, {"page": -1, "page_size": 2}, {"page_size": "invalid"}, {"page_size": "NaN"}):
+        response = ctx.request("GET", "/chats", credential=credential, params={**params, "orderby": "name", "desc": "FaLSe"})
+        assert response.status_code == 200 and response.json()["code"] == 0
+        assert [item["id"] for item in response.json()["data"]["chats"]] == [item["id"] for item in own]
+    assert ctx.request("GET", "/chats", credential=credential, params={"desc": "invalid"}).status_code == 422
+    assert ctx.request("GET", "/chats", credential=credential, params={"orderby": "unknown"}).json() == {"code": 101, "message": "invalid orderby field: unknown"}
     denied = ctx.request("GET", "/chats", credential=credential, params={"owner_ids": other}).json()
     assert denied["code"] == RetCode.OPERATING_ERROR and ctx.snapshot() == before
     membership_id = uuid4().hex
@@ -342,14 +346,14 @@ def test_session_filters_stable_pages_and_strict_query(rest_chat_contract: RestC
         response = ctx.request("GET", path, params=params)
         assert response.status_code == 200 and response.json()["code"] == 0, response.text
         assert {item["id"] for item in response.json()["data"]} == set(expected)
+    for params in ({"page": "-1"}, {"page": "1.5"}, {"page": "1.0"}, {"page": "NaN"}, {"page_size": "1.0"}, {"page_size": "invalid"}):
+        actual = ctx.request("GET", path, params={"page_size": 2, **params})
+        expected_page = ctx.request("GET", path, params={"page": 1, "page_size": 30 if "page_size" in params else 2})
+        assert actual.status_code == 200 and actual.json()["code"] == 0 and actual.json()["data"] == expected_page.json()["data"]
+    assert ctx.request("GET", path, params={"orderby": "unknown"}).json() == {"code": 101, "message": "invalid orderby field: unknown"}
     invalid = [
-        {"page": "-1"},
-        {"page": "1.5"},
-        {"page": "1.0"},
-        {"page": "NaN"},
         {"page_size": "-1"},
         {"page_size": "101"},
-        {"page_size": "1.0"},
         {"desc": "unknown"},
         [("page", "1"), ("page", "2")],
         [("page_size", "1"), ("page_size", "2")],
@@ -374,6 +378,23 @@ def test_session_auth_validation_and_deleted_chat_preserve_sql(rest_chat_contrac
     assert created["code"] == 0
     identifier = created["data"]["id"]
     before = ctx.snapshot()
+    for method, target in (("PATCH", f"{path}/{identifier}"), ("DELETE", path)):
+        for content in (None, {}):
+            result = ctx.request(method, target, json=content)
+            assert result.status_code == 200 and result.json()["code"] == 0, (method, content, result.text)
+            if method == "PATCH":
+                assert result.json()["data"]["id"] == identifier
+            assert ctx.snapshot() == before
+    for method, target in (("POST", path), ("PATCH", f"{path}/{identifier}"), ("DELETE", path)):
+        result = requests.request(
+            method, ctx.runtime["base"] + "/api/v1" + target, data=b'{"name":', headers={"Content-Type": "application/json", "Authorization": "Bearer " + ctx.runtime["jwt"]}, timeout=30
+        )
+        assert result.status_code == 200 and result.json() == {"code": 101, "message": "Malformed JSON syntax: Missing commas/brackets or invalid encoding"}, (method, result.text)
+        null = requests.request(
+            method, ctx.runtime["base"] + "/api/v1" + target, data=b"null", headers={"Content-Type": "application/json", "Authorization": "Bearer " + ctx.runtime["jwt"]}, timeout=30
+        )
+        assert null.status_code == 200 and null.json() == {"code": 101, "message": "Session request must be an object"}
+        assert ctx.snapshot() == before
     for credential in (None, "invalid_token"):
         ctx.runtime["invalid_token"] = "invalid-token"
         for method, target, body in (("POST", path, {}), ("GET", path, None), ("PATCH", f"{path}/{identifier}", {"name": "denied"}), ("DELETE", path, {"ids": [identifier]})):

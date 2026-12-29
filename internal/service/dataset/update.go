@@ -50,46 +50,26 @@ func datasetConnectorsOrEmpty(connectors []*dao.ConnectorDatasetListItem) []*dao
 }
 
 func datasetUpdateEmbeddingID(req coresvc.UpdateDatasetRequest) (string, bool, error) {
-	embdID := ""
-	provided := false
-	if req.EmbdID != nil {
-		embdID = strings.TrimSpace(*req.EmbdID)
-		provided = true
-	}
-	if req.EmbeddingModel != nil {
-		embdID = strings.TrimSpace(*req.EmbeddingModel)
-		provided = true
-	}
-	if !provided {
+	if req.EmbeddingModel == nil {
 		return "", false, nil
 	}
+	embdID := strings.TrimSpace(*req.EmbeddingModel)
 	if err := validateDatasetEmbeddingModel(embdID); err != nil {
 		return "", true, err
 	}
 	return embdID, true, nil
 }
 
-func normalizeDatasetUpdateParserConfig(parserConfig map[string]interface{}) map[string]interface{} {
-	normalized := common.DeepMergeMaps(nil, parserConfig)
-	if extFields, ok := normalized["ext"].(map[string]interface{}); ok {
-		delete(normalized, "ext")
-		for key, value := range extFields {
-			normalized[key] = value
-		}
-	}
-
-	return normalized
-}
-
 func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, userID string, req coresvc.UpdateDatasetRequest, store engine.DocEngine) (map[string]any, common.ErrorCode, error) {
 	datasetID = strings.TrimSpace(datasetID)
-	req, err := coresvc.NormalizeDatasetUpdateExt(req)
-	if err == nil && req.ParseType == nil && req.ParserID != nil && req.PipelineID != nil {
+	if err := coresvc.ValidateDatasetParserFields(req.ParserConfig); err != nil {
+		return nil, common.CodeDataError, err
+	}
+	if req.ParseType == nil && req.ParserID != nil && req.PipelineID != nil {
 		return nil, common.CodeDataError, errors.New("mutually exclusive")
 	}
-	if err == nil {
-		req.ParserID, req.PipelineID, err = coresvc.SelectDatasetParser(req.ParseType, req.ParserID, req.PipelineID)
-	}
+	var err error
+	req.ParserID, req.PipelineID, err = coresvc.SelectDatasetParser(req.ParseType, req.ParserID, req.PipelineID)
 	if err != nil {
 		return nil, common.CodeDataError, err
 	}
@@ -129,7 +109,7 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, userID st
 			}
 			if n > 0 {
 				code = common.CodeDataError
-				return fmt.Errorf("dataset name '%s' already exists", updates["name"])
+				return fmt.Errorf("Dataset name '%s' already exists", updates["name"])
 			}
 		}
 		if len(updates) == 0 && req.Connectors == nil && req.ParserConfig == nil && !req.ParserConfigProvided {
@@ -140,7 +120,7 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, userID st
 			if err := tx.Model(&entity.Knowledgebase{}).Where("id=?", kb.ID).Updates(updates).Error; err != nil {
 				if name, ok := updates["name"].(string); ok && dao.IsDuplicateKeyErr(err) {
 					code = common.CodeDataError
-					return fmt.Errorf("dataset name '%s' already exists", name)
+					return fmt.Errorf("Dataset name '%s' already exists", name)
 				}
 				return err
 			}
@@ -391,7 +371,7 @@ func updateDatasetParser(tx *gorm.DB, access *datasetSettingsAccess, req coresvc
 	if parser == "" {
 		parser = "naive"
 	}
-	patch := normalizeDatasetUpdateParserConfig(req.ParserConfig)
+	patch := common.DeepMergeMaps(nil, req.ParserConfig)
 	cfg, err := coresvc.BuiltinParserConfig(parser, base, patch)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errDatasetParserConfig, err)

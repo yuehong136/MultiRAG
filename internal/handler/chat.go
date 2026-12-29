@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -87,11 +88,13 @@ func (h *ChatHandler) ListChats(c *gin.Context) {
 		}
 	}
 
-	orderby := c.DefaultQuery("orderby", "create_time")
-
-	desc := true
-	if descStr := c.Query("desc"); descStr != "" {
-		desc = descStr != "false"
+	orderby, desc, ok := chatOrder(c)
+	if !ok {
+		return
+	}
+	if pageSize > 0 && page > 0 && page-1 > math.MaxInt/pageSize {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid page offset")
+		return
 	}
 
 	// List chats - default to valid status "1" (same as Python StatusEnum.VALID.value)
@@ -360,4 +363,15 @@ func (h *ChatHandler) SetMindMapDependencies(search *service.SearchService, chun
 
 func (h *ChatHandler) MindMap(c *gin.Context) {
 	runMindMap(c, h.searchSvc, h.chunkSvc, h.llm, true)
+}
+
+func chatOrder(c *gin.Context) (string, bool, bool) {
+	field := c.DefaultQuery("orderby", "create_time")
+	switch field {
+	case "create_time", "update_time", "name":
+		return field, !strings.EqualFold(c.Query("desc"), "false"), true
+	default:
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "invalid orderby field: "+field)
+		return "", false, false
+	}
 }

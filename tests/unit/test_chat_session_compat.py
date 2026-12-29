@@ -71,14 +71,17 @@ def test_session_update_rejects_unknown_field_before_write(client: Any, monkeypa
 def test_empty_session_patch_does_not_write(client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(DialogService, "query", classmethod(lambda cls, db, **kw: [object()]))
 
-    def forbid_access(*args: Any, **kwargs: Any) -> None:
-        pytest.fail("Empty update reached session storage")
+    def forbid_write(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Empty update wrote the session")
 
-    monkeypatch.setattr(ConversationService, "query", forbid_access)
-    monkeypatch.setattr(ConversationService, "update_by_id", forbid_access)
-    response = client.patch("/api/v1/chats/chat-1/sessions/session-1", json={})
-    assert response.status_code == 200
-    assert response.json() == {"code": RetCode.ARGUMENT_ERROR, "message": "request body cannot be empty"}
+    session = {"id": "session-1", "dialog_id": "chat-1", "message": []}
+    monkeypatch.setattr(ConversationService, "query", classmethod(lambda cls, db, **kw: [session]))
+    monkeypatch.setattr(ConversationService, "get_by_id", classmethod(lambda cls, db, identifier: session))
+    monkeypatch.setattr(ConversationService, "update_by_id", forbid_write)
+    for body in (b"", b"{}"):
+        response = client.patch("/api/v1/chats/chat-1/sessions/session-1", content=body, headers={"content-type": "application/json"})
+        assert response.status_code == 200 and response.json()["code"] == 0
+        assert response.json()["data"]["id"] == "session-1"
 
 
 @pytest.mark.parametrize("wrapped", [False, True])

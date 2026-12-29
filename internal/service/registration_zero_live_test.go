@@ -251,7 +251,7 @@ func TestRegistrationCatalogZeroASR(t *testing.T) {
 				t.Fatal("catalog re-enable failed", err)
 			}
 			if index == 0 {
-				dataset, code, err := datasetsvc.NewDatasetService().CreateDataset(t.Context(), &coresvc.CreateDatasetRequest{Name: "Dutch reader", Ext: map[string]any{"language": "Dutch"}}, user.ID)
+				dataset, code, err := datasetsvc.NewDatasetService().CreateDataset(t.Context(), &coresvc.CreateDatasetRequest{Name: "Dutch reader", Language: new("Dutch")}, user.ID)
 				if err != nil || code != 0 || dataset["language"] != "Dutch" {
 					t.Fatal("dataset language extension", code, err)
 				}

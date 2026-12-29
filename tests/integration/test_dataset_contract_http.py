@@ -57,12 +57,12 @@ def test_dataset_pipeline_checks_owner_kind_and_definition(contracts: dict[str, 
         for key in keys[1:]:
             for method, endpoint, body in [
                 ("POST", "/datasets", {"name": "denied-" + key, "parse_type": 2, "pipeline_id": key}),
-                ("PUT", path, {"ext": {"pipeline_id": key}}),
+                ("PUT", path, {"pipeline_id": key}),
             ]:
                 response = request_api(env, method, endpoint, credential=env["keys"][0], payload=body)
                 assert response.json()["code"] != 0 and "Dataset pipeline" in response.text
                 assert stored(env, data["id"])["pipeline_id"] == keys[0]
-        api(env, "PUT", path, {"ext": {"pipeline_id": ""}})
+        api(env, "PUT", path, {"pipeline_id": ""})
         assert not stored(env, data["id"])["pipeline_id"]
     finally:
         with env["engine"].begin() as conn:
@@ -113,7 +113,7 @@ def test_dataset_pipeline_parameters_round_trip_and_reset(contracts: dict[str, A
         assert cfg[extractor]["auto_questions"] == 0 and cfg[parser]["pdf"]["remove_toc"] is True and cfg[parser]["pdf"]["output_format"] == "markdown"
         assert cfg[extractor]["auto_tags"] == 0 and cfg[extractor]["tag_file_id"] == source
         assert cfg[extractor]["llm_id"] == "a@b@east@OpenAI"
-        api(env, "PUT", path, {"ext": {"pipeline_id": keys[0]}, "description": "keep"})
+        api(env, "PUT", path, {"pipeline_id": keys[0], "description": "keep"})
         assert stored(env, first["id"])["parser_config"] == cfg
         with Session(env["engine"]) as db:
             assert db.get(UserCanvas, keys[0]).dsl == general
@@ -168,7 +168,7 @@ def test_existing_pipeline_edits_preserve_effective_families(existing_pipeline: 
     ]:
         with env["engine"].begin() as db:
             db.execute(sa.update(Knowledgebase).where(Knowledgebase.id == dataset).values(parser_config={**shared, **old}))
-        result = api(env, "PUT", path, {"ext": {"pipeline_id": key}, "parser_config": {"Parser": {"pdf": {"remove_toc": True}}}})
+        result = api(env, "PUT", path, {"pipeline_id": key, "parser_config": {"Parser": {"pdf": {"remove_toc": True}}}})
         expected["pdf"] = {**expected["pdf"], "remove_toc": True}
         row = stored(env, dataset)
         assert row["pipeline_id"] == key
@@ -242,9 +242,11 @@ def test_team_member_settings_and_revocation(contracts: dict[str, Any]) -> None:
     state = sql_state(env)
     assert state[Knowledgebase.__tablename__][dataset]["parser_config"]["metadata"] == definitions
     assert state[Document.__tablename__][env["documents"][0]]["parser_config"]["metadata"] == definitions
-    for patch in [{"permission": "me"}, {"ext": {"permission": "me"}}, {"ext": {"doc_num": 987}}]:
-        assert member_request(path, {"description": "rejected", **patch})["code"] != 0
-        assert sql_state(env) == state
+    assert member_request(path, {"description": "rejected", "permission": "me"})["code"] != 0
+    assert sql_state(env) == state
+    for patch in [{"permission": "me"}, {"doc_num": 987}]:
+        denied = request_api(env, "PUT", path, credential=env["jwt"][2], payload={"description": "rejected", "ext": patch})
+        assert denied.status_code == 422 and sql_state(env) == state
 
     for permission, role, status in [("me", "normal", "1"), ("team", "normal", "0"), ("team", "invite", "1")]:
         with env["engine"].begin() as db:
@@ -277,7 +279,7 @@ def test_dataset_compilation_defaults_are_scoped_and_replaceable(contracts: dict
         assert stored(env, data["id"])["parser_config"][field] == [owned]
         for method, endpoint, body in [
             ("POST", "/datasets", {"name": "denied-" + foreign, "parser_config": {field: [foreign]}}),
-            ("PUT", path, {"parser_config": {"ext": {field: [foreign]}}}),
+            ("PUT", path, {"parser_config": {field: [foreign]}}),
             ("PUT", path, {"parser_config": {field: [uuid4().hex]}}),
         ]:
             response = request_api(env, method, endpoint, credential=env["keys"][0], payload=body)
@@ -294,19 +296,19 @@ def test_dataset_compilation_defaults_are_scoped_and_replaceable(contracts: dict
             assert conn.scalar(sa.select(CompilationTemplateGroup.id).where(CompilationTemplateGroup.id.in_([owned, foreign]))) is None
 
 
-def test_create_dutch_from_web_extension(contracts: dict[str, Any]) -> None:
-    data = create(contracts, ext={"language": "Dutch"})
+def test_create_dutch_from_language_setting(contracts: dict[str, Any]) -> None:
+    data = create(contracts, language="Dutch")
     assert stored(contracts, data["id"])["language"] == "Dutch"
     assert data["language"] == "Dutch"
 
 
 def test_update_content_language_preserves_other_settings(contracts: dict[str, Any]) -> None:
-    data = create(contracts, ext={"language": "Dutch"})
+    data = create(contracts, language="Dutch")
     key = data["id"]
     path = f"/datasets/{key}"
     before = stored(contracts, key)
     for lang in ("Chinese", "English"):
-        changed = api(contracts, "PUT", path, {"ext": {"language": lang}})["data"]
+        changed = api(contracts, "PUT", path, {"language": lang})["data"]
         assert changed["language"] == lang
         assert api(contracts, "GET", path)["data"]["language"] == lang
         db = stored(contracts, key)
@@ -326,10 +328,37 @@ def test_create_avatar_defaults_and_duplicate_http_sql(contracts: dict[str, Any]
         assert row["parser_id"] == data["chunk_method"] == "naive"
         assert data["parser_config"] == row["parser_config"]
         assert not {"raptor", "graphrag"} & data["parser_config"].keys()
-        before = sql_state(env)
-        denied = request_api(env, "POST", "/datasets", credential=env["keys"][0], payload={"name": data["name"]})
-        assert denied.status_code == 200 and denied.json() == {"code": 102, "message": f"Dataset name '{data['name']}' already exists"}
-        assert sql_state(env) == before
+        duplicate = create(env, name=data["name"])
+        assert duplicate["id"] != data["id"]
+        assert duplicate["name"] == stored(env, duplicate["id"])["name"] == data["name"] + "(1)"
+        assert stored(env, data["id"]) == row
+
+
+def test_retrieval_weights_and_ext_rejection(contracts: dict[str, Any]) -> None:
+    env = contracts
+    data = create(env, language="Dutch")
+    path = "/datasets/" + data["id"]
+    patch = {"similarity_threshold": 0, "vector_similarity_weight": 1, "description": "Saved"}
+    api(env, "PUT", path, patch)
+    get = api(env, "GET", path)["data"]
+    row = stored(env, data["id"])
+    assert all(row[key] == get[key] == value for key, value in patch.items())
+    before = sql_state(env)
+    for invalid in [
+        {"ext": {}},
+        {"ext": {"language": "German"}},
+        {"parser_config": {"ext": {"chunk_token_num": 42}}},
+        {"parser_config": {"raptor": {"ext": {"tree_builder": "psi"}}}},
+        {"language": "x" * 33},
+    ]:
+        for method, url in [("POST", "/datasets"), ("PUT", path)]:
+            response = request_api(env, method, url, credential=env["keys"][0], payload={"name": "not saved", **invalid})
+            assert response.status_code == 422, response.text
+            assert sql_state(env) == before
+    for params in [{"ext": "{}"}, {"keywords": "match", "ext": '{"keywords":"different"}'}, {"type": "filter", "ext": "{}"}, {"unknown": 1}, [("keywords", "a"), ("keywords", "b")]]:
+        response = request_api(env, "GET", "/datasets", credential=env["keys"][0], params=params)
+        assert response.status_code == 200 and response.json()["code"] == 101, response.text
+    assert sql_state(env) == before
 
 
 def test_dataset_names_are_unique_within_active_tenant(contracts: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -352,10 +381,16 @@ def test_dataset_names_are_unique_within_active_tenant(contracts: dict[str, Any]
     monkeypatch.setitem(apps.app.dependency_overrides, get_db, scratch_db)
     conflict = name.swapcase()
     expected = {"code": 102, "message": f"Dataset name '{conflict}' already exists"}
+    for number in (1, 2):
+        created = create(env, name=" " + conflict + " ")
+        assert created["name"] == f"{conflict}({number})"
+        assert stored(env, created["id"])["name"] == created["name"]
+        assert created["id"] != first["id"]
     before = sql_state(env)
+    canonical = request_api(env, "PUT", "/datasets/" + target["id"], credential=env["keys"][0], payload={"name": " " + conflict + " "})
+    assert canonical.status_code == 200 and canonical.json() == expected
+    assert sql_state(env) == before
     for method, suffix in [("POST", "/"), ("PUT", "/" + target["id"])]:
-        canonical = request_api(env, method, "/datasets" + suffix.rstrip("/"), credential=env["keys"][0], payload={"name": " " + conflict + " "})
-        assert canonical.status_code == 200 and canonical.json() == expected
         legacy = requests.request(method, env["base"] + "/v1/dataset" + suffix, headers={"Authorization": "Bearer " + env["jwt"][0]}, json={"name": conflict}, timeout=30)
         assert legacy.status_code == 200 and legacy.json() == expected
         assert sql_state(env) == before
@@ -527,7 +562,10 @@ def test_update_partial_parser_avatar_omission_and_methods_http_sql(contracts: d
     data = create(env, avatar="data:image/png;base64,abc", description="retain", parser_config={"raptor": {"max_token": 512}, "built_in_metadata": [{"key": "title"}]})
     path = "/datasets/" + data["id"]
     before = stored(env, data["id"])
-    for noop in [{"parser_config": {}}, {"parser_config": None}, {"ext": {"parser_config": {}}}, {"parser_config": {}, "ext": {"parser_config": {"chunk_token_num": 777}}}]:
+    for legacy in [{"ext": {"parser_config": {}}}, {"parser_config": {}, "ext": {"parser_config": {"chunk_token_num": 777}}}]:
+        denied = request_api(env, "PUT", path, credential=env["keys"][0], payload=legacy)
+        assert denied.status_code == 422 and stored(env, data["id"]) == before
+    for noop in [{"parser_config": {}}, {"parser_config": None}]:
         original = stored(env, data["id"])
         response = api(env, "PUT", path, noop)["data"]
         assert response["parser_config"] == original["parser_config"]
@@ -602,16 +640,18 @@ def test_list_pagination_sort_filter_concurrency_sql(contracts: dict[str, Any]) 
     assert len(ids) == 8 and ids <= rows.keys()
     assert {rows[identifier]["name"] for identifier in ids} == {f"parallel_{i}" for i in range(8)}
     before = sql_state(env)
-    for page in [1, 2, 3, 4]:
-        result = api(env, "GET", "/datasets", params={"keywords": "parallel_", "orderby": "name", "desc": "false", "page": page, "page_size": 3})
-        assert result["total_datasets"] == 8
-        assert [row["name"] for row in result["data"]] == [f"parallel_{i}" for i in range(8)][(page - 1) * 3 : page * 3]
+    for orderby, desc in (("create_time", False), ("update_time", True)):
+        expected = sorted(ids, key=lambda key: (rows[key][orderby], key), reverse=desc)
+        for page in [1, 2, 3, 4]:
+            result = api(env, "GET", "/datasets", params={"keywords": "parallel_", "orderby": orderby, "desc": str(desc).lower(), "page": page, "page_size": 3})
+            assert result["total_datasets"] == 8
+            assert [row["id"] for row in result["data"]] == expected[(page - 1) * 3 : page * 3]
     for data in created:
         result = api(env, "GET", "/datasets", params={"id": data["id"], "name": data["name"]})
         assert [row["id"] for row in result["data"]] == [data["id"]]
         assert api(env, "GET", "/datasets/" + data["id"])["data"]["id"] == data["id"]
     assert api(env, "GET", "/datasets", params={"id": created[0]["id"], "name": created[1]["name"]})["data"] == []
-    for params, status in [({"page": 0}, 422), ({"page_size": 0}, 422), ({"desc": "unknown"}, 422), ({"orderby": "unknown"}, 200), ({"id": env["datasets"][2]}, 200)]:
+    for params, status in [({"page": 0}, 422), ({"page_size": 0}, 422), ({"desc": "unknown"}, 422), ({"orderby": "unknown"}, 200), ({"orderby": "name"}, 200), ({"id": env["datasets"][2]}, 200)]:
         response = request_api(env, "GET", "/datasets", credential=env["keys"][0], params=params)
         assert response.status_code == status
         if status == 200:

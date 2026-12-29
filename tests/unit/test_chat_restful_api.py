@@ -705,21 +705,27 @@ def test_legacy_conversation_app_remains_deprecated_for_compatibility():
 
 
 @pytest.mark.parametrize("page", ["-1", "1.5", "1.0", "NaN", "inf", "true", ""])
-def test_session_invalid_page_rejects_before_database(client: Any, monkeypatch: pytest.MonkeyPatch, page: str) -> None:
+def test_session_invalid_page_defaults_after_authorization(client: Any, monkeypatch: pytest.MonkeyPatch, page: str) -> None:
     import sys
 
     route = sys.modules["api.apps.restful_apis.chat"]
-    calls: list[str] = []
+    calls: list[tuple[Any, ...]] = []
 
-    def forbidden(*args: Any, **kwargs: Any) -> None:
-        calls.append("database")
-        raise AssertionError("invalid page must not reach ownership or session query")
+    def allowed(db: Any, tenant_id: str, chat_id: str) -> bool:
+        calls.append(("owner", chat_id))
+        return chat_id == "chat-1"
 
-    monkeypatch.setattr(route, "_owned_chat_exists", forbidden)
-    monkeypatch.setattr(route.ConversationService, "get_list", forbidden)
+    def sessions(db: Any, chat_id: str, number: int, size: int, *rest: Any) -> list[dict[str, Any]]:
+        calls.append(("list", chat_id, number, size))
+        return []
+
+    monkeypatch.setattr(route, "_owned_chat_exists", allowed)
+    monkeypatch.setattr(route.ConversationService, "get_list", sessions)
     response = client.get("/api/v1/chats/chat-1/sessions", params={"page": page})
-    assert response.status_code == 422
-    assert calls == []
+    assert response.status_code == 200 and response.json()["data"] == []
+    denied = client.get("/api/v1/chats/other/sessions", params={"page": page})
+    assert denied.json()["code"] == 109
+    assert calls == [("owner", "chat-1"), ("list", "chat-1", 1, 30), ("owner", "other")]
 
 
 def test_comparison_requires_own_history_and_no_saved_session() -> None:

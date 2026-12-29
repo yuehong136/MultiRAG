@@ -1339,7 +1339,7 @@ func (m *ModelProviderService) AlterModel(ctx context.Context, providerName, ins
 			changes["status"] = status
 		}
 		if status == "" || len(updateDict) > 1 {
-			if err := alterModelMetadata(&model, updateDict, changes); err != nil {
+			if err := alterModelMetadata(provider.ProviderName, &model, updateDict, changes); err != nil {
 				return err
 			}
 		}
@@ -1366,7 +1366,8 @@ func (m *ModelProviderService) AlterModel(ctx context.Context, providerName, ins
 	return result, code, nil
 }
 
-func alterModelMetadata(model *entity.TenantModel, fields, changes map[string]any) error {
+func alterModelMetadata(provider string, model *entity.TenantModel, fields, changes map[string]any) error {
+	options := instanceModelOptions{}
 	var extra customModelExtra
 	if model.Extra != "" && json.Unmarshal([]byte(model.Extra), &extra) != nil {
 		return errInvalidModelChange
@@ -1383,7 +1384,13 @@ func alterModelMetadata(model *entity.TenantModel, fields, changes map[string]an
 					return errInvalidModelChange
 				}
 			default:
-				return errInvalidModelChange
+				if !validSoMarkOption(name, v) {
+					return errInvalidModelChange
+				}
+				if options.parser == nil {
+					options.parser = map[string]any{}
+				}
+				options.parser[name] = v
 			}
 		}
 		raw, err := json.Marshal(attrs)
@@ -1424,6 +1431,18 @@ func alterModelMetadata(model *entity.TenantModel, fields, changes map[string]an
 	}
 	types := entity.ModelType(mask).StoredNames()
 	extra.ModelTypes = types
+	options.Tools, options.Thinking = extra.Tools, extra.Thinking
+	if !options.valid(provider, types) {
+		return errInvalidModelChange
+	}
+	if len(options.parser) > 0 {
+		previous := soMarkModelOptions(model.Extra)
+		for name, value := range options.parser {
+			if previous[name] != value {
+				extra.Verify = "unknown"
+			}
+		}
+	}
 	if extra.MaxTokens < 0 || extra.MaxTokens > math.MaxInt32 || extra.MaxDimension < 0 || extra.Thinking != nil && !entity.ModelType(mask).Has(entity.ModelTypeChat|entity.ModelTypeImage2Text) {
 		return errInvalidModelChange
 	}
@@ -1438,7 +1457,7 @@ func alterModelMetadata(model *entity.TenantModel, fields, changes map[string]an
 	if model.Extra != "" && (json.Unmarshal([]byte(model.Extra), &stored) != nil || stored == nil) {
 		return errInvalidModelChange
 	}
-	encoded, err := json.Marshal(extra)
+	encoded, err := encodeModelOptions(extra, options.parser)
 	if err != nil || json.Unmarshal(encoded, &stored) != nil {
 		return errInvalidModelChange
 	}
@@ -2081,6 +2100,7 @@ type ModelRequest struct {
 	Dimensions   []int    `json:"dimensions"`
 	Thinking     *bool    `json:"thinking"`
 	Tools        *bool    `json:"-"`
+	parser       map[string]any
 }
 
 // UnmarshalJSON distinguishes a legal zero token limit from a missing value.
@@ -2119,9 +2139,17 @@ func (r *ModelRequest) UnmarshalJSON(data []byte) error {
 		}
 	}
 	if raw, present := fields["extra"]; present {
-		attrs, err := StrictJSONObject(raw)
-		if err != nil || len(attrs) != 1 || json.Unmarshal(attrs["is_tools"], &decoded.Tools) != nil || decoded.Tools == nil {
+		var options instanceModelOptions
+		if json.Unmarshal(raw, &options) != nil || options.Tools == nil && options.Thinking == nil && len(options.parser) == 0 {
 			return errInvalidModelChange
+		}
+		decoded.Tools = options.Tools
+		decoded.parser = options.parser
+		if options.Thinking != nil {
+			if decoded.Thinking != nil && *decoded.Thinking != *options.Thinking {
+				return errInvalidModelChange
+			}
+			decoded.Thinking = options.Thinking
 		}
 	}
 	*r = decoded
@@ -2162,7 +2190,7 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 			}
 		}
 		seen[request.ModelName] = true
-		extra, err := json.Marshal(customModelExtra{MaxTokens: request.MaxTokens, Tools: request.Tools, Thinking: request.Thinking, ModelTypes: types, MaxDimension: request.MaxDimension, Dimensions: request.Dimensions})
+		extra, err := encodeModelOptions(customModelExtra{MaxTokens: request.MaxTokens, Tools: request.Tools, Thinking: request.Thinking, ModelTypes: types, MaxDimension: request.MaxDimension, Dimensions: request.Dimensions}, request.parser)
 		if err != nil {
 			return nil, common.CodeServerError, err
 		}
@@ -2178,11 +2206,16 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 		if instance.Status != "active" {
 			return errModelInstanceDisabled
 		}
-		if m.providerManager == nil || m.providerManager.FindProvider(provider.ProviderName) == nil {
+		if m.providerManager == nil || (provider.ProviderName != "SoMark" && m.providerManager.FindProvider(provider.ProviderName) == nil) {
 			return gorm.ErrRecordNotFound
 		}
 		for i := range modelsToCreate {
 			model := &modelsToCreate[i]
+			entry := requests[i]
+			options := instanceModelOptions{Tools: entry.Tools, Thinking: entry.Thinking, parser: entry.parser}
+			if !options.valid(provider.ProviderName, entity.ModelType(model.ModelType).StoredNames()) {
+				return errInvalidModelChange
+			}
 			if _, err := m.providerManager.GetModelByName(provider.ProviderName, model.ModelName); err == nil {
 				return errCustomModelExists
 			}

@@ -354,10 +354,14 @@ def read_state(env: dict[str, Any], agent_id: str) -> dict[str, Any]:
         return {"title": canvas.title, "release": canvas.release, "dsl": canvas.dsl, "versions": [{"id": v.id, "title": v.title, "release": v.release, "dsl": v.dsl} for v in versions]}
 
 
-def update(env: dict[str, Any], agent_id: str, payload: dict[str, Any]) -> None:
+def update(env: dict[str, Any], agent_id: str, payload: dict[str, Any]) -> int:
     response = env["client"].put(f"{env['base']}/api/v1/agents/{agent_id}", json=payload, timeout=30)
     assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
-    assert response.json()["data"] is True
+    with Session(env["engine"]) as reader:
+        saved_at = reader.scalar(sa.select(UserCanvas.update_time).where(UserCanvas.id == agent_id))
+    assert isinstance(saved_at, int) and saved_at > 0
+    assert response.json()["data"] == {"update_time": saved_at}
+    return saved_at
 
 
 def invite_member(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caller: int) -> None:

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from api.db.db_models import TenantModel, TenantModelInstance, TenantModelProvider
 from api.db.model_contract import MODEL_TYPE_BITS, parse_model_id
 from api.db.provider_catalog import regional_provider
+from api.db.services.somark_settings import parser_credential
 from common import settings
 from common.constants import canonical_model_type
 
@@ -155,6 +156,8 @@ def model_config(model: TenantModel, instance: TenantModelInstance, provider: Te
         info = _lookup_factory_llm_info(provider.provider_name, model.model_name, {"region": instance.region})
         max_tokens = (info or {}).get("max_tokens", 8192)
     credential = instance.api_key
+    if provider.provider_name == "SoMark" and capability == "ocr":
+        credential = parser_credential(credential, instance.base_url, model.extra)
     try:
         payload = json.loads(credential)
     except ValueError:

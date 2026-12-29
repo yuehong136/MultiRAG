@@ -461,7 +461,7 @@ async def update_instance_models(
 async def add_model(provider_name: str, instance_name: str, body: InstanceModelInput, db: AsyncSession = Depends(get_async_db), user: Principal = Depends(async_current_user)) -> dict[str, Any]:
     async def operation() -> dict[str, Any]:
         owner_name = await model_owner_name(db, user.id, user.id)
-        item = await service.add_model(db, user.id, provider_name, instance_name, body.registration(), extra=body.extra)
+        item = await service.add_model(db, user.id, provider_name, instance_name, body.registration())
         return listed_model(item, user.id, owner_name, model_ranks())
 
     return await write(db, operation)
@@ -481,6 +481,7 @@ async def patch_model(
         if row is None:
             raise LookupError("Model not found")
         model, _, provider = row
+        service.validate_options(provider.provider_name, body.model_type or model.model_types, body.extra or {})
         if body.model_type is not None:
             service.validate_video_model(provider.provider_name, model.model_name, body.model_type)
         if body.status is not None:
@@ -493,6 +494,8 @@ async def patch_model(
         if body.max_tokens is not None or body.extra:
             metadata = dict(model.extra)
             if body.extra:
+                if provider.provider_name == "SoMark" and any(metadata.get(key) != value for key, value in body.extra.items()):
+                    metadata["verify"] = "unknown"
                 metadata.update(body.extra.items())
             if body.max_tokens is not None:
                 metadata["max_tokens"] = body.max_tokens

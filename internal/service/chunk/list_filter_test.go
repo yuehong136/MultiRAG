@@ -97,17 +97,15 @@ func TestChunkListExactIDAndPagination(t *testing.T) {
 		if err != nil || got.Total != total || len(got.Chunks) != 1 {
 			t.Fatalf("result=%+v err=%v", got, err)
 		}
-		for field, want := range map[string]any{
-			"id": "doc", "dataset_id": listDatasetID, "kb_id": listDatasetID,
-			"parser_id":   "manual",
-			"token_count": int64(123), "token_num": int64(123), "chunk_count": int64(5), "chunk_num": int64(5),
-		} {
-			if got.Doc[field] != want {
-				t.Fatalf("doc.%s=%v want %v", field, got.Doc[field], want)
+		for field, want := range map[string]any{"id": "doc", "dataset_id": listDatasetID, "chunk_method": "manual", "token_count": int64(123), "chunk_count": int64(5), "run": nil} {
+			if value, ok := got.Doc[field]; !ok || value != want {
+				t.Fatalf("doc.%s=%v want %v", field, value, want)
 			}
 		}
-		if _, retired := got.Doc["chunk_method"]; retired {
-			t.Fatal("legacy parser key on chunk list")
+		for _, field := range []string{"kb_id", "parser_id", "token_num", "chunk_num"} {
+			if _, present := got.Doc[field]; present {
+				t.Fatal("raw document key", field)
+			}
 		}
 		row := got.Chunks[0]
 		for field, want := range map[string]any{
@@ -324,5 +322,22 @@ func TestChunkListSortsDocumentPositionsOnlyWithoutKeywords(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestChunkListDocumentStatus(t *testing.T) {
+	svc, store := setupChunkList(t)
+	store.page = &types.SearchResult{Total: 1, Chunks: []map[string]any{listedRow("row")}}
+	if err := dao.DB.Exec("ALTER TABLE t_ai_documents ADD COLUMN run text").Error; err != nil {
+		t.Fatal(err)
+	}
+	for raw, want := range map[string]string{"0": "UNSTART", "1": "RUNNING", "2": "CANCEL", "3": "DONE", "4": "FAIL", "future": "future"} {
+		if err := dao.DB.Exec("UPDATE t_ai_documents SET run=? WHERE id='doc'", raw).Error; err != nil {
+			t.Fatal(err)
+		}
+		got, err := svc.List(t.Context(), &service.ListChunksRequest{DatasetID: listDatasetID, DocID: "doc"}, "actor")
+		if err != nil || got.Doc["run"] != want {
+			t.Fatal(raw, want, got, err)
+		}
 	}
 }

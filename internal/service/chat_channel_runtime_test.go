@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"multirag/internal/channels"
 	"multirag/internal/channels/core"
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -34,7 +35,7 @@ func (p runtimeProbe) Snapshot(a core.Account) core.Snapshot { return p(a) }
 func standaloneChannel(t *testing.T, reader *sql.DB) {
 	t.Helper()
 	ctx := t.Context()
-	if accounts, err := dao.WhatsAppAccounts(ctx, dao.DB, ""); err != nil || len(accounts) != 0 {
+	if accounts, err := dao.ChannelAccounts(ctx, dao.DB, ""); err != nil || len(accounts) != 0 {
 		t.Fatal("managed schema must never be claimed", err)
 	}
 	schema := "whatsapp_" + strings.ReplaceAll(utility.GenerateUUID(), "-", "")
@@ -93,12 +94,12 @@ func standaloneChannel(t *testing.T, reader *sql.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := core.Account{TenantID: owner, ChannelID: c.ID, DialogID: dialogID, Generation: 1, PrivateOnly: true}
-	if err := dao.CurrentWhatsAppAccount(ctx, db, a); err != nil {
+	a := core.Account{Provider: "whatsapp", TenantID: owner, ChannelID: c.ID, DialogID: dialogID, Generation: 1, PrivateOnly: true}
+	if err := dao.CurrentChannelAccount(ctx, db, a); err != nil {
 		t.Fatal(err)
 	}
 	exec("INSERT INTO "+schema+`.t_ai_chat_channels (id,tenant_id,name,channel,config,chat_id,status,generation) VALUES ('invalid',$1,'bad','whatsapp','{"url":"ignored"}',$2,1,1)`, owner, dialogID)
-	if accounts, err := dao.WhatsAppAccounts(ctx, db, ""); err != nil || len(accounts) != 1 || accounts[0] != a {
+	if accounts, err := dao.ChannelAccounts(ctx, db, ""); err != nil || len(accounts) != 1 || accounts[0] != a {
 		t.Fatal("bad account poisoned reconciliation", err)
 	}
 	service.SetRuntime(runtimeProbe(func(scope core.Account) core.Snapshot {
@@ -191,19 +192,116 @@ func standaloneChannel(t *testing.T, reader *sql.DB) {
 	if err != nil || reenabled.Generation != 3 {
 		t.Fatal("rebind did not advance generation", err)
 	}
-	if err := dao.CurrentWhatsAppAccount(ctx, db, a); !errors.Is(err, dao.ErrChannelAccess) {
+	if err := dao.CurrentChannelAccount(ctx, db, a); !errors.Is(err, dao.ErrChannelAccess) {
 		t.Fatal("old binding still valid")
 	}
 	a.Generation = 3
-	if err := dao.CurrentWhatsAppAccount(ctx, db, a); err != nil {
+	if err := dao.CurrentChannelAccount(ctx, db, a); err != nil {
 		t.Fatal(err)
 	}
+	for _, tc := range []struct{ provider, chat, sender string }{
+		{"telegram", "419", "419"}, {"discord", "419", "361"}, {"qqbot", "qqbot:c2c:419", "419"},
+		{"dingtalk", "419", "361"}, {"wecom", "419", "361"}, {"feishu", "419", "361"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			bot, err := service.CreateChatChannel(ctx, owner, "bot", tc.provider, entity.JSONMap{}, &dialogID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope := core.Account{Provider: tc.provider, TenantID: owner, ChannelID: bot.ID, DialogID: dialogID, Generation: 1, PrivateOnly: true}
+			if err := dao.CurrentChannelAccount(ctx, db, scope); err != nil {
+				t.Fatal(err)
+			}
+			wrong := scope
+			wrong.TenantID = "elsewhere"
+			if !errors.Is(dao.CurrentChannelAccount(ctx, db, wrong), dao.ErrChannelAccess) {
+				t.Fatal("scope bypass")
+			}
+			if _, code, _ := service.ChannelStatus(ctx, owner, bot.ID, scope.Generation); code != common.CodeDataError {
+				t.Fatal("bot paired")
+			}
+			if tc.provider == "wecom" {
+				checkStandaloneBotLock(t, db, scope)
+			}
+			m := core.Message{ID: "event", Kind: "message", Seq: 1, ChatID: tc.chat, SenderID: tc.sender, ChatType: "dm", Text: "question"}
+			before := calls.Load()
+			if reply, err := session.answerChannel(ctx, scope, m, answer); reply != "reply" || err != nil {
+				t.Fatal("delivery", err)
+			}
+			if reply, err := session.answerChannel(ctx, scope, m, answer); reply != "" || err != nil || calls.Load() != before+1 {
+				t.Fatal("redelivery", err)
+			}
+			var count int
+			id := channelID(scope.Key(), m.ChatID)
+			if err := reader.QueryRowContext(ctx, "SELECT jsonb_array_length(message) FROM "+schema+".t_ai_conversations WHERE id=$1 AND user_id=$2 AND message->0->>'role'='assistant' AND message->1->>'role'='user' AND message->2->>'role'='assistant' AND message->2->>'content'='reply' AND message->2->>'id'=$3", id, owner, channelID(id, "event")).Scan(&count); err != nil || count != 3 {
+				t.Fatal("committed turn", err, count)
+			}
+			m.ID = "new"
+			if _, err := session.answerChannel(ctx, scope, m, func(context.Context, *entity.Chat, []map[string]any) (AnswerFrame, error) {
+				if _, _, err := service.UpdateChatChannel(ctx, owner, bot.ID, map[string]any{"status": 0}); err != nil {
+					t.Fatal(err)
+				}
+				return AnswerFrame{Answer: "late"}, nil
+			}); !errors.Is(err, dao.ErrChannelAccess) {
+				t.Fatal("late reply", err)
+			}
+			if err := reader.QueryRowContext(ctx, "SELECT jsonb_array_length(message) FROM "+schema+".t_ai_conversations WHERE id=$1 AND user_id=$2 AND message->0->>'role'='assistant' AND message->1->>'role'='user' AND message->2->>'role'='assistant' AND message->2->>'content'='reply' AND message->2->>'id'=$3", id, owner, channelID(id, "event")).Scan(&count); err != nil || count != 3 {
+				t.Fatal("revoked turn committed", err, count)
+			}
+		})
+	}
 	exec("UPDATE " + schema + ".t_ai_user_tenants SET status='0'")
-	if err := dao.CurrentWhatsAppAccount(ctx, db, a); !errors.Is(err, dao.ErrChannelAccess) {
+	if err := dao.CurrentChannelAccount(ctx, db, a); !errors.Is(err, dao.ErrChannelAccess) {
 		t.Fatal("revoked owner allowed")
 	}
 	exec("CREATE TABLE " + schema + ".t_ai_channel_bindings(id text)")
-	if _, err := dao.WhatsAppAccounts(ctx, db, ""); err == nil {
+	if _, err := dao.ChannelAccounts(ctx, db, ""); err == nil {
 		t.Fatal("partial control schema ignored")
+	}
+}
+
+// Use an ephemeral callback listener to exercise the actual startup and
+// PostgreSQL fencing paths without a network call to a provider.
+func checkStandaloneBotLock(t *testing.T, db *gorm.DB, scope core.Account) {
+	t.Helper()
+	cfg := map[string]any{"tenant_id": scope.TenantID, "dialog_id": scope.DialogID, "channel_id": scope.ChannelID,
+		"provider": scope.Provider, "generation": scope.Generation, "credential": map[string]any{
+			"connection_type": "webhook", "corp_id": "corp", "token": "local", "agent_id": 8, "secret": "example", "aes_key": strings.Repeat("A", 43), "webhook_port": 0,
+		}}
+	raw, err := json.Marshal([]any{false, cfg})
+	path := t.TempDir() + "/credentials.json"
+	if err != nil || os.WriteFile(path, raw, 0600) != nil {
+		t.Fatal("write credentials")
+	}
+	runtime, stop := channels.Start(t.Context(), db, "", "", path,
+		func(_ context.Context, _ core.Account, _ core.Message) (string, error) {
+			return "", errors.New("unexpected callback")
+		})
+	defer stop()
+	until := time.Now().Add(5 * time.Second)
+	for runtime.Snapshot(scope).Status != "connected" {
+		if time.Now().After(until) {
+			t.Fatal("callback startup", runtime.Snapshot(scope).Status)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	wrong := scope
+	wrong.Generation++
+	if runtime.Snapshot(wrong).Status != "waiting" {
+		t.Fatal("server published into another binding")
+	}
+	canClaim := func() bool {
+		var claimed bool
+		if err := db.Raw("SELECT pg_try_advisory_xact_lock(hashtext('multirag:standalone:bots'),hashtext(current_schema()))").Scan(&claimed).Error; err != nil {
+			t.Fatal(err)
+		}
+		return claimed
+	}
+	if canClaim() {
+		t.Fatal("two leaders could claim standalone transports")
+	}
+	stop()
+	if !canClaim() || runtime.Snapshot(scope).Status != "waiting" {
+		t.Fatal("runtime did not release state or lock")
 	}
 }

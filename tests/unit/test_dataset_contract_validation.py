@@ -82,7 +82,7 @@ def test_partial_parser_extensions_survive() -> None:
 
 @pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize("extension", [{"chunk_token_num": 0}, {"auto_keywords": -1}, {"built_in_metadata": [{"type": "string"}]}, {"raptor": {"max_token": 0}}])
-def test_partial_parser_effective_extension_validation(extension: dict[str, Any], wrapped: bool) -> None:
+def test_rejects_retired_parser_envelopes(extension: dict[str, Any], wrapped: bool) -> None:
     payload: dict[str, Any] = {"parser_config": {"ext": extension}}
     if wrapped:
         payload = {"ext": payload}
@@ -90,10 +90,17 @@ def test_partial_parser_effective_extension_validation(extension: dict[str, Any]
         UpdateDatasetRequest.model_validate(payload)
 
 
-def test_partial_parser_extension_table_roles_are_normalized_without_losing_extensions() -> None:
-    patch = {"ext": {"table_column_roles": {"title": "vectorize"}, "future": {"zero": 0}}}
+def test_partial_parser_table_roles_are_normalized_without_losing_unknown_fields() -> None:
+    patch = {"table_column_roles": {"title": "vectorize"}, "future": {"zero": 0}}
     result = UpdateDatasetRequest(parser_config=patch).model_dump(exclude_unset=True)
-    assert result == {"parser_config": {"ext": {"table_column_roles": {"title": "indexing"}, "future": {"zero": 0}}}}
+    assert result == {"parser_config": {"table_column_roles": {"title": "indexing"}, "future": {"zero": 0}}}
+
+
+@pytest.mark.parametrize("field", ["similarity_threshold", "vector_similarity_weight"])
+@pytest.mark.parametrize("invalid", [-0.1, 1.01, False, None, "1", float("nan"), float("inf")])
+def test_thresholds_only_accept_finite_unit_interval(field: str, invalid: object) -> None:
+    with pytest.raises(ValidationError):
+        UpdateDatasetRequest.model_validate({field: invalid})
 
 
 def test_delete_rejects_duplicates_before_execution() -> None:

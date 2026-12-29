@@ -71,6 +71,18 @@ HAVING count(*) > 1;
 有结果时，先由业务负责人核对各库引用，确认并逐一改名。迁移报告冲突组数后停止，
 不会自动重命名或删除记录。退回上一版本只移除唯一索引，不会撤销业务改名。
 
+升级到 [`1af397d0be25`](../configs/alembic/versions/flatten_dataset_settings.py) 前，先完成或取消旧 Wiki 任务，暂停配置写入与解析任务，备份知识库和文档的 `parser_config`。可在备份副本上统计影响范围。
+
+```sql
+SELECT 'knowledgebases' AS source, count(*) FROM usr_ai.t_ai_knowledgebases
+WHERE parser_config ? 'ext' OR (parser_config->'raptor') ? 'ext'
+UNION ALL
+SELECT 'documents', count(*) FROM usr_ai.t_ai_documents
+WHERE parser_config ? 'ext' OR (parser_config->'raptor') ? 'ext';
+```
+
+迁移沿用升级前实际生效的值。编译组以显式选择为准，空列表也生效。RAPTOR 的建树方式、聚类方法和两项 PSI 参数取旧执行器使用的值，覆盖建库时填充的默认值。迁移只提升这五个字段，插件的其他数据原样保留，不参与配置解析。升级后，Web、API 和解析进程需共同切换到直接字段。读回一份知识库和一份文档快照核对设置，再恢复写入。回退迁移会把 PSI 参数放回旧执行器读取的位置。要精确还原原始 JSON，使用升级前备份。
+
 先确认源版本、目标版本、数据库主机/库名/角色、当前 schema、实际存储后端和所有写入者，
 记录脱敏结果。不要打印数据库 URL、密码、API key 或密钥。
 

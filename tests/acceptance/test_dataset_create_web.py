@@ -16,6 +16,7 @@ from api import apps
 from api.apps.services.canvas_replica_service import CanvasReplicaService
 from api.db import db_models
 from api.db.db_models import LLM, Document, File, File2Document, Knowledgebase, LLMFactories, Tenant, TenantModel, TenantModelInstance, TenantModelProvider, UserCanvas
+from api.db.services.knowledgebase_service import KnowledgebaseService
 from core.utils.redis_conn import REDIS_CONN
 from scripts.acceptance.api import SOURCE, ProductAPI, response_data
 from scripts.acceptance.browser import WebAcceptance
@@ -40,10 +41,24 @@ def _create(page: Page, view: WebAcceptance, engine: sa.Engine, owner: str, mode
     submit = page.locator('form button[type="submit"]')
     name.fill("Field reports")
     description.fill("December observations")
-    page.get_by_role("radio", name="Select pipeline", exact=True).click()
+    page.get_by_role("radio", name="Data pipeline", exact=True).click()
     expect(submit).to_be_disabled()
     _choose(page, "First pipeline")
-    for duplicate in ("Field reports", "FIELD REPORTS"):
+    # Insert a competing row after the real availability read. The browser
+    # exercises a unique-index failure, then the normal numbered-name path.
+    available = KnowledgebaseService.available_name
+
+    def insert_concurrent(db: Session, *, tenant_id: str, name: str) -> str:
+        selected = available(db, tenant_id=tenant_id, name=name)
+        assert selected == name == "Race reports" and tenant_id == owner
+        with Session(engine) as other:
+            other.add(Knowledgebase(id=uuid4().hex, tenant_id=owner, created_by=owner, name=selected, embd_id=model))
+            other.commit()
+        return selected
+
+    with pytest.MonkeyPatch.context() as racing:
+        racing.setattr(KnowledgebaseService, "available_name", staticmethod(insert_concurrent))
+        duplicate = "Race reports"
         name.fill(duplicate)
         with page.expect_response(lambda reply: reply.request.method == "POST" and urlsplit(reply.url).path == "/api/v1/datasets") as rejected:
             submit.click()
@@ -61,16 +76,17 @@ def _create(page: Page, view: WebAcceptance, engine: sa.Engine, owner: str, mode
         expect(page.get_by_role("combobox", name="Search pipelines", exact=True)).to_have_value("First pipeline")
         expect(submit).to_be_disabled()
         with Session(engine) as db:
-            assert list(db.scalars(sa.select(Knowledgebase.name).where(Knowledgebase.tenant_id == owner))) == ["Field reports"]
-    view._screenshot(page, "duplicate", "light", (1400, 960), status="Duplicate rejected, user draft preserved")
-    name.fill("Revised reports")
+            assert sorted(db.scalars(sa.select(Knowledgebase.name).where(Knowledgebase.tenant_id == owner))) == ["Field reports", "Race reports"]
+    view._screenshot(page, "duplicate", "light", (1400, 960), status="Concurrent name conflict, draft preserved")
+    name.fill("FIELD REPORTS")
     with page.expect_response(lambda reply: reply.request.method == "POST" and urlsplit(reply.url).path == "/api/v1/datasets") as created:
         submit.click()
     response = created.value
     command = response.request.post_data_json
-    assert command["ext"]["pipeline_id"] == pipeline and command["embedding_model"] == model
-    assert not (set(command) & {"chunk_method", "parser_id", "pipeline_id", "parse_type"})
+    assert command["pipeline_id"] == pipeline and command["parse_type"] == 2 and command["embedding_model"] == model
+    assert not (set(command) & {"chunk_method", "parser_id", "ext"})
     result = response_data(response.json(), label="Create pipeline dataset", http_status=response.status)
+    assert result["name"] == "FIELD REPORTS(1)"
     dataset = result["id"]
     assert result["pipeline_id"] == pipeline
     page.wait_for_url(f"**/knowledge/{dataset}/**", wait_until="networkidle")
@@ -91,7 +107,8 @@ def _switch(page: Page, view: WebAcceptance, dataset: str, pipeline: str) -> Non
     with page.expect_response(lambda reply: reply.request.method == "PUT" and urlsplit(reply.url).path == f"/api/v1/datasets/{dataset}") as saved:
         page.locator('button[type="submit"][form="kb-settings-form"]').click()
     response = saved.value
-    assert response.request.post_data_json["ext"]["pipeline_id"] == pipeline
+    command = response.request.post_data_json
+    assert command["pipeline_id"] == pipeline and "ext" not in command
     result = response_data(response.json(), label="Switch dataset pipeline", http_status=response.status)
     assert result["pipeline_id"] == pipeline
     page.reload(wait_until="networkidle")
@@ -161,14 +178,14 @@ def test_create_dataset_with_pipeline_and_retry(runtime_upload_api: dict[str, An
                 with Session(engine) as db:
                     kb = db.get(Knowledgebase, client.dataset)
                     assert kb.pipeline_id == saved["pipeline_id"] == second and kb.parser_config == saved["parser_config"]
-                    assert kb.name == "Revised reports" and kb.description == "December observations"
+                    assert kb.name == saved["name"] == "FIELD REPORTS(1)" and kb.description == "December observations"
                     for doc, key, count in [(before, first, 4), (after, second, 0)]:
                         row = db.get(Document, doc)
                         assert row.kb_id == kb.id and row.pipeline_id == key and row.parser_config[extractor]["auto_questions"] == count
                         assert env["storage_adapter"].get(kb.id, row.location) == SOURCE
                     assert db.get(UserCanvas, first).dsl == base_dsl
                     assert db.get(UserCanvas, second).dsl == second_dsl
-                report.metadata.update(dataset=client.dataset, duplicate_rejections=2, snapshots={before: [first, 4], after: [second, 0]})
+                report.metadata.update(dataset=client.dataset, concurrent_rejections=1, numbered_names=1, snapshots={before: [first, 4], after: [second, 0]})
         report.contact_sheets()
         report.completed = True
         report.save()

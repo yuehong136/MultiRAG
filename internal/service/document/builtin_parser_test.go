@@ -70,10 +70,10 @@ func TestBuiltinDocumentDSLDoesNotLeakOverrides(t *testing.T) {
 }
 
 func TestBuiltinParserContractRejectsConflictsAndHonorsMedia(t *testing.T) {
-	basic, other, flow := "naive", "book", "flow"
-	for _, ext := range []map[string]any{{"chunk_method": basic, "parser_id": other}, {"parser_id": "unknown"}, {"chunk_method": nil}} {
-		if _, err := coresvc.NormalizeDatasetUpdateExt(coresvc.UpdateDatasetRequest{ParserID: &basic, Ext: ext}); err == nil {
-			t.Fatalf("accepted %v", ext)
+	basic, flow := "naive", "flow"
+	for _, selection := range []coresvc.UpdateDatasetRequest{{ParserID: new("unknown")}, {ParserID: new("tag")}} {
+		if _, _, err := coresvc.DatasetUpdateParserID(selection); err == nil {
+			t.Fatal("unknown parser")
 		}
 	}
 	if _, _, err := coresvc.SelectDatasetParser(nil, &basic, &flow); err == nil {

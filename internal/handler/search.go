@@ -320,7 +320,7 @@ func (h *SearchHandler) UpdateSearch(c *gin.Context) {
 		errMsg := err.Error()
 		switch errMsg {
 		case "no authorization":
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "no authorization")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, false, "No authorization.")
 		case "duplicated search name":
 			common.ResponseWithCodeData(c, common.CodeDataError, nil, "Duplicated search name.")
 		default:
@@ -377,9 +377,12 @@ func (h *SearchHandler) Completion(c *gin.Context) {
 	}
 	plan, err := h.searchService.PrepareCompletion(c.Request.Context(), user.ID, c.Param("search_id"), &req)
 	if err != nil {
+		var datasetErr *service.SearchDatasetError
 		switch {
+		case errors.As(err, &datasetErr):
+			common.ResponseWithCodeData(c, common.CodeDataError, nil, datasetErr.Error())
 		case errors.Is(err, service.ErrSearchbotAccessDenied):
-			common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "no authorization")
+			common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "No authorization.")
 		case errors.Is(err, service.ErrRetrievalArgument), errors.Is(err, service.ErrSearchbotArgument):
 			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid search configuration or request")
 		default:

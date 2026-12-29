@@ -40,6 +40,7 @@ from api.utils.api_utils import deep_merge, flatten_parent_child_config, get_par
 from api.utils.builtin_pipelines import builtin_parser_error, canonical_parser_id, is_builtin_parser
 from api.utils.document_pipeline_validation import merge_pipeline_parameters, pipeline_definition, pipeline_with_parameters, validate_document_pipeline
 from api.utils.tenant_utils import ensure_tenant_model_id_for_params
+from api.utils.validation_utils import reject_parser_extensions
 from common import settings
 from common.constants import PAGERANK_FLD, FileSource, TaskStatus
 from common.metadata_config import apply_metadata_config, metadata_config_view
@@ -133,10 +134,9 @@ def _pipeline_config(
 
 def _validate_compilation_groups(db: Session, tenant_id: str, config: dict[str, Any]) -> None:
     """Pin the tenant-owned groups until the dataset transaction commits."""
-    ext = config.get("ext")
-    if GROUP_FIELD not in config and not (isinstance(ext, dict) and GROUP_FIELD in ext):
+    if GROUP_FIELD not in config:
         return
-    raw = config[GROUP_FIELD] if GROUP_FIELD in config else ext[GROUP_FIELD]
+    raw = config[GROUP_FIELD]
     if not isinstance(raw, list) or len(raw) > 64 or any(not isinstance(key, str) or not key.strip() for key in raw):
         raise ValueError("Invalid compilation group selection")
     config[GROUP_FIELD] = compilation_group_ids(config)
@@ -145,8 +145,8 @@ def _validate_compilation_groups(db: Session, tenant_id: str, config: dict[str, 
 
 def create_dataset(db: Session, tenant_id: str, req: dict[str, Any]) -> tuple[bool, Any]:
     """创建数据集。"""
-    # 承接 ext：把前端塞进 ext 的旧 web 参数合并回 req
-    ext_fields = req.pop("ext", None) or {}
+    if "ext" in req:
+        return False, "Extra inputs are not permitted: ext"
 
     # 字段名转换
     embd_id = req.pop("embedding_model", None) or None
@@ -159,28 +159,23 @@ def create_dataset(db: Session, tenant_id: str, req: dict[str, Any]) -> tuple[bo
         parser_cfg = apply_metadata_config(req.get("parser_config") or {}, auto_meta)
         req["parser_config"] = parser_cfg
 
-    req.update(ext_fields)
-
-    extension_method = req.pop("chunk_method", None)
-    final_parser_id = req.pop("parser_id", extension_method or parser_id or "naive")
+    final_parser_id = parser_id or "naive"
     if not is_builtin_parser(final_parser_id):
         return False, builtin_parser_error()
 
     name = req.pop("name").strip()
-    if KnowledgebaseService.name_exists(db, name=name, tenant_id=tenant_id):
-        return False, f"Dataset name '{name}' already exists"
-
     try:
+        name = KnowledgebaseService.available_name(db, tenant_id=tenant_id, name=name)
         dsl = _dataset_pipeline(db, tenant_id, req)
         patch = req.pop("parser_config", None)
         if patch is None:
             patch = {}
         if not isinstance(patch, dict):
             raise ValueError("parser_config must be a JSON object")
+        reject_parser_extensions(patch)
         parser_config = _pipeline_config(db, tenant_id, dsl, patch) if dsl else get_parser_config(final_parser_id, patch)
         _validate_compilation_groups(db, tenant_id, parser_config)
 
-        # create_with_name 会自动处理 embd_id 默认值；剩余 req（avatar/description/permission + ext 透传字段）作为 kwargs
         e, payload = KnowledgebaseService.create_with_name(
             db=db,
             name=name,
@@ -326,6 +321,7 @@ def _update_dataset_parser(db: Session, tenant_id: str, req: dict[str, Any], *, 
         patch = {}
     if not isinstance(patch, dict):
         raise ValueError("parser_config must be a JSON object")
+    reject_parser_extensions(patch)
     target = req.get("pipeline_id", current)
     if target is not None and not isinstance(target, str):
         raise ValueError("Invalid dataset pipeline.")
@@ -352,7 +348,6 @@ def _update_dataset_parser(db: Session, tenant_id: str, req: dict[str, Any], *, 
         switched = bool(current) or canonical_parser_id(method) != canonical_parser_id(builtin)
         if not switched and not patch:
             return
-        patch.update(patch.pop("ext", {}) or {})
         base = get_parser_config(method, shared if current else None) if switched else stored
         config = flatten_parent_child_config(deep_merge(base, patch), patch)
         if "table_column_roles" in patch:
@@ -379,8 +374,8 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
     if "embedding_model" in req:
         req["embd_id"] = req.pop("embedding_model")
 
-    # 承接 ext：合并前端塞进 ext 的旧 web 参数
-    ext_fields = req.pop("ext", None) or {}
+    if "ext" in req:
+        return False, "Extra inputs are not permitted: ext"
 
     # auto_metadata_config -> parser_config
     auto_meta = req.pop("auto_metadata_config", None)
@@ -390,10 +385,6 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
 
     if "chunk_method" in req:
         req["parser_id"] = req.pop("chunk_method")
-    if "parser_config" in req:
-        # An explicit null or empty object takes precedence over the extension.
-        ext_fields.pop("parser_config", None)
-    req.update(ext_fields)
 
     if not req:
         return False, "no properties were modified"
@@ -408,7 +399,7 @@ def update_dataset(db: Session, tenant_id: str, dataset_id: str, req: dict[str, 
     if not owner:
         if "permission" in req:
             return False, "Only dataset owner can change permission"
-        # The extension must not make counters, tenant model IDs or identity mutable.
+        # Team members cannot update counters, tenant model IDs or identity.
         if req.keys() - {
             "name",
             "description",
@@ -554,7 +545,7 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
     parser_id = args.get("parser_id")
     # Restrict the already-authorized rows in get_list. An unknown owner must
     # remain a filter, never collapse to an unfiltered query.
-    owner_ids = [owner.strip() for owner in args.get("owner_ids") or [] if isinstance(owner, str) and owner.strip()]
+    owner_ids = [owner.strip() for group in args.get("owner_ids") or [] if isinstance(group, str) for owner in group.split(",") if owner.strip()]
     ips_arg = args.get("include_parsing_status", False)
     if isinstance(ips_arg, str):
         include_parsing_status = ips_arg.lower() not in ("false", "0", "")

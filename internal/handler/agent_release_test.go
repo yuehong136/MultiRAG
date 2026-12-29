@@ -63,6 +63,15 @@ func TestAgentReleaseHTTPPostgres(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Code == nil || *body.Code != want {
 			t.Fatalf("%s %s: expected %v, got %s (%v)", method, url, want, w.Body.String(), err)
 		}
+		if method == "PUT" && want == common.CodeSuccess {
+			var receipt map[string]int64
+			must(json.Unmarshal(body.Data, &receipt))
+			var persisted int64
+			must(f.Read.QueryRowContext(t.Context(), "SELECT update_time FROM t_ai_user_canvases WHERE id=$1 AND user_id=$2", id, owner).Scan(&persisted))
+			if len(receipt) != 1 || receipt["update_time"] != persisted || persisted <= 0 {
+				t.Fatalf("save receipt %s, persisted %d", body.Data, persisted)
+			}
+		}
 		return body.Data
 	}
 	verify := func(released bool, versions, publications int) {
@@ -104,6 +113,10 @@ func TestAgentReleaseHTTPPostgres(t *testing.T) {
 	request(owner, "POST", agents, `{"title":"create","dsl":{},"release":true}`, common.CodeArgumentError)
 	for _, bad := range []string{`{"release":"yes"}`, `{"release":1}`, `{"release":0}`, `{"release":[]}`, `{"release":{}}`, `{"Release":true}`, `{"release":false,"release":true}`, `{"release":true,"dsl":[]}`} {
 		request(owner, "PUT", path, bad, common.CodeArgumentError)
+	}
+	must(f.DB.Exec("UPDATE t_ai_user_canvases SET update_time=1234 WHERE id=?", id).Error)
+	if got := request(owner, "PUT", path, `{}`, common.CodeSuccess); string(got) != `{"update_time":1234}` {
+		t.Fatalf("empty update changed timestamp: %s", got)
 	}
 	verify(false, 0, 0)
 	metadata(false, "", "")

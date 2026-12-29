@@ -42,7 +42,7 @@ inbox 是十分钟的有界接入缓冲。确认边界是 worker 内存接纳，
 
 ## 生命周期与交付
 
-Discord 登录并等待 ready 后才完成启动；Gateway 终止由通用 worker monitor 判错。Telegram 启动先调用 getMe/getWebhookInfo，轮询失败有限退避后停止；message ID 加 chat 前缀，避免不同聊天的同号消息被去重。LINE 和 Webhook 模式的 WeCom 启动先验证当前私有 inbox 可读。HTTP/SDK send 失败显式抛分类错误，不当作已交付；文本按平台字符/字节限制分段，Discord 禁止自动提及。
+Discord 登录并等待 ready 后才完成启动；Gateway 终止由通用 worker monitor 判错。Telegram 启动先调用 getMe/getWebhookInfo，轮询失败有限退避后停止。普通消息、编辑、频道帖子及其编辑均优先取正文，正文为空时取媒体说明。只有频道帖子可以在没有发送者时用频道 ID 作为发送者，仍须经过群聊开关及允许名单。消息 ID 加聊天 ID 前缀，原消息与编辑共享去重键，不同聊天的同号消息各自处理。LINE 和 Webhook 模式的 WeCom 启动先验证当前私有 inbox 可读。HTTP/SDK send 失败显式抛分类错误，不当作已交付；文本按平台字符/字节限制分段，Discord 禁止自动提及。
 
 QQ Bot worker 按绑定启动，经固定 QQ HTTP 端点换取 token 并发现同源 WebSocket 网关，收到 READY 后才完成启动。网关以 Identify/Resume 鉴权并按订阅间隔交换心跳，恢复失效时重新 Identify。支持 QQ 单聊、群聊、频道私信、频道 @ 的文本接收和原消息回复。频道私信按私聊处理，收件人取该私信会话的 `guild_id`。群聊和频道 @ 沿用绑定的私聊开关与发件人白名单。
 

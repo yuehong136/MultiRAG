@@ -78,6 +78,11 @@ func TestListDatasetsParsingStatus(t *testing.T) {
 			t.Fatalf("query %s: response=%s counts=%v err=%v", query, rec.Body.String(), countsSQL, err)
 		}
 		for _, row := range envelope.Data {
+			for _, field := range []string{"avatar", "language", "description", "parser_config", "pagerank"} {
+				if _, ok := row[field]; !ok {
+					t.Fatal("missing list field", field)
+				}
+			}
 			if row["id"] != ids["visible"] && row["id"] != ids["empty"] {
 				t.Fatal("outside dataset in page", row)
 			}
@@ -111,18 +116,25 @@ func TestListDatasetsParsingStatus(t *testing.T) {
 	if got := call(enabled+"&page=3&page_size=1", 0, 0); len(got) != 0 {
 		t.Fatal(got)
 	}
-	for _, filter := range []string{"id=" + ids["visible"], "name=visible", "keywords=visi", "ext=" + url.QueryEscape(`{"keywords":"visi"}`), "keywords=visi&owner_ids=joined&ext=" + url.QueryEscape(`{"owner_ids":["other"],"keywords":"outside"}`)} {
+	for _, filter := range []string{"id=" + ids["visible"], "name=visible", "keywords=visi", "keywords=visi&owner_ids=joined&orderby=update_time&desc=false"} {
 		if got := call(enabled+"&"+filter, 0, 1); len(got) != 1 || got[0]["id"] != ids["visible"] || len(countsSQL[0]) != 1 || countsSQL[0][0] != ids["visible"] {
 			t.Fatal(filter, got, countsSQL)
 		}
 	}
-	for _, filter := range []string{"owner_ids=other", "ext=" + url.QueryEscape(`{"owner_ids":["other"]}`), "parser_id=qa"} {
+	for _, filter := range []string{"owner_ids=other", "parser_id=qa"} {
 		if got := call(enabled+"&keywords=outside&"+filter, 0, 0); len(got) != 0 {
 			t.Fatal(filter, got)
 		}
 	}
 	call(enabled+"&id="+ids["outside"], common.CodeDataError, 0)
 	call("include_parsing_status=invalid", common.CodeDataError, 0)
+	for _, query := range []string{"ext=%7B%7D", "ext=" + url.QueryEscape(`{"keywords":"visi"}`), "keywords=visi&owner_ids=joined&ext=" + url.QueryEscape(`{"owner_ids":["other"],"keywords":"outside"}`), "keywords=one&keywords=two", "parser_id=naive&parser_id=qa", "page=a", "page=0", "page=1&page=2", "page_size=-1", "page_size=101", "orderby=name", "desc=invalid", "id=", "id=bad", "unknown=1"} {
+		call(query, common.CodeArgumentError, 0)
+	}
+	if got := call("keywords=visible&owner_ids=self&owner_ids=joined&desc=YES", 0, 0); len(got) != 1 || got[0]["id"] != ids["visible"] {
+		t.Fatal(got)
+	}
+
 	summary, err := svc.GetIngestionSummary(t.Context(), ids["visible"], "self")
 	if err != nil || summary["status"].(map[string]int64)["done_count"] != 2 {
 		t.Fatal(summary, err)

@@ -114,11 +114,10 @@ def validate_combination(templates: list[dict[str, Any]], *, single_group: bool 
 
 
 def compilation_group_ids(config: object) -> list[str]:
-    """An explicit root selection, even an empty list, overrides legacy ext."""
+    """Normalize the dataset selection, preserving the order of the groups."""
     if not isinstance(config, dict):
         return []
-    ext = config.get("ext")
-    raw = config.get(GROUP_FIELD, ext.get(GROUP_FIELD) if isinstance(ext, dict) else None)
+    raw = config.get(GROUP_FIELD)
     if isinstance(raw, str):
         raw = [raw]
     if not isinstance(raw, list):

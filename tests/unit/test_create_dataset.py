@@ -34,7 +34,7 @@ def test_create_dataset_success(monkeypatch, db, fake_kb):
 
     monkeypatch.setattr(svc.KnowledgebaseService, "create_with_name", fake_create)
 
-    ok, data = svc.create_dataset(db, "t1", {"name": "ds", "chunk_method": "naive", "avatar": "a", "ext": {}})
+    ok, data = svc.create_dataset(db, "t1", {"name": "ds", "chunk_method": "naive", "avatar": "a"})
     assert ok is True, data
     assert captured["name"] == "ds"
     assert captured["parser_id"] == "naive"
@@ -42,26 +42,26 @@ def test_create_dataset_success(monkeypatch, db, fake_kb):
     assert captured["kwargs"].get("avatar") == "a"
 
 
-def test_create_dataset_duplicate_name(monkeypatch, db, fake_kb):
+def test_create_dataset_duplicate_name(monkeypatch: pytest.MonkeyPatch, db: Session, fake_kb: Callable[..., Any]) -> None:
     _patch_common(monkeypatch, fake_kb)
-    monkeypatch.setattr(svc.KnowledgebaseService, "name_exists", lambda d, **kw: fake_kb(name="ds"))
-    ok, msg = svc.create_dataset(db, "t1", {"name": "ds", "chunk_method": "naive", "ext": {}})
-    assert ok is False
-    assert "already exists" in msg
+    monkeypatch.setattr(svc.KnowledgebaseService, "name_exists", lambda d, **kw: True)
+    monkeypatch.setattr(db, "scalars", lambda stmt: ["", "(1)", "(3)"])
+    assert svc.KnowledgebaseService.available_name(db, tenant_id="t1", name="ds") == "ds(2)"
+    with pytest.raises(ValueError, match="too long"):
+        svc.KnowledgebaseService.available_name(db, tenant_id="t1", name="测" * 42)
 
 
-def test_create_dataset_ext_passthrough(monkeypatch, db, fake_kb):
-    """ext 里的旧 web 参数应合并进 req 并透传给 create_with_name（对标 4bb1acaa5）。"""
+def test_create_dataset_language(monkeypatch: pytest.MonkeyPatch, db: Session, fake_kb: Callable[..., Any]) -> None:
     _patch_common(monkeypatch, fake_kb)
     monkeypatch.setattr(svc.KnowledgebaseService, "name_exists", lambda d, **kw: None)
     captured = {}
 
-    def fake_create(db, *, name, tenant_id, parser_id=None, embd_id=None, parser_config=None, **kwargs):
+    def fake_create(db: Session, **kwargs: Any) -> tuple[bool, dict[str, str]]:
         captured.update(kwargs=kwargs)
         return True, {"id": "kb1", "embd_id": "bge@builtin"}
 
     monkeypatch.setattr(svc.KnowledgebaseService, "create_with_name", fake_create)
-    ok, _ = svc.create_dataset(db, "t1", {"name": "ds", "chunk_method": "naive", "ext": {"language": "Chinese"}})
+    ok, _ = svc.create_dataset(db, "t1", {"name": "ds", "chunk_method": "naive", "language": "Chinese"})
     assert ok is True
     assert captured["kwargs"].get("language") == "Chinese"
 
@@ -72,7 +72,7 @@ def test_create_rejects_retired_tag(monkeypatch: pytest.MonkeyPatch, db: Session
     _patch_common(monkeypatch, fake_kb)
     monkeypatch.setattr(svc.settings, "DOC_ENGINE_INFINITY", infinity)
     monkeypatch.setattr(svc.KnowledgebaseService, "name_exists", lambda d, **kw: None)
-    ok, msg = svc.create_dataset(db, "t1", {"name": "ds", "chunk_method": "tag", "ext": {}})
+    ok, msg = svc.create_dataset(db, "t1", {"name": "ds", "chunk_method": "tag"})
     assert ok is False
     assert msg == svc.builtin_parser_error() and "tag" not in msg
 
@@ -83,6 +83,11 @@ def test_create_dataset_embedding_unavailable(monkeypatch, db, fake_kb):
     monkeypatch.setattr(svc.KnowledgebaseService, "name_exists", lambda d, **kw: None)
     monkeypatch.setattr(svc.KnowledgebaseService, "create_with_name", lambda db, **kw: (True, {"id": "kb1", "embd_id": "x@y"}))
     monkeypatch.setattr(svc, "verify_embedding_availability", lambda d, embd, tid: (False, "Unsupported model: <x@y>"))
-    ok, msg = svc.create_dataset(db, "t1", {"name": "ds", "chunk_method": "naive", "embedding_model": "x@y", "ext": {}})
+    ok, msg = svc.create_dataset(db, "t1", {"name": "ds", "chunk_method": "naive", "embedding_model": "x@y"})
     assert ok is False
     assert "Unsupported model" in msg
+
+
+def test_dataset_service_rejects_ext_before_writes(db: Session) -> None:
+    assert svc.create_dataset(db, "t1", {"name": "ds", "ext": {"language": "English"}}) == (False, "Extra inputs are not permitted: ext")
+    assert svc.update_dataset(db, "t1", "kb1", {"ext": {}}) == (False, "Extra inputs are not permitted: ext")

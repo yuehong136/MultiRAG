@@ -22,24 +22,28 @@ func TestDatasetUpdateAmbiguousParser(t *testing.T) {
 	}
 }
 
-func TestDatasetUpdateExtensionPrecedence(t *testing.T) {
-	zero := float64(0)
-	got, err := coresvc.NormalizeDatasetUpdateExt(coresvc.UpdateDatasetRequest{VectorSimilarityWeight: &zero, Ext: map[string]any{"vector_similarity_weight": 0.7, "similarity_threshold": 0.2}})
-	if err != nil || got.VectorSimilarityWeight == nil || *got.VectorSimilarityWeight != 0 || got.SimilarityThreshold == nil || *got.SimilarityThreshold != 0.2 {
-		t.Fatal(got, err)
+func TestDatasetRejectsNestedExtensions(t *testing.T) {
+	for _, config := range []map[string]any{
+		{"ext": map[string]any{"chunk_token_num": 10}},
+		{"ext": nil},
+		{"raptor": map[string]any{"ext": map[string]any{"clustering_method": "ahc"}}},
+	} {
+		if _, code, err := NewDatasetService().UpdateDataset(t.Context(), "unread", "actor", coresvc.UpdateDatasetRequest{ParserConfig: config}, nil); err == nil || code != common.CodeDataError || !strings.Contains(err.Error(), ".ext") {
+			t.Fatal(code, err)
+		}
 	}
 }
 
 func TestDatasetUpdateParentChildConfig(t *testing.T) {
 	normalize := func(values map[string]any) map[string]any {
 		t.Helper()
-		cfg, err := coresvc.BuiltinParserConfig("naive", nil, normalizeDatasetUpdateParserConfig(values))
+		cfg, err := coresvc.BuiltinParserConfig("naive", nil, values)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return cfg
 	}
-	config := normalize(map[string]any{"parent_child": map[string]any{"use_parent_child": true}, "ext": map[string]any{"delimiter": "abc"}})
+	config := normalize(map[string]any{"parent_child": map[string]any{"use_parent_child": true}, "delimiter": "abc"})
 	if config["children_delimiter"] != "\n" || config["enable_children"] != true || config["delimiter"] != "abc" || config["ext"] != nil {
 		t.Fatal(config)
 	}
@@ -145,7 +149,7 @@ func TestDatasetCompilationTimesAndDocumentDefaults(t *testing.T) {
 	}
 }
 
-func TestDatasetContentLanguageExtension(t *testing.T) {
+func TestDatasetContentLanguage(t *testing.T) {
 	f := datasetScratch(t)
 	if err := f.DB.AutoMigrate(&entity.Knowledgebase{}, &entity.Document{}, &entity.UserCanvas{}, &entity.Connector{}, &entity.Connector2Kb{}); err != nil {
 		t.Fatal(err)
@@ -160,7 +164,7 @@ func TestDatasetContentLanguageExtension(t *testing.T) {
 		{strings.Repeat("x", 33), "Chinese", false},
 		{"English", "English", true},
 	} {
-		req := coresvc.UpdateDatasetRequest{Ext: map[string]any{"language": change.language}}
+		req := coresvc.UpdateDatasetRequest{Language: &change.language}
 		_, code, err := svc.UpdateDataset(t.Context(), tagKB, "owner", req, nil)
 		if change.valid != (code == 0 && err == nil) {
 			t.Fatal(code, err)

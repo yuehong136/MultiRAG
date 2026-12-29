@@ -159,6 +159,14 @@ func checkRegisteredOCR(t *testing.T, db *gorm.DB, ctx context.Context) {
 				case "/tasks/task-3/result":
 					fmt.Fprint(w, `{"results":{"doc":{"md_content":"Selected"}}}`)
 				case "/parse/async":
+					var flags map[string]bool
+					var formats map[string]string
+					if json.Unmarshal([]byte(r.FormValue("feature_config")), &flags) != nil || flags["enable_table_image"] || flags["enable_image_understanding"] || !flags["keep_header_footer"] || len(flags) != 7 {
+						t.Error("registered model feature switches not applied")
+					}
+					if json.Unmarshal([]byte(r.FormValue("element_formats")), &formats) != nil || formats["image"] != "base64" || formats["table"] != "markdown" || formats["formula"] != "ascii" || formats["cs"] != "image" {
+						t.Error("registered model element formats not applied")
+					}
 					if r.FormValue("api_key") != "selected" {
 						t.Error("wrong form credential")
 					}
@@ -182,13 +190,20 @@ func checkRegisteredOCR(t *testing.T, db *gorm.DB, ctx context.Context) {
 				id = fmt.Sprintf("%032x", 100+i*2+n)
 				instance = fmt.Sprintf("instance-%d-%d", i, n)
 				key := []string{"first", "selected"}[n]
+				modelOptions := `{"max_tokens":8192,"model_types":["ocr"]}`
+				instanceName := key
+				if provider == "SoMark" && n == 1 {
+					t.Setenv("SOMARK_ENABLE_TABLE_IMAGE", "true")
+					key = `{"api_key":{"somark_api_key":"selected","SOMARK_ENABLE_TABLE_IMAGE":"1","somark_formula_format":"ascii","somark_image_format":"url"}}`
+					modelOptions = `{"max_tokens":8192,"model_types":["ocr"],"somark_enable_table_image":false,"somark_enable_image_understanding":false,"somark_keep_header_footer":true,"somark_image_format":"base64","somark_table_format":"markdown"}`
+				}
 				extra, err := service.EncodeProviderInstanceExtra("default", serverURL)
 				if err != nil {
 					t.Fatal(err)
 				}
 				for _, row := range []any{
-					&entity.TenantModelInstance{ID: instance, ProviderID: pid, InstanceName: key, APIKey: key, Status: "active", Extra: extra},
-					&entity.TenantModel{ID: id, ProviderID: pid, InstanceID: instance, ModelName: map[bool]string{true: "mistral-ocr-latest", false: "same-name"}[provider == "Mistral OCR"], Status: "active", ModelType: int(entity.ModelTypeOCR), Extra: `{"max_tokens":8192,"model_types":["ocr"]}`},
+					&entity.TenantModelInstance{ID: instance, ProviderID: pid, InstanceName: instanceName, APIKey: key, Status: "active", Extra: extra},
+					&entity.TenantModel{ID: id, ProviderID: pid, InstanceID: instance, ModelName: map[bool]string{true: "mistral-ocr-latest", false: "same-name"}[provider == "Mistral OCR"], Status: "active", ModelType: int(entity.ModelTypeOCR), Extra: modelOptions},
 				} {
 					if err := db.Create(row).Error; err != nil {
 						t.Fatal(err)
@@ -212,7 +227,7 @@ func checkRegisteredOCR(t *testing.T, db *gorm.DB, ctx context.Context) {
 				t.Fatalf("binding failed: %v requests %d/%d", err, calls.Load(), other.Load())
 			}
 			data, err := json.Marshal([]any{out, setup})
-			if err != nil || strings.Contains(string(data), "selected") || strings.Contains(string(data), server.URL) || setup["parse_method"] != id {
+			if err != nil || strings.Contains(string(data), "selected") || strings.Contains(string(data), server.URL) || setup["parse_method"] != id || setup["somark_image_format"] != nil {
 				t.Fatal("binding leaked or mutated parser settings")
 			}
 			deny := func(ctx context.Context) {

@@ -777,12 +777,13 @@ func (s *AgentService) GetLastPublishTime(ctx context.Context, canvas *dao.Agent
 
 // UpdateAgent saves a version for a DSL edit or an explicit release flag.
 // Metadata-only changes preserve both the current publication and history.
-func (s *AgentService) UpdateAgent(ctx context.Context, actorID, canvasID string, req *SaveAgentRequest) (common.ErrorCode, error) {
+func (s *AgentService) UpdateAgent(ctx context.Context, actorID, canvasID string, req *SaveAgentRequest) (*int64, common.ErrorCode, error) {
 	draft, err := validateAgentSave(req, false)
 	if err != nil {
-		return common.CodeArgumentError, err
+		return nil, common.CodeArgumentError, err
 	}
-	return s.mutateAgent(ctx, actorID, canvasID, func(tx *gorm.DB, row *dao.AgentCanvas) error {
+	var savedAt *int64
+	code, err := s.mutateAgent(ctx, actorID, canvasID, func(tx *gorm.DB, row *dao.AgentCanvas) error {
 		updates := map[string]any{}
 		if req.Avatar != nil {
 			updates["avatar"] = *req.Avatar
@@ -833,18 +834,17 @@ func (s *AgentService) UpdateAgent(ctx context.Context, actorID, canvasID string
 			updates["release"] = release
 		}
 		if len(updates) == 0 {
+			savedAt = row.UpdateTime
 			return nil
 		}
-		rows, err := s.canvasDAO.UpdateFields(ctx, tx, actorID, row.ID, updates)
+		updatedAt, err := s.canvasDAO.UpdateFields(ctx, tx, actorID, row.ID, updates)
 		if (req.Title != nil || category != row.CanvasCategory) && isAgentTitleConflict(err) {
 			return errAgentTitleExists
 		}
 		if err != nil {
 			return err
 		}
-		if rows != 1 {
-			return gorm.ErrRecordNotFound
-		}
+		savedAt = updatedAt
 		if snapshot == nil {
 			return nil
 		}
@@ -857,6 +857,10 @@ func (s *AgentService) UpdateAgent(ctx context.Context, actorID, canvasID string
 		})
 		return err
 	})
+	if err != nil {
+		return nil, code, err
+	}
+	return savedAt, code, nil
 }
 
 func (s *AgentService) saveOrReplaceVersion(ctx context.Context, tx *gorm.DB, actorID string, title *string, opts dao.SaveOrReplaceLatestVersionOptions) (*entity.UserCanvasVersion, error) {

@@ -409,7 +409,15 @@ def test_real_http_poll_and_outbound_text_failures(channel_http: dict[str, Any])
                 data = {"ok": True, "result": {"url": ""}}
             elif self.path.endswith("getUpdates"):
                 if not body["offset"]:
-                    data = {"ok": True, "result": [{"update_id": 7, "message": {"message_id": 1, "chat": {"id": 10, "type": "private"}, "from": {"id": 20, "is_bot": False}, "text": "question"}}]}
+                    data = {
+                        "ok": True,
+                        "result": [
+                            {"update_id": 7, "message": {"message_id": 1, "chat": {"id": 10, "type": "private"}, "from": {"id": 20, "is_bot": False}, "text": "question"}},
+                            {"update_id": 8, "edited_message": {"message_id": 1, "chat": {"id": 10, "type": "private"}, "from": {"id": 20, "is_bot": False}, "caption": "edit"}},
+                            {"update_id": 9, "channel_post": {"message_id": 1, "chat": {"id": -10, "type": "channel"}, "caption": "post"}},
+                            {"update_id": 10, "edited_channel_post": {"message_id": 1, "chat": {"id": -10, "type": "channel"}, "text": "edited"}},
+                        ],
+                    }
                 else:
                     time.sleep(0.05)
                     data = {"ok": True, "result": []}
@@ -458,13 +466,15 @@ def test_real_http_poll_and_outbound_text_failures(channel_http: dict[str, Any])
 
         async def receive(message: IncomingMessage) -> None:
             delivered.append(message)
-            received.set()
+            if len(delivered) == 4:
+                received.set()
 
         telegram.set_message_handler(receive)
         try:
             await telegram.start()
             await asyncio.wait_for(received.wait(), 5)
-            assert delivered[0].message_id == "10:1"
+            assert [item.message_id for item in delivered] == ["10:1", "10:1", "-10:1", "-10:1"]
+            assert [item.text for item in delivered] == ["question", "edit", "post", "edited"]
             await telegram.send(OutgoingMessage(chat_id="10", text="answer", reply_to_message_id="10:1"))
             await line.open_http()
             await line.send(OutgoingMessage(chat_id="line-user", text="answer"))

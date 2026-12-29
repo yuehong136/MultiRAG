@@ -87,13 +87,13 @@ func soMarkSubmit(ctx context.Context, baseURL, filename string, data []byte, pa
 		"cs":      envOrDefault(common.EnvSOMarkCSFormat, parser.SoMarkCSFormat, "image"),
 	})
 	featureConfig, _ := json.Marshal(map[string]any{
-		"enable_text_cross_page":         envOrBool(common.EnvSOMarkEnableTextCrossPage, parser.SoMarkEnableTextCrossPage),
-		"enable_table_cross_page":        envOrBool(common.EnvSOMarkEnableTableCrossPage, parser.SoMarkEnableTableCrossPage),
-		"enable_title_level_recognition": envOrBool(common.EnvSOMarkEnableTitleLevelRecognition, parser.SoMarkEnableTitleLevelRecognition),
-		"enable_inline_image":            envOrBool(common.EnvSOMarkEnableInlineImage, parser.SoMarkEnableInlineImage),
-		"enable_table_image":             envOrBool(common.EnvSOMarkEnableTableImage, parser.SoMarkEnableTableImage),
-		"enable_image_understanding":     envOrBool(common.EnvSOMarkEnableImageUnderstanding, parser.SoMarkEnableImageUnderstanding),
-		"keep_header_footer":             envOrBool(common.EnvSOMarkKeepHeaderFooter, parser.SoMarkKeepHeaderFooter),
+		"enable_text_cross_page":         parser.SoMarkEnableTextCrossPage,
+		"enable_table_cross_page":        parser.SoMarkEnableTableCrossPage,
+		"enable_title_level_recognition": parser.SoMarkEnableTitleLevelRecognition,
+		"enable_inline_image":            parser.SoMarkEnableInlineImage,
+		"enable_table_image":             parser.SoMarkEnableTableImage,
+		"enable_image_understanding":     parser.SoMarkEnableImageUnderstanding,
+		"keep_header_footer":             parser.SoMarkKeepHeaderFooter,
 	})
 	_ = writer.WriteField("element_formats", string(elementFormats))
 	_ = writer.WriteField("feature_config", string(featureConfig))

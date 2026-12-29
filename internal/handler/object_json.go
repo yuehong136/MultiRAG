@@ -19,9 +19,18 @@ func bindObjectJSON(c *gin.Context, target any) error {
 
 // bindObjectJSONNullable permits null only for explicitly nullable fields.
 func bindObjectJSONNullable(c *gin.Context, target any, nullable map[string]bool) error {
+	return bindJSONObject(c, target, nullable, false)
+}
+
+// Only routes with an optional body may treat a zero-byte stream as omitted.
+// A JSON null, an incomplete object and whitespace are still invalid.
+func bindJSONObject(c *gin.Context, target any, nullable map[string]bool, optional bool) error {
 	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20))
 	if err != nil {
 		return fmt.Errorf("invalid payload")
+	}
+	if optional && err == nil && len(raw) == 0 {
+		return nil
 	}
 	if !utf8.Valid(raw) {
 		return fmt.Errorf("invalid payload")

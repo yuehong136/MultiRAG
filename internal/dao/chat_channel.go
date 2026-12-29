@@ -150,7 +150,7 @@ func (dao *ChatChannelDAO) UpdateByID(ctx context.Context, db *gorm.DB, id strin
 				return err
 			}
 			if !controlled {
-				values["generation"] = gorm.Expr("CASE WHEN channel = 'whatsapp' THEN generation + 1 ELSE generation END")
+				values["generation"] = gorm.Expr("CASE WHEN channel IN ? THEN generation + 1 ELSE generation END", core.StandaloneProviders())
 			}
 		}
 		return scope.Updates(values).Error
@@ -244,7 +244,7 @@ func protectChannel(tx *gorm.DB, row *entity.ChatChannel) error {
 	if err != nil {
 		return err
 	}
-	if _, err := publicChannelConfig(row.Config); err != nil || (row.Generation > 1 && (controlled || row.Channel != "whatsapp")) {
+	if _, err := publicChannelConfig(row.Config); err != nil || (row.Generation > 1 && (controlled || !core.StandaloneProvider(row.Channel))) {
 		row.Managed = true
 	} else if controlled {
 		err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM t_ai_channel_bindings WHERE channel_id = ?)
@@ -308,10 +308,10 @@ func channelConfigContainsSecret(value any) bool {
 	return false
 }
 
-// WhatsAppAccounts returns only valid, enabled standalone bindings. Presence
+// ChannelAccounts returns only valid, enabled standalone bindings. Presence
 // of even a partial managed schema must never permit a second channel owner.
 // Filter at the source so a malformed row cannot disable unrelated accounts.
-func WhatsAppAccounts(ctx context.Context, db *gorm.DB, id string) ([]core.Account, error) {
+func ChannelAccounts(ctx context.Context, db *gorm.DB, id string) ([]core.Account, error) {
 	tx := db.WithContext(ctx)
 	controlled, err := HasChannelControl(tx)
 	if err != nil || controlled {
@@ -319,12 +319,12 @@ func WhatsAppAccounts(ctx context.Context, db *gorm.DB, id string) ([]core.Accou
 	}
 	var accounts []core.Account
 	q := tx.Table("t_ai_chat_channels AS c").
-		Select(`c.tenant_id, c.id AS channel_id, c.chat_id AS dialog_id, c.generation,
+		Select(`c.channel AS provider,c.tenant_id, c.id AS channel_id, c.chat_id AS dialog_id, c.generation,
        (c.config <> '{"private_chat_only":false}'::jsonb) AS private_only`).
 		Joins("JOIN t_ai_dialogs d ON d.id=c.chat_id AND d.tenant_id=c.tenant_id AND d.status='1'").
 		Joins("JOIN t_ai_tenants t ON t.id=c.tenant_id AND t.status='1'").
 		Joins("JOIN t_ai_users u ON u.id=c.tenant_id AND u.status='1'").
-		Where("c.channel='whatsapp' AND c.status=1 AND c.generation>=1 AND c.chat_id<>'' AND c.id<>''").
+		Where("c.channel IN ?", core.StandaloneProviders()).Where("c.status=1 AND c.generation>=1 AND c.chat_id<>'' AND c.id<>''").
 		Where(`c.config IN ('{}'::jsonb,'{"private_chat_only":true}'::jsonb,'{"private_chat_only":false}'::jsonb)`).
 		Where("EXISTS (SELECT 1 FROM t_ai_user_tenants m WHERE m.user_id=c.tenant_id AND m.tenant_id=c.tenant_id AND m.role='owner' AND m.status='1')")
 	if id != "" {
@@ -334,11 +334,11 @@ func WhatsAppAccounts(ctx context.Context, db *gorm.DB, id string) ([]core.Accou
 	return accounts, err
 }
 
-func CurrentWhatsAppAccount(ctx context.Context, db *gorm.DB, a core.Account) error {
+func CurrentChannelAccount(ctx context.Context, db *gorm.DB, a core.Account) error {
 	if a.ChannelID == "" {
 		return ErrChannelAccess
 	}
-	rows, err := WhatsAppAccounts(ctx, db, a.ChannelID)
+	rows, err := ChannelAccounts(ctx, db, a.ChannelID)
 	if err != nil {
 		return err
 	}
