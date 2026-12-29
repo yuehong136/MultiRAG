@@ -376,7 +376,7 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
     with Session(env["engine"]) as db:
         db.add(Knowledgebase(id=kb, name=name, tenant_id=tenant, created_by=tenant, embd_id="controlled"))
         db.add(UserTenant(id=uuid4().hex, user_id=tenant, tenant_id=tenant, role="owner", invited_by=tenant))
-        db.add(CompilationTemplateGroup(id=group_id, tenant_id=tenant, name="Planets", scope="dataset", templates=[{"name": "Mars", "id": template, "kind": "wiki", "config": {}}]))
+        db.add(CompilationTemplateGroup(id=group_id, tenant_id=tenant, name="Planets", scope="dataset", templates=[{"name": "Mars", "id": template, "kind": "wiki", "config": {"mode": "topic"}}]))
         db.add(Document(id=doc, kb_id=kb, name="source.txt", type="txt", parser_id="naive", parser_config=config, created_by=tenant, run="3"))
         db.commit()
     source = {"id": chunk, "doc_id": doc, "kb_id": kb, "content_with_weight": "Mars is a planet.", "available_int": 1, "q_2_vec": [1.0, 0.0], "extra": {}}
@@ -419,8 +419,7 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
         old = live
     assert extract.await_count == 2 and chat.async_chat.await_count == 1
 
-    # A second source invalidates the input signature. Neither map may start
-    # the reduction alone, even if the first worker finishes much earlier.
+    # Adding a source reuses the first MAP. A same-ID template change below invalidates both.
     doc2, chunk2 = uuid4().hex, uuid4().hex
     with Session(env["engine"]) as db:
         flow_id = uuid4().hex
@@ -430,16 +429,17 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
         db.add(Document(id=doc2, kb_id=kb, name="color.txt", type="txt", parser_id="naive", parser_config={}, pipeline_id=flow_id, created_by=tenant, run="3"))
         db.commit()
     assert not env["store"].insert([{**source, "id": chunk2, "doc_id": doc2, "content_with_weight": "Mars is red."}], env["collection"], kb)
-    mapping = asyncio.Barrier(2)
+    mapping: asyncio.Barrier | None = None
     seen: set[str] = set()
 
     async def parallel_extract(system: str, prompt: str, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
         if system == wiki.WIKI_MAP_SYSTEM:
             text = next(text for text in ("Mars is red.", "Mars is a planet.") if text in prompt)
             seen.add(text)
-            await asyncio.wait_for(mapping.wait(), timeout=10)
+            if mapping is not None:
+                await asyncio.wait_for(mapping.wait(), timeout=10)
             return {"entities": [{"name": "Mars", "type": "planet", "source_chunk_id": "C1", "description": text}]}
-        assert seen == {"Mars is red.", "Mars is a planet."}
+        assert seen == ({"Mars is red.", "Mars is a planet."} if mapping is not None else {"Mars is red."})
         assert system == wiki.WIKI_PLAN_PLANNING_SYSTEM
         return {"pages": [{"action": "CREATE", "slug": "concept/mars", "page_type": "concept", "title": "The Red Planet", "topic": "Solar System", "entity_names": ["Mars"]}]}
 
@@ -465,7 +465,17 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
             db.commit()
 
     await rebuild()
-    assert extract.await_count == 5 and chat.async_chat.await_count == 2
+    assert extract.await_count == 4 and chat.async_chat.await_count == 2
+    assert seen == {"Mars is red."}
+    with Session(env["engine"]) as db:
+        active = db.get(CompilationTemplateGroup, group_id)
+        assert active is not None
+        active.templates = [{**active.templates[0], "config": {"mode": "topic", "global_rules": "Retain planet names."}}]
+        db.commit()
+    seen.clear()
+    mapping = asyncio.Barrier(2)
+    await rebuild()
+    assert extract.await_count == 7 and chat.async_chat.await_count == 3
     with Session(env["engine"]) as reader:
         published = list(reader.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
     (page,) = index.read([row for row in published if row["compile_kwd"] == "wiki_page"])
