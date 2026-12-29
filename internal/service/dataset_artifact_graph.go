@@ -39,15 +39,6 @@ func structureKind(kind string) string {
 	}
 }
 
-func pipelineID(doc entity.Document, kb entity.Knowledgebase) string {
-	for _, id := range []*string{doc.PipelineID, kb.PipelineID} {
-		if id != nil && *id != "" {
-			return *id
-		}
-	}
-	return ""
-}
-
 // Resolve saved choices and visible Compiler nodes once for the whole
 // dataset. An incomplete selector or a private canvas cannot grant access.
 func (a *DatasetArtifacts) bindings() (artifactBindings, error) {
@@ -68,39 +59,13 @@ func (a *DatasetArtifacts) bindings() (artifactBindings, error) {
 			byGroup[group.ID] = append(byGroup[group.ID], id)
 		}
 	}
-	ids := map[string]bool{}
-	for _, doc := range a.docs {
-		if id := pipelineID(doc, a.kb); id != "" {
-			ids[id] = true
-		}
+	options, err := knowledgecompile.CompilerChoices(a.db, a.kb, a.user, a.docs, false)
+	if err != nil {
+		return result, err
 	}
-	pipelines := map[string]map[string]any{}
-	if len(ids) != 0 {
-		var canvases []entity.UserCanvas
-		q := a.db.Select("id", "dsl").Where("user_id=? AND canvas_category=? AND id IN ?", a.kb.TenantID, "dataflow_canvas", slices.Collect(maps.Keys(ids)))
-		if a.user != a.kb.TenantID {
-			q = q.Where("permission=?", "team")
-		}
-		if err := q.Find(&canvases).Error; err != nil {
-			return result, err
-		}
-		for _, canvas := range canvases {
-			dsl := map[string]any(canvas.DSL)
-			if wrapped, ok := dsl["dsl"].(map[string]any); ok {
-				dsl = wrapped
-			}
-			if kc.ValidateCanvasSelectors(dsl, false) != nil {
-				continue
-			}
-			pipelines[canvas.ID], _ = dsl["components"].(map[string]any)
-		}
-	}
-	for id, doc := range a.docs {
-		if doc.Run == nil || *doc.Run != string(entity.TaskStatusDone) {
-			continue
-		}
+	for id, choices := range options {
 		result.selected[id] = map[string]bool{}
-		add := func(selector kc.Selector) {
+		for _, selector := range choices {
 			for _, item := range byGroup[selector.GroupID] {
 				result.selected[id][item] = true
 			}
@@ -113,35 +78,6 @@ func (a *DatasetArtifacts) bindings() (artifactBindings, error) {
 					result.selected[id][builtin] = true
 				}
 			}
-		}
-		if group := artifactText(doc.ParserConfig, "compilation_template_group_id"); group != "" {
-			add(kc.Selector{GroupID: group})
-		}
-		for key, raw := range pipelines[pipelineID(doc, a.kb)] {
-			node, _ := raw.(map[string]any)
-			obj, _ := node["obj"].(map[string]any)
-			if !strings.EqualFold(strings.TrimSpace(artifactText(obj, "component_name")), "Compiler") {
-				continue
-			}
-			params, _ := obj["params"].(map[string]any)
-			selected, err := kc.ParseSelector(params, true)
-			if err != nil {
-				continue
-			}
-			if value, exists := doc.ParserConfig[key]; exists {
-				override, ok := value.(map[string]any)
-				if !ok {
-					continue
-				}
-				next, err := kc.ParseSelector(override, false)
-				if err != nil {
-					continue
-				}
-				if next != (kc.Selector{}) {
-					selected = next
-				}
-			}
-			add(selected)
 		}
 	}
 	return result, nil
