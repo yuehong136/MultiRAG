@@ -441,8 +441,8 @@ def test_list_chats_returns_restful_shape(client: Any, monkeypatch: pytest.Monke
         assert joined == ["tenant-unit"]
         assert user_id == "user-unit"
         assert owner_ids_only is True
-        assert page == 0
-        assert page_size == 0
+        assert page == 1
+        assert page_size == 30
         assert orderby == "create_time"
         assert desc is True
         assert keywords == ""
@@ -459,7 +459,8 @@ def test_list_chats_returns_restful_shape(client: Any, monkeypatch: pytest.Monke
 
     monkeypatch.setattr(chat_api.DialogService, "get_by_tenant_ids", fake_get_by_tenant_ids)
 
-    resp = client.get("/api/v1/chats?id=chat-1&page=0&page_size=0")
+    assert client.get("/api/v1/chats?id=chat-1&page=0&page_size=0").status_code == 422
+    resp = client.get("/api/v1/chats?id=chat-1")
 
     assert resp.status_code == 200
     body = resp.json()
@@ -488,7 +489,7 @@ def test_build_session_response_renames_chat_fields():
     assert "_sa_instance_state" not in result
 
 
-def test_list_sessions_uses_restful_shape_and_all_rows(client, monkeypatch):
+def test_list_sessions_uses_restful_shape_and_bounded_window(client: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """HTTP 契约式：所有权校验经真实 _owned_chat_exists 走 DialogService 桩。"""
     captured = {}
     monkeypatch.setattr(chat_api.DialogService, "query", lambda _db, **_kw: [Obj(id="chat-1")])
@@ -517,13 +518,13 @@ def test_list_sessions_uses_restful_shape_and_all_rows(client, monkeypatch):
 
     monkeypatch.setattr(chat_api.ConversationService, "get_list", fake_get_list)
 
-    resp = client.get("/api/v1/chats/chat-1/sessions?id=session-1&name=Demo&page=1&page_size=0&user_id=user-1")
+    resp = client.get("/api/v1/chats/chat-1/sessions?id=session-1&name=Demo&page=1&page_size=100&user_id=user-1")
 
     body = resp.json()
     assert captured == {
         "chat_id": "chat-1",
         "page": 1,
-        "page_size": 0,
+        "page_size": 100,
         "orderby": "create_time",
         "desc": True,
         "session_id": "session-1",
@@ -705,7 +706,7 @@ def test_legacy_conversation_app_remains_deprecated_for_compatibility():
 
 
 @pytest.mark.parametrize("page", ["-1", "1.5", "1.0", "NaN", "inf", "true", ""])
-def test_session_invalid_page_defaults_after_authorization(client: Any, monkeypatch: pytest.MonkeyPatch, page: str) -> None:
+def test_session_invalid_page_stops_before_session_lookup(client: Any, monkeypatch: pytest.MonkeyPatch, page: str) -> None:
     import sys
 
     route = sys.modules["api.apps.restful_apis.chat"]
@@ -722,9 +723,11 @@ def test_session_invalid_page_defaults_after_authorization(client: Any, monkeypa
     monkeypatch.setattr(route, "_owned_chat_exists", allowed)
     monkeypatch.setattr(route.ConversationService, "get_list", sessions)
     response = client.get("/api/v1/chats/chat-1/sessions", params={"page": page})
-    assert response.status_code == 200 and response.json()["data"] == []
-    denied = client.get("/api/v1/chats/other/sessions", params={"page": page})
-    assert denied.json()["code"] == 109
+    assert response.status_code == 422 and response.json()["detail"][0]["loc"] == ["query", "page"]
+    assert client.get("/api/v1/chats/other/sessions", params={"page": page}).status_code == 422
+    assert calls == []
+    assert client.get("/api/v1/chats/chat-1/sessions").json()["data"] == []
+    assert client.get("/api/v1/chats/other/sessions").json()["code"] == 109
     assert calls == [("owner", "chat-1"), ("list", "chat-1", 1, 30), ("owner", "other")]
 
 
