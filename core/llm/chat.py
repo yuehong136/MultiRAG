@@ -816,10 +816,14 @@ class Base(_AsyncToolChat):
                 yield ans, 0
         yield "", usage.total()
 
+    def _messages_with_system(self, system: str | None, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if system and history and history[0].get("role") != "system":
+            return [{"role": "system", "content": system}, *history]
+        return history
+
     async def async_chat_streamly(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> AsyncIterator[str | int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        if system and history and history[0].get("role") != "system":
-            history.insert(0, {"role": "system", "content": system})
+        history = self._messages_with_system(system, history)
         gen_conf = self._clean_conf(gen_conf)
         total_tokens = ChatTokens(0)
         for attempt in range(self.max_retries + 1):
@@ -914,8 +918,7 @@ class Base(_AsyncToolChat):
 
     async def async_chat(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> tuple[str, int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        if system and history and history[0].get("role") != "system":
-            history.insert(0, {"role": "system", "content": system})
+        history = self._messages_with_system(system, history)
         gen_conf = self._clean_conf(gen_conf)
 
         for attempt in range(self.max_retries + 1):
@@ -1569,21 +1572,65 @@ class GoogleChat(Base):
             if "max_tokens" in gen_conf:
                 gen_conf["max_output_tokens"] = gen_conf["max_tokens"]
                 del gen_conf["max_tokens"]
+            if "max_output_tokens" in gen_conf:
+                limit = gen_conf["max_output_tokens"]
+                if isinstance(limit, bool) or not isinstance(limit, int) or not 0 <= limit <= 2**31 - 1:
+                    raise ValueError("Gemini max_tokens is out of int32 range")
             for k in list(gen_conf.keys()):
                 if k not in ["temperature", "top_p", "max_output_tokens", "thinking_budget"]:
                     del gen_conf[k]
         return gen_conf
 
+    def _messages_with_system(self, system: str | None, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if "claude" in self.model_name:
+            return super()._messages_with_system(system, history)
+        if system and not (history and history[0].get("role") == "system" and history[0].get("content") == system):
+            return [{"role": "system", "content": system}, *history]
+        return history
+
+    @staticmethod
+    def _claude_history(history: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+        first = history[0] if history else {}
+        return first["content"] if first.get("role") == "system" else "", [item for item in history if item["role"] != "system"]
+
+    def _gemini_request(self, history: list[dict[str, Any]], gen_conf: dict[str, Any]) -> tuple[list[Any], Any]:
+        from google.genai.types import Content, GenerateContentConfig, Part, ThinkingConfig
+
+        instructions: list[Part] = []
+        contents: list[Content] = []
+        for message in history:
+            role, content = message["role"], message["content"]
+            if role == "system":
+                if isinstance(content, str):
+                    instructions.append(Part(text=content))
+                    continue
+                if not isinstance(content, list):
+                    raise ValueError("Gemini system instructions only support text")
+                for part in content:
+                    if not isinstance(part, dict) or part.get("type") != "text" or not isinstance(part.get("text"), str):
+                        raise ValueError("Gemini system instructions only support text")
+                    instructions.append(Part(text=part["text"]))
+                continue
+            contents.append(Content(role="model" if role == "assistant" else role, parts=[Part(text=content)]))
+        if not contents:
+            raise ValueError("Gemini requires a conversation message")
+        options = self._clean_conf(dict(gen_conf))
+        config = GenerateContentConfig(
+            system_instruction=Content(parts=instructions) if instructions else None,
+            thinking_config=ThinkingConfig(thinking_budget=options.pop("thinking_budget", 0)),
+            **options,
+        )
+        return contents, config
+
     def _chat(self, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> tuple[str, int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
-        system = history[0]["content"] if history and history[0]["role"] == "system" else ""
-
         if "claude" in self.model_name:
+            system, history = self._claude_history(history)
             gen_conf = self._clean_conf(gen_conf)
             try:
                 response = self.client.messages.create(
                     model=self.model_name,
-                    messages=[h for h in history if h["role"] != "system"],
+                    messages=history,
                     system=system,
                     stream=False,
                     **gen_conf,
@@ -1598,49 +1645,7 @@ class GoogleChat(Base):
                 response["usage"]["input_tokens"] + response["usage"]["output_tokens"],
             )
 
-        # Gemini models with google-genai SDK
-        # Set default thinking_budget=0 if not specified
-        if "thinking_budget" not in gen_conf:
-            gen_conf["thinking_budget"] = 0
-
-        thinking_budget = gen_conf.pop("thinking_budget", 0)
-        gen_conf = self._clean_conf(gen_conf)
-
-        # Build GenerateContentConfig
-        try:
-            from google.genai.types import Content, GenerateContentConfig, Part, ThinkingConfig
-        except ImportError as e:
-            logging.error(f"[GoogleChat] Failed to import google-genai: {e}. Please install: pip install google-genai>=1.41.0")
-            raise
-
-        config_dict = {}
-        if system:
-            config_dict["system_instruction"] = system
-        if "temperature" in gen_conf:
-            config_dict["temperature"] = gen_conf["temperature"]
-        if "top_p" in gen_conf:
-            config_dict["top_p"] = gen_conf["top_p"]
-        if "max_output_tokens" in gen_conf:
-            config_dict["max_output_tokens"] = gen_conf["max_output_tokens"]
-
-        # Add ThinkingConfig
-        config_dict["thinking_config"] = ThinkingConfig(thinking_budget=thinking_budget)
-
-        config = GenerateContentConfig(**config_dict)
-
-        # Convert history to google-genai Content format
-        contents = []
-        for item in history:
-            if item["role"] == "system":
-                continue
-            # google-genai uses 'model' instead of 'assistant'
-            role = "model" if item["role"] == "assistant" else item["role"]
-            content = Content(
-                role=role,
-                parts=[Part(text=item["content"])],
-            )
-            contents.append(content)
-
+        contents, config = self._gemini_request(history, gen_conf)
         try:
             response = self.client.models.generate_content(model=self.model_name, contents=contents, config=config)
         except Exception as error:
@@ -1680,50 +1685,8 @@ class GoogleChat(Base):
 
             yield total_tokens
         else:
-            # Gemini models with google-genai SDK
-            ans = ""
             total_tokens = 0
-
-            # Set default thinking_budget=0 if not specified
-            if "thinking_budget" not in gen_conf:
-                gen_conf["thinking_budget"] = 0
-
-            thinking_budget = gen_conf.pop("thinking_budget", 0)
-            gen_conf = self._clean_conf(gen_conf)
-
-            # Build GenerateContentConfig
-            try:
-                from google.genai.types import Content, GenerateContentConfig, Part, ThinkingConfig
-            except ImportError as e:
-                logging.error(f"[GoogleChat] Failed to import google-genai: {e}. Please install: pip install google-genai>=1.41.0")
-                raise
-
-            config_dict = {}
-            if system:
-                config_dict["system_instruction"] = system
-            if "temperature" in gen_conf:
-                config_dict["temperature"] = gen_conf["temperature"]
-            if "top_p" in gen_conf:
-                config_dict["top_p"] = gen_conf["top_p"]
-            if "max_output_tokens" in gen_conf:
-                config_dict["max_output_tokens"] = gen_conf["max_output_tokens"]
-
-            # Add ThinkingConfig
-            config_dict["thinking_config"] = ThinkingConfig(thinking_budget=thinking_budget)
-
-            config = GenerateContentConfig(**config_dict)
-
-            # Convert history to google-genai Content format
-            contents = []
-            for item in history:
-                # google-genai uses 'model' instead of 'assistant'
-                role = "model" if item["role"] == "assistant" else item["role"]
-                content = Content(
-                    role=role,
-                    parts=[Part(text=item["content"])],
-                )
-                contents.append(content)
-
+            contents, config = self._gemini_request(self._messages_with_system(system, history), gen_conf)
             try:
                 for chunk in self.client.models.generate_content_stream(
                     model=self.model_name,
@@ -1743,21 +1706,16 @@ class GoogleChat(Base):
             yield total_tokens
 
     async def _async_chat(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
-        system = history[0]["content"] if history and history[0]["role"] == "system" else ""
-        history = [h for h in history if h["role"] != "system"]
-        gen_conf = self._clean_conf(dict(gen_conf or {}))
         if "claude" in self.model_name:
+            system, history = self._claude_history(history)
+            gen_conf = self._clean_conf(dict(gen_conf or {}))
             try:
                 message = await self.async_client.messages.create(model=self.model_name, messages=history, system=system, stream=False, **gen_conf)
             except Exception as error:
                 raise vertex_request_error(error) from None
             return "".join(block.text for block in message.content if block.type == "text"), message.usage.input_tokens + message.usage.output_tokens
 
-        from google.genai.types import Content, GenerateContentConfig, Part, ThinkingConfig
-
-        thinking_budget = gen_conf.pop("thinking_budget", 0)
-        config = GenerateContentConfig(system_instruction=system or None, thinking_config=ThinkingConfig(thinking_budget=thinking_budget), **gen_conf)
-        contents = [Content(role="model" if h["role"] == "assistant" else h["role"], parts=[Part(text=h["content"])]) for h in history]
+        contents, config = self._gemini_request(history, gen_conf)
         try:
             response = await self.client.aio.models.generate_content(model=self.model_name, contents=contents, config=config)
         except Exception as error:
@@ -1767,10 +1725,9 @@ class GoogleChat(Base):
         return answer, usage.total_token_count if usage and usage.total_token_count is not None else num_tokens_from_string(answer)
 
     async def _async_chat_streamly(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[tuple[str, int]]:
-        system = history[0]["content"] if history and history[0]["role"] == "system" else ""
-        history = [h for h in history if h["role"] != "system"]
-        gen_conf = self._clean_conf(dict(gen_conf or {}))
         if "claude" in self.model_name:
+            system, history = self._claude_history(history)
+            gen_conf = self._clean_conf(dict(gen_conf or {}))
             try:
                 async with self.async_client.messages.stream(model=self.model_name, messages=history, system=system, **gen_conf) as stream:
                     async for text in stream.text_stream:
@@ -1779,11 +1736,7 @@ class GoogleChat(Base):
                 raise vertex_request_error(error) from None
             return
 
-        from google.genai.types import Content, GenerateContentConfig, Part, ThinkingConfig
-
-        thinking_budget = gen_conf.pop("thinking_budget", 0)
-        config = GenerateContentConfig(system_instruction=system or None, thinking_config=ThinkingConfig(thinking_budget=thinking_budget), **gen_conf)
-        contents = [Content(role="model" if h["role"] == "assistant" else h["role"], parts=[Part(text=h["content"])]) for h in history]
+        contents, config = self._gemini_request(history, gen_conf)
         try:
             chunks = await self.client.aio.models.generate_content_stream(model=self.model_name, contents=contents, config=config)
             async with aclosing(chunks):

@@ -215,3 +215,56 @@ def test_google_patch_invalid(region: str, account: str | None) -> None:
 
     with pytest.raises(ValueError, match=r"^Invalid Google Cloud connection settings$"):
         google_instance_patch(envelope("eu", "e30="), region=region, api_key=account)
+
+
+async def test_gemini_orders_instructions_across_turns(wire: list[dict[str, Any]]) -> None:
+    bundle = bundle_for("chat", "eu", "json")
+    history = [
+        {"role": "system", "content": "first"},
+        {"role": "user", "content": "ask"},
+        {"role": "system", "content": [{"type": "text", "text": "second"}, {"type": "text", "text": "third"}]},
+        {"role": "assistant", "content": "reply"},
+    ]
+    before = json.dumps(history)
+    try:
+        for limit in (0, 42, 2**31 - 1):
+            options = {"max_tokens": limit}
+            assert await bundle.async_chat("base", history, options) == "ok"
+            assert [text async for text in bundle.async_chat_streamly("base", history, options)] == ["one", "onetwo"]
+            assert bundle.mdl._chat([{"role": "system", "content": "base"}, *history], options) == ("ok", 12)
+            assert list(bundle.mdl.chat_streamly("base", history, options)) == ["one", "two", 2]
+            assert options == {"max_tokens": limit} and json.dumps(history) == before
+            for request in wire[-4:]:
+                body = request["body"]
+                assert [item["role"] for item in body["contents"]] == ["user", "model"]
+                assert [part["text"] for part in body["systemInstruction"]["parts"]] == ["base", "first", "second", "third"]
+                assert body["generationConfig"]["maxOutputTokens"] == limit
+        assert await bundle.async_chat("first", history) == "ok"
+        assert [part["text"] for part in wire[-1]["body"]["systemInstruction"]["parts"]] == ["first", "second", "third"]
+        assert await bundle.async_chat("", history[1:2]) == "ok"
+        assert "systemInstruction" not in wire[-1]["body"]
+    finally:
+        await bundle.aclose()
+
+
+async def test_gemini_rejects_invalid_input_before_transport(wire: list[dict[str, Any]]) -> None:
+    bundle = bundle_for("chat", "eu", "json")
+    model = bundle.mdl
+    question = {"role": "user", "content": "ask"}
+    try:
+        for limit in (-1, 2**31, True, 2.5):
+            with pytest.raises(ValueError, match="int32"):
+                await model.async_chat("", [question], {"max_tokens": limit})
+            with pytest.raises(ValueError, match="int32"):
+                _ = [text async for text in model.async_chat_streamly("", [question], {"max_output_tokens": limit})]
+        for history in (
+            [{"role": "system", "content": "only"}],
+            [{"role": "system", "content": [{"type": "image_url", "image_url": {"url": "unused"}}]}, question],
+        ):
+            with pytest.raises(ValueError, match="Gemini"):
+                model._chat(history)
+            with pytest.raises(ValueError, match="Gemini"):
+                list(model.chat_streamly("", history))
+    finally:
+        await bundle.aclose()
+    assert not wire

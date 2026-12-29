@@ -100,10 +100,10 @@ func googleRequestError(ctx context.Context, err error) error {
 	return errors.New("Google request failed")
 }
 
-func googleGenerationConfig(config *ChatConfig) *genai.GenerateContentConfig {
+func googleGenerationConfig(config *ChatConfig) (*genai.GenerateContentConfig, error) {
 	result := &genai.GenerateContentConfig{}
 	if config == nil {
-		return result
+		return result, nil
 	}
 	if config.Thinking != nil {
 		result.ThinkingConfig = &genai.ThinkingConfig{IncludeThoughts: *config.Thinking}
@@ -113,6 +113,9 @@ func googleGenerationConfig(config *ChatConfig) *genai.GenerateContentConfig {
 		}
 	}
 	if config.MaxTokens != nil {
+		if *config.MaxTokens < 0 || *config.MaxTokens > math.MaxInt32 {
+			return nil, errors.New("Google max_tokens is out of int32 range")
+		}
 		result.MaxOutputTokens = int32(*config.MaxTokens)
 	}
 	if config.Temperature != nil {
@@ -126,7 +129,7 @@ func googleGenerationConfig(config *ChatConfig) *genai.GenerateContentConfig {
 	if config.Stop != nil {
 		result.StopSequences = append([]string(nil), (*config.Stop)...)
 	}
-	return result
+	return result, nil
 }
 
 func validateGoogleChat(modelName, message *string) error {
@@ -571,7 +574,10 @@ func googleHistory(messages []Message, config *ChatConfig) ([]*genai.Content, *g
 	if err := ValidateMessages(messages); err != nil {
 		return nil, nil, err
 	}
-	generation := googleGenerationConfig(config)
+	generation, err := googleGenerationConfig(config)
+	if err != nil {
+		return nil, nil, err
+	}
 	if err := googleTools(config, generation); err != nil {
 		return nil, nil, err
 	}
