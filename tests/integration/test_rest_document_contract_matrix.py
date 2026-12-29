@@ -422,35 +422,48 @@ def test_real_mcp_and_cli_consumers_read_all_dataset_pages(rest_documents: dict[
 
     async def inspect_pages() -> None:
         key = env["keys"][0]
-        result = await connector.list_datasets_structured(key, page_size=-1, orderby="create_time", desc=False)
+        result = await connector.list_datasets_structured(key, orderby="create_time", desc=False)
         assert len(result) == 106 and {row["id"] for row in result} == expected
         assert [row["id"] for row in result] == by_created
         with pytest.raises(module.ToolError, match="Invalid dataset ordering field"):
             await connector.list_datasets_structured(key, orderby="name", desc=False)
-        assert await connector.list_datasets_structured(key, page=2, page_size=1000, orderby="create_time", desc=False) == result[100:]
+        assert await connector.list_datasets_structured(key, page=2, page_size=100, orderby="create_time", desc=False) == result[100:]
         assert await connector.list_datasets_structured(key, id=result[0]["id"], name=result[0]["name"]) == result[:1]
         assert await connector.list_datasets_structured(key, id=result[0]["id"], name=result[1]["name"]) == []
 
         assert await connector.list_datasets_structured(env["keys"][1]) == []
 
         real_page = connector._fetch_datasets_page
+
+        async def selected_page(**options: Any) -> dict[str, Any]:
+            selection_calls.append(options["ids"])
+            return await real_page(**options)
+
+        selection_calls: list[list[str]] = []
+        monkeypatch.setattr(connector, "_fetch_datasets_page", selected_page)
+        requested = list(reversed(ids))
+        assert await connector._resolve_retrieval_dataset_ids(key, [*requested, requested[0].upper()]) == requested
+        assert selection_calls == [requested[:100], requested[100:]]
+        with pytest.raises(module.ToolError, match="inaccessible"):
+            await connector._resolve_retrieval_dataset_ids(key, [requested[0], env["datasets"][1]])
+        assert selection_calls[2:] == [[requested[0], env["datasets"][1]]]
+        assert all("embd_id" not in row and "embedding_model" in row for row in result)
         observed_pages: list[tuple[int, int]] = []
         stalled = False
+        reply_row = result[49]
 
         async def altered_page(**options: Any) -> dict[str, Any]:
             # Simulate a server cap below the requested 100 using real SQL-backed pages.
             reply = await real_page(**{**options, "page_size": 50})
-            reply.pop("total", None)
-            reply.pop("total_datasets", None)
             if options["page"] == 2:
-                overlap = {"id": result[49]["id"]}
+                overlap = reply_row.copy()
                 reply["data"] = [overlap] if stalled else [overlap, *reply["data"]]
             observed_pages.append((options["page"], len(reply["data"])))
             return reply
 
         monkeypatch.setattr(connector, "_fetch_datasets_page", altered_page)
         assert await connector.list_datasets_structured(key, orderby="create_time", desc=False) == result
-        assert observed_pages == [(1, 50), (2, 51), (3, 6), (4, 0)]
+        assert observed_pages == [(1, 50), (2, 51), (3, 6)]
         observed_pages.clear()
         stalled = True
         with pytest.raises(module.ToolError, match="progress"):
@@ -471,6 +484,9 @@ def test_real_mcp_and_cli_consumers_read_all_dataset_pages(rest_documents: dict[
     cli.list_user_datasets({})
     assert len(printed) == 1 and len(printed[0]) == 106
     assert {row["id"] for row in printed[0]} == expected
+    cli.list_user_agents({})
+    cli.list_user_chats({})
+    assert printed[1:] == [[], []]
     names = ["pagination_" + identifier for identifier in ids[:2]]
     for iterations in (1, 3):
         batch = cli_module.run_command(cli, {"type": "search_on_datasets", "datasets": names, "question": " ", "iterations": iterations})
