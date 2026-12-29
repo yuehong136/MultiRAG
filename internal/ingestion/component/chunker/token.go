@@ -39,12 +39,12 @@
 package chunker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"multirag/internal/parser/chunk"
-	"regexp"
+	"math"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -55,6 +55,8 @@ import (
 	deepdoctype "multirag/internal/deepdoc/parser/type"
 	"multirag/internal/ingestion/component/globals"
 	"multirag/internal/ingestion/component/schema"
+	"multirag/internal/parser/chunk"
+	"multirag/internal/tokenizer"
 )
 
 const ComponentNameTokenChunker = "TokenChunker"
@@ -199,11 +201,12 @@ func (c *TokenChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs 
 		}, nil
 	}
 
-	var delimPattern *regexp.Regexp
-	if c.param.DelimiterMode != "length" {
-		delimPattern = compileDelimPattern(c.param.Delimiters)
+	delims := chunk.CompileDelimiterPatternList(c.param.Delimiters)
+	var delimPattern *chunk.DelimiterPattern
+	if c.param.DelimiterMode != "length" && (c.param.DelimiterMode == "delimiter" || delims.HasCustomDelimiter()) {
+		delimPattern = delims
 	}
-	childrenPattern := compileLiteralPattern(c.param.ChildrenDelimiters)
+	childrenPattern := chunk.CompileDelimiterPatternList(c.param.ChildrenDelimiters)
 
 	switch upstream.OutputFormat {
 	case schema.PayloadFormatMarkdown:
@@ -272,7 +275,7 @@ func stripChunkerRuntimeTimestamps(inputs map[string]any) map[string]any {
 
 // invokeTextPayload handles plain-text input (output_format in
 // {markdown,text,html} on the python side).
-func (c *TokenChunkerComponent) invokeTextPayload(_ context.Context, text string, delimPattern, childrenPattern *regexp.Regexp) map[string]any {
+func (c *TokenChunkerComponent) invokeTextPayload(_ context.Context, text string, delimPattern, childrenPattern *chunk.DelimiterPattern) map[string]any {
 	if text == "" {
 		return emptyOutputs()
 	}
@@ -290,22 +293,11 @@ func (c *TokenChunkerComponent) invokeTextPayload(_ context.Context, text string
 		return chunkOutputs(applyChildrenDelim(parts, childrenPattern))
 	}
 
+	rows := chunkFromItem(schema.ChunkDoc{Text: text}, delimPattern)
 	if delimPattern == nil {
-		return c.mergeByTokenSize(text, childrenPattern)
+		rows = mergeByTokenSizeFromJSON([][]schema.ChunkDoc{rows}, c.param.ChunkTokenSize, c.param.OverlappedPercent, chunk.CompileDelimiterPatternList(c.param.Delimiters))[0]
 	}
-
-	parts := splitKeepingDelim(text, delimPattern)
-	cleaned := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if strings.TrimSpace(p) == "" {
-			continue
-		}
-		cleaned = append(cleaned, p)
-	}
-	if len(cleaned) == 0 {
-		return emptyOutputs()
-	}
-	return chunkOutputs(applyChildrenDelim(cleaned, childrenPattern))
+	return chunkOutputs(splitByChildren(rows, childrenPattern))
 }
 
 func (c *TokenChunkerComponent) lengthWindows(text string) ([]string, error) {
@@ -320,73 +312,9 @@ func (c *TokenChunkerComponent) lengthWindows(text string) ([]string, error) {
 	return windows, nil
 }
 
-// Sentence marks belong to the preceding text. A period followed by a space
-// is deliberately not a boundary: abbreviations and initials contain it too.
-var sentenceDelimiter = regexp.MustCompile("[!?。；！？]+|\\n+")
-var whitespaceSeparator = regexp.MustCompile("\\n[ \\t]+\\n")
-
-func (c *TokenChunkerComponent) mergeByTokenSize(text string, childrenPattern *regexp.Regexp) map[string]any {
-	text = removeTag(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"))
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return emptyOutputs()
-	}
-	budget := c.param.ChunkTokenSize
-	if budget <= 0 || tokenizeStr(text) <= budget {
-		return chunkOutputs(applyChildrenDelim([]string{text}, childrenPattern))
-	}
-
-	// Keep a plain run of line breaks with the next sentence. The historical
-	// space-only paragraph separator still contributes one newline on overlap.
-	text = whitespaceSeparator.ReplaceAllString(text, "\n")
-	share := (100 - c.param.OverlappedPercent) / 100
-	threshold := float64(budget) * share
-	var chunks []string
-	var current strings.Builder
-	// The leading newline is part of the overlap calculation, as in naive_merge.
-	current.WriteByte('\n')
-	tokens := 0
-	appendPart := func(part string) {
-		if part == "" {
-			return
-		}
-		if float64(tokens) > threshold {
-			previous := current.String()
-			chunks = append(chunks, strings.TrimSpace(previous))
-			current.Reset()
-			tokens = 0
-			if share < 1 {
-				runes := []rune(previous)
-				current.WriteString(string(runes[int(float64(len(runes))*share):]))
-			}
-		}
-		if tokens == 0 {
-			current.WriteString(part)
-			tokens = tokenizeStr(current.String())
-			return
-		}
-		current.WriteString(part)
-		tokens += tokenizeStr(part)
-	}
-	start := 0
-	for _, match := range sentenceDelimiter.FindAllStringIndex(text, -1) {
-		end := match[1]
-		if text[match[0]] == '\n' {
-			end = match[0]
-		}
-		appendPart(text[start:end])
-		start = end
-	}
-	appendPart(text[start:])
-	if tail := strings.TrimSpace(current.String()); tail != "" {
-		chunks = append(chunks, tail)
-	}
-	return chunkOutputs(applyChildrenDelim(chunks, childrenPattern))
-}
-
 // invokeJSONPayload handles structured upstream input. Items fan
 // across 4 goroutines; merge is by input index.
-func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []schema.ChunkDoc, delimPattern, childrenPattern *regexp.Regexp, engine deepdoctype.PDFEngine, rawJSON bool) map[string]any {
+func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []schema.ChunkDoc, delimPattern, childrenPattern *chunk.DelimiterPattern, engine deepdoctype.PDFEngine, rawJSON bool) map[string]any {
 	if len(items) == 0 {
 		return emptyOutputs()
 	}
@@ -458,17 +386,16 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 			return map[string]any{"_ERROR": err.Error()}
 		}
 	}
-	// Attach surrounding media context (token_chunker.py:358).
+	// The parallel fan-out has one item per parser row. Media context and
+	// paragraph merging share those rows, but preserve explicit chapter borders.
+	if rawJSON {
+		perItem = [][]schema.ChunkDoc{flatten(perItem)}
+	}
 	attached := attachMediaContext(perItem, c.param.TableContextSize, c.param.ImageContextSize)
 
 	// Explicit delimiters and length windows already define the boundaries.
 	if mode != "length" && delimPattern == nil {
-		// Fan-out partitions raw parser rows for parallel work. They are not
-		// chapter boundaries. Keep explicit upstream chunks independent.
-		if rawJSON && mode == "token_size" && c.param.OverlappedPercent > 0 {
-			attached = [][]schema.ChunkDoc{flatten(attached)}
-		}
-		attached = mergeByTokenSizeFromJSON(attached, c.param.ChunkTokenSize, c.param.OverlappedPercent)
+		attached = mergeByTokenSizeFromJSON(attached, c.param.ChunkTokenSize, c.param.OverlappedPercent, chunk.CompileDelimiterPatternList(c.param.Delimiters))
 	}
 
 	flat := flatten(attached)
@@ -497,9 +424,9 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 // ---------------------------------------------------------------------------
 
 // chunkFromItem mirrors _build_json_chunks for a single item.
-func chunkFromItem(it schema.ChunkDoc, delimPattern *regexp.Regexp) []schema.ChunkDoc {
+func chunkFromItem(it schema.ChunkDoc, delimPattern *chunk.DelimiterPattern) []schema.ChunkDoc {
 	ckType := itemDocType(it)
-	txt := removeTag(itemTextOrFallback(it))
+	txt := chunk.NormalizeTextNewlines(removeTag(itemTextOrFallback(it)))
 	if ckType != "text" {
 		return []schema.ChunkDoc{buildChunkDoc(it, ckType, txt, "", "")}
 	}
@@ -509,15 +436,51 @@ func chunkFromItem(it schema.ChunkDoc, delimPattern *regexp.Regexp) []schema.Chu
 	if delimPattern == nil {
 		return []schema.ChunkDoc{buildChunkDoc(it, "text", txt, "", "")}
 	}
-	parts := splitKeepingDelim(txt, delimPattern)
-	out := make([]schema.ChunkDoc, 0, len(parts))
-	for _, p := range parts {
-		if strings.TrimSpace(p) == "" {
-			continue
-		}
-		out = append(out, buildChunkDoc(it, "text", p, "", ""))
+	return splitByDelim(buildChunkDoc(it, "text", txt, "", ""), delimPattern, false)
+}
+
+func positionSlice(raw json.RawMessage, start, end, total int) json.RawMessage {
+	if len(raw) == 0 || total == 0 || (start == 0 && end == total) {
+		return raw
+	}
+	var points []json.RawMessage
+	if json.Unmarshal(raw, &points) != nil || len(points) < 2 {
+		return raw
+	}
+	left := start * len(points) / total
+	right := (end*len(points) + total - 1) / total
+	out, err := json.Marshal(points[left:right])
+	if err != nil {
+		return raw
 	}
 	return out
+}
+
+func textSlice(source schema.ChunkDoc, body string, start, total int) schema.ChunkDoc {
+	out := cloneChunkDoc(source)
+	out.Text = body
+	out.TKNums = intPtr(tokenizeStr(body))
+	end := start + utf8.RuneCountInString(body)
+	out.PDFPositions = positionSlice(out.PDFPositions, start, end, total)
+	out.Positions = positionSlice(out.Positions, start, end, total)
+	return out
+}
+
+func splitByDelim(source schema.ChunkDoc, pattern *chunk.DelimiterPattern, child bool) []schema.ChunkDoc {
+	text := source.Text
+	var docs []schema.ChunkDoc
+	total := utf8.RuneCountInString(text)
+	cursor, start := 0, 0
+	for _, loc := range pattern.Split(text) {
+		start += utf8.RuneCountInString(text[cursor:loc[0]])
+		current := textSlice(source, text[loc[0]:loc[1]], start, total)
+		if child {
+			current.Mom = text
+		}
+		docs = append(docs, current)
+		cursor = loc[0]
+	}
+	return docs
 }
 
 // buildChunkMap constructs the python-compatible chunk payload.
@@ -692,61 +655,108 @@ func takeFromStart(text string, tokens int) string {
 	return text
 }
 
-// mergeByTokenSizeFromJSON mirrors `naive_merge` at
-// rag/nlp/__init__.py:1156.
-func mergeByTokenSizeFromJSON(perItem [][]schema.ChunkDoc, chunkTokens int, overlappedPct float64) [][]schema.ChunkDoc {
-	overlappedPct = min(100, max(0, overlappedPct))
-	threshold := float64(chunkTokens) * (100 - overlappedPct) / 100.0
-	for idx := range perItem {
-		chunks := perItem[idx]
-		if len(chunks) == 0 {
-			continue
-		}
-		var merged []schema.ChunkDoc
-		for _, ck := range chunks {
-			ckType := ck.CKType
-			if ckType != "text" {
-				merged = append(merged, cloneChunkDoc(ck))
-				continue
-			}
-			tk := intValue(ck.TKNums)
-			// Mirror Python's naive_merge.add_chunk: start a new chunk
-			// when either (a) this is the first text chunk, or
-			// (b) the currently accumulated chunk already exceeds the
-			// threshold (not the incoming segment).
-			if len(merged) == 0 || merged[len(merged)-1].CKType != "text" ||
-				float64(intValue(merged[len(merged)-1].TKNums)) > threshold {
-				cp := cloneChunkDoc(ck)
-				// Overlap: prepend tail of previous chunk onto the new
-				// chunk, matching Python's
-				//   t = overlapped[overlap_cut:] + t
-				//   tnum = num_tokens_from_string(t)
-				if len(merged) > 0 && merged[len(merged)-1].CKType == "text" && overlappedPct > 0 {
-					if prevText := removeTag(merged[len(merged)-1].Text); prevText != "" {
-						runes := []rune(prevText)
-						cut := int(float64(len(runes)) * (100 - overlappedPct) / 100.0)
-						if cut < len(runes) {
-							cp.Text = string(runes[cut:]) + cp.Text
-							cp.TKNums = intPtr(tokenizeStr(cp.Text))
-						}
-					}
-				}
-				merged = append(merged, cp)
-				continue
-			}
-			// Merge into the accumulated text chunk.
-			prev := &merged[len(merged)-1]
-			if prev.Text != "" {
-				prev.Text += "\n"
-			}
-			prev.Text += ck.Text
-			prev.TKNums = intPtr(intValue(prev.TKNums) + tk)
-			prev.PDFPositions = extendRawJSONArray(prev.PDFPositions, ck.PDFPositions)
-			prev.Positions = extendRawJSONArray(prev.Positions, ck.Positions)
-		}
-		perItem[idx] = merged
+// Each outer group represents independent chapters. Only visible text counts toward the limit.
+func mergeByTokenSizeFromJSON(perItem [][]schema.ChunkDoc, chunkTokens int, overlappedPct float64, pattern *chunk.DelimiterPattern) [][]schema.ChunkDoc {
+	overlappedPct = min(90, max(0, overlappedPct))
+	if pattern == nil {
+		pattern = chunk.CompileDelimiterPatternList(chunk.ParseDelimiterField("\n!?。；！？"))
 	}
-	return perItem
+	target := max(1, int(float64(chunkTokens)*(100-overlappedPct)/100))
+	result := make([][]schema.ChunkDoc, len(perItem))
+	for i, rows := range perItem {
+		var merged []schema.ChunkDoc
+		var current schema.ChunkDoc
+		prefix := 0
+		flush := func() {
+			if current.Text != "" {
+				merged = append(merged, current)
+			}
+			current = schema.ChunkDoc{}
+			prefix = 0
+		}
+		for _, row := range rows {
+			if row.CKType != "text" {
+				flush()
+				merged = append(merged, cloneChunkDoc(row))
+				continue
+			}
+			row.Text = chunk.NormalizeTextNewlines(removeTag(row.Text))
+			if row.Text == "" {
+				continue
+			}
+			isolated := row.ImgID != "" || row.Image != ""
+			if isolated || chunkTokens <= 0 {
+				flush()
+			}
+			if chunkTokens <= 0 {
+				merged = append(merged, cloneChunkDoc(row))
+				continue
+			}
+			total := utf8.RuneCountInString(row.Text)
+			start := 0
+			for _, piece := range tokenPieces(row.Text, target, pattern) {
+				part := textSlice(row, piece, start, total)
+				join := ""
+				if start == 0 {
+					join = "\n"
+				}
+				start += utf8.RuneCountInString(piece)
+				if current.Text == "" {
+					current = part
+					continue
+				}
+				body := current.Text + join + piece
+				if size := tokenizeStr(body); size <= chunkTokens {
+					current.Text, current.TKNums = body, intPtr(size)
+					current.PDFPositions = extendRawJSONArray(current.PDFPositions, part.PDFPositions)
+					current.Positions = extendRawJSONArray(current.Positions, part.Positions)
+					continue
+				}
+				previous, oldPrefix := current, prefix
+				flush()
+				current = part
+				if overlappedPct <= 0 {
+					continue
+				}
+				// Do not propagate a previous overlap through successive chunks.
+				runes := []rune(previous.Text)
+				keep := int(math.Ceil(float64(len(runes)-oldPrefix) * overlappedPct / 100))
+				for ; keep > 0; keep /= 2 {
+					body = string(runes[len(runes)-keep:]) + join + piece
+					size := tokenizeStr(body)
+					if size > chunkTokens {
+						continue
+					}
+					current.Text, current.TKNums = body, intPtr(size)
+					current.PDFPositions = extendRawJSONArray(positionSlice(previous.PDFPositions, len(runes)-keep, len(runes), len(runes)), part.PDFPositions)
+					current.Positions = extendRawJSONArray(positionSlice(previous.Positions, len(runes)-keep, len(runes), len(runes)), part.Positions)
+					prefix = keep + len(join)
+					break
+				}
+			}
+			if isolated {
+				flush()
+			}
+		}
+		flush()
+		result[i] = merged
+	}
+	return result
+}
+
+func tokenPieces(text string, budget int, pattern *chunk.DelimiterPattern) []string {
+	if tokenizeStr(text) <= budget {
+		return []string{text}
+	}
+	spans := pattern.Split(text)
+	if len(spans) == 0 {
+		return tokenizer.SplitByTokenLimit(text, budget)
+	}
+	var pieces []string
+	for _, span := range spans {
+		pieces = append(pieces, tokenizer.SplitByTokenLimit(text[span[0]:span[1]], budget)...)
+	}
+	return pieces
 }
 
 func cloneChunkDoc(in schema.ChunkDoc) schema.ChunkDoc {
@@ -789,7 +799,11 @@ func extendRawJSONArray(a, b json.RawMessage) json.RawMessage {
 	if err := json.Unmarshal(b, &arrB); err != nil {
 		return a
 	}
-	arrA = append(arrA, arrB...)
+	for _, point := range arrB {
+		if len(arrA) == 0 || !bytes.Equal(arrA[len(arrA)-1], point) {
+			arrA = append(arrA, point)
+		}
+	}
 	out, err := json.Marshal(arrA)
 	if err != nil {
 		return a
@@ -805,7 +819,7 @@ func flatten(perItem [][]schema.ChunkDoc) []schema.ChunkDoc {
 	return out
 }
 
-func splitByChildren(chunks []schema.ChunkDoc, pattern *regexp.Regexp) []schema.ChunkDoc {
+func splitByChildren(chunks []schema.ChunkDoc, pattern *chunk.DelimiterPattern) []schema.ChunkDoc {
 	if pattern == nil {
 		return chunks
 	}
@@ -815,47 +829,17 @@ func splitByChildren(chunks []schema.ChunkDoc, pattern *regexp.Regexp) []schema.
 			out = append(out, ck)
 			continue
 		}
-		mom := ck.Text
-		parts := splitKeepingDelim(mom, pattern)
-		for _, p := range parts {
-			if strings.TrimSpace(p) == "" {
-				continue
-			}
-			cp := cloneChunkDoc(ck)
-			cp.Text = p
-			cp.Mom = mom
-			out = append(out, cp)
-		}
+		out = append(out, splitByDelim(ck, pattern, true)...)
 	}
 	return out
 }
 
-// ---------------------------------------------------------------------------
-// shared text-payload helpers (used by TitleChunker et al.)
-// ---------------------------------------------------------------------------
-
-// applyChildrenDelim mirrors token_chunker.py:325-334.
-func applyChildrenDelim(segs []string, pattern *regexp.Regexp) []schema.ChunkDoc {
-	if pattern == nil {
-		out := make([]schema.ChunkDoc, 0, len(segs))
-		for _, s := range segs {
-			out = append(out, schema.ChunkDoc{Text: s, DocType: "text", CKType: "text"})
-		}
-		return out
+func applyChildrenDelim(segs []string, pattern *chunk.DelimiterPattern) []schema.ChunkDoc {
+	out := make([]schema.ChunkDoc, 0, len(segs))
+	for _, s := range segs {
+		out = append(out, schema.ChunkDoc{Text: s, DocType: "text", CKType: "text", TKNums: intPtr(tokenizeStr(s))})
 	}
-	var docs []schema.ChunkDoc
-	for _, seg := range segs {
-		if strings.TrimSpace(seg) == "" {
-			continue
-		}
-		for _, child := range splitKeepingDelim(seg, pattern) {
-			if strings.TrimSpace(child) == "" {
-				continue
-			}
-			docs = append(docs, schema.ChunkDoc{Text: child, Mom: seg})
-		}
-	}
-	return docs
+	return splitByChildren(out, pattern)
 }
 
 // stringFromInputs returns the string value at the first matching key

@@ -18,8 +18,6 @@ package chunker
 
 import (
 	"fmt"
-	"regexp"
-	"sort"
 	"strings"
 
 	"go.uber.org/zap"
@@ -92,60 +90,6 @@ func stringListFromAny(in []any) []string {
 		if s, ok := x.(string); ok && s != "" {
 			out = append(out, s)
 		}
-	}
-	return out
-}
-
-// ---------------------------------------------------------------------------
-// regex / split helpers
-// ---------------------------------------------------------------------------
-
-// Only nonempty backtick-delimited literals override token-size merging.
-// As in Python, delimiters can be stored together or across list entries.
-var customDelimiter = regexp.MustCompile("`([^`]+)`")
-
-func compileDelimPattern(delims []string) *regexp.Regexp {
-	matches := customDelimiter.FindAllStringSubmatch(strings.Join(delims, ""), -1)
-	literals := make([]string, 0, len(matches))
-	for _, match := range matches {
-		literals = append(literals, match[1])
-	}
-	return compileLiteralPattern(literals)
-}
-
-// Child delimiters are already literals and never use the backtick syntax.
-func compileLiteralPattern(delims []string) *regexp.Regexp {
-	seen := make(map[string]bool, len(delims))
-	escaped := make([]string, 0, len(delims))
-	for _, d := range delims {
-		if d != "" && !seen[d] {
-			escaped = append(escaped, regexp.QuoteMeta(d))
-			seen[d] = true
-		}
-	}
-	if len(escaped) == 0 {
-		return nil
-	}
-	sort.SliceStable(escaped, func(i, j int) bool { return len(escaped[i]) > len(escaped[j]) })
-	return regexp.MustCompile(strings.Join(escaped, "|"))
-}
-
-// Keep the delimiter attached to the preceding nonempty segment, as in
-// _split_text_by_pattern. Delimiters alone must not become search results.
-func splitKeepingDelim(text string, pattern *regexp.Regexp) []string {
-	if pattern == nil {
-		return []string{text}
-	}
-	var out []string
-	cursor := 0
-	for _, span := range pattern.FindAllStringIndex(text, -1) {
-		if span[0] > cursor {
-			out = append(out, text[cursor:span[1]])
-		}
-		cursor = span[1]
-	}
-	if cursor < len(text) {
-		out = append(out, text[cursor:])
 	}
 	return out
 }
