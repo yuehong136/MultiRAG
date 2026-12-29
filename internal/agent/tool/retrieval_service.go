@@ -27,6 +27,7 @@ import (
 	"sync"
 
 	"gorm.io/gorm"
+	"multirag/internal/agenticrag"
 )
 
 // RetrievalChunk carries the data needed for both model context and source attribution.
@@ -46,8 +47,9 @@ type RetrievalChunk struct {
 
 // RetrievalRequest is the input to RetrievalService.Search.
 type RetrievalRequest struct {
-	DocScope []string
-	Method   string
+	selectSources agenticrag.Complete
+	DocScope      []string
+	Method        string
 
 	Query                    string
 	DatasetIDs               []string

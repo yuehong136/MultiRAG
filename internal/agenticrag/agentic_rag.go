@@ -8,6 +8,7 @@ import (
 )
 
 type Passage struct {
+	Revision                            int64
 	Tenant, Dataset, Document, ID, Text string
 	Data                                map[string]any
 }

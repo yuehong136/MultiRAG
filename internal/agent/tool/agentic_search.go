@@ -60,7 +60,7 @@ func (t *sourceTool) Info(context.Context) (*schema.ToolInfo, error) {
 		"query":    {Type: schema.String, Desc: "A specific fact to look up in the authorized sources.", Required: true},
 		"keywords": {Type: schema.String, Desc: "Optional names or exact terms, separated by commas."},
 	}
-	if t.method == agenticrag.Tree {
+	if t.structured() {
 		delete(args, "query")
 		args["topic"] = &schema.ParameterInfo{Type: schema.String, Desc: "Topic of the requested documents.", Required: true}
 	}
@@ -94,7 +94,7 @@ func (t *sourceTool) InvokableRun(ctx context.Context, raw string, _ ...einotool
 	var input sourceQuery
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if len(raw) > 16384 || decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF || t.method != agenticrag.Tree && strings.TrimSpace(input.Query) == "" || t.method == agenticrag.Tree && strings.TrimSpace(input.Topic) == "" {
+	if len(raw) > 16384 || decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF || !t.structured() && strings.TrimSpace(input.Query) == "" || t.structured() && strings.TrimSpace(input.Topic) == "" {
 		return "", errors.New("invalid source search arguments")
 	}
 	ids, err := reader.narrow(t.datasets, "kb_ids")
@@ -122,7 +122,7 @@ func (t *sourceTool) InvokableRun(ctx context.Context, raw string, _ ...einotool
 	if err != nil {
 		return "", err
 	}
-	if t.method == agenticrag.Tree {
+	if t.structured() {
 		input.Query = input.Topic
 	}
 	query, keywords := agenticrag.SearchTerms(input.Query, input.Keywords)
@@ -145,7 +145,7 @@ func (t *sourceTool) InvokableRun(ctx context.Context, raw string, _ ...einotool
 		if scope.Documents != nil && len(scope.Documents) == 0 {
 			continue
 		}
-		req := RetrievalRequest{Query: query, TenantID: reader.tenant, DatasetIDs: []string{scope.KB.ID}, DocScope: scope.Documents, Method: method, TopN: t.top - len(chunks), KeywordsSimilarityWeight: &weight}
+		req := RetrievalRequest{selectSources: t.selector(reader), Query: query, TenantID: reader.tenant, DatasetIDs: []string{scope.KB.ID}, DocScope: scope.Documents, Method: method, TopN: t.top - len(chunks), KeywordsSimilarityWeight: &weight}
 		found, err := GetRetrievalService().Search(ctx, reader.db, req)
 		if err != nil {
 			return "", err
