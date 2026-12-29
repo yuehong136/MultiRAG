@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.services import dialog_service
+from api.utils.search_generation import search_generation, search_settings
 from common import settings
 
 
@@ -100,3 +101,25 @@ async def test_search_rejects_empty_or_reasoning_only_answers(monkeypatch: pytes
         with pytest.raises(RuntimeError, match="no visible answer"):
             _ = [item async for item in dialog_service.async_ask(db, "Question", ["selected"], "request-tenant")]
     insert.assert_not_called()
+
+
+@pytest.mark.parametrize(("key", "value"), [("temperature", 0.1), ("top_p", 0.3), ("frequency_penalty", 0.7), ("presence_penalty", 0.4)])
+def test_search_generation_persists_disabled_values(key: str, value: float) -> None:
+    flag = key + "_enabled"
+    previous = {key: 0, "max_tokens": 123, "stop": ["END"], "custom_enabled": True, "parameter": "custom"}
+    saved = search_settings({flag: False}, previous=previous)
+    assert saved[flag] is False and saved[key] == 0 and flag not in previous
+    assert search_settings({key: None})[key] == value
+    config = {"llm_setting": saved}
+    related = search_generation(config)
+    assert related[key] == value and related["max_tokens"] == 123 and len(related) == 6
+    related["stop"].clear()
+    assert saved["stop"] == ["END"]
+    summary = search_generation(config, summary=True)
+    assert summary[key] == value and summary["max_tokens"] == 123 and summary["thinking"] == "disabled" and len(summary) == 6
+    enabled = search_settings({flag: True}, previous=saved)
+    assert search_generation({"llm_setting": enabled})[key] == 0
+    assert saved[flag] is False and saved[key] == 0
+    for invalid in ({flag: None}, {flag: 0}, {key: "0"}, {key: False}, {key: float("inf")}, {key: float("nan")}, {key: 3, flag: False}, {"max_tokens": -1}):
+        with pytest.raises(ValueError, match="Invalid search generation configuration"):
+            search_settings(invalid)

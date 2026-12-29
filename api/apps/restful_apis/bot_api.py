@@ -61,6 +61,7 @@ from api.utils.api_utils import (
 )
 from api.utils.pagination_utils import REST_API_MAX_PAGE_SIZE, validate_pagination
 from api.utils.reference_metadata import ReferenceMetadata, enrich_reference_metadata_async, resolve_reference_metadata_preferences
+from api.utils.search_generation import search_generation
 from common import settings
 from common.constants import LLMType, RetCode, StatusEnum
 from common.metadata_utils import apply_meta_data_filter, convert_conditions, meta_filter
@@ -1032,8 +1033,11 @@ async def related_questions_embedded(
     if not isinstance(search_config, dict):
         return get_json_result(data=False, retcode=RetCode.DATA_ERROR, retmsg="Invalid search configuration.")
     chat_id = search_config.get("chat_id", "")
-    gen_conf = search_config.get("llm_setting", {"temperature": 0.9})
-    if (chat_id != "" and parse_model_id(chat_id) is None) or not isinstance(gen_conf, dict):
+    try:
+        gen_conf = search_generation(search_config)
+    except ValueError:
+        return get_json_result(data=False, retcode=RetCode.DATA_ERROR, retmsg="Invalid search model or generation settings.")
+    if chat_id != "" and parse_model_id(chat_id) is None:
         return get_json_result(data=False, retcode=RetCode.DATA_ERROR, retmsg="Invalid search model or generation settings.")
 
     def build_bundle(s: Session) -> LLMBundle:

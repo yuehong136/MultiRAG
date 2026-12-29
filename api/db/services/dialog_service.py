@@ -32,6 +32,7 @@ from api.db.services.tenant_llm_service import start_langfuse_observation
 from api.identity.run_context import RunContext
 from api.utils.dataset_search import normalize_search_mode, saved_search_mode, validate_search_config
 from api.utils.reference_metadata import enrich_reference_metadata, enrich_reference_metadata_async, reference_dataset_id, resolve_reference_metadata_preferences
+from api.utils.search_generation import search_generation
 from common import settings
 from common.constants import LLMType, ParserType, StatusEnum
 from common.metadata_utils import apply_meta_data_filter
@@ -2496,6 +2497,7 @@ def _require_search_answer(text: str) -> None:
 def ask(db: Session, question: str, kb_ids: list[str], tenant_id: str, chat_llm_name: str | None = None, search_config: dict[str, Any] | None = None) -> Generator[dict[str, Any], None, None]:
     if search_config is None:
         search_config = {}
+    gen_conf = search_generation(search_config, summary=True)
     metadata_preferences = resolve_reference_metadata_preferences(None, search_config)
     doc_ids = search_config.get("doc_ids")
     rerank_mdl = None
@@ -2585,7 +2587,7 @@ def ask(db: Session, question: str, kb_ids: list[str], tenant_id: str, chat_llm_
         return {"answer": answer, "reference": refs}
 
     answer = ""
-    for ans in chat_mdl.chat_streamly(sys_prompt, msg, {"temperature": 0.1, "thinking": "disabled"}):
+    for ans in chat_mdl.chat_streamly(sys_prompt, msg, gen_conf):
         answer = ans
         yield {"answer": answer, "reference": {}}
     _require_search_answer(answer)
@@ -2599,6 +2601,7 @@ async def async_ask(
     if search_config is None:
         search_config = {}
     search_config = validate_search_config(search_config)
+    gen_conf = search_generation(search_config, summary=True)
     metadata_preferences = resolve_reference_metadata_preferences(None, search_config)
     doc_ids = search_config.get("doc_ids")
     rerank_mdl = None
@@ -2707,15 +2710,6 @@ async def async_ask(
         refs["chunks"] = chunks_format(refs)
         return {"answer": answer, "reference": refs}
 
-    llm_setting = search_config.get("llm_setting")
-    if llm_setting is not None and not isinstance(llm_setting, dict):
-        raise ValueError("Invalid search generation configuration.")
-    gen_conf = {key: value for key, value in (llm_setting or {}).items() if key in {"temperature", "top_p", "presence_penalty", "frequency_penalty", "max_tokens"} and value is not None}
-    # Keep the output budget for the visible summary. Providers may still
-    # emit reasoning, so keep parsing the stream boundaries below.
-    if not gen_conf:
-        gen_conf["temperature"] = 0.1
-    gen_conf["thinking"] = "disabled"
     stream_iter = chat_mdl.async_chat_streamly_delta(sys_prompt, msg, gen_conf)
     last_state = None
     async for kind, value, state in _stream_with_think_delta(stream_iter):

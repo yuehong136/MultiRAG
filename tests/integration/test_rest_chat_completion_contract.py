@@ -11,7 +11,7 @@ import requests
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from api.db.db_models import APIToken
+from api.db.db_models import APIToken, Search
 from common.constants import RetCode
 from common.token_utils import num_tokens_from_string
 from tests.support.rest_chat_contract import RestChatContract, sse_frames
@@ -208,6 +208,8 @@ def test_related_questions_uses_real_beta_auth_and_controlled_model(rest_chat_co
     assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
     assert response.json()["data"] == ["related one", "related two"]
     assert len(ctx.provider["calls"]) == 1 and ctx.snapshot() == before
+    defaults = {"temperature": 0.1, "top_p": 0.3, "frequency_penalty": 0.7, "presence_penalty": 0.4}
+    assert defaults.items() <= ctx.provider["calls"][-1]["gen_conf"].items()
     response = ctx.request("POST", "/searchbots/related_questions", credential="beta", json={"industry": "search"})
     assert response.status_code == 200 and response.json()["retcode"] == RetCode.DATA_ERROR and len(ctx.provider["calls"]) == 1
     ctx.runtime["invalid_beta"] = "invalid-fixture-beta"
@@ -215,6 +217,42 @@ def test_related_questions_uses_real_beta_auth_and_controlled_model(rest_chat_co
         response = ctx.request("POST", "/searchbots/related_questions", credential=credential, json={"question": "contract"})
         assert response.status_code == 200 and response.json() == {"code": RetCode.DATA_ERROR, "message": "Authorization is not valid!"} and len(ctx.provider["calls"]) == 1
         assert ctx.snapshot() == before
+
+    ids = [uuid4().hex, uuid4().hex]
+    ctx.runtime["journal"].event("reserve-recommendation-searches", ids=ids)
+    try:
+        for index, (credential, path, code) in enumerate((("jwt", "/chat/recommendation", "code"), ("beta", "/searchbots/related_questions", "retcode"))):
+            owner = ctx.runtime["owners"][index]
+            search_id = ids[index]
+            config = {
+                "chat_id": ctx.model_ids[owner]["chat"],
+                "llm_setting": {"temperature": 0, "top_p": 0, "top_p_enabled": False, "frequency_penalty": -1.2, "presence_penalty": 0, "parameter": "manual"},
+            }
+            with Session(ctx.runtime["engine"]) as db:
+                db.add(Search(id=search_id, name=search_id, tenant_id=owner, created_by=owner, search_config=config))
+                db.commit()
+            calls = len(ctx.provider["calls"])
+            result = ctx.request("POST", path, credential=credential, json={"question": "contract", "search_id": search_id}).json()
+            assert result[code] == 0 and result["data"] == ["related one", "related two"], result
+            assert len(ctx.provider["calls"]) == calls + 1
+            sent = ctx.provider["calls"][-1]["gen_conf"]
+            assert {"temperature": 0, "top_p": 0.3, "frequency_penalty": -1.2, "presence_penalty": 0}.items() <= sent.items()
+            assert "parameter" not in sent and not any(key.endswith("_enabled") for key in sent)
+            with Session(ctx.runtime["engine"]) as db:
+                assert db.get(Search, search_id).search_config == config
+                db.execute(sa.update(Search).where(Search.id == search_id).values(search_config={"llm_setting": {"top_p_enabled": 0}}))
+                db.commit()
+            invalid = ctx.request("POST", path, credential=credential, json={"question": "contract", "search_id": search_id}).json()
+            assert invalid[code] == RetCode.DATA_ERROR and len(ctx.provider["calls"]) == calls + 1
+            denied = ctx.request("POST", path, credential=credential, json={"question": "contract", "search_id": ids[1 - index]}).json()
+            assert denied["code"] == RetCode.AUTHENTICATION_ERROR and len(ctx.provider["calls"]) == calls + 1
+            assert ctx.snapshot() == before
+    finally:
+        with Session(ctx.runtime["engine"]) as db:
+            db.execute(sa.delete(Search).where(Search.id.in_(ids)))
+            db.commit()
+        with Session(ctx.runtime["engine"]) as db:
+            assert not db.scalars(sa.select(Search.id).where(Search.id.in_(ids))).all()
 
 
 @pytest.mark.parametrize("stream", [False, True])
