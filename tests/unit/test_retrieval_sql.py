@@ -34,7 +34,15 @@ def test_scope_combines_model_expression_and_preserves_literal() -> None:
     assert "WHERE ((value = 'MiX' OR kb_id = 'other') AND kb_id = 'mine') AND doc_id IN ('one', 'two')" in query
     assert (
         source_select(query, "chunks", "docnm_kwd", True)
-        == "SELECT DISTINCT doc_id, docnm_kwd, kb_id FROM chunks WHERE ((value = 'MiX' OR kb_id = 'other') AND kb_id = 'mine') AND doc_id IN ('one', 'two') LIMIT 128"
+        == "SELECT DISTINCT doc_id, docnm_kwd, kb_id FROM chunks WHERE ((value = 'MiX' OR kb_id = 'other') AND kb_id = 'mine') AND doc_id IN ('one', 'two') LIMIT 20"
     )
     with pytest.raises(ValueError, match="Empty document"):
         scoped_select("SELECT id FROM chunks", "chunks", ["mine"], [])
+
+
+def test_milvus_source_lookup_preserves_json_and_authorized_sets() -> None:
+    sql = scoped_select("""SELECT SUM(chunk_data['n']) FROM chunks WHERE value > 0 OR value < 0""", "chunks", ["k1", "k2"], ["d1", "d2"], milvus=True)
+    assert "chunk_data['n']" in sql
+    cited = source_select(sql, "chunks", "docnm_kwd", True, milvus=True)
+    assert "AND (kb_id = 'k1' OR kb_id = 'k2')" in cited and "AND (doc_id = 'd1' OR doc_id = 'd2')" in cited
+    assert "DISTINCT" not in cited

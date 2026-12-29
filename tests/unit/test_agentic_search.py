@@ -317,7 +317,10 @@ async def test_navigation_resolves_only_selected_original_sources(monkeypatch: p
 async def test_structured_lookup_uses_only_server_sql_results_and_rechecks_doc_scope() -> None:
     queries: list[str] = []
 
-    async def query(question: str) -> Row:
+    scopes: list[list[str] | None] = []
+
+    async def query(question: str, *, doc_ids: list[str] | None) -> Row:
+        scopes.append(doc_ids)
         queries.append(question)
         return {"answer": "Not source text", "reference": {"chunks": [{"kb_id": "dataset", "doc_id": "doc"}, {"kb_id": "foreign", "doc_id": "other"}]}}
 
@@ -330,6 +333,17 @@ async def test_structured_lookup_uses_only_server_sql_results_and_rechecks_doc_s
     session = ResearchToolSession(tools)
     result = await session.tool_call_async("structured_query", {"query": "What was the total?"})
     assert "from source" in result and "Not source text" not in result and len(queries) == 1
+    assert scopes == [None]
+    selected = ["doc", "doc"]
+    bounded = RAGTools(Model(), {}, partial(retrieve, kb_ids=["dataset"], kb_names=["name"], tenant_id=["owner"], doc_ids=selected), sql=query)
+    selected.append("foreign")
+    bounded.mode = get_mode(4)
+    assert "from source" in await ResearchToolSession(bounded).tool_call_async("structured_query", {"query": "What was the total?"})
+    assert scopes == [None, ["doc"]]
+    for denied in ([], ["-999"]):
+        empty = RAGTools(Model(), {}, partial(retrieve, kb_ids=["dataset"], kb_names=["name"], tenant_id=["owner"], doc_ids=denied), sql=query)
+        empty.mode = get_mode(4)
+        assert "structured_query" not in ResearchToolSession(empty).names
     restricted = RAGTools(Model(), {}, partial(retrieve, doc_ids=["doc"]), sql=query)
     restricted.mode = get_mode(4)
     assert "structured_query" not in ResearchToolSession(restricted).names

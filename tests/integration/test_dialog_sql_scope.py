@@ -40,7 +40,7 @@ def sql_scope(pg_scratch_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch) -> 
             return {"columns": [{"name": name} for name in result.keys()], "rows": [list(row) for row in result.fetchmany(fetch_size)]}
 
     retriever = object.__new__(Dealer)
-    retriever.dataStore = SimpleNamespace(sql=execute)
+    retriever.dataStore = SimpleNamespace(sql=execute, db_type=lambda: dialog_service.settings.DOC_ENGINE)
     monkeypatch.setitem(resources._state, "retriever", retriever)
     monkeypatch.setattr(dialog_service, "index_name", lambda *a: table)
     try:
@@ -102,4 +102,22 @@ async def test_multiple_uuid_representations_exclude_foreign_scope(sql_scope: Si
     assert answer is not None
     assert {chunk["kb_id"] for chunk in answer["reference"]["chunks"]} == set(env.kb_ids[:2])
     assert {chunk["doc_id"] for chunk in answer["reference"]["chunks"]} == {"doc-0", "doc-1"}
+    assert read_rows(env) == before
+
+
+@pytest.mark.parametrize("aggregate", [False, True])
+async def test_document_grant_applies_to_repair_and_aggregate_sources(sql_scope: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, aggregate: bool) -> None:
+    env = sql_scope
+    doc_id = uuid4().hex
+    with env.engine.begin() as connection:
+        connection.execute(sa.text(f"INSERT INTO {env.table} VALUES (:doc, 'granted', 'granted', :kb, 20)"), {"doc": doc_id, "kb": env.kb_ids[0]})
+    before = read_rows(env)
+    monkeypatch.setattr(dialog_service.settings, "DOC_ENGINE", "elasticsearch")
+    where = f"FROM {env.table} WHERE value > 0 OR doc_id='doc-0'"
+    model = SimpleNamespace(async_chat=AsyncMock(side_effect=[f"SELECT COUNT(*) AS total {where}"] if aggregate else [f"SELECT value {where}", f"SELECT doc_id,docnm_kwd,kb_id,value {where}"]))
+    answer = await dialog_service.use_sql("how many rows" if aggregate else "show values", {"value": "Value"}, "tenant", ["a", "b"], model, kb_ids=env.kb_ids[:2], doc_ids=doc_id)
+    assert answer is not None
+    assert answer["reference"]["chunks"] == [{"doc_id": doc_id, "docnm_kwd": "granted", "kb_id": env.kb_ids[0]}]
+    assert len(env.statements) == 2
+    assert all(f"doc_id = '{doc_id}'" in sql and "kb_id IN" in sql for sql in env.statements)
     assert read_rows(env) == before

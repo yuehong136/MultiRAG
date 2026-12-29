@@ -8,7 +8,7 @@ from sqlglot.errors import SqlglotError
 # This grammar covers the table prompts, not general SQL. In particular a
 # function in FROM, a nested SELECT, or a write must never reach a driver.
 _ALLOWED_NODES = frozenset(
-    """select from table tablealias column identifier literal boolean null star alias distinct
+    """select from table tablealias bracket column identifier literal boolean null star alias distinct
     where and or not paren eq neq gt gte lt lte between in is like ilike
     group having order ordered limit offset neg add sub mul div mod
     case if cast trycast datatype datatypeparam count sum avg min max round abs ceil floor length
@@ -48,7 +48,7 @@ def table_select(statement: str, table: str) -> exp.Select:
     return query
 
 
-def scoped_select(statement: str, table: str, kb_ids: Sequence[str], doc_ids: Sequence[str] | None) -> str:
+def scoped_select(statement: str, table: str, kb_ids: Sequence[str], doc_ids: Sequence[str] | None, *, milvus: bool = False) -> str:
     """AND trusted predicates outside any existing model-generated expression."""
     query = table_select(statement, table)
     for key, ids in (("kb_id", kb_ids), ("doc_id", doc_ids)):
@@ -60,17 +60,23 @@ def scoped_select(statement: str, table: str, kb_ids: Sequence[str], doc_ids: Se
             continue
         column = exp.column(key)
         values = [exp.Literal.string(value) for value in dict.fromkeys(ids)]
-        query.where(column.eq(values[0]) if len(values) == 1 else column.isin(*values), copy=False)
+        if milvus and len(values) > 1:
+            # Milvus IN uses array brackets, not the tuple emitted by SQL parsers.
+            query.where(exp.or_(*(column.eq(value) for value in values)), copy=False)
+        else:
+            query.where(column.eq(values[0]) if len(values) == 1 else column.isin(*values), copy=False)
     return query.sql(comments=False)
 
 
-def source_select(statement: str, table: str, name_column: str, multi_kb: bool) -> str:
+def source_select(statement: str, table: str, name_column: str, multi_kb: bool, *, milvus: bool = False) -> str:
     """Project authorized sources from an aggregate without reparsing WHERE by regex."""
     query = table_select(statement, table)
     fields = ["doc_id", name_column]
     if multi_kb:
         fields.append("kb_id")
-    sources = exp.select(*fields).distinct().from_(query.args["from_"].this.copy())
+    sources = exp.select(*fields).from_(query.args["from_"].this.copy())
+    if not milvus:
+        sources = sources.distinct()
     if query.args.get("where"):
         sources.set("where", query.args["where"].copy())
-    return sources.limit(128).sql(comments=False)
+    return sources.limit(20).sql(comments=False)
