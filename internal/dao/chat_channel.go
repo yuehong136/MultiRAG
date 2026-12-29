@@ -150,7 +150,7 @@ func (dao *ChatChannelDAO) UpdateByID(ctx context.Context, db *gorm.DB, id strin
 				return err
 			}
 			if !controlled {
-				values["generation"] = gorm.Expr("generation + 1")
+				values["generation"] = gorm.Expr("CASE WHEN channel IN ? THEN generation + 1 ELSE generation END", core.StandaloneProviders())
 			}
 		}
 		return scope.Updates(values).Error

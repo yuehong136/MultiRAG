@@ -260,7 +260,7 @@ func (r *Runtime) runLocked(ctx context.Context, db *gorm.DB, entry, dir, creden
 		}
 		wanted := rows[:0]
 		for _, a := range rows {
-			if (a.Provider == "whatsapp") == (configured == nil) {
+			if configured == nil && a.Provider == "whatsapp" || configured != nil && configured[a.ChannelID].matches(a) {
 				wanted = append(wanted, a)
 			}
 		}

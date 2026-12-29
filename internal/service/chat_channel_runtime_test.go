@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"multirag/internal/channels"
 	"multirag/internal/channels/core"
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -219,6 +220,9 @@ func standaloneChannel(t *testing.T, reader *sql.DB) {
 			if _, code, _ := service.ChannelStatus(ctx, owner, bot.ID, scope.Generation); code != common.CodeDataError {
 				t.Fatal("bot paired")
 			}
+			if tc.provider == "wecom" {
+				checkStandaloneBotLock(t, db, scope)
+			}
 			m := core.Message{ID: "event", Kind: "message", Seq: 1, ChatID: tc.chat, SenderID: tc.sender, ChatType: "dm", Text: "question"}
 			before := calls.Load()
 			if reply, err := session.answerChannel(ctx, scope, m, answer); reply != "reply" || err != nil {
@@ -253,5 +257,51 @@ func standaloneChannel(t *testing.T, reader *sql.DB) {
 	exec("CREATE TABLE " + schema + ".t_ai_channel_bindings(id text)")
 	if _, err := dao.ChannelAccounts(ctx, db, ""); err == nil {
 		t.Fatal("partial control schema ignored")
+	}
+}
+
+// Use an ephemeral callback listener to exercise the actual startup and
+// PostgreSQL fencing paths without a network call to a provider.
+func checkStandaloneBotLock(t *testing.T, db *gorm.DB, scope core.Account) {
+	t.Helper()
+	cfg := map[string]any{"tenant_id": scope.TenantID, "dialog_id": scope.DialogID, "channel_id": scope.ChannelID,
+		"provider": scope.Provider, "generation": scope.Generation, "credential": map[string]any{
+			"connection_type": "webhook", "corp_id": "corp", "token": "local", "agent_id": 8, "secret": "example", "aes_key": strings.Repeat("A", 43), "webhook_port": 0,
+		}}
+	raw, err := json.Marshal([]any{false, cfg})
+	path := t.TempDir() + "/credentials.json"
+	if err != nil || os.WriteFile(path, raw, 0600) != nil {
+		t.Fatal("write credentials")
+	}
+	runtime, stop := channels.Start(t.Context(), db, "", "", path,
+		func(_ context.Context, _ core.Account, _ core.Message) (string, error) {
+			return "", errors.New("unexpected callback")
+		})
+	defer stop()
+	until := time.Now().Add(5 * time.Second)
+	for runtime.Snapshot(scope).Status != "connected" {
+		if time.Now().After(until) {
+			t.Fatal("callback startup", runtime.Snapshot(scope).Status)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	wrong := scope
+	wrong.Generation++
+	if runtime.Snapshot(wrong).Status != "waiting" {
+		t.Fatal("server published into another binding")
+	}
+	canClaim := func() bool {
+		var claimed bool
+		if err := db.Raw("SELECT pg_try_advisory_xact_lock(hashtext('multirag:standalone:bots'),hashtext(current_schema()))").Scan(&claimed).Error; err != nil {
+			t.Fatal(err)
+		}
+		return claimed
+	}
+	if canClaim() {
+		t.Fatal("two leaders could claim standalone transports")
+	}
+	stop()
+	if !canClaim() || runtime.Snapshot(scope).Status != "waiting" {
+		t.Fatal("runtime did not release state or lock")
 	}
 }
