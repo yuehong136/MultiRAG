@@ -1,5 +1,4 @@
 import logging
-import threading
 from enum import Enum
 from typing import Any
 from urllib.parse import urlparse
@@ -22,22 +21,34 @@ class BaseConfig(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
-    def to_dict(self) -> dict[str, Any]:
-        """转换为字典"""
-        return {"id": self.id, "name": self.name, "host": self.host, "port": self.port, "service_type": self.service_type}
+    def public_config(self) -> dict[str, Any]:
+        """Only operator-facing settings may leave the process."""
+        row: dict[str, Any] = {
+            "id": self.id,
+            "name": self.name,
+            "host": self.host if is_service_host(self.host) else "-",
+            "port": self.port if 0 < self.port <= 65535 else 0,
+            "service_type": self.service_type,
+        }
+        extra = {key: getattr(self, key) for key in ("meta_type", "retrieval_type", "mq_type", "message_queue_type", "store_type") if hasattr(self, key)}
+        if isinstance(self, RedisConfig):
+            extra["database"] = self.database
+        if extra:
+            row["extra"] = extra
+        return row
 
 
 class ServiceConfigs:
-    configs = list[BaseConfig]
+    configs: list[BaseConfig] | None = None
 
-    """服务配置管理器"""
+    def snapshot(self) -> tuple[BaseConfig, ...]:
+        current = self.configs
+        if current is None:
+            raise RuntimeError("Service configuration unavailable")
+        return tuple(current)
 
-    def __init__(self):
-        self.configs: list[BaseModel] = []
-        self.lock = threading.Lock()
 
-
-SERVICE_CONFIGS = ServiceConfigs
+SERVICE_CONFIGS = ServiceConfigs()
 
 
 class ServiceType(Enum):
@@ -67,56 +78,22 @@ class MetaConfig(BaseConfig):
 
     meta_type: str
 
-    def to_dict(self) -> dict[str, Any]:
-        result = super().to_dict()
-        if "extra" not in result:
-            result["extra"] = {}
-        extra_dict = result["extra"].copy()
-        extra_dict["meta_type"] = self.meta_type
-        result["extra"] = extra_dict
-        return result
-
 
 class MySQLConfig(MetaConfig):
     """MySQL 配置"""
 
-    username: str
-    password: str
-
-    def to_dict(self) -> dict[str, Any]:
-        result = super().to_dict()
-        if "extra" not in result:
-            result["extra"] = {}
-        extra_dict = result["extra"].copy()
-        extra_dict["username"] = self.username
-        extra_dict["password"] = self.password
-        result["extra"] = extra_dict
-        return result
+    username: str = Field(exclude=True, repr=False)
+    password: str = Field(exclude=True, repr=False)
 
 
 class PostgreSQLConfig(MetaConfig):
     """PostgreSQL 配置"""
 
-    username: str
-    password: str
-    dbname: str
+    username: str = Field(exclude=True, repr=False)
+    password: str = Field(exclude=True, repr=False)
+    dbname: str = Field(exclude=True, repr=False)
     max_connections: int | None = None
     stale_timeout: int | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        result = super().to_dict()
-        if "extra" not in result:
-            result["extra"] = {}
-        extra_dict = result["extra"].copy()
-        extra_dict["username"] = self.username
-        extra_dict["password"] = self.password
-        extra_dict["dbname"] = self.dbname
-        if self.max_connections:
-            extra_dict["max_connections"] = self.max_connections
-        if self.stale_timeout:
-            extra_dict["stale_timeout"] = self.stale_timeout
-        result["extra"] = extra_dict
-        return result
 
 
 class RetrievalConfig(BaseConfig):
@@ -124,100 +101,38 @@ class RetrievalConfig(BaseConfig):
 
     retrieval_type: str
 
-    def to_dict(self) -> dict[str, Any]:
-        result = super().to_dict()
-        if "extra" not in result:
-            result["extra"] = {}
-        extra_dict = result["extra"].copy()
-        extra_dict["retrieval_type"] = self.retrieval_type
-        result["extra"] = extra_dict
-        return result
-
 
 class MilvusConfig(RetrievalConfig):
     """Milvus 配置"""
 
-    username: str | None = None
-    password: str | None = None
-    db_name: str | None = None
-    token: str | None = None
+    username: str | None = Field(default=None, exclude=True, repr=False)
+    password: str | None = Field(default=None, exclude=True, repr=False)
+    db_name: str | None = Field(default=None, exclude=True, repr=False)
+    token: str | None = Field(default=None, exclude=True, repr=False)
     timeout: int | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        result = super().to_dict()
-        if "extra" not in result:
-            result["extra"] = {}
-        extra_dict = result["extra"].copy()
-        if self.username:
-            extra_dict["username"] = self.username
-        if self.password:
-            extra_dict["password"] = self.password
-        if self.db_name:
-            extra_dict["db_name"] = self.db_name
-        if self.token:
-            extra_dict["token"] = self.token
-        if self.timeout:
-            extra_dict["timeout"] = self.timeout
-        result["extra"] = extra_dict
-        return result
 
 
 class InfinityConfig(RetrievalConfig):
     """Infinity 配置"""
 
-    db_name: str
-
-    def to_dict(self) -> dict[str, Any]:
-        result = super().to_dict()
-        if "extra" not in result:
-            result["extra"] = {}
-        extra_dict = result["extra"].copy()
-        extra_dict["db_name"] = self.db_name
-        result["extra"] = extra_dict
-        return result
+    db_name: str = Field(exclude=True, repr=False)
 
 
 class VastBaseConfig(RetrievalConfig):
     """VastBase 配置"""
 
-    database: str
-    user: str
-    password: str | None = None
-    db_schema: str | None = None
+    database: str = Field(exclude=True, repr=False)
+    user: str = Field(exclude=True, repr=False)
+    password: str | None = Field(default=None, exclude=True, repr=False)
+    db_schema: str | None = Field(default=None, exclude=True, repr=False)
     max_connections: int | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        result = super().to_dict()
-        if "extra" not in result:
-            result["extra"] = {}
-        extra_dict = result["extra"].copy()
-        extra_dict["database"] = self.database
-        extra_dict["user"] = self.user
-        if self.password:
-            extra_dict["password"] = self.password
-        if self.db_schema:
-            extra_dict["schema"] = self.db_schema
-        if self.max_connections:
-            extra_dict["max_connections"] = self.max_connections
-        result["extra"] = extra_dict
-        return result
 
 
 class ElasticsearchConfig(RetrievalConfig):
     """Elasticsearch 配置"""
 
-    username: str
-    password: str
-
-    def to_dict(self) -> dict[str, Any]:
-        result = super().to_dict()
-        if "extra" not in result:
-            result["extra"] = {}
-        extra_dict = result["extra"].copy()
-        extra_dict["username"] = self.username
-        extra_dict["password"] = self.password
-        result["extra"] = extra_dict
-        return result
+    username: str = Field(exclude=True, repr=False)
+    password: str = Field(exclude=True, repr=False)
 
 
 class MessageQueueConfig(BaseConfig):
@@ -225,61 +140,23 @@ class MessageQueueConfig(BaseConfig):
 
     mq_type: str
 
-    def to_dict(self) -> dict[str, Any]:
-        result = super().to_dict()
-        if "extra" not in result:
-            result["extra"] = {}
-        extra_dict = result["extra"].copy()
-        extra_dict["mq_type"] = self.mq_type
-        result["extra"] = extra_dict
-        return result
-
 
 class RedisConfig(BaseConfig):
     """Redis 配置"""
 
     database: int
-    password: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        result = super().to_dict()
-        if "extra" not in result:
-            result["extra"] = {}
-        extra_dict = result["extra"].copy()
-        extra_dict["database"] = self.database
-        if self.password:
-            extra_dict["password"] = self.password
-        result["extra"] = extra_dict
-        return result
+    password: str | None = Field(default=None, exclude=True, repr=False)
 
 
 class RabbitMQConfig(MessageQueueConfig):
     """RabbitMQ 配置"""
 
-    def to_dict(self) -> dict[str, Any]:
-        result = super().to_dict()
-        if "extra" not in result:
-            result["extra"] = {}
-        return result
-
 
 class MultiRAGServerConfig(BaseConfig):
     """MultiRAG 服务器配置"""
 
-    secret_key: str | None = None
+    secret_key: str | None = Field(default=None, exclude=True, repr=False)
     admin_require_superuser: bool | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        result = super().to_dict()
-        if "extra" not in result:
-            result["extra"] = {}
-        extra_dict = result["extra"].copy()
-        if self.secret_key:
-            extra_dict["secret_key"] = self.secret_key
-        if self.admin_require_superuser is not None:
-            extra_dict["admin_require_superuser"] = self.admin_require_superuser
-        result["extra"] = extra_dict
-        return result
 
 
 class TaskExecutorConfig(BaseConfig):
@@ -287,50 +164,20 @@ class TaskExecutorConfig(BaseConfig):
 
     message_queue_type: str
 
-    def to_dict(self) -> dict[str, Any]:
-        result = super().to_dict()
-        if "extra" not in result:
-            result["extra"] = {}
-        result["extra"]["message_queue_type"] = self.message_queue_type
-        return result
-
 
 class FileStoreConfig(BaseConfig):
     """文件存储配置"""
 
     store_type: str
 
-    def to_dict(self) -> dict[str, Any]:
-        result = super().to_dict()
-        if "extra" not in result:
-            result["extra"] = {}
-        extra_dict = result["extra"].copy()
-        extra_dict["store_type"] = self.store_type
-        result["extra"] = extra_dict
-        return result
-
 
 class MinioConfig(FileStoreConfig):
     """Minio 配置"""
 
-    user: str
-    password: str
+    user: str = Field(exclude=True, repr=False)
+    password: str = Field(exclude=True, repr=False)
     region: str | None = None
-    workflow_bucket: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        result = super().to_dict()
-        if "extra" not in result:
-            result["extra"] = {}
-        extra_dict = result["extra"].copy()
-        extra_dict["user"] = self.user
-        extra_dict["password"] = self.password
-        if self.region:
-            extra_dict["region"] = self.region
-        if self.workflow_bucket:
-            extra_dict["workflow_bucket"] = self.workflow_bucket
-        result["extra"] = extra_dict
-        return result
+    workflow_bucket: str | None = Field(default=None, exclude=True, repr=False)
 
 
 def _s3_service_address(endpoint: Any) -> tuple[str, int]:
@@ -614,7 +461,6 @@ def load_configurations(config_path: str) -> list[BaseConfig]:
 
             case "admin":
                 # 管理后台配置（不加入服务列表，单独处理）
-                logging.info(f"Admin service config: {v}")
                 pass
 
             case "task_executor":

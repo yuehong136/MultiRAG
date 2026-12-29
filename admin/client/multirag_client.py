@@ -8,6 +8,7 @@ from typing import Any
 
 from http_client import HttpClient, response_object
 from lark import Tree
+from parser import service_name
 from requests import RequestException, Response
 from user import encrypt_password
 
@@ -85,10 +86,10 @@ def show_help():
     help_text = """
 Commands:
 LIST SERVICES
-SHOW SERVICE <service>
-STARTUP SERVICE <service>
-SHUTDOWN SERVICE <service>
-RESTART SERVICE <service>
+SHOW SERVICE 'name'
+START SERVICE 'name'
+SHUTDOWN SERVICE 'name'
+RESTART SERVICE 'name'
 LIST USERS
 LIST USER 'name' LOGS [days] (enterprise)
 STATS USER 'name' [FROM 'date'] [TO 'date'] [HOUR|DAY|MONTH] (enterprise)
@@ -181,37 +182,6 @@ class MultiRAGClient:
         self.http_client = http_client
         self.server_type = server_type
 
-    def _format_service_detail_table(self, data):
-        # If data is a list, return directly
-        if isinstance(data, list):
-            return data
-        # If data is not a dict, return directly
-        if not isinstance(data, dict):
-            return data
-
-        # Check if all values are lists (task_executor heartbeats format)
-        if not all(isinstance(v, list) for v in data.values()):
-            # Not heartbeats format, return original data
-            return data
-
-        # Handle task_executor heartbeats map
-        # heartbeats format: {'name': [{'done': 2, 'now': timestamp1}, ...]}
-        task_executor_list = []
-        for k, v in data.items():
-            heartbeats = v
-            if heartbeats and isinstance(heartbeats[0], dict) and "now" in heartbeats[0]:
-                # display latest status
-                heartbeats = sorted(heartbeats, key=lambda x: x["now"], reverse=True)
-            task_executor_list.append(
-                {
-                    "task_executor_name": k,
-                    **heartbeats[0],
-                }
-                if heartbeats
-                else {"task_executor_name": k}
-            )
-        return task_executor_list
-
     def _print_table_simple(self, data):
         if not data:
             print("No data to print")
@@ -263,99 +233,52 @@ class MultiRAGClient:
 
         print(separator)
 
-    def list_services(self, command: dict):
-        if self.server_type != "admin":
-            print("This command is only allowed in ADMIN mode")
-            return
-        print("Listing all services")
-        response = self.http_client.request("GET", "admin/services", use_api_base=True, auth_kind="admin")
-        res_json = _command_result(response)
-        if response.status_code == 200:
-            if res_json.get("code") == 0:
-                data = res_json.get("data")
-                if data is not None:
-                    self._print_table_simple(data)
-                else:
-                    print("No service data available")
-            else:
-                print(f"Failed to get services: {res_json.get('message')}")
-        else:
-            print(f"Fail to get all services, {_failure_details(res_json)}")
+    @staticmethod
+    def _status_row(row: Any) -> dict[str, Any]:
+        fields = ("type", "name", "host", "port", "status", "elapsed", "message")
+        if (
+            not isinstance(row, dict)
+            or set(row) != set(fields)
+            or type(row["port"]) is not int
+            or any(not isinstance(row[key], str) for key in fields if key != "port")
+            or not row["elapsed"].isdecimal()
+        ):
+            raise RuntimeError("Invalid service status")
+        return {key: row[key] for key in fields}
 
-    def show_service(self, command: dict):
-        if self.server_type != "admin":
-            print("This command is only allowed in ADMIN mode")
-            return
-        service_id: int = command["number"]
-        print(f"Showing service details for ID: {service_id}")
-        response = self.http_client.request("GET", f"admin/services/{service_id}", use_api_base=True, auth_kind="admin")
-        res_json = _command_result(response)
-        if _acknowledged(res_json):
-            res_data = res_json.get("data")
-            if not isinstance(res_data, dict) or not res_data:
-                print("Failed to get service details: no data returned")
-                return
+    def _services(self, method: str, name: str = "") -> Any:
+        if self.server_type != "admin" or not self.http_client.login_token:
+            raise RuntimeError("This command requires an admin login")
+        if method == "POST":
+            raise RuntimeError("Starting a service is not supported")
+        path = "admin/services" + (f"/{name}" if name else "")
+        response = self.http_client.request(method, path, use_api_base=True, auth_kind="admin")
+        if response.status_code != 200:
+            raise RuntimeError(f"Service request failed (HTTP {response.status_code})")
+        result = _command_result(response)
+        if result.get("code") != 0:
+            raise RuntimeError("Service request failed")
+        return result.get("data")
 
-            service_name = res_data.get("service_name") or res_data.get("name", "Unknown")
-            status = res_data.get("status", "unknown")
+    def list_services(self, command: dict[str, Any]) -> None:
+        rows = self._services("GET")
+        if not isinstance(rows, list):
+            raise RuntimeError("Invalid service list")
+        self._print_table_simple([self._status_row(row) for row in rows])
 
-            if status == "alive":
-                print(f"Service {service_name} is alive")
-                # Print extra info
-                if "extra" in res_data:
-                    extra_info = res_data["extra"]
-                    if "message" in extra_info:
-                        if isinstance(extra_info["message"], str):
-                            print(extra_info["message"])
-                        else:
-                            data = self._format_service_detail_table(extra_info["message"])
-                            self._print_table_simple(data)
-            else:
-                print(f"Service {service_name} is {status}")
-                if "extra" in res_data and "message" in res_data["extra"]:
-                    print(f"Message: {res_data['extra']['message']}")
-        else:
-            print(f"Fail to show service, {_failure_details(res_json)}")
+    def show_service(self, command: dict[str, Any]) -> None:
+        name = service_name(command.get("service_name"))
+        row = self._status_row(self._services("GET", name))
+        if row["name"] != name:
+            raise RuntimeError("Unexpected service name")
+        print(f"Service {name} is {row['status']}")
+        self._print_table_simple([row])
 
-    def restart_service(self, command: dict):
-        if self.server_type != "admin":
-            print("This command is only allowed in ADMIN mode")
-            return
-        service_id: int = command["number"]
-        print(f"Restarting service {service_id}...")
-        response = self.http_client.request("PUT", f"admin/services/{service_id}", use_api_base=True, auth_kind="admin")
-        if response.status_code == 200:
-            res_json = _command_result(response)
-            if res_json.get("code") == 0:
-                print(f"Service {service_id} restarted successfully")
-            else:
-                print(f"Failed to restart service: {res_json.get('message')}")
-        else:
-            print(f"Request failed with status code: {response.status_code}")
-
-    def shutdown_service(self, command: dict):
-        if self.server_type != "admin":
-            print("This command is only allowed in ADMIN mode")
-            return
-        service_id: int = command["number"]
-        print(f"Shutting down service {service_id}...")
-        response = self.http_client.request("DELETE", f"admin/services/{service_id}", use_api_base=True, auth_kind="admin")
-        if response.status_code == 200:
-            res_json = _command_result(response)
-            if res_json.get("code") == 0:
-                print(f"Service {service_id} shut down successfully")
-            else:
-                print(f"Failed to shut down service: {res_json.get('message')}")
-        else:
-            print(f"Request failed with status code: {response.status_code}")
-
-    def startup_service(self, command: dict):
-        if self.server_type != "admin":
-            print("This command is only allowed in ADMIN mode")
-            return
-        service_id: int = command["number"]
-        print(f"Starting up service {service_id}...")
-        print("Note: STARTUP SERVICE is not yet implemented on the server side")
+    def control_service(self, command: dict[str, Any]) -> None:
+        method = {"shutdown_service": "DELETE", "restart_service": "PUT", "start_service": "POST"}[command["type"]]
+        name = service_name(command.get("service_name"))
+        self._services(method, name)
+        raise RuntimeError("Unexpected response to unsupported service control")
 
     def ingestion_tasks(self, command: dict[str, Any]) -> None:
         if self.server_type != "admin" or not self.http_client.login_token:
@@ -2156,12 +2079,8 @@ def run_command(client: MultiRAGClient, command_dict: dict[str, Any]) -> dict[st
             client.list_services(command_dict)
         case "show_service":
             client.show_service(command_dict)
-        case "restart_service":
-            client.restart_service(command_dict)
-        case "shutdown_service":
-            client.shutdown_service(command_dict)
-        case "startup_service":
-            client.startup_service(command_dict)
+        case "restart_service" | "shutdown_service" | "start_service":
+            client.control_service(command_dict)
         case "ingestion_tasks":
             client.ingestion_tasks(command_dict)
         case "list_users":

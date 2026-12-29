@@ -4,7 +4,7 @@
 
 Admin Service is a dedicated management component designed to monitor, maintain, and administrate the MultiRAG system. It provides comprehensive tools for ensuring system stability, performing operational tasks, and managing users and permissions efficiently.
 
-The service reports health information for configured components, including the MultiRAG server, Task Executor processes, databases, retrieval engines, Redis, and object storage. `LIST SERVICES;` and `SHOW SERVICE <id>;` run checks on demand through the [service manager](../server/services.py) and [component health probes](../../api/utils/health_utils.py); the returned details depend on the component. The Python service manager currently leaves restart and shutdown operations unimplemented.
+Use `LIST SERVICES;` to find configured components, then use `SHOW SERVICE 'redis';` to check one by name. The [service manager](../server/services.py) runs the relevant [health probes](../../api/utils/health_utils.py) on demand. Both commands show the type, name, host, port, status, elapsed milliseconds and a public diagnostic. Service control is unavailable on the Python server.
 
 For user and system management, it supports listing, creating, modifying, and deleting users and their associated resources like knowledge bases and Agents.
 
@@ -79,8 +79,8 @@ Commands are case-insensitive and must be terminated with a semicolon (`;`).
 
 -   `LIST SERVICES;`
     -   Lists all available services within the MultiRAG system.
--   `SHOW SERVICE <id>;`
-    -   Shows detailed status information for the service identified by `<id>`.
+-   `SHOW SERVICE 'name';`
+    -   Use the exact name from the list. Numeric row positions are rejected.
 
 
 ### Operation logs

@@ -1,9 +1,10 @@
 import json
 import os
 import re
+from time import monotonic_ns
 from typing import Any
 
-from config import SERVICE_CONFIGS, BaseConfig, ClickHouseServiceConfig, FileStoreConfig, TracingServiceConfig
+from config import SERVICE_CONFIGS, BaseConfig, ClickHouseServiceConfig, FileStoreConfig, RetrievalConfig, TracingServiceConfig
 from sandbox_service import SandboxMgr as SandboxMgr
 from sqlalchemy.orm import Session
 
@@ -18,6 +19,7 @@ from api.db.services.system_settings_service import SystemSettingsService
 from api.db.services.user_service import ExternalPasswordResetError, TenantService, UserListFilter, UserTenantService
 from api.utils import health_utils
 from api.web_login.feishu_settings import SETTING_PREFIX as FEISHU_SETTING_PREFIX
+from common.app_config import is_service_host
 from common.constants import ActiveEnum
 
 
@@ -303,96 +305,81 @@ class UserServiceMgr:
 
 
 class ServiceMgr:
+    _types = {"metadata": "database", "retrieval": "doc_engine", "file_store": "storage_engine"}
+
     @staticmethod
     def _visible() -> list[BaseConfig]:
-        engine = os.getenv("DOC_ENGINE", "milvus")
+        engine = os.getenv("DOC_ENGINE", "milvus").strip().lower()
         active_store = os.getenv("STORAGE_IMPL", "MINIO").strip().lower().removeprefix("aws_")
         return [
             cfg
-            for cfg in SERVICE_CONFIGS.configs
-            if (cfg.service_type != "retrieval" or cfg.to_dict().get("extra", {}).get("retrieval_type") == engine)
+            for cfg in SERVICE_CONFIGS.snapshot()
+            if (cfg.service_type != "retrieval" or (isinstance(cfg, RetrievalConfig) and cfg.retrieval_type == engine))
             and (cfg.service_type != "file_store" or (isinstance(cfg, FileStoreConfig) and cfg.store_type == active_store))
         ]
 
-    @staticmethod
-    def _public(config: BaseConfig, service_id: int) -> dict[str, Any]:
-        row = config.to_dict()
-        row.update(id=service_id, host=row["host"] or "-", port=row["port"] or "-")
-        if "extra" in row:
-            public = {"database", "db_name", "message_queue_type", "meta_type", "mq_type", "retrieval_type", "store_type"}
-            row["extra"] = {k: v for k, v in row["extra"].items() if k in public}
-        return row
+    @classmethod
+    def _type(cls, config: BaseConfig) -> str:
+        return cls._types.get(config.service_type, config.service_type)
 
-    @staticmethod
-    def get_all_services() -> list[dict[str, Any]]:
-        result = []
-        for service_id, config in enumerate(ServiceMgr._visible()):
-            item = ServiceMgr._public(config, service_id)
-            item["status"] = ServiceMgr._details(config, service_id)["status"]
-            result.append(item)
-        return result
+    @classmethod
+    def get_all_services(cls) -> list[dict[str, Any]]:
+        return [cls._details(config) for config in cls._visible()]
 
-    @staticmethod
-    def get_services_by_type(service_type_str: str) -> list[dict[str, Any]]:
-        return [ServiceMgr._public(config, idx) for idx, config in enumerate(ServiceMgr._visible()) if config.service_type == service_type_str]
+    @classmethod
+    def get_services_by_type(cls, service_type: str) -> list[dict[str, Any]]:
+        return [cls._details(config) for config in cls._visible() if cls._type(config) == service_type]
 
-    @staticmethod
-    def get_service_details(service_id: int) -> dict[str, Any]:
-        configs = ServiceMgr._visible()
-        if not 0 <= service_id < len(configs):
-            raise AdminException(f"invalid service_index: {service_id}")
-        return ServiceMgr._details(configs[service_id], service_id)
+    @classmethod
+    def _resolve(cls, name: str) -> BaseConfig:
+        if not isinstance(name, str) or name.isdecimal() or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}", name):
+            raise AdminException("Service not found", 404)
+        matches = [config for config in cls._visible() if config.name == name]
+        if not matches:
+            raise AdminException("Service not found", 404)
+        if len(matches) != 1:
+            raise AdminException("Ambiguous service name", 409)
+        return matches[0]
 
-    @staticmethod
-    def _details(service_config: BaseConfig, service_id: int) -> dict[str, Any]:
-        result = ServiceMgr._public(service_config, service_id)
+    @classmethod
+    def get_service_details(cls, name: str) -> dict[str, Any]:
+        return cls._details(cls._resolve(name))
 
-        # 添加 service_name 字段以兼容客户端
-        result["service_name"] = service_config.name
-
-        # 调用健康检查函数获取状态和详细信息
+    @classmethod
+    def _details(cls, config: BaseConfig) -> dict[str, Any]:
+        started = monotonic_ns()
+        host = config.host if is_service_host(config.host) else "-"
+        port = config.port if 0 < config.port <= 65535 else 0
         try:
-            if isinstance(service_config, FileStoreConfig) and service_config.store_type == "s3":
-                health_info = health_utils.check_s3_alive() if service_config.host != "-" else {"status": "timeout"}
-            elif isinstance(service_config, TracingServiceConfig):
-                health_info = health_utils.check_tracing_alive(service_config.host, service_config.port, service_config.secure)
-            elif isinstance(service_config, ClickHouseServiceConfig):
-                health_info = health_utils.check_olap_alive(service_config.connection)
+            if isinstance(config, FileStoreConfig) and config.store_type == "s3":
+                health = health_utils.check_s3_alive() if host != "-" else {"status": "timeout"}
+            elif isinstance(config, TracingServiceConfig):
+                health = health_utils.check_tracing_alive(host, port, config.secure)
+            elif isinstance(config, ClickHouseServiceConfig):
+                health = health_utils.check_olap_alive(config.connection)
+            elif config.detail_func_name == "get_nats_info":
+                health = health_utils.get_nats_info(host, port) if host != "-" and port else {"status": "timeout"}
             else:
-                detail_func = getattr(health_utils, service_config.detail_func_name)
-                health_info = detail_func(service_config.host, service_config.port) if service_config.detail_func_name == "get_nats_info" else detail_func()
-
-            # 设置状态
-            if "status" in health_info:
-                result["status"] = health_info["status"]
-            else:
-                result["status"] = "alive"
-
-            # 将健康检查的其他信息合并到 extra 字段
-            if "extra" not in result:
-                result["extra"] = {}
-
-            # 将健康检查信息（除了 status）放入 extra
-            for key, value in health_info.items():
-                if key != "status":
-                    result["extra"][key] = value
-
+                health = getattr(health_utils, config.detail_func_name)()
+            status = health.get("status")
+            if status not in ("alive", "timeout", "unknown", "not connected"):
+                status = "timeout"
         except Exception:
-            result["status"] = "timeout"
-            if "extra" not in result:
-                result["extra"] = {}
+            # Probe exceptions may embed DSNs. Return a fixed diagnostic only.
+            status = "timeout"
+        return {
+            "type": cls._type(config),
+            "name": config.name,
+            "host": host,
+            "port": port,
+            "status": status,
+            "elapsed": str((monotonic_ns() - started) // 1_000_000),
+            "message": "" if status == "alive" else "Service unavailable",
+        }
 
-        return result
-
-    @staticmethod
-    def shutdown_service(service_id: int):
-        """关闭服务"""
-        raise AdminException("shutdown_service: not implemented", 501)
-
-    @staticmethod
-    def restart_service(service_id: int):
-        """重启服务"""
-        raise AdminException("restart_service: not implemented", 501)
+    @classmethod
+    def require_service(cls, name: str) -> None:
+        cls._resolve(name)
 
 
 class SettingsMgr:
@@ -450,13 +437,8 @@ class SettingsMgr:
 
 class ConfigMgr:
     @staticmethod
-    def get_all():
-        result = []
-        configs = SERVICE_CONFIGS.configs
-        for config in configs:
-            config_dict = config.to_dict()
-            result.append(config_dict)
-        return result
+    def get_all() -> list[dict[str, Any]]:
+        return [config.public_config() for config in SERVICE_CONFIGS.snapshot()]
 
 
 class EnvironmentsMgr:

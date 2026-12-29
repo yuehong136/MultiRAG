@@ -86,7 +86,7 @@ def test_admin_probes_and_scoped_listing(sandbox_admin_runtime: tuple[Any, dict[
                         lambda _: {
                             "clickhouse": {"enabled": True, "password": "private-key"},
                             "observability": {"enabled": True},
-                            "redis": {"host": "localhost:6379", "db": 3},
+                            "redis": {"host": "localhost:6379", "db": 3, "password": "private-redis-pass"},
                             "nats": {"host": "localhost", "port": 4223},
                         },
                     )
@@ -97,10 +97,11 @@ def test_admin_probes_and_scoped_listing(sandbox_admin_runtime: tuple[Any, dict[
                     patch.setattr(health_utils, "get_nats_info", lambda *_: {"status": "timeout"})
                     for path in (
                         "services",
-                        "services/0",
-                        "services/1",
-                        "services/2",
-                        "services/3",
+                        "configs",
+                        "services/clickhouse",
+                        "services/jaeger",
+                        "services/redis",
+                        "services/nats",
                         "service_types/olap",
                         "service_types/tracing",
                         "service_types/cache",
@@ -110,14 +111,25 @@ def test_admin_probes_and_scoped_listing(sandbox_admin_runtime: tuple[Any, dict[
                             assert http.get("/api/v1/admin/" + path, headers=denied).status_code in (401, 403)
                         response = client.request("GET", "admin/" + path, use_api_base=True, auth_kind="admin")
                         assert response.status_code == 200 and response.json()["code"] == 0, response.text
-                        assert "private-key" not in response.text and "connection" not in response.text
+                        assert all(secret not in response.text for secret in ("private-key", "connection", "private-redis-pass", "password"))
+                        assert response.headers["cache-control"] == "no-store"
+                    shell.execute_command(shell.parse_command("LIST CONFIGS;"))
+                    safe = capsys.readouterr().out
+                    assert "redis" in safe and "private-redis-pass" not in safe and "private-key" not in safe
                     capsys.readouterr()
                     shell.execute_command(shell.parse_command("LIST SERVICES;"))
                     listing = capsys.readouterr().out
                     assert all(word in listing for word in ("clickhouse", "olap", "jaeger", "tracing", "alive", "timeout", "redis", "cache", "nats", "message_queue"))
-                    for number, expected in enumerate(("Service clickhouse is alive", "Service jaeger is timeout", "Service redis is alive", "Service nats is timeout")):
-                        shell.execute_command(shell.parse_command(f"SHOW SERVICE {number};"))
-                        assert expected in capsys.readouterr().out
+                    for name, status in (("clickhouse", "alive"), ("jaeger", "timeout"), ("redis", "alive"), ("nats", "timeout")):
+                        shell.execute_command(shell.parse_command(f"SHOW SERVICE '{name}';"))
+                        assert f"Service {name} is {status}" in capsys.readouterr().out
+                    for op in ("SHOW", "SHUTDOWN", "RESTART", "START"):
+                        assert shell.parse_command(f"{op} SERVICE 0;")["type"] == "error"
+                    for op in ("SHUTDOWN", "RESTART"):
+                        with pytest.raises(RuntimeError, match="HTTP 501"):
+                            shell.execute_command(shell.parse_command(f"{op} SERVICE 'nats';"))
+                    with pytest.raises(RuntimeError, match="not supported"):
+                        shell.execute_command(shell.parse_command("START SERVICE 'nats';"))
                 for target in ("STORE", "CACHE", "ENGINE", "MQ"):
                     shell.execute_command(shell.parse_command(f"ping {target};"))
                     assert capsys.readouterr().out.strip() == "SUCCESS"

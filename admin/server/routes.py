@@ -93,17 +93,17 @@ class ActivateStatusUpdate(BaseModel):
 
 
 class ServiceResponse(BaseModel):
-    """服务响应信息"""
+    """管理员服务状态。"""
 
-    id: int
+    type: str
     name: str
     host: str
-    port: int | str
-    service_type: str
-    status: str | None = None
-    extra: dict | None = None
+    port: int
+    status: str
+    elapsed: str
+    message: str
 
-    model_config = ConfigDict(from_attributes=True, extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
 
 # ========== 路由定义 ==========
@@ -488,54 +488,53 @@ def get_user_agents(username: str, user=Depends(admin_manager), db: Session = De
         return error_response(str(e), 500)
 
 
-@admin_router.get("/services", response_model=APIResponse[list[ServiceResponse]], summary="获取所有服务", description="获取系统中所有服务的列表")
-def get_services(user=Depends(admin_manager)) -> APIResponse[list[ServiceResponse]]:
-    """获取所有服务列表"""
+@admin_router.get("/services", response_model=APIResponse[list[ServiceResponse]], summary="获取所有服务")
+def get_services(response: Response, user: User = Depends(admin_manager)) -> APIResponse[list[ServiceResponse]]:
+    response.headers["Cache-Control"] = "no-store"
     try:
-        services = ServiceMgr.get_all_services()
-        return success_response(services, "Get all services", 0)
-    except Exception as e:
-        return error_response(str(e), 500)
+        return success_response(ServiceMgr.get_all_services())
+    except Exception:
+        response.status_code = 500
+        return error_response("Service inventory unavailable", 500)
 
 
-@admin_router.get("/service_types/{service_type}", response_model=APIResponse[list[ServiceResponse]], summary="按类型获取服务", description="获取指定类型的所有服务")
-def get_services_by_type(service_type: str, user=Depends(admin_manager)) -> APIResponse[list[ServiceResponse]]:
-    """按类型获取服务"""
+@admin_router.get("/service_types/{service_type}", response_model=APIResponse[list[ServiceResponse]], summary="按类型获取服务")
+def get_services_by_type(service_type: str, response: Response, user: User = Depends(admin_manager)) -> APIResponse[list[ServiceResponse]]:
+    response.headers["Cache-Control"] = "no-store"
     try:
-        services = ServiceMgr.get_services_by_type(service_type)
-        return success_response(services)
-    except Exception as e:
-        return error_response(str(e), 500)
+        return success_response(ServiceMgr.get_services_by_type(service_type))
+    except Exception:
+        response.status_code = 500
+        return error_response("Service inventory unavailable", 500)
 
 
-@admin_router.get("/services/{service_id}", response_model=APIResponse[ServiceResponse], summary="获取服务详情", description="获取指定服务的详细信息")
-def get_service(service_id: int, user=Depends(admin_manager)) -> APIResponse[ServiceResponse]:
-    """获取服务详情"""
+@admin_router.get("/services/{service_name}", response_model=APIResponse[ServiceResponse], summary="按名称获取服务详情")
+def get_service(service_name: str, response: Response, user: User = Depends(admin_manager)) -> APIResponse[ServiceResponse]:
+    response.headers["Cache-Control"] = "no-store"
     try:
-        service = ServiceMgr.get_service_details(service_id)
-        return success_response(service)
-    except Exception as e:
-        return error_response(str(e), 500)
+        return success_response(ServiceMgr.get_service_details(service_name))
+    except AdminException as exc:
+        response.status_code = exc.code
+        return error_response(exc.message, exc.code)
+    except Exception:
+        response.status_code = 500
+        return error_response("Service inventory unavailable", 500)
 
 
-@admin_router.delete("/services/{service_id}", response_model=APIResponse[dict], summary="关闭服务", description="关闭指定的服务")
-def shutdown_service(service_id: int, user=Depends(admin_manager)) -> APIResponse[dict]:
-    """关闭服务"""
+@admin_router.delete("/services/{service_name}", response_model=APIResponse[dict], summary="关闭服务")
+@admin_router.put("/services/{service_name}", response_model=APIResponse[dict], summary="重启服务")
+def control_service(service_name: str, response: Response, user: User = Depends(admin_manager)) -> APIResponse[dict]:
+    response.headers["Cache-Control"] = "no-store"
     try:
-        result = ServiceMgr.shutdown_service(service_id)
-        return success_response(result)
-    except Exception as e:
-        return error_response(str(e), 500)
-
-
-@admin_router.put("/services/{service_id}", response_model=APIResponse[dict], summary="重启服务", description="重启指定的服务")
-def restart_service(service_id: int, user=Depends(admin_manager)) -> APIResponse[dict]:
-    """重启服务"""
-    try:
-        result = ServiceMgr.restart_service(service_id)
-        return success_response(result)
-    except Exception as e:
-        return error_response(str(e), 500)
+        ServiceMgr.require_service(service_name)
+    except AdminException as exc:
+        response.status_code = exc.code
+        return error_response(exc.message, exc.code)
+    except Exception:
+        response.status_code = 500
+        return error_response("Service inventory unavailable", 500)
+    response.status_code = 501
+    return error_response("Service control is not implemented", 501)
 
 
 class RoleCreate(BaseModel):
@@ -704,15 +703,13 @@ def get_variable(var_name: str | None = None, user=Depends(admin_manager), _sele
 
 
 @admin_router.get("/configs", response_model=APIResponse[list[dict]], summary="获取服务配置列表", description="获取所有服务配置信息")
-def get_configs(user=Depends(admin_manager)) -> APIResponse[list[dict]]:
-    """获取服务配置列表"""
+def get_configs(response: Response, user: User = Depends(admin_manager)) -> APIResponse[list[dict]]:
+    response.headers["Cache-Control"] = "no-store"
     try:
-        res = list(ConfigMgr.get_all())
-        return success_response(res)
-    except AdminException as e:
-        return error_response(e.message, e.code)
-    except Exception as e:
-        return error_response(str(e), 500)
+        return success_response(ConfigMgr.get_all())
+    except Exception:
+        response.status_code = 500
+        return error_response("Service configuration unavailable", 500)
 
 
 @admin_router.get("/environments", response_model=APIResponse[list[dict]], summary="获取环境变量列表", description="获取系统关键环境变量信息")
