@@ -1297,7 +1297,7 @@ class Parser(ProcessBase):
         else:
             self.set_output("text", "\n".join(item["text"] for item in json_results))
 
-    def _code(self, name, blob, **kwargs):
+    def _code(self, name: str, blob: bytes, **kwargs: Any) -> None:
         self.callback(random.randint(1, 5) / 100.0, "Start to work on a text or code file.")
         conf = self._param.setups["text&code"]
         self.set_output("output_format", conf["output_format"])
@@ -1307,12 +1307,13 @@ class Parser(ProcessBase):
             blob,
             conf.get("chunk_token_num", 128),
             conf.get("delimiter", "\n!?;。；！？"),
+            keep_delimiters=True,
         )
         if conf.get("output_format") == "json":
             self.set_output("json", [{"text": section[0], "doc_type_kwd": "text"} for section in sections if section[0]])
             return
 
-        self.set_output("text", "\n".join([section[0] for section in sections if section[0]]))
+        self.set_output("text", "".join(section[0] for section in sections))
 
     def _html(self, name: str, blob: bytes, **kwargs: Any) -> None:
         self.callback(random.randint(1, 5) / 100.0, "Start to work on an HTML document.")

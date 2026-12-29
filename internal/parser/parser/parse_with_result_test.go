@@ -58,7 +58,7 @@ func TestTextParser_ParseWithResult_ParaSplit(t *testing.T) {
 	if len(res.JSON) != 3 {
 		t.Fatalf("JSON len = %d, want 3 (one per paragraph)", len(res.JSON))
 	}
-	if got, want := res.JSON[0]["text"], "First paragraph."; got != want {
+	if got, want := res.JSON[0]["text"], "First paragraph.\n\n"; got != want {
 		t.Errorf("JSON[0].text = %v, want %v", got, want)
 	}
 	if got, want := res.JSON[2]["text"], "Third."; got != want {
@@ -223,5 +223,32 @@ func TestHTMLParserIgnoresHeadAndInvisibleText(t *testing.T) {
 		if r.JSON[i]["text"] != s {
 			t.Errorf("item %d: %#v", i, r.JSON[i])
 		}
+	}
+}
+
+func TestTextParserPreservesAllSeparators(t *testing.T) {
+	p := NewTextParser()
+	p.maxItemBytes = 5
+	input := "\r\n\r\n🧪END\n中  \r\n \n\n\n\r\ntrailing  "
+	expected := "\n\n🧪END\n中  \n \n\n\n\ntrailing  "
+	parsed := p.ParseWithResult(t.Context(), "a.txt", []byte(input))
+	if parsed.Err != nil {
+		t.Fatal(parsed.Err)
+	}
+	var all strings.Builder
+	for _, row := range parsed.JSON {
+		text := row["text"].(string)
+		if len(text) > p.maxItemBytes {
+			t.Errorf("oversized record %q", text)
+		}
+		all.WriteString(text)
+	}
+	if all.String() != expected {
+		t.Fatalf("structured = %q", all.String())
+	}
+	p.ConfigureFromSetup(map[string]any{"output_format": "text"})
+	plain := p.ParseWithResult(t.Context(), "a.txt", []byte(input))
+	if plain.Err != nil || plain.OutputFormat != "text" || plain.Text != expected || len(plain.JSON) > 0 {
+		t.Fatalf("plain = %q, err = %v", plain.Text, plain.Err)
 	}
 }

@@ -28,7 +28,7 @@ from core.flow.parser.pdf_chunk_metadata import (
     finalize_pdf_chunk,
     restore_pdf_text_previews,
 )
-from core.nlp import TextSpan, merge_paragraphs
+from core.nlp import TextSpan, merge_paragraphs, split_records
 from core.nlp.delim import DelimiterPattern, compile_delimiter_pattern, normalize_text_newlines
 from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 
@@ -114,7 +114,7 @@ def _filter_chunks(docs: list[dict[str, Any]], drop_empty: bool, drop_duplicates
     return kept
 
 
-def _build_json_chunks(json_result: list[dict[str, Any]], delimiter_pattern: DelimiterPattern | None, *, length: tuple[int, int] | None = None) -> list[dict[str, Any]]:
+def _build_json_chunks(json_result: list[dict[str, Any]], *, keep_whitespace: bool, length: tuple[int, int] | None = None) -> list[dict[str, Any]]:
     chunks = []
     for item in json_result:
         doc_type = str(item.get("doc_type_kwd") or "").strip().lower()
@@ -140,12 +140,10 @@ def _build_json_chunks(json_result: list[dict[str, Any]], delimiter_pattern: Del
         if ck_type == "text":
             if length is not None:
                 text_segments = [(segment, preview_positions) for segment in _split_by_length(text, *length)]
-            elif delimiter_pattern:
-                text_segments = [(text[start:end], TextSpan(0, start, end).positions(preview_positions, len(text))) for start, end in delimiter_pattern.spans(text)]
             else:
                 text_segments = [(text, preview_positions)]
             for segment, positions in text_segments:
-                if not segment or (length is None and not segment.strip()):
+                if not segment or (not keep_whitespace and not segment.strip()):
                     continue
                 chunk = {
                     "text": segment,
@@ -236,13 +234,14 @@ def _attach_context_to_media_chunks(chunks, table_context_size, image_context_si
         chunk["context_below"] = "".join(parts_below)
 
 
-def _merge_text_chunks_by_token_size(chunks: list[dict[str, Any]], chunk_token_size: int, overlapped_percent: int, pattern: DelimiterPattern | None = None) -> list[dict[str, Any]]:
+def _merge_text_chunks(chunks: list[dict[str, Any]], chunk_token_size: int, overlapped_percent: int, pattern: DelimiterPattern | None = None, *, records: bool = False) -> list[dict[str, Any]]:
     merged: list[dict[str, Any]] = []
     pending: list[dict[str, Any]] = []
 
     def flush() -> None:
         texts = [normalize_text_newlines(RAGFlowPdfParser.remove_tag(ck["text"])) for ck in pending]
-        for body, spans in merge_paragraphs(texts, chunk_token_size, pattern, overlapped_percent):
+        pieces = split_records(texts, pattern) if records and pattern else merge_paragraphs(texts, chunk_token_size, pattern, overlapped_percent)
+        for body, spans in pieces:
             current = deepcopy(pending[spans[0].source])
             current["text"] = body
             current["tk_nums"] = num_tokens_from_string(body)
@@ -355,12 +354,15 @@ def split_json_payload(
         body = "\n".join(text for text in parts if isinstance(text, str) and text.strip())
         return [{"text": body}] if body else []
     records, sentences = _split_patterns(mode, delimiters)
-    chunks = _build_json_chunks(rows, records, length=length)
-    _attach_context_to_media_chunks(chunks, table_context, image_context)
-    if length is None and not records:
-        # Explicit upstream chapters must not acquire each other's content or overlap.
+    chunks = _build_json_chunks(rows, keep_whitespace=length is not None or records is not None, length=length)
+    if length is None:
+        # Raw parser rows can share a record. Explicit upstream chapters cannot.
+        if records is None:
+            _attach_context_to_media_chunks(chunks, table_context, image_context)
         groups = [[chunk] for chunk in chunks] if chapters else [chunks]
-        chunks = [row for group in groups for row in _merge_text_chunks_by_token_size(group, budget, percent, sentences)]
+        chunks = [row for group in groups for row in _merge_text_chunks(group, budget, percent, sentences, records=records is not None)]
+    if length is not None or records is not None:
+        _attach_context_to_media_chunks(chunks, table_context, image_context)
     if pattern := compile_delimiter_pattern(children):
         chunks = _split_chunk_docs_by_children(chunks, pattern)
     return chunks

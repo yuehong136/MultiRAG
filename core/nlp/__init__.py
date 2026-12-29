@@ -1182,11 +1182,50 @@ def _paragraph_spans(text: str, budget: int, pattern: DelimiterPattern | None) -
             yield start + left, start + right
 
 
+def split_records(paragraphs: list[str], pattern: DelimiterPattern) -> Iterator[tuple[str, list[TextSpan]]]:
+    """Match whole literals across parser fragments and project each result back onto its sources."""
+    # Between independent paragraphs supply one newline. A literal cut in two
+    # by a parser byte limit must survive that join, even across several rows.
+    raw = "".join(paragraphs)
+    matches = pattern.regex.finditer(raw)
+    match = next(matches, None)
+    parts: list[str] = []
+    offsets: list[tuple[int, int, int]] = []
+    cursor = size = 0
+    for index, text in enumerate(paragraphs):
+        if not text:
+            continue
+        while match and match.end() <= cursor:
+            match = next(matches, None)
+        if parts and not (match and match.start() < cursor) and not parts[-1].endswith("\n") and not text.startswith("\n"):
+            parts.append("\n")
+            size += 1
+        parts.append(text)
+        offsets.append((size, size + len(text), index))
+        size += len(text)
+        cursor += len(text)
+
+    joined = "".join(parts)
+    first = 0
+    for start, end in pattern.spans(joined):
+        while first < len(offsets) and offsets[first][1] <= start:
+            first += 1
+        spans: list[TextSpan] = []
+        for i in range(first, len(offsets)):
+            left, right, index = offsets[i]
+            if left >= end:
+                break
+            spans.append(TextSpan(index, max(start - left, 0), min(end, right) - left))
+        if spans:
+            yield joined[start:end], spans
+
+
 def merge_paragraphs(paragraphs: list[str], budget: int, pattern: DelimiterPattern | None, percent: int | float = 0) -> Iterator[tuple[str, list[TextSpan]]]:
     """Merge normalized paragraphs. Track source spans separately from inserted newlines."""
     current = ""
     spans: list[TextSpan] = []
     prefix_length = 0
+    running_tokens = 0
     target = max(1, int(budget * (100 - percent) / 100))
     for index, text in enumerate(paragraphs):
         if not text:
@@ -1201,8 +1240,12 @@ def merge_paragraphs(paragraphs: list[str], budget: int, pattern: DelimiterPatte
         for start, end in _paragraph_spans(text, target, pattern):
             piece = text[start:end]
             joiner = "\n" if spans and spans[-1].source != index else ""
+            # A BPE merge can make the combined count smaller than the sum.
+            # Keep a stable piece budget and separately account for joiners.
+            piece_tokens = _count_tokens(piece)
+            projected_tokens = running_tokens + piece_tokens
             projected = current + joiner + piece
-            if spans and _count_tokens(projected) > budget:
+            if spans and (projected_tokens > budget or _count_tokens(projected) > budget):
                 yield current, spans
                 # Only original content may seed the next overlap. Never chain the last prefix.
                 width = math.ceil((len(current) - prefix_length) * percent / 100)
@@ -1223,7 +1266,9 @@ def merge_paragraphs(paragraphs: list[str], budget: int, pattern: DelimiterPatte
                         keep -= span.end - span.start
                     spans.reverse()
                 prefix_length = len(projected) - len(piece)
+                projected_tokens = _count_tokens(projected) if prefix_length else piece_tokens
             current = projected
+            running_tokens = projected_tokens
             if spans and spans[-1].source == index and spans[-1].end == start:
                 spans[-1] = TextSpan(index, spans[-1].start, end)
             else:

@@ -3,6 +3,9 @@ package component
 import (
 	"strings"
 	"testing"
+
+	"multirag/internal/ingestion/component/chunker"
+	"multirag/internal/ingestion/component/schema"
 )
 
 func TestParserChecksMergedFamilies(t *testing.T) {
@@ -42,6 +45,33 @@ func TestParserNamedPDFMethodsDoNotRequireVLMLanguage(t *testing.T) {
 	for _, method := range []string{"deepdoc", "PLAIN_TEXT", "Plain Text", "MinerU", "docling", "opendataloader", "TCADP Parser", "tcadp", "paddleocr", "somark", "x@PaddleOCR", "x@OpenDataLoader", "x@SoMark", "x@MinerU"} {
 		if _, err := NewParserComponent(map[string]any{"pdf": map[string]any{"parse_method": method, "lang": ""}}); err != nil {
 			t.Errorf("%s: %v", method, err)
+		}
+	}
+}
+
+func TestParserPreservesDownstreamDelimiters(t *testing.T) {
+	for _, format := range []string{"json", "text"} {
+		setup := defaultSetups()
+		setup["text&code"]["output_format"] = format
+		c := &ParserComponent{Param: schema.ParserParam{}.Defaults(), Setups: setup}
+		source := "ENDoneENDENDtwo\r\n\r\nENDthreeEND"
+		out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "doc.txt", "file_type": "txt", "binary": source})
+		if err != nil || out["output_format"] != format {
+			t.Fatalf("%s: %v output %v", format, err, out["output_format"])
+		}
+		split, err := chunker.NewTokenChunker(map[string]any{"delimiter_mode": "delimiter", "delimiters": []string{"`END`"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := split.Invoke(t.Context(), nil, out)
+		rows, ok := result["chunks"].([]map[string]any)
+		if err != nil || !ok || len(rows) != 3 {
+			t.Fatalf("%s: %v chunks %v", format, err, result)
+		}
+		for i, want := range []string{"one", "two", "three"} {
+			if rows[i]["text"] != want {
+				t.Errorf("%s[%d] %v want %q", format, i, rows[i]["text"], want)
+			}
 		}
 	}
 }

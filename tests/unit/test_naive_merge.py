@@ -230,3 +230,14 @@ def test_mixed_windows_lines_match_lf_for_text_positions_and_images(delimiter: s
     actual = naive_merge_with_images([(raw, tag)], [image], 3, delimiter)
     assert actual == naive_merge_with_images([(normalized, tag)], [image], 3, delimiter)
     assert tag in "".join(actual[0]) and image in actual[1] and "\r" not in "".join(actual[0])
+
+
+def test_running_sum_and_actual_cost_both_bound_a_merge(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core import nlp
+
+    def count(text: str) -> int:
+        return {"A": 2, "B": 1, "C": 1, "A\nB": 2, "A\nB\nC": 3, "B\nC": 4}.get(text, 1)
+
+    monkeypatch.setattr(nlp, "_count_tokens", count)
+    assert naive_merge(["A", "B", "C"], 3) == ["A\nB", "C"]
+    assert naive_merge(["B", "C"], 3) == ["B", "C"]

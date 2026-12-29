@@ -360,6 +360,14 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 					continue
 				}
 				it := items[i]
+				if rawJSON && delimPattern != nil && itemDocType(it) == "text" && it.ImgID == "" && it.Image == "" {
+					// Keep delimiter-only rows for the ordered, cross-lane pass.
+					text := chunk.NormalizeTextNewlines(removeTag(itemTextOrFallback(it)))
+					if text != "" {
+						perItem[i] = []schema.ChunkDoc{buildChunkDoc(it, "text", text, "", "")}
+					}
+					continue
+				}
 				if mode != "length" || itemDocType(it) != "text" {
 					perItem[i] = chunkFromItem(it, delimPattern)
 					continue
@@ -389,7 +397,11 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 	// The parallel fan-out has one item per parser row. Media context and
 	// paragraph merging share those rows, but preserve explicit chapter borders.
 	if rawJSON {
-		perItem = [][]schema.ChunkDoc{flatten(perItem)}
+		rows := flatten(perItem)
+		if delimPattern != nil {
+			rows = splitRecords(rows, delimPattern)
+		}
+		perItem = [][]schema.ChunkDoc{rows}
 	}
 	attached := attachMediaContext(perItem, c.param.TableContextSize, c.param.ImageContextSize)
 
@@ -423,7 +435,61 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, items []s
 // JSON-payload internals
 // ---------------------------------------------------------------------------
 
-// chunkFromItem mirrors _build_json_chunks for a single item.
+// splitRecords runs after the workers have restored source order. Tables and
+// image-backed rows retain their own metadata and fence off adjacent text.
+func splitRecords(rows []schema.ChunkDoc, pattern *chunk.DelimiterPattern) []schema.ChunkDoc {
+	var out []schema.ChunkDoc
+	for len(rows) > 0 {
+		var texts []string
+		for _, row := range rows {
+			if row.CKType != "text" || row.ImgID != "" || row.Image != "" {
+				break
+			}
+			texts = append(texts, row.Text)
+		}
+		if len(texts) == 0 {
+			out = append(out, rows[0])
+			rows = rows[1:]
+			continue
+		}
+		text, starts := pattern.JoinParagraphs(texts)
+		// Spans are ordered. Advance the UTF-8 cursor once per source even
+		// when a single long page yields many small records.
+		first, byteOffset, runeOffset, total := 0, 0, 0, 0
+		for _, span := range pattern.Split(text) {
+			for first < len(texts) && starts[first]+len(texts[first]) <= span[0] {
+				first++
+				byteOffset, runeOffset, total = 0, 0, 0
+			}
+			if first == len(texts) || starts[first] >= span[1] {
+				continue
+			}
+			record := cloneChunkDoc(rows[first])
+			record.Text = text[span[0]:span[1]]
+			record.TKNums = intPtr(tokenizeStr(record.Text))
+			record.Positions, record.PDFPositions = nil, nil
+			for i := first; i < len(texts) && starts[i] < span[1]; i++ {
+				row := rows[i]
+				left, right := max(0, span[0]-starts[i]), min(len(texts[i]), span[1]-starts[i])
+				if len(row.Positions)+len(row.PDFPositions) == 0 {
+					continue
+				}
+				if i != first || total == 0 {
+					byteOffset, runeOffset, total = 0, 0, utf8.RuneCountInString(texts[i])
+				}
+				start := runeOffset + utf8.RuneCountInString(texts[i][byteOffset:left])
+				end := start + utf8.RuneCountInString(texts[i][left:right])
+				byteOffset, runeOffset = right, end
+				record.Positions = extendRawJSONArray(record.Positions, positionSlice(row.Positions, start, end, total))
+				record.PDFPositions = extendRawJSONArray(record.PDFPositions, positionSlice(row.PDFPositions, start, end, total))
+			}
+			out = append(out, record)
+		}
+		rows = rows[len(texts):]
+	}
+	return out
+}
+
 func chunkFromItem(it schema.ChunkDoc, delimPattern *chunk.DelimiterPattern) []schema.ChunkDoc {
 	ckType := itemDocType(it)
 	txt := chunk.NormalizeTextNewlines(removeTag(itemTextOrFallback(it)))
@@ -666,13 +732,13 @@ func mergeByTokenSizeFromJSON(perItem [][]schema.ChunkDoc, chunkTokens int, over
 	for i, rows := range perItem {
 		var merged []schema.ChunkDoc
 		var current schema.ChunkDoc
-		prefix := 0
+		prefix, running := 0, 0
 		flush := func() {
 			if current.Text != "" {
 				merged = append(merged, current)
 			}
 			current = schema.ChunkDoc{}
-			prefix = 0
+			prefix, running = 0, 0
 		}
 		for _, row := range rows {
 			if row.CKType != "text" {
@@ -701,12 +767,19 @@ func mergeByTokenSizeFromJSON(perItem [][]schema.ChunkDoc, chunkTokens int, over
 					join = "\n"
 				}
 				start += utf8.RuneCountInString(piece)
+				cost := intValue(part.TKNums)
 				if current.Text == "" {
-					current = part
+					current, running = part, cost
 					continue
 				}
-				body := current.Text + join + piece
-				if size := tokenizeStr(body); size <= chunkTokens {
+				// Tokenization may fuse adjacent atoms or charge extra tokens
+				// for a separator. Enforce both bounds, storing the true size.
+				body := ""
+				if running+cost <= chunkTokens {
+					body = current.Text + join + piece
+				}
+				if size := tokenizeStr(body); body != "" && size <= chunkTokens {
+					running += cost
 					current.Text, current.TKNums = body, intPtr(size)
 					current.PDFPositions = extendRawJSONArray(current.PDFPositions, part.PDFPositions)
 					current.Positions = extendRawJSONArray(current.Positions, part.Positions)
@@ -714,7 +787,7 @@ func mergeByTokenSizeFromJSON(perItem [][]schema.ChunkDoc, chunkTokens int, over
 				}
 				previous, oldPrefix := current, prefix
 				flush()
-				current = part
+				current, running = part, cost
 				if overlappedPct <= 0 {
 					continue
 				}
@@ -730,7 +803,7 @@ func mergeByTokenSizeFromJSON(perItem [][]schema.ChunkDoc, chunkTokens int, over
 					current.Text, current.TKNums = body, intPtr(size)
 					current.PDFPositions = extendRawJSONArray(positionSlice(previous.PDFPositions, len(runes)-keep, len(runes), len(runes)), part.PDFPositions)
 					current.Positions = extendRawJSONArray(positionSlice(previous.Positions, len(runes)-keep, len(runes), len(runes)), part.Positions)
-					prefix = keep + len(join)
+					prefix, running = keep+len(join), size
 					break
 				}
 			}

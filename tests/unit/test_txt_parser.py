@@ -56,3 +56,10 @@ def test_real_text_and_email_respect_parser_settings(kind: str) -> None:
     assert len(texts) > 5
     assert all(num_tokens_from_string(text) <= 14 for text in texts)
     assert "".join(texts).count("hello") == 80
+
+
+@pytest.mark.parametrize("raw", ["ENDaENDbENDENDc", "a\r\n\r\nb", "END", "a。！？b", "🧪ENDend" * 90])
+def test_pipeline_parser_keeps_exact_markers_under_a_hard_limit(raw: str) -> None:
+    sections = RAGFlowTxtParser.parser_txt(raw, 4, "`END`\n。！？", keep_delimiters=True)
+    assert "".join(row[0] for row in sections) == raw.replace("\r\n", "\n")
+    assert all(num_tokens_from_string(row[0]) <= 4 for row in sections)

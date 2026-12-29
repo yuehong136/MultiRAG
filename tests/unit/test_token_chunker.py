@@ -13,6 +13,7 @@ from core.flow.chunker.token_chunker import TokenChunker, TokenChunkerParam
 @pytest.fixture
 def graph() -> Iterator[Graph]:
     graph = Graph('{"components": {}}', tenant_id="owner")
+    graph._doc_id = None
     try:
         yield graph
     finally:
@@ -104,19 +105,19 @@ async def test_custom_delimiter_removes_wrapped_boundaries(graph: Graph, text: s
 
 
 def test_overlap_does_not_copy_pdf_tags_or_lose_source() -> None:
-    from core.flow.chunker.token_chunker import _merge_text_chunks_by_token_size
+    from core.flow.chunker.token_chunker import _merge_text_chunks
 
     original = [
         {"ck_type": "text", "text": "test " * 60 + "x@@1\t1\t2\t3\t4##", "tk_nums": 190, "_pdf_positions": [[1, 1, 2, 3, 4]]},
         {"ck_type": "text", "text": "y", "tk_nums": 10, "_pdf_positions": [[2, 1, 2, 3, 4]]},
     ]
-    result = _merge_text_chunks_by_token_size(original, 62, 50)
+    result = _merge_text_chunks(original, 62, 50)
     assert len(result) == 2 and result[1]["text"].endswith("x\ny")
     assert "@@" not in "".join(item["text"] for item in result)
     assert result[1]["_pdf_positions"] == [[1, 1, 2, 3, 4], [2, 1, 2, 3, 4]]
     assert all(item["tk_nums"] == num_tokens_from_string(item["text"]) <= 62 for item in result)
     assert original[1]["text"] == "y"
-    merged = _merge_text_chunks_by_token_size(original, 1024, 0)
+    merged = _merge_text_chunks(original, 1024, 0)
     assert merged[0]["_pdf_positions"] == [[1, 1, 2, 3, 4], [2, 1, 2, 3, 4]]
 
 
@@ -269,3 +270,65 @@ async def test_token_budget_prefers_configured_boundaries(graph: Graph, fmt: str
     assert "".join(bodies) == text.replace("\r\n", "\n")
     assert all(0 < num_tokens_from_string(body) <= 128 for body in bodies)
     assert all(sum(sentence in body for body in bodies) == 1 for sentence in sentences) is intact
+
+
+@pytest.mark.parametrize(
+    ("fragments", "separators", "expected"),
+    [
+        (["oneE", "N", "Dtwo", "threeEND", "ENDfour"], ["`END`"], ["one", "two\nthree", "four"]),
+        (["one", "two", "three"], ["`\n`"], ["one", "two", "three"]),
+        (["one@@", "two", "three"], ["@@"], ["one@@", "\ntwo\nthree"]),
+        (["one\r\n", "two", "three"], ["\n"], ["one\n", "two\n", "three"]),
+        (["one", "two", "three"], ["`one\ntwo`"], ["three"]),
+        (["a中", "🚀b", "c"], ["`中🚀`", "`中`"], ["a", "b\nc"]),
+    ],
+)
+async def test_records_cross_source_edges(graph: Graph, fragments: list[str], separators: list[str], expected: list[str]) -> None:
+    param = TokenChunkerParam()
+    param.update({"delimiter_mode": "delimiter", "delimiters": separators, "chunk_token_size": 1, "overlapped_percent": 50})
+    result = await TokenChunker(graph, "token", param).invoke(name="sample.txt", output_format="json", json=[{"text": text} for text in fragments])
+    assert "_ERROR" not in result
+    assert [doc["text"] for doc in result["chunks"]] == expected
+
+
+@pytest.mark.parametrize("mode", ["delimiter", "token_size"])
+async def test_record_spans_stop_at_media_and_explicit_chapters(graph: Graph, mode: str) -> None:
+    param = TokenChunkerParam()
+    param.update({"delimiter_mode": mode, "delimiters": ["`##`"]})
+    rows = [
+        {"text": "head", "positions": [[2, 1, 4, 1, 4]]},
+        {"text": "left#", "positions": [[3, 1, 4, 1, 4]]},
+        {"text": "#right", "positions": [[4, 1, 4, 1, 4]]},
+        {"doc_type_kwd": "table", "text": "a##b"},
+        {"text": "tail#"},
+        {"text": "#image", "img_id": "preview"},
+        {"text": "last"},
+    ]
+    result = await TokenChunker(graph, "token", param).invoke(name="sample.pdf", output_format="json", json=rows)
+    assert "_ERROR" not in result
+    docs = result["chunks"]
+    assert [doc["text"] for doc in docs] == ["head\nleft", "right", "a##b", "tail#", "#image", "last"]
+    assert docs[0]["page_num_int"] == [2, 3]
+    assert docs[1]["page_num_int"] == [4]
+    assert docs[4]["img_id"] == "preview"
+    assert rows[1]["text"] == "left#"
+    chapter = await TokenChunker(graph, "chapter", param).invoke(name="sample.txt", output_format="chunks", chunks=rows[:3])
+    assert [doc["text"] for doc in chapter["chunks"]] == ["head", "left#", "#right"]
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+async def test_pipeline_text_parser_defers_delimiter_removal(graph: Graph, fmt: str) -> None:
+    from core.flow.parser.parser import Parser, ParserParam
+
+    config = ParserParam()
+    config.setups["text&code"].update({"output_format": fmt, "delimiter": "`END`", "chunk_token_num": 4})
+    parser = Parser(graph, "read", config)
+    body = "ENDfirstENDENDsecond\r\nENDlastEND"
+    parser._code("data.txt", body.encode())
+    source = config.outputs[fmt]["value"]
+    restored = "".join(row["text"] for row in source) if fmt == "json" else source
+    assert restored == body.replace("\r\n", "\n")
+    param = TokenChunkerParam()
+    param.update({"delimiter_mode": "delimiter", "delimiters": ["`END`"]})
+    result = await TokenChunker(graph, "token", param).invoke(name="data.txt", output_format=fmt, **{fmt: source})
+    assert [doc["text"] for doc in result["chunks"]] == ["first", "second", "last"]
