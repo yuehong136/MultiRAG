@@ -839,7 +839,6 @@ async def test_worker_merges_across_flushes_and_preserves_publication_on_failed_
     monkeypatch.setitem(vars(settings), "retriever", search.Dealer(env["store"]))
     monkeypatch.setattr(worker, "build_named_bundle_async", AsyncMock(return_value=Embedding()))
     monkeypatch.setattr(worker, "build_default_bundle_async", AsyncMock(return_value=SimpleNamespace(max_length=8192)))
-    monkeypatch.setattr(runner, "DOC_STRUCTURE_COMPILE_BATCH_CHUNKS", 1)
     monkeypatch.setattr(runner, "DOC_STRUCTURE_MERGE_MAX_DOCS", 1)
 
     async def extract(text: str, *_: Any) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
@@ -859,7 +858,9 @@ async def test_worker_merges_across_flushes_and_preserves_publication_on_failed_
         db.add(Document(id=doc, kb_id=kb, name="planets.txt", parser_id="naive", type="txt", created_by=tenant, parser_config=config))
         db.commit()
     ids = [uuid4().hex for _ in range(3)]
-    sources = [{"id": identity, "doc_id": doc, "kb_id": kb, "available_int": 1, "content_with_weight": f"Mars {i}", "q_2_vec": [1.0, 0.0], "extra": {}} for i, identity in enumerate(ids)]
+    sources = [
+        {"id": identity, "doc_id": doc, "kb_id": kb, "available_int": 1, "content_with_weight": f"Mars {i}\n" + "Planet " * 1200, "q_2_vec": [1.0, 0.0], "extra": {}} for i, identity in enumerate(ids)
+    ]
     assert not env["store"].insert(sources, env["collection"], kb)
     source_order = [row["id"] for row in worker.load_chunks(tenant, kb, doc)]
 

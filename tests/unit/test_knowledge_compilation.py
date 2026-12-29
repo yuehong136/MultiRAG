@@ -602,7 +602,7 @@ def test_entity_projection_preserves_payload_and_relation_identity_after_merging
     assert wiki._wiki_type_rules([{"type": "person", "description": "full name"}]) == "type: person\n  - description: full name"
 
 
-async def test_runner_uses_each_models_context_and_retains_graph_width(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_runner_uses_each_models_context_and_reserves_graph_output_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     lengths = [500, 524, 600, 425, 2050, 50]
     chunks = [{"id": str(i), "content_with_weight": str(value)} for i, value in enumerate(lengths)]
     inputs = []
@@ -625,7 +625,7 @@ async def test_runner_uses_each_models_context_and_retains_graph_width(monkeypat
     monkeypatch.setattr(structure, "validate_and_correct_chain", AsyncMock(side_effect=lambda rows, *_: rows))
     monkeypatch.setattr(structure, "cleanup_timeline_isolated_entities", AsyncMock())
     await runner.run_structure_compile_over_batches(inputs, None, "t", "kb", "doc", lambda: False)
-    assert batches == {"A": ["01", "2", "3", "4", "5"], "B": ["012", "3", "4", "5"], "C": ["0123", "45"], "D": ["012345"]}
+    assert batches == {"A": ["01", "2", "3", "4", "5"], "B": ["012", "3", "4", "5"], "C": ["012", "3", "4", "5"], "D": ["012345"]}
     inputs[0].chunks = [{"id": "empty", "content_with_weight": "  "}]
     with pytest.raises(ValueError, match="No compiled structure"):
         await runner.run_structure_compile_over_batches(inputs[:1], None, "t", "kb", "doc", lambda: False)
