@@ -28,7 +28,7 @@ class CommitRoute(APIRoute):
             except CommitError as exc:
                 if request.method == "HEAD":
                     return Response(status_code=exc.status, headers={"Cache-Control": "private, no-store"})
-                return JSONResponse({"code": exc.status, "message": str(exc), "data": None}, status_code=exc.status)
+                return JSONResponse({"code": exc.status, "message": str(exc), "data": None}, status_code=exc.status, headers={"Cache-Control": "private, no-store"})
 
         return handle
 
