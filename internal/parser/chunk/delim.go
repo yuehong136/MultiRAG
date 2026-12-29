@@ -88,7 +88,9 @@ func (p *DelimiterPattern) Split(text string) [][2]int {
 	hasText := false
 	emit := func(stop int) {
 		left := start
-		if len(p.wrapped) > 0 {
+		// When end has advanced past start, the span includes bare separators.
+		// Trimming that span would drop literal whitespace delimiters.
+		if len(p.wrapped) > 0 && end == start {
 			raw := text[start:stop]
 			left += len(raw) - len(strings.TrimLeftFunc(raw, unicode.IsSpace))
 			stop = start + len(strings.TrimRightFunc(raw, unicode.IsSpace))
@@ -105,13 +107,13 @@ func (p *DelimiterPattern) Split(text string) [][2]int {
 			}
 			hasText = true
 		}
-		end = loc[1]
 		if p.wrapped[text[loc[0]:loc[1]]] {
 			if hasText {
 				emit(loc[0])
 			}
-			start, hasText = end, false
+			start, hasText = loc[1], false
 		}
+		end = loc[1]
 	}
 	if strings.TrimSpace(text[end:]) != "" {
 		if hasText {

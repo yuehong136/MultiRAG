@@ -28,6 +28,8 @@ func TestLiteralDelimiterSpans(t *testing.T) {
 		{[]string{"END", "E", "END"}, "ENDoneENDENDtwoE", []string{"ENDoneENDEND", "twoE"}},
 		{[]string{"`ab", "cd`"}, "x`abZcd`y", []string{"x`ab", "Zcd`", "y"}},
 		{[]string{"`ABC`", "`abc`"}, "ABCaaaAbcabcbbb", []string{"aaaAbc", "bbb"}},
+		{ParseDelimiterField("\r\n|`END`"), "a\nb\nENDc\nd\n", []string{"a\n", "b\n", "c\n", "d\n"}},
+		{[]string{"\t", "`END`"}, "a\tENDb\t", []string{"a\t", "b\t"}},
 		{ParseDelimiterField(".\r\n"), "..a...\n\nb.", []string{"..a...\n\n", "b."}},
 		{[]string{"|"}, "||||||", nil},
 		{[]string{"`\\n`"}, "one\\ntwo\nthree", []string{"one", "two\nthree"}},
