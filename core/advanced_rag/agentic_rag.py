@@ -82,7 +82,7 @@ class RAGTools:
         def permitted(row: Row) -> bool:
             if self.doc_ids is None:
                 return True
-            if row.get("compile_kwd") == "artifact_page" and "parts" in row and "source_doc_ids" not in row:
+            if row.get("compile_kwd") == "wiki_page" and "parts" in row and "source_doc_ids" not in row:
                 # Native page manifests omit provenance until hydration.
                 return bool(self.doc_ids)
             refs = row.get("source_doc_ids", row.get("doc_ids_kwd", [row.get("doc_id")]))
