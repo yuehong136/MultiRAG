@@ -1,7 +1,6 @@
 package models
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -250,8 +249,7 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 	if sender == nil {
 		return fmt.Errorf("model stream sender is required")
 	}
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	scanner := newChatEventReader(reader, d.compatible, true)
 	receivedAnswer, finished := false, false
 	var toolChoice int
 	var calls map[int]*openAIToolDelta
@@ -328,7 +326,7 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 		if err := requestContext(api).Err(); err != nil {
 			return err
 		}
-		data, ok, err := nextOpenAIStreamData(scanner, true)
+		data, ok, err := scanner.next()
 		if ctxErr := requestContext(api).Err(); ctxErr != nil {
 			return ctxErr
 		}
@@ -470,7 +468,7 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 				if err := emit("", reasoning); err != nil {
 					return err
 				}
-				for _, segment := range extractor.Feed(content) {
+				for _, segment := range extractor.feedDelta(content, delta, d.compatible) {
 					if err := emit(segment.content, segment.reasoning); err != nil {
 						return err
 					}

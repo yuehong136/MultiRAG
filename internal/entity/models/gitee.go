@@ -33,6 +33,7 @@ type GiteeModel struct{ *openAIChatDriver }
 func NewGiteeModel(urls map[string]string, suffix URLSuffix) *GiteeModel {
 	d := newOpenAIChatDriver(urls, suffix, "GiteeAI", giteeChatBody)
 	d.parser = OpenAIParserConfig
+	d.sseEvents = true
 	d.inlineThink, d.trimReasoning, d.fragmentedToolIDs = true, true, true
 	d.strictStream, d.terminalWithoutDelta, d.rejectNonzeroCode = true, true, true
 	return &GiteeModel{d}

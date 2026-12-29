@@ -19,6 +19,7 @@ type LMStudioModel struct{ *openAIChatDriver }
 func NewLMStudioModel(urls map[string]string, suffix URLSuffix) *LMStudioModel {
 	d := newOpenAIChatDriver(urls, suffix, "LM-Studio", lmStudioBody)
 	d.parser = OpenAIParserConfig
+	d.sseEvents = true
 	d.optionalAPIKey = true
 	d.httpClient.Transport = localModelTransport()
 	d.splitReasoning = true

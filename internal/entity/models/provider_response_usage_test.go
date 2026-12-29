@@ -40,7 +40,7 @@ func TestProviderLocalChatResponsesExposeUsage(t *testing.T) {
 				u.TotalTokens = 1
 				u.Reported = true
 				response, err := query(`{"id":"sample-credential","choices":[{"message":{"content":"answer"}}],"usage":`+raw+"}", &u)
-				if p != "jina" && strings.Contains(raw, "prompt_tokens") {
+				if strings.Contains(raw, "prompt_tokens") {
 					if err == nil || response != nil || u.Reported || u.RequestID != "" || u.TotalTokens != 0 {
 						t.Fatalf("malformed usage accepted: %s %v %+v", raw, err, u)
 					}
@@ -63,7 +63,7 @@ func TestProviderLocalChatResponsesExposeUsage(t *testing.T) {
 }
 
 func TestProviderStreamTerminalUsage(t *testing.T) {
-	for _, p := range []string{"gitee", "jiekouai", "openrouter", "hunyuan"} {
+	for _, p := range []string{"gitee", "jiekouai", "openrouter", "hunyuan", "jina"} {
 		t.Run(p, func(t *testing.T) {
 			srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")

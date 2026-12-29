@@ -92,6 +92,7 @@ func splitNovitaThink(raw string) (visible, reasoning string) {
 type novitaThinkExtractor struct {
 	buf    strings.Builder
 	inside bool
+	typed  bool
 }
 
 // novitaThinkSegment is one routing decision: emit `content` via the
@@ -100,6 +101,15 @@ type novitaThinkExtractor struct {
 type novitaThinkSegment struct {
 	content   string
 	reasoning string
+}
+
+// Jina signals the opening marker by type and sends only its closing tag.
+// Consume that signal once, even if subsequent answer deltas repeat it.
+func (e *novitaThinkExtractor) feedDelta(content string, delta *openAIStreamDelta, driver *openAIChatDriver) []novitaThinkSegment {
+	if driver.provider == "jina" && !e.typed && string(delta.Type) == `"think"` {
+		e.inside, e.typed = true, true
+	}
+	return e.Feed(content)
 }
 
 // Feed appends an incoming chunk and returns any segments that are
