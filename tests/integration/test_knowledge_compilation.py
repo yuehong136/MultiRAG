@@ -234,13 +234,32 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
                 db.commit()
 
             assert (await client.delete(f"{groups}/{group_id}")).json()["code"] != 0
-            assert (await client.get(url)).json()["data"]["content_md_rendered"] == "Mars"
+            detail = (await client.get(url)).json()["data"]
+            assert detail["content_md_rendered"] == "Mars" and detail["slug"] == "mars" and detail["can_edit"]
+            assert (await client.get(base + "/artifacts/concept/concept/mars")).status_code == 404
+            assert (await client.put(base + "/artifacts/concept/concept/mars", json={"content_md": "wrong"})).status_code == 404
+            for path in ("/artifacts", "/artifacts/topics"):
+                for query in ("page_size=200", "page=1&page=2", "page_size=3.0", "page=9223372036854775807"):
+                    assert (await client.get(base + path + "?" + query)).status_code == 422
             present = await client.head(base + "/artifacts")
             assert present.status_code == 200 and present.content == b"" and present.headers["Cache-Control"] == "private, no-store"
             topics = (await client.get(base + "/artifacts/topics")).json()["data"]
             assert topics["total"] == 1 and topics["items"][0]["topic"] == "Solar System"
             filtered = (await client.get(base + "/artifacts", params={"topic": " Solar System ", "page_type": "concept"})).json()["data"]
             assert filtered["total"] == 1 and filtered["items"][0]["topic"] == "Solar System"
+            assert filtered["items"][0]["slug"] == "mars"
+            with Session(env["engine"]) as db:
+                doc = db.get(Document, document)
+                doc.status = "0"
+                db.commit()
+                try:
+                    assert (await client.head(base + "/artifacts")).status_code == 404
+                    assert (await client.get(url)).status_code == 404
+                    for path in ("/artifacts", "/artifacts/topics"):
+                        assert (await client.get(base + path)).json()["data"] == {"items": [], "total": 0}
+                finally:
+                    doc.status = "1"
+                    db.commit()
             for params in ({"topic": "Solar"}, {"topic": "Solar System", "page_type": "entity"}):
                 assert (await client.get(base + "/artifacts", params=params)).json()["data"] == {"total": 0, "items": []}
             external = f"[other](https://other.invalid/artifact/{dataset}/concept/jupiter)"

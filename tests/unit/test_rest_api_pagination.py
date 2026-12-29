@@ -19,6 +19,8 @@ ROUTES = [
     "/files",
     "/compilation-template-groups",
     "/datasets/kb/ingestions",
+    "/datasets/kb/artifacts",
+    "/datasets/kb/artifacts/topics",
     "/datasets/kb/documents",
     "/datasets/kb/documents/doc/chunks",
     "/agents",
@@ -60,6 +62,8 @@ def test_page_size_preserves_legal_boundaries(value: Any) -> None:
 def test_page_size_openapi_declares_bounded_defaults(client: TestClient, path: str) -> None:
     # Resolve templated paths from the public OpenAPI schema rather than a route fake.
     templates = {
+        "/datasets/kb/artifacts": "/datasets/{dataset_id}/artifacts",
+        "/datasets/kb/artifacts/topics": "/datasets/{dataset_id}/artifacts/topics",
         "/datasets/kb/ingestions": "/datasets/{dataset_id}/ingestions",
         "/datasets/kb/documents": "/datasets/{dataset_id}/documents",
         "/datasets/kb/documents/doc/chunks": "/datasets/{dataset_id}/documents/{document_id}/chunks",

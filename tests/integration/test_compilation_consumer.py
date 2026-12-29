@@ -68,8 +68,8 @@ def test_wiki_topics_count_published_articles_before_pagination(search_api: dict
             add("zebra", "concept")
             add("zebra", "topic", title="Apple")
             db.commit()
-            assert topics(1) == {"total": 3, "items": [{"topic": "Orchard", "title": "Fruit", "slug": "topic/Fruit", "page_count": 2}]}
-            assert topics(2) == {"total": 3, "items": [{"topic": "zebra", "title": "Apple", "slug": "topic/Apple", "page_count": 1}]}
+            assert topics(1) == {"total": 3, "items": [{"topic": "Orchard", "title": "Fruit", "slug": "Fruit", "page_count": 2}]}
+            assert topics(2) == {"total": 3, "items": [{"topic": "zebra", "title": "Apple", "slug": "Apple", "page_count": 1}]}
             assert topics(3) == {"total": 3, "items": [{"topic": "boats", "title": "boats", "slug": "boats", "page_count": 1}]}
             assert topics(4) == {"total": 3, "items": []}
             assert request({**env, "dataset": env["foreign"]}, "GET", "/artifacts/topics").status_code in (403, 404)
@@ -185,8 +185,8 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
         assert response.status_code == 200, response.text
         graph = response.json()["data"]
         # Only endpoints of a real published edge appear. The isolated topic is still editable.
-        assert sorted(entity["slug"] for entity in graph["entities"]) == ["concept/earth", "entity/earth"]
-        assert graph["relations"] == [{"from": "concept/earth", "to": "entity/earth"}]
+        assert sorted((entity["type"], entity["slug"]) for entity in graph["entities"]) == [("concept", "earth"), ("entity", "earth")]
+        assert graph["relations"] == [{"from_type": "concept", "from": "earth", "to_type": "entity", "to": "earth"}]
         result = subprocess.run(
             [str(tsx_runner(root)), "--tsconfig", str(root / "tsconfig.app.json"), str(root / "scripts/verify-knowledge-compilation.ts")],
             cwd=root,
