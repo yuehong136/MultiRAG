@@ -152,6 +152,13 @@ web 侧 commit scope 从 `settings` 切到 `channel`（后端已有 `feat(channe
 | CHN-P17 | MR+WEB | 企业微信智能机器人长连接与条件凭证；飞书 SDK 断线交给 worker 监控，表单保留域名选择 | ✅ 本地候选 | CHN-P15 | [合同](MANAGED_TEXT_TRANSPORTS.md)、`test_wecom_channel.py`、`test_feishu_channel.py` |
 | CHN-P18 | MR+WEB | 钉钉 Stream 回调确认、消息身份、群聊和会话回复 | ✅ 本地验收 | CHN-P10、CHN-P13 | `test_dingtalk_channel.py`、`test_dingtalk_stream_admission_delivery_and_reconnect` |
 | CHN-P19 | MR+WEB | WhatsApp Web 托管配对、按代次隔离的网关、Dialog 与已发布 Canvas 文本会话 | ✅ Python 与独立 Go Dialog 本机受控验收，未部署 | CHN-P15、CHN-X13 | [配对合同](CONTRACT.md)、`test_channel_whatsapp.py`、`test_whatsapp_pairing_requires_current_authorized_binding`、[独立 Go 运行说明](../../internal/channels/README.md) |
+| CHN-P20 | MR | 独立 Go 渠道的账号边界、代次与消息分流 | 🔵 进行中 | CHN-P19 | [独立运行说明](../../internal/channels/README.md) |
+| CHN-P21 | MR | 独立 Go 钉钉 Stream 文本对话 | 🔵 进行中 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
+| CHN-P22 | MR | 独立 Go Discord 文本对话 | 🔵 进行中 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
+| CHN-P23 | MR | Telegram 频道、编辑、媒体说明与独立 Go 长轮询 | 🔵 进行中 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
+| CHN-P24 | MR | 独立 Go 企业微信回调和机器人 | 🔵 进行中 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
+| CHN-P25 | MR | 独立 Go QQ Bot 文本对话 | 🔵 进行中 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
+| CHN-P26 | MR | 独立 Go 飞书文本对话 | 🔵 进行中 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
 
 **CHN-P2 的 FormField 形状**（这是解开渲染契约僵局的一步——`required` 落在 form 层，
 `FeishuConfigInput` 因此名正言顺地保持全字段可选以支持 PATCH merge）：

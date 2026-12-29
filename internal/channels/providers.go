@@ -1,0 +1,102 @@
+package channels
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+	"multirag/internal/channels/core"
+	"multirag/internal/dao"
+)
+
+// A channel announces readiness only after the provider handshake. A failed
+// transport must release its session before the runtime retries this binding.
+type providerEvents struct {
+	publish func(core.Snapshot)
+	stopped chan struct{}
+}
+
+func (e *providerEvents) events() *providerEvents { return e }
+func (e *providerEvents) status(state string) {
+	if e.publish != nil {
+		e.publish(core.Snapshot{Status: state})
+	}
+}
+func (e *providerEvents) finished() {
+	if e.stopped != nil {
+		close(e.stopped)
+	}
+}
+
+type provider interface {
+	core.Channel
+	events() *providerEvents
+}
+
+func buildChannel(b binding) (provider, error) {
+	// Private config still cannot redirect provider credentials to another host.
+	for _, key := range []string{"api_base_url", "base_url", "ws_url", "webhook_host"} {
+		if _, set := b.Credential[key]; set {
+			return nil, errCredentials
+		}
+	}
+	switch b.Provider {
+	default:
+		return nil, errCredentials
+	}
+}
+
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+func runBot(ctx context.Context, db *gorm.DB, a core.Account, ch provider, publish func(core.Snapshot), handle core.Handler) error {
+	if ch.AccountID() != a.ChannelID || ch.ChannelID() != a.Provider {
+		return errCredentials
+	}
+	events := ch.events()
+	events.publish = publish
+	events.stopped = make(chan struct{})
+	ch.SetMessageHandler(func(ctx context.Context, in core.IncomingMessage) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		msg := core.Message{Kind: "message", Seq: 1, ID: in.MessageID, ChatID: in.ChatID, SenderID: in.SenderID, Text: in.Text}
+		switch in.ChatType {
+		case "1", "dm", "p2p", "private":
+			msg.ChatType = "dm"
+		case "2", "group", "channel", "thread":
+			msg.ChatType = "group"
+		}
+		if in.AccountID != a.ChannelID || in.Channel != a.Provider || !msg.AcceptedBy(a) {
+			return nil
+		}
+		turn, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+		answer, err := handle(turn, a, msg)
+		if err == nil && strings.TrimSpace(answer) != "" {
+			// The binding may have changed while the model was running.
+			if err = dao.CurrentChannelAccount(turn, db, a); err == nil && turn.Err() == nil {
+				err = ch.Send(turn, core.OutgoingMessage{Text: answer, ChatID: msg.ChatID, ReplyToMessageID: msg.ID})
+			}
+		}
+		if err != nil && ctx.Err() == nil {
+			events.status("error")
+		}
+		return err
+	})
+	if err := ch.Start(ctx); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+	case <-events.stopped:
+	}
+	shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := ch.Stop(shutdown); err != nil {
+		return err
+	}
+	return errors.New("standalone transport stopped")
+}
