@@ -111,7 +111,7 @@ func TestChunkListExactIDAndPagination(t *testing.T) {
 		for field, want := range map[string]any{
 			"id": wantID, "document_id": "doc", "dataset_id": listDatasetID,
 			"content": "body", "available": false,
-			"image_id": "img", "positions": [][]int{{1, 2, 3, 4, 5}},
+			"doc_type_kwd": "text", "image_id": "img", "positions": [][]int{{1, 2, 3, 4, 5}},
 			"important_keywords": []string{"decoded"},
 			"questions":          []string{"first", "second"},
 		} {
@@ -153,6 +153,26 @@ func TestChunkListExactIDAndPagination(t *testing.T) {
 		match, ok := filtered.MatchExprs[0].(*types.MatchTextExpr)
 		if !ok || match.MatchingText != req.Keywords || !reflect.DeepEqual(match.Fields, []string{"content_ltks", "content_sm_ltks"}) {
 			t.Fatalf("%s keyword search: %+v", kind, filtered.MatchExprs)
+		}
+	}
+}
+
+func TestChunkListAndGetKeepScalarDocumentType(t *testing.T) {
+	s, store := setupChunkList(t)
+	for _, tc := range []struct {
+		value any
+		want  string
+	}{{nil, "text"}, {[]string{"image"}, "text"}, {123, "text"}, {"", ""}, {"image", "image"}, {"table", "table"}, {"a###b", "a###b"}} {
+		row := listedRow("target")
+		row["doc_type_kwd"] = tc.value
+		store.row = row
+		got, err := s.Get(t.Context(), &service.GetChunkRequest{DatasetID: listDatasetID, DocumentID: "doc", ChunkID: "target"}, "actor")
+		if err != nil || got.Chunk["doc_type_kwd"] != tc.want {
+			t.Fatalf("get type for %#v: %+v %v", tc.value, got, err)
+		}
+		listed, err := s.List(t.Context(), &service.ListChunksRequest{DatasetID: listDatasetID, DocID: "doc", ChunkID: "target"}, "actor")
+		if err != nil || len(listed.Chunks) != 1 || listed.Chunks[0]["doc_type_kwd"] != tc.want {
+			t.Fatalf("list type for %#v: %+v %v", tc.value, listed, err)
 		}
 	}
 }
