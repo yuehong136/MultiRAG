@@ -446,7 +446,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, userID, dat
 		}
 		meta := oldMeta
 		if present["meta_fields"] {
-			if err = s.replaceDocumentMetadata(owned, &kb, doc.ID, req.MetaFields); err == nil {
+			if err = s.replaceDocumentMetadata(owned, &kb, doc.ID, common.SplitCombinedMetadataValues(req.MetaFields)); err == nil {
 				meta, err = s.readPatchMetadata(owned, &kb, doc.ID)
 			}
 		}

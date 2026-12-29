@@ -148,8 +148,38 @@ func TestBatchUpdateDocumentMetadatasScratch(t *testing.T) {
 	if exists, err := store.MetadataStoreExists(ctx, owner); err != nil || exists {
 		t.Fatal("rejection created index", err)
 	}
-	if err := svc.SetDocumentMetadata(ctx, "a", owner, map[string]any{"owner": "first"}); err != nil {
+	if err := svc.SetDocumentMetadata(ctx, "a", owner, map[string]any{"owner": "Ada,Bob", "tags": []string{" 张辽、赵云 ", "赵云|刘备"}}); err != nil {
 		t.Fatal("first write to absent metadata index", err)
+	}
+	got, err := svc.GetDocumentMetadataByID(ctx, "a", owner)
+	if err != nil || got["owner"] != "Ada,Bob" || !reflect.DeepEqual(got["tags"], []any{"张辽", "赵云", "刘备"}) {
+		t.Fatal("first write should normalize arrays only", got, err)
+	}
+	index := coresvc.BuildMetadataIndexName(owner)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.Config.Elasticsearch.Hosts+"/"+index+"/_mapping", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mappings map[string]struct {
+		Mappings struct {
+			Dynamic    string
+			Properties map[string]struct {
+				Type       string
+				Store      bool
+				Properties map[string]struct{ Type string }
+			}
+		}
+	}
+	err = json.NewDecoder(res.Body).Decode(&mappings)
+	res.Body.Close()
+	// ES omits the implicit object type when returning populated properties.
+	m := mappings[index].Mappings
+	if err != nil || res.StatusCode != http.StatusOK || m.Dynamic != "runtime" || m.Properties["id"].Type != "keyword" || !m.Properties["id"].Store || m.Properties["kb_id"].Type != "keyword" || !m.Properties["kb_id"].Store || m.Properties["meta_fields"].Properties["tags"].Type != "text" || m.Properties["meta_fields"].Properties["owner"].Type != "text" {
+		t.Fatal("first write did not install document metadata mapping", m, err)
 	}
 	if err := svc.SetDocumentMetadata(ctx, "a", owner, map[string]any{"other": "concurrent"}); err != nil {
 		t.Fatal(err)

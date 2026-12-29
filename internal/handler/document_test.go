@@ -447,7 +447,11 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	}
 	checkPipeline(64)
 	// Editing presentation and metadata must not implicitly select a parser.
-	metadataOnly := patch(`{"meta_fields":{"stage":"review"}}`, 0)["data"].(map[string]any)
+	metadataOnly := patch(`{"meta_fields":{"stage":"review,final","tags":["one,two"," two|three "]}}`, 0)["data"].(map[string]any)
+	fields := metadataOnly["meta_fields"].(map[string]any)
+	if fields["stage"] != "review,final" || fmt.Sprint(fields["tags"]) != "[one two three]" {
+		t.Fatal("patch must split and de-duplicate lists only", fields)
+	}
 	if metadataOnly["pipeline_id"] != "pipeline-one" ||
 		f.read.QueryRow("SELECT pipeline_id FROM t_ai_documents WHERE id=$1", doc).Scan(&pipeline) != nil || pipeline != "pipeline-one" {
 		t.Fatal("metadata update lost the selected pipeline")

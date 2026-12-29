@@ -138,7 +138,7 @@ class DocMetadataService:
     # ── split combined values ──────────────────────────────────────────────────
 
     @classmethod
-    def _split_combined_values(cls, meta_fields: dict) -> dict:
+    def _split_combined_values(cls, meta_fields: dict[str, Any]) -> dict[str, Any]:
         """Split combined string values (e.g. '关羽、孙权' → ['关羽', '孙权'])."""
         if not meta_fields or not isinstance(meta_fields, dict):
             return meta_fields
@@ -153,7 +153,15 @@ class DocMetadataService:
                         new_values.extend(parts or [item])
                     else:
                         new_values.append(item)
-                processed[key] = dedupe_list(new_values)
+                # A number and its text representation are distinct filters.
+                seen: set[tuple[type, str]] = set()
+                unique: list[Any] = []
+                for item in new_values:
+                    marker = (type(item), str(item))
+                    if marker not in seen:
+                        seen.add(marker)
+                        unique.append(item)
+                processed[key] = unique
             else:
                 processed[key] = value
         return processed

@@ -866,6 +866,18 @@ def test_non_parser_patches_preserve_pipeline_and_history_until_explicit_switch(
     assert env["storage"].get_bytes(env["ids"]["kb"], "shared.png") is not None
 
 
+def test_patch_combined_metadata_keeps_typed_values_and_replaces_snapshot(parser_api: dict[str, Any]) -> None:
+    env = parser_api
+    submitted = {"people": [" 关羽、孙权，曹操 ", "关羽|周瑜;张辽；赵云", "||"], "mixed": ["x,y", 2026, True, "2026", "x", 2026, False], "title": "Ada,Bob"}
+    expected = {"people": ["关羽", "孙权", "曹操", "周瑜", "张辽", "赵云", "||"], "mixed": ["x", "y", 2026, True, "2026", False], "title": "Ada,Bob"}
+    assert patch(env, {"meta_fields": submitted})["data"]["meta_fields"] == expected
+    with Session(env["engine"]) as db:
+        assert db.get(DocumentMetadata, env["docs"]["a"]).meta_fields == expected
+    assert patch(env, {"meta_fields": {"title": "only"}})["data"]["meta_fields"] == {"title": "only"}
+    with Session(env["engine"]) as db:
+        assert db.get(DocumentMetadata, env["docs"]["a"]).meta_fields == {"title": "only"}
+
+
 def test_rename_and_enabled_preserve_full_native_history_and_shared_sources(parser_api: dict[str, Any]) -> None:
     env = parser_api
     before = snapshot(env)
