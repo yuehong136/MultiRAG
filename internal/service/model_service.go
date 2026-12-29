@@ -29,6 +29,7 @@ import (
 	"maps"
 	"math"
 	"net"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -398,6 +399,93 @@ func (m *ModelProviderService) ListProviderInstances(ctx context.Context, provid
 
 // instanceProjection is shared by creation, rename and subsequent reads.
 // Only expose the supported transport fields, never raw saved configuration.
+// Only field names explicitly approved for this provider can leave the
+// credential envelope. Account identifiers and tokens stay server-side.
+var instanceFields = map[string][]string{
+	"minimax":        {"group_id"},
+	"azure-openai":   {"api_version"},
+	"openrouter":     {"provider_order"},
+	"fish audio":     {"fish_audio_refid"},
+	"xunfei spark":   {"spark_app_id"},
+	"mineru":         {"mineru_apiserver", "mineru_output_dir", "mineru_backend", "mineru_server_url"},
+	"paddleocr":      {"paddleocr_base_url", "paddleocr_api_url", "paddleocr_algorithm"},
+	"opendataloader": {"opendataloader_apiserver", "opendataloader_timeout"},
+}
+
+var instanceIndicators = map[string]struct{ field, flag string }{
+	"google cloud":   {"google_project_id", "has_project"},
+	"tencent cloud":  {"TencentCloud_sid", "has_secret_id"},
+	"baiduyiyan":     {"yiyan_ak", "has_access_id"},
+	"xunfei spark":   {"spark_api_key", "has_speech_credentials"},
+	"paddleocr":      {"paddleocr_access_token", "has_token"},
+	"opendataloader": {"opendataloader_api_key", "has_token"},
+}
+
+func instanceSettings(provider, credential string) map[string]any {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	fields, indicator := instanceFields[provider], instanceIndicators[provider]
+	if len(fields) == 0 && indicator.field == "" {
+		return nil
+	}
+	var values map[string]any
+	if json.Unmarshal([]byte(credential), &values) != nil {
+		return nil
+	}
+	if nested, ok := values["api_key"].(map[string]any); ok {
+		values = nested
+	}
+	lookup := func(field string) any {
+		if value, present := values[field]; present {
+			return value
+		}
+		return values[strings.ToUpper(field)]
+	}
+	result := make(map[string]any)
+	for _, field := range fields {
+		value := lookup(field)
+		text, _ := value.(string)
+		if order, ok := value.([]any); ok && field == "provider_order" {
+			items := make([]string, 0, len(order))
+			for _, item := range order {
+				name, ok := item.(string)
+				if !ok {
+					items = nil
+					break
+				}
+				items = append(items, name)
+			}
+			text = strings.Join(items, ",")
+		}
+		if seconds, ok := value.(float64); ok && field == "opendataloader_timeout" && math.Trunc(seconds) == seconds {
+			text = strconv.FormatFloat(seconds, 'f', -1, 64)
+		}
+		if strings.TrimSpace(text) == "" || len([]rune(text)) > 2048 || strings.IndexFunc(text, func(r rune) bool { return r < 32 }) >= 0 {
+			continue
+		}
+		if strings.HasSuffix(field, "_url") || strings.HasSuffix(field, "_apiserver") {
+			endpoint, err := url.Parse(text)
+			if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || strings.Contains(text, "\\") {
+				continue
+			}
+		}
+		result[field] = strings.TrimSpace(text)
+	}
+	if provider == "mineru" {
+		switch strings.ToLower(fmt.Sprint(values["mineru_delete_output"])) {
+		case "1", "true":
+			result["mineru_delete_output"] = true
+		case "0", "false":
+			result["mineru_delete_output"] = false
+		}
+	}
+	if indicator.field != "" {
+		if private, ok := lookup(indicator.field).(string); ok && strings.TrimSpace(private) != "" {
+			result[indicator.flag] = true
+		}
+	}
+	return result
+}
+
 func instanceProjection(provider *entity.TenantModelProvider, instance *entity.TenantModelInstance) (map[string]any, error) {
 	extra, err := decodeProviderInstanceExtra(instance.Extra)
 	if err != nil {
@@ -407,12 +495,16 @@ func instanceProjection(provider *entity.TenantModelProvider, instance *entity.T
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	row := map[string]any{
 		"id": instance.ID, "instance_name": instance.InstanceName,
 		"provider_id": provider.ID, "provider_name": provider.ProviderName,
 		"has_api_key": instance.APIKey != "", "status": instance.Status,
 		"region": extra.Region, "base_url": extra.BaseURL, "extra": string(safe),
-	}, nil
+	}
+	if settings := instanceSettings(provider.ProviderName, instance.APIKey); len(settings) > 0 {
+		row["provider_settings"] = settings
+	}
+	return row, nil
 }
 
 func (m *ModelProviderService) ShowProviderInstance(ctx context.Context, providerName, instanceName, userID string) (map[string]interface{}, common.ErrorCode, error) {

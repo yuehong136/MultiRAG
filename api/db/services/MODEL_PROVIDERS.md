@@ -15,6 +15,14 @@ Instance listings return `has_api_key`, never the credential. An omitted or blan
 PATCH credential retains it; `clear_api_key: true` explicitly clears it only for
 providers that allow keyless configuration. An empty region is valid.
 
+Owner-only instance responses optionally include `provider_settings`. A
+provider-specific allowlist exposes editable options such as OCR endpoints,
+algorithm, retention, voice reference and routing order. Endpoint URLs with
+credentials, queries or fragments are omitted. Project and account identifiers
+and private tokens are represented by presence flags only. The editor sends
+a complete replacement credential when changing settings bound to a secret.
+Renames, status changes and Google region edits retain the stored credential.
+
 An instance advertises `supports_balance` when its factory has an account
 protocol. Use `GET /api/v1/providers/{provider}/instances/{instance}/balance`
 with the provider name and the stable instance ID. The endpoint also accepts the
