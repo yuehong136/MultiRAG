@@ -164,7 +164,7 @@ func (h *History) pages(ctx context.Context, tenant, dataset string) ([]kc.Produ
 	}
 	var pages []kc.Product
 	for _, row := range rows {
-		if row["compile_kwd"] != "artifact_page" || row["kc_kind"] != "page" || !slices.Equal(list(row["compilation_template_ids"]), h.templates) {
+		if row["compile_kwd"] != "wiki_page" || row["kc_kind"] != "page" || !slices.Equal(list(row["compilation_template_ids"]), h.templates) {
 			continue
 		}
 		p, err := product(h.scope, dataset, row)

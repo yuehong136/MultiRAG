@@ -133,7 +133,7 @@ type WikiPageCandidate struct {
 }
 
 // WikiPageStore is the read-only storage seam the wiki variant uses to
-// reconcile against existing artifact_page rows and to load the current page
+// reconcile against existing wiki_page rows and to load the current page
 // body for UPDATE merges.
 type WikiPageStore interface {
 	FindSimilarPages(ctx context.Context, tenantID, datasetID string, queryVec []float32, k int) ([]WikiPageCandidate, error)
