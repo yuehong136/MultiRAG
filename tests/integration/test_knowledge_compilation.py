@@ -636,7 +636,7 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
         component = canvas.get_component_obj("Compiler:tree")
         component.callback = Mock()
         texts = [text, *extras]
-        result = await component.invoke(upstream=[{"text": t} for t in texts])
+        result = await component.invoke(output_format="chunks", chunks=[{"text": t} for t in texts])
         expected = [{"id": xxhash.xxh64((t + doc).encode()).hexdigest(), "doc_id": doc, "text": t} for t in texts]
         assert result["chunks"] == expected
         assert list(canvas.compilation_templates) == [template]
