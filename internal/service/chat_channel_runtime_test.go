@@ -34,7 +34,7 @@ func (p runtimeProbe) Snapshot(a core.Account) core.Snapshot { return p(a) }
 func standaloneChannel(t *testing.T, reader *sql.DB) {
 	t.Helper()
 	ctx := t.Context()
-	if accounts, err := dao.WhatsAppAccounts(ctx, dao.DB, ""); err != nil || len(accounts) != 0 {
+	if accounts, err := dao.ChannelAccounts(ctx, dao.DB, ""); err != nil || len(accounts) != 0 {
 		t.Fatal("managed schema must never be claimed", err)
 	}
 	schema := "whatsapp_" + strings.ReplaceAll(utility.GenerateUUID(), "-", "")
@@ -93,12 +93,12 @@ func standaloneChannel(t *testing.T, reader *sql.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := core.Account{TenantID: owner, ChannelID: c.ID, DialogID: dialogID, Generation: 1, PrivateOnly: true}
-	if err := dao.CurrentWhatsAppAccount(ctx, db, a); err != nil {
+	a := core.Account{Provider: "whatsapp", TenantID: owner, ChannelID: c.ID, DialogID: dialogID, Generation: 1, PrivateOnly: true}
+	if err := dao.CurrentChannelAccount(ctx, db, a); err != nil {
 		t.Fatal(err)
 	}
 	exec("INSERT INTO "+schema+`.t_ai_chat_channels (id,tenant_id,name,channel,config,chat_id,status,generation) VALUES ('invalid',$1,'bad','whatsapp','{"url":"ignored"}',$2,1,1)`, owner, dialogID)
-	if accounts, err := dao.WhatsAppAccounts(ctx, db, ""); err != nil || len(accounts) != 1 || accounts[0] != a {
+	if accounts, err := dao.ChannelAccounts(ctx, db, ""); err != nil || len(accounts) != 1 || accounts[0] != a {
 		t.Fatal("bad account poisoned reconciliation", err)
 	}
 	service.SetRuntime(runtimeProbe(func(scope core.Account) core.Snapshot {
@@ -191,19 +191,19 @@ func standaloneChannel(t *testing.T, reader *sql.DB) {
 	if err != nil || reenabled.Generation != 3 {
 		t.Fatal("rebind did not advance generation", err)
 	}
-	if err := dao.CurrentWhatsAppAccount(ctx, db, a); !errors.Is(err, dao.ErrChannelAccess) {
+	if err := dao.CurrentChannelAccount(ctx, db, a); !errors.Is(err, dao.ErrChannelAccess) {
 		t.Fatal("old binding still valid")
 	}
 	a.Generation = 3
-	if err := dao.CurrentWhatsAppAccount(ctx, db, a); err != nil {
+	if err := dao.CurrentChannelAccount(ctx, db, a); err != nil {
 		t.Fatal(err)
 	}
 	exec("UPDATE " + schema + ".t_ai_user_tenants SET status='0'")
-	if err := dao.CurrentWhatsAppAccount(ctx, db, a); !errors.Is(err, dao.ErrChannelAccess) {
+	if err := dao.CurrentChannelAccount(ctx, db, a); !errors.Is(err, dao.ErrChannelAccess) {
 		t.Fatal("revoked owner allowed")
 	}
 	exec("CREATE TABLE " + schema + ".t_ai_channel_bindings(id text)")
-	if _, err := dao.WhatsAppAccounts(ctx, db, ""); err == nil {
+	if _, err := dao.ChannelAccounts(ctx, db, ""); err == nil {
 		t.Fatal("partial control schema ignored")
 	}
 }

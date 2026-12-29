@@ -25,7 +25,7 @@ func waitUntil(t *testing.T, condition func() bool) {
 func TestReconcileIsolatesAccountsAndRevokesOldPublisher(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	first := core.Account{TenantID: "owner", ChannelID: "a", DialogID: "one", Generation: 1, PrivateOnly: true}
+	first := core.Account{Provider: "whatsapp", TenantID: "owner", ChannelID: "a", DialogID: "one", Generation: 1, PrivateOnly: true}
 	second := first
 	second.ChannelID = "b"
 	next := first
@@ -89,11 +89,11 @@ func TestReconcileIsolatesAccountsAndRevokesOldPublisher(t *testing.T) {
 }
 
 func TestGatewayScopeAndMessageValidation(t *testing.T) {
-	a := core.Account{TenantID: "a", ChannelID: "b", DialogID: "c", Generation: 1, PrivateOnly: true}
+	a := core.Account{Provider: "whatsapp", TenantID: "a", ChannelID: "b", DialogID: "c", Generation: 1, PrivateOnly: true}
 	for _, other := range []core.Account{
-		{TenantID: "a", ChannelID: "b", DialogID: "c", Generation: 2, PrivateOnly: true},
-		{TenantID: "c", ChannelID: "b", DialogID: "c", Generation: 1, PrivateOnly: true},
-		{TenantID: "a", ChannelID: "b", DialogID: "d", Generation: 1, PrivateOnly: true},
+		{Provider: "whatsapp", TenantID: "a", ChannelID: "b", DialogID: "c", Generation: 2, PrivateOnly: true},
+		{Provider: "whatsapp", TenantID: "c", ChannelID: "b", DialogID: "c", Generation: 1, PrivateOnly: true},
+		{Provider: "whatsapp", TenantID: "a", ChannelID: "b", DialogID: "d", Generation: 1, PrivateOnly: true},
 	} {
 		if a.Key() == other.Key() {
 			t.Fatal("aliased scope")

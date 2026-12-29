@@ -408,14 +408,14 @@ func startServer(ctx context.Context, config *server.Config, name string) error 
 	ginEngine := gin.New()
 	server.TraceRequests(ginEngine)
 
-	// Explicitly standalone WhatsApp only. Shared schemas remain managed
+	// Explicitly enabled standalone transports only. Shared schemas remain managed
 	// by the production channel supervisor.
 	projectRoot := common.GetEnv(common.EnvRAGProjectBaseURL)
 	if projectRoot == "" {
 		projectRoot = utility.GetProjectRoot()
 	}
 	entry := filepath.Join(projectRoot, "api", "channels", "whatsapp", "gateway-node", "index.js")
-	runtime, stopChannels := channels.Start(ctx, dao.DB, entry, os.Getenv("MULTIRAG_WHATSAPP_DATA_DIR"), chatSessionService.HandleChannelMessage)
+	runtime, stopChannels := channels.Start(ctx, dao.DB, entry, os.Getenv("MULTIRAG_WHATSAPP_DATA_DIR"), os.Getenv("MULTIRAG_CHANNEL_CREDENTIALS_FILE"), chatSessionService.HandleChannelMessage)
 	defer stopChannels()
 	chatChannelService.SetRuntime(runtime)
 
