@@ -204,6 +204,24 @@ class InfinityConfig(_Section):
     pool_max_size: PositiveInt = 4
 
 
+class SereneDBConfig(_Section):
+    """PostgreSQL wire settings for document storage, independent of application data."""
+
+    host: str = "serenedb"
+    port: int = Field(default=7890, ge=1, le=65535)
+    user: str = "postgres"
+    password: str = Field(default="", repr=False)
+    db_name: str = "postgres"
+    sslmode: Literal["disable", "require", "verify-ca", "verify-full"] = "disable"
+
+    @field_validator("host", "user", "db_name")
+    @classmethod
+    def require_name(cls, value: str) -> str:
+        if not value.strip() or "\x00" in value:
+            raise ValueError("expected a non-blank connection setting")
+        return value
+
+
 class SchemeConfig(_Section):
     """oceanbase / seekdb / opendal 类 section：scheme + 自由 config。"""
 
@@ -1354,6 +1372,7 @@ class AppConfig(BaseModel):
     os: EsLikeConfig = EsLikeConfig()
     milvus: MilvusConfig = MilvusConfig()
     infinity: InfinityConfig = InfinityConfig()
+    serenedb: SereneDBConfig = SereneDBConfig()
     oceanbase: SchemeConfig = SchemeConfig()
     seekdb: SchemeConfig = SchemeConfig()
     user_default_llm: UserDefaultLLMConfig = UserDefaultLLMConfig()
@@ -1390,12 +1409,27 @@ class AppConfig(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _resolve_serenedb(merged: dict[str, Any]) -> None:
+    if os.environ.get("DOC_ENGINE", "").strip().lower() != "serenedb" or os.environ.get("SERENEDB_DSN"):
+        # A complete DSN belongs to the driver. Do not retain it or merge in
+        # credentials from a previously configured document store.
+        merged.pop("serenedb", None)
+        return
+    section = merged.setdefault("serenedb", {})
+    if not isinstance(section, dict):
+        raise AppConfigError("Invalid serenedb configuration section")
+    for field in SereneDBConfig.model_fields:
+        value = os.environ.get("SERENEDB_" + field.upper().replace("_", ""))
+        if value or (field == "password" and value is not None):
+            section[field] = value
+
+
 def _apply_decryption(merged: dict[str, Any]) -> None:
     """解密连接密码，让读取方直接可用（未启用 encrypt_password 时为恒等变换）。
 
     merged 是独立副本：旧路径的 decrypt_database_config 解密的是 CONFIGS，两边各解一次。
     """
-    for name in ("minio", "postgresql", "redis"):
+    for name in ("minio", "postgresql", "redis", "serenedb"):
         section = merged.get(name)
         if isinstance(section, dict) and "password" in section:
             section["password"] = decrypt_database_password(section["password"])
@@ -1406,6 +1440,7 @@ def load_app_config(conf_name: str = SERVICE_CONF) -> AppConfig:
     if "REGISTER_ENABLED" in os.environ:
         raise AppConfigError("REGISTER_ENABLED has been removed. Set ENABLE_REGISTER instead.")
     merged: dict[str, Any] = copy.deepcopy(read_config(conf_name))
+    _resolve_serenedb(merged)
     _apply_decryption(merged)
     try:
         config = AppConfig.model_validate(merged)
