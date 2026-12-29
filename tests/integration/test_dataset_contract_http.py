@@ -775,6 +775,11 @@ def test_embedding_authorization_and_indexed_switch_real_sql(contracts: dict[str
         model_ids = env["contract_record"]["models"]
         db.execute(sa.update(Tenant).where(Tenant.id == env["users"][0]).values(embd_id=model_ids[0], tenant_embd_id=model_ids[0]))
         db.commit()
+    for selection in ({}, {"embedding_model": None}, {"embedding_model": model_ids[1]}):
+        created = create(env, **selection)
+        binding = stored(env, created["id"])
+        expected_id = selection.get("embedding_model") or model_ids[0]
+        assert created["embedding_model"] == binding["embd_id"] == binding["tenant_embd_id"] == expected_id
     data = create(env, embedding_model=model_ids[0])
     dataset = data["id"]
     with env["engine"].begin() as db:

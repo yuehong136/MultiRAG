@@ -368,6 +368,72 @@ func TestDatasetTimeHTTPAndSQL(t *testing.T) {
 	if !found {
 		t.Fatal("CLI lost new dataset")
 	}
+	t.Run("dataset create embedding model contract", func(t *testing.T) {
+		const builtin = "BAAI/bge-small-en-v1.5"
+		t.Setenv(common.EnvComposeProfiles, "postgres,tei-cpu")
+		t.Setenv(common.EnvTEIModel, builtin)
+		t.Setenv(common.EnvTEIBaseURL, "http://"+listener.Addr().String())
+		setDefault := func(model string) {
+			t.Helper()
+			if err := db.Model(&entity.Tenant{}).Where("id = ?", owner).Update("embd_id", model).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		setDefault(builtin + "@Builtin")
+		defer setDefault(selector)
+		other := strings.ReplaceAll(uuid.NewString(), "-", "")
+		if err := db.Create(&entity.TenantModelProvider{ID: other, TenantID: other, ProviderName: "OpenAI"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&entity.TenantModelInstance{ID: other, ProviderID: other, InstanceName: "private", APIKey: "unused", Status: "active"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&entity.TenantModel{ID: other, ProviderID: other, InstanceID: other, ModelName: "text-embedding-3-small", ModelType: int(entity.ModelTypeEmbedding), Status: "active"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name  string
+			model any
+			want  string
+		}{
+			{"omitted", nil, builtin + "@Builtin"},
+			{"null", nil, builtin + "@Builtin"},
+			{"builtin", builtin + "@Builtin", builtin + "@Builtin"},
+			{"authorized", selector, selector},
+			{"unknown-model", "unknown@scratch@OpenAI", ""},
+			{"unknown-provider", "text-embedding-3-small@scratch@missing", ""},
+			{"foreign-instance", "text-embedding-3-small@private@OpenAI", ""},
+			{"foreign-binding", other, ""},
+			{"missing-binding", strings.ReplaceAll(uuid.NewString(), "-", ""), ""},
+			{"wrong-builtin", "not-configured@Builtin", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				body := map[string]any{"name": "model-" + tc.name}
+				if tc.name != "omitted" {
+					body["embedding_model"] = tc.model
+				}
+				before := countRows()
+				result := call("POST", "/api/v1/datasets", "owner", body)
+				if tc.want == "" {
+					if result["code"] != float64(common.CodeDataError) || result["message"] != fmt.Sprintf("Unauthorized model: <%s>", tc.model) || countRows() != before {
+						t.Fatal("unavailable model must not create a dataset", result)
+					}
+					return
+				}
+				data, ok := result["data"].(map[string]any)
+				if !ok || result["code"] != float64(common.CodeSuccess) || data["embedding_model"] != tc.want || countRows() != before+1 {
+					t.Fatal("unexpected model selection", result)
+				}
+				var model string
+				if err := readback.QueryRow("SELECT embd_id FROM t_ai_knowledgebases WHERE id=$1 AND tenant_id=$2", data["id"], owner).Scan(&model); err != nil || model != tc.want {
+					t.Fatal("model persistence differs from the create response", model, err)
+				}
+				if err := db.Where("id = ? AND tenant_id = ?", data["id"], owner).Delete(&entity.Knowledgebase{}).Error; err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	})
 	beforeFailure := snapshot(kbID)
 	if err := db.Exec(`CREATE FUNCTION dataset_time_reject_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'controlled update failure'; END $$`).Error; err != nil {
 		t.Fatal(err)
