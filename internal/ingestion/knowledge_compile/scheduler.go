@@ -131,7 +131,7 @@ func RefreshDocument(tx *gorm.DB, tenant, dataset, doc string) (*Event, error) {
 	var snapshot entity.KnowledgeCompileDoc
 	err = key.bind(tx).Select("revision").Where("doc_id = ?", doc).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&snapshot).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
+		return refreshWiki(tx, key, e)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read compilation snapshot for refresh: %w", err)
@@ -177,7 +177,7 @@ func Withdraw(tx *gorm.DB, tenant, dataset string, docs []string) (*Event, error
 		retired += result.RowsAffected
 	}
 	if retired == 0 {
-		return nil, nil
+		return refreshWiki(tx, key, e)
 	}
 	return bump(tx, key, e)
 }
