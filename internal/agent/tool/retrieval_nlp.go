@@ -81,8 +81,9 @@ import (
 // beyond its docEngine + documentDAO handles, both of which the
 // nlp package treats as concurrent-safe.
 type NLPRetrievalAdapter struct {
-	bind func(context.Context, *gorm.DB, *entity.Knowledgebase) (*models.EmbeddingModel, error)
-	svc  *nlp.RetrievalService
+	store engine.DocEngine
+	bind  func(context.Context, *gorm.DB, *entity.Knowledgebase) (*models.EmbeddingModel, error)
+	svc   *nlp.RetrievalService
 }
 
 // NewNLPRetrievalAdapter wraps an already-constructed
@@ -102,7 +103,7 @@ func NewNLPRetrievalAdapterFromDeps(docEngine engine.DocEngine) *NLPRetrievalAda
 	if docEngine == nil {
 		return NewNLPRetrievalAdapter(nil)
 	}
-	return NewNLPRetrievalAdapter(nlp.NewRetrievalService(docEngine))
+	return &NLPRetrievalAdapter{svc: nlp.NewRetrievalService(docEngine), store: docEngine}
 }
 
 // Search implements RetrievalService. The translation rules live
@@ -353,6 +354,17 @@ func (a *NLPRetrievalAdapter) searchSources(ctx context.Context, db *gorm.DB, re
 	scope := scopes[0]
 	if scope.Documents != nil && len(scope.Documents) == 0 {
 		return []RetrievalChunk{}, nil
+	}
+	if req.Method == agenticrag.Ontology || req.Method == agenticrag.Mindmap {
+		passages, err := agenticrag.Navigate(ctx, db, a.store, reader.actor, scope, req.Method, req.Query, req.TopN, req.selectSources)
+		if err != nil {
+			return nil, err
+		}
+		found := make([]RetrievalChunk, 0, len(passages))
+		for _, p := range passages {
+			found = append(found, translateChunk(p.Data))
+		}
+		return found, ctx.Err()
 	}
 	req.DocScope = scope.Documents
 	search := nlpRequestFromRetrieval(req, []string{scope.KB.TenantID}, req.TopN)

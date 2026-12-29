@@ -47,6 +47,8 @@ var registry = map[string]Factory{
 	"vector_search":              buildSourceTool("vector_search"),
 	"bm25_search":                buildSourceTool("bm25_search"),
 	"dataset_navigation_by_tree": buildSourceTool("dataset_navigation_by_tree"),
+	"ontology_navigate":          buildSourceTool("ontology_navigate"),
+	"mindmap_navigate":           buildSourceTool("mindmap_navigate"),
 	"akshare":                    buildAkShareTool,
 	"arxiv":                      buildArxivTool,
 	"bgpt":                       buildBGPTTool,

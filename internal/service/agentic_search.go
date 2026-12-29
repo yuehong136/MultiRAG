@@ -111,6 +111,14 @@ func (s *ChatPipelineService) agenticSearch(ctx context.Context, actor string, r
 			if err := scope.Recheck(ctx, dao.DB, actor, scope.Documents); err != nil {
 				return nil, err
 			}
+			if len(req.Filter) == 0 && (claim.Method == agenticrag.Ontology || claim.Method == agenticrag.Mindmap) {
+				passages, err := agenticrag.Navigate(ctx, dao.DB, s.chunks.docEngine, actor, scope, claim.Method, query, min(8, *req.Size), research.Complete)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, passages...)
+				continue
+			}
 			request := *req
 			request.Question = query
 			request.DatasetIDs = []string{scope.KB.ID}
@@ -160,8 +168,15 @@ func (s *ChatPipelineService) agenticSearch(ctx context.Context, actor string, r
 	}
 	result := &RetrievalTestResponse{embedding: embedding}
 	sources := map[string][]string{}
+	revisions := map[string]int64{}
 	if report.Status != agenticrag.Insufficient {
 		for _, row := range report.Passages {
+			if row.Revision > 0 {
+				if previous := revisions[row.Dataset]; previous > 0 && previous != row.Revision {
+					return nil, "", nil, agenticrag.ErrAccess
+				}
+				revisions[row.Dataset] = row.Revision
+			}
 			if row.Dataset != "" {
 				sources[row.Dataset] = append(sources[row.Dataset], row.Document)
 			}
@@ -171,6 +186,11 @@ func (s *ChatPipelineService) agenticSearch(ctx context.Context, actor string, r
 	result.Total = int64(len(result.Chunks))
 	recheck := func(ctx context.Context) error {
 		for _, scope := range scopes {
+			if revision := revisions[scope.KB.ID]; revision > 0 {
+				if err := agenticrag.CheckPublication(ctx, dao.DB, scope, revision); err != nil {
+					return err
+				}
+			}
 			if err := scope.Recheck(ctx, dao.DB, actor, sources[scope.KB.ID]); err != nil {
 				return err
 			}

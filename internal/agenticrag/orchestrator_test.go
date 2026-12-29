@@ -10,7 +10,7 @@ import (
 )
 
 func samplePassage(kb, q string) Passage {
-	return Passage{"tenant", kb, "doc", "same", q, map[string]any{"content_with_weight": q}}
+	return Passage{0, "tenant", kb, "doc", "same", q, map[string]any{"content_with_weight": q}}
 }
 func TestOrchestrateMissingOnly(t *testing.T) {
 	var mu sync.Mutex
