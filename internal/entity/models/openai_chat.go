@@ -269,7 +269,7 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 		}
 		reasoning = &extraReasoning
 	}
-	if d.openRouterReasoning && message.Reasoning != nil {
+	if d.preferReasoning(message.Reasoning) {
 		reasoning = message.Reasoning
 	}
 	if d.reasoningAlias && (reasoning == nil || *reasoning == "") {
@@ -300,7 +300,11 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	if len(message.ToolCalls) == 0 && (answer == nil || strings.TrimSpace(*answer) == "") && !reasoningOnly {
 		return nil, fmt.Errorf("openai-compatible: no text answer")
 	}
-	return &ChatResponse{requestID: result.id(), Answer: answer, ReasoningContent: reasoning, ToolCalls: message.ToolCalls, Usage: extractUsageFromMap(result.Usage)}, nil
+	usage := extractUsageFromMap(result.Usage)
+	if d.provider == "stepfun" && usage != nil && usage.TotalTokens == 0 {
+		usage = nil
+	}
+	return &ChatResponse{requestID: result.id(), Answer: answer, ReasoningContent: reasoning, ToolCalls: message.ToolCalls, Usage: usage}, nil
 }
 func (d *openAIChatDriver) ChatWithMessages(ctx context.Context, name string, messages []Message, apiConfig *APIConfig, config *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
 	apiConfig = apiConfig.withContext(ctx)
@@ -680,6 +684,11 @@ func (d *openAIChatDriver) decodeContent(raw json.RawMessage) (string, string, e
 	return content, "", nil
 }
 
+// StepFun uses reasoning when populated and falls back to reasoning_content.
+func (d *openAIChatDriver) preferReasoning(value *string) bool {
+	return value != nil && (d.openRouterReasoning || d.provider == "stepfun" && *value != "")
+}
+
 func (d *openAIChatDriver) normalizeReasoning(delta *openAIStreamDelta) error {
 	if d.thinkingAlias && (delta.Reasoning == nil || *delta.Reasoning == "") && (delta.RouterReasoning == nil || *delta.RouterReasoning == "") && len(delta.Thinking) > 0 && string(delta.Thinking) != "null" {
 		var thinking string
@@ -688,7 +697,7 @@ func (d *openAIChatDriver) normalizeReasoning(delta *openAIStreamDelta) error {
 		}
 		delta.Reasoning = &thinking
 	}
-	if d.openRouterReasoning && delta.RouterReasoning != nil {
+	if d.preferReasoning(delta.RouterReasoning) {
 		delta.Reasoning = delta.RouterReasoning
 	}
 	return nil

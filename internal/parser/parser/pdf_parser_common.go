@@ -114,15 +114,21 @@ func NewPDFParser() *PDFParser {
 		PaddleOCRAlgorithm:    "PaddleOCR-VL",
 		OpenDataLoaderTimeout: 600,
 
-		SoMarkImageFormat:              "url",
-		SoMarkFormulaFormat:            "latex",
-		SoMarkTableFormat:              "html",
-		SoMarkCSFormat:                 "image",
-		SoMarkEnableInlineImage:        true,
-		SoMarkEnableTableImage:         true,
-		SoMarkEnableImageUnderstanding: true,
-		TCADPTableResultType:           "1",
-		TCADPMarkdownImageResponseType: "1",
+		SoMarkImageFormat:   "url",
+		SoMarkFormulaFormat: "latex",
+		SoMarkTableFormat:   "html",
+		SoMarkCSFormat:      "image",
+		// Environment values are defaults. Explicit model switches (including false)
+		// are applied afterwards by ConfigureFromSetup.
+		SoMarkEnableTextCrossPage:         envOrBool(common.EnvSOMarkEnableTextCrossPage, false),
+		SoMarkEnableTableCrossPage:        envOrBool(common.EnvSOMarkEnableTableCrossPage, false),
+		SoMarkEnableTitleLevelRecognition: envOrBool(common.EnvSOMarkEnableTitleLevelRecognition, false),
+		SoMarkEnableInlineImage:           envOrBool(common.EnvSOMarkEnableInlineImage, true),
+		SoMarkEnableTableImage:            envOrBool(common.EnvSOMarkEnableTableImage, true),
+		SoMarkEnableImageUnderstanding:    envOrBool(common.EnvSOMarkEnableImageUnderstanding, true),
+		SoMarkKeepHeaderFooter:            envOrBool(common.EnvSOMarkKeepHeaderFooter, false),
+		TCADPTableResultType:              "1",
+		TCADPMarkdownImageResponseType:    "1",
 	}
 }
 

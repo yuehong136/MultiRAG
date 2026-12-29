@@ -33,14 +33,47 @@ class ProviderInput(ModelInput):
     provider_name: StrictStr = Field(min_length=1, max_length=128)
 
 
+SOMARK_FORMATS = {
+    "somark_image_format": ("url", "base64", "none"),
+    "somark_formula_format": ("latex", "mathml", "ascii"),
+    "somark_table_format": ("html", "markdown", "image"),
+    "somark_cs_format": ("image",),
+}
+SOMARK_SWITCHES = (
+    "somark_enable_text_cross_page",
+    "somark_enable_table_cross_page",
+    "somark_enable_title_level_recognition",
+    "somark_enable_inline_image",
+    "somark_enable_table_image",
+    "somark_enable_image_understanding",
+    "somark_keep_header_footer",
+)
+
+
+def _validate_model_options(value: dict[str, bool | str]) -> dict[str, bool | str]:
+    for key, option in value.items():
+        if key in SOMARK_FORMATS:
+            if option not in SOMARK_FORMATS[key]:
+                raise ValueError("Invalid SoMark format")
+        elif key not in ("is_tools", "thinking", *SOMARK_SWITCHES) or not isinstance(option, bool):
+            raise ValueError("Invalid model option")
+    return value
+
+
+ModelOptions = Annotated[dict[str, StrictBool | StrictStr], AfterValidator(_validate_model_options)]
+
+
 class ModelRegistration(ModelInput):
     model_name: StrictStr = Field(min_length=1, max_length=128)
     model_types: list[ModelType] = Field(min_length=1, max_length=len(MODEL_TYPE_BITS))
     max_tokens: StrictInt = Field(ge=0, le=2147483647)
     is_tools: StrictBool = False
+    extra: ModelOptions = Field(default_factory=dict, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def valid_model(self) -> "ModelRegistration":
+        if "is_tools" in self.extra and self.extra["is_tools"] != self.is_tools:
+            raise ValueError("Conflicting tool capability")
         if self.model_name != self.model_name.strip() or not self.model_name.isprintable():
             raise ValueError("Invalid model name")
         if len(self.model_types) != len(set(self.model_types)):
@@ -121,10 +154,10 @@ class InstanceModelInput(ModelInput):
     model_name: StrictStr = Field(min_length=1, max_length=128)
     model_type: list[ModelType] = Field(min_length=1, max_length=len(MODEL_TYPE_BITS))
     max_tokens: StrictInt = Field(ge=0, le=2147483647)
-    extra: dict[Literal["is_tools", "thinking"], StrictBool] = Field(default_factory=dict)
+    extra: ModelOptions = Field(default_factory=dict)
 
     def registration(self) -> ModelRegistration:
-        return ModelRegistration(model_name=self.model_name, model_types=self.model_type, max_tokens=self.max_tokens, is_tools=self.extra.get("is_tools", False))
+        return ModelRegistration(model_name=self.model_name, model_types=self.model_type, max_tokens=self.max_tokens, is_tools=self.extra.get("is_tools") is True, extra=self.extra)
 
 
 def _validate_inventory(models: list[InstanceModelInput] | None) -> None:
@@ -190,7 +223,7 @@ class ModelPatch(ModelInput):
     status: ModelStatus | None = None
     model_type: list[ModelType] | None = Field(default=None, min_length=1, max_length=len(MODEL_TYPE_BITS))
     max_tokens: StrictInt | None = Field(default=None, ge=0, le=2147483647)
-    extra: dict[Literal["is_tools", "thinking"], StrictBool] | None = None
+    extra: ModelOptions | None = None
 
     @model_validator(mode="after")
     def valid_patch(self) -> "ModelPatch":

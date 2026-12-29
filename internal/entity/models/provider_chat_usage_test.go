@@ -16,6 +16,12 @@ func usageDriver(t *testing.T, provider, endpoint string) ModelDriver {
 	suffix := URLSuffix{Chat: "chat/completions", Embedding: "embeddings", Rerank: "rerank"}
 	urls := map[string]string{"default": endpoint}
 	switch provider {
+	case "groq", "stepfun":
+		d, err := NewModelFactory().CreateModelDriver(provider, urls, suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
 	case "gitee":
 		return NewGiteeModel(urls, suffix)
 	case "hunyuan":
@@ -62,7 +68,7 @@ func usageDriver(t *testing.T, provider, endpoint string) ModelDriver {
 }
 
 func TestProviderChatUsageSnapshots(t *testing.T) {
-	for _, p := range []string{"aliyun", "huaweicloud", "qiniu", "siliconflow", "volcengine", "baidu", "mistral", "minimax", "moonshot", "baichuan", "orcarouter", "novita", "longcat", "ppio", "gitee", "hunyuan", "jiekouai", "openrouter"} {
+	for _, p := range []string{"aliyun", "huaweicloud", "qiniu", "siliconflow", "volcengine", "baidu", "mistral", "minimax", "moonshot", "baichuan", "orcarouter", "novita", "longcat", "ppio", "gitee", "hunyuan", "jiekouai", "openrouter", "stepfun", "groq"} {
 		t.Run(p, func(t *testing.T) {
 			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body map[string]any
@@ -81,7 +87,7 @@ func TestProviderChatUsageSnapshots(t *testing.T) {
 					return
 				}
 				switch p {
-				case "aliyun", "qiniu", "siliconflow", "volcengine", "longcat", "ppio", "gitee", "hunyuan", "jiekouai", "openrouter":
+				case "aliyun", "qiniu", "siliconflow", "volcengine", "longcat", "ppio", "gitee", "hunyuan", "jiekouai", "openrouter", "stepfun":
 					if fields, ok := body["stream_options"].(map[string]any); !ok || fields["include_usage"] != true {
 						t.Error("stream missing include_usage")
 					}
@@ -158,7 +164,7 @@ func TestVolcMaxUsageRejectsTruncation(t *testing.T) {
 }
 
 func TestProviderNilUsageConfig(t *testing.T) {
-	for _, provider := range []string{"baichuan", "orcarouter", "longcat", "novita", "ppio", "gitee", "hunyuan", "jiekouai", "openrouter"} {
+	for _, provider := range []string{"baichuan", "orcarouter", "longcat", "novita", "ppio", "gitee", "hunyuan", "jiekouai", "openrouter", "stepfun", "groq"} {
 		t.Run(provider, func(t *testing.T) {
 			s := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
@@ -170,6 +176,87 @@ func TestProviderNilUsageConfig(t *testing.T) {
 			err := d.ChatStreamlyWithSender(t.Context(), "test", []Message{{Role: "user", Content: "test"}}, &APIConfig{APIKey: stringPtr("fixture")}, nil, &usage, func(_, _ *string) error { return nil })
 			if err != nil || !usage.Reported || usage.TotalTokens != 6 || usage.InputTokens != 4 || usage.OutputTokens != 2 || usage.RequestID != "test" {
 				t.Fatal(err, usage)
+			}
+		})
+	}
+}
+
+func TestHostedChatUsageAndReasoning(t *testing.T) {
+	for _, sample := range []struct {
+		provider, msg, counts, thought string
+		tokens                         int
+	}{
+		{"groq", `{"content":"answer","reasoning":"secondary","reasoning_content":"primary"}`, `{"prompt_tokens":18,"completion_tokens":556,"total_tokens":574}`, "primary", 574},
+		{"groq", `{"content":"answer","reasoning":"alias"}`, "null", "alias", 0},
+		{"stepfun", `{"content":null,"reasoning":"primary","reasoning_content":"secondary"}`, `{"prompt_tokens":18,"completion_tokens":556,"completion_tokens_details":{"reasoning_tokens":70},"prompt_tokens_details":{"cached_tokens":8}}`, "primary", 574},
+		{"stepfun", `{"content":"answer","reasoning":"","reasoning_content":"fallback"}`, `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`, "fallback", 0},
+	} {
+		t.Run(sample.provider+"/"+sample.thought, func(t *testing.T) {
+			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"id":"request-id","choices":[{"message":%s}],"usage":%s}`, sample.msg, sample.counts)
+			}))
+			defer server.Close()
+			driver := usageDriver(t, sample.provider, server.URL)
+			u := common.ModelUsage{RequestID: "previous", TotalTokens: 5, Reported: true}
+			response, err := driver.ChatWithMessages(t.Context(), "model", []Message{{Role: "user", Content: "hello"}}, &APIConfig{APIKey: stringPtr("local")}, nil, &u)
+			if err != nil || response.ReasoningContent == nil || *response.ReasoningContent != sample.thought || u.TotalTokens != sample.tokens || u.RequestID != "request-id" {
+				t.Fatalf("response=%#v usage=%+v err=%v", response, u, err)
+			}
+			if sample.tokens == 0 {
+				if response.Usage != nil || u.Reported || u.InputTokens != 0 || u.OutputTokens != 0 {
+					t.Fatalf("missing usage counted: %+v", u)
+				}
+			} else if !u.Reported || u.InputTokens != 18 || u.OutputTokens != 556 || response.Usage == nil || response.Usage.TotalTokens != 574 {
+				t.Fatalf("incorrect totals: %+v", u)
+			}
+		})
+	}
+}
+
+func TestHostedReasoningUsageTail(t *testing.T) {
+	for _, p := range []string{"stepfun", "longcat"} {
+		t.Run(p, func(t *testing.T) {
+			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req map[string]any
+				if json.NewDecoder(r.Body).Decode(&req) != nil {
+					t.Error("invalid request")
+					return
+				}
+				options, _ := req["stream_options"].(map[string]any)
+				if options["include_usage"] != true || req["stream"] != true || req["reasoning_effort"] != nil || (p == "longcat" && req["stop"] != nil) {
+					t.Error("unexpected streaming parameters")
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintln(w, `data: {"id":"reason1","choices":[{"delta":{"reasoning_content":"part","reasoning":"alias"}}],"usage":null}`)
+				fmt.Fprintln(w)
+				fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}`)
+				fmt.Fprintln(w)
+				fmt.Fprintln(w, `data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":8,"total_tokens":18,"completion_tokens_details":{"reasoning_tokens":5}}}`)
+				fmt.Fprintln(w)
+				fmt.Fprint(w, "data: [DONE]\n\n")
+			}))
+			defer server.Close()
+			d := usageDriver(t, p, server.URL)
+			api := &APIConfig{APIKey: stringPtr("local")}
+			u := common.ModelUsage{TotalTokens: 300, Reported: true}
+			stop := []string{"END"}
+			conf := &ChatConfig{collectUsage: true, Stop: &stop, Effort: stringPtr("high")}
+			var text, note string
+			err := d.ChatStreamlyWithSender(t.Context(), "provider", []Message{{Role: "user", Content: "hello"}}, api, conf, &u, func(answer, reason *string) error {
+				if answer != nil {
+					text += *answer
+				}
+				if reason != nil {
+					note += *reason
+				}
+				return nil
+			})
+			want := "part"
+			if p == "stepfun" {
+				want = "alias"
+			}
+			if err != nil || text != "answer[DONE]" || note != want || u.RequestID != "reason1" || !u.Reported || u.TotalTokens != 18 || u.InputTokens != 10 || u.OutputTokens != 8 || conf.UsageResult == nil || conf.UsageResult.TotalTokens != 18 {
+				t.Fatalf("text=%q thought=%q usage=%+v err=%v", text, note, u, err)
 			}
 		})
 	}

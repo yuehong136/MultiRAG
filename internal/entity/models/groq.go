@@ -6,6 +6,7 @@ type GroqModel struct{ *openAIChatDriver }
 func NewGroqModel(urls map[string]string, suffix URLSuffix) *GroqModel {
 	d := newGatewayChatDriver(urls, suffix, "groq")
 	d.buildBody = groqChatBody
+	d.waitForStreamEOF = true // A final usage frame can follow the text finish reason.
 	d.httpClient.CheckRedirect = rejectModelRedirect
 	return &GroqModel{d}
 }

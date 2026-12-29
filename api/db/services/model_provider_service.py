@@ -31,6 +31,8 @@ from api.db.provider_catalog import model_ranks, provider_order, provider_transp
 from api.db.services.model_deletion_policy import ModelReference, collect_blocking_model_references
 from api.db.services.provider_balance import read_balance, supports_balance
 from api.db.services.provider_model_resolution import ModelRecord, model_config, model_records
+from api.db.services.somark_settings import public_model_extra, somark_options, validate_options
+from api.db.services.somark_settings import validate_connection as validate_somark_connection
 from common import settings
 from common.constants import StatusEnum, canonical_model_type
 from common.video_protocol import VIDEO_MODELS
@@ -282,7 +284,7 @@ def model_projection(model: TenantModel, instance: TenantModelInstance, provider
         "max_tokens": model.max_tokens,
         "is_tools": model.is_tools,
         "reference": model.id,
-        "extra": {"verify": (model.extra or {}).get("verify", "unknown")},
+        "extra": public_model_extra(provider.provider_name, instance.api_key, model.extra or {}),
     }
 
 
@@ -384,15 +386,14 @@ def validate_video_model(provider: str, name: str, capabilities: Sequence[str]) 
         raise ValueError("Unsupported video model for this provider")
 
 
-async def add_model(
-    db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, extra: dict[str, bool] | None = None, verified: bool | None = None
-) -> dict[str, Any]:
+async def add_model(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, registration: ModelRegistration, *, verified: bool | None = None) -> dict[str, Any]:
     await lock_owner(db, tenant_id)
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
     validate_video_model(provider.provider_name, registration.model_name, registration.model_types)
+    validate_options(provider.provider_name, registration.model_types, {**registration.extra, "is_tools": registration.is_tools})
     if await db.scalar(select(TenantModel.id).where(TenantModel.instance_id == instance.id, TenantModel.model_name == registration.model_name)):
         raise ModelConflict("Model already exists")
-    model = registered_model(provider, instance, registration, extra=extra, verified=verified)
+    model = registered_model(provider, instance, registration, verified=verified)
     db.add(model)
     await db.flush()
     return model_projection(model, instance, provider)
@@ -407,7 +408,13 @@ def registered_model(
         model_name=registration.model_name,
         model_type=sum(MODEL_TYPE_BITS[capability] for capability in registration.model_types),
         status="active",
-        extra={**(extra or {}), **({"verify": "success" if verified else "fail"} if verified is not None else {}), "max_tokens": registration.max_tokens, "is_tools": registration.is_tools},
+        extra={
+            **registration.extra,
+            **(extra or {}),
+            **({"verify": "success" if verified else "fail"} if verified is not None else {}),
+            "max_tokens": registration.max_tokens,
+            "is_tools": registration.is_tools,
+        },
     )
 
 
@@ -469,9 +476,12 @@ def candidate_models(provider_name: str, request: ConnectionCandidate) -> list[M
         raise LookupError("Provider not found")
     validate_key(provider_name, request.api_key)
     provider_transport(provider_name, request.api_key, request.base_url, request.region)
+    if provider_name == "SoMark":
+        validate_somark_connection(request.base_url, request.api_key)
     if isinstance(request, InstanceInput) and request.model_info is not None:
         for entry in request.model_info:
             validate_video_model(provider_name, entry.model_name, entry.model_type)
+            validate_options(provider_name, entry.model_type, entry.extra)
         return [entry.registration() for entry in request.model_info]
     models = catalog(provider_name, request.region)
     if request.model_ids is not None:
@@ -492,6 +502,7 @@ def candidate_models(provider_name: str, request: ConnectionCandidate) -> list[M
     # Validate the entire candidate before any selected model can incur a charge.
     for model in models:
         validate_video_model(provider_name, model.model_name, model.model_types)
+        validate_options(provider_name, model.model_types, {**model.extra, "is_tools": model.is_tools})
     return models
 
 
@@ -741,8 +752,9 @@ async def verify_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     if model is None or not model.model_types:
         raise ValueError("No active model to verify")
     validate_video_model(provider.provider_name, model.model_name, model.model_types)
-    probe = ModelRegistration(model_name=model.model_name, model_types=model.model_types, max_tokens=model.max_tokens, is_tools=model.is_tools)
     name = provider.provider_name
+    saved_options = somark_options(instance.api_key, model.extra) if name == "SoMark" else {}
+    probe = ModelRegistration(model_name=model.model_name, model_types=model.model_types, max_tokens=model.max_tokens, is_tools=model.is_tools, extra=saved_options)
     key, base, _region = provider_transport(name, instance.api_key, instance.base_url, instance.region, stored=True)
     # Bind the receipt to the exact tenant, instance credential and capability.
     # Release the read transaction before potentially slow provider I/O.
@@ -778,7 +790,7 @@ async def verify_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
         result = {}
         error = str(exc)
     current = await db.scalar(receipt)
-    if current is None:
+    if current is None or (name == "SoMark" and somark_options(key, current.extra) != saved_options):
         raise ModelConflict("Model configuration changed during verification")
     current.extra = {**current.extra, "verify": "fail" if error is not None else "success"}
     await db.flush()
@@ -833,9 +845,8 @@ async def create_instance(db: AsyncSession, tenant_id: str, provider_name: str, 
     db.add(instance)
     await db.flush()
     verified = _verification_statuses(verification)
-    extras = {item.model_name: dict(item.extra) for item in request.model_info or []}
     for model in models:
-        await add_model(db, tenant_id, provider.id, instance.id, model, extra=extras.get(model.model_name), verified=verified.get(model.model_name))
+        await add_model(db, tenant_id, provider.id, instance.id, model, verified=verified.get(model.model_name))
     return instance_projection(instance, provider)
 
 
@@ -847,12 +858,12 @@ async def _replace_model_inventory(
     for entry in entries:
         model = existing.pop(entry.model_name, None)
         if model is None:
-            await add_model(db, tenant_id, provider.id, instance.id, entry.registration(), extra=dict(entry.extra), verified=verified.get(entry.model_name))
+            await add_model(db, tenant_id, provider.id, instance.id, entry.registration(), verified=verified.get(entry.model_name))
             continue
         mask = sum(MODEL_TYPE_BITS[kind] for kind in entry.model_type)
         if model.model_type & ~mask:
             await require_unreferenced(db, [(model, instance, provider)])
-        if mask != model.model_type:
+        if mask != model.model_type or (provider.provider_name == "SoMark" and any(model.extra.get(k) != v for k, v in entry.extra.items())):
             model.model_type = mask
             model.extra = {**model.extra, "verify": "unknown"}
         model.extra = {**model.extra, **entry.extra, "max_tokens": entry.max_tokens}
@@ -864,6 +875,13 @@ async def _replace_model_inventory(
 def _instance_credential(provider: str, instance: TenantModelInstance, patch: InstancePatch) -> str:
     if provider == "Mistral OCR" and patch.api_key:
         return _rotate_mistral_ocr_key(instance, patch)
+    if provider == "SoMark" and (patch.api_key or patch.clear_api_key or patch.base_url is not None or patch.model_info or patch.status == "active"):
+        endpoint = instance.base_url if patch.base_url is None else patch.base_url
+        key = "" if patch.clear_api_key else patch.api_key or instance.api_key
+        validate_somark_connection(endpoint, key, stored=not bool(patch.api_key))
+        if instance.api_key and not patch.clear_api_key and not patch.api_key and endpoint.rstrip("/") != instance.base_url.rstrip("/"):
+            raise ValueError("Enter a new SoMark API key for a different endpoint")
+        return key
     if provider not in {"Mistral", "StepFun", "HuggingFace"} or patch.clear_api_key:
         return patch.api_key or instance.api_key
 
@@ -927,13 +945,21 @@ def _rotate_mistral_ocr_key(instance: TenantModelInstance, patch: InstancePatch)
     return token if len(updated) == 1 else json.dumps(updated, separators=(",", ":"))
 
 
+async def _parser_inventory(db: AsyncSession, instance: TenantModelInstance) -> dict[str, tuple[str, dict[str, bool | str]]]:
+    """Recheck model identities and effective settings after releasing the probe transaction."""
+    rows = await db.execute(select(TenantModel.model_name, TenantModel.id, TenantModel.extra).where(TenantModel.instance_id == instance.id))
+    return {name: (model_id, somark_options(instance.api_key, extra)) for name, model_id, extra in rows}
+
+
 async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, instance_name: str, request: InstancePatch) -> dict[str, Any]:
     verified: dict[str, bool] = {}
     snapshot = None
+    saved_settings: dict[str, tuple[str, dict[str, bool | str]]] | None = None
     if request.model_info:
         provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
         for item in request.model_info:
             validate_video_model(provider.provider_name, item.model_name, item.model_type)
+            validate_options(provider.provider_name, item.model_type, item.extra)
         if request.verify:
             from api.db.services.provider_verification import verify_models
 
@@ -949,6 +975,11 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
                 stored=not bool(request.api_key),
             )
             probes = [item.registration() for item in request.model_info]
+            if name == "SoMark":
+                saved_settings = await _parser_inventory(db, instance)
+                for probe in probes:
+                    defaults = saved_settings.get(probe.model_name, ("", {}))[1]
+                    probe.extra = {**defaults, **probe.extra}
             if db.new or db.dirty or db.deleted:
                 raise ValueError("Connection verification requires a clean transaction")
             await db.rollback()
@@ -960,6 +991,8 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
     provider, instance = await instance_for_owner(db, tenant_id, provider_name, instance_name)
     if snapshot is not None and snapshot != (provider.id, instance.id, instance.api_key, instance.base_url, instance.region, instance.status, provider.status):
         raise ModelConflict("Instance changed during verification")
+    if saved_settings is not None and saved_settings != await _parser_inventory(db, instance):
+        raise ModelConflict("Model configuration changed during verification")
     previous = (instance.api_key, instance.base_url, instance.region)
     if request.instance_name is not None and request.instance_name != instance.instance_name:
         await require_available_instance_name(db, provider.id, request.instance_name, exclude_id=instance.id)
@@ -991,6 +1024,9 @@ async def patch_instance(db: AsyncSession, tenant_id: str, provider_name: str, i
     if previous != (instance.api_key, instance.base_url, instance.region):
         models = await db.scalars(select(TenantModel).where(TenantModel.instance_id == instance.id).with_for_update())
         for model in models:
+            if provider.provider_name == "SoMark" and previous[0] != instance.api_key:
+                # Preserve legacy defaults before replacing the connection secret.
+                model.extra = {**somark_options(previous[0], {}), **model.extra}
             if "verify" in model.extra:
                 model.extra = {**model.extra, "verify": "unknown"}
     await db.flush()
