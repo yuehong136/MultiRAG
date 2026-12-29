@@ -1986,8 +1986,28 @@ class LiteLLMBase(_AsyncToolChat):
             gen_conf=gen_conf,
         )
 
-        gen_conf.pop("max_tokens", None)
-        return {key: value for key, value in gen_conf.items() if key in LITELLM_ALLOWED_GEN_CONF_KEYS}
+        cleaned = {key: value for key, value in gen_conf.items() if key in LITELLM_ALLOWED_GEN_CONF_KEYS}
+        if self.provider == SupportedLiteLLMProvider.DeepSeek:
+            # LiteLLM does not translate max_completion_tokens for DeepSeek.
+            limit = cleaned.pop("max_completion_tokens", None)
+            if limit is None:
+                limit = gen_conf.get("max_tokens")
+            if isinstance(limit, str) and limit.strip().isdecimal():
+                try:
+                    limit = int(limit)
+                except ValueError:
+                    return cleaned
+            if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
+                cleaned["max_tokens"] = limit
+        return cleaned
+
+    def _clean_request(self, gen_conf: dict[str, Any], kwargs: dict[str, Any]) -> dict[str, Any]:
+        # Resolve both spellings before filtering, including options supplied
+        # directly to a chat invocation. kwargs belongs to this call only.
+        if self.provider == SupportedLiteLLMProvider.DeepSeek:
+            limits = {key: kwargs.pop(key) for key in ("max_tokens", "max_completion_tokens") if key in kwargs}
+            gen_conf = {**gen_conf, **limits}
+        return self._clean_conf(gen_conf)
 
     def _need_reasoning_content_back(self) -> bool:
         return self.provider == SupportedLiteLLMProvider.DeepSeek
@@ -2045,7 +2065,7 @@ class LiteLLMBase(_AsyncToolChat):
         modern_openai_limit = self.provider in {SupportedLiteLLMProvider.OpenAI, SupportedLiteLLMProvider.Azure_OpenAI} and uses_modern_openai_parameters(self.model_name)
         if modern_openai_limit:
             gen_conf, kwargs = _apply_model_family_policies(self.model_name, backend="litellm", provider=self.provider, gen_conf=gen_conf, request_kwargs=kwargs)
-        gen_conf = self._clean_conf(gen_conf)
+        gen_conf = self._clean_request(gen_conf, kwargs)
         if "extra_body" in gen_conf and "extra_body" in kwargs:
             kwargs["extra_body"] = {**gen_conf["extra_body"], **kwargs["extra_body"]}
 
@@ -2075,7 +2095,7 @@ class LiteLLMBase(_AsyncToolChat):
         if system and history and history[0].get("role") != "system":
             history.insert(0, {"role": "system", "content": system})
         logging.info("Model request messages=%d", len(history))
-        gen_conf = self._clean_conf(gen_conf)
+        gen_conf = self._clean_request(gen_conf, kwargs)
         reasoning_start = False
         total_tokens = ChatTokens(0)
 

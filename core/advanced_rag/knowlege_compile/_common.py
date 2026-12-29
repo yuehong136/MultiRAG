@@ -63,6 +63,7 @@ def knowledge_compile_gen_conf(chat: Any, gen_conf: dict[str, Any] | None = None
     info = config if isinstance(config, dict) else {}
     name = str(info.get("llm_name") or getattr(chat, "llm_name", "")).casefold()
     if "deepseek-v4" in name:
+        options["max_completion_tokens"] = 32768
         body = options.get("extra_body")
         options["extra_body"] = {**(body if isinstance(body, dict) else {}), "thinking": {"type": "disabled"}}
     elif "qwen3" in name:

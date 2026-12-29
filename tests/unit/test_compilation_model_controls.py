@@ -15,7 +15,7 @@ from core.llm.chat import LiteLLMBase, SupportedLiteLLMProvider
 @pytest.mark.parametrize(
     ("model", "expected"),
     [
-        ("deepseek-v4-flash", {"extra_body": {"cache": True, "thinking": {"type": "disabled"}}}),
+        ("deepseek-v4-flash", {"max_completion_tokens": 32768, "extra_body": {"cache": True, "thinking": {"type": "disabled"}}}),
         ("Qwen3-Max", {"enable_thinking": False}),
         ("qwen3.8-max-preview", {"enable_thinking": True}),
         ("gpt-6-sol", {"reasoning_effort": "none"}),
@@ -62,6 +62,6 @@ async def test_task_cancel_does_not_change_the_next_chat() -> None:
     worker = structure.LLMCallPool(1).wrap(shared, priority=1)
     with pytest.raises(asyncio.CancelledError):
         await worker.async_chat("", [])
-    assert shared.async_chat.call_args.kwargs["gen_conf"] == {"extra_body": {"thinking": {"type": "disabled"}}}
+    assert shared.async_chat.call_args.kwargs["gen_conf"] == {"max_completion_tokens": 32768, "extra_body": {"thinking": {"type": "disabled"}}}
     assert await shared.async_chat("", [], gen_conf={}) == "ok"
     assert shared.async_chat.call_args.kwargs["gen_conf"] == {}

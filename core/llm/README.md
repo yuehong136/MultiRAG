@@ -116,6 +116,9 @@ whisper-1（2027-02-26 停用）暂保留现有接口兼容。tts-1 等三个旧
 不回放已收到的流，不执行同批中的其他工具。
 同步调用保留顺序执行，异步调用保留现有并发执行和同步 session 的线程池桥接。
 
+DeepSeek V4 的知识编译请求关闭思考并将输出上限设为 32768。普通对话沿用各次调用的配置。
+DeepSeek 驱动优先取 `max_completion_tokens`，没有提供时读取 `max_tokens`。只向模型发送一个正整数 `max_tokens`。
+
 DeepSeek 的工具调用 assistant 消息携带 `reasoning_content`，供下一轮请求使用。
 流式片段按轮累积；reasoning 与 tool_calls 同时到达也会保留。读取兼容
 `reasoning_content` 与 `reasoning` 两种响应字段，空推理使用空字符串。
