@@ -11,7 +11,7 @@ from core.svr import task_executor
 
 
 async def test_raptor_returns_layer_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
-    raptor = Raptor(4, SimpleNamespace(max_length=1024), None, "{cluster_content}")
+    raptor = Raptor(SimpleNamespace(max_length=1024), None, "{cluster_content}")
 
     async def fake_chat(system: str, history: list[dict[str, str]], gen_conf: dict[str, int]) -> str:
         return "combined summary"
@@ -22,10 +22,10 @@ async def test_raptor_returns_layer_boundaries(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(raptor, "_chat", fake_chat)
     monkeypatch.setattr(raptor, "_embedding_encode", fake_embedding_encode)
 
-    assert await raptor([], 42) == ([], [])
-    assert await raptor([("only", np.array([1.0, 0.0]))], 42) == ([], [])
+    assert await raptor([]) == ([], [])
+    assert await raptor([("only", np.array([1.0, 0.0]))]) == ([], [])
 
-    chunks, layers = await raptor([("first", np.array([1.0, 0.0])), ("second", np.array([0.0, 1.0]))], 42)
+    chunks, layers = await raptor([("first", np.array([1.0, 0.0])), ("second", np.array([0.0, 1.0]))])
 
     assert [text for text, _ in chunks] == ["first", "second", "combined summary"]
     assert layers == [(0, 2), (2, 3)]
@@ -42,7 +42,6 @@ async def test_indexed_raptor_summaries_keep_their_layer(monkeypatch: pytest.Mon
         async def __call__(
             self,
             chunks: list[tuple[str, np.ndarray, str]],
-            random_state: int,
             callback: Callable[..., Any] | None = None,
             task_id: str = "",
         ) -> tuple[list[tuple[Any, ...]], list[tuple[int, int]]]:
@@ -73,7 +72,7 @@ async def test_indexed_raptor_summaries_keep_their_layer(monkeypatch: pytest.Mon
     )
 
     row = {"tenant_id": "tenant", "kb_id": "kb", "id": "task", "name": "knowledge base", "pagerank": 0}
-    config = {"raptor": {"scope": "file", "prompt": "{cluster_content}", "max_token": 512, "threshold": 0.1, "random_seed": 42}}
+    config = {"raptor": {"scope": "file", "prompt": "{cluster_content}", "max_token": 512, "clustering_threshold": 0.3, "clustering_ratio": 0.5}}
     indexed, token_count, previous = await task_executor.run_raptor_for_kb(row, config, None, None, 3, callback=callback, doc_ids=["doc"])
 
     assert [chunk["content_with_weight"] for chunk in indexed] == ["summary 0", "summary 1", "summary 2"]

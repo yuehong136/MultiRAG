@@ -13,23 +13,22 @@ from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProces
 from core.utils.compilation_store import CompilationStore
 
 
-@pytest.mark.parametrize("builder", ["raptor", "psi"])
-async def test_summary_tracks_leaf_evidence(monkeypatch: pytest.MonkeyPatch, builder: str) -> None:
-    raptor = Raptor(2, SimpleNamespace(max_length=4096), None, "{cluster_content}", tree_builder=builder)
+async def test_summary_tracks_leaf_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
+    raptor = Raptor(SimpleNamespace(max_length=4096), None, "{cluster_content}")
 
     async def summarize(*args: Any) -> tuple[str, np.ndarray]:
         return "合并主题\n摘要", np.array([1.0, 1.0])
 
     monkeypatch.setattr(raptor, "_summarize_texts", summarize)
     originals = [("A", [0, 1], ["a", "b"]), ("B", [1, 0], ["b", "c"])]
-    tree = await raptor(originals, 42, is_tree=True)
+    tree = await raptor(originals, is_tree=True)
     assert tree["title"] == "合并主题"
     assert sorted(tree["source_chunk_ids"]) == ["a", "b", "c"]
     assert len(originals) == 2
-    flat, layers = await raptor(originals, 42)
+    flat, layers = await raptor(originals)
     assert sorted(flat[-1][2]) == ["a", "b", "c"]
     assert layers == [(0, 2), (2, 3)]
-    assert await raptor(originals[:1], 42, is_tree=True) is None
+    assert await raptor(originals[:1], is_tree=True) is None
 
 
 def test_wiki_rejects_unknown_chunk_references_and_scaffolding() -> None:
@@ -94,7 +93,7 @@ async def test_skill_folders_are_unique_and_link_source_documents(monkeypatch: p
     chat = SimpleNamespace(max_length=4096, async_chat=AsyncMock(return_value="same-label"))
     docs = [{"id": str(i), "chunks": [{"content_with_weight": f"Doc {i}"}]} for i in range(10)]
     monkeypatch.setattr(Raptor, "_summarize_texts", AsyncMock(return_value=("topic", np.array([1.0, 2.0]))))
-    monkeypatch.setattr(Raptor, "clustering", lambda self, vecs, seed: (2, [i % 2 for i in range(len(vecs))]))
+    monkeypatch.setattr(Raptor, "clustering", lambda self, vecs: (2, [i % 2 for i in range(len(vecs))]))
     rows = await generate_skills("kb", docs, chat, None, lambda: False)
     assert len({r["id"] for r in rows}) == len(rows) == 13
     tree = json.loads(rows[-1]["skill_with_weight"])

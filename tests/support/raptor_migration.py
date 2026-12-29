@@ -39,7 +39,18 @@ def migration(raptor_storage: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(Raptor, "_embedding_encode", embedding)
     for n in range(2):
         insert_raptor_source(env, {"id": f"{doc}-{n}", "doc_id": doc, "kb_id": dataset, "content_with_weight": f"source {n}", "q_2_vec": [float(n), float(1 - n)], "chunk_order_int": n})
-    insert_raptor_source(env, {"id": f"{doc}-legacy", "doc_id": doc, "kb_id": dataset, "content_with_weight": "legacy", "raptor_kwd": "raptor", "q_2_vec": [1.0, 0.0]})
+    insert_raptor_source(
+        env,
+        {
+            "id": f"{doc}-legacy",
+            "doc_id": doc,
+            "kb_id": dataset,
+            "content_with_weight": "legacy",
+            "raptor_kwd": "raptor",
+            "q_2_vec": [1.0, 0.0],
+            "extra": {"raptor_method": "psi", "raptor_clustering_method": "ahc"},
+        },
+    )
     insert_raptor_source(env, {"id": f"{doc}-other", "doc_id": doc, "kb_id": other, "content_with_weight": "other KB", "raptor_kwd": "raptor", "q_2_vec": [0.0, 1.0]}, dataset=other)
     return env
 
