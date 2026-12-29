@@ -1787,14 +1787,7 @@ class GoogleChat(Base):
         except Exception as error:
             raise vertex_request_error(error) from None
 
-        ans = response.text
-        # Get token count from response
-        try:
-            total_tokens = response.usage_metadata.total_token_count
-        except Exception:
-            total_tokens = 0
-
-        return ans, total_tokens
+        return response.text, chat_tokens_from_response(response)
 
     def chat_streamly(self, system: str | None, history: list[dict[str, Any]], gen_conf: dict[str, Any] | None = None, **kwargs: Any) -> Iterator[str | int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
@@ -1821,7 +1814,7 @@ class GoogleChat(Base):
 
             yield total_tokens
         else:
-            total_tokens = 0
+            usage = _StreamUsage()
             contents, config = self._gemini_request(self._messages_with_system(system, history), gen_conf)
             try:
                 for chunk in self.client.models.generate_content_stream(
@@ -1829,17 +1822,16 @@ class GoogleChat(Base):
                     contents=contents,
                     config=config,
                 ):
-                    text = chunk.text
-                    if not text:
-                        continue
-                    ans = text
-                    total_tokens += num_tokens_from_string(text)
-                    yield ans
-
+                    usage.observe(chunk)
+                    if text := chunk.text:
+                        usage.count_content(chunk, text)
+                        yield text
             except Exception as e:
                 yield "\n**ERROR**: " + str(vertex_request_error(e))
+                yield 0
+                return
 
-            yield total_tokens
+            yield usage.total()
 
     async def _async_chat(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
         if "claude" in self.model_name:
@@ -1857,8 +1849,8 @@ class GoogleChat(Base):
         except Exception as error:
             raise vertex_request_error(error) from None
         answer = response.text or ""
-        usage = response.usage_metadata
-        return answer, usage.total_token_count if usage and usage.total_token_count is not None else num_tokens_from_string(answer)
+        usage = chat_tokens_from_response(response)
+        return answer, usage if usage.calls else num_tokens_from_string(answer)
 
     async def _async_chat_streamly(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[tuple[str, int]]:
         if "claude" in self.model_name:
@@ -1875,10 +1867,14 @@ class GoogleChat(Base):
         contents, config = self._gemini_request(history, gen_conf)
         try:
             chunks = await self.client.aio.models.generate_content_stream(model=self.model_name, contents=contents, config=config)
+            usage = _StreamUsage()
             async with aclosing(chunks):
                 async for chunk in chunks:
+                    usage.observe(chunk)
                     if text := chunk.text:
-                        yield text, num_tokens_from_string(text)
+                        usage.count_content(chunk, text)
+                        yield text, 0
+            yield "", usage.total()
         except Exception as error:
             raise vertex_request_error(error) from None
 

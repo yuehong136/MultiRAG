@@ -153,3 +153,15 @@ func TestModelUsageUnmeteredCalls(t *testing.T) {
 		}
 	}
 }
+
+func TestModelUsageSuppressesBedrockCredentialsInRequestID(t *testing.T) {
+	api := bedrockTestAPI()
+	for _, secret := range []string{"AKIDEXAMPLE", "controlled-secret", "controlled-token"} {
+		if safeRequestID("turn-"+secret, api) != "" {
+			t.Fatal("echoed a credential")
+		}
+	}
+	if safeRequestID("turn-42", api) != "turn-42" {
+		t.Fatal("dropped safe identifier")
+	}
+}

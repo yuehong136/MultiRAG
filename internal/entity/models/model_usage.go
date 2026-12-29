@@ -46,7 +46,7 @@ func safeRequestID(id string, api *APIConfig) string {
 			if json.Unmarshal([]byte(key), &envelope) != nil {
 				return ""
 			}
-			for _, field := range []string{"api_key", "ark_api_key", "secret_key", "access_key", "token", "voice_id", "group_id"} {
+			for _, field := range []string{"api_key", "ark_api_key", "secret_key", "access_key", "token", "voice_id", "group_id", "bedrock_ak", "bedrock_sk", "bedrock_session_token", "aws_external_id"} {
 				if value, ok := envelope[field].(string); ok && value != "" && strings.Contains(id, value) {
 					return ""
 				}

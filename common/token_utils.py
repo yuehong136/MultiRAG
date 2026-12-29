@@ -141,8 +141,11 @@ class ChatStreamFailure(str):
 def chat_tokens_from_response(response: Any) -> ChatTokens:
     """Read a provider snapshot, including usage-only final streaming chunks."""
     usage = response.get("usage") if isinstance(response, dict) else getattr(response, "usage", None)
-    if usage is None:
-        return ChatTokens(0)
+    native_metadata = usage is None
+    if native_metadata:
+        usage = response.get("usage_metadata") if isinstance(response, dict) else getattr(response, "usage_metadata", None)
+        if usage is None:
+            return ChatTokens(0)
 
     def read(*names: str) -> int | None:
         for name in names:
@@ -157,9 +160,19 @@ def chat_tokens_from_response(response: Any) -> ChatTokens:
                 return count
         return None
 
-    prompt = read("prompt_tokens", "input_tokens", "promptTokens")
-    completion = read("completion_tokens", "output_tokens", "completionTokens")
-    total = read("total_tokens", "totalTokens")
+    if native_metadata:
+        # Only native Gemini counts tool inputs and thoughts separately.
+        prompt = read("prompt_token_count")
+        completion = read("candidates_token_count")
+        total = read("total_token_count")
+        if (tool := read("tool_use_prompt_token_count")) is not None:
+            prompt = (prompt or 0) + tool
+        if (thoughts := read("thoughts_token_count")) is not None:
+            completion = (completion or 0) + thoughts
+    else:
+        prompt = read("prompt_tokens", "input_tokens", "promptTokens", "inputTokens")
+        completion = read("completion_tokens", "output_tokens", "completionTokens", "outputTokens")
+        total = read("total_tokens", "totalTokens")
     if prompt is None and completion is None and total is None:
         return ChatTokens(0)
     # A reported zero is a real snapshot. Missing usage has no call to

@@ -4,7 +4,9 @@ import asyncio
 import json
 import os
 import socket
+import struct
 import threading
+import zlib
 from collections.abc import AsyncIterator, Iterator
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -628,3 +630,50 @@ async def test_cohere_broken_stream_never_executes_partial_calls(loopback_llm: A
     result = "".join(piece for piece in [part async for part in model.async_chat_streamly_with_tools("", [{"role": "user", "content": "hi"}], {})] if isinstance(piece, str))
     assert "**ERROR**" in result and "sensitive" not in result and "controlled-key" not in result
     assert not session.started and len(loopback_llm.requests) == 1
+
+
+def _bedrock_frame(event: str, payload: dict[str, Any]) -> bytes:
+    headers = b""
+    for key, value in ((b":message-type", b"event"), (b":event-type", event.encode()), (b":content-type", b"application/json")):
+        headers += bytes([len(key)]) + key + struct.pack(">BH", 7, len(value)) + value
+    data = json.dumps(payload).encode()
+    prelude = struct.pack(">II", 16 + len(headers) + len(data), len(headers))
+    frame = prelude + struct.pack(">I", zlib.crc32(prelude)) + headers + data
+    return frame + struct.pack(">I", zlib.crc32(frame))
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_bedrock_converse_registered_usage(monkeypatch: pytest.MonkeyPatch, stream: bool) -> None:
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    requests: list[str] = []
+    usage = {"inputTokens": 7, "outputTokens": 3, "totalTokens": 10}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        assert request.url.host == "bedrock-runtime.us-east-1.amazonaws.com"
+        assert request.headers["Authorization"].startswith("AWS4-HMAC-SHA256 ")
+        assert json.loads(request.content)["messages"][0]["content"][0]["text"] == "question"
+        if stream:
+            events = [
+                ("messageStart", {"role": "assistant"}),
+                ("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "answer"}}),
+                ("contentBlockStop", {"contentBlockIndex": 0}),
+                ("messageStop", {"stopReason": "end_turn"}),
+                ("metadata", {"usage": usage, "metrics": {"latencyMs": 11}}),
+            ]
+            return httpx.Response(200, headers={"Content-Type": "application/vnd.amazon.eventstream"}, content=b"".join(_bedrock_frame(kind, body) for kind, body in events))
+        return httpx.Response(200, json={"output": {"message": {"role": "assistant", "content": [{"text": "answer"}]}}, "stopReason": "end_turn", "usage": usage, "metrics": {"latencyMs": 11}})
+
+    intercept_chat(monkeypatch, respond)
+    model_id = "anthropic.claude-3-5-sonnet-20240620-v1:0"
+    credentials = json.dumps({"auth_mode": "access_key_secret", "bedrock_ak": "local-key", "bedrock_sk": "local-secret", "bedrock_region": "us-east-1"})
+    model = ChatModel["Bedrock"](credentials, model_id, provider="Bedrock", max_retries=0)
+    messages = [{"role": "user", "content": "question"}]
+    if stream:
+        parts = [p async for p in model.async_chat_streamly("", messages, {"max_tokens": 128})]
+        answer, total = "".join(parts[:-1]), parts[-1]
+    else:
+        answer, total = await model.async_chat("", messages, {"max_tokens": 128})
+    assert len(requests) == 1 and requests[0].endswith("/converse-stream" if stream else "/converse")
+    assert answer == "answer"
+    assert (total, total.prompt, total.completion, total.calls) == (10, 7, 3, 1)
