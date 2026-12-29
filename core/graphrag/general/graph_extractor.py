@@ -10,9 +10,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import networkx as nx
-import tiktoken
 
-from common.token_utils import num_tokens_from_string
+from common.token_utils import encoder, num_tokens_from_string
 from core.graphrag.general.extractor import ENTITY_EXTRACTION_MAX_GLEANINGS, Extractor
 from core.graphrag.general.graph_prompt import CONTINUE_PROMPT, GRAPH_EXTRACTION_PROMPT, LOOP_PROMPT
 from core.graphrag.llm_protocol import GraphRAGCompletionLLM
@@ -78,9 +77,8 @@ class GraphExtractor(Extractor):
         self.prompt_token_count = num_tokens_from_string(self._extraction_prompt)
 
         # Construct the looping arguments
-        encoding = tiktoken.get_encoding("cl100k_base")
-        yes = encoding.encode("YES")
-        no = encoding.encode("NO")
+        yes = encoder.encode("YES")
+        no = encoder.encode("NO")
         self._loop_args = {"logit_bias": {yes[0]: 100, no[0]: 100}, "max_tokens": 1}
 
         # Wire defaults into the prompt variables

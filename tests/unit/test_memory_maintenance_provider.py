@@ -8,9 +8,9 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-import tiktoken
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from common.token_utils import encoder
 from memory.maintenance.domain import assemble_candidates
 from memory.maintenance.provider import _SYSTEM, MaintenanceAnalyst
 from memory.maintenance.snapshots import analysis_payload
@@ -209,7 +209,6 @@ async def test_model_configuration_is_rechecked_after_io(monkeypatch: pytest.Mon
 
 
 def test_system_prompt_fits_existing_snapshot_overhead_with_protocol_margin() -> None:
-    encoder = tiktoken.get_encoding("cl100k_base")
     tokens = len(encoder.encode(_SYSTEM, disallowed_special=()))
     assert tokens <= 460
     assert 512 - tokens >= 52

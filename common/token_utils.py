@@ -1,40 +1,29 @@
-import hashlib
-import os
-import shutil
+import base64
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 from threading import Lock
 from typing import Any
 
 import tiktoken
 
-from common.file_utils import get_project_base_directory
+from common.tokenizer_vocab import read_vocabulary
 
 
-def _ensure_tiktoken_cache() -> str:
-    cache_dir = get_project_base_directory()
-    os.environ["TIKTOKEN_CACHE_DIR"] = cache_dir
-    bundled = Path(cache_dir, "ragflow_deps", "cl100k_base.tiktoken")
-    encoding_url = "https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken"
-    cached = Path(cache_dir, hashlib.sha1(encoding_url.encode(), usedforsecurity=False).hexdigest())
-    if bundled.is_file() and not cached.exists():
-        # Concurrent workers must never see a partially copied vocabulary.
-        with bundled.open("rb") as source, NamedTemporaryFile(dir=cache_dir, delete_on_close=False) as tmp:
-            shutil.copyfileobj(source, tmp)
-            tmp.close()
-            try:
-                os.link(tmp.name, cached)
-            except FileExistsError:
-                # Another worker published its complete copy first.
-                if not cached.is_file():
-                    raise
-    return cache_dir
+def _cl100k_encoder() -> tiktoken.Encoding:
+    # Keep the cl100k_base definition in sync with the locked tiktoken_ext.openai_public.
+    # Its registry loader can delete a bad cache and fetch the URL. Construct the
+    # encoding directly from the verified bytes, even on a read-only deployment.
+    _, table = read_vocabulary()
+    ranks = {base64.b64decode(key, validate=True): int(rank) for key, rank in (line.split() for line in table.splitlines())}
+    return tiktoken.Encoding(
+        name="cl100k_base",
+        pat_str=r"'(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?+\p{L}++|\p{N}{1,3}+| ?[^\s\p{L}\p{N}]++[\r\n]*+|\s++$|\s*[\r\n]|\s+(?!\S)|\s",
+        mergeable_ranks=ranks,
+        special_tokens={"<|endoftext|>": 100257, "<|fim_prefix|>": 100258, "<|fim_middle|>": 100259, "<|fim_suffix|>": 100260, "<|endofprompt|>": 100276},
+    )
 
 
-tiktoken_cache_dir = _ensure_tiktoken_cache()
-encoder = tiktoken.get_encoding("cl100k_base")
+encoder = _cl100k_encoder()
 
 
 def num_tokens_from_string(string: str) -> int:

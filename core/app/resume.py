@@ -42,14 +42,7 @@ import numpy as np
 
 from common import settings
 from common.constants import MAXIMUM_PAGE_NUMBER
-
-# tiktoken for long random string filtering (ref: SmartResume should_remove strategy)
-try:
-    import tiktoken
-
-    _tiktoken_encoding = tiktoken.encoding_for_model("gpt-3.5-turbo")
-except ImportError:
-    _tiktoken_encoding = None
+from common.token_utils import encoder
 
 # Long random string pattern: 40+ char alphanumeric mixed strings (hash, token, tracking ID, etc.)
 _LONG_RANDOM_PATTERN = re.compile(r"[a-zA-Z0-9\-~_]{40,}")
@@ -278,12 +271,7 @@ def _should_remove_random_str(match: re.Match) -> bool:
     Returns:
         True means it should be removed
     """
-    if _tiktoken_encoding is None:
-        # When tiktoken is unavailable, use simple heuristic: case/digit alternation frequency
-        s = match.group(0)
-        changes = sum(1 for i in range(1, len(s)) if s[i].isdigit() != s[i - 1].isdigit() or (s[i].isalpha() and s[i - 1].isalpha() and s[i].isupper() != s[i - 1].isupper()))
-        return changes / len(s) > 0.3
-    encoded = _tiktoken_encoding.encode(match.group(0))
+    encoded = encoder.encode(match.group(0))
     return len(encoded) > len(match.group(0)) * 0.5
 
 
@@ -2747,9 +2735,9 @@ def _text_shingles(text: str, n: int = 5) -> set[tuple[int, ...]]:
     Returns:
         Set of n-gram shingles (each shingle is a tuple of token ids)
     """
-    if not text or _tiktoken_encoding is None:
+    if not text:
         return set()
-    tokens = _tiktoken_encoding.encode(text)
+    tokens = encoder.encode(text)
     if len(tokens) < n:
         # Text too short: return the entire token sequence as a single shingle
         return {tuple(tokens)} if tokens else set()
