@@ -3,12 +3,8 @@
 // chunk embeddings and summarizes each cluster with the LLM, recursing upward
 // until a single root summary remains.
 //
-// Clustering uses a single method, watershed (tree.go::watershed): a 1D
-// watershed over the document-ordered embeddings. The granularity of each
-// level's clustering is controlled by the "tree_order" integer parameter
-// (tree.go::resolveTreeOrder) — the branching factor of the RAPTOR tree
-// (the B+ tree "order"): the average chunk count per level-0 cluster. It
-// defaults to DefaultTreeOrder.
+// Grouping uses adjacent cosine similarity, with independent controls for
+// the percentile cutoff and maximum fraction of clusters at each level.
 package tree
 
 import (
@@ -19,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	settings "multirag/internal/common"
 	"multirag/internal/ingestion/component/knowledge_compiler/common"
 	"multirag/internal/tokenizer"
 )
@@ -38,8 +35,10 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	llmID := firstNonEmpty(param.LLMID, inputs.LLMID)
 	tenantID := deps.TenantID
 
-	treeOrder := resolveTreeOrder(param)
-	taskPrompt := resolveTreePrompt(param)
+	opts, err := settings.ParseTreeRaptor(param.Extra)
+	if err != nil {
+		return common.Outputs{}, err
+	}
 
 	// Build leaf summary products (one per cluster) and recursively summarize up,
 	// collecting every node into a plain slice. The component merges these into
@@ -47,7 +46,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	// chunk list). buildTree reads the texts, ids, and embeddings directly from
 	// the source chunks.
 	var products []common.Product
-	if err := buildTree(ctx, deps, llmID, tenantID, docID, inputs.Chunks, treeOrder, taskPrompt, param, &products); err != nil {
+	if err := buildTree(ctx, deps, llmID, tenantID, docID, inputs.Chunks, opts, &products); err != nil {
 		return common.Outputs{}, err
 	}
 
@@ -58,75 +57,13 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	return out, nil
 }
 
-// resolveTreeOrder reads the watershed "tree_order" parameter (an integer
-// branching factor, the B+ tree "order", in [MinTreeOrder, MaxTreeOrder]) from
-// the component extra map, defaulting to DefaultTreeOrder when absent or invalid.
-func resolveTreeOrder(param common.Param) int {
-	raw, ok := param.Extra["tree_order"]
-	if !ok {
-		return DefaultTreeOrder
-	}
-	v, ok := toInt(raw)
-	if !ok || v < MinTreeOrder || v > MaxTreeOrder {
-		return DefaultTreeOrder
-	}
-	return v
-}
-
-// toInt coerces the common param-extra value types to int.
-func toInt(v any) (int, bool) {
-	switch x := v.(type) {
-	case int:
-		return x, true
-	case int64:
-		return int(x), true
-	case float64:
-		return int(x), x == float64(int(x))
-	case float32:
-		return int(x), x == float32(int(x))
-	default:
-		return 0, false
-	}
-}
-
-const (
-	treeMaxRetries       = 3
-	treeDefaultMaxToken  = 512
-	treeDefaultMaxErrors = 3
-)
+const treeMaxRetries = 3
 
 // treeTruncationMarkerRE strips model truncation notices that some LLMs emit
 // when a response is cut short. Mirrors Python _summarize_texts (raptor.py:405).
 var treeTruncationMarkerRE = regexp.MustCompile(
 	strings.Repeat("\u00b7", 6) + "\n由于长度的原因，回答被截断了，要继续吗？|For the content length reason, it stopped, continue\\?",
 )
-
-// resolveMaxToken returns the generation cap (max_tokens) for summaries. Python
-// uses max(self._max_token, 512) (raptor.py:403, issue #10235); we honour an
-// extra["max_token"] override with the same 512 floor.
-func resolveMaxToken(param common.Param) int {
-	if v, ok := param.Extra["max_token"]; ok {
-		if n, ok := toInt(v); ok && n > 0 {
-			if n < treeDefaultMaxToken {
-				return treeDefaultMaxToken
-			}
-			return n
-		}
-	}
-	return treeDefaultMaxToken
-}
-
-// resolveMaxErrors returns the per-tree error ceiling before RAPTOR aborts.
-// Python defaults _max_errors to 3 and skips individual failed clusters below
-// that threshold (raptor.py:_summarize_texts).
-func resolveMaxErrors(param common.Param) int {
-	if v, ok := param.Extra["max_errors"]; ok {
-		if n, ok := toInt(v); ok && n > 0 {
-			return n
-		}
-	}
-	return treeDefaultMaxErrors
-}
 
 func orderedClusters(labels, indices []int) [][]int {
 	var groups [][]int
@@ -154,12 +91,9 @@ func orderedClusters(labels, indices []int) [][]int {
 // root synthesis. buildTree reads the source texts, ids, and embeddings directly
 // from the passed chunks; when the embeddings are missing or incomplete, it
 // embeds the texts itself. Every summary node is embedded here too, so the caller
-// never calls the embedder directly. treeOrder drives both the top-level
-// clustering (performed inside buildTree via watershed) and the recursive
-// sub-clustering, so the same method is used at every level of the tree.
-func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID string, chunks []common.Chunk, treeOrder int, taskPrompt string, param common.Param, products *[]common.Product) error {
-	maxToken := resolveMaxToken(param)
-	maxErrors := resolveMaxErrors(param)
+// never calls the embedder directly.
+func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID string, chunks []common.Chunk, opts settings.RaptorSettings, products *[]common.Product) error {
+	maxErrors := opts.MaxErrors
 	errorCount := 0
 	texts := chunkTexts(chunks)
 	if len(texts) == 0 {
@@ -193,9 +127,13 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 		}
 		embeddings = toFloat64Matrix(vectors)
 	}
-	labels, err := watershed(embeddings, treeOrder)
+	labels, err := watershed(embeddings, opts.ClusteringThreshold, opts.ClusteringRatio)
 	if err != nil {
 		return err
+	}
+	// Preserve direct leaf references for a two-source document.
+	if len(labels) == 2 {
+		labels[1] = 1
 	}
 	groups := orderedClusters(labels, nil)
 	rootID := common.StableRowID(tenantID, docID, string(common.VariantTree), "root")
@@ -214,13 +152,7 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 		task := queue[0]
 		queue = queue[1:]
 
-		// Gather the source text for this cluster's points and truncate each
-		// text to a per-chunk token budget so the cluster fits the LLM context
-		// (Python: len_per_chunk = (max_length - max_token) / len(texts);
-		// truncate(t, len_per_chunk), raptor.py:389-390).
-		content := buildClusterContent(texts, task.pointIdxs, deps.LLMMaxLength, maxToken)
-		system := treeSystemHelper + strings.ReplaceAll(taskPrompt, "{cluster_content}", content)
-		summary, err := summarizeTexts(ctx, deps, llmID, system, treeTitleInstruction, maxToken)
+		summary, err := summarizeCluster(ctx, deps, llmID, texts, task.pointIdxs, opts)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -264,7 +196,7 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 		for _, pi := range task.pointIdxs {
 			subEmb = append(subEmb, embeddings[pi])
 		}
-		subLabels, err := watershed(subEmb, treeOrder)
+		subLabels, err := watershed(subEmb, opts.ClusteringThreshold, opts.ClusteringRatio)
 		if err != nil {
 			return err
 		}
@@ -280,13 +212,10 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 		}
 	}
 
-	if len(topLevelTexts) == 0 {
-		return fmt.Errorf("tree: no successful summaries")
+	if errorCount > 0 || len(topLevelTexts) == 0 {
+		return fmt.Errorf("tree: incomplete summary tree")
 	}
-	rootContent := buildClusterContent(topLevelTexts, allIndices(len(topLevelTexts)), deps.LLMMaxLength, maxToken)
-	rootSummary, err := summarizeTexts(ctx, deps, llmID,
-		treeSystemHelper+strings.ReplaceAll(taskPrompt, "{cluster_content}", rootContent),
-		treeTitleInstruction, maxToken)
+	rootSummary, err := summarizeCluster(ctx, deps, llmID, topLevelTexts, allIndices(len(topLevelTexts)), opts)
 	if err != nil {
 		return fmt.Errorf("tree: root summarization failed: %w", err)
 	}
@@ -302,25 +231,36 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 		Content:  rootSummary,
 		Vector:   embedding[0],
 		ParentID: "",
-		Meta:     map[string]any{"title": titleOf(rootSummary), "kind": "root", "level": -1},
+		Meta:     map[string]any{"title": titleOf(rootSummary), "kind": "root", "level": -1, "source_chunk_ids": collectIDs(chunkIDs, allIndices(len(texts)))},
 	})
 	return nil
 }
 
-// summarizeTexts asks the LLM for a summary and normalises the response to match
-// Python _summarize_texts / _chat:
-//   - retries up to treeMaxRetries times with linear backoff (Python: 3 attempts);
-//   - strips a reasoning-model preamble up to the final </think> / </think:6124c78e> tag;
-//   - treats a "**ERROR**" marker as a transient failure (Python raises on it, so
-//     it is retried like any other LLM error);
-//   - strips model truncation notices (raptor.py:405);
-//   - trims surrounding whitespace.
-//
-// systemText is the fully-built system prompt (helper + filled task template) and
-// userText is the user turn; the title instruction is passed as the user turn so
-// the model emits a one-line title on the first line of the summary.
-func summarizeTexts(ctx context.Context, deps common.Deps, llmID, systemText, userText string, maxToken int) (string, error) {
-	mt := maxToken
+// The requested summary length belongs in the prompt. A model may require
+// a larger output budget for reasoning before it can produce a short answer.
+func summarizeCluster(ctx context.Context, deps common.Deps, llmID string, texts []string, ids []int, opts settings.RaptorSettings) (string, error) {
+	instruction := fmt.Sprintf("Write a title on the first line, then summarize in the source language in at most %d tokens.", opts.MaxToken)
+	window := deps.LLMMaxLength
+	if window <= 0 {
+		window = common.DefaultLLMContextLength
+	}
+	window -= tokenizer.NumTokensFromString(instruction+strings.ReplaceAll(opts.Prompt, "{cluster_content}", "")) + 2*len(ids)
+	if window-opts.MaxToken < len(ids) {
+		return "", fmt.Errorf("tree: model context too small for summary")
+	}
+	content := buildClusterContent(texts, ids, window, opts.MaxToken)
+	prompt := strings.ReplaceAll(opts.Prompt, "{cluster_content}", content)
+	if !strings.Contains(opts.Prompt, "{cluster_content}") {
+		prompt += "\n" + content
+	}
+	return summarizeTexts(ctx, deps, llmID, instruction, prompt)
+}
+
+func summarizeTexts(ctx context.Context, deps common.Deps, llmID, systemText, userText string) (string, error) {
+	var maxOutput *int
+	if deps.LLMMaxOutput > 0 {
+		maxOutput = &deps.LLMMaxOutput
+	}
 	for attempt := 0; attempt < treeMaxRetries; attempt++ {
 		if attempt > 0 {
 			select {
@@ -333,7 +273,7 @@ func summarizeTexts(ctx context.Context, deps common.Deps, llmID, systemText, us
 			LLMID:        llmID,
 			SystemPrompt: systemText,
 			UserPrompt:   userText,
-			MaxTokens:    &mt,
+			MaxTokens:    maxOutput,
 		})
 		if err != nil {
 			if ctx.Err() != nil {
@@ -526,28 +466,4 @@ func toFloat64Matrix(vecs [][]float32) [][]float64 {
 		out[i] = row
 	}
 	return out
-}
-
-// Keep the exact template whitespace used in the shipped tree definition.
-const defaultTreePrompt = "Please summarize the following paragraphs. Be careful with the numbers, do not make things up. Paragraphs as following:\n      {cluster_content}\nThe above is the content you need to summarize."
-
-// treeSystemHelper mirrors the leading "You're a helpful assistant.\n\nHelp me
-// with the following task.\n\n" wrapper Python prepends to the task prompt.
-const treeSystemHelper = "You're a helpful assistant.\n\nHelp me with the following task.\n\n"
-
-// treeTitleInstruction is sent as the user turn so the model also emits a
-// one-line title on the first line of the summary (Python: "Beside the
-// summarization, give a title at the first line of your summarization. Must be
-// in the same language as the paragraphs.").
-const treeTitleInstruction = "Beside the summarization, give a title at the first line of your summarization. Must be in the same language as the paragraphs."
-
-// resolveTreePrompt returns the summary task template, honouring an
-// extra["prompt"] override; falls back to defaultTreePrompt.
-func resolveTreePrompt(param common.Param) string {
-	if raw, ok := param.Extra["prompt"]; ok {
-		if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
-			return s
-		}
-	}
-	return defaultTreePrompt
 }

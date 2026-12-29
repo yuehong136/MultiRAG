@@ -369,7 +369,7 @@ func TestKnowledgeCompiler_Wiki_EndToEnd(t *testing.T) {
 
 func TestKnowledgeCompiler_Tree_EndToEnd(t *testing.T) {
 	installProseDeps(t)
-	// watershed (default tree_order): zero external clustering dependency.
+	// watershed (default percentile and ratio): zero external clustering dependency.
 	chunks := runVariant(t, "tree", nil)
 	foundRoot := false
 	for _, c := range chunks {
@@ -381,11 +381,11 @@ func TestKnowledgeCompiler_Tree_EndToEnd(t *testing.T) {
 		t.Fatalf("tree(default): no 'root' chunk; got %d chunks", len(chunks))
 	}
 
-	// A smaller tree_order (more, smaller clusters) must also run and still
+	// A higher cutoff (more, smaller clusters) must also run and still
 	// produce a well-formed tree (root present, chunks non-empty).
-	chunksCoarse := runVariant(t, "tree", map[string]any{"extra": map[string]any{"tree_order": 2}})
+	chunksCoarse := runVariant(t, "tree", map[string]any{"extra": map[string]any{"clustering_threshold": 0.5, "clustering_ratio": 1.0}})
 	if len(chunksCoarse) == 0 {
-		t.Fatalf("tree(tree_order=2): produced no chunks")
+		t.Fatalf("tree(clustering_threshold=0.5): produced no chunks")
 	}
 	foundRootCoarse := false
 	for _, c := range chunksCoarse {
@@ -394,7 +394,7 @@ func TestKnowledgeCompiler_Tree_EndToEnd(t *testing.T) {
 		}
 	}
 	if !foundRootCoarse {
-		t.Fatalf("tree(tree_order=2): no 'root' chunk; got %d chunks", len(chunksCoarse))
+		t.Fatalf("tree(clustering_threshold=0.5): no 'root' chunk; got %d chunks", len(chunksCoarse))
 	}
 }
 
@@ -567,7 +567,7 @@ func TestKnowledgeCompiler_Tree_DegenerateNoInfiniteLoop(t *testing.T) {
 	installProseDeps(t)
 	c, err := newFixtureCompiler(t, map[string]any{
 		"compilation_template_id": "tree", "llm_id": "llm1", "embedding_model": "emb1",
-		"extra": map[string]any{"tree_order": 4},
+		"extra": map[string]any{"clustering_threshold": 0.25, "clustering_ratio": 1.0},
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)

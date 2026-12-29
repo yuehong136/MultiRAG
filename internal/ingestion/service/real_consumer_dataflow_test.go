@@ -679,7 +679,7 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 		&entity.TenantModelProvider{ID: provider, TenantID: owner, ProviderName: "OpenAI"},
 		&entity.TenantModelInstance{ID: instance, ProviderID: provider, InstanceName: "scoped", APIKey: key, Status: "active", Extra: fmt.Sprintf(`{"region":"default","base_url":"%s/v1/"}`, modelHTTP.URL)},
 		&entity.TenantModel{ID: model, ProviderID: provider, InstanceID: instance, ModelName: "gpt-4o-mini", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: `{"max_tokens":1024,"model_types":["chat"]}`},
-		&entity.CompilationTemplateGroup{ID: group, TenantID: owner, Name: "scoped", Scope: "private", Templates: entity.JSONSlice{map[string]any{"id": template, "name": "outline", "kind": "tree", "config": map[string]any{"kind": "tree", "llm_id": model, "raptor": map[string]any{"max_clusters": 3}}}}},
+		&entity.CompilationTemplateGroup{ID: group, TenantID: owner, Name: "scoped", Scope: "private", Templates: entity.JSONSlice{map[string]any{"id": template, "name": "outline", "kind": "tree", "config": map[string]any{"kind": "tree", "llm_id": model, "raptor": map[string]any{"clustering_threshold": 0.3, "clustering_ratio": 0.5}}}}},
 		&entity.UserCanvas{ID: canvas, UserID: owner, DSL: example.DSL, Permission: "me", CanvasCategory: "dataflow_canvas"},
 		&entity.Document{ID: doc, KbID: kb, Name: &name, Location: &location, Type: "doc", PipelineID: &canvas, Status: &status, ParserConfig: entity.JSONMap{}},
 	} {

@@ -1,9 +1,3 @@
-// watershed is the sole clustering method used by the RAPTOR tree.
-//
-// It is the algorithm historically named "AHC" in the Python tree
-// implementation (raptor.py::_get_clusters_ahc, logged as "RAPTOR seq-clus");
-// the name "watershed" reflects what the code actually does, which is not
-// agglomerative hierarchical clustering.
 package tree
 
 import (
@@ -12,35 +6,9 @@ import (
 	"sort"
 )
 
-// DefaultTreeOrder is the default branching factor (the B+ tree "order") used by
-// watershed clustering. It is the average chunk count per level-0 cluster: the
-// expected number of level-0 clusters is close to len(embeddings)/DefaultTreeOrder,
-// so the recursion depth is roughly log_DefaultTreeOrder(len(embeddings)). 4
-// (ratio 25) is close to the Python tree "cluster_percentile" default of 30.
-const DefaultTreeOrder = 4
-
-// MinTreeOrder and MaxTreeOrder bound the integer tree_order parameter.
-const (
-	MinTreeOrder = 2
-	MaxTreeOrder = 16
-)
-
-// watershed performs a 1D watershed over the sequence of embeddings: it scans
-// adjacent pairs only and starts a new cluster whenever the cosine similarity
-// between two consecutive embeddings falls below a percentile threshold.
-//
-// The cut points are contiguous segments of the input in its given order.
-// Callers pass document-ordered embeddings, so the boundaries correspond to
-// topic shifts in the text. This is a cheap, deterministic text-segmentation
-// heuristic (not a semantic clustering), with a sorted percentile of the adjacent scores.
-//
-// treeOrder is the branching factor of the RAPTOR tree (the B+ tree "order"):
-// the average chunk count per level-0 cluster. It maps to the percentile
-// threshold as 100/treeOrder, so the expected level-0 cluster count is
-// approximately len(embeddings)/treeOrder. Larger treeOrder => fewer, bigger
-// clusters and a shallower tree; smaller treeOrder => more, smaller clusters
-// and a deeper tree. treeOrder is clamped to [MinTreeOrder, MaxTreeOrder].
-func watershed(embeddings [][]float64, treeOrder int) ([]int, error) {
+// watershed gives consecutive labels to the contiguous spans separated by
+// strictly weaker adjacent links. Never split a tie to fill the ratio cap.
+func watershed(embeddings [][]float64, quantile, ratio float64) ([]int, error) {
 	n := len(embeddings)
 	for _, v := range embeddings {
 		if len(v) == 0 || len(v) != len(embeddings[0]) {
@@ -58,15 +26,7 @@ func watershed(embeddings [][]float64, treeOrder int) ([]int, error) {
 	case n == 1:
 		return []int{0}, nil
 	case n == 2:
-		// One adjacent pair: the Python reference always splits two points into
-		// two clusters, so the recursion terminates with one-point leaves.
-		return []int{0, 1}, nil
-	}
-
-	if treeOrder < MinTreeOrder {
-		treeOrder = MinTreeOrder
-	} else if treeOrder > MaxTreeOrder {
-		treeOrder = MaxTreeOrder
+		return []int{0, 0}, nil
 	}
 
 	// L2-normalize so the dot product equals cosine similarity.
@@ -78,10 +38,14 @@ func watershed(embeddings [][]float64, treeOrder int) ([]int, error) {
 		adj[i] = dot(normalized[i], normalized[i+1])
 	}
 
-	// The percentile threshold is 100/treeOrder: a larger treeOrder lowers the
-	// threshold percentile, producing fewer cuts (fewer, bigger clusters).
-	clusterRatio := 100.0 / float64(treeOrder)
-	threshold := percentile(adj, clusterRatio)
+	ordered := append([]float64(nil), adj...)
+	sort.Float64s(ordered)
+	pct := min(99, max(1, math.RoundToEven(100*quantile)))
+	threshold := percentile(ordered, pct)
+	cap := max(1, int(math.RoundToEven(float64(n)*ratio)))
+	if cap < len(ordered) {
+		threshold = min(threshold, ordered[cap-1])
+	}
 	labels := make([]int, n)
 	clusterID := 0
 	for i := 1; i < n; i++ {
@@ -100,17 +64,21 @@ func watershed(embeddings [][]float64, treeOrder int) ([]int, error) {
 func normalizeRows(rows [][]float64) [][]float64 {
 	out := make([][]float64, len(rows))
 	for i, r := range rows {
-		var norm float64
+		scale := 0.0
 		for _, v := range r {
-			norm += v * v
-		}
-		norm = math.Sqrt(norm)
-		if norm == 0 {
-			norm = 1
+			scale = max(scale, math.Abs(v))
 		}
 		row := make([]float64, len(r))
-		for j, v := range r {
-			row[j] = v / norm
+		if scale > 0 {
+			norm := 0.0
+			for j, v := range r {
+				row[j] = v / scale
+				norm += row[j] * row[j]
+			}
+			norm = math.Sqrt(norm)
+			for j := range row {
+				row[j] /= norm
+			}
 		}
 		out[i] = row
 	}
@@ -131,8 +99,7 @@ func percentile(values []float64, p float64) float64 {
 	if len(values) == 0 {
 		return 0
 	}
-	cp := append([]float64(nil), values...)
-	sort.Float64s(cp)
+	cp := values
 	if p < 0 {
 		p = 0
 	}
@@ -146,5 +113,5 @@ func percentile(values []float64, p float64) float64 {
 		return cp[lo]
 	}
 	frac := rank - float64(lo)
-	return cp[lo]*(1-frac) + cp[hi]*frac
+	return cp[lo] + (cp[hi]-cp[lo])*frac
 }

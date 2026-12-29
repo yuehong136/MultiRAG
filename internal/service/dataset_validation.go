@@ -19,6 +19,8 @@ package service
 import (
 	"errors"
 	"strings"
+
+	"multirag/internal/common"
 )
 
 // Reject obsolete envelopes before they can override typed settings.
@@ -26,12 +28,7 @@ func ValidateDatasetParserFields(config map[string]any) error {
 	if _, legacy := config["ext"]; legacy {
 		return errors.New("parser_config.ext is not supported")
 	}
-	if raptor, ok := config["raptor"].(map[string]any); ok {
-		if _, legacy := raptor["ext"]; legacy {
-			return errors.New("parser_config.raptor.ext is not supported")
-		}
-	}
-	return nil
+	return common.ValidateParserRaptor(config)
 }
 
 func DatasetUpdateParserID(req UpdateDatasetRequest) (string, bool, error) {

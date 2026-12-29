@@ -525,6 +525,21 @@ func TestTokenizerComponent_Invoke_EmbedNoResolver(t *testing.T) {
 	}
 }
 
+func TestTokenizerComponentInputErrors(t *testing.T) {
+	for _, tc := range []struct {
+		input map[string]any
+		want  string
+	}{
+		{nil, "tokenizer: inputs map is nil"},
+		{map[string]any{"chunks": func() {}}, "tokenizer: encode inputs:"},
+		{map[string]any{"chunks": true}, "tokenizer: decode inputs:"},
+	} {
+		if _, err := decodeTokenizerFromUpstream(tc.input); err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+			t.Fatalf("invalid input gave %v, want %q", err, tc.want)
+		}
+	}
+}
+
 // TestTokenizerComponent_Invoke_EmbedderError covers the
 // propagation of an error from the embedding driver.
 func TestTokenizerComponent_Invoke_EmbedderError(t *testing.T) {
@@ -539,7 +554,7 @@ func TestTokenizerComponent_Invoke_EmbedderError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error from embedder, got nil")
 	}
-	if !strings.Contains(err.Error(), "simulated upstream error") {
+	if !errors.Is(err, stub.err) || !strings.HasPrefix(err.Error(), "tokenizer: ") || !strings.Contains(err.Error(), "simulated upstream error") {
 		t.Errorf("error should chain embedder error: %v", err)
 	}
 }

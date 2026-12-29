@@ -62,11 +62,17 @@ func TestDatasetContractWrites(t *testing.T) {
 		call(http.MethodPost, "/datasets", body, content, false)
 	}
 	call(http.MethodPost, "/datasets", `{"name":"a"}`, "", false)
-	body := `{"name":"First","language":"Dutch","parse_type":1,"parser_id":"naive","parser_config":{"raptor":{"tree_builder":"psi","clustering_method":"ahc"}}}`
+	body := `{"name":"First","language":"Dutch","parse_type":1,"parser_id":"naive","parser_config":{"raptor":{"clustering_threshold":0,"clustering_ratio":1,"max_token":512}}}`
 	id := call(http.MethodPost, "/datasets", body, content+"; charset=utf-8", true)
 	second := call(http.MethodPost, "/datasets", body, content, true)
 	if id == second || id == "" || second == "" {
 		t.Fatal("expected distinct IDs")
+	}
+	for _, cfg := range []string{`{"threshold":0.1}`, `{"tree_builder":"raptor"}`, `{"clustering_method":"gmm"}`,
+		`{"clustering_threshold":null}`, `{"clustering_threshold":1.1}`, `{"clustering_ratio":-0.1}`, `{"clustering_ratio":false}`,
+		`{"max_token":511}`, `{"max_token":2049}`, `{"max_token":"512"}`, `{"max_cluster":32}`, `{"random_seed":42}`, `{"psi_bucket_size":4}`, `null`} {
+		call(http.MethodPost, "/datasets", `{"name":"Bad","parser_config":{"raptor":`+cfg+`}}`, content, false)
+		call(http.MethodPut, "/datasets/"+id, `{"description":"rejected","parser_config":{"raptor":`+cfg+`}}`, content, false)
 	}
 	for _, invalid := range []string{`{"ids":["` + id + `"],"delete_all":true}`, `{"ids":["` + id + `"],"ext":{}}`, `{"delete_all":false,"DELETE_ALL":true}`, `{"delete_all":true}{}`, `{"delete_all":true,"unknown":true}`, `{"ids":null}`, `{"ids":["` + id + `","` + id + `"]}`} {
 		call(http.MethodDelete, "/datasets", invalid, content, false)
@@ -81,7 +87,7 @@ func TestDatasetContractWrites(t *testing.T) {
 	}
 	for key, name := range map[string]string{id: "First", second: "First(1)"} {
 		var got, language, description, tree, method string
-		if err := reader.QueryRow("SELECT name,language,COALESCE(description,''),parser_config::jsonb #>> '{raptor,tree_builder}',parser_config::jsonb #>> '{raptor,clustering_method}' FROM t_ai_knowledgebases WHERE id=$1 AND status='1'", key).Scan(&got, &language, &description, &tree, &method); err != nil || got != name || language != "Dutch" || description != "" || tree != "psi" || method != "ahc" {
+		if err := reader.QueryRow("SELECT name,language,COALESCE(description,''),parser_config::jsonb #>> '{raptor,clustering_threshold}',parser_config::jsonb #>> '{raptor,clustering_ratio}' FROM t_ai_knowledgebases WHERE id=$1 AND status='1'", key).Scan(&got, &language, &description, &tree, &method); err != nil || got != name || language != "Dutch" || description != "" || tree != "0" || method != "1" {
 			t.Fatal(err, got, language, description, tree, method)
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	settings "multirag/internal/common"
 	"multirag/internal/ingestion/component/knowledge_compiler/common"
 	"multirag/internal/tokenizer"
 )
@@ -38,7 +39,7 @@ func depsWithChat(c common.ChatInvoker) common.Deps {
 
 func TestSummarizeTextsStripsThinkPreamble(t *testing.T) {
 	f := &fakeChat{responses: []*common.ChatResponse{{Content: "<think>let me think...\n\n</think>Final summary title\nbody"}}}
-	got, err := summarizeTexts(context.Background(), depsWithChat(f), "llm", "sys", "user", 512)
+	got, err := summarizeTexts(context.Background(), depsWithChat(f), "llm", "sys", "user")
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
@@ -53,7 +54,7 @@ func TestSummarizeTextsStripsThinkPreamble(t *testing.T) {
 func TestSummarizeTextsStripsTruncationMarker(t *testing.T) {
 	marker := strings.Repeat("·", 6) + "\n由于长度的原因，回答被截断了，要继续吗？"
 	f := &fakeChat{responses: []*common.ChatResponse{{Content: "title\nbody " + marker}}}
-	got, err := summarizeTexts(context.Background(), depsWithChat(f), "llm", "sys", "user", 512)
+	got, err := summarizeTexts(context.Background(), depsWithChat(f), "llm", "sys", "user")
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
@@ -69,7 +70,7 @@ func TestSummarizeTextsRetriesOnErrorMarker(t *testing.T) {
 			{Content: "title\nclean summary"},
 		},
 	}
-	got, err := summarizeTexts(context.Background(), depsWithChat(f), "llm", "sys", "user", 512)
+	got, err := summarizeTexts(context.Background(), depsWithChat(f), "llm", "sys", "user")
 	if err != nil {
 		t.Fatalf("unexpected err after retry: %v", err)
 	}
@@ -85,7 +86,7 @@ func TestSummarizeTextsFailsAfterMaxRetries(t *testing.T) {
 	f := &fakeChat{responses: []*common.ChatResponse{
 		{Content: "**ERROR** 1"}, {Content: "**ERROR** 2"}, {Content: "**ERROR** 3"},
 	}}
-	if _, err := summarizeTexts(context.Background(), depsWithChat(f), "llm", "sys", "user", 512); err == nil {
+	if _, err := summarizeTexts(context.Background(), depsWithChat(f), "llm", "sys", "user"); err == nil {
 		t.Fatal("expected error after exhausting retries")
 	}
 	if f.calls != treeMaxRetries {
@@ -95,10 +96,10 @@ func TestSummarizeTextsFailsAfterMaxRetries(t *testing.T) {
 
 func TestSummarizeTextsPassesMaxTokens(t *testing.T) {
 	f := &fakeChat{responses: []*common.ChatResponse{{Content: "title\nbody"}}}
-	if _, err := summarizeTexts(context.Background(), depsWithChat(f), "llm", "sys", "user", 1024); err != nil {
+	if _, err := summarizeTexts(context.Background(), common.Deps{Chat: f, LLMMaxOutput: 32768}, "llm", "sys", "user"); err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if f.lastReq.MaxTokens == nil || *f.lastReq.MaxTokens != 1024 {
+	if f.lastReq.MaxTokens == nil || *f.lastReq.MaxTokens != 32768 {
 		t.Fatalf("MaxTokens not passed through: %v", f.lastReq.MaxTokens)
 	}
 }
@@ -139,7 +140,7 @@ func TestBuildTreeNoPanicWhenAllSummariesFail(t *testing.T) {
 		{Text: "beta", Vector: []float32{0, 1, 0, 0}},
 	}
 	var products []common.Product
-	if err := buildTree(context.Background(), deps, "llm", "t", "d", chunks, 4, "", common.Param{}, &products); err == nil {
+	if err := buildTree(context.Background(), deps, "llm", "t", "d", chunks, settings.RaptorSettings{MaxToken: 512, MaxErrors: 3, Prompt: "{cluster_content}"}, &products); err == nil {
 		t.Fatal("all summaries failed without an error")
 	}
 	if len(products) != 0 {
@@ -172,7 +173,7 @@ func TestTreeSourceVectorsAndRootCoverage(t *testing.T) {
 		if missing {
 			source[2].Vector = nil
 		}
-		out, err := Run(t.Context(), common.Deps{Embed: emb, Chat: chat, TenantID: "t"}, common.Param{Extra: map[string]any{"prompt": "Extract: {cluster_content}", "max_token": 123}}, common.Inputs{DocID: "doc", Chunks: source})
+		out, err := Run(t.Context(), common.Deps{Embed: emb, Chat: chat, TenantID: "t"}, common.Param{Extra: map[string]any{"prompt": "Extract: {cluster_content}", "max_token": 1024}}, common.Inputs{DocID: "doc", Chunks: source})
 		if err != nil || len(out.Products) != 3 {
 			t.Fatal(err, out)
 		}
@@ -180,7 +181,7 @@ func TestTreeSourceVectorsAndRootCoverage(t *testing.T) {
 		if a.ID == b.ID || a.ParentID != root.ID || b.ParentID != root.ID || root.Meta["title"] != "Overview" || a.Meta["title"] != "Same" || a.Meta["source_chunk_ids"].([]string)[0] != "a" || b.Meta["source_chunk_ids"].([]string)[0] != "b" {
 			t.Fatal(out)
 		}
-		if !strings.HasSuffix(chat.lastReq.SystemPrompt, "Extract: Same\nbody\nSame\nbody") || chat.lastReq.MaxTokens == nil || *chat.lastReq.MaxTokens != 512 {
+		if !strings.HasSuffix(chat.lastReq.UserPrompt, "Extract: Same\nbody\nSame\nbody") || !strings.Contains(chat.lastReq.SystemPrompt, "1024 tokens") || chat.lastReq.MaxTokens != nil || strings.Join(root.Meta["source_chunk_ids"].([]string), ",") != "a,b" {
 			t.Fatal(chat.lastReq)
 		}
 		if missing && (len(emb.calls) != 4 || strings.Join(emb.calls[0], ",") != "First,Second") || !missing && len(emb.calls) != 3 {
@@ -215,10 +216,28 @@ func TestSummaryPromptMatchesCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := tpl["config"].(map[string]any)["raptor"].(map[string]any)["prompt"]
-	if got := resolveTreePrompt(common.Param{}); got != want {
-		t.Fatalf("catalog prompt mismatch %q vs %q", got, want)
+	opts, err := settings.ParseTreeRaptor(nil)
+	if err != nil || opts.Prompt != want || opts.ClusteringThreshold != 0.3 || opts.ClusteringRatio != 0.5 || opts.MaxToken != 512 {
+		t.Fatal(err, opts)
 	}
-	if got := resolveTreePrompt(common.Param{Extra: map[string]any{"prompt": "custom"}}); got != "custom" {
-		t.Fatal(got)
+	opts, err = settings.ParseTreeRaptor(map[string]any{"prompt": "custom"})
+	if err != nil || opts.Prompt != "custom" {
+		t.Fatal(err, opts)
+	}
+}
+
+func TestTreeRejectsInvalidOptionsBeforeModel(t *testing.T) {
+	for _, extra := range []map[string]any{{"tree_order": 4}, {"threshold": 0.1}, {"max_token": 511}, {"clustering_ratio": false}, {"max_token": 1.2}, {"clustering_threshold": 1.1}, {"clustering_ratio": -1.0}} {
+		chat := &fakeChat{}
+		emb := &observedEmbedding{}
+		out, err := Run(t.Context(), common.Deps{Chat: chat, Embed: emb}, common.Param{Extra: extra}, common.Inputs{DocID: "doc", Chunks: []common.Chunk{{ID: "1", Text: "one"}}})
+		if err == nil || len(out.Products) > 0 || chat.calls != 0 || len(emb.calls) != 0 {
+			t.Fatal(extra, err, out)
+		}
+	}
+	chat := &fakeChat{}
+	_, err := summarizeCluster(t.Context(), common.Deps{Chat: chat, LLMMaxLength: 512}, "model", []string{"one"}, []int{0}, settings.RaptorSettings{MaxToken: 512})
+	if err == nil || chat.calls != 0 {
+		t.Fatal(err)
 	}
 }

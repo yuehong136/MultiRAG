@@ -35,59 +35,55 @@ func uniqueCount(labels []int) int {
 }
 
 func TestWatershedEdgeCases(t *testing.T) {
-	if _, err := watershed(nil, 4); err == nil {
+	if _, err := watershed(nil, .3, .5); err == nil {
 		t.Fatalf("expected error for empty input")
 	}
-	labels, err := watershed([][]float64{{1, 0}}, 4)
+	labels, err := watershed([][]float64{{1, 0}}, .3, .5)
 	if err != nil || len(labels) != 1 || labels[0] != 0 {
 		t.Fatalf("n=1: got %v err %v", labels, err)
 	}
-	// n=2: the Python reference always splits two points into two clusters.
-	labels, err = watershed([][]float64{{1, 0}, {0, 1}}, 4)
-	if err != nil || len(labels) != 2 || labels[0] != 0 || labels[1] != 1 {
+	// n=2: a single link has no strictly weaker peer.
+	labels, err = watershed([][]float64{{1, 0}, {0, 1}}, .3, .5)
+	if err != nil || len(labels) != 2 || labels[0] != 0 || labels[1] != 0 {
 		t.Fatalf("n=2: got %v err %v", labels, err)
 	}
 }
 
-// TestWatershedTreeOrderControlsCount verifies that the tree_order branching
-// factor drives the expected cluster count: for a monotone similarity drop the
-// number of clusters is non-increasing as the order grows (larger order => fewer,
-// bigger clusters). The expected count is approximately 1 + (N-1)/order.
-func TestWatershedTreeOrderControlsCount(t *testing.T) {
-	emb := cosEmbeddings([]float64{0.2, 0.4, 0.6, 0.8}) // N = 5 points
-	cases := []struct {
-		order int
-		want  int
+func TestWatershedPercentileAndRatio(t *testing.T) {
+	emb := cosEmbeddings([]float64{0.2, 0.4, 0.6, 0.8})
+	for _, tc := range []struct {
+		q, r float64
+		want int
 	}{
-		{2, 3},
-		{3, 2},
-		{4, 2},
-		{10, 2},
+		{0, 1, 2}, {0.25, 1, 2}, {0.5, 1, 3}, {1, 1, 4}, {1, 0, 1}, {0.5, 0.5, 2}, {1, 0.7, 4},
+	} {
+		labels, err := watershed(emb, tc.q, tc.r)
+		if err != nil || uniqueCount(labels) != tc.want {
+			t.Fatal(tc, labels, err)
+		}
 	}
-	prev := 1 << 30
-	for _, c := range cases {
-		labels, err := watershed(emb, c.order)
-		if err != nil {
-			t.Fatalf("order %v: %v", c.order, err)
+	for _, tied := range [][][]float64{
+		{{0, 0}, {0, 0}, {0, 0}}, {{1, 0}, {0, 1}, {1, 0}, {1, 0}}, {{1e300, 1e300}, {1, 1}, {2, 2}},
+	} {
+		labels, err := watershed(tied, 1, 0.5)
+		if err != nil || uniqueCount(labels) != 1 {
+			t.Fatal(labels, err)
 		}
-		got := uniqueCount(labels)
-		if got != c.want {
-			t.Fatalf("order %v: got %d clusters, want %d", c.order, got, c.want)
+	}
+	for _, bad := range [][][]float64{{{}}, {{1}, {1, 2}}, {{math.NaN()}}, {{math.Inf(-1)}}} {
+		if _, err := watershed(bad, 0.3, 0.5); err == nil {
+			t.Fatal(bad)
 		}
-		if got > prev {
-			t.Fatalf("order %v: clusters %d > previous %d (not non-increasing)", c.order, got, prev)
-		}
-		prev = got
 	}
 }
 
 func TestWatershedDeterministic(t *testing.T) {
 	emb := cosEmbeddings([]float64{0.1, 0.9, 0.2, 0.8, 0.3})
-	a, err := watershed(emb, 4)
+	a, err := watershed(emb, .3, .5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := watershed(emb, 4)
+	b, err := watershed(emb, .3, .5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,24 +100,11 @@ func TestWatershedScaleInvariant(t *testing.T) {
 	for i, r := range emb {
 		scaled[i] = []float64{r[0] * 5, r[1] * 5}
 	}
-	a, _ := watershed(emb, 2)
-	b, _ := watershed(scaled, 2)
+	a, _ := watershed(emb, .5, 1)
+	b, _ := watershed(scaled, .5, 1)
 	for i := range a {
 		if a[i] != b[i] {
 			t.Fatalf("scale changed labels at %d: %v vs %v", i, a, b)
-		}
-	}
-}
-
-// TestWatershedTreeOrderDefault verifies the exported default is honored when
-// the parameter is absent.
-func TestWatershedTreeOrderDefault(t *testing.T) {
-	emb := cosEmbeddings([]float64{0.2, 0.4, 0.6, 0.8})
-	a, _ := watershed(emb, DefaultTreeOrder)
-	b, _ := watershed(emb, 4)
-	for i := range a {
-		if a[i] != b[i] {
-			t.Fatalf("default order != 4 at %d: %v vs %v", i, a, b)
 		}
 	}
 }

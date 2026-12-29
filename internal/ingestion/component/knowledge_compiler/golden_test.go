@@ -228,7 +228,7 @@ func TestGolden_Wiki_ProductCount(t *testing.T) {
 // TestGolden_Tree_Structure is the 缺口 C gate for the tree variant: on the
 // fixed corpus, the watershed builder (tree.go::watershed) must produce a
 // well-formed tree (single root, fully parented, vectors + schema intact, full
-// chunk coverage, bounded depth/cluster count) across several tree_order
+// chunk coverage, bounded depth/cluster count) across several percentile
 // settings. The structural contract is what a regression would violate; the
 // exact cluster counts are locked in tree_baseline.json.
 func TestGolden_Tree_Structure(t *testing.T) {
@@ -237,22 +237,22 @@ func TestGolden_Tree_Structure(t *testing.T) {
 	corpus := golden.FixedCorpus()
 
 	cases := []struct {
-		name   string
-		order  int // <=0 means default (omit extra)
-		minKey string
-		maxKey string
+		name     string
+		quantile float64 // <=0 means default (omit extra)
+		minKey   string
+		maxKey   string
 	}{
 		{"default", 0, "default_leaf_clusters_min", "default_leaf_clusters_max"},
-		{"fine", 2, "fine_leaf_clusters_min", "fine_leaf_clusters_max"},
-		{"coarse", 10, "coarse_leaf_clusters_min", "coarse_leaf_clusters_max"},
+		{"fine", 0.5, "fine_leaf_clusters_min", "fine_leaf_clusters_max"},
+		{"coarse", 0.1, "coarse_leaf_clusters_min", "coarse_leaf_clusters_max"},
 	}
 	for _, tc := range cases {
 		var prods []schema.ChunkDoc
-		if tc.order <= 0 {
+		if tc.quantile <= 0 {
 			prods = runVariantChunks(t, "tree", nil)
 		} else {
 			prods = runVariantChunks(t, "tree", map[string]any{
-				"extra": map[string]any{"tree_order": tc.order},
+				"extra": map[string]any{"clustering_threshold": tc.quantile, "clustering_ratio": 1.0},
 			})
 		}
 		m := golden.AnalyzeTreeProducts(prods)

@@ -567,6 +567,9 @@ var errDocumentPipelineConfig = errors.New("Invalid document pipeline parameters
 // Only a different, nonempty canvas can inherit stale per-node overrides.
 // The old canvas might have been deleted. Inspect only the authorized target.
 func documentPipelineSwitch(tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, req *UpdateDatasetDocumentRequest) (entity.JSONMap, error) {
+	if err := common.ValidateParserRaptor(req.ParserConfig); err != nil {
+		return nil, errDocumentPipelineConfig
+	}
 	if req.ParseType != nil && *req.ParseType == 1 {
 		return nil, nil
 	}

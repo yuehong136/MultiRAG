@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -13,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	catalog "multirag/api/db/init_data/compilation_templates"
+	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
@@ -31,11 +31,6 @@ type CompilationGroupInput struct {
 	Name        *string                     `json:"name"`
 	Description *string                     `json:"description"`
 	Templates   *[]CompilationTemplateInput `json:"templates"`
-}
-
-func templateInteger(value any, minVal, maxVal int) bool {
-	n, ok := value.(float64)
-	return ok && math.Trunc(n) == n && n >= float64(minVal) && n <= float64(maxVal)
 }
 
 func templateText(value any, limit int, required bool) bool {
@@ -102,30 +97,16 @@ func validateCompilationTemplate(t CompilationTemplateInput) error {
 			}
 		}
 	}
-	opts, ok := cfg["raptor"].(map[string]any)
-	if _, set := cfg["raptor"]; set && !ok {
-		return invalidCompilation("Invalid RAPTOR settings")
-	}
 	if kind == "tree" {
-		if opts == nil {
-			opts = map[string]any{}
-			cfg["raptor"] = opts
+		settings, err := common.TreeRaptorSettings(cfg)
+		if err != nil {
+			return invalidCompilation(err.Error())
 		}
-		if _, ok := opts["tree_order"]; !ok {
-			opts["tree_order"] = float64(4)
+		cfg["raptor"] = settings.Map()
+	} else if raw, present := cfg["raptor"]; present {
+		if _, ok := raw.(map[string]any); !ok {
+			return invalidCompilation("Invalid RAPTOR settings")
 		}
-		if !templateInteger(opts["tree_order"], 2, 16) {
-			return invalidCompilation("Tree order must be between 2 and 16")
-		}
-		if value, ok := opts["max_token"]; ok && !templateInteger(value, 1, math.MaxInt) {
-			return invalidCompilation("Invalid tree summary length")
-		}
-		if value, ok := opts["rechunk"]; ok {
-			if _, ok := value.(bool); !ok {
-				return invalidCompilation("Invalid tree rechunking")
-			}
-		}
-		delete(opts, "threshold")
 	}
 	for section, keys := range map[string][2]string{"entity": {"type", "description"}, "relation": {"type", "description"}, "claim": {"statement", "subject"}, "concept": {"term", "definition_excerpt"}} {
 		raw, set := cfg[section]

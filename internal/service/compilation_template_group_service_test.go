@@ -24,7 +24,11 @@ func TestCompilationTemplateRules(t *testing.T) {
 	}{
 		{"datasetnav", map[string]any{}},
 		{"wiki", map[string]any{"page_example": "old"}},
-		{"tree", map[string]any{"raptor": map[string]any{"tree_order": 17.0}}},
+		{"tree", map[string]any{"raptor": map[string]any{"tree_order": 4.0}}},
+		{"tree", map[string]any{"raptor": map[string]any{"threshold": .3}}},
+		{"tree", map[string]any{"raptor": map[string]any{"clustering_threshold": false}}},
+		{"tree", map[string]any{"raptor": map[string]any{"clustering_ratio": 1.01}}},
+		{"tree", map[string]any{"raptor": map[string]any{"max_token": 511.0}}},
 		{"list", map[string]any{"rechunk": "true"}},
 		{"session_graph", map[string]any{"kind": "knowledge_graph", "rechunk": true}},
 		{"timeline", map[string]any{"synthesis": map[string]any{"enabled": true}}},
