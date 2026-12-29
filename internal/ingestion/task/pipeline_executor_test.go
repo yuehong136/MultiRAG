@@ -1,14 +1,13 @@
 package task
 
 import (
-	docsvc "multirag/internal/service/document"
-
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	pipelinepkg "multirag/internal/ingestion/pipeline"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +19,9 @@ import (
 	"multirag/internal/dao"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
+	pipelinepkg "multirag/internal/ingestion/pipeline"
+	"multirag/internal/ingestion/task/indexdoc"
+	docsvc "multirag/internal/service/document"
 )
 
 // =============================================================================
@@ -278,7 +280,7 @@ func TestPipelineExecutor_ProcessChunks_WrapsProcessChunksForPipeline(t *testing
 		t.Errorf("doc_id = %q, want \"doc-1\"", chunks[0]["doc_id"])
 	}
 	if meta != nil {
-		// No need to verify the detailed content of meta as ProcessChunksForPipeline already has comprehensive tests
+		// No need to verify the detailed content of meta as indexdoc.ProcessChunksForPipeline already has comprehensive tests
 	}
 }
 
@@ -306,7 +308,7 @@ func TestEmbedChunks_Success(t *testing.T) {
 	}
 	// vectors should be attached (q_*_vec keys)
 	if result[0]["q_2_vec"] == nil {
-		t.Errorf("expected q_2_vec in chunk[0], got keys: %v", chunkKeys(result[0]))
+		t.Errorf("expected q_2_vec in chunk[0], got keys: %v", slices.Sorted(maps.Keys(result[0])))
 	}
 	// token consumption should include initial + new tokens
 	if tc < 5 {
@@ -1034,7 +1036,7 @@ func TestRunDataflowCountsDistinctStoredIDs(t *testing.T) {
 	for _, text := range []string{"x", "y", "x", "z", "y"} {
 		input = append(input, map[string]any{"id": "untrusted", "text": text, "q_2_vec": []float64{1, 2}})
 	}
-	if err := svc.processOutput(t.Context(), time.Now(), map[string]any{"chunks": input, EmbeddingTokenConsumptionKey: 17}); err != nil {
+	if err := svc.processOutput(t.Context(), time.Now(), map[string]any{"chunks": input, indexdoc.EmbeddingTokenConsumptionKey: 17}); err != nil {
 		t.Fatal(err)
 	}
 	if completed != 1 || !reflect.DeepEqual(stored, []string{"x", "y", "z"}) || counter.callCount != 1 || counter.lastChunkNum != len(stored) || counter.lastTokenNum != 17 || counter.lastDocID != svc.Doc().ID || counter.lastKbID != svc.KB().ID {
@@ -1069,7 +1071,7 @@ func TestRunDataflowFailuresDoNotPublishCompletion(t *testing.T) {
 						t.Fatal("premature completion")
 					}
 				})
-			output := map[string]any{"chunks": []map[string]any{{"text": "x", "q_2_vec": []float64{1, 2}}}, EmbeddingTokenConsumptionKey: 17}
+			output := map[string]any{"chunks": []map[string]any{{"text": "x", "q_2_vec": []float64{1, 2}}}, indexdoc.EmbeddingTokenConsumptionKey: 17}
 			err := svc.processOutput(ctx, time.Now(), output)
 			if stage == "cancel" {
 				failed = context.Canceled

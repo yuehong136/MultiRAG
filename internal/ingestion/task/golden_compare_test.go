@@ -1,8 +1,11 @@
 package task
 
 import (
+	"reflect"
 	"testing"
 	"time"
+
+	"multirag/internal/ingestion/task/indexdoc"
 )
 
 func TestProcessPipelineOutputForGolden_Markdown(t *testing.T) {
@@ -44,7 +47,10 @@ func TestProcessChunksForPipeline_StableFields(t *testing.T) {
 		},
 	}
 
-	meta := mustProcessChunks(t, chunks, "doc-1", "kb-1", "sample.md", now)
+	meta, err := indexdoc.ProcessChunksForPipeline(chunks, "doc-1", "kb-1", "sample.md", now)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	chunk := chunks[0]
 	if chunk["doc_id"] != "doc-1" {
@@ -77,5 +83,32 @@ func TestProcessPipelineOutputForGolden_RejectsInvalidChunk(t *testing.T) {
 	_, err := ProcessPipelineOutputForGolden(map[string]any{"chunks": []any{map[string]any{"text": []any{"malformed"}}}}, "doc-1", "kb-1", "sample.md")
 	if err == nil {
 		t.Fatal("invalid chunk accepted")
+	}
+}
+
+func TestGoldenChunkMappingKeepsBothSnapshotsIndependent(t *testing.T) {
+	coords := [][]float64{{2, 8, 60, 15, 30}}
+	source := map[string]any{
+		"text": "example", "_pdf_positions": coords,
+		"q_2_vec": []float64{1, 2}, "tags": []string{"a"}, "offsets": []int{5},
+	}
+	result, err := ProcessPipelineOutputForGolden(map[string]any{"chunks": []any{source}}, "doc", "kb", "example.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	normalized, indexed := result.NormalizedChunks[0], result.ProcessedChunks[0]
+	if indexed["content_with_weight"] != "example" || !reflect.DeepEqual(indexed["position_int"], [][]int{{2, 8, 60, 15, 30}}) {
+		t.Fatalf("invalid index projection: %#v", indexed)
+	}
+	indexed["q_2_vec"].([]float64)[0] = 3
+	indexed["tags"].([]string)[0] = "b"
+	indexed["offsets"].([]int)[0] = 6
+	indexed["position_int"].([][]int)[0][0] = 9
+	for _, original := range []map[string]any{source, normalized} {
+		if original["text"] != "example" || original["q_2_vec"].([]float64)[0] != 1 ||
+			original["tags"].([]string)[0] != "a" || original["offsets"].([]int)[0] != 5 ||
+			original["_pdf_positions"].([][]float64)[0][0] != 2 {
+			t.Fatalf("mapping modified an input snapshot: %#v", original)
+		}
 	}
 }

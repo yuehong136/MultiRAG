@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-package task
+package indexdoc
 
 // AddPositions writes canonical, one-based [page, left, right, top, bottom]
 // groups. Parsers and legacy readers convert their page bases at the boundary.

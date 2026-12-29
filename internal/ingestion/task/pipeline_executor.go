@@ -17,8 +17,6 @@
 package task
 
 import (
-	docsvc "multirag/internal/service/document"
-
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,7 +41,9 @@ import (
 	kc "multirag/internal/ingestion/component/knowledge_compiler/common"
 	"multirag/internal/ingestion/knowledge_compile"
 	pipelinepkg "multirag/internal/ingestion/pipeline"
+	"multirag/internal/ingestion/task/indexdoc"
 	"multirag/internal/service"
+	docsvc "multirag/internal/service/document"
 	"multirag/internal/storage"
 	"multirag/internal/utility"
 )
@@ -257,7 +257,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	chunks := s.normalizeChunks(output)
+	chunks := indexdoc.NormalizeChunks(output)
 	if chunks == nil {
 		explicitEmpty := false
 		for _, key := range []string{"text", "html", "markdown"} {
@@ -269,7 +269,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 			return fmt.Errorf("ingestion pipeline produced no usable output")
 		}
 	}
-	tokenCount, err := GetEmbeddingTokenConsumption(output)
+	tokenCount, err := indexdoc.GetEmbeddingTokenConsumption(output)
 	if err != nil {
 		return err
 	}
@@ -457,10 +457,6 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, start time.Time, o
 	return nil
 }
 
-func (s *PipelineExecutor) normalizeChunks(output map[string]any) []map[string]any {
-	return NormalizeChunks(output)
-}
-
 func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]any, tokenConsumption int) ([]map[string]any, int, error) {
 	if len(chunks) == 0 {
 		return nil, 0, nil
@@ -471,7 +467,7 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 		s.progress(-1, fmt.Sprintf("[ERROR]: %v", err))
 		return nil, tokenConsumption, err
 	}
-	texts := PrepareTextsForPipelineEmbedding(chunks)
+	texts := indexdoc.PrepareTextsForPipelineEmbedding(chunks)
 	batchSize := s.embeddingBatchSize
 	if batchSize <= 0 {
 		batchSize = 16
@@ -521,12 +517,12 @@ func (s *PipelineExecutor) embedChunks(ctx context.Context, chunks []map[string]
 			return nil, 0, errors.New("invalid embedding dimensions")
 		}
 	}
-	AttachVectors(chunks, allVects)
+	indexdoc.AttachVectors(chunks, allVects)
 	return chunks, tokenConsumption, nil
 }
 
 func (s *PipelineExecutor) processChunks(chunks []map[string]any) (map[string]any, error) {
-	return ProcessChunksForPipeline(
+	return indexdoc.ProcessChunksForPipeline(
 		chunks,
 		s.taskCtx.Doc.ID,
 		s.taskCtx.Doc.KbID,
@@ -848,7 +844,7 @@ func (s *PipelineExecutor) tableMetadata(chunks []map[string]any) map[string]any
 		}
 		names = columns
 	}
-	return AggregateTableDocMetadata(chunks, map[string]any{
+	return indexdoc.AggregateTableDocMetadata(chunks, map[string]any{
 		"table_column_mode": sheet["column_mode"], "table_column_roles": sheet["column_roles"], "table_column_names": names,
 	})
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"multirag/internal/ingestion/pipeline"
 	"reflect"
 	"testing"
 	"time"
@@ -12,6 +11,8 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
+	"multirag/internal/ingestion/pipeline"
+	"multirag/internal/ingestion/task/indexdoc"
 	"multirag/internal/storage"
 )
 
@@ -127,8 +128,8 @@ func TestDataflowFillsOnlyMissingVectors(t *testing.T) {
 			existing = map[string]any{"text": "done", "q_3_vec": []float64{1, 0, 0}}
 		}
 		err := svc.processOutput(t.Context(), time.Now(), map[string]any{
-			EmbeddingTokenConsumptionKey: 7,
-			"chunks":                     []map[string]any{{"text": "first"}, existing, {"text": "last"}},
+			indexdoc.EmbeddingTokenConsumptionKey: 7,
+			"chunks":                              []map[string]any{{"text": "first"}, existing, {"text": "last"}},
 		})
 		if !reflect.DeepEqual(driver.capturedTexts, []string{"first", "last"}) {
 			t.Fatalf("encoder inputs %v", driver.capturedTexts)

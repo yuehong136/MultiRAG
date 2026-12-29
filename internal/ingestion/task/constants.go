@@ -23,7 +23,4 @@ const (
 
 	// GraphRaptorFakeDocID is the fake doc_id used for RAPTOR-generated chunks.
 	GraphRaptorFakeDocID = "graph_raptor_fake_doc"
-
-	// EmbeddingTokenConsumptionKey is the key in pipeline output for embedding token count.
-	EmbeddingTokenConsumptionKey = "embedding_token_consumption"
 )

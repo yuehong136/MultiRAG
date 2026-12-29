@@ -9,19 +9,20 @@ import (
 	"net/url"
 	"reflect"
 	"strconv"
+	"testing"
 	"time"
 
 	"gorm.io/gorm"
+
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine/elasticsearch"
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
+	"multirag/internal/ingestion/task/indexdoc"
 	docsvc "multirag/internal/service/document"
-	"multirag/internal/utility"
-	"testing"
-
 	"multirag/internal/testsupport/scratch"
+	"multirag/internal/utility"
 )
 
 func TestDataflowImageScratch(t *testing.T) {
@@ -43,7 +44,7 @@ func TestDataflowImageScratch(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := ProcessChunksForPipeline(chunks, "doc", f.Prefix, "sparse.pdf", time.Now()); err != nil {
+		if _, err := indexdoc.ProcessChunksForPipeline(chunks, "doc", f.Prefix, "sparse.pdf", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		return images.upload(t.Context(), f.Store, f.Prefix, chunks, func() error {
