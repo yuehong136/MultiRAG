@@ -28,6 +28,32 @@ func init() {
 	kc.SetDepsResolver(compilerDependencies)
 }
 
+// Session templates are normalized to knowledge_graph for extraction. Check
+// their saved kind before handing a semantic rechunk request to the compiler.
+func validateSemanticRechunk(kind string, cfg map[string]any) error {
+	if raw, ok := cfg["rechunk_rules"]; ok {
+		if _, valid := raw.(string); !valid {
+			return errors.New("semantic rechunk rules must be text")
+		}
+	}
+	raw, exists := cfg["rechunk"]
+	if !exists {
+		return nil
+	}
+	enabled, ok := raw.(bool)
+	if !ok {
+		return errors.New("semantic rechunk must be a boolean")
+	}
+	if enabled {
+		switch kind {
+		case "knowledge_graph", "mind_map", "page_index", "timeline", "hypergraph", "list", "set":
+		default:
+			return errors.New("semantic rechunk requires a document structure template")
+		}
+	}
+	return nil
+}
+
 func compilerTemplates(ctx context.Context, db *gorm.DB, tenant string, groups []string) ([]kc.Template, error) {
 	rows, err := dao.CompilationTemplates(ctx, db, tenant, groups)
 	if err != nil {
@@ -36,7 +62,8 @@ func compilerTemplates(ctx context.Context, db *gorm.DB, tenant string, groups [
 	templates := make([]kc.Template, 0, len(rows))
 	var wiki, rechunk bool
 	for _, row := range rows {
-		kind := row["kind"].(string)
+		savedKind := row["kind"].(string)
+		kind := savedKind
 		if kind == "session_graph" || kind == "session_essence" {
 			kind = "knowledge_graph"
 		}
@@ -52,8 +79,11 @@ func compilerTemplates(ctx context.Context, db *gorm.DB, tenant string, groups [
 			}
 			cfg["kind"] = kind
 		}
+		if err := validateSemanticRechunk(savedKind, cfg); err != nil {
+			return nil, err
+		}
 		t := kc.Template{ID: row["id"].(string), ParserConfig: cfg}
-		switch row["kind"] {
+		switch savedKind {
 		case "tree", "raptor":
 			t.Variant = kc.VariantRaptor
 			if raw, exists := cfg["raptor"]; exists {
@@ -150,10 +180,27 @@ func (c compilerChat) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatRes
 	if req.Temperature != nil {
 		opts = append(opts, model.WithTemperature(float32(*req.Temperature)))
 	}
-	if req.MaxTokens != nil {
+	// Registrations may use an opaque ID or a saved selector. Apply the
+	// output budget only after authorization, leaving the context window intact.
+	var name string
+	if boundModel, ok := bound.(interface{ ModelName() string }); ok {
+		name = strings.ToLower(boundModel.ModelName())
+	}
+	if strings.Contains(name, "qwen3") {
+		opts = append(opts, models.WithThinking(models.RequiresQwen3Thinking(name)))
+	}
+	if strings.Contains(name, "deepseek-v4") {
+		opts = append(opts, model.WithMaxTokens(32768), models.WithThinking(false))
+	} else if req.MaxTokens != nil {
 		opts = append(opts, model.WithMaxTokens(*req.MaxTokens))
 	}
-	reply, err := bound.Generate(ctx, []*schema.Message{schema.SystemMessage(req.SystemPrompt), schema.UserMessage(req.UserPrompt)}, opts...)
+	// Navigation and some extraction calls have only a user prompt.
+	messages := make([]*schema.Message, 0, 2)
+	if strings.TrimSpace(req.SystemPrompt) != "" {
+		messages = append(messages, schema.SystemMessage(req.SystemPrompt))
+	}
+	messages = append(messages, schema.UserMessage(req.UserPrompt))
+	reply, err := bound.Generate(ctx, messages, opts...)
 	if err != nil {
 		return nil, err
 	}

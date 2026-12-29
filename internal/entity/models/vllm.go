@@ -34,8 +34,9 @@ func vllmBody(name string, messages []Message, config *ChatConfig, stream bool) 
 		return nil, err
 	}
 	delete(body, "enable_thinking")
-	if config != nil && config.Thinking != nil {
-		body["chat_template_kwargs"] = map[string]bool{"enable_thinking": *config.Thinking}
+	explicit := config != nil && config.Thinking != nil
+	if explicit || strings.Contains(strings.ToLower(name), "qwen3") {
+		body["chat_template_kwargs"] = map[string]bool{"enable_thinking": RequiresQwen3Thinking(name) || (explicit && *config.Thinking)}
 	}
 	return body, nil
 }

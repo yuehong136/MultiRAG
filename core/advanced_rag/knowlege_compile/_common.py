@@ -46,6 +46,7 @@ import xxhash
 
 from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string
+from core.llm.model_policies import qwen3_requires_thinking
 from core.nlp import rag_tokenizer
 from core.prompts.generator import INPUT_UTILIZATION, gen_json, split_chunks
 
@@ -63,13 +64,12 @@ def knowledge_compile_gen_conf(chat: Any, gen_conf: dict[str, Any] | None = None
     info = config if isinstance(config, dict) else {}
     name = str(info.get("llm_name") or getattr(chat, "llm_name", "")).casefold()
     if "deepseek-v4" in name:
+        options["max_completion_tokens"] = 32768
         body = options.get("extra_body")
         options["extra_body"] = {**(body if isinstance(body, dict) else {}), "thinking": {"type": "disabled"}}
     elif "qwen3" in name:
-        # Preview releases require thinking. The driver maps this flag to the
-        # native switch or compatible chat-template options as appropriate.
         options.pop("thinking", None)
-        options["enable_thinking"] = "-preview" in name
+        options["enable_thinking"] = qwen3_requires_thinking(name)
     elif info.get("llm_factory") in {"OpenAI", "Azure-OpenAI"} and name.split("/")[-1] in {"gpt-6-sol", "gpt-6-luna"}:
         # Other OpenAI-compatible endpoints (including GPT-6.2 and 6.3)
         # may reject "none". Do not add a parameter to unknown models.
