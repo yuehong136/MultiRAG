@@ -481,7 +481,24 @@ def test_document_list_route_has_pure_async_dependency_tree(client, route_depend
     assert _route_module().list_documents in calls
 
 
-@pytest.mark.parametrize("invalid", [{"metadata": "bad"}, {"metadata_condition": "bad"}, {"id": "a", "ids[]": "b"}, {"metadata[empty_metadata]": "bad"}, {"metadata[key][unsupported]": "bad"}])
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"metadata": "bad"},
+        {"metadata": '{"key":[{}]}'},
+        {"metadata_condition": "bad"},
+        {"metadata_condition": '{"logic":"xor"}'},
+        {"metadata_condition": '{"conditions":[{}]}'},
+        {"metadata_condition": '{"conditions":true}'},
+        {"id": "a", "ids[]": "b"},
+        {"id": " "},
+        {"ids": ""},
+        {"ids[]": " "},
+        {"metadata[empty_metadata]": "bad"},
+        {"metadata[key][unsupported]": "bad"},
+        {"metadata[key": "bad"},
+    ],
+)
 def test_filter_rejects_invalid_document_and_metadata_parameters(client: TestClient, monkeypatch: pytest.MonkeyPatch, invalid: dict[str, str]) -> None:
     calls: list[str] = []
     monkeypatch.setattr(KnowledgebaseService, "accessible", classmethod(lambda *_args, **_kwargs: calls.append("db") or True))

@@ -69,10 +69,18 @@ def test_document_list_parameter_matrix_and_concurrent_readback(rest_documents: 
             assert response.status_code == 200 and response.json()["code"] == 0
             values = [row[key] for row in response.json()["data"]["docs"]]
             assert values == sorted(values, reverse=desc)
-    for params in [{"page": -1}, {"page": "a"}, {"page_size": -1}, {"page_size": "a"}, {"page_size": 101}, {"desc": "unknown"}]:
+    for params in [{"page": -1}, {"page": "a"}, {"page_size": -1}, {"page_size": "a"}]:
+        response = call(env, "GET", path, credential=token, params=params)
+        assert response.status_code == 200 and response.json()["code"] == 0
+        assert {row["id"] for row in response.json()["data"]["docs"]} == {doc["id"] for doc in docs}
+    for params in [{"page_size": 0}, {"page_size": 101}, {"desc": "unknown"}, {"page": [1, 2]}, {"page_size": [2, 4]}]:
         response = call(env, "GET", path, credential=token, params=params)
         assert response.status_code == 422 and response.json()["detail"], (params, response.text)
+    invalid_order = call(env, "GET", path, credential=token, params={"orderby": "size"})
+    assert invalid_order.status_code == 200 and invalid_order.json() == {"code": 101, "message": "invalid orderby field: size"}
     for params, message in [
+        ({"id": [docs[0]["id"], docs[1]["id"]]}, "Use ids for multiple document IDs."),
+        ({"ids": [docs[0]["id"], " "]}, "Document IDs cannot be blank"),
         ({"metadata_condition": "{bad"}, "metadata_condition must be valid JSON."),
         ({"metadata_condition": "[1]"}, "metadata_condition must be an object."),
         ({"run": "BOGUS"}, "Invalid filter run status conditions: BOGUS"),
@@ -186,12 +194,16 @@ def test_auth_and_invalid_selections_preserve_sql_objects_index_queue(rest_docum
     env["journal"].event("assertions", auth_matrix=True, invalid_selection_matrix=True, sql_objects_unchanged=True, queue_absent=True, indexes_absent=True)
 
 
-def test_delete_deduplication_repetition_bulk_and_concurrent_readback(rest_documents: dict[str, Any]) -> None:
+def test_delete_duplicate_denial_repetition_bulk_and_concurrent_readback(rest_documents: dict[str, Any]) -> None:
     env = rest_documents
     path = f"/datasets/{env['datasets'][0]}/documents"
     docs = upload(env, [f"delete_{i}.txt" for i in range(20)])
     identifiers = [row["id"] for row in docs]
-    first = call(env, "DELETE", path, json={"ids": identifiers[:2] * 2})
+    before = snapshot(env)
+    duplicates = call(env, "DELETE", path, json={"ids": identifiers[:2] * 2})
+    assert duplicates.status_code == 200 and duplicates.json() == {"code": 101, "message": "Duplicate document ids."}
+    assert snapshot(env) == before
+    first = call(env, "DELETE", path, json={"ids": identifiers[:2]})
     assert first.status_code == 200 and first.json() == {"code": 0, "data": {"deleted": 2}}
     repeated = call(env, "DELETE", path, json={"ids": identifiers[:2]})
     assert repeated.status_code == 200 and repeated.json()["code"] == 102
@@ -210,7 +222,7 @@ def test_delete_deduplication_repetition_bulk_and_concurrent_readback(rest_docum
     assert all_response.status_code == 200 and all_response.json()["code"] == 0 and all_response.json()["data"] == {"deleted": 2}
     assert not documents(env) and not list(env["storage"].list_objects(env["bucket"], recursive=True))
     assert not REDIS_CONN.REDIS.exists(env["queue"])
-    env["journal"].event("assertions", deduplicated_deleted=2, concurrent_deleted=8, bulk_deleted=10, delete_all=2, sql_objects_empty=True)
+    env["journal"].event("assertions", duplicate_ids_rejected=True, first_deleted=2, concurrent_deleted=8, bulk_deleted=10, delete_all=2, sql_objects_empty=True)
 
 
 def test_dataset_and_document_metadata_config_roundtrip_and_denials(rest_documents: dict[str, Any]) -> None:
@@ -518,6 +530,15 @@ def test_document_patch_name_config_metadata_and_strict_guards(rest_documents: d
             ({"name": None}, 422, 101),
             ({"name": 0}, 422, 101),
             ({"name": ""}, 422, 101),
+            ({"name": "duplicate.txt"}, 400, 102),
+            ({"name": "renamed.exe"}, 400, 102),
+            ({"name": "文" * 85 + ".txt"}, 400, 102),
+            ({"chunk_method": ""}, 400, 102),
+            ({"chunk_method": "missing"}, 400, 102),
+            ({"chunk_method": "naive", "pipeline_id": "missing-canvas"}, 400, 102),
+            ({"chunk_count": 1}, 400, 102),
+            ({"token_count": 1}, 400, 102),
+            ({"progress": 0.2}, 400, 102),
             ({"parser_config": {"chunk_token_num": 0}}, 400, 102),
             ({"parser_config": {"auto_keywords": "1"}}, 422, 101),
             ({"parser_config": {"invalid_key": 1}}, 422, 101),

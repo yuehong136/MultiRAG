@@ -2039,7 +2039,7 @@ class MultiRAGClient:
         expected: int | None = None
         page = 1
         while True:
-            params: dict[str, Any] = {"page": page, "page_size": 100, "orderby": "id", "desc": False}
+            params: dict[str, Any] = {"page": page, "page_size": 100, "orderby": "create_time", "desc": False}
             if document_ids is not None:
                 params["ids"] = document_ids
             try:
@@ -2084,7 +2084,9 @@ class MultiRAGClient:
         page = 1
         while True:
             try:
-                response = self.http_client.request("GET", f"chats/{dialog_id}/sessions", params={"page": page, "page_size": 100, "orderby": "id", "desc": False}, use_api_base=True, auth_kind="web")
+                response = self.http_client.request(
+                    "GET", f"chats/{dialog_id}/sessions", params={"page": page, "page_size": 100, "orderby": "create_time", "desc": False}, use_api_base=True, auth_kind="web"
+                )
                 result = _command_result(response)
                 if response.status_code != 200 or not isinstance(result, dict) or type(result.get("code")) is not int or result["code"] != 0:
                     raise ValueError("Session list was not acknowledged.")

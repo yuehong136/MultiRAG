@@ -478,9 +478,9 @@ def _metadata_document_ids(
     metas = DocMetadataService.get_flatted_meta_by_kbs(db, [dataset_id])
     doc_ids: set[str] | None = None
 
-    if metadata_condition:
+    if metadata_condition.get("conditions"):
         doc_ids = set(meta_filter(metas, convert_conditions(metadata_condition), metadata_condition.get("logic", "and")))
-        if metadata_condition.get("conditions") and not doc_ids:
+        if not doc_ids:
             return []
 
     if metadata:
@@ -512,10 +512,10 @@ def _document_query_values(*groups: list[str] | None) -> list[str]:
 def _merge_metadata_query(request: Request, metadata: dict[str, Any]) -> Response | None:
     """The Web serializer may repeat metadata[key] or metadata[key][] alongside JSON."""
     for key, value in request.query_params.multi_items():
-        if not key.startswith("metadata[") or not key.endswith("]") or not value.strip():
+        if not key.startswith("metadata[") or not value.strip():
             continue
         name = key.removeprefix("metadata[").removesuffix("[]").removesuffix("]")
-        if not name or "[" in name or "]" in name:
+        if not key.endswith("]") or not name or "[" in name or "]" in name:
             return get_error_data_result(retmsg="Invalid metadata filter key.")
         prior = metadata.setdefault(name, [])
         if not isinstance(prior, list):
@@ -560,6 +560,10 @@ async def list_documents(
     if (page - 1) * page_size > 2**63 - 1:
         return get_error_data_result(retmsg="Invalid page offset", retcode=RetCode.ARGUMENT_ERROR)
     keywords = keywords.strip() if keywords else None
+    if len(request.query_params.getlist("id")) > 1:
+        return get_error_data_result(retmsg="Use ids for multiple document IDs.")
+    if any(not value.strip() for key in ("id", "ids", "ids[]") for value in request.query_params.getlist(key)):
+        return get_error_data_result(retmsg="Document IDs cannot be blank")
     document_id = document_id.strip() if document_id else None
     document_ids = _document_query_values(document_ids, document_ids_array)
     suffix = _document_query_values(suffix, suffix_array)
@@ -583,9 +587,24 @@ async def list_documents(
     metadata_condition_value, error = _parse_object_query_param(metadata_condition, "metadata_condition")
     if error is not None:
         return error
+    conditions = metadata_condition_value.get("conditions", [])
+    if metadata_condition_value.get("logic", "and") not in ("and", "or") or not isinstance(conditions, list):
+        return get_error_data_result(retmsg="Invalid metadata condition.")
+    for condition in conditions:
+        if (
+            not isinstance(condition, dict)
+            or not isinstance(condition.get("name"), str)
+            or not condition["name"].strip()
+            or not isinstance(condition.get("comparison_operator"), str)
+            or "value" not in condition
+        ):
+            return get_error_data_result(retmsg="Invalid metadata condition.")
     metadata_value, error = _parse_object_query_param(metadata, "metadata")
     if error is not None:
         return error
+    for values in metadata_value.values():
+        if any(isinstance(value, (dict, list)) for value in (values if isinstance(values, list) else [values])):
+            return get_error_data_result(retmsg="Metadata values must be scalars or arrays of scalars.")
     error = _merge_metadata_query(request, metadata_value)
     if error is not None:
         return error
@@ -689,6 +708,9 @@ async def delete_documents(
     - 删除范围包含文档记录、文件关联、存储对象与解析任务。
     """
 
+    if request.ids and len(set(request.ids)) != len(request.ids):
+        return get_error_data_result(retmsg="Duplicate document ids.", retcode=RetCode.ARGUMENT_ERROR)
+
     def _delete(s: Session) -> Response:
         if not KnowledgebaseService.accessible(s, kb_id=dataset_id, user_id=tenant_id):
             return get_error_data_result(retmsg=f"You don't own the dataset {dataset_id}.")
@@ -706,11 +728,6 @@ async def delete_documents(
             invalid_ids = [doc_id for doc_id in doc_ids if doc_id not in dataset_doc_ids]
             if invalid_ids:
                 return get_error_data_result(retmsg=f"These documents do not belong to dataset {dataset_id} or Document not found: {', '.join(invalid_ids)}")
-
-        unique_doc_ids, duplicate_messages = check_duplicate_ids(doc_ids, "document")
-        if duplicate_messages:
-            logger.warning("delete_documents received duplicated ids: %s", duplicate_messages)
-        doc_ids = unique_doc_ids
 
         try:
             errors = FileService.delete_docs(s, doc_ids, tenant_id)

@@ -132,7 +132,7 @@ async def test_metadata_pagination_through_host_client(rerank_api: dict[str, Any
         url = response.request.url
         journal.event("mcp-rest-response", path=url.path, query=str(url.params), status=response.status_code, code=body["code"])
         if url.path.endswith("/documents"):
-            assert url.params["page_size"] == "30" and url.params["orderby"] == "id"
+            assert url.params["page_size"] == "30" and url.params["orderby"] == "create_time"
             assert response.status_code == 200 and body["code"] == 0
             page = int(url.params["page"])
             pages.append((page, len(body["data"]["docs"])))

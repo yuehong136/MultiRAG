@@ -438,9 +438,10 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 	}
 	denied(owner, `{"ids":["unknown-`+suffix+`"]}`, common.CodeForbidden)
 	denied(owner, `{"ids":["`+a+`","`+foreign+`"]}`, common.CodeForbidden)
-	status, result := request(owner, `{"ids":["`+a+`","`+a+`"]}`)
+	denied(owner, `{"ids":["`+a+`","`+a+`"]}`, common.CodeArgumentError)
+	status, result := request(owner, `{"ids":["`+a+`"]}`)
 	if status != http.StatusOK || *result.Code != common.CodeSuccess || result.Data == nil || result.Data.Deleted != 1 {
-		t.Fatal("duplicate document ids were not deleted once")
+		t.Fatal("single selected document was not deleted")
 	}
 	assertNoLease()
 	var count, docNum int
