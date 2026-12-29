@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from copy import deepcopy
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Text as SAText
 from sqlalchemy import (
     asc,
     func,
@@ -126,7 +124,7 @@ class API4ConversationService(CommonService):
         """
         返回： (count, sessions_as_dicts)
         - include_dsl=False：会排除 dsl 列，降低负载
-        - keywords: 对 message 文本做不区分大小写包含（如 message 是 JSON/Text 可按需调整）
+        - keywords: 仅按会话 ID 和已保存的名称进行不区分大小写的字面匹配
         - from_date/to_date: 对 create_date 过滤（字符串或 iso/datetime 均可）
         """
         # 列选择
@@ -142,13 +140,7 @@ class API4ConversationService(CommonService):
             base = base.where(cls.model.user_id == user_id)
 
         if keywords:
-            # Older exports can contain literal Unicode escapes, which
-            # acquire another backslash when the JSONB is cast to text.
-            term = keywords.lower()
-            escaped = json.dumps(term, ensure_ascii=True)[1:-1]
-            terms = dict.fromkeys((term, json.dumps(term, ensure_ascii=False)[1:-1], escaped, json.dumps(escaped)[1:-1]))
-            message = func.lower(func.cast(cls.model.message, SAText))
-            base = base.where(or_(*(message.contains(value, autoescape=True) for value in terms)))
+            base = base.where(or_(cls.model.id.icontains(keywords, autoescape=True), cls.model.name.icontains(keywords, autoescape=True)))
 
         date_field = cls.model.update_date if orderby.startswith("update_") else cls.model.create_date
         if from_date:

@@ -2,7 +2,6 @@ package dao
 
 import (
 	"math"
-	"slices"
 	"testing"
 
 	"multirag/internal/common"
@@ -31,13 +30,10 @@ func TestAgentSessionQueryBounds(t *testing.T) {
 	}
 }
 
-func TestAgentSessionEscapedSearchTerms(t *testing.T) {
-	if terms := agentSessionSearchTerms("ABC"); !slices.Equal(terms, []string{"abc"}) {
-		t.Fatal(terms)
-	}
-	terms := agentSessionSearchTerms("中文😃")
-	expected := []string{"中文😃", `\u4e2d\u6587\ud83d\ude03`, `\\u4e2d\\u6587\\ud83d\\ude03`}
-	if !slices.Equal(terms, expected) {
-		t.Fatal(terms)
+func TestAgentSessionLiteralSearch(t *testing.T) {
+	for input, pattern := range map[string]string{"ABC": "%ABC%", "中文😃": "%中文😃%", "50%_OFF!": "%50!%!_OFF!!%"} {
+		if got := agentSessionPattern(input); got != pattern {
+			t.Errorf("pattern(%q) = %q, want %q", input, got, pattern)
+		}
 	}
 }
