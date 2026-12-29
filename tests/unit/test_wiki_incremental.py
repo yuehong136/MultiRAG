@@ -72,11 +72,14 @@ async def test_incremental_worker_keeps_independent_articles_and_invalidates_cha
     vectors.calls.clear()
     assert (await run())[key] == first
     assert calls == [("Mars", "Mars")] and not plan_calls and not vectors.calls
+    pluto["templates"][0]["config"]["instruction"] = "Use separate observations"
     docs.append(pluto)
     pages = await run()
     assert pages[key] == first and pages["entity/planet/pluto"]["source_doc_ids"] == ["doc-Pluto"]
     assert calls == [("Mars", "Mars"), ("Pluto", "Pluto")]
-    assert models["doc-Mars"].async_chat.await_count == 2
+    assert models["doc-Mars"].async_chat.await_count == models["doc-Pluto"].async_chat.await_count == 1
+    assert "Use separate observations" in models["doc-Pluto"].async_chat.await_args.args[0]
+    assert "Use separate observations" not in models["doc-Mars"].async_chat.await_args.args[0]
     pluto["chunks"][0]["content_with_weight"] += " with a revised date"
     assert (await run())[key] == first
     assert len(calls) == 3 and calls[-1] == ("Pluto", "Pluto")
@@ -95,6 +98,13 @@ async def test_incremental_worker_keeps_independent_articles_and_invalidates_cha
     with pytest.raises(ValueError, match="same mode"):
         await run()
     assert len(calls) == 5
+    pluto["templates"][0]["config"]["mode"] = "topic"
+    vectors.calls.clear()
+    joined = await run()
+    assert len(calls) == 6 and len(plan_calls) == 2
+    assert joined["topic/mars"] == switched["topic/mars"] and "topic/pluto" in joined
+    assert vectors.calls == ["Pluto", "Pluto New article"]
+    assert (await run()) == joined and len(calls) == 6 and len(plan_calls) == 2
 
 
 def test_typed_homonyms_merge_only_their_own_evidence_and_aliases() -> None:
@@ -148,3 +158,25 @@ async def test_invalid_model_outputs_do_not_produce_a_page(monkeypatch: pytest.M
     with store.activate(), pytest.raises(ValueError):
         await worker.compile_wiki(store, [chosen], {"id": "task", "language": "en"}, {"doc-Mars": chat}, Vectors(), "Test", "")
     assert all(r["compile_kwd"] != "wiki_page" for r in store.rows.values())
+
+
+async def test_wiki_resume_requires_a_complete_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = CompilationStore("t", "k", [], [])
+    rows = [
+        {"id": f"map-{i}", "doc_id": "source", "compile_kwd": wiki.WIKI_MAP_COMPILE_KWD, "source_chunk_ids": [f"chunk-{i}"], "chunk_hash_kwd": str(i), "content_with_weight": "{}"}
+        for i in range(10001)
+    ]
+    store.insert(rows, "k", "k")
+    with store.activate():
+        stamps = await wiki._wiki_load_resume_map("source", "t", "k")
+        assert len(stamps) == len(rows) and stamps["chunk-10000"] == "10000"
+        store.insert([{**rows[0], "id": "extra"}], "k", "k")
+        assert (await wiki._wiki_load_resume_map("source", "t", "k"))["chunk-0"] == ""
+
+        def failed(*args: Any) -> None:
+            raise RuntimeError("failed scan")
+
+        monkeypatch.setattr(store, "search", failed)
+        for load in (wiki._wiki_compute_map_input_hash, wiki._wiki_load_refine_resume):
+            with pytest.raises(RuntimeError, match="failed scan"):
+                await load("t", "k")

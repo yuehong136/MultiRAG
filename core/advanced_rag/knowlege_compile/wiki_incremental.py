@@ -13,6 +13,16 @@ import numpy as np
 from ._common import encode, stable_row_id
 
 Row = dict[str, Any]
+Writer = tuple[Any, str | None, str | None]
+
+
+def writer_for(chunk_ids: list[str], sources: dict[str, Writer] | None, default: Writer) -> Writer:
+    """Choose a contributing source deterministically, independent of other documents."""
+    if sources is None:
+        return default
+    if not chunk_ids or any(cid not in sources for cid in chunk_ids):
+        raise ValueError("Wiki article has no authorized source writer")
+    return sources[min(chunk_ids)]
 
 
 def fingerprint(*values: Any) -> str:
@@ -91,6 +101,29 @@ def identities(reduced: Row) -> list[Row]:
             row["slug"] += "-" + fingerprint(row["name"], row["record"].get("type"))
         seen.add(row["slug"])
     return rows
+
+
+class NameVectors:
+    """Reuse the exact embedding inputs across deduplication and topic planning."""
+
+    def __init__(self, values: dict[str, list[float]]) -> None:
+        self.values = values
+
+    def encode(self, texts: list[str]) -> tuple[list[list[float]], int]:
+        return [self.values[name] for name in texts], 0
+
+
+async def name_vectors(names: list[str], embedding: Any, previous: dict[str, list[float]]) -> NameVectors:
+    names = list(dict.fromkeys(names))
+    if not names:
+        return NameVectors({})
+    missing = [name for name in names if name not in previous]
+    fresh = await encode(embedding, missing)
+    known = {**previous, **dict(zip(missing, fresh, strict=True))}
+    vectors = np.asarray([known[name] for name in names], dtype=float)
+    if vectors.ndim != 2 or vectors.shape[0] != len(names) or not vectors.shape[1] or not np.isfinite(vectors).all():
+        raise ValueError("Invalid Wiki name embeddings")
+    return NameVectors(dict(zip(names, vectors.tolist(), strict=True)))
 
 
 async def topic_communities(records: list[Row], relations: list[Row], embedding: Any) -> list[list[Row]]:
