@@ -1657,7 +1657,6 @@ async def run_raptor_for_kb(
     from core.advanced_rag.knowlege_compile.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 
     config = kb_parser_config.get("raptor", {})
-    ext = config.get("ext") or {}
     builder = get_raptor_tree_builder(config)
     clustering = get_raptor_clustering_method(config)
     vector_field = "vector" if vector_size == 768 and not settings.DOC_ENGINE_INFINITY else f"q_{vector_size}_vec"
@@ -1738,8 +1737,8 @@ async def run_raptor_for_kb(
             max_errors=int(os.environ.get("RAPTOR_MAX_ERRORS", 3)),
             tree_builder=builder,
             clustering_method=clustering,
-            psi_exact_max_leaves=ext.get("psi_exact_max_leaves", 4096),
-            psi_bucket_size=ext.get("psi_bucket_size", 1024),
+            psi_exact_max_leaves=config.get("psi_exact_max_leaves", 4096),
+            psi_bucket_size=config.get("psi_bucket_size", 1024),
         )
         built, layers = await raptor(inputs, config.get("random_seed", 0), callback, row["id"])
         generated = built[len(inputs) :]
