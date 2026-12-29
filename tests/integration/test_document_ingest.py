@@ -670,6 +670,17 @@ def test_actual_pipeline_late_generation_cannot_mutate_new_rows(ingest_api: dict
                 if future.done():
                     future.result()
                 pytest.fail(f"Worker did not reach the {boundary} barrier.")
+            if boundary in {"insert", "count"}:
+                # Indexing accounts rows and tokens together. The final recount
+                # must still fence this generation before publishing completion.
+                with Session(env["engine"]) as reader:
+                    reader.execute(sa.text("SET LOCAL lock_timeout = '2s'"))
+                    DocumentService._sync_progress(reader, [{"id": env["a"]}], strict=True)
+                    doc = reader.get_one(Document, env["a"])
+                    kb = reader.get_one(Knowledgebase, env["kb"])
+                    assert reader.get_one(Task, old_id).progress < 1 and doc.progress < 1
+                    expected = (0, 0) if boundary == "insert" else (1, 9)
+                    assert (doc.chunk_num, doc.token_num) == (kb.chunk_num, kb.token_num) == expected
             assert post(env, [env["a"]], delete=True)["code"] == 0
             current = tasks(env, env["a"])[0]["id"]
             new_row = source(env, env["a"], identifier=row_id, text="Current same-ID pipeline")
