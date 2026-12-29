@@ -210,7 +210,7 @@ class RuntimeAttachmentService:
                 .with_for_update()
                 .execution_options(populate_existing=True)
             )
-            if session is None:
+            if session is None or (deleter_id != agent_owner_id and (session.user_id != deleter_id or (origin_user is not None and origin_user != deleter_id))):
                 await db.rollback()
                 return False
             for owner_id in owner_ids:

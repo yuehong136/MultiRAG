@@ -197,7 +197,6 @@ def fetch(env: dict[str, Any], method: str, page: int, orderby: str, descending:
                 user_id=filters.get("user_id"),
                 include_dsl=filters.get("include_dsl", True),
                 keywords=filters.get("keywords", ""),
-                exp_user_id=filters.get("exp_user_id"),
             )
             return rows, total
         raise AssertionError(method)
@@ -242,7 +241,7 @@ def test_pagination_keeps_original_filters(pagination_rows: dict[str, Any], meth
     if method == "chat_sessions":
         filters = {"name": "keep-alpha", "user_id": env["owner"]}
     if method == "agent_sessions":
-        filters.update(user_id=env["owner"], exp_user_id="exp-alpha", include_dsl=False)
+        filters.update(user_id=env["owner"], include_dsl=False)
     if method in {"datasets", "dataset_tenant"}:
         filters["parser_id"] = "naive"
     if method == "agents":
