@@ -17,14 +17,10 @@
 package dao
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
-	"unicode/utf16"
 
 	"multirag/internal/common"
 	"multirag/internal/entity"
@@ -199,36 +195,9 @@ func (d *ChatSessionDAO) ListAgentSessionNames(ctx context.Context, db *gorm.DB,
 	return rows, err
 }
 
-// A legacy JSON string may contain escaped Unicode, including UTF-16
-// surrogate pairs. Casting it back from JSONB also escapes its backslashes.
-func agentSessionSearchTerms(keywords string) []string {
-	quote := func(value string) string {
-		var buf bytes.Buffer
-		enc := json.NewEncoder(&buf)
-		enc.SetEscapeHTML(false)
-		_ = enc.Encode(value)
-		raw := buf.String()
-		return raw[1 : len(raw)-2]
-	}
-	term := strings.ToLower(keywords)
-	quoted := quote(term)
-	var ascii strings.Builder
-	for _, r := range quoted {
-		if r < 127 {
-			ascii.WriteRune(r)
-			continue
-		}
-		for _, v := range utf16.Encode([]rune{r}) {
-			fmt.Fprintf(&ascii, "\\u%04x", v)
-		}
-	}
-	terms := []string{term}
-	for _, v := range []string{quoted, ascii.String(), quote(ascii.String())} {
-		if !slices.Contains(terms, v) {
-			terms = append(terms, v)
-		}
-	}
-	return terms
+// Treat a search term as a literal substring, including SQL pattern characters.
+func agentSessionPattern(term string) string {
+	return "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(term) + "%"
 }
 
 func (d *ChatSessionDAO) ListAgentSessions(ctx context.Context, db *gorm.DB, params ListAgentSessionsParams) (int64, []*AgentSession, error) {
@@ -246,14 +215,8 @@ func (d *ChatSessionDAO) ListAgentSessions(ctx context.Context, db *gorm.DB, par
 		query = query.Where("user_id = ?", params.UserID)
 	}
 	if params.Keywords != "" {
-		var conditions []string
-		var args []any
-		escape := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
-		for _, term := range agentSessionSearchTerms(params.Keywords) {
-			conditions = append(conditions, "LOWER(CAST(message AS TEXT)) LIKE ? ESCAPE '!'")
-			args = append(args, "%"+escape.Replace(term)+"%")
-		}
-		query = query.Where("("+strings.Join(conditions, " OR ")+")", args...)
+		pattern := agentSessionPattern(params.Keywords)
+		query = query.Where("(LOWER(id) LIKE LOWER(?) ESCAPE '!' OR LOWER(name) LIKE LOWER(?) ESCAPE '!')", pattern, pattern)
 	}
 	dateColumn := "create_date"
 	if strings.HasPrefix(params.OrderBy, "update_") {
