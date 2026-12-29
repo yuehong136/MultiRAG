@@ -2,11 +2,15 @@ package service
 
 import (
 	"encoding/json"
-	"multirag/internal/common"
-	"multirag/internal/entity"
-	"multirag/internal/entity/models"
+	"fmt"
 	"reflect"
 	"testing"
+
+	"multirag/internal/common"
+	"multirag/internal/dao"
+	"multirag/internal/entity"
+	"multirag/internal/entity/models"
+	"multirag/internal/testsupport/scratch"
 )
 
 func TestProviderInstanceExtraAndDriverIsolation(t *testing.T) {
@@ -253,5 +257,46 @@ func TestCatalogRepairRequiresUniqueRegionalDeclaration(t *testing.T) {
 	manager.Providers = append(manager.Providers, manager.Providers[0])
 	if got := svc.catalogRepairMask("SiliconFlow", "default", "{}"); got != 0 {
 		t.Fatal("ambiguous provider", got)
+	}
+}
+
+func TestRegisteredInventoryMissingProviderRank(t *testing.T) {
+	db := scratch.New(t).DB
+	if err := db.AutoMigrate(&entity.Tenant{}, &entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
+		t.Fatal(err)
+	}
+	old := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = old })
+	create := func(row any) {
+		t.Helper()
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	active := "1"
+	create(&entity.Tenant{ID: "owner", Status: &active})
+	create(&entity.UserTenant{ID: "membership", UserID: "reader", TenantID: "owner", InvitedBy: "owner", Role: "normal", Status: &active})
+	service := NewModelProviderServiceWithCatalog(&models.ProviderManager{Providers: []models.Provider{
+		{Name: "First", Rank: 900}, {Name: "Equal", Rank: 500}, {Name: "Low", Rank: 100}, {Name: "AZero", Rank: 0},
+	}}, nil)
+	for i, name := range []string{"Unknown", "Low", "Equal", "First", "AZero"} {
+		create(&entity.TenantModelProvider{ID: name, ProviderName: name, TenantID: "owner"})
+		create(&entity.TenantModelInstance{ID: name, ProviderID: name, InstanceName: "fixture", Status: "active", Extra: "{}"})
+		create(&entity.TenantModel{ID: fmt.Sprintf("%032x", i+1), ProviderID: name, InstanceID: name, ModelName: "custom", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: "{}"})
+	}
+	items, err := service.ListRegisteredModels(t.Context(), "reader", "chat", "owner", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, row := range items {
+		got = append(got, row["provider_name"].(string))
+	}
+	if want := []string{"First", "Equal", "Unknown", "Low", "AZero"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("provider order %q, want %q", got, want)
+	}
+	if _, err := service.ListRegisteredModels(t.Context(), "foreign", "chat", "owner", true); err != ErrModelInventoryDenied {
+		t.Fatalf("unrelated tenant granted access: %v", err)
 	}
 }
