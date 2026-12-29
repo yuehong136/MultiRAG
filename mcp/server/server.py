@@ -507,8 +507,8 @@ class MultiRAGConnector:
                     doc_id_meta_list: list[tuple[str, dict]] = []
                     docs = {}
                     while True:
-                        # Batch imports can share create_time. Use a unique ordering across pages.
-                        params = {"page": page, "page_size": page_size, "orderby": "id"}
+                        # The document API breaks create_time ties by document ID.
+                        params = {"page": page, "page_size": page_size, "orderby": "create_time"}
                         docs_res = await self._get(f"/datasets/{dataset_id}/documents", api_key, params)
                         if docs_res is None or docs_res.status_code != 200:
                             raise ValueError("Document metadata request failed")

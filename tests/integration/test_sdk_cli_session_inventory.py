@@ -100,10 +100,11 @@ def test_cli_session_inventory_and_named_drop_read_back_real_sql(rest_chat_contr
 
         listed = cli._list_chat_sessions(target_chat["id"])
         assert listed is not None
-        assert [row["id"] for row in listed] == target_ids
+        expected = sorted(target_ids, key=lambda identifier: (before[identifier]["create_time"], identifier))
+        assert [row["id"] for row in listed] == expected
         assert read_sessions() == before
-        # ID ordering places this target on the second 100-item page.
-        target_id = target_ids[-1]
+        # Delete an item reached only on the second 100-item page.
+        target_id = expected[-1]
         cli.drop_chat_session({"chat_name": chat_name, "session_id": target_id})
         assert f"Success to drop chat session '{target_id}'" in capsys.readouterr().out
         after = read_sessions()
