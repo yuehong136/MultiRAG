@@ -45,6 +45,8 @@ func buildChannel(b binding) (provider, error) {
 		}
 	}
 	switch b.Provider {
+	case "line":
+		return newLineChannelFromConfig(b.ChannelID, b.Credential)
 	case "feishu":
 		return newFeishuChannelFromConfig(b.ChannelID, b.Credential)
 	case "qqbot":
