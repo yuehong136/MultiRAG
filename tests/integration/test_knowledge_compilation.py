@@ -84,6 +84,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             assert {item["kind"] for item in templates} == {"tree", "knowledge_graph", "timeline", "page_index", "mind_map", "wiki", "session_graph", "session_essence"}
             configs = {item["kind"]: item["config"] for item in templates}
             assert {kind for kind, cfg in configs.items() if cfg.get("rechunk_rules")} == {"knowledge_graph", "timeline", "page_index", "mind_map", "session_graph", "session_essence"}
+            assert configs["wiki"]["mode"] == "entity" and all("mode" not in cfg for kind, cfg in configs.items() if kind != "wiki")
             assert "heading hierarchy" in configs["page_index"]["rechunk_rules"]
             assert not any(cfg.get("rechunk") for cfg in configs.values())
             selected = [{"kind": k, "name": k, "config": {**configs[k], "rechunk": True}} for k in ("knowledge_graph", "timeline")]
@@ -128,6 +129,21 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             group = (await client.post(groups, json={"name": "wiki", "templates": [{"id": "wiki", "name": "Mars", "kind": "wiki", "config": config}]})).json()["data"]
             assert group["templates"][0]["config"].items() >= config.items()
             group_id = group["id"]
+            group_url = f"{groups}/{group_id}"
+            saved = group["templates"][0]
+            assert saved["config"]["mode"] == "entity"
+            for value, expected in ((" TOPIC ", "topic"), (None, "entity"), ("  ", "entity"), ("entity", "entity")):
+                child = {**saved, "config": {**config, "mode": value}}
+                response = await client.put(group_url, json={"templates": [child]})
+                assert response.json()["data"]["templates"][0]["config"] == {**saved["config"], "mode": expected}
+                assert (await client.get(group_url)).json()["data"] == response.json()["data"]
+                with Session(env["engine"]) as check:
+                    assert check.get(CompilationTemplateGroup, group_id).templates[0]["config"]["mode"] == expected
+            for invalid in ({"mode": True}, {"mode": 0}, {"mode": []}, {"mode": "plan"}, {"plan": False}, {"plan": None, "mode": "entity"}):
+                child = {**saved, "config": {**config, **invalid}}
+                assert (await client.put(group_url, json={"templates": [child]})).status_code == 422
+                assert (await client.post(groups, json={"name": "Invalid Wiki", "templates": [{**child, "id": "wiki"}]})).status_code == 422
+                assert (await client.get(group_url)).json()["data"]["templates"] == group["templates"]
             edited = (await client.put(f"{groups}/{group_id}", json={"name": "Planets"})).json()["data"]
             assert edited["templates"] == group["templates"] and edited["scope"] == "dataset"
             tree = {"kind": "tree", "name": "Root", "config": {"raptor": {}}}
@@ -1252,6 +1268,15 @@ def test_wiki_sources_are_scoped_batched_and_rechecked_at_publish(raptor_storage
         finally:
             event.remove(connection, "before_cursor_execute", capture)
         assert list(bindings(db, kb, docs, user=other)) == [docs[1].id]
+        topic = uuid4().hex
+        db.add(CompilationTemplateGroup(id=topic, tenant_id=tenant, scope="dataset", templates=[{**template, "id": uuid4().hex, "config": {"mode": "topic"}}], name="Topics"))
+        docs[1].parser_config = {"compilation_template_group_id": topic}
+        db.commit()
+        before = set(db.scalars(select(Task.id)))
+        assert tasks.queue_compilation(db, kb, tenant, "wiki") == (False, "All documents in a Wiki must use the same mode")
+        assert kb.wiki_task_id is None and set(db.scalars(select(Task.id))) == before
+        queue.assert_not_called()
+        docs[1].parser_config = {"compilation_template_group_id": group}
         db.commit()
         ok, receipt = tasks.queue_compilation(db, kb, tenant, "wiki")
         assert ok and set(queue.call_args.kwargs["message"]["doc_ids"]) == set(selected)

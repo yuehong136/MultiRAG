@@ -39,7 +39,10 @@ def queue_compilation(db: Session, kb: Knowledgebase, user: str, domain: str) ->
     docs = db.scalars(select(Document).where(Document.kb_id == kb.id, Document.status == "1", Document.run == TaskStatus.DONE.value).order_by(Document.id))
     fingerprint = ""
     if domain == "wiki":
-        selected = wiki_sources.bindings(db, kb, docs, user=user)
+        try:
+            selected = wiki_sources.bindings(db, kb, docs, user=user)
+        except ValueError as exc:
+            return False, str(exc)
         fingerprint = wiki_sources.digest(selected)
         ids = list(selected)
     else:
@@ -158,7 +161,10 @@ def publish(db: Session, task: Row, domain: str, rows: list[Row], sources: list[
     current = db.scalar(select(Task).where(Task.id == task["id"]).with_for_update().execution_options(populate_existing=True))
     if kb is None or current is None or current.progress < 0 or current.progress >= 1 or has_canceled(current.id) or ids != set(docs):
         raise TaskCanceledException("Superseded compilation")
-    selected = wiki_sources.bindings(db, kb, docs.values(), lock=True) if domain == "wiki" else {}
+    try:
+        selected = wiki_sources.bindings(db, kb, docs.values(), lock=True) if domain == "wiki" else {}
+    except ValueError as exc:
+        raise TaskCanceledException("Wiki mode changed") from exc
     if domain == "wiki" and (set(selected) != ids or (current.digest and current.digest != wiki_sources.digest(selected))):
         raise TaskCanceledException("Wiki source binding changed")
     for source in sources:

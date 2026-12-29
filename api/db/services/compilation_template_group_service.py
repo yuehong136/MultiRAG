@@ -29,6 +29,18 @@ Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 TEMPLATES_DIR = Path(__file__).parents[1] / "init_data" / "compilation_templates"
 
 
+def template_mode(config: dict[str, Any]) -> str:
+    """Canonical Wiki organization for persisted, submitted and built-in templates."""
+    if "plan" in config:
+        raise ValueError("Use Wiki mode instead of plan")
+    value = config.get("mode")
+    if value is None:
+        return "entity"
+    if isinstance(value, str) and (mode := value.strip().lower()) in {"", "entity", "topic"}:
+        return mode or "entity"
+    raise ValueError("Wiki mode must be entity or topic")
+
+
 class Template(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     id: str | None = None
@@ -39,6 +51,8 @@ class Template(BaseModel):
 
     @model_validator(mode="after")
     def validate_config(self) -> Template:
+        if self.kind == "wiki":
+            self.config = {**self.config, "mode": template_mode(self.config)}
         cfg = self.config
         if len(self.name.encode()) > 128 or len(json.dumps(cfg, ensure_ascii=False, allow_nan=False)) > 65535:
             raise ValueError("Template name or configuration is too long")
@@ -258,7 +272,14 @@ async def default_model(db: AsyncSession, tenant: str) -> str:
 
 
 def render_templates(templates: list[dict[str, Any]], model: str) -> list[dict[str, Any]]:
-    return [{**t, "config": {**t["config"], "llm_id": t["config"].get("llm_id") or model}} for t in templates]
+    rows = []
+    for template in templates:
+        config = template["config"]
+        rendered = {**config, "llm_id": config.get("llm_id") or model}
+        if template["kind"] == "wiki":
+            rendered["mode"] = template_mode(config)
+        rows.append({**template, "config": rendered})
+    return rows
 
 
 def render_group(group: Group, model: str) -> dict[str, Any]:
