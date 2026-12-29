@@ -382,7 +382,7 @@ services:
   redis:
     image: valkey/valkey:9.2.2
     container_name: multirag-redis
-    command: ["valkey-server", "--requirepass", "${REDIS_PASSWORD:-}", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    command: ["valkey-server", "--requirepass", "${REDIS_PASSWORD:-}", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru"]
     env_file: .env
     environment:
       REDIS_PASSWORD: "${REDIS_PASSWORD:-}"

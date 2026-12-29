@@ -391,6 +391,8 @@ HF_ENDPOINT=https://hf-mirror.com uv run --script ragflow_deps/download_deps.py 
 
 ### Redis 配置
 
+Compose 中的 Valkey 默认使用 `volatile-lru`。达到内存上限时只淘汰设置了过期时间的键，保留共享认证密钥等持久数据。没有可淘汰的键时，写入可能因内存不足失败。请监控 `used_memory`、`evicted_keys` 和写入错误，按工作集调整内存。外部 Redis 的策略由运维方配置。
+
 - `REDIS_CONF_PATH`  
   Redis 配置文件在容器内的路径。默认值为 `/etc/redis/redis.conf`。
 

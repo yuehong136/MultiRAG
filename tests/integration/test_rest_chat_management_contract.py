@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import Conversation, Dialog, File, Tenant, UserTenant
 from common.constants import RetCode
+from tests.support.registered_model import register_model
 from tests.support.rest_chat_contract import RestChatContract
 from tests.support.rest_chat_contract import rest_chat_contract as rest_chat_contract
 from tests.support.rest_chat_contract import runtime_upload_api as runtime_upload_api
@@ -55,6 +56,62 @@ def test_create_patch_replace_and_projection(rest_chat_contract: RestChatContrac
     assert actual["prompt_config"] == {"system": "replacement", "parameters": []}
     read = ctx.request("GET", f"/chats/{chat_id}", credential=credential).json()
     assert read["code"] == 0 and read["data"]["prompt_config"] == actual["prompt_config"]
+
+
+def test_chat_model_changes_bind_only_submitted_references(rest_chat_contract: RestChatContract) -> None:
+    ctx = rest_chat_contract
+    owner = ctx.runtime["owners"][0]
+    with Session(ctx.runtime["engine"]) as db:
+
+        def register(name: str, capability: str, instance: str, status: str = "active") -> str:
+            return register_model(db, tenant_id=owner, provider_name=ctx.factory, model_name=name, model_types=(capability,), instance_name=instance, status=status).id
+
+        vision = register("vision", "image2text", "camera")
+        other_vision = register("vision", "image2text", "other-camera")
+        other_ranker = register("rerank", "rerank", "other-ranker")
+        disabled = register("chat", "chat", "offline", "inactive")
+        db.commit()
+
+    forged = {"tenant_llm_id": ctx.model_id("chat", credential="api_key"), "tenant_rerank_id": ctx.model_id("rerank", credential="api_key")}
+    chat_id = ctx.create_chat(llm_id=ctx.model_id("chat"), rerank_id=ctx.model_id("rerank"), **forged)["id"]
+    path = f"/chats/{chat_id}"
+
+    def stored(llm: str, ranker: str) -> None:
+        row = ctx.read_chat(chat_id)
+        assert (row["llm_id"], row["tenant_llm_id"]) == (llm, llm or None)
+        assert (row["rerank_id"], row["tenant_rerank_id"]) == (ranker, ranker or None)
+
+    def update(method: str, **fields: Any) -> None:
+        reply = ctx.request(method, path, json=fields)
+        assert reply.status_code == 200 and reply.json()["code"] == 0
+
+    stored(ctx.model_id("chat"), ctx.model_id("rerank"))
+    update("PATCH", description="Keep both", **forged)
+    stored(ctx.model_id("chat"), ctx.model_id("rerank"))
+    update("PUT", llm_setting={"model_type": ["vision"], "temperature": 0}, llm_id=vision, rerank_id=other_ranker, **forged)
+    stored(vision, other_ranker)
+    update("PATCH", llm_setting={"top_p": 0}, llm_id=other_vision)
+    stored(other_vision, other_ranker)
+    assert ctx.read_chat(chat_id)["llm_setting"] == {"model_type": ["vision"], "temperature": 0, "top_p": 0}
+    update("PATCH", llm_id=vision, rerank_id="", **forged)
+    stored(vision, "")
+    before = ctx.snapshot()
+    for method in ("PUT", "PATCH"):
+        for fields in [
+            {"llm_setting": {"model_type": "chat"}},
+            {"llm_id": False},
+            {"rerank_id": []},
+            {"llm_id": disabled, "llm_setting": {"model_type": "chat"}},
+            {"llm_id": forged["tenant_llm_id"]},
+            {"rerank_id": forged["tenant_rerank_id"]},
+        ]:
+            assert ctx.request(method, path, json=fields).json()["code"] == RetCode.DATA_ERROR
+            assert ctx.snapshot() == before
+    for key in ("llm_id", "rerank_id"):
+        assert ctx.request("POST", "/chats", json={"name": uuid4().hex, key: 0}).json()["code"] == RetCode.DATA_ERROR
+        assert ctx.snapshot() == before
+    update("PUT", llm_id=None, rerank_id=None, **forged)
+    stored("", "")
 
 
 def test_dataset_and_model_guards_preserve_sql(rest_chat_contract: RestChatContract) -> None:

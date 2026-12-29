@@ -354,3 +354,76 @@ def test_create_file_group_inside_pipeline(tmp_path: Path) -> None:
             api.session.close()
             report.contact_sheets()
             report.save()
+
+
+def test_wiki_organization_survives_layout_and_reload(tmp_path: Path) -> None:
+    evidence = Path(os.environ.get("AGENT_RELEASE_EVIDENCE", str(tmp_path))) / "wiki-organization"
+    report = Evidence(evidence, mode="full")
+    with scratch_database(tmp_path) as engine, tags_http_api(engine, evidence) as env:
+        api = ProductAPI(env["base"], env["jwts"][0], uuid4().hex)
+        report.secrets.extend(env["jwts"])
+        writes: list[str] = []
+        key = ""
+        try:
+            with product_web_server(env["base"], report) as web, sync_playwright() as playwright, playwright.chromium.launch(headless=True) as browser:
+                view = WebAcceptance(api, report, web, lambda: None)
+                for theme, size, locale in [("light", (1440, 960), "en-US"), ("dark", (390, 844), "zh-CN")]:
+                    errors: list[str] = []
+                    with view._context(browser, theme, size, errors) as context:
+                        context.add_init_script(f"localStorage.setItem('i18n_language', '{locale}');")
+                        context.route("https://fonts.googleapis.com/**", lambda route: route.fulfill(status=200, content_type="text/css", body=""))
+                        page = context.new_page()
+                        view._observe(page, errors, [])
+                        page.on("request", lambda req: writes.append(req.method) if req.method != "GET" and urlsplit(req.url).path.startswith(GROUP_PATH) else None)
+                        creating = not key
+                        view._navigate(page, "/agents/compilation" + ("" if creating else "/" + key))
+                        next_step = page.locator("form:has([aria-current=step]) button[type=submit]")
+                        if creating:
+                            page.get_by_label("Group name", exact=True).fill("Atlas")
+                        next_step.click()
+                        if creating:
+                            page.get_by_role("checkbox", name="Wiki", exact=True).click()
+                        next_step.click()
+                        entity = page.get_by_role("radio", name="By entity" if creating else "按实体", exact=True)
+                        topic = page.get_by_role("radio", name="By topic" if creating else "按主题", exact=True)
+                        current, target = (entity, topic) if creating else (topic, entity)
+                        expect(current).to_be_checked()
+                        current.press("ArrowRight" if creating else "ArrowLeft")
+                        expect(target).to_be_checked()
+                        if creating:
+                            page.get_by_role("combobox").click()
+                            page.get_by_role("option").first.click()
+                            page.get_by_role("button", name="Replace example and guidance").click()
+                            expect(topic).to_be_checked()
+                            page.get_by_role("button", name="Undo", exact=True).click()
+                            expect(topic).to_be_checked()
+                            page.get_by_label("Writing instructions", exact=True).fill("Keep source names")
+                        else:
+                            expect(page.get_by_text("下次生成百科时", exact=False)).to_be_visible()
+                            expect(page.get_by_label("写作说明", exact=True)).to_have_value("Keep source names")
+                        target.evaluate("el => el.scrollIntoView({block:'center'})")
+                        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                        view._screenshot(page, "wiki-mode", theme, size, status="Wiki organization and writing layout")
+                        method = "POST" if creating else "PUT"
+                        url = GROUP_PATH if creating else GROUP_PATH + "/" + key
+                        with page.expect_response(lambda r: r.request.method == method and urlsplit(r.url).path == url) as response:
+                            next_step.click()
+                        config = response.value.request.post_data_json["templates"][0]["config"]
+                        assert config["mode"] == ("topic" if creating else "entity")
+                        assert "plan" not in config and config["instruction"] == "Keep source names"
+                        result = response.value.json()
+                        assert result["code"] == 0 and result["data"]["templates"][0]["config"]["mode"] == config["mode"]
+                        key = result["data"]["id"]
+                        expect(page.get_by_role("button", name="Atlas", exact=True)).to_be_visible()
+                        assert _read(env, key)[0]["config"]["mode"] == config["mode"]
+                        view._navigate(page, "/agents/compilation/" + key)
+                        next_step.click()
+                        next_step.click()
+                        expect(target).to_be_checked()
+                        assert not errors
+            assert writes == ["POST", "PUT"]
+            report.completed = True
+        finally:
+            api.session.close()
+            report.contact_sheets()
+            report.save()
