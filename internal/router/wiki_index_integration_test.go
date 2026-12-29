@@ -4,6 +4,7 @@ package router
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -128,5 +129,78 @@ func TestWikiIndexHTTPAndSQL(t *testing.T) {
 	f.request(t, http.MethodDelete, path+"&wipe=true&task_id="+task, "", f.owner, http.StatusOK, true)
 	if err := f.reader.QueryRow("SELECT count(*) FROM t_ai_tasks WHERE id=$1", task).Scan(&tasks); err != nil || tasks != 0 || len(trace()) != 0 || binding() != "" {
 		t.Fatal("deleted task still visible", tasks, err)
+	}
+}
+
+func TestWikiTopicArticlesHTTPAndSQL(t *testing.T) {
+	f := newDatasetHTTPTest(t)
+	if err := f.db.AutoMigrate(&entity.KnowledgeCompileJob{}); err != nil {
+		t.Fatal(err)
+	}
+	id := func() string { return strings.ReplaceAll(uuid.NewString(), "-", "") }
+	active, done := "1", string(entity.TaskStatusDone)
+	mars, pluto, intruder := id(), id(), id()
+	doc := func(key string) *entity.Document {
+		return &entity.Document{ID: key, KbID: f.kb, CreatedBy: f.owner, ParserID: "naive", Status: &active, Run: &done, ParserConfig: entity.JSONMap{}}
+	}
+	f.add(t, doc(mars), doc(pluto), &entity.User{ID: intruder, Email: intruder + "@example.invalid", AccessToken: &intruder, Status: &active},
+		&entity.Tenant{ID: intruder, Status: &active}, &entity.UserTenant{ID: id(), TenantID: intruder, UserID: intruder, Role: "owner", Status: &active}, &entity.APIToken{TenantID: intruder, Token: intruder})
+	page := func(kind, slug, title, folder string, sources, links []string) map[string]any {
+		return map[string]any{
+			"tenant_id": f.owner, "kb_id": f.kb, "doc_id": f.kb, "id": id() + id(), "scope_kwd": "dataset", "available_int": 1, "compile_kwd": "wiki_page", "kc_kind": "page",
+			"kc_page_type": kind, "kc_slug": slug, "kc_title": title, "kc_topic": folder, "kc_outlinks": links, "source_doc_ids": sources, "source_chunk_ids": []string{"chunk-" + slug},
+			"content_with_weight": title + " article.",
+		}
+	}
+	published, err := json.Marshal([]map[string]any{
+		page("topic", "worlds", "Worlds", "Solar", []string{mars, pluto}, []string{"concept/mars"}),
+		page("concept", "mars", "Mars", "Orbit", []string{mars}, []string{"topic/worlds"}),
+		page("topic", "hidden", "Hidden", "Hidden", []string{id()}, nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.add(t, &entity.KnowledgeCompileJob{TenantID: f.owner, DatasetID: f.kb, Revision: 1, Applied: 1, Published: string(published), Pending: "[]"})
+	base := f.kb + "/artifacts"
+	get := func(suffix string) map[string]any {
+		t.Helper()
+		return f.request(t, http.MethodGet, base+suffix, "", f.owner, http.StatusOK, true)["data"].(map[string]any)
+	}
+	check := func(page string, total int, title string) {
+		t.Helper()
+		reply := get("/topics?page_size=1&page=" + page)
+		if reply["total"] != float64(total) {
+			t.Fatal("wrong count", reply)
+		}
+		items := reply["items"].([]any)
+		if title == "" {
+			if len(items) > 0 {
+				t.Fatal("expected empty page", reply)
+			}
+			return
+		}
+		if len(items) != 1 || items[0].(map[string]any)["page_count"] != float64(1) || items[0].(map[string]any)["title"] != title {
+			t.Fatal("wrong page", reply)
+		}
+	}
+	f.request(t, http.MethodGet, base+"/topics", "", intruder, http.StatusNotFound, false)
+	check("1", 2, "Orbit")
+	check("2", 2, "Worlds")
+	check("3", 2, "")
+	graph := get("/graph")
+	if len(graph["entities"].([]any)) != 2 || len(graph["relations"].([]any)) != 2 {
+		t.Fatal(graph)
+	}
+	if detail := get("/topic/worlds"); detail["content_md_rendered"] != "Worlds article." || len(detail["source_doc_ids"].([]any)) != 2 {
+		t.Fatal(detail)
+	}
+	if err := f.db.Model(&entity.Document{}).Where("id=?", pluto).Update("status", "0").Error; err != nil {
+		t.Fatal(err)
+	}
+	check("1", 1, "Orbit")
+	check("2", 1, "")
+	f.request(t, http.MethodGet, base+"/topic/worlds", "", f.owner, http.StatusNotFound, false)
+	if graph = get("/graph"); len(graph["relations"].([]any)) != 0 || len(graph["entities"].([]any)) != 0 {
+		t.Fatal("retired links survived", graph)
 	}
 }
