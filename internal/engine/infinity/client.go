@@ -35,6 +35,8 @@ import (
 	serverconfig "multirag/internal/server/config"
 )
 
+var errClientNotInitialized = errors.New("infinity client not initialized")
+
 const (
 	defaultPoolMaxSize        = 4
 	defaultMaxIdleConnections = 2
@@ -146,7 +148,7 @@ func (c *infinityClient) checkoutConn(ctx context.Context, caller string) (*infi
 		return nil, nil, err
 	}
 	if c == nil || c.pool == nil {
-		return nil, nil, errors.New("Infinity client not initialized")
+		return nil, nil, errClientNotInitialized
 	}
 	c.mu.Lock()
 	if c.shutdown.Err() != nil {
@@ -288,7 +290,7 @@ func NewEngine(infConfig serverconfig.InfinityConfig) (*Engine, error) {
 
 	// Wait for Infinity to be healthy
 	if err := client.WaitForHealthy(context.Background(), 120*time.Second); err != nil {
-		return nil, errors.Join(fmt.Errorf("Infinity not healthy: %w", err), client.close())
+		return nil, errors.Join(fmt.Errorf("infinity not healthy: %w", err), client.close())
 	}
 
 	// MigrateDB creates the database if it doesn't exist

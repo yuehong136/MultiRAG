@@ -1,6 +1,9 @@
 package infinity
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestGetChunkRequiresExplicitDatasetScope(t *testing.T) {
 	e := &Engine{}
@@ -10,7 +13,7 @@ func TestGetChunkRequiresExplicitDatasetScope(t *testing.T) {
 		}
 		for _, scope := range [][]string{{""}, {" "}, {"kb", ""}, {"kb", "kb"}, {"kb-invalid"}} {
 			_, err := e.GetChunk(t.Context(), base, "c", scope)
-			if err == nil || err.Error() == "Infinity client not initialized" {
+			if err == nil || errors.Is(err, errClientNotInitialized) {
 				t.Fatal("invalid scope was not rejected before borrowing connection", scope, err)
 			}
 		}

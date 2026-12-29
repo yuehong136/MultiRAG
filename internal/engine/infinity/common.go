@@ -38,7 +38,7 @@ func (e *Engine) dropTable(ctx context.Context, indexName string) error {
 	}
 	db, release, err := e.client.checkoutDatabase(ctx, "dropTable")
 	if err != nil {
-		return fmt.Errorf("Failed to get database: %w", err)
+		return fmt.Errorf("failed to get database: %w", err)
 	}
 	defer release()
 
@@ -57,7 +57,7 @@ func (e *Engine) tableExists(ctx context.Context, indexName string) (bool, error
 	}
 	db, release, err := e.client.checkoutDatabase(ctx, "tableExists")
 	if err != nil {
-		return false, fmt.Errorf("Failed to get database: %w", err)
+		return false, fmt.Errorf("failed to get database: %w", err)
 	}
 	defer release()
 

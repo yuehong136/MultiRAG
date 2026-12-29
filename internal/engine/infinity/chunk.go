@@ -191,7 +191,7 @@ func (e *Engine) AdjustChunkPagerank(ctx context.Context, baseName, chunkID, dat
 		return err
 	}
 	if e == nil || e.client == nil || e.client.pool == nil {
-		return fmt.Errorf("Infinity client not initialized")
+		return errClientNotInitialized
 	}
 
 	tableName := buildChunkTableName(baseName, datasetID)

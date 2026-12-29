@@ -53,7 +53,7 @@ func (e *Engine) GetChunk(ctx context.Context, tableName, chunkID string, kbIDs 
 		tableNames = append(tableNames, buildChunkTableName(tableName, kbID))
 	}
 	if e.client == nil || e.client.pool == nil {
-		return nil, fmt.Errorf("Infinity client not initialized")
+		return nil, errClientNotInitialized
 	}
 
 	db, release, err := e.client.checkoutDatabase(ctx, "GetChunk")

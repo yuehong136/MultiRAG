@@ -19,6 +19,7 @@ package redis
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net"
@@ -329,7 +330,7 @@ func (r *Client) Get(ctx context.Context, key string) (string, error) {
 		return "", fmt.Errorf("redis is not initialized")
 	}
 	val, err := r.client.Get(ctx, key).Result()
-	if err == redis.Nil {
+	if errors.Is(err, redis.Nil) {
 		return "", nil
 	}
 	if err != nil {
@@ -362,7 +363,7 @@ func (r *Client) GetObj(ctx context.Context, key string, dest interface{}) bool 
 		return false
 	}
 	data, err := r.client.Get(ctx, key).Result()
-	if err == redis.Nil {
+	if errors.Is(err, redis.Nil) {
 		return false
 	}
 	if err != nil {
@@ -577,12 +578,13 @@ func (r *Client) GenerateAutoIncrementID(ctx context.Context, keyPrefix string, 
 			var id int64
 			err := r.client.Watch(ctx, func(tx *redis.Tx) error {
 				current, err := tx.Get(ctx, redisKey).Int64()
-				if err != nil && err != redis.Nil {
+				missing := errors.Is(err, redis.Nil)
+				if err != nil && !missing {
 					return err
 				}
-				if err == redis.Nil || current < *ensureMinimum {
+				if missing || current < *ensureMinimum {
 					id = *ensureMinimum
-					if err == redis.Nil {
+					if missing {
 						id = max(1, id)
 					}
 					_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
@@ -595,7 +597,7 @@ func (r *Client) GenerateAutoIncrementID(ctx context.Context, keyPrefix string, 
 				id, err = tx.IncrBy(ctx, redisKey, increment).Result()
 				return err
 			}, redisKey)
-			if err == redis.TxFailedErr && ctx.Err() == nil {
+			if errors.Is(err, redis.TxFailedErr) && ctx.Err() == nil {
 				continue
 			}
 			if err != nil {
@@ -693,7 +695,7 @@ func (r *Client) QueueConsumer(ctx context.Context, queueName, groupName, consum
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if err == redis.Nil {
+		if errors.Is(err, redis.Nil) {
 			continue
 		}
 		if err != nil {

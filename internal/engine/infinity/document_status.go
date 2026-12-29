@@ -20,7 +20,7 @@ func (*documentStatusStore) Close() error { return nil }
 
 func (e *Engine) OpenDocumentStatusStore() (types.DocumentStatusStore, error) {
 	if e == nil || e.client == nil || e.client.pool == nil {
-		return nil, errors.New("Infinity client not initialized")
+		return nil, errClientNotInitialized
 	}
 	if e.client.shutdown.Err() != nil {
 		return nil, net.ErrClosed

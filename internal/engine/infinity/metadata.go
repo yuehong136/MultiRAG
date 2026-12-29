@@ -44,7 +44,7 @@ func (e *Engine) CreateMetadataStore(ctx context.Context, tenantID string) error
 	// Get database
 	db, release, err := e.client.checkoutDatabase(ctx, "CreateMetadataStore")
 	if err != nil {
-		return fmt.Errorf("Failed to get database: %w", err)
+		return fmt.Errorf("failed to get database: %w", err)
 	}
 	defer release()
 
@@ -100,7 +100,7 @@ func (e *Engine) createMetadataStore(ctx context.Context, db *infinity.Database,
 	// Get table for creating indexes
 	table, err := db.GetTable(indexName)
 	if err != nil {
-		return fmt.Errorf("Failed to get table: %w", err)
+		return fmt.Errorf("failed to get table: %w", err)
 	}
 
 	// Create secondary index on id
@@ -163,7 +163,7 @@ func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]inter
 
 	db, release, err := e.client.checkoutDatabase(ctx, "InsertMetadata")
 	if err != nil {
-		return nil, fmt.Errorf("Failed to get database: %w", err)
+		return nil, fmt.Errorf("failed to get database: %w", err)
 	}
 	defer release()
 

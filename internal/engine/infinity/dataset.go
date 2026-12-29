@@ -49,7 +49,7 @@ func (e *Engine) CreateChunkStore(ctx context.Context, indexName, datasetID stri
 	// Get database
 	db, release, err := e.client.checkoutDatabase(ctx, "CreateChunkStore")
 	if err != nil {
-		return fmt.Errorf("Failed to get database: %w", err)
+		return fmt.Errorf("failed to get database: %w", err)
 	}
 	defer release()
 
@@ -117,7 +117,7 @@ func (e *Engine) createChunkStore(ctx context.Context, db *infinity.Database, ta
 	// Create table
 	table, err := db.CreateTable(tableName, columns, infinity.ConflictTypeIgnore)
 	if err != nil {
-		return fmt.Errorf("Failed to create table: %w", err)
+		return fmt.Errorf("failed to create table: %w", err)
 	}
 	common.Debug("Infinity created table", zap.String("tableName", tableName))
 
@@ -245,7 +245,7 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 
 	db, release, err := e.client.checkoutDatabase(ctx, "InsertChunks")
 	if err != nil {
-		return nil, fmt.Errorf("Failed to get database: %w", err)
+		return nil, fmt.Errorf("failed to get database: %w", err)
 	}
 	defer release()
 
@@ -253,7 +253,7 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	if err != nil {
 		// Table doesn't exist, try to create it
 		if !isMissingTable(err) {
-			return nil, fmt.Errorf("Failed to get table %s: %w", tableName, err)
+			return nil, fmt.Errorf("failed to get table %s: %w", tableName, err)
 		}
 
 		// Infer vector size from chunks
@@ -283,12 +283,12 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 
 		// Create table
 		if err := e.createChunkStore(ctx, db, tableName, vectorSize, parserID); err != nil {
-			return nil, fmt.Errorf("Failed to create table: %w", err)
+			return nil, fmt.Errorf("failed to create table: %w", err)
 		}
 
 		table, err = db.GetTable(tableName)
 		if err != nil {
-			return nil, fmt.Errorf("Failed to get table after creation: %w", err)
+			return nil, fmt.Errorf("failed to get table after creation: %w", err)
 		}
 	}
 
@@ -362,7 +362,7 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	// Insert chunks to dataset
 	_, err = table.Insert(insertChunks)
 	if err != nil {
-		return nil, fmt.Errorf("Failed to insert chunks to dataset: %w", err)
+		return nil, fmt.Errorf("failed to insert chunks to dataset: %w", err)
 	}
 
 	common.Info("InfinityConnection.InsertChunks result", zap.String("tableName", tableName), zap.Int("count", len(insertChunks)))
@@ -417,7 +417,7 @@ func (e *Engine) updateChunks(ctx context.Context, condition map[string]interfac
 
 	db, release, err := e.client.checkoutDatabase(ctx, "updateChunks")
 	if err != nil {
-		return fmt.Errorf("Failed to get database: %w", err)
+		return fmt.Errorf("failed to get database: %w", err)
 	}
 	defer release()
 
@@ -603,7 +603,7 @@ func (e *Engine) updateChunks(ctx context.Context, condition map[string]interfac
 	common.Info(fmt.Sprintf("INFINITY update: table=%s, filter=%s, newValue=%v", tableName, filter, newValue))
 	_, err = table.Update(filter, newValue)
 	if err != nil {
-		return fmt.Errorf("Failed to update chunks: %w", err)
+		return fmt.Errorf("failed to update chunks: %w", err)
 	}
 
 	common.Info("InfinityConnection.UpdateChunks completes", zap.String("tableName", tableName))
