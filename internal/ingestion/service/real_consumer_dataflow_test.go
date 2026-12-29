@@ -156,21 +156,21 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 	t.Setenv("TEI_MODEL", model)
 	t.Setenv("TEI_BASE_URL", tei.URL)
 	journal := testsupport.NewCase(t)
-	if store.BucketExists(kb) {
+	if store.BucketExists(t.Context(), kb) {
 		t.Fatal("bucket collision")
 	}
 
 	journal.Event("reserve-ingestion", map[string]any{"owner": owner, "bucket": kb, "keys": []string{loc, pdfLoc, tableLoc}, "db": cfg.Database().Database, "es": endpoint})
 	defer func() {
-		if err := store.RemoveBucket(kb); err != nil || store.BucketExists(kb) {
+		if err := store.RemoveBucket(t.Context(), kb); err != nil || store.BucketExists(t.Context(), kb) {
 			t.Error("bucket cleanup", err)
 		}
-		journal.Event("cleanup-ingestion-bucket", map[string]any{"bucket": kb, "absent": !store.BucketExists(kb)})
+		journal.Event("cleanup-ingestion-bucket", map[string]any{"bucket": kb, "absent": !store.BucketExists(t.Context(), kb)})
 	}()
-	if err := store.Put(kb, pdfLoc, testpdf.Build(text)); err != nil {
+	if err := store.Put(t.Context(), kb, pdfLoc, testpdf.Build(text)); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Put(kb, loc, []byte(text)); err != nil {
+	if err := store.Put(t.Context(), kb, loc, []byte(text)); err != nil {
 		t.Fatal(err)
 	}
 	const raw = `{"components":{"file":{"obj":{"component_name":"File","params":{}},"downstream":["parse"]},"parse":{"obj":{"component_name":"Parser","params":{}},"upstream":["file"]}},"path":["file","parse"]}`
@@ -490,7 +490,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 
 	// Same payload and override as the Python worker. Only matching visible
 	// columns enter text; row coordinates disambiguate identical index content.
-	if err := store.Put(kb, tableLoc, []byte("title\ttitle\ttitle_2\nshared\t001\tred\nshared\t002\tblue\n")); err != nil {
+	if err := store.Put(t.Context(), kb, tableLoc, []byte("title\ttitle\ttitle_2\nshared\t001\tred\nshared\t002\tblue\n")); err != nil {
 		t.Fatal(err)
 	}
 	tableID, tableFlow := utility.GenerateUUID(), utility.GenerateUUID()
@@ -668,7 +668,7 @@ func verifyCompilerDelivery(t *testing.T, db *gorm.DB, owner, kb, name, source s
 	location := "source-" + doc
 	journal := testsupport.NewCase(t)
 	journal.Event("reserve-compiler", map[string]any{"bucket": kb, "key": location, "tenant": owner, "dataset": kb, "doc": doc})
-	if err := store.Put(kb, location, []byte(source)); err != nil {
+	if err := store.Put(t.Context(), kb, location, []byte(source)); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []any{

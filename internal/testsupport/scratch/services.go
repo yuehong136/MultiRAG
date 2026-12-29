@@ -68,34 +68,26 @@ func (s *Objects) reserve(bucket, key string) {
 	}
 	s.Calls++
 }
-func (s *Objects) Put(bucket, key string, data []byte, tenant ...string) error {
+func (s *Objects) Put(ctx context.Context, bucket, key string, data []byte, tenant ...string) error {
 	s.reserve(bucket, key)
-	err := s.Storage.Put(bucket, key, data, tenant...)
+	err := s.Storage.Put(ctx, bucket, key, data, tenant...)
 	if err == nil && s.PutFailure {
 		return fmt.Errorf("controlled persisted object failure")
 	}
 	return err
 }
-func (s *Objects) Get(bucket, key string, tenant ...string) ([]byte, error) {
+func (s *Objects) Get(ctx context.Context, bucket, key string, tenant ...string) ([]byte, error) {
 	s.reserve(bucket, key)
-	return s.Storage.Get(bucket, key, tenant...)
+	return s.Storage.Get(ctx, bucket, key, tenant...)
 }
 
-func (s *Objects) GetContext(ctx context.Context, bucket, key string, tenant ...string) ([]byte, error) {
+func (s *Objects) ObjectExists(ctx context.Context, bucket, key string) (bool, error) {
 	s.reserve(bucket, key)
-	return s.Storage.(storage.ContextReader).GetContext(ctx, bucket, key, tenant...)
+	return s.Storage.ObjectExists(ctx, bucket, key)
 }
-func (s *Objects) ObjectExistsContext(ctx context.Context, bucket, key string) (bool, error) {
+func (s *Objects) Remove(ctx context.Context, bucket, key string, tenant ...string) error {
 	s.reserve(bucket, key)
-	return s.Storage.(interface {
-		ObjectExistsContext(context.Context, string, string) (bool, error)
-	}).ObjectExistsContext(ctx, bucket, key)
-}
-func (s *Objects) RemoveContext(ctx context.Context, bucket, key string, tenant ...string) error {
-	s.reserve(bucket, key)
-	return s.Storage.(interface {
-		RemoveContext(context.Context, string, string, ...string) error
-	}).RemoveContext(ctx, bucket, key, tenant...)
+	return s.Storage.Remove(ctx, bucket, key, tenant...)
 }
 
 func New(t testing.TB) *Services {

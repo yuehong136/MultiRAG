@@ -36,7 +36,7 @@ func newMemoryAgentUploadStore() *memoryAgentUploadStore {
 	return &memoryAgentUploadStore{objects: map[string][]byte{"historical/keep": []byte("historical")}}
 }
 
-func (s *memoryAgentUploadStore) Put(bucket, key string, content []byte, _ ...string) error {
+func (s *memoryAgentUploadStore) Put(ctx context.Context, bucket, key string, content []byte, _ ...string) error {
 	s.puts++
 	s.objects[bucket+"/"+key] = bytes.Clone(content)
 	if s.onPut != nil {
@@ -45,7 +45,10 @@ func (s *memoryAgentUploadStore) Put(bucket, key string, content []byte, _ ...st
 	return nil
 }
 
-func (s *memoryAgentUploadStore) Get(bucket, key string, _ ...string) ([]byte, error) {
+func (s *memoryAgentUploadStore) Get(ctx context.Context, bucket, key string, _ ...string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	s.gets++
 	content, exists := s.objects[bucket+"/"+key]
 	if !exists {
@@ -57,7 +60,7 @@ func (s *memoryAgentUploadStore) Get(bucket, key string, _ ...string) ([]byte, e
 	return bytes.Clone(content), nil
 }
 
-func (s *memoryAgentUploadStore) ObjectExistsContext(ctx context.Context, bucket, key string) (bool, error) {
+func (s *memoryAgentUploadStore) ObjectExists(ctx context.Context, bucket, key string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -71,7 +74,10 @@ func (s *memoryAgentUploadStore) ObjectExistsContext(ctx context.Context, bucket
 	return exists, nil
 }
 
-func (s *memoryAgentUploadStore) Remove(bucket, key string, _ ...string) error {
+func (s *memoryAgentUploadStore) Remove(ctx context.Context, bucket, key string, _ ...string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.removes = append(s.removes, bucket+"/"+key)
 	if s.onRemove != nil {
 		if err := s.onRemove(key); err != nil {
@@ -80,13 +86,6 @@ func (s *memoryAgentUploadStore) Remove(bucket, key string, _ ...string) error {
 	}
 	delete(s.objects, bucket+"/"+key)
 	return nil
-}
-
-func (s *memoryAgentUploadStore) RemoveContext(ctx context.Context, bucket, key string, tenantID ...string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return s.Remove(bucket, key, tenantID...)
 }
 
 func agentUploadFileHeaders(t *testing.T, contents ...string) []*multipart.FileHeader {
@@ -236,7 +235,7 @@ func TestAgentUploadAllowsFilenameByteLimitAndDefaultMIMEType(t *testing.T) {
 }
 
 func TestAgentUploadRequiresStrictStorageBeforeWriting(t *testing.T) {
-	for name, store := range map[string]storage.Storage{"nil": nil, "legacy-only": struct{ storage.Storage }{}} {
+	for name, store := range map[string]storage.Storage{"nil": nil, "uninitialized": &storage.MinioStorage{}} {
 		t.Run(name, func(t *testing.T) {
 			result, code, err := uploadAgentFiles(t.Context(), "actor", agentUploadFileHeaders(t, "content"), store)
 			if result != nil || code != common.CodeServerError || err == nil {

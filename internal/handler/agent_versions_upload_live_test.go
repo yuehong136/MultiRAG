@@ -39,9 +39,6 @@ import (
 
 type agentCaseStore struct {
 	storage.Storage
-	strict interface {
-		ObjectExistsContext(context.Context, string, string) (bool, error)
-	}
 	journal      *testsupport.CaseJournal
 	bucket       string
 	mu           sync.Mutex
@@ -58,13 +55,13 @@ func (s *agentCaseStore) reserve(bucket, key string) {
 		s.keys[identity] = true
 	}
 }
-func (s *agentCaseStore) ObjectExistsContext(ctx context.Context, bucket, key string) (bool, error) {
+func (s *agentCaseStore) ObjectExists(ctx context.Context, bucket, key string) (bool, error) {
 	s.reserve(bucket, key)
-	return s.strict.ObjectExistsContext(ctx, bucket, key)
+	return s.Storage.ObjectExists(ctx, bucket, key)
 }
-func (s *agentCaseStore) Put(bucket, key string, data []byte, tenantID ...string) error {
+func (s *agentCaseStore) Put(ctx context.Context, bucket, key string, data []byte, tenantID ...string) error {
 	s.reserve(bucket, key)
-	err := s.Storage.Put(bucket, key, data, tenantID...)
+	err := s.Storage.Put(ctx, bucket, key, data, tenantID...)
 	s.mu.Lock()
 	s.puts++
 	fail := s.failAt > 0 && s.puts == s.failAt
@@ -228,7 +225,7 @@ func TestAgentVersionsUploadScratchPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := &agentCaseStore{Storage: concrete, strict: concrete, journal: journal, bucket: bucket, keys: map[string]bool{}}
+	store := &agentCaseStore{Storage: concrete, journal: journal, bucket: bucket, keys: map[string]bool{}}
 	previousStore := storage.GetStorageFactory().GetStorage()
 	storage.GetStorageFactory().SetStorage(store)
 	t.Cleanup(func() { storage.GetStorageFactory().SetStorage(previousStore) })

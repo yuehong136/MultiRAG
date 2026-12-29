@@ -126,13 +126,13 @@ func TestBatchUpdateDocumentMetadatasScratch(t *testing.T) {
 		}
 	}()
 	svc := NewDocumentService(store)
-	update := []DocumentMetadataUpdate{{Key: "tags", Value: []any{"new", "new", "keep"}, ValueType: "list", Match: "old"}, {Key: "score", Value: "42", ValueType: "number"}}
+	update := []MetadataUpdate{{Key: "tags", Value: []any{"new", "new", "keep"}, ValueType: "list", Match: "old"}, {Key: "score", Value: "42", ValueType: "number"}}
 	for _, bad := range []struct {
 		actor   string
 		ids     []string
-		updates []DocumentMetadataUpdate
-	}{{"other", []string{"a"}, update}, {owner, []string{"a", " "}, update}, {owner, []string{"a", "foreign"}, update}, {owner, []string{"a"}, []DocumentMetadataUpdate{{Key: "bad"}}}} {
-		if _, code, err := svc.BatchUpdateDocumentMetadatas(ctx, bad.actor, kb, &DocumentMetadataSelector{DocumentIDs: bad.ids}, bad.updates, nil); err == nil || code != common.CodeDataError {
+		updates []MetadataUpdate
+	}{{"other", []string{"a"}, update}, {owner, []string{"a", " "}, update}, {owner, []string{"a", "foreign"}, update}, {owner, []string{"a"}, []MetadataUpdate{{Key: "bad"}}}} {
+		if _, code, err := svc.BatchUpdateDocumentMetadatas(ctx, bad.actor, kb, &MetadataSelector{DocumentIDs: bad.ids}, bad.updates, nil); err == nil || code != common.CodeDataError {
 			t.Fatal(code, err)
 		}
 	}
@@ -141,7 +141,7 @@ func TestBatchUpdateDocumentMetadatasScratch(t *testing.T) {
 		{"condition": []any{}},
 		{"conditions": nil},
 	} {
-		if _, code, err := svc.BatchUpdateDocumentMetadatas(ctx, owner, kb, &DocumentMetadataSelector{MetadataCondition: invalid}, update, nil); err == nil || code != common.CodeDataError {
+		if _, code, err := svc.BatchUpdateDocumentMetadatas(ctx, owner, kb, &MetadataSelector{MetadataCondition: invalid}, update, nil); err == nil || code != common.CodeDataError {
 			t.Fatal("invalid selector reached index", code, err)
 		}
 	}
@@ -197,19 +197,19 @@ func TestBatchUpdateDocumentMetadatasScratch(t *testing.T) {
 		t.Fatal(failed, err)
 	}
 	condition := map[string]any{"conditions": []any{map[string]any{"name": "owner", "comparison_operator": "is", "value": "Ada"}}}
-	apply := func(ids []string, cond map[string]any, updates []DocumentMetadataUpdate, deletes []DocumentMetadataDelete, want BatchUpdateDocumentMetadatasResponse) {
+	apply := func(ids []string, cond map[string]any, updates []MetadataUpdate, deletes []MetadataDelete, want BatchUpdateMetadatasResponse) {
 		t.Helper()
-		got, code, err := svc.BatchUpdateDocumentMetadatas(ctx, owner, kb, &DocumentMetadataSelector{DocumentIDs: ids, MetadataCondition: cond}, updates, deletes)
+		got, code, err := svc.BatchUpdateDocumentMetadatas(ctx, owner, kb, &MetadataSelector{DocumentIDs: ids, MetadataCondition: cond}, updates, deletes)
 		if err != nil || code != 0 || *got != want {
 			t.Fatal(got, code, err, "want", want)
 		}
 	}
-	apply([]string{}, nil, update, nil, BatchUpdateDocumentMetadatasResponse{})
-	apply([]string{"b"}, condition, update, nil, BatchUpdateDocumentMetadatasResponse{})
-	apply([]string{"a", "a", "b"}, condition, update, []DocumentMetadataDelete{{Key: "owner", Value: "Ada"}}, BatchUpdateDocumentMetadatasResponse{1, 1})
-	apply(nil, nil, []DocumentMetadataUpdate{{Key: "tags", Match: "missing", Value: "x"}}, nil, BatchUpdateDocumentMetadatasResponse{0, 3})
-	apply([]string{"b"}, nil, nil, []DocumentMetadataDelete{{Key: "owner"}}, BatchUpdateDocumentMetadatasResponse{1, 1})
-	apply([]string{"c"}, nil, update, nil, BatchUpdateDocumentMetadatasResponse{1, 1})
+	apply([]string{}, nil, update, nil, BatchUpdateMetadatasResponse{})
+	apply([]string{"b"}, condition, update, nil, BatchUpdateMetadatasResponse{})
+	apply([]string{"a", "a", "b"}, condition, update, []MetadataDelete{{Key: "owner", Value: "Ada"}}, BatchUpdateMetadatasResponse{1, 1})
+	apply(nil, nil, []MetadataUpdate{{Key: "tags", Match: "missing", Value: "x"}}, nil, BatchUpdateMetadatasResponse{0, 3})
+	apply([]string{"b"}, nil, nil, []MetadataDelete{{Key: "owner"}}, BatchUpdateMetadatasResponse{1, 1})
+	apply([]string{"c"}, nil, update, nil, BatchUpdateMetadatasResponse{1, 1})
 	rows, err := store.Search(ctx, &types.SearchRequest{IndexNames: []string{coresvc.BuildMetadataIndexName(owner)}, KbIDs: []string{kb}, Limit: 5, SelectFields: []string{"id", "meta_fields"}, IncludeUnavailable: true})
 	if err != nil || rows.Total != 2 {
 		t.Fatal(rows, err)
@@ -351,7 +351,7 @@ func TestDocumentIngestAndStopParsingScratch(t *testing.T) {
 		}
 	}
 	for key, body := range map[string][]byte{pdfName: []byte(strings.Repeat("/Type /Page ", 3)), csvName: []byte(strings.Repeat("a,b\n", 3001))} {
-		if err := f.Store.Put(kb, key, body); err != nil {
+		if err := f.Store.Put(t.Context(), kb, key, body); err != nil {
 			t.Fatal(err)
 		}
 		f.ReadObject(t, kb, key, body)

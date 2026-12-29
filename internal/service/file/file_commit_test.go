@@ -11,13 +11,15 @@ type cleanupFaultStore struct {
 	first            error
 }
 
-func (s *cleanupFaultStore) GetContext(context.Context, string, string, ...string) ([]byte, error) {
+func (s *cleanupFaultStore) Get(context.Context, string, string, ...string) ([]byte, error) {
 	panic("unexpected read")
 }
 
-func (s *cleanupFaultStore) Put(string, string, []byte, ...string) error { panic("unexpected put") }
+func (s *cleanupFaultStore) Put(context.Context, string, string, []byte, ...string) error {
+	panic("unexpected put")
+}
 
-func (s *cleanupFaultStore) RemoveContext(_ context.Context, _ string, key string, _ ...string) error {
+func (s *cleanupFaultStore) Remove(_ context.Context, _ string, key string, _ ...string) error {
 	s.removed = append(s.removed, key)
 	if key == "working" {
 		return s.first
@@ -25,7 +27,7 @@ func (s *cleanupFaultStore) RemoveContext(_ context.Context, _ string, key strin
 	return nil
 }
 
-func (s *cleanupFaultStore) ObjectExistsContext(_ context.Context, _ string, key string) (bool, error) {
+func (s *cleanupFaultStore) ObjectExists(_ context.Context, _ string, key string) (bool, error) {
 	s.checked = append(s.checked, key)
 	return key == "working", nil
 }

@@ -29,7 +29,6 @@ import (
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/component/schema"
 	"multirag/internal/ingestion/component/tagfile"
-	"multirag/internal/storage"
 	"multirag/internal/tokenizer"
 )
 
@@ -143,13 +142,7 @@ func (c *ExtractorComponent) resolveTagSource(ctx context.Context, db *gorm.DB, 
 	if store == nil {
 		return nil
 	}
-	var data []byte
-	var err error
-	if reader, ok := store.(storage.ContextReader); ok {
-		data, err = reader.GetContext(ctx, version.Bucket, version.Location)
-	} else {
-		data, err = store.Get(version.Bucket, version.Location)
-	}
+	data, err := store.Get(ctx, version.Bucket, version.Location)
 	if err != nil || len(data) == 0 || version.Size > 0 && int64(len(data)) != version.Size || ctx.Err() != nil {
 		return nil
 	}

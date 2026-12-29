@@ -1068,7 +1068,7 @@ func (h *Handler) ListBucketObjects(c *gin.Context) {
 		common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, 503, nil, "storage unavailable")
 		return
 	}
-	names, err := store.ListObjects(id)
+	names, err := store.ListObjects(c.Request.Context(), id)
 	if err != nil {
 		common.ResponseWithHttpCodeData(c, http.StatusServiceUnavailable, 503, nil, "failed to list bucket objects")
 		return

@@ -11,9 +11,9 @@ import (
 	"github.com/minio/minio-go/v7"
 )
 
-// ObjectExistsContext distinguishes confirmed absence from an unavailable store.
+// ObjectExists distinguishes confirmed absence from an unavailable store.
 // Callers that compensate writes must not use the lossy ObjExist boolean.
-func (m *MinioStorage) ObjectExistsContext(ctx context.Context, bucket, key string) (bool, error) {
+func (m *MinioStorage) ObjectExists(ctx context.Context, bucket, key string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -34,8 +34,8 @@ func (m *MinioStorage) ObjectExistsContext(ctx context.Context, bucket, key stri
 	return true, nil
 }
 
-// ObjectExistsContext distinguishes confirmed absence from an unavailable store.
-func (s *S3Storage) ObjectExistsContext(ctx context.Context, bucket, key string) (bool, error) {
+// ObjectExists distinguishes confirmed absence from an unavailable store.
+func (s *S3Storage) ObjectExists(ctx context.Context, bucket, key string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -53,8 +53,8 @@ func (s *S3Storage) ObjectExistsContext(ctx context.Context, bucket, key string)
 	return true, nil
 }
 
-// ObjectExistsContext distinguishes confirmed absence from an unavailable store.
-func (o *OSSStorage) ObjectExistsContext(ctx context.Context, bucket, key string) (bool, error) {
+// ObjectExists distinguishes confirmed absence from an unavailable store.
+func (o *OSSStorage) ObjectExists(ctx context.Context, bucket, key string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}

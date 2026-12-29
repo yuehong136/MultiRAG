@@ -2,85 +2,51 @@ package storage
 
 import (
 	"context"
-	"fmt"
+	"time"
 )
 
-// ForRuntimeUploads retains the logical owner bucket when a configured physical
-// bucket would otherwise erase it. Ordinary file callers keep their mappings.
+// ForRuntimeUploads keeps the authenticated owner in the key of a shared
+// OSS bucket. Other drivers already include the logical bucket in their keys.
 func ForRuntimeUploads(store Storage) Storage {
-	switch concrete := store.(type) {
-	case *S3Storage:
-		if concrete == nil {
-			return store
-		}
-		effective := concrete
-		// Runtime uploads use the selected backend's bucket and prefix even
-		// when they are empty. Keep ordinary file resolution unchanged.
-		if concrete.bucket != concrete.config.Bucket || concrete.prefixPath != concrete.config.PrefixPath {
-			snapshot := *concrete
-			snapshot.bucket = concrete.config.Bucket
-			snapshot.prefixPath = concrete.config.PrefixPath
-			effective = &snapshot
-		}
-		if effective.bucket != "" && effective.prefixPath == "" {
-			return &runtimeUploadStorage{Storage: effective}
-		}
-		return effective
-	case *OSSStorage:
-		if concrete != nil && concrete.bucket != "" {
-			return &runtimeUploadStorage{Storage: store}
-		}
+	if oss, ok := store.(*OSSStorage); ok && oss != nil && oss.bucket != "" {
+		return &runtimeUploadStorage{Storage: store}
 	}
 	return store
 }
 
-// These five methods are the complete runtime upload lifecycle. Forwarding every
-// one through the same key mapping keeps verification and compensation scoped.
 type runtimeUploadStorage struct {
 	Storage
 }
 
-func (s *runtimeUploadStorage) Put(bucket, key string, content []byte, tenantID ...string) error {
-	return s.Storage.Put(bucket, bucket+"/"+key, content, tenantID...)
+func (s *runtimeUploadStorage) Put(ctx context.Context, bucket, key string, content []byte, tenantID ...string) error {
+	return s.Storage.Put(ctx, bucket, bucket+"/"+key, content, tenantID...)
 }
 
-func (s *runtimeUploadStorage) Get(bucket, key string, tenantID ...string) ([]byte, error) {
-	return s.Storage.Get(bucket, bucket+"/"+key, tenantID...)
+func (s *runtimeUploadStorage) Get(ctx context.Context, bucket, key string, tenantID ...string) ([]byte, error) {
+	return s.Storage.Get(ctx, bucket, bucket+"/"+key, tenantID...)
 }
 
-func (s *runtimeUploadStorage) GetContext(ctx context.Context, bucket, key string, tenantID ...string) ([]byte, error) {
-	reader, ok := s.Storage.(ContextReader)
-	if !ok {
-		return nil, fmt.Errorf("runtime storage cannot read with cancellation")
-	}
-	return reader.GetContext(ctx, bucket, bucket+"/"+key, tenantID...)
+func (s *runtimeUploadStorage) Remove(ctx context.Context, bucket, key string, tenantID ...string) error {
+	return s.Storage.Remove(ctx, bucket, bucket+"/"+key, tenantID...)
 }
 
-func (s *runtimeUploadStorage) Remove(bucket, key string, tenantID ...string) error {
-	return s.RemoveContext(context.Background(), bucket, key, tenantID...)
+func (s *runtimeUploadStorage) ObjectExists(ctx context.Context, bucket, key string) (bool, error) {
+	return s.Storage.ObjectExists(ctx, bucket, bucket+"/"+key)
 }
 
-func (s *runtimeUploadStorage) RemoveContext(ctx context.Context, bucket, key string, tenantID ...string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if remover, ok := s.Storage.(interface {
-		RemoveContext(context.Context, string, string, ...string) error
-	}); ok {
-		return remover.RemoveContext(ctx, bucket, bucket+"/"+key, tenantID...)
-	}
-	return s.Storage.Remove(bucket, bucket+"/"+key, tenantID...)
+func (s *runtimeUploadStorage) ObjExist(ctx context.Context, bucket, key string, tenantID ...string) bool {
+	exists, _ := s.ObjectExists(ctx, bucket, key)
+	return exists
 }
 
-func (s *runtimeUploadStorage) ObjectExistsContext(ctx context.Context, bucket, key string) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	checker, ok := s.Storage.(interface {
-		ObjectExistsContext(context.Context, string, string) (bool, error)
-	})
-	if !ok {
-		return false, fmt.Errorf("runtime storage cannot confirm object absence")
-	}
-	return checker.ObjectExistsContext(ctx, bucket, bucket+"/"+key)
+func (s *runtimeUploadStorage) GetPresignedURL(ctx context.Context, bucket, key string, expires time.Duration, tenantID ...string) (string, error) {
+	return s.Storage.GetPresignedURL(ctx, bucket, bucket+"/"+key, expires, tenantID...)
+}
+
+func (s *runtimeUploadStorage) Copy(ctx context.Context, srcBucket, srcPath, destBucket, destPath string) bool {
+	return s.Storage.Copy(ctx, srcBucket, srcBucket+"/"+srcPath, destBucket, destBucket+"/"+destPath)
+}
+
+func (s *runtimeUploadStorage) Move(ctx context.Context, srcBucket, srcPath, destBucket, destPath string) bool {
+	return s.Storage.Move(ctx, srcBucket, srcBucket+"/"+srcPath, destBucket, destBucket+"/"+destPath)
 }

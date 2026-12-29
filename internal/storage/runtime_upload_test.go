@@ -72,42 +72,37 @@ func TestRuntimeUploadAdapterRetainsActorForEntireObjectLifecycle(t *testing.T) 
 				})
 				var original Storage
 				if kind == "s3" {
-					original = &S3Storage{client: client, bucket: "physical", prefixPath: prefix, config: serverconfig.S3Config{Bucket: "physical", PrefixPath: prefix}}
+					original = &S3Storage{client: client, config: serverconfig.S3Config{Bucket: "physical", PrefixPath: prefix}}
 				} else {
 					original = &OSSStorage{client: client, bucket: "physical", prefixPath: prefix}
 				}
 				store := ForRuntimeUploads(original)
-				probe := store.(interface {
-					ObjectExistsContext(context.Context, string, string) (bool, error)
-				})
-				remover := store.(interface {
-					RemoveContext(context.Context, string, string, ...string) error
-				})
+
 				for _, actor := range []string{"alice-downloads", "bob-downloads"} {
-					if err := store.Put(actor, "same-id", []byte(content)); err != nil {
+					if err := store.Put(t.Context(), actor, "same-id", []byte(content)); err != nil {
 						t.Fatal(err)
 					}
-					data, err := store.Get(actor, "same-id")
+					data, err := store.Get(t.Context(), actor, "same-id")
 					if err != nil || string(data) != content {
 						t.Fatalf("runtime Get failed: %s %v", data, err)
 					}
-					if exists, err := probe.ObjectExistsContext(t.Context(), actor, "same-id"); !exists || err != nil {
+					if exists, err := store.ObjectExists(t.Context(), actor, "same-id"); !exists || err != nil {
 						t.Fatalf("runtime HEAD failed: %t %v", exists, err)
 					}
 				}
 				if len(objects) != 2 {
 					t.Fatal("same upload ID overwrote another actor's object")
 				}
-				if err := remover.RemoveContext(t.Context(), "alice-downloads", "same-id"); err != nil {
+				if err := store.Remove(t.Context(), "alice-downloads", "same-id"); err != nil {
 					t.Fatal(err)
 				}
-				if exists, err := probe.ObjectExistsContext(t.Context(), "alice-downloads", "same-id"); exists || err != nil {
+				if exists, err := store.ObjectExists(t.Context(), "alice-downloads", "same-id"); exists || err != nil {
 					t.Fatalf("alice cleanup was not confirmed: %t %v", exists, err)
 				}
-				if exists, err := probe.ObjectExistsContext(t.Context(), "bob-downloads", "same-id"); !exists || err != nil {
+				if exists, err := store.ObjectExists(t.Context(), "bob-downloads", "same-id"); !exists || err != nil {
 					t.Fatalf("alice cleanup removed bob's object: %t %v", exists, err)
 				}
-				if err := store.Remove("bob-downloads", "same-id"); err != nil {
+				if err := store.Remove(t.Context(), "bob-downloads", "same-id"); err != nil {
 					t.Fatal(err)
 				}
 				if len(objects) != 0 {
@@ -116,10 +111,10 @@ func TestRuntimeUploadAdapterRetainsActorForEntireObjectLifecycle(t *testing.T) 
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
 				before := requestCount
-				if err := remover.RemoveContext(ctx, "alice-downloads", "same-id"); !errors.Is(err, context.Canceled) {
+				if err := store.Remove(ctx, "alice-downloads", "same-id"); !errors.Is(err, context.Canceled) {
 					t.Fatalf("cancelled remove succeeded: %v", err)
 				}
-				if _, err := probe.ObjectExistsContext(ctx, "alice-downloads", "same-id"); !errors.Is(err, context.Canceled) {
+				if _, err := store.ObjectExists(ctx, "alice-downloads", "same-id"); !errors.Is(err, context.Canceled) {
 					t.Fatalf("cancelled probe succeeded: %v", err)
 				}
 				if requestCount != before {
@@ -145,7 +140,7 @@ func TestRuntimeUploadAdapterRetainsActorForEntireObjectLifecycle(t *testing.T) 
 func TestRuntimeUploadAdapterLeavesNamespacePreservingStoresUnchanged(t *testing.T) {
 	for name, store := range map[string]Storage{
 		"nil": nil, "minio": &MinioStorage{bucket: "physical"}, "s3-bucket-per-actor": &S3Storage{},
-		"s3-prefix": &S3Storage{bucket: "physical", prefixPath: "prefix", config: serverconfig.S3Config{Bucket: "physical", PrefixPath: "prefix"}}, "oss-bucket-per-actor": &OSSStorage{},
+		"s3-prefix": &S3Storage{config: serverconfig.S3Config{Bucket: "physical", PrefixPath: "prefix"}}, "oss-bucket-per-actor": &OSSStorage{},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if ForRuntimeUploads(store) != store {
@@ -153,11 +148,11 @@ func TestRuntimeUploadAdapterLeavesNamespacePreservingStoresUnchanged(t *testing
 			}
 		})
 	}
-	s3Store := &S3Storage{bucket: "physical", config: serverconfig.S3Config{Bucket: "physical"}}
+	s3Store := &S3Storage{config: serverconfig.S3Config{Bucket: "physical"}}
 	ossStore := &OSSStorage{bucket: "physical", prefixPath: "prefix"}
 	ForRuntimeUploads(s3Store)
 	ForRuntimeUploads(ossStore)
-	if bucket, key := s3Store.resolveBucketAndPath("ordinary-files", "object"); bucket != "physical" || key != "object" {
+	if bucket, key := s3Store.resolveBucketAndPath("ordinary-files", "object"); bucket != "physical" || key != "ordinary-files/object" {
 		t.Fatal("runtime adapter changed ordinary S3 resolution", bucket, key)
 	}
 	if bucket, key := ossStore.resolveBucketAndPath("ordinary-files", "object"); bucket != "physical" || key != "prefix/object" {
@@ -178,27 +173,25 @@ func TestRuntimeUploadAdapterS3ConfigurationSnapshotHonorsExplicitEmptyValues(t 
 		t.Run(entry.name, func(t *testing.T) {
 			configuration := serverconfig.S3Config{Bucket: entry.bucket, PrefixPath: entry.prefix}
 			initial := configuration
-			original := &S3Storage{bucket: "cached-bucket", prefixPath: "cached-prefix", config: configuration}
+			original := &S3Storage{config: configuration}
 			runtime := ForRuntimeUploads(original)
-			var snapshot *S3Storage
-			if wrapped, ok := runtime.(*runtimeUploadStorage); ok {
-				snapshot = wrapped.Storage.(*S3Storage)
-			} else {
-				snapshot = runtime.(*S3Storage)
+			if runtime != original {
+				t.Fatal("S3 namespace must not be applied twice")
 			}
-			if snapshot == original || snapshot.config != original.config || snapshot.bucket != entry.bucket || snapshot.prefixPath != entry.prefix {
-				t.Fatal("runtime resolver did not snapshot authoritative S3 configuration")
+			configuration.Bucket, configuration.PrefixPath = "changed", "changed"
+			if original.config != initial {
+				t.Fatal("caller mutated S3 snapshot")
 			}
-			configuration.Bucket, configuration.PrefixPath = "later-bucket", "later-prefix"
-			if snapshot.config.Bucket != entry.bucket || snapshot.config.PrefixPath != entry.prefix || snapshot.bucket != entry.bucket || snapshot.prefixPath != entry.prefix {
-				t.Fatal("caller configuration mutation changed the runtime snapshot")
+			wantBucket, wantKey := "tenant", "key"
+			if entry.bucket != "" {
+				wantBucket = entry.bucket
+				wantKey = "tenant/key"
 			}
-			if original.bucket != "cached-bucket" || original.prefixPath != "cached-prefix" || original.config != initial {
-				t.Fatal("runtime snapshot changed the ordinary storage instance")
+			if entry.prefix != "" {
+				wantKey = entry.prefix + "/tenant/key"
 			}
-			original.config = configuration
-			if snapshot.config != initial {
-				t.Fatal("runtime uploads still depend on the source instance")
+			if bucket, key := original.resolveBucketAndPath("tenant", "key"); bucket != wantBucket || key != wantKey {
+				t.Fatalf("resolved %q/%q, want %q/%q", bucket, key, wantBucket, wantKey)
 			}
 		})
 	}

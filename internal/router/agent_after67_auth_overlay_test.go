@@ -44,9 +44,6 @@ import (
 
 type routerAgentCaseStore struct {
 	storage.Storage
-	strict interface {
-		ObjectExistsContext(context.Context, string, string) (bool, error)
-	}
 	journal      *testsupport.CaseJournal
 	bucket       string
 	mu           sync.Mutex
@@ -57,19 +54,13 @@ type routerAgentCaseStore struct {
 
 func (s *routerAgentCaseStore) callCount() int { s.mu.Lock(); defer s.mu.Unlock(); return s.calls }
 func (s *routerAgentCaseStore) called()        { s.mu.Lock(); s.calls++; s.mu.Unlock() }
-func (s *routerAgentCaseStore) Get(bucket, key string, tenantID ...string) ([]byte, error) {
+func (s *routerAgentCaseStore) Get(ctx context.Context, bucket, key string, tenantID ...string) ([]byte, error) {
 	s.called()
-	return s.Storage.Get(bucket, key, tenantID...)
+	return s.Storage.Get(ctx, bucket, key, tenantID...)
 }
-func (s *routerAgentCaseStore) Remove(bucket, key string, tenantID ...string) error {
+func (s *routerAgentCaseStore) Remove(ctx context.Context, bucket, key string, tenantID ...string) error {
 	s.called()
-	return s.Storage.Remove(bucket, key, tenantID...)
-}
-func (s *routerAgentCaseStore) RemoveContext(ctx context.Context, bucket, key string, tenantID ...string) error {
-	s.called()
-	return s.Storage.(interface {
-		RemoveContext(context.Context, string, string, ...string) error
-	}).RemoveContext(ctx, bucket, key, tenantID...)
+	return s.Storage.Remove(ctx, bucket, key, tenantID...)
 }
 func (s *routerAgentCaseStore) reserve(bucket, key string) {
 	s.mu.Lock()
@@ -80,15 +71,15 @@ func (s *routerAgentCaseStore) reserve(bucket, key string) {
 		s.keys[identity] = true
 	}
 }
-func (s *routerAgentCaseStore) ObjectExistsContext(ctx context.Context, bucket, key string) (bool, error) {
+func (s *routerAgentCaseStore) ObjectExists(ctx context.Context, bucket, key string) (bool, error) {
 	s.called()
 	s.reserve(bucket, key)
-	return s.strict.ObjectExistsContext(ctx, bucket, key)
+	return s.Storage.ObjectExists(ctx, bucket, key)
 }
-func (s *routerAgentCaseStore) Put(bucket, key string, data []byte, tenantID ...string) error {
+func (s *routerAgentCaseStore) Put(ctx context.Context, bucket, key string, data []byte, tenantID ...string) error {
 	s.called()
 	s.reserve(bucket, key)
-	err := s.Storage.Put(bucket, key, data, tenantID...)
+	err := s.Storage.Put(ctx, bucket, key, data, tenantID...)
 	s.mu.Lock()
 	s.puts++
 	fail := s.failAt > 0 && s.puts == s.failAt
@@ -363,7 +354,7 @@ func TestAgentAfter67RouterJWTAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := &routerAgentCaseStore{Storage: concrete, strict: concrete, journal: journal, bucket: bucket, keys: map[string]bool{}}
+	store := &routerAgentCaseStore{Storage: concrete, journal: journal, bucket: bucket, keys: map[string]bool{}}
 	previousStore := storage.GetStorageFactory().GetStorage()
 	storage.GetStorageFactory().SetStorage(store)
 	t.Cleanup(func() { storage.GetStorageFactory().SetStorage(previousStore) })

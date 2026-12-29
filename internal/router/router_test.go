@@ -260,7 +260,7 @@ type parseSources struct {
 	objects map[string][]byte
 }
 
-func (s parseSources) Get(bucket, key string, _ ...string) ([]byte, error) {
+func (s parseSources) Get(ctx context.Context, bucket, key string, _ ...string) ([]byte, error) {
 	blob, ok := s.objects[bucket+"/"+key]
 	if !ok {
 		return nil, storage.ErrNotFound

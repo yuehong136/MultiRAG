@@ -26,7 +26,7 @@ import (
 
 func TestDataflowImageScratch(t *testing.T) {
 	f := scratch.New(t)
-	if err := f.Store.Put(f.Prefix, "kept", []byte("old")); err != nil {
+	if err := f.Store.Put(t.Context(), f.Prefix, "kept", []byte("old")); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.DB.Exec("CREATE TABLE image_rows (id text PRIMARY KEY)").Error; err != nil {

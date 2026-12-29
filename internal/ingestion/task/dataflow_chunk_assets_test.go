@@ -17,13 +17,16 @@ type dataflowImageStore struct {
 	probeErr error
 }
 
-func (s *dataflowImageStore) ObjectExistsContext(_ context.Context, bucket, key string) (bool, error) {
-	return s.ObjExist(bucket, key), s.probeErr
+func (s *dataflowImageStore) ObjectExists(ctx context.Context, bucket, key string) (bool, error) {
+	if s.probeErr != nil {
+		return false, s.probeErr
+	}
+	return s.Storage.ObjectExists(ctx, bucket, key)
 }
 
-func (s *dataflowImageStore) Put(bucket, key string, data []byte, tenant ...string) error {
+func (s *dataflowImageStore) Put(ctx context.Context, bucket, key string, data []byte, tenant ...string) error {
 	s.puts++
-	if err := s.Storage.Put(bucket, key, data, tenant...); err != nil {
+	if err := s.Storage.Put(ctx, bucket, key, data, tenant...); err != nil {
 		return err
 	}
 	if s.puts == s.failAt {
@@ -40,7 +43,7 @@ func TestDataflowImageReferenceAndReplay(t *testing.T) {
 	t.Cleanup(func() { factory.SetStorage(old) })
 	key := func(text string) string { return common.ChunkID("doc-1", text) }
 	first, second := key("existing"), key("new")
-	if err := store.Storage.Put("kb-1", first, []byte("original")); err != nil {
+	if err := store.Storage.Put(t.Context(), "kb-1", first, []byte("original")); err != nil {
 		t.Fatal(err)
 	}
 	rows := []map[string]any{
@@ -72,7 +75,7 @@ func TestDataflowImageReferenceAndReplay(t *testing.T) {
 		t.Fatal("mutated input or repeated write", indexed, store.puts)
 	}
 	for id, want := range map[string]string{first: "original", second: "test"} {
-		got, err := store.Get("kb-1", id)
+		got, err := store.Get(t.Context(), "kb-1", id)
 		if err != nil || string(got) != want {
 			t.Fatal(id, err)
 		}
@@ -87,7 +90,7 @@ func TestDataflowImageReferenceAndReplay(t *testing.T) {
 		t.Fatal("storage error lost", err)
 	}
 	store.probeErr = nil
-	if err := store.Remove("kb-1", first); err != nil {
+	if err := store.Remove(t.Context(), "kb-1", first); err != nil {
 		t.Fatal(err)
 	}
 	if err := run(); err == nil || indexed != 2 || store.puts != 1 {
@@ -105,7 +108,7 @@ func TestDataflowImageWriteRollback(t *testing.T) {
 		}
 	}
 	err := images.upload(t.Context(), store, "kb", rows, func() error { t.Fatal("indexed after failed put"); return nil })
-	if err == nil || store.puts != 2 || store.ObjExist("kb", "a") || store.ObjExist("kb", "b") {
+	if err == nil || store.puts != 2 || store.ObjExist(t.Context(), "kb", "a") || store.ObjExist(t.Context(), "kb", "b") {
 		t.Fatal("lost acknowledgment leaked object", err, store.puts)
 	}
 }

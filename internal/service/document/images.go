@@ -102,7 +102,7 @@ func (s *DocumentService) GetDocumentImage(ctx context.Context, userID, imageID 
 	if store == nil {
 		return nil, "", fmt.Errorf("image storage is unavailable")
 	}
-	data, err := store.Get(namespace, key)
+	data, err := store.Get(ctx, namespace, key)
 	if err != nil {
 		return nil, "", err
 	}

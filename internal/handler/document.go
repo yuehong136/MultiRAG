@@ -57,7 +57,7 @@ type documentServiceIface interface {
 	StopIngestionTasks(context.Context, string, []string) ([]map[string]string, error)
 	RemoveIngestionTasks(context.Context, string, []string) ([]map[string]string, error)
 	Ingest(context.Context, string, *docsvc.IngestDocumentRequest) (common.ErrorCode, error)
-	BatchUpdateDocumentMetadatas(context.Context, string, string, *docsvc.DocumentMetadataSelector, []docsvc.DocumentMetadataUpdate, []docsvc.DocumentMetadataDelete) (*docsvc.BatchUpdateDocumentMetadatasResponse, common.ErrorCode, error)
+	BatchUpdateDocumentMetadatas(context.Context, string, string, *docsvc.MetadataSelector, []docsvc.MetadataUpdate, []docsvc.MetadataDelete) (*docsvc.BatchUpdateMetadatasResponse, common.ErrorCode, error)
 	UploadDocumentInfos(context.Context, string, []*multipart.FileHeader) ([]service.AgentUploadDescriptor, common.ErrorCode, error)
 	UploadDocumentInfoByURL(context.Context, string, string) (*service.AgentUploadDescriptor, common.ErrorCode, error)
 	GetDocumentByID(context.Context, string, string) (*docsvc.DocumentResponse, error)
@@ -732,9 +732,9 @@ func (h *DocumentHandler) UploadInfo(c *gin.Context) {
 }
 
 type documentMetadataBatchRequest struct {
-	Selector *docsvc.DocumentMetadataSelector `json:"selector"`
-	Updates  []docsvc.DocumentMetadataUpdate  `json:"updates"`
-	Deletes  []docsvc.DocumentMetadataDelete  `json:"deletes"`
+	Selector *docsvc.MetadataSelector `json:"selector"`
+	Updates  []docsvc.MetadataUpdate  `json:"updates"`
+	Deletes  []docsvc.MetadataDelete  `json:"deletes"`
 }
 
 func (h *DocumentHandler) MetadataBatchUpdate(c *gin.Context) {

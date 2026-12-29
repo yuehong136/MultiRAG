@@ -954,7 +954,7 @@ func TestDispatchSlidesRejectsTaskCredentials(t *testing.T) {
 	if err := db.Create(&entity.Document{ID: docID, KbID: "kb", Location: &fallback, Status: &status, ParserConfig: entity.JSONMap{}}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Put("kb", fallback, []byte("previous")); err != nil {
+	if err := store.Put(t.Context(), "kb", fallback, []byte("previous")); err != nil {
 		t.Fatal(err)
 	}
 

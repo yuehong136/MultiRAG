@@ -87,7 +87,7 @@ func (d *stubEmbeddingDriver) Embed(ctx context.Context, _ *string, texts []stri
 
 type silentChunkStore struct{ *scratch.Objects }
 
-func (*silentChunkStore) Put(string, string, []byte, ...string) error { return nil }
+func (*silentChunkStore) Put(context.Context, string, string, []byte, ...string) error { return nil }
 
 type addChunkTestEngine struct {
 	engine.DocEngine
@@ -262,7 +262,7 @@ func TestAddChunkScratch(t *testing.T) {
 				if i == 1 {
 					f.ReadObject(t, kb, id, buf.Bytes())
 				}
-				img, err := f.Store.Get(kb, id)
+				img, err := f.Store.Get(t.Context(), kb, id)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -272,7 +272,7 @@ func TestAddChunkScratch(t *testing.T) {
 				}
 				verifyStats()
 			}
-			previous, err := f.Store.Get(kb, id)
+			previous, err := f.Store.Get(t.Context(), kb, id)
 			if err != nil {
 				t.Fatal(err)
 			}
