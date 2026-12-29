@@ -120,10 +120,13 @@ def test_list_pagination_sort_and_authorized_owners(rest_chat_contract: RestChat
     for params, ids in (({"keywords": "ordered-2"}, [own[2]["id"]]), ({"id": own[0]["id"], "keywords": "missing"}, [own[0]["id"]]), ({"name": "ordered-1"}, [own[1]["id"]])):
         data = ctx.request("GET", "/chats", credential=credential, params=params).json()["data"]
         assert [item["id"] for item in data["chats"]] == ids and data["total"] == len(ids)
-    for params in ({"page": "invalid", "page_size": 2}, {"page": -1, "page_size": 2}, {"page_size": "invalid"}, {"page_size": "NaN"}):
+    unpaged = ctx.request("GET", "/chats", credential=credential, params={"orderby": "name", "desc": "FaLSe"})
+    assert unpaged.status_code == 200 and unpaged.json()["code"] == 0
+    assert [item["id"] for item in unpaged.json()["data"]["chats"]] == [item["id"] for item in own]
+    for params in ({"page": "invalid", "page_size": 2}, {"page": -1, "page_size": 2}, {"page_size": "invalid"}, {"page_size": "NaN"}, {"page": 0}, {"page_size": 0}):
         response = ctx.request("GET", "/chats", credential=credential, params={**params, "orderby": "name", "desc": "FaLSe"})
-        assert response.status_code == 200 and response.json()["code"] == 0
-        assert [item["id"] for item in response.json()["data"]["chats"]] == [item["id"] for item in own]
+        assert response.status_code == 422, (params, response.text)
+        assert ctx.snapshot() == before
     assert ctx.request("GET", "/chats", credential=credential, params={"desc": "invalid"}).status_code == 422
     assert ctx.request("GET", "/chats", credential=credential, params={"orderby": "unknown"}).json() == {"code": 101, "message": "invalid orderby field: unknown"}
     denied = ctx.request("GET", "/chats", credential=credential, params={"owner_ids": other}).json()
@@ -304,6 +307,9 @@ def test_session_concurrent_crud_and_hundred_delete(rest_chat_contract: RestChat
     bulk_ids = [item["id"] for item in bulk]
     assert len(set(bulk_ids)) == 100
     assert all(ctx.read_session(identifier) is not None for identifier in bulk_ids)
+    first = ctx.request("GET", path, credential=credential)
+    assert first.status_code == 200 and first.json()["code"] == 0, first.text
+    assert len(first.json()["data"]) == 30 and {item["id"] for item in first.json()["data"]} <= set(bulk_ids)
     response = ctx.request("DELETE", path, credential=credential, json={"ids": bulk_ids})
     assert response.status_code == 200 and response.json()["code"] == 0, response.text
     assert response.json()["data"] is True
@@ -341,17 +347,20 @@ def test_session_filters_stable_pages_and_strict_query(rest_chat_contract: RestC
         ({"id": ids[0], "name": "other"}, []),
         ({"id": "missing"}, []),
         ({"user_id": ctx.runtime["owners"][1]}, []),
-        ({"page": 0, "page_size": 0}, ids),
+        ({}, ids),
     ):
         response = ctx.request("GET", path, params=params)
         assert response.status_code == 200 and response.json()["code"] == 0, response.text
         assert {item["id"] for item in response.json()["data"]} == set(expected)
-    for params in ({"page": "-1"}, {"page": "1.5"}, {"page": "1.0"}, {"page": "NaN"}, {"page_size": "1.0"}, {"page_size": "invalid"}):
-        actual = ctx.request("GET", path, params={"page_size": 2, **params})
-        expected_page = ctx.request("GET", path, params={"page": 1, "page_size": 30 if "page_size" in params else 2})
-        assert actual.status_code == 200 and actual.json()["code"] == 0 and actual.json()["data"] == expected_page.json()["data"]
     assert ctx.request("GET", path, params={"orderby": "unknown"}).json() == {"code": 101, "message": "invalid orderby field: unknown"}
     invalid = [
+        {"page": 0, "page_size": 0},
+        {"page": "-1"},
+        {"page": "1.5"},
+        {"page": "1.0"},
+        {"page": "NaN"},
+        {"page_size": "1.0"},
+        {"page_size": "invalid"},
         {"page_size": "-1"},
         {"page_size": "101"},
         {"desc": "unknown"},
