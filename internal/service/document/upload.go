@@ -282,7 +282,7 @@ func (s *DocumentService) UploadWebDocument(ctx context.Context, kb *entity.Know
 	return docToRawMap(doc), common.CodeSuccess, nil
 }
 
-var errDuplicateDocumentName = errors.New("Duplicated document name in the same dataset.")
+var errDuplicateDocumentName = errors.New("duplicated document name in the same dataset")
 
 // InsertDocument locks the dataset during name allocation. Commit the
 // counter, document, folders, file and mapping together. Verify each object

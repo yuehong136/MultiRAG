@@ -27,7 +27,7 @@ def test_unknown_type_hint_cannot_inject_headers() -> None:
 
 
 @pytest.mark.parametrize(
-    "error,status,code,message", [(DocumentFileUnavailable(), 404, 102, "Document not found!"), (DocumentFileStorageError("private-storage-detail"), 500, 500, "Document could not be read.")]
+    "error,status,code,message", [(DocumentFileUnavailable(), 404, 102, "document not found"), (DocumentFileStorageError("private-storage-detail"), 500, 500, "Document could not be read.")]
 )
 def test_registered_route_hides_internal_failures(client: Any, monkeypatch: pytest.MonkeyPatch, error: Exception, status: int, code: int, message: str) -> None:
     import sys

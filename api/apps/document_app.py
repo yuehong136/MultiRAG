@@ -751,7 +751,7 @@ def create_document(request_body: CreateDocumentRequest, db: Session = Depends(g
             return construct_json_result(data=False, message="Can't find this dataset!", code=RetCode.ARGUMENT_ERROR)
 
         if DocumentService.query(db, name=req["name"], kb_id=kb_id):
-            return construct_json_result(data=False, message="Duplicated document name in the same dataset.", code=RetCode.ARGUMENT_ERROR)
+            return construct_json_result(data=False, message="duplicated document name in the same dataset", code=RetCode.ARGUMENT_ERROR)
 
         kb_root_folder = FileService.get_kb_folder(db, kb.tenant_id)
         if not kb_root_folder:
@@ -1626,7 +1626,7 @@ def change_auth(
     try:
         doc = DocumentService.get_by_id(db, req["doc_id"])
         if not doc:
-            return construct_json_result(data=False, message="Document not found!", code=RetCode.ARGUMENT_ERROR)
+            return construct_json_result(data=False, message="document not found", code=RetCode.ARGUMENT_ERROR)
         kb = KnowledgebaseService.get_by_id(db, doc.kb_id)
         if not kb:
             return construct_json_result(data=False, message="Can't find this dataset!", code=RetCode.ARGUMENT_ERROR)
@@ -1659,15 +1659,15 @@ def rename(request_body: RenameRequest, db: Session = Depends(get_db), user=Depe
     try:
         doc = DocumentService.get_by_id(db, req["doc_id"])
         if not doc:
-            return construct_json_result(data=False, message="Document not found!", code=RetCode.ARGUMENT_ERROR)
+            return construct_json_result(data=False, message="document not found", code=RetCode.ARGUMENT_ERROR)
         if pathlib.Path(req["name"].lower()).suffix != pathlib.Path(doc.name.lower()).suffix:
-            return construct_json_result(data=False, message="The extension of file can't be changed", code=RetCode.ARGUMENT_ERROR)
+            return construct_json_result(data=False, message="the extension of file can't be changed", code=RetCode.ARGUMENT_ERROR)
         if len(req["name"].encode("utf-8")) > FILE_NAME_LEN_LIMIT:
             return construct_json_result(data=False, message=f"File name must be {FILE_NAME_LEN_LIMIT} bytes or less.", code=RetCode.ARGUMENT_ERROR)
 
         for d in DocumentService.query(db, name=req["name"], kb_id=doc.kb_id):
             if d.name == req["name"]:
-                return construct_json_result(data=False, message="Duplicated document name in the same dataset.", code=RetCode.ARGUMENT_ERROR)
+                return construct_json_result(data=False, message="duplicated document name in the same dataset", code=RetCode.ARGUMENT_ERROR)
 
         if not DocumentService.update_by_id(db, req["doc_id"], {"name": req["name"]}):
             return construct_json_result(data=False, message="Database error (Document rename)!", code=RetCode.ARGUMENT_ERROR)
@@ -1771,12 +1771,12 @@ def update_metadata_setting(request: UpdateMetadataSettingRequest, db: Session =
 
     doc = DocumentService.get_by_id(db, request.doc_id)
     if not doc:
-        return get_data_error_result(retmsg="Document not found!")
+        return get_data_error_result(retmsg="document not found")
 
     DocumentService.update_parser_config(db, doc.id, {"metadata": request.metadata})
     doc = DocumentService.get_by_id(db, doc.id)
     if not doc:
-        return get_data_error_result(retmsg="Document not found!")
+        return get_data_error_result(retmsg="document not found")
 
     return get_json_result(data=DocumentService.serialize_document(db, doc))
 
@@ -1822,7 +1822,7 @@ def set_meta(request: SetMetaRequest, db: Session = Depends(get_db), user=Depend
     try:
         doc = DocumentService.get_by_id(db, req["doc_id"])
         if not doc:
-            return get_data_error_result(retmsg="Document not found!")
+            return get_data_error_result(retmsg="document not found")
 
         # meta已经是字典对象，不需要再解析
         if not DocMetadataService.update_document_metadata(db, req["doc_id"], req["meta"]):

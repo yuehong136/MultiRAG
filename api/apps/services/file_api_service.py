@@ -63,7 +63,7 @@ def upload_file(db: Session, tenant_id: str, pf_id: str | None, file_contents: l
 
     pf_folder = FileService.get_by_id(db, pf_id)
     if not pf_folder or pf_folder.tenant_id != tenant_id or pf_folder.type != FileType.FOLDER.value:
-        return False, "Can't find this folder!"
+        return False, "can't find this folder"
 
     if is_skill_managed(db, pf_id) or is_python_core(db, pf_id):
         return False, "Use the Skills API to modify managed assets."
@@ -72,7 +72,7 @@ def upload_file(db: Session, tenant_id: str, pf_id: str | None, file_contents: l
     for blob, filename in file_contents:
         max_file_num_per_user = int(os.environ.get("MAX_FILE_NUM_PER_USER", 0))
         if 0 < max_file_num_per_user <= DocumentService.get_doc_count(db, tenant_id):
-            return False, "Exceed the maximum file number of a free user!"
+            return False, "exceed the maximum file number of a free user"
 
         if not filename:
             file_obj_names = [pf_folder.name, filename]
@@ -431,7 +431,7 @@ def move_files(db: Session, uid: str, src_file_ids: list[str], dest_file_id: str
             return False, "new_name can only be used with a single file"
         file = files_dict[src_file_ids[0]]
         if file.type != FileType.FOLDER.value and pathlib.Path(new_name.lower()).suffix != pathlib.Path(file.name.lower()).suffix:
-            return False, "The extension of file can't be changed"
+            return False, "the extension of file can't be changed"
         target_parent_id = dest_folder.id if dest_folder else file.parent_id
         for f in FileService.query(db, name=new_name, parent_id=target_parent_id, tenant_id=file.tenant_id):
             if f.name == new_name:
@@ -549,7 +549,7 @@ def get_file_content(db: Session, uid: str, file_id: str) -> tuple[bool, Any]:
         raise ManagedFileHiddenError
     file = FileService.get_by_id(db, file_id)
     if not file:
-        return False, "Document not found!"
+        return False, "document not found"
     if not check_file_team_permission(db, file, uid):
         return False, "no authorization"
     return True, file

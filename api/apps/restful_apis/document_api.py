@@ -580,7 +580,7 @@ async def list_documents(
         return get_error_data_result(retmsg=f"Invalid filter run status conditions: {', '.join(sorted(invalid_statuses))}")
 
     if document_id and document_ids:
-        return get_error_data_result(retmsg=f"Should not provide both 'id':{document_id} and 'ids':{document_ids}")
+        return get_error_data_result(retmsg=f"should not provide both 'id':{document_id} and 'ids':{document_ids}")
 
     metadata_condition_value, error = _parse_object_query_param(metadata_condition, "metadata_condition")
     if error is not None:

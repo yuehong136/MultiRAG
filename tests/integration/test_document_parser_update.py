@@ -1976,7 +1976,7 @@ def test_document_preview_missing_empty_and_storage_uncertainty(parser_api: dict
             if status == 200:
                 assert response.content == b""
             else:
-                assert response.json() == {"code": 102 if status == 404 else 500, "message": "Document not found!" if status == 404 else "Document could not be read.", "data": None}
+                assert response.json() == {"code": 102 if status == 404 else 500, "message": "document not found" if status == 404 else "Document could not be read.", "data": None}
             results.append({"status": response.status_code, "body": response.content})
         for token in [None, env["tokens"]["other"]]:
             reads.clear()

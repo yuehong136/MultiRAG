@@ -846,7 +846,7 @@ func TestUpdateDatasetDocumentImmutableZeroValues(t *testing.T) {
 			if err != nil || code != common.CodeSuccess {
 				t.Fatal(err, code)
 			}
-		} else if err == nil || code != common.CodeDataError || err.Error() != fmt.Sprintf("Can't change `%s`.", tc.changed) {
+		} else if err == nil || code != common.CodeDataError || err.Error() != fmt.Sprintf("can't change `%s`", tc.changed) {
 			t.Fatal(tc, err, code)
 		}
 		if code, err := service.validateDatasetDocumentUpdate(t.Context(), nil, &doc, &UpdateDatasetDocumentRequest{}, present); code != common.CodeSuccess || err != nil {

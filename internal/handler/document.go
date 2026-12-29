@@ -1142,7 +1142,7 @@ func parseDocumentListOptions(c *gin.Context, datasetID string) (dao.DocumentLis
 		return opts, "Document IDs cannot be blank"
 	}
 	if docID != "" && len(docIDs) > 0 {
-		return opts, fmt.Sprintf("Should not provide both 'id':%s and 'ids'%v", docID, docIDs)
+		return opts, fmt.Sprintf("should not provide both 'id':%s and 'ids'%v", docID, docIDs)
 	}
 	if docID != "" {
 		opts.ExplicitDocID = docID

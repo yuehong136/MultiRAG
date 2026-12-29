@@ -188,7 +188,7 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 		return nil, common.CodeServerError, errors.New("Document lookup failed.")
 	}
 	if ids != nil && !slices.Equal(ids, documents) {
-		return nil, common.CodeDataError, fmt.Errorf("These documents do not belong to dataset %s.", datasetID)
+		return nil, common.CodeDataError, fmt.Errorf("these documents do not belong to dataset %s", datasetID)
 	}
 	if len(documents) == 0 {
 		return &BatchUpdateMetadatasResponse{}, common.CodeSuccess, nil
@@ -245,12 +245,12 @@ func validateBatchUpdateDocumentMetadatasRequest(
 ) (common.ErrorCode, error) {
 	for _, upd := range updates {
 		if strings.TrimSpace(upd.Key) == "" || upd.Value == nil {
-			return common.CodeDataError, errors.New("Each update requires key and value.")
+			return common.CodeDataError, errors.New("each update requires key and value")
 		}
 	}
 	for _, del := range deletes {
 		if strings.TrimSpace(del.Key) == "" {
-			return common.CodeDataError, errors.New("Each delete requires key.")
+			return common.CodeDataError, errors.New("each delete requires key")
 		}
 	}
 	if selector != nil {

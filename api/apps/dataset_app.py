@@ -339,7 +339,7 @@ async def upload_documents(
         try:
             # 检查是否超过单个用户可上传文件的数量限制
             if MAX_FILE_NUM_PER_USER > 0 and DocumentService.get_doc_count(db, dataset.tenant_id) >= MAX_FILE_NUM_PER_USER:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Exceed the maximum file number of a free user!")
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="exceed the maximum file number of a free user")
 
             # 生成文件名，避免重复
             filename = duplicate_name(DocumentService.query, db=db, name=file.filename, kb_id=dataset.id)
@@ -507,11 +507,11 @@ def update_document(dataset_id: str, document_id: str, request: UpdateDocumentRe
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="There is no new name.")
 
             if pathlib.Path(new_name.lower()).suffix != pathlib.Path(document.name.lower()).suffix:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The extension of file cannot be changed")
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="the extension of file can't be changed")
 
             for d in DocumentService.query(db, name=new_name, kb_id=document.kb_id):
                 if d.name == new_name:
-                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Duplicated document name in the same dataset.")
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="duplicated document name in the same dataset")
 
         if "enable" in req:
             enable_value = req["enable"]
@@ -561,7 +561,7 @@ def download_document(dataset_id: str, document_id: str, db: Session = Depends(g
         doc_id, doc_location = File2DocumentService.get_storage_address(db, doc_id=document_id)
         file_stream = settings.STORAGE_IMPL.get(doc_id, doc_location)
         if not file_stream:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This file is empty.")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="this document is empty")
 
         file = BytesIO(file_stream)
         # 使用 quote 对文件名进行编码

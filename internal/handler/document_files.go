@@ -29,7 +29,7 @@ func documentFileHeaders(c *gin.Context) {
 func documentFileError(c *gin.Context, err error) {
 	status, code, message := http.StatusInternalServerError, common.CodeExceptionError, "Document could not be read."
 	if errors.Is(err, docsvc.ErrDocumentFileUnavailable) {
-		status, code, message = http.StatusNotFound, common.CodeDataError, "Document not found!"
+		status, code, message = http.StatusNotFound, common.CodeDataError, "document not found"
 	}
 	if errors.Is(err, docsvc.ErrDocumentDownloadDenied) {
 		status, code, message = http.StatusForbidden, common.CodeForbidden, "No download permission. Please contact your administrator."

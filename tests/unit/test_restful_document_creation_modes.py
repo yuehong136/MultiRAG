@@ -202,7 +202,7 @@ def test_empty_mode_rejects_duplicate_without_creating_file(db, monkeypatch):
     monkeypatch.setattr(DocumentService, "query", classmethod(lambda cls, s, **kwargs: [object()]))
     monkeypatch.setattr(FileService, "get_kb_folder", classmethod(lambda cls, *args: pytest.fail("duplicate must not create a file")))
 
-    with pytest.raises(document_api_service.DocumentCreationError, match="Duplicated document name"):
+    with pytest.raises(document_api_service.DocumentCreationError, match="duplicated document name"):
         document_api_service.create_empty_document(db, "kb1", "member", "blank.txt")
 
 

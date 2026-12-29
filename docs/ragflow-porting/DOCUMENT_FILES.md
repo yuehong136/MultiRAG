@@ -11,7 +11,7 @@
 预览按文档名确定类型，HTML/SVG 等主动内容强制附件响应。文档下载设置 UTF-8 文件名。
 生成附件的 `ext` 是类型提示，未知值使用 octet-stream，不能形成任意响应头。
 成功响应禁止缓存并设置 nosniff；空文件保留真实空字节，缺失对象不能伪装为成功。
-跨租户和缺失文档均返回 HTTP 404、`code=102`、`Document not found!`，在读取对象前拒绝。
+跨租户和缺失文档均返回 HTTP 404、`code=102`、`document not found`，在读取对象前拒绝。
 普通成员能预览但不能下载，下载拒绝为 HTTP 403、`code=109`。
 
 `GET /v1/document/download/{attachment_id}` 按明确兼容承诺保留 deprecated 入口，

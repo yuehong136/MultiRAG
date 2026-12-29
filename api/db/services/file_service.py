@@ -619,7 +619,7 @@ class FileService(CommonService):
                 if not doc:
                     if delete_preconditions is not None:
                         continue
-                    raise Exception("Document not found!")
+                    raise Exception("document not found")
                 tenant_id = DocumentService.get_tenant_id(db, doc_id)
                 if not tenant_id:
                     raise Exception("Tenant not found!")

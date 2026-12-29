@@ -95,10 +95,10 @@ func (s *DocumentService) validateDatasetDocumentUpdate(ctx context.Context, tx 
 		return common.CodeDataError, errors.New("Invalid request payload")
 	}
 	if present["chunk_count"] && req.ChunkCount != nil && *req.ChunkCount != doc.ChunkNum {
-		return common.CodeDataError, errors.New("Can't change `chunk_count`.")
+		return common.CodeDataError, errors.New("can't change `chunk_count`")
 	}
 	if present["token_count"] && req.TokenCount != nil && *req.TokenCount != doc.TokenNum {
-		return common.CodeDataError, errors.New("Can't change `token_count`.")
+		return common.CodeDataError, errors.New("can't change `token_count`")
 	}
 	if present["progress"] && req.Progress != nil && *req.Progress > 1 {
 		value := strconv.FormatFloat(*req.Progress, 'g', -1, 64)
@@ -110,7 +110,7 @@ func (s *DocumentService) validateDatasetDocumentUpdate(ctx context.Context, tx 
 	// Match math.isclose with relative tolerance only. An explicit zero
 	// cannot replace even a very small nonzero progress value.
 	if present["progress"] && req.Progress != nil && math.Abs(*req.Progress-doc.Progress) > 1e-9*math.Max(math.Abs(*req.Progress), math.Abs(doc.Progress)) {
-		return common.CodeDataError, errors.New("Can't change `progress`.")
+		return common.CodeDataError, errors.New("can't change `progress`")
 	}
 
 	if present["enabled"] {
@@ -202,7 +202,7 @@ func (s *DocumentService) validateDocumentName(ctx context.Context, tx *gorm.DB,
 	}
 
 	if strings.ToLower(filepath.Ext(newName)) != strings.ToLower(filepath.Ext(oldName)) {
-		return common.CodeArgumentError, errors.New("The extension of file can't be changed")
+		return common.CodeArgumentError, errors.New("the extension of file can't be changed")
 	}
 
 	docs, err := s.documentDAO.GetByNameAndKBID(ctx, tx, newName, doc.KbID)
@@ -211,7 +211,7 @@ func (s *DocumentService) validateDocumentName(ctx context.Context, tx *gorm.DB,
 	}
 	for _, d := range docs {
 		if d.ID != doc.ID && d.Name != nil && *d.Name == newName {
-			return common.CodeDataError, errors.New("Duplicated document name in the same dataset.")
+			return common.CodeDataError, errDuplicateDocumentName
 		}
 	}
 

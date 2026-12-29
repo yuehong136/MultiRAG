@@ -328,7 +328,7 @@ def test_list_documents_rejects_both_id_and_ids_before_db(client, monkeypatch):
     body = client.get(_PATH, params=[("id", "doc1"), ("ids", "doc2")]).json()
 
     assert body["code"] == int(RetCode.DATA_ERROR)
-    assert body["message"] == "Should not provide both 'id':doc1 and 'ids':['doc2']"
+    assert body["message"] == "should not provide both 'id':doc1 and 'ids':['doc2']"
     assert calls == []
 
 

@@ -559,7 +559,7 @@ func (s *DocumentService) Ingest(ctx context.Context, userID string, req *Ingest
 			return common.CodeServerError, errors.New("Document lookup unavailable")
 		}
 		if len(docs) != len(page) {
-			return common.CodeDataError, errors.New("Document not found!")
+			return common.CodeDataError, errors.New("document not found")
 		}
 		for _, d := range docs {
 			byKB[d.KbID] = append(byKB[d.KbID], d.ID)

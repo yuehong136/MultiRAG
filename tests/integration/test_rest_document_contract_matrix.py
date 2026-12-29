@@ -189,7 +189,7 @@ def test_auth_and_invalid_selections_preserve_sql_objects_index_queue(rest_docum
         assert response.status_code == 200 and response.json() == {"code": code, "message": message}
         assert snapshot(env) == before
     missing = call(env, "GET", "/documents/missing/download", credential=env[credential_kind][0])
-    assert missing.status_code == 404 and missing.json() == {"code": 102, "message": "Document not found!", "data": None}
+    assert missing.status_code == 404 and missing.json() == {"code": 102, "message": "document not found", "data": None}
     assert snapshot(env) == before
     assert not REDIS_CONN.REDIS.exists(env["queue"])
     assert all(not settings.docStoreConn.has_collection(name) for name in env["collections"])
@@ -570,6 +570,10 @@ def test_document_patch_name_config_metadata_and_strict_guards(rest_documents: d
             response = call(env, "PATCH", path, json=patch)
             assert response.status_code == status and response.json()["retcode"] == code, (patch, response.text)
             assert response.json()["code"] == ("DOCUMENT_UPDATE_INVALID" if status == 400 else "DOCUMENT_UPDATE_VALIDATION")
+            field = next(iter(patch))
+            if field in {"chunk_count", "token_count", "progress"}:
+                assert response.json()["detail"] == f"can't change `{field}`"
+                assert response.json()["details"]["outcome"] == "unchanged"
             assert snapshot(env) == before
         for credential in (None, "invalid-token", env["keys"][1]):
             response = call(env, "PATCH", path, credential=credential, json={"name": "denied.txt"})

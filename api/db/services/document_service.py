@@ -319,9 +319,9 @@ class DocumentService(CommonService):
 
         MAX_FILE_NUM_PER_USER = int(os.environ.get("MAX_FILE_NUM_PER_USER", 0))
         if 0 < MAX_FILE_NUM_PER_USER <= DocumentService.get_doc_count(db, tenant_id):
-            raise RuntimeError("Exceed the maximum file number of a free user!")
+            raise RuntimeError("exceed the maximum file number of a free user")
         if len(filename.encode("utf-8")) > FILE_NAME_LEN_LIMIT:
-            raise RuntimeError("Exceed the maximum length of file name!")
+            raise RuntimeError("exceed the maximum length of file name")
         return True
 
     @classmethod

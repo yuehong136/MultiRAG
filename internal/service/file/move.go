@@ -139,7 +139,7 @@ func (s *FileService) MoveFiles(ctx context.Context, uid string, srcFileIDs []st
 			oldExt := utility.GetFileExtension(file.Name)
 			newExt := utility.GetFileExtension(newName)
 			if oldExt != newExt {
-				return false, "The extension of file can't be changed"
+				return false, "the extension of file can't be changed"
 			}
 		}
 

@@ -80,7 +80,7 @@ func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string,
 					return nil, fmt.Errorf("failed to get document count: %w", err)
 				}
 				if docCount >= maxNum {
-					return nil, fmt.Errorf("Exceed the maximum file number of a free user!")
+					return nil, fmt.Errorf("exceed the maximum file number of a free user")
 				}
 			}
 		}

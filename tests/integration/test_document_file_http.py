@@ -120,7 +120,7 @@ def test_document_bytes_headers_and_resource_separation(document_files: dict[str
 
     env["reads"].clear()
     # No fallback from a dataset ID into the user's generated-file namespace.
-    assert request_file(env, f"/api/v1/documents/{env['attachment']}/download").json() == {"code": 102, "message": "Document not found!", "data": None}
+    assert request_file(env, f"/api/v1/documents/{env['attachment']}/download").json() == {"code": 102, "message": "document not found", "data": None}
     assert not env["reads"]
     # A knowledgebase document is absent from the generated-file namespace.
     assert request_file(env, f"/api/v1/documents/runtime/{env['docs']['own']}/download").status_code == 404
@@ -166,7 +166,7 @@ def test_document_authorization_and_retired_preview(document_files: dict[str, An
         foreign = request_file(env, f"/api/v1/documents/{env['docs']['foreign']}/{action}")
         missing = request_file(env, f"/api/v1/documents/{uuid4().hex}/{action}")
         assert foreign.status_code == missing.status_code == 404
-        assert foreign.json() == missing.json() == {"code": 102, "message": "Document not found!", "data": None}
+        assert foreign.json() == missing.json() == {"code": 102, "message": "document not found", "data": None}
         assert request_file(env, f"/api/v1/documents/{env['docs']['own']}/{action}", token=None).status_code == 401
     assert not env["reads"] and snapshot(env) == before
     assert request_file(env, f"/v1/document/get/{env['docs']['own']}").status_code == 404

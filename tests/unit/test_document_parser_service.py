@@ -251,3 +251,37 @@ def test_template_selection_keeps_history_unless_parser_changes(monkeypatch: pyt
     assert not prepare(doc, {"parser_config": {field: ["old"]}}).reset
     assert not prepare(doc, {"chunk_method": "naive", "parser_config": {field: ["new"]}}).reset
     assert prepare(doc, {"chunk_method": "book", "parser_config": {field: ["new"]}}).reset
+
+
+@pytest.mark.parametrize(
+    ("chunk_num", "token_num", "progress", "changed"),
+    [(10, 100, 0.5, "chunk_count"), (0, 100, 0.0, "token_count"), (0, 0, 0.5, "progress"), (0, 0, 1e-10, "progress"), (0, 0, 0.0, None)],
+)
+def test_immutable_document_zeros_must_match(chunk_num: int, token_num: int, progress: float, changed: str | None) -> None:
+    doc = document()
+    doc.chunk_num, doc.token_num, doc.progress = chunk_num, token_num, progress
+    patch = {"chunk_count": 0, "token_count": 0, "progress": 0.0}
+    if changed:
+        with pytest.raises(DocumentUpdateError) as exc:
+            prepare(doc, patch)
+        assert str(exc.value) == f"can't change `{changed}`"
+        assert (exc.value.status, exc.value.numeric_code, exc.value.outcome) == (400, 102, "unchanged")
+    else:
+        assert prepare(doc, patch).values == {}
+    assert prepare(doc, {}).values == {}
+    assert prepare(doc, {"chunk_count": chunk_num, "token_count": token_num, "progress": progress}).values == {}
+    assert (doc.chunk_num, doc.token_num, doc.progress) == (chunk_num, token_num, progress)
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [("other.docx", "the extension of file can't be changed"), ("文" * 85 + ".pdf", "exceed the maximum length of file name"), ("other.pdf", "duplicated document name in the same dataset")],
+)
+def test_document_rename_rejection_has_specific_reason(name: str, reason: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = ReadOnlySession()
+    monkeypatch.setattr(db, "scalar", lambda statement: "other")
+    doc = document()
+    with pytest.raises(DocumentUpdateError) as exc:
+        prepare(doc, {"name": name}, db)
+    assert str(exc.value) == reason
+    assert doc.name == "display.pdf"
