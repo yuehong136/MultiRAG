@@ -102,11 +102,35 @@ func TestAgentGeneratedAttachmentHTTP(t *testing.T) {
 			t.Fatalf("%+v: status %d, reads %d", tc, w.Code, store.calls-before)
 		}
 		if tc.actor == "alice" && tc.id == id {
-			if w.Body.String() != "report" || w.Header().Get("Content-Type") != "application/octet-stream" || !strings.Contains(w.Header().Get("Content-Disposition"), id) {
+			if w.Body.String() != "report" || w.Header().Get("Content-Type") != "application/octet-stream" || w.Header().Get("Content-Disposition") != "attachment; filename*=UTF-8''file" {
 				t.Fatal("wrong attachment")
 			}
 		} else if strings.Contains(w.Body.String(), "report") || strings.Contains(w.Body.String(), "upload") {
 			t.Fatal("data disclosed")
+		}
+	}
+}
+
+func TestAgentGeneratedAttachmentNames(t *testing.T) {
+	id := strings.Repeat("c", 32)
+	factory := storage.GetStorageFactory()
+	previous := factory.GetStorage()
+	factory.SetStorage(&downloadStore{objects: map[string][]byte{"alice/" + id: []byte("report")}})
+	t.Cleanup(func() { factory.SetStorage(previous) })
+	for _, tc := range []struct{ query, mime, name string }{
+		{"", "application/octet-stream", "file"},
+		{"ext=pdf", "application/pdf", "file"},
+		{"ext=pdf&filename=%20", "application/pdf", "file"},
+		{"ext=pdf&filename=" + url.QueryEscape("../文 档.pdf"), "application/pdf", "%E6%96%87%20%E6%A1%A3.pdf"},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("GET", "/download?"+tc.query, nil)
+		c.Set("user", &entity.User{ID: "alice"})
+		c.Params = gin.Params{{Key: "attachment_id", Value: id}}
+		NewAgentHandler(nil).DownloadAttachment(c)
+		if w.Code != http.StatusOK || w.Body.String() != "report" || w.Header().Get("Content-Type") != tc.mime || w.Header().Get("Content-Disposition") != "attachment; filename*=UTF-8''"+tc.name {
+			t.Errorf("%q: status %d, headers %v", tc.query, w.Code, w.Header())
 		}
 	}
 }

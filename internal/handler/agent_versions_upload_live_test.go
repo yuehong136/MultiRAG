@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -97,8 +98,11 @@ func TestAgentVersionsUploadScratchPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	parsed, err := url.Parse(cfg.AdminDSN)
-	if err != nil || parsed.Host != "127.0.0.1:5432" || cfg.PGEndpoint != parsed.Host {
+	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") || parsed.Hostname() != "127.0.0.1" || cfg.PGEndpoint != parsed.Host || parsed.Path != "/postgres" || (parsed.RawQuery != "" && parsed.RawQuery != "sslmode=disable") {
 		t.Fatal("explicit TCP endpoint required")
+	}
+	if port, err := strconv.Atoi(parsed.Port()); err != nil || port < 1 || port > 65535 {
+		t.Fatal("explicit local PostgreSQL TCP port required")
 	}
 	admin, err := sql.Open("pgx", cfg.AdminDSN)
 	if err != nil {
@@ -174,8 +178,13 @@ func TestAgentVersionsUploadScratchPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	stamp := int64(1777777777000)
-	for _, v := range []entity.UserCanvasVersion{{ID: "v1", UserCanvasID: "shared", Release: false, DSL: entity.JSONMap{"secret": "draft"}, BaseModel: entity.BaseModel{UpdateTime: &stamp}}, {ID: "v2", UserCanvasID: "shared", Release: true, DSL: entity.JSONMap{"value": "published"}, BaseModel: entity.BaseModel{UpdateTime: &stamp}}, {ID: "foreign-version", UserCanvasID: "private", Release: true, DSL: entity.JSONMap{"secret": "private"}}} {
+	// The older draft was edited after the release. Only creation order defines the timeline.
+	earlier, later := int64(1777777777000), int64(1777777778000)
+	for _, v := range []entity.UserCanvasVersion{
+		{ID: "v3", UserCanvasID: "shared", Release: false, DSL: entity.JSONMap{"secret": "draft"}, BaseModel: entity.BaseModel{CreateTime: &earlier, UpdateTime: &later}},
+		{ID: "v2", UserCanvasID: "shared", Release: true, DSL: entity.JSONMap{"value": "published"}, BaseModel: entity.BaseModel{CreateTime: &later, UpdateTime: &earlier}},
+		{ID: "foreign-version", UserCanvasID: "private", Release: true, DSL: entity.JSONMap{"secret": "private"}},
+	} {
 		if err = db.Create(&v).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -234,12 +243,14 @@ func TestAgentVersionsUploadScratchPostgres(t *testing.T) {
 	engine.GET("/api/v1/agents/:agent_id/versions", h.ListAgentVersions)
 	engine.GET("/api/v1/agents/:agent_id/versions/:version_id", h.GetAgentVersion)
 	engine.POST("/api/v1/agents/:agent_id/upload", h.UploadAgentFile)
-	address := "127.0.0.1:18876"
+	address := "127.0.0.1:0"
 	journal.Event("reserve-http-listener", map[string]any{"address": address})
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
-		t.Fatal("reserve exact listener", err)
+		t.Fatal("reserve loopback listener", err)
 	}
+	address = listener.Addr().String()
+	journal.Event("bound-http-listener", map[string]any{"address": address})
 	httpServer := &httptest.Server{Listener: listener, Config: &http.Server{Handler: engine}}
 	httpServer.Start()
 	t.Cleanup(func() {
