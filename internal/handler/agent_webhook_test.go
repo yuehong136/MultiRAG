@@ -163,6 +163,18 @@ func TestWebhook_RejectsUnknownCanvas(t *testing.T) {
 	}
 }
 
+func TestWebhookRejectsAgentWithIngestionGraph(t *testing.T) {
+	cv := makeWebhookCanvas("c1", "u-1", "Webhook", nil)
+	cv.CanvasCategory = "agent_canvas"
+	cv.DSL["components"].(map[string]any)["file"] = map[string]any{"name": "File"}
+	h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
+	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{}`, "application/json")
+	h.Webhook(c)
+	if code, msg := errBody(t, w.Body.Bytes()); code != int(common.CodeDataError) || msg != "Dataflow can not be triggered by webhook." {
+		t.Fatal(code, msg)
+	}
+}
+
 func TestWebhook_RejectsDataFlowCanvas(t *testing.T) {
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", nil)
 	cv.CanvasCategory = "DataFlow"

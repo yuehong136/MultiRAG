@@ -37,7 +37,12 @@ func decodeExecutableCanvas(raw json.RawMessage) (*canvas.Canvas, error) {
 	if len(components) == 0 || len(components) > 256 {
 		return nil, fmt.Errorf("Agent DSL must contain 1 to 256 components.")
 	}
-	return decodeCanvasFromDSL(dsl.NormalizeForRun(object))
+	normalized := dsl.NormalizeForRun(object)
+	// A saved version or a resumed session can differ from the current draft.
+	if hasIngestionComponents(normalized) {
+		return nil, fmt.Errorf("Document processing requires an ingestion pipeline.")
+	}
+	return decodeCanvasFromDSL(normalized)
 }
 
 func decodeCanvasFromDSL(object map[string]any) (*canvas.Canvas, error) {

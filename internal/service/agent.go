@@ -714,6 +714,32 @@ func (s *AgentService) LoadCanvasByID(ctx context.Context, userID, canvasID stri
 	return &row.UserCanvas, nil
 }
 
+// IsIngestionCanvas checks the graph as well as the caller-editable category.
+// A pipeline must be dispatched by the document worker with an upload scope.
+func IsIngestionCanvas(cv *entity.UserCanvas) bool {
+	return cv != nil && (isIngestionCategory(cv.CanvasCategory) || hasIngestionComponents(dsl.NormalizeForRun(cv.DSL)))
+}
+
+func isIngestionCategory(category string) bool {
+	return strings.EqualFold(category, "dataflow_canvas") || strings.EqualFold(category, "DataFlow")
+}
+
+func hasIngestionComponents(normalized map[string]any) bool {
+	components, _ := normalized["components"].(map[string]any)
+	for _, raw := range components {
+		node, _ := raw.(map[string]any)
+		obj, _ := node["obj"].(map[string]any)
+		name, _ := obj["component_name"].(string)
+		if name == "" {
+			name, _ = node["name"].(string)
+		}
+		if _, category, _, ok := runtime.DefaultRegistry.Lookup(name); ok && category == runtime.CategoryIngestion {
+			return true
+		}
+	}
+	return false
+}
+
 // RunAgentWithWebhook preserves the triggering user's authority and the exact
 // DSL whose webhook method, authentication and schema were just checked.
 func (s *AgentService) RunAgentWithWebhook(ctx context.Context, userID string, cv *entity.UserCanvas, payload map[string]any) (<-chan canvas.RunEvent, error) {

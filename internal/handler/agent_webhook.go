@@ -37,6 +37,7 @@ import (
 	"multirag/internal/common"
 	rediscli "multirag/internal/engine/redis"
 	"multirag/internal/entity"
+	"multirag/internal/service"
 )
 
 // canvasLoader is the subset of service.AgentService the webhook handler
@@ -82,7 +83,7 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Only the owner of the agent is authorized for this operation.")
 		return
 	}
-	if strings.EqualFold(cv.CanvasCategory, "DataFlow") || strings.EqualFold(cv.CanvasCategory, "dataflow_canvas") {
+	if service.IsIngestionCanvas(cv) {
 		common.ResponseWithCodeData(c, common.CodeDataError, nil, "Dataflow can not be triggered by webhook.")
 		return
 	}
