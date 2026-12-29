@@ -20,7 +20,6 @@ from api.db.db_models import Document, File, File2Document, Knowledgebase, Task,
 from api.db.services import document_ingest_service as ingest
 from api.db.services.document_image_lock import task_image_reservation_key
 from api.db.services.document_ingest_recovery import recovery_key
-from api.db.services.document_source_recovery import source_recovery_key
 from api.db.services.document_status_service import insert_source_chunks
 from api.db.services.document_task_service import SupersededDocumentTask, increment_task_document
 from common import settings
@@ -45,7 +44,7 @@ def stop_api(parse_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Iter
             if identifier in task_ids:
                 return
             task_ids.add(identifier)
-            new_keys = {identifier + "-cancel", task_image_reservation_key(identifier), source_recovery_key(document_id, identifier)}
+            new_keys = {identifier + "-cancel", task_image_reservation_key(identifier)}
             env["journal"].event("reserve-stop-task", task_id=identifier, document_id=document_id, redis_keys=sorted(new_keys))
             keys.update(new_keys)
 

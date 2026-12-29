@@ -18,9 +18,8 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from api.db import db_models
-from api.db.db_models import Document, Knowledgebase, SourceRecoveryRecord, Task
+from api.db.db_models import Document, Knowledgebase, Task
 from api.db.services.document_image_lock import task_image_reservation_key
-from api.db.services.document_source_recovery import source_recovery_key
 from common.config_utils import CONFIGS
 from core.svr import task_executor
 from core.utils.milvus_conn import MilvusConnection
@@ -37,7 +36,7 @@ def worker_index(bootstrapped_engine: Engine, service_manager: ServiceManager, m
     tenant, dataset, document, task, chunk = (uuid4().hex for _ in range(5))
     collection = "worker_t_" + uuid4().hex
     alias = "worker_t_" + uuid4().hex
-    keys = [f"{task}-cancel", source_recovery_key(document, task), task_image_reservation_key(task)]
+    keys = [f"{task}-cancel", task_image_reservation_key(task)]
     journal.event(
         "reserve-worker-resources",
         database=bootstrapped_engine.url.database,
@@ -114,7 +113,6 @@ def worker_index(bootstrapped_engine: Engine, service_manager: ServiceManager, m
             reader.drop_collection(collection)
         cache.delete(*keys)
         with Session(bootstrapped_engine) as db:
-            db.execute(delete(SourceRecoveryRecord).where(SourceRecoveryRecord.document_id == document))
             db.execute(delete(Task).where(Task.id == task))
             db.execute(delete(Document).where(Document.id == document))
             db.execute(delete(Knowledgebase).where(Knowledgebase.id == dataset))

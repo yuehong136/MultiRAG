@@ -256,3 +256,61 @@ def test_native_vastbase_history_restores_raw_columns_without_public_transform(m
     history.restore_document_history(store, "index", "kb", "doc", saved)
     assert history.document_history(store, "index", "kb", "doc") == [original]
     assert len(releases) == 6
+
+
+def test_history_can_be_narrowed_to_exact_chunk_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch writer reads its own rows; each store must filter natively, with quoting."""
+    seen: dict[str, Any] = {}
+
+    def search(**kwargs: Any) -> dict[str, Any]:
+        seen["search"] = kwargs["body"]["query"]["bool"]["filter"]
+        return {"timed_out": False, "_shards": {"failed": 0, "successful": 1, "total": 1}, "hits": {"total": {"value": 0, "relation": "eq"}, "hits": []}}
+
+    class Table:
+        def output(self, columns: list[str]) -> "Table":
+            return self
+
+        def filter(self, condition: str) -> "Table":
+            seen["infinity"] = condition
+            return self
+
+        def to_df(self) -> tuple[Any, None]:
+            return SimpleNamespace(to_dict=lambda orient: []), None
+
+    class Cursor:
+        description: list[Any] = []
+
+        def __enter__(self) -> "Cursor":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def execute(self, statement: Any, parameters: Any) -> None:
+            seen["vastbase"] = parameters
+
+        def fetchall(self) -> list[Any]:
+            return []
+
+    database = SimpleNamespace(get_table=lambda name: Table())
+    stores = [
+        SimpleNamespace(db_type=lambda: "elasticsearch", es=SimpleNamespace(search=search)),
+        SimpleNamespace(db_type=lambda: "infinity", dbName="db", connPool=SimpleNamespace(get_conn=lambda: SimpleNamespace(get_database=lambda name: database), release_conn=lambda conn: None)),
+        SimpleNamespace(
+            db_type=lambda: "vastbase",
+            schema="owned",
+            _get_connection=lambda: SimpleNamespace(cursor=Cursor, rollback=lambda: None),
+            _release_connection=lambda conn: None,
+            _register_vector_extension=lambda conn: None,
+            _table_exists=lambda *args: True,
+        ),
+    ]
+    monkeypatch.setattr(history, "document_index_exists", lambda *args: True)
+    for store in stores:
+        assert history.document_history(store, "index", "kb", "doc", ids=["a", "b'c"]) == []
+        assert history.document_history(store, "index", "kb", "doc", ids=[]) == []
+    assert seen == {
+        "search": [{"term": {"doc_id": "doc"}}, {"term": {"kb_id": "kb"}}, {"ids": {"values": ["a", "b'c"]}}],
+        "infinity": "doc_id = 'doc' AND id IN ('a', 'b''c')",
+        "vastbase": ("doc", "kb", ["a", "b'c"]),
+    }

@@ -48,6 +48,21 @@ def release_task_images(task_id: str, keys: Collection[tuple[str, str]] | None =
         raise RuntimeError("Task image reference registration could not be confirmed.")
 
 
+def _reservation_keys(members: Collection[Any]) -> set[tuple[str, str]]:
+    keys = set()
+    for member in members:
+        key = json.loads(member)
+        if not isinstance(key, list) or len(key) != 2 or any(not isinstance(part, str) or not part for part in key):
+            raise RuntimeError("Task image reservation is unavailable.")
+        keys.add((key[0], key[1]))
+    return keys
+
+
+def reserved_task_images(task_id: str) -> set[tuple[str, str]]:
+    """Images this task has stored without a confirmed chunk reference."""
+    return _reservation_keys(REDIS_CONN.REDIS.smembers(task_image_reservation_key(task_id)))
+
+
 def pending_task_image_references(db: Session, document_id: str, candidates: set[str]) -> set[str]:
     """Only trusted reservations bound to another current SQL Task protect bytes."""
     from sqlalchemy import select
@@ -63,30 +78,24 @@ def pending_task_image_references(db: Session, document_id: str, candidates: set
             continue
         if run in {"0", "2"} or not 0 <= (progress or 0) < 1 or TASK_CANCEL_MARKER in (message or ""):
             continue
-        for member in members:
-            key = json.loads(member)
-            if not isinstance(key, list) or len(key) != 2 or any(not isinstance(part, str) or not part for part in key):
-                raise RuntimeError("Task image reservation is unavailable.")
-            identifier = f"{key[0]}-{key[1]}"
+        for bucket, key in _reservation_keys(members):
+            identifier = f"{bucket}-{key}"
             if identifier in candidates:
                 protected.add(identifier)
     return protected
 
 
-def retire_task_image_reservations(db: Session, task_ids: Collection[str], *, document_id: str | None = None) -> None:
+def retire_task_image_reservations(db: Session, task_ids: Collection[str]) -> None:
     """SQL retirement is authoritative; never retire a still-current producer."""
     from sqlalchemy import select
 
     from api.db.db_models import Document, Task
-    from api.db.services.document_source_recovery import retire_source_recovery
     from core.utils.task_runtime import TASK_CANCEL_MARKER
 
     for task_id in task_ids:
         row = db.execute(select(Task.progress, Task.progress_msg, Document.run).join(Document, Document.id == Task.doc_id).where(Task.id == task_id)).first()
         if row is None or row.run in {"0", "2"} or not 0 <= (row.progress or 0) < 1 or TASK_CANCEL_MARKER in (row.progress_msg or ""):
             release_task_images(task_id)
-        if row is None and document_id is not None:
-            retire_source_recovery(document_id, task_id, db.get_bind())
 
 
 def image_reference_key(identifier: Any) -> tuple[str, str] | None:

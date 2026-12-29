@@ -15,10 +15,26 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
-def upgrade() -> None:
-    from api.db.db_models import SourceRecoveryRecord
+def _table() -> sa.Table:
+    """The model was removed with the feature, so this revision keeps its own copy."""
+    return sa.Table(
+        "t_document_source_recovery",
+        sa.MetaData(),
+        sa.Column("id", sa.String(32), primary_key=True, nullable=False),
+        sa.Column("document_id", sa.String(32), nullable=False),
+        sa.Column("task_id", sa.String(32), nullable=False),
+        sa.Column("wire", sa.Text, nullable=False),
+        sa.Column("create_date", sa.DateTime, nullable=True, index=True),
+        sa.Column("update_date", sa.DateTime, nullable=True, index=True),
+        sa.Column("create_time", sa.BigInteger, nullable=True, index=True),
+        sa.Column("update_time", sa.BigInteger, nullable=True, index=True),
+        sa.UniqueConstraint("document_id", "task_id", name="uq_document_source_recovery_task"),
+        schema="usr_ai",
+    )
 
-    table = SourceRecoveryRecord.__table__
+
+def upgrade() -> None:
+    table = _table()
     bind = op.get_bind()
     inspector = sa.inspect(bind)
     if inspector.has_table(table.name, schema=table.schema):

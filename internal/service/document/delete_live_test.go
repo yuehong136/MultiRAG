@@ -151,7 +151,7 @@ func documentDeleteLiveFixture(t *testing.T) *deleteLiveFixture {
 	f.index = &docindex.Index{SourceIDs: documentGraphSources, Datasets: map[string]bool{f.kb: true, f.otherKB: true}, Rows: map[string]map[string]any{}, Metadata: map[string]string{f.a: f.kb, f.b: f.kb}, ExpectedBase: map[string]string{f.kb: "multirag_" + f.owner, f.otherKB: "multirag_" + f.owner}}
 	f.objects = &deleteLiveObjects{bytes: map[string]string{deleteObjectID(f.kb, "a.txt"): "source a", deleteObjectID(f.kb, "b.txt"): "source b", deleteObjectID(f.kb, "a-thumb"): "thumbnail a", deleteObjectID(f.kb, "a-image"): "image a", deleteObjectID(f.kb, "b-image"): "image b"}}
 	f.service = NewDocumentDeleteService(db, client, f.index, f.objects, server.EngineElasticsearch)
-	keys := []string{f.queue, f.taskA + "-cancel", f.taskB + "-cancel", coresvc.TaskRuntimePrefix + f.taskA, coresvc.TaskRuntimePrefix + f.taskB, "document-task-images:" + f.taskA, "document-task-images:" + f.taskB, "graphrag:writer:" + f.owner + ":" + f.kb, "document-source-recovery:" + f.a + ":" + f.taskA, "document-source-recovery:" + f.b + ":" + f.taskB}
+	keys := []string{f.queue, f.taskA + "-cancel", f.taskB + "-cancel", coresvc.TaskRuntimePrefix + f.taskA, coresvc.TaskRuntimePrefix + f.taskB, "document-task-images:" + f.taskA, "document-task-images:" + f.taskB, "graphrag:writer:" + f.owner + ":" + f.kb}
 	journal.Event("reserve-resources", map[string]any{"sql_ids": []string{f.owner, f.kb, f.otherKB, f.a, f.b, f.foreign, f.taskA, f.taskB, f.fileA, f.fileB, prefix + "la", prefix + "lb"}, "redis_keys": keys, "controlled_object_keys": []string{f.kb + "/a.txt", f.kb + "/b.txt", f.kb + "/a-thumb", f.kb + "/a-image", f.kb + "/b-image"}, "controlled_index_datasets": []string{f.kb, f.otherKB}})
 	t.Cleanup(func() {
 		ctx := context.Background()
@@ -419,8 +419,8 @@ func TestDocumentDeleteLivePreservesSharedFileImageAndPendingWriter(t *testing.T
 	f.journal.Event("shared-readback", map[string]any{"file_rows": files, "sibling_document": docs, "shared_links": links, "image_preserved": true, "pending_writer_bytes_preserved": true})
 }
 
-func TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel(t *testing.T) {
-	for _, boundary := range []string{"file", "null-file", "empty-file", "multiple-files", "invalid-source", "mirror"} {
+func TestDocumentDeleteLiveMissingFileBlocksBeforeCancel(t *testing.T) {
+	for _, boundary := range []string{"file", "null-file", "empty-file", "multiple-files", "invalid-source"} {
 		t.Run(boundary, func(t *testing.T) {
 			f := documentDeleteLiveFixture(t)
 			if boundary == "file" {
@@ -439,15 +439,9 @@ func TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel(t *tes
 				if err := f.db.Model(&entity.Document{}).Where("id=?", f.a).Update("location", "../foreign-object").Error; err != nil {
 					t.Fatal(err)
 				}
-			} else if boundary == "multiple-files" {
+			} else {
 				f.journal.Event("reserve-sql-link", map[string]any{"id": f.prefix + "ambiguous", "document_id": f.a, "file_id": f.fileB})
 				if err := f.db.Create(&entity.File2Document{ID: f.prefix + "ambiguous", FileID: &f.fileB, DocumentID: &f.a}).Error; err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				key := "document-source-recovery:" + f.a + ":" + f.taskA
-				f.journal.Event("reserve-recovery-mirror", map[string]any{"key": key})
-				if err := f.redis.Set(context.Background(), key, "unknown recovery wire", 0).Err(); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -460,12 +454,6 @@ func TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel(t *tes
 			}
 			if count, err := f.redis.Exists(context.Background(), f.taskA+"-cancel", f.taskB+"-cancel").Result(); err != nil || count != 0 {
 				t.Fatal("unresolved source wrote cancel token")
-			}
-			if boundary == "mirror" {
-				value, err := f.redis.Get(context.Background(), "document-source-recovery:"+f.a+":"+f.taskA).Result()
-				if err != nil || value != "unknown recovery wire" {
-					t.Fatal("unknown wire was changed")
-				}
 			}
 		})
 	}
@@ -662,71 +650,6 @@ func (f *deleteLiveFixture) assertSurvivorCounters(survivor string) {
 		f.t.Fatal("same-dataset survivor or counters changed", docs, chunks, tokens, survivors)
 	}
 	f.journal.Event("same-dataset-count-readback", map[string]any{"doc_num": docs, "chunk_num": chunks, "token_num": tokens, "survivor_rows": survivors})
-}
-
-func (f *deleteLiveFixture) seedSourceRecovery(phase string) {
-	f.t.Helper()
-	var present bool
-	if err := f.db.Raw("SELECT to_regclass('t_document_source_recovery') IS NOT NULL").Scan(&present).Error; err != nil {
-		f.t.Fatal(err)
-	}
-	f.journal.Event("reserve-source-recovery", map[string]any{"table": "t_document_source_recovery", "id": f.prefix + "recovery", "document_id": f.a, "task_id": f.taskA, "create_table": !present})
-	if !present {
-		if err := f.db.Exec("CREATE TABLE t_document_source_recovery (id varchar(32) PRIMARY KEY,document_id varchar(32) NOT NULL,task_id varchar(32) NOT NULL,wire text NOT NULL)").Error; err != nil {
-			f.t.Fatal(err)
-		}
-	}
-	f.t.Cleanup(func() {
-		if err := f.db.Exec("DELETE FROM t_document_source_recovery WHERE id=?", f.prefix+"recovery").Error; err != nil {
-			f.t.Error(err)
-		}
-		var count int
-		if err := f.read.QueryRow("SELECT count(*) FROM t_document_source_recovery WHERE id=$1", f.prefix+"recovery").Scan(&count); err != nil || count != 0 {
-			f.t.Error("source recovery cleanup readback", count)
-		}
-		if !present {
-			if err := f.db.Exec("DROP TABLE t_document_source_recovery").Error; err != nil {
-				f.t.Error(err)
-			}
-		}
-		f.journal.Event("recovery-cleanup-readback", map[string]any{"rows": count, "created_table_removed": !present})
-	})
-	wire, _ := json.Marshal(map[string]any{"payload": map[string]any{"version": 1, "document_id": f.a, "task_id": f.taskA, "nonce": f.prefix + "recovery", "phase": phase}, "types": []any{}})
-	if err := f.db.Exec("INSERT INTO t_document_source_recovery (id,document_id,task_id,wire) VALUES (?,?,?,?)", f.prefix+"recovery", f.a, f.taskA, string(wire)).Error; err != nil {
-		f.t.Fatal(err)
-	}
-}
-
-func TestDocumentDeleteLivePendingSQLRecoveryBlocksAndReadyRetires(t *testing.T) {
-	for _, phase := range []string{"unknown", "ready"} {
-		t.Run(phase, func(t *testing.T) {
-			f := documentDeleteLiveFixture(t)
-			f.seedSourceRecovery(phase)
-			before := f.state()
-			count, err := f.service.DeleteDocuments(context.Background(), f.kb, f.owner, []string{f.a, f.b}, false)
-			if phase == "unknown" {
-				if count != 0 || !errors.Is(err, ErrDocumentDeleteRetryable) || f.state() != before || f.objects.calls != 0 {
-					t.Fatal("pending SQL recovery did not block", count, err)
-				}
-				if count, err := f.redis.Exists(context.Background(), f.taskA+"-cancel").Result(); err != nil || count != 0 {
-					t.Fatal("pending SQL recovery wrote cancel")
-				}
-				var records int
-				if err := f.read.QueryRow("SELECT count(*) FROM t_document_source_recovery WHERE id=$1", f.prefix+"recovery").Scan(&records); err != nil || records != 1 {
-					t.Fatal("pending SQL recovery was removed")
-				}
-			} else {
-				if count != 2 || err != nil {
-					t.Fatal(count, err)
-				}
-				f.assertDeleted()
-				var records int
-				if err := f.read.QueryRow("SELECT count(*) FROM t_document_source_recovery WHERE id=$1", f.prefix+"recovery").Scan(&records); err != nil || records != 0 {
-					t.Fatal("ready SQL recovery was not retired")
-				}
-			}
-		})
-	}
 }
 
 func TestDocumentDeleteLiveCanceledHTTPDrainsNativeBeforeUnlock(t *testing.T) {

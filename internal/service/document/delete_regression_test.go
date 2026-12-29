@@ -53,12 +53,11 @@ func TestDocumentDeleteRegressionScratch(t *testing.T) {
 		{"store-failure", TestDocumentDeleteLiveUnknownObjectAndIndexFailuresRemainRetryable},
 		{"sql-rollback", TestDocumentDeleteLiveFinalSQLFailureRollsBackAllCounters},
 		{"shared-objects", TestDocumentDeleteLivePreservesSharedFileImageAndPendingWriter},
-		{"missing-registration", TestDocumentDeleteLiveMissingFileAndRecoveryMirrorsBlockBeforeCancel},
+		{"missing-registration", TestDocumentDeleteLiveMissingFileBlocksBeforeCancel},
 		{"graph-lost-ack", TestDocumentDeleteLiveGraphLostAckInvalidatesBeforeRetry},
 		{"all-pages", TestDocumentDeleteLiveAllSelectionReadsEveryPage},
 		{"late-attach", TestDocumentDeleteLiveAttachWaitsForFileRetirement},
 		{"earlier-attach", TestDocumentDeleteLiveEarlierAttachProtectsFileAndSource},
-		{"source-recovery", TestDocumentDeleteLivePendingSQLRecoveryBlocksAndReadyRetires},
 		{"native-drain", TestDocumentDeleteLiveCanceledHTTPDrainsNativeBeforeUnlock},
 		{"shared-graph", TestDocumentDeleteLiveSharedGraphAndZeroCounterRows},
 	} {

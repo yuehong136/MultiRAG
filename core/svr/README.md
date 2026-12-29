@@ -39,3 +39,22 @@ primary and cleanup errors are logged. Caller-owned SQL sessions and the
 Langfuse SDK's shared resource manager retain their existing ownership.
 Parser-specific model construction inside parser threads remains the parser's
 responsibility.
+
+## Chunk writes and failed runs
+
+`insert_source_chunks` writes one batch, then saves its chunk IDs and counts
+under the document, task and image locks. Every supported store replaces rows
+by chunk ID, so a failed store write is tried up to three times, 100 ms and
+200 ms apart. SQL failures are not retried because their outcome is unknown.
+
+If a batch still fails, `discard_task_chunks` removes the chunks written by the
+run, corrects the counts and token ledger, and only then is the task marked as
+failed. It does nothing when the task was canceled or replaced, because
+identical content produces identical chunk IDs. Chunks, parents and images
+that another task or document uses are kept. The error message names the step
+that failed and says whether the cleanup worked.
+
+There is no per-batch snapshot. An edit made to one of these chunks while its
+document is being parsed is lost if that run fails, and so is a chunk from an
+earlier parse that the run had already overwritten. A worker that is killed
+leaves its chunks in place until the task is delivered again.

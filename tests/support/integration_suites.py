@@ -160,7 +160,7 @@ ISOLATED_STORAGE_TESTS = frozenset(
         "test_worker_document_features.py",
         "test_document_parse_retirement.py",
         "test_document_parser_update.py",
-        "test_document_source_recovery.py",
+        "test_source_chunk_writes.py",
         "test_document_status.py",
         "test_dropbox_deleted_sync.py",
         "test_file_batch_delete.py",
