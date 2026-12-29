@@ -31,7 +31,7 @@ func (d *UserCanvasVersionDAO) ListByCanvasID(ctx context.Context, db *gorm.DB, 
 	rows := []*AgentVersionSummary{}
 	err := db.WithContext(ctx).Model(&entity.UserCanvasVersion{}).
 		Select("id,user_canvas_id,title,description,release,create_time,update_time,create_date,update_date").
-		Where("user_canvas_id = ?", canvasID).Order("update_time DESC").Order("id DESC").Find(&rows).Error
+		Where("user_canvas_id = ?", canvasID).Order("create_time DESC").Order("id DESC").Find(&rows).Error
 	return rows, err
 }
 
