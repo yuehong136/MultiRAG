@@ -136,9 +136,9 @@ func TestGoogleModelPaginationAndConnection(t *testing.T) {
 		}
 		switch r.URL.Query().Get("pageToken") {
 		case "":
-			fmt.Fprint(w, `{"models":[{"name":"models/first"}],"nextPageToken":"next"}`)
+			fmt.Fprint(w, `{"models":[{"name":"models/first","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"next"}`)
 		case "next":
-			fmt.Fprint(w, `{"models":[{"name":"models/second"}]}`)
+			fmt.Fprint(w, `{"models":[{"name":"models/second","supportedGenerationMethods":["embedContent"]}]}`)
 		default:
 			t.Error("wrong page token")
 		}
@@ -147,7 +147,7 @@ func TestGoogleModelPaginationAndConnection(t *testing.T) {
 	g := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
 	_, _, api := googleTestConfig()
 	names, err := discoveredModelNames(g.ListModels(t.Context(), api))
-	if err != nil || !reflect.DeepEqual(names, []string{"models/first", "models/second"}) {
+	if err != nil || !reflect.DeepEqual(names, []string{"first", "second"}) {
 		t.Fatalf("names %v err %v", names, err)
 	}
 	if err := g.CheckConnection(t.Context(), api); err != nil {
@@ -436,5 +436,75 @@ func TestGoogleUsageIncludesToolInputAndThoughts(t *testing.T) {
 	m.ToolUsePromptTokenCount = -1
 	if _, err := googleChatUsage(m); err == nil {
 		t.Fatal("negative tool input accepted")
+	}
+}
+
+func TestGoogleDiscoveryUsesCallableIDsAndBoundCatalog(t *testing.T) {
+	server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1beta/models" || r.Header.Get("x-goog-api-key") != "fixture-key" || strings.Contains(r.URL.RawQuery, "fixture-key") || r.Header.Get("Authorization") != "" {
+			t.Error("unexpected discovery target or authentication")
+		}
+		if token := r.URL.Query().Get("pageToken"); token == "" {
+			fmt.Fprint(w, `{"models":[
+             {"name":"models/chat-a","displayName":"Shared","supportedGenerationMethods":["countTokens","generateContent"],"inputTokenLimit":512},
+             {"name":"models/private-video","supportedGenerationMethods":["predictLongRunning"]},
+             {"name":"models/image","supportedGenerationMethods":["predict"]},
+             {"name":"models/unknown","supportedGenerationMethods":[]},
+             {"name":"models/known","supportedGenerationMethods":[]}
+           ],"nextPageToken":"page+two"}`)
+		} else if token == "page+two" {
+			fmt.Fprint(w, `{"models":[
+              {"name":"models/chat-a","supportedGenerationMethods":["generateContent"],"inputTokenLimit":512},
+              {"name":"models/embed-b","displayName":"Shared","supportedGenerationMethods":["batchEmbedContents"],"inputTokenLimit":4096},
+              {"name":"models/new-chat","displayName":"New","supportedGenerationMethods":["generateContent"]},
+              {"name":"models/cross","supportedGenerationMethods":["generateContent"]},
+              {"name":"models/unsupported","supportedGenerationMethods":["generateContent"]}
+            ]}`)
+		} else {
+			t.Error("unexpected page token")
+		}
+	}))
+	defer server.Close()
+	_, _, api := googleTestConfig()
+	api.Catalog = &ProviderManager{Providers: []Provider{{Name: "Gemini", Models: []*Model{
+		{Name: "chat-a", ModelTypes: []string{"chat", "vision"}, MaxTokens: 8192},
+		{Name: "known", ModelTypes: []string{"embedding"}},
+		{Name: "cross", ModelTypes: []string{"embedding"}},
+		{Name: "unsupported", ModelTypes: []string{"video_generation"}},
+	}}}}
+	driver := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
+	rows, err := driver.ListModels(t.Context(), api)
+	if err != nil || len(rows) != 4 {
+		t.Fatal("inventory", rows, err)
+	}
+	for i, want := range []struct {
+		name  string
+		types []string
+		limit int
+	}{{"chat-a", []string{"chat", "vision"}, 8192}, {"known", []string{"embedding"}, 0}, {"embed-b", []string{"embedding"}, 4096}, {"new-chat", []string{"chat"}, 0}} {
+		row := rows[i]
+		if row.Name != want.name || !reflect.DeepEqual(row.ModelTypes, want.types) || want.limit > 0 && (row.MaxTokens == nil || *row.MaxTokens != want.limit) {
+			t.Fatal(i, row)
+		}
+	}
+}
+
+func TestGoogleDiscoveryInvalidPageDoesNotReturnPartialInventory(t *testing.T) {
+	for _, bad := range []string{`{"models":[{"displayName":"not an ID"}]}`, `{"models":[{"name":"models/"}]}`, `{"models":[{"name":"models/models/m"}]}`, `{"models":[{"name":"models/fixture-key"}]}`, `{"models":[{"name":"models/b","supportedGenerationMethods":"generateContent"}]}`, `{"models":[],"nextPageToken":true}`, `{"models":[{"name":"models/a","supportedGenerationMethods":["embedContent"]}]}`} {
+		t.Run(bad, func(t *testing.T) {
+			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("pageToken") == "" {
+					fmt.Fprint(w, `{"models":[{"name":"models/a","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"next"}`)
+					return
+				}
+				fmt.Fprint(w, bad)
+			}))
+			defer server.Close()
+			_, _, api := googleTestConfig()
+			driver := NewGoogleModel(map[string]string{"default": server.URL}, URLSuffix{})
+			if rows, err := driver.ListModels(t.Context(), api); err == nil || rows != nil || strings.Contains(err.Error(), "fixture-key") {
+				t.Fatal("invalid inventory disclosed", rows, err)
+			}
+		})
 	}
 }

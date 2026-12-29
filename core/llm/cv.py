@@ -39,7 +39,7 @@ from common.volc_auth import decode_volc_key
 from core.llm import HUNYUAN_URLS, aimlapi_endpoint
 from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.dashscope_transport import native_http_api_url
-from core.llm.gemini import google_history, output_token_limit, with_system_instruction
+from core.llm.gemini import gemini_client, google_history, output_token_limit, with_system_instruction
 from core.llm.model_policies import apply_claude_sampling_policy
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.tool_decorator import resolve_tool_binding
@@ -1086,12 +1086,10 @@ class OllamaCV(Base):
 class GeminiCV(Base):
     _FACTORY_NAME = "Gemini"
 
-    def __init__(self, key, model_name="gemini-1.0-pro-vision-latest", lang="Chinese", **kwargs):
-        from google import genai
-
+    def __init__(self, key: str, model_name: str = "gemini-1.0-pro-vision-latest", lang: str = "Chinese", **kwargs: Any) -> None:
         self.api_key = key
         self.model_name = model_name
-        self.client = genai.Client(api_key=key)
+        self.client = gemini_client(key, kwargs.get("base_url") or "")
         self.lang = lang
         Base.__init__(self, **kwargs)
         logging.info(f"[GeminiCV] Initialized with model={self.model_name} lang={self.lang}")

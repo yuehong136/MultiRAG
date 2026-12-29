@@ -3930,3 +3930,79 @@ def test_perplexity_sonar_and_native_vectors_share_an_owned_connection(http: tup
             vectors, tokens = client_model.encode(["one"])
             assert vectors.tolist() == [[1.0, -1.0]] and tokens == 3
         assert wire.count(("/private/v1/sonar", model)) >= 1 and wire[-1] == ("/private/v1/embeddings", embed)
+
+
+def test_gemini_saved_discovery_uses_live_ids_and_instance_version(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.utils.api_utils import async_current_user
+
+    client, _, engine, _ = http
+    monkeypatch.setattr(
+        settings,
+        "FACTORY_LLM_INFOS",
+        [{"name": "Gemini", "llm": [{"llm_name": "offline", "mdl_type": "chat", "max_tokens": 4096}, {"llm_name": "known", "mdl_type": "chat", "max_tokens": 8192, "is_tools": True}]}],
+    )
+    calls: list[str] = []
+    data = [
+        {"name": "models/known", "displayName": "Same", "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/embed-b", "displayName": "Same", "supportedGenerationMethods": ["embedContent"], "inputTokenLimit": 1024},
+        {"name": "models/not-available", "supportedGenerationMethods": ["predict"]},
+    ]
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            calls.append(self.path)
+            assert self.headers.get("x-goog-api-key") == "owned-provider-fixture"
+            assert not self.headers.get("Authorization")
+            body = json.dumps({"models": data}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with registered_provider(Provider, "gemini-saved-remote-catalog") as base:
+        prefix = "/api/v1/providers/Gemini/instances"
+
+        def create_saved(name: str) -> str:
+            response = client.post(prefix, json={"instance_name": name, "api_key": "owned-provider-fixture", "base_url": base + "/api", "model_ids": ["known"]})
+            assert response.status_code == 200, response.text
+            return prefix + "/" + response.json()["data"]["id"]
+
+        path = create_saved("first")
+        second = create_saved("second")
+        url = path + "/model-catalog"
+        inventory = client.get(url).json()["data"]
+        assert inventory["supports_remote"] is True and not calls
+        assert {item["model_name"] for item in inventory["items"]} == {"known", "offline"}
+        response = client.post(url, json={})
+        assert response.status_code == 200 and "owned-provider-fixture" not in response.text
+        catalog = response.json()["data"]
+        assert [(item["model_name"], item["display_name"], item["model_types"], item["max_tokens"], item["is_tools"]) for item in catalog["items"]] == [
+            ("embed-b", "Same", ["embedding"], 1024, False),
+            ("known", "Same", ["chat"], 8192, True),
+        ]
+        imports = path + "/model-imports"
+        selection = {"remote": True, "version": catalog["version"], "models": [{"model_name": "embed-b", "model_types": ["embedding"], "max_tokens": 500}]}
+        assert client.post(second + "/model-imports", json=selection).status_code == 409
+        assert client.post(imports, json={**selection, "models": [{"model_name": "offline", "model_types": ["chat"], "max_tokens": 0}]}).status_code == 400
+        data.pop(0)
+        assert client.post(imports, json=selection).status_code == 409
+        with Session(engine) as db:
+            assert list(db.scalars(select(TenantModel.model_name))) == ["known", "known"]
+        with monkeypatch.context() as override:
+            override.setitem(client.app.dependency_overrides, async_current_user, lambda: SimpleNamespace(id=uuid4().hex))
+            assert client.post(url, json={}).status_code == 404
+            assert client.post(imports, json=selection).status_code == 404
+        assert len(calls) == 4
+        selection["version"] = client.post(url, json={}).json()["data"]["version"]
+        result = client.post(imports, json=selection)
+        assert result.status_code == 200, result.text
+        with Session(engine) as db:
+            row = db.scalars(select(TenantModel).where(TenantModel.model_name == "embed-b")).one()
+            assert path.endswith("/" + row.instance_id)
+            assert row.model_name == "embed-b" and row.model_types == ["embedding"] and row.max_tokens == 500
+            assert row.id == result.json()["data"]["added"][0]["id"]
+        assert calls == ["/api/v1beta/models"] * 6

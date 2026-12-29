@@ -33,7 +33,7 @@ from tests.support.resource_journal import ResourceJournal
 from tests.support.web_consumer import pinned_web_checkout
 
 pytestmark = pytest.mark.external_consumer
-PROVIDERS = ("OpenAI-API-Compatible", "VLLM", "LM-Studio", "Xinference", "LocalAI", "OpenRouter", "VolcEngine")
+PROVIDERS = ("Gemini", "OpenAI-API-Compatible", "VLLM", "LM-Studio", "Xinference", "LocalAI", "OpenRouter", "VolcEngine")
 
 
 def _inventory(provider: str, names: tuple[str, ...]) -> dict[str, Any]:
@@ -81,7 +81,10 @@ def _supplier_http(provider: str, names: tuple[str, ...], state: dict[str, Any],
             self.wfile.write(content)
 
         def authorized(self) -> bool:
-            if self.headers.get("Authorization") == "Bearer fixture-discovery-key":
+            if provider == "Gemini":
+                if self.headers.get("x-goog-api-key") == "fixture-discovery-key" and not self.headers.get("Authorization") and "fixture-discovery-key" not in self.path:
+                    return True
+            elif self.headers.get("Authorization") == "Bearer fixture-discovery-key":
                 return True
             state["errors"].append("unexpected Authorization header")
             self.reply({"error": {"message": "Unauthorized", "type": "authentication_error"}}, 401)
@@ -92,7 +95,16 @@ def _supplier_http(provider: str, names: tuple[str, ...], state: dict[str, Any],
                 return
             path = urlsplit(self.path)
             calls.append({"method": "GET", "path": self.path})
-            if provider == "HuggingFace" and path.path == "/info":
+            if provider == "Gemini" and path.path == "/v1/models":
+                self.reply(
+                    {
+                        "models": None
+                        if state["bad_inventory"]
+                        else [{"name": "models/" + name, "displayName": "Same title", "supportedGenerationMethods": ["generateContent"]} for name in names]
+                        + [{"name": "models/private-video", "supportedGenerationMethods": ["predictLongRunning"]}]
+                    }
+                )
+            elif provider == "HuggingFace" and path.path == "/info":
                 self.reply({"model_id": names[0], "model_type": "text-generation", "max_total_tokens": 8192})
             elif provider == "LocalAI" and path.path == "/api/tags":
                 self.reply({"models": None if state["bad_inventory"] else [{"name": name + ":latest"} for name in names]})
@@ -111,7 +123,14 @@ def _supplier_http(provider: str, names: tuple[str, ...], state: dict[str, Any],
             path = urlsplit(self.path).path
             model = payload.get("model")
             calls.append({"method": "POST", "path": path, "model": model})
-            if provider == "LocalAI" and path == "/api/show" and model in {name + ":latest" for name in names}:
+            if provider == "Gemini" and path in {f"/v1/models/{name}:generateContent" for name in names} and payload.get("contents"):
+                self.reply(
+                    {
+                        "candidates": [{"content": {"role": "model", "parts": [{"text": "" if state["bad_chat"] else "OK"}]}, "finishReason": "STOP"}],
+                        "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2},
+                    }
+                )
+            elif provider == "LocalAI" and path == "/api/show" and model in {name + ":latest" for name in names}:
                 self.reply({"capabilities": ["completion", "vision", "tools", "thinking"], "model_info": {"general.context_length": 0}})
             elif path == ("/api/v1/chat/completions" if provider == "OpenRouter" else "/api/v3/chat/completions" if provider == "VolcEngine" else "/v1/chat/completions") and model in names:
                 self.reply(
@@ -171,7 +190,7 @@ def test_after5e_provider_discovery_web_sql(
     names = tuple(f"vision-{index:03}" for index in range(125)) if provider == "OpenRouter" else ("first-vision", "second-vision")
     key = "fixture-discovery-key"
     has_tools = provider in {"Xinference", "LocalAI", "OpenRouter", "VolcEngine"}
-    expected: dict[str, ExpectedDiscoveryModel] = {name: {"model_types": ["chat", "image2text"], "max_tokens": 0, "is_tools": has_tools} for name in names[:2]}
+    expected: dict[str, ExpectedDiscoveryModel] = {name: {"model_types": ["chat"] if provider == "Gemini" else ["chat", "image2text"], "max_tokens": 0, "is_tools": has_tools} for name in names[:2]}
     state: dict[str, Any] = {"bad_inventory": False, "bad_chat": False, "errors": []}
     calls: list[dict[str, Any]] = []
     official_requests: list[dict[str, str]] = []
@@ -266,7 +285,8 @@ def test_after5e_provider_discovery_web_sql(
         state["bad_inventory"] = False
         state["bad_chat"] = True
         assert client.post(f"/api/v1/providers/{provider}/connection", json=candidate).status_code == 400
-        assert calls[-1]["path"].endswith("/chat/completions"), "The supplier's empty answer must be what fails the check"
+        chat_suffix = ":generateContent" if provider == "Gemini" else "/chat/completions"
+        assert calls[-1]["path"].endswith(chat_suffix), "The supplier's empty answer must be what fails the check"
         assert counts() == [0, 0, 0]
         state["bad_chat"] = False
         add_model = model_provider_service.add_model
@@ -298,7 +318,9 @@ def test_after5e_provider_discovery_web_sql(
             invalid_base_url="http://arbitrary.invalid",
         )
         assert counts() == [1, 0, 0], "Only the registered parent provider may remain until scratch DB DROP"
-        assert calls and any(call["path"].endswith("/chat/completions") for call in calls) and not state["errors"]
+        assert calls and any(call["path"].endswith(chat_suffix) for call in calls) and not state["errors"]
+        if provider == "Gemini":
+            assert {call["path"] for call in calls} == {"/v1/models", *(f"/v1/models/{name}:generateContent" for name in names)}
         if provider == "OpenRouter":
             assert {item["path"] for item in official_requests} == {"/api/v1/models", "/api/v1/chat/completions"}
         if provider == "VolcEngine":

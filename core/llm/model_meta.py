@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import ipaddress
 import json
+import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -21,6 +22,7 @@ from common.url_utils import ensure_api_version
 from common.video_protocol import VIDEO_MODELS
 from common.volc_auth import decode_volc_credentials
 from core.llm import aimlapi_endpoint, greenpt_endpoint
+from core.llm.gemini import gemini_base
 from core.llm.openrouter_auth import decode_openrouter_key
 
 MAX_MODELS = 100
@@ -221,6 +223,65 @@ class Base(ABC):
             yield client
         finally:
             await finish_owned_work(client.aclose())
+
+
+class Gemini(Base):
+    _FACTORY_NAME = "Gemini"
+
+    async def get_model_list(self) -> list[ModelMetadata]:
+        base = gemini_base(self.base_url)
+        token = access_token(self.api_key)
+        if not token:
+            raise DiscoveryError("Gemini requires an API key")
+        rows: dict[str, ModelMetadata] = {}
+        pages: set[str] = set()
+        cursor = ""
+        total = 0
+        try:
+            async with asyncio.timeout(DISCOVERY_SECONDS), self._session() as client:
+                while True:
+                    raw = await self._request(client, "GET", base + "/models", headers={"x-goog-api-key": token}, params={"pageToken": cursor} if cursor else {})
+                    if raw.get("error") is not None:
+                        raise DiscoveryError("Gemini inventory unavailable")
+                    items = _complete_rows(raw, "models", MAX_INVENTORY_MODELS - total)
+                    total += len(items)
+                    for item in items:
+                        name = identifier(item.get("name")).removeprefix("models/")
+                        display = identifier(item.get("displayName") or name)
+                        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", name) or any(value == token or (len(token) >= 8 and token in value) for value in (name, display)):
+                            raise DiscoveryError("Invalid Gemini model identity")
+                        actions = _string_list(item.get("supportedGenerationMethods", []))
+                        types = []
+                        if "generateContent" in actions:
+                            types.append("chat")
+                        if "embedContent" in actions or "batchEmbedContents" in actions:
+                            types.append("embedding")
+                        if actions and not types:
+                            continue
+                        limit = context_length(item.get("inputTokenLimit"), 0)
+                        if previous := rows.get(name):
+                            if previous.model_types != types or previous.max_tokens != limit:
+                                raise DiscoveryError("Inconsistent Gemini model declaration")
+                            continue
+                        # A missing action list requires a matching configured model.
+                        rows[name] = ModelMetadata(name, types, limit, display_name=display)
+                    cursor = raw.get("nextPageToken", "")
+                    if cursor == "":
+                        return list(rows.values())
+                    if (
+                        not isinstance(cursor, str)
+                        or len(cursor) > 4096
+                        or cursor != cursor.strip()
+                        or not cursor.isprintable()
+                        or cursor in pages
+                        or len(pages) >= 127
+                        or cursor == token
+                        or (len(token) >= 8 and token in cursor)
+                    ):
+                        raise DiscoveryError("Invalid Gemini page token")
+                    pages.add(cursor)
+        except TimeoutError:
+            raise DiscoveryError("Gemini discovery timed out") from None
 
 
 def huggingface_inference_headers(key: str | None, base: str) -> dict[str, str]:

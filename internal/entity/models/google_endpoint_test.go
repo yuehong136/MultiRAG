@@ -32,7 +32,7 @@ func TestGoogleCustomEndpointSDKAndIsolation(t *testing.T) {
 				}
 				switch r.URL.Path {
 				case "/proxy/" + instance + "/v1beta/models":
-					fmt.Fprint(w, `{"models":[{"name":"models/gemini-test"}]}`)
+					fmt.Fprint(w, `{"models":[{"name":"models/gemini-test","supportedGenerationMethods":["generateContent","batchEmbedContents"]}]}`)
 				case "/proxy/" + instance + "/v1beta/models/gemini-test:generateContent":
 					fmt.Fprint(w, `{"candidates":[{"content":{"parts":[{"text":"`+instance+`"}]}}]}`)
 				case "/proxy/" + instance + "/v1beta/models/gemini-test:streamGenerateContent":
@@ -48,7 +48,11 @@ func TestGoogleCustomEndpointSDKAndIsolation(t *testing.T) {
 					w.WriteHeader(http.StatusNotFound)
 				}
 			}))
-			urls := map[string]string{"default": fallback.URL, instance: "  " + server.URL + "/proxy/" + instance + "  "}
+			root := server.URL + "/proxy/" + instance
+			if instance == "two" {
+				root += "/v1beta/"
+			}
+			urls := map[string]string{"default": fallback.URL, instance: "  " + root + "  "}
 			driver, err := NewModelFactory().CreateModelDriver("Gemini", urls, URLSuffix{})
 			if err != nil {
 				t.Fatal(err)
@@ -75,7 +79,7 @@ func TestGoogleCustomEndpointSDKAndIsolation(t *testing.T) {
 				t.Fatal("custom embedding", vectors, err)
 			}
 			names, err := discoveredModelNames(driver.ListModels(t.Context(), api))
-			if err != nil || !reflect.DeepEqual(names, []string{"models/gemini-test"}) {
+			if err != nil || !reflect.DeepEqual(names, []string{"gemini-test"}) {
 				t.Fatal("custom discovery", names, err)
 			}
 			if err := driver.CheckConnection(t.Context(), api); err != nil {

@@ -51,7 +51,7 @@ from core.llm.azure_auth import resolve_azure_credentials
 from core.llm.chat_model.minimax_auth import decode_minimax_key, minimax_request_options
 from core.llm.chat_model.minimax_response import MiniMaxClient, MiniMaxError
 from core.llm.chat_model.tool_history import ToolHistoryMixin, ToolResult
-from core.llm.gemini import google_history, output_token_limit, with_system_instruction
+from core.llm.gemini import gemini_base, google_history, output_token_limit, with_system_instruction
 from core.llm.model_policies import apply_claude_sampling_policy, chat_template_request_options, qwen3_requires_thinking, uses_modern_openai_parameters, without_tool_options
 from core.llm.openrouter_auth import decode_openrouter_key
 from core.llm.replicate_auth import normalize_replicate_key, replicate_session
@@ -2341,7 +2341,7 @@ class LiteLLMBase(_AsyncToolChat):
                 SupportedLiteLLMProvider.Gemini,
             }
         ):
-            completion_args.update({"api_base": self.base_url})
+            completion_args["api_base"] = gemini_base(self.base_url) if self.provider == SupportedLiteLLMProvider.Gemini else self.base_url
         elif self.provider == SupportedLiteLLMProvider.Bedrock:
             import boto3
 
