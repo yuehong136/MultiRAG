@@ -45,7 +45,6 @@ def _install_common_fakes(monkeypatch: pytest.MonkeyPatch) -> None:
         "get_by_id",
         lambda _db, kb_id: Obj(id=kb_id, name="Dataset One", status=StatusEnum.VALID.value),
     )
-    monkeypatch.setattr(chat_api, "ensure_tenant_model_id_for_params", lambda _db, _tenant_id, req: req)
 
 
 def test_create_without_registered_default_does_not_store_a_display_name(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -61,8 +60,8 @@ def test_vision_capability_matches_for_validation_and_binding(monkeypatch: pytes
     monkeypatch.setattr(chat_api.TenantLLMService, "get_api_key", lambda _db, owner, identifier, kind: Obj(id=model_id) if (owner, identifier, kind) == ("owner", model_id, "image2text") else None)
     params = {"llm_id": model_id, "llm_setting": {"model_type": capabilities}}
     with Session() as db:
-        assert chat_api._validate_llm_id(db, "owner", model_id, params["llm_setting"]) is None
-        assert chat_api.ensure_tenant_model_id_for_params(db, "owner", params)["tenant_llm_id"] == model_id
+        assert chat_api._bind_chat_models(db, "owner", params) is None
+        assert params["tenant_llm_id"] == model_id
 
 
 def test_prepare_create_payload_accepts_restful_shape(monkeypatch):
