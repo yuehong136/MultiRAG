@@ -206,8 +206,15 @@ func (dao *KnowledgebaseDAO) GetOwnerFilter(ctx context.Context, db *gorm.DB, us
 	return owners, err
 }
 
+// CanListAll checks the requested IDs before display filters and pagination.
+func (dao *KnowledgebaseDAO) CanListAll(ctx context.Context, db *gorm.DB, userID string, ids []string) (bool, error) {
+	var count int64
+	err := readableKnowledgebases(ctx, db, userID).Where("id IN ?", ids).Count(&count).Error
+	return len(ids) > 0 && count == int64(len(ids)), err
+}
+
 // GetByTenantIDs limits readable datasets to any explicit owners before pagination.
-func (dao *KnowledgebaseDAO) GetByTenantIDs(ctx context.Context, db *gorm.DB, tenantIDs []string, userID string, pageNumber, itemsPerPage int, orderby string, desc bool, id, name, keywords, parserID string) ([]*entity.KnowledgebaseListItem, int64, error) {
+func (dao *KnowledgebaseDAO) GetByTenantIDs(ctx context.Context, db *gorm.DB, tenantIDs []string, userID string, pageNumber, itemsPerPage int, orderby string, desc bool, ids []string, name, keywords, parserID string) ([]*entity.KnowledgebaseListItem, int64, error) {
 	var kbs []*entity.KnowledgebaseListItem
 	var total int64
 
@@ -222,8 +229,8 @@ func (dao *KnowledgebaseDAO) GetByTenantIDs(ctx context.Context, db *gorm.DB, te
 		query = query.Where("t_ai_knowledgebases.tenant_id IN ?", tenantIDs)
 	}
 
-	if id != "" {
-		query = query.Where("t_ai_knowledgebases.id = ?", id)
+	if ids != nil {
+		query = query.Where("t_ai_knowledgebases.id IN ?", ids)
 	}
 	if name != "" {
 		query = query.Where("t_ai_knowledgebases.name = ?", name)
@@ -246,17 +253,10 @@ func (dao *KnowledgebaseDAO) GetByTenantIDs(ctx context.Context, db *gorm.DB, te
 		return nil, 0, err
 	}
 
-	if pageNumber > 0 && itemsPerPage > 0 {
-		offset := (pageNumber - 1) * itemsPerPage
-		if err := query.Offset(offset).Limit(itemsPerPage).Scan(&kbs).Error; err != nil {
-			return nil, 0, err
-		}
-	} else {
-		if err := query.Scan(&kbs).Error; err != nil {
-			return nil, 0, err
-		}
+	offset := (pageNumber - 1) * itemsPerPage
+	if err := query.Offset(offset).Limit(itemsPerPage).Scan(&kbs).Error; err != nil {
+		return nil, 0, err
 	}
-
 	return kbs, total, nil
 }
 

@@ -27,7 +27,7 @@ from api.db.db_models import get_async_db
 from api.utils.api_utils import async_current_tenant_id, get_error_data_result, get_result, model_error_response
 from api.utils.dataset_search import SearchDatasetRequest, SearchDatasetsRequest
 from api.utils.pagination_utils import PageQuery, PageSizeQuery, parse_pagination
-from api.utils.validation_utils import CreateDatasetReq, ParserConfig, validate_partial_parser_config
+from api.utils.validation_utils import CreateDatasetReq, ParserConfig, dataset_list_ids, validate_partial_parser_config
 from common.constants import RetCode
 from common.exceptions import ModelException
 from common.metadata_config import MetadataConfig
@@ -267,6 +267,7 @@ async def check_embedding(
 async def list_datasets(
     request: Request,
     id: str | None = Query(None, description="数据集ID过滤"),
+    ids: list[str] | None = Query(None, description="数据集 ID 列表，支持重复参数或逗号分隔，与 id 互斥"),
     name: str | None = Query(None, description="数据集名称过滤"),
     page: PageQuery = 1,
     page_size: PageSizeQuery = 30,
@@ -280,19 +281,26 @@ async def list_datasets(
     db: AsyncSession = Depends(get_async_db),
     tenant_id: str = Depends(async_current_tenant_id),
 ) -> Response:
-    allowed = {"id", "name", "page", "page_size", "orderby", "desc", "keywords", "parser_id", "owner_ids", "type", "include_parsing_status"}
+    allowed = {"id", "ids", "name", "page", "page_size", "orderby", "desc", "keywords", "parser_id", "owner_ids", "type", "include_parsing_status"}
     for key in request.query_params:
         if key not in allowed:
             return get_error_data_result(retcode=RetCode.ARGUMENT_ERROR, retmsg=f"Extra inputs are not permitted: {key}")
-        if key != "owner_ids" and len(request.query_params.getlist(key)) != 1:
+        if key not in {"ids", "owner_ids"} and len(request.query_params.getlist(key)) != 1:
             return get_error_data_result(retcode=RetCode.ARGUMENT_ERROR, retmsg=f"{key} must be supplied only once")
     try:
-        if id:
+        if ids is not None:
+            if id is not None or request_type == "filter":
+                raise ValueError("ids cannot be combined with id or type=filter")
+            ids = dataset_list_ids(ids)
+        if id is not None:
+            if not id.strip():
+                raise ValueError("Dataset id cannot be empty")
             id = _dataset_id(id)
     except ValueError as exc:
         return get_error_data_result(retmsg=str(exc))
     args = {
         "id": id,
+        "ids": ids,
         "name": name,
         "page": page,
         "page_size": page_size,

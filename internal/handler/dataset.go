@@ -58,6 +58,7 @@ type datasetListOptions struct {
 	order      string
 	desc       bool
 	owners     []string
+	ids        []string
 }
 
 func datasetListParams(c *gin.Context) (datasetListOptions, error) {
@@ -65,6 +66,32 @@ func datasetListParams(c *gin.Context) (datasetListOptions, error) {
 	q := c.Request.URL.Query()
 	for key, values := range q {
 		switch key {
+		case "ids":
+			if q.Has("id") || q.Get("type") == "filter" {
+				return opt, errors.New("ids cannot be combined with id or type=filter")
+			}
+			seen := make(map[string]bool)
+			for _, group := range values {
+				for _, token := range strings.Split(group, ",") {
+					raw := strings.TrimSpace(token)
+					if len(raw) != 32 && len(raw) != 36 {
+						return opt, errors.New("Invalid UUID format")
+					}
+					normalized, err := service.NormalizeDatasetID(raw)
+					if err != nil {
+						return opt, err
+					}
+					if seen[normalized] {
+						return opt, errors.New("Duplicate dataset ids")
+					}
+					seen[normalized] = true
+					opt.ids = append(opt.ids, normalized)
+				}
+			}
+			if len(opt.ids) == 0 {
+				return opt, errors.New("Dataset ids cannot be empty")
+			}
+			continue
 		case "owner_ids":
 			for _, list := range values {
 				for _, id := range strings.Split(list, ",") {
@@ -162,6 +189,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		c.Request.Context(),
 		c.Query("id"),
 		c.Query("name"),
+		opt.ids,
 		opt.page,
 		opt.size,
 		opt.order,

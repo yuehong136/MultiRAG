@@ -719,6 +719,12 @@ class KnowledgebaseService(CommonService):
         return [dict(row) for row in (await db.execute(statement)).mappings()]
 
     @classmethod
+    def can_list_all(cls, db: Session, joined_tenant_ids: Sequence[str], user_id: str, ids: Sequence[str]) -> bool:
+        """Check every requested object independently of the display filters and page."""
+        stmt = select(func.count(cls.model.id)).where(cls._visibility_and_status_filter(user_id, joined_tenant_ids), cls.model.id.in_(ids))
+        return bool(ids) and db.scalar(stmt) == len(ids)
+
+    @classmethod
     def get_list(
         cls,
         db: Session,
@@ -733,6 +739,7 @@ class KnowledgebaseService(CommonService):
         keywords: str | None = None,
         parser_id: str | None = None,
         owner_ids: Sequence[str] | None = None,
+        ids: Sequence[str] | None = None,
     ) -> tuple[list[dict], int]:
         """
         # Get list of datasets with filtering and pagination
@@ -758,6 +765,8 @@ class KnowledgebaseService(CommonService):
             query = query.filter(cls.model.tenant_id.in_(owner_ids))
 
         # 根据ID和名称进行进一步过滤（如果有提供）
+        if ids is not None:
+            query = query.filter(cls.model.id.in_(ids))
         if id:
             query = query.filter(cls.model.id == id)
         if name:

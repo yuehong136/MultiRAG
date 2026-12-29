@@ -121,3 +121,33 @@ def test_immutable_identity_cannot_be_supplied_through_extension(field: str, upd
 def test_embedding_identifier_matrix(value: Any, update: bool) -> None:
     with pytest.raises(ValidationError):
         (UpdateDatasetRequest if update else CreateDatasetRequest).model_validate({"embedding_model": value, **({} if update else {"name": "dataset"})})
+
+
+def test_dataset_selection_uses_canonical_distinct_uuids() -> None:
+    from uuid import UUID, uuid4
+
+    from api.utils.validation_utils import ListDatasetReq
+
+    first, second, third = uuid4(), uuid4(), uuid4()
+    selection = ListDatasetReq.model_validate({"ids": [f"{str(first).upper()}, {second.hex}", str(third)]})
+    assert selection.ids == [first.hex, second.hex, third.hex]
+    assert ListDatasetReq().ids is None
+    for malformed in [[], [""], [" "], [","], ["not-a-uuid"], [UUID(int=0).hex], [f"{first.hex},"], [str(first), first.hex], [f"{first},{second}", str(second).upper()]]:
+        with pytest.raises(ValidationError):
+            ListDatasetReq.model_validate({"ids": malformed})
+    with pytest.raises(ValidationError, match="either id or ids"):
+        ListDatasetReq.model_validate({"id": first.hex, "ids": [second.hex]})
+
+
+@pytest.mark.parametrize("field", ["page", "size"])
+def test_dataset_retrieval_page_types_and_bounds(field: str) -> None:
+    import sys
+
+    from api.utils.dataset_search import SearchDatasetRequest, SearchDatasetsRequest
+
+    for model in [SearchDatasetRequest, SearchDatasetsRequest]:
+        base: dict[str, Any] = {"question": "q", "dataset_ids": ["dataset"]}
+        for value in [True, "1", 1.0, 0, -1, None, 101 if field == "size" else sys.maxsize]:
+            with pytest.raises(ValidationError):
+                model.model_validate({**base, field: value})
+        assert model.model_validate({**base, "page": sys.maxsize // 100, "size": 100}).size == 100

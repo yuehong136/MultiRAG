@@ -135,6 +135,25 @@ func TestListDatasetsParsingStatus(t *testing.T) {
 		t.Fatal(got)
 	}
 
+	first, second := ids["visible"], ids["empty"]
+	dashed := strings.ToUpper(uuid.MustParse(first).String())
+	for _, query := range []string{"ids=" + dashed + "&ids=" + second, "ids=" + first + ",%20" + second} {
+		if got := call(enabled+"&"+query, 0, 1); len(got) != 2 {
+			t.Fatal("missing selection", got)
+		}
+		if got := call(query+"&owner_ids=joined&keywords=visi", 0, 0); len(got) != 1 || got[0]["id"] != first {
+			t.Fatal("unexpected filter", got)
+		}
+		if got := call(query+"&page_size=1&page=2", 0, 0); len(got) != 1 {
+			t.Fatal("unexpected page", got)
+		}
+	}
+	for _, query := range []string{"ids=", "ids=,", "ids=bad", "ids=00000000000000000000000000000000", "ids=" + first + "&id=" + second, "ids=" + first + "," + dashed, "ids=" + first + "&ids=" + dashed, "ids=" + first + ",", "ids=" + first + "&type=filter"} {
+		call(query, common.CodeArgumentError, 0)
+	}
+	for _, hidden := range []string{ids["private"], ids["outside"], strings.ReplaceAll(uuid.NewString(), "-", "")} {
+		call(enabled+"&page_size=1&owner_ids=self&ids="+first+","+second+"&ids="+hidden, common.CodeDataError, 0)
+	}
 	summary, err := svc.GetIngestionSummary(t.Context(), ids["visible"], "self")
 	if err != nil || summary["status"].(map[string]int64)["done_count"] != 2 {
 		t.Fatal(summary, err)

@@ -546,6 +546,9 @@ async def list_dataset_filters(db: AsyncSession, tenant_id: str) -> dict[str, An
 def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
     """获取数据集列表，返回 {"data": [...], "total": int}。"""
     kb_id = args.get("id")
+    selected_ids = args.get("ids")
+    if selected_ids is not None and (not selected_ids or kb_id is not None):
+        return False, "Provide either id or a nonempty list of ids"
     name = args.get("name")
     page = args.get("page", 1)
     page_size = args.get("page_size", 30)
@@ -570,6 +573,9 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
     tenants = TenantService.get_joined_tenants_by_user_id(db, tenant_id)
     tenant_ids = [m.tenant_id for m in tenants]
 
+    if selected_ids is not None and not KnowledgebaseService.can_list_all(db, tenant_ids, tenant_id, selected_ids):
+        return False, "One or more datasets are missing or inaccessible"
+
     kbs, total = KnowledgebaseService.get_list(
         db,
         tenant_ids,
@@ -583,6 +589,7 @@ def list_datasets(db: Session, tenant_id: str, args: dict) -> tuple[bool, Any]:
         keywords,
         parser_id,
         owner_ids=owner_ids,
+        ids=selected_ids,
     )
 
     populate_model_labels(db, tenant_id, kbs)

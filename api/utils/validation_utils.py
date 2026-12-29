@@ -909,8 +909,38 @@ class BaseListReq(BaseModel):
         return validate_uuid1_hex(v)
 
 
+def dataset_list_ids(values: list[str]) -> list[str]:
+    """Normalize repeated and comma-separated IDs before testing uniqueness."""
+    ids: list[str] = []
+    seen: set[str] = set()
+    for group in values:
+        for token in group.split(","):
+            value = token.strip()
+            if not re.fullmatch(r"(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})", value):
+                raise ValueError("Invalid UUID format")
+            normalized = UUID(value)
+            if not normalized.int:
+                raise ValueError("Invalid UUID format")
+            if normalized.hex in seen:
+                raise ValueError("Duplicate dataset ids")
+            seen.add(normalized.hex)
+            ids.append(normalized.hex)
+    if not ids:
+        raise ValueError("Dataset ids cannot be empty")
+    return ids
+
+
 class ListDatasetReq(BaseListReq):
+    ids: list[str] | None = None
     include_parsing_status: Annotated[bool, Field(default=False)]
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> "ListDatasetReq":
+        if self.ids is not None:
+            if self.id is not None:
+                raise ValueError("Provide either id or ids")
+            self.ids = dataset_list_ids(self.ids)
+        return self
 
 
 def validate_immutable_fields(update_doc_req: UpdateDocumentReq, doc):

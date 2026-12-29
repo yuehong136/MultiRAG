@@ -60,14 +60,27 @@ func (s *DatasetService) ListDatasetFilters(ctx context.Context, userID string) 
 }
 
 // ListDatasets lists datasets with pagination and filtering.
-func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page, pageSize int, orderby string, desc bool, keywords string, ownerIDs []string, parserID, userID string, includeParsingStatus bool) ([]map[string]interface{}, int64, common.ErrorCode, error) {
+func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, ids []string, page, pageSize int, orderby string, desc bool, keywords string, ownerIDs []string, parserID, userID string, includeParsingStatus bool) ([]map[string]interface{}, int64, common.ErrorCode, error) {
 	id = strings.TrimSpace(id)
+	if ids != nil {
+		if id != "" || len(ids) == 0 {
+			return nil, 0, common.CodeArgumentError, errors.New("provide either id or a nonempty list of ids")
+		}
+		allowed, err := s.kbDAO.CanListAll(ctx, dao.DB, userID, ids)
+		if err != nil {
+			return nil, 0, common.CodeServerError, errors.New("database operation failed")
+		}
+		if !allowed {
+			return nil, 0, common.CodeDataError, errors.New("One or more datasets are missing or inaccessible")
+		}
+	}
 	if id != "" {
 		normalizedID, err := coresvc.NormalizeDatasetID(id)
 		if err != nil {
 			return nil, 0, common.CodeArgumentError, err
 		}
 		id = normalizedID
+		ids = []string{id}
 
 		kbs, err := s.kbDAO.GetKBByIDAndUserID(ctx, dao.DB, id, userID)
 		if err != nil {
@@ -89,11 +102,8 @@ func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 		}
 	}
 
-	if page <= 0 {
-		page = 1
-	}
-	if pageSize <= 0 {
-		pageSize = 30
+	if err := common.ValidatePagination(&page, &pageSize, nil); err != nil {
+		return nil, 0, common.CodeArgumentError, err
 	}
 
 	orderby = strings.TrimSpace(orderby)
@@ -113,7 +123,7 @@ func (s *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 		}
 	}
 
-	kbs, total, err := s.kbDAO.GetByTenantIDs(ctx, dao.DB, tenantIDs, userID, page, pageSize, orderby, desc, id, name, keywords, parserID)
+	kbs, total, err := s.kbDAO.GetByTenantIDs(ctx, dao.DB, tenantIDs, userID, page, pageSize, orderby, desc, ids, name, keywords, parserID)
 	if err != nil {
 		return nil, 0, common.CodeServerError, errors.New("database operation failed")
 	}
