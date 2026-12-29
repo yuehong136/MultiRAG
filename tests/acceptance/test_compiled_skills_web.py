@@ -127,6 +127,7 @@ def _delete(page: Page, view: WebAcceptance, env: dict[str, Any], errors: list[s
 
 def _template_group(page: Page, view: WebAcceptance, env: dict[str, Any]) -> None:
     # This editor shares a route with the two published result panes.
+    page.get_by_role("radio", name="Documents & rules", exact=True).click()
     page.get_by_role("button", name="New template group", exact=True).click()
     form = page.locator('form:has(ol[aria-label="Template setup"])')
     submit = form.locator('button[type="submit"]')
@@ -152,14 +153,14 @@ def _template_group(page: Page, view: WebAcceptance, env: dict[str, Any]) -> Non
     endpoint = "/compilation-template-groups"
     with page.expect_response(lambda r: r.request.method == "POST" and urlsplit(r.url).path.endswith(endpoint)) as created:
         submit.click()
-    assert created.value.status == 200
+    assert created.value.status == 200 and created.value.json()["code"] == 0
     saved = created.value.json()["data"]
     group_id = saved["id"]
     env["journal"].event("owned-template-group", group=group_id)
     try:
         child_id = saved["templates"][0]["id"]
         assert child_id != "knowledge_graph"
-        edit = page.locator("details").filter(has_text=name).get_by_role("button", name="Edit", exact=True)
+        edit = page.get_by_text(name, exact=True).locator("..").get_by_role("button", name="Edit", exact=True)
         for change in ("Discarded", "Maps updated"):
             page.get_by_text("Manage knowledge compilation templates", exact=True).click()
             edit.click()
@@ -186,6 +187,52 @@ def _template_group(page: Page, view: WebAcceptance, env: dict[str, Any]) -> Non
         with Session(env["engine"]) as db:
             assert db.get(CompilationTemplateGroup, group_id) is None
         env["journal"].event("template-group-sql-absent", group=group_id)
+
+
+def test_compilation_group_from_published_skills(compiled_skills: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Editing template groups must leave the published skill and its search entries intact."""
+    env = compiled_skills
+    monkeypatch.setattr(apps, "SessionLocal", sessionmaker(env["engine"], expire_on_commit=False))
+    client = ProductAPI(env["base"], env["jwt"], env["dataset"])
+    report = Evidence(Path(env["record_path"]).parent / "skill-template-group", mode="full")
+    report.metadata.update(dataset=env["dataset"], limits=["Published fixture. No inference or compilation worker."])
+    report.secrets.append(env["jwt"])
+    report.save()
+    initial = skill_parts(env)
+    paths: list[str] = []
+    try:
+        with product_web_server(env["base"], report) as web, sync_playwright() as playwright, playwright.chromium.launch(headless=True) as browser:
+            view = WebAcceptance(client, report, web, lambda: None)
+            errors: list[str] = []
+            with view._context(browser, "light", (1400, 960), errors) as context:
+                context.add_init_script("localStorage.setItem('i18n_language', 'en-US');")
+                context.route("https://fonts.googleapis.com/**", lambda route: route.fulfill(status=200, content_type="text/css", body=""))
+                page = context.new_page()
+                view._observe(page, errors, [])
+                page.on("request", lambda req: paths.append(urlsplit(req.url).path))
+                try:
+                    view._navigate(page, f"/knowledge/{env['dataset']}/compilation")
+                    page.get_by_role("radio", name="Skills", exact=True).click()
+                    leaf = page.get_by_role("link", name="unrelated-name", exact=True)
+                    leaf.press("Enter")
+                    expect(leaf).to_have_attribute("aria-current", "page")
+                    expect(page.locator("article")).to_contain_text("unrelated-name preview")
+                    _template_group(page, view, env)
+                    page.get_by_role("radio", name="Skills", exact=True).click()
+                    expect(leaf).to_be_visible()
+                    assert not errors, errors
+                    assert "/api/v1/compilation-template-groups" in paths
+                    assert not any("compilation_template" in path for path in paths)
+                except Exception:
+                    view._screenshot(page, "failure", "light", (1400, 960), status="Template editor failed")
+                    raise
+        assert initial and skill_parts(env) == initial
+        assert len(published_skills(env)) == 6
+        report.completed = True
+    finally:
+        client.session.close()
+        report.contact_sheets()
+        report.save()
 
 
 def test_browse_and_delete_compiled_skills(compiled_skills: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
