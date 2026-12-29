@@ -2049,15 +2049,26 @@ class LiteLLMBase(_AsyncToolChat):
         if "extra_body" in gen_conf and "extra_body" in kwargs:
             kwargs["extra_body"] = {**gen_conf["extra_body"], **kwargs["extra_body"]}
 
+        with_reasoning = kwargs.pop("with_reasoning", False)
         completion_args = self._construct_completion_args(history=history, stream=False, tools=False, **{**gen_conf, **kwargs})
         async with self._completion(completion_args) as response:
             tokens = _response_tokens(response)
-            if not response.choices or not response.choices[0].message or not response.choices[0].message.content:
+            if not response.choices or not (message := response.choices[0].message):
                 return "", tokens
-            ans = response.choices[0].message.content.strip()
-            if response.choices[0].finish_reason == "length":
+            ans = (message.content or "").strip()
+            if ans and response.choices[0].finish_reason == "length":
                 ans = self._length_stop(ans)
+            if with_reasoning and self.provider in {SupportedLiteLLMProvider.StepFun, SupportedLiteLLMProvider.LongCat, SupportedLiteLLMProvider.Groq}:
+                if thought := self._reasoning_text(message):
+                    ans = f"<think>{thought}</think>{ans}"
             return ans, tokens
+
+    def _reasoning_text(self, message: Any) -> str:
+        reasoning = getattr(message, "reasoning", None)
+        content = getattr(message, "reasoning_content", None)
+        if self.provider == SupportedLiteLLMProvider.StepFun:
+            return reasoning or content or ""
+        return content or reasoning or ""
 
     async def async_chat_streamly(self, system: str, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[str | int]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
@@ -2088,7 +2099,7 @@ class LiteLLMBase(_AsyncToolChat):
                         if not hasattr(delta, "content") or delta.content is None:
                             delta.content = ""
 
-                        _reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+                        _reasoning = self._reasoning_text(delta)
                         if kwargs.get("with_reasoning", True) and _reasoning:
                             ans = ""
                             if not reasoning_start:
