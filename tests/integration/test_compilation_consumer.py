@@ -14,7 +14,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from api.db.db_models import CompilationRow, CompilationVersion, Knowledgebase, Task, UserTenant
+from api.db.db_models import CompilationRow, CompilationTemplateGroup, CompilationVersion, Knowledgebase, Task, UserTenant
 from api.db.joint_services import tenant_model_service
 from core.utils.compilation_index import CompilationIndex
 from tests.support.compiled_skills import compiled_skills as compiled_skills
@@ -164,9 +164,12 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
             "q_768_vec": [1.0] * 384 + [0.0] * 384,
         }
     )
+    group_ids = [uuid4().hex for _ in range(101)]
     manifests = index.write([{"kb_id": kb, "doc_id": kb, **r} for r in inputs])
     try:
         with Session(env["engine"]) as db:
+            for key in group_ids:
+                db.add(CompilationTemplateGroup(id=key, tenant_id=owner, name=key, scope="file", templates=[]))
             for m in manifests:
                 domain = "structure" if m["compile_kwd"] in {"essence", "dataset_nav"} else "skill" if m["compile_kwd"].startswith("skill") else "wiki"
                 db.add(CompilationRow(id=m["id"], kb_id=kb, tenant_id=owner, doc_id=m["doc_id"], kind=m["compile_kwd"], domain=domain, payload=m))
@@ -197,6 +200,7 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
                 "DATASET_ACCEPTANCE_IDS": json.dumps([kb, env["foreign"]]),
                 "DATASET_ACCEPTANCE_DOC": env["doc"],
                 "DATASET_ACCEPTANCE_TOPIC": "Solar System",
+                "COMPILATION_ACCEPTANCE_GROUPS": json.dumps(group_ids),
             },
         )
         assert result.returncode == 0, (result.stdout + result.stderr).replace(env["jwt"], "[redacted]")
@@ -215,7 +219,10 @@ def test_web_compilation_search_and_versioned_edit(search_api: dict[str, Any], m
         with Session(env["engine"]) as db:
             db.execute(delete(CompilationRow).where(CompilationRow.kb_id == kb))
             db.execute(delete(CompilationVersion).where(CompilationVersion.file_id == page))
+            db.execute(delete(CompilationTemplateGroup).where(CompilationTemplateGroup.id.in_(group_ids)))
             db.commit()
+        with Session(env["engine"]) as reader:
+            assert reader.scalar(select(CompilationTemplateGroup.id).where(CompilationTemplateGroup.id.in_(group_ids))) is None
 
 
 def index_filter(parts: list[str]) -> str:
