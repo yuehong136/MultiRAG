@@ -221,33 +221,11 @@ func (m *AliyunModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]L
 		return nil, fmt.Errorf("aliyun: %w", err)
 	}
 	defer resp.Body.Close()
-	var result struct {
-		Data   []ModelListItem `json:"data"`
-		Output struct {
-			Models []struct {
-				Name string `json:"model_name"`
-			} `json:"models"`
-		} `json:"output"`
-		Error json.RawMessage `json:"error"`
+	names, err := strictProviderModelNames(resp.Body)
+	if ctxErr := requestContext(apiConfig).Err(); ctxErr != nil {
+		return nil, ctxErr
 	}
-	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("aliyun: decode model list: %w", err)
-	}
-	if len(result.Error) != 0 && string(result.Error) != "null" {
-		return nil, errors.New("aliyun: model list error")
-	}
-	names := make([]string, 0, len(result.Data)+len(result.Output.Models))
-	for _, item := range result.Data {
-		if item.ID != "" {
-			names = append(names, item.ID)
-		}
-	}
-	for _, item := range result.Output.Models {
-		if item.Name != "" {
-			names = append(names, item.Name)
-		}
-	}
-	return ParseListModel(apiConfig, m.Name(), names, nil)
+	return ParseListModel(apiConfig, m.Name(), names, err)
 }
 
 func (m *AliyunModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {

@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-// listProviderModels preserves the provider's model IDs and optional owner suffix.
+// listProviderModels preserves the provider's model IDs without adding ownership metadata.
 // It does not infer discovery from the bundled catalog.
-func listProviderModels(client *http.Client, urls map[string]string, suffix string, api *APIConfig, owner bool) ([]string, error) {
+func listProviderModels(client *http.Client, urls map[string]string, suffix string, api *APIConfig) ([]string, error) {
 	if suffix == "" {
 		return nil, fmt.Errorf("model discovery endpoint is missing")
 	}
@@ -35,30 +35,11 @@ func listProviderModels(client *http.Client, urls map[string]string, suffix stri
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("model discovery failed (HTTP %d)", resp.StatusCode)
 	}
-	var result ModelList
-	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("decode model discovery: %w", err)
-	}
-	if modelResponseHasError(result.Error) || result.Models == nil {
-		return nil, fmt.Errorf("model discovery returned an error or missing data")
-	}
-	names := make([]string, 0, len(result.Models))
-	seen := make(map[string]bool, len(result.Models))
-	for _, item := range result.Models {
-		if item.ID == "" || strings.TrimSpace(item.ID) != item.ID || seen[item.ID] {
-			return nil, fmt.Errorf("model discovery returned an invalid or duplicate ID")
-		}
-		seen[item.ID] = true
-		name := item.ID
-		if owner && item.OwnedBy != "" {
-			name += "@" + item.OwnedBy
-		}
-		names = append(names, name)
-	}
+	names, err := strictProviderModelNames(resp.Body)
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	return names, nil
+	return names, err
 }
 
 // Read one bounded JSON value so oversized whitespace cannot hide trailing data.

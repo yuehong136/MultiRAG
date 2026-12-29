@@ -49,7 +49,7 @@ func TestQwenCatalogMetadataAndAliases(t *testing.T) {
 	}{
 		{"qwen3.5-ocr", "qwen/qwen3.5-ocr", 32768, 0, []string{"ocr", "image2text", "vision"}, false},
 		{"qwen-max-longcontext", "qwen/qwen-max-longcontext", 32768, 0, []string{"chat"}, false},
-		{"Qwen/Qwen3.6-27B", "qwen/qwen3.6-27b", 262144, 0, []string{"chat", "image2text", "vision", "video_understanding", "video_generation"}, true},
+		{"Qwen/Qwen3.6-27B", "qwen/qwen3.6-27b", 262144, 0, []string{"chat", "image2text", "vision", "video_understanding"}, true},
 		{"QWEN3-4B-THINKING-2507", "qwen/qwen3-4b-thinking-2507", 262144, 0, []string{"chat"}, true},
 		{"Qwen/QwQ-32B", "qwen/qwq-32b", 131072, 0, []string{"chat"}, true},
 		{"Qwen3-Embedding-0.6B", "qwen/qwen3-embedding-0.6b", 32768, 1024, []string{"embedding"}, false},

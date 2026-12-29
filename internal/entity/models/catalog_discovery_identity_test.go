@@ -35,13 +35,11 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 				switch provider {
 				case "Avian", "TogetherAI":
 					payload = items
-				case "Tongyi-Qianwen", "Cohere", "DeepInfra", "Gemini", "Replicate":
+				case "Cohere", "DeepInfra", "Gemini", "Replicate":
 					native := make([]map[string]string, 0, len(items))
 					for i, item := range items {
 						name := item["id"]
 						switch provider {
-						case "Tongyi-Qianwen":
-							native = append(native, map[string]string{"model_name": name})
 						case "Cohere":
 							native = append(native, map[string]string{"name": name})
 						case "DeepInfra":
@@ -55,18 +53,12 @@ func TestCatalogDiscoveryProviderIDsHTTP(t *testing.T) {
 						}
 					}
 					switch provider {
-					case "Tongyi-Qianwen":
-						payload = map[string]any{"output": map[string]any{"models": native}}
 					case "Cohere", "Gemini":
 						payload = map[string]any{"models": native}
 					case "DeepInfra":
 						payload = native
 					case "Replicate":
 						payload = map[string]any{"results": native}
-					}
-				case "SiliconFlow":
-					for i := range want {
-						want[i] += "@owner"
 					}
 				case "XunFei Spark":
 					want = []string{sparkModel}
@@ -128,5 +120,47 @@ func TestNVIDIARejectsReservedCatalogSeparator(t *testing.T) {
 	rows, err := driver.ListModels(t.Context(), &APIConfig{APIKey: stringPtr("fixture")})
 	if err == nil || err.Error() != "invalid compatible model ID" || rows != nil || calls.Load() != 1 {
 		t.Fatalf("invalid private NIM inventory: rows=%v err=%v calls=%d", rows, err, calls.Load())
+	}
+}
+
+func TestCatalogJinaAndQwenRequireCallableIDs(t *testing.T) {
+	for _, provider := range []string{"Jina", "Tongyi-Qianwen"} {
+		t.Run(provider, func(t *testing.T) {
+			for _, tc := range []struct {
+				body string
+				want string
+			}{
+				{`{"data":[{"id":"ns/name@rev","name":"display label","owned_by":"owner"}]}`, "ns/name@rev"},
+				{`{"output":{"models":[{"model_name":"old"}]}}`, ""},
+				{`{"data":[{"name":"not an ID"}]}`, ""},
+				{`{"data":[{"id":"valid"},{"id":"  "}]}`, ""},
+				{`{"data":[{"id":"x"},{"id":"x"}]}`, ""},
+				{`{"error":{"message":"upstream"},"data":[]}`, ""},
+			} {
+				suffix := "v1/models"
+				if provider == "Tongyi-Qianwen" {
+					suffix = "compatible-mode/v1/models"
+				}
+				srv := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != "GET" || r.URL.Path != "/"+suffix || r.Header.Get("Authorization") != "Bearer model-key" {
+						t.Error("unexpected model discovery request", r.Method, r.URL.Path)
+					}
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				driver, err := NewModelFactory().CreateModelDriver(provider, map[string]string{"default": srv.URL}, URLSuffix{Models: suffix})
+				if err != nil {
+					t.Fatal(err)
+				}
+				key := "model-key"
+				rows, err := driver.ListModels(t.Context(), &APIConfig{APIKey: &key})
+				if tc.want == "" {
+					if err == nil || len(rows) != 0 {
+						t.Errorf("malformed list accepted %s", tc.body)
+					}
+				} else if err != nil || len(rows) != 1 || rows[0].Name != tc.want {
+					t.Fatalf("wrong callable ID %v, %v", rows, err)
+				}
+			}
+		})
 	}
 }

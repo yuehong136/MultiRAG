@@ -16,6 +16,7 @@ type JinaModel struct{ *openAIChatDriver }
 func NewJinaModel(urls map[string]string, suffix URLSuffix) *JinaModel {
 	d := newOpenAIChatDriver(urls, suffix, "jina", jinaChatBody)
 	d.optionalDiscoveryKey, d.trimReasoning, d.inlineThink = true, true, true
+	d.strictDiscovery = true
 	d.parser = OpenAIParserConfig
 	return &JinaModel{d}
 }

@@ -174,7 +174,7 @@ func (z *ZhipuAIModel) Embed(ctx context.Context, modelName *string, texts []str
 func (z *ZhipuAIModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
 	apiConfig = apiConfig.withContext(ctx)
 
-	names, err := listProviderModels(z.httpClient, z.BaseURL, z.URLSuffix.Models, apiConfig, false)
+	names, err := listProviderModels(z.httpClient, z.BaseURL, z.URLSuffix.Models, apiConfig)
 	return ParseListModel(apiConfig, z.Name(), names, err)
 }
 
