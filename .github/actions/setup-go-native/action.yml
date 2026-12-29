@@ -19,6 +19,9 @@ runs:
         sudo apt-get install -y --no-install-recommends build-essential libpcre2-dev libsimde-dev
         uv tool install cmake==4.0.3
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+    - name: Prepare the offline cl100k_base vocabulary
+      shell: bash
+      run: python3 scripts/provision_tokenizer.py --download
     - name: Check OpenCC input boundaries with sanitizers
       shell: bash
       run: |

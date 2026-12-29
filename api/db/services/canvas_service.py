@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
-import tiktoken
 from anyio import CancelScope
 from sqlalchemy import Integer, Select, String, and_, asc, func, literal, or_, select, union_all, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,6 +38,7 @@ from api.utils.agent_completion import AgentCompletionAccumulator, normalize_age
 from api.utils.api_utils import get_data_openai
 from common.constants import LLMType, StatusEnum
 from common.misc_utils import get_uuid
+from common.token_utils import encoder as tiktoken_encoder
 from core.utils.task_runtime import finish_runtime, require_runtime_finish
 
 
@@ -1062,7 +1062,6 @@ async def completion_openai(
     - 流模式成功才发送 [DONE]；失败发送 error 对象，不伪造 choices
     - 非流模式：成功返回完整对象；失败返回 error 对象
     """
-    tiktoken_encoder = tiktoken.get_encoding("cl100k_base")
     prompt_tokens = len(tiktoken_encoder.encode(str(question)))
     # The answer has no place for sound, so none is made.
     run_kwargs = {**kwargs, "query": question, "audio_output": "none"}

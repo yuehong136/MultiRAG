@@ -44,6 +44,21 @@ Go 管理端心跳间隔 `general.heartbeat_interval` 使用带单位的正时�
 - 使用 `get_async_db` 的 handler，鉴权依赖也用异步版本：`async_token_required`、`async_beta_token_required`、`async_current_tenant_id`、`async_current_user`（`api/utils/api_utils.py`）。
 - `uv run --no-sync python scripts/check_async_sync_db.py` 只检查 `api/apps/` 的 async 路由和纯异步清单文件有没有混入同步 Session 或同步鉴权，其余约定要自己核对。基线文件 `scripts/async_sync_db_baseline.txt` 只删不加；确已处理阻塞的写法在 `async def` 行或上一行注明 `# async-db-ok: <原因>`。
 
+## 离线词表
+
+安装依赖后，首次运行 Python 或 Go 前，在项目根目录准备 cl100k_base。下面第一条命令只读校验。第二条仅在所有本地位置都没有文件时从 OpenAI 下载并校验，再原子发布到首个缓存目录。运行时不会下载或改写本地词表。
+
+```bash
+python scripts/provision_tokenizer.py
+python scripts/provision_tokenizer.py --download
+```
+
+离线部署可把已校验的 `cl100k_base.tiktoken` 放在项目根目录或 `ragflow_deps/`，也可沿用镜像中根目录的 `9b5ad71b2ce5302211f9c61530b329a4922fc6a4` 文件。
+按顺序先找 `TIKTOKEN_CACHE_DIR` 和 `DATA_GYM_CACHE_DIR` 中的该哈希文件，再找项目根的哈希文件、原名词表与随包词表。
+项目根可由 `RAG_PROJECT_BASE` 或 `RAG_DEPLOY_BASE` 指定。Go 也从工作目录及可执行文件所在目录向上查找。
+哈希文件名来自下载地址，词表内容按 SHA-256 校验。已存在的文件损坏或不可读时，按报错路径检查权限或更换为正确的离线文件，再重新启动进程。
+借用 Python 环境的 worktree 另备自己的词表，或把缓存变量指向已准备的只读哈希目录。
+
 ## Worktree 与 Windows
 
 新建的 worktree 没有依赖。锁文件没有变化时，借用主检出（`git worktree list` 的第一行）的环境：
