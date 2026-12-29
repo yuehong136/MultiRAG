@@ -25,6 +25,40 @@ _CONTROL = re.compile(r"[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]")
 _EMOJI = re.compile("[\U0001f600-\U0001f64f\U0001f300-\U0001f5ff\U0001f680-\U0001f6ff\U0001f1e0-\U0001f1ff\U00002700-\U000027bf\U0001f900-\U0001f9ff\U0001fa70-\U0001faff\U0001fad0-\U0001faff]+")
 
 
+_SPEECH_TAG = re.compile(r"""<(/?)([a-z][a-z0-9:_-]*)(?:\s(?:"[^"]*"|'[^']*'|[^"'<>])*+)?/?>""", re.IGNORECASE | re.ASCII)
+_PARTIAL_THOUGHT = re.compile(r"</?(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?\Z", re.IGNORECASE)
+
+
+def _speech_markup(text: str, *, streaming: bool = False) -> str | None:
+    """Strip matched markup. A lone <value> in an expression is still answer text."""
+    if "<" not in text:
+        return text
+    tags = list(_SPEECH_TAG.finditer(text))
+    opened: dict[str, list[int]] = {}
+    remove: set[int] = set()
+    for index, tag in enumerate(tags):
+        name = tag[2].lower()
+        if tag[0].endswith("/>") or name in {"br", "hr"}:
+            remove.add(index)
+        elif not tag[1]:
+            opened.setdefault(name, []).append(index)
+        elif opened.get(name):
+            remove.add(opened[name].pop())
+            remove.add(index)
+    if streaming and (any(opened.values()) or text.rfind("<") > text.rfind(">")):
+        return None
+    parts: list[str] = []
+    cursor = 0
+    for index, tag in enumerate(tags):
+        if index in remove:
+            parts.append(text[cursor : tag.start()])
+            if tag[2].lower() in {"br", "hr"}:
+                parts.append(" ")
+            cursor = tag.end()
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
 def clean_tts_text(text: str) -> str:
     """What is read aloud of a text: the answer without what the model thought, in one line, as far as one call goes."""
     speech = SpeechText(None)
@@ -47,9 +81,14 @@ class SpeechText:
         self._over = over
         self._waiting = ""
         self._thinking = False
+        self._partial = ""
 
     def take_in(self, text: str) -> None:
         """The next piece of the answer, or a marker of where the model starts or stops thinking."""
+        text, self._partial = self._partial + text, ""
+        if partial := _PARTIAL_THOUGHT.search(text):
+            self._partial = partial.group()
+            text = text[: partial.start()]
         for part in _THINK_MARKER.split(text):
             marker = part.lower()
             if marker == "<think>":
@@ -68,6 +107,12 @@ class SpeechText:
     def due(self, text: str) -> str:
         """Take in the next piece of the answer; what is to be read now, which may be nothing."""
         self.take_in(text)
+        # A provider may split a tag or a matched pair between tokens.
+        # Bound the lookahead for ordinary text containing comparisons.
+        spoken = _speech_markup(self._waiting, streaming=len(self._waiting) <= _LONG_SENTENCE)
+        if spoken is None:
+            return ""
+        self._waiting = spoken
         cut = len(self._waiting)
         if self._by_sentence:
             ends = [end.end() for end in _SENTENCE_END.finditer(self._waiting) if end.end() >= _SHORT_SENTENCE]
@@ -82,8 +127,9 @@ class SpeechText:
 
     def rest(self) -> str:
         """What is still to be read when the answer is complete."""
-        rest, self._waiting = self._waiting, ""
-        return rest
+        rest = self._waiting + ("" if self._thinking else self._partial)
+        self._waiting = self._partial = ""
+        return _speech_markup(rest) or ""
 
 
 async def read_aloud(tts_mdl: TTSModel | None, text: str) -> str | None:

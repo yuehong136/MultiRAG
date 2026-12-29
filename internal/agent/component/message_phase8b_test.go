@@ -256,3 +256,27 @@ func TestMessageMemoryIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestMessageAudioUsesVisibleAnswer(t *testing.T) {
+	prev := audio.GetSynthesizer()
+	t.Cleanup(func() { audio.SetSynthesizer(prev) })
+	var calls []string
+	audio.SetSynthesizer(messageSynthesizer(func(_ context.Context, r audio.SynthesizeRequest) (*audio.SynthesizeResponse, error) {
+		calls = append(calls, r.Text)
+		return &audio.SynthesizeResponse{Audio: []byte("sample"), MediaType: "audio/mpeg"}, nil
+	}))
+	ctx := runtime.WithState(t.Context(), runtime.NewCanvasState("run", "session"))
+	for _, answer := range []string{"<b>hello</b><br/>a<b>c", "<b></b><br/>", "<think>private</think>"} {
+		node, err := New("Message", map[string]any{"text": answer, "output_format": "plain", "auto_play": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := node.Invoke(ctx, nil, map[string]any{})
+		if err != nil || got["content"] != answer || got["audio_error"] != nil || (got["audio"] != nil) != strings.Contains(answer, "hello") {
+			t.Fatal(got, err)
+		}
+	}
+	if !reflect.DeepEqual(calls, []string{"hello a<b>c"}) {
+		t.Fatal(calls)
+	}
+}

@@ -272,13 +272,15 @@ func (m *MessageComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[st
 	}
 	out := map[string]any{"content": rendered, "downloads": metadata}
 	request := extractAudioConfig(inputs, m.audioConfig)
-	if request.Engine != audio.EngineEmpty && ctx.Value(skipMessageAudioKey{}) != true && strings.TrimSpace(resolved) != "" {
-		request.Text = resolved
-		response, err := audio.GetSynthesizer().Synthesize(ctx, request)
-		if err != nil || response == nil || len(response.Audio) == 0 {
-			out["audio_error"] = "Speech synthesis unavailable."
-		} else {
-			out["audio"] = map[string]any{"media_type": response.MediaType, "data_b64": response.Audio}
+	if request.Engine != audio.EngineEmpty && ctx.Value(skipMessageAudioKey{}) != true {
+		request.Text = audio.SpeechText(resolved)
+		if request.Text != "" {
+			response, err := audio.GetSynthesizer().Synthesize(ctx, request)
+			if err != nil || response == nil || len(response.Audio) == 0 {
+				out["audio_error"] = "Speech synthesis unavailable."
+			} else {
+				out["audio"] = map[string]any{"media_type": response.MediaType, "data_b64": response.Audio}
+			}
 		}
 	}
 	// Only direct invocations may override the configured destinations.
