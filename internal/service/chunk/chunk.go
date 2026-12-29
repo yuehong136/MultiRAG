@@ -315,7 +315,8 @@ func formatListedChunk(chunk map[string]any, datasetID, documentID string) (map[
 			continue
 		}
 		switch k {
-		case "img_id", "position_int", "content", "docnm", "important_keywords", "important_kwd", "questions", "question_kwd":
+		case "id", "chunk_id", "doc_id", "available_int", "extra", "content_with_weight", "img_id", "position_int",
+			"content", "docnm", "important_keywords", "important_kwd", "questions", "question_kwd":
 			// Prefer the engine's normalized fields, independent of map order.
 			continue
 		case "entities_kwd", "entity_kwd", "entity_type_kwd", "from_entity_kwd",
@@ -346,21 +347,20 @@ func formatListedChunk(chunk map[string]any, datasetID, documentID string) (map[
 			}
 		}
 	}
-	// The Web client accepts both key sets; existing Go readers still read the
-	// engine names. Always take identifiers from the validated scope.
-	formatted["id"], formatted["chunk_id"] = chunk["id"], chunk["id"]
+	// The list endpoint exposes public field names only. Document and dataset
+	// identifiers come from the authorized scope, not raw index fields.
+	formatted["id"] = chunk["id"]
 	formatted["dataset_id"], formatted["document_id"] = datasetID, documentID
-	if formatted["content_with_weight"] == nil {
-		formatted["content_with_weight"], _ = chunk["content"].(string)
+	content, ok := chunk["content_with_weight"].(string)
+	if !ok {
+		content, _ = chunk["content"].(string)
 	}
+	formatted["content"] = content
 	if formatted["docnm_kwd"] == nil {
 		formatted["docnm_kwd"], _ = chunk["docnm"].(string)
 	}
-	formatted["content"] = formatted["content_with_weight"]
-	formatted["important_kwd"] = chunkListValues(chunk, "important_kwd", "important_keywords", ",")
-	formatted["question_kwd"] = chunkListValues(chunk, "question_kwd", "questions", "\n")
-	formatted["important_keywords"] = formatted["important_kwd"]
-	formatted["questions"] = formatted["question_kwd"]
+	formatted["important_keywords"] = chunkListValues(chunk, "important_kwd", "important_keywords", ",")
+	formatted["questions"] = chunkListValues(chunk, "question_kwd", "questions", "\n")
 	if imageID, ok := chunk["img_id"].(string); ok || formatted["image_id"] == nil {
 		formatted["image_id"] = imageID
 	}

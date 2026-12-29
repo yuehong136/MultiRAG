@@ -77,7 +77,7 @@ func setupChunkList(t *testing.T) (*ChunkService, *listChunkStore) {
 
 func listedRow(id string) map[string]any {
 	return map[string]any{
-		"id": id, "kb_id": []string{listDatasetID}, "doc_id": "doc",
+		"id": id, "chunk_id": "stale", "extra": "private", "kb_id": []string{listDatasetID}, "doc_id": "doc",
 		"content_with_weight": "body", "available_int": int32(0),
 		"important_keywords": "raw,field", "important_kwd": []string{"decoded"}, "questions": "first\nsecond",
 		"img_id": "img", "position_int": [][]int{{1, 2, 3, 4, 5}},
@@ -109,17 +109,17 @@ func TestChunkListExactIDAndPagination(t *testing.T) {
 		}
 		row := got.Chunks[0]
 		for field, want := range map[string]any{
-			"id": wantID, "chunk_id": wantID, "document_id": "doc", "doc_id": "doc", "dataset_id": listDatasetID,
-			"content": "body", "content_with_weight": "body", "available": false, "available_int": int32(0),
+			"id": wantID, "document_id": "doc", "dataset_id": listDatasetID,
+			"content": "body", "available": false,
 			"image_id": "img", "positions": [][]int{{1, 2, 3, 4, 5}},
-			"important_keywords": []string{"decoded"}, "important_kwd": []string{"decoded"},
-			"questions": []string{"first", "second"}, "question_kwd": []string{"first", "second"},
+			"important_keywords": []string{"decoded"},
+			"questions":          []string{"first", "second"},
 		} {
 			if !reflect.DeepEqual(row[field], want) {
 				t.Fatalf("chunk.%s=%#v want %#v", field, row[field], want)
 			}
 		}
-		for _, key := range []string{"vector", "q_2_vec", "a_sm_tks", "content_tks_extra", "compile_kwd"} {
+		for _, key := range []string{"vector", "q_2_vec", "a_sm_tks", "content_tks_extra", "compile_kwd", "extra", "chunk_id", "content_with_weight", "doc_id", "important_kwd", "question_kwd", "img_id", "available_int", "position_int"} {
 			if _, ok := row[key]; ok {
 				t.Fatalf("private field %s returned", key)
 			}
@@ -253,7 +253,7 @@ func TestChunkListKeywordWindowAndWeightedText(t *testing.T) {
 			t.Fatalf("list %s: %+v %v", kind, result, err)
 		}
 		got := result.Chunks[0]
-		if got["content"] != "body" || got["content_with_weight"] != "body" || got["image_id"] != "img" || !reflect.DeepEqual(got["positions"], row["position_int"]) {
+		if got["content"] != "body" || got["content_with_weight"] != nil || got["image_id"] != "img" || !reflect.DeepEqual(got["positions"], row["position_int"]) {
 			t.Fatalf("projection %s: %+v", kind, got)
 		}
 		search := store.searches[len(store.searches)-1]
