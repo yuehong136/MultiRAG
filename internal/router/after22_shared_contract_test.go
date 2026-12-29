@@ -1,6 +1,7 @@
 package router
 
 import (
+	datasetsvc "multirag/internal/service/dataset"
 	filesvc "multirag/internal/service/file"
 
 	modelModule "multirag/internal/entity/models"
@@ -91,13 +92,13 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 	t.Chdir(projectRoot)
 	env.Journal.Event("reserve-shared-schema", map[string]any{"database": env.Database, "schema": "usr_ai", "tables": []string{
 		"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_tenant_llms", "tenant_model_provider", "tenant_model_instance", "tenant_model",
-		"t_ai_files", "t_ai_file2documents", "t_ai_file_commits", "t_ai_file_commit_items", "t_ai_knowledgebases", "t_ai_documents", "t_ai_compilation_versions",
+		"t_ai_files", "t_ai_file2documents", "t_ai_file_commits", "t_ai_file_commit_items", "t_ai_knowledgebases", "t_ai_documents", "t_ai_compilation_versions", "t_ai_compilation_template_groups", "knowledge_compile_jobs", "knowledge_compile_docs",
 		"t_ai_user_canvases", "t_ai_user_canvas_version", "t_ai_tasks",
 	}})
 	if err := env.DB.AutoMigrate(
 		&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.TenantLLM{},
 		&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{},
-		&entity.File{}, &entity.File2Document{}, &entity.FileCommit{}, &entity.FileCommitItem{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.CompilationVersion{},
+		&entity.File{}, &entity.File2Document{}, &entity.FileCommit{}, &entity.FileCommitItem{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.CompilationVersion{}, &entity.CompilationTemplateGroup{}, &entity.KnowledgeCompileJob{}, &entity.KnowledgeCompileDoc{},
 		&entity.UserCanvas{}, &entity.UserCanvasVersion{}, &entity.Task{},
 	); err != nil {
 		t.Fatal("initialize owned shared-contract tables")
@@ -186,6 +187,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 	catalog.FindProvider("OpenAI").URL = map[string]string{"default": baseURL}
 	models := service.NewModelProviderServiceWithCatalog(catalog, nil)
 	r := NewRouter(handler.NewAuthHandler(), nil, handler.NewTenantHandler(service.NewTenantServiceWithModels(models), nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, handler.NewProviderHandler(nil, models), nil, nil, nil, nil)
+	r.datasetsHandler = handler.NewDatasetsHandler(datasetsvc.NewDatasetService())
 	r.taskHandler = handler.NewTaskHandler(service.NewTaskService(env.DB, env.Redis))
 	r.SetFileCommitHandler(handler.NewFileCommitHandler(&filesvc.FileCommitService{DB: env.DB, Store: env.Store}))
 	app := gin.New()
@@ -245,6 +247,64 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 			t.Fatal("shared route returned the wrong data contract")
 		}
 	}
+
+	t.Run("compilation_routes", func(t *testing.T) {
+		kb := after22SharedID()
+		create(&entity.Knowledgebase{ID: kb, Name: "Scoped articles", TenantID: owner, CreatedBy: owner, Permission: "me", Status: &active})
+		base := "/api/v1/datasets/" + kb
+		all := map[string]bool{}
+		for _, r := range app.Routes() {
+			all[r.Method+" "+r.Path] = true
+		}
+		for _, path := range []string{
+			"GET /compilation-templates/builtins", "GET /compilation-templates/wiki-presets",
+			"GET /compilation-template-groups", "GET /compilation-template-groups/:group_id", "POST /compilation-template-groups", "PUT /compilation-template-groups/:group_id", "DELETE /compilation-template-groups/:group_id",
+			"GET /datasets/:dataset_id/artifacts", "HEAD /datasets/:dataset_id/artifacts", "GET /datasets/:dataset_id/artifacts/topics",
+			"GET /datasets/:dataset_id/artifacts/graph", "GET /datasets/:dataset_id/artifacts/alteration", "GET /datasets/:dataset_id/artifacts/structure",
+			"GET /datasets/:dataset_id/artifacts/:page_type/*slug", "PUT /datasets/:dataset_id/artifacts/:page_type/*slug",
+			"GET /datasets/:dataset_id/navigation", "GET /datasets/:dataset_id/navigation/:name/children",
+			"GET /datasets/:dataset_id/documents/:document_id/structure/graph", "DELETE /datasets/:dataset_id/documents/:document_id/structure/graph",
+			"HEAD /datasets/:dataset_id/skills", "GET /datasets/:dataset_id/skills", "DELETE /datasets/:dataset_id/skills", "GET /datasets/:dataset_id/skills/*skill_kwd", "DELETE /datasets/:dataset_id/skills/*skill_kwd",
+		} {
+			method, suffix, _ := strings.Cut(path, " ")
+			if !all[method+" /api/v1"+suffix] {
+				t.Fatal("missing route", path)
+			}
+			real := strings.NewReplacer(":dataset_id", kb, ":group_id", "group", ":page_type", "concept", "*slug", "A/B", ":name", "group", ":document_id", "doc", "*skill_kwd", "A/B").Replace(suffix)
+			if code, _ := call(t, "", method, "/api/v1"+real, nil); code != http.StatusUnauthorized {
+				t.Fatal("unprotected route", path, code)
+			}
+		}
+		for _, path := range []string{"/artifacts", "/artifacts/structure", "/navigation", "/navigation/:name"} {
+			if all["DELETE /api/v1/datasets/:dataset_id"+path] {
+				t.Fatal("retired mutation", path)
+			}
+			status, raw := call(t, owner, "DELETE", base+strings.ReplaceAll(path, ":name", "item"), nil)
+			if strings.Count(path, "/") == 2 {
+				if status != 404 {
+					t.Fatal("unexpected retired request", path, status)
+				}
+			} else {
+				var invalid struct{ Code common.ErrorCode }
+				if status != 200 || json.Unmarshal(raw, &invalid) != nil || invalid.Code != common.CodeArgumentError {
+					t.Fatal("dataset index wildcard accepted", path, status)
+				}
+			}
+		}
+		for _, path := range []string{"/api/v1/compilation-templates/builtins", "/api/v1/compilation-templates/wiki-presets", "/api/v1/compilation-template-groups", base + "/artifacts", base + "/artifacts/topics", base + "/artifacts/graph", base + "/artifacts/alteration", base + "/artifacts/structure?kind=graph"} {
+			status, raw := call(t, owner, "GET", path, nil)
+			success(t, status, raw, nil)
+		}
+		if status, raw := call(t, owner, "HEAD", base+"/artifacts", nil); status != 404 || len(raw) != 0 {
+			t.Fatal("unexpected empty probe", status)
+		}
+		if status, _ := call(t, foreign, "GET", base+"/artifacts", nil); status != 404 {
+			t.Fatal("foreign article", status)
+		}
+		if status, _ := call(t, owner, "GET", base+"/artifacts/graph?topN=2", nil); status != 400 {
+			t.Fatal("retired graph query", status)
+		}
+	})
 
 	t.Run("model_inventory_and_numeric_defaults", func(t *testing.T) {
 		status, raw := call(t, "", http.MethodGet, "/api/v1/models", nil)
