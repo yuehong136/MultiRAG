@@ -90,20 +90,13 @@ func (h *FileCommitHandler) serve(c *gin.Context, prefix, id, action string) {
 		if db == nil {
 			db = dao.DB
 		}
-		page, size, desc := 1, 15, true
+		page, size, desc := common.DefaultPage, common.DefaultPageSize, true
 		if action == "history" {
-			if raw, ok := c.GetQuery("page"); ok {
-				page, err = strconv.Atoi(raw)
-			}
-			if err == nil {
-				if raw, ok := c.GetQuery("page_size"); ok {
-					size, err = strconv.Atoi(raw)
-				}
-			}
+			page, size, err = common.ParsePagination(c.Request.URL.Query())
 			if raw, ok := c.GetQuery("desc"); err == nil && ok {
 				desc, err = strconv.ParseBool(raw)
 			}
-			if err != nil || page < 1 || page > 10000000 || size < 1 || size > 100 {
+			if err != nil {
 				common.ResponseWithHttpCodeData(c, 422, 422, nil, "Invalid pagination")
 				return
 			}

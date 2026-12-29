@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -267,7 +266,7 @@ type ListMCPServersResponse struct {
 
 // ListMCPServers is a management operation guarded by active tenant ownership.
 func (s *MCPService) ListMCPServers(ctx context.Context, userID, tenantID string, opts dao.MCPListQuery) (*ListMCPServersResponse, common.ErrorCode, error) {
-	if opts.Page < 0 || opts.PageSize < 0 || opts.PageSize > 100 || (opts.PageSize > 0 && opts.Page > math.MaxInt/opts.PageSize) {
+	if common.ValidatePagination(&opts.Page, &opts.PageSize, nil) != nil {
 		return nil, common.CodeArgumentError, errors.New("Invalid MCP pagination.")
 	}
 	if _, err := dao.MCPServerOrderColumn(opts.OrderBy); err != nil {

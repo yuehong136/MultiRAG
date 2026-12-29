@@ -20,7 +20,6 @@ import (
 	"errors"
 	"multirag/internal/common"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -87,18 +86,10 @@ func (h *SearchHandler) ListSearches(c *gin.Context) {
 	// Parse query parameters
 	keywords := c.Query("keywords")
 
-	page := 0
-	if pageStr := c.Query("page"); pageStr != "" {
-		if p, err := strconv.Atoi(pageStr); err == nil && p > 0 {
-			page = p
-		}
-	}
-
-	pageSize := 0
-	if pageSizeStr := c.Query("page_size"); pageSizeStr != "" {
-		if ps, err := strconv.Atoi(pageSizeStr); err == nil && ps > 0 {
-			pageSize = ps
-		}
+	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
+	if err != nil {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
+		return
 	}
 
 	orderby := c.DefaultQuery("orderby", "create_time")

@@ -28,6 +28,15 @@ func TestFileCommitRoutesAndStrictPayload(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "User not found") {
 		t.Fatal(w.Body.String())
 	}
+	for _, query := range []string{"page=0", "page_size=101", "page_size=0", "page=1&page=2", "page=9223372036854775807", "page_size="} {
+		req := httptest.NewRequest("GET", "/api/v1/folders/f/commits?"+query, nil)
+		req.Header.Set("Authorization", "owner")
+		out := httptest.NewRecorder()
+		r.ServeHTTP(out, req)
+		if out.Code != 422 || !strings.Contains(out.Body.String(), "Invalid pagination") {
+			t.Fatalf("history %s: %d %s", query, out.Code, out.Body.String())
+		}
+	}
 	for _, body := range []string{`{"message":"x","files":[],"tenant_id":"other"}`, `{"message":"x","files":[{"file_id":"f","operation":"delete","unknown":true}]}`, `{"message":null,"files":[]}`, `{"message":"x","files":null}`, `{"files":[]}`, `{} {}`} {
 		req := httptest.NewRequest("POST", "/api/v1/folders/f/commits", strings.NewReader(body))
 		req.Header.Set("Authorization", "owner")

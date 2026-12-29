@@ -983,11 +983,12 @@ func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
 			for _, query := range []string{"orderby=size", "orderby=id", "orderby=unknown", "page=1&page=2", "page_size=30&page_size=2", "page_size=0", "page_size=101"} {
 				request(actor, query, common.CodeArgumentError)
 			}
-			for _, query := range []string{"page=-2&page_size=-1", "page=invalid&page_size=nan", "page=0"} {
-				data := request(actor, query, common.CodeSuccess)
-				if data["page"] != float64(1) || data["page_size"] != float64(30) || data["total"] != float64(3) {
-					t.Fatal("invalid pagination did not select the first page", data)
-				}
+			for _, query := range []string{"page=-2&page_size=-1", "page=invalid&page_size=nan", "page=0", "page_size=30&page=9223372036854775807"} {
+				request(actor, query, common.CodeArgumentError)
+			}
+			data := request(actor, "", common.CodeSuccess)
+			if data["page"] != float64(1) || data["page_size"] != float64(30) || data["total"] != float64(3) {
+				t.Fatal("unexpected default page", data)
 			}
 			for _, query := range []string{"id=" + foreignID, "id=" + hiddenID, "id=missing", "name=report.pdf", "id=" + pdf + "&name=missing", "name=plain.md&id=missing"} {
 				data := request(actor, query, common.CodeDataError)

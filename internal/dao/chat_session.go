@@ -21,7 +21,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -95,6 +94,13 @@ type ChatSessionFilter struct {
 	Page, PageSize    int
 }
 
+// IDsByDialogID selects only the IDs for an authorized delete-all operation.
+func (dao *ChatSessionDAO) IDsByDialogID(ctx context.Context, db *gorm.DB, dialogID string) ([]string, error) {
+	var ids []string
+	err := db.WithContext(ctx).Model(&entity.ChatSession{}).Where("dialog_id = ?", dialogID).Order("create_time DESC, id DESC").Pluck("id", &ids).Error
+	return ids, err
+}
+
 func (dao *ChatSessionDAO) ListByDialogID(ctx context.Context, db *gorm.DB, dialogID string, filter ChatSessionFilter) ([]*entity.ChatSession, error) {
 	var convs []*entity.ChatSession
 	q := db.WithContext(ctx).Where("dialog_id = ?", dialogID)
@@ -112,12 +118,10 @@ func (dao *ChatSessionDAO) ListByDialogID(ctx context.Context, db *gorm.DB, dial
 	for _, name := range []string{filter.OrderBy, "id"} {
 		q = q.Order(clause.OrderByColumn{Column: clause.Column{Name: name}, Desc: filter.Desc})
 	}
-	if filter.PageSize > 0 {
-		if filter.Page < 1 || filter.Page-1 > math.MaxInt/filter.PageSize {
-			return nil, fmt.Errorf("invalid session offset")
-		}
-		q = q.Limit(filter.PageSize).Offset((filter.Page - 1) * filter.PageSize)
+	if err := common.ValidatePagination(&filter.Page, &filter.PageSize, nil); err != nil {
+		return nil, err
 	}
+	q = q.Limit(filter.PageSize).Offset((filter.Page - 1) * filter.PageSize)
 	err := q.Find(&convs).Error
 	return convs, err
 }
@@ -174,12 +178,8 @@ type ListAgentSessionsParams struct {
 	FromDate, ToDate                       *time.Time
 }
 
-// ValidateAgentSessionPagination keeps all arithmetic within a native int.
 func ValidateAgentSessionPagination(page, size int) error {
-	if page < 1 || size < 0 || size > 1000 || (size > 0 && page > math.MaxInt/size) {
-		return fmt.Errorf("invalid pagination")
-	}
-	return nil
+	return common.ValidatePagination(&page, &size, nil)
 }
 
 func ValidAgentSessionOrderBy(value string) bool {
@@ -236,7 +236,7 @@ func agentSessionSearchTerms(keywords string) []string {
 }
 
 func (d *ChatSessionDAO) ListAgentSessions(ctx context.Context, db *gorm.DB, params ListAgentSessionsParams) (int64, []*AgentSession, error) {
-	if err := ValidateAgentSessionPagination(params.Page, params.PageSize); err != nil {
+	if err := common.ValidatePagination(&params.Page, &params.PageSize, nil); err != nil {
 		return 0, nil, err
 	}
 	if !ValidAgentSessionOrderBy(params.OrderBy) {

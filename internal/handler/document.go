@@ -1065,21 +1065,9 @@ func (h *DocumentHandler) ListDatasetDocuments(c *gin.Context) {
 		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
-	query := c.Request.URL.Query()
-	if len(query["page"]) > 1 || len(query["page_size"]) > 1 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Pagination parameters must be supplied only once.")
-		return
-	}
-	page, err := strconv.Atoi(query.Get("page"))
-	if err != nil || page < 1 {
-		page = 1
-	}
-	pageSize, err := strconv.Atoi(query.Get("page_size"))
-	if err != nil || pageSize < 0 {
-		pageSize = 30
-	}
-	if pageSize < 1 || pageSize > 100 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "page_size must be between 1 and 100")
+	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
+	if err != nil {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	switch order := c.DefaultQuery("orderby", "create_time"); order {

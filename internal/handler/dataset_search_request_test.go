@@ -257,7 +257,7 @@ func TestDatasetsHandlerSearchDatasetScopeAndModelSelectors(t *testing.T) {
 	app := gin.New()
 	app.Use(func(c *gin.Context) { c.Set("user", &entity.User{ID: "actor"}) })
 	app.POST("/datasets/:dataset_id/search", h.SearchDataset)
-	for _, payload := range []string{`{"question":"q","dataset_ids":["other"]}`, `{"question":"q","page":0}`, `{"question":"q","tenant_rerank_id":-1}`, `{"question":"q","top_k":0}`} {
+	for _, payload := range []string{`{"question":"q","dataset_ids":["other"]}`, `{"question":"q","page":0}`, `{"question":"q","page":9223372036854775807,"size":100}`, `{"question":"q","size":101}`, `{"question":"q","size":0}`, `{"question":"q","size":1.5}`, `{"question":"q","size":null}`, `{"question":"q","tenant_rerank_id":-1}`, `{"question":"q","top_k":0}`} {
 		rec := httptest.NewRecorder()
 		app.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/datasets/path/search", strings.NewReader(payload)))
 		if decodeSearchResponse(t, rec)["code"] != float64(common.CodeArgumentError) || fake.req != nil {

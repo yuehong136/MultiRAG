@@ -29,7 +29,6 @@ import (
 	"multirag/internal/engine/types"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -62,7 +61,7 @@ type datasetListOptions struct {
 }
 
 func datasetListParams(c *gin.Context) (datasetListOptions, error) {
-	opt := datasetListOptions{page: 1, size: 30, order: c.DefaultQuery("orderby", "create_time")}
+	opt := datasetListOptions{order: c.DefaultQuery("orderby", "create_time")}
 	q := c.Request.URL.Query()
 	for key, values := range q {
 		switch key {
@@ -83,24 +82,10 @@ func datasetListParams(c *gin.Context) (datasetListOptions, error) {
 			return opt, fmt.Errorf("%s must be supplied only once", key)
 		}
 	}
-	for key, target := range map[string]*int{"page": &opt.page, "page_size": &opt.size} {
-		if !q.Has(key) {
-			continue
-		}
-		n, err := strconv.Atoi(q.Get(key))
-		if err != nil {
-			return opt, errors.New("Input should be a valid integer, unable to parse string as an integer")
-		}
-		if n < 1 {
-			return opt, errors.New("Input should be greater than or equal to 1")
-		}
-		*target = n
-	}
-	if opt.size > 100 {
-		return opt, errors.New("Input should be less than or equal to 100")
-	}
-	if opt.page-1 > math.MaxInt/opt.size {
-		return opt, errors.New("Invalid page offset")
+	var err error
+	opt.page, opt.size, err = common.ParsePagination(q)
+	if err != nil {
+		return opt, err
 	}
 	if opt.order != "create_time" && opt.order != "update_time" {
 		return opt, errors.New("Input should be 'create_time' or 'update_time'")
@@ -892,11 +877,11 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 	}
 
 	if req.Page == nil {
-		defaultPage := 1
+		defaultPage := common.DefaultPage
 		req.Page = &defaultPage
 	}
 	if req.Size == nil {
-		defaultSize := 30
+		defaultSize := common.DefaultPageSize
 		req.Size = &defaultSize
 	}
 	if req.TopK == nil {
@@ -1032,11 +1017,8 @@ func validateSearchDatasetRequest(datasetID string, req *service.SearchDatasetRe
 }
 
 func validateSearchParams(page, size, topK *int, similarityThreshold, vectorSimilarityWeight *float64) error {
-	if page != nil && *page < 1 {
-		return fmt.Errorf("page must be greater than or equal to 1")
-	}
-	if size != nil && *size < 1 {
-		return fmt.Errorf("size must be greater than or equal to 1")
+	if err := common.ValidatePagination(page, nil, size); err != nil {
+		return err
 	}
 	if topK != nil && *topK < 1 {
 		return fmt.Errorf("top_k must be greater than or equal to 1")

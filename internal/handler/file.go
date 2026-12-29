@@ -24,7 +24,6 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -98,7 +97,7 @@ func (h *FileHandler) LinkToDatasets(c *gin.Context) {
 // @Param parent_id query string false "parent folder ID (empty means root folder)"
 // @Param keywords query string false "search keywords (case-insensitive)"
 // @Param page query int false "page number (default: 1, min: 1)"
-// @Param page_size query int false "items per page (default: 15, min: 1, max: 100)"
+// @Param page_size query int false "items per page (default: 30, min: 1, max: 100)"
 // @Param orderby query string false "order by field (default: create_time)"
 // @Param desc query bool false "descending order (default: true)"
 // @Success 200 {object} service.ListFilesResponse
@@ -114,39 +113,11 @@ func (h *FileHandler) ListFiles(c *gin.Context) {
 	parentID := c.Query("parent_id")
 	keywords := c.Query("keywords")
 
-	// Parse page (default: 1, min: 1)
-	page := 1
-	if pageStr := c.Query("page"); pageStr != "" {
-		if p, err := strconv.Atoi(pageStr); err == nil {
-			if p < 1 {
-				common.ResponseWithCodeData(c, common.CodeParamError, nil, "Invalid page parameter: must be at least 1")
-				return
-			}
-			page = p
-		} else {
-			common.ResponseWithCodeData(c, common.CodeParamError, nil, "Invalid page parameter: must be a positive integer")
-			return
-		}
+	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
+	if err != nil {
+		common.ResponseWithCodeData(c, common.CodeParamError, nil, err.Error())
+		return
 	}
-
-	// Parse page_size (default: 15, min: 1, max: 100)
-	pageSize := 15
-	if pageSizeStr := c.Query("page_size"); pageSizeStr != "" {
-		if ps, err := strconv.Atoi(pageSizeStr); err == nil {
-			if ps < 1 {
-				common.ResponseWithCodeData(c, common.CodeParamError, nil, "Invalid page_size parameter: must be at least 1")
-				return
-			}
-			if ps > 100 {
-				ps = 100
-			}
-			pageSize = ps
-		} else {
-			common.ResponseWithCodeData(c, common.CodeParamError, nil, "Invalid page_size parameter: must be a positive integer")
-			return
-		}
-	}
-
 	orderby := c.DefaultQuery("orderby", "create_time")
 	desc := true
 	if descStr := c.Query("desc"); descStr != "" {

@@ -4,16 +4,18 @@ import (
 	"math"
 	"slices"
 	"testing"
+
+	"multirag/internal/common"
 )
 
 func TestAgentSessionQueryBounds(t *testing.T) {
-	for _, pair := range [][2]int{{0, 30}, {-1, 30}, {1, -1}, {1, 1001}, {math.MaxInt, 30}} {
-		if err := ValidateAgentSessionPagination(pair[0], pair[1]); err == nil {
+	for _, pair := range [][2]int{{1, 0}, {2, 101}, {2, 1000}, {0, 30}, {-1, 30}, {1, -1}, {1, 1001}, {math.MaxInt, 30}} {
+		if err := common.ValidatePagination(&pair[0], &pair[1], nil); err == nil {
 			t.Fatal(pair)
 		}
 	}
-	for _, pair := range [][2]int{{1, 0}, {1, 30}, {2, 1000}} {
-		if err := ValidateAgentSessionPagination(pair[0], pair[1]); err != nil {
+	for _, pair := range [][2]int{{1, 1}, {1, 30}, {2, 100}} {
+		if err := common.ValidatePagination(&pair[0], &pair[1], nil); err != nil {
 			t.Fatal(pair, err)
 		}
 	}

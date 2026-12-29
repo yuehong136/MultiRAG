@@ -491,13 +491,8 @@ func (s *MemoryService) listMemoryMessages(ctx context.Context, memory *entity.M
 	if s.docEngine == nil {
 		return nil, errors.New("message store is not initialized")
 	}
-	if page <= 0 {
-		page = 1
-	}
-	if pageSize <= 0 {
-		pageSize = defaultMessageLimit
-	} else if pageSize > maxMessageLimit {
-		pageSize = maxMessageLimit
+	if err := common.ValidatePagination(&page, &pageSize, nil); err != nil {
+		return nil, err
 	}
 
 	memoryID := memory.ID

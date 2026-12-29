@@ -21,7 +21,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 
@@ -49,7 +48,7 @@ func (s *DocumentService) ListDocumentsByDatasetIDWithOptions(ctx context.Contex
 	if err != nil {
 		return nil, common.CodeBadRequest, err
 	}
-	if page < 1 || pageSize < 1 || pageSize > 100 || page > (math.MaxInt/pageSize) || len(opts.Keywords) > 1024 {
+	if common.ValidatePagination(&page, &pageSize, nil) != nil || len(opts.Keywords) > 1024 {
 		return nil, common.CodeBadRequest, fmt.Errorf("invalid document pagination or keywords")
 	}
 	kb, err := s.kbDAO.GetReadableByID(ctx, s.db, id, user)

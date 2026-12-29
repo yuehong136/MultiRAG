@@ -19,10 +19,8 @@ package handler
 import (
 	"encoding/json"
 	"errors"
-	"math"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -100,19 +98,9 @@ func parseMCPListQuery(query url.Values) (dao.MCPListQuery, string, error) {
 			return opts, "", invalid
 		}
 	}
-	for key, target := range map[string]*int{"page": &opts.Page, "page_size": &opts.PageSize} {
-		if raw, ok := query[key]; ok {
-			if raw[0] == "" || strings.Trim(raw[0], "0123456789") != "" {
-				return opts, "", invalid
-			}
-			value, err := strconv.Atoi(raw[0])
-			if err != nil {
-				return opts, "", invalid
-			}
-			*target = value
-		}
-	}
-	if opts.PageSize > 100 || (opts.PageSize > 0 && opts.Page > math.MaxInt/opts.PageSize) {
+	var err error
+	opts.Page, opts.PageSize, err = common.ParsePagination(query)
+	if err != nil {
 		return opts, "", invalid
 	}
 	if raw, ok := query["orderby"]; ok {

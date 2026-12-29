@@ -235,14 +235,14 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest,
 	if err != nil {
 		return nil, err
 	}
-	page, size := 1, 30
+	page, size := common.DefaultPage, common.DefaultPageSize
 	if req.Page != nil {
 		page = *req.Page
 	}
 	if req.Size != nil {
 		size = *req.Size
 	}
-	if page < 1 || size < 1 || size > 10000 || page > int(^uint(0)>>1)/size {
+	if common.ValidatePagination(&page, &size, nil) != nil {
 		return nil, service.ErrInvalidChunkScope
 	}
 	searchResp, err := s.listDocumentChunks(ctx, kb, doc.ID, req, page, size)

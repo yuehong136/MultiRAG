@@ -87,9 +87,6 @@ func (s *ChatSessionService) ListChatSessions(ctx context.Context, userID string
 		return nil, ErrChatSessionAccessDenied
 	}
 
-	if filter.PageSize == 0 {
-		return &ListChatSessionsResponse{Sessions: []*entity.ChatSession{}}, nil
-	}
 	sessions, err := s.chatSessionDAO.ListByDialogID(ctx, dao.DB, dialogID, filter)
 	if err != nil {
 		return nil, err
@@ -865,13 +862,11 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, userID, chatID 
 	if !hasIDs || len(sessionIDs) == 0 {
 
 		if deleteAll {
-			sessions, err := s.chatSessionDAO.ListByDialogID(ctx, dao.DB, chatID, dao.ChatSessionFilter{OrderBy: "create_time", Desc: true, PageSize: -1})
+			allIDs, err := s.chatSessionDAO.IDsByDialogID(ctx, dao.DB, chatID)
 			if err != nil {
 				return nil, "", common.CodeServerError, err
 			}
-			for _, session := range sessions {
-				sessionIDs = append(sessionIDs, session.ID)
-			}
+			sessionIDs = allIDs
 			if len(sessionIDs) == 0 {
 				return map[string]interface{}{}, "success", common.CodeSuccess, nil
 			}

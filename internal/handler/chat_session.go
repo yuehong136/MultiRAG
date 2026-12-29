@@ -20,9 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"multirag/internal/dao"
-	"strconv"
 	"strings"
 
 	"multirag/internal/common"
@@ -70,16 +68,9 @@ func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 	if !ok {
 		return
 	}
-	page, err := strconv.Atoi(c.Query("page"))
-	if err != nil || page < 1 {
-		page = 1
-	}
-	size, err := strconv.Atoi(c.Query("page_size"))
+	page, size, err := common.ParsePagination(c.Request.URL.Query())
 	if err != nil {
-		size = 30
-	}
-	if size > 0 && page-1 > math.MaxInt/size {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid page offset")
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 	filter := dao.ChatSessionFilter{ID: c.Query("id"), Name: c.Query("name"), OrderBy: order, Desc: desc, Page: page, PageSize: size}

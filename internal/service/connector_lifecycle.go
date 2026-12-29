@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"math"
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/entity"
@@ -105,7 +104,7 @@ func (s *ConnectorService) RebuildConnector(ctx context.Context, id, userID, kbI
 
 // ListLog returns deterministic bounded history; zero is not part of the connector log pagination contract.
 func (s *ConnectorService) ListLog(ctx context.Context, id, userID string, page, size int) ([]*entity.ConnectorSyncLog, int64, common.ErrorCode, error) {
-	if page < 1 || size < 1 || size > 100 || page-1 > math.MaxInt/size {
+	if common.ValidatePagination(&page, &size, nil) != nil {
 		return nil, 0, common.CodeArgumentError, fmt.Errorf("invalid log pagination")
 	}
 	if _, code, err := s.GetConnector(ctx, id, userID); err != nil {

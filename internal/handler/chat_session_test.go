@@ -129,7 +129,7 @@ func TestChatSessionGetAndUpdateScratch(t *testing.T) {
 	}
 	send(actor, "GET", "/chats?orderby=id", "", common.CodeArgumentError)
 	send(actor, "GET", "/chats/one/sessions?orderby=unknown", "", common.CodeArgumentError)
-	send(member, "GET", "/chats/one/sessions?page_size=0", "", common.CodeAuthenticationError)
+	send(member, "GET", "/chats/one/sessions?page_size=1", "", common.CodeAuthenticationError)
 	for _, body := range []string{`{"name":"a","name":"b"}`, `{"name":"a"}{}`, "null", " "} {
 		send(actor, "PATCH", path, body, common.CodeArgumentError)
 	}
@@ -180,10 +180,13 @@ func TestChatSessionGetAndUpdateScratch(t *testing.T) {
 		}
 	}
 	page := func(query string) []any { return send(actor, "GET", "/chats/two/sessions?"+query, "", 0).([]any) }
-	if len(page("")) != 30 || len(page("page=bad&page_size=bad")) != 30 || len(page("page_size=-1")) != 32 || len(page("page_size=0")) != 0 {
+	if len(page("")) != 30 || len(page("page=2")) != 2 || len(page("page_size=100")) != 32 {
 		t.Fatal("page size")
 	}
-	for query, want := range map[string]string{"id=p13&name=initial": "p13", "orderby=name&desc=FALSE&page_size=2&page=2": "p01", "orderby=name&page=-3&page_size=1": "p30"} {
+	for _, query := range []string{"page=bad&page_size=bad", "page_size=-1", "page_size=0", "orderby=name&page=-3&page_size=1"} {
+		send(actor, "GET", "/chats/two/sessions?"+query, "", common.CodeArgumentError)
+	}
+	for query, want := range map[string]string{"id=p13&name=initial": "p13", "orderby=name&desc=FALSE&page_size=2&page=2": "p01", "orderby=name&page=1&page_size=1": "p30"} {
 		rows := page(query)
 		if len(rows) == 0 || rows[0].(map[string]any)["id"] != want {
 			t.Fatal(query, len(rows))
