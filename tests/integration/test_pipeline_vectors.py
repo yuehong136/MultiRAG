@@ -246,7 +246,7 @@ def _compiler_flow() -> dict[str, Any]:
         "Parser:initial": {"setups": {"text&code": {"output_format": "json", "suffix": ["txt"], "preprocess": ["main_content"]}}},
         "TokenChunker:fixture": {"delimiter_mode": "token_size", "chunk_token_size": 512},
         "Extractor:fixture": {"enable_metadata": 0, "metadata": []},
-        "Compiler:fixture": {"compilation_template_group_ids": ["fixture-group"], "llm_id": "a" * 32},
+        "Compiler:fixture": {"compilation_template_group_id": "fixture-group", "llm_id": "a" * 32},
         "Tokenizer:fixture": {"search_method": ["embedding", "full_text"], "filename_embd_weight": 0.1, "fields": "text"},
     }
     keys = list(steps)
@@ -280,7 +280,7 @@ def test_saved_pipeline_compiles_the_indexed_source(ingest_api: dict[str, Any], 
     dsl = _compiler_flow()
     stale_id = "model:" + uuid4().hex
     dsl["components"]["Tokenizer:fixture"]["obj"]["params"]["setups"] = {"embedding_model": stale_id}
-    dsl["components"]["Compiler:fixture"]["obj"]["params"]["compilation_template_group_ids"] = [group]
+    dsl["components"]["Compiler:fixture"]["obj"]["params"]["compilation_template_group_id"] = group
     with Session(env["engine"]) as db:
         db.add(CompilationTemplateGroup(id=group, tenant_id=tenant, name=group, scope="file", templates=[template]))
         db.execute(sa.update(UserCanvas).where(UserCanvas.id == env["canvas"]).values(dsl=dsl))

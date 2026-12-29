@@ -33,8 +33,8 @@ def test_compiler_reuses_its_first_grouped_extraction_before_publication(ingest_
 
     env = ingest_api
     tenant, kb, doc, flow = env["owners"][0], env["kb"], env["b"], env["canvas"]
-    groups = [uuid4().hex for _ in range(2)]
-    ids = [uuid4().hex for _ in groups]
+    group = uuid4().hex
+    ids = [uuid4().hex for _ in range(2)]
     dsl = pipeline_dsl()
     components = dsl["components"]
     components["Parser:initial"]["obj"]["params"]["setups"]["text&code"]["output_format"] = "text"
@@ -42,21 +42,23 @@ def test_compiler_reuses_its_first_grouped_extraction_before_publication(ingest_
     components["Compiler:group"] = {
         "upstream": ["Parser:initial"],
         "downstream": [],
-        "obj": {"component_name": "Compiler", "params": {"compilation_template_group_ids": groups, "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}},
+        "obj": {"component_name": "Compiler", "params": {"compilation_template_group_id": group, "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}},
     }
     dsl["graph"]["nodes"].append(
-        {"id": "Compiler:group", "type": "ragNode", "data": {"label": "Compiler", "name": "Compiler_0", "form": {"compilation_template_group_ids": groups}}, "position": {"x": 700, "y": 50}}
+        {"id": "Compiler:group", "type": "ragNode", "data": {"label": "Compiler", "name": "Compiler_0", "form": {"compilation_template_group_id": group}}, "position": {"x": 700, "y": 50}}
     )
     dsl["graph"]["edges"].append({"id": "compile", "source": "Parser:initial", "sourceHandle": "start", "target": "Compiler:group", "targetHandle": "end"})
     with Session(env["engine"]) as db:
         db.get(UserCanvas, flow).dsl = dsl
         db.get(Document, doc).pipeline_id = flow
-        for index, (key, tid) in enumerate(zip(groups, ids, strict=True)):
+        entries = []
+        for index, tid in enumerate(ids):
             config = {"kind": "knowledge_graph", "entity": {"fields": [{"type": "place", "description": "Planet"}]}, "rechunk": True, "rechunk_rules": "Select " + str(index)}
             if not index:
                 config["relation"] = {"fields": [{"type": "near", "description": "Orbit"}]}
             entry = {"id": tid, "name": tid, "kind": "knowledge_graph", "config": config}
-            db.add(CompilationTemplateGroup(id=key, tenant_id=tenant, name=key, scope="file", templates=[entry]))
+            entries.append(entry)
+        db.add(CompilationTemplateGroup(id=group, tenant_id=tenant, name=group, scope="file", templates=entries))
         db.commit()
     text = "Mars is a planet in the Solar System.\nThe two moons of Mars are Phobos and Deimos."
     env["storage_adapter"].put(kb, "b.txt", text.encode())
@@ -138,5 +140,5 @@ def test_compiler_reuses_its_first_grouped_extraction_before_publication(ingest_
         with Session(env["engine"]) as db:
             db.execute(delete(CompilationRow).where(CompilationRow.kb_id == kb))
             db.execute(delete(CompilationVersion).where(CompilationVersion.kb_id == kb))
-            db.execute(delete(CompilationTemplateGroup).where(CompilationTemplateGroup.id.in_(groups)))
+            db.execute(delete(CompilationTemplateGroup).where(CompilationTemplateGroup.id == group))
             db.commit()

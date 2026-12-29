@@ -44,3 +44,26 @@ def test_seed_retires_only_known_builtin_templates(pg_scratch_engine: Engine, tm
         assert reader.get(CanvasTemplate, "changed").title == {"en": "Local"}
         assert reader.get(CanvasTemplate, "local-retirement-fixture").title == {"en": "Local"}
         assert reader.get(CanvasTemplate, "current").dsl == {"version": 2}
+
+
+def test_compiler_catalogue_is_reusable_without_tenant_ids(pg_scratch_engine: Engine) -> None:
+    from api.utils.compiler_selector import validate_compiler_selectors
+    from api.utils.document_pipeline_validation import validate_document_pipeline
+
+    Base.metadata.create_all(pg_scratch_engine, tables=[CanvasTemplate.__table__])
+    with Session(pg_scratch_engine) as writer:
+        init_data.add_graph_templates(writer)
+        init_data.add_graph_templates(writer)
+    with Session(pg_scratch_engine) as reader:
+        template = reader.get(CanvasTemplate, "document-compiler")
+        assert template.canvas_category == "dataflow_canvas"
+        assert reader.get(CanvasTemplate, "47").dsl != template.dsl
+        validate_compiler_selectors(template.dsl, required=True)
+        validate_document_pipeline(template.dsl)
+        nodes = template.dsl["components"]
+        key = nodes["TokenChunker:SixApplesFall"]["downstream"][0]
+        compiler = nodes[key]["obj"]
+        assert compiler["component_name"] == "Compiler"
+        assert compiler["params"] == {"builtin_compiler_id": "knowledge_graph", "llm_id": "", "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
+        node = next(node for node in template.dsl["graph"]["nodes"] if node["id"] == key)
+        assert node["type"] == "contextNode" and node["data"]["form"] == compiler["params"]

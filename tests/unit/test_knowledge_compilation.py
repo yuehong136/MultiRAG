@@ -548,25 +548,49 @@ async def test_chain_timeout_retains_prepared_rows_and_drains_the_validator(monk
     assert drained.is_set() and merge.await_count == 1 and merge.await_args.args[0] == rows
 
 
-@pytest.mark.parametrize(("groups", "expected"), [("  g  ", ["g"]), (["g", " g ", "h"], ["g", "h"]), ("", None), (["bad", 1], None), ([], None)])
-def test_compiler_group_input(groups: Any, expected: list[str] | None) -> None:
+@pytest.mark.parametrize("field", ["compilation_template_group_id", "compilation_template_id", "builtin_compiler_id"])
+def test_compiler_single_source(field: str) -> None:
+    from api.utils.compiler_selector import compiler_selection
     from core.flow.compiler.compiler import CompilerParam
 
     params = CompilerParam()
-    params.update({"compilation_template_group_ids": groups, "llm_id": "controlled"})
-    if expected is None:
-        with pytest.raises(ValueError, match="nonempty compilation"):
+    params.update({field: "  g  ", "llm_id": "controlled"})
+    params.check()
+    assert compiler_selection(vars(params)).parameters() == {field: "g"}
+    for invalid in (None, "", " ", ["g"], ["g", "h"], 1, False):
+        params = CompilerParam()
+        params.update({field: invalid})
+        with pytest.raises(ValueError, match="Compiler selection"):
             params.check()
-    else:
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {},
+        {"compilation_template_group_id": "g", "compilation_template_id": "t"},
+        {"compilation_template_id": "t", "builtin_compiler_id": "tree"},
+        {"compilation_template_group_ids": ["g"]},
+        {"compilation_template_group_ids": "g"},
+        {"compilation_template_id": "t", "group_ids": []},
+        {"compilation_template_ids": ["t"]},
+        {"builtin_compiler_id": "tree", "variant": "tree"},
+    ],
+)
+def test_compiler_rejects_ambiguous_and_retired_sources(invalid: dict[str, Any]) -> None:
+    from core.flow.compiler.compiler import CompilerParam
+
+    params = CompilerParam()
+    params.update(invalid)
+    with pytest.raises(ValueError, match="Compiler selection"):
         params.check()
-        assert params.compilation_template_group_ids == expected
 
 
 def test_compiler_model_may_be_omitted_without_skipping_other_validation() -> None:
     from core.flow.compiler.compiler import CompilerParam
 
     params = CompilerParam()
-    params.update({"compilation_template_group_ids": ["file"]})
+    params.update({"compilation_template_group_id": "file"})
     params.check()
     assert params.llm_id == ""
     for invalid in (" ", False, 123):

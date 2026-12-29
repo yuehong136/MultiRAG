@@ -19,7 +19,7 @@ from api.db.db_models import CompilationRow, CompilationTemplateGroup, Compilati
 from api.db.joint_services import tenant_model_service
 from api.db.services import compilation_task_service as tasks
 from api.db.services.compilation_service import detach_compilation, restore_compilation
-from api.db.services.compilation_template_group_service import resolve_templates
+from api.db.services.compilation_template_group_service import builtin_templates, resolve_pipeline_templates, resolve_templates
 from api.identity.principal import AuthenticatedActor, AuthenticationContext, AuthenticationSource, IdentityAssurance, TenantMembershipEvidence, build_principal_from_authenticated_actor
 from api.utils.api_utils import async_current_tenant_id, async_current_user
 from common import settings
@@ -388,7 +388,7 @@ async def test_worker_recompiles_from_milvus_and_reuses_only_published_artifacts
     doc2, chunk2 = uuid4().hex, uuid4().hex
     with Session(env["engine"]) as db:
         flow_id = uuid4().hex
-        params = {"compilation_template_group_ids": group_id}
+        params = {"compilation_template_group_id": group_id}
         dsl = {"components": {"Compiler:wiki": {"obj": {"component_name": "Compiler", "params": params}}}}
         db.add(UserCanvas(id=flow_id, user_id=tenant, title="Pipeline sources", dsl=dsl, canvas_category="dataflow_canvas"))
         db.add(Document(id=doc2, kb_id=kb, name="color.txt", type="txt", parser_id="naive", parser_config={}, pipeline_id=flow_id, created_by=tenant, run="3"))
@@ -521,7 +521,7 @@ async def test_session_essence_replaces_only_its_document_in_milvus(raptor_stora
         db.commit()
     selected = []
     if pipeline:
-        params = {"llm_id": model_id, "compilation_template_group_ids": [group_id, group_id], "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
+        params = {"llm_id": model_id, "compilation_template_id": template, "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
         node = {"obj": {"component_name": "Compiler", "params": params}, "upstream": [], "downstream": []}
         canvas = flow.Pipeline({"components": {"Compiler:fixture": node}}, tenant_id=tenant, doc_id=doc, language="en")
         component = canvas.get_component_obj("Compiler:fixture")
@@ -560,10 +560,17 @@ async def test_session_essence_replaces_only_its_document_in_milvus(raptor_stora
         old = live
     if pipeline:
         with Session(env["engine"]) as db:
-            db.get(CompilationTemplateGroup, group_id).templates = []
+            group_row = db.get(CompilationTemplateGroup, group_id)
+            original = group_row.templates
+            group_row.templates = []
             db.add(Task(id=(expired := uuid4().hex), doc_id=doc))
             db.commit()
-            with pytest.raises(TaskCanceledException, match="group changed"):
+            with pytest.raises(TaskCanceledException, match="selection unavailable"):
+                tasks.publish(db, {**task, "id": expired}, "structure", [{"id": "stale"}], [{"id": doc, "bound_templates": [], "templates": selected}])
+            db.rollback()
+            db.add(CompilationTemplateGroup(id=uuid4().hex, tenant_id=tenant, name="Moved", scope="file", templates=original))
+            db.commit()
+            with pytest.raises(TaskCanceledException, match="selection changed"):
                 tasks.publish(db, {**task, "id": expired}, "structure", [{"id": "stale"}], [{"id": doc, "bound_templates": [], "templates": selected}])
         with Session(env["engine"]) as db:
             assert list(db.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb))) == old
@@ -588,6 +595,55 @@ def test_group_selection_preserves_order_and_tenant_boundary(raptor_storage: dic
         assert resolve_templates(db, tenant, {"compilation_template_ids": [a]}) == []
         with pytest.raises(ValueError, match="Unknown compilation group"):
             resolve_templates(db, uuid4().hex, {field: a})
+
+
+def test_pipeline_template_identity_catalogue_and_schema(raptor_storage: dict[str, Any]) -> None:
+    from sqlalchemy import inspect
+    from sqlalchemy.exc import IntegrityError
+
+    engine = raptor_storage["engine"]
+    table = CompilationTemplateGroup.__table__
+    columns = {c["name"]: c for c in inspect(engine).get_columns(table.name, schema=table.schema)}
+    assert str(columns["templates"]["type"]) == "JSONB" and not columns["templates"]["nullable"] and columns["templates"]["default"] is None
+    tenant, other, group, first, second = (uuid4().hex for _ in range(5))
+    templates = [
+        {"id": first, "kind": "tree", "name": "Outline", "config": {"raptor": {"tree_order": 4, "rechunk": True}}},
+        {"id": second, "kind": "list", "name": "Items", "config": {}},
+    ]
+    with Session(engine) as db:
+        with pytest.raises(IntegrityError):
+            db.execute(table.insert().values(id=group, tenant_id=tenant, name="Missing", scope="file"))
+            db.commit()
+        db.rollback()
+        db.add(CompilationTemplateGroup(id=group, tenant_id=tenant, name="Research", scope="file", templates=templates))
+        db.add(CompilationTemplateGroup(id=uuid4().hex, tenant_id=other, name="Other", scope="file", templates=[templates[1]]))
+        db.commit()
+    table.create(bind=engine, checkfirst=True)
+    with Session(engine) as db:
+        assert db.get(CompilationTemplateGroup, group).templates == templates
+        ordered = resolve_pipeline_templates(db, tenant, {"compilation_template_group_id": group})
+        assert ordered == [{**item, "pipeline_origin_group": group} for item in templates]
+        assert resolve_pipeline_templates(db, tenant, {"compilation_template_id": second}, lock=True) == ordered[1:]
+        for spec in ({"compilation_template_id": first}, {"compilation_template_group_id": group}, {"builtin_compiler_id": group}):
+            with pytest.raises(ValueError, match="unavailable"):
+                resolve_pipeline_templates(db, other, spec)
+        for item in builtin_templates():
+            spec = {"builtin_compiler_id": item["id"]}
+            built = resolve_pipeline_templates(db, tenant, spec)
+            if item["kind"] == "wiki":
+                assert built == []
+            else:
+                assert built == [{**item, "pipeline_origin_group": ""}]
+                built[0]["config"].clear()
+                assert resolve_pipeline_templates(db, other, spec)[0]["config"]
+        db.add(CompilationTemplateGroup(id=uuid4().hex, tenant_id=tenant, name="Duplicate", scope="file", templates=[templates[1]]))
+        db.commit()
+        with pytest.raises(ValueError, match="unavailable"):
+            resolve_pipeline_templates(db, tenant, {"compilation_template_id": second})
+        db.get(CompilationTemplateGroup, group).templates = [templates[0], {**templates[1], "config": {"kind": "tree"}}]
+        db.commit()
+        with pytest.raises(ValueError, match="kind"):
+            resolve_pipeline_templates(db, tenant, {"compilation_template_group_id": group})
 
 
 @pytest.mark.parametrize("use_default", [True, False])
@@ -641,7 +697,7 @@ async def test_pipeline_tree_publication_preserves_siblings_and_retries_nav_conf
             return list(session.scalars(select(CompilationRow.payload).where(CompilationRow.kb_id == kb)))
 
     async def compile_doc(doc: str, text: str, *extras: str) -> None:
-        params = {**({} if use_default else {"llm_id": model_id}), "compilation_template_group_ids": [group], "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
+        params = {**({} if use_default else {"llm_id": model_id}), "compilation_template_group_id": group, "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
         node = {"obj": {"component_name": "Compiler", "params": params}, "upstream": [], "downstream": []}
         canvas = flow.Pipeline({"components": {"Compiler:tree": node}}, tenant_id=tenant, doc_id=doc, language="en")
         component = canvas.get_component_obj("Compiler:tree")
@@ -1032,7 +1088,7 @@ async def test_structure_graph_uses_saved_names_and_prunes_only_completed_timeli
             caption, label = uuid4().hex, "An unrelated illustration."
             selected = []
             if pipeline:
-                params = {"llm_id": model, "compilation_template_group_ids": group_id, "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
+                params = {"llm_id": model, "compilation_template_group_id": group_id, "outputs": {"chunks": {"type": "Array<Object>", "value": []}}}
                 node = {"obj": {"component_name": "Compiler", "params": params}, "upstream": [], "downstream": []}
                 canvas = flow.Pipeline({"components": {"Compiler:events": node}}, tenant_id=owner, doc_id=doc, language="en")
                 component = canvas.get_component_obj("Compiler:events")
@@ -1132,7 +1188,7 @@ def test_wiki_sources_are_scoped_batched_and_rechecked_at_publish(raptor_storage
     monkeypatch.setattr(tasks.REDIS_CONN, "queue_product", queue)
     monkeypatch.setattr(tasks, "has_canceled", lambda _: False)
     template = {"id": uuid4().hex, "kind": "wiki", "name": "Waves", "config": {}}
-    dsl = {"components": {"Compiler:main": {"obj": {"component_name": "Compiler", "params": {"compilation_template_group_ids": [group, group]}}}}}
+    dsl = {"components": {"Compiler:main": {"obj": {"component_name": "Compiler", "params": {"compilation_template_group_id": group}}}}}
     with Session(raptor_storage["engine"]) as db:
         kb = Knowledgebase(id=kb_id, tenant_id=tenant, created_by=tenant, name="Tides", pipeline_id=pipeline, embd_id="controlled")
         db.add_all(
