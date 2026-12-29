@@ -435,7 +435,7 @@ func (h *DocumentHandler) SetMeta(c *gin.Context) {
 		if errors.Is(err, service.ErrChunkNotFound) || strings.Contains(errMsg, "no such document") || strings.Contains(errMsg, "document not found") {
 			common.ResponseWithHttpCodeData(c, http.StatusBadRequest, 1, nil, errMsg)
 		} else {
-			common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, 1, nil, "Failed to set metadata: "+errMsg)
+			common.ResponseWithHttpCodeData(c, http.StatusInternalServerError, 1, nil, "Failed to set metadata.")
 		}
 		return
 	}
