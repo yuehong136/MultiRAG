@@ -492,10 +492,10 @@ PID/children 登记为 postallocation，第三方依赖按完整安装版本/loc
 
 公开合同见 [HTTP API](../references/http_api_reference.md#更新文档解析配置)；
 实现和正式回归见 [parser service](../../api/db/services/document_parser_service.py)、
-[source recovery](../../api/db/services/document_source_recovery.py)、
-[恢复表迁移](../../configs/alembic/versions/a9c810f1d2e3_add_document_source_recovery.py)、
-[parser HTTP 回归](../../tests/integration/test_document_parser_update.py) 和
-[source recovery 回归](../../tests/integration/test_document_source_recovery.py)。
+[parser HTTP 回归](../../tests/integration/test_document_parser_update.py)。
+分块写入时的 source recovery 已于 2026-12-29 移除，恢复表由
+[迁移](../../configs/alembic/versions/drop_document_source_recovery.py)删除；现行做法见
+[分块写入与失败清理](../../core/svr/README.md#chunk-writes-and-failed-runs)。
 
 ## c5116b90e5399d0eb6cf473a100e2467b44ca5ed · 图片读取 HTTP 接线
 

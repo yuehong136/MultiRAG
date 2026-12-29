@@ -41,8 +41,16 @@ from api.db.joint_services.tenant_model_service import get_model_config_by_id, g
 from api.db.memory_writer_models import MemoryWriterAdmission
 from api.db.services.doc_metadata_service import DocMetadataService
 from api.db.services.document_service import DocumentService
-from api.db.services.document_status_service import finish_status_write, insert_source_chunks
-from api.db.services.document_task_service import SupersededDocumentTask, increment_task_document, put_task_image, record_task_pipeline, write_task_metadata, write_task_table_metadata
+from api.db.services.document_status_service import SourceChunkWriteError, finish_status_write, insert_source_chunks
+from api.db.services.document_task_service import (
+    SupersededDocumentTask,
+    discard_task_chunks,
+    increment_task_document,
+    put_task_image,
+    record_task_pipeline,
+    write_task_metadata,
+    write_task_table_metadata,
+)
 from api.db.services.file2document_service import File2DocumentService
 from api.db.services.knowledgebase_service import KnowledgebaseService
 from api.db.services.llm_service import LLMBundle, llm_bundle_scope
@@ -2971,6 +2979,30 @@ async def delete_image(kb_id, chunk_id):
         raise
 
 
+async def _fail_chunk_insertion(
+    db: Session, task_id: str, task_dataset_id: str, chunks: list[dict[str, Any]], written_ids: list[str], progress_callback: Callable[..., Any], collection_name: str, error: Exception
+) -> None:
+    """Remove this run's chunks while the task still owns the document, then report the failed step."""
+    step = "Writing chunks to the vector store failed" if isinstance(error, SourceChunkWriteError) else "Saving the chunk records failed"
+    outcome = "Chunks written by this run were removed; parse the document again."
+    document_id = chunks[0].get("doc_id")
+    if isinstance(error, SupersededDocumentTask):
+        # The document now belongs to a stop request or a newer task.
+        progress_callback(-1, msg="The task was canceled or replaced before all chunks were written.")
+        return
+    if document_id and document_id != GRAPH_RAPTOR_FAKE_DOC_ID:
+        try:
+            if not await finish_status_write(asyncio.to_thread(discard_task_chunks, db.get_bind(), task_id, document_id, task_dataset_id, collection_name, written_ids)):
+                outcome = "The task was canceled or replaced, so nothing was removed."
+        except Exception:
+            logging.exception("Chunks of failed task %s could not be removed", task_id)
+            outcome = "Some chunks could not be removed; clear the existing chunks when you parse the document again."
+    else:
+        outcome = "Run the task again."
+    # Failing the task ends its ownership, so this must follow the cleanup.
+    progress_callback(-1, msg=f"{step} ({type(error.__cause__ or error).__name__}). {outcome}")
+
+
 async def insert_chunks(
     db: Session, task_id: str, task_tenant_id: str, task_dataset_id: str, chunks: list[dict[str, Any]], progress_callback: Callable[..., Any], collection_name: str, schema: dict[str, Any]
 ) -> bool:
@@ -3035,17 +3067,21 @@ async def insert_chunks(
                 del mom_ck[fld]
         mothers.append(mom_ck)
 
+    # IDs this run has tried to write, including a batch whose outcome is unknown.
+    written_ids: list[str] = []
+
     # 先插入 mother chunks
     for b in range(0, len(mothers), settings.DOC_BULK_SIZE):
         mother_batch = mothers[b : b + settings.DOC_BULK_SIZE]
         converted_batch = [convert_data_types(m, schema) for m in mother_batch]
+        written_ids.extend(str(m["id"]) for m in mother_batch)
         try:
             await finish_status_write(asyncio.create_task(asyncio.to_thread(insert_source_chunks, db.get_bind(), converted_batch, collection_name, task_dataset_id, task_id)))
         except TaskCanceledException:
             raise
-        except Exception:
+        except Exception as error:
             logging.exception("Insert mother chunks failed")
-            progress_callback(-1, msg="Source chunk insertion failed.")
+            await _fail_chunk_insertion(db, task_id, task_dataset_id, chunks, written_ids, progress_callback, collection_name, error)
             return False
 
         task_canceled = has_canceled(task_id)
@@ -3053,9 +3089,7 @@ async def insert_chunks(
             progress_callback(-1, msg="Task has been canceled.")
             return False
 
-    # 用于记录成功和失败的插入信息
     successful_inserts = []
-    failed_inserts = []
 
     # 循环分批插入
     for b in range(0, len(chunks), settings.DOC_BULK_SIZE):
@@ -3072,19 +3106,15 @@ async def insert_chunks(
             for chunk in converted_batch:
                 if "id" not in chunk and "pk" in chunk:
                     chunk["id"] = chunk["pk"]
+            written_ids.extend(str(chunk["id"]) for chunk in converted_batch)
             await finish_status_write(asyncio.create_task(asyncio.to_thread(insert_source_chunks, db.get_bind(), converted_batch, collection_name, task_dataset_id, task_id)))
             successful_inserts.append({"insert_count": len(converted_batch)})
 
         except TaskCanceledException:
             raise
-        except Exception:
-            # 如果出现异常，记录失败并进行删除回滚
-            failed_inserts.extend(chunk_batch)
-            progress_callback(-1, "Insert chunk error, detail info please check log file. Please check doc store status!")
-            # The source write owns its full snapshot compensation. An old
-            # worker must never issue a second deletion after that lock ends.
-            logging.exception("Insert error:")
-            logging.error("Data being inserted: %s", converted_batch)
+        except Exception as error:
+            logging.exception("Insert chunks failed: ids=%s", written_ids[-len(converted_batch) :])
+            await _fail_chunk_insertion(db, task_id, task_dataset_id, chunks, written_ids, progress_callback, collection_name, error)
             return False  # 出错后返回False
 
         # 检查任务是否被取消
@@ -3109,10 +3139,6 @@ async def insert_chunks(
         total_insert_count = sum(item.get("insert_count", 0) for item in successful_inserts)
         db_type = settings.docStoreConn.db_type()
         logging.info(f"Successfully inserted {total_insert_count} chunks into {db_type} index '{collection_name}'")
-
-    if failed_inserts:
-        logging.warning(f"Failed to insert {len(failed_inserts)} chunks")
-        logging.warning(f"Failed insert records: {failed_inserts}")
 
     return True
 

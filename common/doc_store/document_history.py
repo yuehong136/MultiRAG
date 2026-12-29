@@ -69,8 +69,13 @@ def _native_value(value: Any) -> Any:
     return value
 
 
-def document_history(store: Any, index_name: str, dataset_id: str, document_id: str) -> list[dict[str, Any]]:
-    """Read complete rows/vectors; never turn an incomplete read into an empty history."""
+def document_history(store: Any, index_name: str, dataset_id: str, document_id: str, *, ids: list[str] | None = None) -> list[dict[str, Any]]:
+    """Read complete rows/vectors; never turn an incomplete read into an empty history.
+
+    ``ids`` narrows the read to those chunks, so a batch writer never pays for the whole document.
+    """
+    if ids is not None and not ids:
+        return []
     backend = store.db_type()
     if backend in {"oceanbase", "seekdb"}:
         from sqlalchemy import column
@@ -78,7 +83,10 @@ def document_history(store: Any, index_name: str, dataset_id: str, document_id: 
         table = store.get_table_name(index_name, dataset_id)
         if not store.index_exist(index_name, dataset_id):
             return []
-        result = store.client.get(table_name=table, where_clause=[column("doc_id") == document_id, column("kb_id") == dataset_id])
+        clause = [column("doc_id") == document_id, column("kb_id") == dataset_id]
+        if ids is not None:
+            clause.append(column("id").in_(ids))
+        result = store.client.get(table_name=table, where_clause=clause)
         try:
             return sorted([_native_value(dict(row)) for row in result.mappings()], key=lambda row: row["id"])
         finally:
@@ -93,7 +101,10 @@ def document_history(store: Any, index_name: str, dataset_id: str, document_id: 
                 if not store._table_exists(cursor, table):
                     return []
                 store._register_vector_extension(connection)
-                cursor.execute(sql.SQL("SELECT * FROM {}.{} WHERE doc_id = %s AND kb_id = %s").format(sql.Identifier(store.schema), sql.Identifier(table)), (document_id, dataset_id))
+                statement, values = "SELECT * FROM {}.{} WHERE doc_id = %s AND kb_id = %s", (document_id, dataset_id)
+                if ids is not None:
+                    statement, values = statement + " AND id = ANY(%s)", (*values, ids)
+                cursor.execute(sql.SQL(statement).format(sql.Identifier(store.schema), sql.Identifier(table)), values)
                 names = [column.name for column in cursor.description]
                 return sorted([_native_value(dict(zip(names, row, strict=True))) for row in cursor.fetchall()], key=lambda row: row["id"])
         finally:
@@ -108,9 +119,12 @@ def document_history(store: Any, index_name: str, dataset_id: str, document_id: 
         store.ensure_collection_loaded(index_name)
         fields = connection.describe_collection(index_name)["fields"]
         vectors = [field["name"] for field in fields if "VECTOR" in DataType(field["type"]).name and not field.get("is_function_output")]
+        expression = f"doc_id == {json.dumps(document_id)} && kb_id == {json.dumps(dataset_id)}"
+        if ids is not None:
+            expression += f" && pk in {json.dumps(ids)}"
         iterator = store.get_client().query_iterator(
             index_name,
-            filter=source_filter(f"doc_id == {json.dumps(document_id)} && kb_id == {json.dumps(dataset_id)}", {"fields": fields}),
+            filter=source_filter(expression, {"fields": fields}),
             output_fields=["*", *vectors],
             batch_size=1000,
             consistency_level="Strong",
@@ -128,7 +142,10 @@ def document_history(store: Any, index_name: str, dataset_id: str, document_id: 
         connection = store.connPool.get_conn()
         try:
             table = connection.get_database(store.dbName).get_table(f"{index_name}_{dataset_id}")
-            frame, _ = table.output(["*"]).filter("doc_id = '" + document_id.replace("'", "''") + "'").to_df()
+            condition = "doc_id = '" + document_id.replace("'", "''") + "'"
+            if ids is not None:
+                condition += " AND id IN (" + ", ".join("'" + identifier.replace("'", "''") + "'" for identifier in ids) + ")"
+            frame, _ = table.output(["*"]).filter(condition).to_df()
             rows = frame.to_dict(orient="records")
             return sorted([{key: value.tolist() if hasattr(value, "tolist") else value for key, value in row.items()} for row in rows], key=lambda row: row["id"])
         finally:
@@ -137,7 +154,10 @@ def document_history(store: Any, index_name: str, dataset_id: str, document_id: 
         if not document_index_exists(store, index_name, dataset_id):
             return []
         client = store.es if backend == "elasticsearch" else store.os
-        query = {"bool": {"filter": [{"term": {"doc_id": document_id}}, {"term": {"kb_id": dataset_id}}]}}
+        filters: list[dict[str, Any]] = [{"term": {"doc_id": document_id}}, {"term": {"kb_id": dataset_id}}]
+        if ids is not None:
+            filters.append({"ids": {"values": ids}})
+        query = {"bool": {"filter": filters}}
         cursor = None
         rows = []
         expected = None

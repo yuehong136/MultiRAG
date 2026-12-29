@@ -761,7 +761,7 @@ def _operate(selection: Selection, principal_id: str, run: str, clear: bool, app
             if completed:
                 # Do not retire during compensation: its original Task may
                 # become current again. Confirmed SQL retirement comes first.
-                retire_task_image_reservations(db, selection.task_ids, document_id=selection.document_id)
+                retire_task_image_reservations(db, selection.task_ids)
                 if compilation_scope is not None:
                     # Reader visibility was removed in the source transaction.
                     # Delete native keys only after compensation can no longer run.

@@ -22,7 +22,7 @@ MR-03 的就绪等待上限为 60 秒。Milvus 集合已经加载时只检查加
 uv run --no-sync pytest -q tests/unit/test_restful_document_list_route.py tests/unit/test_milvus_safe_mutations.py tests/unit/test_task_executor_pool_lifecycle.py tests/unit/test_document_ingest_history.py tests/unit/test_document_parse_routes.py
 make integration TESTS=tests/integration/test_milvus_safe_mutations.py PYTEST_ARGS=-q
 make integration TESTS=tests/integration/test_document_metadata_filter_http.py PYTEST_ARGS=-q
-make integration TESTS=tests/integration/test_document_source_recovery.py PYTEST_ARGS='-q -k source_recovery_preserves_authenticated_same_chunk_winner'
+make integration TESTS=tests/integration/test_source_chunk_writes.py PYTEST_ARGS=-q
 ```
 
 真实 Milvus 回归独立读回 schema、1024 维向量和 dense/BM25 命中，控制并发建库窗口验证

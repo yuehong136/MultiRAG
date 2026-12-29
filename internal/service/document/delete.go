@@ -1,15 +1,12 @@
 package document
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"math/big"
 	"reflect"
 	"slices"
 	"sort"
@@ -82,10 +79,7 @@ type documentDeleteSnapshot struct {
 	documents []entity.Document
 	tasks     []entity.Task
 	tenantID  string
-	recovery  []documentDeleteRecovery
 }
-
-type documentDeleteRecovery struct{ ID, DocumentID, TaskID, Wire string }
 
 type documentDeleteFiles struct {
 	links   []entity.File2Document
@@ -348,10 +342,6 @@ func (s *DocumentDeleteService) cancelDocuments(ctx context.Context, datasetID, 
 				return errors.New("document thumbnail address is invalid")
 			}
 		}
-		recovery, err := s.resolvedDocumentSourceRecovery(ctx, tx, ids, tasks)
-		if err != nil {
-			return err
-		}
 		kb, err = AuthorizeDocumentDelete(tx, datasetID, userID, true)
 		if err != nil {
 			return err
@@ -385,7 +375,7 @@ func (s *DocumentDeleteService) cancelDocuments(ctx context.Context, datasetID, 
 				return err
 			}
 		}
-		snapshot.documents, snapshot.tasks, snapshot.tenantID, snapshot.recovery = documents, tasks, kb.TenantID, recovery
+		snapshot.documents, snapshot.tasks, snapshot.tenantID = documents, tasks, kb.TenantID
 		return nil
 	})
 	if err != nil {
@@ -477,13 +467,6 @@ func (s *DocumentDeleteService) finishDocumentDelete(ctx context.Context, datase
 		if !sameDeleteDocuments(snapshot.documents, documents) || !sameDeleteTasks(snapshot.tasks, tasks) {
 			return errors.New("document or producer changed after cancellation")
 		}
-		recovery, err := s.resolvedDocumentSourceRecovery(ctx, tx, ids, tasks)
-		if err != nil {
-			return err
-		}
-		if !slices.Equal(recovery, snapshot.recovery) {
-			return errors.New("source recovery material changed after cancellation")
-		}
 		kb, err := AuthorizeDocumentDelete(tx, datasetID, userID, false)
 		if err != nil {
 			return err
@@ -568,15 +551,6 @@ func (s *DocumentDeleteService) finishDocumentDelete(ctx context.Context, datase
 		if err := lease.Check(ctx); err != nil {
 			return err
 		}
-		for _, record := range recovery {
-			result := tx.Table("t_document_source_recovery").Where("id=? AND document_id=? AND task_id=? AND wire=?", record.ID, record.DocumentID, record.TaskID, record.Wire).Delete(&struct{}{})
-			if result.Error != nil {
-				return result.Error
-			}
-			if result.RowsAffected != 1 {
-				return errors.New("source recovery retirement changed")
-			}
-		}
 		if s.redis != nil {
 			for _, id := range ids {
 				if err := s.redis.Del(ctx, reparseImageKey(kb, id)).Err(); err != nil {
@@ -642,51 +616,6 @@ func (s *DocumentDeleteService) finishDocumentDelete(ctx context.Context, datase
 	knowledgecompile.Notify(ctx, event)
 	// The cancel keys remain until their bounded TTL, fencing queued messages.
 	return nil
-}
-
-func (s *DocumentDeleteService) resolvedDocumentSourceRecovery(ctx context.Context, tx *gorm.DB, ids []string, tasks []entity.Task) ([]documentDeleteRecovery, error) {
-	var present bool
-	switch tx.Dialector.Name() {
-	case "postgres":
-		if err := tx.Raw("SELECT to_regclass('t_document_source_recovery') IS NOT NULL").Scan(&present).Error; err != nil {
-			return nil, err
-		}
-	case "mysql":
-		if err := tx.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='t_document_source_recovery')").Scan(&present).Error; err != nil {
-			return nil, err
-		}
-	default:
-		return nil, errors.New("source recovery authority probe unavailable")
-	}
-	var records []documentDeleteRecovery
-	keys := map[string]bool{}
-	for _, task := range tasks {
-		keys["document-source-recovery:"+task.DocID+":"+task.ID] = true
-	}
-	if present {
-		if err := tx.Table("t_document_source_recovery").Clauses(clause.Locking{Strength: "UPDATE"}).Select("id,document_id,task_id,wire").Where("document_id IN ?", ids).Order("id").Find(&records).Error; err != nil {
-			return nil, err
-		}
-		for _, record := range records {
-			if err := validateDocumentSourceRecovery(record); err != nil {
-				return nil, err
-			}
-			keys["document-source-recovery:"+record.DocumentID+":"+record.TaskID] = true
-		}
-	}
-	if len(keys) > 0 && s.redis == nil {
-		return nil, errors.New("source recovery mirrors unavailable")
-	}
-	for key := range keys {
-		count, err := s.redis.Exists(ctx, key).Result()
-		if err != nil {
-			return nil, err
-		}
-		if count != 0 {
-			return nil, errors.New("source recovery mirror requires reconciliation before deletion")
-		}
-	}
-	return records, nil
 }
 
 func readDocumentDeleteFiles(tx *gorm.DB, tenantID string, ids []string, lock bool) (*documentDeleteFiles, error) {
@@ -1344,121 +1273,6 @@ func (s *DocumentDeleteService) deleteDocumentGraph(ctx context.Context, kb *ent
 		}
 		if (len(remaining) == 0 && found != 0) || (len(remaining) > 0 && found != 1) {
 			return errors.New("graph cleanup readback incomplete")
-		}
-	}
-	return nil
-}
-
-func validateDocumentSourceRecovery(record documentDeleteRecovery) error {
-	envelope, err := coresvc.StrictJSONObject([]byte(record.Wire))
-	if err != nil {
-		return errors.New("source recovery wire unavailable")
-	}
-	fields, err := coresvc.StrictJSONObject(envelope["payload"])
-	if err != nil {
-		return errors.New("source recovery payload unavailable")
-	}
-	var payload struct {
-		Version    int    `json:"version"`
-		DocumentID string `json:"document_id"`
-		TaskID     string `json:"task_id"`
-		Nonce      string `json:"nonce"`
-		Phase      string `json:"phase"`
-	}
-	if err := json.Unmarshal(envelope["payload"], &payload); err != nil {
-		return errors.New("source recovery identity unavailable")
-	}
-	if payload.Version != 1 || payload.DocumentID != record.DocumentID || payload.TaskID != record.TaskID || payload.Nonce != record.ID || payload.TaskID == "" || payload.Phase != "ready" {
-		return errors.New("source recovery requires reconciliation before deletion")
-	}
-	rawTypes := bytes.TrimSpace(envelope["types"])
-	if len(rawTypes) == 0 || rawTypes[0] != '[' {
-		return errors.New("source recovery type tags unavailable")
-	}
-	var tags []json.RawMessage
-	if err := json.Unmarshal(rawTypes, &tags); err != nil {
-		return errors.New("source recovery type tags unavailable")
-	}
-	for _, tag := range tags {
-		entry, err := coresvc.StrictJSONObject(tag)
-		if err != nil {
-			return errors.New("invalid source recovery type tag")
-		}
-		var kind string
-		var path []json.RawMessage
-		if err := json.Unmarshal(entry["type"], &kind); err != nil {
-			return errors.New("invalid source recovery type name")
-		}
-		if err := json.Unmarshal(entry["path"], &path); err != nil || len(path) == 0 {
-			return errors.New("invalid source recovery type path")
-		}
-		current := json.RawMessage(envelope["payload"])
-		for _, part := range path {
-			var key string
-			if err := json.Unmarshal(part, &key); err == nil {
-				object, err := coresvc.StrictJSONObject(current)
-				if err != nil {
-					return errors.New("invalid source recovery object path")
-				}
-				var exists bool
-				current, exists = object[key]
-				if !exists {
-					return errors.New("source recovery object path is missing")
-				}
-			} else {
-				var index int
-				var values []json.RawMessage
-				if err := json.Unmarshal(part, &index); err != nil || index < 0 {
-					return errors.New("invalid source recovery array index")
-				}
-				if err := json.Unmarshal(current, &values); err != nil || index >= len(values) {
-					return errors.New("source recovery array path is missing")
-				}
-				current = values[index]
-			}
-		}
-		var value string
-		if err := json.Unmarshal(current, &value); err != nil {
-			return errors.New("source recovery typed value is invalid")
-		}
-		switch kind {
-		case "datetime":
-			if _, err := time.Parse(time.RFC3339Nano, value); err != nil {
-				if _, err := time.Parse("2006-01-02T15:04:05.999999999", value); err != nil {
-					return errors.New("source recovery datetime is invalid")
-				}
-			}
-		case "date":
-			if _, err := time.Parse("2006-01-02", value); err != nil {
-				return errors.New("source recovery date is invalid")
-			}
-		case "bytes":
-			if _, err := base64.StdEncoding.DecodeString(value); err != nil {
-				return errors.New("source recovery bytes are invalid")
-			}
-		case "decimal":
-			if _, ok := new(big.Rat).SetString(value); !ok {
-				return errors.New("source recovery decimal is invalid")
-			}
-		default:
-			return errors.New("source recovery type is unsupported")
-		}
-	}
-	// Identity fields must not be reconstructed as another type by Python's
-	// _read_wire; they are the exact scalar values used to retire the SQL row.
-	for _, tag := range tags {
-		var entry struct {
-			Path []any `json:"path"`
-		}
-		if err := json.Unmarshal(tag, &entry); err != nil {
-			return err
-		}
-		if len(entry.Path) == 1 {
-			if key, ok := entry.Path[0].(string); ok {
-				if _, identity := fields[key]; identity && (key == "version" || key == "document_id" || key == "task_id" || key == "nonce" || key == "phase") {
-					return errors.New("source recovery identity cannot carry a type tag")
-				}
-			}
 		}
 	}
 	return nil

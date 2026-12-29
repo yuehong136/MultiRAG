@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from typing import Any
 from uuid import uuid4
 
+import numpy as np
 import pytest
 import requests
 import sqlalchemy as sa
@@ -28,6 +29,7 @@ from api.db.services import document_parser_service as parser_service
 from api.db.services import document_status_service as status_service
 from api.db.services import document_task_service as task_service
 from api.db.services.document_ingest_recovery import recovery_key
+from api.db.services.llm_service import LLMBundle
 from common import resources, settings
 from common.config_utils import CONFIGS
 from common.doc_store.document_history import document_history
@@ -445,7 +447,7 @@ def test_retired_parser_real_http_fullstores_zero_private_calls(parser_api: dict
                 (settings.docStoreConn, ["search", "insert", "update", "delete"]),
                 (REDIS_CONN, ["queue_product"]),
                 (FileService, ["parse", "parse_docs", "upload_info", "upload_infos"]),
-                (status_service, ["prepare_source_recovery"]),
+                (status_service, ["insert_source_chunks"]),
                 (ingest_service, ["_operate"]),
             ]:
                 for attr in attributes:
@@ -1297,7 +1299,7 @@ def test_real_source_metadata_and_all_config_families_preserve_historical_fields
 
 def test_c810_reset_revokes_all_late_old_generation_writes(parser_api: dict[str, Any]) -> None:
     from api.db.services.document_status_service import insert_source_chunks
-    from api.db.services.document_task_service import SupersededDocumentTask, cleanup_task_chunks, increment_task_document, put_task_image, write_task_metadata
+    from api.db.services.document_task_service import SupersededDocumentTask, discard_task_chunks, increment_task_document, put_task_image, write_task_metadata
 
     env = parser_api
     old_id = env["parser_record"]["manifest"]["tasks"][0]
@@ -1314,7 +1316,7 @@ def test_c810_reset_revokes_all_late_old_generation_writes(parser_api: dict[str,
         with pytest.raises(SupersededDocumentTask):
             operation()
         assert snapshot(env) == before
-    cleanup_task_chunks(env["engine"], old_id, env["docs"]["a"], env["ids"]["kb"], env["collections"]["kb"], [row["id"]])
+    discard_task_chunks(env["engine"], old_id, env["docs"]["a"], env["ids"]["kb"], env["collections"]["kb"], [row["id"]])
     assert snapshot(env) == before
 
 
@@ -1754,7 +1756,7 @@ def test_current_task_pending_image_survives_put_to_reference_gap(parser_api: di
     save(env["parser_record_path"], env["parser_record"])
 
 
-def test_source_rollback_recovery_releases_image_before_relocking_document(parser_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_failed_source_cleanup_keeps_document_before_image_lock_order(parser_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
     env = parser_api
@@ -1767,9 +1769,9 @@ def test_source_rollback_recovery_releases_image_before_relocking_document(parse
     row.update(id=uuid4().hex, img_id=env["ids"]["kb"] + "-history.png")
     row["pk"] = row["id"]
     before = snapshot(env)
-    rolled_back, winner_locked, recover_attempted = threading.Event(), threading.Event(), threading.Event()
+    rolled_back, winner_locked, cleanup_attempted = threading.Event(), threading.Event(), threading.Event()
     source_thread: list[int] = []
-    original_insert, original_rollback, original_owner = settings.docStoreConn.insert, Session.rollback, task_service.current_document_task
+    original_insert, original_owner = settings.docStoreConn.insert, task_service.current_document_task
     winner_bytes = b"Same current task image winner after source rollback"
 
     def failing_insert(chunks: list[dict[str, Any]], *args: Any, **kwargs: Any) -> list[str]:
@@ -1779,22 +1781,16 @@ def test_source_rollback_recovery_releases_image_before_relocking_document(parse
             raise RuntimeError("Controlled source insert failure before SQL flush")
         return result
 
-    def rollback(db: Session) -> None:
-        original_rollback(db)
-        if source_thread and threading.get_ident() == source_thread[0] and not rolled_back.is_set():
-            rolled_back.set()
-            assert winner_locked.wait(10)
-
     from contextlib import contextmanager
 
     @contextmanager
     def owner(db: Session, *args: Any, **kwargs: Any) -> Iterator[Any]:
-        if source_thread and threading.get_ident() == source_thread[0] and kwargs.get("cleanup"):
-            recover_attempted.set()
+        if source_thread and threading.get_ident() == source_thread[0] and rolled_back.is_set():
+            cleanup_attempted.set()
         with original_owner(db, *args, **kwargs) as task:
             if source_thread and threading.get_ident() != source_thread[0]:
                 winner_locked.set()
-                assert recover_attempted.wait(10)
+                assert cleanup_attempted.wait(10)
             yield task
 
     def source() -> str:
@@ -1802,8 +1798,12 @@ def test_source_rollback_recovery_releases_image_before_relocking_document(parse
         try:
             status_service.insert_source_chunks(env["engine"], [row], env["collections"]["kb"], env["ids"]["kb"], task_id)
         except RuntimeError as error:
-            assert str(error) == "Controlled source insert failure before SQL flush"
-            return "failed-and-restored"
+            assert str(error.__cause__) == "Controlled source insert failure before SQL flush"
+            # The failed write released every lock, so another writer can take the document.
+            rolled_back.set()
+            assert winner_locked.wait(10)
+            assert task_service.discard_task_chunks(env["engine"], task_id, env["docs"]["b"], env["ids"]["kb"], env["collections"]["kb"], [row["id"]])
+            return "failed-and-removed"
         raise AssertionError("Failed source insert reported success")
 
     def winner() -> None:
@@ -1820,22 +1820,24 @@ def test_source_rollback_recovery_releases_image_before_relocking_document(parse
     try:
         with monkeypatch.context() as fault:
             fault.setattr(settings.docStoreConn, "insert", failing_insert)
-            fault.setattr(Session, "rollback", rollback)
             fault.setattr(task_service, "current_document_task", owner)
             fault.setattr(status_service, "current_document_task", owner)
             with ThreadPoolExecutor(max_workers=2) as pool:
                 insertion, writer = pool.submit(source), pool.submit(winner)
-                assert insertion.result(20) == "failed-and-restored"
+                assert insertion.result(20) == "failed-and-removed"
                 writer.result(20)
     finally:
         sa.event.remove(env["engine"], "begin", bounded_wait)
-    assert rolled_back.is_set() and winner_locked.is_set() and recover_attempted.is_set()
+    assert rolled_back.is_set() and winner_locked.is_set() and cleanup_attempted.is_set()
     after = snapshot(env)
-    assert after["sql"] == before["sql"] and after["index"] == before["index"] and after["queue"] == before["queue"]
+    assert after["index"] == before["index"] and after["queue"] == before["queue"]
+    with Session(env["engine"]) as db:
+        assert db.get(Document, env["docs"]["b"]).chunk_num == 1 and db.get(Knowledgebase, env["ids"]["kb"]).chunk_num == 3
+        assert not db.get(Task, task_id).chunk_ids
+    # Another document still references this image, so the cleanup must keep it.
     assert env["storage"].get_bytes(env["ids"]["kb"], "history.png") == winner_bytes
-    env["parser_record"]["source_failure_same_task_winner"] = {"outcome": "failed-and-restored", "stores": after, "bytes": winner_bytes}
+    env["parser_record"]["source_failure_same_task_winner"] = {"outcome": "failed-and-removed", "stores": after, "bytes": winner_bytes}
     save(env["parser_record_path"], env["parser_record"])
-    # The failed attempt retains its trusted pending reference for a retry.
     assert status_service.insert_source_chunks(env["engine"], [row], env["collections"]["kb"], env["ids"]["kb"], task_id) == []
     final = snapshot(env)
     native = next(item for item in final["index"]["kb"]["rows"] if item["id"] == row["id"])
@@ -2134,3 +2136,65 @@ def test_document_pdf_page_selection_roundtrip(parser_api: dict[str, Any]) -> No
     assert snapshot(env) == before
     check(patch(env, config([[2, 3], [3, 6]])), [[2, 6]])
     check(patch(env, config([])), [])
+
+
+@pytest.mark.parametrize("writer", ["rest_switch", "rest_switch_mixed", "legacy_set", "legacy_switch", "legacy_switch_mixed"])
+def test_chunk_writers_reject_other_document_before_any_mutation(parser_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, writer: str) -> None:
+    env = parser_api
+    rows = env["parser_record"]["source_rows"]
+    # Document a is disabled, and REST refuses to enable a disabled document's chunks before
+    # any scope check. REST switching therefore writes to the enabled document b and disables
+    # its chunk, so the scope check is what refuses document a's chunk.
+    rest = writer.startswith("rest_switch")
+    a, b = (rows[3], rows[1]) if rest else (rows[1], rows[3])
+    headers = {"Authorization": "Bearer " + env["tokens"]["owner"]}
+    before = snapshot(env)
+
+    def write(ids: list[str]) -> requests.Response:
+        if rest:
+            return requests.patch(env["base"] + f"/api/v1/datasets/{env['ids']['kb']}/documents/{env['docs']['b']}/chunks", json={"chunk_ids": ids, "available_int": 0}, headers=headers, timeout=20)
+        if writer == "legacy_set":
+            return requests.post(
+                env["base"] + "/v1/chunk/set", json={"doc_id": env["docs"]["a"], "chunk_id": ids[0], "content_with_weight": "Legitimate document A replacement"}, headers=headers, timeout=20
+            )
+        return requests.post(env["base"] + "/v1/chunk/switch", json={"doc_id": env["docs"]["a"], "chunk_ids": ids, "available_int": 1}, headers=headers, timeout=20)
+
+    response = write([a["id"], b["id"]] if writer.endswith("mixed") else [b["id"]])
+    code_field = "code" if writer.startswith("rest_switch") else "retcode"
+    assert response.status_code == 200 and response.json()[code_field] != 0
+    rejected = snapshot(env)
+    assert rejected == before
+    env["parser_record"]["writer_target_rejected"] = {"writer": writer, "body": response.json(), "before": before, "after": rejected, "whole_batch_no_effects": True}
+
+    class Provider:
+        def encode(self, texts: list[str]) -> tuple[np.ndarray[Any, Any], int]:
+            with Session(env["engine"]) as probe:
+                with pytest.raises(sa.exc.OperationalError) as held:
+                    probe.scalar(sa.select(Document.id).where(Document.id == env["docs"]["a"]).with_for_update(nowait=True))
+                assert held.value.orig.sqlstate == "55P03"
+            return np.asarray([[0.8] * 768 for _ in texts]), 3
+
+    class Embedding(LLMBundle):
+        def __init__(self, db: Session, *args: Any) -> None:
+            self.db, self.langfuse, self.max_length = db, None, 8192
+            self.model_config, self.mdl = {"llm_factory": "Builtin"}, Provider()
+
+    monkeypatch.setitem(vars(sys.modules["api.apps.chunk"]), "LLMBundle", Embedding)
+    monkeypatch.setitem(vars(sys.modules["api.apps.chunk"]), "get_tenant_default_model_by_type", lambda *args: {"llm_factory": "Builtin"})
+    monkeypatch.setitem(vars(sys.modules["api.apps.chunk"]), "get_model_config_by_type_and_name", lambda *args: {"llm_factory": "Builtin"})
+    monkeypatch.setitem(vars(sys.modules["api.apps.chunk"]), "get_model_config_by_id", lambda *args: {"llm_factory": "Builtin"})
+    legitimate = write([a["id"]])
+    assert legitimate.status_code == 200 and legitimate.json()[code_field] == 0
+    after = snapshot(env)
+    assert after["sql"] == before["sql"] and after["objects"] == before["objects"] and after["queue"] == before["queue"]
+    assert after["index"]["foreign"] == before["index"]["foreign"]
+    current = {item["id"]: item for item in after["index"]["kb"]["rows"]}
+    original = {item["id"]: item for item in before["index"]["kb"]["rows"]}
+    assert current[b["id"]] == original[b["id"]]
+    assert current[a["id"]] != original[a["id"]]
+    if writer == "legacy_set":
+        assert current[a["id"]]["content_with_weight"] == "Legitimate document A replacement" and current[a["id"]]["vector"] and current[a["id"]]["q_768_vec"]
+    else:
+        assert current[a["id"]]["available_int"] == (0 if rest else 1)
+    env["parser_record"]["writer_legitimate_target"] = {"writer": writer, "status": legitimate.status_code, "body": legitimate.json(), "stores": after}
+    save(env["parser_record_path"], env["parser_record"])

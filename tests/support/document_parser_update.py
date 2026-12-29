@@ -16,12 +16,11 @@ import requests
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Document, File, File2Document, Knowledgebase, PipelineOperationLog, SourceRecoveryRecord, Task, UserCanvas
+from api.db.db_models import Document, File, File2Document, Knowledgebase, PipelineOperationLog, Task, UserCanvas
 from api.db.services import document_image_lock as image_lock
 from api.db.services import document_status_service as status_service
 from api.db.services import document_task_service as task_service
 from api.db.services.document_ingest_recovery import recovery_key
-from api.db.services.document_source_recovery import source_recovery_key
 from common import settings
 from common.config_utils import CONFIGS
 from core.utils.redis_conn import REDIS_CONN
@@ -126,7 +125,6 @@ def parser_api(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, 
 
         def remove_rows() -> None:
             with Session(env["engine"]) as db:
-                db.execute(sa.delete(SourceRecoveryRecord).where(SourceRecoveryRecord.document_id.in_(list(env["docs"].values()))))
                 db.execute(sa.delete(PipelineOperationLog).where(PipelineOperationLog.document_id.in_(list(env["docs"].values()))))
                 db.execute(sa.delete(UserCanvas).where(UserCanvas.id.in_(manifest["canvas"])))
                 db.commit()
@@ -239,17 +237,6 @@ def parser_api(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, 
         for module in [image_lock, status_service, task_service]:
             monkeypatch.setattr(module, "reserve_task_image", reserve)
 
-        original_prepare = status_service.prepare_source_recovery
-
-        def prepare(bind: Any, document_id: str, task_id: str, **data: Any) -> Any:
-            key = source_recovery_key(document_id, task_id)
-            if key not in manifest["redis_keys"]:
-                manifest["redis_keys"].append(key)
-                save(record_path, env["parser_record"])
-            return original_prepare(bind, document_id, task_id, **data)
-
-        monkeypatch.setattr(status_service, "prepare_source_recovery", prepare)
-
         def register_lock(connection: Any, cursor: Any, statement: str, parameters: Any, context: Any, many: bool) -> None:
             if "advisory_xact_lock" in statement:
                 manifest["advisory_locks"].append({"statement": statement, "parameters": dict(parameters)})
@@ -273,7 +260,7 @@ def parser_api(image_http_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, 
 def snapshot(env: dict[str, Any]) -> dict[str, Any]:
     result = _snapshot(env)
     with env["engine"].connect() as db:
-        for model in [UserCanvas, PipelineOperationLog, SourceRecoveryRecord]:
+        for model in [UserCanvas, PipelineOperationLog]:
             result["sql"][model.__tablename__] = [dict(row) for row in db.execute(sa.select(model.__table__).order_by(model.id)).mappings()]
     result["redis"], result["redis_states"] = {}, {}
     script = """

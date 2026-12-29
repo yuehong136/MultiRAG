@@ -1,5 +1,6 @@
 """Fence document producer side effects against replacement of their SQL task."""
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -13,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from api.db.db_models import Document, Knowledgebase, Task, db_connection
 from api.db.services.doc_metadata_service import DocMetadataService
-from api.db.services.document_image_lock import image_write_locks, reserve_task_image
+from api.db.services.document_image_lock import image_reference_key, image_write_locks, release_task_images, reserve_task_image, reserved_task_images
 from common import settings
 from common.constants import PipelineTaskType
 from common.doc_store.availability import availability_parent_ids
@@ -22,6 +23,7 @@ from common.metadata_utils import update_metadata_to
 from core.nlp import search
 from core.utils.task_runtime import TASK_CANCEL_MARKER
 
+logger = logging.getLogger(__name__)
 TASK_TOKEN_SUFFIX = ":ingest-tokens:"
 
 
@@ -63,12 +65,18 @@ def reconcile_task_chunk_count(db: Session, document_id: str, dataset_id: str, i
         raise SupersededDocumentTask("Document task resource disappeared.")
     rows = document_history(settings.docStoreConn, index_name, dataset_id, document_id)
     parents = set(availability_parent_ids(rows).get(document_id, []))
-    count = sum(row.get("id", row.get("pk")) not in parents for row in rows)
-    delta = count - doc.chunk_num
+    add_document_chunk_count(db, document_id, dataset_id, sum(row.get("id", row.get("pk")) not in parents for row in rows) - doc.chunk_num)
+
+
+def add_document_chunk_count(db: Session, document_id: str, dataset_id: str, delta: int) -> None:
+    """The caller holds the document lock."""
+    doc = db.get(Document, document_id)
+    if doc is None:
+        raise SupersededDocumentTask("Document task resource disappeared.")
     changed = db.execute(
         update(Document)
         .where(Document.id == document_id, Document.kb_id == dataset_id)
-        .values(chunk_num=count, update_time=max(int(datetime.now().timestamp() * 1000), (doc.update_time or 0) + 1), update_date=datetime.now())
+        .values(chunk_num=Document.chunk_num + delta, update_time=max(int(datetime.now().timestamp() * 1000), (doc.update_time or 0) + 1), update_date=datetime.now())
     )
     kb_changed = db.execute(update(Knowledgebase).where(Knowledgebase.id == dataset_id).values(chunk_num=Knowledgebase.chunk_num + delta))
     if changed.rowcount != 1 or kb_changed.rowcount != 1:
@@ -100,6 +108,18 @@ def account_task_tokens(db: Session, task: Task, document_id: str, dataset_id: s
         raise SupersededDocumentTask("Document task resource disappeared.")
 
 
+def refund_task_tokens(db: Session, task: Task, document_id: str, dataset_id: str) -> None:
+    """Take back what this task added to the ledger, so a later run counts from zero."""
+    tokens = accounted_tokens(task.digest)
+    if tokens is None:
+        return
+    task.digest = base_task_digest(task.digest)
+    document = db.execute(update(Document).where(Document.id == document_id, Document.kb_id == dataset_id).values(token_num=Document.token_num - tokens))
+    dataset = db.execute(update(Knowledgebase).where(Knowledgebase.id == dataset_id).values(token_num=Knowledgebase.token_num - tokens))
+    if document.rowcount != 1 or dataset.rowcount != 1:
+        raise SupersededDocumentTask("Document task resource disappeared.")
+
+
 def put_task_image(task_id: str, document_id: str, dataset_id: str, tenant_id: str, *, bucket: str, fnm: str, binary: bytes) -> Any:
     """Keep stale parsers from overwriting objects belonging to a replacement."""
     with db_connection() as db, current_document_task(db, task_id, document_id, dataset_id):
@@ -127,25 +147,55 @@ def put_document_image(bucket: str, fnm: str, binary: bytes, tenant_id: str | No
         return settings.STORAGE_IMPL.put(bucket=bucket, fnm=fnm, binary=binary, tenant_id=tenant_id)
 
 
-def cleanup_task_chunks(bind: Engine | Connection, task_id: str, document_id: str, dataset_id: str, index_name: str, chunk_ids: list[str] | None = None) -> None:
-    """An absent old task cannot delete new chunks, even with identical chunk IDs."""
+def discard_task_chunks(bind: Engine | Connection, task_id: str, document_id: str, dataset_id: str, index_name: str, chunk_ids: list[str]) -> bool:
+    """Remove what a failed run wrote; return False if the run no longer owns the document.
+
+    Identical content yields identical chunk IDs, so a replaced task must never
+    delete, and chunks, parents or images another task still uses are kept.
+    """
+    from api.db.services.document_update_effects import _protected_images
+
+    store = settings.docStoreConn
     with Session(bind) as db:
         try:
             with current_document_task(db, task_id, document_id, dataset_id) as task:
-                ids = list(dict.fromkeys(chunk_ids if chunk_ids is not None else (task.chunk_ids or "").split()))
-                if ids:
-                    from api.db.services.document_update_effects import _protected_images
+                siblings = db.execute(select(Task.id, Task.chunk_ids).where(Task.doc_id == document_id, Task.id != task_id)).all()
+                shared = {identifier for row in siblings for identifier in (row.chunk_ids or "").split()}
+                written = {*chunk_ids, *(task.chunk_ids or "").split()} - shared
+                rows = {str(row.get("id", row.get("pk"))): row for row in document_history(store, index_name, dataset_id, document_id)}
+                parents = {str(row["mom_id"]) for identifier, row in rows.items() if identifier in written and row.get("mom_id")}
+                written |= parents
+                kept = {identifier: row for identifier, row in rows.items() if identifier not in written}
+                in_use = {str(row["mom_id"]) for row in kept.values() if row.get("mom_id")}
+                kept.update({identifier: rows[identifier] for identifier in written & in_use & rows.keys()})
+                targets = sorted(rows.keys() - kept.keys())
 
-                    with image_write_locks(db.get_bind(), [(dataset_id, identifier) for identifier in ids]):
-                        delete_document_history(settings.docStoreConn, index_name, dataset_id, document_id, ids=ids)
-                        protected = _protected_images(db, db.get(Document, document_id), {f"{dataset_id}-{identifier}" for identifier in ids})
-                        for identifier in ids:
-                            if f"{dataset_id}-{identifier}" not in protected:
-                                settings.STORAGE_IMPL.delete(dataset_id, identifier)
-                db.commit()
+                images = {key for identifier in targets if (key := image_reference_key(rows[identifier].get("img_id"))) is not None} | reserved_task_images(task_id)
+                images -= {key for row in kept.values() if (key := image_reference_key(row.get("img_id"))) is not None}
+                for row in siblings:
+                    images -= reserved_task_images(row.id)
+                with image_write_locks(db.get_bind(), images):
+                    delete_document_history(store, index_name, dataset_id, document_id, ids=targets)
+                    reconcile_task_chunk_count(db, document_id, dataset_id, index_name)
+                    refund_task_tokens(db, task, document_id, dataset_id)
+                    task.chunk_ids = ""
+                    db.flush()
+                    protected = _protected_images(db, db.get(Document, document_id), {f"{bucket}-{key}" for bucket, key in images}) if images else set()
+                    for bucket, key in sorted(images):
+                        if f"{bucket}-{key}" in protected:
+                            continue
+                        try:
+                            settings.STORAGE_IMPL.rm(bucket, key)
+                        except Exception:
+                            # An orphaned object is harmless; stale rows and counts are not.
+                            logger.exception("Failed run image could not be removed: task_id=%s", task_id)
+                    db.commit()
+                    release_task_images(task_id)
+                return True
         except SupersededDocumentTask:
             # Replacement is authoritative: there is nothing this task may clean.
             db.rollback()
+            return False
 
 
 def write_task_metadata(bind: Engine | Connection, task_id: str, document_id: str, dataset_id: str, metadata: dict[str, Any], *, built_in: dict[str, str] | None = None) -> None:

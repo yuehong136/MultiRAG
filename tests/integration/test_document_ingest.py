@@ -24,14 +24,15 @@ import requests
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from api.db.db_models import Document, File, File2Document, Knowledgebase, SourceRecoveryRecord, Task, UserCanvas, UserTenant
+from api.db.db_models import Document, File, File2Document, Knowledgebase, Task, UserCanvas, UserTenant
 from api.db.services import document_ingest_service as service
 from api.db.services.document_ingest_recovery import recovery_key
 from api.db.services.document_service import DocumentService
-from api.db.services.document_status_service import insert_source_chunks
-from api.db.services.document_task_service import SupersededDocumentTask, cleanup_task_chunks, increment_task_document, put_task_image, token_digest, write_task_metadata
+from api.db.services.document_status_service import INSERT_ATTEMPTS, insert_source_chunks
+from api.db.services.document_task_service import SupersededDocumentTask, discard_task_chunks, increment_task_document, put_task_image, token_digest, write_task_metadata
 from api.db.services.task_service import TaskService, prepare_parse_tasks
 from common import settings
+from common.doc_store.document_history import document_history
 from core.utils.redis_conn import REDIS_CONN
 from tests.support.document_ingest import evidence, index_snapshot, post, snapshot, source, tasks
 from tests.support.document_ingest import ingest_api as ingest_api
@@ -354,7 +355,7 @@ def test_superseded_worker_cannot_mutate_identical_new_ids(ingest_api: dict[str,
     operation = {
         "insert": lambda: insert_source_chunks(env["engine"], [{**row, "content_with_weight": "Late old insertion"}], env["collection"], env["kb"], old["id"]),
         "count": lambda: increment_task_document(env["engine"], old["id"], env["a"], env["kb"], 99, 1, 0),
-        "cleanup": lambda: cleanup_task_chunks(env["engine"], old["id"], env["a"], env["kb"], env["collection"], [row["id"]]),
+        "cleanup": lambda: discard_task_chunks(env["engine"], old["id"], env["a"], env["kb"], env["collection"], [row["id"]]),
         "image": lambda: put_task_image(old["id"], env["a"], env["kb"], env["owners"][0], bucket=env["kb"], fnm=row["id"], binary=b"Late old image"),
         "metadata": lambda: write_task_metadata(env["engine"], old["id"], env["a"], env["kb"], {"stale": True}),
     }[boundary]
@@ -414,7 +415,7 @@ def test_actual_paused_classic_worker_and_toc_generation(ingest_api: dict[str, A
     entered, release = threading.Event(), threading.Event()
     original_insert, original_count = worker.insert_chunks, worker.increment_task_document
     original_store = settings.docStoreConn.insert
-    failed_store = False
+    failed_stores = 0
 
     async def parsed(*args: Any) -> list[dict[str, Any]]:
         return [copy.deepcopy(row)]
@@ -445,10 +446,10 @@ def test_actual_paused_classic_worker_and_toc_generation(ingest_api: dict[str, A
         original_count(bind, task_id, *args)
 
     def store_insert(chunks: Any, *args: Any) -> Any:
-        nonlocal failed_store
+        nonlocal failed_stores
         result = original_store(chunks, *args)
-        if boundary == "rollback" and not failed_store:
-            failed_store = True
+        if boundary == "rollback" and failed_stores < INSERT_ATTEMPTS:
+            failed_stores += 1
             raise RuntimeError("Controlled partial old worker insertion")
         return result
 
@@ -609,64 +610,6 @@ def test_admin_actual_methods_http_and_sync_wait(ingest_api: dict[str, Any], mon
     for key in ["a", "b", "c"]:
         tasks(env, env[key])
     evidence(env, "admin", {"polls": polls, "readback": snapshot(env)})
-
-
-@pytest.mark.parametrize("fault", ["false", "none", "exception", "sql_before", "sql_after", "restore_failure"])
-def test_source_batch_failure_restores_full_rows_and_task_ledger(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
-    env = ingest_api
-    assert post(env, [env["b"]])["code"] == 0
-    task_id = tasks(env, env["b"])[0]["id"]
-    original_row = {**source(env, env["b"]), "ingest_tokens_int": 3}
-    insert_source_chunks(env["engine"], [original_row], env["collection"], env["kb"], task_id)
-    before = snapshot(env)
-    replacement = {**original_row, "content_with_weight": "Controlled overwrite", "vector": [0.4] * 768, "q_768_vec": [0.4] * 768, "ingest_tokens_int": 5}
-    original_insert, original_commit = settings.docStoreConn.insert, Session.commit
-    attempts = 0
-
-    def insert(*args: Any, **kwargs: Any) -> Any:
-        nonlocal attempts
-        result = original_insert(*args, **kwargs)
-        attempts += 1
-        if attempts == 1:
-            if fault == "false":
-                return False
-            if fault == "none":
-                return None
-            raise RuntimeError("Controlled source insert failure")
-        return result
-
-    def commit(db: Session) -> None:
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            if fault == "sql_after":
-                original_commit(db)
-            raise RuntimeError("Controlled source commit failure")
-        original_commit(db)
-
-    with monkeypatch.context() as scope:
-        if fault.startswith("sql_"):
-            scope.setattr(Session, "commit", commit)
-        else:
-            scope.setattr(settings.docStoreConn, "insert", insert)
-        if fault == "restore_failure":
-            scope.setattr(settings.docStoreConn.get_client(), "delete", lambda *args, **kwargs: {"delete_count": False})
-        with pytest.raises(RuntimeError):
-            insert_source_chunks(env["engine"], [replacement], env["collection"], env["kb"], task_id)
-    after = snapshot(env)
-    evidence(env, "source-failure-readback", {"fault": fault, "before": before, "after": after})
-    if fault == "restore_failure":
-        assert after["sql"] == before["sql"] and after["index"] != before["index"]
-        assert post(env, [env["b"]], delete=True)["code"] == 0
-        tasks(env, env["b"])
-    else:
-        assert after == before
-        insert_source_chunks(env["engine"], [replacement], env["collection"], env["kb"], task_id)
-        with Session(env["engine"]) as db:
-            doc, kb = db.get(Document, env["b"]), db.get(Knowledgebase, env["kb"])
-            assert doc is not None and kb is not None
-            assert (doc.chunk_num, doc.token_num, kb.chunk_num, kb.token_num) == (1, 5, 1, 5)
-    evidence(env, "source-fault", {"fault": fault, "before": before, "after_failure": after, "after_retry": snapshot(env)})
 
 
 @pytest.mark.parametrize("boundary", ["metadata", "insert", "count", "log"])
@@ -946,7 +889,7 @@ def test_table_configuration_after_commit_failure_is_compensated(ingest_api: dic
     evidence(env, "table-compensation", {"response": response, "before": before, "after_retry": snapshot(env)})
 
 
-def test_source_deferred_commit_restores_full_history_and_ledgers(ingest_api: dict[str, Any]) -> None:
+def test_source_deferred_commit_failure_is_cleaned_up_and_retried(ingest_api: dict[str, Any]) -> None:
     env = ingest_api
     assert post(env, [env["b"]])["code"] == 0
     task_id = tasks(env, env["b"])[0]["id"]
@@ -966,7 +909,13 @@ def test_source_deferred_commit_restores_full_history_and_ledgers(ingest_api: di
     try:
         with pytest.raises(sa.exc.DBAPIError):
             insert_source_chunks(env["engine"], [{**row, "content_with_weight": "Deferred overwrite", "ingest_tokens_int": 5}], env["collection"], env["kb"], task_id)
-        assert snapshot(env) == before
+        # The store accepted the batch before SQL refused it, so only the ledgers rolled back.
+        assert snapshot(env)["sql"] == before["sql"]
+        assert discard_task_chunks(env["engine"], task_id, env["b"], env["kb"], env["collection"], [row["id"]])
+        with Session(env["engine"]) as db:
+            doc, kb = db.get(Document, env["b"]), db.get(Knowledgebase, env["kb"])
+            assert (doc.chunk_num, doc.token_num, kb.chunk_num, kb.token_num) == (0, 0, 0, 0)
+        assert document_history(settings.docStoreConn, env["collection"], env["kb"], env["b"]) == []
         evidence(env, "source-deferred", {"before": before, "after": snapshot(env)})
     finally:
         with env["engine"].begin() as db:
@@ -1229,10 +1178,14 @@ def test_actual_bulk_visibility_reconciles_sql_and_commit_compensation(ingest_ap
         native_patch.setattr(Session, "commit", accepted_then_failed)
         with pytest.raises(RuntimeError, match="accepted SQL commit response failure"):
             insert_source_chunks(env["engine"], [{**row, "content_with_weight": "uncommitted replacement", "q_2_vec": [0.75, 1.0], "ingest_tokens_int": 8}], env["collection"], dataset_id, task_id)
-        assert sql_snapshot(env) == before
-        assert document_history(store, env["collection"], dataset_id, document_id) == saved
-        # Initial create, replacement and recreation after the compensating delete.
-        assert writes == [(row["id"], 201), (row["id"], 200), (row["id"], 201)]
+        # The commit was accepted although its reply was lost; the cleanup starts from the real rows.
+        assert discard_task_chunks(env["engine"], task_id, document_id, dataset_id, env["collection"], [row["id"]])
+        assert document_history(store, env["collection"], dataset_id, document_id) == []
+        with Session(env["engine"]) as db:
+            final_doc, final_kb, final_task = db.get(Document, document_id), db.get(Knowledgebase, dataset_id), db.get(Task, task_id)
+            assert (final_doc.chunk_num, final_doc.token_num, final_kb.chunk_num, final_kb.token_num) == (0, 0, 0, 0)
+            assert final_task.chunk_ids == ""
+        assert writes == [(row["id"], 201), (row["id"], 200)]
         evidence(
             env,
             "native-search-visibility",
@@ -1742,7 +1695,7 @@ def test_retired_document_run_http_matrix_has_no_private_execution(ingest_api: d
             def full_snapshot() -> dict[str, Any]:
                 result = snapshot(env)
                 with env["engine"].connect() as db:
-                    for model in [SourceRecoveryRecord, User, UserTenant, APIToken]:
+                    for model in [User, UserTenant, APIToken]:
                         result["sql"][model.__tablename__] = [dict(row) for row in db.execute(sa.select(model.__table__).order_by(*model.__table__.primary_key.columns)).mappings()]
                     result["advisory_locks"] = list(
                         db.execute(

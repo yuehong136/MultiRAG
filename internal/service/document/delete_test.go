@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"reflect"
-	"strings"
 	"testing"
 
 	"multirag/internal/entity"
@@ -34,31 +33,6 @@ func TestDocumentDeleteSelectionNeverBroadensAnEmptyList(t *testing.T) {
 	}
 	if _, err := NewDocumentDeleteService(nil, nil, nil, nil).DeleteDocuments(context.Background(), "dataset", "user", []string{}, false); !errors.Is(err, ErrDocumentDeleteRetryable) {
 		t.Fatal("empty selection skipped authorization", err)
-	}
-}
-
-func TestDocumentDeleteRecoveryWireRejectsAmbiguousAuthority(t *testing.T) {
-	base := `{"payload":{"version":1,"document_id":"doc","task_id":"task","nonce":"nonce","phase":"ready"},"types":[]}`
-	for _, wire := range []string{
-		strings.Replace(base, `"types":[]`, `"types":null`, 1),
-		strings.Replace(base, `"types":[]`, `"types":{}`, 1),
-		strings.Replace(base, `"version":1`, `"version":1,"version":1`, 1),
-		strings.Replace(base, `"payload":`, `"payload":{},"payload":`, 1),
-		strings.Replace(base, `"types":[]`, `"types":[{"path":["missing"],"type":"bytes"}]`, 1),
-		strings.Replace(base, `"types":[]`, `"types":[{"path":null,"type":"date"}]`, 1),
-		strings.Replace(base, `"phase":"ready"`, `"phase":"unknown"`, 1),
-		strings.Replace(base, `"version":1`, `"version":1.0`, 1),
-	} {
-		if err := validateDocumentSourceRecovery(documentDeleteRecovery{ID: "nonce", DocumentID: "doc", TaskID: "task", Wire: wire}); err == nil {
-			t.Fatal("ambiguous recovery authority accepted", wire)
-		}
-	}
-	if err := validateDocumentSourceRecovery(documentDeleteRecovery{ID: "nonce", DocumentID: "doc", TaskID: "task", Wire: base}); err != nil {
-		t.Fatal(err)
-	}
-	valid := `{"payload":{"version":1,"document_id":"doc","task_id":"task","nonce":"nonce","phase":"ready","at":"2026-10-28T18:00:00.123456","day":"2026-10-28","raw":"","amount":"0.0"},"types":[{"path":["at"],"type":"datetime"},{"path":["day"],"type":"date"},{"path":["raw"],"type":"bytes"},{"path":["amount"],"type":"decimal"}]}`
-	if err := validateDocumentSourceRecovery(documentDeleteRecovery{ID: "nonce", DocumentID: "doc", TaskID: "task", Wire: valid}); err != nil {
-		t.Fatal("Python wire type tags rejected", err)
 	}
 }
 

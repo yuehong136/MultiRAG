@@ -11,7 +11,6 @@ import pytest
 from sqlalchemy.orm import Session
 
 from api.db.db_models import Document, Knowledgebase, Task
-from api.db.services.document_source_recovery import source_recovery_key
 from api.db.services.document_task_service import SupersededDocumentTask, increment_task_document, put_task_image, write_task_metadata
 from api.db.services.tenant_llm_service import TenantLangfuseService, TenantLLMService
 from common import settings
@@ -30,7 +29,6 @@ def test_worker_queue_commit_cancel_retry_and_stale_write_fences(rest_documents:
     tasks = {name: uuid4().hex for name in docs}
     replacement = uuid4().hex
     keys = [key for task_id in [*tasks.values(), replacement] for key in (f"{task_id}-cancel", f"task-runtime:v1:{task_id}", f"document-task-images:{task_id}")]
-    keys.extend(source_recovery_key(document_id, tasks[name]) for name, document_id in docs.items())
     journal.event("reserve-worker-cases", documents=docs, tasks=tasks, replacement_task=replacement, redis_keys=keys, queue=env["queue"], index=index)
     models: list[Any] = []
     calls: list[list[str]] = []

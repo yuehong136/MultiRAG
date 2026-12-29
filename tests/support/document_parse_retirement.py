@@ -6,7 +6,6 @@ No browser, remote model or background parse worker is run.
 """
 
 import json
-import threading
 from collections.abc import Iterator
 from contextlib import ExitStack
 from typing import Any
@@ -27,15 +26,12 @@ from api.db.db_models import (
     File2Document,
     Knowledgebase,
     PipelineOperationLog,
-    SourceRecoveryRecord,
     Task,
     WritingChapter,
     WritingProject,
     WritingReferenceMaterial,
     get_db,
 )
-from api.db.services import document_status_service as status_service
-from api.db.services.document_source_recovery import SourceRecovery, source_recovery_key
 from api.db.services.file_service import FileService
 from common import settings
 from core.nlp import search
@@ -77,7 +73,7 @@ def parse_api(runtime_upload_api: dict[str, Any], monkeypatch: pytest.MonkeyPatc
         monkeypatch.setattr(settings, "get_svr_queue_name", queue_name)
         env["record"]["parse"] = {key: env[key] for key in ["kb", "dialog", "conversation", "project", "chapter", "collection", "queue", "cache_prefix"]}
         manifest = env["record"]["parse"]
-        manifest.update(source_document_ids=[], source_task_ids=[], redis_keys=[])
+        manifest.update(redis_keys=[])
 
         def remove_index() -> None:
             store.delete_idx(env["collection"], env["kb"])
@@ -96,9 +92,7 @@ def parse_api(runtime_upload_api: dict[str, Any], monkeypatch: pytest.MonkeyPatc
         def remove_sql() -> None:
             with Session(env["engine"]) as db:
                 doc_ids = list(db.scalars(sa.select(Document.id).where(Document.kb_id == env["kb"])))
-                source_doc_ids = sorted({*doc_ids, *manifest["source_document_ids"]})
                 scoped = [
-                    (SourceRecoveryRecord, SourceRecoveryRecord.document_id.in_(source_doc_ids)),
                     (PipelineOperationLog, PipelineOperationLog.document_id.in_(doc_ids)),
                     (Task, Task.doc_id.in_(doc_ids)),
                     (File2Document, File2Document.document_id.in_(doc_ids)),
@@ -120,24 +114,9 @@ def parse_api(runtime_upload_api: dict[str, Any], monkeypatch: pytest.MonkeyPatc
                 assert not any(remaining.values()), remaining
             manifest.update(documents=doc_ids, owned_rows=owned_rows, remaining=remaining)
 
-        def snapshot_source() -> None:
-            with Session(env["engine"]) as db:
-                doc_ids = list(db.scalars(sa.select(Document.id).where(Document.kb_id == env["kb"])))
-                source_doc_ids = sorted({*doc_ids, *manifest["source_document_ids"]})
-                source_rows = [dict(row) for row in db.execute(sa.select(SourceRecoveryRecord.__table__).where(SourceRecoveryRecord.document_id.in_(source_doc_ids))).mappings()]
-                source_states = {}
-                for key in manifest["redis_keys"]:
-                    raw = REDIS_CONN.REDIS.get(key)
-                    dump = REDIS_CONN.REDIS.dump(key)
-                    source_states[key] = {"value": raw, "dump_hex": dump.hex() if dump is not None else None, "pttl": REDIS_CONN.REDIS.pttl(key), "absent": raw is None}
-                env["record_path"].with_suffix(".source-cleanup-before.json").write_text(
-                    json.dumps({"database": env["engine"].url.database, "document_ids": source_doc_ids, "rows": source_rows, "redis_states": source_states}, default=str)
-                )
-
         cleanup.callback(remove_sql)
         cleanup.callback(remove_queue)
         cleanup.callback(remove_index)
-        cleanup.callback(snapshot_source)
         with Session(env["engine"]) as db:
             db.add(Knowledgebase(id=env["kb"], tenant_id=owner, created_by=owner, name=name, embd_id="scratch-embedding", parser_id="naive", parser_config={}))
             db.add(Dialog(id=env["dialog"], tenant_id=owner, name="Parse scratch", llm_id="scratch-chat", kb_ids=[env["kb"]]))
@@ -145,19 +124,6 @@ def parse_api(runtime_upload_api: dict[str, Any], monkeypatch: pytest.MonkeyPatc
             db.add(WritingProject(id=env["project"], user_id=owner, user_input="scratch", content_type="article", language_style="plain", word_count=100))
             db.add(WritingChapter(id=env["chapter"], project_id=env["project"], title="Scratch chapter"))
             db.commit()
-        source_lock = threading.RLock()
-        original_prepare = status_service.prepare_source_recovery
-
-        def register_source_material(bind: Any, document_id: str, task_id: str, **data: Any) -> SourceRecovery:
-            assert data["dataset_id"] == env["kb"] or document_id in env.get("ingest_manifest", {}).get("document_ids", [])
-            with source_lock:
-                for field, value in [("source_document_ids", document_id), ("source_task_ids", task_id), ("redis_keys", source_recovery_key(document_id, task_id))]:
-                    if value not in manifest[field]:
-                        manifest[field].append(value)
-                env["record_path"].write_text(json.dumps(env["record"]))
-            return original_prepare(bind, document_id, task_id, **data)
-
-        monkeypatch.setattr(status_service, "prepare_source_recovery", register_source_material)
         env["record_path"].write_text(json.dumps(env["record"]))
         yield env
 
