@@ -380,3 +380,49 @@ python -m scripts.migrate_compiler_selectors --database "$DB" --tenant "$TENANT"
 python -m scripts.migrate_compiler_selectors --database "$DB" --tenant "$TENANT" \
   --writers-stopped --rollback "$ROLLBACK_DIGEST" --backup "$BACKUP"
 ```
+
+## 升级 RAPTOR 摘要设置
+
+升级前先在隔离副本演练。通过密钥管理工具单独注入 PostgreSQL 连接串 `MULTIRAG_RAPTOR_MIGRATION_DSN`，
+逐个租户核对数据库、模式、检查行数和阻断项。默认模式为 `usr_ai`，独立部署在 `public` 时传入
+`--schema public`。脚本不读取应用连接配置。第一次运行只读。
+
+```bash
+python -m scripts.migrate_raptor_settings --database "$DB" --tenant "$TENANT"
+```
+
+脚本检查知识库、文档和编译模板组。只自动替换树模板中能准确表达的分组设置。
+原有 `tree_order` 为 2、4、5、10 时，`clustering_threshold` 分别为 0.5、0.25、0.2、0.1，
+`clustering_ratio` 为 1。其他模板和用户提示词原样保留。聚类算法和摘要格式已更新，
+升级参数不保证重建后产生相同的分组和文本。
+
+`blocked` 非空会阻止整个租户写入。记录用其原始 ID 对应 JSON 字符串的 SHA-256 前 16 位表示。
+若有未完成摄取或摘要任务，先等待结束或取消并核实。
+若出现旧算法、旧阈值、无法准确换算的树阶数、新旧字段混用、无效的提示词或摘要长度，
+保留原始配置，先由管理员逐条确认分位数、比例、提示词和 512–2048 个令牌的摘要预算，
+在隔离副本形成新的配置并单独审核。旧算法的阈值没有通用换算公式，不能直接改名。
+部署和重建前须核对修订后的完整配置并重新盘点。
+
+先备份数据库，停止编辑、摄取、任务派发和发布，确认没有待写入数据。重新运行只读盘点，
+保存 `digest` 到 `PLAN_DIGEST`。在仓库外新建权限为 `0700` 的目录，
+将 `BACKUP` 指向目录内尚不存在的文件。备份含原始配置，按敏感数据保管。
+
+```bash
+python -m scripts.migrate_raptor_settings --database "$DB" --tenant "$TENANT" \
+  --writers-stopped --apply "$PLAN_DIGEST" --backup "$BACKUP"
+python -m scripts.migrate_raptor_settings --database "$DB" --tenant "$TENANT"
+```
+
+工具锁定并核对记录版本，在提交前生成权限为 `0600` 的备份，提交后用独立连接验证。
+核对 `verified` 和变更数，确认再次盘点时没有待修改记录。保留 `rollback_digest`。
+工具不改动历史摘要、向量、检查点和队列。重启匹配的后端、执行器与 Web 后，
+在隔离环境重新生成摘要并核对来源。确认结果符合预期后再恢复写入。
+
+需要回退时保持停写，核实数据库、模式、租户及备份对应关系。如有新的修改，工具会拒绝覆盖。
+将 `rollback_digest` 存入 `ROLLBACK_DIGEST`，恢复原始配置并验证后切回配套版本。
+若已经重建索引或摘要，需要另行恢复对应的数据备份。
+
+```bash
+python -m scripts.migrate_raptor_settings --database "$DB" --tenant "$TENANT" \
+  --writers-stopped --rollback "$ROLLBACK_DIGEST" --backup "$BACKUP"
+```
