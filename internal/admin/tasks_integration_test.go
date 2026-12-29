@@ -3,6 +3,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -29,11 +30,13 @@ import (
 
 type tasksTestSecretStore struct{}
 
-func (tasksTestSecretStore) Get(string) (string, error) {
+func (tasksTestSecretStore) Get(context.Context, string) (string, error) {
 	return strings.Repeat("task-test-secret-", 3), nil
 }
-func (tasksTestSecretStore) Set(string, string, time.Duration) bool   { return true }
-func (tasksTestSecretStore) SetNX(string, string, time.Duration) bool { return true }
+func (tasksTestSecretStore) Set(context.Context, string, string, time.Duration) bool { return true }
+func (tasksTestSecretStore) SetNX(context.Context, string, string, time.Duration) (bool, error) {
+	return true, nil
+}
 
 // TestAdminTasksIntegration requires an explicitly supplied disposable PostgreSQL
 // database. It never reads the application's database configuration.
@@ -70,7 +73,7 @@ func TestAdminTasksIntegration(t *testing.T) {
 	previous := dao.DB
 	dao.DB = db
 	defer func() { dao.DB = previous }()
-	if err := server.InitVariables(tasksTestSecretStore{}); err != nil {
+	if err := server.InitVariables(t.Context(), tasksTestSecretStore{}); err != nil {
 		t.Fatal(err)
 	}
 	status := "1"

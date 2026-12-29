@@ -147,7 +147,7 @@ func TestChatAudioLiveHTTPAndSQL(t *testing.T) {
 	}
 	recordOwnedOptInTestBinary(t)
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if server.Init(config) != nil || !strings.HasPrefix(server.GetConfig().Database().Database, "multirag_chat_audio_") || server.GetConfig().Database().Host != "127.0.0.1" {
@@ -170,7 +170,7 @@ func TestChatAudioLiveHTTPAndSQL(t *testing.T) {
 		t.Fatal("open readback")
 	}
 	defer readback.Close()
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "owned chat audio acceptance")

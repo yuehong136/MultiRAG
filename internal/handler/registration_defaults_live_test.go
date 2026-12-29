@@ -36,7 +36,7 @@ func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
 		t.Skip("requires owned SQL fixture")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("warn", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("warn", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.Init(configPath); err != nil {
@@ -44,7 +44,7 @@ func TestRegistrationOCRAndTTSDefaults(t *testing.T) {
 	}
 	oldSecret := server.GetSecretKey()
 	configtest.Override(t, func(v *serverconfig.Settings) { v.Server.SecretKey = "isolated-registration-fixture-signing-key" })
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { server.SetSecretKey(oldSecret) })

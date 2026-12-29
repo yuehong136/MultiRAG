@@ -11,6 +11,7 @@ import (
 
 	"multirag/internal/engine"
 	"multirag/internal/engine/types"
+	"multirag/internal/entity"
 	"multirag/internal/service/nlp"
 )
 
@@ -44,15 +45,15 @@ func (e *checkedTagEngine) Search(ctx context.Context, req *types.SearchRequest)
 func checkedTagRow(id, kb, tag string) map[string]interface{} {
 	return map[string]interface{}{"id": id, "kb_id": kb, "tag_kwd": tag}
 }
-func checkedTagSource(ids interface{}, top interface{}) *Knowledgebase {
+func checkedTagSource(ids interface{}, top interface{}) *entity.Knowledgebase {
 	config := map[string]interface{}{"tag_kb_ids": ids}
 	if top != nil {
 		config["topn_tags"] = top
 	}
-	return &Knowledgebase{ID: "source", TenantID: "source-owner", ParserConfig: config}
+	return &entity.Knowledgebase{ID: "source", TenantID: "source-owner", ParserConfig: config}
 }
 func checkedTagResolver(owners map[string]string, calls *[]string) tagKnowledgebaseReader {
-	return func(ctx context.Context, id, user string) (*Knowledgebase, error) {
+	return func(ctx context.Context, id, user string) (*entity.Knowledgebase, error) {
 		*calls = append(*calls, id)
 		if user != "actor" {
 			return nil, errors.New("wrong actor")
@@ -60,7 +61,7 @@ func checkedTagResolver(owners map[string]string, calls *[]string) tagKnowledgeb
 		if owners[id] == "" {
 			return nil, errors.New("denied")
 		}
-		return &Knowledgebase{ID: id, TenantID: owners[id]}, ctx.Err()
+		return &entity.Knowledgebase{ID: id, TenantID: owners[id]}, ctx.Err()
 	}
 }
 
@@ -75,13 +76,13 @@ func TestCheckedTagLabelsAuthorizeWholeSelectionAndPairOwners(t *testing.T) {
 	}
 	svc := &MetadataService{docEngine: e}
 	var reads []string
-	got, err := svc.labelQuestionContext(t.Context(), "actor", "question", []*Knowledgebase{checkedTagSource([]string{"first"}, nil), checkedTagSource([]interface{}{"second", "first"}, 2)}, checkedTagResolver(e.owners, &reads))
+	got, err := svc.labelQuestionContext(t.Context(), "actor", "question", []*entity.Knowledgebase{checkedTagSource([]string{"first"}, nil), checkedTagSource([]interface{}{"second", "first"}, 2)}, checkedTagResolver(e.owners, &reads))
 	if err != nil || len(got) != 2 || got["alpha"] < 1 || got["beta"] < 1 || !reflect.DeepEqual(reads, []string{"first", "second"}) || len(e.requests) != 4 {
 		t.Fatal(got, reads, e.requests, err)
 	}
 	e.requests = nil
 	reads = nil
-	got, err = svc.labelQuestionContext(t.Context(), "actor", "question", []*Knowledgebase{checkedTagSource([]string{"first", "denied"}, nil)}, checkedTagResolver(e.owners, &reads))
+	got, err = svc.labelQuestionContext(t.Context(), "actor", "question", []*entity.Knowledgebase{checkedTagSource([]string{"first", "denied"}, nil)}, checkedTagResolver(e.owners, &reads))
 	if err == nil || got != nil || len(e.requests) != 0 || !reflect.DeepEqual(reads, []string{"first", "denied"}) {
 		t.Fatal("partial authorization reached engine", got, reads, err)
 	}
@@ -102,7 +103,7 @@ func TestCheckedTagLabelsReadCompleteDirectoryBeyondTenThousand(t *testing.T) {
 	e.relevant["tags"] = e.all["tags"][10000:]
 	svc := &MetadataService{docEngine: e}
 	var reads []string
-	got, err := svc.labelQuestionContext(t.Context(), "actor", "question", []*Knowledgebase{checkedTagSource([]string{"tags"}, 1)}, checkedTagResolver(e.owners, &reads))
+	got, err := svc.labelQuestionContext(t.Context(), "actor", "question", []*entity.Knowledgebase{checkedTagSource([]string{"tags"}, 1)}, checkedTagResolver(e.owners, &reads))
 	if err != nil || len(got) != 1 || got["tail"] < 1 || len(e.requests) != 12 || e.requests[10].Offset != 10000 || len(e.requests[11].MatchExprs) != 1 {
 		t.Fatal("directory truncated or query not used", got, len(e.requests), err)
 	}
@@ -112,26 +113,26 @@ func TestCheckedTagValidationAndZeroHaveNoIndexSideEffects(t *testing.T) {
 	e := &checkedTagEngine{owners: map[string]string{"tags": "owner"}}
 	svc := &MetadataService{docEngine: e}
 	var reads []string
-	for _, kb := range []*Knowledgebase{
+	for _, kb := range []*entity.Knowledgebase{
 		checkedTagSource("tags", nil), checkedTagSource([]interface{}{"tags", 42}, nil), checkedTagSource([]string{"tags", ""}, nil),
 		checkedTagSource([]string{"tags"}, math.NaN()), checkedTagSource([]string{"tags"}, math.Inf(1)), checkedTagSource([]string{"tags"}, -1), checkedTagSource([]string{"tags"}, 1.5), checkedTagSource([]string{"tags"}, json.Number("1e3")),
 	} {
-		if got, err := svc.labelQuestionContext(t.Context(), "actor", "q", []*Knowledgebase{kb}, checkedTagResolver(e.owners, &reads)); err == nil || got != nil || len(reads) != 0 || len(e.requests) != 0 {
+		if got, err := svc.labelQuestionContext(t.Context(), "actor", "q", []*entity.Knowledgebase{kb}, checkedTagResolver(e.owners, &reads)); err == nil || got != nil || len(reads) != 0 || len(e.requests) != 0 {
 			t.Fatal("invalid selector performed IO", got, reads, err)
 		}
 	}
-	got, err := svc.labelQuestionContext(t.Context(), "actor", "q", []*Knowledgebase{checkedTagSource([]string{"tags"}, 0)}, checkedTagResolver(e.owners, &reads))
+	got, err := svc.labelQuestionContext(t.Context(), "actor", "q", []*entity.Knowledgebase{checkedTagSource([]string{"tags"}, 0)}, checkedTagResolver(e.owners, &reads))
 	if err != nil || got == nil || len(got) != 0 || !reflect.DeepEqual(reads, []string{"tags"}) || len(e.requests) != 0 {
 		t.Fatal("legal zero broadened selection", got, reads, err)
 	}
 	reads = nil
-	got, err = svc.labelQuestionContext(t.Context(), "actor", "q", []*Knowledgebase{checkedTagSource([]string{}, nil)}, checkedTagResolver(e.owners, &reads))
+	got, err = svc.labelQuestionContext(t.Context(), "actor", "q", []*entity.Knowledgebase{checkedTagSource([]string{}, nil)}, checkedTagResolver(e.owners, &reads))
 	if err != nil || got != nil || len(reads) != 0 || len(e.requests) != 0 {
 		t.Fatal("empty selector broadened", got, reads, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := svc.labelQuestionContext(ctx, "actor", "q", []*Knowledgebase{checkedTagSource([]string{"tags"}, nil)}, checkedTagResolver(e.owners, &reads)); !errors.Is(err, context.Canceled) || len(reads) != 0 {
+	if _, err := svc.labelQuestionContext(ctx, "actor", "q", []*entity.Knowledgebase{checkedTagSource([]string{"tags"}, nil)}, checkedTagResolver(e.owners, &reads)); !errors.Is(err, context.Canceled) || len(reads) != 0 {
 		t.Fatal("cancellation reached DAO", err)
 	}
 }
@@ -168,7 +169,7 @@ func TestCheckedTagDirectoryRejectsScopePaginationAndStorageFailures(t *testing.
 				call++
 				return page, nil
 			}}
-			got, err := (&MetadataService{docEngine: e}).readTagCounts(t.Context(), &Knowledgebase{ID: "tags", TenantID: "owner"}, nil)
+			got, err := (&MetadataService{docEngine: e}).readTagCounts(t.Context(), &entity.Knowledgebase{ID: "tags", TenantID: "owner"}, nil)
 			if err == nil || got != nil {
 				t.Fatal("invalid directory accepted", got, err)
 			}

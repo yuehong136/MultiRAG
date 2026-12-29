@@ -19,7 +19,7 @@ import (
 func TestAIMLAPIAuthorizationScratch(t *testing.T) {
 	f := newChatRESTFixture(t)
 	ctx := t.Context()
-	if redisengine.Get() != nil || redisengine.InitWithConfig(f.Config.Redis) != nil {
+	if redisengine.Get() != nil || redisengine.InitWithConfig(t.Context(), f.Config.Redis) != nil {
 		t.Fatal("isolated Redis required")
 	}
 	t.Cleanup(func() {

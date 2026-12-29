@@ -20,7 +20,7 @@ import (
 
 func TestListDatasetsParsingStatus(t *testing.T) {
 	db, read, j := modelIDScratchDB(t)
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.Document{}); err != nil {

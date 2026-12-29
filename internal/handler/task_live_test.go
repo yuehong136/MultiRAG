@@ -39,16 +39,20 @@ type liveTaskConfig struct {
 // Requests below still use the real SQL API-token authentication fallback.
 type taskSigningStore struct{}
 
-func (taskSigningStore) Get(string) (string, error)               { return "task-acceptance-signing-key", nil }
-func (taskSigningStore) Set(string, string, time.Duration) bool   { return true }
-func (taskSigningStore) SetNX(string, string, time.Duration) bool { return true }
+func (taskSigningStore) Get(context.Context, string) (string, error) {
+	return "task-acceptance-signing-key", nil
+}
+func (taskSigningStore) Set(context.Context, string, string, time.Duration) bool { return true }
+func (taskSigningStore) SetNX(context.Context, string, string, time.Duration) (bool, error) {
+	return true, nil
+}
 
 func TestTaskLiveServer(t *testing.T) {
 	configPath := os.Getenv("MULTIRAG_TASK_LIVE_CONFIG")
 	if configPath == "" {
 		t.Skip("live harness is driven by the Python scratch integration fixture")
 	}
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(configPath)
@@ -94,7 +98,7 @@ func TestTaskLiveServer(t *testing.T) {
 	if err := r.Ping(context.Background()).Err(); err != nil {
 		t.Fatal("scratch Redis connection failed")
 	}
-	if err := server.InitVariables(taskSigningStore{}); err != nil {
+	if err := server.InitVariables(t.Context(), taskSigningStore{}); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "isolated task acceptance")

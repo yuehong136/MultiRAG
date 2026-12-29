@@ -84,7 +84,7 @@ func TestDatasetGraphHTTPAndSQL(t *testing.T) {
 	if cfg.Redis.Host != "127.0.0.1" && cfg.Redis.Host != "localhost" {
 		t.Fatal("owned loopback graph Redis required")
 	}
-	if err := redisengine.InitWithConfig(cfg.Redis); err != nil {
+	if err := redisengine.InitWithConfig(t.Context(), cfg.Redis); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -93,7 +93,7 @@ func TestDatasetGraphHTTPAndSQL(t *testing.T) {
 		}
 	})
 	t.Chdir(filepath.Join("..", ".."))
-	if err = common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err = common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	kind := serverconfig.EngineType(os.Getenv("MULTIRAG_ENGINE_LIVE_KIND"))
@@ -101,7 +101,7 @@ func TestDatasetGraphHTTPAndSQL(t *testing.T) {
 		t.Fatal("explicit engine kind required")
 	}
 	secret := strings.Repeat("owned-graph-", 4)
-	if err = server.InitVariables(statusSigningStore{secret: secret}); err != nil {
+	if err = server.InitVariables(t.Context(), statusSigningStore{secret: secret}); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "owned graph acceptance")

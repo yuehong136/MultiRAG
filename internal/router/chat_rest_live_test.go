@@ -33,7 +33,7 @@ func newChatRESTFixture(t *testing.T) *chatRESTFixture {
 	prevDB, prevKey, prevAdmin, prevStorage := dao.DB, server.GetSecretKey(), local.GetAdminStatus(), storage.GetStorageFactory().GetStorage()
 	dao.DB = f.DB
 	cfg := filepath.Join(t.TempDir(), "test.yml")
-	if os.WriteFile(cfg, []byte("multirag:\n  secret_key: "+utility.GenerateUUID()+"\n"), 0600) != nil || server.Init(cfg) != nil || server.InitVariables(nil) != nil {
+	if os.WriteFile(cfg, []byte("multirag:\n  secret_key: "+utility.GenerateUUID()+"\n"), 0600) != nil || server.Init(cfg) != nil || server.InitVariables(t.Context(), nil) != nil {
 		t.Fatal("scratch signing secret")
 	}
 	server.SetSecretKey(utility.GenerateUUID())

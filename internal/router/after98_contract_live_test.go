@@ -179,7 +179,7 @@ func TestAfter98RouterContractsJWTAPIAndSQL(t *testing.T) {
 	if err = server.Init(keyPath); err != nil {
 		t.Fatal("load owned signing config")
 	}
-	if err = server.InitVariables(nil); err != nil || server.GetSecretKey() != secret {
+	if err = server.InitVariables(t.Context(), nil); err != nil || server.GetSecretKey() != secret {
 		t.Fatal("initialize owned signing key", err)
 	}
 	previousAdmin := local.GetAdminStatus()

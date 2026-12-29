@@ -14,6 +14,7 @@ import (
 	"multirag/internal/admin"
 	"multirag/internal/channels"
 	"multirag/internal/common"
+	knowledgecompile "multirag/internal/ingestion/knowledge_compile"
 	ingestion "multirag/internal/ingestion/service"
 	"multirag/internal/server"
 	"multirag/internal/server/local"
@@ -48,6 +49,7 @@ import (
 	"multirag/internal/router"
 	"multirag/internal/service"
 	"multirag/internal/service/graph"
+	"multirag/internal/service/nav"
 	"multirag/internal/service/nlp"
 	"multirag/internal/tokenizer"
 )
@@ -176,7 +178,7 @@ func run(args serverArgs) (err error) {
 	if serviceName == "" {
 		serviceName = "multirag-" + args.mode
 	}
-	if err := common.Init("info", common.FileOutput{}, serviceName); err != nil {
+	if err := common.InitLogger("info", common.FileOutput{}, serviceName); err != nil {
 		return err
 	}
 	defer common.SyncLog()
@@ -210,7 +212,7 @@ func run(args serverArgs) (err error) {
 		logPath = args.mode + "_server.log"
 	}
 	common.SyncLog()
-	if err := common.Init(logCfg.Level, common.FileOutput{Path: logPath, MaxSize: logCfg.MaxSize, MaxBackups: logCfg.MaxBackups, MaxAge: logCfg.MaxAge, Compress: common.ResolveCompress(logCfg.Compress)}, serviceName); err != nil {
+	if err := common.InitLogger(logCfg.Level, common.FileOutput{Path: logPath, MaxSize: logCfg.MaxSize, MaxBackups: logCfg.MaxBackups, MaxAge: logCfg.MaxAge, Compress: common.ResolveCompress(logCfg.Compress)}, serviceName); err != nil {
 		return fmt.Errorf("configure logging: %w", err)
 	}
 	if args.mode == "api" || args.mode == "admin" {
@@ -283,7 +285,7 @@ func runAPI(ctx context.Context, config *serverconfig.Snapshot, name string, mig
 	defer engine.Close()
 
 	// Initialize Redis cache
-	if err := redisengine.Init(); err != nil {
+	if err := redisengine.Init(ctx); err != nil {
 		return fmt.Errorf("initialize Redis: %w", err)
 	}
 	defer redisengine.Close()
@@ -295,7 +297,7 @@ func runAPI(ctx context.Context, config *serverconfig.Snapshot, name string, mig
 
 	// Initialize server variables (runtime variables that can change during operation)
 	// This must be done after Cache is initialized
-	if err := server.InitVariables(redisengine.Get()); err != nil {
+	if err := server.InitVariables(ctx, redisengine.Get()); err != nil {
 		common.Warn("Failed to initialize server variables from Redis, using defaults", zap.String("error", err.Error()))
 	}
 
@@ -383,6 +385,8 @@ func startServer(ctx context.Context, config *serverconfig.Snapshot, name string
 	store := engine.Get()
 	if store != nil {
 		tool.SetRetrievalService(tool.NewNLPRetrievalAdapterFromDeps(store))
+		nav.SetNavService(service.NewDatasetNavigation(dao.DB, store))
+		defer nav.SetNavService(nil)
 	}
 	configureTTSSynthesizer(modelProviderService, tenantService)
 	difyHandler := handler.NewDifyRetrievalHandler(handler.DifyRetrievalDependencies{
@@ -564,7 +568,7 @@ func runAdmin(ctx context.Context, cfg *serverconfig.Snapshot, initSuperuser, mi
 	defer engine.Close()
 
 	// Initialize Redis cache
-	if err := redisengine.Init(); err != nil {
+	if err := redisengine.Init(ctx); err != nil {
 		return fmt.Errorf("initialize Redis: %w", err)
 	}
 	defer redisengine.Close()
@@ -583,7 +587,7 @@ func runAdmin(ctx context.Context, cfg *serverconfig.Snapshot, initSuperuser, mi
 
 	// Initialize server variables (runtime variables that can change during operation)
 	// This must be done after Cache is initialized
-	if err := server.InitVariables(redisengine.Get()); err != nil {
+	if err := server.InitVariables(ctx, redisengine.Get()); err != nil {
 		common.Warn("Failed to initialize server variables from Redis, using defaults", zap.String("error", err.Error()))
 	}
 
@@ -714,11 +718,14 @@ func runIngestor(ctx context.Context, cfg *serverconfig.Snapshot, name string, m
 	// Configured Redis enables per-attempt checkpoints for the NATS worker.
 	// Absent Redis configuration still permits a checkpoint-free deployment.
 	if cfg.Redis().Host != "" {
-		if err := redisengine.Init(); err != nil {
+		if err := redisengine.Init(ctx); err != nil {
 			return fmt.Errorf("initialize ingestion checkpoints: %w", err)
 		}
 		defer func() { err = errors.Join(err, redisengine.Close()) }()
 	}
+	nav.SetNavService(service.NewDatasetNavigation(dao.DB, engine.Get()))
+	defer nav.SetNavService(nil)
+	knowledgecompile.SetCompilerConcurrency(cfg.Ingestor().CompilerPoolSize)
 	// Limit concurrent document pipelines, including CPU-heavy PDF parsing.
 	ingestor := ingestion.NewIngestor(name, 2)
 

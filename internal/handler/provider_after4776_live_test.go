@@ -51,7 +51,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 	t.Chdir(projectRoot)
 	t.Setenv("MULTIRAG_AFTER775_D_RESOURCES", os.Getenv("MULTIRAG_AFTER4776_G_RESOURCES"))
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.Init(config); err != nil {
@@ -90,7 +90,7 @@ func TestAfter4776ProvidersHTTPCLIAndSQL(t *testing.T) {
 		}
 		t.Log("owned PostgreSQL cleanup independently read back zero rows in six tables")
 	})
-	if err := server.InitVariables(statusSigningStore{secret: strings.Repeat("owned-after4776-", 4)}); err != nil {
+	if err := server.InitVariables(t.Context(), statusSigningStore{secret: strings.Repeat("owned-after4776-", 4)}); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "owned after4776 provider acceptance")

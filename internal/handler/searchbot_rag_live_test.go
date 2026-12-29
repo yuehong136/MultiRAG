@@ -185,7 +185,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		t.Fatal("scratch schema migration", err)
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	// Reserve the private signing configuration before creation, including its hash.
@@ -211,7 +211,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		t.Fatal("load signing config")
 	}
 	server.SetSecretKey("")
-	if err := server.InitVariables(nil); err != nil || server.GetSecretKey() != secret {
+	if err := server.InitVariables(t.Context(), nil); err != nil || server.GetSecretKey() != secret {
 		t.Fatal("initialize owned signing key")
 	}
 	oldAdmin := local.GetAdminStatus()

@@ -51,13 +51,13 @@ func TestUserTimeHTTPCLIAndSQL(t *testing.T) {
 		t.Fatal("unowned scratch database")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.Init(config); err != nil {
 		t.Fatal("load owned config")
 	}
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	server.SetSecretKey(server.GetConfig().Server().SecretKey)

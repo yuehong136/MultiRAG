@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,13 +13,17 @@ import (
 
 type lostSecretStore struct{}
 
-func (lostSecretStore) Get(string) (string, error)               { return "", nil }
-func (lostSecretStore) Set(string, string, time.Duration) bool   { return false }
-func (lostSecretStore) SetNX(string, string, time.Duration) bool { return false }
+func (lostSecretStore) Get(context.Context, string) (string, error)             { return "", nil }
+func (lostSecretStore) Set(context.Context, string, string, time.Duration) bool { return false }
+func (lostSecretStore) SetNX(context.Context, string, string, time.Duration) (bool, error) {
+	return false, nil
+}
 
 type failedSecretStore struct{ lostSecretStore }
 
-func (failedSecretStore) Get(string) (string, error) { return "", errors.New("unavailable") }
+func (failedSecretStore) Get(context.Context, string) (string, error) {
+	return "", errors.New("unavailable")
+}
 
 func TestAuthConfigurationAndSecretFailure(t *testing.T) {
 	preserveConfig(t)
@@ -36,7 +41,7 @@ func TestAuthConfigurationAndSecretFailure(t *testing.T) {
 		t.Fatal("auth switch precedence")
 	}
 	globalVariables = nil
-	if err := InitVariables(nil); err != nil {
+	if err := InitVariables(t.Context(), nil); err != nil {
 		t.Fatal("fixed key must not use Redis", err)
 	}
 	if GetSecretKey() != GetConfig().Server().SecretKey {
@@ -46,16 +51,16 @@ func TestAuthConfigurationAndSecretFailure(t *testing.T) {
 	if err := Init(config, func(v *serverconfig.Settings) { v.Server.SecretKey = "" }); err != nil {
 		t.Fatal(err)
 	}
-	if err := InitVariables(failedSecretStore{}); err == nil {
+	if err := InitVariables(t.Context(), failedSecretStore{}); err == nil {
 		t.Fatal("Redis failure accepted")
 	}
 	if GetSecretKey() != "" {
 		t.Fatal("uninitialized fallback key")
 	}
-	if _, err := GetOrCreateKey(lostSecretStore{}, "owned", "candidate"); err == nil {
+	if _, err := GetOrCreateKey(t.Context(), lostSecretStore{}, "owned", "candidate"); err == nil {
 		t.Fatal("unpersisted losing candidate accepted")
 	}
-	if _, err := GetOrCreateKey(lostSecretStore{}, "owned", ""); err == nil {
+	if _, err := GetOrCreateKey(t.Context(), lostSecretStore{}, "owned", ""); err == nil {
 		t.Fatal("empty candidate accepted")
 	}
 	t.Setenv("REGISTER_ENABLED", "invalid")

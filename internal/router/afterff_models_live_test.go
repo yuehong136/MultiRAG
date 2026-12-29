@@ -49,7 +49,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 		t.Skip("requires owned afterff G SQL config and listener")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.Init(config); err != nil {
@@ -60,7 +60,7 @@ func TestAfterFFModelsHTTPAndSQL(t *testing.T) {
 	}
 	// The configured key initializes process-local runtime variables without
 	// touching the shared Redis system secret-key namespace.
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal("fixture runtime signing variables unavailable")
 	}
 	cfg := server.GetConfig()

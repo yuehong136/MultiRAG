@@ -90,7 +90,7 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 	}
 	address := "127.0.0.1:0"
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.Init(config); err != nil {
@@ -101,7 +101,7 @@ func TestAfterFFDocumentsJWTHTTPAndSQL(t *testing.T) {
 	}
 	// The configured key initializes process-local runtime variables without
 	// touching the shared Redis system secret-key namespace.
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal("fixture runtime signing variables unavailable")
 	}
 	cfg := server.GetConfig()

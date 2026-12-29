@@ -80,7 +80,7 @@ func TestAgentSessionsScratchPostgres(t *testing.T) {
 	if err = server.Init(path); err != nil {
 		t.Fatal("private server config unavailable")
 	}
-	if err = server.InitVariables(nil); err != nil {
+	if err = server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal("fixture signing key unavailable")
 	}
 	beforeAdmin := local.GetAdminStatus()

@@ -216,8 +216,8 @@ func (s *DatasetService) RunIndex(ctx context.Context, userID, datasetID, indexT
 			return err
 		}
 		// The Redis consumer waits on the dataset lock and checks the committed task.
-		if !redis.QueueProduct("te.0.common", payload) {
-			return errors.New("Redis queue unavailable")
+		if err := redis.QueueDatasetTasks(ctx, []string{"te.0.common"}, []map[string]any{payload}); err != nil {
+			return fmt.Errorf("Redis queue unavailable: %w", err)
 		}
 		taskID = task.ID
 		return nil

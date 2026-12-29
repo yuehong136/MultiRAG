@@ -112,14 +112,14 @@ func TestAfter10bbeAgentMetadataHTTPAndSQL(t *testing.T) {
 	if err = server.Init(path); err != nil {
 		t.Fatal("private signing config")
 	}
-	if err = server.InitVariables(nil); err != nil {
+	if err = server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal("signing setup")
 	}
 	t.Cleanup(func() { server.SetSecretKey(oldKey) })
 	license := local.GetAdminStatus()
 	local.SetAdminStatus(0, "controlled after10bbe G")
 	t.Cleanup(func() { local.SetAdminStatus(license.Status, license.Reason) })
-	if err = common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err = common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	must := func(v any) {

@@ -47,7 +47,7 @@ func webhookRedis(t *testing.T) *miniredis.Miniredis {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rediscli.InitWithConfig(serverconfig.RedisConfig{Host: r.Host(), Port: port}); err != nil {
+	if err := rediscli.InitWithConfig(t.Context(), serverconfig.RedisConfig{Host: r.Host(), Port: port}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -791,5 +791,35 @@ func TestWebhookDetachedKeepsCorrelationAndBoundsLifetime(t *testing.T) {
 	h.runWebhookDetached(parent, "owner", &entity.UserCanvas{ID: "record"}, nil, false, time.Now())
 	if seen == nil || seen.Err() != context.Canceled {
 		t.Fatal("detached context not released")
+	}
+}
+
+func TestWebhookTraceRetainsEventsUntilCancellation(t *testing.T) {
+	instance := webhookRedis(t)
+	ctx := t.Context()
+	start := time.Unix(100, 0)
+	key := "webhook-trace-owned-logs"
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	appendWebhookTrace(stopped, "owned", start, canvas.RunEvent{Type: "cancelled"})
+	if instance.Exists(key) {
+		t.Fatal("cancelled call created a trace")
+	}
+	appendWebhookTrace(ctx, "owned", start, canvas.RunEvent{Type: "start", MessageID: "first"})
+	appendWebhookTrace(ctx, "owned", start, canvas.RunEvent{Type: "end", SessionID: "s"})
+	appendWebhookTrace(stopped, "owned", start, canvas.RunEvent{Type: "cancelled"})
+	data, err := instance.Get(key)
+	if err != nil || instance.TTL(key) != 10*time.Minute {
+		t.Fatal("trace missing or ttl changed", err)
+	}
+	var trace struct {
+		Webhooks map[string]struct{ Events []map[string]any }
+	}
+	if err := json.Unmarshal([]byte(data), &trace); err != nil {
+		t.Fatal("expected object, not a quoted JSON string", err)
+	}
+	events := trace.Webhooks["100"].Events
+	if len(events) != 2 || events[0]["message_id"] != "first" || events[1]["session_id"] != "s" || events[1]["event"] != "end" {
+		t.Fatal(events)
 	}
 }

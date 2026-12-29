@@ -43,7 +43,7 @@ func TestDocumentListHTTPCLIAndSQL(t *testing.T) {
 	if err != nil || !strings.HasPrefix(strings.TrimPrefix(address.Path, "/"), "multirag_after9d_b_docs_") {
 		t.Fatal("unowned database")
 	}
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(t.TempDir(), "docs.yaml")

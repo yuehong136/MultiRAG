@@ -48,17 +48,17 @@ import (
 // Authentication still uses the production JWT verifier and SQL user lookup.
 type after22SharedVariables struct{ key string }
 
-func (s *after22SharedVariables) Get(string) (string, error) { return s.key, nil }
-func (s *after22SharedVariables) Set(_ string, value string, _ time.Duration) bool {
+func (s *after22SharedVariables) Get(context.Context, string) (string, error) { return s.key, nil }
+func (s *after22SharedVariables) Set(_ context.Context, _ string, value string, _ time.Duration) bool {
 	s.key = value
 	return true
 }
-func (s *after22SharedVariables) SetNX(_ string, value string, _ time.Duration) bool {
+func (s *after22SharedVariables) SetNX(_ context.Context, _ string, value string, _ time.Duration) (bool, error) {
 	if s.key != "" {
-		return false
+		return false, nil
 	}
 	s.key = value
-	return true
+	return true, nil
 }
 
 // TestAfter22SharedRouterJWTSQLObjects exercises the actual Router.Setup and
@@ -77,7 +77,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 	})
 	key := uuid.NewString() + uuid.NewString()
 	env.Journal.Event("reserve-process-signing-key", map[string]any{"storage": "process memory", "shared_redis": false})
-	if err := server.InitVariables(&after22SharedVariables{key: key}); err != nil {
+	if err := server.InitVariables(t.Context(), &after22SharedVariables{key: key}); err != nil {
 		t.Fatal("initialize process signing variables")
 	}
 	server.SetSecretKey(key)
@@ -476,7 +476,7 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 		if redisengine.Get() != nil {
 			t.Fatal("previous Redis engine owner must close its client before this case")
 		}
-		if err := redisengine.InitWithConfig(env.Config.Redis); err != nil {
+		if err := redisengine.InitWithConfig(t.Context(), env.Config.Redis); err != nil {
 			t.Fatal("initialize actual Redis engine for public Agent execution")
 		}
 		client := redisengine.Get().GetClient()

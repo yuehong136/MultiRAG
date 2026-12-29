@@ -41,7 +41,7 @@ func TestAdminVariablesCLIHTTPAndSQL(t *testing.T) {
 		t.Fatal("unowned database")
 	}
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(t.TempDir(), "vars.yaml")
@@ -51,7 +51,7 @@ func TestAdminVariablesCLIHTTPAndSQL(t *testing.T) {
 	if err := server.Init(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})

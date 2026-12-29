@@ -64,7 +64,7 @@ func TestSkillCoreLiveServer(t *testing.T) {
 	dao.DB = db
 	pool, _ := db.DB()
 	defer pool.Close()
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	server.SetSecretKey(cfg.SecretKey)

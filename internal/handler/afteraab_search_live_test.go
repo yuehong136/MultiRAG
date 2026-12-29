@@ -109,7 +109,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	// The source endpoint payload stays private. Register the derived server
@@ -154,7 +154,7 @@ func runSearchRouterSQLAndElasticsearch(t *testing.T, searchbot bool) {
 		t.Fatal("write owned runtime configuration")
 	}
 
-	if server.Init(configPath) != nil || server.InitVariables(nil) != nil {
+	if server.Init(configPath) != nil || server.InitVariables(t.Context(), nil) != nil {
 		t.Fatal("load owned runtime configuration")
 	}
 	// InitDB migrates only this already-owned scratch database and loads the

@@ -101,14 +101,14 @@ func TestAdminStorageCommands(t *testing.T) {
 	if err = server.Init(settings); err != nil {
 		t.Fatal(err)
 	}
-	if err = server.InitVariables(nil); err != nil {
+	if err = server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err = engine.Init(); err != nil {
 		t.Fatal(err)
 	}
 	defer engine.Close()
-	if err = redis.InitWithConfig(serverconfig.RedisConfig{Host: "127.0.0.1", Port: cfg.Redis}); err != nil {
+	if err = redis.InitWithConfig(t.Context(), serverconfig.RedisConfig{Host: "127.0.0.1", Port: cfg.Redis}); err != nil {
 		t.Fatal(err)
 	}
 	defer redis.Close()
@@ -256,7 +256,7 @@ func TestAdminS3InventoryScratch(t *testing.T) {
 	if err := server.Init(path); err != nil {
 		t.Fatal("server configuration failed")
 	}
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	cfg := server.GetConfig().StorageEngine().S3

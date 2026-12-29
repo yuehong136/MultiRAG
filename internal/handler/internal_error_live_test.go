@@ -74,7 +74,7 @@ func (s *failingHandlerStorage) Get(string, string, ...string) ([]byte, error) {
 
 func TestHandlerInternalErrorsSQLHTTP(t *testing.T) {
 	f := scratch.New(t)
-	if err := redisengine.InitWithConfig(f.Config.Redis); err != nil {
+	if err := redisengine.InitWithConfig(t.Context(), f.Config.Redis); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -128,7 +128,7 @@ func TestHandlerInternalErrorsSQLHTTP(t *testing.T) {
 	storeFactory.SetStorage(&failingHandlerStorage{Storage: f.Store})
 	t.Cleanup(func() { storeFactory.SetStorage(previousStore) })
 	previousSecret := server.GetSecretKey()
-	if err := server.InitVariables(statusSigningStore{secret: f.Prefix + "controlled-signing-key"}); err != nil {
+	if err := server.InitVariables(t.Context(), statusSigningStore{secret: f.Prefix + "controlled-signing-key"}); err != nil {
 		t.Fatal(err)
 	}
 	server.SetSecretKey(f.Prefix + "controlled-signing-key")

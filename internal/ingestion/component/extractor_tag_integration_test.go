@@ -53,7 +53,7 @@ func TestExtractorTagFileAndLLMLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := redis.InitWithConfig(serverconfig.RedisConfig{Host: redisIP, Port: redisPort, DB: 6}); err != nil {
+	if err := redis.InitWithConfig(t.Context(), serverconfig.RedisConfig{Host: redisIP, Port: redisPort, DB: 6}); err != nil {
 		t.Fatal("Redis init failed")
 	}
 	t.Cleanup(func() {

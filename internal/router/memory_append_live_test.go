@@ -153,7 +153,7 @@ func TestMemoryAppendScratch(t *testing.T) {
 	if redisengine.Get() != nil {
 		t.Fatal("expected private Redis client")
 	}
-	if err := redisengine.InitWithConfig(f.Config.Redis); err != nil {
+	if err := redisengine.InitWithConfig(t.Context(), f.Config.Redis); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

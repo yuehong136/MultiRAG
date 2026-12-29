@@ -88,7 +88,7 @@ func TestDocumentStopAfter67Live(t *testing.T) {
 	if err := server.Init(configPath); err != nil {
 		t.Fatal("config load")
 	}
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal("variable init")
 	}
 	t.Cleanup(func() { server.SetSecretKey(previousKey) })

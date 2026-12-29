@@ -217,7 +217,7 @@ func TestAgentExecutionHTTPPostgresRedis(t *testing.T) {
 	if err := db.Create(&entity.Tenant{ID: owner, Status: &status}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := redisengine.InitWithConfig(rc); err != nil {
+	if err := redisengine.InitWithConfig(t.Context(), rc); err != nil {
 		t.Fatal("required Redis unavailable")
 	}
 	client := redisengine.Get().GetClient()

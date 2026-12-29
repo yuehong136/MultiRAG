@@ -34,7 +34,7 @@ func TestGoogleEmbeddingLiveHTTPAndSQL(t *testing.T) {
 	}
 	recordOwnedOptInTestBinary(t)
 	t.Chdir(filepath.Join("..", ".."))
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.Init(configPath); err != nil {

@@ -57,7 +57,7 @@ func TestConnectorDetailHTTPJWTAndSQL(t *testing.T) {
 	if reportDir == "" || address == "" {
 		t.Fatal("pre-registered report directory and listener required")
 	}
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	setup, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
@@ -189,7 +189,7 @@ func TestConnectorDetailHTTPJWTAndSQL(t *testing.T) {
 	if err := server.Init(configPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	server.SetSecretKey("owned-connector-detail-test-signing-key")

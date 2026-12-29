@@ -50,16 +50,18 @@ type liveDocumentStatusConfig struct {
 // Requests below still use the real SQL API-token authentication fallback.
 type statusSigningStore struct{ secret string }
 
-func (s statusSigningStore) Get(string) (string, error)             { return s.secret, nil }
-func (statusSigningStore) Set(string, string, time.Duration) bool   { return true }
-func (statusSigningStore) SetNX(string, string, time.Duration) bool { return true }
+func (s statusSigningStore) Get(context.Context, string) (string, error)           { return s.secret, nil }
+func (statusSigningStore) Set(context.Context, string, string, time.Duration) bool { return true }
+func (statusSigningStore) SetNX(context.Context, string, string, time.Duration) (bool, error) {
+	return true, nil
+}
 
 func TestDocumentStatusLiveServer(t *testing.T) {
 	configPath := os.Getenv("MULTIRAG_STATUS_LIVE_CONFIG")
 	if configPath == "" {
 		t.Skip("live harness is driven by the Python scratch integration fixture")
 	}
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(configPath)
@@ -119,7 +121,7 @@ func TestDocumentStatusLiveServer(t *testing.T) {
 	if store != nil {
 		defer store.Close()
 	}
-	if err := server.InitVariables(statusSigningStore{secret: cfg.SecretKey}); err != nil {
+	if err := server.InitVariables(t.Context(), statusSigningStore{secret: cfg.SecretKey}); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "isolated task acceptance")

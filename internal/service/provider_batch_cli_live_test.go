@@ -66,7 +66,7 @@ func TestProviderBatchCLIHTTPAndSQL(t *testing.T) {
 		root = "."
 	}
 	t.Chdir(root)
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.Init(config); err != nil {
@@ -140,7 +140,7 @@ func TestProviderBatchCLIHTTPAndSQL(t *testing.T) {
 			}
 		}
 	})
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	local.InitAdminStatus(0, "owned B batch CLI acceptance")

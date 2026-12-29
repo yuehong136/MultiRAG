@@ -58,7 +58,7 @@ func TestIngestorJetStreamDocument(t *testing.T) {
 		if cfg.Redis().Host != "127.0.0.1" || cfg.Redis().Port < 1024 || cfg.Redis().Port == 6379 {
 			t.Fatal("owned Redis required")
 		}
-		if err := redisengine.Init(); err != nil {
+		if err := redisengine.Init(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		defer redisengine.Close()

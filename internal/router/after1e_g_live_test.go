@@ -58,7 +58,7 @@ func TestAfter1eGMCPAndOAuth(t *testing.T) {
 	}
 	j := testsupport.NewCase(t)
 	ctx := context.Background()
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(os.Getenv("TMPDIR"), "after1e-g.yaml")
@@ -69,7 +69,7 @@ func TestAfter1eGMCPAndOAuth(t *testing.T) {
 	if err := server.Init(cfgPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
@@ -331,7 +331,7 @@ func TestAfter1eGMCPAndOAuth(t *testing.T) {
 		t.Fatal("owned Redis DB required")
 	}
 	j.Event("reserve-redis-database", map[string]any{"host": redisCfg.Host, "port": redisCfg.Port, "db": 15, "prefix": "oauth:state:", "requireEmpty": true})
-	if err := redisengine.InitWithConfig(redisCfg); err != nil {
+	if err := redisengine.InitWithConfig(t.Context(), redisCfg); err != nil {
 		t.Fatal("Redis connect")
 	}
 	store := redisengine.Get().GetClient()

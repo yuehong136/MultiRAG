@@ -94,7 +94,7 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 	}
 	j := testsupport.NewCase(t)
 	ctx := context.Background()
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(os.Getenv("TMPDIR"), "after53-g.yaml")
@@ -105,7 +105,7 @@ func TestAfter53GHTTPAndSQL(t *testing.T) {
 	if err := server.Init(cfgPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.InitVariables(nil); err != nil {
+	if err := server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
@@ -662,7 +662,7 @@ func TestIngestionLogProjectionHTTPAndSQL(t *testing.T) {
 	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.Knowledgebase{}, &entity.PipelineOperationLog{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(os.Getenv("TMPDIR"), schema+".yaml")
@@ -685,7 +685,7 @@ func TestIngestionLogProjectionHTTPAndSQL(t *testing.T) {
 	if closeErr := file.Close(); err != nil || closeErr != nil {
 		t.Fatal("private signing config")
 	}
-	if server.Init(cfg) != nil || server.InitVariables(nil) != nil {
+	if server.Init(cfg) != nil || server.InitVariables(t.Context(), nil) != nil {
 		t.Fatal("signing config")
 	}
 	oldAdmin := local.GetAdminStatus()

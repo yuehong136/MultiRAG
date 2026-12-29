@@ -108,7 +108,7 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 	if err != nil || number < 1 || number > 65535 {
 		t.Fatal("exact loopback port required")
 	}
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	setup, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
@@ -238,7 +238,7 @@ func TestAfter7fbAPIHTTPAndSQL(t *testing.T) {
 	if err = server.Init(filepath.Join(private, "config.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	if err = server.InitVariables(nil); err != nil {
+	if err = server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	oldSecret := server.GetSecretKey()

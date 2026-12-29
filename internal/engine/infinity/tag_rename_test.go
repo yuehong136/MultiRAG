@@ -34,7 +34,7 @@ func TestRenameTagInfinity(t *testing.T) {
 	}
 	j := testsupport.NewCase(t)
 	t.Chdir("../../..")
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	ctx := t.Context()

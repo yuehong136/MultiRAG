@@ -32,7 +32,7 @@ func TestDatasetServiceDeleteIndex(t *testing.T) {
 	if err := f.DB.AutoMigrate(&entity.Document{}, &entity.Task{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := redisengine.InitWithConfig(f.Config.Redis); err != nil {
+	if err := redisengine.InitWithConfig(t.Context(), f.Config.Redis); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

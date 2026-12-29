@@ -38,11 +38,13 @@ func TestDifyRejectsMalformedCredentialHeaders(t *testing.T) {
 
 type difyAuthSigningStore struct{}
 
-func (difyAuthSigningStore) Get(string) (string, error) {
+func (difyAuthSigningStore) Get(context.Context, string) (string, error) {
 	return "owned-dify-signing-key-32-bytes-minimum", nil
 }
-func (difyAuthSigningStore) Set(string, string, time.Duration) bool   { return true }
-func (difyAuthSigningStore) SetNX(string, string, time.Duration) bool { return true }
+func (difyAuthSigningStore) Set(context.Context, string, string, time.Duration) bool { return true }
+func (difyAuthSigningStore) SetNX(context.Context, string, string, time.Duration) (bool, error) {
+	return true, nil
+}
 
 // This test uses real JWT/API middleware and a real TCP SQL schema. Metadata
 // returns an authoritative empty match, making every denial's forbidden model,
@@ -183,7 +185,7 @@ func TestDifyCredentialSQLAndScope(t *testing.T) {
 		return fmt.Sprintf("%x", sha256.Sum256([]byte(result.String())))
 	}
 	before := snapshot()
-	if err := server.InitVariables(difyAuthSigningStore{}); err != nil {
+	if err := server.InitVariables(t.Context(), difyAuthSigningStore{}); err != nil {
 		t.Fatal(err)
 	}
 	priorLicense := local.GetAdminStatus()

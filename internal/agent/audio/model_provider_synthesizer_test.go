@@ -117,7 +117,7 @@ func TestModelProviderSynthesizerPartitionsCacheAndPreservesFormat(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := redis.InitWithConfig(serverconfig.RedisConfig{Host: store.Host(), Port: port}); err != nil {
+	if err := redis.InitWithConfig(t.Context(), serverconfig.RedisConfig{Host: store.Host(), Port: port}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

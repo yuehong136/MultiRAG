@@ -111,7 +111,7 @@ type RetrievalTestResponse struct {
 //  2. Apply metadata filter if specified (auto/semi_auto uses LLM, manual uses provided conditions)
 //  3. Apply cross_languages transformation if requested (translate question)
 //  4. Apply keyword extraction if requested (append keywords to question)
-//  5. Get rank features via LabelQuestion() - tag-based weights or pagerank_fld fallback
+//  5. Get rank features via LabelQuestionContext() - tag-based weights or pagerank_fld fallback
 //  6. Call RetrievalService.Retrieval() which:
 //     - Computes query embedding
 //     - Performs hybrid search (text + vector) with rank features

@@ -48,7 +48,7 @@ func newFakeStore() *fakeStore {
 
 func (s *fakeStore) Enabled() bool { return s.enabled }
 
-func (s *fakeStore) GetObj(key string, dest any) bool {
+func (s *fakeStore) GetObj(_ context.Context, key string, dest any) bool {
 	atomic.AddInt32(&s.gets, 1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -59,7 +59,7 @@ func (s *fakeStore) GetObj(key string, dest any) bool {
 	return json.Unmarshal(raw, dest) == nil
 }
 
-func (s *fakeStore) SetObj(key string, value any, _ time.Duration) bool {
+func (s *fakeStore) SetObj(_ context.Context, key string, value any, _ time.Duration) bool {
 	atomic.AddInt32(&s.sets, 1)
 	raw, err := json.Marshal(value)
 	if err != nil {
@@ -391,5 +391,37 @@ func TestDocAnalyzerCacheDatasetAndEndpoint(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&inner.dlaCount); got != 3 {
 		t.Fatalf("inner calls=%d, want 3", got)
+	}
+}
+
+type cancellingCache struct {
+	*fakeStore
+	cancel context.CancelFunc
+	seen   context.Context
+	writes int
+}
+
+func (s *cancellingCache) GetObj(ctx context.Context, key string, dest any) bool {
+	s.seen = ctx
+	s.cancel()
+	return s.fakeStore.GetObj(ctx, key, dest)
+}
+func (s *cancellingCache) SetObj(ctx context.Context, key string, v any, ttl time.Duration) bool {
+	s.writes++
+	return s.fakeStore.SetObj(ctx, key, v, ttl)
+}
+
+func TestDocAnalyzerCacheCancelledDuringRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	inner := &fakeAnalyzer{}
+	store := &cancellingCache{fakeStore: newFakeStore(), cancel: cancel}
+	c := newDocAnalyzerCacheWithStore(inner, store, DefaultCacheTTL)
+	if out, err := c.DLA(ctx, newImage(1)); !errors.Is(err, context.Canceled) || out != nil || store.seen != ctx || store.writes != 0 || atomic.LoadInt32(&inner.dlaCount) != 0 {
+		t.Fatalf("cancellation escaped cache: %v", err)
+	}
+	store.seen = nil
+	if _, err := c.OCRDetect(ctx, newImage(2)); !errors.Is(err, context.Canceled) || store.seen != nil {
+		t.Fatal("cancelled task reached another read")
 	}
 }

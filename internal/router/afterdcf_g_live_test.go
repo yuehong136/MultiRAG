@@ -81,7 +81,7 @@ func TestAfterDCFRouterScratch(t *testing.T) {
 	if err = server.Init(keyPath); err != nil {
 		t.Fatal("read owned signing config")
 	}
-	if err = server.InitVariables(nil); err != nil {
+	if err = server.InitVariables(t.Context(), nil); err != nil {
 		t.Fatal("initialize signing config")
 	}
 	t.Cleanup(func() { server.SetSecretKey(previousSecret) })

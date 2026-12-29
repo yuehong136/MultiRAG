@@ -13,11 +13,11 @@ func TestLogConfigAndSafePrint(t *testing.T) {
 	preserveConfig(t)
 	level := common.GetLogLevel()
 	t.Cleanup(func() {
-		if err := common.Init(level, common.FileOutput{}, ""); err != nil {
+		if err := common.InitLogger(level, common.FileOutput{}, ""); err != nil {
 			t.Fatal(err)
 		}
 	})
-	if err := common.Init("info", common.FileOutput{Path: "config.log"}, ""); err != nil {
+	if err := common.InitLogger("info", common.FileOutput{Path: "config.log"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {

@@ -77,9 +77,11 @@ func (e *documentHTTPMetadataIndex) Search(ctx context.Context, request *types.S
 
 type documentHTTPSecretStore struct{ secret string }
 
-func (s documentHTTPSecretStore) Get(string) (string, error)             { return s.secret, nil }
-func (documentHTTPSecretStore) Set(string, string, time.Duration) bool   { return true }
-func (documentHTTPSecretStore) SetNX(string, string, time.Duration) bool { return true }
+func (s documentHTTPSecretStore) Get(context.Context, string) (string, error)           { return s.secret, nil }
+func (documentHTTPSecretStore) Set(context.Context, string, string, time.Duration) bool { return true }
+func (documentHTTPSecretStore) SetNX(context.Context, string, string, time.Duration) (bool, error) {
+	return true, nil
+}
 
 // This explicit opt-in test crosses real TCP, SQL, MinIO and Redis boundaries,
 // then invokes the current independent Web consumer against the same server.
@@ -93,7 +95,7 @@ func TestAfterAabDocumentFilesHTTPAndWeb(t *testing.T) {
 	}
 	journal := testsupport.NewCase(t)
 	t.Chdir("../..")
-	if err := common.Init("error", common.FileOutput{}, ""); err != nil {
+	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
 		t.Fatal("test logger unavailable")
 	}
 	readConfig := func(path string, target any) {
@@ -273,7 +275,7 @@ func TestAfterAabDocumentFilesHTTPAndWeb(t *testing.T) {
 	if redisengine.Get() != nil {
 		t.Fatal("HTTP live test requires uninitialized private Redis client")
 	}
-	if err := redisengine.InitWithConfig(serverconfig.RedisConfig{Host: redisHost, Port: port, Password: external.Redis.Password, DB: external.Redis.DB}); err != nil {
+	if err := redisengine.InitWithConfig(t.Context(), serverconfig.RedisConfig{Host: redisHost, Port: port, Password: external.Redis.Password, DB: external.Redis.DB}); err != nil {
 		t.Fatal("HTTP Redis connection failed")
 	}
 	t.Cleanup(func() { _ = redisengine.Close() })
@@ -283,10 +285,14 @@ func TestAfterAabDocumentFilesHTTPAndWeb(t *testing.T) {
 		t.Fatal("HTTP artifact Redis key must not preexist")
 	}
 	t.Cleanup(func() {
-		redisengine.Get().DeleteIfEqual(redisKey, string(binding))
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := redisengine.Get().DeleteIfEqual(cleanup, redisKey, string(binding)); err != nil {
+			t.Error("HTTP Redis binding cleanup failed")
+		}
 		check := redis.NewClient(&redis.Options{Addr: external.Redis.Host, Username: external.Redis.Username, Password: external.Redis.Password, DB: external.Redis.DB})
 		defer check.Close()
-		n, err := check.Exists(context.Background(), redisKey).Result()
+		n, err := check.Exists(cleanup, redisKey).Result()
 		if err != nil || n != 0 {
 			t.Error("HTTP independent Redis cleanup readback failed")
 		}
@@ -299,7 +305,7 @@ func TestAfterAabDocumentFilesHTTPAndWeb(t *testing.T) {
 
 	secret := strings.Repeat(ids["run"], 2)
 	oldSecret := server.GetSecretKey()
-	if err := server.InitVariables(documentHTTPSecretStore{secret: secret}); err != nil {
+	if err := server.InitVariables(t.Context(), documentHTTPSecretStore{secret: secret}); err != nil {
 		t.Fatal("HTTP signing store init failed")
 	}
 	server.SetSecretKey(secret)

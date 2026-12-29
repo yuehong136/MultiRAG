@@ -46,11 +46,11 @@ func TestLogLevelKeepsCapturedLoggers(t *testing.T) {
 	original, sugar := Logger, Sugar
 	core, observed := observer.New(atomicLevel)
 	captured := Logger.WithOptions(zap.WrapCore(func(zapcore.Core) zapcore.Core { return core })).With(zap.String("component", "captured"))
-	if err := Init("error", FileOutput{}, ""); err != nil {
+	if err := InitLogger("error", FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	captured.Info("hidden")
-	if err := Init("debug", FileOutput{}, ""); err != nil {
+	if err := InitLogger("debug", FileOutput{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	captured.Debug("visible")
@@ -73,7 +73,7 @@ func TestLogLevelKeepsCapturedLoggers(t *testing.T) {
 		}
 	}
 	before := GetLogLevel()
-	if Init("invalid", FileOutput{}, "") == nil || GetLogLevel() != before {
+	if InitLogger("invalid", FileOutput{}, "") == nil || GetLogLevel() != before {
 		t.Fatal("invalid Init modified level")
 	}
 	if SetLogLevel("") == nil || GetLogLevel() != before {
@@ -89,7 +89,7 @@ func TestLogLevelConcurrent(t *testing.T) {
 		go func() {
 			defer group.Done()
 			for n := 0; n < 100; n++ {
-				if err := Init("error", FileOutput{}, ""); err != nil {
+				if err := InitLogger("error", FileOutput{}, ""); err != nil {
 					t.Error(err)
 				}
 				_ = SetLogLevel("info")
@@ -151,18 +151,18 @@ func TestLoggerServiceAndZoneSurviveReload(t *testing.T) {
 	captured := Logger.Named("worker").With(zap.Int("attempt", 1))
 	initial := Logger
 	file := FileOutput{Path: "service.log"}
-	if err := Init("info", file, "ingestor-2"); err != nil {
+	if err := InitLogger("info", file, "ingestor-2"); err != nil {
 		t.Fatal(err)
 	}
 	captured.Info("begin")
-	if err := Init("bad", file, "discard"); err == nil {
+	if err := InitLogger("bad", file, "discard"); err == nil {
 		t.Fatal("invalid config accepted")
 	}
-	if err := Init("info", file, "bad\nname"); err == nil {
+	if err := InitLogger("info", file, "bad\nname"); err == nil {
 		t.Fatal("unsafe name accepted")
 	}
 	Sugar.Infow("progress", "batch", 1)
-	if err := Init("info", file, "multirag-cli"); err != nil {
+	if err := InitLogger("info", file, "multirag-cli"); err != nil {
 		t.Fatal(err)
 	}
 	captured.Info("end")
@@ -198,7 +198,7 @@ func (verboseLogError) Format(f fmt.State, verb rune) {
 }
 func TestLogErrorDetailsAndCaller(t *testing.T) {
 	isolateLog(t)
-	if err := Init("info", FileOutput{Path: "safe.log"}, "test"); err != nil {
+	if err := InitLogger("info", FileOutput{Path: "safe.log"}, "test"); err != nil {
 		t.Fatal(err)
 	}
 	Error("ordinary", verboseLogError{})

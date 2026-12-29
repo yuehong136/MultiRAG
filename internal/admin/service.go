@@ -1040,7 +1040,7 @@ func (s *Service) GetServiceDetails(ctx context.Context, configDict map[string]i
 		return s.getMySQLStatus(name)
 	case "cache":
 		if name == "redis" {
-			return s.getRedisInfo(name)
+			return s.getRedisInfo(ctx, name)
 		}
 		return map[string]any{"service_name": name, "status": "unknown", "message": "Unsupported cache"}, nil
 	case "message_queue":
@@ -1127,7 +1127,7 @@ func (s *Service) getMySQLStatus(name string) (map[string]interface{}, error) {
 }
 
 // getRedisInfo gets Redis service info
-func (s *Service) getRedisInfo(name string) (map[string]interface{}, error) {
+func (s *Service) getRedisInfo(ctx context.Context, name string) (map[string]interface{}, error) {
 	startTime := time.Now()
 
 	redisClient := redisengine.Get()
@@ -1141,7 +1141,7 @@ func (s *Service) getRedisInfo(name string) (map[string]interface{}, error) {
 	}
 
 	// Check health
-	if !redisClient.Health() {
+	if !redisClient.Health(ctx) {
 		return map[string]interface{}{
 			"service_name": name,
 			"status":       "timeout",
