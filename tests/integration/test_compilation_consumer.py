@@ -286,6 +286,14 @@ def test_delete_compiled_skill_branch_and_last_root(compiled_skills: dict[str, A
     assert opened.status_code == 200 and opened.headers["Cache-Control"] == "private, no-store"
     directory = opened.json()["data"]
     assert directory["can_delete"] is True and directory["total"] == 5 and "skill_with_weight" not in directory
+    # An old exact-key query on DELETE must never clear the whole tree.
+    for target in ("/skills", env["branch"]):
+        for key in ("kwd", "skill_kwd"):
+            assert request(env, "DELETE", target, params={key: "alternate"}).status_code == 422
+        assert request(env, "DELETE", target, json={"kwd": "alternate"}).status_code == 422
+    for suffix in ("/", "/%20", "/%09", "/%00", "/%FF", "/a%5Cb", "/a//b", "/%2F", "/a/%20"):
+        assert request(env, "DELETE", "/skills" + suffix, allow_redirects=False).status_code == 422
+    assert request(env, "GET", "/skills").json()["data"] == directory
     filtered = request(env, "GET", "/skills", params={"kwd": "root/北 #1"}).json()["data"]
     assert filtered["total"] == 1 and [r["kwd"] for r in filtered["tree"]] == ["root/北 #1"]
     assert filtered["tree"][0]["inlinks"] == filtered["tree"][0]["outlinks"] == 1

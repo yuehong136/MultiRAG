@@ -250,6 +250,7 @@ async def test_publish_edit_and_clear(raptor_storage: dict[str, Any], monkeypatc
             assert filtered["items"][0]["slug"] == "mars"
             with Session(env["engine"]) as db:
                 doc = db.get(Document, document)
+                assert doc is not None
                 doc.status = "0"
                 db.commit()
                 try:
