@@ -696,3 +696,32 @@ def test_research_prefers_verified_dataset_graph_and_restricts_document_routes(s
     finally:
         env["reader"].delete(index.collection, ids=["e-West", "e-East"])
         assert not env["reader"].query(index.collection, filter='pk in ["e-West", "e-East"]', output_fields=["pk"], consistency_level="Strong")
+
+
+def test_wiki_queue_trace_and_pause_do_not_reuse_the_retired_type(structures: Data) -> None:
+    env = structures
+    first = env["documents"][0]
+    with Session(env["engine"]) as db:
+        group = db.get_one(CompilationTemplateGroup, env["group_id"])
+        group.templates = [{"id": uuid4().hex, "name": "Wiki", "kind": "wiki", "config": {"kind": "wiki"}}]
+        group.scope = "dataset"
+        db.get_one(Document, first).parser_config = {"compilation_template_group_id": [group.id]}
+        db.commit()
+    assert request(env, "POST", "/index", params={"type": "artifact"}).json()["code"] != 0
+    assert request({**env, "dataset": env["foreign"]}, "POST", "/index", params={"type": "wiki"}).json()["code"] != 0
+    assert not env["redis"].xlen(env["queue"])
+    task = index_request(env, "POST", "wiki")["task_id"]
+    assert index_request(env, "GET", "wiki")["id"] == task
+    assert request(env, "POST", "/index", params={"type": "wiki"}).json()["code"] != 0
+    [(_, payload)] = env["redis"].xrange(env["queue"])
+    assert json.loads(payload[b"message"]) == {"id": task, "task_type": "wiki", "doc_id": GRAPH_RAPTOR_FAKE_DOC_ID, "doc_ids": [first], "compilation_dataset_id": env["dataset"]}
+    with Session(env["engine"]) as db:
+        assert db.get_one(Knowledgebase, env["dataset"]).wiki_task_id == task
+        assert db.get_one(Task, task).task_type == "wiki"
+    index_request(env, "DELETE", "wiki", task_id=task, wipe="false")
+    assert index_request(env, "GET", "wiki")["progress"] < 0
+    index_request(env, "DELETE", "wiki", task_id=task)
+    with Session(env["engine"]) as db:
+        assert not db.get_one(Knowledgebase, env["dataset"]).wiki_task_id
+        assert db.get(Task, task) is None
+        assert len(list(db.scalars(select(CompilationRow.id).where(CompilationRow.kb_id == env["dataset"], CompilationRow.domain == "structure")))) == 36
