@@ -357,6 +357,23 @@ func TestDebugComponentCallerAndVariables(t *testing.T) {
 	}
 }
 
+func TestDebugComponentRejectsBeginOnIngestionGraph(t *testing.T) {
+	for _, category := range []string{"agent_canvas", "dataflow_canvas"} {
+		cv := beginCanvas()
+		cv.CanvasCategory = category
+		if category == "agent_canvas" {
+			cv.DSL["components"].(map[string]any)["parser"] = map[string]any{"obj": map[string]any{"component_name": "Parser"}}
+		}
+		h := &AgentHandler{loader: &fakeCanvasLoader{canvas: cv}}
+		c, w := componentCtx(t, "POST", "/api/v1/agents/c1/components/begin/debug", `{"params":{}}`)
+		c.Params = gin.Params{{Key: "agent_id", Value: "c1"}, {Key: "component_id", Value: "begin"}}
+		h.DebugComponent(c)
+		if code, msg := errBody(t, w.Body.Bytes()); code != 101 || !strings.Contains(msg, "ingestion pipeline") {
+			t.Fatal(category, code, msg)
+		}
+	}
+}
+
 func TestDebugComponentRejectsIngestionNode(t *testing.T) {
 	cv := beginCanvas()
 	cv.DSL = map[string]any{"components": map[string]any{"p": map[string]any{"obj": map[string]any{"component_name": "Parser", "params": map[string]any{}}}}}

@@ -29,6 +29,7 @@ import (
 	"multirag/internal/agent/dsl"
 	"multirag/internal/agent/runtime"
 	"multirag/internal/common"
+	"multirag/internal/service"
 )
 
 // GetComponentInputForm GET /api/v1/agents/:agent_id/components/:component_id/input-form
@@ -153,15 +154,15 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 		return
 	}
 
+	// Even a non-ingestion component on a pipeline can read the pipeline's
+	// variables. Reject the entire graph before creating a debug state.
+	if service.IsIngestionCanvas(cv) {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Component requires an ingestion pipeline.")
+		return
+	}
 	name, err := dsl.ExtractComponentName(cv.DSL, componentID)
 	if err != nil {
 		mapDSLError(c, componentID, err)
-		return
-	}
-	// Debug invokes nodes directly, bypassing canvas.realComponentBody.
-	// Ingestion nodes require the document scope bound by the task runner.
-	if _, category, _, ok := runtime.DefaultRegistry.Lookup(name); ok && category == runtime.CategoryIngestion {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Component requires an ingestion pipeline.")
 		return
 	}
 	dslParams, err := dsl.ExtractComponentParams(cv.DSL, componentID)

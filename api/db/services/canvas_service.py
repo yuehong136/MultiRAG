@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import desc as sa_desc
 
 from agent.a2ui import validate_client_a2ui_messages
-from api.db import VALID_CANVAS_CATEGORIES, TenantPermission, UserTenantRole
+from api.db import VALID_CANVAS_CATEGORIES, CanvasCategory, TenantPermission, UserTenantRole
 from api.db.db_models import AgentExecutionOrigin, API4Conversation, CanvasTemplate, CompilationTemplateGroup, Tenant, User, UserCanvas, UserCanvasVersion, UserTenant, normalize_update_data
 from api.db.services.agent_execution_service import execution_context, principal_for_resource_tenant, restore_execution_snapshot, save_agent_session, snapshot_digest
 from api.db.services.api_service import API4ConversationService
@@ -39,6 +39,37 @@ from api.utils.api_utils import get_data_openai
 from common.constants import LLMType, StatusEnum
 from common.misc_utils import get_uuid
 from core.utils.task_runtime import finish_runtime, require_runtime_finish
+
+
+def is_ingestion_canvas(category: str, dsl: object) -> bool:
+    """Classify the executable snapshot, including a relabelled or resumed pipeline."""
+    if category == CanvasCategory.DataFlow:
+        return True
+    if isinstance(dsl, str):
+        try:
+            dsl = json.loads(dsl)
+        except ValueError:
+            # Malformed definitions are rejected by the relevant DSL validator.
+            return False
+    components = dsl.get("components") if isinstance(dsl, dict) else None
+    if not isinstance(components, dict):
+        return False
+
+    from agent.component import component_class
+    from core.flow.base import ProcessBase
+
+    for node in components.values():
+        obj = node.get("obj") if isinstance(node, dict) else None
+        name = obj.get("component_name") if isinstance(obj, dict) else None
+        if not isinstance(name, str):
+            continue
+        try:
+            component = component_class(name)
+        except AssertionError:
+            continue
+        if isinstance(component, type) and issubclass(component, ProcessBase):
+            return True
+    return False
 
 
 class CanvasTemplateService(CommonService):
@@ -406,6 +437,8 @@ class UserCanvasService(CommonService):
         else:
             dsl = cvs.dsl
 
+        if is_ingestion_canvas(cvs.canvas_category, dsl):
+            raise PermissionError("Document processing requires a dataflow preview.")
         if not isinstance(dsl, str):
             dsl = json.dumps(dsl, ensure_ascii=False)
 
@@ -521,6 +554,8 @@ async def prepare_agent_run(db: AsyncSession, agent_id: str, caller_id: str, *, 
         if principal is not None:
             latest = await db.scalar(select(UserCanvasVersion).where(UserCanvasVersion.user_canvas_id == agent_id).order_by(UserCanvasVersion.create_time.desc()).limit(1))
             version_title = latest.title if latest is not None else None
+    if is_ingestion_canvas(canvas.canvas_category, dsl):
+        raise PermissionError("Document processing requires a dataflow preview.")
     if principal is not None and run_context is None:
         run_context = execution_context(principal=principal, tenant_id=canvas.user_id, agent_id=agent_id, dsl=dsl, published_revision_id=revision_id)
     return PreparedAgentRun(agent_id, caller_id, canvas.user_id, dsl if isinstance(dsl, str) else json.dumps(dsl, ensure_ascii=False), version_title, conversation, run_context, builder)
@@ -594,9 +629,11 @@ async def completion(
     if prepared_run is None or private_candidate:
         # Beta/ordinary SDK runs have an owner credential, not TEAM authority.
         # Validate the path even on resume before restoring any uploaded bytes.
-        owner = await db.scalar(select(UserCanvas.user_id).where(UserCanvas.id == agent_id))
-        if owner != runtime_tenant_id:
+        canvas_category = await db.scalar(select(UserCanvas.canvas_category).where(UserCanvas.id == agent_id, UserCanvas.user_id == runtime_tenant_id))
+        if canvas_category is None:
             raise PermissionError("Agent does not belong to the authenticated tenant.")
+        if canvas_category == CanvasCategory.DataFlow:
+            raise PermissionError("Document processing requires a dataflow preview.")
     runtime_dsl = prepared_run.dsl if prepared_run is not None else None
     if session_id:
         session = await db.get(API4Conversation, session_id)
@@ -610,6 +647,8 @@ async def completion(
         del session
     if runtime_dsl is None:
         runtime_dsl = await db.run_sync(lambda s: UserCanvasService.get_agent_dsl_with_release(s, agent_id, release_mode=release_mode == "true", tenant_id=tenant_id)[1])  # TODO(async-phase4)
+    if prepared_run is None and session_id and is_ingestion_canvas(CanvasCategory.Agent, runtime_dsl):
+        raise PermissionError("Document processing requires a dataflow preview.")
     files, inputs = await FileService.resolve_agent_runtime_inputs(prepared_run.caller_id if prepared_run is not None else tenant_id, files, inputs, dsl=runtime_dsl)
 
     def _setup(s: Session) -> tuple[dict[str, Any], str, str]:

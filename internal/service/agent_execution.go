@@ -281,6 +281,9 @@ func (s *AgentService) RunAgent(ctx context.Context, actorID, canvasID string, r
 	if err != nil {
 		return nil, code, err
 	}
+	if isIngestionCategory(row.CanvasCategory) {
+		return nil, common.CodeArgumentError, errors.New("Document processing requires an ingestion pipeline.")
+	}
 	if req == nil {
 		return nil, common.CodeArgumentError, fmt.Errorf("Run request is required.")
 	}
@@ -722,9 +725,12 @@ func (r *AgentChatRunRequest) EnsureSessionID() {
 // RunAgentChat resolves the session to an immutable active run. A completed
 // turn gets a fresh run ID. A waiting turn resumes the displayed input.
 func (s *AgentService) RunAgentChat(ctx context.Context, actorID, canvasID string, chat AgentChatRunRequest) (<-chan AgentRunEvent, common.ErrorCode, error) {
-	_, code, err := s.loadAgent(ctx, actorID, canvasID)
+	row, code, err := s.loadAgent(ctx, actorID, canvasID)
 	if err != nil {
 		return nil, code, err
+	}
+	if isIngestionCategory(row.CanvasCategory) {
+		return nil, common.CodeArgumentError, errors.New("Document processing requires an ingestion pipeline.")
 	}
 	chat.EnsureSessionID()
 	sessionID := chat.SessionID
