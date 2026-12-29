@@ -122,6 +122,10 @@ func (w consumer) process(ctx context.Context, key scope, message common.Compila
 	if err != nil || c == nil {
 		return err
 	}
+	return w.execute(ctx, c, message)
+}
+
+func (w consumer) execute(ctx context.Context, c *claim, message common.CompilationMessage) (result error) {
 	defer func() {
 		if result != nil {
 			release, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -157,7 +161,15 @@ func (w consumer) process(ctx context.Context, key scope, message common.Compila
 	}
 	bounded, stop := context.WithTimeout(ctx, min(45*time.Second, w.ttl/2))
 	defer stop()
-	return w.publish(bounded, w.db, *c, data)
+	if err := w.publish(bounded, w.db, *c, data); err != nil {
+		return err
+	}
+	// SQL has published and released this revision. Failure of this secondary
+	// projection is recoverable via nav_applied and must not undo publication.
+	if err := ReconcileNavigation(ctx, w.db, c.TenantID, c.DatasetID, c.revision); err != nil && ctx.Err() == nil {
+		common.Warn("Published compilation awaiting navigation refresh")
+	}
+	return nil
 }
 
 func (w consumer) receive(ctx context.Context, m common.CompilationMessage) error {

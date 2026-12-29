@@ -210,28 +210,46 @@ type scheduler struct {
 	ttl time.Duration
 }
 
-func (s scheduler) ready(ctx context.Context) *gorm.DB {
+func ready(db *gorm.DB) *gorm.DB {
 	now := time.Now().UnixMilli()
-	return s.db.WithContext(ctx).Model(&entity.KnowledgeCompileJob{}).Where("applied < revision AND claim_until <= ? AND retry_at <= ?", now, now)
+	return db.Model(&entity.KnowledgeCompileJob{}).Where("applied < revision AND claim_until <= ? AND retry_at <= ?", now, now)
 }
 
-func (s scheduler) pending(ctx context.Context) ([]scope, error) {
-	var keys []scope
-	err := s.ready(ctx).Select("tenant_id,dataset_id").Order("retry_at, tenant_id, dataset_id").Limit(32).Scan(&keys).Error
-	return keys, err
-}
-
+// acquire locks and assigns one job in a single transaction. Polling supplies
+// no key, while a broker wakeup can only claim its own tenant and dataset.
+// Never pre-claim a batch: queued jobs have no heartbeat until work starts.
 func (s scheduler) acquire(ctx context.Context, key scope) (*claim, error) {
-	token := utility.GenerateUUID()
-	result := key.bind(s.ready(ctx)).Updates(map[string]any{"claim_token": token, "claim_until": time.Now().Add(s.ttl).UnixMilli()})
-	if result.Error != nil || result.RowsAffected == 0 {
-		return nil, result.Error
-	}
-	var job entity.KnowledgeCompileJob
-	if err := key.bind(s.db.WithContext(ctx)).Select("revision").Where("claim_token=?", token).Take(&job).Error; err != nil {
+	var claimed *claim
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		selection := ready(tx).Select("tenant_id,dataset_id,revision").Order("retry_at, tenant_id, dataset_id")
+		if key != (scope{}) {
+			selection = key.bind(selection)
+		}
+		if tx.Dialector.Name() != "sqlite" {
+			selection = selection.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
+		}
+		var selected entity.KnowledgeCompileJob
+		err := selection.Take(&selected).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		c := &claim{scope: scope{selected.TenantID, selected.DatasetID}, token: utility.GenerateUUID(), revision: selected.Revision}
+		result := c.bind(ready(tx)).Where("revision=?", c.revision).Updates(map[string]any{
+			"claim_token": c.token, "claim_until": time.Now().Add(s.ttl).UnixMilli(),
+		})
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		claimed = c
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	return &claim{scope: key, token: token, revision: job.Revision}, nil
+	return claimed, nil
 }
 
 func (c claim) owned(db *gorm.DB) *gorm.DB {
