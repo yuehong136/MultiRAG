@@ -70,8 +70,7 @@ def test_oversized_section_is_split_at_sentence_boundaries() -> None:
     # Pre-regression behaviour: the section is broken into several chunks
     # instead of a single oversized one.
     assert len(chunks) > 1
-    # No chunk should greatly exceed the budget (allow one trailing sentence of slack).
-    assert all(_tok(c) <= 50 + 10 for c in chunks)
+    assert all(_tok(c) <= 50 for c in chunks)
     # Content is preserved.
     assert "".join(chunks).count("word") == 200
 
@@ -119,8 +118,8 @@ def test_overlap_prefix_is_counted_in_token_budget() -> None:
     assert len(chunks) > 1
     # Each 10-token sentence divides chunk_token_num evenly, so a correct
     # accounting yields chunks of exactly the budget. The buggy version
-    # overshot (observed up to 63). A small tolerance guards tokenizer rounding.
-    assert all(_tok(c) <= 50 + 2 for c in chunks)
+    # overshot (observed up to 63).
+    assert all(_tok(c) <= 50 for c in chunks)
 
 
 # --------------------------------------------------------------------------- #
@@ -159,7 +158,7 @@ def test_images_oversized_section_is_split() -> None:
     assert len(nonempty) > 1
     # Returned lists stay aligned.
     assert len(chunks) == len(imgs)
-    assert all(_tok(c) <= 50 + 10 for c in nonempty)
+    assert all(_tok(c) <= 50 for c in nonempty)
 
 
 def test_images_custom_delimiter_preserved() -> None:

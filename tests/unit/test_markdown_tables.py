@@ -53,7 +53,7 @@ def test_pipe_or_spanning_delimiter_cannot_remove_table_structure(delimiter: str
 def test_crlf_table_at_eof_retains_source_and_line_metadata() -> None:
     table = "Name | Value\r\n- | -\r\nA | 1"
     sections = MarkdownElementExtractor(f"Before\r\n{table}").extract_elements("`\n`", include_meta=True)
-    assert sections == [{"content": "Before", "start_line": 0, "end_line": 0}, {"content": table, "start_line": 1, "end_line": 3}]
+    assert sections == [{"content": "Before", "start_line": 0, "end_line": 0}, {"content": table.replace("\r\n", "\n"), "start_line": 1, "end_line": 3}]
 
 
 def test_non_table_pipe_text_still_obeys_delimiters() -> None:

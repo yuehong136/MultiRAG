@@ -53,6 +53,11 @@ def _fields(page: Page, *, document: bool, saved: bool) -> None:
     scope = page.get_by_role("dialog") if document else page.locator("body")
     main = scope.get_by_role("textbox", name=re.compile("文本分段标识符" if document else "Text segmentation delimiter"))
     expect(main).to_be_visible()
+    budget = scope.get_by_role("spinbutton", name="建议文本块大小" if document else "Recommended chunk size", exact=True)
+    if not saved:
+        budget.fill("97")
+        budget.press("Tab")
+    expect(budget).to_have_value("97")
     advanced = scope.locator('[data-advanced-options] > [data-slot="collapsible-trigger"]').first
     if not document and advanced.get_attribute("aria-expanded") != "true":
         advanced.press("Enter")
@@ -60,12 +65,14 @@ def _fields(page: Page, *, document: bool, saved: bool) -> None:
     if not saved and checkbox.get_attribute("aria-checked") != "true":
         checkbox.press("Space")
     child = scope.get_by_role("textbox", name=re.compile("子分隔符" if document else "Child delimiter"))
-    for field, expected in [(main, r"\n~" if document else r"\n|"), (child, r"\t:" if document else r"\t;")]:
+    for field, expected in [(main, r"\r\n~`END``🧪🧪`~" if document else r"\r\n|`END``🧪🧪`|"), (child, r"\t:" if document else r"\t;")]:
         _focused(field)
         if not saved:
             field.fill(expected)
             field.press("Tab")
         expect(field).to_have_value(expected)
+    preview = scope.locator("output").filter(has_text="🧪🧪")
+    expect(preview.locator("code")).to_have_text(["END", "🧪🧪", "↵", "~" if document else "|"])
     for name, limit in [("自动关键词提取" if document else "Auto keyword extraction", 32 if document else 30), ("自动问题提取" if document else "Auto question extraction", 10)]:
         field = scope.get_by_role("spinbutton", name=name, exact=True)
         expect(field).to_have_attribute("max", str(limit))
@@ -127,6 +134,10 @@ def test_extraction_ranges_and_delimiters(rest_documents: dict[str, Any], tmp_pa
                                     name.fill(original)
                             _fields(page, document=document, saved=saved)
                             if saved:
+                                preview = page.locator("output").filter(has_text="🧪🧪")
+                                preview.evaluate("e=>e.scrollIntoView({block:'center',behavior:'instant'})")
+                                expect(preview).to_be_in_viewport()
+                                view._screenshot(page, "delimiter-preview", theme, size, status="Normalized delimiter order on reopen")
                                 target = page.get_by_role("spinbutton", name="自动问题提取" if document else "Auto question extraction", exact=True)
                                 target.focus()
                                 target.evaluate("e=>e.scrollIntoView({block:'center',behavior:'instant'})")
@@ -141,8 +152,9 @@ def test_extraction_ranges_and_delimiters(rest_documents: dict[str, Any], tmp_pa
                                 row = db.get(Document, doc_id) if document else db.get(Knowledgebase, client.dataset)
                                 assert row is not None
                                 config = row.parser_config
+                                assert config["chunk_token_num"] == 97
                                 assert config["auto_keywords"] == (32 if document else 30)
-                                assert config["auto_questions"] == 10 and config["delimiter"] == ("\n~" if document else "\n|")
+                                assert config["auto_questions"] == 10 and config["delimiter"] == ("\r\n~`END``🧪🧪`~" if document else "\r\n|`END``🧪🧪`|")
                                 assert config["parent_child"]["children_delimiter"] == ("\t:" if document else "\t;")
                             page.reload(wait_until="networkidle")
                         assert not errors, errors

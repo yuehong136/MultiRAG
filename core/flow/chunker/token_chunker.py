@@ -28,7 +28,8 @@ from core.flow.parser.pdf_chunk_metadata import (
     finalize_pdf_chunk,
     restore_pdf_text_previews,
 )
-from core.nlp import naive_merge
+from core.nlp import TextSpan, merge_paragraphs
+from core.nlp.delim import DelimiterPattern, compile_delimiter_pattern, normalize_text_newlines
 from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 
 
@@ -85,63 +86,6 @@ class TokenChunkerParam(ProcessParamBase):
         return {}
 
 
-def _compile_delimiter_pattern(delimiters):
-    raw_delimiters = "".join(delimiter for delimiter in (delimiters or []) if delimiter)
-    custom_delimiters = [m.group(1) for m in re.finditer(r"`([^`]+)`", raw_delimiters)]
-    if not custom_delimiters:
-        return ""
-    return "|".join(re.escape(text) for text in sorted(set(custom_delimiters), key=len, reverse=True))
-
-
-def _split_text_by_pattern(text, pattern):
-    if not pattern:
-        return [text or ""]
-
-    split_texts = re.split(r"(%s)" % pattern, text or "", flags=re.DOTALL)
-    chunks = []
-    for i in range(0, len(split_texts), 2):
-        chunk = split_texts[i]
-        if not chunk:
-            continue
-        if i + 1 < len(split_texts):
-            chunk += split_texts[i + 1]
-        if chunk.strip():
-            chunks.append(chunk)
-    return chunks
-
-
-def _merge_plain_text(payload: str, chunk_token_size: int, percent: int, mode: str) -> list[str]:
-    text = RAGFlowPdfParser.remove_tag(payload.replace("\r\n", "\n").replace("\r", "\n")).strip()
-    if mode != "token_size":
-        return naive_merge(text, chunk_token_size, "", percent)
-    if not text:
-        return []
-    if chunk_token_size <= 0 or num_tokens_from_string(text) <= chunk_token_size:
-        return [text]
-
-    # Keep punctuation with its sentence, line breaks with the next one.
-    # Space-only paragraph separators retain the previous overlap convention.
-    text = re.sub(r"\n[ \t]+\n", "\n", text)
-    pieces = re.split(r"(?<=[!?。；！？])(?![!?。；！？])|(?<!\n)(?=\n)", text)
-    share = (100 - percent) / 100
-    threshold = chunk_token_size * share
-    chunks: list[str] = []
-    current = "\n"
-    tokens = 0
-    for piece in pieces:
-        if not piece:
-            continue
-        if tokens > threshold:
-            chunks.append(current.strip())
-            current = current[int(len(current) * share) :] if percent else ""
-            tokens = 0
-        current += piece
-        tokens += num_tokens_from_string(piece if tokens else current)
-    if tail := current.strip():
-        chunks.append(tail)
-    return chunks
-
-
 def _split_by_length(text: str, chunk_size: int, overlap: int) -> list[str]:
     size = chunk_size if chunk_size > 0 else 256
     step = size - min(max(overlap, 0), size - 1)
@@ -170,7 +114,7 @@ def _filter_chunks(docs: list[dict[str, Any]], drop_empty: bool, drop_duplicates
     return kept
 
 
-def _build_json_chunks(json_result: list[dict[str, Any]], delimiter_pattern: str | None, *, length: tuple[int, int] | None = None) -> list[dict[str, Any]]:
+def _build_json_chunks(json_result: list[dict[str, Any]], delimiter_pattern: DelimiterPattern | None, *, length: tuple[int, int] | None = None) -> list[dict[str, Any]]:
     chunks = []
     for item in json_result:
         doc_type = str(item.get("doc_type_kwd") or "").strip().lower()
@@ -188,26 +132,29 @@ def _build_json_chunks(json_result: list[dict[str, Any]], delimiter_pattern: str
             text = ""
 
         if length is None:
-            text = RAGFlowPdfParser.remove_tag(text)
+            text = normalize_text_newlines(RAGFlowPdfParser.remove_tag(text))
         preview_positions = extract_pdf_positions(item)
         img_id = item.get("img_id")
         image = item.get("image")
 
         if ck_type == "text":
             if length is not None:
-                text_segments = _split_by_length(text, *length)
+                text_segments = [(segment, preview_positions) for segment in _split_by_length(text, *length)]
+            elif delimiter_pattern:
+                text_segments = [(text[start:end], TextSpan(0, start, end).positions(preview_positions, len(text))) for start, end in delimiter_pattern.spans(text)]
             else:
-                text_segments = _split_text_by_pattern(text, delimiter_pattern) if delimiter_pattern else [text]
-            for segment in text_segments:
+                text_segments = [(text, preview_positions)]
+            for segment, positions in text_segments:
                 if not segment or (length is None and not segment.strip()):
                     continue
                 chunk = {
                     "text": segment,
                     "doc_type_kwd": "text",
                     "ck_type": "text",
-                    PDF_POSITIONS_KEY: deepcopy(preview_positions),
+                    PDF_POSITIONS_KEY: deepcopy(positions),
                     "tk_nums": num_tokens_from_string(segment),
                 }
+
                 if img_id:
                     chunk["img_id"] = img_id
                 if image is not None:
@@ -289,36 +236,37 @@ def _attach_context_to_media_chunks(chunks, table_context_size, image_context_si
         chunk["context_below"] = "".join(parts_below)
 
 
-def _merge_text_chunks_by_token_size(chunks, chunk_token_size, overlapped_percent):
-    merged = []
-    prev_text_idx = -1
-    threshold = chunk_token_size * (100 - overlapped_percent) / 100.0
+def _merge_text_chunks_by_token_size(chunks: list[dict[str, Any]], chunk_token_size: int, overlapped_percent: int, pattern: DelimiterPattern | None = None) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    pending: list[dict[str, Any]] = []
+
+    def flush() -> None:
+        texts = [normalize_text_newlines(RAGFlowPdfParser.remove_tag(ck["text"])) for ck in pending]
+        for body, spans in merge_paragraphs(texts, chunk_token_size, pattern, overlapped_percent):
+            current = deepcopy(pending[spans[0].source])
+            current["text"] = body
+            current["tk_nums"] = num_tokens_from_string(body)
+            positions: list[Any] = []
+            for span in spans:
+                source = pending[span.source]
+                for pos in span.positions(source.get(PDF_POSITIONS_KEY) or [], len(texts[span.source])):
+                    if not positions or positions[-1] != pos:
+                        positions.append(deepcopy(pos))
+            current[PDF_POSITIONS_KEY] = positions
+            merged.append(current)
+        pending.clear()
 
     for chunk in chunks:
         if chunk["ck_type"] != "text":
+            flush()
             merged.append(deepcopy(chunk))
-            prev_text_idx = -1
-            continue
-
-        current = deepcopy(chunk)
-        should_start_new = prev_text_idx < 0 or merged[prev_text_idx]["tk_nums"] > threshold
-        if should_start_new:
-            if prev_text_idx >= 0 and overlapped_percent > 0 and merged[prev_text_idx]["text"]:
-                overlapped = RAGFlowPdfParser.remove_tag(merged[prev_text_idx]["text"])
-                overlap_start = int(len(overlapped) * (100 - overlapped_percent) / 100.0)
-                current["text"] = overlapped[overlap_start:] + current["text"]
-                current["tk_nums"] = num_tokens_from_string(current["text"])
-            merged.append(current)
-            prev_text_idx = len(merged) - 1
-            continue
-
-        if merged[prev_text_idx]["text"] and current["text"]:
-            merged[prev_text_idx]["text"] += "\n" + current["text"]
+        elif chunk.get("img_id") or chunk.get("image") is not None:
+            flush()
+            pending.append(chunk)
+            flush()
         else:
-            merged[prev_text_idx]["text"] += current["text"]
-        merged[prev_text_idx][PDF_POSITIONS_KEY].extend(current.get(PDF_POSITIONS_KEY) or [])
-        merged[prev_text_idx]["tk_nums"] += current["tk_nums"]
-
+            pending.append(chunk)
+    flush()
     return merged
 
 
@@ -337,6 +285,7 @@ def _finalize_json_chunks(chunks: list[dict[str, Any]], *, keep_whitespace: bool
             doc[PDF_POSITIONS_KEY] = deepcopy(chunk[PDF_POSITIONS_KEY])
         if chunk.get("mom"):
             doc["mom"] = chunk["mom"]
+            doc["tk_nums"] = num_tokens_from_string(text)
         if chunk.get("img_id"):
             doc["img_id"] = chunk["img_id"]
         if chunk.get("image") is not None:
@@ -346,27 +295,75 @@ def _finalize_json_chunks(chunks: list[dict[str, Any]], *, keep_whitespace: bool
     return docs
 
 
-def _split_chunk_docs_by_children(chunks, pattern):
-    if not pattern:
-        return chunks
-
+def _split_chunk_docs_by_children(chunks: list[dict[str, Any]], pattern: DelimiterPattern) -> list[dict[str, Any]]:
     docs = []
     for chunk in chunks:
         if chunk.get("doc_type_kwd", "text") != "text":
             docs.append(chunk)
             continue
-
-        split_texts = _split_text_by_pattern(chunk.get("text", ""), pattern)
-        mom = chunk.get("text", "")
-        for text in split_texts:
-            if not text.strip():
-                continue
+        mom = chunk["text"]
+        for start, end in pattern.spans(mom):
             child = deepcopy(chunk)
             child["mom"] = mom
-            child["text"] = text
+            child["text"] = mom[start:end]
+            child["tk_nums"] = num_tokens_from_string(child["text"])
+            if positions := chunk.get(PDF_POSITIONS_KEY):
+                child[PDF_POSITIONS_KEY] = deepcopy(TextSpan(0, start, end).positions(positions, len(mom)))
             docs.append(child)
-
     return docs
+
+
+def _split_patterns(mode: str, delimiters: list[str]) -> tuple[DelimiterPattern | None, DelimiterPattern | None]:
+    configured = compile_delimiter_pattern(delimiters)
+    records = configured if configured and (configured.wrapped or mode == "delimiter") else None
+    return records, configured or compile_delimiter_pattern("\n!?。；！？")
+
+
+def split_text_payload(payload: str, budget: int, percent: int, mode: str, delimiters: list[str], children: list[str], length: tuple[int, int] | None) -> list[dict[str, Any]]:
+    if mode == "one":
+        return [{"text": payload}] if payload.strip() else []
+    records, sentences = _split_patterns(mode, delimiters)
+    if length is not None:
+        parts = _split_by_length(payload, *length)
+    else:
+        text = normalize_text_newlines(RAGFlowPdfParser.remove_tag(payload))
+        if records:
+            parts = [text[start:end] for start, end in records.spans(text)]
+        else:
+            parts = [body for body, _ in merge_paragraphs([text], budget, sentences, percent)]
+    docs: list[dict[str, Any]] = [{"text": part} for part in parts if length is not None or part.strip()]
+    if pattern := compile_delimiter_pattern(children):
+        return _split_chunk_docs_by_children(docs, pattern)
+    return docs
+
+
+def split_json_payload(
+    rows: list[dict[str, Any]],
+    budget: int,
+    percent: int,
+    mode: str,
+    delimiters: list[str],
+    children: list[str],
+    length: tuple[int, int] | None,
+    table_context: int,
+    image_context: int,
+    *,
+    chapters: bool = False,
+) -> list[dict[str, Any]]:
+    if mode == "one":
+        parts = [row.get("text") if isinstance(row.get("text"), str) else row.get("content_with_weight") for row in rows]
+        body = "\n".join(text for text in parts if isinstance(text, str) and text.strip())
+        return [{"text": body}] if body else []
+    records, sentences = _split_patterns(mode, delimiters)
+    chunks = _build_json_chunks(rows, records, length=length)
+    _attach_context_to_media_chunks(chunks, table_context, image_context)
+    if length is None and not records:
+        # Explicit upstream chapters must not acquire each other's content or overlap.
+        groups = [[chunk] for chunk in chunks] if chapters else [chunks]
+        chunks = [row for group in groups for row in _merge_text_chunks_by_token_size(group, budget, percent, sentences)]
+    if pattern := compile_delimiter_pattern(children):
+        chunks = _split_chunk_docs_by_children(chunks, pattern)
+    return chunks
 
 
 class TokenChunker(ProcessBase):
@@ -379,67 +376,23 @@ class TokenChunker(ProcessBase):
             self.set_output("_ERROR", f"Input error: {e!s}")
             return
 
-        length = (self._param.chunk_size, self._param.overlap) if self._param.delimiter_mode == "length" else None
-        delimiter_pattern = _compile_delimiter_pattern(self._param.delimiters)
-        custom_pattern = "|".join(re.escape(t) for t in sorted(set(self._param.children_delimiters), key=len, reverse=True))
-
+        param = self._param
+        mode = param.delimiter_mode
+        length = (param.chunk_size, param.overlap) if mode == "length" else None
+        percent = normalize_overlapped_percent(param.overlapped_percent)
         self.set_output("output_format", "chunks")
         self.callback(random.randint(1, 5) / 100.0, "Start to split into chunks.")
-        overlapped_percent = normalize_overlapped_percent(self._param.overlapped_percent)
         if from_upstream.output_format in ["markdown", "text", "html"]:
             payload = getattr(from_upstream, f"{from_upstream.output_format}_result") or ""
-            if self._param.delimiter_mode == "one":
-                self.set_output("chunks", [{"text": payload}] if payload.strip() else [])
-                self.callback(1, "Done.")
-                return
-            if length is not None:
-                cks = _split_by_length(payload, *length)
-            elif delimiter_pattern:
-                cks = _split_text_by_pattern(payload, delimiter_pattern)
-            else:
-                cks = _merge_plain_text(payload, self._param.chunk_token_size, overlapped_percent, self._param.delimiter_mode)
-            if custom_pattern:
-                docs = []
-                for c in cks:
-                    if not c.strip():
-                        continue
-                    for text in _split_text_by_pattern(c, custom_pattern):
-                        if not text.strip():
-                            continue
-                        docs.append({"text": text, "mom": c})
-            elif length is not None or delimiter_pattern:
-                # Explicit boundaries preserve the text on either side, including newlines.
-                docs = [{"text": c} for c in cks]
-            else:
-                docs = [{"text": c.strip()} for c in cks if c.strip()]
-            self.set_output("chunks", _filter_chunks(docs, self._param.drop_empty, self._param.drop_duplicates))
-
-            self.callback(1, "Done.")
-            return
-
-        # A title splitter also forwards parser JSON. Its declared output wins,
-        # even if it deliberately emitted no chunks.
-        json_result = (from_upstream.chunks if from_upstream.output_format == "chunks" else from_upstream.json_result) or []
-        if self._param.delimiter_mode == "one":
-            sections = []
-            for item in json_result:
-                text = item.get("text")
-                if not isinstance(text, str):
-                    text = item.get("content_with_weight")
-                if isinstance(text, str) and text.strip():
-                    sections.append(text)
-            merged_text = "\n".join(sections)
-            self.set_output("chunks", [{"text": merged_text}] if merged_text.strip() else [])
-            self.callback(1, "Done.")
-            return
-        chunks = _build_json_chunks(json_result, delimiter_pattern, length=length)
-        _attach_context_to_media_chunks(chunks, self._param.table_context_size, self._param.image_context_size)
-        if length is None and not delimiter_pattern:
-            chunks = _merge_text_chunks_by_token_size(chunks, self._param.chunk_token_size, overlapped_percent)
-
-        if custom_pattern:
-            chunks = _split_chunk_docs_by_children(chunks, custom_pattern)
-
-        await restore_pdf_text_previews(chunks, from_upstream, self._canvas)
-        self.set_output("chunks", _filter_chunks(_finalize_json_chunks(chunks, keep_whitespace=length is not None), self._param.drop_empty, self._param.drop_duplicates))
+            docs = split_text_payload(payload, param.chunk_token_size, percent, mode, param.delimiters, param.children_delimiters, length)
+        else:
+            chapters = from_upstream.output_format == "chunks"
+            rows = (from_upstream.chunks if chapters else from_upstream.json_result) or []
+            docs = split_json_payload(
+                rows, param.chunk_token_size, percent, mode, param.delimiters, param.children_delimiters, length, param.table_context_size, param.image_context_size, chapters=chapters
+            )
+            if mode != "one":
+                await restore_pdf_text_previews(docs, from_upstream, self._canvas)
+                docs = _finalize_json_chunks(docs, keep_whitespace=length is not None)
+        self.set_output("chunks", _filter_chunks(docs, param.drop_empty, param.drop_duplicates))
         self.callback(1, "Done.")

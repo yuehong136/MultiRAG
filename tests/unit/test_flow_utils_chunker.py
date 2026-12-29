@@ -108,14 +108,17 @@ def test_analyze_token_overlap_preserves_non_token_boundaries() -> None:
     first, second = "甲📚" * 30, "乙🧪" * 22
     data = {"output_format": "text", "text": first + "\r\n\r\n" + second}
     original = first + "\n\n" + second
-    for raw in (20, 0.2):
-        chunks = asyncio.run(split_chunks(data, chunk_token_size=8, overlapped_percent=raw))
-        assert [row["text"] for row in chunks] == [first, ("\n" + first)[48:] + "\n\n" + second]
-    # Zero overlap still respects paragraph boundaries when the token budget is exceeded.
+    from common.token_utils import num_tokens_from_string
+
+    normalized = asyncio.run(split_chunks(data, chunk_token_size=8, overlapped_percent=20))
+    assert asyncio.run(split_chunks(data, chunk_token_size=8, overlapped_percent=0.2)) == normalized
+    assert all(num_tokens_from_string(row["text"]) <= 8 for row in normalized)
+    assert len("".join(row["text"] for row in normalized)) > len(original)
     without_overlap = asyncio.run(split_chunks(data, chunk_token_size=8, delimiter_mode="token_size", overlapped_percent=0))
-    assert [row["text"] for row in without_overlap] == [first, second]
-    for mode, overlap in (("delimiter", 20), ("one", 20)):
-        chunks = asyncio.run(split_chunks(data, chunk_token_size=8, delimiter_mode=mode, overlapped_percent=overlap))
-        assert [row["text"] for row in chunks] == [original]
+    assert "".join(row["text"] for row in without_overlap) == original
+    assert all(num_tokens_from_string(row["text"]) <= 8 for row in without_overlap)
+    for mode, expected in (("delimiter", [first + "\n\n", second]), ("one", [data["text"]])):
+        chunks = asyncio.run(split_chunks(data, chunk_token_size=8, delimiter_mode=mode, overlapped_percent=20))
+        assert [row["text"] for row in chunks] == expected
     explicit = asyncio.run(split_chunks({"output_format": "text", "text": first + "|" + second}, delimiters=["`|`"], chunk_token_size=8, overlapped_percent=20))
-    assert [row["text"] for row in explicit] == [first + "|", second]
+    assert [row["text"] for row in explicit] == [first, second]

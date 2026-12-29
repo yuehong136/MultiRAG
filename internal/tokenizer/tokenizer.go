@@ -637,3 +637,43 @@ func TrimContentToTokenLimit(s string, limit int) string {
 	}
 	return s
 }
+
+// SplitByTokenLimit encodes a long unit once and returns UTF-8 safe slices of
+// the original text. A rune that needs more than limit tokens stays intact.
+func SplitByTokenLimit(text string, limit int) []string {
+	if text == "" {
+		return nil
+	}
+	enc, err := getCL100KEncoder()
+	if err != nil || limit <= 0 {
+		return []string{text}
+	}
+	tokens := enc.Encode(text, nil, nil)
+	if len(tokens) <= limit {
+		return []string{text}
+	}
+	// Byte offsets can fall in the middle of a multi-byte character.
+	offsets := make([]int, len(tokens)+1)
+	for i := range tokens {
+		offsets[i+1] = offsets[i] + len(enc.Decode(tokens[i:i+1]))
+	}
+	var pieces []string
+	for start, token := 0, 0; start < len(text); {
+		for token < len(tokens) && offsets[token] < start {
+			token++
+		}
+		end := offsets[min(token+limit, len(tokens))]
+		for end > start && end < len(text) && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		_, width := utf8.DecodeRuneInString(text[start:])
+		end = max(start+width, end)
+		for end > start+width && len(enc.Encode(text[start:end], nil, nil)) > limit {
+			_, last := utf8.DecodeLastRuneInString(text[start:end])
+			end -= last
+		}
+		pieces = append(pieces, text[start:end])
+		start = end
+	}
+	return pieces
+}

@@ -93,6 +93,7 @@ def test_crlf_fence_retains_offsets_and_outside_table() -> None:
     fence = '```html\r\n<table border="1"><tr><td>example</td></tr></table>\r\n````'
     source = f"Before\r\n{fence}\r\n\r\n| Real | Value |\r\n| --- | --- |\r\n| outside | 9 |\r\n"
     sections, tables = Markdown()("guide.md", binary=source.encode(), delimiter="`\n`")
+    fence = fence.replace("\r\n", "\n")
     assert fence in [section[0] for section in sections]
     assert len(tables) == 1
     assert "outside" in tables[0][0][1]

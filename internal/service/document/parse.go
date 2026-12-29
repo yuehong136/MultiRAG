@@ -46,6 +46,7 @@ import (
 	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/pipeline"
+	"multirag/internal/parser/chunk"
 	serverconfig "multirag/internal/server/config"
 
 	coresvc "multirag/internal/service"
@@ -668,6 +669,9 @@ func BuiltinDocumentDSL(doc *entity.Document) (map[string]any, error) {
 			obj["params"] = params
 		}
 		if common.CanonicalParserID(doc.ParserID) == "general" && obj["component_name"] == "TokenChunker" {
+			if delimiter, ok := doc.ParserConfig["delimiter"].(string); ok {
+				params["delimiters"] = chunk.ParseDelimiterField(delimiter)
+			}
 			if delimiters, ok := builtinChildDelimiters(doc.ParserConfig); ok {
 				params["children_delimiters"] = delimiters
 			}
@@ -681,9 +685,6 @@ func BuiltinDocumentDSL(doc *entity.Document) (map[string]any, error) {
 
 	return dsl, nil
 }
-
-var childDelimiterPattern = regexp.MustCompile("(?s)`([^`]+)`|.")
-var childDelimiterEscapes = strings.NewReplacer("\\\\", "\\", "\\n", "\n", "\\t", "\t", "\\r", "\r")
 
 // Leave node-level overrides intact when no built-in control was specified.
 // Historical documents may store only a delimiter or only the nested form.
@@ -706,15 +707,7 @@ func builtinChildDelimiters(cfg map[string]any) ([]string, bool) {
 	if !hasDelimiter && enabled {
 		delimiter = "\n"
 	}
-	var parts []string
-	for _, match := range childDelimiterPattern.FindAllStringSubmatch(childDelimiterEscapes.Replace(delimiter), -1) {
-		if match[1] != "" {
-			parts = append(parts, match[1])
-		} else {
-			parts = append(parts, match[0])
-		}
-	}
-	return parts, true
+	return chunk.ParseDelimiterField(delimiter), true
 }
 
 func (p *parsePublication) prepare(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, doc *entity.Document, parseChunks bool) error {

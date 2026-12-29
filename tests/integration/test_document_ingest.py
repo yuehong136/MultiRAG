@@ -2030,3 +2030,75 @@ def test_pipeline_table_columns_reach_index_and_owned_document_metadata(ingest_a
         record = db.scalar(sa.select(PipelineOperationLog).where(PipelineOperationLog.document_id == document_id))
         assert record is not None and record.dsl["components"][parser]["obj"]["params"]["spreadsheet"] == effective
     evidence(env, "pipeline-table", {"task": task_id, "columns": columns, "indexed": [row["pk"] for row in indexed]})
+
+
+@pytest.mark.parametrize("kind", ["txt", "plain", "html"])
+def test_real_ingest_document_token_budget(ingest_api: dict[str, Any], search_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """Read real TXT and EML bytes through the worker, then independently read every indexed chunk."""
+    from email.message import EmailMessage
+
+    from common.constants import TaskStatus
+    from common.token_utils import num_tokens_from_string
+    from core.svr import task_executor as worker
+
+    env, native = ingest_api, search_store
+    doc_id = env["b"]
+    budget = 17
+    body = " ".join(f"marker{number:03d}中文" for number in range(34))
+    expected = body
+    if kind == "txt":
+        payload = body.encode()
+    else:
+        message = EmailMessage()
+        message["Subject"] = "Owned worker input"
+        message.set_content(f"<p>{body}</p>" if kind == "html" else body, subtype=kind)
+        expected = "".join(f"{key}: {value}" for key, value in message.items()) + body
+        payload = message.as_bytes()
+    env["storage_adapter"].put(env["kb"], "b.txt", payload)
+    with Session(env["engine"]) as db:
+        doc = db.get(Document, doc_id)
+        assert doc
+        doc.size = len(payload)
+        if kind != "txt":
+            doc.name, doc.parser_id = "b.eml", "email"
+        doc.parser_config = {**doc.parser_config, "chunk_token_num": budget, "delimiter": "\r\n", "toc_extraction": False}
+        db.commit()
+
+    assert post(env, [doc_id])["code"] == 0
+    task_id = tasks(env, doc_id)[0]["id"]
+    index = native["register_index"](env["collection"])
+    env["ingest_manifest"]["search_index"] = {"backend": native["backend"], "index": index}
+    evidence(env, "manifest", env["ingest_manifest"])
+    assert native["store"].create_idx(index, env["kb"], 768)
+
+    async def embedding(docs: list[dict[str, Any]], *args: Any) -> int:
+        for chunk in docs:
+            chunk["q_768_vec"] = [0.2] * 768
+        return 7
+
+    with monkeypatch.context() as patch:
+        patch.setattr(settings, "docStoreConn", native["store"])
+        patch.setattr(settings, "DOC_ENGINE", native["backend"])
+        patch.setattr(settings, "DOC_ENGINE_INFINITY", False)
+        patch.setattr(settings, "DOC_ENGINE_OCEANBASE", False)
+        patch.setattr(worker, "get_model_config_by_type_and_name", lambda *args: {})
+        patch.setattr(worker, "LLMBundle", lambda *args, **kwargs: SimpleNamespace(encode=lambda texts: ([[0.2] * 768], 7)))
+        patch.setattr(worker, "embedding", embedding)
+        with Session(env["engine"]) as db:
+            task = TaskService.get_task(db, task_id)
+            assert task is not None and task["parser_config"]["chunk_token_num"] == budget
+            task["task_type"] = ""
+            asyncio.run(worker.do_handle_task(db, task))
+        with Session(env["engine"]) as db:
+            DocumentService.update_progress_immediately(db, [{"id": doc_id}])
+        with Session(env["engine"]) as db:
+            stored = db.get(Document, doc_id)
+            assert stored and stored.run == TaskStatus.DONE.value and stored.progress == 1
+            count = stored.chunk_num
+        result = native["reader"].search(index=index, body={"size": 100, "query": {"term": {"doc_id": doc_id}}})
+        rows = sorted((hit["_source"] for hit in result["hits"]["hits"]), key=lambda row: row["chunk_order_int"])
+        texts = [row["content_with_weight"] for row in rows]
+        assert len(rows) == count == result["hits"]["total"]["value"] and count > 3
+        assert all(0 < num_tokens_from_string(text) <= budget for text in texts)
+        assert "".join("".join(texts).split()) == "".join(expected.split())
+        evidence(env, "ingest-token-budget", {"backend": native["backend"], "kind": kind, "chunks": texts, "count": count, "budget": budget, "controlled_embedding": True})
