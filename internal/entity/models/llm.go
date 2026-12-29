@@ -33,6 +33,14 @@ func NewEinoChatModel(cm *ChatModel, config *ChatConfig) *EinoChatModel {
 	return result
 }
 
+// ModelName returns the authorized model name without exposing its credentials.
+func (m *EinoChatModel) ModelName() string {
+	if m == nil || m.inner == nil || m.inner.ModelName == nil {
+		return ""
+	}
+	return *m.inner.ModelName
+}
+
 // ContextWindow exposes the authorized model's limit before any per-request
 // max_tokens option overrides the output budget.
 func (m *EinoChatModel) ContextWindow() int {

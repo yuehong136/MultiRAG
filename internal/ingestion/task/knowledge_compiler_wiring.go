@@ -150,10 +150,21 @@ func (c compilerChat) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatRes
 	if req.Temperature != nil {
 		opts = append(opts, model.WithTemperature(float32(*req.Temperature)))
 	}
-	if req.MaxTokens != nil {
+	// Registrations may use an opaque ID or a saved selector. Apply the
+	// output budget only after authorization, leaving the context window intact.
+	named, ok := bound.(interface{ ModelName() string })
+	if ok && strings.Contains(strings.ToLower(named.ModelName()), "deepseek-v4") {
+		opts = append(opts, model.WithMaxTokens(32768), models.WithThinking(false))
+	} else if req.MaxTokens != nil {
 		opts = append(opts, model.WithMaxTokens(*req.MaxTokens))
 	}
-	reply, err := bound.Generate(ctx, []*schema.Message{schema.SystemMessage(req.SystemPrompt), schema.UserMessage(req.UserPrompt)}, opts...)
+	// Navigation and some extraction calls have only a user prompt.
+	messages := make([]*schema.Message, 0, 2)
+	if strings.TrimSpace(req.SystemPrompt) != "" {
+		messages = append(messages, schema.SystemMessage(req.SystemPrompt))
+	}
+	messages = append(messages, schema.UserMessage(req.UserPrompt))
+	reply, err := bound.Generate(ctx, messages, opts...)
 	if err != nil {
 		return nil, err
 	}
