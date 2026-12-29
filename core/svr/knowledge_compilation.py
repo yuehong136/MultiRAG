@@ -294,6 +294,15 @@ async def compile_wiki(store: CompilationStore, sources: list[Row], task: Row, b
     mode = template_mode(first["config"])
     if any(template_mode(wiki_template(doc)["config"]) != mode for doc in sources):
         raise ValueError("All documents in a Wiki must use the same mode")
+    writers: dict[str, wiki_incremental.Writer] = {}
+    for doc in sources:
+        config = wiki_template(doc)["config"]
+        writer = pool.wrap(bundles[doc["id"]], priority=10)
+        for chunk in doc["chunks"]:
+            cid = chunk["id"]
+            if not cid or cid in writers:
+                raise ValueError("Missing or ambiguous Wiki chunk")
+            writers[cid] = (writer, config.get("example"), config.get("instruction"))
     active = {doc["id"] for doc in sources}
     stale = [row["id"] for row in store.rows.values() if row["compile_kwd"] == wiki.WIKI_MAP_COMPILE_KWD and row["doc_id"] not in active]
     if stale:
@@ -326,11 +335,11 @@ async def compile_wiki(store: CompilationStore, sources: list[Row], task: Row, b
     await bounded_map(sources, WIKI_MODEL_CONCURRENCY, map_document)
     args = (pool.wrap(bundles[sources[0]["id"]], priority=10), embedding, store.tenant_id, store.kb_id)
     check_task(task)
-    await wiki.wiki_reduce_from_extracts(*args)
+    await wiki.wiki_reduce_from_extracts(*args, mode=mode)
     check_task(task)
-    plan = await wiki.wiki_plan_from_reduction(*args, kb_name=name, kb_description=description, mode=mode)
+    plan = await wiki.wiki_plan_from_reduction(*args, kb_name=name, kb_description=description, mode=mode, writers=writers)
     check_task(task)
-    pages = await wiki.wiki_refine_from_plan(*args, max_workers=WIKI_MODEL_CONCURRENCY, example=first["config"].get("example"), instruction=first["config"].get("instruction"))
+    pages = await wiki.wiki_refine_from_plan(*args, max_workers=WIKI_MODEL_CONCURRENCY, writers=writers)
     slugs = {page["slug"] for page in pages}
     if not pages or len(slugs) != len(pages) or len(slugs) != len(plan.get("pages", [])) or slugs != {p.get("slug") for p in plan["pages"]}:
         raise ValueError("Incomplete Wiki compilation")
@@ -416,14 +425,14 @@ async def run_compilation(db: Session, task: Row, domain: str, *, pipeline_templ
         current = db.get(Task, task["id"])
         if current is None or set(selected) != set(ids) or (current.digest and current.digest != wiki_sources.digest(selected)):
             raise TaskCanceledException("Wiki inputs no longer current")
-    sources = []
+    sources: list[Row] = []
     for doc in docs:
         templates = [selected[doc.id].template] if domain == "wiki" else resolve_templates(db, tenant, doc.parser_config) if domain == "structure" else []
         sources.append({"id": doc.id, "name": doc.name, "update_time": doc.update_time, "templates": templates, "llm_id": doc.parser_config.get("llm_id")})
     if len(sources) != len(ids) or not ids:
         raise ValueError("Invalid or unavailable document selection")
     name, description, embedding_id = kb.name, kb.description or "", kb.tenant_embd_id or kb.embd_id
-    previous = []
+    previous: list[Row] = []
     if domain == "wiki":
         previous = list(db.scalars(select(CompilationRow.payload).where(CompilationRow.tenant_id == tenant, CompilationRow.kb_id == kb_id, CompilationRow.domain == domain)))
     db.commit()
