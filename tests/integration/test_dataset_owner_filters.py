@@ -42,6 +42,8 @@ def test_owner_filters_are_independent_of_the_current_page(owner_catalog: dict[s
     assert {item["name"] for item in team["data"]} == {"Member notes", *(f"Team atlas {i:02d}" for i in range(24))}
     assert request(owner_ids=[other, "unavailable"]) == {"code": 0, "data": [], "total_datasets": 0}
     assert request(owner_ids=[actor, shared], keywords="atlas")["total_datasets"] == 24
+    assert request(owner_ids=[actor + "," + shared], keywords="atlas")["total_datasets"] == 24
+    assert request(owner_ids=[actor, shared], keywords="atlas", parser_id="non-matching")["total_datasets"] == 0
     assert request(owner_ids=[actor, shared])["total_datasets"] == 230
 
     with env["engine"].begin() as db:

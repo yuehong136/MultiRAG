@@ -394,25 +394,24 @@ class RaptorConfig(Base):
     clustering_method: Annotated[Literal["gmm", "ahc"], Field(default="gmm")]
     tree_builder: Annotated[Literal["raptor", "psi"], Field(default="raptor")]
     auto_disable_for_structured_data: Annotated[bool, Field(default=True)]
-    ext: Annotated[dict[str, Any], Field(default_factory=dict)]
+    psi_exact_max_leaves: int | None = Field(default=None, ge=2, le=4096, exclude_if=lambda value: value is None)
+    psi_bucket_size: int | None = Field(default=None, ge=2, le=4096, exclude_if=lambda value: value is None)
 
-    @field_validator("ext")
+    @field_validator("psi_exact_max_leaves", "psi_bucket_size")
     @classmethod
-    def validate_raptor_ext(cls, value: dict[str, Any]) -> dict[str, Any]:
-        for key, choices in {"tree_builder": {"raptor", "psi"}, "clustering_method": {"gmm", "ahc"}}.items():
-            if key in value and (not isinstance(value[key], str) or value[key] not in choices):
-                raise ValueError(f"Invalid RAPTOR {key}")
-        for key in ("psi_exact_max_leaves", "psi_bucket_size"):
-            if key in value and (type(value[key]) is not int or not 2 <= value[key] <= 4096):
-                raise ValueError(f"RAPTOR {key} must be an integer from 2 to 4096")
+    def validate_psi_size(cls, value: int | None) -> int:
+        if value is None:
+            raise ValueError("PSI size must be an integer from 2 to 4096")
         return value
 
 
-def validate_dataset_raptor_scope(config: Any) -> None:
-    """Check an explicit scope without defaulting or filtering a partial config."""
-    raptor = config.get("raptor") if isinstance(config, dict) else None
-    if isinstance(raptor, dict):
-        RaptorConfig.model_validate({key: value for key, value in raptor.items() if key in RaptorConfig.model_fields})
+def reject_parser_extensions(config: dict[str, Any]) -> None:
+    """Reject retired envelopes before accepting canvas-specific or partial fields."""
+    if "ext" in config:
+        raise ValueError("parser_config.ext is not supported")
+    raptor = config.get("raptor")
+    if isinstance(raptor, dict) and "ext" in raptor:
+        raise ValueError("parser_config.raptor.ext is not supported")
 
 
 class GraphragConfig(GraphRAGExecutionConfig, Base):
@@ -457,7 +456,6 @@ class ParserConfig(Base):
     filename_embd_weight: Annotated[float | None, Field(default=0.1, ge=0.0, le=1.0)]
     task_page_size: Annotated[int | None, Field(default=None, ge=1)]
     pages: Annotated[list[list[int]] | None, Field(default=None)]
-    ext: Annotated[dict[str, Any], Field(default_factory=dict)]
     table_column_mode: Literal["auto", "manual"] | None = None
     table_column_roles: dict[str, Literal["indexing", "metadata", "both"]] | None = None
     table_column_names: list[str] | None = None
@@ -501,24 +499,14 @@ def validate_partial_parser_config(config: dict[str, Any] | None) -> None:
         return
     if len(json.dumps(config, ensure_ascii=False)) > 65535:
         raise ValueError("Parser config exceeds size limit (max 65,535 characters)")
-    extension = config.get("ext") or {}
-    if not isinstance(extension, dict):
-        raise ValueError("Parser config ext must be a JSON object")
-    # The service flattens this legacy extension before merging with storage.
-    # Validate the same effective values rather than only their outer siblings.
-    effective = {**config, **extension}
-    patch = {key: value for key, value in effective.items() if key in ParserConfig.model_fields}
+    reject_parser_extensions(config)
+    patch = {key: value for key, value in config.items() if key in ParserConfig.model_fields}
     for key, model in (("raptor", RaptorConfig), ("graphrag", GraphragConfig), ("parent_child", ParentChildConfig)):
         if isinstance(patch.get(key), dict):
             patch[key] = {name: value for name, value in patch[key].items() if name in model.model_fields}
     ParserConfig.model_validate(patch)
-    validate_parser_metadata(effective)
-    normalize_table_parser_config(effective)
-    for key in ("table_column_mode", "table_column_roles", "table_column_names"):
-        if key in extension:
-            extension[key] = effective[key]
-        elif key in config:
-            config[key] = effective[key]
+    validate_parser_metadata(config)
+    normalize_table_parser_config(config)
 
 
 def validate_upload_parser_config(value: Any) -> dict[str, Any]:
@@ -597,7 +585,7 @@ class CreateDatasetReq(Base):
     chunk_method: Annotated[str | None, Field(default=None, serialization_alias="parser_id")]
     parser_config: Annotated[ParserConfig | None, Field(default=None)]
     auto_metadata_config: Annotated[AutoMetadataConfig | None, Field(default=None)]
-    ext: Annotated[dict[str, Any], Field(default_factory=dict)]
+    language: str | None = Field(default=None, max_length=32, exclude_if=lambda value: value is None)
 
     @field_validator("pipeline_id", mode="before")
     @classmethod
@@ -696,6 +684,8 @@ class CreateDatasetReq(Base):
         """
         if v == {}:
             return None
+        if isinstance(v, dict):
+            reject_parser_extensions(v)
         return v
 
     @field_validator("parser_config", mode="after")
@@ -757,8 +747,6 @@ class CreateDatasetReq(Base):
         Raises:
             PydanticCustomError with code 'dependency_error' on violation.
         """
-        # Legacy ext may override the typed parser_config in the service.
-        validate_dataset_raptor_scope(self.ext.get("parser_config"))
         # Omitted chunk_method (not in fields) logic
         if self.chunk_method is None and "chunk_method" not in self.model_fields_set:
             # All three absent → default naive

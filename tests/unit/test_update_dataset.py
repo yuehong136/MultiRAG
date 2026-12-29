@@ -147,6 +147,6 @@ def test_clearing_pipeline_does_not_reactivate_legacy_tag(monkeypatch: pytest.Mo
     kb = fake_kb(parser_id="tag", pipeline_id="b" * 32)
     captured: dict[str, Any] = {}
     _patch_update_common(monkeypatch, kb, captured)
-    ok, msg = svc.update_dataset(db, "t1", "kb1", {"ext": {"pipeline_id": ""}})
+    ok, msg = svc.update_dataset(db, "t1", "kb1", {"pipeline_id": ""})
     assert ok is False and "supported builtin parser" in msg
     assert captured == {}

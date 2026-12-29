@@ -532,7 +532,8 @@ def test_group_selection_preserves_order_and_tenant_boundary(raptor_storage: dic
         db.add(CompilationTemplateGroup(id=b, tenant_id=tenant, name="Second", scope="dataset", templates=[second, first]))
         db.commit()
     with Session(raptor_storage["engine"]) as db:
-        assert resolve_templates(db, tenant, {"ext": {field: [f" {a} ", None, b, a]}}) == [first, second]
+        assert resolve_templates(db, tenant, {field: [f" {a} ", None, b, a]}) == [first, second]
+        assert resolve_templates(db, tenant, {"ext": {field: [a, b]}}) == []
         assert resolve_templates(db, tenant, {field: [b, a]}) == [second, first]
         assert resolve_templates(db, tenant, {field: [], "ext": {field: b}}) == []
         assert resolve_templates(db, tenant, {"compilation_template_ids": [a]}) == []
