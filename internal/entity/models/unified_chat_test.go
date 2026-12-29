@@ -15,12 +15,12 @@ import (
 )
 
 func TestUnifiedChatProviderWire(t *testing.T) {
-	for _, provider := range []string{"Groq", "NVIDIA", "LongCat", "SILICONFLOW", "302.AI", "Tongyi-Qianwen", "Astraflow", "Avian", "BaiChuan", "BaiduYiyan", "CometAPI", "DeepInfra", "FuturMix", "Azure-OpenAI", "GPUStack", "GreenPT", "HuaweiCloud", "HuggingFace", "Tencent Hunyuan", "Jiekou.AI", "Mistral", "ModelScope", "n1n", "NovitaAI", "OpenAI", "OpenRouter", "GiteeAI", "LocalAI", "LM-Studio", "MiniMax", "Moonshot"} {
+	for _, provider := range []string{"Groq", "NVIDIA", "LongCat", "SILICONFLOW", "302.AI", "Tongyi-Qianwen", "Astraflow", "Avian", "BaiChuan", "BaiduYiyan", "CometAPI", "DeepInfra", "FuturMix", "Azure-OpenAI", "GPUStack", "GreenPT", "HuaweiCloud", "HuggingFace", "Tencent Hunyuan", "Jiekou.AI", "Mistral", "ModelScope", "n1n", "NovitaAI", "OpenAI", "OpenRouter", "GiteeAI", "LocalAI", "LM-Studio", "MiniMax", "Moonshot", "Jina", "OpenAI-API-Compatible"} {
 		t.Run(provider, func(t *testing.T) {
 			var received atomic.Int32
 			azure := provider == "Azure-OpenAI"
 			path := "/selected/chat/completions"
-			if provider == "HuggingFace" {
+			if provider == "HuggingFace" || provider == "OpenAI-API-Compatible" {
 				path = "/selected/v1/chat/completions"
 			}
 			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -130,7 +130,7 @@ func TestUnifiedChatProviderWire(t *testing.T) {
 }
 
 func TestUnifiedChatRejectsBrokenUsageAndHTTPFailure(t *testing.T) {
-	for _, provider := range []string{"SILICONFLOW", "Tongyi-Qianwen", "Groq", "CometAPI", "Azure-OpenAI", "GPUStack", "GreenPT", "HuaweiCloud", "HuggingFace", "Tencent Hunyuan", "Jiekou.AI", "Mistral", "ModelScope", "n1n", "NovitaAI", "OpenAI", "OpenRouter", "GiteeAI", "LocalAI", "LM-Studio", "MiniMax", "Moonshot"} {
+	for _, provider := range []string{"SILICONFLOW", "Tongyi-Qianwen", "Groq", "CometAPI", "Azure-OpenAI", "GPUStack", "GreenPT", "HuaweiCloud", "HuggingFace", "Tencent Hunyuan", "Jiekou.AI", "Mistral", "ModelScope", "n1n", "NovitaAI", "OpenAI", "OpenRouter", "GiteeAI", "LocalAI", "LM-Studio", "MiniMax", "Moonshot", "Jina", "OpenAI-API-Compatible"} {
 		t.Run(provider, func(t *testing.T) {
 			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct{ Stream bool }

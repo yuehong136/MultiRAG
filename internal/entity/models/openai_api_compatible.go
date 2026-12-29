@@ -21,6 +21,7 @@ import (
 // deployments supply their own inventory, endpoint and media capabilities.
 type OpenAIAPICompatibleModel struct {
 	*VLLMModel
+	chatDriver    *openAIChatDriver
 	embeddingURLs map[string]string
 }
 
@@ -67,10 +68,20 @@ func NewOpenAIAPICompatibleModel(baseURLs map[string]string, suffix URLSuffix) *
 	}
 	v := NewVLLMModel(urls, suffix)
 	v.httpClient.Transport = hostedModelTransport()
-	return &OpenAIAPICompatibleModel{VLLMModel: v, embeddingURLs: maps.Clone(baseURLs)}
+	d := newOpenAIChatDriver(urls, suffix, "OpenAI-API-Compatible", vllmBody)
+	d.parser, d.optionalAPIKey, d.httpClient = OpenAIParserConfig, true, v.httpClient
+	return &OpenAIAPICompatibleModel{VLLMModel: v, chatDriver: d, embeddingURLs: maps.Clone(baseURLs)}
 }
 
 func (m *OpenAIAPICompatibleModel) Name() string { return "OpenAI-API-Compatible" }
+
+func (m *OpenAIAPICompatibleModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, cfg *ChatConfig, usage *common.ModelUsage) (*ChatResponse, error) {
+	return m.chatDriver.ChatWithMessages(ctx, name, messages, api, cfg, usage)
+}
+
+func (m *OpenAIAPICompatibleModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, api *APIConfig, cfg *ChatConfig, usage *common.ModelUsage, sender func(*string, *string) error) error {
+	return m.chatDriver.ChatStreamlyWithSender(ctx, name, messages, api, cfg, usage, sender)
+}
 
 // Embed retains the strict credential and region checks of existing bindings.
 func (m *OpenAIAPICompatibleModel) Embed(ctx context.Context, name *string, texts []string, api *APIConfig, config *EmbeddingConfig, usage *common.ModelUsage) ([]EmbeddingData, error) {

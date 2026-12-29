@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"multirag/internal/common"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -40,20 +41,8 @@ func TestJinaChatHTTP(t *testing.T) {
 	if err != nil || response == nil || response.Answer == nil || *response.Answer != "answer" || calls.Load() != 1 || api.Context != nil {
 		t.Fatal(response, err, calls.Load())
 	}
-	for _, streaming := range []func() error{
-		func() error {
-			return d.ChatStreamlyWithSender(t.Context(), "jina-vlm", []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(*string, *string) error { return nil })
-		},
-		func() error {
-			return d.ChatStreamlyWithSender(t.Context(), "jina-vlm", []Message{{Role: "user", Content: "q"}}, api, nil, nil, func(*string, *string) error { return nil })
-		},
-	} {
-		if err := streaming(); err == nil {
-			t.Fatal("streaming falsely supported")
-		}
-	}
-	if calls.Load() != 1 {
-		t.Fatal("unsupported operation made request")
+	if err := d.ChatStreamlyWithSender(t.Context(), "jina-vlm", []Message{{Role: "user", Content: "q"}}, api, nil, nil, nil); err == nil || calls.Load() != 1 {
+		t.Fatal("nil sender reached the network")
 	}
 }
 
@@ -121,5 +110,69 @@ func TestJinaChatPreflightAndCancellation(t *testing.T) {
 	cancel()
 	if err := <-result; !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+func TestJinaVLMStreams(t *testing.T) {
+	for _, native := range []bool{false, true} {
+		for _, tools := range []bool{false, true} {
+			t.Run(fmt.Sprintf("native=%v/tools=%v", native, tools), func(t *testing.T) {
+				peer := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var payload map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload["enable_thinking"] != true || payload["model"] != "jina-vlm" || payload["stream"] != true || (payload["tools"] != nil) != tools || payload["stream_options"].(map[string]any)["include_usage"] != true || r.Header.Get("Authorization") != "Bearer selected" {
+						t.Error("lost Jina request contract")
+					}
+					for _, s := range []string{
+						`{"choices":[{"delta":{"type":"think","content":"第一"}}]}`,
+						`{"choices":[{"delta":{"type":"think","content":"步</th"}}]}`,
+						`{"choices":[{"delta":{"content":"ink>答"}}]}`,
+						`{"choices":[{"delta":{"type":"think","content":"案"}}]}`,
+						`{"id":"done","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}`,
+					} {
+						if native {
+							fmt.Fprintln(w, s)
+						} else {
+							fmt.Fprintf(w, "data: %s\n\n", s)
+						}
+					}
+					if !native {
+						fmt.Fprint(w, "data: [DONE]\n\n")
+					}
+				}))
+				driver := NewJinaModel(map[string]string{"default": peer.URL}, URLSuffix{Chat: "chat"})
+				cfg := &ChatConfig{Thinking: new(true), collectUsage: true}
+				if tools {
+					cfg.Tools = []map[string]any{{"type": "function", "function": map[string]any{"name": "lookup"}}}
+				}
+				var answer, thought strings.Builder
+				var usage common.ModelUsage
+				err := driver.ChatStreamlyWithSender(t.Context(), "jina-vlm", []Message{{Role: "user", Content: "q"}}, &APIConfig{APIKey: stringPtr("selected")}, cfg, &usage, func(c, r *string) error {
+					if c != nil {
+						answer.WriteString(*c)
+					}
+					if r != nil {
+						thought.WriteString(*r)
+					}
+					return nil
+				})
+				if err != nil || answer.String() != "答案[DONE]" || thought.String() != "第一步" || usage.TotalTokens != 7 || usage.RequestID != "done" || cfg.UsageResult == nil {
+					t.Fatal("Jina-VLM stream", err, answer.String(), thought.String(), usage)
+				}
+			})
+		}
+	}
+}
+
+func TestJinaSystemMessagesStayLocalToHostedRequest(t *testing.T) {
+	image := map[string]any{"type": "image_url", "image_url": map[string]any{"url": "https://example.invalid/image.png"}}
+	data := []Message{{Role: "system", Content: "alpha"}, {Role: "system", Content: "beta"}, {Role: "user", Content: []any{image}}}
+	encoded, _ := json.Marshal(data)
+	hosted := prepareJinaMessages("https://api.jina.ai/v1", data)
+	if len(hosted) != 1 || hosted[0].Role != "user" || !reflect.DeepEqual(hosted[0].Content, []map[string]any{{"type": "text", "text": "alpha\n\nbeta"}, image}) {
+		t.Fatal("lost multimodal prompt", hosted)
+	}
+	proxy, _ := json.Marshal(prepareJinaMessages("https://api.jina.ai.private.invalid/v1", data))
+	if string(encoded) != string(proxy) {
+		t.Fatal("mutated private history")
 	}
 }

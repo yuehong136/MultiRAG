@@ -144,7 +144,7 @@ func TestAfter9dProvidersHTTPCLIAndSQL(t *testing.T) {
 	}
 	providers := []providerCase{
 		{"NovitaAI", "deepseek/deepseek-v4-pro", "baai/bge-m3", true, 2},
-		{"Jina", "jina-vlm", "", false, 2},
+		{"Jina", "jina-vlm", "", true, 2},
 		{"Anthropic", "claude-sonnet-4-5-20250929", "", false, 2},
 		{"CometAPI", "gpt-4o", "text-embedding-3-small", true, 2},
 		{"SILICONFLOW", "qwen/qwen3-8b", "Qwen/Qwen3-Embedding-0.6B", true, 2},

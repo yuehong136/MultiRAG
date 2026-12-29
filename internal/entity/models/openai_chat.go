@@ -5,7 +5,6 @@
 package models
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -112,10 +111,23 @@ func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, bod
 	key := ""
 	if config.APIKey != nil {
 		key = strings.TrimSpace(*config.APIKey)
+		if d.provider == "OpenAI-API-Compatible" {
+			key, err = CompatibleAccessToken(key)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if d.provider == "mistral" {
 			key, _, err = MistralCredentials(key)
 			if err != nil {
 				return nil, err
+			}
+		}
+	}
+	if d.provider == "jina" {
+		if payload, ok := body.(map[string]any); ok {
+			if history, ok := payload["messages"].([]Message); ok {
+				payload["messages"] = prepareJinaMessages(baseURL, history)
 			}
 		}
 	}
@@ -257,7 +269,7 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	if err != nil {
 		return nil, err
 	}
-	if d.inlineThink {
+	if d.inlineThink && d.provider != "jina" {
 		var inline string
 		content, inline = splitNovitaThink(content)
 		if inline != "" {
@@ -375,8 +387,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 		decoder.fragmentedIDs = d.fragmentedToolIDs
 		return decoder.stream(resp.Body, apiConfig, d.requireToolDone, sender, results, modelUsage)
 	}
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	scanner := newChatEventReader(resp.Body, d, d.sseEvents)
 	receivedAnswer, finished := false, false
 	var usage chatStreamUsage
 	waitForUsage := body["stream_options"] != nil
@@ -418,7 +429,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 		return usage.finish(apiConfig, results, modelUsage, sender)
 	}
 	for {
-		data, ok, err := nextOpenAIStreamData(scanner, d.sseEvents)
+		data, ok, err := scanner.next()
 		if err != nil {
 			return err
 		}
@@ -429,6 +440,9 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 			return err
 		}
 
+		if strings.TrimSpace(data) == "" {
+			continue
+		}
 		if data == "[DONE]" {
 			return complete()
 		}
@@ -485,7 +499,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 				}
 				return complete()
 			}
-			if len(event.Usage) > 0 && string(event.Usage) != "null" {
+			if len(event.Usage) > 0 && string(event.Usage) != "null" && (d.provider != "GiteeAI" || event.Choices != nil) {
 				continue
 			}
 			return fmt.Errorf("openai-compatible: stream event has no choices")
@@ -538,7 +552,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 			}
 		}
 		if d.inlineThink {
-			for _, segment := range extractor.Feed(content) {
+			for _, segment := range extractor.feedDelta(content, delta, d) {
 				if err := emit(segment.content, segment.reasoning); err != nil {
 					return err
 				}
@@ -581,6 +595,7 @@ type openAIToolDelta struct {
 	} `json:"function"`
 }
 type openAIStreamDelta struct {
+	Type            json.RawMessage   `json:"type"`
 	ToolCalls       []openAIToolDelta `json:"tool_calls"`
 	Content         json.RawMessage   `json:"content"`
 	Reasoning       *string           `json:"reasoning_content"`

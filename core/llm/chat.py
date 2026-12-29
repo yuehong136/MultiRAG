@@ -29,6 +29,7 @@ from datetime import date
 from enum import StrEnum
 from functools import partial
 from typing import Any, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 import httpx2
 import litellm
@@ -623,7 +624,7 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                 calls = _StreamedCalls(self.tools)
                 reasoning = text = ""
                 interrupted = False
-                thinking = emitted = answered = False
+                emitted = answered = False
                 usage = _StreamUsage()
                 if turns is not None and (saved := await turns.saved(turn)) is not None:
                     text, reasoning = saved.message.content, saved.message.reasoning_content
@@ -657,10 +658,8 @@ class _AsyncToolChat(ToolHistoryMixin, ABC):
                                 if self._need_reasoning_content_back():
                                     reasoning += thought
                                 emitted = True
-                                yield ("" if thinking else "<think>") + thought + "</think>"
-                                thinking = True
+                                yield f"<think>{thought}</think>"
                             if content:
-                                thinking = False
                                 emitted = True
                                 answered |= bool(content.strip())
                                 text += content
@@ -723,6 +722,15 @@ class Base(_AsyncToolChat):
     _use_openai_clients = True
     _request_stream_usage = False
     _require_finish_reason = False
+    _thinking_field = ""
+    _thinking_alias = False
+
+    def _outbound_history(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return history
+
+    def _normalize_part(self, part: Any) -> None:
+        if self._thinking_alias and isinstance(thought := getattr(part, "thinking", None), str) and not (getattr(part, "reasoning_content", None) or getattr(part, "reasoning", None)):
+            part.reasoning_content = thought
 
     def _set_stream_usage(self, options: dict[str, Any]) -> None:
         if self._request_stream_usage:
@@ -733,8 +741,10 @@ class Base(_AsyncToolChat):
         # closing the socket without a final choice must not commit partial tools.
         finished = False
         async for chunk in response:
-            if self._require_finish_reason and chunk.choices and chunk.choices[0].finish_reason:
-                finished = True
+            if getattr(chunk, "choices", None):
+                if self._require_finish_reason and chunk.choices[0].finish_reason:
+                    finished = True
+                self._normalize_part(chunk.choices[0].delta)
             yield chunk
         if self._require_finish_reason and not finished:
             raise ValueError("Incomplete model stream")
@@ -766,6 +776,9 @@ class Base(_AsyncToolChat):
         return self._use_openai_clients and kind._tool_response is Base._tool_response and kind.async_chat_with_tools is _AsyncToolChat.async_chat_with_tools
 
     def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
+        mode = thinking_type_from_config(gen_conf)
+        if isinstance(gen_conf.get("thinking"), bool):
+            mode = "enabled" if gen_conf["thinking"] else "disabled"
         gen_conf, request_options = _apply_model_family_policies(
             self.model_name,
             backend="base",
@@ -776,14 +789,17 @@ class Base(_AsyncToolChat):
             del gen_conf["max_tokens"]
 
         gen_conf = {k: v for k, v in gen_conf.items() if k in ALLOWED_GEN_CONF_KEYS}
+        if mode and self._thinking_field:
+            body = request_options.setdefault("extra_body", {})
+            if "chat_template_kwargs" not in body:
+                body[self._thinking_field] = {"type": mode} if self._thinking_field == "thinking" else mode == "enabled"
         return {**gen_conf, **request_options}
 
     async def _async_chat_streamly(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> AsyncIterator[tuple[str, int]]:
         gen_conf = deepcopy(gen_conf) if gen_conf is not None else {}
         logging.info("Model request messages=%d", len(history))
-        reasoning_start = False
 
-        request_kwargs = {"model": self.model_name, "messages": history, "stream": True, **gen_conf}
+        request_kwargs = {"model": self.model_name, "messages": self._outbound_history(history), "stream": True, **gen_conf}
         stop = kwargs.get("stop")
         if stop:
             request_kwargs["stop"] = stop
@@ -802,14 +818,8 @@ class Base(_AsyncToolChat):
                     resp.choices[0].delta.content = ""
                 _reasoning = getattr(resp.choices[0].delta, "reasoning_content", None) or getattr(resp.choices[0].delta, "reasoning", None)
                 if kwargs.get("with_reasoning", True) and _reasoning:
-                    ans = ""
-                    if not reasoning_start:
-                        reasoning_start = True
-                        ans = "<think>"
-                    ans += _reasoning + "</think>"
-                else:
-                    reasoning_start = False
-                    ans = resp.choices[0].delta.content
+                    yield f"<think>{_reasoning}</think>", 0
+                ans = resp.choices[0].delta.content
 
                 usage.count_content(resp, resp.choices[0].delta.content)
 
@@ -883,11 +893,13 @@ class Base(_AsyncToolChat):
             self._set_stream_usage(options)
         if allow_tools:
             options.update(tools=self.tools, tool_choice="auto")
-        response = await self._tool_client().chat.completions.create(model=self.model_name, messages=history, **options)
+        response = await self._tool_client().chat.completions.create(model=self.model_name, messages=self._outbound_history(history), **options)
         if stream:
             async with response:
-                yield self._stream_chunks(response) if self._require_finish_reason else response
+                yield self._stream_chunks(response)
         else:
+            if getattr(response, "choices", None):
+                self._normalize_part(response.choices[0].message)
             yield response
 
     async def _async_chat(self, history: list[dict[str, Any]], gen_conf: dict[str, Any], **kwargs: Any) -> tuple[str, int]:
@@ -911,13 +923,19 @@ class Base(_AsyncToolChat):
 
         if "extra_body" in gen_conf and "extra_body" in kwargs:
             kwargs["extra_body"] = {**gen_conf["extra_body"], **kwargs["extra_body"]}
+        with_reasoning = kwargs.pop("with_reasoning", True)
         request_options = chat_template_request_options(self.model_name, {**gen_conf, **kwargs})
-        response = await self.async_client.chat.completions.create(model=self.model_name, messages=history, **request_options)
+        response = await self.async_client.chat.completions.create(model=self.model_name, messages=self._outbound_history(history), **request_options)
 
         tokens = _response_tokens(response)
-        if not response.choices or not response.choices[0].message or not response.choices[0].message.content:
+        if not response.choices or not response.choices[0].message:
             return "", tokens
-        ans = response.choices[0].message.content.strip()
+        message = response.choices[0].message
+        self._normalize_part(message)
+        ans = (message.content or "").strip()
+        if with_reasoning and getattr(self, "_FACTORY_NAME", None) in ("Jina", "Mistral"):
+            if thought := getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None):
+                ans = f"<think>{thought}</think>{ans}"
         if response.choices[0].finish_reason == "length":
             ans = self._length_stop(ans)
         return ans, tokens
@@ -948,6 +966,7 @@ class XinferenceChat(Base):
 
 
 class HuggingFaceChat(Base):
+    _request_stream_usage = True
     _FACTORY_NAME = "HuggingFace"
 
     def __init__(self, key=None, model_name="", base_url="", **kwargs):
@@ -957,6 +976,8 @@ class HuggingFaceChat(Base):
 
 
 class ModelScopeChat(Base):
+    _thinking_alias = True
+    _request_stream_usage = True
     _FACTORY_NAME = "ModelScope"
 
     def __init__(self, key=None, model_name="", base_url="", **kwargs):
@@ -1047,6 +1068,9 @@ class BaiChuanChat(Base):
 
 
 class LocalAIChat(Base):
+    _thinking_alias = True
+    _thinking_field = "enable_thinking"
+    _request_stream_usage = True
     _FACTORY_NAME = "LocalAI"
 
     def __init__(self, key: str | None, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
@@ -1137,6 +1161,7 @@ def huawei_chat_settings(key: str, model_name: str, base_url: str | None) -> tup
 
 
 class HuaweiCloudChat(Base):
+    _request_stream_usage = True
     _FACTORY_NAME = "HuaweiCloud"
 
     def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
@@ -1233,10 +1258,75 @@ class QiniuChat(Base):
 
 
 class JinaChat(Base):
+    _thinking_field = "enable_thinking"
+    _request_stream_usage = True
     _FACTORY_NAME = "Jina"
 
     def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
-        super().__init__(key, model_name, base_url or "https://api.jina.ai/v1", **kwargs)
+        endpoint = base_url or "https://api.jina.ai/v1"
+        self._hosted = urlsplit(endpoint).hostname == "api.jina.ai"
+        super().__init__(key, model_name, endpoint, **kwargs)
+
+    def _outbound_history(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not self._hosted:
+            return history
+        rules: list[str] = []
+        for turn in history:
+            if turn.get("role") != "system":
+                break
+            if not isinstance(turn.get("content"), str):
+                return history
+            rules.append(turn["content"])
+        if not rules:
+            return history
+        remaining = history[len(rules) :]
+        prefix = "\n\n".join(rules)
+        if not remaining or remaining[0].get("role") != "user":
+            return [{"role": "user", "content": prefix}, *remaining]
+        first = remaining[0]
+        content = first["content"]
+        merged = [{"type": "text", "text": prefix}, *content] if isinstance(content, list) else prefix + "\n\n" + content
+        return [{**first, "content": merged}, *remaining[1:]]
+
+    async def _jina_events(self, response: Any) -> AsyncIterator[Any]:
+        # The VLM can send native newline-delimited chunks. Consume the
+        # already authorized response once, without reissuing the request.
+        raw = getattr(response, "response", None)
+        if raw is not None and raw.headers.get("content-type", "").split(";", 1)[0] in {"application/x-ndjson", "application/ndjson", "application/json"}:
+            from openai.types.chat import ChatCompletionChunk
+
+            async for line in raw.aiter_lines():
+                if line.strip():
+                    yield ChatCompletionChunk.model_validate_json(line)
+        else:
+            async for chunk in super()._stream_chunks(response):
+                yield chunk
+
+    async def _stream_chunks(self, response: Any) -> AsyncIterator[Any]:
+        thinking = closed = False
+        pending = ""
+        end = "</think>"
+        async for chunk in self._jina_events(response):
+            if chunk.choices:
+                delta = chunk.choices[0].delta
+                if not closed and getattr(delta, "type", None) == "think":
+                    thinking = True
+                if thinking:
+                    text = pending + (delta.content or "")
+                    thought, marker, answer = text.partition(end)
+                    pending = ""
+                    if marker:
+                        thinking, closed = False, True
+                    else:
+                        for size in range(len(end) - 1, 0, -1):
+                            if text.endswith(end[:size]):
+                                thought, pending = text[:-size], text[-size:]
+                                break
+                    delta.reasoning_content = thought
+                    delta.content = answer
+            yield chunk
+        if thinking:
+            raise ValueError("Incomplete Jina thinking section")
 
 
 class VolcEngineChat(Base):
@@ -1270,6 +1360,7 @@ class VolcEngineChat(Base):
 
 
 class MistralChat(Base):
+    _request_stream_usage = True
     _FACTORY_NAME = "Mistral"
 
     def __init__(self, key: str, model_name: str, base_url: str | None = None, **kwargs: Any) -> None:
@@ -1285,7 +1376,25 @@ class MistralChat(Base):
         self.client.close()
         self.client = MistralClient(api_key=key, endpoint=strip_trailing_segment(endpoint, "v1"))
 
-    def _clean_conf(self, gen_conf):
+    def _normalize_part(self, part: Any) -> None:
+        if not isinstance(getattr(part, "content", None), list):
+            return
+        text: list[str] = []
+        reasoning: list[str] = []
+        for item in part.content:
+            if not isinstance(item, dict):
+                raise ValueError("Invalid Mistral content")
+            if item.get("type") == "text":
+                text.append(item.get("text", ""))
+            elif item.get("type") == "thinking":
+                for nested in item.get("thinking", []):
+                    if nested.get("type") == "text":
+                        reasoning.append(nested.get("text", ""))
+        part.content = "".join(text)
+        if reasoning:
+            part.reasoning_content = "".join(reasoning)
+
+    def _clean_conf(self, gen_conf: dict[str, Any]) -> dict[str, Any]:
         for k in list(gen_conf.keys()):
             if k not in ["temperature", "top_p", "max_tokens"]:
                 del gen_conf[k]
@@ -1334,6 +1443,8 @@ class MistralChat(Base):
 
 
 class LmStudioChat(Base):
+    _thinking_field = "thinking"
+    _request_stream_usage = True
     _FACTORY_NAME = "LM-Studio"
 
     def __init__(self, key: str | None, model_name: str, base_url: str | None, **kwargs: Any) -> None:
@@ -1343,6 +1454,7 @@ class LmStudioChat(Base):
 
 
 class OpenAI_APIChat(Base):
+    _request_stream_usage = True
     _FACTORY_NAME = "OpenAI-API-Compatible"
 
     def __init__(self, key, model_name, base_url, **kwargs):
@@ -1355,6 +1467,7 @@ class OpenAI_APIChat(Base):
 
 
 class VLLMChat(OpenAI_APIChat):
+    _request_stream_usage = False
     _FACTORY_NAME = "VLLM"
 
 
@@ -1738,6 +1851,8 @@ class TokenPonyChat(Base):
 
 
 class N1nChat(Base):
+    _thinking_field = "thinking"
+    _request_stream_usage = True
     _FACTORY_NAME = "n1n"
 
     def __init__(self, key, model_name, base_url="https://api.n1n.ai/v1", **kwargs):
@@ -1777,6 +1892,8 @@ class AstraflowCNChat(Base):
 
 
 class GreenPTChat(Base):
+    _thinking_field = "thinking"
+    _request_stream_usage = True
     _FACTORY_NAME = "GreenPT"
     _require_finish_reason = True
 
@@ -2056,7 +2173,7 @@ class LiteLLMBase(_AsyncToolChat):
     def _reasoning_text(self, message: Any) -> str:
         reasoning = getattr(message, "reasoning", None)
         content = getattr(message, "reasoning_content", None)
-        if self.provider == SupportedLiteLLMProvider.StepFun:
+        if self.provider in {SupportedLiteLLMProvider.StepFun, SupportedLiteLLMProvider.OpenRouter}:
             return reasoning or content or ""
         return content or reasoning or ""
 
@@ -2066,7 +2183,6 @@ class LiteLLMBase(_AsyncToolChat):
             history.insert(0, {"role": "system", "content": system})
         logging.info("Model request messages=%d", len(history))
         gen_conf = self._clean_request(gen_conf, kwargs)
-        reasoning_start = False
         total_tokens = ChatTokens(0)
 
         request_options = {key: kwargs[key] for key in ("extra_headers", "extra_query", "chat_template_kwargs") if key in kwargs}
@@ -2091,13 +2207,8 @@ class LiteLLMBase(_AsyncToolChat):
 
                         _reasoning = self._reasoning_text(delta)
                         if kwargs.get("with_reasoning", True) and _reasoning:
-                            ans = ""
-                            if not reasoning_start:
-                                reasoning_start = True
-                                ans = "<think>"
-                            ans += _reasoning + "</think>"
+                            ans = f"<think>{_reasoning}</think>"
                         else:
-                            reasoning_start = False
                             ans = delta.content
 
                         usage.count_content(resp, delta.content)
@@ -2112,7 +2223,6 @@ class LiteLLMBase(_AsyncToolChat):
                         emitted |= bool(ans)
                         yield ans
                         if kwargs.get("with_reasoning", True) and _reasoning and delta.content:
-                            reasoning_start = False
                             yield delta.content
                 yield total_tokens.plus(usage.total())
                 return
