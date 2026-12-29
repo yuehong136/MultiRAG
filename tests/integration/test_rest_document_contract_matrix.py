@@ -69,13 +69,15 @@ def test_document_list_parameter_matrix_and_concurrent_readback(rest_documents: 
             assert response.status_code == 200 and response.json()["code"] == 0
             values = [row[key] for row in response.json()["data"]["docs"]]
             assert values == sorted(values, reverse=desc)
-    for params in [{"page": -1}, {"page": "a"}, {"page_size": -1}, {"page_size": "a"}]:
-        response = call(env, "GET", path, credential=token, params=params)
-        assert response.status_code == 200 and response.json()["code"] == 0
-        assert {row["id"] for row in response.json()["data"]["docs"]} == {doc["id"] for doc in docs}
-    for params in [{"page_size": 0}, {"page_size": 101}, {"desc": "unknown"}, {"page": [1, 2]}, {"page_size": [2, 4]}]:
-        response = call(env, "GET", path, credential=token, params=params)
-        assert response.status_code == 422 and response.json()["detail"], (params, response.text)
+    for field, invalid in (
+        ("page", [-1, 0, "a", "", "1.5", [1, 2], 2**63 - 1]),
+        ("page_size", [-1, 0, "a", "", "1.5", [2, 4], 101]),
+        ("desc", ["unknown"]),
+    ):
+        for value in invalid:
+            response = call(env, "GET", path, credential=token, params={field: value})
+            assert response.status_code == 422, (field, value, response.text)
+            assert response.json()["detail"][0]["loc"] == ["query", field]
     invalid_order = call(env, "GET", path, credential=token, params={"orderby": "size"})
     assert invalid_order.status_code == 200 and invalid_order.json() == {"code": 101, "message": "invalid orderby field: size"}
     for params, message in [
