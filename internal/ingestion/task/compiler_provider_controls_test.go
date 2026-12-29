@@ -96,6 +96,34 @@ func TestCompilerRegisteredModelOptions(t *testing.T) {
 	if body := next(); body["max_tokens"] != float64(1048576) || body["thinking"].(map[string]any)["type"] != "enabled" {
 		t.Fatalf("ordinary defaults changed: %v", body)
 	}
+	const qwenID = "11111111111111111111111111111111"
+	for _, row := range []any{
+		&entity.TenantModelProvider{ID: "q", TenantID: "tenant", ProviderName: "OpenAI-API-Compatible"},
+		&entity.TenantModelInstance{ID: "v", ProviderID: "q", InstanceName: "lab", APIKey: "fixture", Extra: extra, Status: "active"},
+		&entity.TenantModel{ID: qwenID, InstanceID: "v", ProviderID: "q", ModelName: "Qwen3-Max-Preview", ModelType: int(entity.ModelTypeChat), Status: "active"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, variant := range []struct {
+		name string
+		want bool
+	}{
+		{"Qwen3-Max-Preview", true}, {"QWEN3.8-2.4T-A95B", true}, {"qwen3-8b", false},
+	} {
+		if err := db.Model(&entity.TenantModel{}).Where("id = ?", qwenID).Update("model_name", variant.name).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := chat.Chat(ctx, kc.ChatRequest{LLMID: qwenID, UserPrompt: "source", Temperature: &temp}); err != nil {
+			t.Fatal(err)
+		}
+		body := next()
+		nested, _ := body["chat_template_kwargs"].(map[string]any)
+		if nested["enable_thinking"] != variant.want || body["enable_thinking"] != nil || body["temperature"] != temp || body["max_tokens"] == float64(32768) {
+			t.Fatalf("compiler variant %q: %v", variant.name, body)
+		}
+	}
 	chat.tenant = "foreign"
 	for _, selector := range []string{modelID, "deepseek-v4-flash@east@DeepSeek"} {
 		if _, err := chat.Chat(ctx, kc.ChatRequest{LLMID: selector, UserPrompt: "source"}); err == nil || len(requests) > 0 {

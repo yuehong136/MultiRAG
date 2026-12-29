@@ -2,6 +2,12 @@ package models
 
 import "strings"
 
+// RequiresQwen3Thinking identifies variants that reject non-reasoning requests.
+func RequiresQwen3Thinking(name string) bool {
+	name = strings.ToLower(name)
+	return strings.Contains(name, "qwen3") && (strings.Contains(name, "-preview") || strings.Contains(name, "2.4t-a95b"))
+}
+
 // NormalizeModelFamily normalizes model classes and names for shared response parsing.
 func NormalizeModelFamily(modelClass *string) string {
 	if modelClass == nil {

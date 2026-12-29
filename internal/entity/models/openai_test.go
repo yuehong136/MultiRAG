@@ -350,6 +350,8 @@ func TestOpenAIQwen3ThinkingHTTP(t *testing.T) {
 		cfg         *ChatConfig
 		want        any
 	}{
+		{"preview", "Qwen3.8-Max-Preview", &ChatConfig{Thinking: boolPtr(false)}, true},
+		{"flagship", "Qwen3.8-2.4T-A95B", nil, true},
 		{"default", "Qwen3", nil, false},
 		{"unset", "qwen3.5", &ChatConfig{}, false},
 		{"off", "vendor/QWen3-8b", &ChatConfig{Thinking: boolPtr(false)}, false},

@@ -32,7 +32,7 @@ func NewOpenAIModel(baseURL map[string]string, suffix URLSuffix) *OpenAIModel {
 			}
 		}
 		if strings.Contains(strings.ToLower(name), "qwen3") {
-			body["enable_thinking"] = cfg != nil && cfg.Thinking != nil && *cfg.Thinking
+			body["enable_thinking"] = RequiresQwen3Thinking(name) || (cfg != nil && cfg.Thinking != nil && *cfg.Thinking)
 		}
 		return body, nil
 	})

@@ -152,8 +152,14 @@ func (c compilerChat) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatRes
 	}
 	// Registrations may use an opaque ID or a saved selector. Apply the
 	// output budget only after authorization, leaving the context window intact.
-	named, ok := bound.(interface{ ModelName() string })
-	if ok && strings.Contains(strings.ToLower(named.ModelName()), "deepseek-v4") {
+	var name string
+	if boundModel, ok := bound.(interface{ ModelName() string }); ok {
+		name = strings.ToLower(boundModel.ModelName())
+	}
+	if strings.Contains(name, "qwen3") {
+		opts = append(opts, models.WithThinking(models.RequiresQwen3Thinking(name)))
+	}
+	if strings.Contains(name, "deepseek-v4") {
 		opts = append(opts, model.WithMaxTokens(32768), models.WithThinking(false))
 	} else if req.MaxTokens != nil {
 		opts = append(opts, model.WithMaxTokens(*req.MaxTokens))

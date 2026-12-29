@@ -88,7 +88,9 @@ func aliyunChatBody(modelName string, messages []Message, config *ChatConfig, st
 // DashScope enables Qwen3 reasoning by default. Apply our default only at
 // the DashScope endpoint, since other drivers also build on aliyunChatBody.
 func applyQwen3ThinkingDefault(modelName string, body map[string]any) {
-	if _, set := body["enable_thinking"]; !set && strings.Contains(strings.ToLower(modelName), "qwen3") {
+	if RequiresQwen3Thinking(modelName) {
+		body["enable_thinking"] = true
+	} else if _, set := body["enable_thinking"]; !set && strings.Contains(strings.ToLower(modelName), "qwen3") {
 		body["enable_thinking"] = false
 	}
 }

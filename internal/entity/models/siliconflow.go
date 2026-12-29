@@ -56,7 +56,9 @@ func siliconFlowChatBody(name string, messages []Message, config *ChatConfig, st
 	if stream {
 		body["stream_options"] = map[string]bool{"include_usage": true}
 	}
-	if config != nil && config.Thinking != nil {
+	if RequiresQwen3Thinking(name) {
+		body["enable_thinking"] = true
+	} else if config != nil && config.Thinking != nil {
 		body["enable_thinking"] = *config.Thinking
 	} else if strings.Contains(strings.ToLower(name), "qwen3") {
 		body["enable_thinking"] = false
