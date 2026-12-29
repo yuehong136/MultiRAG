@@ -40,6 +40,8 @@ def _exercise(page: Page, view: WebAcceptance, env: dict[str, Any], theme: Liter
 
     page.on("request", observe)
     view._navigate(page, f"/knowledge/{view.api.dataset}/documents")
+    if wide:
+        expect(page.locator('[data-slot="document-status-summary"]')).to_contain_text("Queued")
     prefix = "Select " if wide else "选择 "
     busy = [page.get_by_role("checkbox", name=prefix + name, exact=True) for name in ("processing.txt", "queued.txt")]
     for check in busy:
