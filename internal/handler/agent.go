@@ -466,7 +466,7 @@ func (h *AgentHandler) UpdateAgent(c *gin.Context) {
 		return
 	}
 	var req service.SaveAgentRequest
-	if err := bindAgentRequest(c, &req, nil, "title", "avatar", "canvas_category", "description", "permission", "canvas_type", "dsl"); err != nil {
+	if err := bindAgentRequest(c, &req, map[string]bool{"release": true}, "title", "avatar", "canvas_category", "description", "permission", "canvas_type", "dsl", "release"); err != nil {
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid agent request.")
 		return
 	}

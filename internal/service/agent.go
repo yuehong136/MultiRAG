@@ -176,6 +176,7 @@ type AgentItem struct {
 	CanvasCategory string  `json:"canvas_category"`
 	CreateTime     *int64  `json:"create_time,omitempty"`
 	UpdateTime     *int64  `json:"update_time,omitempty"`
+	ReleaseTime    *int64  `json:"release_time,omitempty"`
 }
 
 // ListAgentsResponse is the response body for GET /api/v1/agents.
@@ -318,9 +319,22 @@ func (s *AgentService) ListAgents(
 		return nil, common.CodeServerError, fmt.Errorf("Unable to list agents.")
 	}
 
+	canvasIDs := make([]string, 0, len(canvases))
+	for _, c := range canvases {
+		if c.Type == "agent" {
+			canvasIDs = append(canvasIDs, c.ID)
+		}
+	}
+	releaseTimes, err := s.versionDAO.GetLatestReleaseTimes(ctx, dao.DB, canvasIDs)
+	if err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("Unable to read agent release times.")
+	}
 	items := make([]*AgentItem, len(canvases))
 	for i, c := range canvases {
 		items[i] = toAgentItem(c)
+		if stamp, ok := releaseTimes[c.ID]; c.Type == "agent" && ok {
+			items[i].ReleaseTime = &stamp
+		}
 	}
 	return &ListAgentsResponse{Canvas: items, Total: total}, common.CodeSuccess, nil
 }
@@ -756,9 +770,15 @@ func (s *AgentService) ListAgentTags(ctx context.Context, userID, category strin
 	return tags, common.CodeSuccess, nil
 }
 
-// UpdateAgent changes only the supplied draft fields. Publishing remains a separate operation.
+// GetLastPublishTime reads publication metadata for an authorized canvas.
+func (s *AgentService) GetLastPublishTime(ctx context.Context, canvas *dao.AgentCanvas) (*int64, error) {
+	return s.versionDAO.GetLatestReleased(ctx, dao.DB, canvas.ID)
+}
+
+// UpdateAgent saves a version for a DSL edit or an explicit release flag.
+// Metadata-only changes preserve both the current publication and history.
 func (s *AgentService) UpdateAgent(ctx context.Context, actorID, canvasID string, req *SaveAgentRequest) (common.ErrorCode, error) {
-	dsl, err := validateAgentSave(req, false)
+	draft, err := validateAgentSave(req, false)
 	if err != nil {
 		return common.CodeArgumentError, err
 	}
@@ -797,9 +817,20 @@ func (s *AgentService) UpdateAgent(ctx context.Context, actorID, canvasID string
 		if req.Permission != nil {
 			updates["permission"] = *req.Permission
 		}
-		if dsl != nil {
-			updates["dsl"] = dsl
-			updates["release"] = false
+		snapshot := draft
+		if draft != nil {
+			updates["dsl"] = draft
+		} else if req.Release != nil {
+			// Read the stored draft under the same owner lock as the update.
+			stored, err := decodeAgentDSL(row.DSL)
+			if err != nil {
+				return err
+			}
+			snapshot = dsl.NormalizeForCanvas(stored)
+		}
+		release := req.Release != nil && bool(*req.Release)
+		if snapshot != nil {
+			updates["release"] = release
 		}
 		if len(updates) == 0 {
 			return nil
@@ -814,19 +845,21 @@ func (s *AgentService) UpdateAgent(ctx context.Context, actorID, canvasID string
 		if rows != 1 {
 			return gorm.ErrRecordNotFound
 		}
-		if dsl == nil {
+		if snapshot == nil {
 			return nil
 		}
 		title := row.Title
 		if req.Title != nil {
 			title = req.Title
 		}
-		_, err = s.saveOrReplaceVersion(ctx, tx, actorID, canvasID, dsl, title, nil, false)
+		_, err = s.saveOrReplaceVersion(ctx, tx, actorID, title, dao.SaveOrReplaceLatestVersionOptions{
+			UserCanvasID: row.ID, DSL: snapshot, Release: release, ReusePublished: true,
+		})
 		return err
 	})
 }
 
-func (s *AgentService) saveOrReplaceVersion(ctx context.Context, tx *gorm.DB, actorID, canvasID string, draft entity.JSONMap, title, description *string, release bool) (*entity.UserCanvasVersion, error) {
+func (s *AgentService) saveOrReplaceVersion(ctx context.Context, tx *gorm.DB, actorID string, title *string, opts dao.SaveOrReplaceLatestVersionOptions) (*entity.UserCanvasVersion, error) {
 	nickname, err := s.userDAO.GetNicknameByID(ctx, tx, actorID)
 	if err != nil {
 		return nil, err
@@ -839,20 +872,20 @@ func (s *AgentService) saveOrReplaceVersion(ctx context.Context, tx *gorm.DB, ac
 		name = *title
 	}
 	versionTitle := buildVersionTitle(nickname, name, time.Now())
-	canonical, err := json.Marshal(draft)
+	canonical, err := json.Marshal(opts.DSL)
 	if err != nil {
 		return nil, err
 	}
-	return s.versionDAO.SaveOrReplaceLatestTx(ctx, tx, dao.SaveOrReplaceLatestVersionOptions{
-		NewID: utility.GenerateUUID(), UserCanvasID: canvasID, Title: &versionTitle, Description: description,
-		DSL: draft, Release: release, KeepUnpublished: 20,
-		SameDSL: func(stored entity.JSONMap) (bool, error) {
-			// Synthesized graph positions use float64, persisted positions use
-			// json.Number. Compare their JSON without rounding numeric model IDs.
-			encoded, err := json.Marshal(dsl.NormalizeForCanvas(stored))
-			return bytes.Equal(canonical, encoded), err
-		},
-	})
+	opts.NewID = utility.GenerateUUID()
+	opts.Title = &versionTitle
+	opts.KeepUnpublished = 20
+	opts.SameDSL = func(stored entity.JSONMap) (bool, error) {
+		// Synthesized graph positions use float64, persisted positions use
+		// json.Number. Compare their JSON without rounding numeric model IDs.
+		encoded, err := json.Marshal(dsl.NormalizeForCanvas(stored))
+		return bytes.Equal(canonical, encoded), err
+	}
+	return s.versionDAO.SaveOrReplaceLatestTx(ctx, tx, opts)
 }
 
 func buildVersionTitle(userNickname, agentTitle string, ts time.Time) string {
