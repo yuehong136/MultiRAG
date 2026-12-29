@@ -394,3 +394,71 @@ func TestQQBotRejectsRedirectsGatewayDriftAndMissingReceipts(t *testing.T) {
 		})
 	}
 }
+
+func TestQQBotGatewayDropsStaleSessionsAndReidentifies(t *testing.T) {
+	peers := make(chan *websocket.Conn, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		socket, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade: %v", err)
+			return
+		}
+		peers <- socket
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	client := newQQBotChannel(qqBotAccount{AccountID: "account"})
+	client.inbox.start(ctx)
+	defer client.inbox.stop()
+	seen := make(chan string, 2)
+	client.SetMessageHandler(func(ctx context.Context, m core.IncomingMessage) error { seen <- m.MessageID; return nil })
+	connect := func(op int) (*websocket.Conn, <-chan error) {
+		ended := make(chan error, 1)
+		go func() { ended <- client.runGatewaySession(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), "token") }()
+		select {
+		case ws := <-peers:
+			t.Cleanup(func() { ws.Close() })
+			ws.SetReadDeadline(time.Now().Add(6 * time.Second))
+			if ws.WriteJSON(map[string]any{"op": 10, "d": map[string]any{"heartbeat_interval": 1000}}) != nil {
+				t.Fatal("hello")
+			}
+			var auth struct{ Op int }
+			if ws.ReadJSON(&auth) != nil || auth.Op != op {
+				t.Fatalf("wanted operation %d, got %d", op, auth.Op)
+			}
+			return ws, ended
+		case <-ctx.Done():
+			t.Fatal("timeout")
+		}
+		return nil, nil
+	}
+	first, closed := connect(2)
+	first.WriteJSON(map[string]any{"op": 0, "s": 1, "t": "READY", "d": map[string]any{"session_id": "initial"}})
+	for seq := 2; seq <= 3; seq++ {
+		first.WriteJSON(map[string]any{"op": 0, "s": seq, "t": "C2C_MESSAGE_CREATE", "d": map[string]any{"id": "m", "content": "hi", "author": map[string]any{"user_openid": "peer"}}})
+	}
+	for index := 0; index < 2; index++ {
+		var pulse struct{ Op, D int }
+		if first.ReadJSON(&pulse) != nil || pulse.Op != 1 || pulse.D != 3 {
+			t.Fatalf("heartbeat %+v", pulse)
+		}
+		if index == 0 {
+			first.WriteJSON(map[string]any{"op": 11})
+		}
+	}
+	if err := <-closed; err == nil || ctx.Err() != nil || len(seen) != 1 {
+		t.Fatal("stale heartbeat or duplicate delivery", err, len(seen))
+	}
+	second, closed := connect(6)
+	second.WriteJSON(map[string]any{"op": 9, "d": false})
+	if err := <-closed; err == nil || ctx.Err() != nil || client.currentSequence() != nil {
+		t.Fatal("invalid session retained", err)
+	}
+	third, closed := connect(2)
+	third.WriteJSON(map[string]any{"op": 7})
+	if err := <-closed; err == nil || ctx.Err() != nil {
+		t.Fatal("failed to reconnect", err)
+	}
+}
