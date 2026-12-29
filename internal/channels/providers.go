@@ -45,6 +45,8 @@ func buildChannel(b binding) (provider, error) {
 		}
 	}
 	switch b.Provider {
+	case "qqbot":
+		return newQQBotChannelFromConfig(b.ChannelID, b.Credential)
 	case "wecom":
 		return newWeComChannelFromConfig(b.ChannelID, b.Credential)
 	case "telegram":
