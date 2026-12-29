@@ -44,7 +44,7 @@ func NewSystemService() *SystemService {
 
 // ConfigResponse system configuration response
 type ConfigResponse struct {
-	RegisterEnabled      int  `json:"registerEnabled"`
+	RegisterEnabled      bool `json:"registerEnabled"`
 	DisablePasswordLogin bool `json:"disablePasswordLogin"`
 }
 
@@ -52,7 +52,7 @@ type ConfigResponse struct {
 func (s *SystemService) GetConfig() (*ConfigResponse, error) {
 	cfg := server.GetConfig()
 	return &ConfigResponse{
-		RegisterEnabled:      cfg.RegisterEnabled(),
+		RegisterEnabled:      cfg.EnableRegister(),
 		DisablePasswordLogin: cfg.Authentication().DisablePasswordLogin,
 	}, nil
 }
@@ -187,15 +187,6 @@ func documentEngineHealth(ctx context.Context, store engine.DocEngine) error {
 	return store.Ping(ctx)
 }
 
-// GetPublicConfigs returns an explicit allowlist; credentials and arbitrary URLs never serialize.
-func (s *SystemService) GetPublicConfigs() (map[string]any, error) {
-	cfg := server.GetConfig()
-	if cfg == nil {
-		return nil, errors.New("configuration unavailable")
-	}
-	return map[string]any{"RegisterEnabled": cfg.RegisterEnabled(), "Language": cfg.Language(), "Log": map[string]any{"Level": common.GetLogLevel()}, "Database": map[string]any{"Driver": cfg.Database().Driver}, "DocEngine": map[string]any{"Type": cfg.DocEngine().Type}, "StorageEngine": map[string]any{"Type": cfg.StorageEngine().Type}}, nil
-}
-
 // ListAllVariables list all variables
 // Returns all system settings from database
 func (s *SystemService) ListAllVariables(ctx context.Context) ([]map[string]interface{}, error) {
@@ -259,18 +250,6 @@ func (s *SystemService) SetVariable(ctx context.Context, varName, varValue strin
 		return err
 	}
 	return s.systemSettingsDAO.Create(ctx, dao.DB, newSetting)
-}
-
-// Config methods
-
-// ListAllConfigs list all configs
-// Returns all service configurations from the config file
-func (s *SystemService) ListAllConfigs() ([]map[string]interface{}, error) {
-	config, err := s.GetPublicConfigs()
-	if err != nil {
-		return nil, err
-	}
-	return []map[string]any{config}, nil
 }
 
 // Environment methods

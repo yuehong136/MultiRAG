@@ -101,7 +101,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 	if req == nil || strings.TrimSpace(req.Nickname) == "" {
 		return nil, common.CodeArgumentError, fmt.Errorf("nickname is required")
 	}
-	if cfg.RegisterEnabled() == 0 {
+	if !cfg.EnableRegister() {
 		return nil, common.CodeOperatingError, fmt.Errorf("user registration is disabled")
 	}
 
@@ -134,10 +134,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 	status := "1"
 	loginChannel := "password"
 	isSuperuser := false
-	language, colorSchema, timezone := "English", "Bright", "UTC+8\tAsia/Shanghai"
-	if strings.Contains(common.GetEnv(common.EnvLang), "zh_CN") {
-		language = "Chinese"
-	}
+	language, colorSchema, timezone := cfg.Language(), "Bright", "UTC+8\tAsia/Shanghai"
 	now := time.Now().Truncate(time.Second)
 
 	user := &entity.User{

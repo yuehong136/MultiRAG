@@ -667,8 +667,31 @@ func TestBatchGoAPI(t *testing.T) {
 		if data["database"].(map[string]any)["status"] != "green" || data["doc_engine"].(map[string]any)["status"] != "red" || data["storage"].(map[string]any)["status"] != "red" || data["task_executor_heartbeat_error"] == nil {
 			t.Fatal("fake health/worker state", data)
 		}
-		_, _, raw := request("GET", "/api/v1/system/configs", "g-owner", "")
-		for _, secret := range []string{cfg.Database().Password, cfg.Server().SecretKey, "APIKey", "Password", "SecretKey"} {
+		for _, identity := range []string{"g-owner", "g-admin"} {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, api.URL+"/api/v1/system/configs", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+tokens[identity])
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusNotFound || strings.Contains(string(body), "Database") {
+				t.Fatalf("removed config inventory returned HTTP %d", resp.StatusCode)
+			}
+		}
+		settingsStatus, payload, raw := request("GET", "/api/v1/system/config", "", "")
+		if settingsStatus != http.StatusOK {
+			t.Fatalf("public settings returned HTTP %d", settingsStatus)
+		}
+		settings, ok := payload["data"].(map[string]any)
+		if !ok || len(settings) != 2 || settings["registerEnabled"] != cfg.EnableRegister() || settings["disablePasswordLogin"] != cfg.Authentication().DisablePasswordLogin {
+			t.Fatal("public settings must contain only the two boolean switches")
+		}
+		for _, secret := range []string{cfg.Database().Password, cfg.Server().SecretKey, "APIKey", "\"Password\"", "SecretKey"} {
 			if secret != "" && strings.Contains(raw, secret) {
 				t.Fatal("config exposes secret")
 			}
@@ -687,17 +710,31 @@ func TestBatchGoAPI(t *testing.T) {
 			t.Fatal("fresh CLI required")
 		}
 		parsed, _ := url.Parse(api.URL)
-		for _, syntax := range []string{"list configs;", "set log level error;"} {
+		cliConfig := filepath.Join(t.TempDir(), "cli.json")
+		if err := os.WriteFile(cliConfig, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, syntax := range []string{"list configs;", "set log level info;"} {
 			actor := "g-owner"
-			if syntax == "set log level error;" {
+			if syntax == "set log level info;" {
 				actor = "g-admin"
 			}
-			cmd := exec.CommandContext(t.Context(), binary, "-f", filepath.Join(filepath.Dir(config), "cli.json"), "-h", parsed.Host, "-t", tokens[actor], "-o", "json", syntax)
+			cmd := exec.CommandContext(t.Context(), binary, "-f", cliConfig, "-h", parsed.Host, "-t", tokens[actor], "-o", "json", syntax)
 			output, err := cmd.CombinedOutput()
-			if err != nil || (cfg.Database().Password != "" && bytes.Contains(output, []byte(cfg.Database().Password))) {
-				t.Fatalf("CLI %s failed: %v %s", syntax, err, output)
+			if cfg.Database().Password != "" && bytes.Contains(output, []byte(cfg.Database().Password)) {
+				t.Fatal("CLI exposed a database credential")
+			}
+			if syntax == "list configs;" {
+				if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || bytes.Contains(output, []byte("Database")) {
+					t.Fatal("retired CLI operation must fail locally")
+				}
+			} else if err != nil {
+				t.Fatalf("CLI %s failed: %v", syntax, err)
 			}
 			t.Log("fresh CLI exit", cmd.ProcessState.ExitCode(), syntax)
+		}
+		if common.GetLogLevel() != "info" {
+			t.Fatal("CLI did not apply the requested log level")
 		}
 	})
 	t.Run("StatsTenantSourceAndDates", func(t *testing.T) {

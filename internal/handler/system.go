@@ -74,28 +74,6 @@ func (h *SystemHandler) GetConfig(c *gin.Context) {
 	common.SuccessWithData(c, config, "success")
 }
 
-// GetConfigs get all system configurations
-// @Summary Get All System Configurations
-// @Description Get all system configurations from globalConfig
-// @Tags system
-// @Accept json
-// @Produce json
-// @Success 200 {object} config.Config
-// @Router /v1/system/configs [get]
-func (h *SystemHandler) GetConfigs(c *gin.Context) {
-	_, code, message := GetUser(c)
-	if code != common.CodeSuccess {
-		common.ResponseWithCodeData(c, code, nil, message)
-		return
-	}
-	config, err := h.systemService.GetPublicConfigs()
-	if err != nil {
-		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Configuration unavailable.")
-		return
-	}
-	common.SuccessWithData(c, config, "success")
-}
-
 // Language identifies the runtime that supplies the parser catalog.
 func (h *SystemHandler) Language(c *gin.Context) {
 	common.SuccessWithData(c, map[string]string{"language": "go"}, "success")

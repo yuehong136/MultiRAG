@@ -3,7 +3,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +26,7 @@ func Load(path string) (*Snapshot, error) {
 	v.SetDefault("clickhouse.password", "")
 	v.SetDefault("clickhouse.secure", false)
 	v.SetDefault("ingestor.mq_type", "")
+	v.SetDefault("ingestor.compiler_pool_size", 0)
 	v.SetDefault("otel.enabled", false)
 	v.SetDefault("otel.host", "localhost")
 	v.SetDefault("otel.port", 4318)
@@ -35,7 +35,8 @@ func Load(path string) (*Snapshot, error) {
 	v.SetDefault("otel.stdout", false)
 	v.SetDefault("file_syncer.max_concurrent_syncs", 4)
 	v.SetDefault("file_syncer.sync_interval", 3)
-	v.SetDefault("general.heartbeat_interval", 3)
+	v.SetDefault("general.heartbeat_interval", "3s")
+	v.SetDefault("general.language", "en")
 	if path != "" {
 		v.SetConfigFile(path)
 	} else {
@@ -59,11 +60,16 @@ func Load(path string) (*Snapshot, error) {
 	if err := v.Unmarshal(&values); err != nil {
 		return nil, fmt.Errorf("invalid configuration field type")
 	}
-	seconds, err := strconv.ParseInt(strings.TrimSpace(v.GetString("general.heartbeat_interval")), 10, 64)
-	if err != nil || seconds <= 0 || seconds > math.MaxInt64/int64(time.Second) {
-		return nil, fmt.Errorf("general.heartbeat_interval must be a positive number of whole seconds within the supported duration")
+	interval, err := time.ParseDuration(strings.TrimSpace(v.GetString("general.heartbeat_interval")))
+	if err != nil || interval <= 0 {
+		return nil, fmt.Errorf("general.heartbeat_interval must be a positive duration with a unit, such as 3s")
 	}
-	values.General.HeartbeatInterval = time.Duration(seconds) * time.Second
+	values.General.HeartbeatInterval = interval
+	pool, err := strconv.Atoi(strings.TrimSpace(v.GetString("ingestor.compiler_pool_size")))
+	if err != nil {
+		return nil, fmt.Errorf("ingestor.compiler_pool_size must be an integer")
+	}
+	values.Ingestor.CompilerPoolSize = pool
 	for _, resolve := range []func(*viper.Viper) error{values.resolveAPI, values.Database.resolve, values.DocEngine.resolve, values.StorageEngine.resolve} {
 		if err := resolve(v); err != nil {
 			return nil, err

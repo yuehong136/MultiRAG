@@ -131,7 +131,7 @@ func TestIngestorUsesOwnQueueAndRedisRemainsCache(t *testing.T) {
 	}
 }
 
-func TestGeneralHeartbeatSeconds(t *testing.T) {
+func TestGeneralHeartbeatDuration(t *testing.T) {
 	preserveConfig(t)
 	t.Setenv("MULTIRAG_GENERAL_HEARTBEAT_INTERVAL", "")
 	path := filepath.Join(t.TempDir(), "heartbeat.yaml")
@@ -140,12 +140,13 @@ func TestGeneralHeartbeatSeconds(t *testing.T) {
 		want  time.Duration
 	}{
 		{"", 3 * time.Second},
-		{"1", time.Second},
-		{"179", 179 * time.Second},
-		{"9223372036", 9223372036 * time.Second},
-		{"9223372037", 0},
+		{"1s", time.Second},
+		{"1500ms", 1500 * time.Millisecond},
+		{"2m59s", 179 * time.Second},
+		{"9223372036s", 9223372036 * time.Second},
+		{"9223372037s", 0},
 		{"18446744073709551616", 0},
-		{"-1", 0}, {"0", 0}, {"1.75", 0}, {"3ns", 0}, {"true", 0},
+		{"-1s", 0}, {"0", 0}, {"0s", 0}, {"3", 0}, {"1.75", 0}, {"true", 0},
 	} {
 		body := "{}"
 		if tc.value != "" {
@@ -163,7 +164,7 @@ func TestGeneralHeartbeatSeconds(t *testing.T) {
 			t.Fatalf("heartbeat interval %q: expected %v, err=%v", tc.value, tc.want, err)
 		}
 	}
-	t.Setenv("MULTIRAG_GENERAL_HEARTBEAT_INTERVAL", "7")
+	t.Setenv("MULTIRAG_GENERAL_HEARTBEAT_INTERVAL", "7s")
 	if err := Init(path); err != nil || GetConfig().General().HeartbeatInterval != 7*time.Second {
 		t.Fatalf("environment override: %v", err)
 	}

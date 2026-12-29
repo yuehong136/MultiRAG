@@ -174,7 +174,7 @@ const (
 	EnvTCADPAPIServerURL                 = "TCADP_APISERVER_URL"
 	EnvTCADPAPIKey                       = "TCADP_API_KEY"
 	EnvMultiRAGSecretKey                 = "MULTIRAG_SECRET_KEY"
-	EnvRegisterEnabled                   = "REGISTER_ENABLED"
+	EnvEnableRegister                    = "ENABLE_REGISTER"
 	EnvDisablePasswordLogin              = "DISABLE_PASSWORD_LOGIN"
 	EnvMinioHost                         = "MINIO_HOST"
 	EnvMinioRegion                       = "MINIO_REGION"

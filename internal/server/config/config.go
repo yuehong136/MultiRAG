@@ -30,7 +30,6 @@ type Settings struct {
 	Admin            AdminConfig            `mapstructure:"admin"`
 	UserDefaultLLM   UserDefaultLLMConfig   `mapstructure:"user_default_llm"`
 	DefaultSuperUser DefaultSuperUser       `mapstructure:"default_super_user"`
-	Language         string                 `mapstructure:"language"`
 }
 
 // Snapshot keeps all process sections and the corresponding service inventory
@@ -64,14 +63,9 @@ func (s *Snapshot) OAuth() map[string]OAuthConfig        { return maps.Clone(s.v
 func (s *Snapshot) Admin() AdminConfig                   { return s.values.Admin }
 func (s *Snapshot) UserDefaultLLM() UserDefaultLLMConfig { return s.values.UserDefaultLLM }
 func (s *Snapshot) DefaultSuperUser() DefaultSuperUser   { return s.values.DefaultSuperUser }
-func (s *Snapshot) Language() string                     { return s.values.Language }
+func (s *Snapshot) Language() string                     { return s.values.General.Language }
 
-func (s *Snapshot) RegisterEnabled() int {
-	if s.values.Authentication.EnableRegister {
-		return 1
-	}
-	return 0
-}
+func (s *Snapshot) EnableRegister() bool { return s.values.Authentication.EnableRegister }
 
 func clonePtr[T any](value *T) *T {
 	if value == nil {

@@ -526,7 +526,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// System routes (RESTful, aligned with Python /api/v1/system)
 			system := v1.Group("/system")
 			{
-				system.GET("/configs", r.systemHandler.GetConfigs)
 				system.GET("/status", r.systemHandler.GetStatus)
 				system.GET("/stats", r.statsHandler.GetStats)
 				for _, path := range []string{"/keys", "/tokens"} {

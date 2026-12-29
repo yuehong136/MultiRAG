@@ -23,6 +23,7 @@ type AuthenticationConfig struct {
 // GeneralConfig holds the resolved intervals used by running services.
 type GeneralConfig struct {
 	HeartbeatInterval time.Duration `mapstructure:"-"`
+	Language          string        `mapstructure:"language"`
 }
 
 // AdminConfig admin server configuration
@@ -93,22 +94,23 @@ func (cfg *Settings) resolveAPI(v *viper.Viper) error {
 			api.SecretKey = value
 		}
 	}
-	for _, name := range []string{common.EnvRegisterEnabled, common.EnvDisablePasswordLogin} {
+	if _, set := os.LookupEnv("REGISTER_ENABLED"); set {
+		return fmt.Errorf("REGISTER_ENABLED has been removed. Set ENABLE_REGISTER instead")
+	}
+	for _, name := range []string{common.EnvEnableRegister, common.EnvDisablePasswordLogin} {
 		if value, ok := os.LookupEnv(name); ok {
 			enabled, err := parseAuthSwitch(value)
 			if err != nil {
 				return fmt.Errorf("invalid authentication switch: %s", name)
 			}
-			if name == common.EnvRegisterEnabled {
+			if name == common.EnvEnableRegister {
 				cfg.Authentication.EnableRegister = enabled
 			} else {
 				cfg.Authentication.DisablePasswordLogin = enabled
 			}
 		}
 	}
-	if cfg.Language == "" {
-		cfg.Language = language()
-	}
+	cfg.General.Language = resolveLanguage(cfg.General.Language)
 	if cfg.DefaultSuperUser.Email == "" {
 		cfg.DefaultSuperUser.Email = "admin@multirag.com"
 	}
@@ -133,20 +135,18 @@ func (cfg *Settings) resolveAPI(v *viper.Viper) error {
 	return nil
 }
 
-func language() string {
-	lang := common.GetEnv(common.EnvLang)
-	if lang == "" {
-		lang = common.GetEnv(common.EnvLanguage)
+// resolveLanguage resolves the locale once for all accounts registered on this snapshot.
+func resolveLanguage(configured string) string {
+	locale := common.GetEnv(common.EnvLang)
+	if locale == "" {
+		locale = common.GetEnv(common.EnvLanguage)
 	}
-
-	lang = strings.ToLower(lang)
-
-	if strings.Contains(lang, "zh_") ||
-		strings.Contains(lang, "zh-") ||
-		strings.HasPrefix(lang, "zh") {
+	if locale == "" {
+		locale = configured
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "zh") {
 		return "Chinese"
 	}
-
 	return "English"
 }
 

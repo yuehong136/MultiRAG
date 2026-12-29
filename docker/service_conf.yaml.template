@@ -1,7 +1,7 @@
 # 配置文件用于定义各种服务的连接和认证信息，以确保应用程序能正确地与这些服务通信。
 general:
-  # Go API、摄取和同步进程的管理端心跳检查间隔（秒）
-  heartbeat_interval: ${MULTIRAG_GENERAL__HEARTBEAT_INTERVAL:-3}
+  # Go API、摄取和同步进程的管理端心跳间隔，须带时间单位
+  heartbeat_interval: ${MULTIRAG_GENERAL__HEARTBEAT_INTERVAL:-3s}
 multirag:
   # multirag服务的监听地址
   host: ${MULTIRAG_HOST:-0.0.0.0}
@@ -181,6 +181,8 @@ file_syncer:
 
 # Go ingestion uses NATS independently of the Python Redis worker.
 ingestor:
+  # 编译池并发数。0 使用 KC_COMPILE_CONCURRENCY，未设置时按可用 CPU 数决定。
+  compiler_pool_size: ${MULTIRAG_INGESTOR__COMPILER_POOL_SIZE:-0}
   mq_type: 'nats'
 
 task_executor:

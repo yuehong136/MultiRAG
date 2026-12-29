@@ -110,9 +110,6 @@ func (c *MultiRAGClient) ExecuteUserCommand(cmd *Command) (ResponseIf, error) {
 		return c.PingServer(cmd)
 	case "api_show_version":
 		return c.APIShowVersionCommand(cmd)
-	// Configuration commands
-	case "api_list_configs":
-		return c.ListConfigs(cmd)
 	case "show_current_user":
 		return c.ShowCurrentUser(cmd)
 	case "api_list_datasets":

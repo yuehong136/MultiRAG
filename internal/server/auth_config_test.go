@@ -32,7 +32,7 @@ func TestAuthConfigurationAndSecretFailure(t *testing.T) {
 	if err := Init(config); err != nil {
 		t.Fatal(err)
 	}
-	if GetConfig().RegisterEnabled() != 0 || GetConfig().Authentication().DisablePasswordLogin {
+	if GetConfig().EnableRegister() || GetConfig().Authentication().DisablePasswordLogin {
 		t.Fatal("auth switch precedence")
 	}
 	globalVariables = nil

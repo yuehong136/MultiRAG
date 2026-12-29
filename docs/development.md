@@ -20,6 +20,8 @@
 
 ## 配置与资源
 
+Go 管理端心跳间隔 `general.heartbeat_interval` 使用带单位的正时长，默认 `3s`。现有部署应在升级前把裸秒数改为带单位的值，比如把 `3` 改成 `3s`。注册开关的环境变量迁移见[混合认证](references/hybrid-authentication.md)。
+
 - 新代码通过 `get_app_config()` 读类型化配置，路由通过 `api/apps/deps.py` 注入资源；资源生命周期由 `common/resources.py` 管理。需要应用资源的新入口先调用 `common.bootstrap.ensure_initialized()`。
 - `common/settings.py` 是兼容 facade。紧跟 RAGFlow 的文件可以保留 `settings.X`，避免无关重构增加上游合并成本；对应关系见 [RAGFLOW_PORTING_MAP](enterprise-identity-mcp/RAGFLOW_PORTING_MAP.md)。
 - 配置优先级：`MULTIRAG_<SECTION>__<FIELD>` 环境变量 > `MULTIRAG_CONFIG_OVERLAY_FILE` 外部文件 > `configs/local.service_conf.yaml` > `configs/service_conf.yaml`。文件覆盖按顶层 section **整体替换**，覆盖时必须写全该 section 所需字段。合并只在 `common/config_utils.py` 的 `read_config` 里做一次，类型化配置、`settings.X` 和 `get_base_config` 都用这份结果，数据库引擎与 Redis 也一样。
