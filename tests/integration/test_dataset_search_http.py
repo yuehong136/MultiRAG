@@ -877,7 +877,7 @@ def test_http_and_sdk_joint_search_keep_only_selected_index_bindings(search_api:
         expected_docs = {env["rows"][key][1]["doc_id"] for key in keys}
         data = {**payload, "dataset_ids": list(selected_ids), "search_mode": {"type": mode}}
         if embedded:
-            response = requests.post(env["base"] + "/api/v1/searchbots/retrieval_test", headers={"Authorization": "Bearer " + beta_token}, json={**data, "kb_id": list(selected_ids)}, timeout=30)
+            response = requests.post(env["base"] + "/api/v1/searchbots/retrieval", headers={"Authorization": "Bearer " + beta_token}, json={**data, "kb_id": list(selected_ids)}, timeout=30)
         elif sdk:
             response = requests.post(env["base"] + "/api/v1/retrieval", headers={"Authorization": "Bearer " + env["sdk_token"]}, json=data, timeout=30)
         else:

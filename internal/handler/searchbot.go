@@ -82,7 +82,7 @@ func (h *SearchbotHandler) Handle(c *gin.Context) {
 	runRecommendation(c, h.service)
 }
 
-// RetrievalTest handles POST /api/v1/searchbots/retrieval_test through the same
+// RetrievalTest handles POST /api/v1/searchbots/retrieval through the same
 // authorized service as datasets/search. Authentication is supplied by Router.
 func (h *SearchbotHandler) RetrievalTest(c *gin.Context) {
 	user, code, message := GetUser(c)

@@ -35,7 +35,7 @@ def post(env: dict[str, Any], route: str, datasets: list[str], model_id: str | i
     body: dict[str, Any] = {"question": "q", "tenant_rerank_id": model_id}
     token = env["token"]
     if route == "embedded":
-        path, body["kb_id"], token = "/searchbots/retrieval_test", datasets, env["beta"]
+        path, body["kb_id"], token = "/searchbots/retrieval", datasets, env["beta"]
     else:
         path = {"sdk": "/retrieval", "collection": "/datasets/search", "single": f"/datasets/{datasets[0]}/search"}[route]
         body["dataset_ids"] = datasets
@@ -44,7 +44,12 @@ def post(env: dict[str, Any], route: str, datasets: list[str], model_id: str | i
     payload = {**body, **(extras or {})}
     record_http_input(env["journal"], "POST", url, payload, headers)
     response = requests.post(url, headers=headers, json=payload, timeout=30)
-    assert response.status_code == (401 if not authenticated else 422 if isinstance(model_id, int) else 200), response.text
+    if route == "embedded" and not authenticated:
+        assert response.status_code == 200
+        assert response.json() == {"code": 102, "message": "Authorization is not valid!"}
+        assert response.headers["Cache-Control"] == "no-store"
+    else:
+        assert response.status_code == (401 if not authenticated else 422 if isinstance(model_id, int) else 200), response.text
     return response
 
 

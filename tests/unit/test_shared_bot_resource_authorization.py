@@ -113,7 +113,7 @@ def test_shared_retrieval_uses_dataset_visibility_before_models(shared_client: T
     for service, method in [(module.KnowledgebaseService, "get_by_ids"), (module.SearchService, "get_detail")]:
         monkeypatch.setattr(service, method, forbidden)
     monkeypatch.setattr(module, "build_named_bundle_async", forbidden)
-    response = shared_client.post("/api/v1/searchbots/retrieval_test", json={"question": "q", "kb_id": ["foreign"]})
+    response = shared_client.post("/api/v1/searchbots/retrieval", json={"question": "q", "kb_id": ["foreign"]})
     assert response.status_code == 200 and response.json()["retcode"] == 103
     assert visible.call_args.args[1:] == ("foreign", "owner")
     forbidden.assert_not_called()

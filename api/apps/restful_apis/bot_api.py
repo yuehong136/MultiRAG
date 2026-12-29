@@ -865,7 +865,7 @@ async def ask_about_embedded(
     return resp
 
 
-@router.post("/searchbots/retrieval_test", summary="搜索机器人检索测试")
+@router.post("/searchbots/retrieval", summary="搜索机器人检索测试")
 async def retrieval_test_embedded(
     body: SearchBotRetrievalTestRequest,
     db: AsyncSession = Depends(get_async_db),

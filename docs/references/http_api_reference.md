@@ -1718,7 +1718,7 @@ POST /retrieval
 ### 检索分数字段
 
 检索返回的 chunk，以及聊天、搜索应用和 Agent 引用中的 `reference.chunks`，都带以下三个分数。
-`POST /datasets/{dataset_id}/search` 与 `POST /searchbots/retrieval_test` 语义相同。
+`POST /datasets/{dataset_id}/search` 与 `POST /searchbots/retrieval` 语义相同。
 
 | 字段 | 含义 |
 |------|------|
