@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 	"github.com/minio/minio-go/v7"
+	serverconfig "multirag/internal/server/config"
 )
 
 type objectProbeTransport func(*http.Request) (*http.Response, error)
@@ -57,11 +58,11 @@ func TestObjectExistsContextPreservesUnavailableAndUsesResolvedScope(t *testing.
 					if err != nil {
 						t.Fatal(err)
 					}
-					probe = (&MinioStorage{client: client, bucket: "physical", prefixPath: "prefix"}).ObjectExistsContext
+					probe = (&MinioStorage{client: client, bucket: "physical", prefixPath: "prefix"}).ObjectExists
 				case "s3":
-					probe = (&S3Storage{client: awsClient, bucket: "physical", prefixPath: "prefix"}).ObjectExistsContext
+					probe = (&S3Storage{client: awsClient, config: serverconfig.S3Config{Bucket: "physical", PrefixPath: "prefix"}}).ObjectExists
 				case "oss":
-					probe = (&OSSStorage{client: awsClient, bucket: "physical", prefixPath: "prefix"}).ObjectExistsContext
+					probe = (&OSSStorage{client: awsClient, bucket: "physical", prefixPath: "prefix"}).ObjectExists
 				}
 				exists, err := probe(t.Context(), "actor-downloads", "object")
 				if exists != (status == http.StatusOK) || (err != nil) != (status == http.StatusForbidden) {
@@ -91,8 +92,8 @@ func TestObjectExistsContextTransportErrorIsNotAbsence(t *testing.T) {
 		Credentials: credentials.NewStaticCredentialsProvider("test", "test", ""), HTTPClient: &http.Client{Transport: transport},
 	})
 	for name, probe := range map[string]func(context.Context, string, string) (bool, error){
-		"s3":  (&S3Storage{client: client}).ObjectExistsContext,
-		"oss": (&OSSStorage{client: client}).ObjectExistsContext,
+		"s3":  (&S3Storage{client: client}).ObjectExists,
+		"oss": (&OSSStorage{client: client}).ObjectExists,
 	} {
 		t.Run(name, func(t *testing.T) {
 			exists, err := probe(t.Context(), "bucket", "object")
@@ -105,9 +106,9 @@ func TestObjectExistsContextTransportErrorIsNotAbsence(t *testing.T) {
 
 func TestObjectExistsContextRequiresInitializedClient(t *testing.T) {
 	for name, probe := range map[string]func(context.Context, string, string) (bool, error){
-		"minio": (&MinioStorage{}).ObjectExistsContext,
-		"s3":    (&S3Storage{}).ObjectExistsContext,
-		"oss":   (&OSSStorage{}).ObjectExistsContext,
+		"minio": (&MinioStorage{}).ObjectExists,
+		"s3":    (&S3Storage{}).ObjectExists,
+		"oss":   (&OSSStorage{}).ObjectExists,
 	} {
 		t.Run(name, func(t *testing.T) {
 			exists, err := probe(t.Context(), "bucket", "object")

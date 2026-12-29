@@ -427,3 +427,66 @@ func TestChatRESTConcurrentNameReservation(t *testing.T) {
 		t.Fatal(count, err)
 	}
 }
+
+func TestChatServiceModelBindings(t *testing.T) {
+	db := setupChatRESTUpdateServiceTestDB(t)
+	const primary = "1234567890abcdef1234567890abcdef"
+	vision, other, rerank := strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 32)
+	if err := db.Create(&entity.TenantModelInstance{ID: "second", ProviderID: "provider", InstanceName: "second", APIKey: "fixture", Status: "active", Extra: "{}"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []entity.TenantModel{
+		{ID: vision, ProviderID: "provider", InstanceID: "instance", ModelName: "camera", ModelType: int(entity.ModelTypeImage2Text), Status: "active", Extra: "{}"},
+		{ID: other, ProviderID: "provider", InstanceID: "second", ModelName: "camera", ModelType: int(entity.ModelTypeImage2Text), Status: "active", Extra: "{}"},
+		{ID: rerank, ProviderID: "provider", InstanceID: "instance", ModelName: "rank", ModelType: int(entity.ModelTypeRerank), Status: "active", Extra: "{}"},
+	} {
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := NewChatService()
+	chat, code, err := svc.Create(t.Context(), "user-1", map[string]any{"name": "models", "llm_id": primary, "rerank_id": rerank, "tenant_llm_id": other, "tenant_rerank_id": other})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("create: %d %v", code, err)
+	}
+	id := chat["id"].(string)
+	check := func(want, rank string) {
+		t.Helper()
+		row, err := svc.chatDAO.GetByID(t.Context(), db, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		matches := func(formal string, column *string, expected string) bool {
+			return formal == expected && (column == nil && expected == "" || column != nil && *column == expected)
+		}
+		if !matches(row.LLMID, row.TenantLLMID, want) || !matches(row.RerankID, row.TenantRerankID, rank) {
+			t.Fatalf("unexpected references %q %q", row.LLMID, row.RerankID)
+		}
+	}
+	check(primary, rerank)
+	if _, err := svc.PatchChat(t.Context(), "user-1", id, map[string]any{"tenant_llm_id": other, "tenant_rerank_id": other, "description": "unchanged models"}); err != nil {
+		t.Fatal(err)
+	}
+	check(primary, rerank)
+	if _, err := svc.UpdateChat(t.Context(), "user-1", id, map[string]any{"llm_id": vision, "llm_setting": map[string]any{"model_type": []any{"vision"}, "temperature": 0}, "tenant_llm_id": primary}); err != nil {
+		t.Fatal(err)
+	}
+	check(vision, rerank)
+	if _, err := svc.PatchChat(t.Context(), "user-1", id, map[string]any{"llm_id": other, "llm_setting": map[string]any{"top_p": 0}, "rerank_id": ""}); err != nil {
+		t.Fatal(err)
+	}
+	check(other, "")
+	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance").Update("status", "inactive").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []map[string]any{{"llm_id": vision}, {"llm_id": false}, {"rerank_id": 0}, {"llm_setting": map[string]any{"model_type": "chat"}}, {"llm_id": primary}} {
+		if _, err := svc.PatchChat(t.Context(), "user-1", id, input); err == nil {
+			t.Fatalf("accepted invalid fields %v", input)
+		}
+		check(other, "")
+	}
+	if _, err := svc.UpdateChat(t.Context(), "user-1", id, map[string]any{"llm_id": nil, "llm_setting": nil, "rerank_id": nil, "tenant_llm_id": primary}); err != nil {
+		t.Fatal(err)
+	}
+	check("", "")
+}

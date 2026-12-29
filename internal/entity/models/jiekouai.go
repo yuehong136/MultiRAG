@@ -17,6 +17,7 @@ func NewJieKouAIModel(urls map[string]string, suffix URLSuffix) *JieKouAIModel {
 	suffix.Embedding = strings.Trim(strings.TrimSpace(suffix.Embedding), "/")
 	suffix.Rerank = strings.Trim(strings.TrimSpace(suffix.Rerank), "/")
 	driver := newOpenAIChatDriver(urls, suffix, "Jiekou.AI", jieKouAIChatBody)
+	driver.parser = OpenAIParserConfig
 	driver.accept = "application/json"
 	driver.strictStream, driver.terminalWithoutDelta = true, true
 	driver.streamIdleTimeout = 60 * time.Second
@@ -28,9 +29,6 @@ func jieKouAIChatBody(name string, messages []Message, config *ChatConfig, strea
 	body, err := openAIChatBody(strings.TrimSpace(name), messages, config, stream)
 	if err != nil {
 		return nil, err
-	}
-	if stream {
-		body["stream_options"] = map[string]bool{"include_usage": true}
 	}
 	if config != nil {
 		if config.Thinking != nil {

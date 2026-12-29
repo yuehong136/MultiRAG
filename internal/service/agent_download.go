@@ -39,17 +39,12 @@ func readAgentUpload(ctx context.Context, userID, fileID string, store storage.S
 	if userID == "" || !runtimeUploadID.MatchString(fileID) {
 		return metadata, nil, ErrAgentFileUnavailable
 	}
-	checker, ok := store.(AgentUploadObjectChecker)
-	if !ok || store == nil {
+	if store == nil {
 		return metadata, nil, fmt.Errorf("runtime upload storage is unavailable")
-	}
-	reader, ok := store.(storage.ContextReader)
-	if !ok {
-		return metadata, nil, fmt.Errorf("runtime upload storage cannot read with cancellation")
 	}
 	bucket := userID + "-downloads"
 	for _, key := range []string{fileID + ".upload.json", fileID} {
-		exists, err := checker.ObjectExistsContext(ctx, bucket, key)
+		exists, err := store.ObjectExists(ctx, bucket, key)
 		if err != nil {
 			return metadata, nil, fmt.Errorf("check runtime upload: %w", err)
 		}
@@ -57,7 +52,7 @@ func readAgentUpload(ctx context.Context, userID, fileID string, store storage.S
 			return metadata, nil, ErrAgentFileUnavailable
 		}
 	}
-	raw, err := reader.GetContext(ctx, bucket, fileID+".upload.json")
+	raw, err := store.Get(ctx, bucket, fileID+".upload.json")
 	if errors.Is(err, storage.ErrNotFound) {
 		return metadata, nil, ErrAgentFileUnavailable
 	}
@@ -81,7 +76,7 @@ func readAgentUpload(ctx context.Context, userID, fileID string, store storage.S
 	if err := ctx.Err(); err != nil {
 		return metadata, nil, err
 	}
-	blob, err := reader.GetContext(ctx, bucket, fileID)
+	blob, err := store.Get(ctx, bucket, fileID)
 	if errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrBucketNotFound) {
 		return metadata, nil, ErrAgentFileUnavailable
 	}
@@ -105,13 +100,12 @@ func (s *AttachmentService) DownloadAttachment(ctx context.Context, userID, id s
 		return nil, ErrAgentFileUnavailable
 	}
 	store := storage.ForRuntimeUploads(storage.GetStorageFactory().GetStorage())
-	reader, ok := store.(storage.ContextReader)
-	if !ok {
+	if store == nil {
 		return nil, fmt.Errorf("attachment storage unavailable")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	blob, err := reader.GetContext(ctx, userID, id)
+	blob, err := store.Get(ctx, userID, id)
 	if errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrBucketNotFound) || (err == nil && blob == nil) {
 		return nil, ErrAgentFileUnavailable
 	}

@@ -19,6 +19,7 @@ func NewGPUStackModel(urls map[string]string, suffix URLSuffix) *GPUStackModel {
 		base[region] = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(endpoint), "/"), "/v1")
 	}
 	d := newOpenAIChatDriver(base, suffix, "gpustack", gpuStackChatBody)
+	d.parser = OpenAIParserConfig
 	d.optionalAPIKey = true
 	d.strictDiscovery, d.streamIdleTimeout = true, 60*time.Second
 	d.strictStream = true

@@ -5,6 +5,7 @@ import os
 import socket
 import threading
 from collections.abc import Iterator
+from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -58,9 +59,21 @@ def usage_provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
                     {"type": "message_stop"},
                 ]
                 data = "".join("event: " + event["type"] + "\ndata: " + json.dumps(event) + "\n\n" for event in events).encode()
+            elif self.path.endswith("/api/show"):
+                data = json.dumps({"model_info": {"llama.context_length": 8192}}).encode()
+            elif self.path.endswith("/api/chat"):
+                base = {"model": payload["model"], "created_at": "2026-01-01T00:00:00Z"}
+                answer = {"message": {"role": "assistant", "content": "answer"}}
+                done = {"done": True, "done_reason": "stop", "prompt_eval_count": 3, "eval_count": 5}
+                if payload.get("stream"):
+                    data = (json.dumps({**base, **answer, "done": False}) + "\n" + json.dumps({**base, "message": {"role": "assistant", "content": ""}, **done}) + "\n").encode()
+                else:
+                    data = json.dumps({**base, **answer, **done}).encode()
             elif payload.get("stream"):
                 base = {"model": payload["model"], "id": "meter", "created": 1, "object": "chat.completion.chunk"}
                 events = [{"choices": [{"index": 0, "delta": {"role": "assistant", "content": "answer"}, "finish_reason": None}]}]
+                if getattr(state, "deltas", None):
+                    events = [{"choices": [{"index": 0, "delta": item, "finish_reason": None}]} for item in state.deltas]
                 if state.thought:
                     events.insert(0, {"choices": [{"index": 0, "delta": state.thought, "finish_reason": None}]})
                 if not state.truncated:
@@ -72,10 +85,13 @@ def usage_provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
                     events = [{k: v for k, v in event.items() if k != "usage"} for event in events if event["choices"]]
                 body = "".join("data: " + json.dumps({**base, **event}) + "\n\n" for event in events)
                 data = (body + ("" if state.truncated else "data: [DONE]\n\n")).encode()
+                if getattr(state, "native", False):
+                    data = "".join(json.dumps({**base, **event}) + "\n" for event in events).encode()
             else:
                 data = json.dumps(state.reply).encode()
             self.send_response(getattr(state, "status", 200))
-            self.send_header("Content-Type", "text/event-stream" if payload.get("stream") else "application/json")
+            native = getattr(state, "native", False) or self.path.endswith("/api/chat")
+            self.send_header("Content-Type", ("application/x-ndjson" if native else "text/event-stream") if payload.get("stream") else "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -192,6 +208,19 @@ def test_embedding_usage_includes_prompt_only_snapshot(usage_provider: Any, fact
         "FuturMix",
         "BaiduYiyan",
         "302.AI",
+        "OpenAI",
+        "OpenAI-API-Compatible",
+        "GreenPT",
+        "GPUStack",
+        "HuggingFace",
+        "ModelScope",
+        "LocalAI",
+        "LM-Studio",
+        "Jina",
+        "MiniMax",
+        "Mistral",
+        "Moonshot",
+        "n1n",
     ],
 )
 async def test_openai_usage_snapshots(usage_provider: Any, factory: str) -> None:
@@ -218,12 +247,13 @@ async def test_openai_usage_snapshots(usage_provider: Any, factory: str) -> None
         assert all(path == "/private/v1/chat/completions" and ok for path, ok, _ in usage_provider.requests)
         (_, _, normal), (_, _, streamed) = usage_provider.requests
         assert normal.get("stream_options") is None
-        if factory not in {"NovitaAI", "OrcaRouter"}:
+        if factory != "OrcaRouter":
             assert streamed["stream_options"] == {"include_usage": True}
     finally:
-        if factory in {"BaiChuan", "Avian", "Astraflow", "Astraflow-CN", "FuturMix"}:
+        if hasattr(model, "async_client"):
             await model.async_client.close()
-            model.client.close()
+            if close := getattr(model.client, "close", None):
+                close()
 
 
 @pytest.mark.parametrize("factory", ["BaiChuan", "NovitaAI", "PPIO", "Cohere", "CometAPI"])
@@ -438,3 +468,98 @@ def test_azure_chat_rejects_invalid_settings_before_sending(usage_provider: Any,
     with pytest.raises(ValueError, match="Azure") as failure:
         ChatModel["Azure-OpenAI"](credential, "bound-chat", usage_provider.url, provider="Azure-OpenAI", max_retries=0)
     assert "private" not in str(failure.value) and not usage_provider.requests
+
+
+@pytest.mark.parametrize("native", [False, True])
+async def test_jina_vlm_reasoning_and_multimodal_history(usage_provider: Any, native: bool) -> None:
+    usage_provider.native = native
+    usage_provider.deltas = [{"type": "think", "content": "第一步</th"}, {"type": "think", "content": "ink>答"}, {"type": "think", "content": "案"}]
+    history = [{"role": "user", "content": [{"type": "text", "text": "read"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]}]
+    before = deepcopy(history)
+    model = ChatModel["Jina"]("local-key", "jina-vlm", usage_provider.url, max_retries=0)
+    hosted = ChatModel["Jina"]("local-key", "jina-vlm", max_retries=0)
+    try:
+        system = {"role": "system", "content": "rules"}
+        assert hosted._outbound_history([system, *history]) == [{"role": "user", "content": [{"type": "text", "text": "rules"}, *history[0]["content"]]}]
+        parts = [part async for part in model.async_chat_streamly("rules", history, {"enable_thinking": True})]
+        assert "".join(parts[:-1]) == "<think>第一步</think>答案"
+        assert parts[-1] == 8 and parts[-1].calls == 1
+        ((path, ok, request),) = usage_provider.requests
+        assert path == "/private/v1/chat/completions" and ok and request["messages"] == [system, *history] and request["enable_thinking"] is True
+        assert history == before
+        usage_provider.deltas = [{"type": "think", "content": "pending</th"}]
+        broken = [part async for part in model.async_chat_streamly("", history, {})]
+        assert "ERROR" in broken[-2]
+        assert len(usage_provider.requests) == 2
+    finally:
+        for client in (model, hosted):
+            await client.async_client.close()
+            client.client.close()
+
+
+async def test_mistral_structured_thoughts_and_text(usage_provider: Any) -> None:
+    model = ChatModel["Mistral"]("local-key", "mistral", usage_provider.url, max_retries=0)
+    content = [{"type": "thinking", "thinking": [{"type": "text", "text": "推理"}]}, {"type": "text", "text": "答"}, {"type": "text", "text": "案"}]
+    usage_provider.reply = {
+        "id": "chat",
+        "created": 1,
+        "model": "mistral",
+        "object": "chat.completion",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6},
+    }
+    usage_provider.deltas = [{"content": content}]
+    history = [{"role": "user", "content": "ask"}]
+    try:
+        answer, count = await model.async_chat("", history, {})
+        assert (answer, count, count.calls) == ("<think>推理</think>答案", 6, 1)
+        parts = [part async for part in model.async_chat_streamly("", history, {})]
+        assert "".join(parts[:-1]) == answer and parts[-1] == 8 and parts[-1].calls == 1
+        usage_provider.deltas = [{"content": [{"type": "text", "text": 45}]}]
+        broken = [part async for part in model.async_chat_streamly("", history, {})]
+        assert "ERROR" in broken[-2]
+    finally:
+        await model.async_client.close()
+        if close := getattr(model.client, "close", None):
+            close()
+
+
+@pytest.mark.parametrize("factory", ["GreenPT", "LM-Studio", "n1n", "LocalAI", "ModelScope", "OpenRouter"])
+async def test_registered_reasoning_aliases_and_explicit_thinking(usage_provider: Any, factory: str) -> None:
+    model = ChatModel[factory]("local-key", "chat", usage_provider.url, provider=factory, max_retries=0)
+    if factory == "OpenRouter":
+        usage_provider.deltas = [{"reasoning": "note", "reasoning_content": "duplicate", "content": "answer"}]
+    elif factory in {"LocalAI", "ModelScope"}:
+        usage_provider.deltas = [{"thinking": "note", "content": "answer"}]
+    else:
+        usage_provider.deltas = [{"reasoning_content": "note", "content": "answer"}]
+    try:
+        for enabled in (True, False):
+            parts = [part async for part in model.async_chat_streamly("", [{"role": "user", "content": "query"}], {"enable_thinking": enabled})]
+            assert "".join(parts[:-1]) == "<think>note</think>answer" and parts[-1] == 8
+            body = usage_provider.requests[-1][-1]
+            if factory in {"GreenPT", "LM-Studio", "n1n"}:
+                assert body["thinking"] == {"type": "enabled" if enabled else "disabled"}
+            if factory == "LocalAI":
+                assert body["enable_thinking"] is enabled
+    finally:
+        if hasattr(model, "async_client"):
+            await model.async_client.close()
+            model.client.close()
+
+
+async def test_ollama_registered_native_counters(usage_provider: Any) -> None:
+    model = ChatModel["Ollama"]("local-key", "fixture", usage_provider.url, provider="Ollama", max_retries=0)
+    messages = [{"role": "user", "content": "query"}]
+    answer, count = await model.async_chat("", messages, {})
+    assert (answer, count, count.prompt, count.completion) == ("answer", 8, 3, 5)
+    parts = [part async for part in model.async_chat_streamly("", messages, {})]
+    assert "".join(parts[:-1]) == "answer"
+    assert (parts[-1], parts[-1].prompt, parts[-1].completion, parts[-1].calls) == (8, 3, 5, 1)
+    # LiteLLM resolves limits for custom model names once using Ollama's
+    # metadata endpoint. This must not become an extra generation.
+    requests = usage_provider.requests
+    assert [path for path, _, _ in requests].count("/private/v1/api/chat") == 2
+    assert [body for path, _, body in requests if path.endswith("/api/show")] == [{"name": "fixture"}]
+    assert len(requests) == 3
+    assert all(ok and "stream_options" not in body for path, ok, body in requests if path.endswith("/api/chat"))

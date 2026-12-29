@@ -229,3 +229,31 @@ func TestCompatibleEndpointVersionAndCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestCompatibleRequestScopedChat(t *testing.T) {
+	var calls atomic.Int32
+	server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Options map[string]bool `json:"chat_template_kwargs"`
+			Model   string
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "qwen3" || req.Options == nil || req.Options["enable_thinking"] || r.URL.Path != "/gateway/v2/chat/completions" {
+			t.Error("wrong qwen request")
+		}
+		if got := r.Header.Get("Authorization"); (calls.Add(1) == 1 && got != "") || (calls.Load() == 2 && got != "Bearer fixture") {
+			t.Error("wrong authorization")
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"answer"}}],"usage":{"total_tokens":3}}`)
+	}))
+	model := NewOpenAIAPICompatibleModel(map[string]string{"default": server.URL + "/gateway/v2"}, URLSuffix{Chat: "chat/completions"})
+	for i, key := range []string{"", `{"api_key":"fixture","is_tools":true}`, `{"api_key":"private","extra":false}`} {
+		reply, err := model.ChatWithMessages(t.Context(), "qwen3", []Message{{Role: "user", Content: "ask"}}, &APIConfig{APIKey: &key}, nil, nil)
+		if i == 2 {
+			if err == nil || strings.Contains(err.Error(), "private") || calls.Load() != 2 {
+				t.Fatal("invalid credentials forwarded")
+			}
+		} else if err != nil || reply.Usage == nil || reply.Usage.TotalTokens != 3 {
+			t.Fatal(reply, err)
+		}
+	}
+}

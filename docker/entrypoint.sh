@@ -114,7 +114,7 @@ start_nginx() {
     echo "[entrypoint] 警告: 未找到 ${NGINX_CONF_DIR}/${SELECTED}，沿用已有 multirag.conf"
   fi
   echo "[entrypoint] 启动 Nginx..."
-  /usr/sbin/nginx
+  /usr/sbin/nginx -c /etc/nginx/nginx.conf
 }
 
 start_redis() {

@@ -5,7 +5,6 @@
 package models
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -26,10 +25,12 @@ type openAIChatDriver struct {
 	BaseModel
 	parser                  ParserConfig
 	requireToolDone         bool
+	requireStreamDone       bool
+	fragmentedToolIDs       bool
+	trimReasoning           bool
 	provider                string
 	buildBody               func(string, []Message, *ChatConfig, bool) (map[string]interface{}, error)
 	splitReasoning          bool
-	openRouterReasoning     bool
 	reasoningAlias          bool
 	reasoningFallback       bool
 	rootFinishReason        bool
@@ -110,10 +111,23 @@ func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, bod
 	key := ""
 	if config.APIKey != nil {
 		key = strings.TrimSpace(*config.APIKey)
+		if d.provider == "OpenAI-API-Compatible" {
+			key, err = CompatibleAccessToken(key)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if d.provider == "mistral" {
 			key, _, err = MistralCredentials(key)
 			if err != nil {
 				return nil, err
+			}
+		}
+	}
+	if d.provider == "jina" {
+		if payload, ok := body.(map[string]any); ok {
+			if history, ok := payload["messages"].([]Message); ok {
+				payload["messages"] = prepareJinaMessages(baseURL, history)
 			}
 		}
 	}
@@ -128,6 +142,12 @@ func (d *openAIChatDriver) request(method, suffix string, config *APIConfig, bod
 	req, err := http.NewRequestWithContext(requestContext(config), method, joinModelURL(baseURL, suffix), reader)
 	if err != nil {
 		return nil, fmt.Errorf("invalid model endpoint")
+	}
+	if d.provider == "minimax" {
+		key, err = minimaxAuth(req, key)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if key != "" {
 		if d.authHeader != "" {
@@ -185,12 +205,13 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	toolMode := body["tools"] != nil
 	if toolMode {
 		switch d.provider {
-		case "openai", "RAGcon", "xiaomi":
+		case "RAGcon", "xiaomi":
 			return decodeBoundToolResponse(resp.Body, local)
 		}
 	}
 	var result struct {
 		wireUsage
+		minimaxStatus
 		Choices []struct {
 			FinishReason         *string         `json:"finish_reason"`
 			ContentFilterResults json.RawMessage `json:"content_filter_results"`
@@ -207,6 +228,11 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	}
 	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
 		return nil, fmt.Errorf("openai-compatible: decode response: %w", err)
+	}
+	if d.provider == "minimax" {
+		if err := result.minimaxStatus.err(result.Error); err != nil {
+			return nil, err
+		}
 	}
 	if len(result.Error) != 0 && string(result.Error) != "null" {
 		return nil, fmt.Errorf("openai-compatible: provider returned an error")
@@ -243,7 +269,7 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 	if err != nil {
 		return nil, err
 	}
-	if d.inlineThink {
+	if d.inlineThink && d.provider != "jina" {
 		var inline string
 		content, inline = splitNovitaThink(content)
 		if inline != "" {
@@ -257,9 +283,7 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 		}
 		reasoning = &extraReasoning
 	}
-	if d.preferReasoning(message.Reasoning) {
-		reasoning = message.Reasoning
-	}
+	reasoning = d.reasoning(reasoning, message.Reasoning)
 	if d.reasoningAlias && (reasoning == nil || *reasoning == "") {
 		reasoning = message.Reasoning
 	}
@@ -270,17 +294,14 @@ func (d *openAIChatDriver) chat(name string, messages []Message, apiConfig *APIC
 		}
 		reasoning = &thinking
 	}
-	if reasoning == nil && d.splitReasoning {
-		class := ModelClassFromName(name)
-		if config != nil && config.ModelClass != nil {
-			class = strings.ToLower(*config.ModelClass)
-		}
+	if (reasoning == nil || *reasoning == "") && d.splitReasoning {
+		class := chatModelClass(name, config)
 		reasoning, answer = GetThinkingAndAnswer(&class, answer)
 	}
 	if err := requestContext(local).Err(); err != nil {
 		return nil, err
 	}
-	if (toolMode || d.allowReasoningOnlyReply) && reasoning != nil {
+	if (toolMode || d.trimReasoning || d.allowReasoningOnlyReply) && reasoning != nil {
 		trimmed := strings.TrimPrefix(*reasoning, "\n")
 		reasoning = &trimmed
 	}
@@ -358,15 +379,15 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 	}
 	if body["tools"] != nil {
 		switch d.provider {
-		case "openai", "RAGcon", "xiaomi":
+		case "RAGcon", "xiaomi":
 			return readIndexedToolStream(resp.Body, apiConfig, false, sender, results, modelUsage)
 		}
 		decoder := d.parser.streamDecoder(config)
 		decoder.compatible = d
+		decoder.fragmentedIDs = d.fragmentedToolIDs
 		return decoder.stream(resp.Body, apiConfig, d.requireToolDone, sender, results, modelUsage)
 	}
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	scanner := newChatEventReader(resp.Body, d, d.sseEvents)
 	receivedAnswer, finished := false, false
 	var usage chatStreamUsage
 	waitForUsage := body["stream_options"] != nil
@@ -408,7 +429,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 		return usage.finish(apiConfig, results, modelUsage, sender)
 	}
 	for {
-		data, ok, err := nextOpenAIStreamData(scanner, d.sseEvents)
+		data, ok, err := scanner.next()
 		if err != nil {
 			return err
 		}
@@ -419,6 +440,9 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 			return err
 		}
 
+		if strings.TrimSpace(data) == "" {
+			continue
+		}
 		if data == "[DONE]" {
 			return complete()
 		}
@@ -436,11 +460,17 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 			Choices []*openAIStreamChoice `json:"choices"`
 			Error   json.RawMessage       `json:"error"`
 			wireUsage
+			minimaxStatus
 			Code         json.RawMessage `json:"code"`
 			FinishReason *string         `json:"finish_reason"`
 		}
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
 			return fmt.Errorf("openai-compatible: decode stream: %w", err)
+		}
+		if d.provider == "minimax" {
+			if err := event.minimaxStatus.err(event.Error); err != nil {
+				return err
+			}
 		}
 		if len(event.Error) != 0 && string(event.Error) != "null" {
 			return fmt.Errorf("openai-compatible: provider stream error")
@@ -469,7 +499,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 				}
 				return complete()
 			}
-			if len(event.Usage) > 0 && string(event.Usage) != "null" {
+			if len(event.Usage) > 0 && string(event.Usage) != "null" && (d.provider != "GiteeAI" || event.Choices != nil) {
 				continue
 			}
 			return fmt.Errorf("openai-compatible: stream event has no choices")
@@ -522,7 +552,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 			}
 		}
 		if d.inlineThink {
-			for _, segment := range extractor.Feed(content) {
+			for _, segment := range extractor.feedDelta(content, delta, d) {
 				if err := emit(segment.content, segment.reasoning); err != nil {
 					return err
 				}
@@ -549,7 +579,7 @@ func (d *openAIChatDriver) ChatStreamlyWithSender(parent context.Context, name s
 	if err := scanner.Err(); err != nil {
 		return err
 	}
-	if finished {
+	if finished && !d.requireStreamDone {
 		return complete()
 	}
 	return io.ErrUnexpectedEOF
@@ -565,6 +595,7 @@ type openAIToolDelta struct {
 	} `json:"function"`
 }
 type openAIStreamDelta struct {
+	Type            json.RawMessage   `json:"type"`
 	ToolCalls       []openAIToolDelta `json:"tool_calls"`
 	Content         json.RawMessage   `json:"content"`
 	Reasoning       *string           `json:"reasoning_content"`
@@ -690,9 +721,14 @@ func (d *openAIChatDriver) decodeContent(raw json.RawMessage) (string, string, e
 	return content, "", nil
 }
 
-// StepFun uses reasoning when populated and falls back to reasoning_content.
-func (d *openAIChatDriver) preferReasoning(value *string) bool {
-	return value != nil && (d.openRouterReasoning || d.provider == "stepfun" && *value != "")
+func (d *openAIChatDriver) reasoning(content, reasoning *string) *string {
+	if extract := d.parser.ExtractStreamReasoning; extract != nil {
+		return extract(content, reasoning)
+	}
+	if d.provider == "stepfun" && reasoning != nil && *reasoning != "" {
+		return reasoning
+	}
+	return content
 }
 
 func (d *openAIChatDriver) normalizeReasoning(delta *openAIStreamDelta) error {
@@ -703,8 +739,9 @@ func (d *openAIChatDriver) normalizeReasoning(delta *openAIStreamDelta) error {
 		}
 		delta.Reasoning = &thinking
 	}
-	if d.preferReasoning(delta.RouterReasoning) {
-		delta.Reasoning = delta.RouterReasoning
+	delta.Reasoning = d.reasoning(delta.Reasoning, delta.RouterReasoning)
+	if d.parser.ExtractStreamReasoning != nil {
+		delta.RouterReasoning = nil
 	}
 	return nil
 }

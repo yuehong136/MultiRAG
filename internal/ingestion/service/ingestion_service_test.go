@@ -565,7 +565,7 @@ func TestIngestorClaimsStoredDocumentAndPersistsOutcome(t *testing.T) {
 	if err := db.Create(doc).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := memory.Put("kb", location, []byte("authorized text")); err != nil {
+	if err := memory.Put(t.Context(), "kb", location, []byte("authorized text")); err != nil {
 		t.Fatal(err)
 	}
 	ing := NewIngestor("stored-doc", 1)
@@ -580,7 +580,7 @@ func TestIngestorClaimsStoredDocumentAndPersistsOutcome(t *testing.T) {
 		{"malformed", "admin", common.IngestionTaskFailed},
 	} {
 		if tc.id == "malformed" {
-			if err := memory.Put("kb", location, []byte{0xff, 0xfd}); err != nil {
+			if err := memory.Put(t.Context(), "kb", location, []byte{0xff, 0xfd}); err != nil {
 				t.Fatal(err)
 			}
 		}

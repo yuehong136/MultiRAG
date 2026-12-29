@@ -21,14 +21,10 @@ type downloadStore struct {
 	calls   int
 }
 
-func (s *downloadStore) GetContext(ctx context.Context, bucket, key string, tenant ...string) ([]byte, error) {
+func (s *downloadStore) Get(ctx context.Context, bucket, key string, _ ...string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return s.Get(bucket, key, tenant...)
-}
-
-func (s *downloadStore) Get(bucket, key string, _ ...string) ([]byte, error) {
 	s.calls++
 	b, ok := s.objects[bucket+"/"+key]
 	if !ok {
@@ -36,7 +32,7 @@ func (s *downloadStore) Get(bucket, key string, _ ...string) ([]byte, error) {
 	}
 	return b, nil
 }
-func (s *downloadStore) ObjectExistsContext(_ context.Context, bucket, key string) (bool, error) {
+func (s *downloadStore) ObjectExists(_ context.Context, bucket, key string) (bool, error) {
 	s.calls++
 	_, ok := s.objects[bucket+"/"+key]
 	return ok, nil
@@ -147,11 +143,11 @@ func TestAgentUploadURLControls(t *testing.T) {
 	}
 }
 
-func (s *downloadStore) Put(bucket, key string, data []byte, _ ...string) error {
+func (s *downloadStore) Put(ctx context.Context, bucket, key string, data []byte, _ ...string) error {
 	s.objects[bucket+"/"+key] = data
 	return nil
 }
-func (s *downloadStore) Remove(bucket, key string, _ ...string) error {
+func (s *downloadStore) Remove(ctx context.Context, bucket, key string, _ ...string) error {
 	delete(s.objects, bucket+"/"+key)
 	return nil
 }
@@ -243,7 +239,7 @@ func TestAgentGeneratedPreviewFromDebug(t *testing.T) {
 
 type corruptGeneratedStore struct{ *downloadStore }
 
-func (s corruptGeneratedStore) GetContext(context.Context, string, string, ...string) ([]byte, error) {
+func (s corruptGeneratedStore) Get(context.Context, string, string, ...string) ([]byte, error) {
 	return []byte("wrong contents"), nil
 }
 

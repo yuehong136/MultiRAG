@@ -67,10 +67,10 @@ type commitLiveStore struct {
 	bucket            string
 }
 
-func (s *commitLiveStore) Put(bucket, key string, data []byte, tenant ...string) error {
+func (s *commitLiveStore) Put(ctx context.Context, bucket, key string, data []byte, tenant ...string) error {
 	fileCommitRecord(s.t, map[string]any{"action": "reserve-object", "bucket": s.bucket, "key": bucket + "/" + key})
 	s.written = append(s.written, [2]string{bucket, key})
-	if err := s.MinioStorage.Put(bucket, key, data, tenant...); err != nil {
+	if err := s.MinioStorage.Put(ctx, bucket, key, data, tenant...); err != nil {
 		return err
 	}
 	if s.fail || (s.failWorking && strings.HasPrefix(key, ".file-working/")) {
@@ -78,11 +78,11 @@ func (s *commitLiveStore) Put(bucket, key string, data []byte, tenant ...string)
 	}
 	return nil
 }
-func (s *commitLiveStore) RemoveContext(ctx context.Context, bucket, key string, tenant ...string) error {
+func (s *commitLiveStore) Remove(ctx context.Context, bucket, key string, tenant ...string) error {
 	if s.failRemoveWorking && strings.HasPrefix(key, ".file-working/") {
 		return errors.New("injected working removal failure")
 	}
-	return s.MinioStorage.RemoveContext(ctx, bucket, key, tenant...)
+	return s.MinioStorage.Remove(ctx, bucket, key, tenant...)
 }
 
 func TestFileCommitLiveAcceptance(t *testing.T) {
@@ -216,7 +216,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 		t.Fatal("expected snapshot + working", attempts)
 	}
 	for _, object := range attempts {
-		exists, err := checker.ObjectExistsContext(ctx, object[0], object[1])
+		exists, err := checker.ObjectExists(ctx, object[0], object[1])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,10 +225,10 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 			t.Fatal("later cleanup skipped", object, exists)
 		}
 		if working {
-			if err := st.RemoveContext(ctx, object[0], object[1]); err != nil {
+			if err := st.Remove(ctx, object[0], object[1]); err != nil {
 				t.Fatal(err)
 			}
-			exists, err = checker.ObjectExistsContext(ctx, object[0], object[1])
+			exists, err = checker.ObjectExists(ctx, object[0], object[1])
 			if err != nil || exists {
 				t.Fatal("precise recovery failed", err)
 			}
@@ -257,7 +257,7 @@ func TestFileCommitLiveAcceptance(t *testing.T) {
 	if ok, message := files.DeleteFiles(ctx, cfg.Tenant, []string{ordinaryID}); !ok {
 		t.Fatal(message)
 	}
-	if exists, err := st.ObjectExistsContext(ctx, ordinary.ParentID, working); err != nil || exists {
+	if exists, err := st.ObjectExists(ctx, ordinary.ParentID, working); err != nil || exists {
 		t.Fatal("working object survived move/delete", err)
 	}
 	if b, err := svc.Content(ctx, ordinaryCommit, ordinaryID); err != nil || string(b) != ordinaryBytes {

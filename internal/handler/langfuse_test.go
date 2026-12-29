@@ -28,7 +28,9 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"multirag/internal/common"
+	"multirag/internal/dao"
 	"multirag/internal/entity"
+	"multirag/internal/testsupport/scratch"
 )
 
 type fakeLangfuseService struct {
@@ -244,7 +246,7 @@ func TestLangfuseHandler_DeleteAPIKey_Success(t *testing.T) {
 func TestLangfuseHandler_DeleteAPIKey_NoRecord(t *testing.T) {
 	h := &LangfuseHandler{langfuseService: fakeLangfuseService{
 		deleteFn: func(tenantID string) (bool, common.ErrorCode, string, error) {
-			return false, common.CodeSuccess, "Have not record any Langfuse keys.", nil
+			return false, common.CodeSuccess, "", nil
 		},
 	}}
 
@@ -254,10 +256,68 @@ func TestLangfuseHandler_DeleteAPIKey_NoRecord(t *testing.T) {
 	if payload["code"] != float64(common.CodeSuccess) {
 		t.Fatalf("payload=%v", payload)
 	}
-	if payload["message"] != "Have not record any Langfuse keys." {
-		t.Fatalf("message=%v", payload["message"])
+	if payload["data"] != false {
+		t.Fatal("missing credentials must return false")
 	}
-	if payload["data"] != nil {
-		t.Fatalf("expected nil data, got %v", payload["data"])
+}
+
+func TestLangfuseHandler_DeleteRealRows(t *testing.T) {
+	db := scratch.New(t).DB
+	if err := db.AutoMigrate(&entity.TenantLangfuse{}); err != nil {
+		t.Fatal(err)
+	}
+	prev := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = prev })
+	for _, tenant := range []string{"tenant-1", "tenant-2"} {
+		if err := db.Create(&entity.TenantLangfuse{TenantID: tenant, SecretKey: "sensitive-value", PublicKey: "opaque", Host: "https://example.invalid"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	router := gin.New()
+	router.DELETE("/api/v1/langfuse/api-key", func(c *gin.Context) {
+		if c.GetHeader("Authorization") == "test-owner" {
+			c.Set("user", &entity.User{ID: "tenant-1"})
+		}
+		c.Next()
+	}, NewLangfuse().DeleteAPIKey)
+	request := func(auth string) *httptest.ResponseRecorder {
+		resp := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/langfuse/api-key?tenant_id=tenant-2", nil)
+		req.Header.Set("Authorization", auth)
+		router.ServeHTTP(resp, req)
+		return resp
+	}
+	if decode(t, request(""))["code"] == float64(common.CodeSuccess) {
+		t.Fatal("unauthenticated delete succeeded")
+	}
+	replies := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func() { replies <- request("test-owner") }()
+	}
+	deleted := 0
+	for range 2 {
+		resp := <-replies
+		payload := decode(t, resp)
+		ok, valid := payload["data"].(bool)
+		if payload["code"] != float64(common.CodeSuccess) || !valid || strings.Contains(resp.Body.String(), "sensitive-value") {
+			t.Fatal("bad delete response")
+		}
+		if ok {
+			deleted++
+		}
+	}
+	var remaining []string
+	if err := db.Model(&entity.TenantLangfuse{}).Pluck("tenant_id", &remaining).Error; err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 1 || len(remaining) != 1 || remaining[0] != "tenant-2" {
+		t.Fatalf("deleted %d, remaining %v", deleted, remaining)
+	}
+	if err := db.Migrator().DropTable(&entity.TenantLangfuse{}); err != nil {
+		t.Fatal(err)
+	}
+	if decode(t, request("test-owner"))["code"] != float64(common.CodeServerError) {
+		t.Fatal("storage failure interpreted as absent")
 	}
 }

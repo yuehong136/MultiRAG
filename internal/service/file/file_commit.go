@@ -34,10 +34,10 @@ func (e *FileCommitError) Error() string { return e.Message }
 func snapshotError(status int, message string) error { return &FileCommitError{status, message} }
 
 type snapshotStore interface {
-	GetContext(context.Context, string, string, ...string) ([]byte, error)
-	Put(string, string, []byte, ...string) error
-	RemoveContext(context.Context, string, string, ...string) error
-	ObjectExistsContext(context.Context, string, string) (bool, error)
+	Get(context.Context, string, string, ...string) ([]byte, error)
+	Put(context.Context, string, string, []byte, ...string) error
+	Remove(context.Context, string, string, ...string) error
+	ObjectExists(context.Context, string, string) (bool, error)
 }
 
 type FileCommitService struct {
@@ -58,9 +58,9 @@ func (s *FileCommitService) store() (snapshotStore, error) {
 	if s.Store != nil {
 		return s.Store, nil
 	}
-	st, ok := storage.GetStorageFactory().GetStorage().(snapshotStore)
-	if !ok {
-		return nil, snapshotError(503, "Storage lacks strict readback")
+	st := storage.GetStorageFactory().GetStorage()
+	if st == nil {
+		return nil, snapshotError(503, "Storage unavailable")
 	}
 	return st, nil
 }
@@ -299,7 +299,7 @@ func snapshotLive(ctx context.Context, db *gorm.DB, st snapshotStore, folder *en
 			if key == "" {
 				return nil, nil, snapshotError(503, "File content is unavailable")
 			}
-			data, err := st.GetContext(ctx, bucket, key)
+			data, err := st.Get(ctx, bucket, key)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -466,10 +466,10 @@ func cleanupSnapshotObjects(ctx context.Context, st snapshotStore, written [][2]
 	failures := []error{}
 	for i := len(written) - 1; i >= 0; i-- {
 		object := written[i]
-		if err := st.RemoveContext(ctx, object[0], object[1]); err != nil {
+		if err := st.Remove(ctx, object[0], object[1]); err != nil {
 			failures = append(failures, err)
 		}
-		exists, err := st.ObjectExistsContext(ctx, object[0], object[1])
+		exists, err := st.ObjectExists(ctx, object[0], object[1])
 		if err != nil {
 			failures = append(failures, err)
 		} else if exists {
@@ -636,10 +636,10 @@ func (s *FileCommitService) Create(ctx context.Context, prefix, id, user string,
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := st.Put(bucket, key, b); err != nil {
+		if err := st.Put(ctx, bucket, key, b); err != nil {
 			return err
 		}
-		read, err := st.GetContext(ctx, bucket, key)
+		read, err := st.Get(ctx, bucket, key)
 		if err != nil {
 			return err
 		}
@@ -652,7 +652,7 @@ func (s *FileCommitService) Create(ctx context.Context, prefix, id, user string,
 		e := state[fid]
 		previous, ok := old[fid]
 		if ok && previous.Hash == e.Hash {
-			data, err := st.GetContext(ctx, previous.Bucket, previous.Location)
+			data, err := st.Get(ctx, previous.Bucket, previous.Location)
 			if err != nil {
 				return fail(err)
 			}
@@ -744,7 +744,7 @@ func (s *FileCommitService) Content(ctx context.Context, c *entity.FileCommit, i
 	if err != nil {
 		return nil, err
 	}
-	b, err := st.GetContext(ctx, e.Bucket, e.Location)
+	b, err := st.Get(ctx, e.Bucket, e.Location)
 	if err != nil {
 		return nil, err
 	}

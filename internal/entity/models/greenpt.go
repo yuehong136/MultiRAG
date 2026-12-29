@@ -27,12 +27,25 @@ func NewGreenPTModel(urls map[string]string, suffix URLSuffix) *GreenPTModel {
 	for region, address := range base {
 		base[region] = strings.TrimSuffix(strings.TrimRight(address, "/"), "/v1")
 	}
-	d := newOpenAIChatDriver(base, suffix, GreenPTProvider, hostedChatBody)
+	d := newOpenAIChatDriver(base, suffix, GreenPTProvider, greenPTChatBody)
+	d.parser = OpenAIParserConfig
 	d.httpClient.CheckRedirect = rejectModelRedirect
 	d.strictStream, d.waitForStreamEOF, d.rejectNonzeroCode = true, true, true
 	d.reasoningAlias, d.terminalWithoutDelta = true, true
 	d.streamIdleTimeout = 60 * time.Second
 	return &GreenPTModel{d}
+}
+
+func greenPTChatBody(name string, messages []Message, config *ChatConfig, stream bool) (map[string]any, error) {
+	body, err := hostedChatBody(name, messages, config, stream)
+	if err == nil && config != nil && config.Thinking != nil {
+		mode := "disabled"
+		if *config.Thinking {
+			mode = "enabled"
+		}
+		body["thinking"] = map[string]string{"type": mode}
+	}
+	return body, err
 }
 
 func (g *GreenPTModel) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {

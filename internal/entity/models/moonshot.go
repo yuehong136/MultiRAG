@@ -1,13 +1,9 @@
 package models
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"maps"
 	"math"
 	"net/http"
 	"strings"
@@ -17,31 +13,16 @@ import (
 )
 
 // MoonshotModel implements Moonshot text chat, reasoning streams and discovery.
-type MoonshotModel struct {
-	BaseURL           map[string]string
-	URLSuffix         URLSuffix
-	httpClient        *http.Client
-	streamIdleTimeout time.Duration
-}
+type MoonshotModel struct{ *openAIChatDriver }
 
-func NewMoonshotModel(baseURL map[string]string, urlSuffix URLSuffix) *MoonshotModel {
-	return &MoonshotModel{
-		BaseURL:           maps.Clone(baseURL),
-		URLSuffix:         urlSuffix,
-		httpClient:        &http.Client{Transport: hostedModelTransport(), CheckRedirect: rejectModelRedirect},
-		streamIdleTimeout: 60 * time.Second,
-	}
-}
-
-func (m *MoonshotModel) Name() string {
-	return "moonshot"
-}
-
-func (m *MoonshotModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage) (reply *ChatResponse, callErr error) {
-	apiConfig = apiConfig.withContext(ctx)
-
-	defer func() { reportChatUsage(modelUsage, apiConfig, reply, callErr) }()
-	return m.chat(modelName, messages, apiConfig, modelConfig)
+func NewMoonshotModel(urls map[string]string, suffix URLSuffix) *MoonshotModel {
+	d := newOpenAIChatDriver(urls, suffix, "moonshot", moonshotChatBody)
+	d.parser = OpenAIParserConfig
+	d.streamIdleTimeout = 60 * time.Second
+	d.accept = "application/json"
+	d.trimReasoning = true
+	d.requireToolDone, d.requireStreamDone = true, true
+	return &MoonshotModel{d}
 }
 
 func moonshotChatBody(modelName string, messages []Message, config *ChatConfig, stream bool) (map[string]interface{}, error) {
@@ -54,186 +35,6 @@ func moonshotChatBody(modelName string, messages []Message, config *ChatConfig, 
 		return nil, err
 	}
 	return body, nil
-}
-
-func (m *MoonshotModel) requestChat(body map[string]interface{}, config *APIConfig) (*http.Response, error) {
-	if config == nil || config.APIKey == nil || strings.TrimSpace(*config.APIKey) == "" {
-		return nil, fmt.Errorf("moonshot: API key is required")
-	}
-	if m.URLSuffix.Chat == "" {
-		return nil, fmt.Errorf("moonshot: chat endpoint suffix is missing")
-	}
-	baseURL, err := resolveModelBaseURL(m.BaseURL, config.Region)
-	if err != nil {
-		return nil, err
-	}
-	data, err := json.Marshal(body)
-	if err != nil {
-		return nil, fmt.Errorf("moonshot: encode request: %w", err)
-	}
-	req, err := http.NewRequestWithContext(requestContext(config), http.MethodPost, joinModelURL(baseURL, m.URLSuffix.Chat), bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("moonshot: create request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(*config.APIKey))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	if body["stream"] == true {
-		req.Header.Set("Accept", "text/event-stream")
-	}
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("moonshot: send request: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return nil, fmt.Errorf("moonshot: request failed (HTTP %d)", resp.StatusCode)
-	}
-	return resp, nil
-}
-
-func (m *MoonshotModel) chat(modelName string, messages []Message, apiConfig *APIConfig, config *ChatConfig) (*ChatResponse, error) {
-	body, err := moonshotChatBody(modelName, messages, config, false)
-	if err != nil {
-		return nil, err
-	}
-	local, cancel := modelCallConfig(requestContext(apiConfig), apiConfig)
-	defer cancel()
-	resp, err := m.requestChat(body, local)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if config != nil && config.Tools != nil {
-		return decodeBoundToolResponse(resp.Body, local)
-	}
-	var result struct {
-		aliyunChatResponse
-		wireUsage
-	}
-	if err := decodeBoundedModelJSON(resp.Body, &result); err != nil {
-		return nil, fmt.Errorf("moonshot: decode response: %w", err)
-	}
-	if len(result.Error) != 0 && string(result.Error) != "null" {
-		return nil, fmt.Errorf("moonshot: provider returned an error")
-	}
-	if len(result.Choices) == 0 || result.Choices[0].Message.Content == nil || *result.Choices[0].Message.Content == "" {
-		return nil, fmt.Errorf("moonshot: no text answer")
-	}
-	message := result.Choices[0].Message
-	// Reasoning is optional, including when the provider enables thinking by default.
-	if message.ReasoningContent != nil {
-		reasoning := strings.TrimPrefix(*message.ReasoningContent, "\n")
-		message.ReasoningContent = &reasoning
-	}
-	if err := requestContext(local).Err(); err != nil {
-		return nil, err
-	}
-	return &ChatResponse{requestID: result.id(), Answer: message.Content, ReasoningContent: message.ReasoningContent, Usage: extractUsageFromMap(result.Usage)}, nil
-}
-
-func (m *MoonshotModel) ChatStreamlyWithSender(parent context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) (streamErr error) {
-	apiConfig, cancelCall := modelStreamConfig(parent, apiConfig)
-	defer cancelCall()
-	results := resetToolStream(modelConfig, modelUsage)
-	var usage chatStreamUsage
-	if sender == nil {
-		return fmt.Errorf("stream sender is required")
-	}
-	body, err := moonshotChatBody(modelName, messages, modelConfig, true)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithCancelCause(requestContext(apiConfig))
-	local := APIConfig{Context: ctx}
-	if apiConfig != nil {
-		local = *apiConfig
-		local.Context = ctx
-	}
-	idle := m.streamIdleTimeout
-	if idle <= 0 {
-		idle = 60 * time.Second
-	}
-	idleError := fmt.Errorf("moonshot: stream idle timeout: %w", context.DeadlineExceeded)
-	timer := time.AfterFunc(idle, func() { cancel(idleError) })
-	defer func() {
-		timer.Stop()
-		if context.Cause(ctx) == idleError {
-			streamErr = idleError
-			resetToolStream(results, modelUsage)
-		}
-		cancel(nil)
-	}()
-	resp, err := m.requestChat(body, &local)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	resp.Body = &activeModelStream{ReadCloser: resp.Body, active: func() { timer.Reset(idle) }}
-	if modelConfig != nil && modelConfig.Tools != nil {
-		return readIndexedToolStream(resp.Body, &local, true, sender, modelConfig, modelUsage)
-	}
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	receivedAnswer := false
-	for scanner.Scan() {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" {
-			continue
-		}
-		if data == "[DONE]" {
-			if !receivedAnswer {
-				return fmt.Errorf("moonshot: stream returned no text answer")
-			}
-			return usage.finish(apiConfig, results, modelUsage, sender)
-		}
-		var event struct {
-			wireUsage
-			Choices []struct {
-				Delta struct {
-					Content          *string `json:"content"`
-					ReasoningContent *string `json:"reasoning_content"`
-				} `json:"delta"`
-			} `json:"choices"`
-			Error json.RawMessage `json:"error"`
-		}
-		if err := json.Unmarshal([]byte(data), &event); err != nil {
-			return fmt.Errorf("moonshot: decode stream: %w", err)
-		}
-		if len(event.Error) != 0 && string(event.Error) != "null" {
-			return fmt.Errorf("moonshot: provider stream error")
-		}
-		usage.accept(event.wireUsage)
-		if len(event.Choices) == 0 {
-			continue
-		}
-		delta := event.Choices[0].Delta
-		if delta.ReasoningContent != nil && *delta.ReasoningContent != "" {
-			if err := sender(nil, delta.ReasoningContent); err != nil {
-				return err
-			}
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if delta.Content != nil && *delta.Content != "" {
-			if err := sender(delta.Content, nil); err != nil {
-				return err
-			}
-			receivedAnswer = true
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("moonshot: read stream: %w", err)
-	}
-	return io.ErrUnexpectedEOF
 }
 
 func (m *MoonshotModel) Embed(ctx context.Context, modelName *string, texts []string, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {

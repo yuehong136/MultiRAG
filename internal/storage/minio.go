@@ -25,12 +25,10 @@ import (
 	"strings"
 	"time"
 
-	"multirag/internal/common"
 	serverconfig "multirag/internal/server/config"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
-	"go.uber.org/zap"
 )
 
 // MinioStorage implements Storage interface for MinIO
@@ -85,12 +83,6 @@ func (m *MinioStorage) connect() error {
 	return nil
 }
 
-func (m *MinioStorage) reconnect() {
-	if err := m.connect(); err != nil {
-		common.Fatal(fmt.Sprintf("Failed to reconnect to MinIO, %s", err.Error()))
-	}
-}
-
 func (m *MinioStorage) resolveBucketAndPath(bucket, fnm string) (string, string) {
 	actualBucket := bucket
 	if m.bucket != "" {
@@ -111,185 +103,113 @@ func (m *MinioStorage) resolveBucketAndPath(bucket, fnm string) (string, string)
 	return actualBucket, actualPath
 }
 
-// Health checks MinIO service availability
-func (m *MinioStorage) Health() bool {
-	cancelFunction, err := m.client.HealthCheck(time.Second * 5)
-	if cancelFunction != nil {
-		defer cancelFunction()
-	}
-
-	if err != nil {
-		common.Warn("Failed to check MinIO health", zap.Error(err))
-		return false
-	}
-
-	return m.client.IsOnline()
+// Health only checks access. It does not create a bucket or sentinel.
+func (m *MinioStorage) Health(ctx context.Context) bool {
+	return readinessFor(ctx, m) == nil
 }
 
-// Put uploads an object to MinIO
-func (m *MinioStorage) Put(bucket, fnm string, binary []byte, tenantID ...string) error {
-	bucket, fnm = m.resolveBucketAndPath(bucket, fnm)
-
-	ctx := context.Background()
-
-	var err error
-
-	for i := 0; i < 3; i++ {
-		var exists bool
-		// Ensure bucket exists
-		if m.bucket == "" {
-			exists, err = m.client.BucketExists(ctx, bucket)
-			if err != nil {
-				common.Warn("Failed to check bucket existence", zap.String("bucket", bucket), zap.Error(err))
-				m.reconnect()
-				time.Sleep(time.Second)
-				continue
-			}
-			if !exists {
-				if err = m.client.MakeBucket(ctx, bucket, minio.MakeBucketOptions{}); err != nil {
-					common.Warn("Failed to create bucket", zap.String("bucket", bucket), zap.Error(err))
-					m.reconnect()
-					time.Sleep(time.Second)
-					continue
-				}
-			}
-		}
-
-		reader := bytes.NewReader(binary)
-		_, err = m.client.PutObject(ctx, bucket, fnm, reader, int64(len(binary)), minio.PutObjectOptions{})
-		if err != nil {
-			common.Warn("Failed to put object", zap.String("bucket", bucket), zap.String("key", fnm), zap.Error(err))
-			m.reconnect()
-			time.Sleep(time.Second)
-			continue
-		}
-
-		return nil
-	}
-
-	return err
-}
-
-// Get retrieves an object from MinIO
-func (m *MinioStorage) Get(bucket, fnm string, tenantID ...string) ([]byte, error) {
-	bucket, fnm = m.resolveBucketAndPath(bucket, fnm)
-
-	ctx := context.Background()
-
-	for i := 0; i < 2; i++ {
-		obj, err := m.client.GetObject(ctx, bucket, fnm, minio.GetObjectOptions{})
-		if err != nil {
-			common.Warn("failed to get object", zap.String("bucket", bucket), zap.String("key", fnm), zap.Error(err))
-			m.reconnect()
-			time.Sleep(time.Second)
-			continue
-		}
-		buf := new(bytes.Buffer)
-		_, err = buf.ReadFrom(obj)
-		_ = obj.Close()
-		if err != nil {
-			common.Warn("failed to read object data", zap.String("bucket", bucket), zap.String("key", fnm), zap.Error(err))
-			m.reconnect()
-			time.Sleep(time.Second)
-			continue
-		}
-
-		return buf.Bytes(), nil
-	}
-
-	return nil, fmt.Errorf("failed to get object after retries")
-}
-
-// Remove removes an object from MinIO
-func (m *MinioStorage) Remove(bucket, fnm string, tenantID ...string) error {
-	return m.RemoveContext(context.Background(), bucket, fnm, tenantID...)
-}
-
-// RemoveContext propagates cancellation through the object deletion.
-func (m *MinioStorage) RemoveContext(ctx context.Context, bucket, fnm string, tenantID ...string) error {
-	bucket, fnm = m.resolveBucketAndPath(bucket, fnm)
-
+func (m *MinioStorage) ensureBucket(ctx context.Context, bucket string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
-	if err := m.client.RemoveObject(ctx, bucket, fnm, minio.RemoveObjectOptions{}); err != nil {
-		common.Warn("Failed to remove object", zap.String("bucket", bucket), zap.String("key", fnm), zap.Error(err))
+	if m.client == nil {
+		return fmt.Errorf("storage is not initialized")
+	}
+	if m.bucket != "" {
+		return nil
+	}
+	exists, err := m.client.BucketExists(ctx, bucket)
+	if err != nil || exists {
 		return err
 	}
-
-	return nil
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	err = m.client.MakeBucket(ctx, bucket, minio.MakeBucketOptions{})
+	if err != nil && minio.ToErrorResponse(err).Code == "BucketAlreadyOwnedByYou" {
+		return nil
+	}
+	return err
 }
 
-// ObjExist checks if an object exists in MinIO
-func (m *MinioStorage) ObjExist(bucket, fnm string, tenantID ...string) bool {
+func (m *MinioStorage) Put(ctx context.Context, bucket, fnm string, binary []byte, tenantID ...string) error {
 	bucket, fnm = m.resolveBucketAndPath(bucket, fnm)
-
-	ctx := context.Background()
-
-	exists, err := m.client.BucketExists(ctx, bucket)
-	if err != nil || !exists {
-		return false
-	}
-
-	_, err = m.client.StatObject(ctx, bucket, fnm, minio.StatObjectOptions{})
-	if err != nil {
-		errResponse := minio.ToErrorResponse(err)
-		if errResponse.Code == "NoSuchKey" || errResponse.Code == "NoSuchBucket" {
-			return false
+	return retryStorage(ctx, 3, func() error {
+		if err := m.ensureBucket(ctx, bucket); err != nil {
+			return err
 		}
-		common.Warn("Failed to stat object", zap.String("bucket", bucket), zap.String("key", fnm), zap.Error(err))
-		return false
-	}
-
-	return true
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, err := m.client.PutObject(ctx, bucket, fnm, bytes.NewReader(binary), int64(len(binary)), minio.PutObjectOptions{})
+		return err
+	})
 }
 
-// GetPresignedURL generates a presigned URL for accessing an object
-func (m *MinioStorage) GetPresignedURL(bucket, fnm string, expires time.Duration, tenantID ...string) (string, error) {
+func (m *MinioStorage) Remove(ctx context.Context, bucket, fnm string, tenantID ...string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if m.client == nil {
+		return fmt.Errorf("storage is not initialized")
+	}
 	bucket, fnm = m.resolveBucketAndPath(bucket, fnm)
+	return m.client.RemoveObject(ctx, bucket, fnm, minio.RemoveObjectOptions{})
+}
 
-	ctx := context.Background()
+func (m *MinioStorage) ObjExist(ctx context.Context, bucket, fnm string, tenantID ...string) bool {
+	ok, _ := m.ObjectExists(ctx, bucket, fnm)
+	return ok
+}
 
-	for i := 0; i < 10; i++ {
-		url, err := m.client.PresignedGetObject(ctx, bucket, fnm, expires, nil)
+func (m *MinioStorage) GetPresignedURL(ctx context.Context, bucket, fnm string, expires time.Duration, tenantID ...string) (string, error) {
+	bucket, fnm = m.resolveBucketAndPath(bucket, fnm)
+	var signed string
+	err := retryStorage(ctx, 10, func() error {
+		if m.client == nil {
+			return fmt.Errorf("storage is not initialized")
+		}
+		u, err := m.client.PresignedGetObject(ctx, bucket, fnm, expires, nil)
 		if err != nil {
-			common.Warn("Failed to get presigned URL", zap.String("bucket", bucket), zap.String("key", fnm), zap.Error(err))
-			m.reconnect()
-			time.Sleep(time.Second)
-			continue
+			return err
 		}
-
-		return url.String(), nil
-	}
-
-	return "", fmt.Errorf("failed to get presigned URL after 10 retries")
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		signed = u.String()
+		return nil
+	})
+	return signed, err
 }
 
-// BucketExists checks if a bucket exists
-func (m *MinioStorage) BucketExists(bucket string) bool {
-	actualBucket := bucket
-	if m.bucket != "" {
-		actualBucket = m.bucket
-	}
-
-	ctx := context.Background()
-
-	exists, err := m.client.BucketExists(ctx, actualBucket)
-	if err != nil {
-		common.Warn("Failed to check bucket existence", zap.String("bucket", actualBucket), zap.Error(err))
-		return false
-	}
-
-	return exists
+func (m *MinioStorage) BucketExists(ctx context.Context, bucket string) bool {
+	ok, _ := m.BucketExistsWithError(ctx, bucket)
+	return ok
 }
 
-func (m *MinioStorage) ListObjects(bucket string, tenantID ...string) ([]string, error) {
+func (m *MinioStorage) BucketExistsWithError(ctx context.Context, bucket string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if m.client == nil {
+		return false, fmt.Errorf("storage is not initialized")
+	}
+	actual, _ := m.resolveBucketAndPath(bucket, "")
+	return m.client.BucketExists(ctx, actual)
+}
+
+func (m *MinioStorage) ListObjects(ctx context.Context, bucket string, tenantID ...string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !validLogicalBucket(bucket) {
 		return nil, fmt.Errorf("invalid logical bucket")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	if m.client == nil {
+		return nil, fmt.Errorf("storage is not initialized")
+	}
 	objects := []string{}
 	actual, prefix := m.resolveBucketAndPath(bucket, "")
 	for obj := range m.client.ListObjects(ctx, actual, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
@@ -304,119 +224,122 @@ func (m *MinioStorage) ListObjects(bucket string, tenantID ...string) ([]string,
 			objects = append(objects, name)
 		}
 	}
-	return objects, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return objects, nil
 }
 
-// RemoveBucket removes a bucket and all its objects
-func (m *MinioStorage) RemoveBucket(bucket string) error {
-	actualBucket := bucket
-	origBucket := bucket
-
-	if m.bucket != "" {
-		actualBucket = m.bucket
+// MinIO consumes object names in batches of at most 1000. A bounded, already
+// closed input avoids a producer blocked on send if the SDK stops early.
+func (m *MinioStorage) deleteBatch(ctx context.Context, bucket string, objects chan minio.ObjectInfo) error {
+	close(objects)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-
-	ctx := context.Background()
-
-	// Build prefix for single-bucket mode
-	prefix := ""
-	if m.bucket != "" {
-		if m.prefixPath != "" {
-			prefix = fmt.Sprintf("%s/", m.prefixPath)
+	var first error
+	for response := range m.client.RemoveObjects(ctx, bucket, objects, minio.RemoveObjectsOptions{}) {
+		if first == nil {
+			first = response.Err
 		}
-		prefix += fmt.Sprintf("%s/", origBucket)
 	}
+	if first != nil {
+		return first
+	}
+	return ctx.Err()
+}
 
-	// List and delete objects with prefix
-	objectsCh := make(chan minio.ObjectInfo)
-
-	go func() {
-		defer close(objectsCh)
-		for obj := range m.client.ListObjects(ctx, actualBucket, minio.ListObjectsOptions{
-			Prefix:    prefix,
-			Recursive: true,
-		}) {
-			if obj.Err != nil {
-				common.Warn("Failed to list objects", zap.Error(obj.Err))
-				return
+func (m *MinioStorage) RemoveBucket(ctx context.Context, bucket string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !validLogicalBucket(bucket) {
+		return fmt.Errorf("invalid logical bucket")
+	}
+	exists, err := m.BucketExistsWithError(ctx, bucket)
+	if err != nil || !exists {
+		return err
+	}
+	actual, prefix := m.resolveBucketAndPath(bucket, "")
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	const batchSize = 1000
+	batch := make(chan minio.ObjectInfo, batchSize)
+	for obj := range m.client.ListObjects(ctx, actual, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
+		if obj.Err != nil {
+			return obj.Err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if obj.Key == "" || !strings.HasPrefix(obj.Key, prefix) {
+			return fmt.Errorf("object outside requested prefix")
+		}
+		batch <- minio.ObjectInfo{Key: obj.Key}
+		if len(batch) == cap(batch) {
+			if err := m.deleteBatch(ctx, actual, batch); err != nil {
+				return err
 			}
-			objectsCh <- obj
+			batch = make(chan minio.ObjectInfo, batchSize)
 		}
-	}()
-
-	for err := range m.client.RemoveObjects(ctx, actualBucket, objectsCh, minio.RemoveObjectsOptions{}) {
-		common.Warn(fmt.Sprintf("Failed to remove object, key: %s", err.ObjectName), zap.Error(err.Err))
 	}
-
-	// Only remove the actual bucket if not in single-bucket mode
-	if m.bucket == "" {
-		if err := m.client.RemoveBucket(ctx, actualBucket); err != nil {
-			common.Warn("Failed to remove bucket", zap.String("bucket", actualBucket), zap.Error(err))
+	if len(batch) > 0 {
+		if err := m.deleteBatch(ctx, actual, batch); err != nil {
 			return err
 		}
 	}
-
-	return nil
+	if m.bucket != "" || ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return m.client.RemoveBucket(ctx, actual)
 }
 
-// Copy copies an object from source to destination
-func (m *MinioStorage) Copy(srcBucket, srcPath, destBucket, destPath string) bool {
+func (m *MinioStorage) RemoveEmptyBucket(ctx context.Context, bucket string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !validLogicalBucket(bucket) {
+		return fmt.Errorf("invalid logical bucket")
+	}
+	exists, err := m.BucketExistsWithError(ctx, bucket)
+	if err != nil || !exists {
+		return err
+	}
+	if m.bucket == "" {
+		return m.client.RemoveBucket(ctx, bucket)
+	}
+	actual, prefix := m.resolveBucketAndPath(bucket, "")
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	for obj := range m.client.ListObjects(ctx, actual, minio.ListObjectsOptions{Prefix: prefix, Recursive: true, MaxKeys: 1, WithVersions: true}) {
+		if obj.Err != nil {
+			return obj.Err
+		}
+		return fmt.Errorf("MinIO logical bucket %q is not empty", bucket)
+	}
+	return ctx.Err()
+}
+
+func (m *MinioStorage) Copy(ctx context.Context, srcBucket, srcPath, destBucket, destPath string) bool {
 	srcBucket, srcPath = m.resolveBucketAndPath(srcBucket, srcPath)
 	destBucket, destPath = m.resolveBucketAndPath(destBucket, destPath)
-
-	ctx := context.Background()
-
-	// Ensure destination bucket exists
-	if m.bucket == "" {
-		exists, err := m.client.BucketExists(ctx, destBucket)
-		if err != nil {
-			common.Warn("Failed to check bucket existence", zap.String("bucket", destBucket), zap.Error(err))
-			return false
-		}
-		if !exists {
-			if err = m.client.MakeBucket(ctx, destBucket, minio.MakeBucketOptions{}); err != nil {
-				common.Warn("Failed to create bucket", zap.String("bucket", destBucket), zap.Error(err))
-				return false
-			}
-		}
-	}
-
-	// Check if source object exists
-	_, err := m.client.StatObject(ctx, srcBucket, srcPath, minio.StatObjectOptions{})
-	if err != nil {
-		common.Warn("Failed to stat source object", zap.String("bucket", srcBucket), zap.String("key", srcPath), zap.Error(err))
+	if m.ensureBucket(ctx, destBucket) != nil {
 		return false
 	}
-
-	// Copy object
-	srcOpts := minio.CopySrcOptions{
-		Bucket: srcBucket,
-		Object: srcPath,
-	}
-	destOpts := minio.CopyDestOptions{
-		Bucket: destBucket,
-		Object: destPath,
-	}
-
-	_, err = m.client.CopyObject(ctx, destOpts, srcOpts)
-	if err != nil {
-		common.Warn("Failed to copy object", zap.String("src", fmt.Sprintf("%s/%s", srcBucket, srcPath)), zap.String("dest", fmt.Sprintf("%s/%s", destBucket, destPath)), zap.Error(err))
+	if _, err := m.client.StatObject(ctx, srcBucket, srcPath, minio.StatObjectOptions{}); err != nil || ctx.Err() != nil {
 		return false
 	}
-
-	return true
+	src := minio.CopySrcOptions{Bucket: srcBucket, Object: srcPath}
+	dest := minio.CopyDestOptions{Bucket: destBucket, Object: destPath}
+	_, err := m.client.CopyObject(ctx, dest, src)
+	return err == nil
 }
 
-// Move moves an object from source to destination
-func (m *MinioStorage) Move(srcBucket, srcPath, destBucket, destPath string) bool {
-	if m.Copy(srcBucket, srcPath, destBucket, destPath) {
-		if err := m.Remove(srcBucket, srcPath); err != nil {
-			common.Warn("Failed to remove source object after copy", zap.String("bucket", srcBucket), zap.String("key", srcPath), zap.Error(err))
-			return false
-		}
-		return true
+func (m *MinioStorage) Move(ctx context.Context, srcBucket, srcPath, destBucket, destPath string) bool {
+	if srcBucket == destBucket && srcPath == destPath {
+		return m.ObjExist(ctx, srcBucket, srcPath)
 	}
-	return false
+	return m.Copy(ctx, srcBucket, srcPath, destBucket, destPath) && m.Remove(ctx, srcBucket, srcPath) == nil
 }
 
 func (m *MinioStorage) Close() error { return nil }

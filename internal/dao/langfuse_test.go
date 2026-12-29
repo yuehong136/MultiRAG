@@ -17,6 +17,7 @@
 package dao_test
 
 import (
+	"errors"
 	"testing"
 
 	"gorm.io/gorm"
@@ -97,6 +98,9 @@ func TestLangfuseDAO_CRUD(t *testing.T) {
 		t.Fatalf("update not applied: %+v", got)
 	}
 
+	if err := dao.DeleteByTenantID(t.Context(), db, "other"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("expected tenant-scoped miss, got %v", err)
+	}
 	// 4. DeleteByTenantID
 	if err := dao.DeleteByTenantID(t.Context(), db, "tenant-1"); err != nil {
 		t.Fatalf("failed to delete: %v", err)

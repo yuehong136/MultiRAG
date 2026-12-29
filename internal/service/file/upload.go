@@ -124,12 +124,9 @@ func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string,
 		}
 		fileType := utility.FilenameType(fileObjNames[fileLen-1])
 
-		location := fileObjNames[fileLen-1]
-		for storageImpl.ObjExist(lastFolder.ID, location) {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			location += "_"
+		location, err := freeLocation(ctx, storageImpl, lastFolder.ID, fileObjNames[fileLen-1])
+		if err != nil {
+			return nil, err
 		}
 
 		src, err := fileHeader.Open()
@@ -163,7 +160,7 @@ func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string,
 			}
 			putErr = blobs.Put(lastFolder.ID, location, data)
 		} else {
-			putErr = storageImpl.Put(lastFolder.ID, location, data)
+			putErr = storageImpl.Put(ctx, lastFolder.ID, location, data)
 		}
 		if err := putErr; err != nil {
 			return nil, fmt.Errorf("failed to store file: %w", err)

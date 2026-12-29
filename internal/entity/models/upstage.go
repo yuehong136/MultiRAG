@@ -13,7 +13,7 @@ type UpstageModel struct{ *openAIChatDriver }
 func NewUpstageModel(baseURL map[string]string, suffix URLSuffix) *UpstageModel {
 	driver := newOpenAIChatDriver(baseURL, suffix, "upstage", upstageChatBody)
 	// Solar uses message.reasoning / delta.reasoning, also used by OpenRouter.
-	driver.openRouterReasoning = true
+	driver.parser.ExtractStreamReasoning = extractOpenRouterReasoning
 	return &UpstageModel{driver}
 }
 

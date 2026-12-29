@@ -274,7 +274,13 @@ func (s *ChatPipelineService) completionModel(ctx context.Context, dialog *entit
 	var model *models.ChatModel
 	var err error
 	if dialog.TenantLLMID != nil {
-		model, err = s.modelProviderService.GetChatModelByIDWithContext(ctx, dialog.TenantID, *dialog.TenantLLMID)
+		// A comparison can override the model for one turn. Use the chosen
+		// registration's capabilities, independently of the saved picker.
+		capabilities := entity.ModelTypeChat
+		if models.IsRegisteredModelID(*dialog.TenantLLMID) {
+			capabilities |= entity.ModelTypeImage2Text
+		}
+		model, err = s.modelProviderService.chatModelForCapabilities(ctx, dao.DB, dialog.TenantID, *dialog.TenantLLMID, capabilities)
 	} else {
 		model, err = s.modelProviderService.GetChatModel(ctx, dialog.TenantID, dialog.LLMID)
 	}

@@ -56,7 +56,7 @@ def test_default_docker_template_renders_valid_app_config(tmp_path: Path) -> Non
     assert config.smtp.mail_password == ""
     assert config.smtp.mail_default_sender == ["MultiRAG", ""]
     assert not config.clickhouse.enabled and config.clickhouse.password.get_secret_value() == ""
-    assert rendered["ingestor"] == {"mq_type": "nats"}
+    assert rendered["ingestor"] == {"mq_type": "nats", "compiler_pool_size": 0}
     assert rendered["task_executor"]["message_queue_type"] == config.task_executor.message_queue_type == "redis"
     assert not rendered["otel"]["enabled"] and not config.observability.enabled
 
@@ -103,3 +103,31 @@ def test_optional_service_profiles_use_internal_ports_and_distinct_protocols(tmp
     assert config.clickhouse.password.get_secret_value() == password and password not in repr(config.clickhouse)
     assert rendered["otel"]["enabled"] and rendered["otel"]["port"] == 4318
     assert config.observability.enabled and config.observability.grpc_target() == ("jaeger", 4317, False)
+
+
+def test_compose_only_evicts_expiring_keys() -> None:
+    compose = yaml.safe_load((ROOT_DIR / "docker/docker-compose-base.yml").read_text(encoding="utf-8"))
+    command = compose["services"]["redis"]["command"]
+    assert command.count("--maxmemory-policy") == 1
+    assert command[command.index("--maxmemory-policy") + 1] == "volatile-lru"
+
+
+@pytest.mark.parametrize(("scheme", "site"), [("python", "python"), ("go", "golang"), ("hybrid", "hybrid")])
+def test_nginx_uses_shipped_config_and_selected_site(tmp_path: Path, scheme: str, site: str) -> None:
+    source = ENTRYPOINT_PATH.read_text(encoding="utf-8")
+    start = source.index("start_nginx() {")
+    function = source[start : source.index("\n}", start) + 2]
+    config_dir = tmp_path / "conf.d"
+    config_dir.mkdir()
+    for variant in ("python", "golang", "hybrid"):
+        name = f"multirag.conf.{variant}"
+        (config_dir / name).write_bytes((ROOT_DIR / "docker/nginx" / name).read_bytes())
+    # Use the real bash selection and copy logic, while keeping both paths
+    # and the nginx invocation local to the test.
+    function = function.replace("/etc/nginx/conf.d", "${TEST_CONF_DIR}").replace("/usr/sbin/nginx", "record_nginx")
+    script = 'set -eu\nrecord_nginx() { printf "%s\\n" "$@" > args; }\n' + function + "\nstart_nginx\n"
+    subprocess.run(["bash", "-c", script], cwd=tmp_path, env=dict(os.environ, API_PROXY_SCHEME=scheme, TEST_CONF_DIR=str(config_dir)), check=True)
+    assert (config_dir / "multirag.conf").read_bytes() == (config_dir / f"multirag.conf.{site}").read_bytes()
+    assert (tmp_path / "args").read_text().splitlines() == ["-c", "/etc/nginx/nginx.conf"]
+    dockerfile = (ROOT_DIR / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY docker/nginx/nginx.conf /etc/nginx/nginx.conf" in dockerfile

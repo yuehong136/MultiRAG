@@ -242,8 +242,10 @@ func renameFile(ctx context.Context, source, destination *entity.File, name stri
 			if store == nil || file.Location == nil || *file.Location == "" {
 				return errors.New("File location unavailable.")
 			}
-			for store.ObjExist(destination.ID, location) {
-				location += "_"
+			var err error
+			location, err = freeLocation(ctx, store, destination.ID, location)
+			if err != nil {
+				return err
 			}
 			changes["parent_id"], changes["location"] = destination.ID, location
 		}
@@ -262,11 +264,13 @@ func renameFile(ctx context.Context, source, destination *entity.File, name stri
 			}
 		}
 		if transfer {
-			if !store.Move(file.ParentID, *file.Location, destination.ID, location) {
+			if !store.Move(ctx, file.ParentID, *file.Location, destination.ID, location) {
 				return errors.New("Move file failed at storage layer.")
 			}
 			undo = append(undo, func() error {
-				if !store.Move(destination.ID, location, file.ParentID, *file.Location) {
+				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				defer cancel()
+				if !store.Move(cleanup, destination.ID, location, file.ParentID, *file.Location) {
 					return errors.New("Failed to restore source object.")
 				}
 				return nil
@@ -346,12 +350,9 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 		}
 
 		// Calculate new location
-		newLocation := effectiveName
-		for storageImpl.ObjExist(destFolder.ID, newLocation) {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			newLocation += "_"
+		newLocation, err := freeLocation(ctx, storageImpl, destFolder.ID, effectiveName)
+		if err != nil {
+			return err
 		}
 
 		// Perform storage move (copy + delete)
@@ -362,7 +363,7 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !storageImpl.Move(sourceFile.ParentID, *sourceFile.Location, destFolder.ID, newLocation) {
+		if !storageImpl.Move(ctx, sourceFile.ParentID, *sourceFile.Location, destFolder.ID, newLocation) {
 			return fmt.Errorf("move file failed at storage layer")
 		}
 
@@ -381,4 +382,21 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 	}
 
 	return nil
+}
+
+// freeLocation never treats an unavailable store as permission to overwrite.
+func freeLocation(ctx context.Context, store storage.Storage, bucket, key string) (string, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		exists, err := store.ObjectExists(ctx, bucket, key)
+		if err != nil {
+			return "", fmt.Errorf("probe file location: %w", err)
+		}
+		if !exists {
+			return key, nil
+		}
+		key += "_"
+	}
 }

@@ -1009,6 +1009,7 @@ func TestPipelineTagObjectAndItemFailure(t *testing.T) {
 func TestRunDataflowCountsDistinctStoredIDs(t *testing.T) {
 	counter := &stubChunkCounter{}
 	var stored []string
+	completed := 0
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 2, 2).
 		WithInsertChunksFunc(func(ctx context.Context, chunks []map[string]any, baseName, datasetID string) ([]string, error) {
 			for _, chunk := range chunks {
@@ -1021,7 +1022,14 @@ func TestRunDataflowCountsDistinctStoredIDs(t *testing.T) {
 		}).
 		WithDocService(&stubDocService{}).
 		WithChunkCounter(counter).
-		WithProgressFunc(func(float64, string) {})
+		WithProgressFunc(func(progress float64, _ string) {
+			if progress == 1 {
+				completed++
+				if len(stored) != 3 || counter.callCount != 1 || counter.lastChunkNum != len(stored) || counter.lastTokenNum != 17 {
+					t.Fatal("completion before accounting and indexing")
+				}
+			}
+		})
 	var input []map[string]any
 	for _, text := range []string{"x", "y", "x", "z", "y"} {
 		input = append(input, map[string]any{"id": "untrusted", "text": text, "q_2_vec": []float64{1, 2}})
@@ -1029,7 +1037,46 @@ func TestRunDataflowCountsDistinctStoredIDs(t *testing.T) {
 	if err := svc.processOutput(t.Context(), time.Now(), map[string]any{"chunks": input, EmbeddingTokenConsumptionKey: 17}); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(stored, []string{"x", "y", "z"}) || counter.callCount != 1 || counter.lastChunkNum != len(stored) || counter.lastTokenNum != 17 || counter.lastDocID != svc.Doc().ID || counter.lastKbID != svc.KB().ID {
+	if completed != 1 || !reflect.DeepEqual(stored, []string{"x", "y", "z"}) || counter.callCount != 1 || counter.lastChunkNum != len(stored) || counter.lastTokenNum != 17 || counter.lastDocID != svc.Doc().ID || counter.lastKbID != svc.KB().ID {
 		t.Fatalf("stored=%v, counters=%+v", stored, counter)
+	}
+}
+
+func TestRunDataflowFailuresDoNotPublishCompletion(t *testing.T) {
+	for _, stage := range []string{"count", "index", "cancel"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			counter := &stubChunkCounter{}
+			failed := errors.New("controlled " + stage)
+			if stage == "count" {
+				counter.err = failed
+			}
+			indexed := false
+			svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 2, 2).
+				WithChunkCounter(counter).
+				WithDocService(&stubDocService{}).
+				WithInsertChunksFunc(func(context.Context, []map[string]any, string, string) ([]string, error) {
+					indexed = true
+					if stage == "cancel" {
+						cancel()
+						return nil, nil
+					}
+					return nil, failed
+				}).
+				WithProgressFunc(func(progress float64, _ string) {
+					if progress >= 1 {
+						t.Fatal("premature completion")
+					}
+				})
+			output := map[string]any{"chunks": []map[string]any{{"text": "x", "q_2_vec": []float64{1, 2}}}, EmbeddingTokenConsumptionKey: 17}
+			err := svc.processOutput(ctx, time.Now(), output)
+			if stage == "cancel" {
+				failed = context.Canceled
+			}
+			if !errors.Is(err, failed) || counter.callCount != 1 || indexed != (stage != "count") {
+				t.Fatalf("stage %s: err=%v indexed=%v counts=%d", stage, err, indexed, counter.callCount)
+			}
+		})
 	}
 }

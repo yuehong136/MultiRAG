@@ -1,7 +1,6 @@
 package models
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -63,13 +62,13 @@ func thinkingChatBody(name string, messages []Message, config *ChatConfig, strea
 // Decoder state is local to one HTTP response. Providers that stream tool IDs
 // in fragments opt in without weakening the single-ID check on other drivers.
 type legacyChatDecoder struct {
-	compatible    *openAIChatDriver
-	fragmentedIDs bool
-	boundTools    map[string]bool
-	strictUsage   bool
-	usageParser   func(json.RawMessage) (*TokenUsage, error)
-	requestID     string
-	beforeDone    func(hasCalls bool) error
+	compatible      *openAIChatDriver
+	fragmentedIDs   bool
+	boundTools      map[string]bool
+	strictUsage     bool
+	usageParser     func(json.RawMessage) (*TokenUsage, error)
+	reasoningParser func(content, reasoning *string) *string
+	requestID       string
 }
 
 func (d *legacyChatDecoder) usage(raw, id json.RawMessage) (*TokenUsage, error) {
@@ -250,8 +249,7 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 	if sender == nil {
 		return fmt.Errorf("model stream sender is required")
 	}
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	scanner := newChatEventReader(reader, d.compatible, true)
 	receivedAnswer, finished := false, false
 	var toolChoice int
 	var calls map[int]*openAIToolDelta
@@ -313,11 +311,6 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 		} else if !receivedAnswer {
 			return fmt.Errorf("model stream returned no text answer")
 		}
-		if d.beforeDone != nil {
-			if err := d.beforeDone(len(result) > 0); err != nil {
-				return err
-			}
-		}
 		if err := requestContext(api).Err(); err != nil {
 			return err
 		}
@@ -333,7 +326,7 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 		if err := requestContext(api).Err(); err != nil {
 			return err
 		}
-		data, ok, err := nextOpenAIStreamData(scanner, true)
+		data, ok, err := scanner.next()
 		if ctxErr := requestContext(api).Err(); ctxErr != nil {
 			return ctxErr
 		}
@@ -436,6 +429,9 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 						return fmt.Errorf("invalid model stream content")
 					}
 				}
+				if d.compatible == nil && d.reasoningParser != nil {
+					delta.Reasoning = d.reasoningParser(delta.Reasoning, delta.RouterReasoning)
+				}
 				if delta.Reasoning != nil {
 					thought = *delta.Reasoning + thought
 				}
@@ -472,7 +468,7 @@ func (d *legacyChatDecoder) stream(reader io.Reader, api *APIConfig, requireDone
 				if err := emit("", reasoning); err != nil {
 					return err
 				}
-				for _, segment := range extractor.Feed(content) {
+				for _, segment := range extractor.feedDelta(content, delta, d.compatible) {
 					if err := emit(segment.content, segment.reasoning); err != nil {
 						return err
 					}

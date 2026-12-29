@@ -122,10 +122,5 @@ func (h *LangfuseHandler) DeleteAPIKey(c *gin.Context) {
 		common.ResponseWithCodeData(c, code, nil, message)
 		return
 	}
-	// No record: mirror get_json_result(message=...) with data=nil.
-	if message != "" {
-		common.SuccessNoData(c, message)
-		return
-	}
 	common.SuccessWithData(c, ok, "success")
 }

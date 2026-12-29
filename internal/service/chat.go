@@ -474,10 +474,7 @@ func (s *ChatService) validateCreateDatasetIDs(ctx context.Context, value interf
 	return normalizedIDs, nil
 }
 
-func resolveCreateLLMID(ctx context.Context, llmID, tenantID string, llmSetting map[string]interface{}) (*string, error) {
-	if llmID == "" {
-		return nil, nil
-	}
+func chatModelCapability(llmSetting map[string]any) entity.ModelType {
 	modelType := entity.ModelTypeChat
 	switch confModelType := llmSetting["model_type"].(type) {
 	case string:
@@ -499,6 +496,14 @@ func resolveCreateLLMID(ctx context.Context, llmID, tenantID string, llmSetting 
 			}
 		}
 	}
+	return modelType
+}
+
+func resolveCreateLLMID(ctx context.Context, llmID, tenantID string, llmSetting map[string]interface{}) (*string, error) {
+	if llmID == "" {
+		return nil, nil
+	}
+	modelType := chatModelCapability(llmSetting)
 	_, _, config, err := NewModelProviderService().getModelConfig(ctx, dao.DB, tenantID, llmID, modelType)
 	if err != nil {
 		return nil, fmt.Errorf("`llm_id` %s doesn't exist", llmID)
@@ -868,27 +873,29 @@ func (s *ChatService) updateChatREST(ctx context.Context, userID, chatID string,
 		delete(req, "dataset_ids")
 	}
 
-	var llmSetting map[string]interface{}
-	llmSettingProvided := false
+	effective := currentChat.LLMSetting
 	if value, ok := req["llm_setting"]; ok {
-		llmSettingProvided = true
-		setting, ok := mapFromValue(value)
-		if !ok {
-			return nil, errors.New("`llm_setting` should be an object")
+		settings, _ := mapFromValue(value) // checked by normalizeRESTChatFields
+		effective = entity.JSONMap(settings)
+		if patch {
+			effective = mergeJSONMap(currentChat.LLMSetting, settings)
 		}
-		llmSetting = setting
+		req["llm_setting"] = effective
 	}
-
 	if value, ok := req["llm_id"]; ok {
 		llmID := stringFromValue(value)
 		req["llm_id"] = llmID
-		id, err := resolveCreateLLMID(ctx, llmID, userID, llmSetting)
+		id, err := resolveCreateLLMID(ctx, llmID, userID, effective)
 		if err != nil {
 			return nil, err
 		}
 		req["tenant_llm_id"] = nil
 		if id != nil {
 			req["tenant_llm_id"] = *id
+		}
+	} else if currentChat.LLMID != "" && chatModelCapability(currentChat.LLMSetting) != chatModelCapability(effective) {
+		if _, err := resolveCreateLLMID(ctx, currentChat.LLMID, userID, effective); err != nil {
+			return nil, err
 		}
 	}
 
@@ -914,14 +921,6 @@ func (s *ChatService) updateChatREST(ctx context.Context, userID, chatID string,
 			req["prompt_config"] = mergeJSONMap(currentChat.PromptConfig, promptConfig)
 		} else {
 			req["prompt_config"] = entity.JSONMap(promptConfig)
-		}
-	}
-
-	if llmSettingProvided {
-		if patch {
-			req["llm_setting"] = mergeJSONMap(currentChat.LLMSetting, llmSetting)
-		} else {
-			req["llm_setting"] = entity.JSONMap(llmSetting)
 		}
 	}
 
@@ -1063,6 +1062,22 @@ func normalizeRESTChatFields(req map[string]any) error {
 	}
 	delete(req, "tenant_llm_id")
 	delete(req, "tenant_rerank_id")
+	for _, field := range []string{"llm_id", "rerank_id"} {
+		if value, ok := req[field]; ok {
+			if value == nil {
+				req[field] = ""
+			} else if _, ok := value.(string); !ok {
+				return fmt.Errorf("`%s` should be a string", field)
+			}
+		}
+	}
+	if value, ok := req["llm_setting"]; ok {
+		if value == nil {
+			req["llm_setting"] = map[string]any{}
+		} else if _, valid := mapFromValue(value); !valid {
+			return errors.New("`llm_setting` should be an object")
+		}
+	}
 	delete(req, "status")
 	if value, ok := req["top_k"]; ok {
 		raw, err := json.Marshal(value)

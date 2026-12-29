@@ -15,10 +15,14 @@ import (
 )
 
 func TestUnifiedChatProviderWire(t *testing.T) {
-	for _, provider := range []string{"Groq", "NVIDIA", "LongCat", "SILICONFLOW", "302.AI", "Tongyi-Qianwen", "Astraflow", "Avian", "BaiChuan", "BaiduYiyan", "CometAPI", "DeepInfra", "FuturMix", "Azure-OpenAI"} {
+	for _, provider := range []string{"Groq", "NVIDIA", "LongCat", "SILICONFLOW", "302.AI", "Tongyi-Qianwen", "Astraflow", "Avian", "BaiChuan", "BaiduYiyan", "CometAPI", "DeepInfra", "FuturMix", "Azure-OpenAI", "GPUStack", "GreenPT", "HuaweiCloud", "HuggingFace", "Tencent Hunyuan", "Jiekou.AI", "Mistral", "ModelScope", "n1n", "NovitaAI", "OpenAI", "OpenRouter", "GiteeAI", "LocalAI", "LM-Studio", "MiniMax", "Moonshot", "Jina", "OpenAI-API-Compatible"} {
 		t.Run(provider, func(t *testing.T) {
 			var received atomic.Int32
 			azure := provider == "Azure-OpenAI"
+			path := "/selected/chat/completions"
+			if provider == "HuggingFace" || provider == "OpenAI-API-Compatible" {
+				path = "/selected/v1/chat/completions"
+			}
 			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				received.Add(1)
 				var req struct {
@@ -35,7 +39,7 @@ func TestUnifiedChatProviderWire(t *testing.T) {
 					if r.URL.RequestURI() != "/selected/deployments/bound/chat/completions?api-version=2024-10-21" || r.Header.Get("Authorization") != "" || r.Header.Get("api-key") != "fixture" || req.Model != "" {
 						t.Error("wrong Azure endpoint or authentication")
 					}
-				} else if r.URL.Path != "/selected/chat/completions" || r.Header.Get("Authorization") != "Bearer fixture" || req.Model != "bound" {
+				} else if r.URL.Path != path || r.Header.Get("Authorization") != "Bearer fixture" || req.Model != "bound" {
 					t.Error("changed endpoint, credential or selected model")
 				}
 				if req.Stream != (r.Header.Get("Accept") == "text/event-stream") || req.Options["include_usage"] != req.Stream || (!req.Stream && req.Options != nil) {
@@ -126,7 +130,7 @@ func TestUnifiedChatProviderWire(t *testing.T) {
 }
 
 func TestUnifiedChatRejectsBrokenUsageAndHTTPFailure(t *testing.T) {
-	for _, provider := range []string{"SILICONFLOW", "Tongyi-Qianwen", "Groq", "CometAPI", "Azure-OpenAI"} {
+	for _, provider := range []string{"SILICONFLOW", "Tongyi-Qianwen", "Groq", "CometAPI", "Azure-OpenAI", "GPUStack", "GreenPT", "HuaweiCloud", "HuggingFace", "Tencent Hunyuan", "Jiekou.AI", "Mistral", "ModelScope", "n1n", "NovitaAI", "OpenAI", "OpenRouter", "GiteeAI", "LocalAI", "LM-Studio", "MiniMax", "Moonshot", "Jina", "OpenAI-API-Compatible"} {
 		t.Run(provider, func(t *testing.T) {
 			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct{ Stream bool }
@@ -265,5 +269,40 @@ func TestCometEmbeddingUsageCommitsAfterTheLastBatch(t *testing.T) {
 	rows, err = d.Embed(t.Context(), stringPtr("bound"), input, api, &EmbeddingConfig{Dimension: 2}, &usage)
 	if err == nil || rows != nil || usage.Reported || usage.TotalTokens != 0 || usage.RequestID != "" || !strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "private-response") || strings.Contains(err.Error(), "synthetic") || calls.Load() != 4 {
 		t.Fatal("failed embedding leaked results, credentials or usage", err, usage)
+	}
+}
+
+func TestUnifiedReasoningFieldSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		parser   ParserConfig
+		expected string
+	}{
+		{"default", OpenAIParserConfig, "primaryalias"},
+		{"router", OpenRouterParserConfig, "routeralias"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const chunks = `data: {"choices":[{"delta":{"reasoning_content":"primary","reasoning":"router"}}]}
+
+data: {"choices":[{"delta":{"reasoning_content":"","reasoning":"alias","content":"answer"}}]}
+
+data: [DONE]
+
+`
+			var answer, reasoning strings.Builder
+			err := HandleStreamingResponse(strings.NewReader(chunks), nil, false, func(text, thought *string) error {
+				if text != nil {
+					answer.WriteString(*text)
+				}
+				if thought != nil {
+					reasoning.WriteString(*thought)
+				}
+				return nil
+			}, nil, nil, tc.parser)
+			if err != nil || reasoning.String() != tc.expected || answer.String() != "answer[DONE]" {
+				t.Fatal("reasoning fields duplicated", err, answer.String(), reasoning.String())
+			}
+		})
 	}
 }

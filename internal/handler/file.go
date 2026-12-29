@@ -557,7 +557,7 @@ func (h *FileHandler) Download(c *gin.Context) {
 	var blob []byte
 	var getErr error
 	if file.Location != nil && *file.Location != "" {
-		blob, getErr = storageImpl.Get(file.ParentID, *file.Location)
+		blob, getErr = storageImpl.Get(c.Request.Context(), file.ParentID, *file.Location)
 	}
 
 	// If blob is empty, try fallback via file2document
@@ -571,7 +571,7 @@ func (h *FileHandler) Download(c *gin.Context) {
 			jsonInternalError(c, err)
 			return
 		}
-		blob, getErr = storageImpl.Get(storageAddr.Bucket, storageAddr.Name)
+		blob, getErr = storageImpl.Get(c.Request.Context(), storageAddr.Bucket, storageAddr.Name)
 	}
 
 	// Check if we got valid data

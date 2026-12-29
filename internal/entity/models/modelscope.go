@@ -14,6 +14,7 @@ func NewModelScopeModel(urls map[string]string, suffix URLSuffix) *ModelScopeMod
 		normalized[region] = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(base), "/"), "/v1")
 	}
 	d := newGatewayChatDriver(normalized, suffix, "ModelScope")
+	d.parser = OpenAIParserConfig
 	d.buildBody = validatedHostedChatBody
 	d.optionalAPIKey = true
 	d.thinkingAlias = true

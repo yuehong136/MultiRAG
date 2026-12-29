@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+
+	"multirag/internal/common"
 )
 
 func TestOllamaListModels(t *testing.T) {
@@ -182,5 +184,99 @@ func TestMoonshotDefaultTemperature(t *testing.T) {
 	body, err := moonshotChatBody("kimi", []Message{{Role: "user", Content: "q"}}, &ChatConfig{Temperature: &zero}, false)
 	if err != nil || body["temperature"] != zero {
 		t.Fatal(body, err)
+	}
+}
+
+func TestOllamaNativeUsageAndToolRoundtrip(t *testing.T) {
+	const native = `{"message":{"tool_calls":[{"function":{"name":"search","arguments":{"q":12345678901234567890}}}]},`
+	server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Stream   bool
+			Model    string
+			Tools    []any
+			Messages []map[string]any
+			Options  json.RawMessage `json:"stream_options"`
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || r.URL.Path != "/api/chat" || req.Options != nil {
+			t.Error("wrong native tool request")
+			return
+		}
+		if len(req.Tools) != 1 && req.Model != "no-tools" {
+			t.Error("tool definitions dropped")
+		}
+		if len(req.Messages) == 3 {
+			previous := req.Messages[1]["tool_calls"].([]any)[0].(map[string]any)["function"].(map[string]any)
+			if _, ok := previous["arguments"].(map[string]any); !ok || previous["name"] != "search" || req.Messages[2]["tool_name"] != "search" {
+				t.Error("lost tool history")
+			}
+			fmt.Fprintln(w, `{"message":{"content":"answer"},"done":true,"prompt_eval_count":0,"eval_count":0}`)
+			return
+		}
+		if req.Stream {
+			fmt.Fprintln(w, native+`"done":false,"eval_count":900}`)
+			fmt.Fprintln(w, `{"done":true,"prompt_eval_count":4,"eval_count":3}`)
+			return
+		}
+		fmt.Fprintln(w, native+`"done":true,"prompt_eval_count":4,"eval_count":3}`)
+	}))
+	model := NewOllamaModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "api/chat"})
+	messages := []Message{{Role: "user", Content: "question"}}
+	cfg := &ChatConfig{Tools: []map[string]any{{"type": "function", "function": map[string]any{"name": "search"}}}}
+	var usage common.ModelUsage
+	reply, err := model.ChatWithMessages(t.Context(), "model", messages, nil, cfg, &usage)
+	if err != nil || reply.Usage == nil || usage.TotalTokens != 7 || usage.InputTokens != 4 || usage.OutputTokens != 3 || len(reply.ToolCalls) != 1 || reply.ToolCalls[0]["id"] != "call_0" || reply.ToolCalls[0]["function"].(map[string]any)["arguments"] != `{"q":12345678901234567890}` {
+		t.Fatal(reply, err, usage)
+	}
+	send := func(content, _ *string) error {
+		if content == nil || *content != "[DONE]" {
+			t.Error("unexpected tool text")
+		}
+		return nil
+	}
+	err = model.ChatStreamlyWithSender(t.Context(), "model", messages, nil, cfg, &usage, send)
+	if err != nil || cfg.UsageResult == nil || usage.TotalTokens != 7 || cfg.ToolCallsResult == nil || !reflect.DeepEqual(*cfg.ToolCallsResult, reply.ToolCalls) {
+		t.Fatal(err, usage, cfg)
+	}
+	next := append(messages, Message{Role: "assistant", ToolCalls: *cfg.ToolCallsResult}, Message{Role: "tool", ToolCallID: "call_0", Content: "result"})
+	reply, err = model.ChatWithMessages(t.Context(), "model", next, nil, cfg, &usage)
+	if err != nil || reply.Usage == nil || !usage.Reported || usage.TotalTokens != 0 || *reply.Answer != "answer" {
+		t.Fatal(reply, err, usage)
+	}
+	err = model.ChatStreamlyWithSender(t.Context(), "model", messages, nil, cfg, &usage, func(*string, *string) error { return io.ErrClosedPipe })
+	if !errors.Is(err, io.ErrClosedPipe) || usage.Reported || cfg.UsageResult != nil || len(*cfg.ToolCallsResult) > 0 {
+		t.Fatal("failed sender committed tool results", err, usage, cfg)
+	}
+	if _, err = model.ChatWithMessages(t.Context(), "no-tools", messages, nil, nil, &usage); err == nil || usage.Reported {
+		t.Fatal("unexpected tool call accepted")
+	}
+}
+func TestOllamaNativeCounters(t *testing.T) {
+	for _, tc := range []struct {
+		name, data        string
+		reported, invalid bool
+	}{
+		{"missing", "", false, false},
+		{"zero", `,"eval_count":0`, true, false},
+		{"negative", `,"eval_count":-1`, false, true},
+		{"overflow", `,"eval_count":9223372036854775807,"prompt_eval_count":2`, false, true},
+		{"malformed", `,"eval_count":"3"`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := providerTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintln(w, `{"done":true,"message":{"content":"answer"}`+tc.data+"}")
+			}))
+			model := NewOllamaModel(map[string]string{"default": server.URL}, URLSuffix{Chat: "api/chat"})
+			messages := []Message{{Role: "user", Content: "question"}}
+			usage := common.ModelUsage{Reported: true, TotalTokens: 280}
+			cfg := &ChatConfig{collectUsage: true, UsageResult: &TokenUsage{TotalTokens: 80}}
+			reply, err := model.ChatWithMessages(t.Context(), "model", messages, nil, cfg, &usage)
+			if (err != nil) != tc.invalid || usage.Reported != tc.reported || usage.TotalTokens != 0 || !tc.invalid && (reply.Usage != nil) != tc.reported {
+				t.Fatal(reply, err, usage)
+			}
+			err = model.ChatStreamlyWithSender(t.Context(), "model", messages, nil, cfg, &usage, func(*string, *string) error { return nil })
+			if (err != nil) != tc.invalid || usage.Reported != tc.reported || usage.TotalTokens != 0 || (cfg.UsageResult != nil) != tc.reported {
+				t.Fatal(err, usage, cfg)
+			}
+		})
 	}
 }

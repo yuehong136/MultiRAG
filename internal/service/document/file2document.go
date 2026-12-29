@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"sort"
 	"strings"
@@ -163,17 +164,13 @@ func collectLinkFiles(tx *gorm.DB, actor string, ids []string) (map[string]entit
 type linkObject struct{ bucket, key string }
 
 func copyLinkSource(ctx context.Context, store storage.Storage, bucket, key string, data []byte, created *[]linkObject) error {
-	checker, ok := store.(coresvc.AgentUploadObjectChecker)
-	if !ok {
-		return errors.New("conversion object verification unavailable")
-	}
-	if _, ok = store.(ContextRemover); !ok {
-		return errors.New("conversion object compensation unavailable")
+	if store == nil {
+		return errors.New("conversion object storage unavailable")
 	}
 	if !SafeStorageAddress(bucket, key) {
 		return coresvc.ErrLinkUnavailable
 	}
-	exists, err := checker.ObjectExistsContext(ctx, bucket, key)
+	exists, err := store.ObjectExists(ctx, bucket, key)
 	if err != nil {
 		return err
 	}
@@ -181,15 +178,14 @@ func copyLinkSource(ctx context.Context, store storage.Storage, bucket, key stri
 		return coresvc.ErrLinkChanged
 	}
 	*created = append(*created, linkObject{bucket, key})
-	if err = store.Put(bucket, key, data); err != nil {
+	if err = store.Put(ctx, bucket, key, data); err != nil {
 		return err
 	}
-	reader, ok := store.(storage.ContextReader)
-	if !ok {
-		return errors.New("conversion object reads cannot be canceled")
+	read, err := store.Get(ctx, bucket, key)
+	if err != nil {
+		return fmt.Errorf("read converted source: %w", err)
 	}
-	read, err := reader.GetContext(ctx, bucket, key)
-	if err != nil || !bytes.Equal(read, data) {
+	if !bytes.Equal(read, data) {
 		return errors.New("converted source bytes could not be verified")
 	}
 	return ctx.Err()
@@ -225,15 +221,9 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		checker, ok := store.(coresvc.AgentUploadObjectChecker)
-		remover, canRemove := store.(ContextRemover)
-		if !ok || !canRemove {
-			resultErr = errors.Join(resultErr, errors.New("conversion object cleanup unavailable"))
-			return
-		}
 		for _, object := range created {
-			removeErr := remover.RemoveContext(cleanupCtx, object.bucket, object.key)
-			present, readErr := checker.ObjectExistsContext(cleanupCtx, object.bucket, object.key)
+			removeErr := store.Remove(cleanupCtx, object.bucket, object.key)
+			present, readErr := store.ObjectExists(cleanupCtx, object.bucket, object.key)
 			if removeErr != nil || readErr != nil || present {
 				resultErr = errors.Join(resultErr, errors.New("conversion object cleanup could not be confirmed"))
 			}
@@ -407,9 +397,6 @@ func (s *File2DocumentService) linkToDatasets(ctx context.Context, actor string,
 						return err
 					}
 				} else {
-					if _, ok := store.(storage.ContextReader); !ok {
-						return errors.New("conversion object reads cannot be canceled")
-					}
 					if !SafeStorageAddress(file.ParentID, location) {
 						return coresvc.ErrLinkUnavailable
 					}

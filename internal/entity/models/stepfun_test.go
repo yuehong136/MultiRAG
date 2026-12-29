@@ -15,8 +15,8 @@ func TestStepFunEndpoints(t *testing.T) {
 		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
 	}))
 	defer server.Close()
-	driver := NewStepFunModel(map[string]string{"default": server.URL + "/global/v1", "china": server.URL + "/cn/v1"}, URLSuffix{Chat: "chat/completions"})
-	for region, path := range map[string]string{"": "global", "default": "global", "china": "cn"} {
+	driver := NewStepFunModel(map[string]string{"default": server.URL + "/global/v1", "china": server.URL + "/cn/v1", "plan": server.URL + "/step_plan/v1"}, URLSuffix{Chat: "chat/completions"})
+	for region, path := range map[string]string{"": "global", "default": "global", "china": "cn", "plan": "step_plan"} {
 		expected <- "/" + path + "/v1/chat/completions"
 		result, err := driver.ChatWithMessages(t.Context(), "step-3.5-flash", []Message{{Role: "user", Content: "hello"}}, &APIConfig{APIKey: stringPtr("local"), Region: &region}, nil, nil)
 		if err != nil || result == nil {

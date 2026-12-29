@@ -54,6 +54,9 @@ func Init(ctx context.Context, cfg serverconfig.StorageConfig) error {
 	if err := f.closeLocked(); err != nil {
 		return errors.Join(err, next.Close())
 	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(err, next.Close())
+	}
 	f.storage = next
 	return nil
 }
