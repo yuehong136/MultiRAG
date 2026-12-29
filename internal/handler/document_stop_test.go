@@ -23,7 +23,7 @@ func TestDocumentStopRejectsBeforeService(t *testing.T) {
 		{"nonobject", `[]`, "kb", true, common.CodeBadRequest},
 		{"missing", `{}`, "kb", true, common.CodeBadRequest},
 		{"null", `{"document_ids":null}`, "kb", true, common.CodeBadRequest},
-		{"empty", `{"document_ids":[]}`, "kb", true, common.CodeBadRequest},
+		{"empty", `{"document_ids":[]}`, "kb", true, common.CodeDataError},
 		{"numeric", `{"document_ids":[1]}`, "kb", true, common.CodeBadRequest},
 		{"string", `{"document_ids":"a"}`, "kb", true, common.CodeBadRequest},
 		{"duplicate", `{"document_ids":["a"],"document_ids":["b"]}`, "kb", true, common.CodeBadRequest},

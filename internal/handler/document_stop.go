@@ -32,8 +32,12 @@ func (h *DocumentHandler) StopParseDocuments(c *gin.Context) {
 			err = docsvc.ErrInvalidDocumentStopRequest
 		}
 	}
-	if err != nil || len(ids) == 0 {
+	if err != nil || ids == nil {
 		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, "document_ids must be a nonempty array of document IDs")
+		return
+	}
+	if len(ids) == 0 {
+		common.ResponseWithCodeData(c, common.CodeDataError, nil, "`document_ids` is required")
 		return
 	}
 	count, err := h.documentService.StopParseDocuments(c.Request.Context(), datasetID, user.ID, ids)

@@ -17,6 +17,7 @@
 package document
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -59,9 +60,26 @@ func (s *DocumentService) ListDocumentsByDatasetIDWithOptions(ctx context.Contex
 		return nil, common.CodeServerError, fmt.Errorf("dataset read failed")
 	}
 
+	// Singular selectors must exist within this dataset even when another
+	// filter excludes the row. A batch selection is a normal intersection.
+	for _, selector := range []struct{ id, name string }{{id: opts.ExplicitDocID}, {name: opts.Name}} {
+		if selector.id == "" && selector.name == "" {
+			continue
+		}
+		found, err := s.documentDAO.HasListedDocument(ctx, s.db, id, selector.id, selector.name)
+		if err != nil {
+			return nil, common.CodeServerError, fmt.Errorf("document lookup failed")
+		}
+		if !found {
+			return &DatasetDocuments{Docs: []map[string]any{}}, common.CodeDataError, fmt.Errorf("you don't own the document %s", cmp.Or(selector.id, selector.name))
+		}
+	}
+	if opts.ExplicitDocID != "" {
+		opts.DocIDs, opts.DocIDFilterApplied = []string{opts.ExplicitDocID}, true
+	}
 	opts.KbID, opts.Offset, opts.Limit = id, (page-1)*pageSize, pageSize
 	var metadata map[string]map[string]any
-	if opts.ForFilter || len(opts.Metadata) > 0 || opts.EmptyMetadata {
+	if opts.ForFilter || len(opts.Metadata) > 0 || opts.EmptyMetadata || opts.MetadataCondition != nil {
 		candidates, err := s.documentDAO.ListIDsByKBIDWithOptions(ctx, s.db, opts, s.docEngine == nil)
 		if err != nil {
 			return nil, common.CodeServerError, fmt.Errorf("failed to get documents")
@@ -117,7 +135,25 @@ func (s *DocumentService) applyDocumentMetadataFilter(ctx context.Context, kb *e
 		if err != nil {
 			return nil, nil, err
 		}
+		var selected map[string]bool
+		if opts.MetadataCondition != nil && !opts.EmptyMetadata {
+			rows := make([]map[string]any, 0, len(fields))
+			for id, meta := range fields {
+				rows = append(rows, map[string]any{"id": id, "meta_fields": meta})
+			}
+			directory, err := coresvc.FlattenMetadataRows(rows)
+			if err != nil {
+				return nil, nil, fmt.Errorf("invalid document metadata")
+			}
+			selected = make(map[string]bool)
+			for _, id := range common.MetaFilter(directory, opts.MetadataCondition) {
+				selected[id] = true
+			}
+		}
 		for _, doc := range batch {
+			if selected != nil && !selected[doc.ID] {
+				continue
+			}
 			current := fields[doc.ID]
 			if opts.EmptyMetadata {
 				if len(current) > 0 {

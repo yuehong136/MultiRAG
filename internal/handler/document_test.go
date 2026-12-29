@@ -267,7 +267,18 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	if got := patch(`{"progress":1.05}`, common.CodeDataError)["message"]; got != "Field: <progress> - Message: <Input should be less than or equal to 1> - Value: <1.05>" {
 		t.Fatalf("unexpected progress boundary error: %v", got)
 	}
-	for _, body := range []string{`{"name":"used.pdf"}`, `{"name":"bad.txt"}`, `{"enabled":null}`, `{"chunk_count":0}`, `{"token_count":11}`, `{"progress":0}`, `{"chunk_method":""}`, `{"meta_fields":{"bad":{"nested":true}}}`, "null", "[]"} {
+	for _, body := range []string{`{"name":"bad.txt"}`, `{"name":"` + strings.Repeat("文", 84) + `.pdf"}`} {
+		patch(body, common.CodeArgumentError)
+	}
+	if got := patch(`{"name":13}`, common.CodeDataError)["message"]; got != "Field: <name> - Message: <Input should be a valid string>" {
+		t.Fatal("invalid name type not reported", got)
+	}
+	for _, body := range []string{
+		`{"name":"used.pdf"}`, `{"name":null}`, `{"Name":"ignored.pdf"}`, `{"unknown":"ignored"}`,
+		`{"chunk_method":null}`, `{"chunk_method":"missing"}`, `{"chunk_method":"book","pipeline_id":""}`,
+		`{"enabled":null}`, `{"chunk_count":0}`, `{"token_count":11}`, `{"progress":0}`, `{"chunk_method":""}`,
+		`{"meta_fields":null}`, `{"meta_fields":{"bad":{"nested":true}}}`, "null", "[]",
+	} {
 		patch(body, common.CodeDataError)
 	}
 	for _, body := range []string{
@@ -449,7 +460,11 @@ func TestUpdateDatasetDocumentHTTP(t *testing.T) {
 	if reply["parser_id"] != "qa" || reply["pipeline_id"] != "" {
 		t.Fatal("builtin selection did not override the custom pipeline")
 	}
-	reply = patch(`{"parse_type":1,"parser_id":"book"}`, 0)["data"].(map[string]any)
+	reply = patch(`{"chunk_method":"book"}`, 0)["data"].(map[string]any)
+	var aliasReadback bool
+	if err := f.read.QueryRow("SELECT parser_id='book' AND pipeline_id='' AND chunk_num=0 AND token_num=0 FROM t_ai_documents WHERE id=$1", doc).Scan(&aliasReadback); err != nil || !aliasReadback {
+		t.Fatal("document parser selection not stored", err)
+	}
 	if reply["parser_id"] != "book" || reply["pipeline_id"] != "" {
 		t.Fatal("parser_id selection did not preserve the builtin override")
 	}
@@ -902,6 +917,7 @@ func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
 		}
 	}()
 	pdf, txt, empty := patchTestID(), patchTestID(), patchTestID()
+	foreignID, hiddenID := patchTestID(), patchTestID()
 	for i, doc := range []struct {
 		id, dataset, name, kind, suffix, status, run string
 		fields                                       entity.JSONMap
@@ -909,8 +925,8 @@ func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
 		{pdf, kb, "Report.pdf", "pdf", "pdf", active, "3", entity.JSONMap{"author": []any{"Ada", "Ada"}, "score": 0, "flag": false}},
 		{txt, kb, "report.txt", "doc", "txt", active, "0", entity.JSONMap{"author": "Bob"}},
 		{empty, kb, "plain.md", "doc", "md", active, "0", nil},
-		{patchTestID(), kb, "report.pdf", "pdf", "pdf", "0", "3", entity.JSONMap{"author": "Ada"}},
-		{patchTestID(), patchTestID(), "report.pdf", "pdf", "pdf", active, "3", entity.JSONMap{"author": "Ada"}},
+		{hiddenID, kb, "report.pdf", "pdf", "pdf", "0", "3", entity.JSONMap{"author": "Ada"}},
+		{foreignID, patchTestID(), "report.pdf", "pdf", "pdf", active, "3", entity.JSONMap{"author": "Ada"}},
 	} {
 		row := &entity.Document{ID: doc.id, KbID: doc.dataset, Name: &doc.name, CreatedBy: actor, ParserID: "naive", ParserConfig: entity.JSONMap{}, Type: doc.kind, Suffix: doc.suffix, Run: &doc.run, Status: &doc.status}
 		if doc.fields != nil {
@@ -961,6 +977,31 @@ func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
 				return envelope.Data
 			}
 			request("other", "type=filter", common.CodeAuthenticationError)
+			for _, query := range []string{"orderby=size", "orderby=id", "orderby=unknown", "page=1&page=2", "page_size=30&page_size=2", "page_size=0", "page_size=101"} {
+				request(actor, query, common.CodeArgumentError)
+			}
+			for _, query := range []string{"page=-2&page_size=-1", "page=invalid&page_size=nan", "page=0"} {
+				data := request(actor, query, common.CodeSuccess)
+				if data["page"] != float64(1) || data["page_size"] != float64(30) || data["total"] != float64(3) {
+					t.Fatal("invalid pagination did not select the first page", data)
+				}
+			}
+			for _, query := range []string{"id=" + foreignID, "id=" + hiddenID, "id=missing", "name=report.pdf", "id=" + pdf + "&name=missing", "name=plain.md&id=missing"} {
+				data := request(actor, query, common.CodeDataError)
+				docs, ok := data["docs"].([]any)
+				if data["total"] != float64(0) || !ok || len(docs) != 0 {
+					t.Fatalf("missing document selection %s: %#v", query, data)
+				}
+			}
+			for _, query := range []string{
+				"id=" + pdf + "&id=" + txt, "ids=" + txt + "&ids=", "metadata_condition=%7B", "metadata_condition=null", "metadata_condition=[]",
+				"metadata_condition=" + url.QueryEscape(`{"conditions":true}`),
+				"metadata_condition=" + url.QueryEscape(`{"conditions":[{},{"name":"author","comparison_operator":"is","value":"Ada"}]}`),
+				"metadata_condition=" + url.QueryEscape(`{"logic":"xor","conditions":[]}`),
+			} {
+				request(actor, query, common.CodeDataError)
+			}
+			condition := "metadata_condition=" + url.QueryEscape(`{"conditions":[{"name":"author","comparison_operator":"is","value":"Ada"}]}`)
 			for _, query := range []string{"id=" + pdf + "&ids[]=" + txt, "ids=", "create_time_from=x", "run=done&run=unknown", "metadata=bad", "metadata=" + url.QueryEscape(`{"key":[{}]}`), "metadata[author][x]=Ada", "types=unknown"} {
 				request(actor, query, common.CodeDataError)
 			}
@@ -970,6 +1011,13 @@ func TestListDatasetDocumentsFiltersAndMetadata(t *testing.T) {
 				want  []string
 			}{
 				{"page_size=1", 3, []string{empty}},
+				{"id=" + pdf + "&name=report.txt", 0, nil},
+				{"id=" + pdf + "&run_status=UNSTART", 0, nil},
+				{"ids=" + foreignID + "&ids=" + txt, 1, []string{txt}},
+				{"ids=" + foreignID, 0, nil},
+				{condition + "&ids=" + txt, 0, nil},
+				{condition + "&run=DONE&metadata[score]=0", 1, []string{pdf}},
+				{"orderby=name&desc=false&page_size=1", 3, []string{pdf}},
 				{"keywords=RepOrt&desc=false&run[]=Done&run_status=0&suffix[]=txt&suffix=pdf&types[]=doc&types=pdf", 2, []string{pdf, txt}},
 				{"ids[]=" + pdf + "&ids=" + txt + "&name=report.txt", 1, []string{txt}},
 				{"create_time_from=100&create_time_to=200&page_size=1&page=2", 2, []string{pdf}},
