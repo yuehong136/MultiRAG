@@ -121,3 +121,18 @@ async def test_docx_toc_keeps_matching_body_heading_and_following_table(monkeypa
     assert text.index("Chapter One") < text.index("Table cell") < text.index("Body")
     if fmt == "json" and enabled:
         assert result["json"][0]["ck_type"] == "heading"
+
+
+@pytest.mark.parametrize("fmt", ["json", "markdown"])
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_docx_toc_without_outlines_uses_two_word_prefix(monkeypatch: pytest.MonkeyPatch, fmt: str, enabled: bool) -> None:
+    doc = Document()
+    for text in ["Contents", "Chapter One", "Chapter Two", "Chapter One", "Body text"]:
+        doc.add_paragraph(text)
+    stream = BytesIO()
+    doc.save(stream)
+    result, _ = await parse_docx(monkeypatch, stream.getvalue(), output_format=fmt, remove_toc=enabled)
+    text = result["markdown"] if fmt == "markdown" else "\n".join(row["text"] for row in result["json"])
+    assert ("Chapter Two" in text) is not enabled
+    assert text.count("Chapter One") == (1 if enabled else 2)
+    assert text.index("Chapter One") < text.index("Body text")

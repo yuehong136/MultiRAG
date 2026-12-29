@@ -15,6 +15,7 @@
 
 import re
 from io import BytesIO
+from itertools import islice
 from typing import Any
 
 from docx import Document
@@ -26,7 +27,7 @@ from api.db.joint_services.tenant_model_service import (
 )
 from api.db.services.llm_service import LLMBundle
 from common.constants import LLMType
-from core.nlp import is_english, random_choices, remove_contents_table
+from core.nlp import is_english, remove_contents_table
 from deepdoc.parser.figure_parser import VisionFigureParser
 
 
@@ -124,11 +125,10 @@ def _item_text(item):
     return item[0]
 
 
-def _is_english(indexed):
-    texts = [text for text, _ in indexed if text]
-    if not texts:
-        return False
-    return is_english(random_choices(texts, k=200))
+def _is_english(indexed: list[tuple[str, int]]) -> bool:
+    # A retry must use the same prefix even in a bilingual document.
+    texts = (text for text, _ in indexed if text and text.strip())
+    return is_english(list(islice(texts, 200)))
 
 
 def enhance_media_sections_with_vision(
