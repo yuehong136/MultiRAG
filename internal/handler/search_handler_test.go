@@ -47,8 +47,16 @@ func TestSearchHandlerNamesAndMissingOwner(t *testing.T) {
 		var resp struct {
 			Code    common.ErrorCode
 			Message string
+			Data    any
 		}
-		if json.Unmarshal(w.Body.Bytes(), &resp) != nil || w.Code != status || resp.Code != code || !strings.Contains(resp.Message, part) || strings.Contains(resp.Message, "t_ai_search") {
+		if json.Unmarshal(w.Body.Bytes(), &resp) != nil || w.Code != status || resp.Code != code || strings.Contains(resp.Message, "t_ai_search") {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+		if code == common.CodeAuthenticationError {
+			if resp.Message != part || resp.Data != false {
+				t.Fatalf("unexpected authorization response %s", w.Body.String())
+			}
+		} else if !strings.Contains(resp.Message, part) {
 			t.Fatalf("%d %s", w.Code, w.Body.String())
 		}
 	}
@@ -56,7 +64,7 @@ func TestSearchHandlerNamesAndMissingOwner(t *testing.T) {
 		check(http.MethodPost, "/searches", body, 200, common.CodeDataError, "empty")
 	}
 	const update = `{"name":"new","search_config":{}}`
-	check(http.MethodPut, "/searches/missing", update, 200, common.CodeAuthenticationError, "no authorization")
+	check(http.MethodPut, "/searches/missing", update, 200, common.CodeAuthenticationError, "No authorization.")
 	check(http.MethodDelete, "/searches/missing", "", 200, common.CodeAuthenticationError, "no authorization")
 	if err := db.Migrator().DropTable(&entity.Search{}); err != nil {
 		t.Fatal(err)
