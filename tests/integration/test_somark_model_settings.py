@@ -177,3 +177,77 @@ def test_somark_probe_rechecks_settings_and_never_reuses_a_rotated_token(http: t
     with Session(engine) as reader:
         active = reader.get_one(TenantModelInstance, reader.get_one(TenantModel, identifier).instance_id)
         assert active.api_key == "" and active.base_url == "https://another.invalid"
+
+
+def test_each_selected_parser_sends_its_own_settings_to_the_private_service(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    import re
+    from http.server import BaseHTTPRequestHandler
+    from urllib.parse import parse_qs
+
+    from api.db.services import provider_verification
+    from tests.support.provider_instances import REAL_VERIFY_MODEL, registered_provider
+
+    requests: list[dict[str, Any]] = []
+
+    class Parser(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_HEAD(self) -> None:
+            assert self.path == "/somark"
+            self.send_response(200)
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            assert not self.headers.get("Authorization")
+            if self.path == "/somark/parse/async":
+                assert b"%PDF" in body
+                assert b'name="api_key"\r\n\r\nprivate-parser-key\r\n' in body
+                fields = {}
+                for key in ("element_formats", "feature_config"):
+                    match = re.search(rb'name="' + key.encode() + rb'"\r\n\r\n([^\r\n]+)', body)
+                    assert match
+                    fields[key] = json.loads(match[1])
+                requests.append(fields)
+                reply = {"code": 0, "data": {"task_id": "selected"}}
+            else:
+                assert self.path == "/somark/parse/async_check"
+                assert parse_qs(body.decode()) == {"api_key": ["private-parser-key"], "task_id": ["selected"]}
+                page = {"page_num": 0, "page_size": {"w": 240, "h": 80}, "blocks": [{"type": "text", "content": "Controlled OCR result", "bbox": [10, 10, 100, 40]}]}
+                reply = {"code": 0, "data": {"status": "SUCCESS", "result": {"outputs": {"json": {"pages": [page]}}}}}
+            data = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    client, owner, engine, _ = http
+    monkeypatch.setattr(provider_verification, "verify_model", REAL_VERIFY_MODEL)
+    with registered_provider(Parser, "scoped-somark-wire") as base:
+        endpoint = base + "/somark"
+        monkeypatch.setenv("SOMARK_BASE_URL", endpoint)
+        with Session(engine) as db:
+            ids = []
+            for name, image, enabled in [("reports", "base64", False), ("figures", "none", True)]:
+                model = register_model(db, tenant_id=owner, provider_name="SoMark", model_name=name, model_types=("ocr",), api_key="private-parser-key", base_url=endpoint)
+                model.extra = {**model.extra, **OPTIONS, "somark_image_format": image, "somark_enable_table_image": enabled}
+                ids.append(model.id)
+            db.commit()
+        for index, identifier in enumerate(ids):
+            reply = client.get(f"{INSTANCES}/fixture/connection", params={"model_id": identifier})
+            assert reply.status_code == 200 and "private-parser-key" not in reply.text, reply.text
+            assert reply.json()["data"]["verified"]
+            assert len(requests) == index + 1
+            with Session(engine) as reader:
+                assert reader.get_one(TenantModel, identifier).extra["verify"] == "success"
+                if index == 0:
+                    assert "verify" not in reader.get_one(TenantModel, ids[1]).extra
+        assert [r["element_formats"]["image"] for r in requests] == ["base64", "none"]
+        assert [r["feature_config"]["enable_table_image"] for r in requests] == [False, True]
+        with Session(engine) as db:
+            db.get_one(TenantModel, ids[0]).status = "inactive"
+            db.commit()
+        rejected = client.get(f"{INSTANCES}/fixture/connection", params={"model_id": ids[0]})
+        assert rejected.status_code in {400, 404} and len(requests) == 2
