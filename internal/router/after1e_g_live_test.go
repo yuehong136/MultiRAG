@@ -306,7 +306,20 @@ func TestAfter1eGMCPAndOAuth(t *testing.T) {
 	before := snapshot()
 	// No Redis means no state bypass and no provider request.
 	config := server.GetConfig()
+	listChannels := func(want int) {
+		t.Helper()
+		resp, payload := request("/api/v1/auth/login/channels", "", "")
+		var channels struct {
+			Code *int
+			Data []struct{ Channel string }
+		}
+		if resp.StatusCode != http.StatusOK || json.Unmarshal(payload, &channels) != nil || channels.Code == nil || *channels.Code != 0 || channels.Data == nil || len(channels.Data) != want || (want == 1 && channels.Data[0].Channel != "test") {
+			t.Fatal("channel discovery routed to login or returned unexpected channels")
+		}
+	}
+	listChannels(0)
 	config.OAuth = map[string]server.OAuthConfig{"test": {Type: "oauth2", ClientID: "client", AuthorizationURL: "https://example.invalid/auth", TokenURL: "https://example.invalid/token", UserinfoURL: "https://example.invalid/user", RedirectURI: "https://app.invalid/callback"}}
+	listChannels(1)
 	res, _ := request("/api/v1/auth/login/test", "", "")
 	if res.Header.Get("Location") != "/?error=oauth_unavailable" {
 		t.Fatal("nil Redis bypass")

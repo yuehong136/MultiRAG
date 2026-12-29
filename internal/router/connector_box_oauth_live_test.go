@@ -84,36 +84,49 @@ func TestBoxOAuthRegisteredRoutes(t *testing.T) {
 	request("POST", path+"result", "", "{}")
 	post("start", f.jwt, "[]", common.CodeBadRequest)
 	post("result", f.jwt, "{}", common.CodeArgumentError)
-	for _, callback := range []string{path + "callback", "/connectors/box/oauth/web/callback"} {
-		data := post("start", f.jwt, `{"client_id":"scratch-client","client_secret":"scratch-private"}`, common.CodeSuccess)
-		state := data["flow_id"].(string)
-		stateKey, resultKey := service.ConnectorOAuthStateKey("box", state), service.ConnectorOAuthResultKey("box", state)
-		keys := []string{stateKey, resultKey}
-		f.Journal.Event("reserve-box-keys", map[string]any{"keys": keys})
-		t.Cleanup(func() {
-			ctx := context.Background()
-			reader := redis.NewClient(f.Redis.Options())
-			defer reader.Close()
-			left, err := reader.Exists(ctx, keys...).Result()
-			if err != nil || left != 0 {
-				reader.Del(ctx, keys...)
-				t.Error("unconsumed OAuth keys")
-			}
-			f.Journal.Event("cleanup-box-keys", map[string]any{"keys": keys, "remaining": left, "confirmed": err == nil && left == 0})
-		})
-		body := `{"flow_id":"` + state + `"}`
-		post("result", f.jwt, body, common.CodeRunning)
-		url := callback + "?state=" + state + "&code=scratch-code"
-		if !strings.Contains(request("GET", url+"&code=duplicate", "", ""), `"status":"error"`) || !strings.Contains(request("GET", url, "", ""), `"status":"success"`) || !strings.Contains(request("GET", url, "", ""), `"status":"error"`) {
-			t.Fatal("callback replay")
+
+	data := post("start", f.jwt, `{"client_id":"scratch-client","client_secret":"scratch-private"}`, common.CodeSuccess)
+	state := data["flow_id"].(string)
+	stateKey, resultKey := service.ConnectorOAuthStateKey("box", state), service.ConnectorOAuthResultKey("box", state)
+	keys := []string{stateKey, resultKey}
+	f.Journal.Event("reserve-box-keys", map[string]any{"keys": keys})
+	t.Cleanup(func() {
+		ctx := context.Background()
+		reader := redis.NewClient(f.Redis.Options())
+		defer reader.Close()
+		left, err := reader.Exists(ctx, keys...).Result()
+		if err != nil || left != 0 {
+			reader.Del(ctx, keys...)
+			t.Error("unconsumed OAuth keys")
 		}
-		post("result", f.foreign, body, common.CodePermissionError)
-		credentials := post("result", f.jwt, body, common.CodeSuccess)["credentials"].(map[string]any)
-		if len(credentials) != 4 || credentials["refresh_token"] != "scratch-refresh" || credentials["client_secret"] != "scratch-private" {
-			t.Fatal("incomplete Box credentials")
+		f.Journal.Event("cleanup-box-keys", map[string]any{"keys": keys, "remaining": left, "confirmed": err == nil && left == 0})
+	})
+	body := `{"flow_id":"` + state + `"}`
+	post("result", f.jwt, body, common.CodeRunning)
+	query := "?state=" + state + "&code=scratch-code"
+	for _, source := range []string{"box", "gmail", "google-drive"} {
+		resp, err := srv.Client().Get(srv.URL + "/connectors/" + source + "/oauth/web/callback" + query)
+		if err != nil {
+			t.Fatal("unregistered callback request failed")
 		}
-		post("result", f.jwt, body, common.CodeRunning)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("unregistered %s callback status %d", source, resp.StatusCode)
+		}
 	}
+	if f.Redis.Exists(t.Context(), stateKey).Val() != 1 || f.Redis.Exists(t.Context(), resultKey).Val() != 0 {
+		t.Fatal("unregistered callback changed OAuth state")
+	}
+	url := path + "callback" + query
+	if !strings.Contains(request("GET", url+"&code=duplicate", "", ""), `"status":"error"`) || !strings.Contains(request("GET", url, "", ""), `"status":"success"`) || !strings.Contains(request("GET", url, "", ""), `"status":"error"`) {
+		t.Fatal("callback replay")
+	}
+	post("result", f.foreign, body, common.CodePermissionError)
+	credentials := post("result", f.jwt, body, common.CodeSuccess)["credentials"].(map[string]any)
+	if len(credentials) != 4 || credentials["refresh_token"] != "scratch-refresh" || credentials["client_secret"] != "scratch-private" {
+		t.Fatal("incomplete Box credentials")
+	}
+	post("result", f.jwt, body, common.CodeRunning)
 }
 
 func TestBoxPrivateConfigUpdate(t *testing.T) {

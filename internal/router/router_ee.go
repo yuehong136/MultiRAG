@@ -22,8 +22,10 @@ import (
 	"multirag/internal/common"
 )
 
-// RegisterEENoAuthRouter wires the callbacks before a session exists.
+// RegisterEENoAuthRouter registers login channels and callbacks before a session exists.
 func RegisterEENoAuthRouter(apiNoAuth *gin.RouterGroup, r *Router) {
+	apiNoAuth.GET("/auth/login/channels", r.userHandler.GetLoginChannels)
+	apiNoAuth.GET("/auth/login/:channel", r.userHandler.OAuthLogin)
 	// GitHub, Lark and configured providers share state and error handling.
 	apiNoAuth.GET("/auth/oauth/:channel/callback", r.userHandler.OAuthCallback)
 	apiNoAuth.GET("/auth/oauth/callback", unavailableAuthFeature)

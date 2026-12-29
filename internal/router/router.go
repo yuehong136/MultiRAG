@@ -247,12 +247,10 @@ func (r *Router) Setup(engine *gin.Engine) {
 		public.POST("/auth/password/forgot/otp/verify", r.userHandler.ForgotVerifyOTP)
 		public.POST("/auth/password/reset", r.userHandler.ForgotResetPassword)
 		public.POST("/users", r.userHandler.Register)
-		r.registerLoginRoutes(public)
 		RegisterEENoAuthRouter(public, r)
 		public.GET("/connectors/google-drive/oauth/web/callback", r.connectorHandler.GoogleDriveWebOAuthCallback)
 		public.GET("/connectors/gmail/oauth/web/callback", r.connectorHandler.GmailWebOAuthCallback)
 		public.GET("/connectors/box/oauth/web/callback", r.connectorHandler.BoxWebOAuthCallback)
-		engine.GET("/connectors/box/oauth/web/callback", r.connectorHandler.BoxWebOAuthCallback)
 	}
 	// Process-wide settings require a superuser session, which the user group rejects.
 	adminSystem := engine.Group("/api/v1/system", r.authHandler.SystemAdminMiddleware())
@@ -622,9 +620,4 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 	// Handle undefined routes
 	engine.NoRoute(handler.HandleNoRoute)
-}
-
-func (r *Router) registerLoginRoutes(public *gin.RouterGroup) {
-	public.GET("/auth/login/channels", r.userHandler.GetLoginChannels)
-	public.GET("/auth/login/:channel", r.userHandler.OAuthLogin)
 }

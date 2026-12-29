@@ -124,6 +124,8 @@ def test_real_http_google_pkce_state_and_credentials(oauth_api: dict[str, Any], 
     result_url = f"{base}{prefix}/google/oauth/web/result"
     pending = requests.post(result_url, headers=headers, params={"source": source}, json={"flow_id": state}, timeout=10)
     assert pending.json()["retcode"] == RetCode.RUNNING
+    unregistered = requests.get(f"{base}/connectors/{source}/oauth/web/callback", params={"state": state, "code": "scratch-code"}, timeout=10)
+    assert unregistered.status_code == 404 and cache.exists(state_key) and not cache.exists(result_key)
     wrong_source = "gmail" if source == "google-drive" else "google-drive"
     wrong = requests.get(f"{base}{prefix}/{wrong_source}/oauth/web/callback", params={"state": state, "code": "scratch-code"}, timeout=10)
     assert wrong.status_code == 200 and '"status": "error"' in wrong.text
@@ -219,6 +221,10 @@ def test_box_oauth_http_replay_and_owner(oauth_api: dict[str, Any], prefix: str,
     assert exchanges == ["refused"]
 
     state, state_key, result_key = start()
+
+    unregistered = requests.get(env["base"] + "/connectors/box/oauth/web/callback", params={"state": state, "code": "scratch-code"}, timeout=10)
+    assert unregistered.status_code == 404 and cache.exists(state_key) and not cache.exists(result_key)
+    assert exchanges == ["refused"]
 
     def callback() -> str:
         result = requests.get(base + "/callback", params={"state": state, "code": "scratch-code"}, timeout=10)
