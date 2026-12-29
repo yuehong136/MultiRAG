@@ -120,7 +120,7 @@ PR 后续更新取消尚未结束的旧运行；已有同一提交的适用通�
 手动 dispatch 表示明确重验，仍执行完整运行时检查。
 
 - `changes` 仅对明确的纯文档路径省去运行时；未知基线、空差异、workflow/工具链/锁文件及测试语料变化均保守执行。lint/security 始终运行。
-- 运行时 PR 的 Go 格式检查比较基线与实际 checkout，仅在有变更的 Go 文件时准备 Go。同一锁定的 Python setup 为 typecheck、unit 和后端分片各准备本 runner 的环境。测试 job 在收集前预取 `cl100k_base`，unit 与 core 另装创作台用例真实调用的 ffmpeg。core、Go、Infinity、Elasticsearch、smoke 和 consumer 在范围、lint 与两版 unit 成功后并行启动。
+- 运行时 PR 的 Go 格式检查比较基线与实际 checkout，仅在有变更的 Go 文件时准备 Go。同一锁定的 Python setup 为 typecheck、unit 和后端分片各准备本 runner 的环境。Python 测试和 Go 原生任务在收集前运行 [离线词表准备](../docs/development.md#离线词表)，完整执行词元计数和原生并发测试，unit 与 core 另装创作台用例真实调用的 ffmpeg。core、Go、Infinity、Elasticsearch、smoke 和 consumer 在范围、lint 与两版 unit 成功后并行启动。
 - core 按各文件在 CI 的用时切成四片，每片独立 runner 和服务，在片内串行运行。用时记录在
   [core_durations.json](support/core_durations.json)：从最慢的文件排起，依次放进当前最轻的分片；没有记录的新增文件按平均用时计，
   最后放入，不改变已有文件的分片。全绿运行会在 `ci-required` 的日志里用一行 JSON 打印各文件的实测用时；
