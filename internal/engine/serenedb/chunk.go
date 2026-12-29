@@ -57,7 +57,7 @@ func chunkTableDDL(tableName string, vectorSize int) []string {
 		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (%s)", tableName, strings.Join(cols, ", ")),
 		dictionaryDDL,
 		fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s "+
-			"USING inverted (id, kb_id, doc_id, available_int, %s, %s ivf (metric = 'ip', quant = 'sq8')) "+
+			"USING inverted (id, %s, %s ivf (metric = 'ip', quant = 'sq8')) "+
 			"WITH (optimize_top_k = 'bm25(1.2, 0.75)')",
 			indexRelation(tableName), tableName, strings.Join(fts, ", "), vecN),
 	}
@@ -519,6 +519,9 @@ func (e *Engine) getChunk(ctx context.Context, table, id string, kbIDs []string,
 	where, err := buildFilters(&args, map[string]any{"id": id}, kbIDs, false, management)
 	if err != nil {
 		return nil, err
+	}
+	if !management {
+		where += " AND COALESCE(removed_kwd,'N') <> 'Y' AND compile_kwd IS NULL"
 	}
 	rows, err := e.queryMaps(ctx, "SELECT * FROM "+table+" WHERE "+where, args...)
 	if err != nil || len(rows) == 0 {

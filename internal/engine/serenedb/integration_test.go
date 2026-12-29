@@ -241,3 +241,96 @@ func TestSereneDBMetadata(t *testing.T) {
 		t.Fatal("cancellation lost", err)
 	}
 }
+
+func TestSereneDBSearch(t *testing.T) {
+	ctx := t.Context()
+	e := liveEngine(t)
+	table := liveTable(t, e)
+	other := liveTable(t, e)
+	unit := []float64{1, 0, 0, 0}
+	data := []map[string]any{
+		{"id": "a", "content_ltks": "alpha alpha", "content_with_weight": "alpha <script>测试", "q_4_vec": unit},
+		{"id": "b", "content_ltks": "beta", "q_4_vec": []float64{0, 1, 0, 0}},
+		{"id": "c", "content_ltks": "gamma", "q_4_vec": []float64{-1, 0, 0, 0}, "pagerank_fea": 99},
+		{"id": "d", "content_ltks": "alpha"},
+		{"id": "e", "content_ltks": "alpha", "q_4_vec": unit, "available_int": 0},
+		{"id": "g", "content_ltks": "alpha", "q_4_vec": unit, "compile_kwd": "wiki"},
+		{"id": "r", "content_ltks": "alpha", "q_4_vec": unit, "removed_kwd": "Y"},
+	}
+	for _, row := range data {
+		row["doc_id"] = "doc"
+		row["tag_kwd"] = []string{"a", "b"}
+	}
+	if _, err := e.InsertChunks(ctx, data, table, "k"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.InsertChunks(ctx, []map[string]any{{"id": "f", "content_ltks": "alpha", "q_4_vec": unit}}, table, "other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.InsertChunks(ctx, []map[string]any{{"id": "z", "content_ltks": "zeta", "q_4_vec": unit}}, other, "k"); err != nil {
+		t.Fatal(err)
+	}
+	req := &types.SearchRequest{IndexNames: []string{table, other}, KbIDs: []string{"k"}, OrderBy: new(types.OrderByExpr).Asc("id"), Limit: 2, Offset: 2}
+	query := func(exprs ...any) *types.SearchResult {
+		t.Helper()
+		req.MatchExprs = exprs
+		result, err := e.Search(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	r := query()
+	if r.Total != 5 || !slices.Equal(e.GetDocIDs(r.Chunks), []string{"c", "d"}) {
+		t.Fatalf("page %+v", r)
+	}
+	req.Offset, req.Limit = 0, 10
+	req.IndexNames = []string{table}
+	r = query()
+	if r.Total != 4 || e.GetAggregation(r.Chunks, "tag_kwd")[0]["count"] != 4 || e.GetHighlight(r.Chunks, []string{"测试"}, "content_with_weight")["a"] != "alpha &lt;script&gt;<em>测试</em>" {
+		t.Fatal(r)
+	}
+	req.Filter = map[string]any{"available_int": 0}
+	if query().Total != 0 {
+		t.Fatal("default admitted disabled")
+	}
+	req.IncludeUnavailable = true
+	if !slices.Equal(e.GetDocIDs(query().Chunks), []string{"e"}) {
+		t.Fatal("management")
+	}
+	req.Filter = nil
+	req.IncludeUnavailable = false
+	text := &types.MatchTextExpr{MatchingText: "alpha^2", TopN: 20}
+	dense := &types.MatchDenseExpr{VectorColumnName: "q_4_vec", EmbeddingData: unit, DistanceType: "cosine", TopN: 20}
+	fusion := &types.FusionExpr{Method: "weighted_sum", FusionParams: map[string]any{"weights": "0.3,0.7"}}
+	for until := time.Now().Add(12 * time.Second); time.Now().Before(until); time.Sleep(100 * time.Millisecond) {
+		if query(text).Total == 2 && query(dense).Total == 3 {
+			break
+		}
+	}
+	if r := query(dense); !slices.Equal(e.GetDocIDs(r.Chunks), []string{"a", "b", "c"}) {
+		t.Fatal("unbounded vector", r)
+	}
+	dense.ExtraOptions = map[string]any{"similarity": 0}
+	if r := query(dense); !slices.Equal(e.GetDocIDs(r.Chunks), []string{"a", "b"}) {
+		t.Fatal("zero threshold", r)
+	}
+	dense.ExtraOptions["similarity"] = 0.1
+	if r := query(dense); !slices.Equal(e.GetDocIDs(r.Chunks), []string{"a"}) {
+		t.Fatal("threshold", r)
+	}
+	req.SelectFields = []string{"id", "doc_id"}
+	r = query(text, dense, fusion)
+	if !slices.Equal(e.GetDocIDs(r.Chunks), []string{"a", "d"}) || r.Chunks[0]["q_4_vec"] == nil || r.Chunks[0]["_score"] == nil {
+		t.Fatal("fusion", r)
+	}
+	if err := e.UpdateChunks(ctx, map[string]any{"id": "a"}, map[string]any{"available_int": 0}, table, "k"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.DeleteChunks(ctx, map[string]any{"id": "d"}, table, "k"); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if r := query(text, dense, fusion); r.Total != 0 {
+		t.Fatal("stale ANN", r)
+	}
+}
