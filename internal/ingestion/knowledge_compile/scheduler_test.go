@@ -360,12 +360,12 @@ func TestCompilationSnapshotScratch(t *testing.T) {
 	}
 	// A committed snapshot above the former per-run ceiling must be read whole.
 	exec("UPDATE knowledge_compile_docs SET products=(SELECT json_agg((products->0)::jsonb || jsonb_build_object('id','p'||i) ORDER BY i) FROM generate_series(1,50001) AS i)")
-	rows, err := readProducts(t.Context(), db, k)
+	rows, err := readContributions(t.Context(), db, k, []string{"d"})
 	if err != nil || len(rows) != 50001 || rows[0].ID != "p1" || rows[50000].ID != "p50001" {
 		t.Fatal("snapshot readback", len(rows), err)
 	}
 	exec("UPDATE knowledge_compile_docs SET products=json_build_array(products->0, ((products->1)::jsonb - 'q_2_vec') || jsonb_build_object('q_1_vec',json_build_array(1)))")
-	if rows, err = readProducts(t.Context(), db, k); err == nil || len(rows) > 0 {
+	if rows, err = readContributions(t.Context(), db, k, []string{"d"}); err == nil || len(rows) > 0 {
 		t.Fatal("mixed dimensions accepted")
 	}
 	stageRows(t, db, k, "d", "")

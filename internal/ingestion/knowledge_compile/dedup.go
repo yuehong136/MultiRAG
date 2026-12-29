@@ -72,6 +72,19 @@ func partition(p kc.Product) string {
 	return kc.StableRowID(string(p.Variant), text(p.Meta, "compile_kwd"), kc.StableRowID(ids...))
 }
 
+func mergeIdentity(p kc.Product) (string, bool) {
+	key := partition(p)
+	kind := text(p.Meta, "kind")
+	identity := kc.StableRowID(key, kind, p.Content, p.ParentID, text(p.Meta, "slug"), text(p.Meta, "from"), text(p.Meta, "to"), text(p.Meta, "name"))
+	wiki := p.Variant == kc.VariantWiki && kind == "page" && text(p.Meta, "slug") != ""
+	if wiki {
+		// The wiki reconciler already produced a complete updated page.
+		// Read in successful contribution order, not lexical UUID order.
+		identity = kc.StableRowID(key, kind, text(p.Meta, "slug"))
+	}
+	return identity, wiki
+}
+
 func deduplicate(ctx context.Context, items []kc.Product, resolve func() (kc.Deps, error), model string) ([]kc.Product, error) {
 	order := make([]string, 0)
 	groups := make(map[string][]kc.Product)
@@ -85,14 +98,7 @@ func deduplicate(ctx context.Context, items []kc.Product, resolve func() (kc.Dep
 		if _, ok := groups[key]; !ok {
 			order = append(order, key)
 		}
-		kind := text(p.Meta, "kind")
-		identity := kc.StableRowID(key, kind, p.Content, p.ParentID, text(p.Meta, "slug"), text(p.Meta, "from"), text(p.Meta, "to"), text(p.Meta, "name"))
-		wiki := p.Variant == kc.VariantWiki && kind == "page" && text(p.Meta, "slug") != ""
-		if wiki {
-			// The wiki reconciler already produced a complete updated page.
-			// Read in successful contribution order, not lexical UUID order.
-			identity = kc.StableRowID(key, kind, text(p.Meta, "slug"))
-		}
+		identity, wiki := mergeIdentity(p)
 		if index, ok := exact[identity]; ok {
 			prev := groups[key][index]
 			if wiki {

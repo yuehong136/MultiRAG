@@ -12,12 +12,14 @@ import (
 	"gorm.io/gorm/clause"
 
 	"multirag/internal/engine"
+	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	"multirag/internal/ingestion/component/knowledge_compiler"
 	kc "multirag/internal/ingestion/component/knowledge_compiler/common"
 )
 
 type chunkStore interface {
+	Search(context.Context, *types.SearchRequest) (*types.SearchResult, error)
 	InsertChunks(context.Context, []map[string]any, string, string) ([]string, error)
 	DeleteChunks(context.Context, map[string]any, string, string) (int64, error)
 }
@@ -41,7 +43,7 @@ func manifest(key scope, data string) ([]map[string]any, error) {
 	return rows, nil
 }
 
-func datasetRows(key scope, products []kc.Product) (string, error) {
+func datasetRows(key scope, products []kc.Product, retained []map[string]any) (string, error) {
 	if err := datasetIDs(key, products); err != nil {
 		return "", err
 	}
@@ -49,7 +51,7 @@ func datasetRows(key scope, products []kc.Product) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(rows) == 0 {
+	if len(rows) == 0 && len(retained) == 0 {
 		return "[]", nil
 	}
 	for i, row := range rows {
@@ -62,7 +64,7 @@ func datasetRows(key scope, products []kc.Product) (string, error) {
 		row["available_int"], row["scope_kwd"], row["kc_merged"] = 1, "dataset", 1
 		delete(row, "text")
 	}
-	data, err := json.Marshal(rows)
+	data, err := json.Marshal(append(retained, rows...))
 	if err != nil {
 		return "", err
 	}
