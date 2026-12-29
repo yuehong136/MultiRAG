@@ -240,6 +240,28 @@ class LLMBundle(LLM4Tenant):
         bundle._initialize_prepared(prepared, lang, **kwargs)
         return bundle
 
+    def clone(self) -> "LLMBundle":
+        """Build a fresh provider from this turn's resolution without copying clients, tools or a session."""
+        with self._using_provider():
+            options: dict[str, Any] = {
+                "trace_context": dict(self.trace_context),
+                "langfuse_session_id": self.langfuse_session_id,
+                "langfuse_user_id": self.langfuse_user_id,
+                "langfuse_trace_tenant_id": self.langfuse_trace_tenant_id,
+                "verbose_tool_use": self.verbose_tool_use,
+            }
+            for attribute, option in (("max_retries", "max_retries"), ("base_delay", "retry_interval"), ("max_rounds", "max_rounds")):
+                value = getattr(self.mdl, attribute, None)
+                if value is not None:
+                    options[option] = value
+            return LLMBundle.from_prepared(self._prepared, lang=self.lang, **options)
+
+    @asynccontextmanager
+    async def isolated(self) -> AsyncIterator["LLMBundle"]:
+        """Own the clone even when the caller cancels during construction."""
+        async with llm_bundle_scope():
+            yield await finish_owned_work(asyncio.to_thread(self.clone))
+
     def _start_langfuse_observation(self, **kwargs: Any) -> _TraceObservation:
         try:
             run = agent_run_usage.get()

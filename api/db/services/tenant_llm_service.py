@@ -218,8 +218,21 @@ class TenantLLMService(CommonService):
         return PreparedTenantLLM(tenant_id, deepcopy(config), tracing)
 
     @classmethod
-    def model_instance(cls, db: Session, tenant_id: str, model_config: dict[str, Any], lang: str = "Chinese", **kwargs: Any) -> Any:
-        return cls.model_instance_from_config(cls.resolve_model_instance_config(db, model_config), lang=lang, **kwargs)
+    def model_instance(
+        cls,
+        db: Session,
+        tenant_id: str,
+        model_config: dict[str, Any],
+        lang: str = "Chinese",
+        *,
+        resolved_config: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        config = cls.resolve_model_instance_config(db, model_config)
+        if resolved_config is not None:
+            # Preserve the selected connection before a driver consumes its options.
+            resolved_config.update(deepcopy(config))
+        return cls.model_instance_from_config(config, lang=lang, **kwargs)
 
     @classmethod
     def model_instance_from_config(cls, model_config: dict[str, Any], lang: str = "Chinese", **kwargs: Any) -> Any:
@@ -441,6 +454,7 @@ class TenantLLMService(CommonService):
 
 class LLM4Tenant:
     def __init__(self, db: Session | None, tenant_id: str, model_config: dict[str, Any], lang: str = "Chinese", **kwargs: Any) -> None:
+        self.lang = lang
         kwargs = self._configure(db, tenant_id, model_config, **kwargs)
         model_config = self.model_config
 
@@ -469,6 +483,8 @@ class LLM4Tenant:
 
     def _initialize_prepared(self, prepared: PreparedTenantLLM, lang: str, **kwargs: Any) -> None:
         """Build from a server preparation without invoking the legacy DB path."""
+        self.lang = lang
+        self._prepared = prepared
         config = deepcopy(prepared.model_config)
         kwargs = self._configure(None, prepared.tenant_id, config, **kwargs)
         self.mdl = TenantLLMService.model_instance_from_config(config, lang=lang, **kwargs)
@@ -553,13 +569,16 @@ class LLM4Tenant:
         lang: str,
         **kwargs: Any,
     ) -> None:
-        self.mdl = TenantLLMService.model_instance(db, tenant_id, model_config, lang=lang, **kwargs)
+        resolved: dict[str, Any] = {}
+        self.mdl = TenantLLMService.model_instance(db, tenant_id, model_config, lang=lang, resolved_config=resolved, **kwargs)
         assert self.mdl, f"Can't find model for {tenant_id}/{self.llm_type}/{self.llm_name}"
         self.max_length = model_config.get("max_tokens") or 8192
         self.is_tools = model_config.get("is_tools", False)
 
         langfuse_keys = TenantLangfuseService.filter_by_tenant(db, tenant_id=tenant_id)
-        self._initialize_langfuse((langfuse_keys.public_key, langfuse_keys.secret_key, langfuse_keys.host) if langfuse_keys else None)
+        keys = (langfuse_keys.public_key, langfuse_keys.secret_key, langfuse_keys.host) if langfuse_keys else None
+        self._prepared = PreparedTenantLLM(tenant_id, resolved, keys)
+        self._initialize_langfuse(keys)
 
     def _initialize_langfuse(self, keys: tuple[str, str, str] | None) -> None:
         if keys:
