@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
+
+	"multirag/internal/entity"
 )
 
 // CompilationTemplates resolves one group or one unambiguous child ID.
@@ -59,4 +61,19 @@ func CompilationTemplates(ctx context.Context, db *gorm.DB, tenant, groupID, tem
 		return nil, invalid
 	}
 	return result, ctx.Err()
+}
+
+// CompilationChatIDs checks the selected registrations without fetching any
+// provider credentials or making a model request.
+func CompilationChatIDs(db *gorm.DB, tenant string, ids []string) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	var count int64
+	err := db.Table("tenant_model m").
+		Joins("JOIN tenant_model_instance i ON i.id=m.instance_id AND i.provider_id=m.provider_id").
+		Joins("JOIN tenant_model_provider p ON p.id=m.provider_id").
+		Where("m.id IN ? AND p.tenant_id=? AND m.status=? AND i.status=? AND (m.model_type & ?)<>0", ids, tenant, "active", "active", int(entity.ModelTypeChat)).
+		Count(&count).Error
+	return count, err
 }
