@@ -4764,9 +4764,34 @@
         {
             "name": "Perplexity",
             "logo": "",
-            "tags": "TEXT EMBEDDING",
+            "tags": "LLM,TEXT EMBEDDING",
             "status": "1",
             "llm": [
+                {
+                    "llm_name": "sonar",
+                    "tags": "LLM,127072",
+                    "max_tokens": 127072,
+                    "mdl_type": "chat"
+                },
+                {
+                    "llm_name": "sonar-pro",
+                    "tags": "LLM,200000",
+                    "max_tokens": 200000,
+                    "mdl_type": "chat"
+                },
+                {
+                    "llm_name": "sonar-reasoning-pro",
+                    "tags": "LLM,127072",
+                    "max_tokens": 127072,
+                    "mdl_type": "chat",
+                    "thinking": true
+                },
+                {
+                    "llm_name": "sonar-deep-research",
+                    "tags": "LLM,127072",
+                    "max_tokens": 127072,
+                    "mdl_type": "chat"
+                },
                 {
                     "llm_name": "pplx-embed-v1-0.6b",
                     "tags": "TEXT EMBEDDING,32000",

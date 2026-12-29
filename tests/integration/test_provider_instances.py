@@ -1404,10 +1404,11 @@ async def test_xiaomi_catalog_and_registered_instance_send_chat(http: tuple[Any,
     def respond(request: httpx2.Request) -> httpx2.Response:
         assert request.method == "POST"
         assert str(request.url) == f"{(instance_url or default_url).rstrip('/')}/chat/completions"
-        assert request.headers["Authorization"] == "Bearer fixture-xiaomi-key"
+        assert request.headers["api-key"] == "fixture-xiaomi-key" and "Authorization" not in request.headers
         payload = json.loads(request.content)
         model = payload["model"]
         stream = payload.get("stream", False)
+        assert payload.get("stream_options") == ({"include_usage": True} if stream else None)
         assert model in model_limits
         assert payload["messages"][-1]["content"] in {"Reply OK", "Tell me about RAG"}
         calls.append((model, stream))
@@ -3866,3 +3867,66 @@ def test_native_discovery_import_keeps_exact_model_id(http: tuple[Any, ...], mon
             assert {row.model_name for row in rows} == {"known", model_id}
             assert [(row.model_types, row.max_tokens) for row in rows if row.model_name == model_id] == [(["rerank"], 2000)]
         assert calls == [(endpoint + "/models", "Bearer " + secret)] * 2
+
+
+def test_perplexity_sonar_and_native_vectors_share_an_owned_connection(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.llm import EmbeddingModel
+
+    client, owner, engine, _ = http
+    factories = json.loads((Path(__file__).resolve().parents[2] / "configs" / "llm_factories.json").read_text(encoding="utf-8"))["factory_llm_infos"]
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [item for item in factories if item["name"] == "Perplexity"])
+    monkeypatch.setattr(provider_verification, "verify_model", REAL_VERIFY_MODEL)
+    wire: list[tuple[str, str]] = []
+    secret = "sonar-fixture-key"
+    model = "sonar-pro"
+    embed = "pplx-embed-v1-0.6b"
+
+    class Sonar(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert self.headers.get("Authorization") == "Bearer " + secret
+            wire.append((self.path, payload["model"]))
+            if self.path == "/private/v1/sonar":
+                assert payload["model"] == model and payload["messages"][-1]["content"] == "Reply OK"
+                response: dict[str, Any] = {
+                    "id": "owned-sonar",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": model,
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+                }
+            else:
+                assert self.path == "/private/v1/embeddings" and payload["encoding_format"] == "base64_int8"
+                response = {"data": [{"index": 0, "embedding": "Af8="}], "usage": {"total_tokens": 3}}
+            encoded = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+    with registered_provider(Sonar, "sonar-and-vectors") as base:
+        candidate = {"api_key": secret, "base_url": base + "/private/v1", "model_ids": [model, embed]}
+        prefix = "/api/v1/providers/Perplexity"
+        checked = client.post(prefix + "/connection", json=candidate)
+        assert checked.status_code == 200 and checked.json()["data"]["verified"] and secret not in checked.text, checked.text
+        with Session(engine) as db:
+            assert not db.scalar(select(TenantModel))
+        created = client.post(prefix + "/instances", json={**candidate, "instance_name": "Shared"})
+        assert created.status_code == 200 and secret not in created.text, created.text
+        instance_id = created.json()["data"]["id"]
+        with Session(engine) as db:
+            rows = {row.model_name: row for row in db.scalars(select(TenantModel).where(TenantModel.instance_id == instance_id))}
+            assert set(rows) == {model, embed}
+            assert rows[model].model_types == ["chat"] and rows[model].max_tokens == 200000
+            assert rows[embed].model_types == ["embedding"] and rows[embed].max_tokens == 32000
+            assert db.get(TenantModelProvider, rows[model].provider_id).tenant_id == owner
+            connection = db.get(TenantModelInstance, instance_id)
+            client_model = EmbeddingModel["Perplexity"](connection.api_key, embed, connection.base_url)
+            vectors, tokens = client_model.encode(["one"])
+            assert vectors.tolist() == [[1.0, -1.0]] and tokens == 3
+        assert wire.count(("/private/v1/sonar", model)) >= 1 and wire[-1] == ("/private/v1/embeddings", embed)

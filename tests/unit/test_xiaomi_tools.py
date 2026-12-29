@@ -24,9 +24,11 @@ async def test_xiaomi_tool_round_trip(monkeypatch: pytest.MonkeyPatch, name: str
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/v1/chat/completions"
+        assert request.headers["api-key"] == "fixture" and "Authorization" not in request.headers
         payload = json.loads(request.content)
         requests.append(payload)
         assert payload["model"] == name and payload.get("stream", False) is stream
+        assert payload.get("stream_options") == ({"include_usage": True} if stream else None)
         assert payload["tools"] == tools and payload["tool_choice"] == "auto"
         initial = len(requests) == 1
         reason = "tool_calls" if initial else "stop"

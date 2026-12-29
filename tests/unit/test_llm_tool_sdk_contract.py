@@ -291,6 +291,9 @@ def test_flash_choice_respects_turns_and_explicit_tool_policy() -> None:
         pytest.param("OpenRouter", "google/gemma-4-31b-it", id="OpenRouter"),
         pytest.param("OrcaRouter", "orcarouter/auto", id="OrcaRouter"),
         pytest.param("PPIO", "01-ai/yi-1.5-34b-chat", id="PPIO"),
+        pytest.param("Perplexity", "sonar", id="Perplexity"),
+        pytest.param("RAGcon", "chat", id="RAGcon"),
+        pytest.param("Xinference", "local-chat", id="Xinference"),
         pytest.param("StepFun", "step-1-128k", id="StepFun"),
         pytest.param("TogetherAI", "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8", id="TogetherAI"),
         pytest.param("TokenPony", "deepseek-ocr", id="TokenPony"),
@@ -371,6 +374,12 @@ async def test_bundle_tool_roundtrip_over_owned_loopback_http(monkeypatch: pytes
         assert [msg["role"] for msg in continuation] == ["user", "assistant", "tool", "tool"]
         assert continuation[1]["content"] is None
         assert all(item["type"] == "function" for item in loopback_llm.requests[0]["tools"])
+        if factory == "Perplexity":
+            assert loopback_llm.authorized == [True, True]
+            assert loopback_llm.paths == ["/v1/sonar"] * 2
+        if factory in {"Perplexity", "RAGcon", "Xinference", "VLLM", "XunFei Spark", "OrcaRouter", "TokenPony", "TokenHub", "TogetherAI", "StepFun", "PPIO", "Upstage", "xAI", "Qiniu", "VolcEngine"}:
+            for body in loopback_llm.requests:
+                assert body.get("stream_options") == ({"include_usage": True} if stream else None)
         if factory in {"Tencent Hunyuan", "XunFei Spark", "TokenPony", "TokenHub", "OrcaRouter", "aimlapi.com", "GreenPT", "LongCat"}:
             assert loopback_llm.authorized == [True, True]
             assert loopback_llm.paths == ["/v1/chat/completions"] * 2
