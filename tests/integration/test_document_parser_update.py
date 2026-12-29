@@ -518,6 +518,17 @@ def test_retired_parser_real_http_fullstores_zero_private_calls(parser_api: dict
     save(evidence, record)
 
 
+def test_partial_raptor_patch_preserves_siblings_and_explicit_zero(parser_api: dict[str, Any]) -> None:
+    expected = {"use_raptor": False, "future": None}
+    for changes in ({"clustering_threshold": 0.0, "clustering_ratio": 1.0}, {"max_token": 1024}, {"clustering_ratio": 0.0}):
+        expected.update(changes)
+        saved = patch(parser_api, {"parser_config": {"raptor": changes}})["data"]
+        assert saved["parser_config"]["raptor"] == expected
+        rows = snapshot(parser_api)["sql"][Document.__tablename__]
+        row = next(row for row in rows if row["id"] == parser_api["docs"]["a"])
+        assert row["parser_config"]["raptor"] == expected
+
+
 def test_real_http_save_same_config_and_reset_exact_images(parser_api: dict[str, Any]) -> None:
     env = parser_api
     original = snapshot(env)
@@ -646,6 +657,9 @@ def test_general_alias_does_not_reset_existing_naive_generation(parser_api: dict
         ({"pipeline_id": "INVALID"}, 400),
         ({"pipeline_id": "a" * 32, "chunk_method": "paper"}, 400),
         ({"parser_config": {"ext": {}}}, 422),
+        ({"parser_config": {"raptor": {"clustering_threshold": 0, "threshold": 0.3}}}, 422),
+        ({"parser_config": {"raptor": {"clustering_ratio": False}}}, 422),
+        ({"parser_config": {"raptor": {"max_token": 511}}}, 400),
         ({"parser_config": {"chunk_token_num": "512"}}, 422),
         ({"parser_config": {"chunk_token_num": 8193}}, 400),
         ({"parser_config": {"pages": [[3, 2]]}}, 400),

@@ -64,9 +64,9 @@ def test_scope_patch_save_reload_and_extensions(scope_api: dict[str, Any], kind:
         assert _task_count(env) == tasks_before
 
     # Omitted scope and unrelated parser patches keep the previous generation scope.
-    response = request_api(env, "PUT", path, credential=env[kind][0], payload={"parser_config": {"raptor": {"max_token": 234}}})
+    response = request_api(env, "PUT", path, credential=env[kind][0], payload={"parser_config": {"raptor": {"max_token": 987}}})
     assert response.status_code == 200 and response.json()["code"] == 0
-    assert sql_state(env)[Knowledgebase.__tablename__][dataset]["parser_config"]["raptor"] == {**original["raptor"], "max_token": 234}
+    assert sql_state(env)[Knowledgebase.__tablename__][dataset]["parser_config"]["raptor"] == {**original["raptor"], "max_token": 987}
     # An explicit built-in parser choice retains configuration and exits Pipeline.
     response = request_api(env, "PUT", path, credential=env[kind][0], payload={"chunk_method": "qa", "parser_config": {"raptor": {"scope": "file"}}})
     assert response.status_code == 200 and response.json()["code"] == 0
@@ -89,7 +89,7 @@ def test_invalid_scope_patch_is_atomic(scope_api: dict[str, Any], scope: Any) ->
 @pytest.mark.parametrize("scope", ["file", "dataset", None])
 def test_scope_create_save_and_independent_reload(management_api: dict[str, Any], scope: str | None) -> None:
     env = management_api
-    raptor: dict[str, Any] = {"use_raptor": False, "psi_bucket_size": 128, "psi_exact_max_leaves": 512, "tree_builder": "psi", "clustering_method": "ahc"}
+    raptor: dict[str, Any] = {"use_raptor": False, "clustering_threshold": 0.0, "clustering_ratio": 1.0, "max_token": 512}
     if scope is not None:
         raptor["scope"] = scope
     tasks_before = _task_count(env)
@@ -119,11 +119,11 @@ def test_scope_create_save_and_independent_reload(management_api: dict[str, Any]
     assert _task_count(env) == tasks_before
 
 
-@pytest.mark.parametrize("method", ["gmm", "ahc"])
-def test_raptor_settings_save_and_independent_reload(scope_api: dict[str, Any], method: str) -> None:
+@pytest.mark.parametrize("ratio", [0.0, 1.0])
+def test_raptor_settings_save_and_independent_reload(scope_api: dict[str, Any], ratio: float) -> None:
     env = scope_api
     dataset = env["datasets"][0]
-    config = {"raptor": {"max_cluster": 317, "tree_builder": "psi", "clustering_method": method, "psi_bucket_size": 64}}
+    config = {"raptor": {"clustering_threshold": 1 - ratio, "clustering_ratio": ratio, "max_token": 2048}}
     response = request_api(env, "PUT", f"/datasets/{dataset}", credential=env["keys"][0], payload={"parser_config": config})
     assert response.status_code == 200 and response.json()["code"] == 0, response.text
     actual = sql_state(env)[Knowledgebase.__tablename__][dataset]["parser_config"]
@@ -133,7 +133,21 @@ def test_raptor_settings_save_and_independent_reload(scope_api: dict[str, Any], 
     assert reloaded.json()["data"]["parser_config"] == actual
 
 
-@pytest.mark.parametrize("patch", [{"ext": {"tree_builder": "psi"}}, {"tree_builder": "bad"}, {"clustering_method": None}, {"psi_bucket_size": 1}, {"psi_exact_max_leaves": 4097}])
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"ext": {"tree_builder": "psi"}},
+        {"tree_builder": "raptor"},
+        {"clustering_method": "gmm"},
+        {"max_token": 511},
+        {"threshold": 0.1, "clustering_threshold": 0.3},
+        {"clustering_ratio": False},
+        {"random_seed": 1},
+        {"max_cluster": 32},
+        {"psi_bucket_size": 1},
+        {"psi_exact_max_leaves": 4097},
+    ],
+)
 def test_invalid_raptor_patch_is_atomic(scope_api: dict[str, Any], patch: dict[str, Any]) -> None:
     env = scope_api
     before = sql_state(env)

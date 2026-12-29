@@ -45,6 +45,7 @@ from common import settings
 from common.constants import RetCode
 from common.graphrag_config import GraphRAGExecutionConfig
 from common.metadata_config import MetadataConfig, MetadataField, validate_parser_metadata
+from common.raptor_config import RETIRED_RAPTOR_FIELDS, ParserRaptorSettings
 
 
 class DocumentIngestRequest(BaseModel):
@@ -377,32 +378,8 @@ class Base(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class RaptorConfig(Base):
-    use_raptor: Annotated[bool, Field(default=False)]
-    prompt: Annotated[
-        str,
-        StringConstraints(strip_whitespace=True, min_length=1),
-        Field(
-            default="Please summarize the following paragraphs. Be careful with the numbers, do not make things up. Paragraphs as following:\n      {cluster_content}\nThe above is the content you need to summarize."
-        ),
-    ]
-    max_token: Annotated[int, Field(default=256, ge=1, le=2048)]
-    threshold: Annotated[float, Field(default=0.1, ge=0.0, le=1.0)]
-    max_cluster: Annotated[int, Field(default=64, ge=1, le=1024)]
-    random_seed: Annotated[int, Field(default=0, ge=0)]
-    scope: Annotated[Literal["file", "dataset"], Field(default="file")]
-    clustering_method: Annotated[Literal["gmm", "ahc"], Field(default="gmm")]
-    tree_builder: Annotated[Literal["raptor", "psi"], Field(default="raptor")]
-    auto_disable_for_structured_data: Annotated[bool, Field(default=True)]
-    psi_exact_max_leaves: int | None = Field(default=None, ge=2, le=4096, exclude_if=lambda value: value is None)
-    psi_bucket_size: int | None = Field(default=None, ge=2, le=4096, exclude_if=lambda value: value is None)
-
-    @field_validator("psi_exact_max_leaves", "psi_bucket_size")
-    @classmethod
-    def validate_psi_size(cls, value: int | None) -> int:
-        if value is None:
-            raise ValueError("PSI size must be an integer from 2 to 4096")
-        return value
+class RaptorConfig(ParserRaptorSettings):
+    """RAPTOR fields exposed in the dataset schema."""
 
 
 def reject_parser_extensions(config: dict[str, Any]) -> None:
@@ -410,8 +387,8 @@ def reject_parser_extensions(config: dict[str, Any]) -> None:
     if "ext" in config:
         raise ValueError("parser_config.ext is not supported")
     raptor = config.get("raptor")
-    if isinstance(raptor, dict) and "ext" in raptor:
-        raise ValueError("parser_config.raptor.ext is not supported")
+    if isinstance(raptor, dict) and (removed := RETIRED_RAPTOR_FIELDS.intersection(raptor)):
+        raise ValueError(f"parser_config.raptor.{min(removed)} is not supported")
 
 
 class GraphragConfig(GraphRAGExecutionConfig, Base):

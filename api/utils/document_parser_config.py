@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
 
 from common.metadata_config import MetadataField, MetadataType, field_schema
+from common.raptor_config import RaptorSettings
 
 NonNegativeInt = Annotated[int, Field(ge=0)]
 NonEmptyString = Annotated[str, StringConstraints(min_length=1)]
@@ -22,14 +23,9 @@ class _Patch(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
 
-class DocumentRaptorPatch(_Patch):
+class DocumentRaptorPatch(RaptorSettings):
     do_raptor: bool = False
     use_raptor: bool = False
-    prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] = "{cluster_content}"
-    max_token: Annotated[int, Field(ge=1, le=2048)] = 256
-    threshold: UnitFloat = 0.1
-    max_cluster: Annotated[int, Field(ge=1, le=1024)] = 64
-    random_seed: NonNegativeInt = 0
     auto_disable_for_structured_data: bool = True
     scope: Literal["file", "dataset"] = "file"
 
