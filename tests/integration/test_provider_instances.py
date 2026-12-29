@@ -3826,3 +3826,43 @@ def test_huggingface_inference_discovery_and_scoped_import(http: tuple[Any, ...]
         assert client.get(catalog).json()["data"]["supports_remote"] is False
         assert 400 <= client.post(catalog, json={}).status_code < 500
         assert calls == [("/embedding/info", True)] * 3
+
+
+@pytest.mark.parametrize("provider", ["Jina", "Tongyi-Qianwen"])
+def test_native_discovery_import_keeps_exact_model_id(http: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
+    client, _, engine, _ = http
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": provider, "llm": [{"llm_name": "known", "mdl_type": "chat", "max_tokens": 2048}]}])
+    calls: list[tuple[str, str | None]] = []
+    model_id = "org/embed@release"
+    secret = "discovery-secret-fixture"
+
+    class Catalog(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            calls.append((self.path, self.headers.get("Authorization")))
+            body = json.dumps({"data": [{"name": "Wrong", "owned_by": "Owner", "id": model_id, "context_length": 3000}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with registered_provider(Catalog, "native-model-discovery") as base:
+        prefix = f"/api/v1/providers/{provider}/instances"
+        endpoint = "/compatible-mode/v1" if provider == "Tongyi-Qianwen" else "/v1"
+        created = client.post(prefix, json={"instance_name": "local", "api_key": secret, "base_url": base + endpoint})
+        assert created.status_code == 200, created.text
+        iid = created.json()["data"]["id"]
+        path = prefix + "/" + iid
+        response = client.post(path + "/model-catalog", json={})
+        assert response.status_code == 200 and secret not in response.text, response.text
+        catalog = response.json()["data"]
+        assert [(entry["model_name"], entry["model_types"]) for entry in catalog["items"]] == [(model_id, ["embedding"])]
+        imported = client.post(path + "/model-imports", json={"version": catalog["version"], "remote": True, "models": [{"model_name": model_id, "model_types": ["rerank"], "max_tokens": 2000}]})
+        assert imported.status_code == 200 and secret not in imported.text, imported.text
+        with Session(engine) as db:
+            rows = list(db.scalars(select(TenantModel).where(TenantModel.instance_id == iid)))
+            assert {row.model_name for row in rows} == {"known", model_id}
+            assert [(row.model_types, row.max_tokens) for row in rows if row.model_name == model_id] == [(["rerank"], 2000)]
+        assert calls == [(endpoint + "/models", "Bearer " + secret)] * 2

@@ -144,7 +144,7 @@ def _static_discoveries(provider_name: str, factory: dict[str, Any]) -> dict[str
 
 async def discover_models(provider_name: str, request: DiscoveryInput, *, preserve_presets: bool = False) -> list[DiscoveredModel]:
     """Discover declarations only; no SQL, registration, inference or credential cache."""
-    if provider_name in {"OpenAI-API-Compatible", "HuggingFace"} and request.region not in {"", "default"}:
+    if provider_name in {"OpenAI-API-Compatible", "HuggingFace", "Jina"} and request.region not in {"", "default"}:
         raise ValueError("Unsupported compatible endpoint region")
     factory = _catalog_factory(provider_name, request.region)
     merged = _static_discoveries(provider_name, factory)
@@ -155,13 +155,16 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
         if provider_name == "HuggingFace" and not request.base_url:
             raise ValueError("Supply a HuggingFace inference endpoint")
         base = request.base_url or factory.get("url", "")
+        if provider_name == "Tongyi-Qianwen":
+            _, base, _ = provider_transport(provider_name, request.api_key, request.base_url, request.region)
         remote = await adapter(request.api_key, base).get_model_list()
         # A local inference server exposes only the models it actually deployed.
         # Keep suggestions in the preset view, out of the live inventory.
         if provider_name in {"FunASR", "HuggingFace"}:
             merged.clear()
-        if provider_name == "NVIDIA":
-            # Presets describe capabilities but do not grant access to a NIM.
+        live_ids = provider_name in {"NVIDIA", "Jina", "Tongyi-Qianwen"}
+        if live_ids:
+            # Presets describe capabilities but do not grant access to a model.
             # The live ID set is authoritative even for saved connections.
             merged = {item.name: merged[item.name] for item in remote if item.name in merged}
         for metadata in remote:
@@ -183,7 +186,7 @@ async def discover_models(provider_name: str, request: DiscoveryInput, *, preser
                 item.features = list(dict.fromkeys([*item.features, *preset.features]))
                 item.is_tools = "is_tools" in item.features
                 item.max_tokens = max(item.max_tokens, preset.max_tokens)
-            elif provider_name == "NVIDIA" and (preset := merged.get(item.model_name)):
+            elif live_ids and (preset := merged.get(item.model_name)):
                 item = preset.model_copy(update={"source": "remote"})
             elif preserve_presets and item.model_name in merged:
                 continue

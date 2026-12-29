@@ -408,6 +408,8 @@ def test_modelmeta_registry_loads_only_metadata_module_and_surfaces_failure(monk
         for name, adapter in {
             "Ollama": "Ollama",
             "Fish Audio": "FishAudio",
+            "Jina": "Jina",
+            "Tongyi-Qianwen": "TongyiQianwen",
             "OpenRouter": "OpenRouter",
             "aimlapi.com": "AIMLAPI",
             "OpenAI-API-Compatible": "OpenAIAPICompatible",

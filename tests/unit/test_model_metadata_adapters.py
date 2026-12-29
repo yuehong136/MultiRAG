@@ -506,3 +506,36 @@ async def test_compatible_keeps_explicit_version_and_omits_unusable_ocr(monkeypa
     transport(monkeypatch, handler)
     rows = await OpenAIAPICompatible("fixture", "https://fixture.invalid/relay/v4").get_model_list()
     assert [(r.name, r.model_types) for r in rows] == [("whisper-tts", ["speech2text"]), ("custom", ["chat"]), ("bge-VL", ["embedding"])]
+
+
+@pytest.mark.parametrize(
+    "provider,region,key,expected",
+    [
+        ("Jina", "", "", "https://api.jina.ai/v1/models"),
+        ("Tongyi-Qianwen", "cn", "cn-fixture", "https://dashscope.aliyuncs.com/compatible-mode/v1/models"),
+        ("Tongyi-Qianwen", "intl", "intl-fixture", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models"),
+    ],
+)
+async def test_callable_model_inventory_preserves_ids(monkeypatch: pytest.MonkeyPatch, provider: str, region: str, key: str, expected: str) -> None:
+    monkeypatch.setattr(settings, "FACTORY_LLM_INFOS", [{"name": provider, "llm": [{"llm_name": "org/embed@rev", "mdl_type": "embedding", "max_tokens": 8192}]}])
+    response: dict[str, Any] = {"data": [{"name": "Shared", "id": "org/embed@rev", "owned_by": "owner", "max_tokens": 0}, {"name": "Shared", "id": "org/chat", "owned_by": "owner"}]}
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        assert request.method == "GET" and request.headers.get("authorization") == ("Bearer " + key if key else None)
+        return httpx.Response(200, json=response)
+
+    clients = transport(monkeypatch, handler)
+    request = DiscoveryInput(api_key=key, region=region)
+    result = await model_provider_service.discover_models(provider, request)
+    assert seen == [expected]
+    assert [(m.model_name, m.model_types, m.max_tokens) for m in result] == [("org/chat", ["chat"], 8192), ("org/embed@rev", ["embedding"], 8192)]
+    for response in ({"data": [{"name": "name"}]}, {"data": [{"id": "x"}, {"id": "x"}]}, {"output": {"models": [{"model_name": "deprecated"}]}}):
+        with pytest.raises(DiscoveryError):
+            await model_provider_service.discover_models(provider, request)
+    assert seen == [expected] * 4 and all(client.is_closed for client in clients)
+    if provider == "Tongyi-Qianwen":
+        with pytest.raises(ValueError):
+            await model_provider_service.discover_models(provider, DiscoveryInput(region=region))
+        assert len(seen) == 4
