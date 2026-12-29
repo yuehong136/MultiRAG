@@ -9,11 +9,14 @@ import sys
 import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
+from statistics import fmean
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 CORE_SHARDS = 4
+# Seconds each core file takes in CI; `audit` prints the current ones after a green run.
+CORE_DURATIONS = ROOT / "tests/support/core_durations.json"
 RUNTIME_JOBS = frozenset({"typecheck", "unit", "integration", "integration-infinity", "integration-elasticsearch", "consumer", "go", "smoke"})
 # These tests require separate owned HTTP/SQL harnesses; ordinary skips are errors.
 GO_LIVE_OPT_INS = {
@@ -279,11 +282,39 @@ def changed_scope(event: str, payload: dict[str, Any]) -> bool:
 
 
 def core_partition(index: int, count: int = CORE_SHARDS) -> list[Path]:
+    """Give the slowest remaining file to the lightest shard, by recorded CI time.
+
+    Files without a record count as an average one and go last, so adding a test
+    never moves a measured file to another shard.
+    """
     from tests.support.integration_suites import suite_paths
 
     if count != CORE_SHARDS or not 0 <= index < count:
         raise ValueError("Core CI requires four disjoint shards indexed 0..3")
-    return suite_paths("core")[index::count]
+    paths = suite_paths("core")
+    seconds: dict[str, float] = json.loads(CORE_DURATIONS.read_text(encoding="utf-8"))
+    average = fmean(seconds.values())
+    loads = [0.0] * count
+    shards: list[set[Path]] = [set() for _ in range(count)]
+    for path in sorted(paths, key=lambda path: (path.name not in seconds, -seconds.get(path.name, average), path.name)):
+        lightest = loads.index(min(loads))
+        loads[lightest] += seconds.get(path.name, average)
+        shards[lightest].add(path)
+    return [path for path in paths if path in shards[index]]
+
+
+def core_durations(directory: Path) -> dict[str, float]:
+    """Sum setup, call and teardown per file over the four shard reports of one run."""
+    seconds: dict[str, float] = {}
+    for index in range(CORE_SHARDS):
+        root = directory / f"core-{index}"
+        # A file whose tests all belong to another lane has no test case here.
+        names = {Path(path).stem: Path(path).name for path in json.loads((root / "run.json").read_text())["paths"]}
+        seconds.update(dict.fromkeys(names.values(), 0.0))
+        for case in ET.parse(root / "junit.xml").iter("testcase"):
+            if name := next((names[part] for part in case.attrib["classname"].split(".") if part in names), None):
+                seconds[name] += float(case.attrib["time"])
+    return {name: round(seconds[name], 1) for name in sorted(seconds)}
 
 
 def audit_core(directory: Path, sha: str) -> None:
@@ -378,6 +409,7 @@ def main() -> int:
         return run(["--suite", "core", "--workers", "0", "--report-dir", str(report), "--", *paths, "-q"])
     elif args.command == "audit":
         audit_core(args.reports, os.environ["GITHUB_SHA"])
+        print(json.dumps(core_durations(args.reports)))
     elif args.command == "go-audit":
         summary = audit_go(args.reports / "tests.jsonl", require_ci_tests=True)
         (args.reports / "summary.json").write_text(json.dumps(summary, indent=2))

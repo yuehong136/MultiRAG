@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 import yaml
 
-from scripts.ci_checks import CORE_SHARDS, ROOT, RUNTIME_JOBS, audit_core, audit_go, changed_scope, core_partition, required_gate, requires_runtime
+from scripts.ci_checks import CORE_DURATIONS, CORE_SHARDS, ROOT, RUNTIME_JOBS, audit_core, audit_go, changed_scope, core_durations, core_partition, required_gate, requires_runtime
 from tests.support.integration_suites import PARALLEL_TESTS, required_services, suite_paths
 
 
@@ -32,6 +32,35 @@ def test_new_core_files_are_never_omitted(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert Counter(path for i in range(CORE_SHARDS) for path in core_partition(i)) == Counter(paths)
     with pytest.raises(ValueError):
         core_partition(CORE_SHARDS)
+
+
+def test_core_shards_take_about_the_same_time() -> None:
+    seconds = json.loads(CORE_DURATIONS.read_text(encoding="utf-8"))
+    loads = [sum(seconds.get(path.name, 0) for path in core_partition(index)) for index in range(CORE_SHARDS)]
+    assert max(loads) - min(loads) < 60
+
+
+def test_a_new_core_file_never_moves_a_measured_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    measured = set(json.loads(CORE_DURATIONS.read_text(encoding="utf-8")))
+    before = [[path for path in core_partition(index) if path.name in measured] for index in range(CORE_SHARDS)]
+    paths = [tmp_path / "test_a_new_contract.py", *suite_paths("core")]
+    monkeypatch.setattr("tests.support.integration_suites.suite_paths", lambda suite: paths)
+    assert [[path for path in core_partition(index) if path.name in measured] for index in range(CORE_SHARDS)] == before
+
+
+def test_core_durations_sum_every_case_of_a_file(tmp_path: Path) -> None:
+    shards = {
+        0: (["test_slow.py"], '<testcase classname="tests.integration.test_slow" name="a" time="70.25"/><testcase classname="tests.integration.test_slow.TestGroup" name="b" time="1.5"/>'),
+        1: (["test_fast.py"], '<testcase classname="tests.integration.test_fast" name="c" time="0.5"/>'),
+        2: (["test_other_lane.py"], ""),
+        3: ([], ""),
+    }
+    for index, (names, cases) in shards.items():
+        root = tmp_path / f"core-{index}"
+        root.mkdir()
+        (root / "run.json").write_text(json.dumps({"paths": [f"tests/integration/{name}" for name in names]}))
+        (root / "junit.xml").write_text(f"<testsuites><testsuite>{cases}</testsuite></testsuites>")
+    assert core_durations(tmp_path) == {"test_fast.py": 0.5, "test_other_lane.py": 0.0, "test_slow.py": 71.8}
 
 
 @pytest.mark.parametrize("name", ["test_agent_file_authorization.py", "test_legacy_document_counters.py"])
