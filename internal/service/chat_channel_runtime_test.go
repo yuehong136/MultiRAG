@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -201,7 +202,7 @@ func standaloneChannel(t *testing.T, reader *sql.DB) {
 	}
 	for _, tc := range []struct{ provider, chat, sender string }{
 		{"telegram", "419", "419"}, {"discord", "419", "361"}, {"qqbot", "qqbot:c2c:419", "419"},
-		{"dingtalk", "419", "361"}, {"wecom", "419", "361"}, {"feishu", "419", "361"},
+		{"dingtalk", "419", "361"}, {"wecom", "419", "361"}, {"feishu", "419", "361"}, {"line", "U419", "U419"},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			bot, err := service.CreateChatChannel(ctx, owner, "bot", tc.provider, entity.JSONMap{}, &dialogID)
@@ -220,7 +221,7 @@ func standaloneChannel(t *testing.T, reader *sql.DB) {
 			if _, code, _ := service.ChannelStatus(ctx, owner, bot.ID, scope.Generation); code != common.CodeDataError {
 				t.Fatal("bot paired")
 			}
-			if tc.provider == "wecom" {
+			if tc.provider == "wecom" || tc.provider == "line" {
 				checkStandaloneBotLock(t, db, scope)
 			}
 			m := core.Message{ID: "event", Kind: "message", Seq: 1, ChatID: tc.chat, SenderID: tc.sender, ChatType: "dm", Text: "question"}
@@ -268,6 +269,17 @@ func checkStandaloneBotLock(t *testing.T, db *gorm.DB, scope core.Account) {
 		"provider": scope.Provider, "generation": scope.Generation, "credential": map[string]any{
 			"connection_type": "webhook", "corp_id": "corp", "token": "local", "agent_id": 8, "secret": "example", "aes_key": strings.Repeat("A", 43), "webhook_port": 0,
 		}}
+	if scope.Provider == "line" {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		if err := ln.Close(); err != nil {
+			t.Fatal(err)
+		}
+		cfg["credential"] = map[string]any{"channel_id": "test", "channel_secret": "local", "access_token": "example", "webhook_port": port}
+	}
 	raw, err := json.Marshal([]any{false, cfg})
 	path := t.TempDir() + "/credentials.json"
 	if err != nil || os.WriteFile(path, raw, 0600) != nil {

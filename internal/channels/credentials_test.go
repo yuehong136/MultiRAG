@@ -77,6 +77,7 @@ func TestBindingsCanonicalizeProviderIdentity(t *testing.T) {
 	}{
 		{"dingtalk", map[string]any{"clientId": " id "}, map[string]any{"client_id": "id"}},
 		{"discord", map[string]any{"bot_token": "Bot token"}, map[string]any{"token": "token"}},
+		{"line", map[string]any{"channel_id": " 42 ", "channel_secret": "first"}, map[string]any{"channel_id": "42", "channel_secret": "rotated"}},
 		{"feishu", map[string]any{"appId": "cli"}, map[string]any{"app_id": "cli"}},
 		{"wecom", map[string]any{"connection_type": "WEBHOOK", "agent_id": "0007", "corp_id": " corp "}, map[string]any{"connection_type": "webhook", "agent_id": 7, "corp_id": "corp"}},
 	} {

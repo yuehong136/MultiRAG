@@ -38,6 +38,8 @@ func (b binding) identity() [32]byte {
 		id = firstString(b.Credential, "client_id", "clientId")
 	case "discord":
 		id = discordBotToken(firstString(b.Credential, "token", "bot_token"))
+	case "line":
+		id = firstString(b.Credential, "channel_id")
 	case "telegram":
 		id, _, _ = strings.Cut(firstString(b.Credential, "token"), ":")
 	case "feishu":

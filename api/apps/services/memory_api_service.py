@@ -158,13 +158,15 @@ def update_memory(db: Session, memory_id: str, new_settings: dict, *, user_id: s
             raise ArgumentException(f"Memory name '{name}' exceeds limit of {MEMORY_NAME_LIMIT}.")
         update_dict["name"] = name
 
-    if new_settings.get("permissions"):
-        if new_settings["permissions"] not in [e.value for e in TenantPermission]:
-            raise ArgumentException(f"Unknown permission '{new_settings['permissions']}'.")
-        if current_memory.tenant_id != user_id and new_settings["permissions"] != current_memory.permissions:
-            raise MemoryPermissionDenied("Only the memory owner can change permissions.")
+    if "permissions" in new_settings:
+        value = new_settings["permissions"]
+        permission = value.strip().lower() if isinstance(value, str) else ""
+        if permission not in {e.value for e in TenantPermission}:
+            raise ArgumentException("Unknown memory permission.")
         if current_memory.tenant_id == user_id:
-            update_dict["permissions"] = new_settings["permissions"]
+            update_dict["permissions"] = permission
+        elif permission != current_memory.permissions.strip().lower():
+            raise MemoryPermissionDenied("Only the memory owner can change permissions.")
 
     if new_settings.get("embd_id"):
         update_dict["embd_id"] = new_settings["embd_id"].strip()

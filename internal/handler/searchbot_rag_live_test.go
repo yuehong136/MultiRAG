@@ -758,15 +758,22 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		temporary := func(stream bool) map[string]any {
 			body := completionBody("", stream)
 			delete(body, "session_id")
+			delete(body, "pass_all_history_messages")
 			body["store_history_messages"] = false
 			return body
 		}
 		for _, bad := range []map[string]any{
 			{"session_id": "s-original"}, {"conversation_id": "s-original"}, {"pass_all_history_messages": false},
-			{"store_history_messages": "false"}, {"store_history_messages": nil}, {"store_history_messages": 0},
+			{"store_history_messages": "false"}, {"store_history_messages": nil}, {"store_history_messages": 0}, {"store_history_messages": true},
+			{"pass_all_history_messages": true}, {"pass_all_history": true}, {"store_history": false},
+			{"messages": []any{}}, {"messages": []any{map[string]any{"role": "assistant", "content": "answer"}}},
+			{"question": "missing history"},
 			{"llm_id": fmt.Sprint(otherEmbedID)}, {"files": []any{map[string]any{"id": "unknown"}}},
 		} {
 			body := temporary(false)
+			if _, onlyQuestion := bad["question"]; onlyQuestion {
+				delete(body, "messages")
+			}
 			for key, v := range bad {
 				body[key] = v
 			}
@@ -808,7 +815,7 @@ func TestAfter10bbeAskChatRAGJWTSQL(t *testing.T) {
 		}
 		mode.Store("success")
 		failure := errors.New("comparison aborted")
-		_, err := chat.ChatCompletions(context.Background(), "s-owner", "s-dialog", "", temporary(true)["messages"].([]map[string]any), "", nil, "", nil, true, false, false, func(string) error { return failure })
+		_, err := chat.ChatCompletions(context.Background(), "s-owner", "s-dialog", "", temporary(true)["messages"].([]map[string]any), "", nil, "", nil, false, false, false, func(string) error { return failure })
 		if !errors.Is(err, failure) || snapshot() != before {
 			t.Fatal("aborted comparison", err)
 		}

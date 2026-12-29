@@ -2,12 +2,23 @@ package channels
 
 import (
 	"context"
+	"errors"
 	"hash/fnv"
 	"sync"
 	"time"
 
 	"multirag/internal/channels/core"
 )
+
+// A failed outbound attempt may already have delivered the answer. Only
+// failures before that point can be retried safely within this process.
+var errDeliveryAttempted = errors.New("provider delivery was attempted")
+
+type queuedMessage struct {
+	message core.IncomingMessage
+	handle  core.MessageHandler
+	failed  func()
+}
 
 // Keep the gateway reader free to consume receipts while a dialog waits
 // for its own response. Scope queues to one live binding. PostgreSQL remains
@@ -17,7 +28,7 @@ type dispatch struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
-	lanes    [16]chan core.IncomingMessage
+	lanes    [16]chan queuedMessage
 	accepted map[string]time.Time
 }
 
@@ -71,29 +82,32 @@ func (d *dispatch) enqueue(m core.IncomingMessage, handler core.MessageHandler, 
 	index := h.Sum32() % uint32(len(d.lanes))
 	lane := d.lanes[index]
 	if lane == nil {
-		lane = make(chan core.IncomingMessage, 32)
+		lane = make(chan queuedMessage, 32)
 		d.lanes[index] = lane
 		d.wg.Go(func() {
 			for {
 				select {
 				case <-ctx.Done():
 					return
-				case event := <-lane:
+				case item := <-lane:
+					event := item.message
 					if ctx.Err() != nil {
 						return
 					}
-					if err := handler(ctx, event); err != nil && ctx.Err() == nil {
-						d.mu.Lock()
-						delete(d.accepted, event.ChatID+"\x00"+event.MessageID)
-						d.mu.Unlock()
-						failed()
+					if err := item.handle(ctx, event); err != nil && ctx.Err() == nil {
+						if !errors.Is(err, errDeliveryAttempted) {
+							d.mu.Lock()
+							delete(d.accepted, event.ChatID+"\x00"+event.MessageID)
+							d.mu.Unlock()
+						}
+						item.failed()
 					}
 				}
 			}
 		})
 	}
 	select {
-	case lane <- m:
+	case lane <- queuedMessage{message: m, handle: handler, failed: failed}:
 		d.accepted[key] = now.Add(5 * time.Minute)
 		return true
 	default:

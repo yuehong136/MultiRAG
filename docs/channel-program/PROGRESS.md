@@ -159,6 +159,7 @@ web 侧 commit scope 从 `settings` 切到 `channel`（后端已有 `feat(channe
 | CHN-P24 | MR | 独立 Go 企业微信回调和机器人 | ✅ 本机受控验收，未部署 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
 | CHN-P25 | MR | 独立 Go QQ Bot 文本对话 | ✅ 本机受控验收，未部署 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
 | CHN-P26 | MR | 独立 Go 飞书文本对话 | ✅ 本机受控验收，未部署 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
+| CHN-P27 | MR | 独立 Go LINE 签名回调和文本回复 | ✅ 本机受控验收，未部署 | CHN-P20 | [独立运行说明](../../internal/channels/README.md) |
 
 **CHN-P2 的 FormField 形状**（这是解开渲染契约僵局的一步——`required` 落在 form 层，
 `FeishuConfigInput` 因此名正言顺地保持全字段可选以支持 PATCH merge）：
@@ -1062,3 +1063,4 @@ stdout 为空」`pytest.skip` 并写明「purity unverified」：子进程根本
 | 2026-12-29 | CHN-P20。独立 Go 服务按个人所有者、目标对话、渠道实例和代次匹配私有凭据。独立 PostgreSQL 的 `TestChatChannelServiceOnPythonSchema/StandaloneWhatsApp` 核对七种渠道的入库、重复消息、撤权、部分托管表、回环监听和进程锁释放。受控 Node 网关配对与退出通过。默认关闭，未部署。 | c5d0cad03、a8abaf02e、b4e9a4486 | Codex |
 | 2026-12-29 | CHN-P21 至 P23。钉钉 Stream 受控回调与原会话回复，Discord Gateway 心跳、引用和限流重试，Telegram 拒绝占用已有 webhook，长轮询按实际接纳推进。生产 Python 同步支持 Telegram 编辑消息、频道和媒体说明，按原消息去重。受控 Go 竞态、Python 渠道单测 460 项、集成 15 项及现役 Web 渠道表单和 API 44 项通过。真实供应商与部署待验。 | 181c99b19、89e8fbc68、97ca2e421、6e86304c4 | Codex |
 | 2026-12-29 | CHN-P24 至 P26。企业微信验签解密、应用回调和机器人收发确认，QQ Bot 网关认证、恢复及四类会话，飞书 SDK 事件、心跳、分片和两种回复均通过本机受控 HTTP 或 WebSocket 竞态测试。见[独立运行说明](../../internal/channels/README.md)。未接真实供应商，不影响 Python 持有的托管账号。 | fec584394、83f019cd4、a71c5fd9e | Codex |
+| 2026-12-30 | CHN-P27。独立 Go LINE 加入私有账号授权和有界分派。Go 竞态测试 `TestLineSignedWebhookAndSharedLifecycle`、`TestLineAdmissionReplayOrderingAndRetry`、`TestLineReplyParentAndPushOnTLS` 通过真实回环 HTTP 和受控 TLS 核对验签、并发重投、令牌单次消费和失败后无重复发送。`TestChatChannelServiceOnPythonSchema/StandaloneWhatsApp/line` 在独立 PostgreSQL 核对实例锁、会话读回与撤权。托管回调和公开合同不变，未接真实 LINE 或部署。 | 00b8c4fa4 | Codex |

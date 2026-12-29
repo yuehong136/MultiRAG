@@ -7,6 +7,20 @@ import (
 	"multirag/internal/agent/canvas"
 )
 
+func TestAgentSavePermission(t *testing.T) {
+	for _, permission := range []string{" ", "private", "all", "member"} {
+		if _, err := validateAgentSave(&SaveAgentRequest{Permission: &permission}, false); err == nil {
+			t.Fatalf("accepted invalid permission %q", permission)
+		}
+	}
+	for input, expected := range map[string]string{" TEAM ": "team", " Me ": "me"} {
+		request := &SaveAgentRequest{Permission: &input}
+		if _, err := validateAgentSave(request, false); err != nil || *request.Permission != expected || request.DSL != nil {
+			t.Fatal("failed to normalize permission without touching the draft", err)
+		}
+	}
+}
+
 func TestAgentHistoryRenderingMatchesPythonShapes(t *testing.T) {
 	user := renderUserHistoryValue(map[string]any{"content": "你好<&>", "count": 2})
 	if user != `{"content":"你好<&>","count":2}` {

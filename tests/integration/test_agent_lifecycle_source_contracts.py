@@ -71,7 +71,7 @@ def test_canvas_settings_write_requires_owner_even_for_shared_agents(source_env:
         db.add(UserTenant(id=uuid4().hex, user_id=member, tenant_id=owner, role="normal", invited_by=owner))
         db.commit()
 
-    created = client.post("/api/v1/agents", json={"title": "Shared", "dsl": message_dsl("original"), "permission": "team", "release": True}).json()
+    created = client.post("/api/v1/agents", json={"title": "Shared", "dsl": message_dsl("original"), "permission": " TEAM ", "release": True}).json()
     assert created["retcode"] == 0
     canvas_id = created["data"]["id"]
     source_env["canvas_ids"].append(canvas_id)
@@ -85,21 +85,29 @@ def test_canvas_settings_write_requires_owner_even_for_shared_agents(source_env:
             row = db.get(UserCanvas, canvas_id)
             assert row is not None
             versions = db.scalars(sa.select(UserCanvasVersion.id).where(UserCanvasVersion.user_canvas_id == canvas_id).order_by(UserCanvasVersion.id)).all()
-            return row.permission, row.title, row.avatar, row.dsl, row.user_id, row.release, versions
+            return row.permission, row.title, row.avatar, row.dsl, row.user_id, row.release, versions, row.update_time, row.description
 
     initial = state()
     assert initial[:2] == ("team", "Shared") and initial[4:6] == (owner, True)
     settings = {"permission": "me", "title": "Private", "avatar": "new"}
     for auth in [member_auth, foreign_auth]:
-        for change in [{"permission": "me"}, {"permission": "team"}, settings, {"title": "Renamed"}, {"dsl": message_dsl("changed")}]:
+        for change in [{"permission": "me"}, {"permission": "team"}, {"permission": " TEAM ", "description": "must be rejected"}, settings, {"title": "Renamed"}, {"dsl": message_dsl("changed")}]:
             response = client.put(path, headers=auth, json=change)
             assert response.status_code == 200 and response.json()["retcode"] != 0
             assert state() == initial
 
-    assert client.put(path, json={"permission": "team"}).json()["retcode"] == 0
-    assert state() == initial
-    assert client.put(path, json=settings).json()["retcode"] == 0
-    assert state() == ("me", "Private", "new", *initial[3:])
+    for permission in ("team", " TEAM "):
+        unchanged = client.put(path, json={"permission": permission}).json()
+        assert unchanged["retcode"] == 0 and unchanged["data"] == {"update_time": initial[7]}
+        assert state() == initial
+    for invalid in ("", "  ", "public", None, 1):
+        assert client.put(path, json={**settings, "permission": invalid}).status_code == 422
+        assert state() == initial
+    updated = client.put(path, json={**settings, "permission": " Me "}).json()
+    saved = state()
+    assert updated["retcode"] == 0 and updated["data"] == {"update_time": saved[7]}
+    assert saved[:7] == ("me", "Private", "new", *initial[3:7])
+    assert saved[8] == initial[8]
     assert client.get(path, headers=member_auth).json()["retcode"] != 0
     assert client.get(path).json()["data"]["permission"] == "me"
 

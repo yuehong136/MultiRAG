@@ -33,8 +33,10 @@ JWT/API key 认证、聊天归属校验和请求验证。
 `message`/`messages`/`reference` 不可改，客户端不能改写会话 ID、聊天 ID 或用户归属。
 
 `POST /api/v1/chat/completions` 接收非空 `messages`，或仅传 `question`；最后一条消息须为 user。
-有会话时默认使用服务器历史并追加本次最后一条 user 消息；显式传布尔
-`pass_all_history_messages=true` 才使用提交的完整分支历史，并保留匹配轮次的已有引用。
+普通会话省略 `store_history_messages`，默认使用服务器历史并追加本次最后一条 user 消息。
+重生成时显式传布尔 `pass_all_history_messages=true` 使用提交的完整分支历史，并保留匹配轮次的已有引用。
+临时对比使用 `store_history_messages=false` 并传每个模型自己的完整 `messages`，不传会话 ID 或
+`pass_all_history_messages`。该模式不创建或更新会话。显式 `true`、短别名及仅有 `question` 的临时请求均被拒绝。
 `session_id` 缺省或为空时回落 `conversation_id`；两者同时非空但不一致时拒绝请求。
 布尔、消息和附件格式在调用前校验；附件通过认证用户的上传登记恢复服务器 descriptor。
 `doc_ids` 只限定本次提问：顶层为逗号分隔字符串，最后一条消息上为数组，两处不一致时拒绝。

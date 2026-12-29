@@ -21,9 +21,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cloudwego/eino/schema"
 )
 
 func TestTavily_BuildRequest(t *testing.T) {
@@ -159,6 +162,47 @@ func TestTavily_APIKeyFromEnv(t *testing.T) {
 	}
 	if gotAuth != "Bearer from-env" {
 		t.Errorf("Authorization = %q, want Bearer from-env", gotAuth)
+	}
+}
+
+func TestTavily_InfoArraySchemasIncludeStringItems(t *testing.T) {
+	t.Parallel()
+	search, err := NewTavilyTool().Info(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertToolArrayItemType(t, search, "include_domains", false)
+	assertToolArrayItemType(t, search, "exclude_domains", false)
+	extract, err := NewTavilyExtractTool().Info(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertToolArrayItemType(t, extract, "urls", true)
+}
+
+func assertToolArrayItemType(t *testing.T, info *schema.ToolInfo, fieldName string, required bool) {
+	t.Helper()
+	params, err := info.ParamsOneOf.ToJSONSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exported struct {
+		Properties map[string]struct {
+			Type  string
+			Items struct{ Type string }
+		}
+		Required []string
+	}
+	if err := json.Unmarshal(data, &exported); err != nil {
+		t.Fatal(err)
+	}
+	field := exported.Properties[fieldName]
+	if field.Type != "array" || field.Items.Type != "string" || slices.Contains(exported.Required, fieldName) != required {
+		t.Fatalf("%s.%s must be an array of strings (required=%t), got %s", info.Name, fieldName, required, data)
 	}
 }
 

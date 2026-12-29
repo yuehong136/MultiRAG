@@ -107,7 +107,7 @@ func (s *ChatSessionService) answerChannel(ctx context.Context, a core.Account, 
 			return "", err
 		}
 		session.ID = sessionID
-		title := map[string]string{"whatsapp": "WhatsApp", "telegram": "Telegram", "dingtalk": "DingTalk", "discord": "Discord", "feishu": "Feishu", "qqbot": "QQ Bot", "wecom": "WeCom"}[a.Provider]
+		title := map[string]string{"whatsapp": "WhatsApp", "telegram": "Telegram", "dingtalk": "DingTalk", "discord": "Discord", "feishu": "Feishu", "qqbot": "QQ Bot", "wecom": "WeCom", "line": "LINE"}[a.Provider]
 		session.Name = &title
 	} else if err != nil {
 		return "", err

@@ -76,6 +76,8 @@ func (m Message) AcceptedBy(a Account) bool {
 			return false
 		}
 		switch a.Provider {
+		case "line":
+			return m.ChatType == "group" || m.SenderID == m.ChatID
 		case "discord":
 			return numeric.MatchString(m.ChatID) && numeric.MatchString(m.SenderID)
 		case "telegram":
@@ -134,7 +136,7 @@ type Channel interface {
 
 // StandaloneProviders lists transports supported by the Go dialog runtime.
 func StandaloneProviders() []string {
-	return []string{"whatsapp", "dingtalk", "discord", "telegram", "wecom", "qqbot", "feishu"}
+	return []string{"whatsapp", "dingtalk", "discord", "telegram", "wecom", "qqbot", "feishu", "line"}
 }
 func StandaloneProvider(channel string) bool {
 	for _, p := range StandaloneProviders() {
