@@ -91,6 +91,10 @@ var (
 // Init initializes the elastic analyzer pool with the given configuration
 // Can be called multiple times if the pool was previously closed
 func Init(cfg *PoolConfig) error {
+	// Both API and ingestion call Init before accepting work.
+	if _, err := getCL100KEncoder(); err != nil {
+		return fmt.Errorf("initialize cl100k_base: %w", err)
+	}
 	// Check if we need to reset poolOnce (for testing or re-initialization)
 	if globalPool != nil && !globalPool.initialized {
 		// Pool was closed, reset poolOnce for re-initialization
@@ -595,18 +599,22 @@ func getCL100KEncoder() (*tiktoken.Tiktoken, error) {
 	return cl100kEncoder.enc, cl100kEncoder.err
 }
 
-// NumTokensFromString returns the number of tokens in s using the cl100k_base
-// BPE encoding. Mirrors Python's num_tokens_from_string (common/token_utils.py):
-// returns 0 on encoder error.
+// Token budget callers cannot return an error. Never accept a broken deployment
+// as a zero-token request if a standalone caller bypassed Init.
+func mustCL100KEncoder() *tiktoken.Tiktoken {
+	enc, err := getCL100KEncoder()
+	if err != nil {
+		panic(fmt.Errorf("initialize cl100k_base: %w", err))
+	}
+	return enc
+}
+
+// NumTokensFromString counts cl100k_base tokens.
 func NumTokensFromString(s string) int {
 	if s == "" {
 		return 0
 	}
-	enc, err := getCL100KEncoder()
-	if err != nil {
-		return 0
-	}
-	return len(enc.Encode(s, nil, nil))
+	return len(mustCL100KEncoder().Encode(s, nil, nil))
 }
 
 // TrimContentToTokenLimit returns a UTF-8 prefix of at most limit cl100k tokens.
@@ -614,28 +622,19 @@ func TrimContentToTokenLimit(s string, limit int) string {
 	if limit <= 0 || s == "" {
 		return ""
 	}
-	enc, err := getCL100KEncoder()
-	if err != nil {
-		// Use the same conservative byte count as NumTokensFromString.
-		s = s[:min(limit, len(s))]
-	} else {
-		tokens := enc.Encode(s, nil, nil)
-		if len(tokens) <= limit {
-			return s
-		}
-		// A token boundary can land inside a UTF-8 sequence.
-		for n := limit; n > 0; n-- {
-			prefix := enc.Decode(tokens[:n])
-			if utf8.ValidString(prefix) && len(enc.Encode(prefix, nil, nil)) <= limit {
-				return prefix
-			}
-		}
-		return ""
+	enc := mustCL100KEncoder()
+	tokens := enc.Encode(s, nil, nil)
+	if len(tokens) <= limit {
+		return s
 	}
-	for len(s) > 0 && !utf8.ValidString(s) {
-		s = s[:len(s)-1]
+	// A token boundary can land inside a UTF-8 sequence.
+	for n := limit; n > 0; n-- {
+		prefix := enc.Decode(tokens[:n])
+		if utf8.ValidString(prefix) && len(enc.Encode(prefix, nil, nil)) <= limit {
+			return prefix
+		}
 	}
-	return s
+	return ""
 }
 
 // SplitByTokenLimit encodes a long unit once and returns UTF-8 safe slices of
@@ -644,10 +643,10 @@ func SplitByTokenLimit(text string, limit int) []string {
 	if text == "" {
 		return nil
 	}
-	enc, err := getCL100KEncoder()
-	if err != nil || limit <= 0 {
+	if limit <= 0 {
 		return []string{text}
 	}
+	enc := mustCL100KEncoder()
 	tokens := enc.Encode(text, nil, nil)
 	if len(tokens) <= limit {
 		return []string{text}
