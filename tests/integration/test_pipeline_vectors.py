@@ -825,8 +825,15 @@ def test_uploaded_dutch_pipeline_preserves_terms_and_tags(ingest_api: dict[str, 
         assert json.loads(match["tag_feas"]) == {"RAG": 1, "ops_example": 1}
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-def test_builtin_child_parameters_reach_index(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+@pytest.mark.parametrize(
+    ("delimiter", "expected"),
+    [
+        pytest.param("。*`@@`", ["第一条。", "第二条*", "第三条", "第四条."], id="custom"),
+        pytest.param("。*@", ["第一条。", "第二条*", "第三条@@", "第四条."], id="bare"),
+        pytest.param("", [], id="disabled"),
+    ],
+)
+def test_builtin_child_parameters_reach_index(ingest_api: dict[str, Any], monkeypatch: pytest.MonkeyPatch, delimiter: str, expected: list[str]) -> None:
     import numpy as np
 
     from api.utils.api_utils import get_parser_config
@@ -834,7 +841,7 @@ def test_builtin_child_parameters_reach_index(ingest_api: dict[str, Any], monkey
 
     env, doc_id = ingest_api, ingest_api["b"]
     text = "第一条。第二条*第三条@@第四条."
-    delimiter = "。*`@@`" if enabled else ""
+    enabled = bool(delimiter)
     config = get_parser_config("naive", {"enable_children": enabled, "children_delimiter": delimiter, "enable_metadata": False})
     env["storage_adapter"].put(env["kb"], "b.txt", text.encode())
     with Session(env["engine"]) as db:
@@ -865,7 +872,7 @@ def test_builtin_child_parameters_reach_index(ingest_api: dict[str, Any], monkey
     children = sorted((row for row in rows if row["available_int"] == 1), key=lambda row: row["chunk_order_int"])
     parents = [row for row in rows if row["available_int"] == 0]
     assert len(rows) == (5 if enabled else 1)
-    assert [row["content_with_weight"].strip() for row in children] == (["第一条。", "第二条*", "第三条@@", "第四条."] if enabled else [text])
+    assert [row["content_with_weight"].strip() for row in children] == (expected if enabled else [text])
     assert [row["content_with_weight"].strip() for row in parents] == ([text] if enabled else [])
     if enabled:
         assert {row["mom_id"] for row in children} == {parents[0]["pk"]}
