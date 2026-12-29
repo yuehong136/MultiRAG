@@ -6,6 +6,7 @@ import (
 	"hash/fnv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"multirag/internal/ingestion/component/knowledge_compiler/common"
 )
@@ -282,7 +283,11 @@ func firstParagraph(md string) string {
 			continue
 		}
 		if len(s) > 300 {
-			return s[:300]
+			end := 300
+			for !utf8.RuneStart(s[end]) {
+				end--
+			}
+			return s[:end]
 		}
 		return s
 	}
@@ -299,7 +304,7 @@ func slugify(s string) string {
 	if trimmed == "" {
 		return "page"
 	}
-	s = strings.ToLower(trimmed)
+	s = normKey(trimmed)
 	s = strings.ReplaceAll(s, " ", "-")
 	var b strings.Builder
 	for _, r := range s {
