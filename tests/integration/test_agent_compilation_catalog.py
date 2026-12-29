@@ -57,7 +57,9 @@ def test_catalog_interleaves_before_paging_and_never_shares_groups(tmp_path: Pat
             assert "templates" not in group and "release_time" not in group and "dsl" not in group
         assert {item["id"] for item in listing(canvas_category=f"dataflow_canvas,{GROUP}")} == {pipeline, first, own}
         assert [(row["type"], row["id"]) for row in listing(canvas_category="agent_canvas,dataflow_canvas")] == [item for item in expected if item[0] == "agent"]
-        assert len(listing(owner_ids=f"{team},{owner}", page=2, page_size=1)) == 5
+        filtered = [get(owner_ids=f"{team},{owner}", page=index, page_size=1)["data"] for index in range(1, 7)]
+        assert all(page["total"] == 5 for page in filtered) and not filtered[-1]["canvas"]
+        assert [[(row["type"], row["id"]) for row in page["canvas"]] for page in filtered[:-1]] == [[item] for item in expected]
         assert [row["id"] for row in listing(owner_ids=team)] == [shared]
         assert listing(owner_ids=team, canvas_category=GROUP) == []
         assert [row["id"] for row in listing(tags="saved")] == [first]
