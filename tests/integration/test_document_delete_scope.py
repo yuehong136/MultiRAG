@@ -70,6 +70,7 @@ def test_document_delete_scope_has_no_rejected_side_effects(image_http_api: dict
     before = _snapshot(env)
     responses = []
     cases = [
+        ("kb", {"ids": [documents["kb"], documents["kb"]]}),
         ("kb", {"ids": [documents["kb"], "missing"]}),
         ("kb", {"ids": ["missing", documents["kb"]]}),
         ("kb", {"ids": [documents["kb"], "\n!?。；！？\"'"]}),
@@ -98,6 +99,8 @@ def test_document_delete_scope_has_no_rejected_side_effects(image_http_api: dict
         response = delete(kb, payload)
         if entry == "connector-legacy-single":
             assert response.status_code == (404 if kb == "kb" else 403), response.text
+        elif payload.get("ids") == [documents["kb"], documents["kb"]]:
+            assert response.status_code == 200 and response.json() == {"code": 101, "message": "Duplicate document ids."}
         elif "doc_ids" in payload:
             assert response.status_code == 422, response.text
             assert response.json()["detail"][0]["type"] == "extra_forbidden"
@@ -110,7 +113,7 @@ def test_document_delete_scope_has_no_rejected_side_effects(image_http_api: dict
         assert rejected_readback == before, payload
         responses.append({"dataset": kb, "request": payload, "response": response.json(), "readback": rejected_readback})
     try:
-        payload = {"delete_all": True} if entry == "uuid-delete-all" else {"ids": [documents["kb"], documents["kb"]]}
+        payload = {"delete_all": True} if entry == "uuid-delete-all" else {"ids": [documents["kb"]]}
         response = delete("kb", payload)
         assert response.status_code == 200 and response.json()["code"] == 0, response.text
         assert response.json()["data"] == (True if entry == "connector-legacy-single" else {"deleted": 1}), response.text

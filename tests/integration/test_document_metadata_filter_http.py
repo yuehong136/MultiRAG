@@ -203,8 +203,11 @@ def test_filter_aggregates_matching_documents_and_ignores_pagination(management_
         response = request_api(env, "GET", f"/datasets/{dataset}/documents", credential=env["keys"][0], params={"type": "filter", "run": "DONE", "types": "pdf", "suffix": "pdf"})
         assert response.json()["data"]["total"] == 1, response.text
         assert response.json()["data"]["filter"]["suffix"] == {"pdf": 1}
+        for params in [{"orderby": "unknown"}, {"type": "filter", "orderby": "unknown"}]:
+            rejected = request_api(env, "GET", f"/datasets/{dataset}/documents", credential=env["jwt"][0], params=params)
+            assert rejected.status_code == 200 and rejected.json() == {"code": 101, "message": "invalid orderby field: unknown"}
         for filters, expected in [
-            ({"create_time_to": 100, "orderby": "unknown", "page_size": 1}, [first]),
+            ({"create_time_to": 100, "orderby": "create_time", "page_size": 1}, [first]),
             ({"create_time_from": 200}, [second]),
             ({"return_empty_metadata": "true"}, [second]),
             ({"metadata[empty_metadata]": "true"}, [second]),
