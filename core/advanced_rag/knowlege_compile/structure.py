@@ -28,6 +28,7 @@ import xxhash
 from common.exceptions import TaskCanceledException
 from common.misc_utils import thread_pool_exec
 from common.token_utils import num_tokens_from_string
+from core.graphrag.utils import chat_limiter
 from core.prompts.generator import gen_json
 
 from ._common import bounded_map, knowledge_compile_gen_conf
@@ -122,7 +123,20 @@ class PooledChatModel:
 
     async def async_chat(self, system: str, history: list[Row], gen_conf: Row | None = None, **kwargs: Any) -> str:
         gen_conf = knowledge_compile_gen_conf(self.chat_model, gen_conf)
-        return await self.pool.call(self.priority, lambda: self.chat_model.async_chat(system, history, gen_conf=gen_conf, **kwargs))
+
+        async def invoke() -> str:
+            async with chat_limiter:
+                return await self.chat_model.async_chat(system, history, gen_conf=gen_conf, **kwargs)
+
+        return await self.pool.call(self.priority, invoke)
+
+
+async def _request_json(system: str, prompt: str, chat: Any, *, gen_conf: Row) -> Any:
+    if isinstance(chat, PooledChatModel):
+        # Admission belongs to the actual call, after its priority ticket is ready.
+        return await gen_json(system, prompt, chat, gen_conf=gen_conf)
+    async with chat_limiter:
+        return await gen_json(system, prompt, chat, gen_conf=gen_conf)
 
 
 async def _finish_native(work: Awaitable[_T]) -> _T:
@@ -515,7 +529,7 @@ async def _extract_graph(
     user_prompt = _STRUCT_USER_PROMPT.format(text=text)
     if candidates is not None:
         user_prompt = f"## Source passages:\n{text}\n\nGroup passages and extract items using the new group IDs. Return JSON only."
-    node_res = await gen_json(node_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1}))
+    node_res = await _request_json(node_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1}))
     nodes = _struct_unwrap_items(node_res)
     groups: list[Row] = []
     if check:
@@ -542,7 +556,7 @@ async def _extract_graph(
         return nodes, [], groups
 
     edge_prompt = edge_prompt_template.replace("{known_nodes}", known_str)
-    edge_res = await gen_json(edge_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1}))
+    edge_res = await _request_json(edge_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1}))
     edges = _struct_unwrap_items(edge_res)
 
     if candidates is not None:
@@ -1095,9 +1109,9 @@ async def _struct_merge_pair(existing: dict, incoming: dict, chat_mdl: Any) -> d
         item_incoming=json.dumps(incoming_payload, ensure_ascii=False),
     )
     system_prompt = MERGE_SYSTEM_PROMPT + "\n\n" + MERGE_DECISION_INSTRUCTION
-    if num_tokens_from_string(system_prompt + user_prompt) > int(getattr(chat_mdl, "max_length", 8192) * 0.75):
+    if (window := getattr(chat_mdl, "max_length", 0)) and window > 0 and num_tokens_from_string(system_prompt + user_prompt) > int(window * 0.75):
         return None
-    res = await gen_json(system_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.0}))
+    res = await _request_json(system_prompt, user_prompt, chat_mdl, gen_conf=knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.0}))
     if not isinstance(res, dict):
         return None
     if res.get("duplicated") is not True:
@@ -1425,13 +1439,13 @@ async def _judge_group_batch(groups: list[tuple[Row, list[Row]]], chat: Any) -> 
     system, prompt = MERGE_SYSTEM_PROMPT + "\n" + _GROUP_PROMPT, json.dumps(payload, ensure_ascii=False)
     # Never accept a decision made against a truncated group. Split batches
     # first and leave an oversized individual decision as separate rows.
-    if num_tokens_from_string(system + prompt) > int(getattr(chat, "max_length", 8192) * 0.75):
+    if (window := getattr(chat, "max_length", 0)) and window > 0 and num_tokens_from_string(system + prompt) > int(window * 0.75):
         if len(groups) > 1:
             middle = len(groups) // 2
             return await _judge_group_batch(groups[:middle], chat) + await _judge_group_batch(groups[middle:], chat)
         return [([], None)]
     try:
-        response = await gen_json(system, prompt, chat, gen_conf=knowledge_compile_gen_conf(chat, {"temperature": 0.0}))
+        response = await _request_json(system, prompt, chat, gen_conf=knowledge_compile_gen_conf(chat, {"temperature": 0.0}))
     except TaskCanceledException:
         raise
     except Exception:
@@ -1447,6 +1461,7 @@ async def _judge_group_batch(groups: list[tuple[Row, list[Row]]], chat: Any) -> 
             not isinstance(indices, list)
             or not indices
             or any(type(j) is not int or not 0 <= j < len(docs) for j in indices)
+            or len(indices) != len(set(indices))
             or not isinstance(merged, dict)
             or not merged
             or (old.get("knowledge_graph_kwd") == "entity" and not _entity_name(merged))
@@ -1455,6 +1470,49 @@ async def _judge_group_batch(groups: list[tuple[Row, list[Row]]], chat: Any) -> 
             continue
         result.append((sorted(set(indices)), _struct_apply_merge_invariants(old, merged)))
     return result
+
+
+def _merge_limits(chat: Any) -> tuple[int, int]:
+    """Token budgets for one judgment batch, including the estimated reply."""
+    config = getattr(chat, "model_config", None)
+    window = config.get("max_tokens") if isinstance(config, dict) and "max_tokens" in config else getattr(chat, "max_length", None)
+    if type(window) is not int or window < 5:
+        return 0, 0
+    output = knowledge_compile_gen_conf(chat).get("max_completion_tokens")
+    return window // 5, output // 5 if type(output) is int and output > 0 else 0
+
+
+def _merge_batches(groups: dict[str, list[Row]], survivors: dict[str, Row], chat: Any) -> list[list[tuple[Row, list[Row]]]]:
+    """Schedule each survivor once per round; consume pending rows in source order."""
+    total_limit, output_limit = _merge_limits(chat)
+    batches: list[list[tuple[Row, list[Row]]]] = []
+    batch: list[tuple[Row, list[Row]]] = []
+    width = total = output = 0
+    for key, group in groups.items():
+        old = survivors[key]
+        left = num_tokens_from_string(old["content_with_weight"])
+        selected: list[Row] = []
+        for incoming in group:
+            right = num_tokens_from_string(incoming["content_with_weight"])
+            answer = max(left, right)
+            cost = left + right + answer
+            if width and (width >= _ES_DEDUP_LLM_BATCH_SIZE or (total_limit and total + cost > total_limit) or (output_limit and output + answer > output_limit)):
+                if selected:
+                    # Later candidates must be compared against the updated survivor.
+                    break
+                batches.append(batch)
+                batch = []
+                width = total = output = 0
+            selected.append(incoming)
+            total += cost
+            output += answer
+            width += 1
+        if selected:
+            batch.append((old, selected))
+            del group[: len(selected)]
+    if batch:
+        batches.append(batch)
+    return batches
 
 
 async def _merge_index_groups(rows: list[Row], chat: Any, embedding: Any, kb: str, threshold: float, check: Callable[[], None]) -> tuple[list[Row], int, dict[str, str]]:
@@ -1490,19 +1548,9 @@ async def _merge_index_groups(rows: list[Row], chat: Any, embedding: Any, kb: st
         return await _judge_group_batch(batch, chat)
 
     reembed: dict[str, Row] = {}
-    width = _ES_DEDUP_LLM_BATCH_SIZE
-    for offset in range(0, max(map(len, groups.values()), default=0), width):
-        batches: list[list[tuple[Row, list[Row]]]] = []
-        used = 0
-        for key, group in groups.items():
-            docs = group[offset : offset + width]
-            if not docs:
-                continue
-            if not batches or used + len(docs) > width:
-                batches.append([])
-                used = 0
-            batches[-1].append((survivors[key], docs))
-            used += len(docs)
+    while any(groups.values()):
+        check()
+        batches = _merge_batches(groups, survivors, chat)
         results = await bounded_map(batches, _ES_DEDUP_LLM_CONCURRENCY, judge)
         check()
         for batch, decisions in zip(batches, results, strict=True):
@@ -1948,7 +1996,7 @@ async def validate_and_correct_chain(
             except Exception:
                 pass
 
-        res = await gen_json(
+        res = await _request_json(
             "You correct extracted graph relations to satisfy a strict-chain constraint.",
             prompt,
             chat_mdl,

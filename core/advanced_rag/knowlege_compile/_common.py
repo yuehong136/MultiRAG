@@ -51,6 +51,7 @@ from core.nlp import rag_tokenizer
 from core.prompts.generator import INPUT_UTILIZATION, gen_json, split_chunks
 
 STRUCTURE_DEFAULT_CONTEXT = 100_000
+COMPILE_MAX_IN_FLIGHT = 15
 
 # ---------------------------------------------------------------------------
 # ID minting

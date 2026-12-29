@@ -13,10 +13,10 @@ from typing import Any
 from common.exceptions import TaskCanceledException
 from common.token_utils import num_tokens_from_string
 from core.advanced_rag.knowlege_compile import structure
-from core.advanced_rag.knowlege_compile._common import STRUCTURE_DEFAULT_CONTEXT, bounded_map
+from core.advanced_rag.knowlege_compile._common import COMPILE_MAX_IN_FLIGHT, STRUCTURE_DEFAULT_CONTEXT, bounded_map
 
 STRUCTURE_CONTEXT_FRACTION = 0.5
-DOC_STRUCTURE_COMPILE_MAX_IN_FLIGHT = 15
+DOC_STRUCTURE_COMPILE_MAX_IN_FLIGHT = COMPILE_MAX_IN_FLIGHT
 DOC_STRUCTURE_LLM_POOL_SIZE = 20
 DOC_STRUCTURE_MERGE_MAX_DOCS = 512
 DOC_STRUCTURE_MERGE_MAX_IN_FLIGHT = 3
