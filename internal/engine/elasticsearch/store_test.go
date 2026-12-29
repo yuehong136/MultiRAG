@@ -182,7 +182,7 @@ func TestMetadataKeepsPythonPhysicalIdentityAndRejectsDuplicates(t *testing.T) {
 		t.Run(fmt.Sprint(duplicate), func(t *testing.T) {
 			checks, writes := 0, 0
 			e := testEngine(t, func(w http.ResponseWriter, r *http.Request) {
-				// The store already exists, so the update must not create it again.
+				// The service owns provisioning. The engine must not issue a HEAD or create.
 				if r.Method == http.MethodHead && r.URL.Path == "/multirag_doc_meta_tenant" {
 					checks++
 					w.WriteHeader(http.StatusOK)
@@ -212,7 +212,7 @@ func TestMetadataKeepsPythonPhysicalIdentityAndRejectsDuplicates(t *testing.T) {
 				fmt.Fprint(w, `{"result":"updated"}`)
 			})
 			err := e.UpdateMetadata(t.Context(), "O'Brien", "kb-a", map[string]interface{}{"zero": 0}, "tenant")
-			if checks != 1 {
+			if checks != 0 {
 				t.Fatal("metadata store check", checks, err)
 			}
 			if duplicate {

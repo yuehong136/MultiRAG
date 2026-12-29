@@ -23,6 +23,7 @@ import (
 	"math"
 	"sort"
 	"strconv"
+	"strings"
 
 	"multirag/internal/common"
 	"multirag/internal/dao"
@@ -47,6 +48,30 @@ func NewMetadataService(stores ...engine.DocEngine) *MetadataService {
 		kbDAO:     dao.NewKnowledgebaseDAO(),
 		docEngine: store,
 	}
+}
+
+// EnsureMetadataStore runs after the caller has validated and authorized the write.
+func (s *MetadataService) EnsureMetadataStore(ctx context.Context, tenantID string) error {
+	if s.docEngine == nil {
+		return fmt.Errorf("document engine is not initialized")
+	}
+	if strings.TrimSpace(tenantID) == "" {
+		return fmt.Errorf("tenant is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	exists, err := s.docEngine.MetadataStoreExists(ctx, tenantID)
+	if err != nil {
+		return fmt.Errorf("check metadata store: %w", err)
+	}
+	if exists {
+		return nil
+	}
+	if err = s.docEngine.CreateMetadataStore(ctx, tenantID); err != nil {
+		return fmt.Errorf("create metadata store: %w", err)
+	}
+	return nil
 }
 
 // BuildMetadataIndexName constructs the metadata index name for a tenant

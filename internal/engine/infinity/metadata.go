@@ -60,7 +60,7 @@ func (e *infinityEngine) createMetadataStore(ctx context.Context, db *infinity.D
 		return fmt.Errorf("Failed to check if table exists: %w", err)
 	}
 	if exists {
-		return fmt.Errorf("metadata table '%s' already exists", indexName)
+		return nil
 	}
 
 	// Use configured doc_meta mapping file
@@ -130,7 +130,6 @@ func (e *infinityEngine) createMetadataStore(ctx context.Context, db *infinity.D
 
 // InsertMetadata inserts document metadata into tenant's metadata table
 // Table name format: multirag_doc_meta_{tenant_id}
-// Auto-create the table if it doesn't exist
 // Replace existing metadata with same id and kb_id
 func (e *infinityEngine) InsertMetadata(ctx context.Context, metadata []map[string]interface{}, tenantID string) ([]string, error) {
 	if strings.TrimSpace(tenantID) == "" {
@@ -170,20 +169,7 @@ func (e *infinityEngine) InsertMetadata(ctx context.Context, metadata []map[stri
 
 	table, err := db.GetTable(tableName)
 	if err != nil {
-		// Table doesn't exist, try to create it
-		if !isMissingTable(err) {
-			return nil, fmt.Errorf("Failed to get table %s: %w", tableName, err)
-		}
-
-		// Create metadata table
-		if createErr := e.createMetadataStore(ctx, db, tableName); createErr != nil {
-			return nil, fmt.Errorf("Failed to create metadata table: %w", createErr)
-		}
-
-		table, err = db.GetTable(tableName)
-		if err != nil {
-			return nil, fmt.Errorf("Failed to get table after creation: %w", err)
-		}
+		return nil, fmt.Errorf("get metadata table %s: %w", tableName, err)
 	}
 
 	// Transform metadata - convert meta_fields map to JSON string
@@ -235,12 +221,23 @@ func (e *infinityEngine) InsertMetadata(ctx context.Context, metadata []map[stri
 	return []string{}, nil
 }
 
-// UpdateMetadata updates or inserts document metadata in tenant's metadata table.
-// The CLI entry point for merging keys is parseDevSetMeta in internal/cli/dev_parser.go.
-// If a row with the given docID and kbID exists, it merges the new metadata with existing
-// (new keys win). If no row exists, it inserts a new row.
-// Table name format: multirag_doc_meta_{tenant_id}
-func (e *infinityEngine) UpdateMetadata(ctx context.Context, docID string, kbID string, metaFields map[string]interface{}, tenantID string) error {
+// UpdateMetadata replaces the entire logical object.
+func (e *infinityEngine) UpdateMetadata(ctx context.Context, docID, kbID string, metaFields map[string]any, tenantID string) error {
+	return e.writeMetadata(ctx, docID, kbID, metaFields, nil, tenantID, false)
+}
+func (e *infinityEngine) PatchMetadata(ctx context.Context, docID, kbID string, fields map[string]any, removed []string, tenantID string) error {
+	if len(removed) > 0 {
+		if err := types.ValidateMetadataKeys(removed); err != nil {
+			return err
+		}
+	}
+	if len(fields) == 0 {
+		return e.DeleteMetadataKeys(ctx, docID, kbID, removed, tenantID)
+	}
+	return e.writeMetadata(ctx, docID, kbID, fields, removed, tenantID, true)
+}
+
+func (e *infinityEngine) writeMetadata(ctx context.Context, docID, kbID string, metaFields map[string]any, removed []string, tenantID string, patch bool) error {
 	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(docID) == "" || strings.TrimSpace(kbID) == "" {
 		return fmt.Errorf("tenant, document and dataset are required")
 	}
@@ -280,20 +277,25 @@ func (e *infinityEngine) UpdateMetadata(ctx context.Context, docID string, kbID 
 	if count > 1 || len(rows.Data["kb_id"]) != count || len(rows.Data["meta_fields"]) != count {
 		return fmt.Errorf("duplicate or malformed metadata rows")
 	}
-	merged := map[string]interface{}{}
+	updated := metaFields
 	if count == 1 {
 		if rows.Data["id"][0] != docID || rows.Data["kb_id"][0] != kbID {
 			return fmt.Errorf("metadata scope mismatch")
 		}
-		merged, err = decodeMetadataFields(rows.Data["meta_fields"][0])
-		if err != nil {
-			return err
+		if patch {
+			updated, err = decodeMetadataFields(rows.Data["meta_fields"][0])
+			if err != nil {
+				return err
+			}
+			for _, key := range removed {
+				delete(updated, key)
+			}
+			for key, value := range metaFields {
+				updated[key] = value
+			}
 		}
 	}
-	for k, v := range metaFields {
-		merged[k] = v
-	}
-	raw, err := json.Marshal(merged)
+	raw, err := json.Marshal(updated)
 	if err != nil {
 		return err
 	}

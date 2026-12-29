@@ -30,6 +30,7 @@ import (
 	"multirag/internal/common"
 	"multirag/internal/dao"
 	"multirag/internal/engine"
+	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	coresvc "multirag/internal/service"
 	docsvc "multirag/internal/service/document"
@@ -178,7 +179,7 @@ func (s *DatasetService) UpdateDataset(ctx context.Context, datasetID, userID st
 			}
 		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, common.CodeDataError, errors.New("dataset not found")
+			return nil, common.CodeDataError, fmt.Errorf("user '%s' lacks permission for dataset '%s'", userID, datasetID)
 		}
 		if errors.Is(err, dao.ErrInvalidDatasetConnector) {
 			return nil, common.CodeDataError, err
@@ -200,7 +201,11 @@ func updateDatasetPagerank(ctx context.Context, store engine.DocEngine, tenantID
 		filter["exists"] = common.PAGERANK_FLD
 		fields = map[string]any{"remove": common.PAGERANK_FLD}
 	}
-	return store.UpdateChunks(ctx, filter, fields, "multirag_"+tenantID, datasetID)
+	err := store.UpdateChunks(ctx, filter, fields, "multirag_"+tenantID, datasetID)
+	if errors.Is(err, types.ErrIndexNotFound) {
+		return nil
+	}
+	return err
 }
 
 func (s *DatasetService) datasetUpdateFields(ctx context.Context, req coresvc.UpdateDatasetRequest, kb *entity.Knowledgebase) (map[string]any, error) {

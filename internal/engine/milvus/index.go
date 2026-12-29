@@ -134,6 +134,9 @@ func (e *milvusEngine) InsertMetadata(context.Context, []map[string]interface{},
 func (e *milvusEngine) UpdateMetadata(context.Context, string, string, map[string]interface{}, string) error {
 	return fmt.Errorf("milvus metadata updates are not implemented")
 }
+func (e *milvusEngine) PatchMetadata(context.Context, string, string, map[string]any, []string, string) error {
+	return fmt.Errorf("milvus metadata patches are not implemented")
+}
 func (e *milvusEngine) DeleteMetadata(context.Context, map[string]interface{}, string) (int64, error) {
 	return 0, fmt.Errorf("milvus metadata deletion is not implemented")
 }

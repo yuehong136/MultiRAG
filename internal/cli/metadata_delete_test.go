@@ -91,7 +91,7 @@ func TestBedrockInstanceURLDoesNotInventAWSRegion(t *testing.T) {
 func TestDatasetImportCLIEndpoints(t *testing.T) {
 	for _, tc := range []struct{ kind, payload, path string }{
 		{"CHUNKS", `{"knowledgebase_id":"kb","chunks":[{"id":"c","kb_id":"kb","doc_id":"doc"}]}`, "/api/v1/tenant/dev_insert_chunks_from_file"},
-		{"METADATA", `{"chunks":[{"id":"doc","kb_id":"kb"}]}`, "/api/v1/tenant/dev_insert_metadata_from_file"},
+		{"METADATA", `{"chunks":[{"id":"doc","kb_id":"kb","meta_fields":{"key":"value"}}]}`, "/api/v1/tenant/dev_insert_metadata_from_file"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "import.json")

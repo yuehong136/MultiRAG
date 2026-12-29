@@ -105,6 +105,13 @@ func (e *datasetChunkEngine) DeleteMetadata(ctx context.Context, condition map[s
 	}
 	return e.DocEngine.DeleteMetadata(ctx, condition, tenant)
 }
+func (e *datasetChunkEngine) PatchMetadata(ctx context.Context, id, kb string, fields map[string]any, removed []string, tenant string) error {
+	e.writes.Add(1)
+	if e.fail.Load() {
+		return errors.New("controlled storage failure")
+	}
+	return e.DocEngine.PatchMetadata(ctx, id, kb, fields, removed, tenant)
+}
 func (e *datasetChunkEngine) UpdateMetadata(ctx context.Context, id, kb string, fields map[string]any, tenant string) error {
 	e.writes.Add(1)
 	if e.fail.Load() {

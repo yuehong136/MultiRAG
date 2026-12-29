@@ -187,13 +187,16 @@ func (s *DocumentService) metadataScope(ctx context.Context, docID, userID strin
 	return &doc, kb, nil
 }
 
-// SetDocumentMetadata merges keys after SQL authorization.
+// SetDocumentMetadata replaces the document metadata after SQL authorization.
 func (s *DocumentService) SetDocumentMetadata(ctx context.Context, docID, userID string, meta map[string]interface{}) error {
 	doc, kb, err := s.metadataScope(ctx, docID, userID)
 	if err != nil {
 		return err
 	}
-	return s.docEngine.UpdateMetadata(ctx, doc.ID, kb.ID, meta, kb.TenantID)
+	if meta == nil {
+		return fmt.Errorf("metadata must be an object")
+	}
+	return s.replaceDocumentMetadata(ctx, kb, doc.ID, meta)
 }
 
 // DeleteDocumentMetadata uses nil only for an omitted keys selection. An explicit

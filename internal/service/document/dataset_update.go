@@ -507,16 +507,16 @@ func (s *DocumentService) patchDocumentMetadata(ctx context.Context, kb *entity.
 			changed[key] = value
 		}
 	}
-	if len(removed) > 0 {
-		sort.Strings(removed)
-		if err := s.docEngine.DeleteMetadataKeys(ctx, id, kb.ID, removed, kb.TenantID); err != nil {
+	if len(changed) == 0 && len(removed) == 0 {
+		return nil
+	}
+	sort.Strings(removed)
+	if len(changed) > 0 {
+		if err := coresvc.NewMetadataService(s.docEngine).EnsureMetadataStore(ctx, kb.TenantID); err != nil {
 			return err
 		}
 	}
-	if len(changed) == 0 {
-		return nil
-	}
-	return s.docEngine.UpdateMetadata(ctx, id, kb.ID, changed, kb.TenantID)
+	return s.docEngine.PatchMetadata(ctx, id, kb.ID, changed, removed, kb.TenantID)
 }
 
 func (s *DocumentService) replaceDocumentMetadata(ctx context.Context, kb *entity.Knowledgebase, docID string, meta map[string]any) error {
@@ -528,14 +528,13 @@ func (s *DocumentService) replaceDocumentMetadata(ctx context.Context, kb *entit
 		_, err = s.docEngine.DeleteMetadata(ctx, map[string]any{"id": docID, "kb_id": kb.ID}, kb.TenantID)
 		return err
 	}
-	failures, err := s.docEngine.InsertMetadata(ctx, []map[string]any{{"id": docID, "kb_id": kb.ID, "meta_fields": meta}}, kb.TenantID)
-	if err != nil {
+	if _, err := coresvc.DecodeDocumentMetadata(meta); err != nil {
 		return err
 	}
-	if len(failures) > 0 {
-		return errors.New("Document metadata replacement failed.")
+	if err := coresvc.NewMetadataService(s.docEngine).EnsureMetadataStore(ctx, kb.TenantID); err != nil {
+		return err
 	}
-	return nil
+	return s.docEngine.UpdateMetadata(ctx, docID, kb.ID, meta, kb.TenantID)
 }
 
 func (s *DocumentService) updateDocumentNameOnly(tx *gorm.DB, doc *entity.Document, tenantID, newName string) error {

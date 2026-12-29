@@ -423,9 +423,11 @@ func (e *infinityEngine) updateChunks(ctx context.Context, condition map[string]
 
 	table, err := db.GetTable(tableName)
 	if err != nil {
-		return fmt.Errorf("Failed to get table %s: %w", tableName, err)
+		if isMissingTable(err) {
+			return fmt.Errorf("%w: %s", types.ErrIndexNotFound, tableName)
+		}
+		return fmt.Errorf("get table %s: %w", tableName, err)
 	}
-
 	clmns, err := tableColumns(table)
 	if err != nil {
 		return err

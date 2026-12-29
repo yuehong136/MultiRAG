@@ -9,16 +9,19 @@ import (
 	"reflect"
 	"testing"
 
+	"fmt"
 	"multirag/internal/common"
 	"multirag/internal/engine"
+	"multirag/internal/engine/types"
 	"multirag/internal/entity"
 	coresvc "multirag/internal/service"
 )
 
 type rankWriteProbe struct {
 	engine.DocEngine
-	t      *testing.T
-	writes []int64
+	t       *testing.T
+	writes  []int64
+	failure error
 }
 
 func (p *rankWriteProbe) SupportsPageRank() bool { return true }
@@ -33,6 +36,9 @@ func (p *rankWriteProbe) UpdateChunks(ctx context.Context, filter, change map[st
 		p.t.Fatalf("invalid removal: %v %v", filter, change)
 	}
 	p.writes = append(p.writes, value)
+	if p.failure != nil {
+		return p.failure
+	}
 	if value == 17 {
 		return errors.New("controlled lost acknowledgement")
 	}
@@ -120,5 +126,34 @@ func TestDatasetTeamSettingsTransactions(t *testing.T) {
 	}
 	if len(rank.writes) != 3 {
 		t.Fatal("denied update reached store")
+	}
+}
+
+func TestDatasetPagerankWithoutChunks(t *testing.T) {
+	f := datasetScratch(t)
+	if err := f.DB.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.SyncLogs{}); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewDatasetService()
+	probe := &rankWriteProbe{t: t, failure: fmt.Errorf("empty tenant: %w", types.ErrIndexNotFound)}
+	for _, value := range []int64{19, 0} {
+		if _, code, err := svc.UpdateDataset(t.Context(), teamKB, "owner", coresvc.UpdateDatasetRequest{Pagerank: &value}, probe); err != nil || code != common.CodeSuccess {
+			t.Fatal(err, code)
+		}
+		var actual int64
+		if err := f.Read.QueryRow("SELECT pagerank FROM t_ai_knowledgebases WHERE id=$1", teamKB).Scan(&actual); err != nil || actual != value {
+			t.Fatal(actual, err)
+		}
+	}
+	probe.failure = errors.New("not found: access denied")
+	if _, code, err := svc.UpdateDataset(t.Context(), teamKB, "owner", coresvc.UpdateDatasetRequest{Pagerank: new(int64(7))}, probe); err == nil || code == common.CodeSuccess {
+		t.Fatal("untyped failure committed")
+	}
+	var actual int64
+	if err := f.Read.QueryRow("SELECT pagerank FROM t_ai_knowledgebases WHERE id=$1", teamKB).Scan(&actual); err != nil || actual != 0 {
+		t.Fatal(actual, err)
+	}
+	if !reflect.DeepEqual(probe.writes, []int64{19, 0, 7, 0}) {
+		t.Fatal("unexpected rank writes", probe.writes)
 	}
 }

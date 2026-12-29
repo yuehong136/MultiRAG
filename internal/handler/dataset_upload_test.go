@@ -24,8 +24,9 @@ import (
 
 type importSink struct {
 	engine.DocEngine
-	mu     sync.Mutex
-	writes []string
+	mu       sync.Mutex
+	writes   []string
+	metadata string
 }
 
 func (s *importSink) record(value string) ([]string, error) {
@@ -37,6 +38,18 @@ func (s *importSink) record(value string) ([]string, error) {
 
 func (s *importSink) InsertChunks(_ context.Context, rows []map[string]any, index, kb string) ([]string, error) {
 	return s.record(fmt.Sprint(index, "/", kb, "/", rows[0]["id"]))
+}
+func (s *importSink) MetadataStoreExists(_ context.Context, tenant string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.metadata == tenant, nil
+}
+func (s *importSink) CreateMetadataStore(_ context.Context, tenant string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writes = append(s.writes, "create/"+tenant)
+	s.metadata = tenant
+	return nil
 }
 func (s *importSink) InsertMetadata(_ context.Context, rows []map[string]any, tenant string) ([]string, error) {
 	return s.record(fmt.Sprint(tenant, "/", rows[0]["id"]))
@@ -72,7 +85,7 @@ func TestUploadDatasetFile(t *testing.T) {
 			c.Set("user", &entity.User{ID: user})
 		}
 	})
-	const prefix = "/api/v1/tenant/insert_"
+	const prefix = "/api/v1/tenant/dev_insert_"
 	app.POST(prefix+"chunks_from_file", NewChunkStoreHandler(service.NewChunkStoreService(sink)).InsertChunksFromFile)
 	app.POST(prefix+"metadata_from_file", NewTenantHandler(service.NewTenantService(sink), nil).InsertMetadataFromFile)
 	request := func(kind, user, body string) int {
@@ -112,6 +125,19 @@ func TestUploadDatasetFile(t *testing.T) {
 				t.Fatal("accepted invalid upload", bad)
 			}
 		}
+		if kind == "metadata" {
+			for _, invalid := range []string{
+				`{"chunks":[{"kb_id":"dataset","id":"document","meta_fields":[]}]}`,
+				`{"chunks":[{"kb_id":"dataset","id":"document","meta_fields":{"key":1}},{"kb_id":"dataset","id":"foreign","meta_fields":{"key":2}}]}`,
+			} {
+				if code := request(kind, "owner", invalid); code == 0 {
+					t.Fatal("invalid metadata batch accepted")
+				}
+			}
+			if exists, _ := sink.MetadataStoreExists(t.Context(), "owner"); exists {
+				t.Fatal("created metadata storage for invalid request")
+			}
+		}
 		if binary == "" {
 			if code := request(kind, "owner", body); code != 0 {
 				t.Fatal(code)
@@ -143,7 +169,7 @@ func TestUploadDatasetFile(t *testing.T) {
 	}
 	sink.mu.Lock()
 	defer sink.mu.Unlock()
-	if got := strings.Join(sink.writes, ","); got != "multirag_owner/dataset/chunk,owner/document" {
+	if got := strings.Join(sink.writes, ","); got != "multirag_owner/dataset/chunk,create/owner,owner/document" {
 		t.Fatal("unexpected writes", got)
 	}
 }

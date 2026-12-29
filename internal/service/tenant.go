@@ -286,11 +286,21 @@ func (s *TenantService) InsertMetadataFromFile(ctx context.Context, tenantID str
 		return nil, common.CodeDataError, fmt.Errorf("no chunks found in file")
 	}
 
+	seen := map[[2]string]bool{}
 	for _, row := range input.Chunks {
 		kbID, _ := row["kb_id"].(string)
 		docID, _ := row["id"].(string)
 		if strings.TrimSpace(kbID) == "" || strings.TrimSpace(docID) == "" {
 			return nil, common.CodeDataError, fmt.Errorf("metadata identities are required")
+		}
+		pair := [2]string{kbID, docID}
+		fields, ok := row["meta_fields"].(map[string]any)
+		if seen[pair] || !ok || fields == nil {
+			return nil, common.CodeDataError, fmt.Errorf("invalid or duplicate metadata row")
+		}
+		seen[pair] = true
+		if _, err := DecodeDocumentMetadata(fields); err != nil {
+			return nil, common.CodeDataError, err
 		}
 		kb, err := dao.NewKnowledgebaseDAO().GetReadableByID(ctx, dao.DB, kbID, tenantID)
 		if err != nil || kb.TenantID != tenantID {
@@ -303,6 +313,9 @@ func (s *TenantService) InsertMetadataFromFile(ctx context.Context, tenantID str
 		if count != 1 {
 			return nil, common.CodeDataError, fmt.Errorf("metadata document does not belong to dataset")
 		}
+	}
+	if err := NewMetadataService(s.docEngine).EnsureMetadataStore(ctx, tenantID); err != nil {
+		return nil, common.CodeServerError, errors.New("metadata store unavailable")
 	}
 	result, err := s.docEngine.InsertMetadata(ctx, input.Chunks, tenantID)
 	if err != nil {

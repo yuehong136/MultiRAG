@@ -170,6 +170,17 @@ func (e *elasticsearchEngine) createIndex(ctx context.Context, index, mapping st
 	if err != nil {
 		return err
 	}
+	if res.StatusCode == 400 {
+		// Only a typed conflict on this exact index can be a concurrent first writer.
+		defer res.Body.Close()
+		var failure struct{ Error struct{ Type, Index string } }
+		if json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&failure) == nil && failure.Error.Type == "resource_already_exists_exception" && failure.Error.Index == index {
+			if exists, err := e.indexExists(ctx, index); err == nil && exists {
+				return nil
+			}
+		}
+		return fmt.Errorf("index creation failed: %s", res.Status())
+	}
 	var result struct {
 		Acknowledged bool `json:"acknowledged"`
 	}
@@ -202,6 +213,7 @@ func bulkErrorCategory(status int, raw json.RawMessage) string {
 }
 
 func (e *elasticsearchEngine) bulkInsert(ctx context.Context, index string, documents []map[string]interface{}, dataset string, identities ...map[string]string) ([]string, error) {
+	operations := make([]string, 0, len(documents))
 	if err := validateIndex(index); err != nil {
 		return nil, err
 	}
@@ -221,17 +233,23 @@ func (e *elasticsearchEngine) bulkInsert(ctx context.Context, index string, docu
 			return nil, fmt.Errorf("document belongs to another dataset")
 		}
 		sid := storedID(kb, id)
+		op := "index"
 		if len(identities) > 0 {
 			if existing, ok := identities[0][sid]; ok {
 				sid = existing
+			} else {
+				// New metadata uses the document ID. A concurrent insert or a
+				// different dataset with the same ID must never be overwritten.
+				sid, op = id, "create"
 			}
 		}
+		operations = append(operations, op)
 		if seen[sid] {
 			return nil, fmt.Errorf("duplicate document id")
 		}
 		seen[sid] = true
 		ids = append(ids, id)
-		action := map[string]interface{}{"index": map[string]interface{}{"_index": index, "_id": sid}}
+		action := map[string]interface{}{op: map[string]interface{}{"_index": index, "_id": sid}}
 		if err := json.NewEncoder(&body).Encode(action); err != nil {
 			return nil, err
 		}
@@ -266,7 +284,7 @@ func (e *elasticsearchEngine) bulkInsert(ctx context.Context, index string, docu
 	failed := []string{}
 	var reasons []string
 	for i, item := range result.Items {
-		op, ok := item["index"]
+		op, ok := item[operations[i]]
 		if !ok || op.Status < 200 || op.Status >= 300 || len(op.Error) > 0 && string(op.Error) != "null" {
 			failed = append(failed, ids[i])
 			if len(reasons) < 5 {
@@ -303,6 +321,19 @@ func (e *elasticsearchEngine) byQuery(ctx context.Context, index string, query, 
 	}
 	if err != nil {
 		return 0, err
+	}
+	if res.StatusCode == 404 {
+		defer res.Body.Close()
+		var failure struct {
+			Error struct {
+				Type  string
+				Index string
+			}
+		}
+		if json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&failure) == nil && failure.Error.Type == "index_not_found_exception" && failure.Error.Index == index {
+			return 0, fmt.Errorf("%w: %s", types.ErrIndexNotFound, index)
+		}
+		return 0, fmt.Errorf("elasticsearch query failed: %s", res.Status())
 	}
 	var result struct {
 		Updated   *int64            `json:"updated"`

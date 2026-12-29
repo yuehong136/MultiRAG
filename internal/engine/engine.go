@@ -50,8 +50,10 @@ type DocEngine interface {
 	// Metadata stores are named by tenant, never inferred from a chunk base name.
 	CreateMetadataStore(ctx context.Context, tenantID string) error
 	InsertMetadata(ctx context.Context, metadata []map[string]interface{}, tenantID string) ([]string, error)
-	// UpdateMetadata merges keys into the document row; new keys win.
+	// UpdateMetadata replaces the complete object after the service ensures the store.
 	UpdateMetadata(ctx context.Context, docID, datasetID string, metaFields map[string]interface{}, tenantID string) error
+	// PatchMetadata edits selected keys without replacing unrelated concurrent changes.
+	PatchMetadata(ctx context.Context, docID, datasetID string, fields map[string]any, removed []string, tenantID string) error
 	DeleteMetadata(ctx context.Context, condition map[string]interface{}, tenantID string) (int64, error)
 	// DeleteMetadataKeys removes literal keys; deleting the last key removes the row.
 	DeleteMetadataKeys(ctx context.Context, docID, datasetID string, keys []string, tenantID string) error

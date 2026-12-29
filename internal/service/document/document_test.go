@@ -154,6 +154,9 @@ func TestBatchUpdateDocumentMetadatasScratch(t *testing.T) {
 	if err := svc.SetDocumentMetadata(ctx, "a", owner, map[string]any{"other": "concurrent"}); err != nil {
 		t.Fatal(err)
 	}
+	if got, err := svc.GetDocumentMetadataByID(ctx, "a", owner); err != nil || len(got) != 1 || got["other"] != "concurrent" {
+		t.Fatal("complete replacement kept stale fields", got, err)
+	}
 	if err := svc.patchDocumentMetadata(ctx, &entity.Knowledgebase{ID: kb, TenantID: owner}, "a", map[string]any{"owner": "first"}, map[string]any{"changed": "new"}); err != nil {
 		t.Fatal(err)
 	}

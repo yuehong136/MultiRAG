@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/elastic/go-elasticsearch/v8/esapi"
+	"multirag/internal/engine/types"
 	"strings"
 )
 
@@ -39,7 +40,7 @@ func (e *elasticsearchEngine) InsertMetadata(ctx context.Context, documents []ma
 	if err != nil {
 		return nil, err
 	}
-	// Validate the entire batch before creating a store or performing any writes.
+	// Validate every row before performing any writes.
 	seen := map[string]bool{}
 	for _, doc := range documents {
 		key := fmt.Sprint(doc["kb_id"]) + "\x00" + fmt.Sprint(doc["id"])
@@ -60,15 +61,6 @@ func (e *elasticsearchEngine) InsertMetadata(ctx context.Context, documents []ma
 	if len(documents) == 0 {
 		return []string{}, nil
 	}
-	exists, err := e.indexExists(ctx, index)
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		if err = e.CreateMetadataStore(ctx, tenant); err != nil {
-			return nil, err
-		}
-	}
 	identities, err := e.metadataIdentities(ctx, index, documents)
 	if err != nil {
 		return nil, err
@@ -85,7 +77,23 @@ func metadataFields(v interface{}) (map[string]interface{}, error) {
 	}
 	return fields, nil
 }
-func (e *elasticsearchEngine) UpdateMetadata(ctx context.Context, id, kb string, fields map[string]interface{}, tenant string) error {
+func (e *elasticsearchEngine) UpdateMetadata(ctx context.Context, id, kb string, fields map[string]any, tenant string) error {
+	return e.writeMetadata(ctx, id, kb, fields, nil, tenant, false)
+}
+
+func (e *elasticsearchEngine) PatchMetadata(ctx context.Context, id, kb string, fields map[string]any, removed []string, tenant string) error {
+	if len(removed) > 0 {
+		if err := types.ValidateMetadataKeys(removed); err != nil {
+			return err
+		}
+	}
+	if len(fields) == 0 {
+		return e.DeleteMetadataKeys(ctx, id, kb, removed, tenant)
+	}
+	return e.writeMetadata(ctx, id, kb, fields, removed, tenant, true)
+}
+
+func (e *elasticsearchEngine) writeMetadata(ctx context.Context, id, kb string, fields map[string]any, removed []string, tenant string, patch bool) error {
 	index, err := metadataIndex(tenant)
 	if err != nil {
 		return err
@@ -96,18 +104,26 @@ func (e *elasticsearchEngine) UpdateMetadata(ctx context.Context, id, kb string,
 	if _, err = metadataFields(fields); err != nil {
 		return err
 	}
-	if err := e.CreateMetadataStore(ctx, tenant); err != nil {
-		return err
-	}
 	identities, err := e.metadataIdentities(ctx, index, []map[string]interface{}{{"id": id, "kb_id": kb}})
 	if err != nil {
 		return err
 	}
-	physicalID := storedID(kb, id)
-	if existing, ok := identities[physicalID]; ok {
-		physicalID = existing
+	physicalID := identities[storedID(kb, id)]
+	if physicalID == "" {
+		physicalID = id
 	}
-	body := map[string]interface{}{"scripted_upsert": true, "upsert": map[string]interface{}{"id": id, "kb_id": kb, "meta_fields": map[string]interface{}{}}, "script": map[string]interface{}{"lang": "painless", "source": `if (ctx._source.id != params.id || ctx._source.kb_id != params.kb) { throw new IllegalArgumentException('metadata scope mismatch'); } if (ctx._source.meta_fields == null) { ctx._source.meta_fields = new HashMap(); } ctx._source.meta_fields.putAll(params.fields);`, "params": map[string]interface{}{"id": id, "kb": kb, "fields": fields}}}
+	const guard = `if(ctx._source.id != params.id || ctx._source.kb_id != params.kb) { throw new IllegalArgumentException('metadata scope mismatch'); } `
+	source := guard + `ctx._source.meta_fields = params.fields;`
+	if patch {
+		source = guard + `if(ctx._source.meta_fields==null){ctx._source.meta_fields=new HashMap();}
+ if(params.removed!=null){for(def key : params.removed){ctx._source.meta_fields.remove(key);}}
+ ctx._source.meta_fields.putAll(params.fields);`
+	}
+	body := map[string]any{
+		"scripted_upsert": true,
+		"upsert":          map[string]any{"id": id, "kb_id": kb, "meta_fields": map[string]any{}},
+		"script":          map[string]any{"lang": "painless", "source": source, "params": map[string]any{"id": id, "kb": kb, "fields": fields, "removed": removed}},
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -147,7 +163,7 @@ func (e *elasticsearchEngine) DeleteMetadata(ctx context.Context, condition map[
 }
 
 // Preserve physical IDs already written by the Python metadata adapter while
-// assigning stable, KB-scoped IDs to new rows. Duplicate logical rows fail.
+// using document IDs for new rows. Duplicate logical rows fail.
 func (e *elasticsearchEngine) metadataIdentities(ctx context.Context, index string, documents []map[string]interface{}) (map[string]string, error) {
 	identities := map[string]string{}
 	for start := 0; start < len(documents); start += 100 {
