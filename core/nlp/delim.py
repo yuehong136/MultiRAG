@@ -33,30 +33,34 @@ class DelimiterPattern:
         """Keep runs of bare punctuation with their text and drop explicit separators."""
         start = end = 0
         has_text = False
+
+        def span(stop: int) -> tuple[int, int]:
+            # Advancing past start means this span contains bare delimiters.
+            # Preserve them even when they are spaces, tabs or line breaks.
+            if not self.wrapped or end != start:
+                return start, stop
+            segment = text[start:stop]
+            return start + len(segment) - len(segment.lstrip()), start + len(segment.rstrip())
+
         for match in self.regex.finditer(text):
             if match.start() > end and text[end : match.start()].strip():
                 if has_text:
                     yield start, end
                     start = end
                 has_text = True
-            end = match.end()
             if match[0] in self.wrapped:
                 if has_text:
-                    segment = text[start : match.start()]
-                    yield start + len(segment) - len(segment.lstrip()), start + len(segment.rstrip())
-                start = end
+                    yield span(match.start())
+                start = match.end()
                 has_text = False
+            end = match.end()
         if text[end:].strip():
             if has_text:
                 yield start, end
                 start = end
             has_text = True
         if has_text:
-            tail = text[start:]
-            if self.wrapped:
-                yield start + len(tail) - len(tail.lstrip()), start + len(tail.rstrip())
-            else:
-                yield start, len(text)
+            yield span(len(text))
 
 
 def compile_delimiter_pattern(value: str | Sequence[str]) -> DelimiterPattern | None:

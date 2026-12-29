@@ -16,6 +16,8 @@ from core.nlp.delim import compile_delimiter_pattern, parse_delimiter_field
         (["END", "E", "END"], "ENDoneENDENDtwoE", ["ENDoneENDEND", "twoE"]),
         (["`ab", "cd`"], "x`abZcd`y", ["x`ab", "Zcd`", "y"]),
         (["`ABC`", "`abc`"], "ABCaaaAbcabcbbb", ["aaaAbc", "bbb"]),
+        ("\r\n|`END`", "a\nb\nENDc\nd\n", ["a\n", "b\n", "c\n", "d\n"]),
+        (["\t", "`END`"], "a\tENDb\t", ["a\t", "b\t"]),
         (".\r\n", "..a...\n\nb.", ["..a...\n\n", "b."]),
         ("|", "||||||", []),
         (r"`\n`", "one\\ntwo\nthree", ["one", "two\nthree"]),
