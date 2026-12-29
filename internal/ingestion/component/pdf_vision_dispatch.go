@@ -36,7 +36,7 @@ var (
 )
 
 type pdfOCRResolverKey struct{}
-type pdfOCRResolver func(context.Context, *gorm.DB, string, string) (method, endpoint, key string, err error)
+type pdfOCRResolver func(context.Context, *gorm.DB, string, string) (method, endpoint, key string, options map[string]any, err error)
 
 // WithPDFOCRModelResolver injects the worker's tenant-scoped OCR binding.
 func WithPDFOCRModelResolver(ctx context.Context, resolve pdfOCRResolver) context.Context {
@@ -150,7 +150,7 @@ func maybeDispatchPDFVision(
 		if resolve == nil {
 			return parserDispatchResult{}, true, fmt.Errorf("missing tenant PDF model resolver")
 		}
-		method, endpoint, key, err := resolve(ctx, db, tenantID, id)
+		method, endpoint, key, options, err := resolve(ctx, db, tenantID, id)
 		if err != nil {
 			return parserDispatchResult{}, true, err
 		}
@@ -162,6 +162,7 @@ func maybeDispatchPDFVision(
 			// Credentials belong to this invocation only. The reusable DSL,
 			// logs and file metadata keep the public selection.
 			private := maps.Clone(setup)
+			maps.Copy(private, options)
 			private["parse_method"] = method
 			switch method {
 			case "mineru", "opendataloader":
