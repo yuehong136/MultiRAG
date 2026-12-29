@@ -911,7 +911,7 @@ func TestFigureCitationAliases(t *testing.T) {
 }
 
 func TestEmptyRetrievalAnswerStream(t *testing.T) {
-	frame := AnswerFrame{Answer: "no matching documents", Reference: map[string]any{"chunks": []any{}}}
+	frame := AnswerFrame{Answer: "<abc> & &lt; 二 < 三\n<b title=\"a > b\">none</b>", Reference: map[string]any{"chunks": []any{}}}
 	var state ThinkStreamState
 	var answer strings.Builder
 	consume := func(f AnswerFrame) error {
@@ -1023,5 +1023,21 @@ func TestPromptDateFromServerOnly(t *testing.T) {
 		if err != nil || when.Before(before) || when.After(time.Now().UTC()) || rendered != "Now "+stamp+" / "+stamp+": block {date} value {date}" || result.history[1].Content != "Ask {date}" || dialog.PromptConfig["system"] != template || config["date"] != "forged" {
 			t.Fatalf("date rendered outside system template: %q", rendered)
 		}
+	}
+}
+
+func TestSpeechSkipsEmptyAnswersBeforeModelResolution(t *testing.T) {
+	var pipeline ChatPipelineService
+	dialog := &entity.Chat{PromptConfig: map[string]any{"tts": true}}
+	for _, answer := range []string{"", " \n", "<b></b><br/>", "<think>private</think>🙂"} {
+		got, err := pipeline.attachSpeech(t.Context(), dialog, AnswerFrame{Answer: answer})
+		if err != nil || got.Answer != answer || len(got.Audio) != 0 {
+			t.Fatal(got, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := pipeline.attachSpeech(ctx, dialog, AnswerFrame{Answer: "text"}); err != context.Canceled {
+		t.Fatal(err)
 	}
 }

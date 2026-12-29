@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"multirag/internal/dao"
 	"regexp"
 	"sort"
 	"strings"
@@ -17,7 +16,9 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"multirag/internal/agent/audio"
 	"multirag/internal/common"
+	"multirag/internal/dao"
 	"multirag/internal/engine"
 	"multirag/internal/entity"
 	"multirag/internal/entity/models"
@@ -148,7 +149,11 @@ func sendEmptyRetrievalAnswer(ctx context.Context, frame AnswerFrame, sender fun
 // voice keeps the answer usable; request cancellation still propagates.
 func (s *ChatPipelineService) attachSpeech(ctx context.Context, dialog *entity.Chat, frame AnswerFrame) (AnswerFrame, error) {
 	enabled, _ := dialog.PromptConfig["tts"].(bool)
-	if !enabled || frame.Answer == "" {
+	if !enabled || ctx.Err() != nil {
+		return frame, ctx.Err()
+	}
+	text := audio.SpeechText(frame.Answer)
+	if text == "" {
 		return frame, ctx.Err()
 	}
 	driver, name, api, err := s.modelProviderService.getModelConfig(ctx, dao.DB, dialog.TenantID, "", entity.ModelTypeTTS)
@@ -158,11 +163,6 @@ func (s *ChatPipelineService) attachSpeech(ctx context.Context, dialog *entity.C
 	speech, ok := driver.(models.TTSDriver)
 	if !ok {
 		return frame, ctx.Err()
-	}
-	text := strings.Join(strings.FieldsFunc(frame.Answer, func(r rune) bool { return r < 32 || r == 127 || r >= 0x1f300 && r <= 0x1faff }), " ")
-	chars := []rune(text)
-	if len(chars) > 500 {
-		text = string(chars[:500])
 	}
 	local := models.APIConfig{}
 	if api != nil {

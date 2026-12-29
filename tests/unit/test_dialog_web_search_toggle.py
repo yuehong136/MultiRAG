@@ -1060,7 +1060,7 @@ def knowledge_answer_case(request: pytest.FixtureRequest, monkeypatch: pytest.Mo
     supplied = {"knowledge": "caller"} if case in {"caller", "retrieved"} else {}
     answer = "answer [ID:0]" if case == "retrieved" else "answer"
     if case == "configured":
-        dialog_pipeline_stubs.dialog.prompt_config["empty_response"] = "no evidence"
+        dialog_pipeline_stubs.dialog.prompt_config["empty_response"] = '<abc> & &lt; 二 < 三\n<b title="a > b">none</b>'
     bundle = _PipelineBundle()
     kb = SimpleNamespace(id="kb-1", name="dataset", tenant_id="tenant-unit", parser_config={})
     monkeypatch.setattr(dialog_service, "get_models", lambda *_: ([kb], bundle, None, bundle, None))
@@ -1097,7 +1097,7 @@ def knowledge_answer_case(request: pytest.FixtureRequest, monkeypatch: pytest.Mo
 def _assert_knowledge_answer(events: list[dict[str, Any]], case: str, prompts: list[str]) -> None:
     last = events[-1]
     if case == "configured":
-        assert last["answer"] == "no evidence" and not prompts
+        assert last["answer"] == '<abc> & &lt; 二 < 三\n<b title="a > b">none</b>' and not prompts
         assert last["reference"]["chunks"] == []
         return
     assert len(prompts) == 1
@@ -1119,7 +1119,7 @@ def test_chat_knowledge_answer(db: Session, dialog_pipeline_stubs: _PipelineProb
     if case == "configured":
         assert [event["final"] for event in events] == ([False, True] if stream else [True])
         if stream:
-            assert events[0] == {"answer": "no evidence", "reference": {}, "final": False}
+            assert events[0] == {"answer": '<abc> & &lt; 二 < 三\n<b title="a > b">none</b>', "reference": {}, "final": False}
         assert "### Query:" in events[-1]["prompt"]
 
 
@@ -1131,7 +1131,7 @@ async def test_async_chat_knowledge_answer(async_db: AsyncSession, dialog_pipeli
     if case == "configured":
         assert [event["final"] for event in events] == ([False, True] if stream else [True])
         if stream:
-            assert events[0] == {"answer": "no evidence", "reference": {}, "final": False}
+            assert events[0] == {"answer": '<abc> & &lt; 二 < 三\n<b title="a > b">none</b>', "reference": {}, "final": False}
         assert "### Query:" in events[-1]["prompt"]
     if stream:
         assert events[-1]["final"] is True
