@@ -121,6 +121,10 @@ func TestSearchbotRetrievalRejectsScopeAndStrictJSON(t *testing.T) {
 		`{"kb_id":1,"question":"q"}`, `{"kb_id":"kb","question":null}`, `{"kb_id":"kb","question":" "}`,
 		`{"kb_id":"kb","question":"q","kb_id":"foreign"}`, `{"kb_id":"kb","question":"q"} {}`,
 		`{"dataset_ids":["kb"],"question":"q"}`, `{"kb_id":"kb","question":"q","page":0}`,
+		`{"kb_id":"kb","question":"q","size":101}`, `{"kb_id":"kb","question":"q","size":0}`,
+		`{"kb_id":"kb","question":"q","size":true}`, `{"kb_id":"kb","question":"q","page":2.0}`,
+		`{"kb_id":"kb","question":"q","size":"2"}`, `{"kb_id":"kb","question":"q","page_size":2}`,
+		`{"kb_id":"kb","question":"q","page":9223372036854775807,"size":2}`,
 		`{"kb_id":"kb","question":"q","size":-1}`, `{"kb_id":"kb","question":"q","top_k":-1}`,
 		`{"kb_id":"kb","question":"q","top_k":2049}`, `{"kb_id":"kb","question":"q","top_k":null}`,
 		`{"kb_id":"kb","question":"q","tenant_rerank_id":"9007199254740993"}`,
@@ -144,6 +148,23 @@ func TestSearchbotRetrievalRejectsScopeAndStrictJSON(t *testing.T) {
 	NewSearchbotHandler(nil, f).RetrievalTest(c)
 	if searchbotCode(t, w) != common.CodeUnauthorized || f.calls != 0 {
 		t.Fatal("nil actor reached retrieval")
+	}
+}
+
+func TestSearchbotRetrievalPagination(t *testing.T) {
+	for _, tt := range []struct {
+		raw        string
+		page, size int
+	}{
+		{`{"kb_id":"kb","question":"q","page":null,"size":null}`, 1, 30},
+		{`{"kb_id":"kb","question":"q","page":2,"size":100}`, 2, 100},
+	} {
+		f := &fakeSearchbotRetriever{result: &service.RetrievalTestResponse{}}
+		c, w := searchbotContext(tt.raw)
+		NewSearchbotHandler(nil, f).RetrievalTest(c)
+		if searchbotCode(t, w) != common.CodeSuccess || f.calls != 1 || *f.request.Page != tt.page || *f.request.Size != tt.size {
+			t.Fatalf("pagination: %#v %s", f.request, w.Body)
+		}
 	}
 }
 

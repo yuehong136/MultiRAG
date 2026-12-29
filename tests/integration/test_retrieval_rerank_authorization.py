@@ -443,3 +443,23 @@ def test_mixed_retrieval_auth_sql_and_retired_operations(bootstrapped_engine: sa
         journal.event("sql-cleanup-readback", database=engine.url.database, owned_rows_absent=True)
         report["cleanup"] = True
         save()
+
+
+def test_shared_retrieval_page_and_size(rerank_api: dict[str, Any]) -> None:
+    env = rerank_api
+    before = snapshot(env["engine"])
+    base = env["base"] + "/api/v1/searchbots/retrieval"
+    headers = {"Authorization": "Bearer " + env["beta"]}
+    data = {"question": "q", "kb_id": [env["ids"]["own"]], "tenant_rerank_id": env["model_ids"]["caller"]}
+    for fields in ({"page": False}, {"page": "1"}, {"page": 1.5}, {"page": 0}, {"page_size": 10}, {"size": 101}, {"size": -1}, {"size": 0}, {"size": True}, {"page": 2**62, "size": 2}):
+        response = requests.post(base, headers=headers, json={**data, **fields}, timeout=30)
+        assert response.status_code == 422, (fields, response.text)
+    for name in ("decoded", "providers", "fetch", "translation", "metadata", "schedule"):
+        env[name].assert_not_called()
+    for fields, expected in [({}, (1, 30)), ({"page": None, "size": None}, (1, 30)), ({"page": 2, "size": 100}, (2, 100))]:
+        env["fetch"].reset_mock()
+        response = requests.post(base, headers=headers, json={**data, **fields}, timeout=30)
+        assert response.status_code == 200 and response.json()["retcode"] == 0, response.text
+        env["fetch"].assert_awaited_once()
+        assert env["fetch"].await_args.args[5:7] == expected
+    assert not env["writes"] and snapshot(env["engine"]) == before

@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -132,8 +131,8 @@ func (h *AgentHandler) UpdateAgentTags(c *gin.Context) {
 // @Tags agents
 // @Produce json
 // @Param keywords query string false "Filter by title keyword"
-// @Param page query int false "Page number (0 = no pagination)"
-// @Param page_size query int false "Items per page (0 = no pagination)"
+// @Param page query int false "Page number (default: 1)"
+// @Param page_size query int false "Items per page (default: 30, maximum: 100)"
 // @Param orderby query string false "Order-by field (default: create_time)"
 // @Param desc query bool false "Descending order (default: true)"
 // @Param owner_ids query string false "Comma-separated owner IDs to filter (default: all authorised tenants)"
@@ -148,23 +147,17 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 		return
 	}
 
-	for _, key := range []string{"page", "page_size", "orderby", "desc", "owner_ids", "canvas_category", "canvas_type", "keywords", "tags"} {
+	for _, key := range []string{"orderby", "desc", "owner_ids", "canvas_category", "canvas_type", "keywords", "tags"} {
 		if values, ok := c.Request.URL.Query()[key]; ok && (len(values) != 1 || (key != "owner_ids" && key != "tags" && key != "keywords" && key != "canvas_type" && strings.TrimSpace(values[0]) == "")) {
 			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "invalid query parameter")
 			return
 		}
 	}
 	keywords, canvasCategory := c.Query("keywords"), c.Query("canvas_category")
-	page, pageSize := 0, 0
-	for key, dest := range map[string]*int{"page": &page, "page_size": &pageSize} {
-		if raw, ok := c.GetQuery(key); ok {
-			value, err := strconv.Atoi(raw)
-			if err != nil {
-				common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "invalid pagination")
-				return
-			}
-			*dest = value
-		}
+	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
+	if err != nil {
+		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
+		return
 	}
 	orderby := c.DefaultQuery("orderby", "update_time")
 	desc := true
@@ -320,13 +313,13 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 
 // parseAgentSessionQuery rejects malformed escapes and repeated controls before DB access.
 func parseAgentSessionQuery(raw string) (service.ListAgentSessionsRequest, error) {
-	req := service.ListAgentSessionsRequest{Page: 1, PageSize: 30, OrderBy: "update_time", Desc: true, IncludeDSL: true}
+	req := service.ListAgentSessionsRequest{OrderBy: "update_time", Desc: true, IncludeDSL: true}
 	query, err := url.ParseQuery(raw)
 	if err != nil {
 		return req, fmt.Errorf("invalid query parameter")
 	}
-	for _, key := range []string{"id", "user_id", "page", "page_size", "keywords", "from_date", "to_date", "orderby", "exp_user_id", "desc", "dsl"} {
-		if values, ok := query[key]; ok && (len(values) != 1 || ((key == "page" || key == "page_size" || key == "orderby" || key == "desc" || key == "dsl" || key == "from_date" || key == "to_date") && strings.TrimSpace(values[0]) == "")) {
+	for _, key := range []string{"id", "user_id", "keywords", "from_date", "to_date", "orderby", "exp_user_id", "desc", "dsl"} {
+		if values, ok := query[key]; ok && (len(values) != 1 || ((key == "orderby" || key == "desc" || key == "dsl" || key == "from_date" || key == "to_date") && strings.TrimSpace(values[0]) == "")) {
 			return req, fmt.Errorf("invalid query parameter")
 		}
 	}
@@ -336,14 +329,9 @@ func parseAgentSessionQuery(raw string) (service.ListAgentSessionsRequest, error
 	req.FromDate = query.Get("from_date")
 	req.ToDate = query.Get("to_date")
 	req.ExpUserID = query.Get("exp_user_id")
-	for key, dest := range map[string]*int{"page": &req.Page, "page_size": &req.PageSize} {
-		if values, ok := query[key]; ok {
-			value, e := strconv.Atoi(values[0])
-			if e != nil {
-				return req, fmt.Errorf("invalid pagination")
-			}
-			*dest = value
-		}
+	req.Page, req.PageSize, err = common.ParsePagination(query)
+	if err != nil {
+		return req, err
 	}
 	if value, ok := query["orderby"]; ok {
 		req.OrderBy = value[0]
