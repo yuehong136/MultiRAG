@@ -1,6 +1,8 @@
 package dataset
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -8,6 +10,8 @@ import (
 	"multirag/internal/entity"
 	coresvc "multirag/internal/service"
 
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"gorm.io/gorm"
 )
 
@@ -74,5 +78,33 @@ func TestCreateDatasetConcurrentNameConflict(t *testing.T) {
 	var id string
 	if err := f.Read.QueryRow("SELECT id FROM t_ai_knowledgebases WHERE tenant_id='owner' AND lower(name)='sales' AND status='1'").Scan(&id); err != nil || id != "winner" {
 		t.Fatal(id, err)
+	}
+}
+
+func TestCreateDatasetPreservesSaveCauseWithoutExposingRow(t *testing.T) {
+	f := datasetScratch(t)
+	if err := f.DB.Exec("ALTER TABLE t_ai_knowledgebases ADD CONSTRAINT controlled_write_failure CHECK (name <> 'private-row-marker')").Error; err != nil {
+		t.Fatal(err)
+	}
+	core, logs := observer.New(zap.ErrorLevel)
+	previous := common.Logger
+	common.Logger = zap.New(core)
+	t.Cleanup(func() { common.Logger = previous })
+
+	got, code, err := NewDatasetService().CreateDataset(t.Context(), &coresvc.CreateDatasetRequest{Name: "private-row-marker"}, "owner")
+	if got != nil || code != common.CodeServerError || err == nil || err.Error() != "Failed to save dataset" {
+		t.Fatalf("unexpected public create error: result=%v code=%d err=%v", got, code, err)
+	}
+	var cause interface{ SQLState() string }
+	if !errors.As(err, &cause) || cause.SQLState() != "23514" {
+		t.Fatal("database constraint violation was lost")
+	}
+	entries := logs.FilterMessage("failed to save dataset").All()
+	if len(entries) != 1 || entries[0].ContextMap()["sql_state"] != "23514" || strings.Contains(fmt.Sprint(entries[0].ContextMap()), "private-row-marker") {
+		t.Fatal("expected one redacted constraint diagnostic")
+	}
+	var total int
+	if err := f.Read.QueryRow("SELECT count(*) FROM t_ai_knowledgebases WHERE name = 'private-row-marker'").Scan(&total); err != nil || total != 0 {
+		t.Fatalf("failed create left a row: count=%d err=%v", total, err)
 	}
 }
