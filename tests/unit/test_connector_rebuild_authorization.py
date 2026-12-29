@@ -41,15 +41,14 @@ def test_rebuild_denies_before_any_destructive_call(db: Session, monkeypatch: py
     assert locks == (["binding"] if connector_access and kb_access else [])
 
 
-@pytest.mark.parametrize(("method", "path"), [("POST", "/api/v1/connectors/connector/rebuild"), ("PUT", "/v1/connector/connector/rebuild")])
-def test_rebuild_maps_service_denial_to_generic_auth_envelope(client: TestClient, monkeypatch: pytest.MonkeyPatch, method: str, path: str) -> None:
+def test_rebuild_maps_service_denial_to_generic_auth_envelope(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ConnectorService, "accessible", classmethod(lambda cls, *args: True))
 
     def denied(cls: type[ConnectorService], db: Session, connector_id: str, kb_id: str, tenant_id: str) -> NoReturn:
         raise ConnectorAuthorizationError("internal binding details must stay private")
 
     monkeypatch.setattr(ConnectorService, "rebuild", classmethod(denied))
-    response = client.request(method, path, json={"kb_id": "dataset"})
+    response = client.post("/api/v1/connectors/connector/rebuild", json={"kb_id": "dataset"})
 
     assert response.status_code == 200
     assert response.json() == {"retcode": RetCode.AUTHENTICATION_ERROR, "retmsg": "no authorization", "data": False}

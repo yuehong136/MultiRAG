@@ -38,6 +38,10 @@ func TestChatAndTokenTransactionContext(t *testing.T) {
 			t.Fatalf("committed keys=%d conversations=%d, want %d: %v", keys, conversations, want, err)
 		}
 	}
+	if missing, err := tokens.GetByAPIToken(ctx, s.DB, key); err != nil || missing != nil {
+		t.Fatalf("missing token must be distinguishable from database errors: %v", err)
+	}
+	committed(0)
 	rollback := errors.New("roll back both records")
 	for _, abort := range []bool{true, false} {
 		err := s.DB.Transaction(func(tx *gorm.DB) error {
@@ -47,8 +51,8 @@ func TestChatAndTokenTransactionContext(t *testing.T) {
 			if err := sessions.Create(ctx, tx, &entity.ChatSession{ID: "session", DialogID: "chat"}); err != nil {
 				return err
 			}
-			token, err := tokens.GetUserByAPIToken(ctx, tx, key)
-			if err != nil || token.TenantID != tenant.ID {
+			token, err := tokens.GetByAPIToken(ctx, tx, key)
+			if err != nil || token == nil || token.TenantID != tenant.ID {
 				t.Fatalf("token in transaction: %v", err)
 			}
 			if _, err = sessions.GetBySessionIDAndChatID(ctx, tx.Where("id <> ?", "session"), "session", "chat"); !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -84,7 +88,7 @@ func TestChatAndTokenTransactionContext(t *testing.T) {
 	if err := sessions.DeleteByID(canceled, s.DB, "session"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("delete session: %v", err)
 	}
-	if _, err := tokens.GetUserByAPIToken(canceled, s.DB, key); !errors.Is(err, context.Canceled) {
+	if _, err := tokens.GetByAPIToken(canceled, s.DB, key); !errors.Is(err, context.Canceled) {
 		t.Fatalf("read token: %v", err)
 	}
 	committed(1)

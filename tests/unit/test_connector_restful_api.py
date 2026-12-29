@@ -1,20 +1,15 @@
 """connector RESTful API 契约测试（``/api/v1/connectors/*``）。
 
-收编自 ``/v1/connector/*``（后者标 deprecated 留旧）。钉板：
-
-- **租户校验**：按 id 定位的六条路由（详情/更新/删除/日志/resume/rebuild）都必须先过
-  ``ConnectorService.accessible``。连接器的 ``config`` 里存着数据源 OAuth 凭证，此前
-  这些路由一个校验都没有，任意登录用户拿到 id 就能读走别人的凭证；拒绝时不得落任何写。
-- **新旧路径同权**：旧的 ``/v1/connector/*`` 走同一套 service，校验一并生效。
-- **OAuth 回调两条路径都活**：``*_WEB_OAUTH_REDIRECT_URI`` 默认值仍指向旧路径且已注册
-  在 Google/Box 后台，新增 RESTful 路径不能取代它。
-- **写入面**：更新只接受 config/refresh_freq/prune_freq/timeout_secs 四个字段。
+按 ID 访问时先验证成员权限。已退役的管理接口以及授权启动和轮询必须返回 404。
+仅外部登记的 OAuth 回调可由单独入口处理。
 """
 
 import sys
 from types import SimpleNamespace
 
 import pytest
+from fastapi import APIRouter
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from api.apps.services import connector_api_service, connector_oauth_service
@@ -84,7 +79,12 @@ _GUARDED_REST_CALLS = [
     ("post", f"{_REST}/rebuild", {"kb_id": "kb-1"}),
 ]
 
-_GUARDED_WEB_CALLS = [
+_RETIRED_CALLS = [
+    ("get", "/v1/connector/list", None),
+    ("post", "/v1/connector/google/oauth/web/start", {}),
+    ("post", "/v1/connector/google/oauth/web/result", {}),
+    ("post", "/v1/connector/box/oauth/web/start", {}),
+    ("post", "/v1/connector/box/oauth/web/result", {}),
     ("get", _WEB, None),
     ("get", f"{_WEB}/logs", None),
     ("put", f"{_WEB}/rebuild", {"kb_id": "kb-1"}),
@@ -93,8 +93,22 @@ _GUARDED_WEB_CALLS = [
 ]
 
 
-@pytest.mark.parametrize(("method", "path", "body"), _GUARDED_REST_CALLS + _GUARDED_WEB_CALLS)
-def test_by_id_routes_reject_foreign_connectors(client, monkeypatch, sessions, method, path, body):
+@pytest.mark.parametrize(("method", "path", "body"), _RETIRED_CALLS)
+def test_connector_management_has_one_gateway(client: TestClient, method: str, path: str, body: dict[str, object] | None) -> None:
+    assert client.request(method, path, json=body).status_code == 404
+
+
+def test_moving_registered_callback_withdraws_only_that_provider() -> None:
+    from api.apps.connector_app import _register_callback
+
+    target = APIRouter()
+    _register_callback(target, "gmail", "https://example.org/api/v1/connectors/gmail/oauth/web/callback")
+    _register_callback(target, "box", "https://example.org/v1/connector/box/oauth/web/callback")
+    assert [(r.path, r.methods, r.deprecated) for r in target.routes] == [("/box/oauth/web/callback", {"GET"}, True)]
+
+
+@pytest.mark.parametrize(("method", "path", "body"), _GUARDED_REST_CALLS)
+def test_by_id_routes_reject_foreign_connectors(client: TestClient, monkeypatch: pytest.MonkeyPatch, sessions: list[Session], method: str, path: str, body: dict[str, object] | None) -> None:
     """别人的连接器一律拒绝，且不得触达任何读写。"""
     _stub_accessible(monkeypatch, sessions, False)
     touched: list[str] = []
@@ -247,7 +261,7 @@ def test_link_route_is_gone_on_both_surfaces(client):
     assert not hasattr(Connector2KbService, "link_kb")
 
 
-def test_oauth_callback_answers_on_both_paths(client, monkeypatch):
+def test_oauth_callback_answers_on_both_paths(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """默认 redirect_uri 仍指向 /v1/connector/...，新旧路径必须都能收回调。"""
     monkeypatch.setattr(connector_oauth_service, "handle_google_callback", lambda *a, **kw: ("flow-1", False, "Missing OAuth state parameter."))
 

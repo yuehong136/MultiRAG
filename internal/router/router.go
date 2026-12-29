@@ -580,12 +580,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 			channels.DELETE("/:channel_id", r.chatChannelHandler.DeleteChatChannel)
 		}
 
-		// Connector routes
-		connector := authorized.Group("/v1/connector")
-		{
-			connector.GET("/list", r.connectorHandler.ListConnectors)
-		}
-
 		// Search routes (legacy; list migrated to /api/v1/searches)
 		search := authorized.Group("/v1/search")
 		{
