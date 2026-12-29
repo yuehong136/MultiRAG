@@ -66,7 +66,7 @@ func (w consumer) prepare(ctx context.Context, c claim) (string, error) {
 		return "", err
 	}
 	binding := ModelScope(kb, tenant)
-	products, err := readProducts(ctx, w.db, c.scope)
+	products, retained, err := w.readChanges(ctx, kb, c)
 	if err != nil {
 		return "", err
 	}
@@ -92,7 +92,7 @@ func (w consumer) prepare(ctx context.Context, c claim) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return datasetRows(c.scope, merged)
+	return datasetRows(c.scope, merged, retained)
 }
 
 func (w consumer) heartbeat(ctx context.Context, c claim, message common.CompilationMessage, cancel context.CancelFunc) error {

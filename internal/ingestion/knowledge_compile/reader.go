@@ -74,12 +74,18 @@ func product(key scope, doc string, row map[string]any) (kc.Product, error) {
 	return p, nil
 }
 
-func readProducts(ctx context.Context, db *gorm.DB, key scope) ([]kc.Product, error) {
-	rows, err := db.WithContext(ctx).Table("knowledge_compile_docs AS c").
-		Select("c.doc_id, c.products").
+func activeContributions(ctx context.Context, db *gorm.DB, key scope) *gorm.DB {
+	return db.WithContext(ctx).Table("knowledge_compile_docs AS c").
 		Joins("JOIN t_ai_documents AS d ON d.id = c.doc_id AND d.kb_id = c.dataset_id").
 		Where("c.tenant_id=? AND c.dataset_id=? AND d.status=?", key.TenantID, key.DatasetID, "1").
-		Order("c.revision,c.doc_id").Rows()
+		Order("c.revision,c.doc_id")
+}
+
+func readContributions(ctx context.Context, db *gorm.DB, key scope, docs []string) ([]kc.Product, error) {
+	if len(docs) == 0 {
+		return nil, nil
+	}
+	rows, err := activeContributions(ctx, db, key).Select("c.doc_id,c.products").Where("c.doc_id IN ?", docs).Rows()
 	if err != nil {
 		return nil, err
 	}
