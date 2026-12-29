@@ -730,13 +730,33 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		if before != counter.writes.Load() || !reflect.DeepEqual(readMeta(cfg.Tenant, a, "doc-a"), rowsBefore) {
 			t.Fatal("invalid or denied request wrote metadata")
 		}
+		readFields := func() map[string]any {
+			t.Helper()
+			rows := readMeta(cfg.Tenant, a, "doc-a")
+			if len(rows) != 1 {
+				t.Fatalf("metadata readback: got %d rows for doc-a, want one", len(rows))
+			}
+			fields, err := serviceMetadataFields(rows[0]["meta_fields"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			return fields
+		}
 		request(t, "POST", "/api/v1/document/set_meta", "owner", `{"doc_id":"doc-a","meta":"{\"a.b'[]\":\"literal\",\"rank\":0}"}`, 0)
+		want := map[string]any{"a.b'[]": "literal", "rank": json.Number("0")}
+		if fields := readFields(); !reflect.DeepEqual(fields, want) {
+			t.Fatal("full replacement retained old fields", fields)
+		}
+		request(t, "POST", "/api/v1/document/set_meta", "owner", `{"doc_id":"doc-a","meta":"{\"a.b'[]\":\"literal\",\"rank\":0,\"kind\":\"a\",\"enabled\":false}"}`, 0)
+		want["enabled"], want["kind"] = false, "a"
+		if fields := readFields(); !reflect.DeepEqual(fields, want) {
+			t.Fatal("full replacement lost values", fields)
+		}
 		counter.fail.Store(true)
 		request(t, "POST", "/api/v1/document/delete_meta", "owner", `{"doc_id":"doc-a","keys":"[\"rank\"]"}`, 500)
 		counter.fail.Store(false)
-		afterFailure, err := serviceMetadataFields(readMeta(cfg.Tenant, a, "doc-a")[0]["meta_fields"])
-		if err != nil || afterFailure["rank"] != json.Number("0") {
-			t.Fatalf("failure changed metadata %v rank type=%T err=%v", afterFailure, afterFailure["rank"], err)
+		if fields := readFields(); !reflect.DeepEqual(fields, want) {
+			t.Fatal("failure changed metadata", fields)
 		}
 		binary := os.Getenv("MULTIRAG_GO_DATASET_CHUNK_CLI")
 		run := func(input string) {
@@ -749,9 +769,8 @@ func TestDatasetChunkMetadataCLIAndStores(t *testing.T) {
 		}
 		run(`DELETE METADATA OF DOCUMENT 'doc-a' KEYS '["rank"]';`)
 		request(t, "POST", "/api/v1/document/delete_meta", "owner", `{"doc_id":"doc-a","keys":"[\"a.b'[]\"]"}`, 0)
-		fields, err := serviceMetadataFields(readMeta(cfg.Tenant, a, "doc-a")[0]["meta_fields"])
-		if err != nil || fields["rank"] != nil || fields["a.b'[]"] != nil || fields["enabled"] != false || fields["kind"] != "a" {
-			t.Fatal("partial key deletion wrong", fields, err)
+		if fields := readFields(); !reflect.DeepEqual(fields, map[string]any{"enabled": false, "kind": "a"}) {
+			t.Fatal("partial key deletion wrong", fields)
 		}
 		request(t, "POST", "/api/v1/document/delete_meta", "owner", `{"doc_id":"doc-a","keys":"[\"absent\"]"}`, 0)
 		request(t, "POST", "/api/v1/document/delete_meta", "owner", `{"doc_id":"doc-a","keys":"[\"enabled\",\"kind\"]"}`, 0)
