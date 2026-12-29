@@ -45,6 +45,8 @@ func buildChannel(b binding) (provider, error) {
 		}
 	}
 	switch b.Provider {
+	case "wecom":
+		return newWeComChannelFromConfig(b.ChannelID, b.Credential)
 	case "telegram":
 		return newTelegramChannelFromConfig(b.ChannelID, b.Credential)
 	case "discord":
