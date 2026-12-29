@@ -9,7 +9,9 @@ const token = process.env.DATASET_WINDOW_TOKEN
 const kb_id = process.env.DATASET_WINDOW_ID
 const doc_id = process.env.DATASET_WINDOW_DOC
 assert.ok(root && base && owner && token && kb_id && doc_id)
-const { apiClient } = await import(pathToFileURL(`${root}/src/api/client.ts`).href)
+const ids: string[] = JSON.parse(process.env.DATASET_WINDOW_SELECTION!)
+assert.equal(ids.length, 207)
+const { apiClient, APIError } = await import(pathToFileURL(`${root}/src/api/client.ts`).href)
 const { knowledgeAPI } = await import(pathToFileURL(`${root}/src/api/knowledge.ts`).href)
 const { knowledgeDocumentAPI } = await import(pathToFileURL(`${root}/src/api/knowledge-documents.ts`).href)
 const originalFetch = globalThis.fetch
@@ -23,7 +25,10 @@ globalThis.fetch = async (input, options) => {
   const response = await originalFetch(`${base}${url.pathname}${url.search}`, options)
   assert.equal(response.status, 200)
   const body = await response.clone().json()
-  assert.equal(body.code, 0)
+  const denied = datasets && url.searchParams.getAll('ids').some((id) => ids.slice(205).includes(id))
+  if (body.code !== (denied ? 102 : 0))
+    throw new Error('Unexpected dataset response code ' + body.code)
+  if (denied) assert.ok(!body.data)
   if (datasets) {
     datasetRequests.push(url.searchParams)
   } else {
@@ -54,7 +59,7 @@ try {
       keywords,
       parser_id: parser,
       owner_ids: [owner, owner],
-      orderby: 'name',
+      orderby: 'update_time',
       desc: false,
     })
     totals.push(result.total)
@@ -79,9 +84,39 @@ try {
       assert.equal(params.get('keywords'), keywords)
       assert.equal(params.get('parser_id'), parser ?? null)
       assert.deepEqual(params.getAll('owner_ids'), [owner, owner])
-      assert.equal(params.get('orderby'), 'name')
+      assert.equal(params.get('orderby'), 'update_time')
       assert.equal(params.get('desc'), 'false')
     }
+  }
+  const requested = ids.slice(0, 205).reverse()
+  const start = datasetRequests.length
+  const selected = await knowledgeAPI.knowledgeBase.byIds([...requested, requested[10].toUpperCase()])
+  assert.deepEqual(selected.map((item: { id: string }) => item.id), requested)
+  assert.deepEqual(
+    selected.map((item: { name: string }) => item.name),
+    requested.map((id) => 'window-fixture ' + String(ids.indexOf(id)).padStart(3, '0')),
+  )
+  const requests = datasetRequests.slice(start)
+  const selection_sizes = requests.map((query) => query.getAll('ids').length)
+  assert.deepEqual(selection_sizes, [100, 100, 5])
+  assert.deepEqual(requests.flatMap((query) => query.getAll('ids')), requested)
+  for (const query of requests) {
+    assert.equal(query.get('page'), '1')
+    assert.equal(Number(query.get('page_size')), query.getAll('ids').length)
+    assert.equal(query.has('id'), false)
+  }
+  let denied_selections = 0
+  for (const denied of ids.slice(205)) {
+    const before = datasetRequests.length
+    const mixed = [...requested.slice(0, 101), denied]
+    await assert.rejects(
+      () => knowledgeAPI.knowledgeBase.byIds(mixed),
+      (error) => error instanceof APIError && error.code === '102',
+    )
+    const attempted = datasetRequests.slice(before)
+    assert.equal(attempted.length, 2)
+    assert.deepEqual(attempted.flatMap((query) => query.getAll('ids')), mixed)
+    denied_selections++
   }
   const chunks = new Set<string>()
   const chunk_pages: number[] = []
@@ -106,7 +141,7 @@ try {
   const blank = await knowledgeDocumentAPI.listChunks({ kb_id, doc_id, keywords: '   ' })
   assert.equal(blank.total, 5)
   assert.deepEqual(new Set(blank.chunks.map((row: { chunk_id: string }) => row.chunk_id)), chunks)
-  console.log(JSON.stringify({ totals, chunk_pages, requests: datasetRequests.length }))
+  console.log(JSON.stringify({ totals, chunk_pages, selection_sizes, denied_selections, requests: datasetRequests.length }))
 } finally {
   globalThis.fetch = originalFetch
 }

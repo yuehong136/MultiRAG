@@ -36,6 +36,7 @@ def test_dataset_and_chunk_windows(rest_chunk_contract: RestChunkContract) -> No
                 "tenant_id": user,
                 "created_by": user,
                 "name": f"window-fixture {i:03d}",
+                "update_time": 1700000000000 + i,
                 "permission": "me",
                 "embd_id": "controlled",
                 "parser_id": "manual" if i < 101 else "naive",
@@ -68,6 +69,7 @@ def test_dataset_and_chunk_windows(rest_chunk_contract: RestChunkContract) -> No
                 "DATASET_WINDOW_BASE": env["base"],
                 "DATASET_WINDOW_TOKEN": env["jwt"],
                 "DATASET_WINDOW_OWNER": owner,
+                "DATASET_WINDOW_SELECTION": json.dumps(ids),
                 "DATASET_WINDOW_ID": env["dataset"],
                 "DATASET_WINDOW_DOC": env["doc"],
             },
@@ -75,6 +77,8 @@ def test_dataset_and_chunk_windows(rest_chunk_contract: RestChunkContract) -> No
         assert result.returncode == 0, result.stdout + result.stderr
         evidence = json.loads(result.stdout)
         assert evidence["totals"] == [0, 100, 101, 205, 205]
+        assert evidence["selection_sizes"] == [100, 100, 5]
+        assert evidence["denied_selections"] == 2
         assert evidence["chunk_pages"] == [2, 2, 1]
         journal.event("dataset-window-readback", **evidence)
         assert snapshot() == before
