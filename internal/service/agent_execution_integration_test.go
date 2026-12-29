@@ -409,19 +409,19 @@ func TestAgentExecutionIntegrationOwnerSettings(t *testing.T) {
 			{Title: agentTestString("Renamed")},
 			{DSL: agentMessageDSL("modified")},
 		} {
-			code, err := s.UpdateAgent(t.Context(), actor, row.ID, request)
+			_, code, err := s.UpdateAgent(t.Context(), actor, row.ID, request)
 			assertAgentDenied(t, code, err)
 			if read() != expected {
 				t.Fatal("denied update changed canvas or versions")
 			}
 		}
 	}
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Permission: agentTestString("team")})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Permission: agentTestString("team")})
 	assertAgentSuccess(t, code, err)
 	if read() != expected {
 		t.Fatal("permission round trip changed existing settings")
 	}
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, settings)
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, settings)
 	assertAgentSuccess(t, code, err)
 	expected.permission, expected.title, expected.avatar = "me", "Private", "new"
 	if read() != expected {
@@ -446,7 +446,7 @@ func TestAgentExecutionIntegrationCRUDAndAuthorization(t *testing.T) {
 	}
 	deniedTitle := "not-owned"
 	for _, actor := range []string{f.team, f.invited, f.revoked, f.disabled} {
-		code, err := s.UpdateAgent(t.Context(), actor, row.ID, &SaveAgentRequest{Title: &deniedTitle})
+		_, code, err := s.UpdateAgent(t.Context(), actor, row.ID, &SaveAgentRequest{Title: &deniedTitle})
 		assertAgentDenied(t, code, err)
 		_, code, err = s.PublishAgent(t.Context(), actor, row.ID)
 		assertAgentDenied(t, code, err)
@@ -461,7 +461,7 @@ func TestAgentExecutionIntegrationCRUDAndAuthorization(t *testing.T) {
 	}
 
 	title := "updated"
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Title: &title})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Title: &title})
 	assertAgentSuccess(t, code, err)
 	var storedTitle string
 	if err := f.read.QueryRow("SELECT title FROM t_ai_user_canvases WHERE id=$1", row.ID).Scan(&storedTitle); err != nil || storedTitle != title {
@@ -476,9 +476,9 @@ func TestAgentExecutionIntegrationCRUDAndAuthorization(t *testing.T) {
 	if err := f.read.QueryRow("SELECT dsl::text FROM t_ai_user_canvases WHERE id=$1", row.ID).Scan(&original); err != nil {
 		t.Fatal(err)
 	}
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Description: agentTestString("settings only"), Avatar: agentTestString("avatar"), CanvasCategory: agentTestString("agent_canvas")})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Description: agentTestString("settings only"), Avatar: agentTestString("avatar"), CanvasCategory: agentTestString("agent_canvas")})
 	assertAgentSuccess(t, code, err)
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: json.RawMessage("[]"), Description: agentTestString("must not persist")})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: json.RawMessage("[]"), Description: agentTestString("must not persist")})
 	assertAgentDenied(t, code, err)
 	if err := f.read.QueryRow("SELECT dsl::text, avatar, description, canvas_category FROM t_ai_user_canvases WHERE id=$1", row.ID).Scan(&current, &avatar, &description, &category); err != nil || current != original || avatar != "avatar" || description != "settings only" || category != "agent_canvas" || !f.canvasRelease(t, row.ID) || f.versionCount(t, row.ID) != 1 {
 		t.Fatal("settings changed DSL, release, or saved versions", err)
@@ -514,14 +514,14 @@ func TestAgentExecutionIntegrationCRUDAndAuthorization(t *testing.T) {
 		t.Fatal("cross-canvas delete altered version")
 	}
 	// Renaming cannot silently duplicate an owner's other agent title.
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Title: other.Title})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{Title: other.Title})
 	assertAgentDenied(t, code, err)
 	if err := f.read.QueryRow("SELECT title FROM t_ai_user_canvases WHERE id=$1", row.ID).Scan(&storedTitle); err != nil || storedTitle != "updated" {
 		t.Fatal("failed duplicate rename changed title")
 	}
 	secondVersion, code, err := s.PublishAgent(t.Context(), f.owner, row.ID)
 	assertAgentSuccess(t, code, err)
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("unpublished draft")})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("unpublished draft")})
 	assertAgentSuccess(t, code, err)
 	if f.canvasRelease(t, row.ID) {
 		t.Fatal("draft edit did not clear release")
@@ -633,7 +633,7 @@ func TestAgentExecutionIntegrationRunAndImmutableResume(t *testing.T) {
 	if channel != nil {
 		t.Fatal("invalid interrupt accepted")
 	}
-	code, err = s.UpdateAgent(t.Context(), f.owner, waiting.ID, &SaveAgentRequest{DSL: agentMessageDSL("edited draft must not run")})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, waiting.ID, &SaveAgentRequest{DSL: agentMessageDSL("edited draft must not run")})
 	assertAgentSuccess(t, code, err)
 	events = f.run(t, s, f.owner, waiting.ID, &AgentRunRequest{RunID: waitID, InterruptID: interruptID, Resume: "reply"})
 	if message := agentEvent(t, events, "message"); message.Data["content"] != "original first / reply" {
@@ -1039,10 +1039,10 @@ func TestAgentExecutionIntegrationDraftVersions(t *testing.T) {
 	row := f.create(t, s, f.owner, agentMessageDSL("initial"), "team")
 	save := func(text, title string) {
 		t.Helper()
-		code, err := s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL(text), Title: &title})
+		_, code, err := s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL(text), Title: &title})
 		assertAgentSuccess(t, code, err)
 	}
-	code, err := s.UpdateAgent(t.Context(), f.team, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("unauthorized")})
+	_, code, err := s.UpdateAgent(t.Context(), f.team, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("unauthorized")})
 	assertAgentDenied(t, code, err)
 	if f.versionCount(t, row.ID) != 0 {
 		t.Fatal("non-owner created a draft")
@@ -1065,7 +1065,7 @@ func TestAgentExecutionIntegrationDraftVersions(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 6 {
 		wg.Go(func() {
-			code, err := s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("edited")})
+			_, code, err := s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("edited")})
 			if code != common.CodeSuccess || err != nil {
 				t.Errorf("concurrent draft %d %v", code, err)
 			}
@@ -1102,7 +1102,7 @@ func TestAgentExecutionIntegrationDraftRollback(t *testing.T) {
 	assertAgentSuccess(t, code, err)
 	f.journal.Event("reserve-version-failure", map[string]any{"table": "usr_ai.t_ai_user_canvas_version", "constraint": "draft_failure"})
 	f.exec(t, "ALTER TABLE t_ai_user_canvas_version ADD CONSTRAINT draft_failure CHECK (release)")
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("failed"), Title: agentTestString("wrong")})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("failed"), Title: agentTestString("wrong")})
 	if err == nil || code != common.CodeServerError {
 		t.Fatal("draft failure not reported", code, err)
 	}
@@ -1111,7 +1111,7 @@ func TestAgentExecutionIntegrationDraftRollback(t *testing.T) {
 		t.Fatal("failed draft was partially committed", err)
 	}
 	f.exec(t, "ALTER TABLE t_ai_user_canvas_version DROP CONSTRAINT draft_failure")
-	code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("retry")})
+	_, code, err = s.UpdateAgent(t.Context(), f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("retry")})
 	assertAgentSuccess(t, code, err)
 	if f.versionCount(t, row.ID) != 2 || f.canvasRelease(t, row.ID) {
 		t.Fatal("retry lost the release or failed to save draft")
@@ -1885,7 +1885,7 @@ func TestAgentExecutionIntegrationSessionHistory(t *testing.T) {
 		t.Fatal(n, err)
 	}
 	f.exec(t, `UPDATE t_ai_api4conversations SET dsl=to_jsonb(dsl::text) WHERE id=?`, first.SessionID)
-	code, err = s.UpdateAgent(ctx, f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("replaced")})
+	_, code, err = s.UpdateAgent(ctx, f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("replaced")})
 	assertAgentSuccess(t, code, err)
 	_, code, err = s.PublishAgent(ctx, f.owner, row.ID)
 	assertAgentSuccess(t, code, err)
@@ -2070,7 +2070,7 @@ func TestAgentExecutionIntegrationExplicitSession(t *testing.T) {
 		t.Fatal("occupied session key")
 	}
 	f.keys = append(f.keys, key)
-	code, err = s.UpdateAgent(ctx, f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("replacement")})
+	_, code, err = s.UpdateAgent(ctx, f.owner, row.ID, &SaveAgentRequest{DSL: agentMessageDSL("replacement")})
 	assertAgentSuccess(t, code, err)
 	_, code, err = s.PublishAgent(ctx, f.owner, row.ID)
 	assertAgentSuccess(t, code, err)

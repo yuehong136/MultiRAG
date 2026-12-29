@@ -470,10 +470,10 @@ func (h *AgentHandler) UpdateAgent(c *gin.Context) {
 		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Invalid agent request.")
 		return
 	}
-	code, err := h.agentService.UpdateAgent(c.Request.Context(), user.ID, c.Param("agent_id"), &req)
+	updatedAt, code, err := h.agentService.UpdateAgent(c.Request.Context(), user.ID, c.Param("agent_id"), &req)
 	if err != nil {
 		common.ResponseWithCodeData(c, code, nil, err.Error())
 		return
 	}
-	common.ResponseWithCodeData(c, code, true, "success")
+	common.ResponseWithCodeData(c, code, gin.H{"update_time": updatedAt}, "success")
 }
