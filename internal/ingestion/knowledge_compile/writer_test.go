@@ -80,6 +80,9 @@ func (m merger) Encode(ctx context.Context, text []string) ([][]float32, error) 
 func fixture(t *testing.T) (consumer, scope, *testStore) {
 	t.Helper()
 	db := compileDB(t)
+	if err := db.AutoMigrate(&entity.CompilationVersion{}); err != nil {
+		t.Fatal(err)
+	}
 	key := scope{"t", "kb"}
 	for _, r := range []any{
 		&entity.Tenant{ID: "t", LLMID: "chat", EmbdID: "embed"},
@@ -263,6 +266,10 @@ func TestWikiHistoryAndParentLinks(t *testing.T) {
 		if row["kc_kind"] == "section" && store.rows[text(row, "parent_kwd")]["kc_kind"] != "page" {
 			t.Fatal("dangling parent")
 		}
+	}
+	var version entity.CompilationVersion
+	if err := c.db.Take(&version).Error; err != nil || version.FileID != WikiFileID("t", "kb", "concept", "planet") || version.Snapshot["content_after"] != "# Earth" || version.Snapshot["slug"] != "concept/planet" {
+		t.Fatal(err, version)
 	}
 	scope := kc.Scope{TenantID: "t", DatasetID: "kb", DocID: "first", TemplateIDs: []string{"pages"}}
 	history := NewHistory(c.db, scope)
