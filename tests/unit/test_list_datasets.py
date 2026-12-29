@@ -1,7 +1,7 @@
 """
 Dataset RESTful service 层单元测试 —— list_datasets
 对齐 ragflow test_dataset_mangement/test_list_datasets.py 场景，
-覆盖 owner_ids / keywords / parser_id 承接与 nickname/tenant_avatar 补全。
+覆盖 ids / owner_ids / keywords / parser_id 承接与 nickname/tenant_avatar 补全。
 共享 fixtures（db）见 tests/unit/conftest.py。
 """
 
@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 import api.apps.services.dataset_api_service as svc
 
 
-def _patch_list(monkeypatch, kbs, capture):
+def _patch_list(monkeypatch: pytest.MonkeyPatch, kbs: list[dict[str, Any]], capture: dict[str, Any]) -> None:
     monkeypatch.setattr(svc.KnowledgebaseService, "get_kb_by_id", lambda d, kb_id, tid: True)
     monkeypatch.setattr(svc.KnowledgebaseService, "get_kb_by_name", lambda d, name, tid: True)
     monkeypatch.setattr(svc.TenantService, "get_joined_tenants_by_user_id", lambda d, tid: [types.SimpleNamespace(tenant_id=tid)])
@@ -33,15 +33,16 @@ def _patch_list(monkeypatch, kbs, capture):
         keywords: str | None = None,
         parser_id: str | None = None,
         owner_ids: list[str] | None = None,
+        ids: list[str] | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
-        capture.update(joined_tenant_ids=joined_tenant_ids, owner_ids=owner_ids, user_id=user_id, keywords=keywords, parser_id=parser_id)
+        capture.update(joined_tenant_ids=joined_tenant_ids, owner_ids=owner_ids, ids=ids, user_id=user_id, keywords=keywords, parser_id=parser_id)
         return kbs, len(kbs)
 
     monkeypatch.setattr(svc.KnowledgebaseService, "get_list", fake_get_list)
     monkeypatch.setattr(svc, "remap_dictionary_keys", lambda d: d)
 
 
-def test_list_basic_with_nickname(monkeypatch, db):
+def test_list_basic_with_nickname(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
     cap = {}
     kbs = [{"id": "k1", "tenant_id": "t1"}]
     _patch_list(monkeypatch, kbs, cap)
@@ -50,6 +51,7 @@ def test_list_basic_with_nickname(monkeypatch, db):
 
     ok, res = svc.list_datasets(db, "t1", {"page": 1, "page_size": 30})
     assert ok is True
+    assert cap["ids"] is None
     assert res["total"] == 1
     row = res["data"][0]
     assert row["nickname"] == "alice"
@@ -81,6 +83,31 @@ def test_list_owner_ids_narrow_the_authenticated_scope(monkeypatch: pytest.Monke
     assert ok is True
     assert cap["owner_ids"] == ["tA", "unknown"]
     assert cap["user_id"] == "t1" and cap["joined_tenant_ids"] == ["t1"]
+
+
+def test_list_checks_selected_ids_before_filters(monkeypatch: pytest.MonkeyPatch, db: Session) -> None:
+    captured: dict[str, Any] = {}
+    _patch_list(monkeypatch, [], captured)
+    allowed = Mock(return_value=False)
+    monkeypatch.setattr(svc.KnowledgebaseService, "can_list_all", allowed)
+    ids = ["first", "second"]
+    request = {"ids": ids, "owner_ids": ["other"], "keywords": "Atlas", "parser_id": "qa", "page": 2, "page_size": 1}
+
+    ok, _ = svc.list_datasets(db, "t1", request)
+    assert not ok and not captured
+    allowed.assert_called_once_with(db, ["t1"], "t1", ids)
+
+    allowed.return_value = True
+    assert svc.list_datasets(db, "t1", request) == (True, {"total": 0, "data": []})
+    assert captured == {"joined_tenant_ids": ["t1"], "owner_ids": ["other"], "ids": ids, "user_id": "t1", "keywords": "Atlas", "parser_id": "qa"}
+
+
+@pytest.mark.parametrize("args", [{"ids": []}, {"id": "a", "ids": ["b"]}])
+def test_list_rejects_empty_or_conflicting_selection(monkeypatch: pytest.MonkeyPatch, db: Session, args: dict[str, Any]) -> None:
+    captured: dict[str, Any] = {}
+    _patch_list(monkeypatch, [], captured)
+    ok, _ = svc.list_datasets(db, "t1", args)
+    assert not ok and not captured
 
 
 def test_list_permission_error_on_unknown_id(monkeypatch, db):
