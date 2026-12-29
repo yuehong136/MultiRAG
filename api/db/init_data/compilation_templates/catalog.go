@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"sort"
 	"strings"
@@ -70,15 +71,15 @@ func builtins(files fs.FS) ([]map[string]any, error) {
 		id := strings.TrimSuffix(entry.Name(), ".yaml")
 		item, err := lookup(files, id)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("load compiler %s: %w", entry.Name(), err)
 		}
 		name, _ := item["display_name"].(string)
 		if strings.TrimSpace(name) == "" || names[name] {
-			return nil, errors.New("invalid compiler display name")
+			return nil, fmt.Errorf("invalid or duplicate compiler display name in %s", entry.Name())
 		}
 		names[name] = true
 		if _, ok := item["config"].(map[string]any); !ok {
-			return nil, errors.New("invalid compiler config")
+			return nil, fmt.Errorf("invalid compiler config in %s", entry.Name())
 		}
 		if _, ok := item["description"]; !ok {
 			item["description"] = ""
@@ -100,16 +101,17 @@ func wikiPresets(files fs.FS) ([]map[string]string, error) {
 	}
 	presets := make([]map[string]string, 0, len(entries))
 	for _, entry := range entries {
-		raw, err := fs.ReadFile(files, "wiki/"+entry.Name())
+		name := "wiki/" + entry.Name()
+		raw, err := fs.ReadFile(files, name)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("load preset %s: %w", name, err)
 		}
 		var preset map[string]string
 		if err := yaml.Unmarshal(raw, &preset); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("load preset %s: %w", name, err)
 		}
 		if preset == nil || strings.TrimSpace(preset["topic"]) == "" {
-			return nil, errors.New("invalid wiki preset")
+			return nil, fmt.Errorf("invalid wiki preset in %s", name)
 		}
 		presets = append(presets, map[string]string{"id": strings.TrimSuffix(entry.Name(), ".yaml"), "topic": strings.TrimSpace(preset["topic"]), "instruction": preset["instruction"], "example": preset["example"]})
 	}
