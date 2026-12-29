@@ -67,5 +67,19 @@ func CompilationDatasets(db *gorm.DB, userID string) *gorm.DB {
 func VisibleCompilationVersions(db *gorm.DB, userID string) *gorm.DB {
 	visible := CompilationDatasets(db, userID).Select("1").
 		Where("t_ai_knowledgebases.id=t_ai_compilation_versions.kb_id AND t_ai_knowledgebases.tenant_id=t_ai_compilation_versions.tenant_id")
-	return db.Model(&entity.CompilationVersion{}).Where("EXISTS (?)", visible)
+		// The diff may quote text removed by this version. Check the union
+	// of both editions' sources before counting, sorting or paging.
+	from := "jsonb_array_elements_text(t_ai_compilation_versions.snapshot->'source_doc_ids') src(value)"
+	switch db.Dialector.Name() {
+	case "sqlite":
+		from = "json_each(t_ai_compilation_versions.snapshot, '$.source_doc_ids') src"
+	case "mysql":
+		from = "JSON_TABLE(t_ai_compilation_versions.snapshot, '$.source_doc_ids[*]' COLUMNS(value VARCHAR(128) PATH '$')) src"
+	}
+	return db.Model(&entity.CompilationVersion{}).Where("EXISTS (?)", visible).Where(`NOT EXISTS (
+        SELECT 1 FROM ` + from + ` WHERE NOT EXISTS (
+            SELECT 1 FROM t_ai_documents d
+            WHERE d.kb_id = t_ai_compilation_versions.kb_id AND d.id = src.value AND d.status = '1'
+        )
+    )`)
 }

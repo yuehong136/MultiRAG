@@ -91,13 +91,13 @@ func TestAfter22SharedRouterJWTSQLObjects(t *testing.T) {
 	t.Chdir(projectRoot)
 	env.Journal.Event("reserve-shared-schema", map[string]any{"database": env.Database, "schema": "usr_ai", "tables": []string{
 		"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_tenant_llms", "tenant_model_provider", "tenant_model_instance", "tenant_model",
-		"t_ai_files", "t_ai_file2documents", "t_ai_file_commits", "t_ai_file_commit_items", "t_ai_knowledgebases", "t_ai_compilation_versions",
+		"t_ai_files", "t_ai_file2documents", "t_ai_file_commits", "t_ai_file_commit_items", "t_ai_knowledgebases", "t_ai_documents", "t_ai_compilation_versions",
 		"t_ai_user_canvases", "t_ai_user_canvas_version", "t_ai_tasks",
 	}})
 	if err := env.DB.AutoMigrate(
 		&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.TenantLLM{},
 		&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{},
-		&entity.File{}, &entity.File2Document{}, &entity.FileCommit{}, &entity.FileCommitItem{}, &entity.Knowledgebase{}, &entity.CompilationVersion{},
+		&entity.File{}, &entity.File2Document{}, &entity.FileCommit{}, &entity.FileCommitItem{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.CompilationVersion{},
 		&entity.UserCanvas{}, &entity.UserCanvasVersion{}, &entity.Task{},
 	); err != nil {
 		t.Fatal("initialize owned shared-contract tables")
@@ -931,7 +931,7 @@ func after22SharedID() string { return strings.ReplaceAll(uuid.NewString(), "-",
 func after22SharedSQLFingerprint(t testing.TB, reader *sql.DB) [32]byte {
 	t.Helper()
 	var state strings.Builder
-	for _, table := range []string{"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_tenant_llms", "tenant_model_provider", "tenant_model_instance", "tenant_model", "t_ai_files", "t_ai_file_commits", "t_ai_file_commit_items", "t_ai_knowledgebases", "t_ai_compilation_versions", "t_ai_user_canvases", "t_ai_user_canvas_version"} {
+	for _, table := range []string{"t_ai_users", "t_ai_tenants", "t_ai_user_tenants", "t_ai_tenant_llms", "tenant_model_provider", "tenant_model_instance", "tenant_model", "t_ai_files", "t_ai_file_commits", "t_ai_file_commit_items", "t_ai_knowledgebases", "t_ai_documents", "t_ai_compilation_versions", "t_ai_user_canvases", "t_ai_user_canvas_version"} {
 		var rows string
 		query := "SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text)::text,'[]') FROM " + table + " r"
 		if err := reader.QueryRowContext(t.Context(), query).Scan(&rows); err != nil {
